@@ -10,17 +10,24 @@ pub mod capture;
 pub mod community;
 pub mod community_talk;
 pub mod editor;
+pub mod event_sources;
 pub mod events;
 pub mod experimental;
 pub mod form;
+pub mod friend_alerts;
+pub mod friend_menu;
 pub mod groups;
 pub mod header;
 pub mod home;
+pub mod public_avatars;
 pub mod language_card;
 pub mod launcher;
 pub mod mic;
 pub mod mic_grid;
 pub mod n4n0;
+pub mod social;
+pub mod social_composer;
+pub mod message_actions;
 mod perf_card;
 pub mod network;
 pub mod projects;
@@ -34,18 +41,29 @@ pub mod sharing;
 pub mod requests;
 pub mod settings;
 mod settings_n4n0;
+pub mod settings_sounds;
+mod settings_devices;
+mod settings_device_pictures;
 pub mod settings_registry;
 pub mod splat_export;
 pub mod splat_worker;
 pub mod splats;
 pub mod states;
 pub mod storage;
+pub mod uninstall_offer;
 pub mod usage_notice;
+pub mod diagnostics_notice;
 pub mod videos;
+pub mod vrchat_cache_card;
+pub mod vrchat_link_card;
+pub mod sign_in_words;
+pub mod vrchat_status;
 pub mod vr_audio;
 pub mod watch;
+pub mod world_vrc_search;
 pub mod worlds;
 
+use orbiters_core::locks::*;
 pub use watch::Watch;
 
 use crate::backend::Ctl;
@@ -61,7 +79,8 @@ pub enum Page {
     /// N4N0's menu: what the app does, side by side.
     Home,
     Projects,
-    N4n0,
+    /// Social (batch 1201 D, where the N4N0 tab was): N4N0's conversation and the friends', the friends list beside them.
+    Social,
     Sessions,
     Worlds,
     /// Orbiters' events, soonest first, and their windows (Invite me).
@@ -69,6 +88,34 @@ pub enum Page {
     /// The videos the worlds played, and the bookmark lists.
     Videos,
     Settings,
+}
+
+/// How the page shows this frame: it comes in from the right and fades up (`crate::app`'s page transition). What stays put
+/// across a switch (the friends column between Home and Social, [`launcher::steady_column`]) takes it back.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PageMotion {
+    pub shift: egui::Vec2,
+    pub opacity: f32,
+}
+
+impl Default for PageMotion {
+    fn default() -> Self {
+        PageMotion { shift: egui::Vec2::ZERO, opacity: 1.0 }
+    }
+}
+
+fn page_motion_id() -> egui::Id {
+    egui::Id::unique("orbiters-page-motion")
+}
+
+/// The window says how the page shows this frame.
+pub fn set_page_motion(ctx: &egui::Context, motion: PageMotion) {
+    ctx.data_mut(|d| d.insert_temp(page_motion_id(), motion));
+}
+
+/// How the page shows this frame (at rest when nothing said).
+pub fn page_motion(ctx: &egui::Context) -> PageMotion {
+    ctx.data(|d| d.get_temp(page_motion_id())).unwrap_or_default()
 }
 
 /// What a page gets each frame.
@@ -127,6 +174,28 @@ impl Cx<'_> {
             }
         }
     }
+}
+
+thread_local! {
+    static ON_DASHBOARD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f`, which draws a page for SteamVR's dashboard tab (`overlay::tab`: the window's Home), on this thread.
+pub fn on_dashboard<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ON_DASHBOARD.with(|d| d.set(self.0));
+        }
+    }
+    let _restore = Restore(ON_DASHBOARD.with(|d| d.replace(true)));
+    f()
+}
+
+/// The page drawn now is in SteamVR's dashboard tab: what only someone at the desktop could use (a file dialog on the
+/// desktop's screen, which the tab's loop would also wait on) is not offered there.
+pub fn in_dashboard() -> bool {
+    ON_DASHBOARD.with(std::cell::Cell::get)
 }
 
 /// Where a page's scroll bar goes: below the title bar, which the content scrolls on under.
@@ -536,7 +605,7 @@ pub fn section_up_to(ui: &mut Ui, cx: &Cx, max_width: f32, index: usize, glyph: 
 /// Inner margins of every page.
 pub const PAD_X: f32 = 32.0;
 
-pub use crate::words::{local_time, local_time_unix};
+pub use crate::words::{local_clock, local_span, local_time, local_time_unix, offset};
 
 /// "5 min ago" for the moment `epoch` at `now` (Unix seconds; `orbiters_ui::format::relative_time`), and a frame asked
 /// for when that would read otherwise: the pages draw only when something changed, and this text changes by the clock
@@ -749,6 +818,66 @@ mod tests {
         assert!(!f.see(&of(A::Expired { username: Some("Sam".into()) }, "development/2"), true).changed);
     }
 
+    /// DPG-2: what is in progress moves on the shared clock (`anim::working`, which a spinner and a shimmer read too):
+    /// nothing beside it asks for frames of its own, which is how Home drew itself at the monitor's rate for as long as
+    /// it said "Connecting to VRChat…".
+    #[test]
+    fn what_is_in_progress_asks_for_no_frames_of_its_own() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = e.path();
+                if path.is_dir() {
+                    walk(&path, out);
+                } else if path.extension().is_some_and(|x| x == "rs") {
+                    let source = std::fs::read_to_string(&path).unwrap();
+                    let lines: Vec<&str> = source.lines().collect();
+                    for (n, line) in lines.iter().enumerate().filter(|(_, l)| !l.contains("contains(")) {
+                        if !["::spinner(", "::shimmer(", "anim::working("].iter().any(|w| line.contains(w)) {
+                            continue;
+                        }
+                        // (To the end of its block, at most.)
+                        let indent = |l: &str| l.len() - l.trim_start().len();
+                        let after = lines[n + 1..].iter().take(6).take_while(|l| l.trim().is_empty() || indent(l) >= indent(line));
+                        for (k, l) in after.enumerate() {
+                            if l.contains("request_repaint") || l.contains("anim::wake(") {
+                                out.push(format!("{}:{}: {}", path.display(), n + 2 + k, l.trim()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = Vec::new();
+        walk(&src.join("pages"), &mut found);
+        assert!(found.is_empty(), "{found:#?}");
+    }
+
+    /// DPG-1: a page draws from the settings the service sent (`cx.snap.settings`): it never reads the file, which the
+    /// gallery did at every frame for every card that is only on Orbiters, to know the environment (and could find
+    /// another than the one on show).
+    #[test]
+    fn no_window_page_reads_the_settings_file() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = e.path();
+                if path.is_dir() {
+                    walk(&path, out);
+                } else if path.extension().is_some_and(|x| x == "rs") {
+                    let source = std::fs::read_to_string(&path).unwrap();
+                    for (n, line) in source.lines().enumerate().filter(|(_, l)| !l.contains("contains(") && !l.trim_start().starts_with("//")) {
+                        if line.contains("Settings::load") {
+                            out.push(format!("{}:{}: {}", path.display(), n + 1, line.trim()));
+                        }
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/pages"), &mut found);
+        assert!(found.is_empty(), "{found:#?}");
+    }
+
     /// Verify4-r21 P3: no page of a window (nor its pictures) reads the saved account: what it asks is the service's to send, as the
     /// member on show.
     #[test]
@@ -827,6 +956,42 @@ mod tests {
         assert_eq!(to_change as i64, change - just_past_midnight);
         let (_, to_midnight) = local_day_in(change as u64, &forward);
         assert_eq!(to_change + to_midnight, 23 * 3600 - 60, "23 hours from midnight to midnight");
+    }
+
+    /// DPG-12: a card's time and a group's span say what they were cut out of the translated date for.
+    #[test]
+    fn the_time_alone_and_a_span_are_the_date_s_own_words() {
+        for language in Language::ALL {
+            in_language(language, || {
+                for from in [1_792_000_000u64, 1_792_000_000 + 11 * 3600 + 59 * 60, 1_767_225_599] {
+                    let text = local_time_unix(from);
+                    assert_eq!(text.rsplit_once(", ").unwrap().1, local_clock(from), "{language:?}");
+                    assert_eq!(local_span(from, from), text, "{language:?}");
+                    for later in [60u64, 3 * 3600, 30 * 3600] {
+                        // As the headings said it: the day once when it is the same.
+                        let end = local_time_unix(from + later);
+                        let said = match (text.rsplit_once(", "), end.rsplit_once(", ")) {
+                            (Some((d1, t1)), Some((d2, t2))) if d1 == d2 => format!("{d1}, {t1} – {t2}"),
+                            _ => format!("{text} – {end}"),
+                        };
+                        assert_eq!(local_span(from, from + later), said, "{language:?}");
+                    }
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn a_frame_of_gallery_clocks_formats_only_the_clock() {
+        let secs = 1_792_000_000;
+        drop(local_clock(secs));
+        let allocations = crate::test_alloc::count(|| {
+            for slot in 0..60 {
+                std::hint::black_box(local_clock(secs + slot));
+            }
+        });
+        println!("Gallery clock allocations over 60 cards: {allocations}");
+        assert_eq!(allocations, 60);
     }
 
     /// Each language writes the date its own way, but keeps the date and the time apart by ", " (the gallery and community pages split them there),

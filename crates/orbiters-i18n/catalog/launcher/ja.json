@@ -83,5 +83,8 @@
   "VRChat did not quit in time: quit it yourself, then press Play.": "VRChat は時間内に終了しませんでした。ご自身で終了してから、プレイを押してください。",
   "VRChat draws again, or is no longer the one Home started: nothing was done.": "VRChat が再び描画しているか、ホームが起動したものではなくなりました。何もしていません。",
   "VRChat is starting again.": "VRChat を再び起動しています。",
-  "This place was made for another VRChat account: choose another one.": "この場所は別のVRChatアカウント用に作成されたものです。別の場所を選んでください。"
+  "This place was made for another VRChat account: choose another one.": "この場所は別のVRChatアカウント用に作成されたものです。別の場所を選んでください。",
+  "VRChat closed a moment ago: it can be started again in {seconds} s.": "VRChat は少し前に終了しました。{seconds} 秒後にもう一度起動できます。",
+  "VRChat closed.": "VRChat が終了しました。",
+  "VRChat closed shortly after it started.": "VRChat が起動直後に終了しました。"
 }

@@ -16,13 +16,15 @@
 //! is being typed is kept here, across pages. While the bar or the chat has the keyboard, the page under it gets no keys
 //! ([`ChatBar::before_page`]), and while the chat is open no presses or wheel either: one scroll region, the chat's.
 
+mod cards;
 pub mod layout;
 pub mod morph;
-mod panel;
+pub(crate) mod panel;
 #[cfg(test)]
 mod tests;
 
 use crate::backend::Ctl;
+pub use cards::Handoff;
 use crate::ipc::N4n0Command;
 use crate::state::{AccountState, N4n0Who, Snapshot};
 use egui::{pos2, vec2, Align2, CursorIcon, Event, Id, Key, KeyboardShortcut, LayerId, Modifiers, Order, Rect, Sense, Ui};
@@ -129,11 +131,65 @@ struct Shown {
     conversation: u64,
 }
 
+fn dock_id() -> Id {
+    Id::unique("orbiters-chat-dock-at")
+}
+
+fn dock_progress_id() -> Id {
+    Id::unique("orbiters-chat-dock-progress")
+}
+
+fn handover_id() -> Id {
+    Id::unique("orbiters-chat-handover")
+}
+
+fn draft_taken_id() -> Id {
+    Id::unique("orbiters-chat-draft-taken")
+}
+
+/// Social's N4N0 row is at `row` this frame (owner, 2026-12-03: "when switching to it, I would like the N4N0 text field from
+/// the top bar to morph into becoming the N4N0 user selection button here. Then when switching out of the Socials tab, it
+/// morphs back"). The bar travels there and becomes it; while it is on its way, Social leaves the row empty ([`docked`]).
+/// `row` is where the row rests (the page's slide taken back).
+pub fn dock_at(ctx: &egui::Context, row: Rect) {
+    ctx.data_mut(|d| d.insert_temp(dock_id(), row));
+}
+
+/// Whether the bar has become Social's N4N0 row (as of the last frame): Social draws the row then, and only then.
+pub fn docked(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<f32>(dock_progress_id())).unwrap_or(0.0) >= 0.999
+}
+
+/// How far the bar has travelled to Social's row (0 the bar, 1 the row).
+pub fn dock_progress(ctx: &egui::Context) -> f32 {
+    ctx.data(|d| d.get_temp::<f32>(dock_progress_id())).unwrap_or(0.0)
+}
+
+/// The bar had the keyboard as it went to Social: what was typed in it, once (Social gives the keyboard to its composer and
+/// takes the text when its conversation is N4N0's, [`draft_taken`]).
+pub fn take_handover(ctx: &egui::Context) -> Option<String> {
+    ctx.data_mut(|d| {
+        let got = d.get_temp::<String>(handover_id());
+        d.remove::<String>(handover_id());
+        got
+    })
+}
+
+/// Social's N4N0 composer took the bar's text: the bar lets it go.
+pub fn draft_taken(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(draft_taken_id(), true));
+}
+
 /// The chat's state in the window.
 #[derive(Default)]
 pub struct ChatBar {
     /// What is being typed (kept across pages, and when the chat shrinks back).
     draft: String,
+    /// Where Social's N4N0 row was last (the bar comes back from there), and whether the bar is to be there now.
+    dock_row: Option<Rect>,
+    dock_target: bool,
+    /// Whether the field had the keyboard in the last two frames (a press on the sidebar takes it before the switch).
+    had_focus: [bool; 2],
     morph: Morph,
     /// Talk is held (on the bar's or the composer's microphone).
     talking: bool,
@@ -153,8 +209,6 @@ pub struct ChatBar {
     reveal: Option<(u64, f32)>,
     /// The latest of N4N0's answers seen with the chat open (when it was said, and its words' hash).
     seen: Option<(u64, u64)>,
-    /// A message's text copied, and when (its button shows a check for a moment).
-    copied: Option<(u64, f64)>,
     /// The thread stays at its end as it grows (until the person scrolls up).
     follow: bool,
     /// The thread's length last frame (a new message brings the end back into view).
@@ -181,6 +235,36 @@ pub struct ChatBar {
     /// The page behind is blurred with the window's GPU objects (`orbiters_ui::backdrop`): they are given back when the
     /// chat has closed.
     blurred: Option<orbiters_ui::blur::Textures>,
+    /// What a card under an answer asked of the window ([`cards`]): taken by it after the frame ([`ChatBar::take_handoff`]).
+    handoff: Option<Handoff>,
+    /// The worlds' pages the cards' pictures come from, and the pictures, made at the first card shown.
+    infos: Option<crate::worlds::Infos>,
+    pictures: Option<crate::worlds::Pictures>,
+    /// The service, for the pictures read through it (a friend's, with the VRChat session).
+    backend: Option<Ctl>,
+    /// Pictures handed in instead of being read (screenshots: no network), by the id of what they show.
+    staged: std::collections::HashMap<String, egui::TextureHandle>,
+    /// A person's picture kept on this computer, looked for once a person (`None`: none kept): the cards' fallback, as the
+    /// friends list's (owner feedback on 0.3.13-dev.12).
+    kept_faces: std::collections::HashMap<String, Option<egui::TextureHandle>>,
+    /// A card's "…" menu was open in the last frame: the list in front is the chat's own, not a page's.
+    own_menu: bool,
+    /// The VRChat session the cards' pictures are read with (an avatar's), as the frame drawn shows it.
+    scope: Option<crate::controller::vrchat_data::Scope>,
+    /// The pictures' file sizes, which name their thumbnails, read once.
+    sizes: std::collections::HashMap<std::path::PathBuf, u64>,
+    /// Worlds' public instances, by world, as cards asked for them; and the world card whose list is open (its answer's line,
+    /// the world).
+    instances: std::collections::HashMap<String, cards::Instances>,
+    expanded: Option<(u64, String)>,
+    /// The answer whose cards are being drawn (its line's time).
+    drawing_line: u64,
+    /// The world favourites were asked to be read for the stars (once a run); a star was pressed, after the press's word
+    /// of this number (said once a newer one comes).
+    favorites_read: bool,
+    favorite_pressed: Option<u64>,
+    /// Friends a card's Request invite was pressed for, this run (batch 1130 K): its button says so.
+    requested: std::collections::HashSet<String>,
 }
 
 /// Keyboard events: what the page does not get while the chat has the keyboard.
@@ -189,6 +273,11 @@ fn is_key_event(e: &Event) -> bool {
 }
 
 impl ChatBar {
+    /// What a card under an answer asked of the window this frame (where to go, what to say).
+    pub fn take_handoff(&mut self) -> Option<Handoff> {
+        self.handoff.take()
+    }
+
     /// Whether the chat is open or opening.
     pub fn is_open(&self) -> bool {
         self.morph.is_open()
@@ -269,7 +358,7 @@ impl ChatBar {
             if ctx.memory(|m| m.has_focus(field_id())) {
                 ctx.input_mut(|i| i.events.retain(|e| !is_key_event(e)));
             }
-            (self.reveal, self.seen, self.copied, self.answered, self.retried) = (None, None, None, None, None);
+            (self.reveal, self.seen, self.answered, self.retried) = (None, None, None, None);
             (self.presented, self.read) = (None, None);
             self.log = false;
             self.count = 0;
@@ -287,6 +376,8 @@ impl ChatBar {
     /// chat stands aside: closed, its shortcut and Esc left to the modal (verify-r21 major 7).
     pub fn before_page(&mut self, ctx: &egui::Context, snap: &Snapshot, modal: bool) {
         self.follow_account(ctx, snap);
+        // The list in front is a card's menu of the chat itself: nothing of the page's.
+        let modal = modal && !(self.own_menu && self.morph.is_open());
         self.modal = modal;
         if modal {
             self.after_enter.clear();
@@ -323,6 +414,10 @@ impl ChatBar {
     pub fn show(&mut self, ui: &mut Ui, ctl: &Ctl, snap: &Snapshot, strip: Strip, gpu: Option<&crate::gpu::Handles>) {
         let ctx = ui.ctx().clone();
         self.strip = Some(strip);
+        self.own_menu = false;
+        if self.backend.is_none() {
+            self.backend = Some(ctl.clone());
+        }
         if !self.held.is_empty() {
             let held = std::mem::take(&mut self.held);
             // Typing into the open chat after a press elsewhere in it (a copy, a Yes): the composer takes it.
@@ -353,7 +448,38 @@ impl ChatBar {
             // (verify-r21 major 9).
             orbiters_ui::backdrop::release(&textures, behind_id());
         }
-        if self.morph.reduced() {
+        // Social's N4N0 row: the bar becomes it (and back), unless the chat is up (it grows from the bar) or the strip has
+        // only the round button, or motion is reduced (then it is simply there, or not).
+        let asked = ctx.data_mut(|d| {
+            let got = d.get_temp::<Rect>(dock_id());
+            d.remove::<Rect>(dock_id());
+            got
+        });
+        if let Some(row) = asked {
+            self.dock_row = Some(row);
+        }
+        if ctx.data_mut(|d| d.remove_temp::<bool>(draft_taken_id())).unwrap_or(false) {
+            self.draft.clear();
+        }
+        let chat_up = self.morph.openness() > 0.0 || self.morph.is_open();
+        let target = asked.is_some() && !chat_up;
+        if target && !self.dock_target && self.had_focus.iter().any(|f| *f) {
+            ctx.data_mut(|d| d.insert_temp(handover_id(), self.draft.clone()));
+        }
+        self.dock_target = target;
+        let glide = matches!(strip.bar, layout::Bar::Full(_)) && !snap.settings.reduce_motion;
+        let k = match (chat_up, glide) {
+            (true, _) => 0.0,
+            (false, true) => anim::spring(&ctx, Id::unique("orbiters-chat-dock"), [if target { 1.0 } else { 0.0 }], anim::Spring::SOFT)[0].clamp(0.0, 1.0),
+            (false, false) => f32::from(u8::from(target)),
+        };
+        ctx.data_mut(|d| d.insert_temp(dock_progress_id(), k));
+        if !chat_up && k > 0.001 {
+            // On its way (either way), or resting as the row (Social draws it then: one N4N0 at a time).
+            if let (Some(row), true) = (self.dock_row, k < 0.999 || !target) {
+                self.draw_dock(&ctx, snap, strip, row, k);
+            }
+        } else if self.morph.reduced() {
             // No morph: the bar stays, the chat fades in over it.
             self.draw(&ctx, ctl, snap, strip, 0.0, 1.0, !self.morph.is_open(), Id::unique("orbiters-chat-bar"));
             // Over the bar (only the chat is raised: egui raises what asks in no set order).
@@ -363,6 +489,7 @@ impl ChatBar {
         } else {
             self.draw(&ctx, ctl, snap, strip, self.morph.shape(), 1.0, true, Id::unique("orbiters-chat"));
         }
+        self.had_focus = [self.had_focus[1], ctx.memory(|m| m.has_focus(field_id()))];
         if self.focus {
             ctx.memory_mut(|m| m.request_focus(field_id()));
             self.focus = false;
@@ -375,6 +502,40 @@ impl ChatBar {
             self.presented = self.shown.question;
             ctl.n4n0(N4n0Command::Presented { stamp: self.stamp() });
         }
+    }
+
+    /// The bar on its way to Social's N4N0 row (`k` 1) or back (0): its frame travels and reshapes (place, size, corners,
+    /// fill) while what it shows crosses over: the bar's face and words out, the row's face, name and line in. The tab's
+    /// spring, so that it lands as the friends column below it settles (`pages::launcher::steady_column`).
+    fn draw_dock(&mut self, ctx: &egui::Context, snap: &Snapshot, strip: Strip, row: Rect, k: f32) {
+        let bar = strip.bar.rect();
+        let rect = Rect::from_min_max(bar.min.lerp(row.min, k), bar.max.lerp(row.max, k));
+        let radius = egui::lerp(layout::BAR_RADIUS..=14.0, k);
+        orbiters_ui::front::area(ctx, Id::unique("orbiters-chat-dock"), Order::Middle, false).fixed_pos(rect.min).interactable(false).constrain(false).show(ctx, |ui| {
+            let p = ui.painter();
+            let fill = theme::mix(theme::white(0.055), crate::pages::launcher::column_fill(), smoothstep(0.0, 1.0, k));
+            p.rect_filled(rect, theme::radius(radius), fill);
+            let rail = row.width() < 120.0;
+            let face_x = egui::lerp((bar.left() + 15.0)..=(if rail { row.center().x } else { row.left() + 30.0 }), k);
+            let face = pos2(face_x, rect.center().y);
+            panel::n4n0_face(p, face, egui::lerp(8.0..=18.0, k));
+            let bar_alpha = 1.0 - smoothstep(0.0, 0.45, k);
+            if bar_alpha > 0.0 {
+                let words = if self.draft.is_empty() { tr("Talk to N4N0").to_string() } else { self.draft.clone() };
+                let mut bp = p.clone();
+                bp.multiply_opacity(bar_alpha);
+                widgets::text_truncated(&bp, pos2(face.x + 15.0, rect.center().y), Align2::LEFT_CENTER, &Txt::new(words, 13.0).color(theme::fg_3()), (rect.right() - face.x - 24.0).max(0.0));
+            }
+            let row_alpha = smoothstep(0.55, 1.0, k);
+            if row_alpha > 0.0 && !rail {
+                let mut rp = p.clone();
+                rp.multiply_opacity(row_alpha);
+                let x = face.x + 30.0;
+                let room = (rect.right() - x - 10.0).max(0.0);
+                widgets::text_truncated(&rp, pos2(x, rect.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new("N4N0", 13.5).weight(theme::weight::SEMIBOLD), room);
+                widgets::text_truncated(&rp, pos2(x, rect.center().y + 10.0), Align2::LEFT_CENTER, &Txt::new(panel::status_line(snap), 12.0).color(theme::fg_3()), room);
+            }
+        });
     }
 
     /// The page behind the chat, blurred and darkened as far as it has opened; a press on it closes the chat.
@@ -633,6 +794,19 @@ impl ChatBar {
         if enter {
             self.send(ctl, snap);
         }
+    }
+
+    /// Social's composer (batch 1201 D): `text` said to N4N0 as typed in the bar, the chat staying where it is (Social shows
+    /// the conversation itself).
+    pub fn ask(&mut self, ctl: &Ctl, snap: &Snapshot, text: &str) -> bool {
+        let text = text.trim().to_string();
+        if text.is_empty() || snap.n4n0.thinking || gate(snap) != Gate::Ready {
+            return false;
+        }
+        self.follow = true;
+        self.log = false;
+        ctl.n4n0(N4n0Command::Ask { text, stamp: self.stamp() });
+        true
     }
 
     /// Sends what is typed (not while N4N0 still answers the last one, as the runtime would refuse it).

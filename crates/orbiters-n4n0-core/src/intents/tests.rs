@@ -33,6 +33,10 @@ fn sample(name: &str) -> Value {
             "value" => json!("retro"),
             "what" => json!("sign_out"),
             "about" => json!(["fast_walk"]),
+            "when" => json!("join_me"),
+            "every" => json!(true),
+            "ask" => json!("top_worlds"),
+            "days" => json!(30),
             _ => json!("Some text"),
         };
         input.insert(p.to_string(), v);
@@ -159,6 +163,8 @@ fn the_gate_follows_the_risk_classes() {
         let after = super::gate(&intent, &facts, true);
         match (spec.risk, spec.changes) {
             (Risk::PageOnly, _) => assert!(matches!(after, Gate::Refuse(_)), "{}", spec.name),
+            // A friend alert only tells the owner something later (batch 1130 K).
+            (_, true) if intent.tells_later() => assert_eq!(after, Gate::Run, "{}", spec.name),
             (_, true) => assert_eq!(after, Gate::Confirm, "{}", spec.name),
             (_, false) => assert_eq!(after, Gate::Run, "{}", spec.name),
         }
@@ -572,8 +578,10 @@ fn every_tool_declares_what_it_does() {
     // An intent's is its own line of the catalogue.
     for spec in CATALOGUE {
         let intent = parse(spec.group.tool(), &sample(spec.name)).unwrap().unwrap();
+        // (A friend alert kept or stopped only tells the owner something later: no change for the taint rule, batch 1130 K.)
+        let changes = spec.changes && !intent.tells_later();
         let effect = Action::App(intent).effect();
-        assert_eq!((effect.changes, effect.reads_others, effect.from_account), (spec.changes, spec.reads_others, spec.risk == Risk::Confirm), "{}", spec.name);
+        assert_eq!((effect.changes, effect.reads_others, effect.from_account), (changes, spec.reads_others, spec.risk == Risk::Confirm), "{}", spec.name);
         assert!(spec.risk != Risk::Confirm || spec.changes, "{}: what is sent changes something", spec.name);
     }
 }
@@ -584,7 +592,7 @@ fn a_tainted_turn_runs_nothing_that_changes_something() {
     for spec in CATALOGUE {
         let intent = parse(spec.group.tool(), &sample(spec.name)).unwrap().unwrap();
         let gate = gate(&intent, &all(), true);
-        if spec.changes {
+        if spec.changes && !intent.tells_later() {
             assert_ne!(gate, Gate::Run, "{}", spec.name);
         }
     }
@@ -664,4 +672,142 @@ fn the_older_tools_ask_in_words() {
             assert_ne!(in_language(language, || crate::policy::ask(&action, None)), english, "{name} in {language:?}");
         }
     }
+}
+
+/// Batch 1130 K: the owner's three questions after 0.3.12, and variations in the five languages, through the real routing:
+/// each sentence carries the group whose tool answers it, with that intent offered (friends' names here are made up).
+/// 1. "In which world was I this session?" (VRChat closed): last_session.
+/// 2. "Is <friend> online?": find_friend.
+/// 3. "Can you send me a notif when <friend> gets in blue?": watch_friend.
+/// Before this batch none of the third kind carried the friends' tools (only the owner's own status, for "blue"), and
+/// "this session" carried no tool of the instances: the model had only where_am_i, which refused with VRChat closed.
+#[test]
+fn the_owner_s_three_questions_reach_the_tools_that_answer_them() {
+    use route::{route, ToolGroup as T};
+    let (s, f, w) = (("last_session", T::Instances), ("find_friend", T::Friends), ("watch_friend", T::Friends));
+    let (list, stop) = (("watches", T::Friends), ("stop_watching", T::Friends));
+    let cases: Vec<(&str, (&str, T))> = vec![
+        // English: the owner's three, then variations.
+        ("In which world was I this session?", s),
+        ("Is Kira online?", f),
+        ("can you send me a notif when Kira gets in blue?", w),
+        ("where was I tonight?", s),
+        ("what worlds did I go to just now?", s),
+        ("which instance was I in last time?", s),
+        ("where have I been today?", s),
+        ("is Moth in game right now?", f),
+        ("where is Nova?", f),
+        ("let me know when Sam comes online", w),
+        ("ping me when Juniper is on orange", w),
+        ("tell me every time Kira goes green", w),
+        ("notify me when Moth joins my instance", w),
+        ("what are you watching?", list),
+        ("stop watching Kira", stop),
+        // French.
+        ("Dans quel monde j'étais cette session ?", s),
+        ("Est-ce que Kira est en ligne ?", f),
+        ("Tu peux m'envoyer une notif quand Kira passe en bleu ?", w),
+        ("J'étais où ce soir ?", s),
+        ("Quels mondes j'ai faits tout à l'heure ?", s),
+        ("La dernière fois, j'étais dans quel monde ?", s),
+        ("Kira est connectée ?", f),
+        ("Où est Juniper ?", f),
+        ("Préviens-moi quand Moth se connecte", w),
+        ("Dis-moi quand Nova passe en orange", w),
+        ("Alerte-moi quand Sam est dans mon instance", w),
+        ("Quelles alertes tu as ?", list),
+        ("Arrête de surveiller Kira", stop),
+        // Spanish.
+        ("¿En qué mundo estuve esta sesión?", s),
+        ("¿Está Kira conectada?", f),
+        ("¿Me puedes mandar una notificación cuando Kira se ponga en azul?", w),
+        ("¿Dónde estuve esta noche?", s),
+        ("¿Qué mundos visité hoy?", s),
+        ("¿Dónde estaba hace un rato?", s),
+        ("¿Dónde está Sam?", f),
+        ("Avísame cuando Moth se conecte", w),
+        ("Dime cuando Nova esté en naranja", w),
+        ("Avísame cada vez que Juniper se ponga en verde", w),
+        ("¿Qué alertas tienes?", list),
+        ("Deja de vigilar a Kira", stop),
+        // Portuguese (Brazil).
+        ("Em qual mundo eu estive nesta sessão?", s),
+        ("A Kira está online?", f),
+        ("Pode me mandar uma notificação quando a Kira ficar azul?", w),
+        ("Onde eu estava hoje à noite?", s),
+        ("Quais mundos eu visitei hoje?", s),
+        ("Da última vez, em que mundo eu estava?", s),
+        ("Onde está o Sam?", f),
+        ("Me avisa quando o Moth entrar", w),
+        ("Me diz quando a Nova estiver no laranja", w),
+        ("Me avise toda vez que a Juniper ficar verde", w),
+        ("Quais alertas você tem?", list),
+        ("Para de vigiar a Kira", stop),
+        // Japanese.
+        ("このセッションでどのワールドにいた？", s),
+        ("Kiraはオンライン？", f),
+        ("Kiraが青になったら通知して", w),
+        ("今夜どこにいた？", s),
+        ("さっきどのワールドに行った？", s),
+        ("前回はどのワールドにいた？", s),
+        ("Samはどこにいる？", f),
+        ("Mothがオンラインになったら知らせて", w),
+        ("Novaがオレンジになったら教えて", w),
+        ("Juniperが私のインスタンスに来たら通知して", w),
+        ("アラートは何がある？", list),
+        ("Kiraの見張りをやめて", stop),
+    ];
+    let mut wrong = Vec::new();
+    for (sentence, (intent, group)) in &cases {
+        let groups = route(sentence, &[]);
+        if !groups.contains(group) {
+            wrong.push(format!("{sentence:?}: {groups:?} lacks {group:?}"));
+            continue;
+        }
+        if groups.len() > 3 {
+            wrong.push(format!("{sentence:?}: {} groups", groups.len()));
+        }
+        // The intent is offered on that group's tool, as the turn carries it.
+        let tools = tools::specs_for(false, &groups, true);
+        let offered = tools.iter().any(|t| route::group_of(t["name"].as_str().unwrap()) == Some(*group) && t["input_schema"]["properties"]["intent"]["enum"].as_array().unwrap().iter().any(|i| i == intent));
+        if !offered {
+            wrong.push(format!("{sentence:?}: {intent} not offered"));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    assert!(cases.len() >= 3 + 5 * 10, "{} sentences", cases.len());
+    // The owner's own status stays the owner's: no friend's tools for it.
+    assert!(!route("put me in orange", &[]).contains(&T::Friends));
+    // What the model reads: the rules say what each kind of question takes.
+    for words in ["last_session", "find_friend", "watch_friend", "request_invite"] {
+        assert!(model::RULES.contains(words), "{words}");
+    }
+}
+
+/// Batch 1130 K: what the friend alerts take from a model's call, and the gate: an alert kept or stopped is only the app
+/// telling the owner something later, so it needs no yes even after other people's text was read.
+#[test]
+fn a_friend_alert_is_kept_at_once_and_read_from_the_model_s_words() {
+    let call = |input: Value| parse("orbiters_friends", &input).unwrap();
+    assert_eq!(call(json!({ "intent": "watch_friend", "friend": "Kira", "when": "blue" })), Ok(Intent::WatchFriend { friend: "Kira".into(), when: crate::watches::When::JoinMe, every: false, contains: None }));
+    assert_eq!(call(json!({ "intent": "watch_friend", "friend": "Kira", "when": "ask_me", "every": true })), Ok(Intent::WatchFriend { friend: "Kira".into(), when: crate::watches::When::AskMe, every: true, contains: None }));
+    assert!(call(json!({ "intent": "watch_friend", "friend": "Kira", "when": "purple" })).unwrap_err().contains("join_me"));
+    assert_eq!(call(json!({ "intent": "stop_watching" })), Ok(Intent::StopWatching { friend: None }));
+    // Round 3: words the status text must contain, with a state or alone; neither is asked again.
+    assert_eq!(call(json!({ "intent": "watch_friend", "friend": "Kira", "status_contains": "  gaming " })), Ok(Intent::WatchFriend { friend: "Kira".into(), when: crate::watches::When::Any, every: false, contains: Some("gaming".into()) }));
+    assert_eq!(call(json!({ "intent": "watch_friend", "friend": "Kira", "when": "blue", "status_contains": "gaming" })), Ok(Intent::WatchFriend { friend: "Kira".into(), when: crate::watches::When::JoinMe, every: false, contains: Some("gaming".into()) }));
+    assert!(call(json!({ "intent": "watch_friend", "friend": "Kira" })).unwrap_err().contains("status_contains"));
+    assert!(call(json!({ "intent": "watch_friend", "friend": "Kira", "when": "any" })).is_err(), "nothing to wait for");
+    let watch = Intent::WatchFriend { friend: "Kira".into(), when: crate::watches::When::Online, every: false, contains: None };
+    assert_eq!(gate(&watch, &all(), true), Gate::Run, "after reading a friend's status: still at once");
+    assert_eq!(gate(&Intent::StopWatching { friend: None }, &all(), true), Gate::Run);
+    assert_eq!(gate(&Intent::SetStatus { status: StatusKind::JoinMe }, &all(), true), Gate::Confirm, "the rest of the gate as it was");
+    let mut no_account = all();
+    no_account.vrchat_account = false;
+    assert!(matches!(gate(&watch, &no_account, false), Gate::Refuse(_)), "alerts watch the signed-in account's list");
+    // where_am_i is never refused for VRChat being closed: it says the last session then.
+    let mut closed = all();
+    closed.vrchat = false;
+    assert_eq!(gate(&Intent::WhereAmI, &closed, false), Gate::Run);
+    assert_eq!(gate(&Intent::LastSession, &closed, false), Gate::Run);
 }

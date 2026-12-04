@@ -37,6 +37,8 @@ every crate built into the programs, and of the native libraries next to them, a
 | flate2 | MIT OR Apache-2.0 |
 | sha2 (RustCrypto) | MIT OR Apache-2.0 |
 | socket2 | MIT OR Apache-2.0 |
+| iroh, iroh-base, iroh-relay (client), iroh-dns, noq, n0-future, n0-watcher, netwatch, portmapper (n0; the link between a member's own devices, `orbiters-link`) | MIT OR Apache-2.0 |
+| ed25519-dalek, curve25519-dalek (dalek-cryptography), blake3, postcard | BSD-3-Clause, BSD-3-Clause, CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception, MIT OR Apache-2.0 |
 | if-addrs | MIT OR BSD-3-Clause |
 | rayon, fastrand (the reconstruction; rayon also the photo editor) | MIT OR Apache-2.0, Apache-2.0 OR MIT |
 | zune-jpeg, zune-core (N4N0's thumbnails) | MIT OR Apache-2.0 OR Zlib |
@@ -98,6 +100,7 @@ every crate built into the programs, and of the native libraries next to them, a
 | Component | License |
 |---|---|
 | Aero Shards, Grainient, Gradient Waves, Pattern Waves and Gradient ASCII (React Bits, David Haz), the website's profile backgrounds, ported to WGSL in `crates/orbiters-ui/src/background` as part of this application | MIT + Commons Clause, see `crates/orbiters-ui/assets/licenses/react-bits.txt`: not to be sold, sublicensed or redistributed as components, ported ones included |
+| Sound Lab's sound renderer and its Reveal, Rocker, Glide, Clasp, Wink and Notch recipes (React Bits, David Haz), ported to Rust in `crates/orbiters-sound` as this application's interface and notification sounds (computed at start, not shipped as files) | MIT + Commons Clause, see `crates/orbiters-sound/NOTICE.md`: not to be sold, sublicensed or redistributed as components or as sounds on their own, ported ones included |
 | Window Light | Orbiters' own |
 
 ## Fonts

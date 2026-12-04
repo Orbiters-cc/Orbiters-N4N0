@@ -9,8 +9,10 @@ takes it) over VRChat's worlds in general (see [Every VRChat world](#every-vrcha
 and shared badged 3D, as cards with each world's thumbnail, likes, labels and frame rate (or the people in it now),
 ordered as listed, most liked or smoothest first and kept to the labels picked (and to the 3D captures). Pressing a
 world without a capture opens its page (Invite me or Launch VRChat, Open on VRChat). Pressing a capture's card
-downloads that capture and shows it around you: its ground on your play space's floor, its start view where you stand, facing the way
-you face, appearing from there outward. Its page has what Orbiters knows of the world and its feedback, given there as
+downloads that capture and shows it **small before you** ("Small here", the default since batch 2026-11-30; until then
+"Around me" was): in the panel's hole while the panel shows, where it was left once it closes. **Around me** on its page
+shows it around you instead: its ground on your play space's floor, its start view where you stand, facing the way
+you face, appearing from there outward. What you pick holds while that capture shows; the next one opens small again. Its page has what Orbiters knows of the world and its feedback, given there as
 in the VRChat world and on the website (Like, labels, comments). The capture's controls are on a bar of their own under
 the menu or the panel, whatever page shows, while a capture shows or loads: the capture (its page a press away), See
 VRChat (the capture at 55 %, VRChat behind it), Recenter, how sharp it is (Light, Balanced, Sharp) and Hide. The
@@ -137,10 +139,52 @@ it loads, Close after an error). With no capture the pill shows as before. `--sc
 draws the bar alone (`bar-*.png`) and under the panel with a capture's page open and closed (`with-bar-detail.png`,
 `with-bar-browse.png`). Like the menu, the bar goes when the menu closes: the capture stays around you.
 
+## With no menu up: the pane beside a small view (batch 2026-12-01 B)
+
+Enzo: "When the 3D picture is in small mode with the menu overlay closed: for world 3D: show a pane next to it to join the
+world or open back the menu; for 3D picture: show a 'share to..' button. And for both, add a 'close' button to dismiss the
+3D capture without needing a menu overlay opened." A column of buttons (`overlay/worlds/small_pane.rs`, `{key}.small-pane`,
+15 cm wide, buttons 3.5 cm high) stands right of a small view that is out of the panel's hole while no menu is up, its top
+at the view's top, facing the eyes, carried with the view by the hand holding it. It took the place of the X over the view
+(request 32): Close is the same press, now in words.
+- A world's capture (Orbiters' listing): **Join** (N4N0's menu opens on that world's Join page and reads its instances; only
+  with the member's own VRChat session in Orbiters, as Join everywhere), **Open menu** (N4N0's menu on the world's page;
+  its Back comes back to the 3D worlds as they were), **Close**.
+- A 3D picture of this computer: **Share to …** (N4N0's menu opens on History, then that picture's friends to choose as soon
+  as History lists it, `Menu::share_folder`; nothing goes before the person's own Share), **Close**.
+- A friend's view: **Close** (it leaves their view, as the X did).
+
+No frame: pills on nothing, with a dark edge on their words. A press acts when let go on the same button, never with the
+hand holding the view. A laser on the pane takes that hand's trigger from VRChat while it stays there, by the panels' own
+rules (`orbit::block`: before any press, never in the middle of one; free at once off it with the trigger up, or when the
+pane goes), with the same watch should the loop hang with it taken; a laser anywhere else takes nothing. `small-pane-*.png`
+in `--only worlds-overlay`.
+
+## Join, and Invite me (batch 2026-12-01 B)
+
+Enzo: "In the 3D world menu, add 'join' / 'create instance' -> 'invite me' buttons". A world's page has **Join** (it was "Go
+there"); its page has two halves, **Join an instance** (the instances now) and **Create an instance** (where, then which
+kind). Each instance that can be joined and each kind has **Invite me**: an invite to oneself in VRChat to that instance, or
+to a new one of that kind made for the press (`Action::InviteMe`, `Action::NewInstanceInvite`, through the member's own
+VRChat session as the rest of the page: `DataRequest::InviteSelf`, `CreateInstance`). A press on the row itself still goes
+there directly, as before (L-go-direct). While it is sent the page's foot says so and the buttons wait; the card after
+says "Invite sent" and what to do in VRChat, or the page says why not (VRChat's own reason, put in words by `go_words`).
+
+## A 3D picture's buttons on its tile (batch 2026-12-01 B)
+
+Enzo: "In the 3D pictures menu, when hovering a 3D picture thumbnail, show buttons 'Around me', 'small view', 'Share to ..' and
+when it's showing, 'Hide' buttons. Also, when one is showing make it obvious which one it is by showing it selected." In a
+headset, the Pictures sheet's tile a laser is on gets those buttons over its picture, two a row above its words (one row of
+round ones on a low tile, named by the caption): Around me and Small view show it that way (the way first, then the capture,
+as the 3D worlds' page asks), Share to … opens N4N0's History on the sheet then its friends to choose, Hide on the one
+showing. The tile of the picture showing has a thick ring in the accent and, at its top right, "Showing small" or "Showing
+around you", from the 3D view's own status (`Status::current_local`). Not on a screen (a capture turns on the sheet there),
+nor on recordings with no 3D, VRChat's pictures or a tile of several captures. `orbit-pictures-tile-*.png` in `--only orbit`.
+
 ## Captures kept for showing again
 
 `overlay/worlds/cache.rs`. **In memory**, the ready captures (splats ordered for the reveal, sky map): about 60 bytes a
-splat, so 60 MB for a million; at most 1.25 GB (`ORBITERS_3D_WORLDS_MEMORY_MB` changes it), the least lately shown let
+splat, so 60 MB for a million; at most 384 MB (`ORBITERS_3D_WORLDS_MEMORY_MB` changes it), the least lately shown let
 go first, never the one on screen. Showing one of them again is at once: no download, no preparing, straight to the
 GPU. **On disk** (`%LOCALAPPDATA%\…\cache\3d-worlds`), the files as downloaded (the slot's PC tree or the API's
 `.splat`, the sky map) within 2 GB, the least lately used removed first, written only while the drive keeps 10 GB free
@@ -283,9 +327,56 @@ pictures and two wide views), all freed when it is hidden (the render thread and
 ## What it covers, and walking
 
 Overlays draw over the whole scene: while a capture shows, VRChat's world, the other players, your own avatar and
-hands are behind it (See VRChat shows them through at 45 %). The capture is fixed in the play space: you walk through it
-by walking in your room; VRChat's own locomotion (the stick) moves VRChat's world behind it, not the capture.
-Recenter puts its start view where you stand again.
+hands are behind it (See VRChat shows them through at 45 %). You walk through it by walking in your room, and since
+batch 2026-11-30 also as you move in VRChat: see [Staying in VRChat's world](#staying-in-vrchats-world). Recenter puts
+its start view where you stand again.
+
+## Staying in VRChat's world
+
+Enzo (batch 2026-11-30): a capture shown in VR should sit in VRChat's world space, so that it almost feels part of the
+map: when he walks, turns with the stick, jumps, is moved by the world or teleports, it stays where it is in the world
+instead of following or drifting with his play space. Before, only the turning stick turned a capture shown around
+the person (at the stick model's rate, `stereo::TurnStick`), and walking with the stick, jumps and the world's movers
+were not followed at all; a capture left small in the room followed nothing.
+
+**What moves it.** While a capture shows (around the person, or small and out of the panel's hole and of any hand) and
+Settings' "A 3D capture stays in VRChat's world" is on (`orbit.immersive_turn`, on by default), the overlay asks the
+service for what VRChat says over OSC (`ToService::WorldMotion`; the avatar's `VelocityX`/`Y`/`Z`, `Grounded`,
+`Seated`, `InStation`, its eye height, its camera's `/usercamera/Pose`, `Mode` and `Flying`) and each turn works out how
+VRChat's world moved through the play space (`overlay/world_motion.rs`, `orbiters_translate::motion::Locomotion`, the
+estimate live translation already used, tuned in batch 2026-11-30 on two recorded sandbox runs): the walking stick's
+direction about the head's heading (VRChat walks exactly where the head faces), at VRChat's speed for the push from
+the push to the release (`motion::stick_velocity`: run 4, strafe 2 m/s, a part push in proportion past a 0.25 dead
+zone, times the world's own speed learnt from VRChat's steady `Velocity`; a wall when that falls), divided by the
+world's scale (the avatar's eye height against the person's Player Height); VRChat's vertical speed (no creep while
+standing on the ground); the turning stick at 3.5 rad/s once pushed past 0.7 (half a push turned nothing), or in steps
+as VRChat's comfort setting says; and
+**VRChat's camera while it is out**: left alone, its panel stays where it is in the room, so its pose in the world moves
+exactly as the play space does. Between two of its poses that replaces what the sticks made of the moment: every turn,
+and once its heading in the room is learnt from the first 15 cm walked, every move without a turn, a world's movers and
+teleports included. Held in a hand (a grip down), flying or closed, it says nothing. The 3D view moves the capture by
+what the world moved (`View::world_moved`, `stereo::carried`, `Small::carry`).
+
+**Turns at the headset's rate.** A turn about the eye changes nothing a face's picture shows (each is a projection from
+the eye), so the cube's quads are turned by what the world turned since the pictures showing were planned
+(`View::keep_turned`): SteamVR shows a stick turn at once, where new pictures come with the next batch only. The whole
+cube turns as one, so no seam opens. A walk is left to the batches (its parallax differs with each thing's distance); a
+step or a jump redraws every face.
+
+**What VRChat's own camera taught** (2026-11-30, the sandbox's emulated player, the Orbiters test account): VRChat's
+locomotion is instant (full speed within a frame of the push, still within a frame of the release) while its
+`VelocityX`/`Z` parameters ramp over 0.4 s each way (integrating them, as live translation did, overshot every walk
+and kept walking after each stop); it sends no speed at all for walking in the room (so the world's scale cannot be
+learnt from it); a whole push of the turning stick turned 200 degrees a second (the stick model had 100), half a push
+nothing; a diagonal push walks at 27 degrees, not 45 (sideways is half as fast).
+
+**Measuring it.** `tools/vr-sandbox/world_motion_run.py` drives the sandbox's emulated player through a seeded run
+(still, walking in the room, stick walks full and half, back, a square, strafes, a diagonal, the head turned while
+walking, smooth turns, jumps, still again) while a development build records every turn and every OSC value
+(`world-motion.jsonl`); `orbiters_translate::replay` replays a recording into an estimate and measures it against
+VRChat's own camera (`truth`: its three unknown constants fitted on the run's own parts by VRChat's rules, never on the
+estimate). The error is where the estimate has the world at the head against where it is, in room metres, and the yaw
+between them. Results: stream M's report (`night-1119/batch-1130/M.md`).
 
 ## Next, if it is kept
 

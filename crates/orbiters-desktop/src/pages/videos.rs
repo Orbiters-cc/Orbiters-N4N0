@@ -182,7 +182,7 @@ impl Thumbs {
                     .and_then(|jpeg| orbiters_n4n0_core::picture::rgb_jpeg(&jpeg).ok())
                     .map(|rgb| ColorImage::from_rgb([rgb.width, rgb.height], &rgb.pixels));
                 let _ = tx.send((id, image));
-                ctx.request_repaint();
+                orbiters_ui::anim::wake(&ctx);
             });
         }
     }
@@ -317,7 +317,7 @@ impl State {
             let (bookmarks, loaded) = Bookmarks::read(&video_history::bookmarks_file());
             match loaded {
                 Loaded::Whole => {}
-                Loaded::Partial(aside) => eprintln!("video bookmarks: some could not be read, the file kept as {aside:?}"),
+                Loaded::Partial(aside) => log_warn!("video bookmarks: some could not be read, the file kept as {aside:?}", aside = aside),
                 Loaded::Unreadable(e) => self.unreadable = Some(e),
             }
             self.bookmarks = Some(bookmarks);
@@ -456,6 +456,11 @@ fn by_day(rows: Vec<Row>, now: u64) -> Vec<(String, Vec<Row>)> {
         }
     }
     groups.into_iter().map(|(_, name, rows)| (name, rows)).collect()
+}
+
+/// What the page shows on its first frame, read before it (`App::prepare`).
+pub fn prepare(ui: &Ui, cx: &Cx, state: &mut State) {
+    state.refresh(ui.ctx(), cx.visit);
 }
 
 pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
@@ -1219,7 +1224,6 @@ mod tests {
         fn maps(&self) -> Option<crate::state::MapsMine> {
             None
         }
-        fn calibrated(&self, _calibration: orbiters_contracts::performance::calibration::Calibration) {}
         fn frames(&self, _chunk: crate::state::FrameChunk) {}
         fn headset(&self, _in_use: bool) {}
         fn walk_boost(&self, _strength: f32) {}

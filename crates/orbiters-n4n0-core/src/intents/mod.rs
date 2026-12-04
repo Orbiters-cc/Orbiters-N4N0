@@ -559,6 +559,42 @@ impl About {
     }
 }
 
+/// What is asked of the owner's history ([`Intent::MyHistory`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryAsk {
+    /// The worlds by time spent (then visits), with VRChat's and the local favourites: "my favourite world".
+    TopWorlds,
+    /// When the owner was last in the world named.
+    LastVisit,
+    /// Who the owner spends the most time with.
+    TopPeople,
+    /// How long the owner played.
+    PlayTime,
+    /// What played in the worlds while the person named was there.
+    WatchedWith,
+    /// The avatars worn most.
+    TopAvatars,
+    /// The favourites lists alone.
+    Favorites,
+}
+
+impl HistoryAsk {
+    pub const ALL: [HistoryAsk; 7] =
+        [HistoryAsk::TopWorlds, HistoryAsk::LastVisit, HistoryAsk::TopPeople, HistoryAsk::PlayTime, HistoryAsk::WatchedWith, HistoryAsk::TopAvatars, HistoryAsk::Favorites];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            HistoryAsk::TopWorlds => "top_worlds",
+            HistoryAsk::LastVisit => "last_visit",
+            HistoryAsk::TopPeople => "top_people",
+            HistoryAsk::PlayTime => "play_time",
+            HistoryAsk::WatchedWith => "watched_with",
+            HistoryAsk::TopAvatars => "top_avatars",
+            HistoryAsk::Favorites => "favorites",
+        }
+    }
+}
+
 /// One thing the assistant asks Orbiters - N4N0 to do or tell. Indexes (`index`) count from 1 in the last list of
 /// their kind a tool answered with (the model reads them there: "the second one" is 2).
 #[derive(Clone, Debug, PartialEq)]
@@ -574,6 +610,8 @@ pub enum Intent {
     CameraQr { on: bool },
     Captures,
     ShareCapture { which: Which, public: bool, friends: Vec<String> },
+    /// The owner's VRChat pictures (2D) on this computer, as Photos & captures lists them.
+    Photos,
     // Videos.
     YoutubeSearch { query: String },
     YoutubeWatch { index: usize },
@@ -586,6 +624,9 @@ pub enum Intent {
     // Worlds.
     WhereAmI,
     WorldSearch { query: String },
+    /// Worlds like the `index`-th of the last search, or (`None`) the world the person is in, leaning toward `themes`
+    /// ("cozy, rain"); themes alone without a world (VRC Search's VibeDive through Orbiters, batch 1202 round 2). Read only.
+    WorldsLike { index: Option<usize>, themes: String },
     /// A world's page: the `index`-th of the last search, or (`None`) the world the person is in.
     WorldPage { index: Option<usize> },
     WorldLike { on: bool },
@@ -607,8 +648,22 @@ pub enum Intent {
     /// Home's Play: VRChat started (or, running, sent) in VR or desktop mode, at its home or at the `index`-th place of
     /// the last list of places.
     Play { vr: bool, index: Option<usize> },
+    /// The latest VRChat run, start to close (the one under way while VRChat runs): its instances in order (batch 1130 K:
+    /// "in which world was I this session?", asked with VRChat closed).
+    LastSession,
+    /// The owner's own VRChat history on this computer (batch 1201 A3): this app's records, VRCX's and VRCNext's logs, VRChat's
+    /// favourites. `days`: the period (none: the tool's own); `subject`: a world or a person, as said.
+    MyHistory { ask: HistoryAsk, days: Option<u32>, subject: Option<String> },
     // Friends.
     FriendsOnline,
+    /// One friend by name among all of them, online or not (batch 1130 K: a friend who was online "isn't on your list").
+    FindFriend { friend: String },
+    /// A friend alert: told when `when` comes true for `friend`, once or `every` time.
+    WatchFriend { friend: String, when: crate::watches::When, every: bool, contains: Option<String> },
+    /// The friend alerts kept.
+    Watches,
+    /// The alerts about `friend` removed, or (`None`) all of them.
+    StopWatching { friend: Option<String> },
     /// `None`: whoever booped last.
     Boop { friend: Option<String> },
     RequestInvite { friend: String },
@@ -620,6 +675,8 @@ pub enum Intent {
     SetStatusText { text: String },
     SetBio { text: String },
     MyStatus,
+    /// The owner's avatars as the app knows them: uploaded from this computer's Unity projects, and VRChat's favourites.
+    MyAvatars,
     // Calls.
     Call { friend: String },
     AnswerCall,
@@ -640,6 +697,8 @@ pub enum Intent {
     Suggest { text: String },
     // Pages and settings.
     OpenPage { page: Page },
+    /// The Unity projects the Unity projects tab lists.
+    UnityProjects,
     Setting { key: SettingKey, value: String },
     Restricted { what: Restricted },
     // What is.
@@ -679,6 +738,7 @@ pub const CATALOGUE: &[Spec] = &[
     spec("camera_qr", G::Pictures, R::Act, &[N::Computer, N::Vrchat], false, true),
     spec("captures", G::Pictures, R::Act, &[N::Computer], true, false),
     spec("share_capture", G::Pictures, R::Confirm, &[N::Computer, N::SignedIn], false, true),
+    spec("photos", G::Pictures, R::Act, &[N::Computer], true, false),
     spec("youtube_search", G::Videos, R::Act, &[], true, false),
     spec("youtube_watch", G::Videos, R::Act, &[], false, true),
     spec("youtube_copy", G::Videos, R::Act, &[], false, true),
@@ -687,8 +747,10 @@ pub const CATALOGUE: &[Spec] = &[
     spec("history_copy", G::Videos, R::Act, &[N::Computer], false, true),
     spec("history_drop", G::Videos, R::Confirm, &[N::Computer, N::Vrchat, N::CanDrop], false, true),
     spec("take_back_card", G::Videos, R::Ask, &[N::Vrchat], false, true),
-    spec("where_am_i", G::Worlds, R::Act, &[N::Vrchat], true, false),
+    // With VRChat closed it says the last session (batch 1130 K): nothing it needs is missing then.
+    spec("where_am_i", G::Worlds, R::Act, &[], true, false),
     spec("world_search", G::Worlds, R::Act, &[N::Computer], true, false),
+    spec("worlds_like", G::Worlds, R::Act, &[N::SignedIn], true, false),
     spec("world_page", G::Worlds, R::Act, &[N::Computer], false, false),
     spec("world_like", G::Worlds, R::Confirm, &[N::Computer, N::SignedIn, N::Vrchat], false, true),
     spec("world_comment", G::Worlds, R::Confirm, &[N::Computer, N::SignedIn, N::Vrchat], false, true),
@@ -701,7 +763,13 @@ pub const CATALOGUE: &[Spec] = &[
     spec("go_to_instance", G::Instances, R::Confirm, &[N::Computer], false, true),
     spec("places", G::Instances, R::Act, &[N::Computer], true, false),
     spec("play", G::Instances, R::Confirm, &[N::Computer], false, true),
+    spec("last_session", G::Instances, R::Act, &[N::Computer], true, false),
+    spec("my_history", G::Instances, R::Act, &[N::Computer], true, false),
     spec("friends_online", G::Friends, R::Act, &[N::Computer], true, false),
+    spec("find_friend", G::Friends, R::Act, &[N::Computer], true, false),
+    spec("watch_friend", G::Friends, R::Act, &[N::Computer, N::VrchatAccount], false, true),
+    spec("watches", G::Friends, R::Act, &[N::Computer], true, false),
+    spec("stop_watching", G::Friends, R::Act, &[N::Computer], false, true),
     spec("boop", G::Friends, R::Confirm, &[N::Computer, N::VrchatAccount], false, true),
     spec("request_invite", G::Friends, R::Confirm, &[N::Computer, N::VrchatAccount], false, true),
     spec("friend_profile", G::Friends, R::Act, &[N::Computer], false, false),
@@ -711,6 +779,7 @@ pub const CATALOGUE: &[Spec] = &[
     spec("set_status_text", G::Profile, R::Confirm, &[N::Computer, N::VrchatAccount], false, true),
     spec("set_bio", G::Profile, R::Confirm, &[N::Computer, N::VrchatAccount], false, true),
     spec("my_status", G::Profile, R::Act, &[N::Computer], true, false),
+    spec("my_avatars", G::Profile, R::Act, &[N::Computer], true, false),
     spec("call", G::Calls, R::Confirm, &[N::Computer, N::Calls], false, true),
     spec("answer_call", G::Calls, R::Confirm, &[N::Computer, N::Calls], false, true),
     spec("end_call", G::Calls, R::Confirm, &[N::Computer, N::Calls], false, true),
@@ -726,6 +795,7 @@ pub const CATALOGUE: &[Spec] = &[
     spec("assistant_off", G::Companion, R::Act, &[], false, true),
     spec("suggest", G::Companion, R::Confirm, &[N::SignedIn], false, true),
     spec("open_page", G::Pages, R::Act, &[N::Computer], false, false),
+    spec("unity_projects", G::Pages, R::Act, &[N::Computer], true, false),
     spec("setting", G::Pages, R::Act, &[N::Computer], false, true),
     spec("restricted", G::Pages, R::PageOnly, &[], false, false),
     spec("state", G::State, R::Act, &[], true, false),
@@ -758,6 +828,7 @@ impl Intent {
             Intent::CameraQr { .. } => "camera_qr",
             Intent::Captures => "captures",
             Intent::ShareCapture { .. } => "share_capture",
+            Intent::Photos => "photos",
             Intent::YoutubeSearch { .. } => "youtube_search",
             Intent::YoutubeWatch { .. } => "youtube_watch",
             Intent::YoutubeCopy { .. } => "youtube_copy",
@@ -768,6 +839,7 @@ impl Intent {
             Intent::TakeBackCard => "take_back_card",
             Intent::WhereAmI => "where_am_i",
             Intent::WorldSearch { .. } => "world_search",
+            Intent::WorldsLike { .. } => "worlds_like",
             Intent::WorldPage { .. } => "world_page",
             Intent::WorldLike { .. } => "world_like",
             Intent::WorldComment { .. } => "world_comment",
@@ -777,10 +849,16 @@ impl Intent {
             Intent::CopyWorldName { .. } => "copy_world_name",
             Intent::Places => "places",
             Intent::Play { .. } => "play",
+            Intent::LastSession => "last_session",
+            Intent::MyHistory { .. } => "my_history",
             Intent::Instances => "instances",
             Intent::InviteMe { .. } => "invite_me",
             Intent::GoToInstance { .. } => "go_to_instance",
             Intent::FriendsOnline => "friends_online",
+            Intent::FindFriend { .. } => "find_friend",
+            Intent::WatchFriend { .. } => "watch_friend",
+            Intent::Watches => "watches",
+            Intent::StopWatching { .. } => "stop_watching",
             Intent::Boop { .. } => "boop",
             Intent::RequestInvite { .. } => "request_invite",
             Intent::FriendProfile { .. } => "friend_profile",
@@ -790,6 +868,7 @@ impl Intent {
             Intent::SetStatusText { .. } => "set_status_text",
             Intent::SetBio { .. } => "set_bio",
             Intent::MyStatus => "my_status",
+            Intent::MyAvatars => "my_avatars",
             Intent::Call { .. } => "call",
             Intent::AnswerCall => "answer_call",
             Intent::EndCall => "end_call",
@@ -805,6 +884,7 @@ impl Intent {
             Intent::AssistantOff => "assistant_off",
             Intent::Suggest { .. } => "suggest",
             Intent::OpenPage { .. } => "open_page",
+            Intent::UnityProjects => "unity_projects",
             Intent::Setting { .. } => "setting",
             Intent::Restricted { .. } => "restricted",
             Intent::State { .. } => "state",
@@ -827,6 +907,52 @@ impl Intent {
     /// It opens the Ask page, which listens by itself as it opens (verify5-r21 m2).
     pub fn listens(&self) -> bool {
         matches!(self, Intent::OpenPage { page: Page::Ask })
+    }
+
+    /// Only what the app tells the owner later changes (a friend alert kept or taken away): other people's text read in the
+    /// same turn can at most make the app tell the owner something, so it needs no yes after such a read.
+    pub fn tells_later(&self) -> bool {
+        matches!(self, Intent::WatchFriend { .. } | Intent::StopWatching { .. })
+    }
+
+    /// What it reads or names is the owner's alone (batch 1201 A2, blocker A01): their friends and where they are, invites,
+    /// boops, calls' contacts, the places and instances they were in, their pictures, captures, avatars, projects and video
+    /// history. An answer that used one never goes on a surface other people see (the avatar's panel, its screen): those
+    /// show a neutral line, and the owner reads the answer in Orbiters - N4N0. Public things (a world search, YouTube, the
+    /// app's own switches) are not.
+    pub fn private_list(&self) -> bool {
+        matches!(
+            self,
+            Intent::Captures
+                | Intent::ShareCapture { .. }
+                | Intent::Photos
+                | Intent::VideoHistory
+                | Intent::HistoryCopy { .. }
+                | Intent::HistoryDrop { .. }
+                | Intent::WhereAmI
+                | Intent::Places
+                | Intent::LastSession
+                | Intent::MyHistory { .. }
+                | Intent::Instances
+                | Intent::InviteMe { .. }
+                | Intent::GoToInstance { .. }
+                | Intent::FriendsOnline
+                | Intent::FindFriend { .. }
+                | Intent::WatchFriend { .. }
+                | Intent::Watches
+                | Intent::StopWatching { .. }
+                | Intent::Boop { .. }
+                | Intent::RequestInvite { .. }
+                | Intent::FriendProfile { .. }
+                | Intent::Invites
+                | Intent::AcceptInvite { .. }
+                | Intent::MyAvatars
+                | Intent::Call { .. }
+                | Intent::AnswerCall
+                | Intent::EndCall
+                | Intent::MuteCall { .. }
+                | Intent::UnityProjects
+        )
     }
 
     /// It replaces what the clipboard holds.
@@ -867,6 +993,7 @@ impl Intent {
                     (false, true) => tr!("Share the next 3D capture with {names}", names = names(friends)),
                 }
             }
+            Intent::Photos => tr("Read your pictures").into(),
             Intent::YoutubeSearch { query } => tr!("Search YouTube for {query}", query = q(query)),
             Intent::YoutubeWatch { index } => tr!("Open video {n} on the computer", n = n(index)),
             Intent::YoutubeCopy { index } => tr!("Copy the link of video {n}", n = n(index)),
@@ -877,6 +1004,9 @@ impl Intent {
             Intent::TakeBackCard => tr("Take the link card back").into(),
             Intent::WhereAmI => tr("Say where you are").into(),
             Intent::WorldSearch { query } => tr!("Search worlds for {query}", query = q(query)),
+            Intent::WorldsLike { index: Some(i), .. } => tr!("Find worlds like world {n}", n = n(i)),
+            Intent::WorldsLike { index: None, themes } if !themes.trim().is_empty() => tr!("Find worlds of {themes}", themes = q(themes)),
+            Intent::WorldsLike { index: None, .. } => tr("Find worlds like this one").into(),
             Intent::WorldPage { index: Some(i) } => tr!("Open the page of world {n}", n = n(i)),
             Intent::WorldPage { index: None } => tr("Open this world's page").into(),
             Intent::WorldLike { on: true } => tr("Like this world").into(),
@@ -894,9 +1024,17 @@ impl Intent {
             Intent::Play { vr: true, index: Some(i) } => tr!("Start VRChat in VR at place {n}", n = n(i)),
             Intent::Play { vr: false, index: Some(i) } => tr!("Start VRChat in desktop mode at place {n}", n = n(i)),
             Intent::Instances => tr("Read your previous instances").into(),
+            Intent::LastSession => tr("Read your last VRChat session").into(),
+            Intent::MyHistory { .. } => tr("Read your VRChat history").into(),
             Intent::InviteMe { index } => tr!("Invite you to previous instance {n}", n = n(index)),
             Intent::GoToInstance { index } => tr!("Go to previous instance {n}", n = n(index)),
             Intent::FriendsOnline => tr("Read who is online").into(),
+            Intent::FindFriend { friend } => tr!("Look for {name} among your friends", name = q(friend)),
+            Intent::WatchFriend { friend, when, every: false, contains } => tr!("Tell you when {what}", what = crate::watches::says(*when, contains.as_deref(), &q(friend))),
+            Intent::WatchFriend { friend, when, every: true, contains } => tr!("Tell you every time {what}", what = crate::watches::says(*when, contains.as_deref(), &q(friend))),
+            Intent::Watches => tr("Read your friend alerts").into(),
+            Intent::StopWatching { friend: Some(f) } => tr!("Stop the alerts about {name}", name = q(f)),
+            Intent::StopWatching { friend: None } => tr("Stop every friend alert").into(),
             Intent::Boop { friend: Some(f) } => tr!("Boop {name}", name = q(f)),
             Intent::Boop { friend: None } => tr("Boop back whoever booped you last").into(),
             Intent::RequestInvite { friend } => tr!("Ask {name} for an invite", name = q(friend)),
@@ -907,6 +1045,7 @@ impl Intent {
             Intent::SetStatusText { text } => tr!("Set your VRChat status text to {text}", text = q(text)),
             Intent::SetBio { text } => tr!("Set your VRChat bio to {text}", text = q(text)),
             Intent::MyStatus => tr("Read your VRChat status").into(),
+            Intent::MyAvatars => tr("Read your avatars").into(),
             Intent::Call { friend } => tr!("Call {name}", name = q(friend)),
             Intent::AnswerCall => tr("Answer the call").into(),
             Intent::EndCall => tr("Hang up").into(),
@@ -929,6 +1068,7 @@ impl Intent {
             Intent::AssistantOff => tr("Assistant off").into(),
             Intent::Suggest { text } => tr!("Send Orbiters this suggestion: {text}", text = q(text)),
             Intent::OpenPage { page } => tr!("Open {page}", page = page.title()),
+            Intent::UnityProjects => tr("Read your Unity projects").into(),
             Intent::Setting { key, value } => tr!("{setting}: {value}", setting = key.says(), value = setting_value(*key, value)),
             Intent::Restricted { what } => tr!("{what} is not done by voice: it is on {page}", what = what.says(), page = what.page().title()),
             Intent::State { .. } => tr("Tell how things are").into(),
@@ -1076,6 +1216,7 @@ fn parse_in(group: Group, input: &Value) -> Result<Intent, String> {
         "stop_recording" => Intent::StopRecording,
         "camera_qr" => Intent::CameraQr { on: on(Some(true))? },
         "captures" => Intent::Captures,
+        "photos" => Intent::Photos,
         "share_capture" => {
             let which = match text(input, "which").as_deref() {
                 None | Some("latest") => Which::Latest,
@@ -1103,6 +1244,10 @@ fn parse_in(group: Group, input: &Value) -> Result<Intent, String> {
         "take_back_card" => Intent::TakeBackCard,
         "where_am_i" => Intent::WhereAmI,
         "world_search" => Intent::WorldSearch { query: said(input, "query", 100)? },
+        "worlds_like" => Intent::WorldsLike {
+            index: if input.get("index").is_some() { Some(index(input, "index")?) } else { None },
+            themes: crate::context::exact(&text(input, "themes").unwrap_or_default(), 100),
+        },
         "world_page" => Intent::WorldPage { index: if input.get("index").is_some() { Some(index(input, "index")?) } else { None } },
         "world_like" => Intent::WorldLike { on: on(Some(true))? },
         "world_comment" => Intent::WorldComment { text: said(input, "text", 500)? },
@@ -1120,9 +1265,37 @@ fn parse_in(group: Group, input: &Value) -> Result<Intent, String> {
             index: if input.get("index").is_some() { Some(index(input, "index")?) } else { None },
         },
         "instances" => Intent::Instances,
+        "last_session" => Intent::LastSession,
+        "my_history" => Intent::MyHistory {
+            ask: match text(input, "ask").as_deref().and_then(|a| HistoryAsk::ALL.into_iter().find(|h| h.key() == a)) {
+                Some(ask) => ask,
+                None => return Err("my_history needs \"ask\": top_worlds, last_visit, top_people, play_time, watched_with, top_avatars or favorites.".into()), // i18n: not shown
+            },
+            days: input.get("days").and_then(Value::as_u64).map(|d| d.clamp(1, 3650) as u32),
+            subject: text(input, "subject").map(|t| crate::context::exact(&t, 100)).filter(|t| !t.is_empty()),
+        },
         "invite_me" => Intent::InviteMe { index: index(input, "index")? },
         "go_to_instance" => Intent::GoToInstance { index: index(input, "index")? },
         "friends_online" => Intent::FriendsOnline,
+        "find_friend" => Intent::FindFriend { friend: said(input, "friend", 64)? },
+        "watch_friend" => {
+            // Round 3: a state, and/or words the friend's status text must contain; one of them at least.
+            let contains = text(input, "status_contains").and_then(|t| crate::watches::cleaned_contains(&t));
+            let when = match text(input, "when").map(|w| crate::watches::When::of_key(&w)) {
+                Some(Some(when)) => when,
+                None if contains.is_some() => crate::watches::When::Any,
+                _ => {
+                    let keys: Vec<&str> = crate::watches::When::ALL.iter().map(|w| w.key()).collect();
+                    return Err(format!("watch_friend needs \"when\": one of {}, or \"status_contains\".", keys.join(", "))); // i18n: not shown
+                }
+            };
+            if when == crate::watches::When::Any && contains.is_none() {
+                return Err("watch_friend needs \"when\" or \"status_contains\".".into()); // i18n: not shown
+            }
+            Intent::WatchFriend { friend: said(input, "friend", 64)?, when, every: flag(input, "every").unwrap_or(false), contains }
+        }
+        "watches" => Intent::Watches,
+        "stop_watching" => Intent::StopWatching { friend: text(input, "friend").map(|f| crate::context::exact(&f, 64)).filter(|f| !f.is_empty()) },
         "boop" => Intent::Boop { friend: text(input, "friend").map(|f| crate::context::exact(&f, 64)).filter(|f| !f.is_empty()) },
         "request_invite" => Intent::RequestInvite { friend: said(input, "friend", 64)? },
         "friend_profile" => Intent::FriendProfile { friend: said(input, "friend", 64)? },
@@ -1140,6 +1313,7 @@ fn parse_in(group: Group, input: &Value) -> Result<Intent, String> {
         "set_status_text" => Intent::SetStatusText { text: said(input, "text", 32)? },
         "set_bio" => Intent::SetBio { text: said(input, "text", 512)? },
         "my_status" => Intent::MyStatus,
+        "my_avatars" => Intent::MyAvatars,
         "call" => Intent::Call { friend: said(input, "friend", 64)? },
         "answer_call" => Intent::AnswerCall,
         "end_call" => Intent::EndCall,
@@ -1169,6 +1343,7 @@ fn parse_in(group: Group, input: &Value) -> Result<Intent, String> {
             let key = text(input, "page").ok_or_else(|| needs("page"))?;
             Intent::OpenPage { page: Page::of_key(&key).ok_or_else(|| format!("open_page has no page \"{key}\"."))? } // i18n: not shown
         }
+        "unity_projects" => Intent::UnityProjects,
         "setting" => {
             let key = match text(input, "setting").as_deref() {
                 Some("menu_theme") => SettingKey::MenuTheme,
@@ -1243,7 +1418,7 @@ pub fn gate(intent: &Intent, facts: &Facts, tainted: bool) -> Gate {
         // The text it replaces could not be put back.
         Risk::Act if intent.copies() && !facts.clipboard => Gate::Confirm,
         // A change after reading others' text is the person's to say yes to.
-        Risk::Act if tainted && (spec.changes || intent.listens()) => Gate::Confirm,
+        Risk::Act if tainted && (spec.changes || intent.listens()) && !intent.tells_later() => Gate::Confirm,
         Risk::Act => Gate::Run,
     }
 }

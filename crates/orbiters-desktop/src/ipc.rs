@@ -9,9 +9,9 @@
 //! the state the service published, whole. An unreadable line ends the link immediately, just as service EOF does.
 //! A newly made link starts with the whole state. Service and clients are one program: there is no other version to support.
 
+use orbiters_core::locks::*;
 use crate::controller::Notice;
 use crate::state::{MapsMine, Snapshot};
-use orbiters_contracts::performance::calibration::Calibration;
 use orbiters_core::settings::Settings;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -20,6 +20,42 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// Public Avatars: a press of the gallery (`controller::public_avatars::Command`, batch 1201 E).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PublicAvatarsCommand {
+    /// Equip pressed on this avatar (its name, for what the page says).
+    Equip { id: String, name: String },
+}
+
+/// VRChat's caches: what a surface asks (`controller::vrchat_cache::Ask`, batch 1201 C).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VrchatCacheAsk {
+    Measure,
+    /// Clean what the measure `plan` found (its sizes were shown).
+    Clean { plan: u64 },
+}
+
+/// Social: a press of the Social tab or of its window in the overlay (`controller::social::Command`, batch 1201 D).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SocialCommand {
+    /// The instances history of a person (a friend, someone in the room).
+    History { person: String },
+    /// The history put away.
+    CloseHistory,
+    /// Whether reporting messages is open to this member (asked at most every ten minutes), for the Orbiters identity's
+    /// `epoch` the surface showed.
+    ReportsOpen {
+        #[serde(default)]
+        epoch: u64,
+    },
+    /// A report the person confirmed (batch 1201 D round 3): sent to Orbiters' moderation pipeline as the member of `epoch`.
+    Report {
+        report: crate::parts::social::MessageReport,
+        #[serde(default)]
+        epoch: u64,
+    },
+}
 
 /// Which kind of process is talking.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +72,8 @@ pub enum Role {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ToClient {
     SmoothingAck { id: u64, revision: u64 },
+    /// The service handled or refused this link's optimistic edit.
+    EditSettled { id: u64 },
     Snapshot {
         snapshot: Box<Snapshot>,
     },
@@ -80,8 +118,9 @@ pub enum ToClient {
         id: String,
         result: crate::controller::translate::Answer,
     },
-    /// What VRChat said over OSC of how the player moves (`VelocityX`/`Y`/`Z`, `/avatar/eyeheight`), while live
-    /// translation is on: the overlay keeps translations on the world as the person walks with the stick.
+    /// What VRChat said over OSC of how the player moves (`VelocityX`/`Y`/`Z`, `Grounded`, `/avatar/eyeheight`, its
+    /// camera's pose), while live translation is on or a 3D capture follows the world: the overlay keeps them on the world
+    /// as the person walks with the stick.
     Locomotion {
         values: Vec<(String, f32)>,
     },
@@ -137,6 +176,15 @@ pub enum ToService {
         epoch: u64,
     },
     SwitchDemoAvatar,
+    /// An avatar worn from a card of N4N0's answers, for the VRChat account it was pressed for.
+    WearAvatar {
+        account: String,
+        avatar: String,
+    },
+    /// Previous instances shows: the VRChat account's world favourites are read (at most once a minute).
+    WorldFavoritesRead,
+    /// A world's star pressed: put in the favourite group `group` (none: the first with room), or taken out.
+    WorldFavorite { world: String, group: Option<String>, on: bool },
     StopCapture,
     /// The Orbiters window to the front.
     ShowWindow,
@@ -159,6 +207,11 @@ pub enum ToService {
     /// The beta's usage statistics this client noted since it last sent them (`usage`).
     Usage {
         steps: Vec<crate::usage::Step>,
+    },
+    /// The overlay shows a 3D capture that stays in VRChat's world, or no longer does: VRChat's speeds and camera pose
+    /// come to it as [`ToClient::Locomotion`] meanwhile.
+    WorldMotion {
+        on: bool,
     },
     /// What live translation in VR is doing (the overlay says).
     TranslateStatus {
@@ -190,6 +243,7 @@ pub enum ToService {
     PatchSettings {
         patch: serde_json::Value,
     },
+    EditSettings { id: u64, patch: serde_json::Value },
     ImportRaw {
         dir: PathBuf,
     },
@@ -198,6 +252,7 @@ pub enum ToService {
     },
     /// Frees space for good: the capture files of `trim` (their 3D views stay), and the whole of `delete`.
     CleanUp {
+        edit: u64,
         trim: Vec<PathBuf>,
         delete: Vec<PathBuf>,
     },
@@ -215,11 +270,12 @@ pub enum ToService {
     },
     WorkerLog,
     /// Signs in to Orbiters through the browser (Connect on the page it opens).
-    SignIn,
+    SignIn { edit: u64 },
     ReopenSignIn,
     CancelSignIn,
     SignOut,
     VrchatLogin {
+        edit: u64,
         command: crate::controller::vrchat_login::Command,
     },
     /// What Home's launcher asks (friends, invites, boops, Play).
@@ -278,10 +334,6 @@ pub enum ToService {
     PrepareShare {
         session: PathBuf,
     },
-    /// A T-pose calibration taken in the overlay (`time_ns` is a shared-clock reading).
-    Calibrated {
-        calibration: Box<Calibration>,
-    },
     /// N4N0: a question, the Talk button, the panel, saved videos.
     N4n0 {
         command: N4n0Command,
@@ -289,6 +341,56 @@ pub enum ToService {
     /// The avatar gun: a press on the hit player's card.
     AvatarGun {
         command: crate::controller::avatar_gun::Command,
+    },
+    /// Public Avatars: Equip pressed.
+    PublicAvatars {
+        command: PublicAvatarsCommand,
+    },
+    /// Friend alerts: a Stop on the N4N0 page's list, the band's cross, the band held back.
+    FriendWatch {
+        command: crate::controller::friend_watch::Command,
+    },
+    /// VRChat's status unfolded (the window's side, the overlay's sheet), or its Retry (`force`): read again unless fresh.
+    VrchatStatus {
+        force: bool,
+    },
+    /// A footprint panel shows (window or overlay): the GPU is measured while these keep coming (every two seconds).
+    WatchFootprint,
+    /// The Translation page shows (window or overlay): the processes are measured every second while these keep coming,
+    /// for its model's memory line (batch 1203).
+    WatchTranslation,
+    /// VRChat's caches: measured, or cleaned while VRChat is closed (batch 1201 C).
+    VrchatCache {
+        ask: VrchatCacheAsk,
+    },
+    /// Quick clean (batch 1201 C round 4).
+    QuickClean {
+        ask: crate::parts::quick_clean::Ask,
+    },
+    /// A press about linking VRChat accounts (b1203: Home, its popup, Settings).
+    VrchatLink {
+        ask: crate::parts::vrchat_link::Ask,
+    },
+    /// VRChat's pictures moved (batch 1201 C round 4).
+    MovePictures {
+        destination: PathBuf,
+    },
+    /// All tools' Quit everything, confirmed: VRChat, then SteamVR (batch 1201 C).
+    QuitEverything,
+    /// Cancels the quit under way while it can be.
+    CancelQuit,
+    /// Social: an instances history asked for, or put away.
+    Social {
+        command: SocialCommand,
+    },
+    /// The conversation shown in front of the person (said every two seconds while it is): its notifications make no sound
+    /// (batch 1201 C round 8).
+    SocialLooking {
+        person: Option<String>,
+    },
+    /// My devices: a press (the code, joining, adding, removing, leaving, answering a start over), on the view of its generation.
+    Devices {
+        command: crate::devices::Command,
     },
     /// Explorer points: a press on the world notice or the camera's share buttons.
     Explorer {
@@ -343,6 +445,10 @@ pub enum ToService {
         action: UpdateAction,
     },
     Quit,
+    /// "Restart N4N0": the whole app quits and starts again, the window on `page` (`App::go_named`'s name).
+    Restart {
+        page: Option<String>,
+    },
 }
 
 /// What the window asks of updates.
@@ -355,6 +461,9 @@ pub enum UpdateAction {
     Restart { now: bool },
     /// No restart once the running work ends after all.
     CancelRestart,
+    /// Switched to stable on a newer nightly: download the latest stable release now, to install it in place of this
+    /// build (refused when it would not read this build's data: `orbiters_update::channels::downgrade`).
+    InstallStable,
 }
 
 /// What the window and the overlay ask of N4N0 (`orbiters_n4n0::Command`, the phone app's too).
@@ -411,8 +520,8 @@ pub fn write_line<T: Serialize>(w: &mut impl Write, msg: &T) -> std::io::Result<
 const CHANGES: &str = r#"{"type":"changes","parts":"#;
 
 /// The state `snapshot` written to a link that last wrote `sent`: the parts that changed since, or the whole
-/// [`ToClient::Snapshot`] to a link that wrote none yet. A line is written for every state, changed or not: the client
-/// hears of every publish, as it did when each one was the whole state.
+/// [`ToClient::Snapshot`] to a link that wrote none yet. Nothing is written for a state that differs in nothing from the one
+/// written last (a change undone before a paced link wrote it): the client has it, and is not woken to draw it again.
 ///
 /// Made into JSON once however many links write it: the window and the overlay are handed the same published
 /// snapshot, and while both keep up they last wrote the same one.
@@ -434,7 +543,7 @@ pub fn write_state(w: &mut impl Write, sent: Option<&Arc<Snapshot>>, snapshot: &
     }
     static LAST: Mutex<Option<Written>> = Mutex::new(None);
     let line = {
-        let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut last = LAST.locked();
         let made = last.as_ref().filter(|made| {
             is(&made.now, snapshot)
                 && match (&made.since, sent) {
@@ -449,21 +558,29 @@ pub fn write_state(w: &mut impl Write, sent: Option<&Arc<Snapshot>>, snapshot: &
                 let mut line = match sent {
                     None => serde_json::to_vec(&Out::Snapshot { snapshot }).map_err(std::io::Error::other)?,
                     Some(sent) => {
-                        let (parts, _) = orbiters_core::slice::changes_between(&**snapshot, &**sent).map_err(std::io::Error::other)?;
-                        let mut line = Vec::with_capacity(CHANGES.len() + parts.len() + 2);
-                        line.extend_from_slice(CHANGES.as_bytes());
-                        line.extend_from_slice(&parts);
-                        line.push(b'}');
+                        let (parts, changed) = orbiters_core::slice::changes_between(&**snapshot, &**sent).map_err(std::io::Error::other)?;
+                        let mut line = Vec::new();
+                        if changed > 0 {
+                            line.reserve_exact(CHANGES.len() + parts.len() + 2);
+                            line.extend_from_slice(CHANGES.as_bytes());
+                            line.extend_from_slice(&parts);
+                            line.push(b'}');
+                        }
                         line
                     }
                 };
-                line.push(b'\n');
+                if !line.is_empty() {
+                    line.push(b'\n');
+                }
                 let line: Arc<[u8]> = line.into();
                 *last = Some(Written { since: sent.map(Arc::downgrade), now: Arc::downgrade(snapshot), line: line.clone() });
                 line
             }
         }
     };
+    if line.is_empty() {
+        return Ok(());
+    }
     w.write_all(&line)?;
     w.flush()
 }
@@ -562,6 +679,16 @@ pub fn digest(snapshot: &Snapshot) -> String {
     format!("{hash:016x}")
 }
 
+impl ToService {
+    pub(crate) fn edit_id(&self) -> Option<u64> {
+        match self {
+            Self::EditSettings { id, .. } => Some(*id),
+            Self::CleanUp { edit, .. } | Self::SignIn { edit } | Self::VrchatLogin { edit, .. } => Some(*edit),
+            _ => None,
+        }
+    }
+}
+
 /// The state as a client holds it.
 struct Held {
     smoothing: Vec<(u64, serde_json::Value, Option<u64>)>,
@@ -569,8 +696,10 @@ struct Held {
     /// What the service published, as its link last said: the snapshot it sent first, with every change since.
     service: Arc<Snapshot>,
     /// What the interface reads: `service`, or that with a change shown before the service confirms it
-    /// ([`Client::update_local`]), until the service's next line.
+    /// until the service publishes its state or settles the edit.
     shown: Arc<Snapshot>,
+    edit: Option<u64>,
+    next_edit: u64,
     /// Terminal for this connection; protected by the same lock as both state replacement paths.
     closed: bool,
 }
@@ -578,6 +707,7 @@ struct Held {
 impl Held {
     fn follow_smoothing(&mut self) {
         orbiters_core::here::engine_gives_camera(self.service.launcher.camera);
+        self.edit = None;
         let revision = self.service.smoothing_revision;
         self.smoothing.retain(|p| p.2.is_none_or(|ack| revision < ack));
         if self.smoothing.is_empty() {
@@ -616,7 +746,7 @@ mod smoothing_ack_tests {
     #[test]
     fn with_nothing_pending_the_shown_state_is_the_service_s() {
         let first = Arc::new(Snapshot::new(orbiters_core::settings::Settings::default()));
-        let mut h = Held { service: first.clone(), shown: first.clone(), closed: false, next_smoothing: 1, smoothing: vec![
+        let mut h = Held { service: first.clone(), shown: first.clone(), edit: None, next_edit: 0, closed: false, next_smoothing: 1, smoothing: vec![
             (1, serde_json::json!({"tracking":{"ms":[90,0,0]}}), Some(1)),
         ] };
         h.follow_smoothing();
@@ -631,7 +761,7 @@ mod smoothing_ack_tests {
     #[test]
     fn two_device_sliders_and_both_menu_sliders_survive_a_stale_snapshot() {
         let first = Arc::new(Snapshot::new(orbiters_core::settings::Settings::default()));
-        let mut h = Held { service: first.clone(), shown: first, closed: false, next_smoothing: 0, smoothing: Vec::new() };
+        let mut h = Held { service: first.clone(), shown: first, edit: None, next_edit: 0, closed: false, next_smoothing: 0, smoothing: Vec::new() };
         for patch in [
             serde_json::json!({"tracking":{"ms":[90,0,0]}}),
             serde_json::json!({"tracking":{"ms":[90,70,0]}}),
@@ -651,7 +781,7 @@ mod smoothing_ack_tests {
     #[test]
     fn releases_survive_stale_snapshots_and_settle_on_clamp_or_refusal() {
         let first = Arc::new(Snapshot::new(orbiters_core::settings::Settings::default()));
-        let mut h = Held { service: first.clone(), shown: first.clone(), closed: false, next_smoothing: 2, smoothing: vec![
+        let mut h = Held { service: first.clone(), shown: first.clone(), edit: None, next_edit: 0, closed: false, next_smoothing: 2, smoothing: vec![
             (1, serde_json::json!({"tracking":{"ms":[90,0,0]}}), None),
             (2, serde_json::json!({"orbit":{"vr_smoothing_wheel_ms":75}}), None),
         ] };
@@ -718,10 +848,13 @@ pub const BACKGROUND_PACE: Duration = Duration::from_millis(200);
 fn leave_soon() {
     // Tests make links that close: their process stays.
     #[cfg(all(target_os = "macos", not(test)))]
-    let _ = std::thread::Builder::new().name("leaving".into()).spawn(|| {
-        std::thread::sleep(Duration::from_secs(3));
-        std::process::exit(0);
-    });
+    {
+        use orbiters_core::app_log::OrLog as _;
+        std::thread::Builder::new().name("leaving".into()).spawn(|| {
+            std::thread::sleep(Duration::from_secs(3));
+            std::process::exit(0);
+        }).or_log("a thread could not be started");
+    }
 }
 
 impl Client {
@@ -742,7 +875,7 @@ impl Client {
         crate::controller::follow_environment(first.settings.development);
         let client = Arc::new(Self {
             writer: Mutex::new(writer),
-            state: Mutex::new(Held { service: first.clone(), shown: first, closed: false, smoothing: Vec::new(), next_smoothing: 0 }),
+            state: Mutex::new(Held { service: first.clone(), shown: first, edit: None, next_edit: 0, closed: false, smoothing: Vec::new(), next_smoothing: 0 }),
             shutdown: reader.get_ref().try_clone()?,
             notices: Mutex::new(Vec::new()),
             library: AtomicU64::new(0),
@@ -793,39 +926,46 @@ impl Client {
                 let news = matches!(msg, ToClient::Snapshot { .. });
                 match msg {
                     ToClient::SmoothingAck { id, revision } => {
-                        let mut held = c.state.lock().unwrap();
+                        let mut held = c.state.locked();
                         // Taken in their order: it says it for those before it whose own went (mailbox.rs).
                         for p in held.smoothing.iter_mut().filter(|p| p.0 <= id) { p.2.get_or_insert(revision); }
                         held.follow_smoothing();
                     }
+                    ToClient::EditSettled { id } => {
+                        let mut held = c.state.locked();
+                        if held.closed || held.edit != Some(id) {
+                            continue;
+                        }
+                        held.follow_smoothing();
+                    }
                     ToClient::Snapshot { snapshot } => c.take_snapshot(Arc::new(*snapshot)),
-                    ToClient::Notice { notice } => c.notices.lock().unwrap().push(notice),
+                    ToClient::Notice { notice } => c.notices.locked().push(notice),
                     ToClient::Library { version } => c.library.store(version, Ordering::Relaxed),
-                    ToClient::WorkerLog { lines } => *c.worker_log.lock().unwrap() = Some(lines),
-                    ToClient::Maps { mine } => *c.maps.lock().unwrap() = Some(mine),
+                    ToClient::WorkerLog { lines } => *c.worker_log.locked() = Some(lines),
+                    ToClient::Maps { mine } => *c.maps.locked() = Some(mine),
                     ToClient::VrchatData { id, result } => {
-                        if let Some(tx) = c.vrchat_data.lock().unwrap().remove(&id) {
+                        if let Some(tx) = c.vrchat_data.locked().remove(&id) {
                             let _ = tx.send(result);
                         }
                     }
                     ToClient::Groups { id, reply } => {
-                        if let Some(tx) = c.groups.lock().unwrap().remove(&id) {
+                        if let Some(tx) = c.groups.locked().remove(&id) {
                             let _ = tx.send(reply);
                         }
                     }
                     ToClient::Member { id, answer } => {
-                        if let Some(tx) = c.member.lock().unwrap().remove(&id) {
+                        if let Some(tx) = c.member.locked().remove(&id) {
                             let _ = tx.send(answer);
                         }
                     }
                     ToClient::Translated { id, result } => {
-                        if let Some(tx) = c.translated.lock().unwrap().remove(&id) {
+                        if let Some(tx) = c.translated.locked().remove(&id) {
                             let _ = tx.send(result);
                         }
                     }
                     ToClient::Locomotion { values } => {
                         let now = Instant::now();
-                        let mut held = c.locomotion.lock().unwrap();
+                        let mut held = c.locomotion.locked();
                         held.extend(values.into_iter().map(|(name, value)| (now, name, value)));
                         // Nobody took them (translation went off in between): the latest are enough.
                         let excess = held.len().saturating_sub(256);
@@ -835,10 +975,14 @@ impl Client {
                     }
                     ToClient::Show => c.show.store(true, Ordering::Relaxed),
                     ToClient::ShowPage { page } => {
-                        *c.show_page.lock().unwrap() = Some(page);
+                        *c.show_page.locked() = Some(page);
                         c.show.store(true, Ordering::Relaxed);
                     }
                     ToClient::Close => {
+                        // A test of Quit: a window that hangs (it never closes, and its link is never seen to end).
+                        if role == Role::Window && crate::children::test_hang("window") {
+                            crate::children::hang_here();
+                        }
                         c.because("the service asked it to close".into()); // i18n: not shown (a log's line)
                         c.close.store(true, Ordering::Relaxed);
                         leave_soon();
@@ -855,7 +999,7 @@ impl Client {
     /// With `--say-state`: the state the link holds, by its digest.
     fn say_state(&self) {
         if SAY_STATE.load(Ordering::Relaxed) {
-            let held = self.state.lock().unwrap().service.clone();
+            let held = self.state.locked().service.clone();
             println!("state {}", digest(&held));
         }
     }
@@ -863,11 +1007,11 @@ impl Client {
     /// A frame for what came; for the service's news, while the window is behind VRChat, at most [`BACKGROUND_PACE`]
     /// after the last.
     fn repaint(&self, news: bool) {
-        if let Some(ctx) = self.repaint.lock().unwrap().as_ref() {
+        if let Some(ctx) = self.repaint.locked().as_ref() {
             if news && self.background.load(Ordering::Relaxed) {
                 ctx.request_repaint_after(BACKGROUND_PACE);
             } else {
-                orbiters_ui::anim::request_frame(ctx);
+                orbiters_ui::anim::wake(ctx);
             }
         }
     }
@@ -879,7 +1023,7 @@ impl Client {
     }
 
     pub fn attach(&self, ctx: &egui::Context) {
-        *self.repaint.lock().unwrap() = Some(ctx.clone());
+        *self.repaint.locked() = Some(ctx.clone());
     }
 
     pub fn send(&self, msg: &ToService) {
@@ -888,20 +1032,20 @@ impl Client {
 
     /// [`Self::send`], saying whether the line was written (false: the link is closed or the write failed).
     pub fn try_send(&self, msg: &ToService) -> bool {
-        let mut writer = self.writer.lock().unwrap();
-        if self.state.lock().unwrap().closed {
+        let mut writer = self.writer.locked();
+        if self.state.locked().closed {
             return false;
         }
         write_line(&mut *writer, msg).is_ok()
     }
 
     pub fn snapshot(&self) -> Arc<Snapshot> {
-        self.state.lock().unwrap().shown.clone()
+        self.state.locked().shown.clone()
     }
 
     /// Keep released slider values until both their acknowledgement and its authoritative state arrive.
     pub fn patch_smoothing(&self, patch: serde_json::Value) {
-        let mut held = self.state.lock().unwrap();
+        let mut held = self.state.locked();
         held.next_smoothing += 1;
         let id = held.next_smoothing;
         held.smoothing.push((id, patch.clone(), None));
@@ -911,18 +1055,33 @@ impl Client {
         self.say_state();
     }
 
-    pub fn update_local(&self, f: impl FnOnce(&mut Snapshot)) {
-        let mut held = self.state.lock().unwrap();
-        if held.closed { return; }
-        let mut s = (*held.shown).clone();
-        f(&mut s);
-        held.shown = Arc::new(s);
+    /// Show an edit immediately and send it with the ID that its own reply will settle.
+    pub(crate) fn send_edit(&self, edit: impl FnOnce(u64, &mut Snapshot) -> ToService) {
+        let mut writer = self.writer.locked();
+        let message = {
+            let mut held = self.state.locked();
+            if held.closed {
+                return;
+            }
+            held.next_edit += 1;
+            let id = held.next_edit;
+            let mut shown = (*held.shown).clone();
+            let message = edit(id, &mut shown);
+            held.shown = Arc::new(shown);
+            held.edit = Some(id);
+            message
+        };
+        let written = write_line(&mut *writer, &message);
+        drop(writer);
+        if written.is_err() {
+            self.disconnect();
+        }
     }
 
     /// Whole state replacement and closure are serialized. A terminated connection can never be revived by a
     /// late readable line; a new connection gets its own full baseline in connect.
     fn take_snapshot(&self, snapshot: Arc<Snapshot>) {
-        let mut held = self.state.lock().unwrap();
+        let mut held = self.state.locked();
         if held.closed { return; }
         crate::controller::follow_environment(snapshot.settings.development);
         held.service = snapshot.clone();
@@ -934,7 +1093,7 @@ impl Client {
 
     /// Apply atomically, or terminate this connection under the very same lock. There is no retry or recovery worker.
     fn take_changes(&self, parts: &str) -> bool {
-        let mut held = self.state.lock().unwrap();
+        let mut held = self.state.locked();
         if held.closed { return false; }
         let mut next = (*held.service).clone();
         if let Err(e) = orbiters_core::slice::apply_changes(&mut next, parts) {
@@ -958,6 +1117,9 @@ impl Client {
 
     /// Record the terminal decision before waking socket users. This handle is independent of the writer mutex.
     fn close_locked(&self, held: &mut Held) {
+        if held.edit.is_some() {
+            held.follow_smoothing();
+        }
         held.closed = true;
         self.close.store(true, Ordering::Relaxed);
         let _ = self.shutdown.shutdown(std::net::Shutdown::Both);
@@ -965,7 +1127,7 @@ impl Client {
 
     /// EOF, unreadable input and I/O errors all use exactly the same disconnect path.
     fn disconnect(&self) {
-        let mut held = self.state.lock().unwrap();
+        let mut held = self.state.locked();
         if held.closed { return; }
         self.close_locked(&mut held);
         drop(held);
@@ -975,17 +1137,17 @@ impl Client {
     fn finish_close(&self) {
         // Cancels waiting receivers, not work the service has already accepted. Nothing is replayed. A translation
         // waiting for its answer returns at once too, not after its 30 s (CTL-11 f).
-        self.vrchat_data.lock().unwrap().clear();
-        self.groups.lock().unwrap().clear();
-        self.member.lock().unwrap().clear();
-        self.translated.lock().unwrap().clear();
+        self.vrchat_data.locked().clear();
+        self.groups.locked().clear();
+        self.member.locked().clear();
+        self.translated.locked().clear();
         if SAY_STATE.load(Ordering::Relaxed) { println!("link ended"); }
         self.repaint(false);
         leave_soon();
     }
 
     pub fn take_notices(&self) -> Vec<Notice> {
-        std::mem::take(&mut *self.notices.lock().unwrap())
+        std::mem::take(&mut *self.notices.locked())
     }
 
     pub fn library_version(&self) -> u64 {
@@ -993,11 +1155,11 @@ impl Client {
     }
 
     pub fn worker_log(&self) -> Option<Vec<String>> {
-        self.worker_log.lock().unwrap().clone()
+        self.worker_log.locked().clone()
     }
 
     pub fn maps(&self) -> Option<MapsMine> {
-        self.maps.lock().unwrap().clone()
+        self.maps.locked().clone()
     }
 
     /// A groups request, answered to this link alone; the service's own limits bound how long it takes.
@@ -1005,22 +1167,22 @@ impl Client {
         use crate::controller::groups::{Failure, Reply};
         let id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = std::sync::mpsc::channel();
-        self.groups.lock().unwrap().insert(id.clone(), tx);
+        self.groups.locked().insert(id.clone(), tx);
         // A link already closed: nothing was asked of the service. A line that could not be written whole may have reached
         // it all the same: lost, not "not asked".
-        if self.state.lock().unwrap().closed {
-            self.groups.lock().unwrap().remove(&id);
+        if self.state.locked().closed {
+            self.groups.locked().remove(&id);
             crate::controller::groups::not_taken_in(&request);
             return Reply::Failed(Failure::Offline);
         }
         if !self.try_send(&ToService::Groups { id: id.clone(), scope, request }) {
-            self.groups.lock().unwrap().remove(&id);
+            self.groups.locked().remove(&id);
             return Reply::Failed(Failure::Lost);
         }
         // No answer (the link closed, the mailbox let it go, the time ran out): the request may have been carried out,
         // so it is "lost", never "unavailable" (verify-r22 Blocker 1).
         let reply = rx.recv_timeout(Duration::from_secs(150)).unwrap_or(Reply::Failed(Failure::Lost));
-        self.groups.lock().unwrap().remove(&id);
+        self.groups.locked().remove(&id);
         reply
     }
 
@@ -1031,16 +1193,16 @@ impl Client {
     ) -> crate::controller::vrchat_data::Result {
         let id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = std::sync::mpsc::channel();
-        self.vrchat_data.lock().unwrap().insert(id.clone(), tx);
+        self.vrchat_data.locked().insert(id.clone(), tx);
         // Registered after the link closed (its close cleared the waiting ones before this one came): no answer can
         // come, so none is waited for (verify-controller, CTL-11 f).
-        if self.state.lock().unwrap().closed {
-            self.vrchat_data.lock().unwrap().remove(&id);
+        if self.state.locked().closed {
+            self.vrchat_data.locked().remove(&id);
             return Err(orbiters_i18n::tr("VRChat data request timed out. Please try again.").into());
         }
         self.send(&ToService::VrchatData { id: id.clone(), scope, request });
         let result = rx.recv_timeout(Duration::from_secs(120)).unwrap_or_else(|_| Err(orbiters_i18n::tr("VRChat data request timed out. Please try again.").into()));
-        self.vrchat_data.lock().unwrap().remove(&id);
+        self.vrchat_data.locked().remove(&id);
         result
     }
 
@@ -1049,10 +1211,10 @@ impl Client {
         let unanswered = || orbiters_i18n::tr("Orbiters could not be reached").to_string();
         let id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = std::sync::mpsc::channel();
-        self.member.lock().unwrap().insert(id.clone(), tx);
+        self.member.locked().insert(id.clone(), tx);
         // As for VRChat data: after the close, nothing answers.
-        if self.state.lock().unwrap().closed {
-            self.member.lock().unwrap().remove(&id);
+        if self.state.locked().closed {
+            self.member.locked().remove(&id);
             return Err(unanswered());
         }
         self.send(&ToService::Member { id: id.clone(), epoch, request: Box::new(request) });
@@ -1061,11 +1223,11 @@ impl Client {
         let answer = loop {
             match rx.recv_timeout(Duration::from_secs(5)) {
                 Ok(answer) => break answer,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if Instant::now() < until && !self.state.lock().unwrap().closed => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if Instant::now() < until && !self.state.locked().closed => {}
                 Err(_) => break Err(unanswered()),
             }
         };
-        self.member.lock().unwrap().remove(&id);
+        self.member.locked().remove(&id);
         answer
     }
 
@@ -1073,21 +1235,21 @@ impl Client {
     pub fn translate(&self, batch: orbiters_translate::provider::Batch) -> crate::controller::translate::Answer {
         let id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = std::sync::mpsc::channel();
-        self.translated.lock().unwrap().insert(id.clone(), tx);
+        self.translated.locked().insert(id.clone(), tx);
         // As for VRChat data: after the close, nothing answers.
-        if self.state.lock().unwrap().closed {
-            self.translated.lock().unwrap().remove(&id);
+        if self.state.locked().closed {
+            self.translated.locked().remove(&id);
             return Err(crate::controller::translate::Refused::Unreachable("the link to the service is closed".into())); // i18n: not shown (log detail)
         }
         self.send(&ToService::Translate { id: id.clone(), batch });
         let result = rx.recv_timeout(Duration::from_secs(30)).unwrap_or(Err(crate::controller::translate::Refused::Unreachable("no answer".into()))); // i18n: not shown (log detail)
-        self.translated.lock().unwrap().remove(&id);
+        self.translated.locked().remove(&id);
         result
     }
 
     /// VRChat's locomotion values since the last call ([`ToClient::Locomotion`]).
     pub fn take_locomotion(&self) -> Vec<(Instant, String, f32)> {
-        std::mem::take(&mut *self.locomotion.lock().unwrap())
+        std::mem::take(&mut *self.locomotion.locked())
     }
 
     pub fn take_show(&self) -> bool {
@@ -1095,7 +1257,7 @@ impl Client {
     }
 
     pub fn take_show_page(&self) -> Option<String> {
-        self.show_page.lock().unwrap().take()
+        self.show_page.locked().take()
     }
 
     pub fn should_close(&self) -> bool {
@@ -1104,11 +1266,11 @@ impl Client {
 
     /// Why the link ended, once it did.
     pub fn ended_because(&self) -> Option<String> {
-        self.ended.lock().unwrap().clone()
+        self.ended.locked().clone()
     }
 
     fn because(&self, why: String) {
-        self.ended.lock().unwrap().get_or_insert(why);
+        self.ended.locked().get_or_insert(why);
     }
 }
 
@@ -1223,7 +1385,7 @@ pub(crate) mod tests {
         assert!(text.starts_with(r#"{"type":"changes","parts":{"capture":{"#) && text.ends_with("}}\n"), "{text}");
         assert!(!text.contains("settings"), "what did not change does not travel: {text}");
         write_state(&mut f, Some(&later), &later).unwrap();
-        assert_eq!(String::from_utf8(f).unwrap(), "{\"type\":\"changes\",\"parts\":{}}\n", "a publish that changed nothing is still told");
+        assert_eq!(String::from_utf8(f).unwrap(), "", "nothing changed: nothing is written (XCT-18)");
     }
 
     /// A stand-in service for one client: says hello back with `first`, then hands the test the stream to write on.
@@ -1245,13 +1407,13 @@ pub(crate) mod tests {
         (client, writer, reader)
     }
 
-    /// Waits up to two seconds for `done`.
-    fn until(done: impl Fn() -> bool) -> bool {
-        let started = Instant::now();
-        while !done() && started.elapsed() < Duration::from_secs(2) {
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        done()
+    /// The client dispatches replies after all earlier messages on the same stream.
+    fn wait_for_dispatch(client: &Client, writer: &mut TcpStream) {
+        let id = "state-test-barrier".to_string();
+        let (send, recv) = std::sync::mpsc::channel();
+        assert!(client.translated.lock().unwrap().insert(id.clone(), send).is_none());
+        write_line(writer, &ToClient::Translated { id, result: Ok(Vec::new()) }).unwrap();
+        recv.recv_timeout(Duration::from_secs(60)).expect("the client dispatched the barrier").unwrap();
     }
 
     /// A snapshot as a value that compares whole, whatever order a map of its settings is walked in.
@@ -1266,7 +1428,7 @@ pub(crate) mod tests {
         match round % 9 {
             0 => s.vrchat.motion = Some(crate::state::AvatarMotion { in_station: false, seated: false, speed: round as f32 * 0.25, speed_at_ms: None }),
             1 => s.n4n0.panel = Some(format!("N4N0's panel, round {round}")),
-            2 => s.n4n0.lines.push(crate::state::N4n0Line { who: crate::state::N4n0Who::N4n0, text: format!("line {round}"), at_ms: round as u64, streaming: false }),
+            2 => s.n4n0.lines.push(crate::state::N4n0Line { who: crate::state::N4n0Who::N4n0, text: format!("line {round}"), at_ms: round as u64, streaming: false, refs: Vec::new() }),
             3 => {
                 s.vrchat.world.players.insert(format!("usr_{round}"), format!("Someone {round}"));
             }
@@ -1302,44 +1464,51 @@ pub(crate) mod tests {
             write_state(&mut writer, Some(&sent), &published).unwrap();
             sent = published.clone();
             let wanted = json(&published);
-            assert!(until(|| json(&client.snapshot()) == wanted), "round {round}: the client holds\n{}\nnot\n{wanted}", json(&client.snapshot()));
+            wait_for_dispatch(&client, &mut writer);
+            assert_eq!(json(&client.snapshot()), wanted, "round {round}");
             let after = client.snapshot();
             assert!(!Arc::ptr_eq(&before, &after), "a new snapshot for every state told");
             // What these rounds never touch was sent once, with the first snapshot.
             assert!(orbiters_core::slice::Slice::same(&before.storage, &after.storage) && orbiters_core::slice::Slice::same(&before.n4n0.videos, &after.n4n0.videos));
         }
-        // A state told again with nothing changed is a new snapshot all the same (a frame is drawn for it), sharing
-        // every part.
-        let before = client.snapshot();
-        write_state(&mut writer, Some(&sent), &published).unwrap();
-        assert!(until(|| !Arc::ptr_eq(&before, &client.snapshot())));
-        let after = client.snapshot();
-        assert!(orbiters_core::slice::Slice::same(&before.settings, &after.settings) && orbiters_core::slice::Slice::same(&before.vrchat.world, &after.vrchat.world));
-        assert_eq!(json(&after), json(&published));
+        // A state with nothing changed is not told again (XCT-18, DCT-9): not a byte, to a link that has it.
+        let again = Arc::new((*published).clone());
+        let mut line = Vec::new();
+        write_state(&mut line, Some(&published), &again).unwrap();
+        write_state(&mut line, Some(&published), &again).unwrap();
+        assert!(line.is_empty(), "{}", String::from_utf8_lossy(&line));
+        // Another link made from nothing yet still gets the whole of it.
+        write_state(&mut line, None, &again).unwrap();
+        assert!(line.starts_with(br#"{"type":"snapshot""#));
+        assert_eq!(json(&client.snapshot()), json(&published));
     }
 
-    /// A change shown before the service confirms it lasts until the service's next state, whatever that state
-    /// changed: a refusal that changes nothing of that part still puts back what the service holds.
     #[test]
-    fn what_a_window_shows_ahead_goes_with_the_service_s_next_state() {
+    fn optimistic_edits_settle_on_the_next_state_or_their_own_reply() {
         let first = Arc::new(Snapshot::new(Settings::default()));
         let (client, mut writer, _reader) = linked(&first);
-        client.update_local(|s| s.vrchat_login.busy = true);
-        client.update_local(|s| s.account.state = crate::state::AccountState::SigningIn);
-        assert!(client.snapshot().vrchat_login.busy && client.snapshot().account.state == crate::state::AccountState::SigningIn);
-        // The service publishes something else entirely.
+        let request = |edit, s: &mut Snapshot| {
+            s.vrchat_login.busy = true;
+            ToService::VrchatLogin { edit, command: crate::controller::vrchat_login::Command::Resume }
+        };
+
+        client.send_edit(request);
+        assert!(client.snapshot().vrchat_login.busy);
         let mut next = (*first).clone();
         next.n4n0.afk = true;
-        let next = Arc::new(next);
-        write_state(&mut writer, Some(&first), &next).unwrap();
-        assert!(until(|| client.snapshot().n4n0.afk));
-        let shown = client.snapshot();
-        assert!(!shown.vrchat_login.busy, "the service never said busy");
-        assert_eq!(shown.account.state, crate::state::AccountState::Unknown);
-        // Even a publish that changed nothing does.
-        client.update_local(|s| s.vrchat_login.busy = true);
-        write_state(&mut writer, Some(&next), &next).unwrap();
-        assert!(until(|| !client.snapshot().vrchat_login.busy));
+        write_state(&mut writer, Some(&first), &Arc::new(next)).unwrap();
+        wait_for_dispatch(&client, &mut writer);
+        assert!(!client.snapshot().vrchat_login.busy);
+
+        client.send_edit(request);
+        write_line(&mut writer, &ToClient::EditSettled { id: 1 }).unwrap();
+        write_line(&mut writer, &ToClient::WorkerLog { lines: vec![] }).unwrap();
+        wait_for_dispatch(&client, &mut writer);
+        assert!(client.worker_log().is_some());
+        assert!(client.snapshot().vrchat_login.busy, "an earlier reply cannot settle the new edit");
+        write_line(&mut writer, &ToClient::EditSettled { id: 2 }).unwrap();
+        wait_for_dispatch(&client, &mut writer);
+        assert!(!client.snapshot().vrchat_login.busy);
     }
 
     /// A state in which every part differs from a new snapshot's: the busy evening of `--publish-cost`, and the rest.
@@ -1366,14 +1535,25 @@ pub(crate) mod tests {
         s.addon_consent.held = true;
         s.orbit.note = Some("in the way".into());
         s.worn_kit = Some(true);
+        s.n4n0.avatar_read = true;
+        s.world_favorites.read = true;
+        s.public_avatars.equip = Some(crate::controller::public_avatars::Equip { id: "avtr_x".into(), name: "Paper Fox".into(), state: crate::controller::public_avatars::EquipState::Busy, serial: 2 });
         s.camera_open_said = Some(false);
         s.vrchat_wrists = [Some([0.1, 1.2, -0.3, 10.0, 20.0, 30.0]), None];
         s.vrchat_wrists_ns = [7, 0];
+        s.vrchat_camera_pose = Some([-8.5, 0.9, 6.9, 60.0, 68.0, 0.0]);
+        s.vrchat_camera_pose_ns = 9;
+        s.vrchat_camera_smooth = Some(true);
+        s.vrchat_camera_level = Some(false);
+        s.vrchat_world_moved_ns = 11;
+        s.vrchat_eye_height = Some(1.66);
         s.camera_tools.qr = crate::controller::camera_tools::Qr::Found { url: "https://orbiters.cc".into() };
         s.camera_tools.demo = crate::controller::camera_tools::Demo::Busy;
         s.camera_tools.qr_generation = 3;
         s.explorer.points = Some(orbiters_core::explorer::Explorer { points: 12.5, half_points: Some(25), ..Default::default() });
+        s.shared_inbox = crate::controller::shared_inbox::Status { linked: Some(true), unseen: 2, latest: 41, vrchat_user_ids: vec!["usr_a".into()], latest_item: Some((orbiters_core::shares::Kind::Capture, 12)) };
         s.projects_changed = 5;
+        s.listings_changed = 3;
         s.translate.set(crate::state::TranslateStatus { lines: 3, ..Default::default() });
         s.perf.set(crate::perf::PerfView { hint: Some(crate::perf::Hint { key: "overlay_cpu".into(), part: None }), report: None });
         s.launcher.set(orbiters_core::launcher::sample());
@@ -1428,6 +1608,17 @@ pub(crate) mod tests {
         });
         // The avatar gun: worn, loaded, its picker asked for once.
         s.avatar_gun = crate::controller::avatar_gun::Status { gun: true, loaded: true, choose: 1, ..Default::default() };
+        s.devices = crate::devices::Status { state: crate::devices::State::Member, generation: 3, this_name: "Desk PC".into(), ..Default::default() };
+        s.friend_watch.alert = Some(crate::controller::friend_watch::Alert { id: 1, friend: "usr_x".into(), text: "Pebble is in blue".into(), until_ms: 2, for_ms: 1 });
+        s.vrchat_service = crate::controller::vrchat_service::Status { health: crate::controller::vrchat_service::Health::Minor, incidents: vec!["Login issues".into()], ..Default::default() };
+        s.vrchat_cache = crate::controller::vrchat_cache::Status { state: crate::controller::vrchat_cache::State::Measured, sizes: vec![(crate::controller::vrchat_cache::Kind::Web, 4)], said: None, cleaned: false, plan: 3 };
+        s.quit_all = crate::controller::quit_all::Status { state: crate::controller::quit_all::State::Over, said: Some("VRChat and SteamVR closed.".into()), ended: Some(crate::controller::quit_all::Ended::Done) };
+        s.quick_clean = crate::parts::quick_clean::Status { state: crate::parts::quick_clean::State::Measured, cache_plan: 2, rows: vec![crate::parts::quick_clean::Row { id: "recordings".into(), bytes: 9, ..Default::default() }], ..Default::default() };
+        s.footprint = crate::parts::footprint::Machine { cores: 16, cpu_percent: Some(23.0), watched: true, ..Default::default() };
+        s.vrchat_link = crate::parts::vrchat_link::Status { read: true, open: true, max: 5, ..Default::default() };
+        s.picture_move = crate::parts::move_pictures::Status { state: crate::parts::move_pictures::State::Over, done: 3, total: 3, said: Some("3 pictures moved.".into()), unfinished: false };
+        // Social (batch 1201 D): a conversation with one boop.
+        s.social.set(crate::controller::social::Status { account: Some("usr_me".into()), recent: vec![("usr_x".into(), 5)], ..Default::default() });
         s
     }
 

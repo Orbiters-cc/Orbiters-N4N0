@@ -37,6 +37,12 @@ pub enum Failure {
 }
 
 pub trait Translator: Send {
+    /// Nothing more to translate for a moment ([`crate::core::QUIET`]): what is held only for the next batch can go (the
+    /// built-in translator's scratch memory).
+    fn rest(&mut self) {}
+    /// `stop` is set when nobody waits for this translator any more (translation turned off, another translator chosen): a
+    /// translator in a long batch ends it early, so that what it holds goes in a moment (batch 1203: Off frees the model).
+    fn stop_when(&mut self, _stop: std::sync::Arc<std::sync::atomic::AtomicBool>) {}
     /// One translation a line of `batch`, in its order.
     fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure>;
     /// The same, each line handed to `each` (its index in `batch`, its translation) as soon as it is ready: a translator

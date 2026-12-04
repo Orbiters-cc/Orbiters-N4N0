@@ -1,0 +1,21 @@
+{
+  "A package change of this project is running: Unity opens once it ends.": "Un changement de packages de ce projet est en cours : Unity s’ouvre dès qu’il est terminé.",
+  "Unity is still closing. Try again in a moment.": "Unity est encore en train de se fermer. Réessaie dans un instant.",
+  "Cancelled: the packages were not changed.": "Annulé : les packages n’ont pas été modifiés.",
+  "Unity is still opening this project: the packages were not changed. Try again once it is open.": "Unity est encore en train d’ouvrir ce projet : les packages n’ont pas été modifiés. Réessaie une fois qu’il est ouvert.",
+  "Cancelled: Unity was not opened.": "Annulé : Unity n’a pas été ouvert.",
+  "A package change of this project is still running: Unity was not opened. Try again once it ends.": "Un changement de packages de ce projet est toujours en cours : Unity n’a pas été ouvert. Réessaie une fois qu’il est terminé.",
+  "Close Unity and open again": "Fermer Unity et rouvrir",
+  "Show Unity's log": "Afficher le journal d’Unity",
+  "Closing Unity and opening the project again…": "Fermeture d’Unity et réouverture du projet…",
+  "Unity never showed its window, so nothing is lost.": "Unity n’a jamais affiché sa fenêtre : rien n’est perdu.",
+  "Waiting for Unity to finish opening this project": "En attente qu’Unity finisse d’ouvrir ce projet",
+  "The package change runs by itself once Unity's window is up: packages changed while Unity loads them can leave it stuck.": "Le changement de packages se fait tout seul dès que la fenêtre d’Unity s’affiche : des packages modifiés pendant qu’Unity les charge peuvent le bloquer.",
+  "Waiting for the package change to end": "En attente de la fin du changement de packages",
+  "Unity opens this project by itself once the change is over.": "Unity ouvre ce projet tout seul une fois le changement terminé.",
+  "Unity looks stuck while opening this project": "Unity semble bloqué en ouvrant ce projet",
+  "It has shown only its splash for minutes without working or writing to its log. It may still be waiting on something slow; if it stays so, close it and open the project again. It never opened the project, so nothing is lost.": "Il n’affiche que son écran de démarrage depuis plusieurs minutes, sans travailler ni écrire dans son journal. Il attend peut-être encore quelque chose de lent ; s’il reste ainsi, ferme-le et rouvre le projet. Il n’a jamais ouvert le projet : rien n’est perdu.",
+  "Unity on this project was started again since: nothing was closed.": "Unity a été relancé sur ce projet entre-temps : rien n’a été fermé.",
+  "Unity is working again or shows a window now: it was left open.": "Unity travaille de nouveau ou affiche maintenant une fenêtre : il a été laissé ouvert.",
+  "{path} changed while this package change waited (another program, a restore or a copy): nothing was changed. Look at its packages again.": "{path} a changé pendant que ce changement de packages attendait (un autre programme, une restauration ou une copie) : rien n’a été modifié. Regarde de nouveau ses packages."
+}

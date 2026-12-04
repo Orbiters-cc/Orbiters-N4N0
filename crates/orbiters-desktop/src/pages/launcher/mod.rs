@@ -7,19 +7,23 @@
 //! are textures handed in by URL ([`State::provide_picture`]); the page lists the ones it would draw
 //! ([`State::wanted_pictures`]).
 
+mod behind;
 pub mod destinations;
 pub(crate) mod hero;
 pub mod list;
 pub mod mine;
 mod modal;
+pub(crate) mod options;
 pub mod points;
 pub mod previous;
 mod row;
 pub mod selection;
 pub mod states;
 
+use orbiters_core::app_log::OrLog as _;
 pub use hero::hero;
 pub use mine::card as mine_card;
+pub use options::show as options_dialog;
 
 use super::Cx;
 use egui::{pos2, vec2, Align2, Color32, Id, Key, LayerId, Order, Pos2, Rect, Sense, Ui, UiBuilder};
@@ -81,8 +85,15 @@ struct Modal {
     closing: Option<f64>,
 }
 
+#[cfg(test)]
+thread_local!(static ROSTER_IDS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+/// How long "Dismiss all"'s Undo shows (seconds of the page's clock; the service takes it back for a little longer).
+pub(in crate::pages) const UNDO_SHOWN: f64 = 6.0;
+
 pub struct State {
     pub(in crate::pages) data: Arc<LauncherState>,
+    friend_ids: std::cell::RefCell<Option<(Arc<LauncherState>, HashSet<String>)>>,
     query: String,
     /// Sections closed by the person, kept between runs.
     folded: HashSet<String>,
@@ -101,10 +112,18 @@ pub struct State {
     booped: HashMap<String, (f64, Option<String>)>,
     /// Invites, requests and boops put away here.
     dismissed: HashSet<String>,
+    /// The boops "Dismiss all" just put away and when (the page's clock): their Undo shows at the list's top for [`UNDO_SHOWN`]
+    /// (batch 1203); the count shown now, for the rows.
+    undo: Option<(Vec<String>, f64)>,
+    undo_shown: Option<usize>,
     modal: Option<Modal>,
     /// The list over the page on a narrow window, and since when.
     drawer: Option<f64>,
     pictures: HashMap<String, egui::TextureHandle>,
+    /// People whose kept picture was looked for and is not there (looked for again with new data).
+    no_kept_face: HashSet<String>,
+    /// The sizes of pictures on this computer shown here (they name their thumbnails), read once.
+    local_sizes: HashMap<std::path::PathBuf, u64>,
     wanted: Vec<String>,
     /// A fixed clock (pictures of the page).
     now_fixed: Option<i64>,
@@ -136,12 +155,21 @@ pub struct State {
     warmed: u64,
     /// Where VRChat starts into, above the Play buttons (REQUEST20 2).
     pub places: destinations::Places,
+    /// VRChat's launch options' dialog while it is out (batch 1129 E1), and the last one's number.
+    options: Option<options::Open>,
+    options_serial: u64,
+    /// Social (batch 1201 D): a press on a row picks that person's conversation instead of opening their profile; the one
+    /// picked, until the page takes it; the one whose conversation shows (lit).
+    pub(in crate::pages) picking: bool,
+    pub(in crate::pages) picked: Option<String>,
+    pub(in crate::pages) selected: Option<String>,
 }
 
 impl Default for State {
     fn default() -> Self {
         Self {
             data: Arc::new(LauncherState::default()),
+            friend_ids: Default::default(),
             query: String::new(),
             folded: HashSet::new(),
             folded_read: false,
@@ -154,9 +182,13 @@ impl Default for State {
             requested: HashMap::new(),
             booped: HashMap::new(),
             dismissed: HashSet::new(),
+            undo: None,
+            undo_shown: None,
             modal: None,
             drawer: None,
             pictures: HashMap::new(),
+            no_kept_face: HashSet::new(),
+            local_sizes: HashMap::new(),
             wanted: Vec::new(),
             now_fixed: None,
             loader: None,
@@ -174,13 +206,31 @@ impl Default for State {
             warmed_for: None,
             warmed: 0,
             places: destinations::Places::default(),
+            options: None,
+            options_serial: 0,
+            picking: false,
+            picked: None,
+            selected: None,
         }
     }
 }
 
 impl State {
+    /// A friends-only instance checks its owner's membership against the current roster.
+    fn has_friend(&self, id: &str) -> bool {
+        let mut ids = self.friend_ids.borrow_mut();
+        if ids.as_ref().is_none_or(|(from, _)| !Arc::ptr_eq(from, &self.data)) {
+            #[cfg(test)]
+            ROSTER_IDS_READ.with(|count| count.set(count.get() + self.data.friends.len()));
+            *ids = Some((self.data.clone(), self.data.friends.iter().map(|friend| friend.id.clone()).collect()));
+        }
+        ids.as_ref().is_some_and(|(_, ids)| ids.contains(id))
+    }
+
     /// What the controller knows now (the page keeps where the person was in the list).
     pub fn set_data(&mut self, data: Arc<LauncherState>) {
+        self.no_kept_face.clear();
+        *self.friend_ids.get_mut() = None;
         self.data = data;
         self.staged = true;
     }
@@ -190,6 +240,8 @@ impl State {
     pub fn wire(&mut self, ctx: &egui::Context, cx: &Cx) {
         let data = cx.snap.launcher.arc();
         if !self.staged && !Arc::ptr_eq(&data, &self.data) {
+            self.no_kept_face.clear();
+            *self.friend_ids.get_mut() = None;
             self.data = data;
             self.take_back_failed();
         }
@@ -362,6 +414,11 @@ impl State {
         self.dismissed.insert(id.to_string());
     }
 
+    /// Pictures of the page: "Dismiss all" just put `count` boops away (its Undo showing, whatever the picture's clock).
+    pub fn stand_in_undone(&mut self, count: usize) {
+        self.undo = Some(((0..count).map(|i| format!("not_undone_{i}")).collect(), f64::INFINITY));
+    }
+
     /// Pictures of the page: these sections folded (never saved).
     pub fn stand_in_folded(&mut self, sections: &[&str]) {
         self.folded = sections.iter().map(|s| s.to_string()).collect();
@@ -371,6 +428,15 @@ impl State {
     /// Pictures of the page: the VRChat profile chosen for the next Play.
     pub fn stand_in_profile(&mut self, profile: u32) {
         self.chosen_profile = Some(profile);
+    }
+
+    /// Screenshots: `id`'s VRChat profile read, with these links in its bio (Social shows them by the name).
+    pub fn stand_in_profile_links(&mut self, id: &str, links: Vec<String>) {
+        let mut data = (*self.data).clone();
+        if let Some(friend) = data.friends.iter().find(|f| f.id == id).cloned() {
+            data.profile = Some(orbiters_core::launcher::Profile { friend, links, ..Default::default() });
+        }
+        self.set_data(Arc::new(data));
     }
 
     /// The list's data (tests).
@@ -395,10 +461,16 @@ impl State {
         self.drawer = Some(anim::time(ctx));
     }
 
-    fn now(&self) -> i64 {
+    pub(in crate::pages) fn now(&self) -> i64 {
         self.now_fixed.unwrap_or_else(|| {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
         })
+    }
+
+    /// A place chosen on a card of N4N0's chat (batch 1129 I): Where takes it at its next frame, as a row of the previous
+    /// instances (a new instance of the world when `new`).
+    pub fn choose_from_n4n0(&mut self, visit: previous::Visit, new: bool) {
+        self.places.from_n4n0 = Some((visit, new));
     }
 
     /// Whether there is anything to show: what the controller read, or VRChat to start. Until then (a Mac, the
@@ -408,10 +480,16 @@ impl State {
         !matches!(d.source, orbiters_core::launcher::Source::Nothing) || d.possible.play || d.game != orbiters_core::launcher::Game::NotRunning
     }
 
+    /// Screenshots: VRChat's launch options open over Home (out of the Play heading's place), on the profile chosen, with
+    /// `extra` typed in its extra arguments.
+    pub(crate) fn stand_in_options(&mut self, extra: Option<&str>) {
+        options::stand_in(self, extra);
+    }
+
     /// A friend's profile (or another of its windows) is open, or the account's own is being changed
     /// (`crate::window_rest`).
     pub fn holds(&self) -> bool {
-        self.modal.is_some() || self.mine.editing.is_some() || self.places.previous.is_up()
+        self.modal.is_some() || self.mine.editing.is_some() || self.places.previous.is_up() || self.options.is_some()
     }
 
     /// A boop or request the service could not send: its "Sent" (shown at the press) is taken back; the toast says why.
@@ -430,7 +508,7 @@ impl State {
     }
 
     /// Sends `action` and shows it at once.
-    fn act(&mut self, cx: &Cx, clock: f64, action: Action) {
+    pub(in crate::pages) fn act(&mut self, cx: &Cx, clock: f64, action: Action) {
         self.press(clock, action, |a| cx.ctl.launcher(a));
     }
 
@@ -449,7 +527,9 @@ impl State {
         // A list whose account is gone takes no press of its own; the Play buttons and the profile chips, which are
         // this computer's and not the list's, still start VRChat (sent bound to no account: nothing of the old list goes).
         if self.stale() || self.held {
-            if local_play(&action) {
+            // A held list's "Try again" asks Orbiters and VRChat for the session again: it reaches nobody (batch 1129 B: the
+            // list waiting for Orbiters had no way out).
+            if local_play(&action) || (self.held && !self.stale() && action == Action::Refresh) {
                 send(action);
             }
             return;
@@ -465,6 +545,17 @@ impl State {
     fn as_shown(&self, action: Action) -> Action {
         match &self.data.source {
             orbiters_core::launcher::Source::SignedIn { user_id, .. } if !user_id.is_empty() => Action::As { account: user_id.clone(), action: Box::new(action) },
+            // Stream V round 2: VRCX's / VRCNext's followed copy: its places (an invite, a friend's instance) and their
+            // dismissal go bound to its account, so that they go only while that copy is the one on show.
+            orbiters_core::launcher::Source::Database { following: true, account, .. }
+                if !account.is_empty()
+                    && matches!(
+                        action,
+                        Action::AcceptInvite { .. } | Action::AcceptInviteOn { .. } | Action::AcceptInviteRunning { .. } | Action::PlayAt { .. } | Action::JoinRunning { .. } | Action::Play { destination: Some(_), .. } | Action::Dismiss { .. } | Action::DismissBoops { .. } | Action::UndoDismiss { .. }
+                    ) =>
+            {
+                Action::As { account: account.clone(), action: Box::new(action) }
+            }
             _ => action,
         }
     }
@@ -480,6 +571,12 @@ impl State {
             }
             Action::Dismiss { id } => {
                 self.dismissed.remove(id);
+            }
+            Action::DismissBoops { ids } => {
+                for id in ids {
+                    self.dismissed.remove(id);
+                }
+                self.undo = None;
             }
             _ => {}
         }
@@ -497,11 +594,39 @@ impl State {
             Action::Dismiss { id } => {
                 self.dismissed.insert(id.clone());
             }
+            Action::DismissBoops { ids } => {
+                self.dismissed.extend(ids.iter().cloned());
+                self.undo = Some((ids.clone(), clock));
+            }
+            Action::UndoDismiss { ids } => {
+                for id in ids {
+                    self.dismissed.remove(id);
+                }
+                self.undo = None;
+            }
             _ => {}
         }
     }
 
-    fn picture(&mut self, url: &str) -> Option<egui::TextureHandle> {
+    /// How many "Dismiss all" just put away while its Undo still shows at `clock` (batch 1203).
+    pub(in crate::pages) fn undo_count(&mut self, clock: f64) -> Option<usize> {
+        if self.undo.as_ref().is_some_and(|(_, at)| clock - at > UNDO_SHOWN) {
+            self.undo = None;
+        }
+        self.undo.as_ref().map(|(ids, _)| ids.len())
+    }
+
+    /// The boops of the received rows listed now (the search applied): what "Dismiss all" puts away.
+    pub(in crate::pages) fn listed_boops(&self) -> Vec<String> {
+        list::received(&self.data, &self.dismissed, &self.query).into_iter().filter(|(_, boop)| *boop).map(|(id, _)| id).collect()
+    }
+
+    /// "Dismiss all"'s Undo pressed: those boops back.
+    pub(in crate::pages) fn undo_ids(&self) -> Vec<String> {
+        self.undo.as_ref().map(|(ids, _)| ids.clone()).unwrap_or_default()
+    }
+
+    pub(in crate::pages) fn picture(&mut self, url: &str) -> Option<egui::TextureHandle> {
         // Nothing of a list whose account is gone is asked for (a picture would be read with the session of now).
         if url.is_empty() || self.stale() {
             return None;
@@ -524,6 +649,53 @@ impl State {
         None
     }
 
+    /// A picture on this computer (one chosen to send with a message, the copy of one sent), at most `width` wide, once read
+    /// on the loader's threads; screenshots hand theirs in by its path ([`State::provide_picture`]).
+    pub(in crate::pages) fn local_picture(&mut self, path: &std::path::Path, width: u32) -> Option<egui::TextureHandle> {
+        if let Some(found) = self.pictures.get(path.to_string_lossy().as_ref()) {
+            return Some(found.clone());
+        }
+        let size = *self.local_sizes.entry(path.to_path_buf()).or_insert_with(|| std::fs::metadata(path).map_or(0, |m| m.len()));
+        if size == 0 {
+            return None;
+        }
+        let (Some(loader), Some(ctx)) = (self.loader.as_mut(), self.ctx.as_ref()) else { return None };
+        loader.get(ctx, &crate::worlds::Picture::Shot { path: path.to_path_buf(), size, width })
+    }
+
+    /// A person's face: the picture at `url` (live, kept, VRCX's or VRCNext's copy, asked of VRChat), and meanwhile, or
+    /// when there is no address or nothing can be had at it now, the picture of theirs N4N0 kept before (owner feedback
+    /// on 0.3.13-dev.12: "it should have kept all the profile pics it loaded from previous sessions ... and show them now
+    /// as fallback"). The letter only when neither exists.
+    pub(in crate::pages) fn face(&mut self, url: &str, user: &str) -> Option<egui::TextureHandle> {
+        self.picture(url).or_else(|| self.kept_face(user))
+    }
+
+    /// The picture of `user` kept on this computer (by their id: the last one N4N0 showed of them), from the account's own
+    /// folder: the signed-in one's, or, on VRCX's / VRCNext's copy with no session, that account's folder here.
+    fn kept_face(&mut self, user: &str) -> Option<egui::TextureHandle> {
+        if !orbiters_core::vrchat_accounts::is_user_id(user) || self.no_kept_face.contains(user) {
+            return None;
+        }
+        let key = format!("kept-face:{user}");
+        if let Some(t) = self.pictures.get(&key) {
+            return Some(t.clone());
+        }
+        let ctx = self.ctx.clone()?;
+        let copy = match &self.data.source {
+            orbiters_core::launcher::Source::Database { account, .. } => Some(account.clone()),
+            _ => None,
+        };
+        let found = crate::worlds::profile_pictures::kept_of(self.scope.as_ref().and_then(|s| s.account()), copy.as_deref(), user);
+        let Some(image) = found else {
+            self.no_kept_face.insert(user.to_string());
+            return None;
+        };
+        let texture = ctx.load_texture(key.clone(), image, egui::TextureOptions::LINEAR);
+        self.pictures.insert(key, texture.clone());
+        Some(texture)
+    }
+
     fn fold(&mut self, group: &str) {
         if !self.folded.remove(group) {
             self.folded.insert(group.to_string());
@@ -539,7 +711,7 @@ impl State {
             self.folded = load_folded();
         }
         // What was put away (its received rows go), whatever the order the set gives it in.
-        let put_away = self.dismissed.iter().fold(self.dismissed.len() as u64, |sum, id| {
+        let put_away = self.dismissed.iter().fold(self.dismissed.len() as u64 ^ (self.undo_shown.map_or(0, |n| n as u64 + 1) << 40), |sum, id| {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             id.hash(&mut h);
@@ -551,6 +723,10 @@ impl State {
         let same_search = self.made_for.as_ref().is_some_and(|m| m.1 == self.query);
         self.made_for = Some((self.data.clone(), self.query.clone(), self.folds, put_away));
         self.rows = list::with_received(&self.data, &self.query, &self.folded, &self.dismissed);
+        // "Dismiss all" just pressed: its Undo at the list's top (batch 1203).
+        if let Some(count) = self.undo_shown {
+            self.rows.insert(0, list::Row::Undone { count });
+        }
         self.keys = self.rows.iter().map(|r| r.key(&self.data)).collect();
         self.tops = list::tops(&self.rows);
         // A new search starts at the top; new data keeps the row in view.
@@ -580,32 +756,14 @@ fn folded_from(saved: Option<Vec<u8>>) -> HashSet<String> {
 
 fn save_folded(folded: &HashSet<String>) {
     if let (Some(file), Ok(json)) = (folded_file(), serde_json::to_vec(folded)) {
-        let _ = std::fs::write(file, json);
+        std::fs::write(file, json).or_log("a file could not be written");
     }
 }
 
 // --- What every part draws the same way ---
 
-/// A status's colour (VRChat's meaning, Orbiters' shades).
-pub fn status_color(status: Status) -> Color32 {
-    match status {
-        Status::JoinMe => theme::BLUE,
-        Status::Active => theme::accent(),
-        Status::AskMe => theme::WARN,
-        Status::Busy => theme::DANGER,
-        Status::Offline => theme::fg_4(),
-    }
-}
-
-pub fn status_name(status: Status) -> &'static str {
-    match status {
-        Status::JoinMe => tr_ctx("vrchat status", "Join me"),
-        Status::Active => tr_ctx("vrchat status", "Online"),
-        Status::AskMe => tr_ctx("vrchat status", "Ask me"),
-        Status::Busy => tr_ctx("vrchat status", "Busy"),
-        Status::Offline => tr_ctx("vrchat status", "Offline"),
-    }
-}
+// Drawn the same way by the overlay's panels too: below both (`layers`).
+pub use crate::shared_marks::{access_name, status_color, status_name};
 
 /// A trust rank's colour on the name, softened to sit with the rest.
 pub fn rank_color(rank: Rank) -> Color32 {
@@ -629,20 +787,6 @@ pub fn rank_name(rank: Rank) -> &'static str {
     }
 }
 
-/// An instance's kind, as VRChat names them.
-pub fn access_name(access: InstanceAccess) -> &'static str {
-    match access {
-        InstanceAccess::Public => tr_ctx("instance", "Public"),
-        InstanceAccess::FriendsPlus => tr_ctx("instance", "Friends+"),
-        InstanceAccess::Friends => tr_ctx("instance", "Friends"),
-        InstanceAccess::InvitePlus => tr_ctx("instance", "Invite+"),
-        InstanceAccess::Invite => tr_ctx("instance", "Invite"),
-        InstanceAccess::GroupPublic => tr_ctx("instance", "Group public"),
-        InstanceAccess::GroupPlus => tr_ctx("instance", "Group+"),
-        InstanceAccess::Group => tr_ctx("instance", "Group"),
-        InstanceAccess::Unknown => "",
-    }
-}
 
 pub fn access_icon(access: InstanceAccess) -> &'static str {
     match access {
@@ -747,7 +891,8 @@ fn as_of(at: i64, now: i64) -> String {
 }
 
 /// Whether `data` is the list last on show, kept on this computer, of the very account (and Orbiters member) whose saved
-/// session is being restored: both as the service verified them.
+/// session is being restored: both as the service verified them. Also that account's list read in this run while its session
+/// waits for Orbiters, which the service says is behind (batch 1129 B: it was put away as "Signed out of VRChat").
 fn held(data: &LauncherState, login: &crate::controller::vrchat_login::Status) -> bool {
     let orbiters_core::launcher::Source::SignedIn { user_id, .. } = &data.source else { return false };
     let connecting = login.user.is_none() && login.presence() == crate::controller::vrchat_login::Presence::Connecting;
@@ -755,7 +900,7 @@ fn held(data: &LauncherState, login: &crate::controller::vrchat_login::Status) -
         (Some(a), Some(b)) => a.member == b.member && a.user == b.user && a.user.as_deref() == Some(user_id.as_str()),
         _ => false,
     };
-    connecting && data.kept.is_some() && same && login.known.as_ref().is_some_and(|u| u.id == *user_id)
+    connecting && (data.kept.is_some() || data.behind.is_some()) && same && login.known.as_ref().is_some_and(|u| u.id == *user_id)
 }
 
 /// A press that needs nothing of the account's list: Play with no destination, Play on a profile, a Mac's Obelisk, and
@@ -765,6 +910,44 @@ fn local_play(action: &Action) -> bool {
 }
 
 /// The column (or the rail) beside Home's content, at `rect`.
+/// Home and Social both show the friends column (owner, 2026-12-03: "when I switch between the two, this element just
+/// slightly moves up or down to accommodate the N4N0 element above it and doesn't completely disappear and reappear"). It
+/// is drawn in a Ui of its own scope, so its scroll and what it holds are one across pages and visits. On a switch between
+/// two pages that both show it (it was drawn the pass before), it takes back the page's slide and fade and its top edge
+/// springs to `column`'s, at the page transition's pace; shown after a page without it, it comes in with its page, as before.
+/// The Ui to draw it in, and the rect it has now.
+pub fn steady_column(ui: &mut Ui, visit: u64, column: Rect) -> (Ui, Rect) {
+    let ctx = ui.ctx().clone();
+    let pass = ctx.cumulative_pass_nr();
+    let key = Id::unique("launcher-steady-column");
+    // (pass drawn last, the page visit it was drawn for, its spring's generation, whether this visit carries it over)
+    let (last, was_visit, generation, steady) = ctx.data(|d| d.get_temp::<(u64, u64, u64, bool)>(key)).unwrap_or((u64::MAX, u64::MAX, 0, false));
+    let (generation, steady) = if visit == was_visit {
+        (generation, steady)
+    } else {
+        // (A pass or two between the pages may draw neither: a switch's own frame, a pass egui discards.)
+        let carried = last != u64::MAX && last + 3 >= pass;
+        (if carried { generation } else { generation + 1 }, carried)
+    };
+    ctx.data_mut(|d| d.insert_temp(key, (pass, visit, generation, steady)));
+    let top = anim::spring_from(&ctx, key.with(generation), [column.top()], [column.top()], Spring::SOFT)[0];
+    let mut rect = Rect::from_min_max(pos2(column.left(), top), column.max);
+    let motion = super::page_motion(&ctx);
+    if steady {
+        rect = rect.translate(-motion.shift);
+    }
+    let mut child = ui.new_child(UiBuilder::new().id(Id::unique("launcher-steady-column-ui")).max_rect(rect));
+    if steady && motion.opacity > 0.0 && motion.opacity < 1.0 {
+        child.set_opacity((ui.opacity() / motion.opacity).min(1.0));
+    }
+    (child, rect)
+}
+
+/// Whether the column shown for `visit` was carried over from the page before ([`steady_column`]).
+fn carried_over(ctx: &egui::Context, visit: u64) -> bool {
+    ctx.data(|d| d.get_temp::<(u64, u64, u64, bool)>(Id::unique("launcher-steady-column"))).is_some_and(|(_, v, _, steady)| v == visit && steady)
+}
+
 pub fn side_panel(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, side: Side) {
     state.wanted.clear();
     if state.stale() {
@@ -810,7 +993,8 @@ pub fn over_page(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
 fn column(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer: bool) {
     let ctx = ui.ctx().clone();
     let clock = anim::time(&ctx);
-    let (alpha, dy) = widgets::entrance(ui, Id::unique(("launcher-column", cx.visit)), cx.entered, 1);
+    // Carried over from the page before (Home and Social): it stays as it was, no entrance of its own.
+    let (alpha, dy) = if !drawer && carried_over(&ctx, cx.visit) { (1.0, 0.0) } else { widgets::entrance(ui, Id::unique(("launcher-column", cx.visit)), cx.entered, 1) };
     let rect = rect.translate(vec2(0.0, dy * 0.5));
     let mut ui = ui.new_child(UiBuilder::new().max_rect(rect).id_salt("launcher-column"));
     ui.multiply_opacity(alpha);
@@ -856,15 +1040,19 @@ fn column(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer: bool)
             part(p, Some((theme::accent(), false)), orbiters_i18n::tr!("{n} on the website", n = web));
         }
         // The list last on show, not read again yet: as of when, quietly, where the count is (no spinner over what is there).
-        let total = match state.data.kept {
+        // One that does not follow VRChat for longer says so plainly below, with its date (batch 1129 B).
+        let total = match state.data.kept.filter(|_| !state.data.behind.as_ref().is_some_and(|b| b.loud())) {
             Some(at) => orbiters_i18n::tr!("as of {when}", when = as_of(at, state.now())),
             _ => orbiters_i18n::tr!("{n} friends", n = all),
         };
         widgets::text(p, pos2(inner.right() - 8.0, cy), Align2::RIGHT_CENTER, &Txt::new(total, 12.0).color(theme::fg_4()));
         y += 16.0 + 10.0;
     }
-    // The one line about what needs the sign-in.
-    y = row::sign_in_note(&mut ui, cx, state, inner, y);
+    // How a signed-in account's list follows VRChat when it does not; else the one line about what needs the sign-in.
+    y = match behind::note(&mut ui, cx, state, inner, y, clock) {
+        Some(y) => y,
+        None => row::sign_in_note(&mut ui, cx, state, inner, y),
+    };
     // Boops and requests received are the list's first rows: one list, one scroll (REQUEST18 1).
 
     let list_rect = Rect::from_min_max(pos2(rect.left() + 4.0, y), pos2(rect.right() - 4.0, rect.bottom() - 6.0));
@@ -878,6 +1066,38 @@ fn column(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer: bool)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn friend_only_destinations_reuse_the_published_roster() {
+        let mut state = State::default();
+        state.places.showing = true;
+        state.places.desk.set_asker(selection::Asker { account: Some("usr_self".into()), profile: Some(0) });
+        let n = 1500;
+        let roster = (0..n).map(|i| Friend { id: format!("usr_friend_{i}"), ..Default::default() }).collect();
+        state.set_data(Arc::new(LauncherState { friends: roster, ..Default::default() }));
+        let friend = Friend {
+            presence: Presence::InGame,
+            whereabouts: Whereabouts::World(orbiters_core::launcher::Place {
+                world_id: "wrld_00000000-0000-4000-8000-000000000001".into(),
+                world_name: "Sample world".into(),
+                world_picture: String::new(),
+                instance_id: "5~friends(usr_friend_1499)~region(eu)".into(),
+                access: InstanceAccess::Friends,
+                region: "eu".into(),
+            }),
+            ..Default::default()
+        };
+        assert!(previous::friend_selectable(&state, &friend).is_some());
+        ROSTER_IDS_READ.with(|count| count.set(0));
+        for _ in 0..60 {
+            assert!(previous::friend_selectable(&state, &friend).is_some());
+        }
+        let visited = ROSTER_IDS_READ.with(std::cell::Cell::get);
+        println!("Friend roster ID visits for 60 visible-row checks: {visited}");
+        assert_eq!(visited, 0);
+        state.set_data(Arc::new(LauncherState::default()));
+        assert!(previous::friend_selectable(&state, &friend).is_none());
+    }
 
     #[test]
     fn a_narrow_page_gets_the_rail_and_a_wide_one_the_column() {
@@ -1013,14 +1233,16 @@ mod tests {
                 true
             });
         }
-        assert!(sent.is_empty() && state.booped.is_empty() && state.requested.is_empty() && state.dismissed.is_empty());
+        // Its Try again alone goes, bound to no account: it asks Orbiters and VRChat for the session again (batch 1129 B).
+        assert_eq!(sent, [Action::Refresh]);
+        assert!(state.booped.is_empty() && state.requested.is_empty() && state.dismissed.is_empty());
         // What this computer does alone still goes.
         let play = Action::PlayOn { mode: orbiters_core::launcher::LaunchMode::Vr, profile: 0 };
         state.press(1.0, play.clone(), |a| {
             sent.push(a);
             true
         });
-        assert_eq!(sent.len(), 1);
+        assert_eq!(sent, [Action::Refresh, play]);
     }
 
     #[test]
@@ -1038,5 +1260,63 @@ mod tests {
         data.possible.play = true;
         state.set_data(Arc::new(data));
         assert!(state.shown(), "VRChat to start, nobody signed in: the list says how to sign in");
+    }
+
+    /// Batch 1201 D round 4 (owner, 2026-12-03: the friends column "just slightly moves up or down to accommodate the N4N0
+    /// element above it and doesn't completely disappear and reappear"). Home then Social: one Ui scope (its scroll and
+    /// state), the page's slide and fade taken back, its top springing from Home's place to Social's. After a page without
+    /// it, it comes in with its page at its place.
+    #[test]
+    fn the_column_carries_over_a_switch_between_its_pages_and_comes_in_with_any_other() {
+        use crate::pages::PageMotion;
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let column = |top: f32| Rect::from_min_max(pos2(700.0, top), pos2(980.0, 780.0));
+        let mut run = |visit: u64, top: f32, motion: PageMotion, draw: bool| -> Option<(Rect, f32, Id)> {
+            time += 1.0 / 60.0;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0))), time: Some(time), ..Default::default() };
+            let mut out = None;
+            let mut output = ctx.run_ui(input, |ui| {
+                crate::pages::set_page_motion(ui.ctx(), motion);
+                if draw {
+                    // As the window draws a page: its own Ui, salted by its visit, sliding and fading.
+                    let mut page = ui.new_child(UiBuilder::new().id_salt(("page", visit)));
+                    page.multiply_opacity(motion.opacity);
+                    let (child, rect) = steady_column(&mut page, visit, column(top).translate(motion.shift));
+                    out = Some((rect, child.opacity(), child.id()));
+                }
+            });
+            // Nothing paints these frames.
+            output.textures_delta.clear();
+            out
+        };
+        let rest = PageMotion::default();
+        let entering = PageMotion { shift: vec2(24.0, 0.0), opacity: 0.2 };
+        // Home, settled.
+        let mut home = None;
+        for _ in 0..40 {
+            home = run(1, 48.0, rest, true);
+        }
+        let (home_rect, _, home_id) = home.unwrap();
+        assert_eq!(home_rect.top(), 48.0);
+        // Social's first frame: where Home had it, not slid in, not faded, the same Ui scope.
+        let (r, opacity, id) = run(2, 180.0, entering, true).unwrap();
+        assert!((r.top() - 48.0).abs() < 8.0, "it starts from Home's place: {}", r.top());
+        assert_eq!(r.left(), 700.0, "the page's slide is taken back");
+        assert_eq!(opacity, 1.0, "the page's fade is taken back");
+        assert_eq!(id, home_id, "one Ui scope across the pages: its scroll and state carry over");
+        // Then it settles at Social's place.
+        let mut last = None;
+        for _ in 0..60 {
+            last = run(2, 180.0, rest, true);
+        }
+        assert!((last.unwrap().0.top() - 180.0).abs() < 0.5);
+        // A page without it (Settings) for a while, then Home: it comes in with Home at Home's place.
+        for _ in 0..5 {
+            run(3, 0.0, rest, false);
+        }
+        let (r, opacity, _) = run(4, 48.0, entering, true).unwrap();
+        assert_eq!((r.top(), r.left()), (48.0, 724.0), "no spring from where it was before; it slides in with its page");
+        assert!(opacity < 0.5, "it fades in with its page");
     }
 }

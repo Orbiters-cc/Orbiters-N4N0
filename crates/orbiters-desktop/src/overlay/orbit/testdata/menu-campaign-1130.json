@@ -1,0 +1,87 @@
+{
+  "about": "Batch 1130 L: VRChat's menus in the SteamVR sandbox (Touch controllers, 'Hold Quick Menu for Action Menu' and the double tap on), as recorded: the menu buttons' edges as sent (ms, hand 0 left 1 right, down), the left stick walking (from, to), and what VRChat showed at moments read from timed eye frames (qm0, qm1, wheel0, wheel1, main, none). Frames: .orbiters-build/night-1119/batch-1130/shots/L/campaign/sheet-<source>.jpg. Nothing of ours sent VRChat anything in these. Round 2 (sheets under shots/L/r2): 'wheels' is a wheel on each hand.",
+  "cases": [
+    {
+      "name": "quick menu, then a hold of its own hand",
+      "source": "12-A-noapp",
+      "edges": [[0, 1, true], [155, 1, false], [1508, 1, true], [3014, 1, false]],
+      "vrchat": [[700, "qm1"], [2000, "qm1"], [2900, "qm1"], [3800, "none"]]
+    },
+    {
+      "name": "quick menu, then a hold of the other hand",
+      "source": "13-B-noapp",
+      "edges": [[0, 1, true], [155, 1, false], [1504, 0, true], [3010, 0, false]],
+      "vrchat": [[800, "qm1"], [2100, "qm1"], [2700, "qm1"], [4300, "qm1"]]
+    },
+    {
+      "name": "left quick menu: a hold of its own hand, then of the other",
+      "source": "18-CD-noapp",
+      "edges": [[-2000, 0, true], [-1900, 0, false], [0, 0, true], [1505, 0, false], [2715, 0, true], [2855, 0, false], [4115, 1, true], [5604, 1, false], [6814, 0, true], [6955, 0, false]],
+      "vrchat": [[-1000, "qm0"], [1100, "qm0"], [2200, "none"], [3600, "qm0"], [5000, "qm0"], [6400, "qm0"], [7800, "none"]]
+    },
+    {
+      "name": "double tap: the Main Menu, held presses of both hands over it, then a tap",
+      "source": "25-E-noapp",
+      "double_tap": true,
+      "edges": [[0, 1, true], [92, 1, false], [201, 1, true], [294, 1, false], [2201, 1, true], [3707, 1, false], [5213, 0, true], [6701, 0, false], [8000, 1, true], [8100, 1, false]],
+      "vrchat": [[1400, "main"], [3400, "main"], [4100, "main"], [6000, "main"], [6800, "main"], [8700, "none"]]
+    },
+    {
+      "name": "holds of 200, 260 and 330 ms, each closed by a tap",
+      "source": "before-holds-around-threshold",
+      "edges": [[0, 1, true], [200, 1, false], [1300, 1, true], [1400, 1, false], [2600, 1, true], [2860, 1, false], [3900, 1, true], [4000, 1, false], [5200, 1, true], [5530, 1, false], [6500, 1, true], [6600, 1, false]],
+      "vrchat": [[800, "qm1"], [2000, "none"], [3300, "wheel1"], [4600, "none"], [6000, "wheel1"], [7100, "none"]]
+    },
+    {
+      "name": "the other hand's tap moves the quick menu",
+      "source": "34-otherhand-qm",
+      "edges": [[0, 0, true], [108, 0, false], [1301, 1, true], [1536, 1, false], [2605, 1, true], [2714, 1, false], [3907, 0, true], [4000, 0, false]],
+      "vrchat": [[700, "qm0"], [2300, "qm1"], [3300, "none"], [4700, "qm0"]]
+    },
+    {
+      "name": "the other hand's tap over the wheel: the quick menu there",
+      "source": "35-otherhand-wheel",
+      "edges": [[-2000, 0, true], [-1900, 0, false], [0, 0, true], [108, 0, false], [1006, 0, true], [1612, 0, false], [2710, 1, true], [2804, 1, false], [4014, 1, true], [4108, 1, false]],
+      "vrchat": [[-1000, "qm0"], [700, "none"], [1500, "wheel0"], [2400, "wheel0"], [3500, "qm1"], [4900, "none"]]
+    },
+    {
+      "name": "both buttons together, short then long, then a hold with the trigger pulled",
+      "source": "36-both-trigger",
+      "edges": [[0, 1, true], [7, 0, true], [362, 1, false], [365, 0, false], [1503, 1, true], [1505, 0, true], [2310, 1, false], [2553, 0, false], [3610, 0, true], [4309, 0, false]],
+      "vrchat": [[1000, "wheel1"], [1300, "wheel1"], [3300, "none"], [4700, "wheel0"], [5300, "wheel0"]]
+    },
+    {
+      "name": "walking closes the quick menu, not the wheel",
+      "source": "37-walk",
+      "edges": [[-3000, 0, true], [-2400, 0, false], [0, 1, true], [108, 1, false], [3015, 0, true], [3603, 0, false]],
+      "walks": [[1212, 2207], [4301, 5308]],
+      "vrchat": [[-1500, "wheel0"], [700, "qm1"], [2200, "none"], [3900, "wheel0"], [5600, "wheel0"]]
+    },
+    {
+      "name": "seven quick taps (seed 1130)",
+      "source": "after-fast-clicks (edges as the app read them)",
+      "double_tap": true,
+      "edges": [[0, 1, true], [113, 1, false], [203, 1, true], [316, 1, false], [407, 1, true], [486, 1, false], [566, 1, true], [679, 1, false], [793, 1, true], [894, 1, false], [995, 1, true], [1029, 1, false], [1107, 1, true], [1208, 1, false]],
+      "vrchat": [[1800, "qm1"], [2800, "qm1"]]
+    },
+    {
+      "name": "round 2: the other hand's tap during a hold (the wheel, then the Quick Menu's hand), and a tap that closes the Quick Menu while the other hand holds",
+      "source": "r2/sheet-h12",
+      "edges": [[0, 1, true], [604, 0, true], [712, 0, false], [1503, 1, false], [3010, 1, true], [3103, 0, true], [3211, 0, false], [4511, 1, false]],
+      "vrchat": [[560, "wheel1"], [1300, "qm0"], [2900, "qm0"], [3900, "wheel1"], [5800, "wheel1"]]
+    },
+    {
+      "name": "round 2: a hold with the other hand's wheel open is a second wheel; a tap closes its own hand's only",
+      "source": "r2/sheet-h3, sheet-h3b",
+      "edges": [[-3000, 1, true], [-2400, 1, false], [0, 0, true], [1500, 0, false], [3000, 1, true], [3108, 1, false], [4413, 0, true], [4505, 0, false]],
+      "vrchat": [[-1500, "wheel1"], [700, "wheels"], [2300, "wheels"], [4000, "wheel0"], [5500, "none"]]
+    },
+    {
+      "name": "round 2: the Main Menu, a hold, the other hand's tap closes it: the held press opens nothing",
+      "source": "r2/sheet-h4",
+      "double_tap": true,
+      "edges": [[-1700, 1, true], [-1620, 1, false], [-1500, 1, true], [-1420, 1, false], [0, 1, true], [805, 0, true], [914, 0, false], [2215, 1, false]],
+      "vrchat": [[-500, "main"], [1200, "none"], [2900, "none"]]
+    }
+  ]
+}

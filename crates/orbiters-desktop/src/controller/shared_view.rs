@@ -12,6 +12,9 @@
 //! offer opens nothing before its Show. A state applies only to the share accepted, only from a newer revision and
 //! term ([`orbiters_core::shared_view`]). The capture is downloaded signed in, never from a public address.
 
+use orbiters_core::app_log::OrLog as _;
+use orbiters_core::locks::*;
+use super::rest::Part;
 use super::{Controller, NoticeKind, Shared};
 use crate::ipc::SharedViewCommand;
 use crate::state::{CallContact, ShareOffer, ShareOut, ShareOutPhase, ShareStart, ShareWatching, SharedViewStatus};
@@ -102,6 +105,10 @@ pub struct SharedRuntime {
     backoff_until: Option<Instant>,
     /// The presence is up on Orbiters (a withdrawal is owed when it stops).
     present: bool,
+    /// Orbiters took it (its answer came): only then does the calls' stream carry offers for it. A refusal takes it back,
+    /// so a member Orbiters refuses (a VRChat account not linked) is not asked for the stream again and again (production,
+    /// 2026-12-02: "calls events: HTTP 403" every minute for as long as VRChat ran).
+    accepted: bool,
     /// The credential it is for: another one forgets everything of the last.
     identity: Option<String>,
     /// Tests: the identity whose presence was last withdrawn on its way out.
@@ -390,10 +397,37 @@ impl SharedRuntime {
     /// Not in an instance, signed out or N4N0 off: the presence goes (once), and with it every share.
     fn withdraw(&mut self) -> Option<Request> {
         self.here_sent = None;
+        self.accepted = false;
         if !std::mem::take(&mut self.present) {
             return None;
         }
         Some(Request::Withdraw)
+    }
+
+    /// Orbiters took the presence.
+    fn taken(&mut self) {
+        self.accepted = true;
+        self.backoff_until = None;
+    }
+
+    /// Orbiters did not take it (`answered`: it refused it, rather than not answering): asked again after
+    /// [`PRESENCE_BACKOFF`], the friends it named go. `unlinked`: this VRChat account is not the member's verified link, and
+    /// Orbiters removed the presence itself, so no withdrawal is owed either.
+    fn refused(&mut self, answered: bool, unlinked: bool, now: Instant) {
+        self.backoff_until = Some(now + PRESENCE_BACKOFF);
+        self.here_sent = None;
+        self.targets.clear();
+        if answered {
+            self.accepted = false;
+        }
+        if unlinked {
+            self.present = false;
+        }
+    }
+
+    /// The calls' stream is wanted for the shares: the presence is up and Orbiters took it.
+    fn wants_stream(&self) -> bool {
+        self.present && self.accepted
     }
 
     /// Everything of a share here ends without a word to Orbiters (it ended them with the presence, or the account changed).
@@ -411,11 +445,11 @@ impl SharedRuntime {
 /// break, the credential), on a thread of its own: the identity that leaves is not the one the queue sends with.
 fn shared_withdraw_as(stamp: &str) {
     let Some((base, token)) = credential_of(stamp) else { return };
-    let _ = std::thread::Builder::new().name("shared-view-leave".into()).spawn(move || {
+    std::thread::Builder::new().name("shared-view-leave".into()).spawn(move || {
         let api = Api::at(&base);
         let agent = orbiters_core::http_agent(Some(Duration::from_secs(3)), Some(Duration::from_secs(5)));
-        let _ = agent.delete(&api.url("n4n0/shares/presence")).header("Authorization", &format!("Bearer {token}")).call();
-    });
+        agent.delete(&api.url("n4n0/shares/presence")).header("Authorization", &format!("Bearer {token}")).call().or_log("Orbiters could not be told");
+    }).or_log("a thread could not be started");
 }
 
 /// The API's address and the credential a stamp (`SharedRuntime::identity`) names.
@@ -482,23 +516,42 @@ impl Controller {
     /// Starts the shares presence's thread (it does nothing while N4N0 is off, signed out or out of an instance).
     pub(super) fn start_shared_view(self: &Shared) {
         let ctl = self.clone();
+        let rest = self.shared_rest();
         let _ = std::thread::Builder::new().name("shared-view".into()).spawn(move || {
             while !ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
                 ctl.shared_tick();
-                std::thread::sleep(Duration::from_secs(2));
+                rest.wait(ctl.shared_rests());
             }
             // Quitting: Orbiters hears it at once (it would let the presence lapse in 2 minutes anyway).
-            let owed = ctl.shared_view.lock().unwrap().withdraw();
+            let owed = ctl.shared_view.locked().withdraw();
             if let (Some(_), Some((api, token))) = (owed, ctl.account_api()) {
                 let agent = orbiters_core::http_agent(Some(Duration::from_secs(3)), Some(Duration::from_secs(5)));
-                let _ = agent.delete(&api.url("n4n0/shares/presence")).header("Authorization", &format!("Bearer {token}")).call();
+                agent.delete(&api.url("n4n0/shares/presence")).header("Authorization", &format!("Bearer {token}")).call().or_log("Orbiters could not be told");
             }
-        });
+        }).or_log("a thread could not be started");
+    }
+
+    fn shared_rest(&self) -> std::sync::Arc<super::rest::Rest> {
+        self.rest("shared-view", |s| {
+            let view = &s.shared_view;
+            let active = view.offer.is_some() || view.outgoing.is_some() || view.watching.is_some() || !view.targets.is_empty();
+            (Part::of(&s.settings), Part::of(&s.account), s.vrchat.running, Part::of(&s.vrchat.world), active)
+        })
     }
 
     /// Whether the calls' event stream is wanted for shares (open even with Calls off).
     pub(super) fn shared_view_wants_stream(&self) -> bool {
-        self.shared_view.lock().unwrap().present
+        self.shared_view.locked().wants_stream()
+    }
+
+    /// How long until the next look: two seconds in an instance and while anything is shared, else until that changes.
+    fn shared_rests(&self) -> Option<Duration> {
+        let view = self.view();
+        let world = &view.vrchat.world;
+        let in_world = view.settings.n4n0.enabled && view.vrchat.running && world.in_world && world.instance.is_some();
+        let rt = self.shared_view.locked();
+        let shared = rt.present || rt.out.is_some() || rt.watching.is_some() || !rt.offers.is_empty() || !rt.targets.is_empty();
+        (shared || in_world && rt.identity.is_some()).then_some(Duration::from_secs(2))
     }
 
     fn shared_tick(self: &Shared) {
@@ -520,7 +573,7 @@ impl Controller {
                 here.truncate(HERE_MOST);
                 here
             });
-            let mut rt = self.shared_view.lock().unwrap();
+            let mut rt = self.shared_view.locked();
             let expired = rt.expire(now_ms());
             let request = rt.presence(account_id.as_ref().map(|(id, _)| id.as_str()), here.unwrap_or_default(), Instant::now());
             if request == Some(Request::Withdraw) {
@@ -530,7 +583,7 @@ impl Controller {
         };
         if let Some(r) = request.0 {
             let acts = Acts { requests: vec![r], publish: true, ..Default::default() };
-            self.shared_act(self.shared_view.lock().unwrap(), acts);
+            self.shared_act(self.shared_view.locked(), acts);
         } else if request.1 {
             self.shared_publish();
         }
@@ -555,7 +608,7 @@ impl Controller {
         if begins && acting.is_none() {
             return self.n4n0.refuse_other_identity();
         }
-        let mut rt = self.shared_view.lock().unwrap();
+        let mut rt = self.shared_view.locked();
         let acts = match command {
             SharedViewCommand::Share { contact, capture, revision, reach, moved } => {
                 rt.share(&contact, CaptureRef { kind: "capture".into(), id: capture, revision, title: String::new() }, reach, moved, now_ms())
@@ -570,7 +623,7 @@ impl Controller {
 
     /// An event of the calls' stream about shares.
     pub(super) fn shared_view_event(self: &Shared, event: &str, v: &Value) {
-        let mut rt = self.shared_view.lock().unwrap();
+        let mut rt = self.shared_view.locked();
         let acts = rt.event(event, v, now_ms());
         self.shared_act(rt, acts);
     }
@@ -589,9 +642,12 @@ impl Controller {
             };
             let (tx, rx) = mpsc::channel();
             let ctl = self.clone();
-            if std::thread::Builder::new().name("shared-view-requests".into()).spawn(move || ctl.shared_requests(rx)).is_ok() {
-                let _ = tx.send(request);
-                rt.requests = Some(tx);
+            match std::thread::Builder::new().name("shared-view-requests".into()).spawn(move || ctl.shared_requests(rx)) {
+                Ok(_) => {
+                    tx.send(request).or_log("what a worker was asked did not reach it");
+                    rt.requests = Some(tx);
+                }
+                Err(error) => Err::<(), _>(error).or_log("a thread could not be started"),
             }
         }
         drop(rt);
@@ -609,7 +665,7 @@ impl Controller {
     /// sent, the identity it was for.
     pub(super) fn shared_identity_to(&self, now: Option<String>) -> Option<String> {
         let (departed, forgot) = {
-            let mut rt = self.shared_view.lock().unwrap();
+            let mut rt = self.shared_view.locked();
             if rt.identity == now {
                 return None;
             }
@@ -646,7 +702,7 @@ impl Controller {
     /// The account signed in changed: the shares follow it now (another account's shares are not shown a moment longer).
     pub(super) fn shared_follow_account(&self) {
         let now = self.shared_identity_now().map(|(now, ..)| now);
-        let held = self.shared_view.lock().unwrap().identity.clone();
+        let held = self.shared_view.locked().identity.clone();
         if held.is_some() && held != now {
             self.shared_identity_to(None);
         }
@@ -666,7 +722,7 @@ impl Controller {
         if self.shared_identity_now().is_none_or(|(now, ..)| now != stamp) {
             return None;
         }
-        let rt = self.shared_view.lock().unwrap();
+        let rt = self.shared_view.locked();
         (rt.identity.as_deref() == Some(stamp)).then_some(rt)
     }
 
@@ -724,16 +780,21 @@ impl Controller {
                                 .unwrap_or_default();
                             let Some(mut rt) = self.shared_for(&stamp) else { continue };
                             rt.targets = targets;
-                            rt.backoff_until = None;
+                            rt.taken();
                             drop(rt);
                             self.shared_publish();
                         }
                         Err(e) => {
-                            eprintln!("shared view presence: {e:#}");
+                            // Not linked is the member's state, which the gallery's Shared tab says with "Link on Orbiters":
+                            // not a failure to report every five minutes.
+                            let unlinked = super::calls::not_linked(&e);
+                            if !unlinked {
+                                log_warn!("shared view presence: {e:#}", e = e);
+                            }
+                            // (Too many requests is no refusal of the presence: what Orbiters took stays taken.)
+                            let answered = e.downcast_ref::<ApiError>().is_some_and(|a| (400..500).contains(&a.status) && a.status != 429);
                             let Some(mut rt) = self.shared_for(&stamp) else { continue };
-                            rt.backoff_until = Some(Instant::now() + PRESENCE_BACKOFF);
-                            rt.here_sent = None;
-                            rt.targets.clear();
+                            rt.refused(answered, unlinked, Instant::now());
                             drop(rt);
                             self.shared_publish();
                         }
@@ -741,14 +802,14 @@ impl Controller {
                 }
                 Request::Withdraw => {
                     let agent = orbiters_core::http_agent(Some(Duration::from_secs(5)), Some(Duration::from_secs(10)));
-                    let _ = agent.delete(&api.url("n4n0/shares/presence")).header("Authorization", &format!("Bearer {token}")).call();
+                    agent.delete(&api.url("n4n0/shares/presence")).header("Authorization", &format!("Bearer {token}")).call().or_log("Orbiters could not be told");
                 }
                 Request::Offer { number, contact, capture, state } => {
                     let body = json!({ "v": sv::VERSION, "contact": contact, "capture": { "type": "capture", "id": capture.id, "revision": capture.revision }, "state": state });
                     let answer = match post(&api, &token, "n4n0/shares", &body) {
                         Ok(v) => v["share"].as_str().filter(|s| sv::share_id(s)).map(str::to_string).ok_or(None),
                         Err(e) => {
-                            eprintln!("shared view offer: {e:#}");
+                            log_warn!("shared view offer: {e:#}", e = e);
                             Err(code_of(&e))
                         }
                     };
@@ -761,23 +822,23 @@ impl Controller {
                     let answer = post(&api, &token, &path, &json!({ "v": sv::VERSION }));
                     if !accept {
                         if let Err(e) = answer {
-                            eprintln!("shared view decline: {e:#}");
+                            log_warn!("shared view decline: {e:#}", e = e);
                         }
                         continue;
                     }
-                    let answer = answer.map(|v| serde_json::from_value::<ViewState>(v["state_now"].clone()).ok()).map_err(|e| eprintln!("shared view accept: {e:#}"));
+                    let answer = answer.map(|v| serde_json::from_value::<ViewState>(v["state_now"].clone()).ok()).map_err(|e| log_warn!("shared view accept: {e:#}", e = e));
                     let Some(mut rt) = self.shared_for(&stamp) else { continue };
                     let acts = rt.accepted(number, answer);
                     self.shared_act(rt, acts);
                 }
                 Request::State { share, state } => {
                     if let Err(e) = post(&api, &token, &format!("n4n0/shares/{share}/state"), &json!({ "v": sv::VERSION, "state": state })) {
-                        eprintln!("shared view state: {e:#}");
+                        log_warn!("shared view state: {e:#}", e = e);
                     }
                 }
                 Request::End { share } => {
                     if let Err(e) = post(&api, &token, &format!("n4n0/shares/{share}/end"), &json!({ "v": sv::VERSION })) {
-                        eprintln!("shared view end: {e:#}");
+                        log_warn!("shared view end: {e:#}", e = e);
                     }
                 }
                 Request::Fetch { number, capture } => {
@@ -791,7 +852,7 @@ impl Controller {
     }
 
     fn shared_publish(&self) {
-        let status = self.shared_view.lock().unwrap().status();
+        let status = self.shared_view.locked().status();
         self.update_if(|s| s.shared_view.set(status));
     }
 }
@@ -814,6 +875,47 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Production, 2026-12-02 (a new member whose VRChat account was not linked yet): Orbiters refused the presence with
+    /// 403 `not_linked`, yet the presence stayed "up" here, so the calls' stream was asked for every minute and refused every
+    /// time for as long as VRChat ran. The stream is wanted only once Orbiters took the presence; its refusal ends that, owes
+    /// no withdrawal, and the presence is asked again only after the pause.
+    #[test]
+    fn a_refused_presence_wants_no_stream_and_waits() {
+        let mut rt = SharedRuntime::default();
+        let t0 = Instant::now();
+        assert!(matches!(rt.presence(Some("usr_a"), vec![], t0), Some(Request::Presence { .. })));
+        assert!(!rt.wants_stream(), "not before Orbiters took it");
+        rt.taken();
+        assert!(rt.wants_stream());
+        // Not linked: refused and removed by Orbiters.
+        assert!(rt.presence(Some("usr_a"), vec!["x".into()], t0).is_some());
+        rt.refused(true, true, t0);
+        assert!(!rt.wants_stream() && !rt.present);
+        assert_eq!(rt.withdraw(), None, "Orbiters removed it itself");
+        assert_eq!(rt.presence(Some("usr_a"), vec![], t0 + Duration::from_secs(60)), None, "nothing during the pause");
+        assert!(rt.presence(Some("usr_a"), vec![], t0 + PRESENCE_BACKOFF).is_some(), "asked again after it");
+        assert!(!rt.wants_stream(), "still not before it is taken again");
+        // A presence Orbiters took, then a request that never got an answer: what it took stays taken.
+        rt.taken();
+        rt.refused(false, false, t0);
+        assert!(rt.wants_stream());
+        // Leaving: nothing wanted any more.
+        assert!(rt.withdraw().is_some());
+        assert!(!rt.wants_stream());
+    }
+
+    #[test]
+    fn an_offer_wakes_the_share_loop_outside_vrchat() {
+        let ctl = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
+        let waiting = ctl.shared_rest();
+        assert!(ctl.shared_rests().is_none());
+        assert!(!waiting.wait(Some(Duration::ZERO)));
+        ctl.shared_view_event("share_offer", &offer_event(SHARE));
+        assert!(ctl.view().shared_view.offer.is_some());
+        assert!(waiting.wait(Some(Duration::ZERO)));
+        assert!(ctl.shared_rests().is_some(), "while an offer can expire");
+    }
 
     /// Verify4: the shares let go of an account on the same turn it leaves (a friend's offer on screen goes), and Orbiters
     /// hears the presence withdrawn with the credential of the identity that left, also when N4N0 is switched off in an

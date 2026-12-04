@@ -12,10 +12,8 @@
   `target/dist/<version>/Orbiters-N4N0-<version>-macos-arm64.dmg` is the build to give (see `docs/releasing.md`).
   VRChat itself does run on a Mac, one game at a time on the profile chosen on Home (`vrchat_launch::SEVERAL_HERE`; every start of
   Home's carries it, a restart included, with no argument saved in the engine; an account is learnt only from that launch's own log;
-  on a computer with several profiles, here or on Windows, no start carries a private place, an invite or an instance made for an
-  account: VRChat starts without it, and it is delivered once that very VRChat's own log proves the account, `vrchat_launch::way`,
-  the one rule of every start and delivery; with one profile it goes as it always did, and no log is asked; "Several VRChat accounts
-  on one computer" below),
+  every start carries its place, private ones included, on any number of profiles (owner's rule 1, 2026-12-03, "Owner decisions"
+  below; `vrchat_launch::way`); "Several VRChat accounts on one computer" below),
   started by N4N0 through
   Obelisk's engine without its window: `obelisk-cli`, built
   from the fork github.com/Orbiters-cc/Obelisk (branch `cli`, GPL-3.0, its `docs/CLI.md` is the contract), a separate
@@ -36,7 +34,8 @@
   mismatch buttons (and 3D pictures and the camera's column with an engine that does not give VRChat's camera). `tools/mac-overlay/check.py` runs it over the engine's real window server
   with no game, only while nobody uses the Mac.
 - **Home's Play on a Mac** (`obelisk_cli::Play`, which every start of a game shares): one at a time, none within 80 s
-  of an early end, by this run's exit, a deadline on the boot clock (`kern.bootsessionuuid`) and the engine's records; a record
+  of an early end (one the player quit, by its own log, picture and exit code, is no failure and its wait is said as closing:
+  `obelisk_cli::early_end`), by this run's exit, a deadline on the boot clock (`kern.bootsessionuuid`) and the engine's records; a record
   that cannot be read holds starts 80 s from first sight, then is history, except the current session's, which Home names with a
   **Set aside** button: never a lock for ever, never "nothing"; one slot for the computer, a lock beside the gate's file, held from
   before the gate is read again and the start decided until how its game ended is known and kept, also against this very N4N0, and
@@ -105,6 +104,13 @@
   Duplicate disabled until the check succeeds. Explain insufficient space and recheck immediately before copying.
 - Progressive galleries must preserve the visible item and its scroll position as content arrives. Do not animate
   layout dimensions with springs or let background insertion move the user's viewport unexpectedly.
+- **Memory is measured as Task Manager does, and held to a budget** (batch 1130 O, `docs/measurements/footprint.md`): the
+  N4N0 page's Footprint shows private working sets of the service and its children; a change to the window's pages, GPU
+  set-up or caches is checked with `--gpu-bench tour --budget-mb 300` on a release build (memory a page took must come back),
+  the overlay's with `--overlay-soak ... --growth-budget-mb` (round 2: one D3D11 device for every eye reader, never a device per use).
+  A model holds memory only while it is used (batch 1202): the translator gives its ~1 GB of scratch back 2 s after the last
+  line (`Translator::rest`, checked by `examples/translate_memory --max-mb 1300`), the speech model goes after 5 idle minutes.
+  `vendor/egui-wgpu` is egui-wgpu with one change of ours (its `ORBITERS.md`): keep it when egui is updated.
 - **The SteamVR test sandbox is one shared, long-lived session** (`tools/vr-sandbox`, `docs/vr-sandbox.md`): take a
   turn with `python tools/vr-sandbox/sandbox.py acquire --owner <your stream> --app <your exe>`, use the VRChat that
   is already running (never close and relaunch it for an experiment: it costs minutes, and a launch within ~80 s of an
@@ -126,12 +132,13 @@ Enzo's decision, not taken yet: do not widen it without his word**; three rounds
   (`LaunchSettings::profiles`; its × takes it off), or one that runs or starts now, Home's or the bridge's
   (`vrchat_launch::several`, `Controller::launcher_several`). Never guess it from VRChat's folder, its logs or its saved values, nor
   from settings that could not be read, and never remember it for good.
-- **Protected, on a computer of several profiles: the launch hand-off of a private place** (anything but a public instance, an invite,
-  an instance made here for an account). It rides with no cold start: the profile chosen starts without it, that very VRChat's own log
-  proves who is signed in (made at or after its process, at full precision, and no other's), and it is delivered on a match alone (a
-  PC: the link into that very game, proven again right before; else the account's own invite to itself; a Mac: that invite). Otherwise
-  nothing is sent, Home says why and keeps it for **Try again**. The one rule is `vrchat_launch::way`. The Mac's bridge, which cannot do
-  the second step with nobody there, refuses its own starts (`several_profiles`).
+- **A start carries its place, private or not, on any profile** (owner's rule 1, 2026-12-03, overruling the 2026-11-24 "no cold start
+  carries a private place where there are several profiles": that rule existed because which account a profile is signed in to is
+  not known before its game runs). Instead: the place is made or chosen with the app's own VRChat session (the account it is for), and
+  a profile whose last sign-in (its own log, remembered on Home's profile choice) is another account is said **before** the start,
+  with what to do (`Controller::launcher_profile_mismatch`); an unknown one starts. **Into a game that runs**, a private place still
+  goes only to a VRChat whose own log proves its account (`vrchat_launch::way`, `To::Running`). The Mac's bridge refuses its own starts
+  where there are several profiles (`several_profiles`), as before.
 - **Deliberately not kept apart today**: what this computer stores (the visit history and every list of it, captures and their
   places), whether a capture's instance is still open, the background presence and uploads to Orbiters, Orbiters' own account's invites,
   and the Windows bridge's main session. They act as the app's accounts did before profiles.
@@ -147,6 +154,20 @@ or anything that drives a game to this repository; a request the add-on needs is
 
 ## Owner decisions (Enzo's standing rulings: do not undo them, whoever asks, without his new explicit word)
 
+- **Rule 1, the game starts IN the place** (Enzo, 2026-12-03, "take as RIGID RULES"). Home's Where, an invite, Join, Previous instances,
+  Worlds, 3D worlds, events, the assistant, the overlay: when VRChat is not running, it is started with the instance's
+  `vrchat://launch` link on its command line (Steam's `-applaunch`, or VRChat's `launch.exe` with the link first), a new non-public
+  instance first made through VRChat's API with the app's own session. Never the home world first and a hand-off later. A profile known
+  to be another account is said before the start (choose that account's profile, or a Public instance); not signed in to VRChat in the
+  app: a new instance is a Public one (which needs no API), said on the card. Measured 2026-12-03 in the sandbox (profile 1, test
+  account): a cold start with the link joined the new private instance directly, every time.
+- **Rule 2, switching worlds while in game: what VRChat really does** (Enzo, 2026-12-03, same message). The way is the instance's link
+  handed to the running game (VRChat's link pipe, what `launch.exe` does), never an invite to oneself unless asked or nothing else can
+  work, and then labelled as one. Measured 2026-12-03 in the sandbox (`docs/vrchat-bridge.md` had it on 2026-11-13 too): **a running
+  VRChat handed a link opens that world's page in its menu and waits for the person's Join; it never travels by itself**, with or
+  without `shortName`, `ref` or `attach=1`. So the UI says "VRChat opened the world: press Join there" and never promises a jump it
+  cannot do (`overlay/worlds/panel/go.rs`, `chat_bar/cards.rs`, Home's `JoinStep::PressJoin`); the arrival check follows it.
+
 - **The Quick Menu's side tiles stay while a page is open.** In VR and on the desktop, the Orbiters tiles beside VRChat's
   Quick Menu (the wing on either hand's side, or the strip under the menu in that layout, with their caption and Stop)
   stay visible and pressable while one of our pages (sheet) is up; the page stands clear of them. Enzo asked for this
@@ -160,3 +181,21 @@ or anything that drives a game to this repository; a request the add-on needs is
   the six tools, icon and name, at the same places and size on every page in a language, the open one lit (a page
   reached from All tools lights All tools); while a capture shows, a recording runs or a status is up they are icons,
   again the same on every page. No page gets its own tab variant. Test: `panels::tests::one_tab_row_on_every_page`.
+- **SteamVR's dashboard tab is the window's Home** (2026-11-30, batch 1130 P: "replace all the UI / pages of Orbiters N4N0
+  in the steamVR app menu by a copy of the Home tab"). The tab draws `pages::home::show` itself (`overlay/tab.rs`,
+  `docs/dashboard-home.md`): no page, card or control of its own beside Home's, so the two cannot drift apart. What only
+  a headset needs (laser, SteamVR's keyboard, a desktop page opened on the desktop, no file dialog) stays in the tab's
+  frame around Home. Tests: `overlay::tab::tests::the_tab_is_the_window_s_home_under_the_laser`.
+- **In VR, our menus follow VRChat's own rules for its menu button, and nothing of ours makes VRChat's menus do anything** (Enzo, batch 1130,
+  2026-11-30: with VRChat's Quick Menu or big menu open, a long press must not show our wheel; "in no case does the wheel overlay appear over an open
+  menu"). Measured in the SteamVR sandbox: a held press over VRChat's open Quick Menu (either hand) or Main Menu opens no wheel, so ours opens no ring;
+  the OSC "close ahead" toggle of 0.3.12 (which made VRChat close its Quick Menu so that it would open its wheel) is removed and must not come back.
+  The rules: `docs/orbit-overlays.md`, "What VRChat does with its menu button"; `vr::MenuButtons`; tests
+  `vr::tests::a_held_press_over_an_open_menu_opens_no_wheel_as_vrchat_does`, `the_default_hold_is_vrchats_measured_one`. The menu mismatch buttons
+  "Menu should be off" and "Wrong menu showing" also put it right at once, after their report (`docs/menu-mismatch-reports.md`).
+- **World names may be sent to N4N0's assistant** (Enzo, 2026-12-01, batch 1201 A). The name of the world the owner is in (and
+  the worlds of friends, instances and visits the assistant lists) may go to Orbiters' assistant with a request. They are still
+  other people's text: they go as data (`orbiters_n4n0_core::context`, the moment's JSON block), mark the turn as having read
+  others' text (an action after it asks the owner first), and go with the requests that need them (`intents::route::needs`).
+  "Who is online" and "where am I" are answered by the app itself from Home's friends list and VRChat's log, with no request
+  at all (`intents::quick::question`).

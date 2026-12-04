@@ -13,7 +13,6 @@
   "About Orbiters - N4N0": "Acerca de Orbiters - N4N0",
   "Action Menu": "Menú de acción",
   "Body tracking": "Seguimiento corporal",
-  "Calibrated: eyes at {eyes} m, hands {hands} m apart.": "Calibrado: ojos a {eyes} m, manos separadas {hands} m.",
   "Call from {name} declined.": "Llamada de {name} rechazada.",
   "Call with {name} ended.": "Llamada con {name} terminada.",
   "Call: the call worker stopped.": "Llamada: el proceso de llamadas se detuvo.",
@@ -31,7 +30,6 @@
   "Codex's settings file was not found.": "No se encontró el archivo de configuración de Codex.",
   "Connected to {label}.": "Conectado a {label}.",
   "Could not copy: {error}": "No se pudo copiar: {error}",
-  "Could not keep the calibration: {error}": "No se pudo guardar la calibración: {error}",
   "Could not note what this 3D picture is of: {error}": "No se pudo anotar de qué es esta foto 3D: {error}",
   "Could not save capture content flags: {error}": "No se pudieron guardar las marcas de contenido de la captura: {error}",
   "Could not save the settings: {error}": "No se pudo guardar la configuración: {error}",
@@ -342,5 +340,8 @@
   "its last reconstruction was only partly saved (a file was open in another program): reconstruct it again to export it": "su última reconstrucción solo se guardó en parte (un archivo estaba abierto en otro programa): vuelve a reconstruirla para exportarla",
   "Point and click, with no key: VRChat's Quick Menu leaves you the mouse. Around its wheel, push past the edge to a tool, then scroll one notch or rest on it.": "Apunta y haz clic, sin ninguna tecla: el menú rápido de VRChat te deja el ratón. Alrededor de su rueda, empuja más allá del borde hacia una herramienta y gira la rueda del ratón un paso o quédate sobre ella.",
   "Hold Left Option to point: the engine this VRChat started with keeps the mouse for it. With Obelisk's engine 0.1.15 or later and Use VRChat's mouse and camera on, no key is needed.": "Mantén Opción izquierda para apuntar: el motor con el que se inició este VRChat se queda con el ratón. Con el motor de Obelisk 0.1.15 o posterior y «Usar el ratón y la cámara de VRChat» activado, no hace falta ninguna tecla.",
-  "VRChat on this Mac": "VRChat en este Mac"
+  "VRChat on this Mac": "VRChat en este Mac",
+  "This version was taken back because of a problem. {why}": "Esta versión se retiró por un problema. {why}",
+  "Version {version} is no longer for this install: Orbiters looks for updates again.": "La versión {version} ya no es para esta instalación: Orbiters vuelve a buscar actualizaciones.",
+  "Version {version} is not installed: the settings could not be kept aside first ({error}).": "La versión {version} no se instala: no se pudo guardar antes una copia de los ajustes ({error})."
 }

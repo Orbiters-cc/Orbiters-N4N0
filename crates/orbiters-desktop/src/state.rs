@@ -100,6 +100,43 @@ pub struct TranslateStatus {
     /// The AI server's model in use, when it is too small to translate well.
     #[serde(default)]
     pub small_model: Option<String>,
+    /// Looks read since it was turned on, and the first line one found (a few words of it): the On button says "no text found
+    /// yet" or that line (batch 1203).
+    #[serde(default)]
+    pub looks: u32,
+    #[serde(default)]
+    pub first_line: Option<String>,
+    /// Seconds in the state shown now (the On button says how long a stage usually takes beside it).
+    #[serde(default)]
+    pub state_s: u32,
+    /// The built-in translator's model in this computer's memory, when it is the one translating (batch 1203): which process
+    /// holds it, where it is, and that process's memory before translation was turned on. Kept after Off until the model is
+    /// let go, and after, so the page can show its memory going back to nothing.
+    #[serde(default)]
+    pub model: Option<TranslateModel>,
+}
+
+/// The built-in translator's model in memory ([`TranslateStatus::model`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TranslateModel {
+    /// The role of the process that reads and translates ("overlay" in VR, "orbit-desktop" on the desktop): its row in the
+    /// footprint ([`crate::footprint_view`]) is where its memory is measured.
+    pub role: String,
+    /// That process's own memory (Task Manager's) before translation was turned on, MB: the model's share is what it holds
+    /// beyond this.
+    pub before_mb: Option<f32>,
+    pub held: ModelHeld,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelHeld {
+    /// Being read into memory.
+    #[default]
+    Loading,
+    InMemory,
+    /// Let go (translation turned off): its memory goes back to the system.
+    Released,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -129,6 +166,12 @@ pub enum TranslateState {
     NoLocalTranslator,
     /// Something in the way: `key` is an English text (`mark`ed) the surfaces translate, `detail` a technical detail.
     Problem { key: String, detail: Option<String> },
+    /// The built-in translator's model being read into memory (reading the screen meanwhile).
+    LoadingTranslator,
+    /// Too little memory free for the built-in translator: what is free and what it needs, MB.
+    NoMemory { free_mb: u32, needs_mb: u32 },
+    /// On the desktop: VRChat is not running, or its window is not on the screen to be read.
+    NoVrchat,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -176,6 +219,9 @@ pub struct VrchatRunShown {
     #[serde(default)]
     pub logged: bool,
     pub world: Option<String>,
+    /// Where its own log says it is, and what became of the places handed to it (a launch's arrival is told by it).
+    #[serde(default)]
+    pub travels: orbiters_core::vrchat_log::Travels,
     /// Desktop or VR, once known.
     pub desktop: Option<bool>,
     /// Whether its camera is open (its own OSCQuery tree), when it could be asked.
@@ -710,8 +756,14 @@ pub struct FrameChunk {
 pub struct UpdateStatus {
     /// The setup installed this copy: it updates itself (a development build does not).
     pub enabled: bool,
-    /// The release channel it follows.
+    /// The release channel it follows (the person's choice, else the feed's default).
     pub channel: String,
+    /// The person chose that channel (in Settings or the setup); else it is the feed's default and follows it.
+    pub chosen: bool,
+    /// On the stable channel with a build newer than the latest stable release: that release, which "Install Stable
+    /// now" puts in place of this build, and why it cannot when it would not read this build's data.
+    pub stable_behind: Option<String>,
+    pub stable_refused: Option<String>,
     pub state: UpdateState,
     /// The last look that reached Orbiters (Unix seconds).
     pub checked: Option<u64>,
@@ -734,6 +786,9 @@ pub enum UpdateState {
     Ready {
         version: String,
         notes: String,
+        /// Older than this build: the latest stable chosen in its place, or the good build that replaces a withdrawn one.
+        #[serde(default)]
+        older: bool,
     },
     Failed {
         message: String,
@@ -813,15 +868,40 @@ pub struct Snapshot {
     pub vrchat_wrists: [Option<[f32; 6]>; 2],
     #[serde(default)]
     pub vrchat_wrists_ns: [u64; 2],
+    /// VRChat's own pose of its camera panel (`/usercamera/Pose`, in its world, Unity's axes), when it came (`clock::now_ns`), and its Smooth
+    /// Movement (`/usercamera/SmoothMovement`; None: not said): the overlay keeps its copy of the panel on VRChat's with it (`camera_reckon::Resync`).
+    #[serde(default)]
+    pub vrchat_camera_pose: Option<[f32; 6]>,
+    #[serde(default)]
+    pub vrchat_camera_pose_ns: u64,
+    #[serde(default)]
+    pub vrchat_camera_smooth: Option<bool>,
+    /// VRChat's camera Auto Level (`/usercamera/AutoLevelRoll` or `AutoLevelPitch`; None: not said): its pose then stays level, its place does not.
+    #[serde(default)]
+    pub vrchat_camera_level: Option<bool>,
+    /// When VRChat last said its player moves (`VelocityX/Y/Z`, `AngularY` over OSC; the shared clock's ns): the camera's re-sync then reads
+    /// VRChat's world anew rather than moving its copy.
+    #[serde(default)]
+    pub vrchat_world_moved_ns: u64,
+    /// VRChat's avatar eye height (`/avatar/eyeheight`), for the camera's re-sync: its world scales with it.
+    #[serde(default)]
+    pub vrchat_eye_height: Option<f32>,
     pub camera_tools: crate::controller::camera_tools::Status,
     /// Explorer points: the notice on arriving in a world with no public 3D picture, the share buttons after a 3D
     /// picture, the member's points (controller/explorer.rs).
     #[serde(default)]
     pub explorer: crate::controller::explorer::Status,
+    /// What friends share with the member (controller/shared_inbox.rs): Photos & captures follows it.
+    #[serde(default)]
+    pub shared_inbox: crate::controller::shared_inbox::Status,
     /// Bumped each time the add-on's Unity projects tools change something the Unity projects tab shows: the tab
     /// looks again.
     #[serde(default)]
     pub projects_changed: u64,
+    /// Bumped each time Orbiters' event stream says a VPM listing changed (`vpm_listing_changed`, batch 1201 F): the Unity
+    /// projects tab asks Orbiters' own listings again at once.
+    #[serde(default)]
+    pub listings_changed: u64,
     /// The performance self-check's hint and the last Performance report (`perf`).
     #[serde(default)]
     pub perf: Slice<crate::perf::PerfView>,
@@ -840,6 +920,44 @@ pub struct Snapshot {
     /// picker asked for, and the hit player's card.
     #[serde(default)]
     pub avatar_gun: crate::controller::avatar_gun::Status,
+    /// Public Avatars (controller/public_avatars.rs): the last Equip and how it went.
+    #[serde(default)]
+    pub public_avatars: crate::parts::public_avatars::Status,
+    /// The signed-in VRChat account's world favourites, for Previous instances' star (`crate::world_favorites`, read by controller/world_favorites.rs).
+    #[serde(default)]
+    pub world_favorites: crate::world_favorites::Status,
+    /// Friend alerts N4N0's assistant keeps (controller/friend_watch.rs): the list (the N4N0 page), the alert up (the
+    /// headset's band).
+    #[serde(default)]
+    pub friend_watch: crate::controller::friend_watch::Status,
+    /// Social (controller/social.rs, batch 1201 D): each friend's conversation kept on this computer, the instances history
+    /// asked for.
+    #[serde(default)]
+    pub social: Slice<crate::parts::social::Status>,
+    /// My devices: this app among the member's other Orbiters apps (Settings, My devices).
+    #[serde(default)]
+    pub devices: crate::devices::Status,
+    /// VRChat's servers as status.vrchat.com says (controller/vrchat_service.rs): the window's side and All tools' corner.
+    #[serde(default)]
+    pub vrchat_service: crate::parts::vrchat_service::Status,
+    /// VRChat's caches, as last measured or cleaned (controller/vrchat_cache.rs): Home and All tools.
+    #[serde(default)]
+    pub vrchat_cache: crate::parts::vrchat_cache::Status,
+    /// Quit everything (controller/quit_all.rs): where it is, and what it came to.
+    #[serde(default)]
+    pub quit_all: crate::parts::quit_all::Status,
+    /// Quick clean (controller/quick_clean.rs): VRChat's worlds and avatars, reconstructed captures' recordings.
+    #[serde(default)]
+    pub quick_clean: crate::parts::quick_clean::Status,
+    /// The VRChat accounts linked to the member, and the offer to link the one played here (controller/vrchat_link.rs).
+    #[serde(default)]
+    pub vrchat_link: crate::parts::vrchat_link::Status,
+    /// Moving VRChat's pictures (controller/move_pictures.rs).
+    #[serde(default)]
+    pub picture_move: crate::parts::move_pictures::Status,
+    /// The whole computer, while a footprint panel shows (controller/n4n0.rs, round 5).
+    #[serde(default)]
+    pub footprint: crate::parts::footprint::Machine,
 }
 
 /// The shared 3D view as the service holds it: looking at the same capture together, each copy in front of its own viewer.
@@ -967,8 +1085,8 @@ pub struct WindowRest {
 }
 
 orbiters_core::parts!(Snapshot {
-    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, addon_consent, worn_kit, camera_open_said, vrchat_wrists, vrchat_wrists_ns, camera_tools, explorer, projects_changed, window_rest, avatar_gun],
-    slices: [sources, mics, osc, lan, capture, settings, storage, worker, steamvr, reconstruct_queue, account, uploads, update, vr_audio, orbit, booster, translate, perf, launcher, shared_view],
+    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, addon_consent, worn_kit, camera_open_said, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_smooth, vrchat_camera_level, vrchat_world_moved_ns, vrchat_eye_height, camera_tools, explorer, shared_inbox, projects_changed, listings_changed, window_rest, avatar_gun, public_avatars, world_favorites, friend_watch, devices, vrchat_service, vrchat_cache, quit_all, quick_clean, vrchat_link, picture_move, footprint],
+    slices: [sources, mics, osc, lan, capture, settings, storage, worker, steamvr, reconstruct_queue, account, uploads, update, vr_audio, orbit, booster, translate, perf, launcher, shared_view, social],
     identity: [capture_shares],
     nested: [vrchat, n4n0],
 });
@@ -1010,14 +1128,34 @@ impl Snapshot {
             camera_open_said: None,
             vrchat_wrists: [None; 2],
             vrchat_wrists_ns: [0; 2],
+            vrchat_camera_pose: None,
+            vrchat_camera_pose_ns: 0,
+            vrchat_camera_smooth: None,
+            vrchat_camera_level: None,
+            vrchat_world_moved_ns: 0,
+            vrchat_eye_height: None,
             camera_tools: Default::default(),
             explorer: Default::default(),
+            shared_inbox: Default::default(),
             projects_changed: 0,
+            listings_changed: 0,
             perf: Default::default(),
             launcher: Default::default(),
             window_rest: Default::default(),
             shared_view: Default::default(),
             avatar_gun: Default::default(),
+            public_avatars: Default::default(),
+            world_favorites: Default::default(),
+            friend_watch: Default::default(),
+            social: Default::default(),
+            devices: Default::default(),
+            vrchat_service: Default::default(),
+            vrchat_cache: Default::default(),
+            quit_all: Default::default(),
+            quick_clean: Default::default(),
+            vrchat_link: Default::default(),
+            picture_move: Default::default(),
+            footprint: Default::default(),
             version: orbiters_core::app_version().into(),
             vrchat: VrchatStatus {
                 running: false,

@@ -70,6 +70,8 @@ pub struct VrchatRun {
     /// Its command line names exactly one profile (or none: the default one).
     pub one_profile: bool,
     pub world: Option<String>,
+    /// Where its log says it is, and what became of the places handed to it.
+    pub travels: orbiters_core::vrchat_log::Travels,
     /// Desktop (`--no-vr`) or in VR; unknown until its log said.
     pub desktop: Option<bool>,
     /// Whether its camera is open, as its own OSCQuery tree says (a mark for the picker, never proof for a recording).
@@ -246,6 +248,7 @@ impl Sides {
                     signed_out: false,
                     one_profile: true,
                     world: None,
+                    travels: Default::default(),
                     desktop: Some(true),
                     camera: None,
                     driver: Driver::Session(mark.session.clone()),

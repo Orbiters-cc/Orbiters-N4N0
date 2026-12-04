@@ -1,0 +1,32 @@
+[package]
+name = "orbiters-sync"
+description = "One account, several apps that work as one: device keys, approval, the encrypted mailbox client, merge rules and the hybrid clock. No desktop, window or platform dependency (a phone app can use it)."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+# An in-memory stand-in for the server's /n4n0/devices (`fake`), for the tests of crates that use this one.
+fake = []
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+base64 = "0.22"
+# The device key: Ed25519, the version iroh 1.5 uses (its EndpointId is this public key).
+ed25519-dalek = { version = "3", default-features = false, features = ["fast", "zeroize"] }
+# The sync key sealed to a device: libsodium's sealed box (X25519 + XSalsa20-Poly1305).
+crypto_box = { version = "0.9", features = ["seal", "std"] }
+# The mailbox's items and messages.
+chacha20poly1305 = "0.10"
+hkdf = "0.12"
+hmac = "0.12"
+sha2 = "0.10"
+subtle = "2"
+zeroize = { version = "1", features = ["derive"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+
+[dev-dependencies]
+# The two-device tests use the in-memory server.
+orbiters-sync = { path = ".", features = ["fake"] }

@@ -6,6 +6,8 @@
 //! the API's web `.splat` and sky map of the preview elsewhere (a development server publishes its slots to storage the
 //! app has no address for).
 
+use orbiters_core::app_log::OrLog as _;
+use orbiters_core::locks::*;
 use orbiters_i18n::tr;
 use super::cache::{Disk, Validators};
 use super::stereo::{self, StartView, V3};
@@ -77,6 +79,8 @@ pub struct Entry {
     pub visited: Option<(u64, usize)>,
     /// The search (lower case) that found it: it stays a result of that search whatever its name.
     pub found_by: Option<String>,
+    /// What VRC Search adds (its themes, languages, numbers), through Orbiters, when it was had (batch 1202 round 2).
+    pub vrc_search: Option<orbiters_core::vrc_search::WorldData>,
     /// Lower-case text a search looks in: the world, its author and the sharer.
     search: String,
     /// A capture on this computer: its session, read from there and not downloaded.
@@ -114,7 +118,9 @@ impl Entry {
     /// Orbiters says of it for everyone (`feedback`).
     pub fn world(found: &orbiters_core::maps::FoundWorld, found_by: Option<&str>, feedback: Aggregate) -> Self {
         let w = &found.world;
-        let search = format!("{}\n{}", w.name, w.author_name.as_deref().unwrap_or("")).to_lowercase();
+        // VRC Search's themes are looked in too: "rain" finds a world of rain among those listed.
+        let themes = found.vrc_search.as_ref().map(|v| v.themes.join(" ")).unwrap_or_default();
+        let search = format!("{}\n{}\n{}", w.name, w.author_name.as_deref().unwrap_or(""), themes).to_lowercase();
         Self {
             capture: false,
             slot: None,
@@ -143,6 +149,7 @@ impl Entry {
             preview: found.preview,
             visited: None,
             found_by: found_by.map(|q| q.trim().to_lowercase()),
+            vrc_search: found.vrc_search.clone(),
             search,
             local: None,
         }
@@ -181,6 +188,7 @@ impl Entry {
             preview: false,
             visited: None,
             found_by: None,
+            vrc_search: None,
             local: Some(dir),
         }
     }
@@ -340,6 +348,7 @@ pub fn parse(json: &str) -> anyhow::Result<Vec<Entry>> {
                 preview: true,
                 visited: None,
                 found_by: None,
+                vrc_search: None,
                 search,
                 local: None,
             })
@@ -450,7 +459,7 @@ impl Source {
         };
         progress.stage.store(STAGE_PREPARING, Ordering::Relaxed);
         progress.check()?;
-        let sky = sky.and_then(|bytes| sky_map(&bytes).map_err(|e| eprintln!("3D worlds: sky map of {}: {e:#}", entry.name)).ok());
+        let sky = sky.and_then(|bytes| sky_map(&bytes).map_err(|e| log_warn!("3D worlds: sky map of {}: {e:#}", entry.name, e = e)).ok());
         Ok(Capture::new(g, sky, entry.view))
     }
 
@@ -644,19 +653,30 @@ pub struct Capture {
     pub view: StartView,
 }
 
+/// The splats of `g` in the order `order` says (a distance and an index each), with what draws them alone: what is for training and for editing (whether a splat is sky, its
+/// filter, what the keyframes saw of it: 25 of a splat's 81 bytes) stays empty, which reads as unknown (DOV-5). Exactly as many as kept: pushed one by one, its vectors would hold
+/// up to twice that (request 18: the captures kept in memory took 2.6 times what the cache counted).
+fn drawn(g: &Gaussians, order: &[(f32, usize)]) -> Gaussians {
+    fn of<T: Copy>(v: &[T], order: &[(f32, usize)]) -> Vec<T> {
+        order.iter().map(|&(_, i)| v[i]).collect()
+    }
+    Gaussians {
+        means: of(&g.means, order),
+        log_scales: of(&g.log_scales, order),
+        rotations: of(&g.rotations, order),
+        opacity_logits: of(&g.opacity_logits, order),
+        colors: of(&g.colors, order),
+        ..Gaussians::default()
+    }
+}
+
 impl Capture {
     pub fn new(g: Gaussians, sky: Option<SkyMap>, view: StartView) -> Self {
         let eye = view.eye();
         let distance = |i: usize| stereo::length(stereo::sub(g.means[i], eye));
         let mut order: Vec<(f32, usize)> = (0..g.len()).filter(|&i| g.is_finite(i)).map(|i| (distance(i), i)).collect();
         order.sort_by(|a, b| a.0.total_cmp(&b.0));
-        // Exactly as many as kept: pushed one by one, its vectors would hold up to twice that (request 18: the captures kept in
-        // memory took 2.6 times what the cache counted).
-        let mut sorted = Gaussians::default();
-        sorted.reserve_exact(order.len());
-        for &(_, i) in &order {
-            sorted.push(g.means[i], g.log_scales[i], g.rotations[i], g.opacity_logits[i], g.colors[i]);
-        }
+        let sorted = drawn(&g, &order);
         Self { gaussians: sorted, distances: order.into_iter().map(|(d, _)| d).collect(), sky, view, small_reach: None }
     }
 
@@ -750,13 +770,7 @@ impl Capture {
         let kept: Vec<usize> = (0..g.len()).filter(|&i| g.is_finite(i) && keep[i]).collect();
         let mut order: Vec<(f32, usize)> = kept.into_iter().map(|i| (across(i), i)).collect();
         order.sort_by(|a, b| a.0.total_cmp(&b.0));
-        // Exactly as many as kept: pushed one by one, its vectors would hold up to twice that (request 18: the captures kept in
-        // memory took 2.6 times what the cache counted).
-        let mut sorted = Gaussians::default();
-        sorted.reserve_exact(order.len());
-        for &(_, i) in &order {
-            sorted.push(g.means[i], g.log_scales[i], g.rotations[i], g.opacity_logits[i], g.colors[i]);
-        }
+        let sorted = drawn(g, &order);
         Self { gaussians: sorted, distances: order.into_iter().map(|(d, _)| d).collect(), sky: None, view, small_reach: Some(frame.reach) }
     }
 
@@ -946,16 +960,16 @@ struct Listed {
 impl Catalog {
     /// Reads the listing again unless it was read lately or is being read.
     pub fn refresh(&self, source: &Source) {
-        let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut s = self.state.locked();
         if s.fetching || s.fetched.is_some_and(|t| t.elapsed() < LISTING_FOR) {
             return;
         }
         s.fetching = true;
         let (state, source) = (self.state.clone(), source.clone());
-        let _ = std::thread::Builder::new().name("3d-worlds-listing".into()).spawn(move || {
+        std::thread::Builder::new().name("3d-worlds-listing".into()).spawn(move || {
             let answer = source.listing();
-            let feedback = source.all_feedback().map_err(|e| eprintln!("3D worlds: worlds' feedback: {e:#}")).ok();
-            let mut s = state.lock().unwrap_or_else(|p| p.into_inner());
+            let feedback = source.all_feedback().map_err(|e| log_warn!("3D worlds: worlds' feedback: {e:#}", e = e)).ok();
+            let mut s = state.locked();
             if let Some(feedback) = feedback {
                 s.feedback = feedback;
             }
@@ -969,7 +983,7 @@ impl Catalog {
                 }
                 Err(e) => s.error = Some(format!("{e:#}")),
             }
-        });
+        }).or_log("a thread could not be started");
     }
 
     /// The listing as if Orbiters had just answered `entries`.
@@ -983,25 +997,25 @@ impl Catalog {
 
     /// The listing's entry of this id now, if it lists one (its revision, who it is shared with), without copying the rest.
     pub fn entry(&self, id: u64) -> Option<Entry> {
-        let s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let s = self.state.locked();
         s.entries.iter().find(|e| e.id == id).cloned()
     }
 
     /// The entries, whether a read is under way, the last error, and the answer's number.
     pub fn snapshot(&self) -> (Vec<Entry>, bool, Option<String>, u64) {
-        let s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let s = self.state.locked();
         (s.entries.clone(), s.fetching, s.error.clone(), s.version)
     }
 
     /// Whether a read is under way, and the last error (without copying the entries).
     pub fn state(&self) -> (bool, Option<String>) {
-        let s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let s = self.state.locked();
         (s.fetching, s.error.clone())
     }
 
     /// A world's feedback for everyone as Orbiters last gave it: its capture's listing's, else the one of every world.
     pub fn feedback(&self, world_id: &str) -> Aggregate {
-        let s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let s = self.state.locked();
         let key = world_id.to_ascii_lowercase();
         s.entries
             .iter()

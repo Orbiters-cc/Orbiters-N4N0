@@ -199,7 +199,7 @@ fn the_shape_is_the_bar_at_rest_and_the_chat_open_and_one_rect_between() {
 // --- The thread ---
 
 fn line(who: N4n0Who, text: &str, at_ms: u64) -> N4n0Line {
-    N4n0Line { who, text: text.into(), at_ms, streaming: false }
+    N4n0Line { who, text: text.into(), at_ms, streaming: false, refs: Vec::new() }
 }
 
 #[test]
@@ -234,11 +234,15 @@ struct Recorder {
     n4n0: Mutex<Vec<N4n0Command>>,
     patches: Mutex<Vec<serde_json::Value>>,
     signed_in: Mutex<u32>,
+    launcher: Mutex<Vec<orbiters_core::launcher::Action>>,
+    worn: Mutex<Vec<(String, String)>>,
+    asked: Mutex<Vec<crate::controller::vrchat_data::Request>>,
+    favorites: Mutex<Vec<String>>,
 }
 
 impl Recorder {
     fn new(snap: Snapshot) -> Arc<Self> {
-        Arc::new(Self { snap: Mutex::new(Arc::new(snap)), n4n0: Mutex::default(), patches: Mutex::default(), signed_in: Mutex::new(0) })
+        Arc::new(Self { snap: Mutex::new(Arc::new(snap)), n4n0: Mutex::default(), patches: Mutex::default(), signed_in: Mutex::new(0), launcher: Mutex::default(), worn: Mutex::default(), asked: Mutex::default(), favorites: Mutex::default() })
     }
 
     fn set(&self, f: impl FnOnce(&mut Snapshot)) {
@@ -265,6 +269,43 @@ impl Recorder {
 impl Backend for Recorder {
     fn n4n0(&self, command: N4n0Command) {
         self.n4n0.lock().unwrap().push(command);
+    }
+    fn launcher(&self, action: orbiters_core::launcher::Action) -> bool {
+        self.launcher.lock().unwrap().push(action);
+        true
+    }
+    fn wear_avatar(&self, account: String, avatar: String) {
+        self.worn.lock().unwrap().push((account, avatar));
+    }
+    fn world_favorites_read(&self) {
+        self.favorites.lock().unwrap().push("read".into());
+    }
+    fn world_favorite(&self, world: &str, group: Option<&str>, on: bool) {
+        self.favorites.lock().unwrap().push(format!("{} {world} {group:?}", if on { "add" } else { "remove" }));
+    }
+    /// VRChat as a recording: a world's two public instances, an invite sent; nothing reaches VRChat.
+    fn vrchat_data(&self, _scope: crate::controller::vrchat_data::Scope, request: crate::controller::vrchat_data::Request) -> crate::controller::vrchat_data::Result {
+        use crate::controller::vrchat_data::{Request, Response};
+        use orbiters_core::launcher::InstanceAccess;
+        use orbiters_core::vrchat_api::{WorldInstance, WorldInstances};
+        self.asked.lock().unwrap().push(request.clone());
+        let instance = |id: &str, occupants: u32| WorldInstance {
+            world: WORLD.into(),
+            id: id.into(),
+            access: InstanceAccess::Public,
+            region: "eu".into(),
+            occupants,
+            capacity: Some(32),
+            friends: None,
+            full: false,
+            closed: false,
+            can_join: true,
+        };
+        Ok(match request {
+            Request::WorldInstances { .. } => Response::WorldInstances(WorldInstances { items: vec![instance("111~region(eu)", 3), instance("222~region(eu)", 14)], unavailable: 0, remaining: Vec::new() }),
+            Request::InviteSelf { .. } => Response::Invited,
+            _ => Response::ListError(crate::controller::vrchat_data::ListError::SignInRequired),
+        })
     }
     fn patch_settings(&self, patch: serde_json::Value) {
         self.patches.lock().unwrap().push(patch);
@@ -306,7 +347,6 @@ impl Backend for Recorder {
     fn maps(&self) -> Option<crate::state::MapsMine> {
         None
     }
-    fn calibrated(&self, _calibration: orbiters_contracts::performance::calibration::Calibration) {}
     fn frames(&self, _chunk: crate::state::FrameChunk) {}
     fn headset(&self, _in_use: bool) {}
     fn walk_boost(&self, _strength: f32) {}
@@ -315,12 +355,13 @@ impl Backend for Recorder {
     fn quit(&self) {}
 }
 
-/// A signed-in member, the assistant on, the usage notice already closed.
+/// A signed-in member, the assistant on, the usage and diagnostics notices already closed.
 fn ready() -> Snapshot {
     let mut s = Snapshot::new(Settings::default());
     s.settings.usage.told = true;
     s.settings.usage.told_perf = true;
     s.settings.usage.told_account = true;
+    s.settings.diagnostics.told = true;
     s.settings.consent_acknowledged = true;
     s.settings.n4n0.enabled = true;
     s.settings.n4n0.assistant = true;
@@ -355,7 +396,8 @@ impl Window {
         let ctl: Ctl = backend.clone();
         let mut app = App::offline(ctl);
         app.skip_splash();
-        app.set_page(Page::N4n0, 0.0);
+        // A quiet page with the bar (on Social the bar is Social's N4N0 row: `the_bar_becomes_socials_n4n0_row_and_back`).
+        app.set_page(Page::Videos, 0.0);
         if let Some(gpu) = &gpu {
             app.set_gpu(crate::gpu::Handles::of_offscreen(gpu));
         }
@@ -527,7 +569,7 @@ fn esc_and_a_press_beside_the_chat_shrink_it_back_and_keep_what_was_typed() {
     w.settle();
     assert!(!w.chat().shows() && !w.focused());
     assert_eq!(w.chat().draft(), "half a thought", "kept for later");
-    assert_eq!(w.app.shown_page(), Page::N4n0, "Esc was the chat's, not the page's");
+    assert_eq!(w.app.shown_page(), Page::Videos, "Esc was the chat's, not the page's");
     // Back, then a press on the page beside it.
     w.press(w.bar().center());
     w.type_text("!");
@@ -660,7 +702,7 @@ fn signed_out_and_assistant_off_say_so_and_lead_to_the_fix() {
     assert!(w.chat().is_open(), "the bar opens on why N4N0 cannot answer");
     w.type_text("ignored");
     assert_eq!(w.chat().draft(), "", "nothing is typed for nobody");
-    let (sign_in, _) = orbiters_ui::widgets::control(&w.ctx, orbiters_i18n::tr("Sign in")).expect("Sign in is offered");
+    let (sign_in, _) = orbiters_ui::widgets::control(&w.ctx, orbiters_i18n::tr(crate::pages::sign_in_words::SIGN_IN_ORBITERS)).expect("Sign in to Orbiters is offered");
     w.press(sign_in.center());
     assert_eq!(*w.backend.signed_in.lock().unwrap(), 1);
 
@@ -1144,7 +1186,7 @@ impl Real {
         let backend: Ctl = Arc::new(crate::backend::Local::new(ctl.clone()));
         let mut app = App::offline(backend);
         app.skip_splash();
-        app.set_page(Page::N4n0, 0.0);
+        app.set_page(Page::Social, 0.0);
         let mut r = Self { ctx, app, ctl, time: 0.0 };
         r.settle();
         r
@@ -1392,4 +1434,251 @@ fn the_chats_retry_is_one_send_a_press_and_waits_for_its_moment() {
 
 fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64
+}
+
+// --- What an answer names (batch 1129 I) ---
+
+const WORLD: &str = "wrld_0a1b2c3d-0000-4000-8000-000000000001";
+const FRIEND: &str = "usr_0a1b2c3d-0000-4000-8000-0000000000a1";
+
+/// A conversation whose answer names a world and a friend the tools gave with ids; VRChat closed, a VRChat account on show.
+fn cited() -> Snapshot {
+    use orbiters_n4n0::cited::Cited;
+    let mut s = ready();
+    s.vrchat.running = false;
+    s.launcher.source = orbiters_core::launcher::Source::SignedIn { user_id: "usr_0a1b2c3d-0000-4000-8000-0000000000ff".into(), name: "me".into() };
+    s.launcher.friends = vec![orbiters_core::launcher::Friend { id: FRIEND.into(), name: "Pebble".into(), ..Default::default() }].into();
+    let refs = vec![
+        Cited::World { id: WORLD.into(), name: "Sunset Chill House".into(), author: Some("Mira".into()), people: Some(4) },
+        Cited::User { id: FRIEND.into(), name: "Pebble".into() },
+    ];
+    s.n4n0.lines = vec![line(N4n0Who::You, "good map for chilling with sun", 1), N4n0Line { refs, ..line(N4n0Who::N4n0, "Try Sunset Chill House, Pebble likes it.", 2) }].into();
+    s
+}
+
+/// The chat open on `snap`'s conversation.
+fn opened(snap: Snapshot) -> Window {
+    let mut w = Window::new(snap, 1280.0);
+    w.key(Key::J, Modifiers::COMMAND);
+    w.settle();
+    assert!(w.chat().is_open());
+    w
+}
+
+#[test]
+fn an_answer_s_world_card_hands_the_world_to_home_and_play_stays_the_person_s() {
+    let mut w = opened(cited());
+    let (go, enabled) = orbiters_ui::widgets::control(&w.ctx, "Go there").expect("the world's card");
+    assert!(enabled);
+    w.press(go.center());
+    // The chat goes, Home shows, and the world is handed to Where as a new instance of it (taken at Home's next frame,
+    // by the previous instances' path: `destinations::tests::a_place_named_by_n4n0_is_where_s_choice_and_only_play_starts_it`).
+    w.settle();
+    assert!(!w.chat().is_open(), "put away: the person sees where it went");
+    assert_eq!(w.app.shown_page(), Page::Home);
+    assert!(w.backend.launcher.lock().unwrap().iter().all(|a| !matches!(a, orbiters_core::launcher::Action::Play { .. } | orbiters_core::launcher::Action::PlayAt { .. })), "nothing starts VRChat by itself");
+    assert!(w.backend.sent().iter().all(|c| !matches!(c, N4n0Command::Ask { .. })), "nothing is said to N4N0 either");
+}
+
+#[test]
+fn a_friend_s_card_opens_their_profile_for_the_account_on_show() {
+    let mut w = opened(cited());
+    let (profile, enabled) = orbiters_ui::widgets::control(&w.ctx, "Profile").expect("the friend's card");
+    assert!(enabled);
+    w.press(profile.center());
+    w.settle();
+    let sent = w.backend.launcher.lock().unwrap().clone();
+    assert!(
+        matches!(sent.as_slice(), [orbiters_core::launcher::Action::As { account, action }] if account == "usr_0a1b2c3d-0000-4000-8000-0000000000ff" && matches!(&**action, orbiters_core::launcher::Action::OpenProfile { id } if id == FRIEND)),
+        "{sent:?}"
+    );
+    assert_eq!(w.app.shown_page(), Page::Home, "the profile opens over Home");
+}
+
+#[test]
+fn a_card_s_main_action_says_why_it_cannot_be_done_and_does_nothing() {
+    // VRChat runs: Where on Home takes no place. Signed out of VRChat (owner feedback on 0.3.13-dev.12: a greyed Profile was
+    // a dead end): Profile opens the person's page on VRChat's website instead.
+    let mut snap = cited();
+    snap.vrchat.running = true;
+    snap.launcher.source = orbiters_core::launcher::Source::default();
+    let mut w = opened(snap);
+    let (go, enabled) = orbiters_ui::widgets::control(&w.ctx, "Go there").expect("Go there drawn");
+    assert!(!enabled, "Go there takes no press");
+    w.press(go.center());
+    w.settle();
+    assert!(w.chat().is_open(), "nothing went anywhere");
+    assert!(w.backend.launcher.lock().unwrap().is_empty());
+    let (profile, enabled) = orbiters_ui::widgets::control(&w.ctx, "Profile").expect("Profile drawn");
+    assert!(enabled, "Profile is never a dead button");
+    super::cards::BROWSED.with(|b| b.borrow_mut().clear());
+    w.press(profile.center());
+    w.settle();
+    assert_eq!(super::cards::BROWSED.with(|b| b.borrow().clone()), [format!("https://vrchat.com/home/user/{FRIEND}")]);
+    assert!(w.backend.launcher.lock().unwrap().is_empty(), "nothing asked of the service");
+}
+
+#[test]
+fn an_answer_kept_before_cards_existed_shows_its_words_alone() {
+    let mut snap = cited();
+    for l in snap.n4n0.lines.iter_mut() {
+        l.refs.clear();
+    }
+    let w = opened(snap);
+    assert!(orbiters_ui::widgets::control(&w.ctx, "Go there").is_none() && orbiters_ui::widgets::control(&w.ctx, "Profile").is_none());
+}
+
+/// A card's "…" opens its list over the chat, which stays: the list in front is the chat's own, not a page's menu that the
+/// chat stands aside for (seen in the first picture of `--only chat-cards`: the chat closed under it).
+#[test]
+fn a_card_s_menu_opens_over_the_chat_and_the_chat_stays() {
+    let mut w = opened(cited());
+    let (more, enabled) = orbiters_ui::widgets::control(&w.ctx, "More").expect("a card's menu button");
+    assert!(enabled);
+    w.press(more.center());
+    w.settle();
+    assert!(w.chat().is_open(), "the chat stays under its card's menu");
+    assert!(orbiters_ui::popup::any_open(&w.ctx), "the list is up");
+    // A press elsewhere in the chat puts the list away, and the chat is still there.
+    w.press(more.center() - vec2(300.0, 0.0));
+    w.settle();
+    assert!(w.chat().is_open() && !orbiters_ui::popup::any_open(&w.ctx));
+}
+
+// --- Round 2: every kind, and a world's instances ---
+
+/// A folder of the test's own under the temporary folder, removed after.
+struct Scratch(std::path::PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!("orbiters-chat-cards-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// An answer naming an avatar, a picture, a project and an instance, as the tools gave them.
+fn cited_more(dir: &std::path::Path) -> Snapshot {
+    use orbiters_n4n0::cited::Cited;
+    let mut s = cited();
+    let picture = dir.join("VRChat_2026-11-28_21-04-10.png");
+    std::fs::write(&picture, b"not decoded here").unwrap();
+    let project = dir.join("Fox");
+    std::fs::create_dir_all(&project).unwrap();
+    let refs = vec![
+        Cited::Avatar { id: "avtr_4432ea9b-729c-46e3-8eaf-846aa0a37fdd".into(), name: "Fox Hoodie".into(), picture: None, from: None },
+        Cited::Picture { path: picture.to_string_lossy().into(), world: "Rooftop Bar".into(), taken: 5 },
+        Cited::Project { path: project.to_string_lossy().into(), name: "Fox".into(), unity: "2022.3.22f1".into(), category: "Avatars".into() },
+        Cited::Instance { location: format!("{WORLD}:222~region(eu)"), world: "Sunset Chill House".into() },
+    ];
+    s.n4n0.lines = vec![line(N4n0Who::You, "my stuff", 1), N4n0Line { refs, ..line(N4n0Who::N4n0, "Fox Hoodie, your picture from Rooftop Bar, Fox, and Sunset Chill House.", 2) }].into();
+    s
+}
+
+#[test]
+fn an_avatar_s_card_wears_it_for_the_account_on_show() {
+    let dir = Scratch::new();
+    let mut w = opened(cited_more(&dir.0));
+    let (wear, enabled) = orbiters_ui::widgets::control(&w.ctx, "Wear").expect("the avatar's card");
+    assert!(enabled);
+    w.press(wear.center());
+    w.settle();
+    assert_eq!(w.backend.worn.lock().unwrap().as_slice(), [("usr_0a1b2c3d-0000-4000-8000-0000000000ff".to_string(), "avtr_4432ea9b-729c-46e3-8eaf-846aa0a37fdd".to_string())]);
+    assert!(w.chat().is_open(), "wearing stays in the chat: a notice says how it went");
+}
+
+#[test]
+fn a_picture_s_and_a_project_s_cards_go_to_their_pages() {
+    let dir = Scratch::new();
+    let mut w = opened(cited_more(&dir.0));
+    // Two "Open": the picture's (drawn first) and the project's; the registry keeps the last drawn, the project's.
+    let (open, enabled) = orbiters_ui::widgets::control(&w.ctx, "Open").expect("an Open");
+    assert!(enabled);
+    w.press(open.center());
+    w.settle();
+    assert_eq!(w.app.shown_page(), Page::Projects, "the project's pane, in the Unity projects tab");
+    assert!(!w.chat().is_open());
+}
+
+#[test]
+fn a_world_s_card_lists_its_instances_and_invite_me_asks_for_that_one() {
+    use crate::controller::vrchat_data::Request;
+    let mut w = opened(cited());
+    // Instances, as its menu's row does it (the rows of a menu are not noted for a test to find).
+    w.app.chat_mut().expand_for_test(2, WORLD);
+    w.settle();
+    let asked = w.backend.asked.lock().unwrap().clone();
+    assert!(asked.iter().any(|r| matches!(r, Request::WorldInstances { world } if world == WORLD)), "{asked:?}");
+    // The busiest first: Invite me on it asks VRChat for that very instance.
+    let (invite, enabled) = orbiters_ui::widgets::control(&w.ctx, "Invite me").expect("the instances' rows");
+    assert!(enabled);
+    w.press(invite.center());
+    w.settle();
+    let asked = w.backend.asked.lock().unwrap().clone();
+    assert!(asked.iter().any(|r| matches!(r, Request::InviteSelf { world, instance } if world == WORLD && instance == "111~region(eu)")), "the last row drawn is the last instance listed: {asked:?}");
+    assert!(w.chat().is_open(), "the list stays in the chat, the row says Invite sent");
+}
+
+/// Stream D's star on a world's card (its control, its path): the favourites are read once for it, a press puts the world in
+/// them for the account signed in, and one already there shows filled with its list's name.
+#[test]
+fn a_world_s_card_has_the_favourites_star() {
+    let me = "usr_0a1b2c3d-0000-4000-8000-0000000000ff";
+    let mut snap = cited();
+    snap.vrchat_login.user = Some(orbiters_core::vrchat_api::User { id: me.into(), ..Default::default() });
+    snap.world_favorites = crate::world_favorites::Status { user: Some(me.into()), read: true, ..Default::default() };
+    let mut w = opened(snap.clone());
+    assert_eq!(w.backend.favorites.lock().unwrap().first().map(String::as_str), Some("read"));
+    let (star, live) = orbiters_ui::widgets::control(&w.ctx, "Add to your VRChat favorites").expect("the world's star");
+    assert!(live);
+    w.press(star.center());
+    w.settle();
+    assert!(w.backend.favorites.lock().unwrap().iter().any(|f| f == &format!("add {WORLD} None")), "{:?}", w.backend.favorites.lock().unwrap());
+    // Already a favourite: filled, its list named.
+    let mut there = snap;
+    there.world_favorites.groups = vec![("worlds1".into(), "Chill".into())];
+    there.world_favorites.worlds = vec![orbiters_core::vrchat_api::WorldFavorite { id: "fvrt_1".into(), world: WORLD.into(), group: "worlds1".into() }];
+    let w = opened(there);
+    assert!(orbiters_ui::widgets::control(&w.ctx, "In your favorites: Chill").is_some());
+}
+
+/// Batch 1201 D round 4 (owner, 2026-12-03: "the N4N0 text field from the top bar [should] morph into becoming the N4N0 user
+/// selection button here. Then when switching out of the Socials tab, it morphs back"). On Social the bar travels to the
+/// N4N0 row and becomes it (one N4N0 at a time: the row is drawn once it has arrived); leaving, it travels back. With the
+/// chat open (typing grows the bar into it), never the chat and the row at once; closed on Social, the bar docks.
+#[test]
+fn the_bar_becomes_socials_n4n0_row_and_back() {
+    let mut w = Window::new(ready(), 1280.0);
+    let t = w.time;
+    w.app.set_page(Page::Social, t);
+    w.frame(Vec::new());
+    let early = crate::chat_bar::dock_progress(&w.ctx);
+    assert!(early < 0.5, "on its way, not there at once: {early}");
+    assert!(!crate::chat_bar::docked(&w.ctx), "no N4N0 row while the bar travels");
+    w.settle();
+    assert!(crate::chat_bar::docked(&w.ctx), "it became the row");
+    let t = w.time;
+    w.app.set_page(Page::Videos, t);
+    w.frame(Vec::new());
+    assert!(crate::chat_bar::dock_progress(&w.ctx) > 0.5, "on its way back from the row");
+    w.settle();
+    assert_eq!(crate::chat_bar::dock_progress(&w.ctx), 0.0, "the bar again");
+    // The chat open as Social opens: it stays; closed, the bar docks.
+    w.key(Key::J, Modifiers::COMMAND);
+    w.settle();
+    let t = w.time;
+    w.app.set_page(Page::Social, t);
+    w.settle();
+    assert!(!(w.chat().is_open() && crate::chat_bar::docked(&w.ctx)), "never the chat and the row at once");
+    w.key(Key::Escape, Modifiers::NONE);
+    w.settle();
+    assert!(crate::chat_bar::docked(&w.ctx), "closed on Social: the bar becomes the row");
 }

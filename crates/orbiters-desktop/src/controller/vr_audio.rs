@@ -5,7 +5,9 @@
 //! the start, and the chosen device may only appear then. The devices Windows had before are kept in
 //! `vr-audio.json` (so a restart or a crash in between loses nothing) and put back when SteamVR closes, if the
 //! settings say so. "Before" is what held outside VR for a while ([`SETTLED`]), not what Virtual Desktop set just
-//! before it started SteamVR.
+//! before it started SteamVR. A default's time counts from the first look that saw it, a time it surely held, and
+//! outside VR the defaults are looked at every [`OUTSIDE_EVERY`] while there is something to put back after VR
+//! ([`outside_pace`]), as they were before review 1124; they are looked at once more as SteamVR starts.
 //!
 //! A device is found by its id, else by its name (a driver installed again gives its devices new ids). The logic is
 //! [`Keeper`], over [`Devices`] (Windows' in [`crate::audio_devices`], a fake one in the tests); [`run`] is the
@@ -23,6 +25,12 @@ use std::time::{Duration, Instant};
 pub const APPLY_FOR: Duration = Duration::from_secs(40);
 /// After SteamVR closes, the devices put back are looked at and put back again this long.
 pub const RESTORE_FOR: Duration = Duration::from_secs(12);
+/// How often the defaults are looked at while it watches them closely (an apply or restore window).
+const BUSY_EVERY: Duration = Duration::from_secs(1);
+/// How often the defaults are looked at outside VR while there is something to put back after VR: often enough that
+/// a device used before VR is seen early (review 1124, W14-verify B1: at 15 s neither way of counting was right both
+/// for a device the person chose a minute before VR and for Virtual Desktop's, set half a minute before).
+const OUTSIDE_EVERY: Duration = Duration::from_secs(2);
 /// A default outside VR that held this long is the one to put back.
 pub const SETTLED: Duration = Duration::from_secs(45);
 /// Times a flow's default is set in one of those windows at most: another program wanting its own is not fought on.
@@ -144,7 +152,7 @@ pub struct Keeper<D: Devices> {
     session: Option<u32>,
     started: bool,
     window: Option<Window>,
-    /// Each flow's defaults seen outside VR, and since when.
+    /// Each flow's defaults seen outside VR, and the first look that saw them.
     seen: [Option<(Roles, Instant)>; 2],
     choice: Choice,
 }
@@ -165,7 +173,13 @@ impl<D: Devices> Keeper<D> {
         let before = self.saved.clone();
         let choice: Choice = [settings.output.clone(), settings.input.clone()];
         match (self.session, steamvr) {
-            (None, Some(pid)) => self.start(now, pid),
+            (None, Some(pid)) => {
+                // The last look outside VR: what held until now is known before anything is set.
+                if self.window.is_none() {
+                    self.watch_outside(now, &choice);
+                }
+                self.start(now, pid)
+            }
             // Another SteamVR (one quit and started again between two turns): the devices before stay the ones to
             // put back.
             (Some(was), Some(pid)) if was != pid => self.start(now, pid),
@@ -198,6 +212,8 @@ impl<D: Devices> Keeper<D> {
 
     fn start(&mut self, now: Instant, pid: u32) {
         self.session = Some(pid);
+        // What is seen after VR is counted afresh: the defaults in between were VR's.
+        self.seen = Default::default();
         self.window = Some(Window::new(Kind::Apply, now + APPLY_FOR));
     }
 
@@ -361,7 +377,9 @@ impl<D: Devices> Keeper<D> {
     }
 
     /// Outside VR: notes the defaults that held [`SETTLED`], the ones to put back after VR. Only while a device is
-    /// chosen (else Windows is not asked at all).
+    /// chosen (else Windows is not asked at all). A default's time is counted from the first look that saw it to the
+    /// last that still sees it: never more than it held, so a slower pace only keeps the device settled before longer,
+    /// and never takes a newcomer (Virtual Desktop's) for the person's own too early.
     fn watch_outside(&mut self, now: Instant, choice: &Choice) {
         for (i, flow) in FLOWS.into_iter().enumerate() {
             if choice[i].is_none() {
@@ -384,6 +402,12 @@ impl<D: Devices> Keeper<D> {
     }
 }
 
+/// How long the service's thread may wait outside VR before it looks at the defaults again: [`OUTSIDE_EVERY`] while a
+/// device is chosen and put back after VR (what held before VR is then needed), else until SteamVR or the choice changes.
+pub fn outside_pace(settings: &VrAudioSettings) -> Option<Duration> {
+    ((settings.output.is_some() || settings.input.is_some()) && settings.restore).then_some(OUTSIDE_EVERY)
+}
+
 fn saved_file() -> PathBuf {
     orbiters_core::paths::config_dir().join("vr-audio.json")
 }
@@ -398,7 +422,7 @@ fn load(path: &Path) -> Saved {
 fn save(path: &Path, saved: &Saved) {
     let written = serde_json::to_vec_pretty(saved).map_err(std::io::Error::other).and_then(|bytes| orbiters_core::write_atomic(path, &bytes));
     if let Err(e) = written {
-        eprintln!("vr audio: {}: {e}", path.display());
+        log_warn!("vr audio: {}: {e}", path.display(), e = e);
     }
 }
 
@@ -408,7 +432,8 @@ impl Controller {
     }
 }
 
-/// The service's thread: a turn every second while it watches the defaults closely, every two otherwise.
+/// The service's thread: a turn every [`BUSY_EVERY`] while it watches the defaults closely, at [`outside_pace`] outside VR (the
+/// default before VR is the one that held [`SETTLED`]), else when SteamVR or the choice changes.
 pub fn run(ctl: Shared) {
     if !orbiters_core::here::HERE.steam_vr || !orbiters_core::here::HERE.sound {
         return;
@@ -416,6 +441,7 @@ pub fn run(ctl: Shared) {
     let path = saved_file();
     let mut keeper = Keeper::new(Windows, load(&path));
     ctl.set_vr_audio(Status { last: keeper.saved.last.clone() });
+    let rest = ctl.rest("vr-audio", |s| (s.steamvr.running, s.steamvr.pid, s.settings.vr_audio.clone()));
     loop {
         let snap = ctl.view();
         let steamvr = snap.steamvr.running.then(|| snap.steamvr.pid.unwrap_or(0));
@@ -423,8 +449,9 @@ pub fn run(ctl: Shared) {
             save(&path, &keeper.saved);
             ctl.set_vr_audio(Status { last: keeper.saved.last.clone() });
         }
+        let outside = outside_pace(&snap.settings.vr_audio).filter(|_| steamvr.is_none());
         drop(snap);
-        std::thread::sleep(if keeper.busy() { Duration::from_secs(1) } else { Duration::from_secs(2) });
+        rest.wait(if keeper.busy() { Some(BUSY_EVERY) } else { outside });
     }
 }
 
@@ -641,6 +668,93 @@ mod tests {
         assert_eq!(fake.default_of(Flow::Output), all(INDEX.0));
         keeper.tick(t0 + SETTLED * 3, 5, None, &settings);
         assert_eq!(fake.default_of(Flow::Output), all(SPEAKERS.0));
+    }
+
+    /// Every pace at which the service's thread can look at the defaults ([`run`]: each second while busy,
+    /// [`outside_pace`] outside VR).
+    const PACES: [u64; 2] = [BUSY_EVERY.as_secs(), OUTSIDE_EVERY.as_secs()];
+
+    /// Drives a keeper as [`run`] does: a turn when the service starts (second `start`), when SteamVR starts or closes, every
+    /// second while busy and every `pace` seconds outside VR while a device is chosen. `happens(second, fake)` is what other
+    /// programs and the person do at each second; SteamVR runs in `vr`. Ends once the keeper is idle after VR.
+    fn drive(fake: &Fake, settings: &VrAudioSettings, pace: u64, start: u64, vr: std::ops::Range<u64>, happens: impl Fn(u64, &Fake)) {
+        let mut keeper = Keeper::new(fake, Saved::default());
+        let base = Instant::now();
+        let mut due = start;
+        let mut was = false;
+        for sec in 0..vr.end + 60 {
+            happens(sec, fake);
+            let running = vr.contains(&sec);
+            if sec < start || (sec < due && running == was) {
+                continue;
+            }
+            was = running;
+            keeper.tick(base + Duration::from_secs(sec), sec * 1000, running.then_some(71), settings);
+            due = if keeper.busy() { sec + 1 } else if running { u64::MAX } else { sec + pace };
+        }
+        assert!(!keeper.busy());
+    }
+
+    #[test]
+    fn headphones_chosen_shortly_before_vr_are_put_back_at_every_pace() {
+        // The person has the speakers, puts on wired headphones, and starts SteamVR 51 seconds later (W23-verify B1).
+        const WIRED: (&str, &str) = ("{0.0.0}.{wired}", "Headphones (USB)");
+        for pace in PACES {
+            for start in 0..pace {
+                let fake = computer();
+                fake.outputs.borrow_mut().push(e(WIRED));
+                drive(&fake, &chosen(Some(INDEX), None), pace, start, 112..180, |sec, fake| {
+                    if sec == 61 {
+                        fake.other_app_sets(Flow::Output, WIRED.0);
+                    }
+                    if sec == 113 {
+                        assert_eq!(fake.default_of(Flow::Output), all(INDEX.0), "set for VR");
+                    }
+                });
+                assert_eq!(fake.default_of(Flow::Output), all(WIRED.0), "looked every {pace} s from second {start}: the headphones in use before VR");
+            }
+        }
+    }
+
+    #[test]
+    fn virtual_desktop_audio_set_just_before_steamvr_is_not_put_back_at_any_pace() {
+        // The speakers for long; Virtual Desktop takes the default as the headset connects, then starts SteamVR 5 s later.
+        for pace in PACES {
+            for start in 0..pace {
+                let fake = computer();
+                drive(&fake, &chosen(Some(INDEX), None), pace, start, 110..180, |sec, fake| {
+                    if sec == 105 {
+                        fake.other_app_sets(Flow::Output, VD.0);
+                    }
+                });
+                assert_eq!(fake.default_of(Flow::Output), all(SPEAKERS.0), "looked every {pace} s from second {start}: the speakers, not Virtual Desktop's");
+            }
+        }
+    }
+
+    #[test]
+    fn virtual_desktop_audio_set_half_a_minute_before_steamvr_is_not_put_back_at_any_pace() {
+        // The speakers for long; Virtual Desktop takes the default as the headset connects, SteamVR starts 30 s later
+        // (W14-verify B1: at a 15 s pace, a change dated from the look before credited Virtual Desktop with 45 s).
+        for pace in PACES {
+            for start in 0..pace {
+                let fake = computer();
+                drive(&fake, &chosen(Some(INDEX), None), pace, start, 135..180, |sec, fake| {
+                    if sec == 105 {
+                        fake.other_app_sets(Flow::Output, VD.0);
+                    }
+                });
+                assert_eq!(fake.default_of(Flow::Output), all(SPEAKERS.0), "looked every {pace} s from second {start}: the speakers, not Virtual Desktop's");
+            }
+        }
+    }
+
+    #[test]
+    fn the_defaults_are_looked_at_outside_vr_only_while_something_is_put_back_after() {
+        assert_eq!(outside_pace(&chosen(Some(INDEX), None)), Some(OUTSIDE_EVERY));
+        assert_eq!(outside_pace(&chosen(None, Some(INDEX_MIC))), Some(OUTSIDE_EVERY));
+        assert_eq!(outside_pace(&VrAudioSettings { restore: false, ..chosen(Some(INDEX), Some(INDEX_MIC)) }), None, "nothing is put back");
+        assert_eq!(outside_pace(&chosen(None, None)), None, "Windows is left alone");
     }
 
     #[test]

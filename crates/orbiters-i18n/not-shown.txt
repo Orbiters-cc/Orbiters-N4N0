@@ -6,10 +6,24 @@ crates/orbiters-desktop/src/pages/projects/unity6_fixtures.rs
 crates/orbiters-desktop/src/bench.rs
 crates/orbiters-desktop/src/background_bench.rs
 crates/orbiters-desktop/src/idle_frames.rs
+crates/orbiters-desktop/src/idle_service.rs
 crates/orbiters-desktop/src/controller/publish_cost.rs
 crates/orbiters-desktop/src/controller/picture_repair.rs
 crates/orbiters-desktop/src/link_smoke.rs
 crates/orbiters-desktop/src/link_between.rs
+# The link between a member's own devices (sync 1130 L): its error texts go to logs; a page that tells a person about a
+# transfer or a device words each case itself in the catalog.
+crates/orbiters-link
+# Stream P's crate (sync 1130): its texts are errors mapped to the app's own words, and logs.
+crates/orbiters-pictures
+# The headless test device of My devices (batch 1201 H): a developer's tool, never in the installer; its console output only.
+crates/orbiters-devices-peer
+# My devices' key stores (batch 1201 H): item names, attributes and errors for the log; the person reads "could not be read" in the app's words.
+crates/orbiters-core/src/keystore.rs
+# Recording how the player moves in VRChat, for measuring (batch 1130 M); its one log line is marked.
+crates/orbiters-desktop/src/overlay/world_motion.rs
+# The test of Quit over the built programs (batch 1129 A).
+crates/orbiters-desktop/src/quit_tests.rs
 # What AI clients read, not people.
 crates/orbiters-n4n0-core/src/intents/model.rs
 # What the assistant's offline path hears (phrases matched, never shown), and its tests.
@@ -53,6 +67,7 @@ crates/orbiters-desktop/src/harness.rs
 # The test binary's own crash report.
 crates/orbiters-desktop/src/test_crash.rs
 crates/orbiters-desktop/src/overlay/orbit/paint_bench.rs
+crates/orbiters-desktop/src/overlay_soak.rs
 
 # CPU paint worker: thread names and developer assertions only.
 crates/orbiters-desktop/src/overlay/orbit/page_painter.rs
@@ -76,6 +91,7 @@ crates/orbiters-desktop/src/usage
 crates/orbiters-desktop/src/mismatch/send.rs
 crates/orbiters-desktop/src/mismatch/tests.rs
 crates/orbiters-desktop/src/perf/facts.rs
+crates/orbiters-desktop/src/perf/own.rs
 crates/orbiters-desktop/src/perf/tests.rs
 # Matching tables for searches by name: letters, never shown.
 crates/orbiters-core/src/search.rs
@@ -106,3 +122,25 @@ crates/orbiters-desktop/src/controller/groups_world.rs
 crates/orbiters-desktop/src/pages/groups/window_tests.rs
 # Installing the Unity editor: its tests (made-up programs and their words).
 crates/orbiters-projects/src/unity_install/tests.rs
+# My devices (stream F of 2026-11-30): the sync crate's errors go to the log only, the window says its own words; the tests and
+# the screenshot scenes' made-up devices.
+crates/orbiters-sync
+crates/orbiters-desktop/src/controller/devices_tests.rs
+crates/orbiters-desktop/src/controller/devices_pictures_tests.rs
+# VRChat across the member's devices (sync 1130 S): its tests' made-up devices and accounts.
+crates/orbiters-desktop/src/controller/vrchat_devices_tests.rs
+crates/orbiters-desktop/src/controller/vrchat_devices_e2e.rs
+# The assistant sends no path of this computer (2026-12-01): its end-to-end test, a stand-in Orbiters and made-up pictures.
+crates/orbiters-desktop/src/controller/assistant_paths_tests.rs
+crates/orbiters-n4n0/src/timing.rs
+crates/orbiters-projects/src/starting/tests.rs
+crates/orbiters-projects/src/starting/fake.rs
+crates/orbiters-projects/tests/listing_refresh.rs
+# Diagnostics reports (2026-12-02): what goes to the Issues page for the Orbiters team, never shown in the app.
+crates/orbiters-core/src/diagnostics
+crates/orbiters-core/src/my_history.rs
+crates/orbiters-desktop/src/controller/assistant_history.rs
+crates/orbiters-projects/src/setup/progress_tests.rs
+crates/orbiters-setup/src/uninstall_tests.rs
+# b1203: the VRChat link's flow tests (fakes' names and ids).
+crates/orbiters-desktop/src/controller/vrchat_link_tests.rs

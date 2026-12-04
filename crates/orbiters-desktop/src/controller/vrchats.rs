@@ -9,6 +9,7 @@
 //! The app's process watcher, log watcher, OSC (input port, tree, the datagrams it takes) and capture then follow one of
 //! them: the person's own by default, or the one they choose on the Capture page ([`super::Controller::choose_vrchat`]).
 
+use orbiters_core::locks::*;
 use crate::roster::{self, Driver, VrchatRun};
 use orbiters_booster::vrchat::BornNs;
 use orbiters_core::vrchat_head as head;
@@ -41,6 +42,8 @@ pub(crate) struct LogFacts {
     pub query: Option<u16>,
     pub osc_in: Option<u16>,
     pub vr_disabled: bool,
+    /// Where it is, and what became of the places handed to it.
+    pub travels: orbiters_core::vrchat_log::Travels,
     /// It could not be read at the last look: read anew at the next.
     pub unread: bool,
     /// More of it is there than a look reads, or it is in the middle of a line too long to keep: what it says last is not known
@@ -88,6 +91,7 @@ impl LogFacts {
             self.args = head::complete_args(text);
         }
         self.account.read(text);
+        self.travels.read(text);
         if let Some(world) = text.lines().rev().find_map(|l| l.split_once("[Behaviour] Entering Room: ").map(|(_, w)| w.trim().to_string())) {
             self.world = Some(world);
         }
@@ -138,16 +142,15 @@ pub(super) fn made_at(meta: &std::fs::Metadata) -> Option<u64> {
     u64::try_from(meta.created().ok()?.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_nanos()).ok()
 }
 
-/// The VRChats in `system`'s list with when each started, as precisely as the system keeps it. No process is opened for it.
-#[cfg(not(target_os = "linux"))]
-pub(super) fn vrchat_births(system: &sysinfo::System) -> Vec<(u32, BornNs)> {
-    let exact = orbiters_booster::vrchat::births();
-    system
-        .processes()
-        .values()
-        .filter(|p| orbiters_booster::vrchat::is_vrchat(p.name().to_string_lossy().to_lowercase().as_str()))
-        .map(|p| (p.pid().as_u32(), p.start_time()))
-        .map(|(pid, seconds)| (pid, if cfg!(windows) { exact.get(&pid).copied().unwrap_or_default() } else { BornNs::of_ns(seconds.saturating_mul(1_000_000_000)) }))
+/// The VRChats in the Windows process inventory, with their full-precision birth times. No process is opened for it.
+#[cfg(windows)]
+pub(super) fn vrchat_births(processes: &[orbiters_booster::programs::Seen]) -> Vec<(u32, BornNs)> {
+    // FILETIME (100 ns since 1601) to Unix nanoseconds.
+    const UNIX_FROM_1601: u64 = 116_444_736_000_000_000;
+    processes
+        .iter()
+        .filter(|p| p.name.eq_ignore_ascii_case("vrchat.exe") || p.name.eq_ignore_ascii_case("vrchat"))
+        .map(|p| (p.pid, BornNs::of_ns(p.created.saturating_sub(UNIX_FROM_1601).saturating_mul(100))))
         .collect()
 }
 
@@ -158,17 +161,28 @@ pub(super) fn vrchat_births(processes: &[orbiters_core::processes::Process]) -> 
 }
 
 /// The VRChats that run now, with when each started ([`vrchat_births`]).
+#[cfg(windows)]
+pub(super) fn vrchats_now() -> Vec<(u32, BornNs)> {
+    vrchat_births(&orbiters_booster::programs::scan())
+}
+
+/// The VRChats that run now, with when each started ([`vrchat_births`]).
 #[cfg(target_os = "linux")]
 pub(super) fn vrchats_now() -> Vec<(u32, BornNs)> {
     vrchat_births(&orbiters_core::processes::all())
 }
 
-/// The VRChats that run now, with when each started ([`vrchat_births`]).
-#[cfg(not(target_os = "linux"))]
+/// The VRChats that run now, with when each started (to the second).
+#[cfg(not(any(windows, target_os = "linux")))]
 pub(super) fn vrchats_now() -> Vec<(u32, BornNs)> {
     let mut system = sysinfo::System::new();
     system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing());
-    vrchat_births(&system)
+    system
+        .processes()
+        .values()
+        .filter(|p| orbiters_booster::vrchat::is_vrchat(p.name().to_string_lossy().to_lowercase().as_str()))
+        .map(|p| (p.pid().as_u32(), BornNs::of_ns(p.start_time().saturating_mul(1_000_000_000))))
+        .collect()
 }
 
 /// The VRChats that run now, by process id.
@@ -280,7 +294,7 @@ pub struct Seen(Mutex<Vec<Life>>);
 impl Seen {
     /// Takes in the VRChats that run at `now`; the ones that run, and the ended ones that count.
     fn look(&self, procs: &[(u32, u64)], now: u64) -> Vec<Life> {
-        let mut lives = self.0.lock().unwrap();
+        let mut lives = self.0.locked();
         let mut new: Vec<(u32, u64)> = procs.to_vec();
         for life in lives.iter_mut() {
             match new.iter().position(|(pid, start)| life.is(*pid, *start)) {
@@ -351,6 +365,7 @@ pub(crate) fn run_of(pid: u32, started: BornNs, log: Option<&Path>, facts: Optio
         signed_out: facts.account.signed_out,
         one_profile: facts.args.as_deref().is_some_and(|args| orbiters_core::vrchat_launch::profile_told(args) == Some(profile)),
         world: facts.world.clone(),
+        travels: facts.travels.clone(),
         desktop: facts.desktop(),
         camera: None,
         driver: if beside { Driver::Left } else { Driver::Person },
@@ -530,7 +545,37 @@ impl std::ops::Deref for TargetLog {
     }
 }
 
+/// The roster as the interface shows it ([`shown`] of each), with no account proven twice: VRChat keeps one game session per
+/// account, so where two running VRChats' own logs name the same one, one of them is not that account (a world's script wrote
+/// the line, or a session VRChat ended elsewhere), and neither is sent that account's private places (COR-1). A world writes
+/// only to the log of the game it runs in: it cannot take away what another game's own log says.
+pub(crate) fn shown_all(runs: &[VrchatRun], target: Option<u32>, chosen: Option<u32>) -> Vec<crate::state::VrchatRunShown> {
+    let mut shown: Vec<_> = runs.iter().map(|r| shown(r, target, chosen)).collect();
+    // By how many logs, proven or not (a second claim that is not proven still contradicts the first); one log taken for two
+    // processes is one claim.
+    let named = |id: &str| {
+        let mut logs: Vec<_> = runs.iter().filter(|r| !r.signed_out && r.account.as_ref().is_some_and(|(a, _)| a == id)).map(|r| r.log.as_deref()).collect();
+        logs.sort();
+        logs.dedup();
+        logs.len()
+    };
+    for run in &mut shown {
+        if run.account_id.as_deref().is_some_and(|id| named(id) > 1) {
+            run.account_id = None;
+        }
+    }
+    shown
+}
+
 /// What the interface shows of a VRChat (state.rs), from the roster's.
+// COR-1, what remains: process birth and profile identify the launch, while the account comes from its log, and a world's
+// script can write a record of VRChat's own shape, its `[Authentication - …]` tag included (that tag is the same for every run
+// of a VRChat build: measured on the owner's logs, 2026-11-26). Nothing a world cannot write binds the account to the process
+// in time: VRChat's per-account folders (LocalAvatarData, OSC) are shared by every profile and written when avatar settings are
+// saved (98 s after a sign-in in one run, never in a 14-minute one); VRChat switches accounts within a process, so profile and
+// birth stay; reading the game's memory is out of the question. What a world cannot undo is another game's own log:
+// [`shown_all`] proves no account two running VRChats name. Left: a forged record for an account whose own game is not running
+// on this computer. Measured and argued in review-1124 fix/W3.md.
 pub(crate) fn shown(run: &VrchatRun, target: Option<u32>, chosen: Option<u32>) -> crate::state::VrchatRunShown {
     use crate::state::{VrchatDriverShown, VrchatRunShown};
     VrchatRunShown {
@@ -542,6 +587,7 @@ pub(crate) fn shown(run: &VrchatRun, target: Option<u32>, chosen: Option<u32>) -
         logged: run.profile_known && run.log_sure,
         signed_out: run.signed_out && run.profile_known && run.one_profile,
         world: run.world.clone(),
+        travels: run.travels.clone(),
         desktop: run.desktop,
         camera: run.camera,
         driver: match &run.driver {
@@ -593,7 +639,7 @@ impl super::Controller {
         let target = self.sides.target();
         let pid = target.as_ref().map(|t| t.pid);
         let before = {
-            let mut followed = self.followed.lock().unwrap();
+            let mut followed = self.followed.locked();
             if *followed == pid {
                 return;
             }
@@ -603,7 +649,7 @@ impl super::Controller {
         // What the last one said of its camera stays with it, for when it is followed again.
         if let Some(old) = before {
             let view = self.view();
-            let received = self.osc_values.lock().unwrap().camera_received;
+            let received = self.osc_values.locked().camera_received;
             match (view.camera_open_said, received) {
                 (Some(false), _) => self.sides.hear_camera(old, false, now),
                 (Some(true), Some(true)) => self.sides.hear_camera(old, true, now),
@@ -621,7 +667,7 @@ impl super::Controller {
         self.camera_route_changed();
         let heard = pid.and_then(|p| self.sides.camera_heard(p));
         {
-            let mut osc = self.osc_values.lock().unwrap();
+            let mut osc = self.osc_values.locked();
             osc.camera_command = None;
             osc.camera_commanded.clear();
             osc.camera_received = heard.map(|(open, _)| open);
@@ -635,7 +681,7 @@ impl super::Controller {
             s.camera_tools.qr = super::camera_tools::Qr::Off;
         });
         self.invalidate_kit(None);
-        eprintln!("following VRChat {pid:?} (was {before:?}), its camera heard {heard:?}"); // i18n: not shown (diagnostics)
+        log_info!("following VRChat {pid:?} (was {before:?}), its camera heard {heard:?}", pid = pid, before = before, heard = heard); // i18n: not shown (diagnostics)
         if heard.is_none() && pid.is_some() {
             // Its tree says how its camera is, as at an OSC start: shown, never proof for a recording.
             let camera = self.camera_values().into_iter().find_map(|(p, v)| match v {
@@ -644,7 +690,7 @@ impl super::Controller {
             });
             if let Some(open) = camera {
                 self.update_if(|s| {
-                    if s.camera_open_said.is_some() || *self.followed.lock().unwrap() != pid {
+                    if s.camera_open_said.is_some() || *self.followed.locked() != pid {
                         return false;
                     }
                     s.camera_open_said = Some(open);
@@ -667,7 +713,7 @@ impl super::Controller {
         let runs = self.sides.roster();
         let target = self.sides.target().map(|t| t.pid);
         let chosen = self.sides.chosen();
-        let shown: Vec<_> = runs.iter().map(|r| shown(r, target, chosen)).collect();
+        let shown = shown_all(&runs, target, chosen);
         self.update_if(|s| {
             if s.vrchat.runs == shown {
                 return false;
@@ -693,19 +739,19 @@ impl super::Controller {
             if open && streaming {
                 let to = SocketAddr::from(([127, 0, 0, 1], run.osc_in));
                 if send_streaming(to, false).is_ok() {
-                    eprintln!("Spout: VRChat {} streams too: its Spout Stream is off while this recording runs", run.pid); // i18n: not shown (diagnostics)
+                    log_info!("Spout: VRChat {} streams too: its Spout Stream is off while this recording runs", run.pid); // i18n: not shown (diagnostics)
                     quieted.push(to);
                 }
             }
         }
         let any = !quieted.is_empty();
-        self.quieted.lock().unwrap().extend(quieted);
+        self.quieted.locked().extend(quieted);
         any
     }
 
     /// Switches the Spout Stream of the VRChats [`Self::quiet_other_streams`] switched off on again.
     pub(crate) fn unquiet_other_streams(&self) {
-        for to in std::mem::take(&mut *self.quieted.lock().unwrap()) {
+        for to in std::mem::take(&mut *self.quieted.locked()) {
             let _ = send_streaming(to, true);
         }
     }
@@ -871,6 +917,37 @@ mod tests {
         assert_eq!(id(&f), (None, false));
         let several = facts(&OWN_LOG.replace("--watch-worlds", "--profile=1"));
         assert_eq!(id(&several), (None, false));
+    }
+
+    /// COR-1: a world in a side account's VRChat writes a record of the owner's sign-in in VRChat's own shape. Alone, its log is
+    /// believed (the limit that is left); with the owner's own VRChat running here, whose log says the same account, neither is
+    /// proven: one game session per account. Two VRChats on their own accounts are both proven, as before.
+    #[test]
+    fn an_account_two_running_vrchats_name_is_proven_by_neither() {
+        const OWNER: &str = "usr_1339e525-d75d-4832-9104-98dd89287681";
+        let side_log = |forged: bool| {
+            let mut log = OWN_LOG.replace("--profile=0", "--profile=2").replace(&format!("blackorbit ({OWNER})"), "side (usr_2)");
+            if forged {
+                log.push_str(&format!("2026.11.15 13:40:00 Debug      -  [Authentication - x] Preforming post login checks for blackorbit ({OWNER})\n"));
+            }
+            log
+        };
+        let run = |pid: u32, log: &str, text: &str| VrchatRun { log_sure: true, ..run_of(pid, 1_794_749_922, Some(Path::new(log)), Some(&facts(text))) };
+        let own = run(37076, "logs/own.txt", OWN_LOG);
+        let proven = |runs: &[VrchatRun]| shown_all(runs, None, None).into_iter().map(|r| r.account_id).collect::<Vec<_>>();
+
+        let forged = run(51000, "logs/side.txt", &side_log(true));
+        assert_eq!(proven(std::slice::from_ref(&forged)), [Some(OWNER.to_string())], "the limit left: a log alone is believed");
+        assert_eq!(proven(&[own.clone(), forged.clone()]), [None, None], "the owner's own game contradicts the world's record");
+        // One log taken for two processes is one claim, not two.
+        let twice = run(37077, "logs/own.txt", OWN_LOG);
+        assert_eq!(proven(&[own.clone(), twice]), [Some(OWNER.to_string()), Some(OWNER.to_string())]);
+        // Its own account, and one signed out since: nothing contradicts anything.
+        let honest = run(51000, "logs/side.txt", &side_log(false));
+        assert_eq!(proven(&[own.clone(), honest]), [Some(OWNER.to_string()), Some("usr_2".to_string())]);
+        let mut left = side_log(true);
+        left.push_str("2026.11.15 13:41:00 Debug      -  [Authentication - x] AuthSelectionPage OnPageShown\n");
+        assert_eq!(proven(&[own, run(51000, "logs/side.txt", &left)]), [Some(OWNER.to_string()), None]);
     }
 
     #[test]

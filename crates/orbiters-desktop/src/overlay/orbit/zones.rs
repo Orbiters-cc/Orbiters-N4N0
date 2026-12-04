@@ -170,6 +170,8 @@ pub enum Zone {
     CameraCaption,
     CameraAct,
     CameraScan,
+    /// While the person lines our tools up with VRChat's camera (batch 1129 J): the corners round where we have its picture, which a laser drags.
+    CameraLineUp,
     CameraWebBar,
     CameraWeb,
     /// Right after a 3D picture, under what the tiles say (REQUEST13): "Share to …" and "Share publicly", then how each share
@@ -215,6 +217,9 @@ pub enum Zone {
     WingTalk,
     WingAll,
     WingPlaying,
+    /// Over Now playing (batch 1201 D, Enzo: "Above the 'Now playing' tile, put a new text input where the user can either
+    /// message the assistant or a friend"): N4N0 and three people as faces, More, the field and its microphone.
+    WingSocial,
     /// The wing's tiles in a row under the Quick Menu's tabs, where the window has no room beside it: VRChat's own panels stay uncovered.
     QmStrip,
     /// What is pointed at, in words, right above the wing.
@@ -227,8 +232,9 @@ pub enum Zone {
     Takeover,
 }
 
-/// The foot of "Share 3D capture" under the wing ([`Zone::QmShare`]): as low as a 16:9 window keeps it whole.
-pub const QM_SHARE_FOOT: f32 = 315.0;
+/// The foot of "Share 3D capture" under the wing ([`Zone::QmShare`]): one compact row since batch 1201 B round 2 (Enzo: "smaller ... so
+/// it takes less vertical space"), 42 units tall where it was 102 (its foot at 315), still a laser's size.
+pub const QM_SHARE_FOOT: f32 = 255.0;
 
 /// How far above its place the wing's caption lies in a headset, where the wing's name pill (with Hide tiles) is under it.
 pub const QM_CAPTION_OVER_THE_NAME: f32 = 34.0;
@@ -249,13 +255,14 @@ impl Zone {
         Zone::WheelCaption,
         Zone::WheelStop,
     ];
-    pub const WING: [Zone; 8] = [Zone::WingName, Zone::WingWorlds, Zone::WingYouTube, Zone::WingInstances, Zone::WingPictures, Zone::WingTalk, Zone::WingAll, Zone::WingPlaying];
-    pub const QUICK_MENU: [Zone; 11] =
-        [Zone::WingName, Zone::WingWorlds, Zone::WingYouTube, Zone::WingInstances, Zone::WingPictures, Zone::WingTalk, Zone::WingAll, Zone::WingPlaying, Zone::QmCaption, Zone::QmStop, Zone::QmShare];
+    pub const WING: [Zone; 9] = [Zone::WingName, Zone::WingWorlds, Zone::WingYouTube, Zone::WingInstances, Zone::WingPictures, Zone::WingTalk, Zone::WingAll, Zone::WingSocial, Zone::WingPlaying];
+    pub const QUICK_MENU: [Zone; 12] =
+        [Zone::WingName, Zone::WingWorlds, Zone::WingYouTube, Zone::WingInstances, Zone::WingPictures, Zone::WingTalk, Zone::WingAll, Zone::WingSocial, Zone::WingPlaying, Zone::QmCaption, Zone::QmStop, Zone::QmShare];
 
     /// The zones around a menu.
-    pub const CAMERA: [Zone; 12] = [
+    pub const CAMERA: [Zone; 13] = [
         Zone::CameraScan,
+        Zone::CameraLineUp,
         Zone::CameraPeople,
         Zone::CameraWorld,
         Zone::CameraRecord,
@@ -337,7 +344,7 @@ impl Zone {
     /// A part that shows only while it has something to do (a recording to stop, a code being looked for, a page opened, a button to offer): it joins the menu's
     /// parts and leaves them as that changes ([`super::Panels::set_open`]).
     pub fn only_while_needed(self) -> bool {
-        matches!(self, Zone::WheelStop | Zone::QmStop | Zone::QmShare | Zone::CameraAct | Zone::CameraScan | Zone::CameraWebBar | Zone::CameraWeb | Zone::CameraShare | Zone::CameraShareDesk | Zone::CameraChooser)
+        matches!(self, Zone::WheelStop | Zone::QmStop | Zone::QmShare | Zone::CameraAct | Zone::CameraScan | Zone::CameraLineUp | Zone::CameraWebBar | Zone::CameraWeb | Zone::CameraShare | Zone::CameraShareDesk | Zone::CameraChooser)
     }
 
     /// Its place in the menu's units from the menu's centre, y down: around the wheel in hundredths of its radius (a 1280 x 720 window's pixels, nearly), around the Quick
@@ -370,6 +377,8 @@ impl Zone {
             Zone::WingAll => wing_tile(1.0, 2.0),
             // Its foot level with VRChat's main panel's (round 15's judges, mockup-sonnet-1): the sheet ends there too.
             Zone::WingPlaying => r(362.0, 144.0, 524.0, 205.5),
+            // Between the tiles and Now playing (batch 1201 D): the tiles are lower for it, the wing as tall as it was.
+            Zone::WingSocial => r(362.0, 72.0, 524.0, 138.0),
             Zone::QmStrip => r(-300.0, 266.0, 300.0, 318.0),
             // On the wing, as wide as it, right over its name: its words wrap, and it is as high as they take.
             // Its foot where the wing's name pill is: on a screen the name heads it (the pill is not there); a headset keeps it above that pill ([`QM_CAPTION_OVER_THE_NAME`]).
@@ -395,6 +404,8 @@ impl Zone {
             Zone::CameraAct => r(72.0, CAMERA_UNDER[0], 296.0, CAMERA_UNDER[0] + 34.0),
             // Corners just off the picture's own while a code is looked for: outside it, clear of the column and of VRChat's buttons.
             Zone::CameraScan => r(-CAMERA_HALF[0] - CAMERA_SCAN_OUT, -CAMERA_HALF[1] - CAMERA_SCAN_OUT, CAMERA_HALF[0] + CAMERA_SCAN_OUT, CAMERA_HALF[1] + CAMERA_SCAN_OUT),
+            // The same corners, while they are lined up by hand: the person matches them to VRChat's picture.
+            Zone::CameraLineUp => r(-CAMERA_HALF[0] - CAMERA_SCAN_OUT, -CAMERA_HALF[1] - CAMERA_SCAN_OUT, CAMERA_HALF[0] + CAMERA_SCAN_OUT, CAMERA_HALF[1] + CAMERA_SCAN_OUT),
             // Over the camera's top edge, never in front of it: its bar nearest the camera, the page above. Stood up on that edge in a headset ([`super::vr`]).
             Zone::CameraWebBar => r(-CAMERA_HALF[0], CAMERA_WEB_BAR[0], CAMERA_HALF[0], CAMERA_WEB_BAR[1]),
             Zone::CameraWeb => r(-CAMERA_HALF[0], CAMERA_WEB_BAR[0] - 6.0 - CAMERA_WEB_TALL, CAMERA_HALF[0], CAMERA_WEB_BAR[0] - 6.0),
@@ -409,8 +420,7 @@ impl Zone {
             Zone::WheelStop => r(-78.0, 188.0, 78.0, 228.0),
             // Under the wing's foot, as wide as it.
             Zone::QmStop => r(362.0, 213.0, 524.0, 249.0),
-            // The same place, as wide as the wing: its picture over its words, and room there for the first time's question
-            // and its two buttons; its foot over the window's at 16:9 (y 320 there).
+            // The same place, as wide as the wing: one row, its thumbnail, its words, its cross (batch 1201 B round 2).
             Zone::QmShare => r(362.0, 213.0, 524.0, QM_SHARE_FOOT),
             // N4N0's pages' own shape, 704 wide.
             Zone::Takeover => r(-352.0, -196.0, 352.0, 200.0),
@@ -463,7 +473,7 @@ pub fn caption_under_share_by(row: f32) -> f32 {
 /// How tall the friends' chooser over the camera is.
 pub const CAMERA_CHOOSER_TALL: f32 = 516.0;
 /// How far the scanning corners stand off the picture.
-const CAMERA_SCAN_OUT: f32 = 8.0;
+pub const CAMERA_SCAN_OUT: f32 = 8.0;
 /// The page's bar over the camera's top edge (from, to), and how tall the page over it is: a phone's page, about 30 cm wide.
 pub const CAMERA_WEB_BAR: [f32; 2] = [-CAMERA_HALF[1] - 16.0 - 40.0, -CAMERA_HALF[1] - 16.0];
 const CAMERA_WEB_TALL: f32 = 470.0;
@@ -533,7 +543,8 @@ fn camera_tile(row: usize) -> Rect {
 /// A tile of the wing, in its column and row.
 fn wing_tile(column: f32, row: f32) -> Rect {
     const WIDTH: f32 = 78.0;
-    const HEIGHT: f32 = 80.0;
+    // 80 until batch 1201 D: the row over Now playing (`Zone::WingSocial`) takes what they gave.
+    const HEIGHT: f32 = 56.0;
     const GAP: f32 = 6.0;
     let min = pos2(362.0 + column * (WIDTH + GAP), -114.0 + row * (HEIGHT + GAP));
     Rect::from_min_size(min, vec2(WIDTH, HEIGHT))
@@ -550,7 +561,7 @@ pub const WING_BLEED: f32 = 3.0;
 impl Zone {
     /// One of the wing's tiles, which lie on one backing on a screen.
     pub fn on_the_wing_backing(self) -> bool {
-        matches!(self, Zone::WingWorlds | Zone::WingYouTube | Zone::WingInstances | Zone::WingPictures | Zone::WingTalk | Zone::WingAll | Zone::WingPlaying)
+        matches!(self, Zone::WingWorlds | Zone::WingYouTube | Zone::WingInstances | Zone::WingPictures | Zone::WingTalk | Zone::WingAll | Zone::WingSocial | Zone::WingPlaying)
     }
 }
 
@@ -599,7 +610,11 @@ pub fn frame(around: Around, client: Vec2) -> (Pos2, f32) {
 
 /// One zone in a window: `None` when nothing of it fits whole. Every part shows whole or not at all: a cell cut by the window's edge would no longer be a cell.
 pub fn place(zone: Zone, client: Vec2) -> Option<Placed> {
-    let (center, unit) = frame(zone.menu(), client);
+    place_in(zone, client, frame(zone.menu(), client))
+}
+
+/// The same around a menu whose centre and unit are `(center, unit)`.
+fn place_in(zone: Zone, client: Vec2, (center, unit): (Pos2, f32)) -> Option<Placed> {
     let window = Rect::from_min_size(pos2(0.0, 0.0), client).shrink(EDGE);
     let bleed = if zone.on_the_wing_backing() { WING_BLEED } else { 0.0 };
     let at = |units: Rect| {
@@ -619,6 +634,26 @@ pub fn place(zone: Zone, client: Vec2) -> Option<Placed> {
     // Whole pixels: a layered window has no other, and text stays crisp.
     let rect = Rect::from_min_max(rect.min.round(), rect.max.round());
     Some(Placed { zone, rect, center, unit })
+}
+
+/// A sheet's page and head at the page's size chosen in Settings (batch 1202 round 3), around VRChat's window: scaled about the page's foot's
+/// middle (`anchor`) and kept whole pixels; as placed where scaled they would not fit the window (or with no page to scale about).
+pub fn page_scaled(placed: Option<Placed>, page: f32, anchor: Option<Pos2>, client: Vec2) -> Option<Placed> {
+    let (mut placed, anchor) = (placed?, anchor);
+    let Some(anchor) = anchor.filter(|_| (page - 1.0).abs() > 0.001) else { return Some(placed) };
+    let at = |p: Pos2| anchor + (p - anchor) * page;
+    let rect = Rect::from_min_max(at(placed.rect.min).round(), at(placed.rect.max).round());
+    if Rect::from_min_size(pos2(0.0, 0.0), client).shrink(EDGE).contains_rect(rect) {
+        placed.rect = rect;
+    }
+    Some(placed)
+}
+
+/// The page and its head where they go around VRChat's window, at the page's size chosen.
+pub fn sheet_places(client: Vec2, page: f32) -> (Option<Placed>, Option<Placed>) {
+    let take = place(Zone::Takeover, client);
+    let anchor = take.map(|p| p.rect.center_bottom());
+    (page_scaled(take, page, anchor, client), page_scaled(place(Zone::SheetBack, client), page, anchor, client))
 }
 
 /// A zone in its menu's own units, no window to fit in: in the headset, where a plane says what a unit is ([`super::vr`]).
@@ -647,6 +682,13 @@ pub fn layout_as(around: Around, client: Vec2, strip: bool) -> Vec<Placed> {
     layout(around, client)
 }
 
+/// Every zone that fits around a wheel of VRChat's whose centre and radius are not where [`wheel`] has them: on a Mac's picture, where it was found
+/// (`desktop_mac::wheel`).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn layout_wheel_at(client: Vec2, center: Pos2, radius: f32) -> Vec<Placed> {
+    Zone::around(Around::Wheel).iter().filter_map(|z| place_in(*z, client, (center, radius / 100.0))).collect()
+}
+
 /// Every zone that fits around a menu.
 pub fn layout(around: Around, client: Vec2) -> Vec<Placed> {
     let mut out: Vec<Placed> = Zone::around(around).iter().filter_map(|z| place(*z, client)).collect();
@@ -660,6 +702,24 @@ pub fn layout(around: Around, client: Vec2) -> Vec<Placed> {
 
 #[cfg(test)]
 mod tests {
+    /// Around VRChat's window the page shrinks about its foot's middle, its head with it, at every size offered; never larger than the window lets.
+    #[test]
+    fn the_page_and_its_head_shrink_together_about_its_foot() {
+        use orbiters_core::settings::OrbitSettings;
+        for client in [vec2(1280.0, 720.0), vec2(1920.0, 1080.0), vec2(2560.0, 1440.0)] {
+            let (Some(plain), Some(plain_back)) = sheet_places(client, 1.0) else { panic!("{client:?}") };
+            for page in OrbitSettings::PAGE_SIZES_DESKTOP {
+                let (Some(take), Some(back)) = sheet_places(client, page) else { panic!("{client:?} {page}") };
+                assert!((take.rect.width() - plain.rect.width() * page).abs() <= 1.0, "{page}");
+                assert!((take.rect.bottom() - plain.rect.bottom()).abs() <= 1.0 && (take.rect.center().x - plain.rect.center().x).abs() <= 1.0);
+                assert!(((back.rect.top() - take.rect.top()) - (plain_back.rect.top() - plain.rect.top()) * page).abs() <= 1.5 && (back.rect.width() - plain_back.rect.width() * page).abs() <= 1.5);
+                assert!(plain.rect.contains_rect(take.rect), "never over more than at its size of before");
+            }
+            // A size the window cannot hold: as placed.
+            assert_eq!(sheet_places(client, 3.0).0.unwrap().rect, plain.rect);
+        }
+    }
+
     use super::*;
 
     /// Window sizes the real game was measured in.
@@ -916,7 +976,7 @@ mod tests {
             let at = |zone: Zone| if right { in_units(zone).mirrored().rect } else { in_units(zone).rect };
             for zone in Zone::CAMERA {
                 let r = at(zone);
-                if zone == Zone::CameraScan {
+                if matches!(zone, Zone::CameraScan | Zone::CameraLineUp) {
                     // Round the picture, just off it: corners only are drawn.
                     assert!(r.contains_rect(picture) && r.width() - picture.width() <= 20.0, "{r:?}");
                     continue;

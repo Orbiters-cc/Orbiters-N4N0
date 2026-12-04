@@ -33,7 +33,7 @@ impl Texture2 {
         unsafe { &*self.map.add(at).cast::<AtomicU64>() }
     }
 
-    fn slot(&self, i: u64) -> &mut [u8] {
+    fn slot(&mut self, i: u64) -> &mut [u8] {
         let size = self.wide(40).load(Ordering::Relaxed) as usize;
         // SAFETY: within the mapping; one writer.
         unsafe { std::slice::from_raw_parts_mut(self.map.add(HEADER + i as usize * size), size) }

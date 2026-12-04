@@ -20,8 +20,8 @@ use super::Controller;
 use crate::state::{AccountState, AccountStatus, Snapshot};
 use orbiters_core::account::{Api, Server};
 use orbiters_core::launcher::{EngineSetup, EngineTrouble, Game, GameProfile, JoinStep, Joining, LauncherState, Notice, Source, StartTrouble, VerifiedFor};
-use orbiters_core::vrchat_api::Client;
-use std::sync::{Arc, Mutex};
+use orbiters_core::vrchat_api::ClientLock;
+use std::sync::Arc;
 
 /// Whose a VRChat account, its name and picture are to see: an Orbiters member of an environment, by the id Orbiters gives
 /// them, as controller/identity.rs knows them ([`Owner::of`]). Nobody else owns anything here: a credential whose member is
@@ -70,7 +70,7 @@ pub(super) struct By {
 
 /// A VRChat session the Orbiters member signed in now may use: its client, and whose it is, taken together.
 pub(super) struct Session {
-    pub(super) client: Arc<Mutex<Client>>,
+    pub(super) client: Arc<ClientLock>,
     pub(super) by: By,
 }
 
@@ -187,12 +187,28 @@ fn drop_foreign(st: &mut Status, rt: &mut Runtime, now: Option<&Stamp>) {
     *st = Status { revision: st.revision, waiting: had, restoring: had, error, recovery, ..Status::default() };
 }
 
+/// The made-up state of `--publish-cost` (`controller/publish_cost.rs`), with an account's picture the size of the one VRChat gives.
+pub(super) fn stand_in_picture(s: &mut Snapshot, picture: super::vrchat_login::Picture) {
+    s.vrchat_login.picture = Some(picture);
+}
+
 /// At each publish, with the state held, before it goes out: what is not the current member's of VRChat does not
 /// (`now`: the member this very state is for; none, when nobody's account is known).
 pub(super) fn enforce(s: &mut Snapshot, rt: &mut Runtime, now: Option<&Stamp>) {
     let grounds = rt.follow_account(&s.account);
     follow_orbiters(&mut s.vrchat_login, grounds);
     drop_foreign(&mut s.vrchat_login, rt, now);
+    // Sync 1130 S (S08): whether the session shown is shared is the session's own, at every publish (a grant recovered, a status
+    // settled, a restore): never a flag a waiting state reset.
+    let shared = s.vrchat_login.user.is_some() && rt.gate.shared();
+    if s.vrchat_login.shared != shared {
+        s.vrchat_login.shared = shared;
+    }
+    // The session's version as shown (a sign-out button carries it: round 3 S08); none shown, none (0).
+    let session = if s.vrchat_login.user.is_some() { rt.gate.session_version() } else { 0 };
+    if s.vrchat_login.session != session {
+        s.vrchat_login.session = session;
+    }
     if let Source::SignedIn { user_id, .. } = &s.launcher.source {
         let known = rt.list_for.is_some() || !cfg!(test);
         let login = &s.vrchat_login;
@@ -233,11 +249,11 @@ impl Controller {
             return None;
         }
         let (read, owner, epoch) = {
-            let rt = self.account_runtime.lock().unwrap();
+            let rt = self.account_runtime.locked();
             // The epoch moves under this lock: it is the account's beside it.
             (rt.read.is_some() || rt.unknown, installed(&rt).map(|(_, owner)| owner), self.identity_epoch())
         };
-        let mut login = self.vrchat_login.lock().unwrap();
+        let mut login = self.vrchat_login.locked();
         if read {
             // The account thread read it (or could not): from here on only what is installed counts.
             login.at_launch = None;
@@ -254,7 +270,7 @@ impl Controller {
         if matches!(view.account.state, AccountState::Unknown | AccountState::SignedOut | AccountState::Expired { .. }) {
             return None;
         }
-        let rt = self.account_runtime.lock().unwrap();
+        let rt = self.account_runtime.locked();
         let (server, owner) = installed(&rt)?;
         let token = rt.account.as_ref()?.token.clone();
         Some((Api::new(server), token, Stamp { epoch: self.identity_epoch(), owner }))
@@ -264,7 +280,7 @@ impl Controller {
     /// signed in to Orbiters here.
     pub(crate) fn stand_in_vrchat_member(&self, member: &str) {
         let stamp = Stamp { epoch: self.identity_epoch(), owner: Owner { member: member.to_string() } };
-        let mut rt = self.vrchat_login.lock().unwrap();
+        let mut rt = self.vrchat_login.locked();
         rt.at_launch = Some(stamp.owner.clone());
         (rt.status_for, rt.list_for) = (Some(stamp.clone()), Some(stamp));
     }
@@ -272,7 +288,7 @@ impl Controller {
     /// The VRChat session signed in and allowed for the Orbiters member now, and whose it is.
     pub(super) fn vrchat_session(&self) -> Option<Session> {
         let (client, stamp) = self.vrchat_granted()?;
-        let user = client.lock().unwrap().signed_in_user_id().map(str::to_owned)?;
+        let user = client.locked().signed_in_user_id().map(str::to_owned)?;
         Some(Session { client, by: By { stamp, user } })
     }
 
@@ -285,7 +301,7 @@ impl Controller {
             if !same(now.as_ref(), Some(stamp)) {
                 return false;
             }
-            let mut rt = self.vrchat_login.lock().unwrap();
+            let mut rt = self.vrchat_login.locked();
             let before = s.vrchat_login.clone();
             drop_foreign(&mut s.vrchat_login, &mut rt, now.as_ref());
             f(&mut s.vrchat_login, &mut rt);
@@ -337,7 +353,7 @@ impl Controller {
             if !(same(now.as_ref(), Some(&by.stamp)) && account) {
                 return false;
             }
-            let mut rt = self.vrchat_login.lock().unwrap();
+            let mut rt = self.vrchat_login.locked();
             let mut state = (*s.launcher).clone();
             f(&mut state);
             carry(&s.launcher, &mut state);
@@ -377,7 +393,7 @@ impl Controller {
             let mut state = list;
             carry(&s.launcher, &mut state);
             state.verified_for = Some(stamp.said(Some(user)));
-            self.vrchat_login.lock().unwrap().list_for = Some(stamp.clone());
+            self.vrchat_login.locked().list_for = Some(stamp.clone());
             *s.launcher = state;
             true
         })
@@ -398,13 +414,53 @@ impl Controller {
             }
             if !matches!(state.source, Source::SignedIn { .. }) {
                 state.verified_for = None;
-                self.vrchat_login.lock().unwrap().list_for = None;
+                self.vrchat_login.locked().list_for = None;
             }
             let changed = state != *s.launcher;
             if changed {
                 *s.launcher = state;
             }
             changed
+        })
+    }
+
+    /// Invites another of the member's devices received for `account` (My devices, controller/devices.rs): added to Home's list
+    /// only while the list on show is that very account's, signed in here; one already there is left as it is.
+    /// `still`: asked inside this update, where the list changes (My devices: the actor that read them is still the current
+    /// one of the Orbiters sign-in on show, VERIFY5 B1).
+    pub(super) fn publish_invites_from_devices(&self, account: &str, invites: &[orbiters_core::launcher::Invite], still: &dyn Fn() -> bool) -> bool {
+        self.update_if(|s| {
+            if !still() || !matches!(&s.launcher.source, Source::SignedIn { user_id, .. } if user_id == account) {
+                return false;
+            }
+            let fresh: Vec<_> = invites.iter().filter(|i| !s.launcher.invites.iter().any(|j| j.id == i.id)).cloned().collect();
+            if fresh.is_empty() {
+                return false;
+            }
+            let mut state = (*s.launcher).clone();
+            state.invites.extend(fresh);
+            state.invites.sort_by(|a, b| b.received_at.cmp(&a.received_at));
+            *s.launcher = state;
+            true
+        })
+    }
+
+    /// Boops "Dismiss all" put away, back on the list it took them from (its Undo, batch 1203): only while that very list (`source`) is
+    /// on show; one there already is left as it is.
+    pub(super) fn publish_boops_back(&self, source: &Source, boops: &[orbiters_core::launcher::Boop]) -> bool {
+        self.update_if(|s| {
+            if s.launcher.source != *source {
+                return false;
+            }
+            let fresh: Vec<_> = boops.iter().filter(|b| !s.launcher.boops.iter().any(|x| x.id == b.id)).cloned().collect();
+            if fresh.is_empty() {
+                return false;
+            }
+            let mut state = (*s.launcher).clone();
+            state.boops.extend(fresh);
+            state.boops.sort_by_key(|b| std::cmp::Reverse(b.received_at));
+            *s.launcher = state;
+            true
         })
     }
 
@@ -447,7 +503,7 @@ impl Controller {
             if by.is_some_and(|by| !same(now.as_ref(), Some(&by.stamp)) || s.vrchat_login.user.as_ref().is_none_or(|u| u.id != by.user)) {
                 return false;
             }
-            self.vrchat_login.lock().unwrap().joining_for = by.cloned();
+            self.vrchat_login.locked().joining_for = by.cloned();
             shown = true;
             let joining = Some(joining);
             let changed = s.launcher.joining != joining;

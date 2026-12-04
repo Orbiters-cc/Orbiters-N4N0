@@ -3,6 +3,8 @@
 //! signature: Orbiters' own team), kept in the settings' folder, and run: to sign in to Steam with a QR code, to
 //! download VRChat, to start it with N4N0's arguments. A file fetched by N4N0 carries no quarantine mark, so the check
 //! Gatekeeper would make at its first run is made here, before it is ever run.
+use orbiters_core::app_log::OrLog as _;
+use orbiters_core::locks::*;
 use anyhow::Context as _;
 use orbiters_core::launcher::EngineSetup;
 use orbiters_core::obelisk::{self, Event, Phase};
@@ -295,6 +297,8 @@ pub struct Play {
     gate_file: Option<PathBuf>,
     /// The one slot there is for a start on this computer, whichever N4N0 makes it.
     slot: Arc<Mutex<Slot>>,
+    /// What a session's own logs say of how its game ended (a test says it; else the logs the incident follower proved that session's).
+    evidence: Option<Arc<dyn Fn(&str) -> Option<EndEvidence> + Send + Sync>>,
 }
 
 /// The slot: a lock beside the gate's file, held from before a start is decided (the gate read again from its file) until how
@@ -400,8 +404,10 @@ struct Now {
     /// The launches made, newest last (a few kept): what each came to, read by its launch id without being used up.
     launches: Vec<Launch>,
     made: u64,
-    /// No start before this (a start seen ending early, this run).
+    /// No start before this (a start seen ending early, this run), and whether that end was no failure ([`EarlyEnd::Quit`] or
+    /// [`EarlyEnd::Closed`]): its wait is then said as the game's closing, not as a start that ended early.
     cooldown: Option<std::time::Instant>,
+    calm: bool,
     /// The gate as kept on the boot clock: read again from its file, and added to this, before every decision, since another
     /// N4N0 may have written it.
     kept: Option<Kept>,
@@ -443,6 +449,8 @@ pub struct Launch {
     pub ended: Option<(Option<u64>, Option<u64>)>,
     /// Why it did not start (or ended at once).
     pub failure: Option<Failure>,
+    /// How it ended, when that was early ([`early_end`]).
+    pub early: Option<EarlyEnd>,
     /// The program is no longer attached to it.
     pub over: bool,
     /// Its failure was told to the one who started it (Home's toast: once).
@@ -460,6 +468,9 @@ pub enum Refused {
     Busy,
     /// A start ended early this long ago: Easy Anti-Cheat fails a start this soon after one.
     Wait(Duration),
+    /// The same wait after a game that showed its picture and was closed, by the person or by what its logs could not tell
+    /// ([`EarlyEnd::Quit`], [`EarlyEnd::Closed`]): no failure, only the wait Easy Anti-Cheat needs.
+    Settling(Duration),
     /// A record of the engine's could not be read ([`Trouble`] says which, and what can be done).
     Records(Trouble),
     /// The program could not be run.
@@ -494,6 +505,7 @@ impl Refused {
         match self {
             Refused::Busy => tr("VRChat is already starting.").into(),
             Refused::Wait(wait) => tr!("VRChat ended early a moment ago: it can be started again in {seconds} s.", seconds = wait.as_secs().max(1)),
+            Refused::Settling(wait) => tr!("VRChat closed a moment ago: it can be started again in {seconds} s.", seconds = wait.as_secs().max(1)),
             Refused::Records(trouble) if trouble.unlistable => tr!("The folder of VRChat's start records cannot be read: {file}", file = trouble.file.display().to_string()),
             Refused::Records(trouble) => match trouble.wait() {
                 Some(wait) => tr!("A record of an earlier VRChat start cannot be read ({file}): VRChat can be started in {seconds} s.", file = file_name(&trouble.file), seconds = wait.as_secs().max(1)),
@@ -507,6 +519,59 @@ impl Refused {
 /// A file's own name, for the person.
 pub fn file_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+/// What a session's own logs say of how its game ended: VRChat's, that it was asked to quit ([`obelisk::quit_asked`]); the
+/// engine's or VRChat's, that it crashed ([`obelisk::crash_said`]). Each `None` when that log could not be read, or not proven
+/// that session's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EndEvidence {
+    pub quit: Option<bool>,
+    pub crashed: Option<bool>,
+}
+
+/// How a game that ended early ([`obelisk::early`]) ended, from its evidence and not from its time alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EarlyEnd {
+    /// It never showed a picture, exited with a code that is not 0, said it crashed, or ended without being asked to quit:
+    /// a start that failed, said so, and the wait after it.
+    Failed,
+    /// It showed its picture, exited with 0, and its own log says it was asked to quit, with no crash in either log: the
+    /// person quit it (or `steam quit` did). No failure; only the wait Easy Anti-Cheat needs after an early end.
+    Quit,
+    /// It showed its picture and exited with 0, but how it ended could not be read: said as closed, never as a crash, and the
+    /// wait kept.
+    Closed,
+}
+
+/// How a game that ended early after showing `frames`, with the exit code `code`, ended by `evidence` (its logs).
+pub fn early_end(code: Option<i64>, frames: Option<u64>, evidence: Option<EndEvidence>) -> EarlyEnd {
+    if frames.is_none_or(|f| f == 0) || code != Some(0) {
+        return EarlyEnd::Failed;
+    }
+    match evidence.map(|e| (e.quit, e.crashed)) {
+        Some((_, Some(true)) | (Some(false), _)) => EarlyEnd::Failed,
+        Some((Some(true), Some(false))) => EarlyEnd::Quit,
+        _ => EarlyEnd::Closed,
+    }
+}
+
+/// What the logs the incident follower proved session `session`'s own say of how its game ended.
+fn logs_say(session: &str) -> Option<EndEvidence> {
+    #[cfg(target_os = "macos")]
+    return super::incident::end_evidence(session);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = session;
+        None
+    }
+}
+
+/// A line for Settings' Log, as a toast's would be kept there, with no toast.
+fn logged(kind: &str, text: &str) {
+    if !cfg!(test) {
+        orbiters_core::notice_log::append(&orbiters_core::paths::logs_dir(), kind, text, time::OffsetDateTime::now_utc().unix_timestamp());
+    }
 }
 
 /// How many launches' outcomes are kept.
@@ -609,6 +674,9 @@ pub(crate) fn boot_clock() -> obelisk::BootInstant {
 struct Kept {
     boot: String,
     until: Option<f64>,
+    /// The Game session whose end set `until` when that end was no failure ([`EarlyEnd::Quit`], [`EarlyEnd::Closed`]): its wait,
+    /// and its record's, are said as its closing.
+    calm: Option<String>,
     /// A damaged record's key ([`damage_key`]) and when it was first seen so, on this boot.
     seen: Vec<(String, f64)>,
 }
@@ -619,6 +687,13 @@ impl Kept {
         if self.boot != other.boot {
             return;
         }
+        // (the later deadline's own word; of two the same, a failure's)
+        self.calm = match (self.until, other.until) {
+            (Some(a), Some(b)) if b > a => other.calm,
+            (Some(a), Some(b)) if a == b && self.calm != other.calm => None,
+            (None, Some(_)) => other.calm,
+            _ => self.calm.take(),
+        };
         self.until = [self.until, other.until].into_iter().flatten().reduce(f64::max);
         for (key, at) in other.seen {
             match self.seen.iter_mut().find(|(known, _)| *known == key) {
@@ -630,7 +705,11 @@ impl Kept {
 
     fn to_json(&self) -> String {
         let seen: serde_json::Map<String, serde_json::Value> = self.seen.iter().map(|(k, at)| (k.clone(), serde_json::json!(at))).collect();
-        serde_json::json!({ "version": 2, "boot": self.boot, "until": self.until, "seen": seen }).to_string()
+        let mut json = serde_json::json!({ "version": 2, "boot": self.boot, "until": self.until, "seen": seen });
+        if let Some(calm) = &self.calm {
+            json["calm"] = serde_json::json!(calm);
+        }
+        json.to_string()
     }
 }
 
@@ -669,7 +748,9 @@ fn read_kept(text: Option<Result<String, ()>>, clock: &obelisk::BootInstant) -> 
             if !boot.eq_ignore_ascii_case(&clock.boot) {
                 return (fresh, true);
             }
-            (Kept { boot: clock.boot.clone(), until, seen }, false)
+            // (written from 0.3.13 on; anything else there says no calm end)
+            let calm = value.get("calm").and_then(serde_json::Value::as_str).map(str::to_owned);
+            (Kept { boot: clock.boot.clone(), until, seen, calm }, false)
         }
         _ => uncertain(),
     }
@@ -707,7 +788,7 @@ fn judge(scan: &Result<obelisk::RecordScan, obelisk::Unlistable>, kept: &mut Kep
             return (Err(Refused::Records(trouble.clone())), Some(trouble), write);
         }
     };
-    for (written, ended) in &scan.early_ends {
+    for (written, ended, _) in &scan.early_ends {
         match ended {
             Some(ended) if ended.boot.eq_ignore_ascii_case(&clock.boot) => waits.extend(left(ended.seconds + after)),
             // Ended on another boot: a reboot is past any wait.
@@ -751,6 +832,24 @@ fn judge(scan: &Result<obelisk::RecordScan, obelisk::Unlistable>, kept: &mut Kep
     (verdict, trouble, write)
 }
 
+/// Whether a wait the gate holds at `clock` is a failure's: this run's own (`memory`, when its end was one), the kept deadline
+/// when no calm end set it, or a record's early end that is not the calm one. Otherwise what holds starts is only a game's
+/// closing ([`Refused::Settling`]).
+fn failure_holds(scan: &Result<obelisk::RecordScan, obelisk::Unlistable>, kept: &Kept, clock: &obelisk::BootInstant, wall: std::time::SystemTime, memory: Option<Duration>) -> bool {
+    let after = obelisk::AFTER_EARLY_END.as_secs_f64();
+    let holds = |until: f64| until > clock.seconds;
+    if memory.is_some_and(|m| !m.is_zero()) || (kept.calm.is_none() && kept.until.is_some_and(holds)) {
+        return true;
+    }
+    scan.as_ref().is_ok_and(|scan| {
+        scan.early_ends.iter().filter(|(_, _, id)| kept.calm.as_deref() != Some(id.as_str())).any(|(written, ended, _)| match ended {
+            Some(ended) if ended.boot.eq_ignore_ascii_case(&clock.boot) => holds(ended.seconds + after),
+            Some(_) => false,
+            None => obelisk::start_wait(Some(*written), wall).is_some(),
+        })
+    })
+}
+
 impl Now {
     fn launch(&mut self, id: u64) -> Option<&mut Launch> {
         self.launches.iter_mut().find(|l| l.id == id)
@@ -760,7 +859,7 @@ impl Now {
 impl Play {
     /// The start shared by Home and the add-on, keeping its boot-relative deadline in `gate_file`.
     pub fn new(gate_file: PathBuf) -> Self {
-        Play { now: Mutex::default(), gate_file: Some(gate_file), slot: Arc::default() }
+        Play { now: Mutex::default(), gate_file: Some(gate_file), slot: Arc::default(), evidence: None }
     }
 
     /// Takes the slot, or finds it this one's already: refused while another N4N0 holds it.
@@ -770,51 +869,51 @@ impl Play {
 
     /// The launch the slot is held for: one under way, or whose end is not known yet.
     fn owner(&self) -> Option<u64> {
-        self.slot.lock().unwrap().attached
+        self.slot.locked().attached
     }
 
     /// Holds the slot until `until`, for a wait that could not be written: whoever cannot read it starts nothing meanwhile.
     /// Only this wait ends then, whatever holds the slot by then.
     fn hold_slot(&self, until: std::time::Instant) {
-        let deciding = self.slot.lock().unwrap().deciding;
+        let deciding = self.slot.locked().deciding;
         let _ = self.take_slot_within(Duration::ZERO);
         let wait = {
-            let mut slot = self.slot.lock().unwrap();
+            let mut slot = self.slot.locked();
             slot.deciding = deciding;
             slot.waits += 1;
             slot.unwritten = Some((slot.waits, until));
             slot.waits
         };
         let slot = Arc::downgrade(&self.slot);
-        let _ = std::thread::Builder::new().name("obelisk-unwritten".into()).spawn(move || {
+        std::thread::Builder::new().name("obelisk-unwritten".into()).spawn(move || {
             std::thread::sleep(until.saturating_duration_since(std::time::Instant::now()));
             let Some(slot) = slot.upgrade() else { return };
-            let mut slot = slot.lock().unwrap();
+            let mut slot = slot.locked();
             if slot.unwritten.is_some_and(|(this, _)| this == wait) {
                 slot.unwritten = None;
                 slot.let_go();
             }
-        });
+        }).or_log("a thread could not be started");
     }
 
     /// What was decided holds the slot no more: let go of where nothing else does (no reservation, no launch, and no wait that
     /// could not be written).
     fn let_slot_go(&self) {
-        let mut slot = self.slot.lock().unwrap();
+        let mut slot = self.slot.locked();
         slot.deciding = false;
         slot.let_go();
     }
 
     fn take_slot_within(&self, wait: Duration) -> Result<(), Refused> {
         let Some(gate) = &self.gate_file else { return Ok(()) };
-        let mut slot = self.slot.lock().unwrap();
+        let mut slot = self.slot.locked();
         if slot.file.is_some() {
             slot.deciding = true;
             return Ok(());
         }
         let path = gate.with_extension("lock");
         if let Some(folder) = path.parent() {
-            let _ = std::fs::create_dir_all(folder);
+            std::fs::create_dir_all(folder).or_log("a folder could not be made");
         }
         let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path).map_err(|e| slot_refused(&path, &e))?;
         // A program being started may hold a copy of a lock just let go of, for the moment before it runs.
@@ -840,14 +939,14 @@ impl Play {
     /// became) the one VRChat session of the engine's that lives.
     fn settle_left(&self, now: &mut Now, library: &Path, clock: &obelisk::BootInstant) {
         let left = {
-            let slot = self.slot.lock().unwrap();
+            let slot = self.slot.locked();
             let Some(left) = slot.left.clone().filter(|_| slot.mine.is_none()) else { return };
             left
         };
         let other_boot = left.boot.as_ref().is_some_and(|boot| !boot.eq_ignore_ascii_case(&clock.boot));
         if !other_boot && left.session.is_none() {
             if let Some(session) = live_session(library) {
-                let mut slot = self.slot.lock().unwrap();
+                let mut slot = self.slot.locked();
                 let known = InFlight { session: Some(session), ..left };
                 let _ = slot.write(Some(&known));
                 slot.left = Some(known);
@@ -869,9 +968,13 @@ impl Play {
             }
         };
         let kept = now.kept.as_mut().expect("read before");
+        // (a start left by a holder that is gone is no calm end)
+        if until.is_some_and(|u| kept.until.is_none_or(|k| u > k)) {
+            kept.calm = None;
+        }
         kept.until = [kept.until, until].into_iter().flatten().reduce(f64::max);
         let settled = until.is_none() || self.write_kept(kept);
-        let mut slot = self.slot.lock().unwrap();
+        let mut slot = self.slot.locked();
         slot.left = None;
         let still = (!settled).then_some(InFlight { until, ..left });
         let _ = slot.write(still.as_ref());
@@ -881,22 +984,22 @@ impl Play {
     fn reserve_slot(&self, token: u64) -> Result<(), Refused> {
         self.take_slot()?;
         {
-            let mut slot = self.slot.lock().unwrap();
+            let mut slot = self.slot.locked();
             slot.reserved = Some(token);
             slot.deciding = false;
         }
         let slot = Arc::downgrade(&self.slot);
-        let _ = std::thread::Builder::new().name("obelisk-reserved".into()).spawn(move || {
+        std::thread::Builder::new().name("obelisk-reserved".into()).spawn(move || {
             std::thread::sleep(RESERVED_FOR);
             if let Some(slot) = slot.upgrade() {
                 Self::unreserve_slot(&slot, token);
             }
-        });
+        }).or_log("a thread could not be started");
         Ok(())
     }
 
     fn unreserve_slot(slot: &Mutex<Slot>, token: u64) {
-        let mut slot = slot.lock().unwrap();
+        let mut slot = slot.locked();
         if slot.reserved == Some(token) {
             slot.reserved = None;
             slot.let_go();
@@ -905,7 +1008,7 @@ impl Play {
 
     /// Launch `id` is over: the slot is free, unless it is reserved.
     fn free_slot(&self, id: u64) {
-        let mut slot = self.slot.lock().unwrap();
+        let mut slot = self.slot.locked();
         if slot.attached == Some(id) {
             slot.attached = None;
             slot.let_go();
@@ -951,7 +1054,7 @@ impl Play {
     /// How long a start must still wait (the longest of the three sources), or why it cannot be made; and the trouble with
     /// the records to show, blocking or not. The gate is read again from its file, and written only while the slot is held
     /// (by whoever decides a start here, or for this alone when nobody else holds it).
-    fn judged(&self, now: &mut Now, library: &Path, wall: std::time::SystemTime) -> (Result<Option<Duration>, Refused>, Option<Trouble>) {
+    fn judged(&self, now: &mut Now, library: &Path, wall: std::time::SystemTime) -> (Result<Option<Duration>, Refused>, Option<Trouble>, bool) {
         self.reconcile(now, library);
         let held = self.take_slot_within(Duration::ZERO).is_ok();
         let clock = boot_clock();
@@ -961,12 +1064,14 @@ impl Play {
             self.settle_left(now, library, &clock);
         }
         let kept = now.kept.as_mut().expect("read above");
-        let (verdict, trouble, changed) = judge(&obelisk::scan_records(library), kept, &clock, wall, memory);
-        let unwritten = self.slot.lock().unwrap().unwritten.is_some();
+        let scan = obelisk::scan_records(library);
+        let (verdict, trouble, changed) = judge(&scan, kept, &clock, wall, memory);
+        let failure = failure_holds(&scan, kept, &clock, wall, memory.filter(|_| !now.calm));
+        let unwritten = self.slot.locked().unwritten.is_some();
         if held && (rewrite || changed || unwritten) {
             self.write_kept(kept);
         }
-        (verdict, trouble)
+        (verdict, trouble, !failure)
     }
 
     /// Writes the kept gate whole (a part, then renamed over): whether it is. A failure keeps it in this run's memory all the
@@ -974,7 +1079,7 @@ impl Play {
     fn write_kept(&self, kept: &Kept) -> bool {
         let Some(file) = &self.gate_file else { return true };
         if let Some(folder) = file.parent() {
-            let _ = std::fs::create_dir_all(folder);
+            std::fs::create_dir_all(folder).or_log("a folder could not be made");
         }
         let part = file.with_extension("part");
         if std::fs::write(&part, kept.to_json()).is_err() {
@@ -984,7 +1089,7 @@ impl Play {
             let _ = std::fs::remove_file(&part);
             return false;
         }
-        self.slot.lock().unwrap().unwritten = None;
+        self.slot.locked().unwritten = None;
         true
     }
 
@@ -998,12 +1103,14 @@ impl Play {
             self.let_slot_go();
             return Err(Refused::Busy);
         }
-        let verdict = match self.judged(now, library, wall).0 {
+        let (verdict, _, calm) = self.judged(now, library, wall);
+        let verdict = match verdict {
             // A game a holder that is gone left there still runs.
-            Ok(None) if self.slot.lock().unwrap().left.is_some() => Refused::Busy,
+            Ok(None) if self.slot.locked().left.is_some() => Refused::Busy,
             // Nor over any that lives by the engine's own records, whatever was left of it here.
             Ok(None) if live_session(library).is_some() => Refused::Busy,
             Ok(None) => return Ok(()),
+            Ok(Some(wait)) if calm => Refused::Settling(wait),
             Ok(Some(wait)) => Refused::Wait(wait),
             Err(refused) => refused,
         };
@@ -1022,7 +1129,7 @@ impl Play {
     /// refused like a start would be now, except for a game of the reserver's own still attached when `own_attached` is
     /// that launch and the slot is still held for it (it is to be closed first, its end and any wait after it are waited for).
     pub fn reserve(&self, library: &Path, own_attached: Option<u64>) -> Result<u64, Refused> {
-        let mut now = self.now.lock().unwrap();
+        let mut now = self.now.locked();
         if now.reserved.is_some_and(|(_, until)| until > std::time::Instant::now()) {
             return Err(Refused::Busy);
         }
@@ -1044,7 +1151,7 @@ impl Play {
 
     /// Gives a reservation back unused.
     pub fn unreserve(&self, token: u64) {
-        let mut now = self.now.lock().unwrap();
+        let mut now = self.now.locked();
         if now.reserved.is_some_and(|(t, _)| t == token) {
             now.reserved = None;
         }
@@ -1071,7 +1178,7 @@ impl Play {
 
     #[allow(clippy::too_many_arguments)]
     fn start_full(self: &Arc<Self>, program: &Path, library: &Path, args: &[String], now_is: std::time::SystemTime, token: Option<u64>, render_percent: Option<u32>, steam: Option<u64>, host: &[&'static str]) -> Result<u64, Refused> {
-        let mut now = self.now.lock().unwrap();
+        let mut now = self.now.locked();
         if now.attached {
             return Err(Refused::Busy);
         }
@@ -1107,14 +1214,14 @@ impl Play {
         }
         // Kept from here: a start that is not made lets go of it.
         let free = || {
-            let mut slot = self.slot.lock().unwrap();
+            let mut slot = self.slot.locked();
             slot.reserved = None;
             slot.deciding = false;
             slot.let_go();
         };
         // Said before it is made: this N4N0 may be gone before it can say how it ended.
         let clock = boot_clock();
-        let said = self.slot.lock().unwrap().say(InFlight { boot: Some(clock.boot), started: clock.seconds, ..Default::default() });
+        let said = self.slot.locked().say(InFlight { boot: Some(clock.boot), started: clock.seconds, ..Default::default() });
         said.map_err(|e| {
             free();
             slot_refused(&self.gate_file.as_deref().unwrap_or(Path::new("")).with_extension("lock"), &e)
@@ -1133,7 +1240,7 @@ impl Play {
         let id = now.made;
         {
             // The reservation is used up by its start.
-            let mut slot = self.slot.lock().unwrap();
+            let mut slot = self.slot.locked();
             slot.reserved = None;
             slot.attached = Some(id);
             slot.deciding = false;
@@ -1210,13 +1317,13 @@ impl Play {
 
     /// How long a start must still wait now, or why none can be made.
     pub fn gate(&self, library: &Path) -> Result<Option<Duration>, Refused> {
-        let mut now = self.now.lock().unwrap();
+        let mut now = self.now.locked();
         self.wait(&mut now, library, std::time::SystemTime::now())
     }
 
     /// A record of the engine's that cannot be read, for Home to show (whether or not it holds starts now).
     pub fn trouble(&self, library: &Path) -> Option<Trouble> {
-        let mut now = self.now.lock().unwrap();
+        let mut now = self.now.locked();
         let trouble = self.judged(&mut now, library, std::time::SystemTime::now()).1;
         self.let_slot_go();
         trouble
@@ -1227,7 +1334,7 @@ impl Play {
     /// game of this N4N0 attached, no supervisor of the engine holding its records (its lock is held for the move) and no
     /// process of the engine running. Where it went, or why it was left.
     pub fn set_aside(&self, library: &Path, file: &Path) -> Result<PathBuf, String> {
-        let mut now = self.now.lock().unwrap();
+        let mut now = self.now.locked();
         if now.attached {
             return Err(tr("VRChat is starting or running: set the record aside once it has closed.").into());
         }
@@ -1286,33 +1393,36 @@ impl Play {
 
     /// The launch the program is attached to now, if one is (a start under way, a game running, or its end finalizing).
     pub fn attached(&self) -> Option<u64> {
-        let now = self.now.lock().unwrap();
+        let now = self.now.locked();
         now.attached.then(|| now.launches.last().map(|l| l.id)).flatten()
     }
 
     /// A start that could not be followed: as if it was never made.
     fn abandon(&self, id: u64) {
         self.free_slot(id);
-        let mut now = self.now.lock().unwrap();
+        let mut now = self.now.locked();
         now.attached = false;
         now.program = None;
         now.running = None;
         now.launches.retain(|l| l.id != id);
     }
 
-    /// Notes that a start ended early: no start for [`obelisk::AFTER_EARLY_END`], at once and across a restart.
-    fn cool_down(&self, now: &mut Now) {
+    /// Notes that a start ended early: no start for [`obelisk::AFTER_EARLY_END`], at once and across a restart. `calm`: the Game
+    /// session whose end it was, when that end was no failure ([`EarlyEnd::Quit`], [`EarlyEnd::Closed`]).
+    fn cool_down(&self, now: &mut Now, calm: Option<String>) {
         let cooldown = std::time::Instant::now() + obelisk::AFTER_EARLY_END;
         now.cooldown = Some(cooldown);
+        now.calm = calm.is_some();
         let clock = boot_clock();
         self.reload(now, &clock);
         let kept = now.kept.as_mut().expect("read above");
         kept.until = Some(clock.seconds + obelisk::AFTER_EARLY_END.as_secs_f64());
+        kept.calm = calm;
         let until = kept.until;
         if !self.write_kept(kept) {
             self.hold_slot(cooldown);
             // Nor lost with this N4N0: whoever takes the slot next reads it there.
-            let mut slot = self.slot.lock().unwrap();
+            let mut slot = self.slot.locked();
             if let Some(mine) = slot.mine.clone() {
                 let _ = slot.say(InFlight { until, ..mine });
             }
@@ -1323,7 +1433,7 @@ impl Play {
     /// what runs now.
     fn follow_line(&self, id: u64, library: &Path, line: &str) {
         let Some(event) = obelisk::event(line) else { return };
-        let mut now = self.now.lock().unwrap();
+        let mut now = self.now.locked();
         if now.launch(id).is_none_or(|l| l.over) {
             return;
         }
@@ -1334,7 +1444,7 @@ impl Play {
                 if let Some(launch) = now.launch(id) {
                     launch.session = Some(session.clone());
                 }
-                let mut slot = self.slot.lock().unwrap();
+                let mut slot = self.slot.locked();
                 if let Some(mine) = slot.mine.clone().filter(|_| slot.attached == Some(id)) {
                     // (not written, it is found by its record)
                     let _ = slot.say(InFlight { session: Some(session), ..mine });
@@ -1350,7 +1460,7 @@ impl Play {
                     pid.and_then(|pid| obelisk::session_records(library).into_iter().find(|(r, _)| r.game == Some(pid) && !r.over()).map(|(r, _)| r.id))
                 });
                 {
-                    let mut slot = self.slot.lock().unwrap();
+                    let mut slot = self.slot.locked();
                     if let Some(mine) = slot.mine.clone().filter(|_| slot.attached == Some(id)) {
                         let _ = slot.say(InFlight { session: session.clone(), ..mine });
                     }
@@ -1373,7 +1483,7 @@ impl Play {
                 if !cfg!(test) {
                     note(&["steam", "play"], "exited", &format!("exit code {code:?} after {seconds:?} s, {frames:?} frames shown")); // i18n: not shown (for the log)
                 }
-                self.ended(&mut now, id, seconds, frames);
+                self.ended(&mut now, id, code, seconds, frames);
             }
             // A failure after the game ran (its session, its Cloud saves) is not a start that failed.
             Event::Error { code, message, engine } => {
@@ -1398,17 +1508,37 @@ impl Play {
         }
     }
 
-    /// Launch `id`'s game ended after `seconds` with `frames` shown (each `None` when not known).
-    fn ended(&self, now: &mut Now, id: u64, seconds: Option<u64>, frames: Option<u64>) {
-        let early = obelisk::early(seconds, frames);
+    /// Launch `id`'s game ended after `seconds` with `frames` shown and the exit code `code` (each `None` when not known). One
+    /// that ended early is told from its evidence ([`early_end`]): a failure keeps its error and its wait; a game the person quit,
+    /// or one that showed its picture and whose end could not be read, is no failure, and keeps the wait (Easy Anti-Cheat's: an
+    /// early quit, not only a crash, is what makes the next start fail within it, `docs/vr-sandbox.md`).
+    fn ended(&self, now: &mut Now, id: u64, code: Option<i64>, seconds: Option<u64>, frames: Option<u64>) {
+        let session = now.launch(id).and_then(|l| l.session.clone());
+        let early = obelisk::early(seconds, frames).then(|| {
+            let evidence = || session.as_deref().and_then(|s| self.evidence.as_ref().map_or_else(|| logs_say(s), |say| say(s)));
+            // (the logs are read only where they could change what is said)
+            if frames.is_some_and(|f| f > 0) && code == Some(0) { early_end(code, frames, evidence()) } else { EarlyEnd::Failed }
+        });
         // An early end is a wait for every start after it, unless another start was made since (it is moot then).
-        if early && now.launches.last().is_some_and(|l| l.id == id) {
-            self.cool_down(now);
+        if let Some(how) = early.filter(|_| now.launches.last().is_some_and(|l| l.id == id)) {
+            self.cool_down(now, session.clone().filter(|_| how != EarlyEnd::Failed));
         }
-        let failure = early.then(|| Failure::new("ended_at_once", tr("VRChat closed shortly after it started. If it crashed, press Play again.")));
+        let failure = match early {
+            Some(EarlyEnd::Failed) => Some(Failure::new("ended_at_once", tr("VRChat closed shortly after it started. If it crashed, press Play again."))),
+            Some(EarlyEnd::Quit) => {
+                logged("info", &tr("VRChat closed."));
+                None
+            }
+            Some(EarlyEnd::Closed) => {
+                logged("info", &tr("VRChat closed shortly after it started."));
+                None
+            }
+            None => None,
+        };
         if let Some(launch) = now.launch(id) {
             launch.running = false;
             launch.ended = Some((seconds, frames));
+            launch.early = early;
             launch.unreconciled = false;
             if launch.failure.is_none() {
                 launch.failure = failure;
@@ -1421,7 +1551,7 @@ impl Play {
     /// start failed (with the program's exit status).
     /// The slot is kept until how it ended is known and kept.
     fn finish(&self, id: u64, library: &Path, status: Option<std::process::ExitStatus>) {
-        let mut now = self.now.lock().unwrap();
+        let mut now = self.now.locked();
         let Some(launch) = now.launch(id).cloned() else { return self.free_slot(id) };
         if launch.over {
             return;
@@ -1432,7 +1562,7 @@ impl Play {
                 // It failed before its game ran, and said so: that is all there is to say, unless its session lives on.
                 Some(Ok(Some(record))) if launch.failure.is_some() && (record.over() || !record_lives(&record)) => {}
                 Some(Ok(None) | Err(_)) if launch.failure.is_some() => {}
-                Some(Ok(Some(record))) if record.over() => self.ended(&mut now, id, record.seconds, record.frames),
+                Some(Ok(Some(record))) if record.over() => self.ended(&mut now, id, record.exit_code, record.seconds, record.frames),
                 // Still running by the engine's word (or not readable now): only this N4N0 lost the program; the record is
                 // read again until it says how the game ended.
                 Some(Ok(Some(_))) | Some(Err(_)) => {
@@ -1449,7 +1579,7 @@ impl Play {
                     }
                     // Not known to have ended late: as a start that ended early.
                     if now.launches.last().is_some_and(|l| l.id == id) {
-                        self.cool_down(&mut now);
+                        self.cool_down(&mut now, None);
                     }
                 }
                 _ => {}
@@ -1485,7 +1615,7 @@ impl Play {
             let long_lost = lost_at.is_none_or(|at| at.elapsed() >= obelisk::AFTER_EARLY_END);
             match obelisk::session_record_of(library, &session) {
                 Ok(Some(record)) if record.over() => {
-                    self.ended(now, id, record.seconds, record.frames);
+                    self.ended(now, id, record.exit_code, record.seconds, record.frames);
                     if let Some(failure) = now.launch(id).filter(|l| !l.told).and_then(|l| l.failure.clone()) {
                         now.unread.push((id, failure));
                     }
@@ -1493,7 +1623,7 @@ impl Play {
                 // Neither its supervisor nor its game is there any more: nothing will ever say how it ended.
                 Ok(Some(record)) if record.supervisor.is_some() && !record_lives(&record) => {
                     if now.launches.last().is_some_and(|l| l.id == id) {
-                        self.cool_down(now);
+                        self.cool_down(now, None);
                     }
                     if let Some(launch) = now.launch(id) {
                         launch.unreconciled = false;
@@ -1516,26 +1646,26 @@ impl Play {
 
     /// A start is under way and the game is not up yet (the engine or an update of VRChat may download first).
     pub fn starting(&self) -> bool {
-        let now = self.now.lock().unwrap();
+        let now = self.now.locked();
         now.attached && now.running.is_none() && now.program.is_some_and(alive)
     }
 
     /// The process the program said the game runs under, while it does and the program is there to say so.
     pub fn running(&self) -> Option<Option<u32>> {
-        let now = self.now.lock().unwrap();
+        let now = self.now.locked();
         now.running.filter(|_| now.program.is_some_and(alive))
     }
 
     /// The program's own process while it is attached to a game: a real process that lives exactly as long as the game is
     /// this N4N0's to follow (what `MacMachine` names the game by when the program did not say the game's process).
     pub fn program(&self) -> Option<u32> {
-        let now = self.now.lock().unwrap();
+        let now = self.now.locked();
         now.program.filter(|p| alive(*p))
     }
 
     /// Why launch `id` failed, told once to whoever started it (Home's toast); `None` before it failed or once told.
     pub fn take_failure(&self, id: u64) -> Option<Failure> {
-        let mut now = self.now.lock().unwrap();
+        let mut now = self.now.locked();
         let kept = now.unread.iter().position(|(i, _)| *i == id).map(|at| now.unread.remove(at).1);
         let launch = now.launch(id);
         if launch.as_ref().is_some_and(|l| l.told) {
@@ -1550,7 +1680,7 @@ impl Play {
 
     /// The engine's files no game starts on, as a start here last said.
     pub fn engine_problem(&self) -> Option<obelisk::EngineProblem> {
-        self.now.lock().unwrap().engine.clone()
+        self.now.locked().engine.clone()
     }
 
     /// Installs what the engine is made of again (`engine repair`), which the program does under the lock every launch
@@ -1564,14 +1694,14 @@ impl Play {
         });
         match done {
             Ok(()) if repaired => {
-                self.now.lock().unwrap().engine = None;
+                self.now.locked().engine = None;
                 Ok(())
             }
             Ok(()) => Err(Failure::new("internal", tr("What runs VRChat on this Mac stopped without saying why."))),
             Err(failure) => {
                 // What is there now is what it says.
                 if failure.engine.is_some() {
-                    self.now.lock().unwrap().engine = failure.engine.clone();
+                    self.now.locked().engine = failure.engine.clone();
                 }
                 Err(failure)
             }
@@ -1580,12 +1710,12 @@ impl Play {
 
     /// The newest launch made, whoever made it and whatever became of it.
     pub fn newest(&self) -> Option<Launch> {
-        self.now.lock().unwrap().launches.last().cloned()
+        self.now.locked().launches.last().cloned()
     }
 
     /// What became of launch `id`, as often as asked.
     pub fn launch(&self, id: u64) -> Option<Launch> {
-        self.now.lock().unwrap().launches.iter().find(|l| l.id == id).cloned()
+        self.now.locked().launches.iter().find(|l| l.id == id).cloned()
     }
 }
 
@@ -1767,7 +1897,7 @@ mod gate_tests {
         let (k, write) = read_kept(None, &at(10.0));
         assert!(!write && k.until.is_none(), "no file: nothing ever ended early here");
         // Its own text reads back the same.
-        let kept = Kept { boot: BOOT.into(), until: Some(12.5), seen: vec![("/L/a|1|2|3|4".into(), 3.0)] };
+        let kept = Kept { boot: BOOT.into(), until: Some(12.5), seen: vec![("/L/a|1|2|3|4".into(), 3.0)], calm: None };
         assert_eq!(read_kept(file(&kept.to_json()), &at(5.0)), (kept, false));
     }
 
@@ -1777,13 +1907,74 @@ mod gate_tests {
     fn an_early_end_is_read_on_the_boot_clock_when_its_record_says_it() {
         let mut k = kept();
         let wall = SystemTime::now();
-        let ends = |ended: Option<BootInstant>, written: SystemTime| Ok(RecordScan { early_ends: vec![(written, ended)], damaged: Vec::new() });
+        let ends = |ended: Option<BootInstant>, written: SystemTime| Ok(RecordScan { early_ends: vec![(written, ended, "6da7c40d-9fd2-4f3b-8770-aadffa2d0088".into())], damaged: Vec::new() });
         let long_ago = wall - Duration::from_secs(86_400);
         assert_eq!(judge(&ends(Some(at(990.0)), long_ago), &mut k, &at(1000.0), wall, None).0, Ok(Some(Duration::from_secs(70))), "a wall clock set forward does not end it");
         assert_eq!(judge(&ends(Some(BootInstant { boot: "AAAAAAAA-BF8E-4060-A996-1C47BE650634".into(), seconds: 990.0 }), wall), &mut k, &at(1000.0), wall, None).0, Ok(None), "another boot");
         assert!(judge(&ends(None, wall - Duration::from_secs(10)), &mut k, &at(1000.0), wall, None).0.unwrap().is_some_and(|w| w > Duration::from_secs(60)), "an older record: by when it was written");
         // This run's own wait wins when longer.
         assert_eq!(judge(&scan(Vec::new()), &mut k, &at(1000.0), wall, Some(Duration::from_secs(33))).0, Ok(Some(Duration::from_secs(33))));
+    }
+
+    /// Enzo, 2026-11-30 13:41: "I would like it to be able to distinct crash from me normally quitting the game". An early end is told by its evidence, never by
+    /// its time alone: a picture shown, exit code 0 and VRChat's own log saying it was asked to quit, with no crash in either log, is a quit; no picture, another
+    /// code, a crash said, or a log read without the quit, is a failed start as before; a log that could not be read says "closed", never a crash.
+    #[test]
+    fn an_early_end_is_told_from_its_evidence() {
+        let quit = EndEvidence { quit: Some(true), crashed: Some(false) };
+        assert_eq!(early_end(Some(0), Some(3211), Some(quit)), EarlyEnd::Quit, "86 s, 3211 frames, exit 0, quit from its menu");
+        assert_eq!(early_end(Some(0), Some(3211), Some(EndEvidence { crashed: Some(true), ..quit })), EarlyEnd::Failed, "a fault in the engine's log");
+        assert_eq!(early_end(Some(0), Some(3211), Some(EndEvidence { quit: None, crashed: Some(true) })), EarlyEnd::Failed, "a fault, VRChat's log unread");
+        assert_eq!(early_end(Some(0), Some(3211), Some(EndEvidence { quit: Some(false), crashed: Some(false) })), EarlyEnd::Failed, "gone without its quit");
+        assert_eq!(early_end(Some(143), Some(3211), Some(quit)), EarlyEnd::Failed, "an exit code that is not 0");
+        assert_eq!(early_end(None, Some(3211), Some(quit)), EarlyEnd::Failed, "no exit code said");
+        assert_eq!(early_end(Some(0), Some(0), Some(quit)), EarlyEnd::Failed, "no frame shown");
+        assert_eq!(early_end(Some(0), None, Some(quit)), EarlyEnd::Failed, "frames not known");
+        assert_eq!(early_end(Some(0), Some(3211), None), EarlyEnd::Closed, "no log proven its own");
+        assert_eq!(early_end(Some(0), Some(3211), Some(EndEvidence::default())), EarlyEnd::Closed, "neither log could be read");
+        assert_eq!(early_end(Some(0), Some(3211), Some(EndEvidence { quit: Some(true), crashed: None })), EarlyEnd::Closed, "the engine's log could not be read");
+        // VRChat's own lines, as its log and the engine's said them on this Mac.
+        assert!(obelisk::quit_asked("2026.11.30 13:41:20 Debug      -  VRCApplication: HandleApplicationQuit at 79.7241\n"));
+        assert!(!obelisk::quit_asked("2026.11.30 13:41:19 Debug      -  Notifications Cleared!\n"));
+        assert!(obelisk::crash_said("wine: Unhandled page fault on execute access to 000000000000009A at address 000000000000009A (thread 0224), starting debugger...\n", ""));
+        assert!(obelisk::crash_said("", "Crash!!!\n"));
+        assert!(!obelisk::crash_said("obelisk-wait: wine returned 0 at 13:41:22.995810000\n", "VRCApplication: HandleApplicationQuit at 79.7241\n"));
+    }
+
+    /// The wait after a quit is said as the game's closing (Easy Anti-Cheat's wait, no failure), from this run's memory, the kept gate (a restart of N4N0) and
+    /// that session's own record alike; any failure's wait among them is said as before.
+    #[test]
+    fn the_wait_after_a_quit_is_said_as_closing_and_a_failure_s_as_before() {
+        let quit_id = "0f3c5a2e-1d4b-4c8e-9a7f-2b6e8d1c4a90";
+        let crash_id = "6da7c40d-9fd2-4f3b-8770-aadffa2d0088";
+        let ended = |id: &str, seconds: f64| (SystemTime::now(), Some(BootInstant { boot: BOOT.into(), seconds }), id.to_string());
+        let records = |ends: Vec<(SystemTime, Option<BootInstant>, String)>| Ok(RecordScan { early_ends: ends, damaged: Vec::new() });
+        let clock = at(1030.0);
+        let calm = Kept { boot: BOOT.into(), until: Some(1080.0), calm: Some(quit_id.into()), ..Default::default() };
+        // The quit's own record, its kept deadline, nothing else: closing.
+        assert!(!failure_holds(&records(vec![ended(quit_id, 1000.0)]), &calm, &clock, WALL, None));
+        // This run saw a failure: as before.
+        assert!(failure_holds(&records(vec![ended(quit_id, 1000.0)]), &calm, &clock, WALL, Some(Duration::from_secs(30))));
+        // Another start's early end that still holds: as before.
+        assert!(failure_holds(&records(vec![ended(quit_id, 1000.0), ended(crash_id, 990.0)]), &calm, &clock, WALL, None));
+        // One long past holds nothing.
+        assert!(!failure_holds(&records(vec![ended(quit_id, 1000.0), ended(crash_id, 100.0)]), &calm, &clock, WALL, None));
+        // A deadline no calm end set: as before.
+        assert!(failure_holds(&records(Vec::new()), &Kept { calm: None, ..calm.clone() }, &clock, WALL, None));
+        // Kept across a restart of N4N0: the gate's file says it.
+        let (read, _) = read_kept(Some(Ok(calm.to_json())), &clock);
+        assert_eq!(read.calm.as_deref(), Some(quit_id));
+        let (old, write) = read_kept(Some(Ok(format!(r#"{{"version":2,"boot":"{BOOT}","until":1080.0,"seen":{{}}}}"#))), &clock);
+        assert_eq!((old.calm, write), (None, false), "a file from before: no calm end");
+        // Of two the same, a later failure's deadline wins, and its word.
+        let mut both = calm.clone();
+        both.add(Kept { until: Some(1090.0), calm: None, ..calm.clone() });
+        assert_eq!((both.until, both.calm), (Some(1090.0), None));
+        let mut both = Kept { until: Some(1070.0), calm: None, ..calm.clone() };
+        both.add(calm.clone());
+        assert_eq!(both.calm.as_deref(), Some(quit_id));
+        assert_eq!(Refused::Settling(Duration::from_secs(50)).words(), "VRChat closed a moment ago: it can be started again in 50 s.");
+        assert_eq!(Refused::Wait(Duration::from_secs(50)).words(), "VRChat ended early a moment ago: it can be started again in 50 s.");
     }
 }
 
@@ -1899,6 +2090,75 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Enzo, 2026-11-30 13:41: he quit VRChat from its own menu and Home said "VRChat could not be started: VRChat closed shortly after it started. If it crashed,
+    /// press Play again" (exit code 0 after 86 s, 3211 frames shown). The one start Home's Play and the bridge share now tells the two apart by what that session's
+    /// own logs say: a quit is no failure, and the wait Easy Anti-Cheat needs after an early end is said as its closing; a crash, another exit code, no picture, or
+    /// a log read without its quit keeps today's error and wait; logs that cannot be read say "closed", claim no crash, and keep the wait.
+    #[test]
+    fn a_quit_from_the_game_s_menu_is_told_from_a_crash_by_its_logs() {
+        const SESSION: &str = "0f3c5a2e-1d4b-4c8e-9a7f-2b6e8d1c4a90";
+        let dir = std::env::temp_dir().join(format!("orbiters-play-quit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let library = dir.join("library");
+        let quit = EndEvidence { quit: Some(true), crashed: Some(false) };
+        let cases: [(&str, i64, u64, u64, Option<EndEvidence>, Option<EarlyEnd>); 9] = [
+            ("quit from its menu after 86 s", 0, 86, 3211, Some(quit), Some(EarlyEnd::Quit)),
+            ("a crash its engine's log says", 0, 86, 3211, Some(EndEvidence { crashed: Some(true), ..quit }), Some(EarlyEnd::Failed)),
+            ("an exit code that is not 0", 3, 86, 3211, Some(quit), Some(EarlyEnd::Failed)),
+            ("no frame shown", 0, 86, 0, Some(quit), Some(EarlyEnd::Failed)),
+            ("its log read, without its quit", 0, 86, 3211, Some(EndEvidence { quit: Some(false), crashed: Some(false) }), Some(EarlyEnd::Failed)),
+            ("no log proven its own", 0, 86, 3211, None, Some(EarlyEnd::Closed)),
+            ("its logs unreadable", 0, 86, 3211, Some(EndEvidence::default()), Some(EarlyEnd::Closed)),
+            ("its engine's log unreadable", 0, 86, 3211, Some(EndEvidence { quit: Some(true), crashed: None }), Some(EarlyEnd::Closed)),
+            ("played long, then quit", 0, 900, 40000, Some(quit), None),
+        ];
+        for (n, (what, code, seconds, frames, evidence, how)) in cases.into_iter().enumerate() {
+            let program = fake_program(
+                &dir.join(n.to_string()),
+                &[
+                    r#"{"event":"starting","app_id":438100}"#,
+                    &format!(r#"{{"event":"running","app_id":438100,"pid":83030,"session_id":"{SESSION}"}}"#),
+                    &format!(r#"{{"event":"exited","app_id":438100,"session_id":"{SESSION}","frames":{frames},"exit_code":{code},"exit_signal":null,"seconds":{seconds},"ended_by_request":false}}"#),
+                ],
+                0,
+            );
+            let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+            let heard = asked.clone();
+            let play = Arc::new(Play { evidence: Some(Arc::new(move |s: &str| {
+                heard.lock().unwrap().push(s.to_string());
+                evidence.filter(|_| s == SESSION)
+            })), ..Default::default() });
+            let id = play.start(&program, &library, &[]).expect("starts");
+            let launch = wait_for(&play, id, |l| l.over);
+            assert_eq!(launch.early, how, "{what}");
+            let next = play.start(&program, &library, &[]);
+            match how {
+                Some(EarlyEnd::Quit | EarlyEnd::Closed) => {
+                    assert_eq!(launch.failure, None, "{what}: no error at all");
+                    assert!(play.take_failure(id).is_none(), "{what}: nothing for Home to say");
+                    // Only Easy Anti-Cheat's wait, said as the game's closing.
+                    assert!(matches!(next, Err(Refused::Settling(wait)) if wait > Duration::from_secs(70)), "{what}: {next:?}");
+                    assert!(next.unwrap_err().words().starts_with("VRChat closed a moment ago"), "{what}");
+                }
+                Some(EarlyEnd::Failed) => {
+                    assert_eq!(launch.failure.as_ref().map(|f| f.code.as_str()), Some("ended_at_once"), "{what}: today's error");
+                    assert_eq!(launch.failure.as_ref().map(|f| f.words.as_str()), Some("VRChat closed shortly after it started. If it crashed, press Play again."));
+                    assert!(matches!(next, Err(Refused::Wait(wait)) if wait > Duration::from_secs(70)), "{what}: today's wait: {next:?}");
+                }
+                None => {
+                    assert_eq!(launch.failure, None, "{what}");
+                    assert!(next.is_ok(), "{what}: no wait at all");
+                    let _ = wait_for(&play, next.unwrap(), |l| l.over);
+                }
+            }
+            // The logs are asked only where they can change what is said, and of that session alone.
+            let asked = asked.lock().unwrap().clone();
+            let read = how.is_some() && code == 0 && frames > 0;
+            assert_eq!(asked, if read { vec![SESSION.to_string()] } else { Vec::new() }, "{what}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The verifier's cases: the program ends while a process it started keeps its output open (the game's supervisor
     /// inherits it): the start is over all the same, and having said nothing of the game it is a failure of its own launch,
     /// never another's; Home is told its own launch's failure once, by its id.
@@ -1934,7 +2194,7 @@ mod tests {
         let file = std::env::temp_dir().join(format!("orbiters-gate-{}.json", std::process::id()));
         let _ = std::fs::remove_file(&file);
         let play = Play::new(file.clone());
-        play.cool_down(&mut play.now.lock().unwrap());
+        play.cool_down(&mut play.now.lock().unwrap(), None);
         let next_run = Play::new(file.clone());
         let library = std::env::temp_dir().join(format!("orbiters-gate-library-{}", std::process::id()));
         assert!(matches!(next_run.gate(&library), Ok(Some(wait)) if wait > Duration::from_secs(70)), "{:?}", next_run.gate(&library));
@@ -2143,7 +2403,7 @@ mod tests {
         let (a, b) = (Arc::new(Play::new(gate.clone())), Arc::new(Play::new(gate.clone())));
         // Both have read the gate; then one sees an early end, which only its file tells the other.
         assert_eq!((a.gate(&library), b.gate(&library)), (Ok(None), Ok(None)));
-        b.cool_down(&mut b.now.lock().unwrap());
+        b.cool_down(&mut b.now.lock().unwrap(), None);
         let waits = |refused: Result<u64, Refused>| matches!(refused, Err(Refused::Wait(wait)) if wait > Duration::from_secs(70));
         assert!(waits(a.reserve(&library, None)), "{:?}", a.gate(&library));
         assert!(waits(a.start(&program, &library, &[])));
@@ -2152,7 +2412,7 @@ mod tests {
         let until = |play: &Play| play.now.lock().unwrap().kept.as_ref().unwrap().until.unwrap();
         let theirs = until(&b);
         a.now.lock().unwrap().kept = None;
-        a.cool_down(&mut a.now.lock().unwrap());
+        a.cool_down(&mut a.now.lock().unwrap(), None);
         assert!(until(&a) >= theirs);
         // A refusal holds nothing: the other one is asked again at once.
         assert!(waits(b.reserve(&library, None)));
@@ -2409,7 +2669,7 @@ mod tests {
                 let play = Arc::new(Play::new(gate.clone()));
                 if expired {
                     // Any wait there was is over.
-                    std::fs::write(&gate, Kept { boot: clock.boot.clone(), until: Some(clock.seconds - 1.0), seen: Vec::new() }.to_json()).unwrap();
+                    std::fs::write(&gate, Kept { boot: clock.boot.clone(), until: Some(clock.seconds - 1.0), seen: Vec::new(), calm: None }.to_json()).unwrap();
                 }
                 assert_eq!(play.reserve(&library, None), Err(Refused::Busy), "{name}, its wait over: {expired}");
                 assert_eq!(play.start(&quick, &library, &[]), Err(Refused::Busy), "{name}");

@@ -1,19 +1,18 @@
 // React Bits, Copyright (c) 2026 David Haz. MIT + Commons Clause (assets/licenses/react-bits.txt).
-// Aero Shards as orbiters.cc draws it: the shaders of `vendor/AeroShards.jsx`, word for word.
+// Aero Shards (react-bits' current `AeroShards.jsx`), its WGSL word for word: the finish: bloom, grain, vignette, over the page's colour.
 
-struct PostParams {
-  viewport: vec4f,
-  bloomInfo: vec4f,
-  finishing: vec4f,
-  background: vec4f,
-  temporal: vec4f,
-  tint: vec4f,
+struct Finish {
+  info: vec4f,
+  paper: vec4f,
+  mode: vec4f,
 }
-
 @group(0) @binding(0) var sceneTexture: texture_2d<f32>;
-@group(0) @binding(1) var bloomTexture: texture_2d<f32>;
-@group(0) @binding(2) var linearSampler: sampler;
-@group(0) @binding(3) var<uniform> post: PostParams;
+@group(0) @binding(1) var linearSampler: sampler;
+@group(0) @binding(2) var bloom0: texture_2d<f32>;
+@group(0) @binding(3) var bloom1: texture_2d<f32>;
+@group(0) @binding(4) var bloom2: texture_2d<f32>;
+@group(0) @binding(5) var bloom3: texture_2d<f32>;
+@group(0) @binding(6) var<uniform> finish: Finish;
 
 fn hash12(value: vec2f) -> f32 {
   let p = fract(value * vec2f(0.1031, 0.1030));
@@ -21,57 +20,42 @@ fn hash12(value: vec2f) -> f32 {
   return fract((mixed.x + mixed.y) * mixed.x);
 }
 
+fn smootherstep(x: f32) -> f32 {
+  let t = clamp(x, 0.0, 1.0);
+  return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+}
+
 @fragment
 fn fs_main(@location(0) uv: vec2f, @builtin(position) pixel: vec4f) -> @location(0) vec4f {
-  let background = post.background.rgb;
-  // Scene and output have identical dimensions; never filter the sharp base image.
-  var scene = textureLoad(sceneTexture, vec2i(pixel.xy), 0).rgb;
-
-  if (post.finishing.z > 0.000001) {
-    let aspect = post.viewport.x / max(post.viewport.y, 1.0);
-    let centered = (uv - vec2f(0.5)) * vec2f(aspect, 1.0);
-    let radius = clamp(length(centered) / 0.78, 0.0, 1.0);
-    let radialDirection = centered / max(length(centered), 0.0001);
-    let minResolution = min(post.viewport.x, post.viewport.y);
-    let pixelOffset = radialDirection * (post.finishing.z * minResolution * radius * radius);
-    let uvOffset = pixelOffset * post.viewport.zw;
-    let positive = textureSampleLevel(sceneTexture, linearSampler, uv + uvOffset, 0.0).rgb;
-    let negative = textureSampleLevel(sceneTexture, linearSampler, uv - uvOffset, 0.0).rgb;
-    scene = vec3f(positive.r, scene.g, negative.b);
+  let scene = textureLoad(sceneTexture, vec2i(pixel.xy), 0);
+  let alpha = clamp(scene.a, 0.0, 1.0);
+  let noise = hash12(floor(pixel.xy) + vec2f(finish.info.y, finish.info.y * 1.618)) - 0.5;
+  let grain = 1.0 + noise * finish.info.x;
+  var rgb = vec3f(0.0);
+  var a = alpha;
+  if (finish.mode.x > 0.5) {
+    rgb = clamp(scene.rgb, vec3f(0.0), vec3f(alpha)) * grain;
+  } else {
+    var halo = textureSampleLevel(bloom0, linearSampler, uv, 0.0).rgb * 0.4;
+    halo += textureSampleLevel(bloom1, linearSampler, uv, 0.0).rgb * 0.3;
+    halo += textureSampleLevel(bloom2, linearSampler, uv, 0.0).rgb * 0.2;
+    halo += textureSampleLevel(bloom3, linearSampler, uv, 0.0).rgb * 0.1;
+    halo = halo * finish.info.z;
+    rgb = (1.0 - exp(-max(scene.rgb, vec3f(0.0)) * finish.info.w)) * grain + halo / (1.0 + halo);
+    a = max(alpha, max(max(rgb.r, rgb.g), rgb.b));
   }
-
-  var foreground = scene - background;
-  if (post.finishing.x > 0.0001) {
-    let bloom = textureSampleLevel(bloomTexture, linearSampler, uv, 0.0);
-    // A colored haze remains visible on white; protect the opaque facet colors underneath.
-    let haloMask = 1.0 - smoothstep(0.04, 0.4, length(foreground));
-    let haloOpacity = min(bloom.a * post.finishing.x * 1.8, 0.65) * haloMask;
-    let haloColor = bloom.rgb / max(bloom.a, 0.00001);
-    let lightForeground = mix(foreground, haloColor - background, haloOpacity);
-    foreground = mix(foreground + bloom.rgb * post.finishing.x, lightForeground, post.finishing.w);
+  let vignette = finish.mode.y;
+  if (vignette > 0.0) {
+    let size = vec2f(textureDimensions(sceneTexture));
+    let reach = max(vignette * 0.5 * min(size.x, size.y), 1.0);
+    let fromEdge = min(pixel.xy, size - pixel.xy);
+    let mask = smootherstep(fromEdge.x / reach) * smootherstep(fromEdge.y / reach);
+    rgb *= mask;
+    a *= mask;
   }
-
-  let signal = smoothstep(0.008, 0.18, length(foreground));
-  if (post.finishing.y > 0.0001) {
-    let grainSeed = floor(post.temporal.x * 60.0);
-    let noise = hash12(floor(pixel.xy) + vec2f(grainSeed, grainSeed * 1.6180339)) - 0.5;
-    foreground += vec3f(noise * post.finishing.y * signal);
+  rgb = clamp(rgb, vec3f(0.0), vec3f(max(a, 0.0)));
+  if (finish.paper.a > 0.5) {
+    return vec4f(finish.paper.rgb * (1.0 - a) + rgb, 1.0);
   }
-
-  return vec4f(clamp(background + foreground, vec3f(0.0), vec3f(1.0)), 1.0);
-}
-
-struct Full {
-  @builtin(position) position: vec4f,
-  @location(0) uv: vec2f,
-}
-
-@vertex
-fn vs_full(@builtin(vertex_index) vi: u32) -> Full {
-  var pos = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
-  var uv = array<vec2f, 3>(vec2f(0.0, 1.0), vec2f(2.0, 1.0), vec2f(0.0, -1.0));
-  var out: Full;
-  out.position = vec4f(pos[vi], 0.0, 1.0);
-  out.uv = uv[vi];
-  return out;
+  return vec4f(rgb, a);
 }

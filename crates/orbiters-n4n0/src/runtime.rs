@@ -12,6 +12,7 @@
 //! way. What the assistant asks for goes through `orbiters_n4n0_core::policy`: only so many actions a turn, and those that
 //! last or show beyond the moment wait for the owner's own yes.
 
+use orbiters_core::locks::*;
 use crate::media::Watcher;
 use crate::command::{Stamp, Surface};
 use crate::fence::{Actor, Fence, Inputs, Permit};
@@ -42,7 +43,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher as _, BuildHasherDefault, DefaultHasher};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -53,6 +54,9 @@ const BUNDLE_MESSAGES: usize = 20;
 /// avatar's screen is open, and never less than the floor.
 const MAX_WAIT: Duration = Duration::from_millis(250);
 const MAX_WAIT_OPEN: Duration = Duration::from_millis(100);
+/// The same with neither VRChat nor SteamVR and nothing under way, where the app says when what N4N0 looks at changes
+/// ([`Host::wakes`]).
+const MAX_REST: Duration = Duration::from_secs(60);
 /// What nobody published by itself is handed to the interfaces this often at most.
 const REST_EVERY: Duration = Duration::from_millis(100);
 const MIN_WAIT: Duration = Duration::from_millis(4);
@@ -60,6 +64,8 @@ const MIN_WAIT: Duration = Duration::from_millis(4);
 const STREAM_EVERY: Duration = Duration::from_millis(60);
 /// Lines of the conversation the window keeps.
 const MAX_LINES: usize = 60;
+/// What the app's tools gave with an id that later answers of a conversation may still name, at most.
+const CITED_KEPT: usize = 200;
 /// Tool rounds of one turn: requests that bring tool results, after the first (contracts `Docs/n4n0-assistant.md`).
 const MAX_ROUNDS: usize = 8;
 /// What waits for the owner's yes is dropped after this.
@@ -258,7 +264,26 @@ struct TurnTools {
     /// Those of them this turn is about (its words, what it opened, what it called): the next turn carries them too, and
     /// the ones inherited from the turn before go no further, so a conversation's requests do not grow.
     own_groups: std::collections::BTreeSet<orbiters_n4n0_core::intents::route::ToolGroup>,
+    /// What the app's tools of this turn gave the model with an id ([`crate::cited`]): what its answer may cite.
+    found: Vec<crate::cited::Cited>,
+    /// Who may read this turn's answer (A01): the owner alone once it read or named any of their private lists, or the
+    /// conversation already did.
+    audience: Audience,
 }
+
+/// Who may read an answer (batch 1201 A2, blocker A01). [`N4n0Runtime::panel_words`] is the one place it is decided.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Audience {
+    /// Anyone around: it goes on the avatar's panel and N4N0's screen as it is.
+    #[default]
+    Anyone,
+    /// The owner alone (friends, their places, invites, calls' contacts, places and pictures of theirs…): the panel and the
+    /// screen show [`NEUTRAL_ANSWER`] instead.
+    Owner,
+}
+
+/// What the avatar shows in place of an answer that is for the owner alone.
+pub(crate) const NEUTRAL_ANSWER: &str = orbiters_i18n::mark("I answered in Orbiters - N4N0.");
 
 #[derive(Default)]
 pub(crate) struct N4n0Runtime {
@@ -272,6 +297,9 @@ pub(crate) struct N4n0Runtime {
     pub(crate) params: HashSet<String>,
     pub(crate) controls: Controls,
     pub(crate) manifest: bool,
+    /// The avatar worn was looked at since it loaded (its parameters, or its manifest, read): whether it has N4N0 is known
+    /// (batch 1129 D: until then nothing says it has none).
+    pub(crate) avatar_read: bool,
     /// Bumped at every change of avatar (and when VRChat closes): an approval or a tool call reviewed on one avatar
     /// never acts on the next.
     pub(crate) avatar_epoch: u64,
@@ -366,6 +394,8 @@ pub(crate) struct N4n0Runtime {
     /// Wakes the N4N0 thread before its next deadline (`woken`: a wake came while it was busy).
     wake: Arc<Condvar>,
     woken: bool,
+    /// Nothing is under way, and the app wakes it when what it looks at changes: the thread sleeps long.
+    resting: bool,
     /// When what nobody published by itself last was ([`N4n0::publish_rest`]).
     rest_at: Option<Instant>,
     /// What the ears follow, as the last step saw it.
@@ -398,6 +428,8 @@ pub(crate) struct N4n0Runtime {
     pub(crate) tracking_note: String,
     /// The last suggestion a menu other than the screen's sent, numbered, and why it failed.
     pub(crate) suggestion: Option<(u32, Option<String>)>,
+    /// The ids of the suggestions not confirmed sent (EXT-21).
+    pub(crate) suggestions_unconfirmed: orbiters_n4n0_core::suggestions::Unconfirmed,
     /// How the last Invite me of a menu other than the screen's went, numbered.
     pub(crate) invite: Option<(u32, orbiters_n4n0_core::menu::InviteAnswer)>,
     /// The QR code scanner (qr.rs): the scan running, and what the menus show of it.
@@ -541,6 +573,7 @@ impl N4n0Runtime {
     /// to be sent to it.
     fn forget_avatar(&mut self) {
         self.avatar_id = None;
+        self.avatar_read = false;
         self.avatar_name = None;
         self.avatar_epoch += 1;
         self.drop_avatar_pending();
@@ -644,6 +677,7 @@ impl N4n0Runtime {
 
     /// The avatar's screen is not known (an avatar loads): the menu goes to the overlay until it is looked at.
     fn forget_screen(&mut self) {
+        self.avatar_read = false;
         self.screen_present = false;
         self.screen_sync = None;
         self.screen_replace = None;
@@ -703,7 +737,7 @@ impl N4n0Runtime {
     /// When the N4N0 thread's next step is due: the soonest of the panel's, the messages', the held parameters', the
     /// listen's time limit, the screen's, at most [`MAX_WAIT`] away.
     fn next_due(&self, now: Instant, vrchat: bool) -> Instant {
-        let mut due = now + if self.screen.menu.open { MAX_WAIT_OPEN } else { MAX_WAIT };
+        let mut due = now + if self.screen.menu.open { MAX_WAIT_OPEN } else if self.resting { MAX_REST } else { MAX_WAIT };
         let mut at = |t: Option<Instant>| {
             if let Some(t) = t {
                 due = due.min(t);
@@ -731,6 +765,14 @@ impl N4n0Runtime {
             at(Some(self.last_avatar_check.map_or(now, |t| t + every)));
         }
         due
+    }
+
+    /// Nothing is under way that the N4N0 thread follows step by step (what is due at a time of its own is
+    /// [`Self::next_due`]'s).
+    fn at_rest(&self) -> bool {
+        let screen = !self.screen.menu.open && !self.screen.overlay_open && self.screen.photo_wait.is_none();
+        let heard = !self.answering() && self.listening.is_none() && self.voice.wake_offer.is_none() && !self.thinking();
+        screen && heard && !self.keyboard_taken && !self.woken
     }
 
     /// What the N4N0 thread's own steps change of the status, beside what they send to VRChat.
@@ -775,6 +817,7 @@ impl N4n0Runtime {
             avatar_id: self.avatar_id.clone(),
             prop_sync: self.sender.as_ref().map(|s| s.sync() as u8),
             manifest: self.manifest,
+            avatar_read: self.avatar_read,
             controls: self.controls.controls.len(),
             face: self.face(),
             panel: self.sender.as_ref().and_then(TextSender::current_text),
@@ -842,6 +885,9 @@ impl N4n0Runtime {
         self.presented.clear();
         self.panel_question = None;
         self.screen.answer_question = None;
+        self.assistant.cited.clear();
+        self.assistant.private_said = false;
+        self.assistant.local_refs = Default::default();
         self.generation += 1;
         if let Some(sender) = self.sender.as_mut().filter(|s| s.streaming()) {
             sender.hide();
@@ -857,7 +903,16 @@ impl N4n0Runtime {
     }
 
     pub(crate) fn line(&mut self, who: N4n0Who, text: impl Into<String>) {
-        self.lines.push(N4n0Line { who, text: text.into(), at_ms: crate::unix_ms(), streaming: false });
+        self.push_line(N4n0Line { who, text: text.into(), at_ms: crate::unix_ms(), streaming: false, refs: Vec::new() });
+    }
+
+    /// N4N0's whole answer, with what it cites ([`crate::cited`]).
+    pub(crate) fn answer_line(&mut self, text: String, refs: Vec<crate::cited::Cited>) {
+        self.push_line(N4n0Line { who: N4n0Who::N4n0, text, at_ms: crate::unix_ms(), streaming: false, refs });
+    }
+
+    fn push_line(&mut self, line: N4n0Line) {
+        self.lines.push(line);
         let excess = self.lines.len().saturating_sub(MAX_LINES);
         self.lines.drain(..excess);
     }
@@ -870,7 +925,7 @@ impl N4n0Runtime {
             Some(i) => self.lines.remove(i).at_ms,
             None => crate::unix_ms(),
         };
-        self.lines.push(N4n0Line { who: N4n0Who::N4n0, text: text.to_string(), at_ms, streaming: true });
+        self.lines.push(N4n0Line { who: N4n0Who::N4n0, text: text.to_string(), at_ms, streaming: true, refs: Vec::new() });
         let excess = self.lines.len().saturating_sub(MAX_LINES);
         self.lines.drain(..excess);
     }
@@ -902,12 +957,34 @@ impl N4n0Runtime {
         self.wake();
     }
 
+    /// An answer as the avatar may show it (batch 1201 A2, blocker A01): the one place where what N4N0 answered is let onto
+    /// the panel, whose text VRChat syncs to everyone around, late arrivals too, and onto N4N0's screen, which takes its text
+    /// from the panel's sender. An answer for the owner alone ([`Audience::Owner`]: it named friends, their places, or
+    /// any private list, whoever wrote it, the app or the model) is a neutral line there; the owner reads it in
+    /// Orbiters - N4N0.
+    pub(crate) fn panel_words(text: &str, audience: Audience) -> std::borrow::Cow<'_, str> {
+        match audience {
+            Audience::Anyone => std::borrow::Cow::Borrowed(text),
+            Audience::Owner if text.trim().is_empty() => std::borrow::Cow::Borrowed(""),
+            Audience::Owner => std::borrow::Cow::Owned(tr_latin(NEUTRAL_ANSWER).to_string()),
+        }
+    }
+
+    /// An answer on the panel, whole, as [`N4n0Runtime::panel_words`] lets it.
+    pub(crate) fn show_answer(&mut self, text: &str, audience: Audience) {
+        let shown = Self::panel_words(text, audience);
+        if !shown.is_empty() {
+            self.show(&shown);
+        }
+    }
+
     /// The answer so far goes on the panel, at the panel's own pace ([`TextSender::stream`]). Not while N4N0's screen is open:
     /// it stands where the panel would show, and has the answer whole at the end, a line at a time (each piece would start
-    /// its lines again). Not once something else took the panel in this turn.
-    pub(crate) fn stream_panel(&mut self, so_far: &str) {
+    /// its lines again). Not once something else took the panel in this turn. Not at all for the owner alone: the neutral
+    /// line comes at the end ([`N4n0Runtime::stream_panel_end`]).
+    pub(crate) fn stream_panel(&mut self, so_far: &str, audience: Audience) {
         self.panel_question = None;
-        if self.panel_taken || (self.screen.available && self.screen.menu.open) {
+        if audience == Audience::Owner || self.panel_taken || (self.screen.available && self.screen.menu.open) {
             return;
         }
         if let Some(sender) = self.sender.as_mut() {
@@ -917,9 +994,11 @@ impl N4n0Runtime {
         self.wake();
     }
 
-    /// The turn's own text, whole, on the panel: over what arrived, exactly, or as any text when nothing did.
-    pub(crate) fn stream_panel_end(&mut self, text: &str) {
+    /// The turn's own text, whole, on the panel: over what arrived, exactly, or as any text when nothing did; for the owner
+    /// alone, the neutral line ([`N4n0Runtime::panel_words`]).
+    pub(crate) fn stream_panel_end(&mut self, text: &str, audience: Audience) {
         self.panel_question = None;
+        let text: &str = &Self::panel_words(text, audience);
         let streaming = self.sender.as_ref().is_some_and(TextSender::streaming);
         if !streaming {
             if !text.is_empty() {
@@ -1016,6 +1095,11 @@ fn pin_messages(pins: &[Pin], present: &HashSet<String>) -> Vec<Message> {
     pins.iter().filter(|p| present.is_empty() || present.contains(&p.parameter)).map(|p| (parameter(&p.parameter), osc_arg(&p.value))).collect()
 }
 
+/// The tools' results as they leave for Orbiters: without a path of this computer in them (an error's words included).
+fn without_local_paths(results: Vec<ToolResult>) -> Vec<ToolResult> {
+    results.into_iter().map(|r| ToolResult { content: orbiters_n4n0_core::local_paths::scrub_result(&r.content), ..r }).collect()
+}
+
 fn local_time_iso() -> String {
     let now = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
     now.format(&time::format_description::well_known::Rfc3339).unwrap_or_default()
@@ -1041,6 +1125,8 @@ pub(crate) struct Device {
 pub struct N4n0 {
     pub(crate) n4n0: crate::held::Held,
     pub(crate) voice: Mutex<VoiceRuntime>,
+    /// The N4N0 thread's steps so far.
+    steps: AtomicU64,
     /// Wakes the ears' thread ([`N4n0::start`]): something they follow may have changed.
     pub(crate) ears: crate::voice::Bell,
     /// What a member had said as who is signed in stopped being known (`conversation.rs`).
@@ -1077,6 +1163,7 @@ impl N4n0 {
             n4n0: crate::held::Held::new(n4n0),
             voice: Mutex::new(VoiceRuntime::default()),
             ears: Default::default(),
+            steps: AtomicU64::new(0),
             parked: Mutex::new(None),
             voice_lifecycle: parking_lot::ReentrantMutex::new(()),
             effects: parking_lot::RwLock::new(()),
@@ -1137,7 +1224,7 @@ impl N4n0 {
     pub fn start(self: &Shared) {
         let (list, loaded) = Videos::read(&self.files.videos);
         {
-            let mut rt = self.n4n0.lock().unwrap();
+            let mut rt = self.n4n0.locked();
             rt.states.load();
             rt.account_epoch = self.host.identity_epoch();
             rt.videos = list;
@@ -1160,18 +1247,21 @@ impl N4n0 {
         self.publish();
         let n = self.clone();
         let _ = std::thread::Builder::new().name("n4n0".into()).spawn(move || {
-            let wake = n.n4n0.lock().unwrap().wake.clone();
+            let wake = n.n4n0.locked().wake.clone();
             loop {
                 let due = n.tick(Instant::now());
-                let mut rt = n.n4n0.lock().unwrap();
+                n.steps.fetch_add(1, Ordering::Relaxed);
+                let mut rt = n.n4n0.locked();
                 if rt.stop {
                     break;
                 }
                 // Asleep until the next step is due, or something wakes it (a page to show, a touch, an answer).
                 if !std::mem::take(&mut rt.quietly().woken) {
-                    let most = if rt.screen.menu.open { MAX_WAIT_OPEN } else { MAX_WAIT };
+                    // (Written to since the step: handed over at the next one, soon.)
+                    let resting = rt.resting && !rt.changed();
+                    let most = if rt.screen.menu.open { MAX_WAIT_OPEN } else if resting { MAX_REST } else { MAX_WAIT };
                     let wait = due.saturating_duration_since(Instant::now()).clamp(MIN_WAIT, most);
-                    rt = rt.wait(&wake, wait);
+                    rt = rt.wait(&wake, wait, resting);
                     rt.quietly().woken = false;
                 }
             }
@@ -1182,7 +1272,7 @@ impl N4n0 {
         let _ = std::thread::Builder::new().name("n4n0-ears".into()).spawn(move || {
             while !n.stopped() {
                 let due = n.voice_follow();
-                if n.n4n0.lock().unwrap().changed() {
+                if n.n4n0.locked().changed() {
                     n.publish();
                 }
                 n.ears.wait(due);
@@ -1192,13 +1282,13 @@ impl N4n0 {
 
     /// The N4N0 thread ended (the app quits): what runs beside it ends too.
     pub fn stopped(&self) -> bool {
-        self.n4n0.lock().unwrap().stop
+        self.n4n0.locked().stop
     }
 
     /// One step of the N4N0 thread at `now`; returns when the next is due.
     fn tick(self: &Shared, now: Instant) -> Instant {
         let (pins_due, screen) = {
-            let rt = self.n4n0.lock().unwrap();
+            let rt = self.n4n0.locked();
             (rt.pins_due.is_some_and(|t| t <= now), rt.screen.available)
         };
         let (settings, walk, tracking, assistant, mut ears) = self.with_settings(|s| {
@@ -1229,7 +1319,7 @@ impl N4n0 {
         let due;
         let default_state;
         {
-            let mut rt = self.n4n0.lock().unwrap();
+            let mut rt = self.n4n0.locked();
             // (Its own steps write to it all the time: what they change that shows is looked at here.)
             let mut changed = rt.changed();
             before = rt.glimpse(now);
@@ -1372,6 +1462,8 @@ impl N4n0 {
                 let same = N4n0Status { photo_countdown: whole.photo_countdown, mirror: whole.mirror, ..rt.status() };
                 assert!(same == whole, "a step changed what shows unseen: {whole:?} {same:?}");
             }
+            let resting = self.host.wakes() && !vrchat && !steamvr && !in_call && rt.at_rest();
+            rt.quietly().resting = resting;
             due = rt.next_due(now, vrchat);
         }
         self.send(&out);
@@ -1385,14 +1477,14 @@ impl N4n0 {
             let _ = std::thread::Builder::new().name("n4n0-video-title".into()).spawn(move || {
                 let title = orbiters_n4n0_core::videos::youtube_title(&url);
                 // Kept only while its video still is (a long list of videos meanwhile let it go).
-                if let Some(entry) = n.n4n0.lock().unwrap().video_titles.iter_mut().find(|(known, _)| *known == id) {
+                if let Some(entry) = n.n4n0.locked().video_titles.iter_mut().find(|(known, _)| *known == id) {
                     entry.1 = title;
                 }
                 n.publish();
             });
         }
         let keyboard = {
-            let mut rt = self.n4n0.lock().unwrap();
+            let mut rt = self.n4n0.locked();
             let s = &rt.screen;
             let wanted = (s.available && s.menu.shows_keyboard()) || (s.overlay_open && s.overlay_keyboard);
             (wanted != rt.keyboard_taken).then(|| {
@@ -1428,7 +1520,7 @@ impl N4n0 {
     /// Hands over what was changed and not published since, or says when to.
     fn publish_rest(&self, now: Instant) -> Option<Instant> {
         {
-            let mut rt = self.n4n0.lock().unwrap();
+            let mut rt = self.n4n0.locked();
             if !rt.changed() {
                 return None;
             }
@@ -1479,7 +1571,7 @@ impl N4n0 {
             all
         });
         if all != Some(true) {
-            let mut rt = self.n4n0.lock().unwrap();
+            let mut rt = self.n4n0.locked();
             if let Some(sender) = rt.sender.as_mut() {
                 sender.forget();
             }
@@ -1497,7 +1589,7 @@ impl N4n0 {
         let readiness = self.voice_readiness();
         let signed_as = self.host.signed_as();
         let status = {
-            let mut rt = self.n4n0.lock().unwrap();
+            let mut rt = self.n4n0.locked();
             rt.voice.readiness = readiness;
             rt.signed_as = signed_as;
             if wake {
@@ -1512,28 +1604,38 @@ impl N4n0 {
 
     /// Wakes the N4N0 thread (an answer from YouTube, a thumbnail).
     pub(crate) fn wake(&self) {
-        self.n4n0.lock().unwrap().wake();
+        self.n4n0.locked().wake();
+    }
+
+    /// How many steps the N4N0 thread made so far (each a wake-up of its).
+    pub fn steps(&self) -> u64 {
+        self.steps.load(Ordering::Relaxed)
+    }
+
+    /// What N4N0 looks at in the app changed ([`Host::wakes`]).
+    pub fn look(&self) {
+        self.n4n0.locked().quietly().wake();
     }
 
     /// Shows `text` on the panel (nothing without the prop).
     pub fn say(&self, text: &str) {
-        self.n4n0.lock().unwrap().show(text);
+        self.n4n0.locked().show(text);
     }
 
     /// Shows a short list the owner opened and picks from on the panel, its blocks as fast as the owner's avatar takes
     /// them (N4N0's Call menu).
     pub fn say_quick(&self, text: &str) {
-        self.n4n0.lock().unwrap().show_quick(text);
+        self.n4n0.locked().show_quick(text);
     }
 
     pub(crate) fn add_line(&self, who: N4n0Who, text: impl Into<String>) {
-        self.n4n0.lock().unwrap().line(who, text);
+        self.n4n0.locked().line(who, text);
         self.publish();
     }
 
     /// Whether the avatar has parameter `name`, or its parameters are not known (yet).
     fn avatar_has(&self, name: &str) -> bool {
-        let rt = self.n4n0.lock().unwrap();
+        let rt = self.n4n0.locked();
         rt.params.is_empty() || rt.params.contains(name)
     }
 
@@ -1575,7 +1677,7 @@ impl N4n0 {
     /// VRChat's mode, the avatar's `N4N0/Screen/Replace` or `N4N0/Screen/ThumbnailBytes` (on the OSC receiving thread):
     /// where N4N0's menu goes, and what the screen keeps, is looked at again at the N4N0 thread's next step.
     fn screen_choice(&self, name: &str, value: &OscValue) {
-        let mut rt = self.n4n0.lock().unwrap();
+        let mut rt = self.n4n0.locked();
         if name == params::VR_MODE {
             rt.vr_mode = Some(value.truthy());
         } else if name == params::SCREEN_THUMBNAIL_BYTES {
@@ -1599,7 +1701,7 @@ impl N4n0 {
     pub(crate) fn set_bot(self: &Shared, on: bool) -> bool {
         let settings = self.settings();
         let steamvr = self.host.scene().steamvr;
-        let mut rt = self.n4n0.lock().unwrap();
+        let mut rt = self.n4n0.locked();
         self.set_bot_in(&mut rt, on, steamvr, &settings)
     }
 
@@ -1626,7 +1728,7 @@ impl N4n0 {
     /// writes coming back. N4N0's menus show it.
     fn light_parameter(self: &Shared, name: &str, value: &OscValue) {
         {
-            let mut rt = self.n4n0.lock().unwrap();
+            let mut rt = self.n4n0.locked();
             // An avatar whose parameters are known and lack the light has none.
             if !rt.params.is_empty() && !rt.params.contains(params::LIGHT) {
                 return;
@@ -1655,7 +1757,7 @@ impl N4n0 {
         let color = light.color.min(contract::LIGHT_COLORS.len() as u8 - 1);
         let level = light.level.clamp(0.0, 1.0);
         {
-            let mut rt = self.n4n0.lock().unwrap();
+            let mut rt = self.n4n0.locked();
             rt.light = Some(orbiters_n4n0_core::menu::Light { on: light.on, color, level });
             rt.send_now([
                 (parameter(params::LIGHT_COLOR), OscType::Int(color as i32)),
@@ -1672,7 +1774,7 @@ impl N4n0 {
     /// Orbiters on threads of its own. Face tracking's flood (`v2/…`, `FT/…`) is the app's to keep away.
     /// `/avatar/eyeheight` as VRChat says it (on the OSC receiving thread): the screen's contacts in metres.
     pub fn on_eye_height(self: &Shared, height: f32) {
-        self.n4n0.lock().unwrap().eye_height = Some(height);
+        self.n4n0.locked().eye_height = Some(height);
     }
 
     pub fn on_parameter(self: &Shared, name: &str, value: &OscValue) {
@@ -1687,7 +1789,7 @@ impl N4n0 {
         // Show N4N0, from the Action Menu or the app's own write coming back: where the menu shows may follow.
         if name == params::VISIBLE {
             {
-                let rt = self.n4n0.lock().unwrap();
+                let rt = self.n4n0.locked();
                 if !rt.params.is_empty() && !rt.params.contains(params::VISIBLE) {
                     return;
                 }
@@ -1702,7 +1804,7 @@ impl N4n0 {
         }
         // A hand on a dropped link card (the owner's own, or someone else's): its link is copied.
         if name == params::CARD_TOUCH_L || name == params::CARD_TOUCH_R {
-            if self.avatar_has(name) && self.n4n0.lock().unwrap().screen.card_touch(name == params::CARD_TOUCH_R, value.truthy(), Instant::now()) {
+            if self.avatar_has(name) && self.n4n0.locked().screen.card_touch(name == params::CARD_TOUCH_R, value.truthy(), Instant::now()) {
                 self.queue(|n| n.card_grab());
             }
             return;
@@ -1744,7 +1846,7 @@ impl N4n0 {
                 self.queue(move |n| n.menu_toggled(on));
             }
             "AFK" => {
-                let mut rt = self.n4n0.lock().unwrap();
+                let mut rt = self.n4n0.locked();
                 rt.afk = value.truthy();
                 rt.wake();
             }
@@ -1798,7 +1900,7 @@ impl N4n0 {
                 }
             }
             "MuteSelf" => {
-                let mut rt = self.n4n0.lock().unwrap();
+                let mut rt = self.n4n0.locked();
                 rt.mute_self = value.truthy();
                 if rt.unmute_when_muted.is_some() {
                     // The N4N0 thread toggles it back (this thread never sends).
@@ -1821,7 +1923,7 @@ impl N4n0 {
                 });
                 if moved {
                     // From the first change on: one that keeps changing (a radial moving) is put back all the same.
-                    let mut rt = self.n4n0.lock().unwrap();
+                    let mut rt = self.n4n0.locked();
                     rt.pins_due.get_or_insert_with(|| Instant::now() + PIN_DEBOUNCE);
                     rt.wake();
                 }
@@ -1834,14 +1936,14 @@ impl N4n0 {
     pub fn on_avatar(self: &Shared, id: String) {
         let carried = self.with_settings(|s| s.n4n0.carry_parameters.clone());
         let carry: HashMap<String, OscValue> = {
-            let left = self.n4n0.lock().unwrap().params.clone();
+            let left = self.n4n0.locked().params.clone();
             let kept: Vec<&String> = carried.iter().filter(|p| left.contains(*p)).collect();
             let latest = self.osc.latest(&mut kept.iter().map(|p| parameter(p)));
             kept.into_iter().filter_map(|p| latest.get(&parameter(p)).cloned().map(|v| (p.clone(), v))).collect()
         };
         let mut dropped = false;
         {
-            let mut rt = self.n4n0.lock().unwrap();
+            let mut rt = self.n4n0.locked();
             if rt.avatar_id.as_deref() != Some(id.as_str()) {
                 // Another avatar's name is read once it settled.
                 rt.avatar_name = None;
@@ -1868,9 +1970,10 @@ impl N4n0 {
             // goes (a mute press's release, a picture's camera put back).
             rt.outbox.retain(|(_, (address, _))| !address.starts_with(PARAMETERS_PREFIX) && address != orbiters_n4n0_core::states::EYE_HEIGHT);
         }
-        if dropped {
-            self.publish();
-        }
+        // Said at once, what waited dropped or not: until it is looked at, nothing says whether this avatar has N4N0 (the
+        // last one's prop never stands for it, batch 1129 D).
+        let _ = dropped;
+        self.publish();
         // The new avatar says how it moves again: until then the walk boost follows the stick alone.
         self.host.motion(None);
         let n = self.clone();
@@ -1887,7 +1990,7 @@ impl N4n0 {
     pub(crate) fn refresh_avatar(self: &Shared, id: Option<String>, carry: HashMap<String, OscValue>, attempt: u32) {
         // Show N4N0 heard so far: one heard while this look is read is newer than what it reads.
         let (bot_heard, version_heard) = {
-            let rt = self.n4n0.lock().unwrap();
+            let rt = self.n4n0.locked();
             (rt.bot_heard, rt.version_heard)
         };
         let values = self.osc.vrchat_values();
@@ -1968,7 +2071,7 @@ impl N4n0 {
             out.extend(pin_messages(&pins, &names));
         }
         {
-            let mut rt = self.n4n0.lock().unwrap();
+            let mut rt = self.n4n0.locked();
             // A newer avatar change came meanwhile: its own look follows.
             if rt.avatar_id.as_ref().is_some_and(|current| *current != id) {
                 return;
@@ -2002,6 +2105,7 @@ impl N4n0 {
                 }
             }
             if known || manifest.is_some() {
+                rt.avatar_read = true;
                 // The projected screen: its local pointer is listed, or the manifest says so. Whether it shows the menu
                 // is VRChat's mode and N4N0/Screen/Replace.
                 rt.screen_present = rt.params.contains(orbiters_n4n0_core::menu::screen::local::POINTER) || manifest_screen;
@@ -2045,7 +2149,7 @@ impl N4n0 {
             std::thread::spawn(move || {
                 std::thread::sleep(TREE_RETRY * 2u32.pow(attempt));
                 // Unless another avatar came meanwhile, which is looked at on its own.
-                if n.n4n0.lock().unwrap().avatar_id.as_deref() == Some(id.as_str()) {
+                if n.n4n0.locked().avatar_id.as_deref() == Some(id.as_str()) {
                     n.refresh_avatar(Some(id), carry, attempt + 1);
                 }
             });
@@ -2059,7 +2163,7 @@ impl N4n0 {
         if !on {
             self.assistant_quiet();
         }
-        self.n4n0.lock().unwrap().screen.menu.assistant = Some(on);
+        self.n4n0.locked().screen.menu.assistant = Some(on);
         // The microphone is let go (or taken again) now, not at the next second's look.
         self.voice_follow();
         self.publish();
@@ -2069,7 +2173,7 @@ impl N4n0 {
     pub(crate) fn assistant_quiet(self: &Shared) {
         let _lifecycle = self.voice_lifecycle.lock();
         self.voice_cancel();
-        let mut rt = self.n4n0.lock().unwrap();
+        let mut rt = self.n4n0.locked();
         rt.listening = None;
         rt.voice.automatic = false;
         rt.voice.finalizing = false;
@@ -2104,7 +2208,7 @@ impl N4n0 {
     /// `press`: which press letting go ends (the window's or the overlay's); another one's release ends nothing.
     pub(crate) fn talk(self: &Shared, down: bool, source: Source, stamp: Option<Stamp>, press: Option<u64>) {
         let _lifecycle = self.voice_lifecycle.lock();
-        if !down && source != Source::Menu && !self.n4n0.lock().unwrap().held(source, press) {
+        if !down && source != Source::Menu && !self.n4n0.locked().held(source, press) {
             return;
         }
         let mut admitted = None;
@@ -2113,7 +2217,7 @@ impl N4n0 {
                 admitted = self.still(stamp.unwrap_or_else(|| self.own_stamp(Surface::Avatar)));
             } else {
                 // A repeat of the press held now is the same press.
-                if self.n4n0.lock().unwrap().listening.is_some_and(|(s, _)| s == source) {
+                if self.n4n0.locked().listening.is_some_and(|(s, _)| s == source) {
                     return;
                 }
                 admitted = self.let_in(stamp);
@@ -2135,7 +2239,7 @@ impl N4n0 {
             return;
         }
         // N4N0 listens to nothing new while it answers (as `voice_listen` says): then it mutes nothing either.
-        let busy = self.n4n0.lock().unwrap().busy_for(source);
+        let busy = self.n4n0.locked().busy_for(source);
         if down && busy {
             self.publish();
             return;
@@ -2144,7 +2248,7 @@ impl N4n0 {
             if !self.can_listen() {
                 return;
             }
-            let mut rt = self.n4n0.lock().unwrap();
+            let mut rt = self.n4n0.locked();
             if rt.listening.is_some_and(|(s, _)| s == source) {
                 // Pressed again while held (a repeated message): still the same sentence.
                 return;
@@ -2163,7 +2267,7 @@ impl N4n0 {
             drop(rt);
             self.voice_listen(source, pressed);
         } else {
-            let mut rt = self.n4n0.lock().unwrap();
+            let mut rt = self.n4n0.locked();
             let held = rt.listening.is_some_and(|(s, _)| s == source);
             if held {
                 rt.listening = None;
@@ -2192,7 +2296,7 @@ impl N4n0 {
         if overlay { self.ask_page(false); }
         let source = if overlay { Source::Overlay } else { Source::Window };
         let held = {
-            let mut rt = self.n4n0.lock().unwrap();
+            let mut rt = self.n4n0.locked();
             let held = rt.listening.is_some_and(|(s, _)| s == source);
             if held {
                 rt.listening = None;
@@ -2228,7 +2332,7 @@ impl N4n0 {
             self.menu_open(true);
             return;
         }
-        if !settings.enabled || !settings.assistant || self.n4n0.lock().unwrap().listening.is_some() || !self.can_listen() {
+        if !settings.enabled || !settings.assistant || self.n4n0.locked().listening.is_some() || !self.can_listen() {
             return;
         }
         self.voice_listen(Source::Touch, None);
@@ -2237,7 +2341,7 @@ impl N4n0 {
 
     /// Whether N4N0 can listen: the speech models are installed. When not, the panel says how to get them (once).
     fn can_listen(self: &Shared) -> bool {
-        let mut rt = self.n4n0.lock().unwrap();
+        let mut rt = self.n4n0.locked();
         if rt.voice.installed {
             return true;
         }
@@ -2261,10 +2365,10 @@ impl N4n0 {
     /// is the call's: verify-n4n0 9).
     fn on_a_call(&self, began: Option<Instant>) -> bool {
         if self.host.calls().call.is_some() {
-            self.n4n0.lock().unwrap().call_seen_at = Some(Instant::now());
+            self.n4n0.locked().call_seen_at = Some(Instant::now());
             return true;
         }
-        let seen = self.n4n0.lock().unwrap().call_seen_at;
+        let seen = self.n4n0.locked().call_seen_at;
         seen.is_some_and(|t| began.is_none_or(|b| t >= b))
     }
 
@@ -2277,14 +2381,14 @@ impl N4n0 {
         }
         let text = text.trim().to_string();
         if let Some(stamp) = stamp {
-            self.n4n0.lock().unwrap().listening = None;
+            self.n4n0.locked().listening = None;
             self.publish();
             self.heard_words(text, stamp);
             return;
         }
         // What was said before another member signed in is not theirs.
         let stamp = {
-            let rt = self.n4n0.lock().unwrap();
+            let rt = self.n4n0.locked();
             let before = |at: Option<Instant>| began.is_some_and(|b| at.is_some_and(|t| t > b));
             if before(rt.epoch_changed_at) {
                 return;
@@ -2333,7 +2437,7 @@ impl N4n0 {
     /// heard again).
     fn wake_offer(self: &Shared) {
         {
-            let mut rt = self.n4n0.lock().unwrap();
+            let mut rt = self.n4n0.locked();
             rt.wake_offers += 1;
             let unix_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
             rt.wake_offer_until = Some(Instant::now() + WAKE_OFFER_FOR);
@@ -2349,7 +2453,7 @@ impl N4n0 {
     /// "Talk with N4N0?" pressed (`accept`: N4N0 listens, as for the word alone outside a call) or put away.
     fn wake_offer_answer(self: &Shared, accept: bool, id: Option<u64>) {
         let up = {
-            let mut rt = self.n4n0.lock().unwrap();
+            let mut rt = self.n4n0.locked();
             // The answer to the offer shown, not to a newer one (a late press of an older card).
             if id.is_some() && rt.voice.wake_offer.map(|o| o.id) != id {
                 return;
@@ -2365,7 +2469,7 @@ impl N4n0 {
         if self.with_settings(|s| s.n4n0.menu.wake_word) {
             self.menu_open(false);
         }
-        if self.n4n0.lock().unwrap().listening.is_none() {
+        if self.n4n0.locked().listening.is_none() {
             self.voice_listen(Source::WakeWord, None);
         }
         self.publish();
@@ -2380,7 +2484,7 @@ impl N4n0 {
     /// Sends one avatar parameter to VRChat from the N4N0 thread (never from the OSC receiving thread): the walk boost's
     /// strength the app's slider set, for the avatar's radial.
     pub fn send_parameter(&self, name: &str, value: OscType) {
-        self.n4n0.lock().unwrap().send_now([(parameter(name), value)]);
+        self.n4n0.locked().send_now([(parameter(name), value)]);
     }
 
     /// Another Orbiters member (or nobody) is signed in, its epoch `epoch`: nothing of the conversation, its lines, what
@@ -2396,7 +2500,7 @@ impl N4n0 {
     pub(crate) fn forget_said(&self, epoch: u64) {
         self.voice_forget();
         {
-            let mut rt = self.n4n0.lock().unwrap();
+            let mut rt = self.n4n0.locked();
             rt.account_epoch = epoch;
             rt.epoch_changed_at = Some(Instant::now());
             rt.start_over();
@@ -2441,13 +2545,13 @@ impl N4n0 {
             Command::AskTalk { down, stamp, press } => self.ask_talk(down, stamp, press),
             Command::WakeOffer { accept, id } => self.wake_offer_answer(accept, id),
             Command::AskPlayback { active } => {
-                self.n4n0.lock().unwrap().voice.output_playing = active;
+                self.n4n0.locked().voice.output_playing = active;
                 self.ask_follow();
                 self.publish();
             }
             Command::Say { text } => {
                 let shown = {
-                    let mut rt = self.n4n0.lock().unwrap();
+                    let mut rt = self.n4n0.locked();
                     rt.show(&text);
                     rt.sender.is_some()
                 };
@@ -2458,7 +2562,7 @@ impl N4n0 {
             Command::HidePanel => self.hide_panel(),
             Command::NewConversation { conversation, stamp } => {
                 if let Some((fence, _)) = self.let_in(stamp) {
-                    let mut rt = fence.n4n0.lock().unwrap();
+                    let mut rt = fence.n4n0.locked();
                     // The one its surface showed: a late press never clears one begun since.
                     if conversation == Some(rt.generation) {
                         rt.start_over();
@@ -2472,7 +2576,7 @@ impl N4n0 {
                 // Nothing to say when it is late: the surface shows what it shows.
                 if let Some(Stamp { question: Some(question), surface, epoch, .. }) = stamp {
                     if let Some(fence) = self.fence(&crate::fence::Ticket::input(epoch)) {
-                        fence.n4n0.lock().unwrap().present(question, surface);
+                        fence.n4n0.locked().present(question, surface);
                     }
                 }
                 return;
@@ -2515,7 +2619,7 @@ impl N4n0 {
                         self.notify(NoticeKind::Error, e.to_string());
                     } else {
                         // Its approval is the website's now: it stays listed, and N4N0 may listen again.
-                        let mut rt = self.n4n0.lock().unwrap();
+                        let mut rt = self.n4n0.locked();
                         let ids: Vec<String> = rt.confirmations.iter().filter(|c| c.approve_url == url).map(|c| c.id.clone()).collect();
                         rt.handed_off.extend(ids);
                     }
@@ -2529,7 +2633,7 @@ impl N4n0 {
             Command::InstallVoice => self.voice_install(),
             Command::CancelVoiceInstall => self.voice_cancel_install(),
             Command::TestFace { face } => {
-                let mut rt = self.n4n0.lock().unwrap();
+                let mut rt = self.n4n0.locked();
                 rt.test_cycle = None;
                 rt.test_face = face;
             }
@@ -2558,14 +2662,14 @@ impl N4n0 {
             Command::Photo3D => self.photo_3d_now(),
             Command::Photo3DOf { mode } => self.photo_3d_of(mode),
             Command::TestCycle => {
-                let mut rt = self.n4n0.lock().unwrap();
+                let mut rt = self.n4n0.locked();
                 rt.test_cycle = Some(Instant::now());
                 rt.test_face = Some(N4n0Face::ALL[0]);
             }
-            Command::TestAfk { on } => self.n4n0.lock().unwrap().test_afk = on,
+            Command::TestAfk { on } => self.n4n0.locked().test_afk = on,
             Command::TestTouch => self.touch(),
             Command::MenuState { open, dictation, keyboard } => {
-                self.n4n0.lock().unwrap().screen.overlay_keyboard = open && keyboard;
+                self.n4n0.locked().screen.overlay_keyboard = open && keyboard;
                 self.menu_overlay_state(open, dictation)
             }
             Command::Tracking { on, ms } => self.update_settings(|s| {
@@ -2579,7 +2683,7 @@ impl N4n0 {
             }
             Command::InviteMe { location, stamp } => {
                 if let Some((fence, _)) = self.let_in(stamp) {
-                    fence.invite_send(location, false);
+                    fence.invite_send(location, false, false);
                 }
             }
             Command::Qr { on, holder } => self.qr_scan(on, holder),
@@ -2610,7 +2714,7 @@ impl N4n0 {
                 }
             }
             Command::TestPictures { on } => {
-                let mut rt = self.n4n0.lock().unwrap();
+                let mut rt = self.n4n0.locked();
                 rt.screen.pictures_diagnostics = on;
                 rt.wake();
             }
@@ -2619,7 +2723,7 @@ impl N4n0 {
                 let steamvr = self.host.scene().steamvr;
                 // Checked, changed and written in one turn of N4N0's lock: only for the avatar it was asked for, worn now, whose Show N4N0
                 // is known (not one loading, nor one without it); an avatar change can come in no gap between them (verify2-r15 S5).
-                let mut rt = self.n4n0.lock().unwrap();
+                let mut rt = self.n4n0.locked();
                 let worn = rt.avatar_id.is_some() && (avatar.is_none() || rt.avatar_id == avatar);
                 if worn && rt.bot.is_some() && (rt.params.is_empty() || rt.params.contains(params::VISIBLE)) {
                     self.set_bot_in(&mut rt, on, steamvr, &settings);
@@ -2638,13 +2742,13 @@ impl N4n0 {
             Command::TakeBack => self.card_take_back(),
             Command::Input { pads } => {
                 // Up to 30 a second: the N4N0 thread sends them at once, nothing is published.
-                let mut rt = self.n4n0.lock().unwrap();
+                let mut rt = self.n4n0.locked();
                 rt.input.heard(pads, Instant::now());
                 rt.wake();
                 return;
             }
             Command::Trigger { right, down } => {
-                let mut rt = self.n4n0.lock().unwrap();
+                let mut rt = self.n4n0.locked();
                 rt.screen.trigger(right, down);
                 if rt.screen.menu.open {
                     rt.wake();
@@ -2657,7 +2761,7 @@ impl N4n0 {
 
     /// Takes the panel down (an interface's Hide, the call menu closing).
     pub fn hide_panel(&self) {
-        let mut rt = self.n4n0.lock().unwrap();
+        let mut rt = self.n4n0.locked();
         rt.afk_showing = false;
         rt.panel_taken = true;
         rt.panel_question = None;
@@ -2699,7 +2803,7 @@ impl N4n0 {
     /// N4N0's projected screen and its Menu toggle turned off, whatever the avatar is known to have: VRChat leaves out
     /// parameters an avatar lacks.
     fn close_on_quit(&self) {
-        self.n4n0.lock().unwrap().screen.quit();
+        self.n4n0.locked().screen.quit();
         // The card goes back too: nobody could take its link from the app any more.
         let off = [
             (parameter(contract::card::OUT), OscType::Bool(false)),
@@ -2715,7 +2819,7 @@ impl N4n0 {
 
     /// Ends the N4N0 thread, and a turn under way.
     fn stop(&self) {
-        let mut rt = self.n4n0.lock().unwrap();
+        let mut rt = self.n4n0.locked();
         rt.stop = true;
         if let Some(turn) = rt.turn.take() {
             turn.cancel.store(true, Ordering::Relaxed);
@@ -2739,12 +2843,12 @@ impl N4n0 {
         let running = self.host.scene().vrchat;
         let world = self.host.world();
         let latest = if needs.avatar {
-            let addresses = self.n4n0.lock().unwrap().controls.addresses();
+            let addresses = self.n4n0.locked().controls.addresses();
             self.osc_latest(addresses)
         } else {
             HashMap::new()
         };
-        let rt = self.n4n0.lock().unwrap();
+        let rt = self.n4n0.locked();
         let last_video = world.last_video.as_ref().filter(|_| needs.video).map(|v| {
             let title = rt.videos.videos.iter().find(|s| videos::canonical(&s.url) == videos::canonical(&v.url)).and_then(|s| s.title.clone());
             (v.url.clone(), title)
@@ -2767,7 +2871,7 @@ impl N4n0 {
     /// `name` names one control of the avatar worn, exactly, and the owner's `text` leaves no doubt that it is the one; else why
     /// not, for the assistant to ask them.
     fn settled(&self, name: &str, text: &str) -> Result<(), String> {
-        let rt = self.n4n0.lock().unwrap();
+        let rt = self.n4n0.locked();
         let found = rt.controls.exactly(name)?;
         let offered: Vec<&orbiters_n4n0_core::controls::Control> = rt.controls.offered().collect();
         let doubt = intents::route::settled(text, &found.path, offered.iter().map(|c| c.path.as_slice()));
@@ -2780,7 +2884,7 @@ impl N4n0 {
     /// The control an action names, as the policy looks at it (its path, its nsfw tag), when the avatar has it; and what
     /// it is reviewed on (the avatar, that control), read together.
     fn named_control(&self, action: &Action) -> (Bound, Option<policy::Control>) {
-        let rt = self.n4n0.lock().unwrap();
+        let rt = self.n4n0.locked();
         let name = match action {
             Action::SetControl { control, .. } | Action::Hold { control, .. } => Some(control),
             Action::SetParameter { name, .. } => Some(name),
@@ -2819,7 +2923,7 @@ impl N4n0 {
         let now = Instant::now();
         let open = if before == Some(1) { Duration::ZERO } else { Duration::from_millis(800) };
         let shot = now + open + Duration::from_secs(delay_seconds as u64);
-        let mut rt = self.n4n0.lock().unwrap();
+        let mut rt = self.n4n0.locked();
         if before != Some(1) {
             rt.send_at(now, [("/usercamera/Mode".to_string(), OscType::Int(1))]);
         }
@@ -2849,14 +2953,14 @@ impl N4n0 {
     /// N4N0's state, for a change to the saved videos: refused while the list on disk could not be read (a save would
     /// replace it), which is tried again first.
     fn videos_writable(&self) -> Result<crate::held::Guard<'_>, String> {
-        if self.n4n0.lock().unwrap().videos_unreadable.is_none() {
-            return Ok(self.n4n0.lock().unwrap());
+        if self.n4n0.locked().videos_unreadable.is_none() {
+            return Ok(self.n4n0.locked());
         }
         let (list, loaded) = Videos::read(&self.files.videos);
         if let videos::Loaded::Unreadable(e) = loaded {
             return Err(tr!("N4N0's saved videos could not be read ({error}): nothing is saved, so the list stays whole.", error = e));
         }
-        let mut rt = self.n4n0.lock().unwrap();
+        let mut rt = self.n4n0.locked();
         rt.videos = list;
         rt.videos_unreadable = None;
         Ok(rt)
@@ -2865,7 +2969,7 @@ impl N4n0 {
     /// CPU and memory of the app's processes and VRChat's (the N4N0 page's footprint), as the app measured them.
     pub fn set_resources(&self, usage: Vec<ProcessUsage>) {
         let changed = {
-            let mut rt = self.n4n0.lock().unwrap();
+            let mut rt = self.n4n0.locked();
             rt.resources.set(usage)
         };
         if changed {
@@ -2905,7 +3009,7 @@ fn turn(actor: Actor, api: Api, token: String, start: TurnStart) {
     {
         use orbiters_n4n0_core::intents::route;
         let Some(fence) = actor.fence() else { return };
-        let rt = fence.n4n0.lock().unwrap();
+        let rt = fence.n4n0.locked();
         let labels: Vec<String> = rt.controls.controls.iter().map(|c| c.label().to_string()).collect();
         tools_run.own_groups = route::route(&text, &labels);
         // What of other people's text this request needs: the rest is left out of it, and a request only to act has none.
@@ -2913,6 +3017,13 @@ fn turn(actor: Actor, api: Api, token: String, start: TurnStart) {
         needs.earlier |= again;
         tools_run.groups = tools_run.own_groups.clone();
         tools_run.groups.extend(rt.assistant.last_groups.iter().copied());
+        // For the owner alone from the start (A01): the conversation already named something of theirs, or the request is
+        // about their friends, instances, calls or pictures. Nothing of it is streamed onto the avatar then.
+        use route::ToolGroup as G;
+        let about_private = [G::Friends, G::Instances, G::Calls, G::Pictures].into_iter().any(|g| tools_run.own_groups.contains(&g));
+        if rt.assistant.private_said || about_private {
+            tools_run.audience = Audience::Owner;
+        }
     }
     tools_run.text = text.clone();
     // What was said where others' text was read goes only with what points back at it.
@@ -2934,7 +3045,7 @@ fn turn(actor: Actor, api: Api, token: String, start: TurnStart) {
         // What is sent from an account is offered only with its switch.
         let actions = fence.assistant_facts().actions;
         let (bare, display) = {
-            let rt = fence.n4n0.lock().unwrap();
+            let rt = fence.n4n0.locked();
             (!rt.manifest && !rt.controls.is_empty(), rt.sender.is_some())
         };
         let tools = tools::specs_for(bare, &tools_run.groups, actions);
@@ -2944,8 +3055,10 @@ fn turn(actor: Actor, api: Api, token: String, start: TurnStart) {
         // What it is told was written by others: it changes nothing without a yes from here on.
         tools_run.taint |= told.taint;
         heard = told.notes;
+        // The last look before it leaves: no path of this computer in what the app wrote into it (the tools' results, their
+        // errors, the moment's summary), whatever wrote it (`local_paths`).
         let context = assistant::Context {
-            summary: told.text,
+            summary: orbiters_n4n0_core::local_paths::without_local_paths(&told.text).into_owned(),
             locale: fence.device.locale.locale(),
             time: local_time_iso(),
             display: display.then_some(Display { columns: contract::COLUMNS as u32, rows: contract::ROWS as u32 }),
@@ -2954,7 +3067,7 @@ fn turn(actor: Actor, api: Api, token: String, start: TurnStart) {
         // (verify4-r21 P10). Not while Orbiters takes its time, nor while the answer is read.
         let mut admitted = Some(fence);
         let request =
-            Request { client: "desktop", messages: &conversation, input: input.take(), tool_results: std::mem::take(&mut results), tools: &tools, context };
+            Request { client: "desktop", messages: &conversation, input: input.take(), tool_results: without_local_paths(std::mem::take(&mut results)), tools: &tools, context };
         let mut answer = String::new();
         let mut streamed_at = None::<Instant>;
         #[cfg(test)]
@@ -2962,7 +3075,12 @@ fn turn(actor: Actor, api: Api, token: String, start: TurnStart) {
             before();
         }
         let read_there = std::cell::Cell::new(false);
-        let done = assistant::send(&api, &token, &request, &cancel, || drop(admitted.take()), |e| {
+        // Orbiters' own tools read the member's things on the server (drafts, servers, events): for the owner alone too.
+        let private_now = std::cell::Cell::new(tools_run.audience == Audience::Owner);
+        let done = assistant::send(&api, &token, &request, &cancel, || {
+            drop(admitted.take());
+            crate::timing::mark(crate::timing::Stage::Sent);
+        }, |e| {
             // Nothing that arrives is shown or kept once the turn is over or its member signed out.
             let Some(fence) = actor.fence() else {
                 cancel.store(true, Ordering::Relaxed);
@@ -2970,12 +3088,14 @@ fn turn(actor: Actor, api: Api, token: String, start: TurnStart) {
             };
             match e {
                 Event::Text(t) => {
+                    crate::timing::mark(crate::timing::Stage::FirstText);
                     answer.push_str(&t);
-                    fence.stream_answer(&answer, &mut streamed_at);
+                    fence.stream_answer(&answer, &mut streamed_at, if private_now.get() { Audience::Owner } else { Audience::Anyone });
                 }
                 Event::Tool { name, phase } => {
-                    // Orbiters' own tool read something for it: others' text.
+                    // Orbiters' own tool read something for it: others' text, and the member's own.
                     read_there.set(true);
+                    private_now.set(true);
                     if phase == "running" {
                         fence.add_line(N4n0Who::Note, format!("N4N0: {}…", tool_words(&name)));
                     }
@@ -2984,12 +3104,18 @@ fn turn(actor: Actor, api: Api, token: String, start: TurnStart) {
             }
         });
         tools_run.taint |= Taint::others(read_there.get());
+        if private_now.get() {
+            tools_run.audience = Audience::Owner;
+        }
         match done {
             Err(e) => break Err(e),
             Ok(done) => {
                 let Some(fence) = actor.fence() else { return };
+                if done.tool_calls.is_empty() {
+                    crate::timing::mark(crate::timing::Stage::Answered);
+                }
                 if done.quota.is_some() {
-                    fence.n4n0.lock().unwrap().quota = done.quota;
+                    fence.n4n0.locked().quota = done.quota;
                 }
                 drop(fence);
                 // `send` returns no answer without its conversation.
@@ -3015,16 +3141,21 @@ fn turn(actor: Actor, api: Api, token: String, start: TurnStart) {
     };
     // New conversation stopped it, or its member signed out: nothing of it comes back.
     let Some(fence) = actor.fence() else { return };
-    let mut rt = fence.n4n0.lock().unwrap();
+    let mut rt = fence.n4n0.locked();
     // Nor when it was stopped between the fence and the lock.
     let Some(ended) = rt.turn.take_if(|t| t.id == id) else { return };
     let auto_used = ended.auto_used;
     rt.end_stream();
     let mut asked = None;
     let mut automatic_at = None;
+    let timed = if outcome.is_ok() { crate::timing::Outcome::Answered } else { crate::timing::Outcome::Failed };
     match outcome {
         Ok(()) => {
             rt.assistant.last_groups = std::mem::take(&mut tools_run.own_groups);
+            // What Orbiters' own tools (run on the server: an event's world search) gave the model with ids, in what this
+            // turn added to the conversation.
+            let added = if conversation.len() >= sent.len() { &conversation[sent.len()..] } else { &conversation[..] };
+            tools_run.found.extend(crate::cited::of_server_results(added));
             let (all, mut others) = crate::conversation::merged(full, marks, &sent, some, conversation, tools_run.taint);
             rt.conversation = assistant::trim(all, MAX_CONVERSATION);
             rt.conversation_others = others.split_off(others.len() - rt.conversation.len());
@@ -3044,9 +3175,25 @@ fn turn(actor: Actor, api: Api, token: String, start: TurnStart) {
                 rt.note("The owner's avatar changed before they answered: Orbiters - N4N0 did not", &what, ", nor ", others); // i18n: not shown
             }
             let (question, on_panel) = questions(&tools_run.waiting);
-            if !shown.is_empty() {
-                rt.line(N4n0Who::N4n0, shown.clone());
+            // What the answer cites of the owner's own (a friend, a capture, an avatar, an instance they were in) is for them
+            // alone, whichever tool gave it (A01).
+            if tools_run.found.iter().chain(rt.assistant.cited.iter()).any(|c| c.private() && crate::cited::said_in(&shown, c)) {
+                tools_run.audience = Audience::Owner;
             }
+            let audience = tools_run.audience;
+            if audience == Audience::Owner {
+                // What follows in this conversation may name it again.
+                rt.assistant.private_said = true;
+            }
+            if !shown.is_empty() {
+                // What it names that the app's tools gave with an id goes with it, as cards in the window.
+                let refs = crate::cited::cite(&shown, &tools_run.found, &rt.assistant.cited);
+                rt.answer_line(shown.clone(), refs);
+                crate::timing::mark(crate::timing::Stage::Shown);
+            }
+            rt.assistant.cited.extend(std::mem::take(&mut tools_run.found));
+            let excess = rt.assistant.cited.len().saturating_sub(CITED_KEPT);
+            rt.assistant.cited.drain(..excess);
             if !tools_run.waiting.is_empty() {
                 // The app's own question, last: what a yes does is what it says, whatever the answer said.
                 let n = rt.new_question();
@@ -3057,9 +3204,9 @@ fn turn(actor: Actor, api: Api, token: String, start: TurnStart) {
                 asked = Some(n);
             }
             let panel = [shown.as_str(), on_panel.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n");
-            rt.stream_panel_end(&panel);
-            // Its question ends what the panel shows.
-            rt.panel_question = asked.filter(|_| rt.sender.is_some() && orbiters_n4n0_core::text::shown_as_is(&on_panel));
+            rt.stream_panel_end(&panel, audience);
+            // Its question ends what the panel shows (not when the panel had the neutral line instead).
+            rt.panel_question = asked.filter(|_| audience == Audience::Anyone && rt.sender.is_some() && orbiters_n4n0_core::text::shown_as_is(&on_panel));
         }
         Err(e) => {
             // Nothing of the turn stays in the conversation (calls without results would refuse every next turn),
@@ -3109,6 +3256,7 @@ fn turn(actor: Actor, api: Api, token: String, start: TurnStart) {
         }
     }
     drop(rt);
+    crate::timing::finish(timed);
     fence.publish();
     fence.keep_conversation();
     if let Some(at) = automatic_at {
@@ -3121,7 +3269,7 @@ fn turn(actor: Actor, api: Api, token: String, start: TurnStart) {
         });
         if started.is_err() {
             // Nothing will send it by itself: Retry is the person's.
-            if let Some(failure) = fence.n4n0.lock().unwrap().assistant.view.failure.as_mut().filter(|f| f.id == id) {
+            if let Some(failure) = fence.n4n0.locked().assistant.view.failure.as_mut().filter(|f| f.id == id) {
                 failure.automatic = false;
             }
             fence.publish();
@@ -3138,8 +3286,9 @@ impl Fence<'_> {
         if text.is_empty() {
             return;
         }
+        crate::timing::mark(crate::timing::Stage::Asked);
         // Something else is said: the failed message is no longer waiting to be sent again.
-        self.n4n0.lock().unwrap().assistant.clear_failure();
+        self.n4n0.locked().assistant.clear_failure();
         if shown.is_some_and(|shown| self.answer_with(policy::reply(&text), shown)) {
             return;
         }
@@ -3150,6 +3299,12 @@ impl Fence<'_> {
         // The common short commands, from the person's own sentence alone: at once, with no network (REQUEST20 6).
         if let Some(actions) = intents::quick::understand(&text) {
             self.quick(&text, actions);
+            crate::timing::finish(crate::timing::Outcome::Quick);
+            return;
+        }
+        // Who is online, where am I: answered from what the app knows, at once (batch 1201 A).
+        if let Some(question) = intents::quick::question(&text) {
+            self.answer_locally(&text, question);
             return;
         }
         self.start_turn(text, via, None);
@@ -3159,7 +3314,7 @@ impl Fence<'_> {
     /// You line is already shown) once, by a Retry press or by itself.
     fn start_turn(&self, text: String, via: &'static str, retry: Option<u64>) {
         let Some((api, token)) = self.account() else {
-            let mut rt = self.n4n0.lock().unwrap();
+            let mut rt = self.n4n0.locked();
             rt.line(N4n0Who::Error, tr("Sign in to Orbiters to talk to N4N0."));
             rt.show(tr_latin("Sign in to Orbiters - N4N0 to talk to me."));
             drop(rt);
@@ -3167,7 +3322,7 @@ impl Fence<'_> {
             return;
         };
         let (actor, start) = {
-            let mut rt = self.n4n0.lock().unwrap();
+            let mut rt = self.n4n0.locked();
             // Retry is one send: a retry of a message that is not waiting any more does nothing (a second press, a press
             // on an old button, the automatic retry after a manual one).
             if let Some(of) = retry {
@@ -3205,7 +3360,7 @@ impl Fence<'_> {
     /// The turn's thread could not be started (no resources): the turn is over, its message can be sent again.
     fn turn_not_started(&self, id: u64, text: String, via: &'static str, e: &std::io::Error) {
         {
-            let mut rt = self.n4n0.lock().unwrap();
+            let mut rt = self.n4n0.locked();
             if rt.turn.take_if(|t| t.id == id).is_none() {
                 return;
             }
@@ -3222,10 +3377,10 @@ impl Fence<'_> {
     pub(crate) fn retry_turn(&self, id: u64, automatic: bool) {
         let _lifecycle = self.voice_lifecycle.lock();
         let _lifecycle = self.voice_lifecycle.lock();
-        if !self.with_settings(|s| s.n4n0.enabled && s.n4n0.assistant) || self.n4n0.lock().unwrap().stop {
+        if !self.with_settings(|s| s.n4n0.enabled && s.n4n0.assistant) || self.n4n0.locked().stop {
             return;
         }
-        let Some(retry) = self.n4n0.lock().unwrap().assistant.retry.clone().filter(|r| r.id == id && Instant::now() >= r.not_before) else { return };
+        let Some(retry) = self.n4n0.locked().assistant.retry.clone().filter(|r| r.id == id && Instant::now() >= r.not_before) else { return };
         if automatic && retry.auto_used {
             return;
         }
@@ -3252,7 +3407,7 @@ impl Fence<'_> {
         if resolved.is_empty() {
             return;
         }
-        let mut rt = self.n4n0.lock().unwrap();
+        let mut rt = self.n4n0.locked();
         let epoch = rt.avatar_epoch;
         let waiting: Vec<Pending> =
             resolved.into_iter().map(|(action, target)| Pending { what: policy::what(&action, None), action, bound: Bound { epoch, path: None }, control: None, target, taint: Taint::None }).collect();
@@ -3267,16 +3422,16 @@ impl Fence<'_> {
 
     /// What has arrived of the turn's answer goes to the conversation, every [`STREAM_EVERY`] at most: every window and
     /// sheet is sent the whole status each time.
-    fn stream_answer(&self, so_far: &str, streamed_at: &mut Option<Instant>) {
+    fn stream_answer(&self, so_far: &str, streamed_at: &mut Option<Instant>, audience: Audience) {
         let words = so_far.trim();
         if words.is_empty() || streamed_at.is_some_and(|t| t.elapsed() < STREAM_EVERY) {
             return;
         }
         {
-            let mut rt = self.n4n0.lock().unwrap();
+            let mut rt = self.n4n0.locked();
             rt.stream_line(words);
             // As it came: a space at its end says its last word is whole.
-            rt.stream_panel(so_far.trim_start());
+            rt.stream_panel(so_far.trim_start(), audience);
         }
         *streamed_at = Some(Instant::now());
         self.publish();
@@ -3285,7 +3440,7 @@ impl Fence<'_> {
     /// Orbiters prepared something that waits for the owner's approval on its website: listed, and said.
     fn website_approval(&self, c: assistant::Confirmation) {
         {
-            let mut rt = self.n4n0.lock().unwrap();
+            let mut rt = self.n4n0.locked();
             rt.line(N4n0Who::Note, tr!("Waiting for your approval on Orbiters: {what}", what = if c.title.is_empty() { &c.summary } else { &c.title }));
             rt.confirmations.retain(|x| x.id != c.id);
             rt.handed_off.remove(&c.id);
@@ -3304,7 +3459,7 @@ impl Fence<'_> {
     /// waited is dropped (the assistant hears so) and the sentence goes its way.
     pub(crate) fn answer_with(&self, reply: Option<bool>, shown: Option<u64>) -> bool {
         let pending = {
-            let mut rt = self.n4n0.lock().unwrap();
+            let mut rt = self.n4n0.locked();
             let waiting = rt.question();
             if reply.is_some() && shown != waiting {
                 if let Some(n) = waiting {
@@ -3343,7 +3498,7 @@ impl Fence<'_> {
                 }
                 let others = read_for(&pending);
                 let what: Vec<String> = pending.into_iter().map(|p| p.what).collect();
-                let mut rt = self.n4n0.lock().unwrap();
+                let mut rt = self.n4n0.locked();
                 rt.line(N4n0Who::Note, tr!("Not done: {what}", what = what.join("; ")));
                 let why = if reply.is_some() { "said no" } else { "asked something else" }; // i18n: not shown
                 rt.note(&format!("Since your last answer the owner {why}: Orbiters - N4N0 did not"), &what, ", nor ", others); // i18n: not shown
@@ -3381,7 +3536,7 @@ impl Fence<'_> {
                 Err(e) => failed.push(format!("{} ({e})", p.what)),
             }
         }
-        let mut rt = self.n4n0.lock().unwrap();
+        let mut rt = self.n4n0.locked();
         if !done.is_empty() {
             rt.line(N4n0Who::Note, tr!("Done: {what}", what = done.join("; ")));
             rt.note("Since your last answer the owner said yes, and Orbiters - N4N0 did:", &done, ", ", others); // i18n: not shown
@@ -3421,7 +3576,7 @@ impl Fence<'_> {
             return result(&json!({ "opened": keys, "note": "Their tools come with your next request: call them there." }).to_string(), false); // i18n: not shown
         }
         // Raw writes are for avatars without a menu (the tool is offered only there), before any question is asked.
-        if matches!(action, Action::SetParameter { .. }) && self.n4n0.lock().unwrap().manifest {
+        if matches!(action, Action::SetParameter { .. }) && self.n4n0.locked().manifest {
             return result("This avatar has menu labels: use set_avatar_control.", true); // i18n: not shown
         }
         let (bound, control) = self.named_control(&action);
@@ -3499,6 +3654,10 @@ impl Fence<'_> {
             content: assistant::utf16_prefix(content, assistant::RESULT_UNITS).to_string(),
             is_error,
         };
+        // Read or named one of the owner's private lists (A01): the answer is for them alone.
+        if intent.private_list() {
+            turn.audience = Audience::Owner;
+        }
         let mut facts = self.assistant_facts();
         self.see_clipboard(&intent, &mut facts);
         let gate = intents::gate(&intent, &facts, turn.taint.any());
@@ -3521,7 +3680,7 @@ impl Fence<'_> {
                     let open = Intent::OpenPage { page };
                     self.intent_log(&open, Outcome::Asked, None, Via::Model);
                     let what = open.what();
-                    let epoch = self.n4n0.lock().unwrap().avatar_epoch;
+                    let epoch = self.n4n0.locked().avatar_epoch;
                     turn.waiting.push(Pending { action: Action::App(open), what: what.clone(), bound: Bound { epoch, path: None }, control: None, target: Default::default(), taint: turn.taint });
                     let content = json!({ "not_done": "Not open to the owner's account yet.", "asked": what, "note": "The owner does it themselves, on its page: Orbiters - N4N0 asked whether to open it, and does only if they say yes. Say so in a few words, without asking again." }); // i18n: not shown
                     return result(&content.to_string(), true);
@@ -3544,7 +3703,7 @@ impl Fence<'_> {
                     }
                 };
                 self.intent_log(&intent, if offered { Outcome::Offered } else { Outcome::Asked }, None, Via::Model);
-                let epoch = self.n4n0.lock().unwrap().avatar_epoch;
+                let epoch = self.n4n0.locked().avatar_epoch;
                 turn.waiting.push(Pending { action, what: what.clone(), bound: Bound { epoch, path: None }, control: None, target, taint: turn.taint });
                 let note = if offered {
                     "Not done by voice, never: Orbiters - N4N0 offers the owner its page instead and opens it only if they say yes. Say so in a few words, without asking again." // i18n: not shown
@@ -3558,15 +3717,23 @@ impl Fence<'_> {
                 let (what, changes) = (intent.what(), intent.spec().changes);
                 // The gate said so above; the fence says it again, for every tool alike.
                 let Some(permit) = self.permit(&action, turn.taint.any()) else { return result("Not without the owner's yes.", true) }; // i18n: not shown
+                let listing = (crate::cited::kind_of(&intent).is_some() || matches!(intent, Intent::WhereAmI)).then(|| intent.clone());
                 let outcome = self.intent_run(&permit, intent, Via::Model);
                 // An error's words may name what others wrote (the names a list has).
                 turn.taint |= Taint::others(reads || outcome.is_err());
                 match outcome {
-                    Ok(content) => {
+                    Ok(mut content) => {
                         if changes {
                             turn.done.push(what);
                         }
-                        result(&content.to_string(), false)
+                        // Things of this computer it lists go to the model as opaque references, never as their paths.
+                        self.n4n0.locked().assistant.local_refs.give(&mut content);
+                        // What it listed with ids, as the model reads it: what the answer may name.
+                        if let Some(listing) = &listing {
+                            turn.found.extend(crate::cited::of_result(listing, &content));
+                        }
+                        // What is for the window alone (a picture's address) does not go to the model.
+                        result(&crate::cited::for_model(&content).to_string(), false)
                     }
                     Err(e) => result(&e, true),
                 }
@@ -3594,7 +3761,7 @@ impl Fence<'_> {
                     (Some(false), None) => Setting::Off,
                     (None, None) => Setting::Press,
                 };
-                let mut rt = self.n4n0.lock().unwrap();
+                let mut rt = self.n4n0.locked();
                 let found = N4n0::bound_control(&rt, &control, bound)?;
                 let plan = rt.controls.plan(&found, setting)?;
                 rt.send_now(plan.now);
@@ -3603,7 +3770,7 @@ impl Fence<'_> {
                 Ok(json!({ "done": true, "control": found.path_text() }))
             }
             Action::SetParameter { name, value } => {
-                let mut rt = self.n4n0.lock().unwrap();
+                let mut rt = self.n4n0.locked();
                 // Raw writes are for avatars without a menu (the tool is offered only there): an avatar with menu labels
                 // goes through set_avatar_control, its nsfw tags and its buttons' release.
                 if rt.manifest {
@@ -3619,7 +3786,7 @@ impl Fence<'_> {
                 Ok(json!({ "done": true, "parameter": found.path_text() }))
             }
             Action::FindControls { query } => {
-                let found: Vec<orbiters_n4n0_core::controls::Control> = self.n4n0.lock().unwrap().controls.search(&query, 25).into_iter().cloned().collect();
+                let found: Vec<orbiters_n4n0_core::controls::Control> = self.n4n0.locked().controls.search(&query, 25).into_iter().cloned().collect();
                 if found.is_empty() {
                     return Err(format!("No control of this avatar matches {}.", context::quoted(&query, NAME_CHARS))); // i18n: not shown
                 }
@@ -3637,7 +3804,7 @@ impl Fence<'_> {
                 // Checked, planned and sent in one step with avatar changes (verify-n4n0 7): an avatar change can come only
                 // before (refused) or after (its own clearing of what waits to be sent applies).
                 let (target, pin, epoch) = {
-                    let mut rt = self.n4n0.lock().unwrap();
+                    let mut rt = self.n4n0.locked();
                     let found = N4n0::bound_control(&rt, &control, bound)?;
                     let setting = match (on, value) {
                         (_, Some(v)) => Setting::Value(v),
@@ -3665,7 +3832,7 @@ impl Fence<'_> {
                     s.n4n0.pins.extend(pin);
                 });
                 // The avatar changed between the write and the pin: the pin was the last avatar's, taken back.
-                if pinned.is_some() && self.n4n0.lock().unwrap().avatar_epoch != epoch {
+                if pinned.is_some() && self.n4n0.locked().avatar_epoch != epoch {
                     self.update_settings(|s| s.n4n0.pins.retain(|p| p.parameter != target));
                     return Err("the avatar changed".into()); // i18n: not shown
                 }
@@ -3677,7 +3844,7 @@ impl Fence<'_> {
                 self.save_video().map(|v| json!({ "saved": context::data(&v.url, URL_CHARS), "title": v.title.as_deref().map(|t| context::data(t, NAME_CHARS)) }))
             }
             Action::ListSavedVideos => {
-                let rt = self.n4n0.lock().unwrap();
+                let rt = self.n4n0.locked();
                 let data = |text: &Option<String>| text.as_deref().map(|t| context::data(t, NAME_CHARS));
                 let list: Vec<Value> = rt
                     .videos
@@ -3740,7 +3907,7 @@ impl Fence<'_> {
                 }))
             }
             Action::Light { on, color, level } => {
-                let now = self.n4n0.lock().unwrap().light;
+                let now = self.n4n0.locked().light;
                 let Some(now) =
                     now.or_else(|| self.avatar_has(params::LIGHT).then_some(orbiters_n4n0_core::menu::Light { on: false, color: 0, level: LIGHT_LEVEL_DEFAULT }))
                 else {
@@ -3761,7 +3928,7 @@ impl Fence<'_> {
             // Answered where the call is run ([`N4n0::run_tool`]): it opens tools for this turn, nothing of the app's.
             Action::OpenTools { .. } => Ok(Value::Null),
             Action::Mood { mood } => {
-                self.n4n0.lock().unwrap().mood = Some(match mood {
+                self.n4n0.locked().mood = Some(match mood {
                     Mood::Neutral => N4n0Face::Talking,
                     Mood::Happy => N4n0Face::Happy,
                     Mood::Annoyed => N4n0Face::Annoyed,

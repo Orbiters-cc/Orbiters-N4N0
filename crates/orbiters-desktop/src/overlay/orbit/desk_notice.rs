@@ -61,6 +61,13 @@ pub(crate) trait Shown {
     fn press(&self, backend: &Ctl, part: Self::Part);
     /// It could not show (something lies on its place): the service keeps its time.
     fn held(&self, _backend: &Ctl) {}
+    /// The mouse is on it: the service starts its time again (batch 1201 B), at most every [`world_notice::POINTED_EVERY`].
+    fn pointed(&self, _backend: &Ctl) {}
+    /// Whether a press on `part` puts it away at once (before the service's word): yes for a notice; the card of a 3D picture just
+    /// taken stays for what its share does next, and goes only by its cross.
+    fn goes_on_press(&self, _part: Self::Part) -> bool {
+        true
+    }
     fn opacity(&self, now_ms: u64) -> f32;
 }
 
@@ -73,28 +80,75 @@ impl Shown for WorldNotice {
         WorldNotice::up(self, now_ms)
     }
     fn size(&self) -> Vec2 {
-        CARD
+        world_notice::size(self)
     }
     fn part_at(&self, p: Pos2) -> Option<Part> {
-        world_notice::part_at(p)
+        world_notice::part_at_in(p, self.switch.is_some())
     }
     fn look(&self, _now_ms: u64) -> u64 {
-        u64::from(self.earns == Some(1.0))
+        // Its point, and its switch's words (batch 1129 D).
+        super::super::floating::prompt::look_of((self.earns == Some(1.0), self.switch.as_ref().map(|s| s.label())))
     }
     fn paint(&self, p: &egui::Painter, zoom: f32, hover: Option<Part>, _now_ms: u64) {
-        world_notice::paint_card(p, Pos2::ZERO, zoom, world_notice::GROUND, self.earns == Some(1.0), hover);
+        world_notice::paint_card_with(p, Pos2::ZERO, zoom, world_notice::GROUND, self.earns == Some(1.0), self.switch.as_ref(), hover);
     }
     fn press(&self, backend: &Ctl, part: Part) {
-        backend.explorer(match part {
-            Part::Take => Command::NoticeTake { id: self.id },
-            Part::Close => Command::NoticeDismiss { id: self.id },
-        });
+        if let Some(command) = world_notice::command(self, Some(part)) {
+            backend.explorer(command);
+        }
     }
     fn held(&self, backend: &Ctl) {
         backend.explorer(Command::NoticeHeld { id: self.id });
     }
+    fn pointed(&self, backend: &Ctl) {
+        backend.explorer(Command::NoticePointed { id: self.id });
+    }
     fn opacity(&self, now_ms: u64) -> f32 {
         world_notice::opacity(self, now_ms)
+    }
+}
+
+/// The card of a 3D picture just taken (batch 1201 B round 2, [`crate::overlay::offer_card`]), in the same corner.
+impl Shown for crate::overlay::offer_card::OfferCard {
+    type Part = crate::overlay::offer_card::Part;
+    fn id(&self) -> u64 {
+        self.offer.id
+    }
+    fn up(&self, now_ms: u64) -> bool {
+        self.offer.until_ms > now_ms
+    }
+    fn size(&self) -> Vec2 {
+        crate::overlay::offer_card::CARD
+    }
+    fn part_at(&self, p: Pos2) -> Option<Self::Part> {
+        crate::overlay::offer_card::part_at(self, p)
+    }
+    fn look(&self, _now_ms: u64) -> u64 {
+        crate::overlay::offer_card::look(self)
+    }
+    fn paint(&self, p: &egui::Painter, zoom: f32, hover: Option<Self::Part>, _now_ms: u64) {
+        crate::overlay::offer_card::paint(p, Pos2::ZERO, zoom, world_notice::GROUND, self, hover);
+    }
+    fn press(&self, backend: &Ctl, part: Self::Part) {
+        match crate::overlay::offer_card::press(self, part) {
+            Some(crate::overlay::offer_card::Press::Explorer(command)) => {
+                crate::overlay::offer_card::desk_ask(None);
+                backend.explorer(command);
+            }
+            Some(crate::overlay::offer_card::Press::Ask(on)) => crate::overlay::offer_card::desk_ask(on.then_some(self.offer.id)),
+            // On a screen, the window's own share dialog on its friends, as "Share to …" beside the camera does there.
+            Some(crate::overlay::offer_card::Press::Friends(key)) => backend.show_page(&format!("share-to:{key}")), // i18n: not shown (a page's name for the app)
+            None => {}
+        }
+    }
+    fn pointed(&self, backend: &Ctl) {
+        backend.explorer(Command::OfferPointed { offer: self.offer.id });
+    }
+    fn goes_on_press(&self, part: Self::Part) -> bool {
+        part == crate::overlay::offer_card::Part::Close
+    }
+    fn opacity(&self, _now_ms: u64) -> f32 {
+        1.0
     }
 }
 
@@ -138,13 +192,14 @@ pub(crate) struct Card<T: Shown> {
     down: Option<(u64, T::Part)>,
     /// The card pressed here: it goes at once, before the service's word.
     gone: Option<u64>,
-    /// When the service last heard that it is held back.
+    /// When the service last heard that it is held back; that the mouse is on it.
     held_said: Option<Instant>,
+    pointed_said: Option<Instant>,
 }
 
 impl<T: Shown> Default for Card<T> {
     fn default() -> Self {
-        Self { window: None, canvas: None, px: [0, 0], drawn: None, down: None, gone: None, held_said: None }
+        Self { window: None, canvas: None, px: [0, 0], drawn: None, down: None, gone: None, held_said: None, pointed_said: None }
     }
 }
 
@@ -188,7 +243,7 @@ impl<T: Shown> Card<T> {
         }
         let px = [rect.width().ceil() as u32, rect.height().ceil() as u32];
         if self.px != px || self.window.is_none() {
-            self.window = PanelWindow::new(px[0], px[1], true).map_err(|e| eprintln!("corner card window: {e}")).ok(); // i18n: not shown (a log's line)
+            self.window = PanelWindow::new(px[0], px[1], true).map_err(|e| log_warn!("corner card window: {e}", e = e)).ok(); // i18n: not shown (a log's line)
             self.canvas = Some(crate::overlay::Canvas::new(px[0], px[1]));
             self.px = px;
             self.drawn = None;
@@ -196,6 +251,9 @@ impl<T: Shown> Card<T> {
         let screen = rect.translate(origin.to_vec2());
         let c = pos2(cursor.0 as f32, cursor.1 as f32);
         let over = screen.contains(c).then(|| n.part_at(((c - screen.min) / zoom).to_pos2())).flatten();
+        if world_notice::pointed_due(&mut self.pointed_said, over.is_some(), now) {
+            n.pointed(backend);
+        }
         let mut acted = false;
         for &down in clicks {
             if down {
@@ -203,8 +261,14 @@ impl<T: Shown> Card<T> {
             } else if let Some((id, part)) = self.down.take() {
                 if id == n.id() && over == Some(part) {
                     n.press(backend, part);
-                    self.gone = Some(id);
-                    acted = true;
+                    if n.goes_on_press(part) {
+                        self.gone = Some(id);
+                        acted = true;
+                    } else {
+                        // Drawn again at once as it is now (a question up, a share on its way).
+                        self.drawn = None;
+                        return true;
+                    }
                 }
             }
         }

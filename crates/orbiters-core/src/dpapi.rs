@@ -80,14 +80,14 @@ mod sealing {
     /// the key. A key file is never removed while it may be another process's being made; one of another length that has
     /// not changed for a minute is damage, set aside (never deleted) and replaced.
     pub(super) fn file_key(file: &std::path::Path) -> anyhow::Result<[u8; KEY_LEN]> {
-        use std::io::Write as _;
-        use std::os::unix::fs::OpenOptionsExt as _;
         if let Some(Ok(key)) = read_whole(file) {
             return Ok(key);
         }
         if let Some(folder) = file.parent() {
             std::fs::create_dir_all(folder)?;
         }
+        // Never a key in a folder other users can change (review H K03).
+        crate::keystore::files::private_dir(file)?;
         // Repair and first creation one process at a time (a lock beside it), every look made again under it: another
         // process may have repaired or made it meanwhile.
         let _held = lock(file)?;
@@ -96,14 +96,9 @@ mod sealing {
         }
         let mut key = [0u8; KEY_LEN];
         SystemRandom::new().fill(&mut key).map_err(|_| anyhow::anyhow!("{}", tr("no random numbers")))?;
-        let made = file.with_file_name(format!(".{KEY_FILE}.{}.{}", std::process::id(), next_part()));
-        let written = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&made).and_then(|mut f| {
-            f.write_all(&key)?;
-            f.sync_all()
-        });
-        let published = written.and_then(|()| std::fs::hard_link(&made, file));
-        let _ = std::fs::remove_file(&made);
-        match published {
+        // One way to make a key file (review H2 K06/K03): a temporary file of this call's own, linked where nothing is, relative
+        // to the folder opened once.
+        match crate::keystore::files::write_new(file, &key) {
             Ok(()) => Ok(key),
             // Someone else's key got there first: it is the one.
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => read_key_file(file)?.ok_or_else(|| anyhow::anyhow!("{}", tr("the key file is being written: try again"))),
@@ -112,26 +107,20 @@ mod sealing {
     }
 
     /// Reads the key file whole: `None` when there is none, `Some(Err)` for one of another length (or unreadable).
+    /// Read through the opened file and its opened folder (review H K03, the same rule as My devices' key file): a key file
+    /// other users can read, a link or a special file is never used.
     pub(super) fn read_whole(file: &std::path::Path) -> Option<Result<[u8; KEY_LEN], ()>> {
-        match std::fs::read(file) {
-            Ok(bytes) => Some(<[u8; KEY_LEN]>::try_from(bytes.as_slice()).map_err(|_| ())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        match crate::keystore::files::read_private_key(file) {
+            Ok(Some(key)) => Some(Ok(*key)),
+            Ok(None) => None,
             Err(_) => Some(Err(())),
         }
     }
 
     /// The lock of the key file's repair and creation, held while the returned file is.
+    /// The one way locks are taken (review H2-L): a regular file only, bounded wait, then a clear error.
     fn lock(file: &std::path::Path) -> anyhow::Result<std::fs::File> {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(file.with_file_name(format!(".{KEY_FILE}.lock")))?;
-        lock.lock()?;
-        Ok(lock)
-    }
-
-    /// A number for each key file this process makes.
-    fn next_part() -> u64 {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        Ok(crate::keystore::files::lock(&file.with_file_name(format!(".{KEY_FILE}.lock")))?)
     }
 
     /// The key file's key; `None` when there is none (or only damage, now set aside). A file of another length that changed
@@ -145,9 +134,14 @@ mod sealing {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        let bytes = std::fs::read(file)?;
-        if let Ok(key) = <[u8; KEY_LEN]>::try_from(bytes.as_slice()) {
-            return Ok(Some(key));
+        // A folder others can change is not repaired here (a new key there would be as exposed): an error.
+        crate::keystore::files::private_dir(file)?;
+        match crate::keystore::files::read_private_key(file) {
+            Ok(Some(key)) => return Ok(Some(*key)),
+            Ok(None) => return Ok(None),
+            // Another length, a link, a special file or one other users can read: damage, set aside below, never used.
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::InvalidData | std::io::ErrorKind::InvalidInput) => {}
+            Err(e) => return Err(e.into()),
         }
         let age = before.modified().ok().and_then(|t| t.elapsed().ok()).unwrap_or_default();
         anyhow::ensure!(age >= std::time::Duration::from_secs(60), "{}", tr("the key file is being written: try again"));
@@ -225,6 +219,29 @@ mod sealing {
             let _ = std::fs::remove_dir_all(&folder);
         }
 
+        /// Review H K03 (the same class as My devices' key file): a session key file other users can read is never used — after
+        /// a minute it is set aside as damage and a new key made; a folder others can change is refused, never repaired there.
+        #[test]
+        fn an_exposed_session_key_file_is_never_used() {
+            use std::os::unix::fs::PermissionsExt as _;
+            let folder = std::env::temp_dir().join(format!("orbiters-key-exposed-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            let file = folder.join(KEY_FILE);
+            std::fs::write(&file, [6u8; KEY_LEN]).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            std::fs::File::options().write(true).open(&file).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(120)).unwrap();
+            assert!(matches!(read_whole(&file), Some(Err(()))), "not read as a key");
+            let key = file_key(&file).unwrap();
+            assert_ne!(key, [6u8; KEY_LEN], "the exposed key is not the key");
+            assert_eq!(std::fs::read(file.with_file_name(format!("{KEY_FILE}.damaged"))).unwrap(), [6u8; KEY_LEN], "set aside, not deleted");
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o777)).unwrap();
+            std::fs::remove_file(&file).unwrap();
+            assert!(file_key(&file).is_err(), "no key made in a folder others can change");
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let _ = std::fs::remove_dir_all(&folder);
+        }
+
         /// The verifier's case: two first uses at once (two processes, here threads) each make a key; one key file results,
         /// and both use the key in it.
         #[test]
@@ -271,9 +288,16 @@ mod sealing {
     }
 }
 
+/// Whether this build is signed by its team: the keychain knows it again after an update (`mac::signed`).
+#[cfg(target_os = "macos")]
+pub(crate) fn team_signed() -> bool {
+    mac::signed()
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::sealing::{file_key, read_whole, KEY_FILE, KEY_LEN};
+    use super::sealing::{file_key, KEY_FILE, KEY_LEN};
+    use crate::locks::*;
     use orbiters_i18n::tr;
     use ring::rand::{SecureRandom, SystemRandom};
     use security_framework::passwords::{delete_generic_password, get_generic_password};
@@ -306,7 +330,7 @@ mod mac {
         const REFUSAL_KEPT: std::time::Duration = std::time::Duration::from_secs(300);
         type Kept = Option<(Result<[u8; KEY_LEN], String>, std::time::Instant)>;
         static KEY: std::sync::Mutex<Kept> = std::sync::Mutex::new(None);
-        let mut kept = KEY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut kept = KEY.locked();
         match kept.as_ref() {
             Some((Ok(key), _)) => return Ok(*key),
             Some((Err(e), at)) if at.elapsed() < REFUSAL_KEPT => return Err(anyhow::anyhow!(e.clone())),
@@ -335,11 +359,12 @@ mod mac {
         if !signed() {
             return None;
         }
-        std::fs::read(crate::paths::config_dir().join(KEY_FILE)).ok().and_then(|bytes| <[u8; KEY_LEN]>::try_from(bytes.as_slice()).ok())
+        // Read as every key file is (review H2 K03): an exposed key, a link or a special file is never used.
+        crate::keystore::files::read_private_key(&crate::paths::config_dir().join(KEY_FILE)).ok().flatten().map(|k| *k)
     }
 
     /// [`signed_by_a_team`], asked once per run.
-    fn signed() -> bool {
+    pub(super) fn signed() -> bool {
         static SIGNED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *SIGNED.get_or_init(signed_by_a_team)
     }
@@ -410,11 +435,13 @@ mod mac {
     /// The key file an unsigned build left, for a signed build's migration: none when there is none (or only damage); a
     /// file that is there and cannot be read is not "none" (what it sealed may be needed): asked again later.
     pub(super) fn migration_file(file: &std::path::Path) -> Result<Option<[u8; KEY_LEN]>, NoKey> {
-        match read_whole(file) {
-            None => Ok(None),
-            Some(Ok(key)) => Ok(Some(key)),
-            Some(Err(())) if std::fs::read(file).is_ok() => Ok(None),
-            Some(Err(())) => Err(NoKey { message: tr("the key file could not be read: try again").to_string(), again: true }),
+        // Read as every key file is (review H2 K03): no second, unchecked read. Another length or one the rules refuse (readable
+        // by others, a link, a special file) is not a key to migrate; one the system would not let be read is asked again later.
+        match crate::keystore::files::read_private_key(file) {
+            Ok(None) => Ok(None),
+            Ok(Some(key)) => Ok(Some(*key)),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::InvalidData | std::io::ErrorKind::InvalidInput) => Ok(None),
+            Err(_) => Err(NoKey { message: tr("the key file could not be read: try again").to_string(), again: true }),
         }
     }
 
@@ -502,11 +529,38 @@ mod mac {
             let file = folder.join(KEY_FILE);
             assert!(matches!(migration_file(&file), Ok(None)));
             std::fs::write(&file, [5u8; KEY_LEN]).unwrap();
+            // As an unsigned build makes it: only this user may read it (one others can read is never used, review H K03).
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
             assert!(matches!(migration_file(&file), Ok(Some(k)) if k == [5u8; KEY_LEN]));
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
             let unreadable = migration_file(&file);
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
             assert!(matches!(unreadable, Err(NoKey { again: true, .. })), "{unreadable:?}");
+            let _ = std::fs::remove_dir_all(&folder);
+        }
+
+        /// Review H2 K03: the signed build's migration reads the old key file as every key file is read — a FIFO there is refused at
+        /// once (before: a second, blocking read waited on it for ever), an exposed one is not migrated.
+        #[test]
+        fn a_migration_never_waits_on_a_special_file_nor_takes_an_exposed_key() {
+            use std::os::unix::fs::PermissionsExt as _;
+            let folder = std::env::temp_dir().join(format!("orbiters-key-migrate-fifo-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            let file = folder.join(KEY_FILE);
+            let c = std::ffi::CString::new(file.to_string_lossy().as_bytes()).unwrap();
+            // SAFETY: a NUL-terminated path.
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+            let (tx, rx) = std::sync::mpsc::channel();
+            let f = file.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(matches!(migration_file(&f), Ok(None)));
+            });
+            assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(10)), Ok(true), "refused at once, not waited on");
+            std::fs::remove_file(&file).unwrap();
+            std::fs::write(&file, [4u8; KEY_LEN]).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(matches!(migration_file(&file), Ok(None)), "an exposed key is not migrated");
             let _ = std::fs::remove_dir_all(&folder);
         }
 

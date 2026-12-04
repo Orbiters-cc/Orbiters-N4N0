@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
+pub mod channels;
 #[cfg(feature = "net")]
 pub mod net;
 #[cfg(feature = "payload")]
@@ -83,11 +84,18 @@ pub fn parse_public_key(text: &str) -> Option<[u8; 32]> {
 /// The feed releases are read from: [`DEFAULT_FEED`], or `ORBITERS_UPDATE_FEED` when set (a test server; what it
 /// serves is checked against the same key).
 pub fn feed() -> String {
+    feed_of(development())
+}
+
+/// The feed of the development environment (`development`) or of orbiters.cc, unless `ORBITERS_UPDATE_FEED` names
+/// another: what [`feed`] is once the app follows that environment (read before it does, at the start: a hand-over to
+/// the setup checks the download came from the environment the settings name).
+pub fn feed_of(development: bool) -> String {
     std::env::var("ORBITERS_UPDATE_FEED")
         .ok()
         .map(|f| f.trim().trim_end_matches('/').to_string())
         .filter(|f| !f.is_empty())
-        .unwrap_or_else(|| if development() { DEVELOPMENT_FEED } else { DEFAULT_FEED }.into())
+        .unwrap_or_else(|| if development { DEVELOPMENT_FEED } else { DEFAULT_FEED }.into())
 }
 
 /// Where the development environment publishes its builds: the development server on this computer (the server
@@ -162,6 +170,10 @@ pub struct Release {
     pub notes: String,
     /// The setup that installs it (and updates an install to it).
     pub installer: Artifact,
+    /// The format of the data its programs keep ([`channels::DATA_FORMAT`] when it was built; 0 for releases from before):
+    /// a build of a newer format is never replaced by it ([`channels::downgrade`]).
+    #[serde(default)]
+    pub data_format: u32,
 }
 
 /// A published file, checked against its size and SHA-256 once downloaded.
@@ -254,8 +266,13 @@ pub struct InstallRecord {
     /// Always [`PRODUCT`].
     pub product: String,
     pub version: String,
-    /// The channel the app looks for updates on.
+    /// The channel the app looks for updates on, when [`channel_chosen`](Self::channel_chosen); otherwise the one the
+    /// feed's policy names ([`channels::effective_channel`]).
     pub channel: String,
+    /// The person chose [`channel`](Self::channel) (in the setup or in Settings › Updates). Records from before the
+    /// channels say no: those installs follow the feed's default (nightly, for now).
+    #[serde(default)]
+    pub channel_chosen: bool,
     /// The installed files, relative to the install folder with `/` between folders: what an update replaces and an
     /// uninstall removes. Nothing else in the folder is touched (it may be one the person chose, with their files).
     pub files: Vec<String>,
@@ -267,24 +284,93 @@ pub struct InstallRecord {
     pub start_with_steamvr: bool,
     /// When this version was installed (UTC, RFC 3339).
     pub installed: String,
+    /// What the setup made outside the install folder for this install, written by every install and update (batch 1203 A):
+    /// what the uninstaller removes, rather than guessing. A record of a setup from before has none, and the uninstaller then
+    /// goes by its inventory of what N4N0 puts on a computer (`orbiters-setup`'s `uninstall.rs`), which it also always looks at.
+    #[serde(default)]
+    pub made: Vec<Made>,
+    /// The app of this install has `--uninstall-cleanup` (what only it knows how to undo: its entries in other tools'
+    /// settings). An older app would take that argument for an ordinary start, so the uninstaller asks it only when this says so.
+    #[serde(default)]
+    pub app_cleanup: bool,
+}
+
+/// One thing the setup made outside the install folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "at", rename_all = "snake_case")]
+pub enum Made {
+    /// A shortcut file (the Start menu's, the desktop's).
+    Shortcut(String),
+    /// A key of the person's registry (`HKCU\...`), made whole by the setup (Windows' installed apps entry).
+    RegistryKey(String),
+    /// A value of the person's registry: `key` and `value` (the start with Windows).
+    RegistryValue(String, String),
+    /// The app's SteamVR application manifest.
+    SteamvrManifest(String),
+}
+
+/// The bytes of the file at `path`, or `None` only when it is confirmed not there. Any other failure to read it (another
+/// program holding it a moment, as an antivirus or Explorer does; no access) is an error, never taken for its absence: a
+/// decision made on "not there" would undo or forget what the file says.
+fn read_if_there(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Sync a new draft before publishing it. The returned handle can keep a published journal exclusive to its writer.
+pub fn publish_file(draft: &Path, path: &Path, bytes: &[u8], rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_DELETE: u32 = 4;
+        options.share_mode(FILE_SHARE_DELETE);
+    }
+    let mut file = options.open(draft)?;
+    let published = file.write_all(bytes).and_then(|()| file.sync_all()).and_then(|()| rename(draft, path));
+    if let Err(error) = published {
+        drop(file);
+        let _ = std::fs::remove_file(draft);
+        return Err(error);
+    }
+    Ok(file)
 }
 
 impl InstallRecord {
-    /// The record in `dir`, if it holds an install.
+    /// The record in `dir`, if it holds an install: what to show, never what to decide on ([`Self::load`]).
     pub fn read(dir: &Path) -> Option<Self> {
-        let bytes = std::fs::read(dir.join(RECORD_FILE)).ok()?;
-        serde_json::from_slice::<Self>(&bytes).ok().filter(|r| r.product == PRODUCT)
+        Self::load(dir).ok().flatten()
+    }
+
+    /// The record in `dir`: `None` when there is none, or one that is not of an install of this app; an error when it is there
+    /// and could not be read now.
+    pub fn load(dir: &Path) -> std::io::Result<Option<Self>> {
+        let bytes = read_if_there(&dir.join(RECORD_FILE))?;
+        let Some(bytes) = bytes else { return Ok(None) };
+        let value: serde_json::Value = serde_json::from_slice(&bytes)?;
+        if value["product"] != PRODUCT {
+            return Ok(None);
+        }
+        Ok(Some(serde_json::from_value(value)?))
     }
 
     /// Writes the record in `dir` through a temporary file renamed over it: a cut write leaves the old record.
     pub fn write(&self, dir: &Path) -> std::io::Result<()> {
-        let path = dir.join(RECORD_FILE);
-        let tmp = dir.join(format!("{RECORD_FILE}.tmp"));
-        let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(serde_json::to_string_pretty(self).map_err(std::io::Error::other)?.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&tmp, &path)
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static WRITES: AtomicU64 = AtomicU64::new(0);
+        let n = WRITES.fetch_add(1, Ordering::Relaxed);
+        let draft = dir.join(format!(".{RECORD_FILE}.{}-{n}.tmp", std::process::id()));
+        self.publish(dir, &draft, |from, to| std::fs::rename(from, to))
+    }
+
+    /// Publish through the caller's staging directory, with the caller's move semantics.
+    pub fn publish(&self, dir: &Path, draft: &Path, rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<()> {
+        let bytes = serde_json::to_vec_pretty(self)?;
+        publish_file(draft, &dir.join(RECORD_FILE), &bytes, rename).map(drop)
     }
 
     /// The install this program runs from: its folder and record. `None` for a program that was not installed by the
@@ -314,6 +400,12 @@ pub fn default_install_dir() -> PathBuf {
 /// its cache (`orbiters_core::paths::cache_dir`).
 pub fn updates_dir() -> PathBuf {
     dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("Orbiters").join("Desktop").join("updates")
+}
+
+/// Where the app keeps the channel policy it accepted last, per feed (`orbiters_update::channels::remembered`): beside
+/// the updates folder, not in it (that one is emptied of what it does not need).
+pub fn policy_store() -> PathBuf {
+    updates_dir().with_file_name("update-policy.json")
 }
 
 /// The file a release's setup is downloaded to (on the Mac, its archive).
@@ -363,6 +455,7 @@ mod tests {
     #[cfg(feature = "signing")]
     fn release(channel: &str) -> Release {
         Release {
+            data_format: 0,
             product: PRODUCT.into(),
             channel: channel.into(),
             version: "1.2.3".into(),
@@ -446,6 +539,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("orbiters-update-record-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let record = InstallRecord {
+            channel_chosen: false,
             product: PRODUCT.into(),
             version: "1.2.3".into(),
             channel: STABLE.into(),
@@ -454,11 +548,23 @@ mod tests {
             start_with_windows: false,
             start_with_steamvr: true,
             installed: "2026-10-23T12:00:00Z".into(),
+            made: vec![Made::Shortcut(r"C:\S\Orbiters - N4N0.lnk".into()), Made::RegistryValue(RUN_KEY.into(), RUN_VALUE.into())],
+            app_cleanup: true,
         };
         record.write(&dir).unwrap();
         assert_eq!(InstallRecord::read(&dir), Some(record));
         std::fs::write(dir.join(RECORD_FILE), br#"{"product":"something-else"}"#).unwrap();
         assert_eq!(InstallRecord::read(&dir), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A record of a setup from before batch 1203 (no manifest) still reads: it made nothing the uninstaller was told of.
+    #[test]
+    fn a_record_without_a_manifest_reads() {
+        let old = r#"{"product":"orbiters-desktop","version":"0.3.1","channel":"stable","files":["orbiters-desktop.exe"],"desktop_shortcut":true,"start_with_windows":false,"installed":""}"#;
+        let record: InstallRecord = serde_json::from_str(old).unwrap();
+        assert!(record.made.is_empty() && !record.app_cleanup && !record.start_with_steamvr);
+        let json = serde_json::to_value(Made::RegistryValue("K".into(), "V".into())).unwrap();
+        assert_eq!(json, serde_json::json!({"kind": "registry_value", "at": ["K", "V"]}));
     }
 }

@@ -1,6 +1,7 @@
 //! What the desktop's panels are made of on every system: decided and drawn the same over VRChat's window on Windows ([`super::desktop`]) and on a Mac
 //! ([`super::desktop_mac`]). No window, no key and no capture is here: those are each system's own.
 
+use orbiters_core::app_log::OrLog as _;
 use super::zones::{self, Around, Placed, Zone};
 use super::{Panel, Panels};
 use egui::Pos2;
@@ -104,9 +105,17 @@ impl Hints {
     }
 }
 
-/// Which panel the point (window pixels) is on: its index in [`Panels::all`] and where in it in its units. The takeover in front first.
+/// Which panel the point (window pixels) is on: its index in [`Panels::all`] and where in it in its units. The takeover in front first. While the button holds a list
+/// of the page ([`Panels::holds_list`]), the page wherever the pointer is, off it and over the other parts too, in its units beyond its edges: the list goes on with the
+/// pointer as on an iPhone, and is let go only by the button (Enzo, with his own hands: "if I drag it by keeping the mouse pressed, it abruptly stops").
 pub(super) fn hit(panels: &Panels, p: Pos2) -> Option<(usize, Pos2)> {
     let all: Vec<&Panel> = panels.all().collect();
+    if panels.holds_list() {
+        if let Some((i, page)) = all.iter().enumerate().next_back().filter(|(_, page)| page.zone == Zone::Takeover && page.shown) {
+            let uv = (p - page.placed.rect.min) / page.placed.rect.size();
+            return Some((i, page.to_logical([uv.x, uv.y])));
+        }
+    }
     (0..all.len()).rev().find_map(|i| {
         let panel = all[i];
         (panel.shown && panel.placed.contains(p)).then(|| {
@@ -134,10 +143,10 @@ impl Clicks {
     pub(super) fn start() -> Self {
         let click = Arc::new(std::sync::OnceLock::new());
         let slot = click.clone();
-        let _ = std::thread::Builder::new().name("orbit-click".into()).spawn(move || {
+        std::thread::Builder::new().name("orbit-click".into()).spawn(move || {
             use orbiters_sound::{render, sounds, RATE};
             let _ = slot.set(Arc::new(render(&sounds::ROCKER, RATE)));
-        });
+        }).or_log("a thread could not be started");
         Self { output: orbiters_sound::Output::new(), click }
     }
 
@@ -175,3 +184,143 @@ pub(crate) mod arrow {
     }
 }
 
+
+/// Our menu while VRChat's window loses the keyboard and gets it back (batch 1202, Enzo: "When unfocusing and then coming back to the vrchat desktop window, the
+/// menu overlay closes"). Why it closed: with another window in front VRChat stops sending new frames of its window (it is covered, or it slows down in the
+/// background), so the watcher ([`super::detect::Watcher`]) saw no frame for [`super::detect::NO_FRAME`] and let the menu go; and coming back is no key, so
+/// nothing looked again, and ours stayed closed over VRChat's open Quick Menu while the menu mismatch corner (always there) stayed. Now, while another window
+/// has the keyboard, ours stay exactly as they were (page, scroll, what was chosen: nothing of them is let go), lying right above VRChat's window and under
+/// the window in front (REQUEST15 item 1), and the watcher is not believed: no frame is no news. With the keyboard back, a look runs at once, as after a key,
+/// and ours stay as they were while it does; VRChat's menu seen again, the watcher leads again; not seen within [`super::detect::LOOK_AFTER_KEY`] (VRChat
+/// closed it meanwhile), ours close. A key pressed then is the person's own: the watcher decides at once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) enum Refocus {
+    /// VRChat's window has the keyboard: the watcher says what shows.
+    #[default]
+    Live,
+    /// Another window has the keyboard while `menu` was up.
+    Away { menu: Around },
+    /// The keyboard came back: looking whether `menu` is still up, until then.
+    Back { menu: Around, until: std::time::Instant },
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl Refocus {
+    /// A turn: whether VRChat has the keyboard, whether a key of its menus was pressed this turn, what the watcher sees and what ours would follow from it.
+    /// Returns what ours follow now, and whether a look should start now ([`super::detect::Watcher::refocused`]).
+    pub(crate) fn turn(&mut self, keyboard: bool, key: bool, seen: super::detect::Seen, open: Option<Around>, now: std::time::Instant) -> (Option<Around>, bool) {
+        use super::detect::Seen;
+        let held = |menu: Around| matches!(menu, Around::QuickMenu | Around::Wheel);
+        match *self {
+            Refocus::Live => {
+                if !keyboard {
+                    if let Some(menu) = open.filter(|m| held(*m)) {
+                        *self = Refocus::Away { menu };
+                    }
+                }
+                (open, false)
+            }
+            Refocus::Away { menu } => {
+                if keyboard {
+                    *self = Refocus::Back { menu, until: now + super::detect::LOOK_AFTER_KEY };
+                    return (Some(menu), true);
+                }
+                // What frames still come may show the other menu: that one, then.
+                match (seen, open) {
+                    (Seen::Open(other), Some(o)) if other != menu && o == other => {
+                        *self = Refocus::Away { menu: other };
+                        (Some(other), false)
+                    }
+                    _ => (Some(menu), false),
+                }
+            }
+            Refocus::Back { menu, until } => {
+                if !keyboard {
+                    *self = Refocus::Away { menu };
+                    return (Some(menu), false);
+                }
+                if key || matches!(seen, Seen::Open(_)) || now >= until {
+                    *self = Refocus::Live;
+                    return (open, false);
+                }
+                (Some(menu), false)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod refocus_tests {
+    use super::*;
+    use crate::overlay::orbit::detect::{Seen, Watcher, LOOK_AFTER_KEY};
+    use std::time::{Duration, Instant};
+
+    /// Focus lost with the Quick Menu up, frames stopping, focus back with VRChat's menu still there: ours never close, and come back to the watcher once it
+    /// sees the menu again. Faked focus events and frames: no window.
+    #[test]
+    fn the_menu_stays_through_a_focus_loss_and_comes_back_as_it_was() {
+        let start = Instant::now();
+        let mut watcher = Watcher::default();
+        let mut refocus = Refocus::default();
+        // The Quick Menu opened with Esc: two frames show it.
+        watcher.pressed(super::super::detect::MenuKey::Esc, start);
+        watcher.frame(Some(Around::QuickMenu), start + Duration::from_millis(10));
+        let seen = watcher.frame(Some(Around::QuickMenu), start + Duration::from_millis(20));
+        assert_eq!(seen, Seen::Open(Around::QuickMenu));
+        let follow = |seen: Seen| match seen {
+            Seen::Open(m) => Some(m),
+            _ => None,
+        };
+        let mut at = start + Duration::from_millis(30);
+        assert_eq!(refocus.turn(true, false, seen, follow(seen), at), (Some(Around::QuickMenu), false));
+        // Another window in front: no frame comes; the watcher gives up after NO_FRAME, ours do not.
+        for _ in 0..40 {
+            at += Duration::from_millis(50);
+            let seen = watcher.tick(at);
+            assert_eq!(refocus.turn(false, false, seen, follow(seen), at).0, Some(Around::QuickMenu), "kept while away");
+        }
+        assert_eq!(watcher.seen(), Seen::Resting, "the watcher let it go: no frames");
+        // VRChat's window in front again: a look starts, ours stay meanwhile.
+        at += Duration::from_millis(50);
+        let (open, look) = refocus.turn(true, false, watcher.seen(), None, at);
+        assert_eq!((open, look), (Some(Around::QuickMenu), true));
+        watcher.refocused(at);
+        assert!(watcher.wants_frames(), "the capture runs again");
+        at += Duration::from_millis(20);
+        let seen = watcher.frame(Some(Around::QuickMenu), at);
+        assert_eq!(refocus.turn(true, false, seen, follow(seen), at).0, Some(Around::QuickMenu), "still as it was while looking");
+        at += Duration::from_millis(20);
+        let seen = watcher.frame(Some(Around::QuickMenu), at);
+        assert_eq!(seen, Seen::Open(Around::QuickMenu));
+        assert_eq!(refocus.turn(true, false, seen, follow(seen), at), (Some(Around::QuickMenu), false));
+        assert_eq!(refocus, Refocus::Live, "the watcher leads again");
+    }
+
+    /// VRChat's menu gone by the time the window is back (closed meanwhile): ours close once the look found nothing, not before.
+    #[test]
+    fn a_menu_closed_meanwhile_closes_ours_after_the_look() {
+        let at = Instant::now();
+        let mut refocus = Refocus::Away { menu: Around::Wheel };
+        assert_eq!(refocus.turn(true, false, Seen::Resting, None, at), (Some(Around::Wheel), true));
+        assert_eq!(refocus.turn(true, false, Seen::Looking, None, at + LOOK_AFTER_KEY / 2).0, Some(Around::Wheel));
+        assert_eq!(refocus.turn(true, false, Seen::Resting, None, at + LOOK_AFTER_KEY), (None, false));
+        assert_eq!(refocus, Refocus::Live);
+    }
+
+    /// A key pressed after coming back is the person's own: the watcher decides at once (Esc closing the menu closes ours).
+    #[test]
+    fn a_key_after_coming_back_is_followed_at_once() {
+        let at = Instant::now();
+        let mut refocus = Refocus::Back { menu: Around::QuickMenu, until: at + LOOK_AFTER_KEY };
+        assert_eq!(refocus.turn(true, true, Seen::Looking, None, at), (None, false));
+        // Losing the keyboard again while looking: away again, kept.
+        let mut refocus = Refocus::Back { menu: Around::QuickMenu, until: at + LOOK_AFTER_KEY };
+        assert_eq!(refocus.turn(false, false, Seen::Resting, None, at).0, Some(Around::QuickMenu));
+        assert_eq!(refocus, Refocus::Away { menu: Around::QuickMenu });
+        // Nothing up when the keyboard went: nothing kept.
+        let mut refocus = Refocus::Live;
+        assert_eq!(refocus.turn(false, false, Seen::Resting, None, at), (None, false));
+        assert_eq!(refocus, Refocus::Live);
+    }
+}

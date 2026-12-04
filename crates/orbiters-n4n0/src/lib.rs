@@ -11,6 +11,7 @@
 
 mod assistant;
 mod captures;
+pub mod cited;
 mod conversation;
 mod command;
 mod feedback;
@@ -26,6 +27,7 @@ mod held;
 mod runtime;
 mod screen;
 mod states;
+pub mod timing;
 pub mod status;
 mod voice;
 

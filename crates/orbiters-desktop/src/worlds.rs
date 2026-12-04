@@ -8,6 +8,8 @@ pub mod at_once;
 mod picture_cache;
 pub mod profile_pictures;
 
+use orbiters_core::app_log::OrLog as _;
+use orbiters_core::locks::*;
 use egui::{ColorImage, TextureHandle, TextureOptions};
 use orbiters_contracts::qoi;
 use orbiters_core::account::{Api, Server};
@@ -33,7 +35,7 @@ pub fn sessions(root: &Path) -> Vec<SessionSummary> {
 /// a time, so neither saves over what the other just added.
 fn shot_index_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    LOCK.locked()
 }
 
 /// A world with what this computer has of it.
@@ -269,7 +271,7 @@ static PICTURE_WAKE: Mutex<Vec<egui::Context>> = Mutex::new(Vec::new());
 /// Has the folder scan ask `ctx` for a frame whenever [`picture_revision`] changes. Nothing told a page that the scan
 /// had found pictures, so Photos & captures drew itself ten times a second to look.
 pub fn wake_on_pictures(ctx: &egui::Context) {
-    let mut woken = PICTURE_WAKE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut woken = PICTURE_WAKE.locked();
     if !woken.contains(ctx) {
         woken.push(ctx.clone());
     }
@@ -277,20 +279,20 @@ pub fn wake_on_pictures(ctx: &egui::Context) {
 
 /// What the scan found so far, for the pages: the index, a new revision, and a frame to show it.
 fn publish_pictures(index: &visited::ShotIndex) {
-    *LIVE_PICTURES.lock().unwrap_or_else(|e| e.into_inner()) = Some(index.clone());
+    *LIVE_PICTURES.locked() = Some(index.clone());
     pictures_changed();
 }
 
 /// A new revision of the pictures, and a frame for the pages that show them.
 fn pictures_changed() {
     PICTURE_REVISION.fetch_add(1, std::sync::atomic::Ordering::Release);
-    for ctx in &*PICTURE_WAKE.lock().unwrap_or_else(|e| e.into_inner()) {
-        orbiters_ui::anim::request_frame(ctx);
+    for ctx in &*PICTURE_WAKE.locked() {
+        orbiters_ui::anim::wake(ctx);
     }
 }
 
 fn picture_index(file: &Path, dirs: Vec<PathBuf>) -> visited::ShotIndex {
-    let index = LIVE_PICTURES.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    let index = LIVE_PICTURES.locked().clone()
         .unwrap_or_else(|| visited::ShotIndex::load(file));
     picture_cache::set_index(&index);
     scan_pictures(file, dirs);
@@ -305,8 +307,10 @@ pub fn rescan_pictures(folders: &[PathBuf]) {
 
 /// One walk of `dirs` at a time, on a thread: a walk asked for while one runs is not started (the next one asked sees
 /// what it would have).
+/// A walk of the picture folders is running ([`scan_pictures`]; tests wait for it).
+static SCANNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn scan_pictures(file: &Path, dirs: Vec<PathBuf>) {
-    static SCANNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let file = file.to_path_buf();
     one_at_a_time(&SCANNING, "picture-scan", move || {
         let _one = shot_index_lock();
@@ -349,33 +353,58 @@ fn one_at_a_time(running: &'static std::sync::atomic::AtomicBool, name: &str, wo
 /// The SHA-256 of each screenshot (computed once, then kept in the index): Orbiters knows the pictures this member
 /// shared by it.
 pub fn hashes(paths: Vec<PathBuf>) -> HashMap<PathBuf, String> {
-    let index_file = visited::shot_index_file();
-    let _one = shot_index_lock();
-    let mut index = visited::ShotIndex::load(&index_file);
-    if index.hash(&paths) {
-        let _ = index.save(&index_file);
-    }
-    let wanted: HashSet<&PathBuf> = paths.iter().collect();
+    let index = hashed_index(&visited::shot_index_file(), &paths);
     // Layers without a world of their own are shared too.
-    index.every_shot().into_iter().filter(|s| wanted.contains(&s.path)).filter_map(|s| Some((s.path, s.sha256?))).collect()
+    paths.into_iter().filter_map(|p| index.hashes_of(&p).0.map(str::to_owned).map(|hash| (p, hash))).collect()
+}
+
+/// The screenshot index at `file` with the hashes of `paths` it lacked, read with the index's lock let go (DPG-27): the
+/// lock is held to see what is missing, and again to put what was read into the index as it is by then and save it.
+/// Held over the reading, it kept the folder scan, Visited worlds and Photos & captures waiting behind every byte of
+/// every picture of a world.
+fn hashed_index(file: &Path, paths: &[PathBuf]) -> visited::ShotIndex {
+    // A walk that replaced or removed a picture meanwhile makes what was read not to be put in (W56-verify B5): asked
+    // once more then, with what the index is by then.
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        let (todo, asked) = {
+            let _one = shot_index_lock();
+            let index = visited::ShotIndex::load(file);
+            let todo = index.unhashed(paths);
+            if todo.is_empty() {
+                return index;
+            }
+            (todo, index.generation())
+        };
+        #[cfg(test)]
+        tests::hash_pause(file);
+        let hashed = visited::hash_files(todo);
+        #[cfg(test)]
+        tests::hash_pause(file);
+        let _one = shot_index_lock();
+        let mut index = visited::ShotIndex::load(file);
+        if index.put_hashes(hashed) {
+            let _ = index.save(file);
+        }
+        if index.generation() == asked || attempts == 2 {
+            return index;
+        }
+    }
 }
 
 /// Every hash Orbiters may know each screenshot by: the file's own (what was sent before PRIV-8, and a gallery share's
 /// `sourceKey`) and its copy without metadata's (what is sent now): the Map explorer recognises a picture by either.
 pub fn map_hashes(paths: Vec<PathBuf>) -> HashMap<PathBuf, Vec<String>> {
-    let index_file = visited::shot_index_file();
-    let _one = shot_index_lock();
-    let mut index = visited::ShotIndex::load(&index_file);
-    if index.hash(&paths) {
-        let _ = index.save(&index_file);
-    }
-    let wanted: HashSet<&PathBuf> = paths.iter().collect();
-    index
-        .every_shot()
+    let index = hashed_index(&visited::shot_index_file(), &paths);
+    paths
         .into_iter()
-        .filter(|s| wanted.contains(&s.path))
-        .map(|s| (s.path, s.sha256.into_iter().chain(s.clean_sha256).collect::<Vec<_>>()))
-        .filter(|(_, h)| !h.is_empty())
+        .map(|p| {
+            let (own, clean) = index.hashes_of(&p);
+            let hashes: Vec<String> = own.into_iter().chain(clean).map(str::to_owned).collect();
+            (p, hashes)
+        })
+        .filter(|(_, hashes)| !hashes.is_empty())
         .collect()
 }
 
@@ -391,7 +420,7 @@ fn cache_dir() -> PathBuf {
             for part in ["worlds", "thumbs", "screenshots.json"] {
                 let (from, to) = (old.join(part), dir.join(part));
                 if from.exists() && !to.exists() && std::fs::create_dir_all(&dir).is_ok() {
-                    let _ = std::fs::rename(&from, &to);
+                    std::fs::rename(&from, &to).or_log("a file could not be moved or copied");
                 }
             }
         });
@@ -416,7 +445,7 @@ fn public_api_of(server: Server) -> (Api, bool) {
 /// A world's page on the Map explorer as last fetched.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Info {
-    Listed(Box<WorldPage>),
+    Listed(Arc<WorldPage>),
     /// Orbiters does not list it: not public on VRChat.
     Unlisted,
     /// Orbiters could not be reached.
@@ -488,25 +517,25 @@ impl Infos {
                     let fresh =
                         cached.as_ref().is_some_and(|c| visited::now().saturating_sub(c.fetched) < if c.page.is_some() { LISTED_FOR } else { UNLISTED_FOR });
                     let info = if fresh {
-                        cached.and_then(|c| c.page).map_or(Info::Unlisted, |p| Info::Listed(Box::new(p)))
+                        cached.and_then(|c| c.page).map_or(Info::Unlisted, |p| Info::Listed(Arc::new(p)))
                     } else {
                         match api.world(&id) {
                             Ok(page) => {
                                 if keep {
-                                    let _ = std::fs::create_dir_all(&dir);
-                                    let _ = orbiters_core::write_atomic(
+                                    std::fs::create_dir_all(&dir).or_log("a folder could not be made");
+                                    orbiters_core::write_atomic(
                                         &file,
                                         &serde_json::to_vec(&CachedInfo { fetched: visited::now(), page: page.clone() }).unwrap_or_default(),
-                                    );
+                                    ).or_log("a file could not be written");
                                 }
-                                page.map_or(Info::Unlisted, |p| Info::Listed(Box::new(p)))
+                                page.map_or(Info::Unlisted, |p| Info::Listed(Arc::new(p)))
                             }
                             // Offline: the older answer, when there is one.
-                            Err(_) => cached.and_then(|c| c.page).map_or(Info::Unknown, |p| Info::Listed(Box::new(p))),
+                            Err(_) => cached.and_then(|c| c.page).map_or(Info::Unknown, |p| Info::Listed(Arc::new(p))),
                         }
                     };
-                    k.lock().unwrap()[env_index(server)].insert(id, info);
-                    ctx.request_repaint();
+                    k.locked()[env_index(server)].insert(id, info);
+                    orbiters_ui::anim::wake(&ctx);
                     if !fresh {
                         // Gentle on Orbiters (and on VRChat behind it).
                         std::thread::sleep(Duration::from_millis(150));
@@ -531,17 +560,17 @@ impl Infos {
                 keep.then(|| std::fs::read(file).ok().and_then(|b| serde_json::from_slice::<CachedInfo>(&b).ok())).flatten()?.page
             });
             if let Some(Some(page)) = kept {
-                self.known.lock().unwrap()[e].entry(id.to_string()).or_insert_with(|| Info::Listed(Box::new(page)));
+                self.known.locked()[e].entry(id.to_string()).or_insert_with(|| Info::Listed(Arc::new(page)));
             }
             note_outbound(id);
-            let _ = self.tx.send((server, id.to_string()));
+            self.tx.send((server, id.to_string())).or_log("what a worker was asked did not reach it");
         }
-        self.known.lock().unwrap()[e].get(id).cloned()
+        self.known.locked()[e].get(id).cloned()
     }
 
     /// The world's page when it was fetched already; asks for nothing.
     pub fn known(&self, id: &str) -> Option<Info> {
-        self.known.lock().unwrap()[env_index(Server::current())].get(id).cloned()
+        self.known.locked()[env_index(Server::current())].get(id).cloned()
     }
 
     /// Fetches it again (after sharing something there).
@@ -638,6 +667,17 @@ struct Kept {
     interim: Option<TextureHandle>,
 }
 
+impl Kept {
+    /// The bytes of its textures.
+    fn bytes(&self) -> usize {
+        let shown = match &self.slot {
+            Slot::Ready(t) => t.byte_size(),
+            _ => 0,
+        };
+        shown + self.interim.as_ref().map_or(0, |t| t.byte_size())
+    }
+}
+
 /// A picture read by a loader: its image, or none; `Err` when its reading panicked. `true`: only a stand-in shown until
 /// the picture itself arrives.
 type Loaded = (Picture, Result<Option<ColorImage>, ()>, bool);
@@ -645,6 +685,15 @@ type Loaded = (Picture, Result<Option<ColorImage>, ()>, bool);
 /// Bytes of picture textures kept (about ninety thumbnails, three screens of a world's pictures): those asked for
 /// most recently. The others are decoded again (from the small copies kept on disk) when they come back into view.
 const KEEP_BYTES: usize = 48 << 20;
+
+/// What a new set of pictures keeps ([`KEEP_BYTES`] unless the process says less: the SteamVR overlay, which paints on the
+/// processor, so that its textures are the computer's memory; batch 1202 footprint).
+static DEFAULT_KEEP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(KEEP_BYTES);
+
+/// Every set of pictures made from now on in this process keeps `bytes` of textures at most.
+pub fn keep_by_default(bytes: usize) {
+    DEFAULT_KEEP.store(bytes, std::sync::atomic::Ordering::Relaxed);
+}
 
 /// A waiting picture nobody asked for since this long (scrolled past) is not decoded after all.
 const STALE_REQUEST: f64 = 2.0;
@@ -654,6 +703,8 @@ const STALE_REQUEST: f64 = 2.0;
 /// first frame replaces) costs none.
 pub struct Pictures {
     slots: HashMap<Picture, Kept>,
+    /// Bytes of textures kept at most, but for what shows.
+    keep: usize,
     queue: Arc<(Mutex<Vec<Picture>>, std::sync::Condvar)>,
     done: Arc<Mutex<Vec<Loaded>>>,
     /// When the pictures were last trimmed to [`KEEP_BYTES`] (egui's clock).
@@ -679,6 +730,7 @@ impl Pictures {
     pub fn with_backend(ctx: &egui::Context, backend: Option<crate::backend::Ctl>) -> Self {
         Self {
             slots: HashMap::new(),
+            keep: DEFAULT_KEEP.load(std::sync::atomic::Ordering::Relaxed),
             queue: Arc::default(),
             done: Arc::default(),
             trimmed: f64::NEG_INFINITY,
@@ -689,6 +741,17 @@ impl Pictures {
             backend,
             wake: ctx.clone(),
         }
+    }
+
+    /// The same within `bytes` of textures ([`KEEP_BYTES`] otherwise).
+    pub(crate) fn within(mut self, bytes: usize) -> Self {
+        self.keep = bytes;
+        self
+    }
+
+    /// The bytes of the textures it keeps.
+    pub(crate) fn bytes(&self) -> usize {
+        self.slots.values().map(Kept::bytes).sum()
     }
 
     /// Starts the loaders, once.
@@ -704,12 +767,12 @@ impl Pictures {
                     loop {
                         let next = {
                             let (lock, ready) = &*queue;
-                            let mut q = lock.lock().unwrap();
+                            let mut q = lock.locked();
                             while q.is_empty() {
                                 if stopped.load(std::sync::atomic::Ordering::Acquire) {
                                     return;
                                 }
-                                q = ready.wait(q).unwrap();
+                                q = ready.wait_locked(q);
                             }
                             if stopped.load(std::sync::atomic::Ordering::Acquire) {
                                 return;
@@ -723,14 +786,14 @@ impl Pictures {
                             if let Picture::Profile { scope, url, user } = &picture {
                                 // Kept, or VRCX's or VRCNext's copy: now. Else asked of VRChat; the answer comes later.
                                 let deliver = |image: Option<ColorImage>, interim: bool| {
-                                    done.lock().unwrap_or_else(|e| e.into_inner()).push((picture.clone(), Ok(image), interim));
-                                    ctx.request_repaint();
+                                    done.locked().push((picture.clone(), Ok(image), interim));
+                                    orbiters_ui::anim::wake(&ctx);
                                 };
                                 let reply: profile_pictures::Reply = {
                                     let (done, ctx, picture) = (done.clone(), ctx.clone(), picture.clone());
                                     Box::new(move |image| {
-                                        done.lock().unwrap_or_else(|e| e.into_inner()).push((picture, Ok(image), false));
-                                        ctx.request_repaint();
+                                        done.locked().push((picture, Ok(image), false));
+                                        orbiters_ui::anim::wake(&ctx);
                                     })
                                 };
                                 let via = backend.as_ref().map(|b| profile_fetch(b, scope));
@@ -756,8 +819,8 @@ impl Pictures {
                             Ok(None) => continue,
                             Err(()) => Err(()),
                         };
-                        done.lock().unwrap_or_else(|e| e.into_inner()).push((picture, image, false));
-                        ctx.request_repaint();
+                        done.locked().push((picture, image, false));
+                        orbiters_ui::anim::wake(&ctx);
                     }
                 })
                 .expect("picture loader");
@@ -781,7 +844,7 @@ impl Pictures {
         if now != self.frame {
             (self.frame_before, self.frame) = (self.frame, now);
         }
-        for (p, image, interim) in std::mem::take(&mut *self.done.lock().unwrap_or_else(|e| e.into_inner())) {
+        for (p, image, interim) in std::mem::take(&mut *self.done.locked()) {
             // One no longer wanted (scrolled past while it was decoded) is dropped.
             let Some(kept) = self.slots.get_mut(&p) else { continue };
             if interim {
@@ -823,7 +886,7 @@ impl Pictures {
                         if now - since >= wait {
                             kept.slot = Slot::Loading { tries };
                             let (lock, ready) = &*self.queue;
-                            lock.lock().unwrap_or_else(|e| e.into_inner()).push(picture.clone());
+                            lock.locked().push(picture.clone());
                             ready.notify_one();
                         } else {
                             self.wake.request_repaint_after(std::time::Duration::from_secs_f64(since + wait - now));
@@ -833,7 +896,7 @@ impl Pictures {
                     Slot::Loading { .. } => {
                         // (Not in the queue: a loader has it, or VRChat is being asked for it.)
                         let (lock, _) = &*self.queue;
-                        let mut q = lock.lock().unwrap();
+                        let mut q = lock.locked();
                         if let Some(i) = q.iter().position(|p| p == picture) {
                             let p = q.remove(i);
                             q.push(p);
@@ -868,7 +931,7 @@ impl Pictures {
                 self.start();
                 self.slots.insert(picture.clone(), Kept { slot: Slot::Loading { tries: 0 }, used: now, interim: interim.clone() });
                 let (lock, ready) = &*self.queue;
-                lock.lock().unwrap().push(picture.clone());
+                lock.locked().push(picture.clone());
                 ready.notify_one();
                 interim
             }
@@ -931,26 +994,19 @@ impl Pictures {
         {
             let (lock, _) = &*self.queue;
             let slots = &self.slots;
-            lock.lock().unwrap().retain(|p| slots.get(p).is_some_and(|k| !stale(k)));
+            lock.locked().retain(|p| slots.get(p).is_some_and(|k| !stale(k)));
         }
         self.slots.retain(|_, k| !stale(k));
-        let bytes = |k: &Kept| {
-            let shown = match &k.slot {
-                Slot::Ready(t) => t.byte_size(),
-                _ => 0,
-            };
-            shown + k.interim.as_ref().map_or(0, |t| t.byte_size())
-        };
-        let mut total: usize = self.slots.values().map(bytes).sum();
-        if total <= KEEP_BYTES {
+        let mut total = self.bytes();
+        if total <= self.keep {
             return;
         }
         // What was on screen in the last second, or in the frame before, stays, whatever it weighs.
         let mut old: Vec<(f64, Picture, usize)> =
-            self.slots.iter().filter(|(_, k)| matches!(k.slot, Slot::Ready(_)) && k.used < now - 1.0 && k.used < shown).map(|(p, k)| (k.used, p.clone(), bytes(k))).collect();
+            self.slots.iter().filter(|(_, k)| matches!(k.slot, Slot::Ready(_)) && k.used < now - 1.0 && k.used < shown).map(|(p, k)| (k.used, p.clone(), k.bytes())).collect();
         old.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (_, p, size) in old {
-            if total <= KEEP_BYTES {
+            if total <= self.keep {
                 break;
             }
             self.slots.remove(&p);
@@ -967,7 +1023,7 @@ impl Pictures {
 impl Drop for Pictures {
     fn drop(&mut self) {
         let (lock, ready) = &*self.queue;
-        let mut queue = lock.lock().unwrap();
+        let mut queue = lock.locked();
         queue.clear();
         self.stopped.store(true, std::sync::atomic::Ordering::Release);
         ready.notify_all();
@@ -975,7 +1031,7 @@ impl Drop for Pictures {
 }
 
 /// How a person's picture is asked of VRChat: through the service, with the session of `scope`.
-fn profile_fetch(backend: &crate::backend::Ctl, scope: &crate::controller::vrchat_data::Scope) -> profile_pictures::Fetch {
+pub(crate) fn profile_fetch(backend: &crate::backend::Ctl, scope: &crate::controller::vrchat_data::Scope) -> profile_pictures::Fetch {
     use crate::controller::vrchat_data::{Request, Response};
     let (backend, scope) = (backend.clone(), scope.clone());
     std::sync::Arc::new(move |url: &str| match backend.vrchat_data(scope.clone(), Request::Image { url: url.to_string() }) {
@@ -988,10 +1044,18 @@ fn profile_fetch(backend: &crate::backend::Ctl, scope: &crate::controller::vrcha
 /// A picture on this computer (a screenshot, from its kept thumbnail, or a session's thumbnail) decoded on the calling
 /// thread, for the drag image of Photos & captures' cards; None for pictures from the network.
 pub fn decode_local(picture: &Picture) -> Option<ColorImage> {
+    #[cfg(test)]
+    DECODED_HERE.with(|n| n.set(n.get() + 1));
     match picture {
         Picture::Shot { .. } | Picture::Layer { .. } | Picture::Session(_) => decode(&Api::new(Server::Production), true, picture),
         _ => None,
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the pictures [`decode_local`] decoded on this thread.
+    pub static DECODED_HERE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Thumbnails are this wide (kept on disk).
@@ -1077,7 +1141,9 @@ fn decode(api: &Api, keep: bool, picture: &Picture) -> Option<ColorImage> {
                 return Some(ColorImage::from_rgba_unmultiplied([h.width as usize, h.height as usize], &rgba));
             }
             let before = picture_cache::stamp(path);
-            let (w, h, rgba) = decode_png(&std::fs::read(path).ok()?)?;
+            // A picture file of at most 256 MB, a PNG or (another device's thumbnail) a JPEG, bounded before any allocation.
+            let bytes = read_bounded(path, MAX_PICTURE_FILE)?;
+            let (w, h, rgba) = decode_png(&bytes).or_else(|| decode_image_bounded(&bytes))?;
             let (tw, th, rgb) = bundle::downscale(&rgba, w, h, *width);
             picture_cache::write(picture, path, *width, before, &qoi::encode(&rgb, tw, th, 3));
             Some(ColorImage::from_rgb([tw as usize, th as usize], &rgb))
@@ -1105,8 +1171,8 @@ fn decode(api: &Api, keep: bool, picture: &Picture) -> Option<ColorImage> {
                     note_outbound(world_id);
                     let b = api.image(url).ok()?;
                     if keep {
-                        let _ = std::fs::create_dir_all(file.parent()?);
-                        let _ = orbiters_core::write_atomic(&file, &b);
+                        std::fs::create_dir_all(file.parent()?).or_log("a folder could not be made");
+                        orbiters_core::write_atomic(&file, &b).or_log("a file could not be written");
                     }
                     decode_image(&b)?
                 }
@@ -1145,7 +1211,7 @@ fn world_picture(backend: Option<&crate::backend::Ctl>, scope: &crate::controlle
     let (w, h, rgba) = decode_image(&bytes)?;
     let file = cache_dir().join("worlds").join(remote_file_name(world_id, url, false));
     if file.parent().is_some_and(|dir| std::fs::create_dir_all(dir).is_ok()) {
-        let _ = orbiters_core::write_atomic(&file, &bytes);
+        orbiters_core::write_atomic(&file, &bytes).or_log("a file could not be written");
     }
     Some(ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba))
 }
@@ -1158,8 +1224,36 @@ fn kept_avatar(avatar_id: &str, url: &str) -> Option<ColorImage> {
     if !orbiters_contracts::avatar_gun::is_avatar_id(avatar_id) {
         return None;
     }
-    let (w, h, rgba) = decode_image(&std::fs::read(avatar_file(avatar_id, url)).ok()?)?;
+    let (w, h, rgba) = decode_avatar(&std::fs::read(avatar_file(avatar_id, url)).ok()?)?;
     Some(ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba))
+}
+
+/// The widest an avatar's picture is decoded: a card shows it at most this wide (VRChat's full pictures are 1200 wide;
+/// a smaller texture loads and uploads faster and keeps more cards within the textures kept).
+pub const AVATAR_PICTURE_WIDTH: u32 = 512;
+/// The avatars' pictures kept on disk: at most so many files and bytes, the oldest written first out.
+/// Kept for as long as they fit (a search made months later shows its pictures at once); emptied on its own by a
+/// cleaning surface (`controller::avatar_cache::empty`).
+pub const AVATAR_FILES_KEPT: usize = 10_000;
+pub const AVATAR_BYTES_KEPT: u64 = 500 << 20;
+
+/// An avatar's picture as RGBA at the size a card shows (made smaller, never larger), on the loader thread.
+pub fn decode_avatar(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let image = image::load_from_memory(bytes).ok()?;
+    let image = if image.width() > AVATAR_PICTURE_WIDTH { image.thumbnail(AVATAR_PICTURE_WIDTH, AVATAR_PICTURE_WIDTH * 4) } else { image };
+    let image = image.to_rgba8();
+    Some((image.width(), image.height(), image.into_raw()))
+}
+
+/// (Below both the service and the surfaces, which trim their folders alike: `layers`.)
+pub use orbiters_core::trim_folder;
+
+/// Every so many avatar pictures written, their folder is trimmed (on the loader thread that wrote).
+fn trim_avatars_now_and_then() {
+    static WRITTEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    if WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 64 == 0 {
+        trim_folder(&cache_dir().join("avatars"), AVATAR_FILES_KEPT, AVATAR_BYTES_KEPT);
+    }
 }
 
 /// [`Picture::Avatar`], on a loader thread: kept, or read through the service (VRChat's image hosts with the person's
@@ -1176,10 +1270,11 @@ fn avatar_picture(backend: Option<&crate::backend::Ctl>, scope: &crate::controll
         None if cfg!(test) => return None,
         None => public_api().0.image(url).ok()?,
     };
-    let (w, h, rgba) = decode_image(&bytes)?;
+    let (w, h, rgba) = decode_avatar(&bytes)?;
     let file = avatar_file(avatar_id, url);
     if file.parent().is_some_and(|dir| std::fs::create_dir_all(dir).is_ok()) {
-        let _ = orbiters_core::write_atomic(&file, &bytes);
+        orbiters_core::write_atomic(&file, &bytes).or_log("a file could not be written");
+        trim_avatars_now_and_then();
     }
     Some(ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba))
 }
@@ -1212,7 +1307,7 @@ pub(crate) fn capture_view(api: &Api, token: Option<&str>, url: &str, large: boo
             let picture = image::load_from_memory(&bytes).ok()?;
             if let Some(f) = file {
                 if f.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok()) {
-                    let _ = orbiters_core::write_atomic(f, &bytes);
+                    orbiters_core::write_atomic(f, &bytes).or_log("a file could not be written");
                 }
             }
             picture
@@ -1264,11 +1359,46 @@ fn decode_image(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     Some((image.width(), image.height(), image.into_raw()))
 }
 
-/// A PNG as RGBA.
+/// The largest picture file decoded for a card (VRChat's 8K pictures are far under it).
+pub const MAX_PICTURE_FILE: u64 = 256 << 20;
+/// The most pixels a picture may have to be decoded (16K × 16K would be 1 GB; 8K is 33 million).
+pub const MAX_PIXELS: u64 = 80_000_000;
+const MAX_SIDE: u32 = 16_384;
+
+/// A file's bytes when it is at most `max` long (asked before reading it).
+pub fn read_bounded(path: &std::path::Path, max: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).ok()?;
+    if file.metadata().ok()?.len() > max {
+        return None;
+    }
+    let mut out = Vec::new();
+    file.take(max + 1).read_to_end(&mut out).ok()?;
+    (out.len() as u64 <= max).then_some(out)
+}
+
+/// Any picture format the app reads (JPEG, WebP, PNG…) as RGBA, its size checked against the bounds before decoding.
+pub fn decode_image_bounded(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
+    limits.max_alloc = Some(MAX_PIXELS * 4);
+    reader.limits(limits);
+    let image = reader.decode().ok()?.to_rgba8();
+    Some((image.width(), image.height(), image.into_raw()))
+}
+
+/// A PNG as RGBA; one whose header says more than [`MAX_PIXELS`] (or a side over 16 384) is not decoded (nothing is
+/// allocated for it: review B04).
 pub fn decode_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().ok()?;
+    let (w, h) = (reader.info().width, reader.info().height);
+    if w > MAX_SIDE || h > MAX_SIDE || w as u64 * h as u64 > MAX_PIXELS {
+        return None;
+    }
     let mut buf = vec![0; reader.output_buffer_size()?];
     let info = reader.next_frame(&mut buf).ok()?;
     let px = &buf[..info.buffer_size()];
@@ -1285,6 +1415,239 @@ pub fn decode_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// Round 5 (batch 1201 E): an avatar's picture decodes at the size a card shows, quickly (timed: VRChat's thumbnail
+    /// and its full picture); the folder of kept pictures stays bounded, the oldest written going first.
+    #[test]
+    fn avatar_pictures_decode_at_the_shown_size_and_their_folder_is_bounded() {
+        let encode = |w: u32, h: u32| {
+            let img = image::RgbaImage::from_fn(w, h, |x, y| image::Rgba([(x % 251) as u8, (y % 241) as u8, ((x ^ y) % 239) as u8, 255]));
+            let mut out = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+            out.into_inner()
+        };
+        for (w, h) in [(256, 192), (1200, 900)] {
+            let bytes = encode(w, h);
+            let began = std::time::Instant::now();
+            let (dw, dh, rgba) = decode_avatar(&bytes).unwrap();
+            println!("{w}x{h} png ({} KB) decoded to {dw}x{dh} in {:?}", bytes.len() / 1024, began.elapsed());
+            assert!(dw <= AVATAR_PICTURE_WIDTH && dw == w.min(AVATAR_PICTURE_WIDTH));
+            assert_eq!(dh, h * dw / w);
+            assert_eq!(rgba.len(), (dw * dh * 4) as usize);
+        }
+        let dir = std::env::temp_dir().join(format!("orbiters-tests-avatar-pictures-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in 0..12u32 {
+            let f = dir.join(format!("avtr_{n:02}.png"));
+            std::fs::write(&f, vec![0u8; 100]).unwrap();
+            let at = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000 + u64::from(n));
+            std::fs::File::options().write(true).open(&f).unwrap().set_modified(at).unwrap();
+        }
+        assert_eq!(trim_folder(&dir, 10, 10_000), 2, "past the most files");
+        assert!(!dir.join("avtr_00.png").exists() && !dir.join("avtr_01.png").exists() && dir.join("avtr_02.png").exists());
+        assert_eq!(trim_folder(&dir, 10, 500), 5, "past the most bytes");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 5);
+        assert!(dir.join("avtr_11.png").exists(), "the newest stay");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Where a test holds the hash worker ([`hashed_index`]) of one index file: after it saw what to read, and after it
+    /// read it; each time until the test met it twice there. Once only.
+    static HASH_HOLD: std::sync::Mutex<Option<(PathBuf, Arc<std::sync::Barrier>, u8)>> = std::sync::Mutex::new(None);
+
+    pub(super) fn hash_pause(file: &Path) {
+        let held = {
+            let mut hold = HASH_HOLD.lock().unwrap_or_else(|e| e.into_inner());
+            match hold.as_mut() {
+                Some((f, barrier, left)) if f.as_path() == file => {
+                    *left -= 1;
+                    let barrier = barrier.clone();
+                    if *left == 0 {
+                        *hold = None;
+                    }
+                    Some(barrier)
+                }
+                _ => None,
+            }
+        };
+        if let Some(barrier) = held {
+            barrier.wait();
+            barrier.wait();
+        }
+    }
+
+    /// W56-verify B5: picture A asked to be hashed; while the worker waits, A is moved aside and another picture B (of
+    /// another length) put at its path, which the folder scan takes in; the worker reads; A is put back and taken in
+    /// again; the worker puts in what it read. The digest of B was kept for A for good. Now what is read is of the
+    /// file opened, checked against what the index had, and nothing read before a walk replaced a picture is put in:
+    /// A's own digest is kept.
+    #[test]
+    fn a_picture_swapped_while_it_is_hashed_keeps_its_own_digest() {
+        let r = std::env::temp_dir().join(format!("orbiters-hash-swap-{}", uuid::Uuid::new_v4()));
+        let d = r.join("pics");
+        std::fs::create_dir_all(&d).unwrap();
+        let png = |n: u8, extra: usize| {
+            let mut out = std::io::Cursor::new(Vec::new());
+            image::RgbaImage::from_pixel(2, 2, image::Rgba([n, n, 1, 255])).write_to(&mut out, image::ImageFormat::Png).unwrap();
+            let mut bytes = out.into_inner();
+            bytes.extend(vec![1u8; extra]);
+            bytes
+        };
+        let p = d.join("changed.png");
+        std::fs::write(&p, png(41, 0)).unwrap();
+        let index = r.join("screenshots.json");
+        let walk = || {
+            let _one = shot_index_lock();
+            let mut i = visited::ShotIndex::load(&index);
+            i.refresh(std::slice::from_ref(&d));
+            i.save(&index).unwrap();
+        };
+        walk();
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        *HASH_HOLD.lock().unwrap() = Some((index.clone(), barrier.clone(), 2));
+        let (i, pp) = (index.clone(), p.clone());
+        let worker = std::thread::spawn(move || hashed_index(&i, &[pp]));
+        // It saw what to read: A swapped for B, taken in.
+        barrier.wait();
+        std::fs::rename(&p, r.join("original")).unwrap();
+        std::fs::write(&p, png(23, 47)).unwrap();
+        walk();
+        barrier.wait();
+        // It read: A put back, taken in again.
+        barrier.wait();
+        std::fs::remove_file(&p).unwrap();
+        std::fs::rename(r.join("original"), &p).unwrap();
+        walk();
+        barrier.wait();
+        let done = worker.join().unwrap();
+        let actual = visited::sha256_file(&p).unwrap();
+        assert_eq!(done.hashes_of(&p).0, Some(actual.as_str()), "A's own digest");
+        assert_eq!(hashed_index(&index, std::slice::from_ref(&p)).hashes_of(&p).0, Some(actual.as_str()), "and kept");
+        let mut reread = visited::ShotIndex::load(&index);
+        reread.refresh(std::slice::from_ref(&d));
+        assert_eq!(reread.hashes_of(&p).0, Some(actual.as_str()), "after another walk too");
+        let _ = std::fs::remove_dir_all(&r);
+    }
+
+    /// Review 1124, W56-verify B1, B2, B3, M1 (the folder notices of DPG-23, taken out again): the picture folders are
+    /// walked at every look, whatever the folder set was before.
+    mod picture_walks {
+        use super::*;
+        use std::sync::atomic::Ordering;
+        use std::{fs, thread, time::Duration};
+
+        fn png(n: u8) -> Vec<u8> {
+            let mut out = std::io::Cursor::new(Vec::new());
+            image::RgbaImage::from_pixel(4, 4, image::Rgba([n, n, n, 255])).write_to(&mut out, image::ImageFormat::Png).unwrap();
+            out.into_inner()
+        }
+
+        fn root() -> PathBuf {
+            let p = std::env::temp_dir().join(format!("orbiters-walks-{}", uuid::Uuid::new_v4()));
+            fs::create_dir_all(&p).unwrap();
+            p
+        }
+
+        /// What one look of the page lists: a walk of `dirs` into the index at `index`, once it ended. (One look at a
+        /// time over these tests: a walk asked while another runs is not started.)
+        fn look(index: &Path, dirs: &[PathBuf]) -> Vec<PathBuf> {
+            static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+            let until = std::time::Instant::now() + Duration::from_secs(20);
+            let idle = || {
+                while SCANNING.load(Ordering::Acquire) {
+                    assert!(std::time::Instant::now() < until, "a walk never ended");
+                    thread::sleep(Duration::from_millis(2));
+                }
+            };
+            idle();
+            scan_pictures(index, dirs.to_vec());
+            idle();
+            let mut listed: Vec<PathBuf> = visited::ShotIndex::load(index).every_shot().into_iter().map(|s| s.path).collect();
+            listed.sort();
+            listed
+        }
+
+        /// B1: a folder added, then removed in the settings (and the other way round, back to a set used before): the
+        /// next look lists what the folders now hold, with nothing changed on disk in between.
+        #[test]
+        fn a_folder_added_and_removed_is_listed_and_unlisted_at_the_next_look() {
+            let r = root();
+            let (a, b, index) = (r.join("a"), r.join("b"), r.join("screenshots.json"));
+            fs::create_dir(&a).unwrap();
+            fs::create_dir(&b).unwrap();
+            let photo = b.join("photo.png");
+            fs::write(&photo, png(1)).unwrap();
+            let (one, both) = (vec![a.clone()], vec![a.clone(), b.clone()]);
+            assert!(look(&index, &one).is_empty());
+            assert_eq!(look(&index, &both), [photo.clone()], "added: listed");
+            assert!(look(&index, &one).is_empty(), "removed: no longer listed");
+            assert_eq!(look(&index, &both), [photo.clone()], "added again: listed again");
+            assert!(look(&index, &one).is_empty());
+            let _ = fs::remove_dir_all(&r);
+        }
+
+        /// B2: a picture that could not be opened at a walk (another program held it without sharing) is listed by a
+        /// later walk once it can be, though nothing wrote to it.
+        #[cfg(windows)]
+        #[test]
+        fn a_picture_held_by_another_program_is_listed_once_it_is_let_go() {
+            use std::os::windows::fs::OpenOptionsExt;
+            let r = root();
+            let d = r.join("pictures");
+            fs::create_dir(&d).unwrap();
+            let p = d.join("pic.png");
+            fs::write(&p, png(3)).unwrap();
+            let index = r.join("screenshots.json");
+            let held = fs::OpenOptions::new().read(true).share_mode(0).open(&p).unwrap();
+            assert!(look(&index, std::slice::from_ref(&d)).is_empty(), "held: cannot be read");
+            drop(held);
+            assert_eq!(look(&index, std::slice::from_ref(&d)), [p]);
+            let _ = fs::remove_dir_all(&r);
+        }
+
+        /// B3: a folder that cannot be read (held by another program, as a disk going away) keeps no other folder
+        /// from showing what is taken in it.
+        #[cfg(windows)]
+        #[test]
+        fn a_folder_that_cannot_be_read_keeps_no_other_from_being_walked() {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_SHARE_DELETE: u32 = 4;
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            let r = root();
+            let (a, b, index) = (r.join("a"), r.join("b"), r.join("screenshots.json"));
+            fs::create_dir(&a).unwrap();
+            fs::create_dir(&b).unwrap();
+            fs::write(a.join("one.png"), png(1)).unwrap();
+            fs::write(b.join("two.png"), png(2)).unwrap();
+            let dirs = vec![a.clone(), b.clone()];
+            assert_eq!(look(&index, &dirs).len(), 2);
+            // The second folder held open, sharing only deletion: Windows refuses to list it.
+            let held = fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_DELETE).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(&b).unwrap();
+            fs::write(a.join("three.png"), png(3)).unwrap();
+            let listed = look(&index, &dirs);
+            assert!(listed.contains(&a.join("three.png")), "the readable folder's new picture: {listed:?}");
+            drop(held);
+            assert_eq!(look(&index, &dirs).len(), 3);
+            let _ = fs::remove_dir_all(&r);
+        }
+
+        /// M1: a folder walked and then taken out of the settings holds nothing open: the folder it is in can be moved.
+        #[cfg(windows)]
+        #[test]
+        fn a_folder_no_longer_walked_holds_nothing_open() {
+            let r = root();
+            let (archive, d, base, index) = (r.join("archive"), r.join("archive").join("parent").join("pics"), r.join("base"), r.join("screenshots.json"));
+            fs::create_dir_all(&d).unwrap();
+            fs::create_dir(&base).unwrap();
+            fs::write(d.join("old.png"), png(1)).unwrap();
+            assert_eq!(look(&index, &[base.clone(), d.clone()]).len(), 1);
+            assert!(look(&index, std::slice::from_ref(&base)).is_empty());
+            fs::rename(&archive, r.join("moved")).expect("the archive moves once its folder is no longer walked");
+            let _ = fs::remove_dir_all(&r);
+        }
+    }
 
     /// Verifier (CORE2-13): a world's picture from one environment (or a new one of the same world) is kept apart from
     /// the other's: another address, another file.
@@ -1600,5 +1963,58 @@ pub(crate) mod tests {
             });
             out.textures_delta.clear();
         }
+    }
+
+    /// DPG-27: hashing a world's 24 pictures (4 MB each) held the screenshot index's lock over every byte read: the
+    /// folder scan, Visited worlds and Photos & captures, which take the same lock, waited until the last one was read.
+    /// Now the lock is let go while the files are read, and each hash still lands in the index and its file.
+    #[test]
+    fn hashing_a_world_s_pictures_lets_the_index_go_while_it_reads() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = std::env::temp_dir().join(format!("orbiters-hash-lock-{}", uuid::Uuid::new_v4()));
+        let pictures = dir.join("pictures");
+        std::fs::create_dir_all(&pictures).unwrap();
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let noise = image::RgbaImage::from_fn(1024, 1024, |_, _| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            image::Rgba((seed as u32).to_le_bytes())
+        });
+        let mut png = std::io::Cursor::new(Vec::new());
+        noise.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let paths: Vec<PathBuf> = (0..24).map(|i| pictures.join(format!("VRChat_2026-11-26_10-00-{i:02}.000_1024x1024.png"))).collect();
+        for p in &paths {
+            std::fs::write(p, png.get_ref()).unwrap();
+        }
+        let file = dir.join("screenshots.json");
+        let mut index = visited::ShotIndex::default();
+        assert!(index.refresh(std::slice::from_ref(&pictures)));
+        index.save(&file).unwrap();
+        let done = Arc::new(AtomicBool::new(false));
+        let (f, p, d) = (file.clone(), paths.clone(), done.clone());
+        let hasher = std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            let index = hashed_index(&f, &p);
+            d.store(true, Ordering::Release);
+            (index, started.elapsed())
+        });
+        let (mut longest, mut looks) = (std::time::Duration::ZERO, 0);
+        while !done.load(Ordering::Acquire) {
+            let asked = std::time::Instant::now();
+            drop(shot_index_lock());
+            longest = longest.max(asked.elapsed());
+            looks += 1;
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let (index, took) = hasher.join().unwrap();
+        println!("DPG-27, 24 pictures of 4 MB hashed in {:.0} ms: another job waited for the index at most {:.1} ms ({looks} looks)", took.as_secs_f64() * 1e3, longest.as_secs_f64() * 1e3);
+        let saved = visited::ShotIndex::load(&file);
+        for p in &paths {
+            assert!(index.hashes_of(p).0.is_some() && index.hashes_of(p).1.is_some(), "both hashes of {}", p.display());
+            assert_eq!(saved.hashes_of(p), index.hashes_of(p), "and saved");
+        }
+        assert!(longest * 4 < took, "the index was held for {longest:?} of the {took:?} the reading took");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

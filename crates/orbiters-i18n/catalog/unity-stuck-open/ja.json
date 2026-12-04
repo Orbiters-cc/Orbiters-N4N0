@@ -1,0 +1,21 @@
+{
+  "A package change of this project is running: Unity opens once it ends.": "このプロジェクトのパッケージ変更を実行中です。終わり次第Unityが開きます。",
+  "Unity is still closing. Try again in a moment.": "Unityはまだ終了中です。少し待ってからもう一度お試しください。",
+  "Cancelled: the packages were not changed.": "キャンセルしました：パッケージは変更していません。",
+  "Unity is still opening this project: the packages were not changed. Try again once it is open.": "Unityはまだこのプロジェクトを開いている途中です。パッケージは変更していません。開き終わってからもう一度お試しください。",
+  "Cancelled: Unity was not opened.": "キャンセルしました：Unityは開いていません。",
+  "A package change of this project is still running: Unity was not opened. Try again once it ends.": "このプロジェクトのパッケージ変更がまだ実行中です。Unityは開いていません。終わってからもう一度お試しください。",
+  "Close Unity and open again": "Unityを閉じて開き直す",
+  "Show Unity's log": "Unityのログを表示",
+  "Closing Unity and opening the project again…": "Unityを閉じてプロジェクトを開き直しています…",
+  "Unity never showed its window, so nothing is lost.": "Unityはウィンドウを一度も表示していないので、失われるものはありません。",
+  "Waiting for Unity to finish opening this project": "Unityがこのプロジェクトを開き終わるのを待っています",
+  "The package change runs by itself once Unity's window is up: packages changed while Unity loads them can leave it stuck.": "Unityのウィンドウが表示されたら、パッケージ変更は自動で実行されます。Unityが読み込んでいる最中にパッケージを変えると、止まってしまうことがあります。",
+  "Waiting for the package change to end": "パッケージ変更が終わるのを待っています",
+  "Unity opens this project by itself once the change is over.": "変更が終わると、Unityがこのプロジェクトを自動で開きます。",
+  "Unity looks stuck while opening this project": "このプロジェクトを開く途中でUnityが止まっているようです",
+  "It has shown only its splash for minutes without working or writing to its log. It may still be waiting on something slow; if it stays so, close it and open the project again. It never opened the project, so nothing is lost.": "数分間、起動画面だけを表示したまま、処理もログへの書き込みもしていません。まだ何か遅い処理を待っているのかもしれません。このままなら、閉じてプロジェクトを開き直してください。プロジェクトはまだ開かれていないので、失われるものはありません。",
+  "Unity on this project was started again since: nothing was closed.": "その間にこのプロジェクトでUnityが起動し直されました。何も閉じていません。",
+  "Unity is working again or shows a window now: it was left open.": "Unityが再び処理を始めたか、ウィンドウを表示しました。開いたままにしました。",
+  "{path} changed while this package change waited (another program, a restore or a copy): nothing was changed. Look at its packages again.": "このパッケージ変更が待っている間に{path}が変わりました（別のプログラム、復元、コピーなど）。何も変更していません。パッケージをもう一度確認してください。"
+}

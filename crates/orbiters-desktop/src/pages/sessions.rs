@@ -273,6 +273,16 @@ fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+/// What the page shows on its first frame, read before it (`App::prepare`).
+pub fn prepare(ui: &Ui, cx: &Cx, state: &mut State) {
+    if state.sessions.is_none() && !state.list.running() {
+        state.read_list_for(ui.ctx(), (cx.ctl.library_version(), cx.snap.settings.sessions_dir.clone(), cx.visit));
+    }
+    if !state.manage {
+        super::gallery::prepare(ui, cx, &mut state.gallery);
+    }
+}
+
 /// Photos & captures: its gallery, the capture element at its top (REQUEST21 5: the Capture tab's content, `capture`,
 /// with the capture kit's avatar picker of Unity projects, `projects`); or its capture files.
 pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::capture::State, projects: &mut super::projects::State) {
@@ -316,8 +326,8 @@ fn show_library(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     if state.pending.settled(cx.snap.cleanup.as_ref(), now) && !state.list.running() {
         state.loaded = None;
         ctx.request_repaint();
-    } else if !state.pending.is_empty() {
-        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    } else if let Some(left) = state.pending.due_in(now) {
+        super::frame_in(&ctx, left);
     }
 
     // Heading and actions, fixed above the grid (drawn after it, over the cards scrolled up under them).
@@ -485,6 +495,29 @@ fn show_library(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
 }
 
 impl State {
+    /// A 3D view of `session` opened as its 3D view button opens one (tests of what a page leaves behind).
+    #[cfg(test)]
+    pub fn open_view_of(&mut self, ctx: &egui::Context, gpu: &crate::gpu::Handles, session: &std::path::Path) {
+        self.viewer = Some(super::splats::Viewer::open(ctx, gpu, session, "test".into(), false));
+    }
+
+    /// The 3D view is open (on this page or left behind on it).
+    pub fn has_view(&self) -> bool {
+        self.viewer.is_some()
+    }
+
+    /// The 3D view, left unseen on this page while the window shows another, closes when nothing of it would be lost
+    /// ([`super::splats::Viewer::closes_unseen`]); its capture's detail stays, where 3D view opens it again. What it held
+    /// comes back: about 440 MB of commit and 250 MB of graphics memory for a capture of 1.2 million splats (batch 1130 O,
+    /// `--gpu-bench tour`). Whether it closed.
+    pub fn let_go_of_unseen_view(&mut self) -> bool {
+        if self.viewer.as_ref().is_some_and(|v| v.closes_unseen()) {
+            self.viewer = None;
+            return true;
+        }
+        false
+    }
+
     /// Whether the 3D view shows its splats (screenshots).
     pub fn viewer_loaded(&self) -> bool {
         self.viewer.as_ref().is_some_and(|v| v.loaded())

@@ -17,6 +17,7 @@
 mod edit3d;
 mod select;
 
+use orbiters_core::locks::*;
 pub use select::{discard_edits, pictures};
 
 use super::splat_worker::{Request, Worker};
@@ -310,6 +311,27 @@ impl Viewer {
         self.loaded.is_some()
     }
 
+    /// A picture of the view being saved, for as long as the test likes (it never ends).
+    #[cfg(test)]
+    pub fn hold_for_test(&mut self) {
+        self.still = Some(Job::spawn(&egui::Context::default(), || {
+            std::thread::sleep(std::time::Duration::from_secs(3600));
+            Err(String::new())
+        }));
+    }
+
+    /// Nothing of the view would be lost if it closed now (batch 1130 O, [`super::sessions::State::let_go_of_unseen_view`]):
+    /// no picture of it being saved, neither the photo editor, Export, Edit in 3D nor Select splats open, and no splat edit
+    /// that could not be saved (edits are saved as they are made).
+    pub fn closes_unseen(&self) -> bool {
+        self.still.is_none()
+            && self.editor.is_none()
+            && self.export.is_none()
+            && !self.editing()
+            && !self.select.on()
+            && self.loaded.as_ref().is_none_or(|l| l.edits.as_ref().is_none_or(|e| !e.unsaved()))
+    }
+
     /// Moves the splats to the integrated GPU or the window's, as `integrated` asks, once loaded there (the view stays
     /// where it is until then).
     fn place(&mut self, ctx: &egui::Context, integrated: bool) {
@@ -326,7 +348,7 @@ impl Viewer {
                         }
                     }
                     Err(e) => {
-                        eprintln!("3D view: {e}");
+                        log_warn!("3D view: {e}", e = e);
                         self.refused = Some(to);
                     }
                 }
@@ -433,7 +455,10 @@ impl Viewer {
                 Source::Window(renderer) => {
                     let callback = SplatCallback { renderer: renderer.clone(), camera, confidence, far, dof: DepthOfField::default(), probe: None, marks };
                     p.add(egui_wgpu::Callback::new_paint_callback(rect, callback));
-                    let (error, checking) = renderer.lock().map(|r| (r.error.clone(), r.checks > 0)).unwrap_or_default();
+                    let (error, checking) = {
+                        let r = renderer.locked();
+                        (r.error.clone(), r.checks > 0)
+                    };
                     if checking {
                         ctx.request_repaint();
                     }
@@ -458,7 +483,6 @@ impl Viewer {
                 None => (tr("Loading the splats…").to_string(), theme::fg_3()),
             };
             widgets::text(&p, rect.center(), Align2::CENTER_CENTER, &Txt::new(text, 13.0).color(color));
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         self.select_pointer(ui, &resp, rect, &p);
 
@@ -1000,7 +1024,7 @@ fn load(dir: &Path, ctx: &egui::Context, window: (wgpu::Device, wgpu::Queue), in
     let source = match integrated.then(|| source(ctx, window.clone(), true, &g, sky.as_ref(), marks)) {
         Some(Ok(s)) => s,
         Some(Err(e)) => {
-            eprintln!("3D view on the window's GPU, not the integrated one: {e:#}");
+            log_warn!("3D view on the window's GPU, not the integrated one: {e:#}", e = e);
             source(ctx, window, false, &g, sky.as_ref(), marks)?
         }
         None => source(ctx, window, false, &g, sky.as_ref(), marks)?,
@@ -1167,7 +1191,7 @@ impl egui_wgpu::CallbackTrait for SplatCallback {
         resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         let Some(blit) = Blit::of(device, resources) else { return Vec::new() };
-        let mut r = self.renderer.lock().unwrap();
+        let mut r = self.renderer.locked();
         let size = (self.camera.width, self.camera.height);
         if r.target.as_ref().is_none_or(|t| t.size != size) {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -1224,7 +1248,7 @@ impl egui_wgpu::CallbackTrait for SplatCallback {
     }
 
     fn paint(&self, _info: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, resources: &egui_wgpu::CallbackResources) {
-        let (Some(blit), Ok(r)) = (resources.get::<Blit>(), self.renderer.lock()) else { return };
+        let (Some(blit), r) = (resources.get::<Blit>(), self.renderer.locked()) else { return };
         let Some(t) = r.target.as_ref() else { return };
         blit.draw(pass, &t.bind_group);
     }

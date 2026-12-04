@@ -84,7 +84,6 @@
   "Hold the camera still and a little closer, facing the code.": "Segure a câmera parada, um pouco mais perto e de frente para o código.",
   "How these menus lie, move, sound and look.": "Como esses menus ficam, se movem, soam e aparecem.",
   "I hear you": "Estou ouvindo",
-  "In a headset, with a capture around you: VRChat's turning stick turns what you see, smoothly or in steps as VRChat is set to.": "Em um headset, com uma captura ao seu redor: o direcional de giro do VRChat gira o que você vê, de forma suave ou em etapas, como definido no VRChat.",
   "In this world's player": "No player deste mundo",
   "Install its speech in Orbiters, N4N0": "Instale o reconhecimento de voz no Orbiters, N4N0",
   "Instances": "Instâncias",
@@ -284,7 +283,6 @@
   "To the last screen.": "Volta para a tela anterior.",
   "Try again": "Tentar de novo",
   "Turn N4N0 on in Orbiters first.": "Ative o N4N0 no Orbiters primeiro.",
-  "Turn around in a 3D capture": "Girar em uma captura 3D",
   "Turn on N4N0's assistant in Orbiters": "Ative o assistente do N4N0 no Orbiters",
   "Type on your keyboard": "Digite no teclado",
   "VRChat does not say whether its camera is open: turn on OSC in its Action Menu.": "O VRChat não informa se a câmera está aberta: ative o OSC no Menu de Ação.",
@@ -379,5 +377,11 @@
   "Menu should be off": "O menu deveria estar fechado",
   "Wheel should be on": "A roda deveria estar aberta",
   "Quick menu should be on": "O menu rápido deveria estar aberto",
-  "Noted": "Anotado"
+  "Noted": "Anotado",
+  "Wrong menu showing": "Menu errado na tela",
+  "On: press to turn it off": "Ligado: aperte para desligar",
+  "Press to turn it off.": "Aperte para desligar.",
+  "Keep Walk boost on next time": "Manter o Impulso de caminhada na próxima vez",
+  "Off: Walk boost turns itself off each time SteamVR starts, so you never find it on by surprise.": "Desligado: o Impulso de caminhada se desliga sempre que o SteamVR inicia, para você nunca encontrá-lo ligado de surpresa.",
+  "fast walk remember stay on session start": "caminhada rápida lembrar manter ligado início sessão"
 }

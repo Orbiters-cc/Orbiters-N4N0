@@ -4,6 +4,8 @@
 //! Photos & captures), and keeps `<world id>.json` current (the world's sessions, their state and upload, the answers)
 //! for the worlds asked about in the last 10 minutes.
 
+use orbiters_core::app_log::OrLog as _;
+use orbiters_core::locks::*;
 use super::shares::{self, Entry, Local, Operation};
 use super::Shared;
 use crate::state::{AccountState, CaptureState, Snapshot};
@@ -156,14 +158,22 @@ struct Job {
     file: PathBuf,
 }
 
-/// The requests' thread: every [`TICK`], while the app runs.
+/// The requests' thread: at each change of their folder (every [`TICK`] where the system tells of none), and every [`TICK`] while
+/// something of one is under way.
 pub(super) fn spawn(ctl: Shared) {
-    let _ = std::thread::Builder::new().name("world-captures".into()).spawn(move || {
+    std::thread::Builder::new().name("world-captures".into()).spawn(move || {
         let mut taken: HashSet<String> = HashSet::new();
         let mut imports: VecDeque<(Request, PathBuf)> = VecDeque::new();
         let mut jobs: HashMap<String, Job> = HashMap::new();
         let mut watched: HashMap<String, Instant> = HashMap::new();
         let mut written: HashMap<String, String> = HashMap::new();
+        let rest = ctl.rest("world-captures", |_| ());
+        let weak = std::sync::Arc::downgrade(&ctl);
+        let told = orbiters_core::folder_watch::watch("world-captures-folder", vec![root().join("requests")], move || {
+            if let Some(ctl) = weak.upgrade() {
+                ctl.rests.wake("world-captures");
+            }
+        });
         while !ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
             let requests = root().join("requests");
             for (file, request) in read_requests(&requests) {
@@ -180,7 +190,7 @@ pub(super) fn spawn(ctl: Shared) {
                         take(&ctl, r, file, &mut imports, &mut jobs);
                     }
                     Err(message) => {
-                        eprintln!("world captures: {}: {message}", file.display());
+                        log_info!("world captures: {}: {message}", file.display(), message = message);
                         let _ = std::fs::remove_file(&file);
                     }
                 }
@@ -204,9 +214,11 @@ pub(super) fn spawn(ctl: Shared) {
                 .filter_map(|(file, r)| r.ok().map(|r| r.id).or_else(|| file.file_stem().map(|s| s.to_string_lossy().into_owned())))
                 .collect();
             taken.retain(|id| on_disk.contains(id));
-            std::thread::sleep(TICK);
+            // A request that could not be read yet is still on disk.
+            let busy = !imports.is_empty() || !jobs.is_empty() || !watched.is_empty() || !taken.is_empty();
+            rest.wait((busy || !told).then_some(TICK));
         }
-    });
+    }).or_log("a thread could not be started");
 }
 
 /// The requests waiting, oldest first; `Err` for a file that is not a request of this schema.
@@ -234,7 +246,7 @@ fn read_requests(dir: &Path) -> Vec<(PathBuf, Result<Request, String>)> {
 fn take(ctl: &Shared, r: Request, file: PathBuf, imports: &mut VecDeque<(Request, PathBuf)>, jobs: &mut HashMap<String, Job>) {
     let world = r.world.id.to_ascii_lowercase();
     let fail = |message: String| {
-        ctl.world_captures.lock().unwrap().answer(&world, answer(&r.id, &r.action, false, message, r.session.clone()), Some(&file));
+        ctl.world_captures.locked().answer(&world, answer(&r.id, &r.action, false, message, r.session.clone()), Some(&file));
     };
     if !is_world_id(&world) {
         return fail(tr("The request names no VRChat world: upload the world once, then publish its captures.").into());
@@ -332,7 +344,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
 /// Starts the next import once no capture runs; answers one whose start failed.
 fn step_import(ctl: &Shared, imports: &mut VecDeque<(Request, PathBuf)>) {
     let state = ctl.view().capture.state;
-    let mut rt = ctl.world_captures.lock().unwrap();
+    let mut rt = ctl.world_captures.locked();
     if let Some(import) = rt.importing.as_mut() {
         // Saved, the session is answered by the Stopped event (`world_import_saved`); idle twice without that, it
         // never started.
@@ -354,7 +366,7 @@ fn step_import(ctl: &Shared, imports: &mut VecDeque<(Request, PathBuf)>) {
     rt.importing = Some(Import { request: r.id, world: r.world.id.to_ascii_lowercase(), file, frames, idle: 0 });
     drop(rt);
     if let Err(e) = ctl.import_raw_capture(capture) {
-        let mut rt = ctl.world_captures.lock().unwrap();
+        let mut rt = ctl.world_captures.locked();
         if let Some(import) = rt.importing.take() {
             rt.answer(&import.world, answer(&import.request, "import", false, e.to_string(), None), Some(&import.file));
         }
@@ -377,7 +389,7 @@ fn finish_jobs(ctl: &Shared, jobs: &mut HashMap<String, Job>) {
             _ if job.action == "share" => (true, tr("Shared publicly.").to_string()),
             _ => (true, tr("Taken off the public listing.").to_string()),
         };
-        ctl.world_captures.lock().unwrap().answer(&job.world, answer(id, job.action, done, message, Some(job.session.clone())), Some(&job.file));
+        ctl.world_captures.locked().answer(&job.world, answer(id, job.action, done, message, Some(job.session.clone())), Some(&job.file));
         false
     });
 }
@@ -391,7 +403,7 @@ fn status(
     uploads: &[(PathBuf, orbiters_core::shares::Item)],
     jobs: &HashMap<String, Job>,
 ) -> Status {
-    let frames = ctl.world_captures.lock().unwrap().importing.as_ref().map_or(0, |i| i.frames);
+    let frames = ctl.world_captures.locked().importing.as_ref().map_or(0, |i| i.frames);
     let captures = sessions
         .iter()
         .filter(|s| world_of(s).as_deref() == Some(world))
@@ -451,7 +463,7 @@ fn status(
         signed_in: matches!(snapshot.account.state, AccountState::SignedIn { .. }),
         development: Server::current() == Server::Development,
         captures,
-        answers: ctl.world_captures.lock().unwrap().answers.get(world).map(|a| a.iter().cloned().collect()).unwrap_or_default(),
+        answers: ctl.world_captures.locked().answers.get(world).map(|a| a.iter().cloned().collect()).unwrap_or_default(),
     }
 }
 
@@ -464,19 +476,19 @@ fn write_status(world: &str, mut status: Status, written: &mut HashMap<String, S
     status.updated_utc = orbiters_core::now_utc_iso();
     let Ok(bytes) = serde_json::to_vec_pretty(&status) else { return };
     let dir = root();
-    let _ = std::fs::create_dir_all(&dir);
+    std::fs::create_dir_all(&dir).or_log("a folder could not be made");
     match orbiters_core::write_atomic(&dir.join(format!("{world}.json")), &bytes) {
         Ok(()) => {
             written.insert(world.to_string(), same);
         }
-        Err(e) => eprintln!("world captures: {world}.json: {e}"),
+        Err(e) => log_warn!("world captures: {world}.json: {e}", world = world, e = e),
     }
 }
 
 impl super::Controller {
     /// A recording was saved: an import My World asked for goes on to its reconstruction, and is answered.
     pub(super) fn world_import_saved(self: &Shared, session: Option<PathBuf>) {
-        let Some(import) = self.world_captures.lock().unwrap().importing.take() else { return };
+        let Some(import) = self.world_captures.locked().importing.take() else { return };
         let answered = match session {
             Some(dir) => match self.queue_reconstruction(dir.clone()) {
                 Ok(false) => answer(&import.request, "import", true, tr("Imported: it is being reconstructed."), Some(dir)),
@@ -485,13 +497,50 @@ impl super::Controller {
             },
             None => answer(&import.request, "import", false, tr("The import was not saved."), None),
         };
-        self.world_captures.lock().unwrap().answer(&import.world, answered, Some(&import.file));
+        self.world_captures.locked().answer(&import.world, answered, Some(&import.file));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The requests' thread over this test process's own folders: a request put in a `requests` folder that replaced the
+    /// one it followed is taken without anything else happening (W23-verify M1).
+    #[test]
+    fn a_request_in_a_requests_folder_made_again_is_taken() {
+        let ctl = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
+        let requests = root().join("requests");
+        let old = root().join("requests-moved-away");
+        let _ = std::fs::remove_dir_all(&old);
+        std::fs::create_dir_all(&requests).unwrap();
+        spawn(ctl.clone());
+        let taken = |file: &Path| {
+            let at = Instant::now();
+            while file.exists() && at.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            !file.exists()
+        };
+        // Not a request: removed, and nothing stays under way (no look again by the clock).
+        let first = requests.join("first.json");
+        std::fs::write(&first, "{}").unwrap();
+        assert!(taken(&first), "the thread follows the folder");
+        std::thread::sleep(Duration::from_millis(300));
+        std::fs::rename(&requests, &old).unwrap();
+        std::fs::create_dir(&requests).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let (part, second) = (requests.join("second.part"), requests.join("second.json"));
+        let world = "wrld_12345678-1234-4123-8123-123456789abc";
+        std::fs::write(&part, format!(r#"{{"schema":{SCHEMA},"id":"second","action":"watch","world":{{"id":"{world}","name":"Fixture"}}}}"#)).unwrap();
+        std::fs::rename(&part, &second).unwrap();
+        let seen = taken(&second);
+        ctl.quitting.store(true, std::sync::atomic::Ordering::Relaxed);
+        ctl.rests.wake_all();
+        let _ = std::fs::remove_dir_all(&old);
+        let _ = std::fs::remove_file(root().join(format!("{world}.json")));
+        assert!(seen, "the request in the new folder was taken");
+    }
 
     #[test]
     fn requests_are_read_oldest_first_and_other_schemas_refused() {

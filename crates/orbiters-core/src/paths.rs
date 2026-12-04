@@ -151,8 +151,13 @@ fn config_dir_in(roots: Option<&Roots>) -> PathBuf {
     if let Some(r) = roots {
         return r.config.clone();
     }
-    let base = dirs::config_dir().unwrap_or_else(fallback_dir);
-    if cfg!(windows) {
+    config_dir_at(&dirs::config_dir().unwrap_or_else(fallback_dir), cfg!(windows))
+}
+
+/// The app's settings folder in the system's configuration folder `base`: `Orbiters/Desktop` on Windows (where the setup
+/// also writes), `orbiters-desktop` on a Mac and on Linux. Named apart so that a test on one sees the other's.
+pub fn config_dir_at(base: &Path, windows: bool) -> PathBuf {
+    if windows {
         base.join("Orbiters").join("Desktop")
     } else {
         base.join("orbiters-desktop")
@@ -212,6 +217,12 @@ pub fn avatars_dir() -> PathBuf {
     shared_with_unity_root().join("Avatars")
 }
 
+/// The pictures a person chose as the window's background (Settings, Appearance), copied here at a sensible size: theirs,
+/// not something to make again.
+pub fn backgrounds_dir() -> PathBuf {
+    local_data_root().join("Desktop").join("Backgrounds")
+}
+
 /// Speech models N4N0 downloads when the person asks for them.
 pub fn models_dir() -> PathBuf {
     local_data_root().join("Models")
@@ -221,6 +232,18 @@ pub fn models_dir() -> PathBuf {
 /// program computes (the installer's setup), never to read or write in a test.
 pub fn platform_settings_file() -> PathBuf {
     config_dir_in(None).join("settings.json")
+}
+
+/// What a screenshot scene or a test stands in for: a folder of this process's own, in the folders it was given. Never a
+/// fixed name in the system's temporary folder: several processes make the same scenes at once, and each takes away what
+/// it made.
+pub fn stand_ins() -> PathBuf {
+    let dir = match roots() {
+        Some(r) => r.cache.join("stand-ins"),
+        None => std::env::temp_dir().join(format!("orbiters-stand-ins-{}", std::process::id())),
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    dir
 }
 
 pub fn settings_file() -> PathBuf {

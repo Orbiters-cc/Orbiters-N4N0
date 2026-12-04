@@ -10,6 +10,7 @@
 //! What a browser or YouTube's app plays is looked up on YouTube ([`Links`]): the media controls give no link, and the
 //! menus offer the video's link to copy and drop as they do a search result's.
 
+use orbiters_core::locks::*;
 use orbiters_n4n0_core::menu::{AppSound, Media, MediaCommand, Volume};
 use orbiters_n4n0_core::picture::{self, Rgb};
 use orbiters_n4n0_core::youtube::{self, Video};
@@ -27,6 +28,8 @@ const EVERY: Duration = Duration::from_secs(1);
 pub const ART_WIDTH: usize = 320;
 pub const ART_HEIGHT: usize = 180;
 const ART_BACKGROUND: [u8; 3] = [0x10, 0x10, 0x12];
+/// What the art's key begins with (a song's art is `art:` and the hash of its picture).
+pub const ART_PREFIX: &str = "art:";
 
 /// The art of what plays, under the key the menus keep its picture by.
 #[derive(Debug)]
@@ -52,6 +55,11 @@ pub trait MediaBackend {
     fn run(&mut self, command: MediaCommand) -> Result<(), String>;
     /// What plays now, the volume and the art (`previous`: the last reading, whose art the same song keeps).
     fn read(&mut self, previous: &Reading) -> Reading;
+    /// The video id the playing browser itself showed at the last reading, when it could be told (never shown as is: see
+    /// [`Links::fill`]).
+    fn browser_video(&mut self) -> Option<String> {
+        None
+    }
 }
 
 /// No music to read (a device without, tests).
@@ -129,20 +137,37 @@ impl Links {
     }
 
     /// Sets `media`'s video (its id) when it is found, or asks for it.
-    pub fn fill(&self, media: &mut Media) {
+    ///
+    /// `candidate`: a video id the browser itself showed (its address bar, on Windows). It is never taken on trust (review 2,
+    /// C05: another window could show an unlisted video of the same title): it becomes the link only once YouTube's own search
+    /// for that id shows it public, with the playing title and its channel or length ([`youtube::confirms`]). Otherwise the
+    /// title's search decides, as before.
+    pub fn fill(&self, media: &mut Media, candidate: Option<&str>) {
         media.video = None;
         if !youtube::worth_looking_up(&media.app, &media.title, &media.artist, &media.album) {
             return;
         }
-        let key = (media.title.clone(), media.artist.clone());
-        let mut found = self.found.lock().unwrap();
-        match found.lookups.get(&key) {
-            Some(Lookup::Found(results)) => {
-                media.video = youtube::find_playing(results, &media.title, &media.artist, media.duration).map(|v| v.id.clone());
-                return;
+        if let Some(id) = candidate.filter(|id| youtube::video_in_address(&youtube::link(id)).as_deref() == Some(*id)) {
+            if let Some(results) = self.results((id.to_string(), String::new())) {
+                if youtube::confirms(&results, id, &media.title, &media.artist, media.duration) {
+                    media.video = Some(id.to_string());
+                    return;
+                }
             }
-            Some(Lookup::Asked) => return,
-            Some(Lookup::Failed(at)) if at.elapsed() < SEARCH_RETRY => return,
+        }
+        if let Some(results) = self.results((media.title.clone(), media.artist.clone())) {
+            media.video = youtube::find_playing(&results, &media.title, &media.artist, media.duration).map(|v| v.id.clone());
+        }
+    }
+
+    /// The results of the search `key` (a title and channel, or a video's id alone) once found; asked for (on a thread of its
+    /// own) when they are not.
+    fn results(&self, key: Playing) -> Option<Vec<Video>> {
+        let mut found = self.found.locked();
+        match found.lookups.get(&key) {
+            Some(Lookup::Found(results)) => return Some(results.clone()),
+            Some(Lookup::Asked) => return None,
+            Some(Lookup::Failed(at)) if at.elapsed() < SEARCH_RETRY => return None,
             Some(Lookup::Failed(_)) => {}
             None => {
                 found.order.push_back(key.clone());
@@ -155,6 +180,7 @@ impl Links {
         }
         found.lookups.insert(key.clone(), Lookup::Asked);
         drop(found);
+        let failed_key = key.clone();
         let (search, kept) = (self.search.clone(), self.found.clone());
         let spawned = std::thread::Builder::new().name("orbiters-media-link".into()).spawn(move || {
             let lookup = match search(&key.0, &key.1) {
@@ -164,15 +190,17 @@ impl Links {
                     Lookup::Failed(Instant::now())
                 }
             };
-            let mut found = kept.lock().unwrap();
+            let mut found = kept.locked();
             // Kept only while still asked for (not forgotten meanwhile).
             if let Some(slot) = found.lookups.get_mut(&key) {
                 *slot = lookup;
             }
         });
-        if spawned.is_err() {
-            self.found.lock().unwrap().lookups.insert((media.title.clone(), media.artist.clone()), Lookup::Failed(Instant::now()));
+        if let Err(spawned) = spawned {
+            let _ = spawned;
+            self.found.locked().lookups.insert(failed_key, Lookup::Failed(Instant::now()));
         }
+        None
     }
 }
 
@@ -205,7 +233,7 @@ impl Watcher {
     /// Something shows the music: keep reading it for a few seconds.
     pub fn want(&self) {
         let (lock, wake) = &*self.state;
-        let mut state = lock.lock().unwrap();
+        let mut state = lock.locked();
         let first = state.wanted_until.is_none_or(|t| t < Instant::now());
         state.wanted_until = Some(Instant::now() + WANT_FOR);
         self.start(&mut state);
@@ -219,14 +247,14 @@ impl Watcher {
         self.want();
         let lock = &self.state.0;
         let until = Instant::now() + timeout;
-        let mut state = lock.lock().unwrap();
+        let mut state = lock.locked();
         let after = state.reads;
         while state.reads == after {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 break;
             }
-            state = self.read.wait_timeout(state, left).unwrap().0;
+            state = self.read.wait_timeout_locked(state, left).0;
         }
         state.reading.clone()
     }
@@ -234,7 +262,7 @@ impl Watcher {
     /// A made-up reading in place of the device's (the screenshot review), before anything wanted one: this process
     /// never reads the device's then.
     pub fn stand_in(&self, reading: Reading) {
-        let mut state = self.state.0.lock().unwrap();
+        let mut state = self.state.0.locked();
         state.started = true;
         state.reading = reading;
         state.version += 1;
@@ -242,14 +270,14 @@ impl Watcher {
 
     /// The latest reading and its version (it changes with the reading).
     pub fn reading(&self) -> (u64, Reading) {
-        let state = self.state.0.lock().unwrap();
+        let state = self.state.0.locked();
         (state.version, state.reading.clone())
     }
 
     /// Asks the playing app or the speakers for `command`; the reading shows its effect at once.
     pub fn command(&self, command: MediaCommand) {
         let (lock, wake) = &*self.state;
-        let mut state = lock.lock().unwrap();
+        let mut state = lock.locked();
         let reading = &mut state.reading;
         match command {
             MediaCommand::PlayPause | MediaCommand::Play | MediaCommand::Pause => {
@@ -297,7 +325,7 @@ impl Watcher {
         if std::mem::replace(&mut state.started, true) {
             return;
         }
-        let Some(make) = self.backend.lock().unwrap().take() else { return };
+        let Some(make) = self.backend.locked().take() else { return };
         let (shared, read, links) = (self.state.clone(), self.read.clone(), self.links.clone());
         if let Err(e) = std::thread::Builder::new().name("orbiters-media".into()).spawn(move || run(shared, read, make, links)) {
             eprintln!("media: could not start its thread: {e}");
@@ -311,9 +339,9 @@ fn run(shared: Arc<(Mutex<State>, Condvar)>, read: Arc<Condvar>, make: MakeBacke
     let mut backend = make();
     loop {
         let commands: Vec<MediaCommand> = {
-            let mut state = lock.lock().unwrap();
+            let mut state = lock.locked();
             while state.commands.is_empty() && state.wanted_until.is_none_or(|t| t < Instant::now()) {
-                state = wake.wait(state).unwrap();
+                state = wake.wait_locked(state);
             }
             state.commands.drain(..).collect()
         };
@@ -322,13 +350,14 @@ fn run(shared: Arc<(Mutex<State>, Condvar)>, read: Arc<Condvar>, make: MakeBacke
                 eprintln!("media: {command:?}: {e}");
             }
         }
-        let previous = lock.lock().unwrap().reading.clone();
+        let previous = lock.locked().reading.clone();
         let mut reading = backend.read(&previous);
+        let candidate = backend.browser_video();
         if let Some(media) = reading.media.as_mut() {
-            links.fill(media);
+            links.fill(media, candidate.as_deref());
         }
         {
-            let mut state = lock.lock().unwrap();
+            let mut state = lock.locked();
             // A command that came meanwhile shows its own effect until its reading.
             if state.commands.is_empty() && !same(&state.reading, &reading) {
                 state.reading = reading;
@@ -337,9 +366,9 @@ fn run(shared: Arc<(Mutex<State>, Condvar)>, read: Arc<Condvar>, make: MakeBacke
             state.reads += 1;
             read.notify_all();
         }
-        let state = lock.lock().unwrap();
+        let state = lock.locked();
         if state.commands.is_empty() {
-            let _ = wake.wait_timeout(state, EVERY).unwrap();
+            let _ = wake.wait_timeout_locked(state, EVERY);
         }
     }
 }
@@ -388,7 +417,7 @@ pub fn art(media: &Media, bytes: &[u8]) -> Option<Arc<Art>> {
     for b in bytes.iter().step_by((bytes.len() / 4096).max(1)).chain(media.title.as_bytes()) {
         hash = (hash ^ *b as u64).wrapping_mul(0x100000001b3);
     }
-    Some(Arc::new(Art { key: format!("art:{hash:016x}"), rgb: picture::letterbox(&rgb, ART_WIDTH, ART_HEIGHT, ART_BACKGROUND) }))
+    Some(Arc::new(Art { key: format!("{ART_PREFIX}{hash:016x}"), rgb: picture::letterbox(&rgb, ART_WIDTH, ART_HEIGHT, ART_BACKGROUND) }))
 }
 
 #[cfg(test)]
@@ -455,6 +484,46 @@ mod tests {
         let spotify = Watcher::with_links(|| Box::new(Playing("Spotify")), Links::new(search));
         assert_eq!(spotify.fresh(Duration::from_secs(5)).media.map(|m| m.video), Some(None));
         assert_eq!(searched.lock().unwrap().len(), 1);
+    }
+
+    /// Review 2, C05: what the browser's address bar showed is a candidate only. An id YouTube does not show public (an unlisted
+    /// video of the same title in another window) is never the link: the title's search decides. Shown public with the playing
+    /// title and channel: it is the link, even where the title's search found nothing.
+    #[test]
+    fn a_browser_s_address_is_the_link_only_once_youtube_shows_it_public() {
+        struct Browser(&'static str);
+        impl MediaBackend for Browser {
+            fn run(&mut self, _command: MediaCommand) -> Result<(), String> {
+                Ok(())
+            }
+            fn read(&mut self, _previous: &Reading) -> Reading {
+                let media = Media { title: "Debate night".into(), artist: "Sample News".into(), app: "Chrome".into(), duration: Some(600), ..Default::default() };
+                Reading { media: Some(media), volume: None, art: None }
+            }
+            fn browser_video(&mut self) -> Option<String> {
+                Some(self.0.into())
+            }
+        }
+        let video = |id: &str| Video { id: id.into(), title: "Debate night".into(), channel: "Sample News".into(), duration: Some("10:00".into()), live: false };
+        // YouTube: the public one under its title and under its id; the unlisted one under nothing.
+        let search: Search = Arc::new(move |q: &str, _channel: &str| Ok(if q == "Debate night" || q == "publicvid01" { vec![video("publicvid01")] } else { Vec::new() }));
+        let settled = |watcher: &Watcher| {
+            let mut video = None;
+            for _ in 0..50 {
+                video = watcher.fresh(Duration::from_secs(5)).media.and_then(|m| m.video);
+                if video.is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            video
+        };
+        let unlisted = Watcher::with_links(|| Box::new(Browser("unlisted001")), Links::new(search.clone()));
+        assert_eq!(settled(&unlisted).as_deref(), Some("publicvid01"), "the unlisted address is never offered");
+        // Confirmed by YouTube: the browser's own video, though the title's search would not find it.
+        let only_by_id: Search = Arc::new(move |q: &str, _channel: &str| Ok(if q == "publicvid01" { vec![video("publicvid01")] } else { Vec::new() }));
+        let confirmed = Watcher::with_links(|| Box::new(Browser("publicvid01")), Links::new(only_by_id));
+        assert_eq!(settled(&confirmed).as_deref(), Some("publicvid01"));
     }
 
     #[test]

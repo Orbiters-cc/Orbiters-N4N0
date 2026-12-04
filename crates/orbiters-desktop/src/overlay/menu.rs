@@ -60,6 +60,10 @@ pub struct MenuOverlay {
     /// When the menu last closed: a request to close it that comes just after (sent before the service heard) finds
     /// it closed, and must not open it again.
     closed_at: Option<Instant>,
+    /// The standalone menu takes the opening of this one (batch 1202 round 3, Enzo: "Remove that menu"): set by the loop while the
+    /// panels around VRChat's can show it; what asked is handed on in `standalone_asked`.
+    pub standalone: bool,
+    pub standalone_asked: Option<super::orbit::standalone::Ask>,
     /// Where the menu was opened or carried to (it stays there), and whether the head is behind it: it then shows its
     /// back.
     placed: Option<Matrix34>,
@@ -169,6 +173,8 @@ impl MenuOverlay {
             dictation_seen: None,
             reported: None,
             closed_at: None,
+            standalone: false,
+            standalone_asked: None,
             placed: None,
             behind: false,
             kept: None,
@@ -270,6 +276,7 @@ impl MenuOverlay {
     #[allow(clippy::too_many_arguments)]
     pub fn update(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client, presenter: &mut Presenter, snap: &Snapshot, backend: &Ctl, button: bool, watch: bool) -> bool {
         let mut clicked = false;
+        // (`standalone`: the standalone menu takes what opened this menu; this one stays the host of the 3D worlds' views and their pane.)
         // The service asks for the menu (the wake word alone, a hand on N4N0) or, with N4N0's screen, keeps it.
         let request = snap.n4n0.menu_request;
         let asked = self.request_seen.is_some_and(|seen| seen != request);
@@ -277,6 +284,8 @@ impl MenuOverlay {
         if (button && snap.settings.n4n0.menu.button) || watch {
             if on_avatar_screen(snap) {
                 backend.n4n0(N4n0Command::ToggleScreen);
+            } else if self.standalone {
+                self.standalone_asked = Some(super::orbit::standalone::Ask::Toggle);
             } else if self.host.menu.open {
                 self.close(overlay, snap, backend);
             } else {
@@ -285,7 +294,9 @@ impl MenuOverlay {
         } else if asked && !on_avatar_screen(snap) && serves_menu_request(snap) {
             // (In VRChat's desktop mode the desktop's overlay serves it, All tools beside VRChat's menu: `orbit::Panels::serve_menu`.)
             let just_closed = self.closed_at.is_some_and(|t| t.elapsed() < TOGGLE_AFTER_CLOSE);
-            if self.host.menu.open && snap.n4n0.menu_toggle {
+            if self.standalone {
+                self.standalone_asked = Some(if snap.n4n0.menu_toggle { super::orbit::standalone::Ask::Toggle } else { super::orbit::standalone::Ask::Open });
+            } else if self.host.menu.open && snap.n4n0.menu_toggle {
                 self.close(overlay, snap, backend);
             } else if !self.host.menu.open && !(snap.n4n0.menu_toggle && just_closed) {
                 self.open(overlay, steamvr, snap);
@@ -304,6 +315,27 @@ impl MenuOverlay {
             self.worlds.open_panel(self.host.menu.layout);
             self.canvas.invalidate();
             self.last_activity = Instant::now();
+        }
+        // The pane beside a small view, with no menu up (batch 1201 B): N4N0's menu opens where its button said.
+        match self.worlds.take_pane_ask() {
+            Some(super::worlds::PaneAsk::World { join }) => {
+                self.open_worlds(overlay, steamvr, snap);
+                self.worlds.show_current_world(join);
+                clicked = true;
+            }
+            Some(super::worlds::PaneAsk::Share(dir)) => {
+                if !self.host.menu.open {
+                    self.open(overlay, steamvr, snap);
+                }
+                self.worlds.open = false;
+                let effects = self.host.menu.share_folder(&dir.to_string_lossy());
+                self.host.effects(effects, snap, backend);
+                self.canvas.invalidate();
+                self.host.dirty = true;
+                self.last_activity = Instant::now();
+                clicked = true;
+            }
+            None => {}
         }
         // What the service reads: open, and whether a sentence is for the search field (the 3D worlds panel types only).
         let worlds = self.worlds.open;

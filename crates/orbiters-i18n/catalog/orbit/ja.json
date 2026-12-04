@@ -84,7 +84,6 @@
   "Hold the camera still and a little closer, facing the code.": "カメラを動かさず、少し近づけて、コードの正面に向けてください。",
   "How these menus lie, move, sound and look.": "これらのメニューの配置、動き、サウンド、見た目。",
   "I hear you": "聞こえています",
-  "In a headset, with a capture around you: VRChat's turning stick turns what you see, smoothly or in steps as VRChat is set to.": "ヘッドセットでキャプチャに囲まれているとき、VRChatの回転スティックで見える向きを変えます。VRChatの設定に合わせて滑らかまたは段階的に回転します。",
   "In this world's player": "このワールドのプレーヤー内",
   "Install its speech in Orbiters, N4N0": "Orbiters、N4N0で音声認識をインストールしてください",
   "Instances": "インスタンス",
@@ -284,7 +283,6 @@
   "To the last screen.": "前の画面に戻ります。",
   "Try again": "もう一度試す",
   "Turn N4N0 on in Orbiters first.": "先にOrbitersでN4N0をオンにしてください。",
-  "Turn around in a 3D capture": "3Dキャプチャ内で向きを変える",
   "Turn on N4N0's assistant in Orbiters": "OrbitersでN4N0のアシスタントをオンにしてください",
   "Type on your keyboard": "キーボードで入力してください",
   "VRChat does not say whether its camera is open: turn on OSC in its Action Menu.": "VRChatがカメラの状態を伝えていません。アクションメニューでOSCをオンにしてください。",
@@ -379,5 +377,11 @@
   "Menu should be off": "メニューは閉じているはず",
   "Wheel should be on": "ホイールが開いているはず",
   "Quick menu should be on": "クイックメニューが開いているはず",
-  "Noted": "記録しました"
+  "Noted": "記録しました",
+  "Wrong menu showing": "違うメニューが表示されている",
+  "On: press to turn it off": "オン：押すとオフになります",
+  "Press to turn it off.": "押すとオフになります。",
+  "Keep Walk boost on next time": "次回も歩行ブーストをオンのままにする",
+  "Off: Walk boost turns itself off each time SteamVR starts, so you never find it on by surprise.": "オフ：SteamVRを起動するたびに歩行ブーストは自動でオフになるので、知らないうちにオンになっていることはありません。",
+  "fast walk remember stay on session start": "速歩き 記憶 オンのまま 起動 セッション"
 }

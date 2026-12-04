@@ -84,7 +84,6 @@
   "Hold the camera still and a little closer, facing the code.": "Mantén la cámara quieta, un poco más cerca y de frente al código.",
   "How these menus lie, move, sound and look.": "Cómo se colocan, se mueven, suenan y se ven estos menús.",
   "I hear you": "Te escucho",
-  "In a headset, with a capture around you: VRChat's turning stick turns what you see, smoothly or in steps as VRChat is set to.": "En un visor, con una captura a tu alrededor: la palanca de giro de VRChat gira lo que ves, de forma suave o por pasos según el ajuste de VRChat.",
   "In this world's player": "En el reproductor de este mundo",
   "Install its speech in Orbiters, N4N0": "Instala el reconocimiento de voz en Orbiters, N4N0",
   "Instances": "Instancias",
@@ -284,7 +283,6 @@
   "To the last screen.": "Vuelve a la pantalla anterior.",
   "Try again": "Reintentar",
   "Turn N4N0 on in Orbiters first.": "Activa primero N4N0 en Orbiters.",
-  "Turn around in a 3D capture": "Girar en una captura 3D",
   "Turn on N4N0's assistant in Orbiters": "Activa el asistente de N4N0 en Orbiters",
   "Type on your keyboard": "Escribe con el teclado",
   "VRChat does not say whether its camera is open: turn on OSC in its Action Menu.": "VRChat no indica si su cámara está abierta: activa OSC en su menú de acción.",
@@ -379,5 +377,11 @@
   "Menu should be off": "El menú debería estar cerrado",
   "Wheel should be on": "La rueda debería estar abierta",
   "Quick menu should be on": "El menú rápido debería estar abierto",
-  "Noted": "Anotado"
+  "Noted": "Anotado",
+  "Wrong menu showing": "Se ve el menú equivocado",
+  "On: press to turn it off": "Activado: pulsa para desactivarlo",
+  "Press to turn it off.": "Pulsa para desactivarlo.",
+  "Keep Walk boost on next time": "Mantener el Impulso al caminar la próxima vez",
+  "Off: Walk boost turns itself off each time SteamVR starts, so you never find it on by surprise.": "Desactivado: el Impulso al caminar se apaga cada vez que se inicia SteamVR, para que nunca lo encuentres activado por sorpresa.",
+  "fast walk remember stay on session start": "caminar rápido recordar mantener activado inicio sesión"
 }

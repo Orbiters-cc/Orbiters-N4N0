@@ -149,7 +149,7 @@ impl Previews {
         if self.fixture.is_none() {
             let path = orbiters_core::paths::config_dir().join(PREFS_FILE);
             if let Err(e) = (Prefs { scene_light: on }).write(&path) {
-                eprintln!("project preview: could not remember the light chosen in {}: {e}", path.display());
+                log_warn!("project preview: could not remember the light chosen in {}: {e}", path.display(), e = e);
             }
         }
     }
@@ -487,7 +487,7 @@ impl Previews {
             match result {
                 Ok((scene, guid)) => {
                     let t = scene.timings;
-                    eprintln!(
+                    log_info!(
                         "project preview {}: {:.0} ms (read {:.0}, pictures {:.0}, upload {:.0}, pipelines {:.0}), {:.1} MB",
                         scene.header.scene.name,
                         t.total_ms,
@@ -495,8 +495,7 @@ impl Previews {
                         t.decode_ms,
                         t.upload_ms,
                         t.pipelines_ms,
-                        t.bytes as f64 / 1e6
-                    );
+                        t.bytes as f64 / 1e6);
                     self.pipelines.get_or_insert_with(|| scene.pipelines());
                     let first = c.camera.is_none();
                     if first || c.shown_guid.as_ref() != Some(&guid) {
@@ -508,7 +507,7 @@ impl Previews {
                     c.error = None;
                 }
                 Err(e) => {
-                    eprintln!("project preview: {e}");
+                    log_warn!("project preview: {e}", e = e);
                     c.error = Some(e);
                 }
             }
@@ -824,7 +823,6 @@ pub(super) fn cover(ui: &mut Ui, cx: &Cx, state: &mut State, project: &Project, 
             let warn = note.glyph == icons::WARNING;
             if note.spinner {
                 feedback::spinner(p, pos2(r.left() + 15.0, r.center().y), 5.0, 1.6, theme::alpha(if lit > 0.0 { theme::accent() } else { theme::fg_2() }, k));
-                ctx.request_repaint();
             } else {
                 let tone = if warn { theme::WARN } else { theme::mix(theme::fg_3(), theme::accent(), lit) };
                 widgets::icon(p, pos2(r.left() + 15.0, r.center().y - 1.5 * hover * lit), note.glyph, 12.0, theme::alpha(tone, k));
@@ -982,7 +980,6 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             paint::fill_squircle(ui.painter(), r, theme::squircle(20.0), theme::black(0.65 * pk));
             if spin {
                 feedback::spinner(ui.painter(), pos2(r.left() + 22.0, r.center().y), 6.0, 1.8, theme::alpha(theme::accent(), pk));
-                ctx.request_repaint();
             } else {
                 widgets::icon(ui.painter(), pos2(r.left() + 22.0, r.center().y), glyph, 14.0, theme::alpha(theme::WARN, pk));
             }
@@ -1302,7 +1299,6 @@ fn chrome(
                 match &ch.state {
                     ChipState::Building => {
                         feedback::spinner(&p, pos2(tx + 5.0, r.center().y), 5.0, 1.6, theme::fg_3());
-                        ui.ctx().request_repaint();
                         tx += 18.0;
                     }
                     ChipState::Failed(_) => {
@@ -1492,7 +1488,7 @@ fn compact(n: u64) -> String {
 /// (`ORBITERS_PREVIEW_PROJECTS`, separated by `|`) without avatar pictures, their stills drawn on the frame.
 impl State {
     pub fn stage_preview(&mut self, name: &str) {
-        let dir = std::env::temp_dir().join("orbiters-preview-stand-in");
+        let dir = stand_in_dir();
         let folder = dir.join(file::FOLDER);
         let _ = std::fs::remove_dir_all(dir.join("Assets"));
         for old in ["stand-in.preview", "second.preview"] {
@@ -1616,6 +1612,12 @@ impl Previews {
         cam.now = o;
         cam.spin = [0.0; 2];
     }
+}
+
+/// Where the stand-in preview is. Scenes are laid out by several processes at once (`every_layer_over_the_page_says_it_is_shown`),
+/// and each one writes and removes its own: in one folder for all, a scene found its preview gone and showed none.
+fn stand_in_dir() -> PathBuf {
+    orbiters_core::paths::stand_ins().join("preview")
 }
 
 /// A stand-in scene for screenshots: N4N0's black sphere with white strokes floating over a plinth, a ring round it and
@@ -1869,6 +1871,31 @@ mod tests {
         std::fs::write(&path, b"not json").unwrap();
         assert!(Prefs::read(&path).scene_light, "an unreadable file");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The layers' walk lays the scenes out in four processes at once, and failed now and then on this scene alone: the stand-in
+    /// of one was in the folder of all, and another's scene took it away between its being made and its being shown.
+    #[test]
+    fn another_process_s_scene_takes_nothing_from_this_one_s() {
+        let mut state = State::default();
+        state.stage_preview("projects-preview-open");
+        let own = state.preview.fixture.clone().expect("the stand-in's folder").join(file::FOLDER).join("stand-in.preview");
+        assert!(own.is_file());
+        let other = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "pages::projects::preview::tests::another_process_s_scene", "--ignored"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(other.success());
+        assert!(own.is_file(), "still there, for the frame that shows it");
+    }
+
+    /// What [`another_process_s_scene_takes_nothing_from_this_one_s`] runs in another process: a scene without a preview.
+    #[test]
+    #[ignore]
+    fn another_process_s_scene() {
+        State::default().stage_preview("projects-preview-no-scene");
     }
 
     #[test]

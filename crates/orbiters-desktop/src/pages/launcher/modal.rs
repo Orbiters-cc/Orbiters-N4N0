@@ -16,6 +16,10 @@ const W: f32 = 580.0;
 const H: f32 = 700.0;
 const BANNER_H: f32 = 156.0;
 const PICTURE: f32 = 104.0;
+/// The banner's corners: the panel's at the top (its frame is the theme's squircle of this radius), none at its foot.
+const BANNER_CORNERS: [f32; 4] = [RADIUS, RADIUS, 0.0, 0.0];
+/// The panel's corner radius.
+const RADIUS: f32 = 24.0;
 
 fn layer() -> LayerId {
     LayerId::new(Order::Foreground, Id::unique("launcher-profile"))
@@ -39,8 +43,14 @@ fn profile(state: &State, id: &str) -> Option<Profile> {
             }
             Some(p)
         }
-        _ => state.data.friend(id).map(|f| Profile { friend: f.clone(), loading: true, ..Default::default() }),
+        // The account's own (its row at the top of the column) until its profile comes, as a friend's.
+        _ => state.data.friend(id).or_else(|| state.data.me.as_ref().filter(|m| m.id == id)).map(|f| Profile { friend: f.clone(), loading: true, ..Default::default() }),
     }
+}
+
+/// Whether the profile shown is the account's own: no boop, invite or note of its own; its status and VRChat instead.
+fn own(state: &State, friend: &Friend) -> bool {
+    state.data.me.as_ref().is_some_and(|m| m.id == friend.id)
 }
 
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, clock: f64) {
@@ -129,12 +139,12 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
             let zoom = 1.0 + 0.06 * (1.0 - settle);
             let uv = cover_uv(texture.size_vec2(), band.size());
             let uv = Rect::from_center_size(uv.center(), uv.size() / zoom);
-            paint::squircle_texture(&p, band, [24.0, 24.0, 0.0, 0.0], texture.id(), uv, Color32::WHITE);
+            paint::squircle_texture(&p, band, BANNER_CORNERS.map(theme::squircle), texture.id(), uv, Color32::WHITE);
         }
         None => {
             // Their banner's colour, else their own colour, as a soft wash.
             let c = friend.look.banner_colour.map_or_else(|| widgets::name_color(&friend.name), |[r, g, b]| Color32::from_rgb(r, g, b));
-            paint::fill_convex(&p, &paint::rounded_rect_points_corners(band, [24.0, 24.0, 0.0, 0.0]), |at| {
+            paint::fill_convex(&p, &paint::squircle_points_corners(band, BANNER_CORNERS.map(theme::squircle)), |at| {
                 let x = (at.x - band.left()) / band.width();
                 let y = (at.y - band.top()) / band.height();
                 theme::mix(theme::alpha(c, 0.55), theme::alpha(theme::mix(c, theme::VIOLET, 0.5), 0.25), (x * 0.7 + y * 0.3).clamp(0.0, 1.0))
@@ -152,7 +162,7 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
     let rise = 14.0 * (1.0 - settle);
     let pic = Rect::from_min_size(pos2(f.left() + 28.0, band.bottom() - PICTURE * 0.62 + rise), vec2(PICTURE, PICTURE));
     p.circle_filled(pic.center(), PICTURE * 0.5 + 5.0, theme::surface_strong());
-    let picture = state.picture(&friend.look.icon).or_else(|| state.picture(&profile.picture));
+    let picture = state.picture(&friend.look.icon).or_else(|| state.picture(&profile.picture)).or_else(|| state.kept_face(&friend.id));
     let frame = state.picture(&friend.look.icon_frame);
     person_picture(&p, pic, picture.as_ref(), frame.as_ref(), friend, theme::surface_strong());
 
@@ -204,10 +214,15 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
                 c.multiply_opacity(k.clamp(0.0, 1.0));
                 f(&mut c, r);
             };
-            section(ui, 104.0, &mut |ui, r| place_card(ui, cx, state, r, friend, clock));
-            section(ui, 44.0, &mut |ui, r| boop_row(ui, cx, state, r, friend, clock));
+            if own(state, friend) {
+                // One's own profile (owner, 2026-12-03): no place card to ask oneself to, no boop; the status and VRChat.
+                section(ui, 44.0, &mut |ui, r| own_row(ui, state, r, friend, clock));
+            } else {
+                section(ui, 104.0, &mut |ui, r| place_card(ui, cx, state, r, friend, clock));
+                section(ui, 44.0, &mut |ui, r| boop_row(ui, cx, state, r, friend, clock));
+            }
             if profile.loading {
-                section(ui, 58.0, &mut |ui, r| shimmer(ui, r, clock));
+                section(ui, 58.0, &mut shimmer);
             }
             if !profile.bio.trim().is_empty() {
                 let txt = Txt::new(profile.bio.trim(), 13.5).color(theme::fg_2()).line_height(20.0);
@@ -229,7 +244,7 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
             if !profile.badges.is_empty() {
                 section(ui, 58.0, &mut |ui, r| badges(ui, state, r, profile));
             }
-            if !friend.note.trim().is_empty() {
+            if !friend.note.trim().is_empty() && !own(state, friend) {
                 section(ui, 52.0, &mut |ui, r| {
                     let p = ui.painter();
                     widgets::frame(p, r, 12.0, theme::alpha(theme::WARN, 0.08));
@@ -304,12 +319,12 @@ fn place_card(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Fri
     let now = state.now();
     let reach = states::request(&state.data, friend, state.requested.get(&friend.id).copied(), clock, now);
     // An instance that takes the account without asking: Select (into Where) in Request invite's place (REQUEST23).
-    let select = (reach == Reach::Ready).then(|| super::previous::friend_selectable(state, friend)).flatten();
+    let select = matches!(reach, Reach::Ready | Reach::SignIn).then(|| super::previous::friend_selectable(state, friend)).flatten();
     let label = if select.is_some() { tr_ctx("choose an instance", "Select") } else { tr("Request invite") };
     let wide = |l: &str| widgets::text_size(ui, &Txt::new(l, 12.5).weight(weight::SEMIBOLD)).x + 46.0;
     let pill_w = match reach {
         // As wide as what it says: Select leaves the world's name its room beside Join.
-        Reach::Ready | Reach::Waiting => wide(label),
+        Reach::Ready | Reach::Waiting | Reach::SignIn => wide(label),
         Reach::Sent => wide(tr("Request invite")),
         Reach::Cooling(_) => 80.0,
         _ => 0.0,
@@ -317,8 +332,7 @@ fn place_card(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Fri
     // Join where the instance takes the account without asking (the rule Where and Select use, REQUEST23: public,
     // friends+, friends-only of a friend, a group's public one; a group's plus one no longer, its membership not known
     // here): the Play path with that instance (the running VRChat's own way when one runs). Private ones: ask.
-    let friends: std::collections::HashSet<&str> = state.data.friends.iter().map(|f| f.id.as_str()).collect();
-    let me = state.places.desk.asker().account.clone().unwrap_or_default();
+    let me = state.places.desk.asker().account.as_deref().unwrap_or_default();
     // Where one VRChat runs at a time (a Mac), one that is not up yet starts on the profile chosen: not into another
     // account's place (the rule Where has).
     let idle = state.data.game == orbiters_core::launcher::Game::NotRunning;
@@ -332,7 +346,7 @@ fn place_card(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Fri
                 // (nor into a private one where whose the VRChat started is could not be told)
                 && !(idle && state.places.previous.log.is_some() && !orbiters_core::vrchat_launch::is_public_instance(&place.instance_id))
                 && !matches!(state.data.game, orbiters_core::launcher::Game::NotInstalled | orbiters_core::launcher::Game::NoEngine)
-                && super::destinations::joinable_without_asking(&place.instance_id, &me, &|id| friends.contains(id)) =>
+                && super::destinations::joinable_without_asking(&place.instance_id, me, &|id| state.has_friend(id)) =>
         {
             Some(place.clone())
         }
@@ -355,7 +369,7 @@ fn place_card(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Fri
                 }
                 state.act(cx, clock, Action::CloseProfile);
             }
-        } else if reach_pill(ui, pr, ("launcher-modal-request", friend.id.as_str()), reach, icons::PAPER_PLANE_TILT, label, state.requested.get(&friend.id).copied(), clock) {
+        } else if super::row::reach_pill_why(ui, pr, ("launcher-modal-request", friend.id.as_str()), reach, icons::PAPER_PLANE_TILT, label, state.requested.get(&friend.id).copied(), clock, Some(super::row::copy_reason(friend))) {
             state.act(cx, clock, Action::RequestInvite { to: friend.id.clone() });
         }
     }
@@ -391,6 +405,13 @@ fn boop_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Frien
         // r21: the saved session is being restored: no sign-in offered meanwhile.
         widgets::icon(&p, pos2(r.left() + 10.0, r.center().y), icons::HOURGLASS_MEDIUM, 15.0, theme::fg_3());
         widgets::text_truncated(&p, pos2(r.left() + 26.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(cx.snap.account.connecting(), 13.0).color(theme::fg_2()), r.width() - 30.0);
+        return;
+    }
+    if reach == Reach::SignIn && states::connected(&state.data).is_some() {
+        // Stream V: connected through VRCX / VRCNext, the column's one line offers the sign-in; here only what it is for.
+        widgets::icon(&p, pos2(r.left() + 10.0, r.center().y), icons::INFO, 15.0, theme::fg_3());
+        let t = tr("Boops and invite requests need your VRChat sign-in in N4N0.");
+        widgets::text_truncated(&p, pos2(r.left() + 26.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(t, 13.0).color(theme::fg_3()), r.width() - 30.0);
         return;
     }
     if reach == Reach::SignIn {
@@ -446,20 +467,34 @@ fn boop_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Frien
     }
 }
 
+/// The account's own profile: Edit status (the menu of its row in the column, opened here) and Open on VRChat.
+fn own_row(ui: &mut Ui, state: &mut State, r: Rect, friend: &Friend, clock: f64) {
+    let edit = widgets::Button::new(tr("Edit status")).icon(icons::PENCIL_SIMPLE).variant(widgets::Variant::Secondary).size(widgets::Size::Sm).id_salt("launcher-own-edit-status");
+    let ew = edit.desired_width(ui);
+    let er = Rect::from_min_size(pos2(r.left(), r.center().y - 16.0), vec2(ew, 32.0));
+    if edit.show_at(ui, er).clicked() {
+        state.mine.open_status(er, clock);
+    }
+    let open = widgets::Button::new(tr("Open on VRChat")).icon(icons::ARROW_SQUARE_OUT).variant(widgets::Variant::Ghost).size(widgets::Size::Sm).id_salt("launcher-own-open-vrchat");
+    let ow = open.desired_width(ui);
+    if open.show_at(ui, Rect::from_min_size(pos2(er.right() + 8.0, r.center().y - 16.0), vec2(ow, 32.0))).clicked() && orbiters_core::vrchat_accounts::is_user_id(&friend.id) {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(format!("https://vrchat.com/home/user/{}", friend.id)));
+    }
+}
+
 fn emoji_tint(id: &str) -> Color32 {
     let palette = [theme::WARN, theme::REC, theme::CYAN, theme::VIOLET, theme::accent()];
     palette[id.bytes().map(usize::from).sum::<usize>() % palette.len()]
 }
 
-fn shimmer(ui: &Ui, r: Rect, clock: f64) {
+fn shimmer(ui: &mut Ui, r: Rect) {
     let p = ui.painter();
-    let t = ((clock * 0.8) % 1.0) as f32;
+    let t = ((anim::working(ui.ctx()) * 0.8) % 1.0) as f32;
     for (i, w) in [0.9f32, 0.75, 0.5].iter().enumerate() {
         let bar = Rect::from_min_size(r.left_top() + vec2(0.0, 6.0 + i as f32 * 18.0), vec2(r.width() * w, 10.0));
         let a = 0.05 + 0.04 * ((t * std::f32::consts::TAU + i as f32).sin() * 0.5 + 0.5);
         p.rect_filled(bar, theme::radius(5.0), theme::white(a));
     }
-    ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
 }
 
 fn links(ui: &mut Ui, r: Rect, links: &[String]) {

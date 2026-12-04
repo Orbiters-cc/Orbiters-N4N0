@@ -58,6 +58,33 @@ impl InstanceVisit {
     }
 }
 
+/// VRChat runs kept (the newest), and joins a run keeps.
+const MAX_RUNS: usize = 20;
+const MAX_RUN_JOINS: usize = 300;
+
+/// One VRChat run, from its start to its close (one log of VRChat's): the instances it joined, in order, a world joined
+/// again counted again (batch 1130 K: "in which world was I this session?").
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Run {
+    /// Its log's name (`output_log_<start>.txt`).
+    pub log: String,
+    /// When it began (the log's name), Unix seconds.
+    pub started: u64,
+    /// The joins, oldest first.
+    pub joins: Vec<InstanceVisit>,
+}
+
+/// A VRChat run as the person asks about it ("this session", "tonight", "last time"): when it began, and the instances it
+/// joined in order with their world's name when known.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Session {
+    pub started: u64,
+    pub joins: Vec<(InstanceVisit, Option<String>)>,
+    /// From the run's own record ([`Run`]); else the visits read before runs were kept, between its start and the next
+    /// run's (a world joined twice in it then shows once, at its last join).
+    pub exact: bool,
+}
+
 /// `visited-worlds.json`: every world seen in VRChat's logs, with when.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct History {
@@ -75,6 +102,9 @@ pub struct History {
     /// no visit twice).
     #[serde(default)]
     instances_read: bool,
+    /// The VRChat runs, oldest first ([`MAX_RUNS`] of them): what each joined, in order.
+    #[serde(default)]
+    pub runs: Vec<Run>,
     /// The name of the world being joined ("Entering Room" comes right before the join).
     #[serde(skip)]
     entering: Option<String>,
@@ -100,7 +130,7 @@ impl History {
                 return Self::default();
             }
         };
-        let (mut history, dropped) = crate::json_lenient::<Self>(&text);
+        let (mut history, dropped) = Self::decode(&text);
         if !dropped.is_empty() {
             let aside = crate::keep_aside(path);
             eprintln!("visited worlds: {} left out of {}, the file kept as {aside:?}", dropped.join(", "), path.display());
@@ -111,6 +141,27 @@ impl History {
         history.instances.retain(|v| seen.insert(v.location()));
         history.instances.reverse();
         history
+    }
+
+    fn decode(text: &str) -> (Self, Vec<String>) {
+        let Ok(mut input) = crate::json_document(text) else {
+            return (Self::default(), vec!["(not JSON)".into()]);
+        };
+        if let Ok(history) = serde_json::from_value::<Self>(input.clone()) {
+            return (history, Vec::new());
+        }
+
+        // History's world entries deserialize independently. Recover the other
+        // fields with the regular decoder, then parse each world once.
+        let worlds = input.get_mut("worlds").and_then(serde_json::Value::as_object_mut).map(std::mem::take);
+        let (mut history, mut dropped) = crate::json_lenient_value::<Self>(input);
+        for (id, value) in worlds.into_iter().flatten() {
+            match serde_json::from_value::<WorldVisits>(value) {
+                Ok(world) => { history.worlds.insert(id, world); }
+                Err(_) => dropped.push(format!("worlds.{id}")),
+            }
+        }
+        (history, dropped)
     }
 
     /// Written whole ([`crate::write_atomic`]): a reader, a crash or a power cut finds the old file or the new one.
@@ -174,6 +225,72 @@ impl History {
             self.instances.remove(0);
         }
         true
+    }
+
+    /// Adds a join to the run of the log named `log` (one entry a moment: a log read again adds nothing).
+    fn record_run(&mut self, log: &str, world_id: &str, instance: &str, at: u64) -> bool {
+        if instance.is_empty() || log.is_empty() {
+            return false;
+        }
+        let i = match self.runs.iter().position(|r| r.log == log) {
+            Some(i) => i,
+            None => {
+                let started = log_started(log).unwrap_or(at).min(at);
+                let i = self.runs.partition_point(|r| r.started <= started);
+                self.runs.insert(i, Run { log: log.to_string(), started, joins: Vec::new() });
+                if self.runs.len() > MAX_RUNS {
+                    self.runs.remove(0);
+                    if i == 0 {
+                        return false;
+                    }
+                    i - 1
+                } else {
+                    i
+                }
+            }
+        };
+        let run = &mut self.runs[i];
+        if run.joins.iter().any(|j| j.at == at && j.world_id == world_id && j.instance == instance) {
+            return false;
+        }
+        let visit = InstanceVisit { world_id: world_id.to_string(), instance: instance.to_string(), at };
+        let j = run.joins.partition_point(|v| v.at <= at);
+        run.joins.insert(j, visit);
+        if run.joins.len() > MAX_RUN_JOINS {
+            run.joins.remove(0);
+        }
+        true
+    }
+
+    /// The VRChat run the person means by "this session" or "last time": the latest one that joined something (`running`:
+    /// VRChat runs now, and its run is the one under way, whatever it joined yet). Runs from before they were kept come
+    /// from the logs' starts and the visits between them.
+    pub fn last_session(&self, running: bool) -> Option<Session> {
+        let mut starts: Vec<u64> = self.runs.iter().map(|r| r.started).chain(self.logs.keys().filter_map(|l| log_started(l))).collect();
+        starts.sort_unstable();
+        starts.dedup();
+        let name = |id: &str| self.worlds.get(id).and_then(|w| w.name.clone());
+        for (k, &start) in starts.iter().enumerate().rev() {
+            let next = starts.get(k + 1).copied().unwrap_or(u64::MAX);
+            let session = match self.runs.iter().rfind(|r| r.started == start) {
+                Some(run) => Session { started: start, joins: run.joins.iter().map(|j| (j.clone(), name(&j.world_id))).collect(), exact: true },
+                None => {
+                    let mut joins: Vec<(InstanceVisit, Option<String>)> = Vec::new();
+                    for (id, w) in &self.worlds {
+                        for &at in w.visits.iter().filter(|&&at| at >= start && at < next) {
+                            let instance = self.instances.iter().find(|v| v.world_id == *id && v.at == at).map(|v| v.instance.clone()).unwrap_or_default();
+                            joins.push((InstanceVisit { world_id: id.clone(), instance, at }, w.name.clone()));
+                        }
+                    }
+                    joins.sort_by_key(|(v, _)| v.at);
+                    Session { started: start, joins, exact: false }
+                }
+            };
+            if !session.joins.is_empty() || (running && k + 1 == starts.len()) {
+                return Some(session);
+            }
+        }
+        None
     }
 
     /// The instances joined, the newest first, with their world's name when known.
@@ -242,7 +359,7 @@ impl History {
             let read = lines.taken();
             budget = budget.saturating_sub(lines.position() - from);
             for e in &events {
-                changed |= self.observe(e);
+                changed |= self.observe(e, name);
             }
             if self.logs.get(name) != Some(&read) {
                 self.logs.insert(name.clone(), read);
@@ -278,24 +395,25 @@ impl History {
             return false;
         }
         for e in events {
-            self.observe(e);
+            self.observe(e, name);
         }
         self.logs.insert(name.to_string(), to);
         true
     }
 
     // A join reads "Entering Room: <name>", "Joining wrld_…:<instance>", then "Joining or Creating Room: <name>".
-    fn observe(&mut self, event: &LogEvent) -> bool {
-        let changed = self.observe_event(event);
+    fn observe(&mut self, event: &LogEvent, log: &str) -> bool {
+        let changed = self.observe_event(event, log);
         self.checkpoint.unsaved |= changed;
         changed
     }
 
-    fn observe_event(&mut self, event: &LogEvent) -> bool {
+    fn observe_event(&mut self, event: &LogEvent, log: &str) -> bool {
         match event {
             LogEvent::Joining { world_id, instance, at: Some(at) } => {
                 let mut changed = self.record(world_id, *at);
                 changed |= self.record_instance(world_id, instance, *at);
+                changed |= self.record_run(log, world_id, instance, *at);
                 if let Some(name) = self.entering.take() {
                     changed |= self.name_last(&name);
                 }
@@ -318,6 +436,17 @@ pub fn log_time(line: &str) -> Option<u64> {
         return None;
     }
     let n = |r: std::ops::Range<usize>| line.get(r)?.parse::<u32>().ok();
+    local_unix(n(0..4)? as i32, n(5..7)? as u8, n(8..10)? as u8, n(11..13)? as u8, n(14..16)? as u8, n(17..19)? as u8)
+}
+
+/// When the VRChat run of the log named `name` began (`output_log_2026-10-18_20-23-20.txt`, local time), as Unix seconds.
+pub(crate) fn log_started(name: &str) -> Option<u64> {
+    let d = name.strip_prefix("output_log_")?.strip_suffix(".txt")?;
+    let b = d.as_bytes();
+    if b.len() != 19 || b[4] != b'-' || b[7] != b'-' || b[10] != b'_' || b[13] != b'-' || b[16] != b'-' {
+        return None;
+    }
+    let n = |r: std::ops::Range<usize>| d.get(r)?.parse::<u32>().ok();
     local_unix(n(0..4)? as i32, n(5..7)? as u8, n(8..10)? as u8, n(11..13)? as u8, n(14..16)? as u8, n(17..19)? as u8)
 }
 
@@ -347,17 +476,23 @@ pub struct ShotInfo {
     pub height: u32,
 }
 
-/// Reads a PNG's size and VRChat XMP, seeking past the image data (a 4K screenshot costs a few small reads).
-pub fn read_shot(path: &Path) -> Option<ShotInfo> {
+/// What a PNG says of itself in the chunks VRChat and VRCX write: its size, VRChat's XMP and VRCX's description (JSON).
+struct PngTexts {
+    width: u32,
+    height: u32,
+    xmp: Option<String>,
+    vrcx: Option<serde_json::Value>,
+}
+
+/// Reads a PNG's size and text chunks, seeking past the image data (a 4K screenshot costs a few small reads).
+fn png_texts(path: &Path) -> Option<PngTexts> {
     let mut f = File::open(path).ok()?;
     let mut sig = [0u8; 8];
     f.read_exact(&mut sig).ok()?;
     if &sig != b"\x89PNG\r\n\x1a\n" {
         return None;
     }
-    let mut info = ShotInfo::default();
-    let mut xmp = None;
-    let mut vrcx = None;
+    let mut texts = PngTexts { width: 0, height: 0, xmp: None, vrcx: None };
     loop {
         let mut head = [0u8; 8];
         if f.read_exact(&mut head).is_err() {
@@ -368,18 +503,18 @@ pub fn read_shot(path: &Path) -> Option<ShotInfo> {
         if kind == b"IHDR" && len >= 8 {
             let mut d = [0u8; 8];
             f.read_exact(&mut d).ok()?;
-            info.width = u32::from_be_bytes([d[0], d[1], d[2], d[3]]);
-            info.height = u32::from_be_bytes([d[4], d[5], d[6], d[7]]);
+            texts.width = u32::from_be_bytes([d[0], d[1], d[2], d[3]]);
+            texts.height = u32::from_be_bytes([d[4], d[5], d[6], d[7]]);
             f.seek(SeekFrom::Current(len as i64 - 8 + 4)).ok()?;
         } else if kind == b"iTXt" && len < (4 << 20) {
             let mut data = vec![0u8; len as usize];
             f.read_exact(&mut data).ok()?;
             f.seek(SeekFrom::Current(4)).ok()?;
             if let Some(text) = itxt(&data, "XML:com.adobe.xmp") {
-                xmp = Some(text);
+                texts.xmp = Some(text);
             }
             if let Some(text) = itxt(&data, "Description") { // i18n: not shown (the name of a PNG text chunk)
-                vrcx = serde_json::from_str::<serde_json::Value>(&text).ok();
+                texts.vrcx = serde_json::from_str::<serde_json::Value>(&text).ok();
             }
         } else if kind == b"IEND" {
             break;
@@ -387,6 +522,13 @@ pub fn read_shot(path: &Path) -> Option<ShotInfo> {
             f.seek(SeekFrom::Current(len as i64 + 4)).ok()?;
         }
     }
+    Some(texts)
+}
+
+/// Reads a PNG's size and VRChat XMP, seeking past the image data (a 4K screenshot costs a few small reads).
+pub fn read_shot(path: &Path) -> Option<ShotInfo> {
+    let PngTexts { width, height, xmp, vrcx } = png_texts(path)?;
+    let mut info = ShotInfo { width, height, ..Default::default() };
     if let Some(x) = &xmp {
         info.world_id = xml_value(x, "vrc:WorldID").filter(|id| id.starts_with("wrld_"));
         info.world_name = xml_value(x, "vrc:WorldDisplayName").filter(|n| !n.is_empty());
@@ -403,6 +545,62 @@ pub fn read_shot(path: &Path) -> Option<ShotInfo> {
         info.taken = path.file_name().and_then(|n| name_time(&n.to_string_lossy())).unwrap_or_else(|| modified(path));
     }
     Some(info)
+}
+
+/// Who VRCX wrote was in the instance when the picture at `path` was taken (its description's `players`, VRCX's
+/// screenshot helper): each one's VRChat user id and display name, the id empty where it gave none. None from any other
+/// picture (VRChat's own XMP names only who took it).
+pub fn shot_players(path: &Path) -> Vec<(String, String)> {
+    let Some(vrcx) = png_texts(path).and_then(|t| t.vrcx).filter(|v| v["application"] == "VRCX") else { return Vec::new() };
+    let Some(players) = vrcx["players"].as_array() else { return Vec::new() };
+    players
+        .iter()
+        .filter_map(|p| {
+            let name = p["displayName"].as_str()?.trim();
+            let id = p["id"].as_str().filter(|id| crate::vrchat_log::is_vrchat_id(id, "usr_")).unwrap_or_default();
+            (!name.is_empty()).then(|| (id.to_string(), name.to_string()))
+        })
+        .collect()
+}
+
+/// Someone who was in the instance when a picture was taken: their VRChat user id when it was recorded, and the display
+/// name they had then.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Present {
+    pub id: Option<String>,
+    pub name: String,
+}
+
+/// Who was in the instance when a picture was taken (the person who took it too): what VRCX wrote in the picture
+/// (`picture`, a PNG: [`shot_players`]), and who VRChat's logs in `logs` say had joined `world_id`'s instance (`instance`
+/// when known) and not left at `taken` ([`crate::vrchat_log::present_at`]): a VRChat picture of this computer or a 3D
+/// capture of it, as long as VRChat keeps its log. Each person once, by id, else by name.
+pub fn who_was_there(picture: Option<&Path>, world_id: &str, instance: Option<&str>, taken: u64, logs: Option<&Path>) -> Vec<Present> {
+    let mut found: Vec<Present> = picture
+        .map(shot_players)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(id, name)| Present { id: (!id.is_empty()).then_some(id), name })
+        .collect();
+    if crate::vrchat_log::is_world_id(world_id) {
+        if let Some(logged) = logs.and_then(|dir| crate::vrchat_log::present_at(dir, world_id, instance, taken)) {
+            found.extend(logged.into_iter().map(|(id, name)| Present { id, name }));
+        }
+    }
+    let mut out: Vec<Present> = Vec::new();
+    for p in found {
+        let same = |o: &Present| match (&o.id, &p.id) {
+            (Some(a), Some(b)) => a == b,
+            _ => o.name == p.name,
+        };
+        match out.iter_mut().find(|o| same(o)) {
+            // A name alone, then the id of the same name: the id is kept.
+            Some(o) if o.id.is_none() => o.id = p.id,
+            Some(_) => {}
+            None => out.push(p),
+        }
+    }
+    out
 }
 
 /// The text of an `iTXt` chunk with `keyword` (keyword, flag, method, language, translated keyword, text).
@@ -540,6 +738,10 @@ pub struct Shot {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ShotIndex {
     files: BTreeMap<PathBuf, ShotEntry>,
+    /// One more each time a walk replaced or removed a picture of the index (W56-verify B5): hashes asked before are
+    /// not put in ([`ShotIndex::put_hashes`]), whatever the size and date at that path are by then.
+    #[serde(default)]
+    generation: u64,
 }
 
 pub fn shot_index_file() -> PathBuf {
@@ -573,9 +775,10 @@ impl ShotIndex {
         #[derive(Serialize)]
         struct Saved<'a> {
             files: BTreeMap<&'a Path, &'a ShotEntry>,
+            generation: u64,
         }
         let files = self.files.iter().filter(|(p, _)| p.to_str().is_some()).map(|(p, e)| (p.as_path(), e)).collect();
-        crate::write_atomic(path, &serde_json::to_vec(&Saved { files })?)?;
+        crate::write_atomic(path, &serde_json::to_vec(&Saved { files, generation: self.generation })?)?;
         Ok(())
     }
 
@@ -618,15 +821,17 @@ impl ShotIndex {
                 if !path.extension().is_some_and(|x| x.eq_ignore_ascii_case("png")) {
                     continue;
                 }
-                let size = meta.len();
-                let modified = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos().min(u64::MAX as u128) as u64);
+                let (size, modified) = file_stamp(&meta);
                 seen.insert(path.clone());
                 if self.files.get(&path).is_some_and(|f| f.size == size && f.modified == modified) {
                     continue;
                 }
                 // What the file that was there said is not what this one says: while this one cannot be read (being written,
                 // or no picture), the path has none.
-                changed |= self.files.remove(&path).is_some();
+                if self.files.remove(&path).is_some() {
+                    changed = true;
+                    self.generation += 1;
+                }
                 if let Some(info) = read_shot(&path) {
                     self.files.insert(path, ShotEntry { size, modified, info, sha256: None, clean_sha256: None });
                     changed = true;
@@ -641,6 +846,9 @@ impl ShotIndex {
         }
         let before = self.files.len();
         self.files.retain(|p, _| seen.contains(p) || (dirs.iter().any(|d| p.starts_with(d)) && unavailable.iter().any(|d| p.starts_with(d))));
+        if self.files.len() != before {
+            self.generation += 1;
+        }
         changed | (self.files.len() != before)
     }
 
@@ -670,26 +878,107 @@ impl ShotIndex {
         out
     }
 
+    /// The two hashes of `path` as they are known (its own, its copy without metadata's), looked up, not listed.
+    pub fn hashes_of(&self, path: &Path) -> (Option<&str>, Option<&str>) {
+        self.files.get(path).map_or((None, None), |e| (e.sha256.as_deref(), e.clean_sha256.as_deref()))
+    }
+
     /// Hashes the given screenshots that have no hash yet; returns whether any was added.
     pub fn hash(&mut self, paths: &[PathBuf]) -> bool {
+        let hashed = hash_files(self.unhashed(paths));
+        self.put_hashes(hashed)
+    }
+
+    /// How many times a walk replaced or removed a picture of the index.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Which of the given screenshots lack a hash, as the index knows them: what [`hash_files`] reads, with nothing of
+    /// the index held meanwhile (DPG-27: the index's lock was held over reading every file whole, so the folder scan,
+    /// Visited worlds and Photos & captures waited behind gigabytes of reads).
+    pub fn unhashed(&self, paths: &[PathBuf]) -> Vec<Unhashed> {
+        paths
+            .iter()
+            .filter_map(|p| {
+                let e = self.files.get(p)?;
+                let (own, clean) = (e.sha256.is_none(), e.clean_sha256.is_none());
+                (own || clean).then(|| Unhashed { path: p.clone(), size: e.size, modified: e.modified, own, clean, generation: self.generation })
+            })
+            .collect()
+    }
+
+    /// Puts in the hashes [`hash_files`] read, of each screenshot the index still has as the same file (its size and
+    /// date as when it was asked: one changed meanwhile is read again by the folder scan, with no hash); returns
+    /// whether any was added. None asked before a walk replaced or removed a picture of the index (W56-verify B5:
+    /// that walk may have seen another file at that path meanwhile); they are asked again.
+    pub fn put_hashes(&mut self, hashed: Vec<Hashed>) -> bool {
         let mut changed = false;
-        for p in paths {
-            let Some(e) = self.files.get_mut(p) else { continue };
-            if e.sha256.is_none() {
-                if let Ok(h) = sha256_file(p) {
-                    e.sha256 = Some(h);
-                    changed = true;
-                }
+        for h in hashed {
+            if h.generation != self.generation {
+                continue;
             }
-            if e.clean_sha256.is_none() {
-                if let Ok(h) = crate::png_meta::clean_sha256(p) {
-                    e.clean_sha256 = Some(h);
-                    changed = true;
-                }
-            }
+            let Some(e) = self.files.get_mut(&h.path).filter(|e| e.size == h.size && e.modified == h.modified) else { continue };
+            let own = h.own.filter(|_| e.sha256.is_none());
+            let clean = h.clean.filter(|_| e.clean_sha256.is_none());
+            changed |= own.is_some() || clean.is_some();
+            e.sha256 = e.sha256.take().or(own);
+            e.clean_sha256 = e.clean_sha256.take().or(clean);
         }
         changed
     }
+}
+
+/// A screenshot whose hashes the index lacks ([`ShotIndex::unhashed`]): its file as the index knew it, and which hash.
+#[derive(Clone, Debug)]
+pub struct Unhashed {
+    path: PathBuf,
+    size: u64,
+    modified: u64,
+    own: bool,
+    clean: bool,
+    /// The index's generation when it was asked.
+    generation: u64,
+}
+
+/// What [`hash_files`] read of an [`Unhashed`] screenshot.
+#[derive(Clone, Debug)]
+pub struct Hashed {
+    path: PathBuf,
+    size: u64,
+    modified: u64,
+    own: Option<String>,
+    clean: Option<String>,
+    generation: u64,
+}
+
+/// A file's size and date as the index keeps them.
+fn file_stamp(meta: &std::fs::Metadata) -> (u64, u64) {
+    let modified = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos().min(u64::MAX as u128) as u64);
+    (meta.len(), modified)
+}
+
+/// The hashes each screenshot lacked, each file read once (both hashes from that one reading).
+///
+/// The hashes are of the file opened (W56-verify B5): its size and date, read from the open file before and after
+/// the reading, are the ones the index had when it asked; otherwise another file was at that path, or it was written
+/// meanwhile, and nothing is kept of it (the folder scan reads it again, and it is asked again). Read by its path
+/// after taking its size and date apart, a file swapped and swapped back during the reading kept another file's
+/// digest for good.
+pub fn hash_files(todo: Vec<Unhashed>) -> Vec<Hashed> {
+    todo.into_iter()
+        .map(|u| {
+            let read = || -> Option<(Option<String>, Option<String>)> {
+                let file = File::open(&u.path).ok()?;
+                let stamp = (u.size, u.modified);
+                (file_stamp(&file.metadata().ok()?) == stamp).then_some(())?;
+                let both = crate::png_meta::both_sha256_from(&file);
+                (file_stamp(&file.metadata().ok()?) == stamp).then_some(both)
+            };
+            let (own, clean) = read().unwrap_or_default();
+            Hashed { path: u.path, size: u.size, modified: u.modified, own: own.filter(|_| u.own), clean: clean.filter(|_| u.clean), generation: u.generation }
+        })
+        .collect()
 }
 
 /// SHA-256 of a file as lowercase hex.
@@ -730,6 +1019,58 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Batch 1130 K: "in which world was I this session?" with VRChat closed is the latest VRChat run, from its start to its
+    /// close: its joins in order, a world joined again counted again; a run under way is the session while VRChat runs,
+    /// even before it joined anything; a run that joined nothing is passed over once VRChat is closed. A history kept
+    /// before runs were (no `runs`) still answers, from the logs' starts and the visits between them.
+    #[test]
+    fn the_last_session_is_the_latest_vrchat_run_in_order() {
+        const A: &str = "wrld_00000000-0000-4000-8000-00000000000a";
+        const B: &str = "wrld_00000000-0000-4000-8000-00000000000b";
+        const C: &str = "wrld_00000000-0000-4000-8000-00000000000c";
+        let dir = std::env::temp_dir().join(format!("orbiters-sessions-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let line = |day: &str, time: &str, message: &str| format!("2026.11.{day} {time} Debug      -  {message}
+");
+        let join = |day: &str, time: &str, name: &str, world: &str, instance: &str| {
+            [line(day, time, &format!("[Behaviour] Entering Room: {name}")), line(day, time, &format!("[Behaviour] Joining {world}:{instance}"))].concat()
+        };
+        // Yesterday's run, and tonight's: Rooftop Bar, Moon Garden, Rooftop Bar again.
+        std::fs::write(dir.join("output_log_2026-11-28_19-00-00.txt"), join("28", "19:01:00", "Old Pier", C, "5~region(us)")).unwrap();
+        let tonight = [
+            join("29", "20:00:10", "Rooftop Bar", A, "100~region(eu)"),
+            join("29", "20:40:00", "Moon Garden", B, "7~hidden(usr_x)~region(eu)"),
+            join("29", "21:15:00", "Rooftop Bar", A, "100~region(eu)"),
+        ]
+        .concat();
+        std::fs::write(dir.join("output_log_2026-11-29_20-00-00.txt"), tonight).unwrap();
+        let mut history = History::default();
+        assert!(history.read_logs(&dir));
+        let names = |s: &Session| s.joins.iter().map(|(_, n)| n.clone().unwrap_or_default()).collect::<Vec<_>>();
+        let session = history.last_session(false).unwrap();
+        assert!(session.exact);
+        assert_eq!(names(&session), ["Rooftop Bar", "Moon Garden", "Rooftop Bar"]);
+        assert_eq!(session.started, log_started("output_log_2026-11-29_20-00-00.txt").unwrap());
+        assert_eq!(session.joins[1].0.location(), format!("{B}:7~hidden(usr_x)~region(eu)"));
+        // Read again: nothing twice. Kept and read back: the same.
+        assert!(!history.read_logs(&dir) || history.last_session(false) == Some(session.clone()));
+        let file = dir.join("visited-worlds.json");
+        history.save(&file).unwrap();
+        assert_eq!(History::load(&file).last_session(false), Some(session.clone()));
+        // A new run that joined nothing yet: the session while VRChat runs; once closed, the last one that joined something.
+        std::fs::write(dir.join("output_log_2026-11-30_09-00-00.txt"), line("30", "09:00:01", "[Behaviour] OnPlayerJoined Me")).unwrap();
+        history.read_logs(&dir);
+        assert!(history.last_session(true).unwrap().joins.is_empty());
+        assert_eq!(names(&history.last_session(false).unwrap()), ["Rooftop Bar", "Moon Garden", "Rooftop Bar"]);
+        // A history from before runs were kept: the visits between the logs' starts.
+        let mut old = history.clone();
+        old.runs.clear();
+        let fallback = old.last_session(false).unwrap();
+        assert!(!fallback.exact);
+        assert_eq!(names(&fallback), ["Rooftop Bar", "Moon Garden", "Rooftop Bar"], "every visit of the run, with its world's name");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The history's file is saved whenever VRChat's log was read further; those who show the visits make their lists
     /// again only when the visits changed.
     #[test]
@@ -743,6 +1084,60 @@ mod tests {
         assert_ne!(visited, empty, "a world joined");
         assert!(history.follow("output_log_a.txt", 200, 300, &[LogEvent::EnteringRoom { name: "A".into() }, LogEvent::JoinedRoom { name: "A".into() }]));
         assert_ne!(history.revision(), visited, "its name");
+    }
+
+    /// Batch 1129 G1: who was there when a picture was taken, for Share to ...: VRCX's list in the picture, and who VRChat's
+    /// own log says had joined that world's instance and not left at the picture's moment (the one who left before and
+    /// the one who came after are not), each once; a log of a VRChat begun later in another world (the bridge's) is passed
+    /// over for the person's own. A picture of another world, or of a moment no log covers, has nobody from the logs.
+    #[test]
+    fn who_was_there_is_what_the_picture_and_the_log_at_its_moment_say() {
+        const ME: &str = "usr_00000000-0000-4000-8000-000000000001";
+        const MIKA: &str = "usr_00000000-0000-4000-8000-000000000002";
+        const KITE: &str = "usr_00000000-0000-4000-8000-000000000003";
+        const NOVA: &str = "usr_00000000-0000-4000-8000-000000000004";
+        const ROBIN: &str = "usr_00000000-0000-4000-8000-000000000005";
+        const WORLD: &str = "wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b";
+        const OTHER: &str = "wrld_00000000-0000-4000-8000-0000000000ff";
+        let dir = std::env::temp_dir().join(format!("orbiters-who-was-there-{}", uuid::Uuid::new_v4()));
+        let logs = dir.join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let line = |time: &str, message: &str| format!("2026.10.18 {time} Debug      -  {message}\n");
+        let own = [
+            line("20:00:05", &format!("[Behaviour] Joining {WORLD}:77505~private({ME})~region(eu)")),
+            line("20:00:09", &format!("[Behaviour] OnPlayerJoined Me ({ME})")),
+            line("20:00:09", "[Behaviour] Initialized PlayerAPI \"Me\" is local"),
+            line("20:01:00", &format!("[Behaviour] OnPlayerJoined Mika ({MIKA})")),
+            line("20:02:00", &format!("[Behaviour] OnPlayerJoined Kite ({KITE})")),
+            line("20:03:00", "[Behaviour] OnPlayerJoined Sora"),
+            line("20:10:00", &format!("[Behaviour] OnPlayerLeft Kite ({KITE})")),
+            line("20:30:01", &format!("[Behaviour] OnPlayerJoined Nova ({NOVA})")),
+        ]
+        .concat();
+        std::fs::write(logs.join("output_log_2026-10-18_20-00-00.txt"), own).unwrap();
+        // The bridge's VRChat, begun later, elsewhere.
+        let side = [line("20:20:00", &format!("[Behaviour] Joining {OTHER}:1~region(us)")), line("20:20:05", &format!("[Behaviour] OnPlayerJoined Robin ({ROBIN})"))].concat();
+        std::fs::write(logs.join("output_log_2026-10-18_20-15-00.txt"), side).unwrap();
+        let picture = dir.join("VRChat_2026-10-18_20-30-00.000_3840x2160.png");
+        let vrcx = format!(r#"{{"application":"VRCX","world":{{"id":"{WORLD}","instanceId":"{WORLD}:77505~private({ME})~region(eu)"}},"players":[{{"id":"{MIKA}","displayName":"Mika"}},{{"displayName":"Juniper"}}]}}"#);
+        std::fs::write(&picture, png_with_text("Description", &vrcx)).unwrap();
+        let at = log_time("2026.10.18 20:30:00").unwrap();
+
+        let there = who_was_there(Some(&picture), WORLD, Some("77505~private(usr_00000000-0000-4000-8000-000000000001)~region(eu)"), at, Some(&logs));
+        let mut names: Vec<(Option<&str>, &str)> = there.iter().map(|p| (p.id.as_deref(), p.name.as_str())).collect();
+        names.sort();
+        assert_eq!(names, vec![(None, "Juniper"), (None, "Sora"), (Some(ME), "Me"), (Some(MIKA), "Mika")]);
+
+        // From the log alone (a 3D capture has no VRCX list), the instance given with its world in front.
+        let from_log = who_was_there(None, WORLD, Some(&format!("{WORLD}:77505~private({ME})~region(eu)")), at, Some(&logs));
+        assert_eq!(from_log.len(), 3, "{from_log:?}");
+        // Another instance of the world, another world, or before any log began: nobody from the logs.
+        assert!(who_was_there(None, WORLD, Some("1~region(us)"), at, Some(&logs)).is_empty());
+        assert!(who_was_there(None, OTHER, None, log_time("2026.10.18 20:30:00").unwrap(), Some(&logs)).iter().all(|p| p.name == "Robin"));
+        assert!(who_was_there(None, WORLD, None, log_time("2026.10.18 19:59:00").unwrap(), Some(&logs)).is_empty());
+        // The picture alone, without logs.
+        assert_eq!(who_was_there(Some(&picture), WORLD, None, at, None).len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn png_with_xmp(xmp: &str) -> Vec<u8> { png_with_text("XML:com.adobe.xmp", xmp) }
@@ -767,6 +1162,204 @@ mod tests {
         chunk(&mut out, b"iTXt", &itxt);
         chunk(&mut out, b"IEND", &[]);
         out
+    }
+
+    /// COR-9, COR-10: a picture's two hashes come from one reading of its file, and are the ones two readings gave; they are looked
+    /// up, whatever else the index holds.
+    #[test]
+    fn a_picture_s_two_hashes_come_from_one_reading() {
+        let dir = std::env::temp_dir().join(format!("orbiters-both-hashes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = png_with_text("Description", "who took it");
+        let cases: [(&str, Vec<u8>, bool); 5] = [
+            ("plain.png", png.clone(), true),
+            ("more-after-its-end.png", [&png[..], &[7u8; 300_000]].concat(), true),
+            ("cut-short.png", png[..png.len() - 20].to_vec(), false),
+            ("no-picture.png", vec![b'x'; 200_000], false),
+            ("empty.png", Vec::new(), false),
+        ];
+        let mut index = ShotIndex::default();
+        for (name, bytes, _) in &cases {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            let (size, modified) = file_stamp(&std::fs::metadata(&path).unwrap());
+            index.files.insert(path, ShotEntry { size, modified, info: ShotInfo::default(), sha256: None, clean_sha256: None });
+        }
+        let paths: Vec<PathBuf> = cases.iter().map(|(name, ..)| dir.join(name)).collect();
+        assert!(index.hash(&paths));
+        for (path, (name, _, picture)) in paths.iter().zip(&cases) {
+            let (own, clean) = index.hashes_of(path);
+            assert_eq!(own.map(str::to_owned), sha256_file(path).ok(), "{name}");
+            assert_eq!(clean.map(str::to_owned), crate::png_meta::clean_sha256(path).ok(), "{name}");
+            assert_eq!(clean.is_some(), *picture, "{name}");
+        }
+        assert_eq!(index.hashes_of(&dir.join("another.png")), (None, None));
+        // One there already is kept, the other is read.
+        let first = &paths[0];
+        let stored = index.files[first].sha256.as_deref().unwrap();
+        assert!(std::ptr::eq(index.hashes_of(first).0.unwrap(), stored), "the lookup borrows the requested hash");
+
+        index.files.get_mut(first).unwrap().clean_sha256 = None;
+        index.files.get_mut(first).unwrap().sha256 = Some("kept".into());
+        assert!(index.hash(std::slice::from_ref(first)));
+        assert_eq!(index.hashes_of(first), (Some("kept"), crate::png_meta::clean_sha256(first).ok().as_deref()));
+        assert!(!index.hash(&paths[..2]), "both are known");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// DPG-27: hashes read with the index let go are put back only on the file they were read from: a picture the folder
+    /// scan found changed meanwhile (another size or date) keeps none, to be read again; one hashed meanwhile by another
+    /// job keeps its own.
+    #[test]
+    fn hashes_read_outside_the_index_go_only_to_the_same_file() {
+        let dir = std::env::temp_dir().join(format!("orbiters-hashes-outside-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = png_with_text("Description", "who took it");
+        let mut index = ShotIndex::default();
+        let paths: Vec<PathBuf> = ["a.png", "b.png", "c.png"].iter().map(|n| dir.join(n)).collect();
+        for p in &paths {
+            std::fs::write(p, &png).unwrap();
+            let (size, modified) = file_stamp(&std::fs::metadata(p).unwrap());
+            index.files.insert(p.clone(), ShotEntry { size, modified, info: ShotInfo::default(), sha256: None, clean_sha256: None });
+        }
+        let todo = index.unhashed(&paths);
+        assert_eq!(todo.len(), 3);
+        let hashed = hash_files(todo);
+        // Meanwhile: b was written again (the scan saw it), c was hashed by another job.
+        index.files.get_mut(&paths[1]).unwrap().modified += 1;
+        index.files.get_mut(&paths[2]).unwrap().sha256 = Some("other job".into());
+        assert!(index.put_hashes(hashed));
+        assert_eq!(index.hashes_of(&paths[0]).0.map(str::to_owned), sha256_file(&paths[0]).ok());
+        assert_eq!(index.hashes_of(&paths[1]), (None, None), "changed meanwhile: read again later");
+        assert_eq!(index.hashes_of(&paths[2]).0, Some("other job"));
+        assert!(index.hashes_of(&paths[2]).1.is_some(), "the hash it lacked is put in");
+        assert!(index.unhashed(&paths[..1]).is_empty() && index.unhashed(&paths).len() == 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_history_keeps_its_good_worlds_and_the_original_file() {
+        let dir = std::env::temp_dir().join(format!("orbiters-history-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("history.json");
+        let text = serde_json::json!({
+            "worlds": {
+                "a": { "name": "Nearby", "visits": [100, 200] },
+                "b": { "name": "Damaged", "visits": "unknown" },
+                "c": { "visits": [300] }
+            },
+            "logs": { "good.txt": 42, "bad.txt": "unknown" },
+            "last": "c",
+        }).to_string();
+        std::fs::write(&path, &text).unwrap();
+
+        crate::RECOVERY_PROBES.set(0);
+        let (before, before_dropped) = crate::json_lenient::<History>(&text);
+        let before_probes = crate::RECOVERY_PROBES.replace(0);
+        let (after, after_dropped) = History::decode(&text);
+        let after_probes = crate::RECOVERY_PROBES.replace(0);
+        // The generic recovery probes once for each of the three world entries
+        // in addition to the other fields. The specialized path decodes worlds
+        // separately, so none of those probes reconstructs the whole history.
+        assert_eq!((before_probes, after_probes), (8, 5));
+        assert_eq!(serde_json::to_value(after).unwrap(), serde_json::to_value(before).unwrap());
+        // (in whichever order the JSON map keeps its keys: serde_json's preserve_order differs between the programs built together)
+        let sorted = |mut v: Vec<String>| {
+            v.sort();
+            v
+        };
+        assert_eq!(sorted(after_dropped.clone()), sorted(before_dropped.clone()));
+        assert_eq!(sorted(after_dropped.clone()), ["logs.bad.txt", "worlds.b"]);
+
+        let history = History::load(&path);
+        assert_eq!(history.worlds.keys().map(String::as_str).collect::<Vec<_>>(), ["a", "c"]);
+        assert_eq!(history.logs.get("good.txt"), Some(&42));
+        let backup = std::fs::read_dir(&dir).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with("history.json.bad-")).unwrap();
+        assert_eq!(std::fs::read_to_string(backup.path()).unwrap(), text);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// What COR-8, COR-9, COR-10, COR-20 and COR-28 cost as they were and as they are (printed: run it alone, with `--ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn what_the_removed_work_cost() {
+        use std::time::Instant;
+        let middle = |mut run: Box<dyn FnMut()>, n: usize| {
+            let mut times: Vec<f64> = (0..n).map(|_| { let t = Instant::now(); run(); t.elapsed().as_secs_f64() * 1e3 }).collect();
+            times.sort_by(f64::total_cmp);
+            times[n / 2]
+        };
+        // COR-8: a history with one invalid visit list among valid entries.
+        let mut worlds: serde_json::Map<String, serde_json::Value> = (0..1000)
+            .map(|i| (format!("wrld_{i:05}"), serde_json::json!({ "visits": [100, 200, 300] })))
+            .collect();
+        worlds["wrld_00634"]["visits"] = "unknown".into();
+        let text = serde_json::json!({ "worlds": worlds, "instances_read": true }).to_string();
+        let a = text.clone();
+        let before = middle(Box::new(move || assert_eq!(crate::json_lenient::<History>(&a).0.worlds.len(), 999)), 3);
+        let after = middle(Box::new(move || assert_eq!(History::decode(&text).0.worlds.len(), 999)), 13);
+        println!("COR-8, one damaged world in 1,000: {before:.2} ms -> {after:.2} ms");
+        // COR-9: one picture of 20,000.
+        let mut index = ShotIndex::default();
+        for i in 0..20_000u64 {
+            let info = ShotInfo { taken: (i * 7919) % 100_003, world_id: Some("wrld_x".into()), ..Default::default() };
+            index.files.insert(PathBuf::from(format!("C:/pictures/{i:06}.png")), ShotEntry { size: i, modified: i, info, sha256: Some(format!("{i:064}")), clean_sha256: None });
+        }
+        let wanted = PathBuf::from("C:/pictures/012345.png");
+        let (a, b, w) = (index.clone(), index, wanted.clone());
+        let before = middle(Box::new(move || assert!(a.every_shot().into_iter().any(|s| s.path == wanted && s.sha256.is_some()))), 15);
+        let after = middle(Box::new(move || assert!(b.hashes_of(&w).0.is_some())), 15);
+        println!("COR-9, one hash of 20,000 pictures: {before:.3} ms -> {after:.5} ms");
+        // COR-10: an 8 MB picture, read from the file cache.
+        let file = std::env::temp_dir().join(format!("orbiters-hash-bench-{}.png", std::process::id()));
+        std::fs::write(&file, [png_with_text("Description", "x"), vec![3u8; 8 << 20]].concat()).unwrap();
+        let (f, g) = (file.clone(), file.clone());
+        let before = middle(Box::new(move || { sha256_file(&f).unwrap(); crate::png_meta::clean_sha256(&f).unwrap(); }), 9);
+        let after = middle(Box::new(move || { assert!(crate::png_meta::both_sha256(&g).0.is_some()); }), 9);
+        println!("COR-10, both hashes of a picture whose bytes follow its end (8 MB): {before:.2} ms -> {after:.2} ms");
+        let mut whole = png_with_text("Description", "x");
+        let at = whole.windows(4).position(|w| w == b"IDAT").unwrap() - 4;
+        let data = vec![5u8; 8 << 20];
+        whole.splice(at..at + 12 + 64, [&(data.len() as u32).to_be_bytes()[..], b"IDAT", &data, &[0; 4]].concat());
+        std::fs::write(&file, whole).unwrap();
+        let (f, g) = (file.clone(), file.clone());
+        let before = middle(Box::new(move || { sha256_file(&f).unwrap(); crate::png_meta::clean_sha256(&f).unwrap(); }), 9);
+        let after = middle(Box::new(move || { assert!(crate::png_meta::both_sha256(&g).0.is_some()); }), 9);
+        println!("COR-10, both hashes of a picture (8 MB): {before:.2} ms -> {after:.2} ms; opened and read {} -> 1", 2);
+        std::fs::remove_file(&file).unwrap();
+        // COR-28: the settings as they are saved.
+        let text = serde_json::to_string_pretty(&crate::settings::Settings::default()).unwrap();
+        let (t, u) = (text.clone(), text.clone());
+        let before = middle(
+            Box::new(move || {
+                let _moved: serde_json::Value = serde_json::from_str(&t).unwrap();
+                let input: serde_json::Value = serde_json::from_str(&t).unwrap();
+                let _: crate::settings::Settings = serde_json::from_value(input.clone()).unwrap();
+            }),
+            101,
+        );
+        let after = middle(Box::new(move || assert!(crate::settings::Settings::parse(&u).1.is_empty())), 101);
+        println!("COR-28, {} bytes of settings read: {:.0} us -> {:.0} us", text.len(), before * 1e3, after * 1e3);
+        // COR-20, DCT-19: 12 worlds shown, 200 comments waiting.
+        use crate::world_feedback::{Action, Known, Pending, Queue, Stamp};
+        let stamp = Stamp { server: "s".into(), account: Some("1".into()), credential: None };
+        let mut queue = Queue::default();
+        for i in 0..200 {
+            queue.push_to(&format!("w{}", i % 12), Action::Comment { text: "x".repeat(400), client_id: i.to_string() }, 1, stamp.clone());
+        }
+        let (q, s) = (queue.clone(), stamp.clone());
+        let before = middle(
+            Box::new(move || {
+                for w in 0..12 {
+                    let world = format!("w{w}");
+                    let mine: Vec<Pending> = q.items.iter().filter(|p| p.to.as_ref().is_some_and(|to| to.shows_as(&s))).cloned().collect();
+                    assert!(Known::default().seen(&world, mine.iter(), "me").pending > 0);
+                }
+            }),
+            31,
+        );
+        let after = middle(Box::new(move || (0..12).for_each(|w| assert!(Known::default().seen(&format!("w{w}"), queue.for_stamp(&stamp), "me").pending > 0))), 31);
+        println!("COR-20, 12 worlds with 200 comments waiting: {:.0} us -> {:.0} us", before * 1e3, after * 1e3);
     }
 
     #[test]

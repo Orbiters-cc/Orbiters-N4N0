@@ -1,0 +1,2 @@
+# The texts of batch 1129 stream H (a share's delivery), in files of other areas; and the files it adds.
+crates/orbiters-desktop/src/controller/shared_inbox.rs

@@ -3,6 +3,7 @@
 //! client goes away, when the person takes over, and (the sweep) when anything else went wrong. A process that dies with
 //! something down has the guard (`guard.rs`).
 
+use orbiters_core::locks::*;
 use super::game::{Failure, OscArg};
 use std::collections::HashSet;
 use std::sync::{Mutex, MutexGuard};
@@ -186,14 +187,14 @@ impl Held {
 impl Order<'_> {
     /// `hold` goes down, to be up by `until` at the latest. Whether it was up before.
     pub fn press(&self, hold: Hold, until: Instant) -> bool {
-        let mut inner = self.held.inner.lock().unwrap();
+        let mut inner = self.held.inner.locked();
         inner.until = Some(inner.until.map_or(until, |t| t.max(until)));
         inner.down.insert(hold)
     }
 
     /// `hold` comes up. Whether it was down.
     pub fn lift(&self, hold: &Hold) -> bool {
-        let mut inner = self.held.inner.lock().unwrap();
+        let mut inner = self.held.inner.locked();
         let was = inner.down.remove(hold);
         if inner.down.is_empty() {
             inner.until = None;
@@ -203,7 +204,7 @@ impl Order<'_> {
 
     /// Everything down, emptied: the caller brings them up.
     pub fn take_all(&self) -> Vec<Hold> {
-        let mut inner = self.held.inner.lock().unwrap();
+        let mut inner = self.held.inner.locked();
         inner.until = None;
         inner.down.drain().collect()
     }

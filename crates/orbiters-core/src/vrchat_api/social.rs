@@ -114,6 +114,31 @@ impl Client {
         self.request("invites", "POST", format!("{BASE}/requestInvite/{}", encode(user)), None, Some("{}".into())).map(drop)
     }
 
+    /// Proof, for Orbiters, that this session is the VRChat account it says (contracts `Docs/vrchat-links.md`, b1203):
+    /// something only this account can send to Orbiters' own VRChat account `to`, whose id only the two of them see. A
+    /// friend request (`friendRequest`, `POST /user/{userId}/friendRequest`), a request still pending from before
+    /// cancelled first (`deleteFriendRequest`) so that VRChat makes a new one; when they are friends already
+    /// (`getFriendStatus`), an invite request (`requestInvite`). The id of the notification VRChat made. Sent only on
+    /// the person's own press (Link, or Confirm).
+    pub fn link_proof(&mut self, to: &str) -> Result<String> {
+        self.authenticated()?;
+        if !crate::vrchat_accounts::is_user_id(to) {
+            return Err(Error::NotFound);
+        }
+        let status = json(&self.request("friends", "GET", format!("{BASE}/user/{}/friendStatus", encode(to)), None, None)?.body)?;
+        let sent = if status["isFriend"].as_bool() == Some(true) {
+            self.request("invites", "POST", format!("{BASE}/requestInvite/{}", encode(to)), None, Some("{}".into()))?
+        } else {
+            if status["outgoingRequest"].as_bool() == Some(true) {
+                self.request("friends", "DELETE", format!("{BASE}/user/{}/friendRequest", encode(to)), None, None)?;
+            }
+            self.request("friends", "POST", format!("{BASE}/user/{}/friendRequest", encode(to)), None, None)?
+        };
+        let id = json(&sent.body)?["id"].as_str().unwrap_or_default().to_string();
+        let shaped = (id.starts_with("frq_") || id.starts_with("not_")) && id.len() <= 64 && id[4..].chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+        if shaped { Ok(id) } else { Err(Error::InvalidResponse) }
+    }
+
     /// Boops `user` (`boop`, `POST /users/{userId}/boop`, body `BoopRequest`): with one of VRChat's default emojis
     /// (`emojiId`), or a plain boop (an empty body).
     pub fn boop(&mut self, user: &str, emoji: Option<&str>) -> Result<()> {
@@ -123,6 +148,75 @@ impl Client {
         }
         let body = boop_body(emoji)?;
         self.request("invites", "POST", format!("{BASE}/users/{}/boop", encode(user)), None, Some(body)).map(drop)
+    }
+
+    /// Invites `user` to the instance `location` (`wrld_…:…`) the account is in (`inviteUser`, `POST /invite/{userId}`, body
+    /// `InviteRequest`: `instanceId`, and `messageSlot` for one of the account's saved invite messages).
+    pub fn invite(&mut self, user: &str, location: &str, slot: Option<u8>) -> Result<()> {
+        self.authenticated()?;
+        if !crate::vrchat_accounts::is_user_id(user) {
+            return Err(Error::NotFound);
+        }
+        let body = invite_body(location, slot)?;
+        self.request("invites", "POST", format!("{BASE}/invite/{}", encode(user)), None, Some(body)).map(drop)
+    }
+
+    /// [`Client::request_invite`] with one of the account's saved request messages (`requestSlot`).
+    pub fn request_invite_saying(&mut self, user: &str, slot: u8) -> Result<()> {
+        self.authenticated()?;
+        if !crate::vrchat_accounts::is_user_id(user) || slot >= SLOTS {
+            return Err(Error::NotFound);
+        }
+        let body = serde_json::json!({ "requestSlot": slot }).to_string();
+        self.request("invites", "POST", format!("{BASE}/requestInvite/{}", encode(user)), None, Some(body)).map(drop)
+    }
+
+    /// [`Client::invite`] with a picture (`inviteUserWithPhoto`, `POST /invite/{userId}/photo`, a `multipart/form-data` of
+    /// `data`: the `InviteRequest` as JSON text, and `image`: one PNG). VRChat takes one picture per invite, and only from an
+    /// account with VRChat Plus. `png` is sent as it is: the app made it (re-encoded, metadata gone) before.
+    pub fn invite_with_photo(&mut self, user: &str, location: &str, slot: Option<u8>, png: Vec<u8>) -> Result<()> {
+        self.authenticated()?;
+        if !crate::vrchat_accounts::is_user_id(user) || !png.starts_with(PNG_SIGNATURE) {
+            return Err(Error::NotFound);
+        }
+        let form = photo_form(invite_body(location, slot)?, png);
+        self.request_with("invites", "POST", format!("{BASE}/invite/{}/photo", encode(user)), None, None, Some(form), &[], None).map(drop)
+    }
+
+    /// [`Client::request_invite_saying`] (or without a message) with a picture (`requestInviteWithPhoto`, `POST
+    /// /requestInvite/{userId}/photo`, `data`: the `RequestInviteRequest`, `image`: one PNG), as [`Client::invite_with_photo`].
+    pub fn request_invite_with_photo(&mut self, user: &str, slot: Option<u8>, png: Vec<u8>) -> Result<()> {
+        self.authenticated()?;
+        if !crate::vrchat_accounts::is_user_id(user) || slot.is_some_and(|s| s >= SLOTS) || !png.starts_with(PNG_SIGNATURE) {
+            return Err(Error::NotFound);
+        }
+        let data = match slot {
+            Some(slot) => serde_json::json!({ "requestSlot": slot }).to_string(),
+            None => "{}".into(),
+        };
+        self.request_with("invites", "POST", format!("{BASE}/requestInvite/{}/photo", encode(user)), None, None, Some(photo_form(data, png)), &[], None).map(drop)
+    }
+
+    /// The account's own saved messages of a kind (`getInviteMessages`, `GET /message/{userId}/{messageType}`): twelve
+    /// `InviteMessage`s, each with its slot, its text and how long until it may change again.
+    pub fn saved_messages(&mut self, kind: MessageKind) -> Result<Vec<SavedMessage>> {
+        self.authenticated()?;
+        let me = self.own_id()?;
+        let r = self.get("invites", &format!("/message/{}/{}", encode(&me), kind.path()))?;
+        Ok(list(&r.body)?.iter().filter_map(SavedMessage::of).collect())
+    }
+
+    /// Writes `text` into the account's own saved message `slot` of a kind (`updateInviteMessage`, `PUT
+    /// /message/{userId}/{messageType}/{slot}`, body `UpdateInviteMessageRequest`); VRChat lets each slot change once an hour.
+    pub fn write_saved_message(&mut self, kind: MessageKind, slot: u8, text: &str) -> Result<Vec<SavedMessage>> {
+        self.authenticated()?;
+        let me = self.own_id()?;
+        if slot >= SLOTS || text.trim().is_empty() || text.chars().count() > crate::social::MESSAGE_MAX {
+            return Err(Error::NotFound);
+        }
+        let body = serde_json::json!({ "message": text }).to_string();
+        let r = self.request("invites", "PUT", format!("{BASE}/message/{}/{}/{slot}", encode(&me), kind.path()), None, Some(body))?;
+        Ok(list(&r.body)?.iter().filter_map(SavedMessage::of).collect())
     }
 
     /// An inventory template's picture (`getInventoryTemplate`): what an `iconFrame` / `nameplateEffect` id is drawn
@@ -241,6 +335,93 @@ pub fn own_profile_body(edit: &crate::launcher::ProfileEdit) -> Result<Value> {
     })
 }
 
+/// The saved messages of a kind VRChat keeps for an account.
+pub const SLOTS: u8 = 12;
+
+/// Which of an account's saved messages: those an invite carries, those an invite request carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum MessageKind {
+    Invite,
+    Request,
+}
+
+impl MessageKind {
+    fn path(self) -> &'static str {
+        match self {
+            MessageKind::Invite => "message",
+            MessageKind::Request => "request",
+        }
+    }
+}
+
+/// One of the account's saved messages.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SavedMessage {
+    pub slot: u8,
+    pub text: String,
+    /// Minutes until VRChat lets it change again (0: now).
+    pub cooldown_minutes: u32,
+    /// VRChat says it can be changed at all.
+    pub can_change: bool,
+}
+
+impl SavedMessage {
+    fn of(v: &Value) -> Option<Self> {
+        let slot = v.get("slot")?.as_u64().filter(|s| *s < SLOTS as u64)? as u8;
+        Some(SavedMessage {
+            slot,
+            text: v.get("message").and_then(Value::as_str).unwrap_or_default().to_string(),
+            cooldown_minutes: v.get("remainingCooldownMinutes").and_then(Value::as_u64).unwrap_or(0).min(u32::MAX as u64) as u32,
+            can_change: v.get("canBeUpdated").and_then(Value::as_bool).unwrap_or(true),
+        })
+    }
+}
+
+/// How a message goes with an invite or a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    /// A saved message says it already.
+    Use(u8),
+    /// It is written into this saved message first (the one changed longest ago of those VRChat lets change now).
+    Write(u8),
+    /// Every saved message changed within the hour: the soonest may change in this many minutes.
+    Wait(u32),
+}
+
+/// Where `text` goes among the account's saved messages: one that says it already, else the last one VRChat lets change
+/// now (the first ones are the ones people pick in the game, VRChat's defaults among them), else how long to wait.
+pub fn choose_slot(saved: &[SavedMessage], text: &str) -> Slot {
+    let text = text.trim();
+    if let Some(m) = saved.iter().find(|m| m.text.trim() == text) {
+        return Slot::Use(m.slot);
+    }
+    if let Some(m) = saved.iter().filter(|m| m.can_change && m.cooldown_minutes == 0).max_by_key(|m| m.slot) {
+        return Slot::Write(m.slot);
+    }
+    Slot::Wait(saved.iter().filter(|m| m.can_change).map(|m| m.cooldown_minutes).min().unwrap_or(60).max(1))
+}
+
+/// The body of an invite: the instance VRChat's link names (`wrld_…:…`), and a saved message's slot.
+pub fn invite_body(location: &str, slot: Option<u8>) -> Result<String> {
+    let Some((world, instance)) = location.split_once(':') else { return Err(Error::NotFound) };
+    if !crate::vrchat_launch::is_destination(world, instance) || slot.is_some_and(|s| s >= SLOTS) {
+        return Err(Error::NotFound);
+    }
+    let mut body = serde_json::json!({ "instanceId": location });
+    if let Some(slot) = slot {
+        body["messageSlot"] = slot.into();
+    }
+    Ok(body.to_string())
+}
+
+/// What every PNG starts with: a photo invite's picture is one (the app re-encodes whatever was chosen).
+pub const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+/// The form of a photo invite: its request as JSON text in `data`, the picture in `image` (as VRChat's own clients send it).
+fn photo_form(data: String, png: Vec<u8>) -> Form {
+    Form { fields: vec![("data", data)], file_field: "image", file_name: "image.png", mime: "image/png", bytes: png }
+}
+
 /// The boop's body: only VRChat's default emoji ids (`default_…`, `DefaultEmojiID`) are sent; no emoji, `{}`.
 pub fn boop_body(emoji: Option<&str>) -> Result<String> {
     match emoji {
@@ -261,7 +442,12 @@ mod tests {
     }
     impl Transport for Recorded {
         fn send(&self, r: Request) -> Result<Response> {
-            self.seen.lock().unwrap().push((r.method.to_string(), r.url, r.body));
+            // A form is recorded as what it holds: its text fields, and its file's field, name, type and size.
+            let form = r.form.as_ref().map(|f| {
+                let fields: Vec<String> = f.fields.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                format!("{} {}={} {} {} bytes", fields.join(" "), f.file_field, f.file_name, f.mime, f.bytes.len())
+            });
+            self.seen.lock().unwrap().push((r.method.to_string(), r.url, r.body.or(form)));
             let (status, body) = self.answers.lock().unwrap().pop_front().expect("unexpected HTTP request");
             Ok(Response { status, body: body.into_bytes(), cookies: vec![], retry_after: Some("7".into()), location: None })
         }
@@ -337,6 +523,28 @@ mod tests {
         assert_eq!(decoration_picture(&json!({"imageUrl": "https://api.vrchat.cloud/api/1/file/file_preview/1/file"})), None);
     }
 
+    /// Recorded answers only: nothing reaches VRChat.
+    #[test]
+    fn a_link_proof_is_a_friend_request_or_when_friends_an_invite_request_and_gives_its_id() {
+        const FRQ: &str = "frq_00000000-0000-4000-8000-0000000000f1";
+        let (mut c, seen) = client(&[(200, r#"{"isFriend":false,"outgoingRequest":false,"incomingRequest":false}"#), (200, r#"{"id":"frq_00000000-0000-4000-8000-0000000000f1","type":"friendRequest"}"#)]);
+        assert_eq!(c.link_proof(A).unwrap(), FRQ);
+        let calls = |seen: &Arc<Mutex<Vec<(String, String, Option<String>)>>>| seen.lock().unwrap().iter().map(|(m, u, _)| (m.clone(), u.trim_start_matches(BASE).to_string())).collect::<Vec<_>>();
+        assert_eq!(calls(&seen), [("GET".to_string(), format!("/user/{A}/friendStatus")), ("POST".to_string(), format!("/user/{A}/friendRequest"))]);
+        // A request still pending from before: cancelled, then sent again (VRChat makes a new notification).
+        let (mut c, seen) = client(&[(200, r#"{"isFriend":false,"outgoingRequest":true}"#), (200, r#"{"success":{"message":"ok"}}"#), (200, r#"{"id":"frq_00000000-0000-4000-8000-0000000000f2"}"#)]);
+        assert_eq!(c.link_proof(A).unwrap(), "frq_00000000-0000-4000-8000-0000000000f2");
+        assert_eq!(calls(&seen)[1], ("DELETE".to_string(), format!("/user/{A}/friendRequest")));
+        // Friends already: an invite request.
+        let (mut c, seen) = client(&[(200, r#"{"isFriend":true}"#), (200, r#"{"id":"not_00000000-0000-4000-8000-0000000000f3","type":"requestInvite"}"#)]);
+        assert_eq!(c.link_proof(A).unwrap(), "not_00000000-0000-4000-8000-0000000000f3");
+        assert_eq!(calls(&seen)[1], ("POST".to_string(), format!("/requestInvite/{A}")));
+        // An answer without a notification's id is no proof.
+        let (mut c, _) = client(&[(200, r#"{"isFriend":false}"#), (200, r#"{"success":true}"#)]);
+        assert!(c.link_proof(A).is_err());
+        assert!(c.link_proof("not-a-user").is_err());
+    }
+
     #[test]
     fn sends_go_to_the_specs_paths_with_the_specs_bodies() {
         let (mut c, seen) = client(&[(200, r#"{"id":"not_1","type":"requestInvite"}"#), (200, r#"{"success":{"message":"ok"}}"#), (200, r#"{}"#), (200, r#"{"success":{"message":"ok"}}"#)]);
@@ -355,6 +563,79 @@ mod tests {
                 ("PUT".into(), "/auth/user/notifications/not_1/hide".into(), None),
             ]
         );
+    }
+
+    #[test]
+    fn invites_and_messages_go_to_the_specs_paths_with_the_specs_bodies() {
+        let place = "wrld_11111111-1111-1111-1111-111111111111:12345~hidden(usr_test)~region(eu)";
+        let saved = r#"[{"slot":0,"message":"Come hang out","remainingCooldownMinutes":0,"canBeUpdated":true},{"slot":11,"message":"old","remainingCooldownMinutes":12,"canBeUpdated":true}]"#;
+        let (mut c, seen) = client(&[(200, "{}"), (200, "{}"), (200, "{}"), (200, saved), (200, saved)]);
+        c.invite(A, place, Some(3)).unwrap();
+        c.invite(A, place, None).unwrap();
+        c.request_invite_saying(A, 11).unwrap();
+        let got = c.saved_messages(MessageKind::Request).unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!((got[1].slot, got[1].cooldown_minutes), (11, 12));
+        c.write_saved_message(MessageKind::Invite, 11, "see you there").unwrap();
+        assert!(c.invite(A, "not a place", None).is_err(), "nothing sent for a text that is no instance");
+        assert!(c.write_saved_message(MessageKind::Invite, 12, "x").is_err());
+        assert!(c.write_saved_message(MessageKind::Invite, 1, &"x".repeat(65)).is_err());
+        let seen = seen.lock().unwrap();
+        let got: Vec<(String, String, Option<String>)> = seen.iter().map(|(m, u, b)| (m.clone(), u.trim_start_matches(BASE).to_string(), b.clone())).collect();
+        assert_eq!(
+            got,
+            [
+                ("POST".into(), format!("/invite/{A}"), Some(format!(r#"{{"instanceId":"{place}","messageSlot":3}}"#))),
+                ("POST".into(), format!("/invite/{A}"), Some(format!(r#"{{"instanceId":"{place}"}}"#))),
+                ("POST".into(), format!("/requestInvite/{A}"), Some(r#"{"requestSlot":11}"#.into())),
+                ("GET".into(), "/message/usr_test/request".into(), None),
+                ("PUT".into(), "/message/usr_test/message/11".into(), Some(r#"{"message":"see you there"}"#.into())),
+            ]
+        );
+    }
+
+    #[test]
+    fn photo_invites_go_to_the_specs_paths_as_a_form_of_data_and_one_png() {
+        let place = "wrld_11111111-1111-1111-1111-111111111111:12345~hidden(usr_test)~region(eu)";
+        let png = [PNG_SIGNATURE, b"rest"].concat();
+        let (mut c, seen) = client(&[(200, "{}"), (200, "{}"), (200, "{}"), (400, r#"{"error":{"message":"That picture is too large","status_code":400}}"#)]);
+        c.invite_with_photo(A, place, Some(2), png.clone()).unwrap();
+        c.request_invite_with_photo(A, Some(11), png.clone()).unwrap();
+        c.request_invite_with_photo(A, None, png.clone()).unwrap();
+        assert!(c.request_invite_with_photo(A, Some(12), png.clone()).is_err(), "no slot past the twelfth");
+        assert!(c.invite_with_photo(A, place, None, b"GIF89a".to_vec()).is_err(), "only a PNG goes");
+        assert!(matches!(c.request_invite_with_photo(A, None, png.clone()), Err(Error::Refused(400, _))), "VRChat's refusal comes back as one");
+        let seen = seen.lock().unwrap();
+        let got: Vec<(String, String, Option<String>)> = seen.iter().map(|(m, u, b)| (m.clone(), u.trim_start_matches(BASE).to_string(), b.clone())).collect();
+        let n = png.len();
+        assert_eq!(
+            got,
+            [
+                ("POST".into(), format!("/invite/{A}/photo"), Some(format!(r#"data={{"instanceId":"{place}","messageSlot":2}} image=image.png image/png {n} bytes"#))),
+                ("POST".into(), format!("/requestInvite/{A}/photo"), Some(format!(r#"data={{"requestSlot":11}} image=image.png image/png {n} bytes"#))),
+                ("POST".into(), format!("/requestInvite/{A}/photo"), Some(format!(r#"data={{}} image=image.png image/png {n} bytes"#))),
+                ("POST".into(), format!("/requestInvite/{A}/photo"), Some(format!(r#"data={{}} image=image.png image/png {n} bytes"#))),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_form_names_its_file_field() {
+        let (_, body) = photo_form("{}".into(), [PNG_SIGNATURE, b"x"].concat()).encode();
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains("name=\"data\"\r\n\r\n{}\r\n"), "{text}");
+        assert!(text.contains("name=\"image\"; filename=\"image.png\"\r\nContent-Type: image/png"), "{text}");
+    }
+
+    #[test]
+    fn a_message_takes_the_saved_one_that_says_it_else_the_last_free_one() {
+        let m = |slot: u8, text: &str, cooldown: u32| SavedMessage { slot, text: text.into(), cooldown_minutes: cooldown, can_change: true };
+        let saved = vec![m(0, "Come hang out", 0), m(1, "Busy, later", 0), m(10, "x", 0), m(11, "y", 30)];
+        assert_eq!(choose_slot(&saved, " Busy, later "), Slot::Use(1));
+        assert_eq!(choose_slot(&saved, "new words"), Slot::Write(10), "the last that may change now, never the first ones first");
+        let cooling = vec![m(0, "a", 40), m(1, "b", 5)];
+        assert_eq!(choose_slot(&cooling, "new"), Slot::Wait(5));
+        assert_eq!(choose_slot(&[], "new"), Slot::Wait(60));
     }
 
     #[test]

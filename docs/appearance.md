@@ -36,8 +36,18 @@ as little black as brings the second text step to AA over the brightest the scen
 The contract on cost (`crate::appearance::Motion`, `Wallpaper`; tests beside them):
 
 - Nothing is compiled until a background is chosen, and then on a thread of its own.
-- A scene is drawn into its own texture, only when its time moves on: Aero Shards 30 times a second at most, the others 20.
-  Soft scenes are drawn within 0.4 Mpx and scaled up, the others within 2.1 Mpx.
+- A scene is drawn into its own texture, only when its time moves on: Aero Shards 1 30 times a second at most, Neon Glyphs
+  15, the others 20 (react-bits draws 60; their motion is slow). Two Aero Shards are offered: Aero Shards 1 (`aero-shards`,
+  the first one) and Aero Shards 2 (`aero-shards-2`, react-bits' current one, its look fixed as Enzo chose it: parallax
+  0.44, spread 2, count 450, speed 0.69, glow 1.5, vignette 0), which leans toward the pointer while the window is in
+  front, never with reduced motion.
+  Soft scenes are drawn within 0.4 Mpx and scaled up, Neon Glyphs within 0.5 Mpx and Aero Shards 2 within 0.75 Mpx (both
+  trace each pixel), the others within 2.1 Mpx.
+- A scene the GPU refuses (a pipeline its shader compiler will not take, or a picture of it) is left out and never drawn
+  again by that renderer: each picture is recorded in a command buffer of its own and submitted only when nothing in it
+  was refused, so the window's frame is always whole. The log says `background left out, the GPU refused it: <id>`.
+  `every_scene_compiles_and_every_frame_holds_the_page_on_every_window_gpu` compiles every scene as a release build does,
+  on every GPU of the window's backend (public 0.3.11's black flicker: DX12's optimizing compiler refused Aero Shards 2).
 - It moves only while the window is in front and was used in the last half minute, and while neither VRChat nor SteamVR runs
   (unless *Move while playing* is on). Reduce motion, the app's or Windows', shows its still frame. At rest it asks for no frame.
 - Under a background the glow is not drawn and its drift asks for no frames.

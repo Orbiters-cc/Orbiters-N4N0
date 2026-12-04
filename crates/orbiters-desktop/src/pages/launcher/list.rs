@@ -71,6 +71,8 @@ pub enum Row {
     GotHead { count: usize, boops: usize },
     /// A boop or an invite request received, by its notification id.
     Got { id: String },
+    /// "Dismiss all" just put this many boops away: its Undo, for a few seconds (batch 1203).
+    Undone { count: usize },
 }
 
 impl Row {
@@ -78,7 +80,7 @@ impl Row {
         match self {
             Row::Header { .. } => HEADER_H,
             Row::Person { .. } => PERSON_H,
-            Row::GotHead { .. } => GOT_HEAD_H,
+            Row::GotHead { .. } | Row::Undone { .. } => GOT_HEAD_H,
             Row::Got { .. } => GOT_H,
         }
     }
@@ -89,6 +91,7 @@ impl Row {
             Row::Header { group, .. } => format!("h:{group}"),
             Row::Person { group, friend } => format!("p:{group}:{}", state.friends.get(*friend).map_or("", |f| f.id.as_str())),
             Row::GotHead { .. } => "gh".into(),
+            Row::Undone { .. } => "undone".into(),
             Row::Got { id } => format!("g:{id}"),
         }
     }
@@ -262,9 +265,9 @@ pub fn anchor_at(keys: &[String], tops: &[f32], offset: f32) -> Option<(String, 
 
 /// The counts the header gives: in the game, on the website, everyone.
 pub fn counts(state: &LauncherState) -> (usize, usize, usize) {
-    use orbiters_core::launcher::Presence;
-    let n = |p: Presence| state.friends.iter().filter(|f| f.presence == p).count();
-    (n(Presence::InGame), n(Presence::Website), state.friends.len())
+    // The sections' own members, as the rows (and N4N0's assistant, batch 1201 A) read them.
+    let (in_game, website) = state.online_counts();
+    (in_game, website, state.friends.len())
 }
 
 /// The favourite groups only (what a person's modal says they are in).
@@ -288,6 +291,7 @@ mod tests {
                 Row::Header { group, count, .. } => format!("[{group} {count}]"),
                 Row::Person { friend, .. } => state.friends[*friend].name.clone(),
                 Row::GotHead { count, .. } => format!("<{count} received>"),
+                Row::Undone { count } => format!("<{count} dismissed>"),
                 Row::Got { id } => format!("<{id}>"),
             })
             .collect()

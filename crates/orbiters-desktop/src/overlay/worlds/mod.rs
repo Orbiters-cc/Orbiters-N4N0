@@ -18,6 +18,7 @@ pub mod cache;
 pub mod catalog;
 pub mod floaters;
 pub mod small_hint;
+pub mod small_pane;
 pub mod stick3d;
 
 /// With this few captures, the list of them goes on with popular worlds.
@@ -42,6 +43,8 @@ pub mod timing_lab;
 pub mod view;
 
 mod paint_snapshot;
+use orbiters_core::app_log::OrLog as _;
+use orbiters_core::locks::*;
 pub(crate) use paint_snapshot::PaintSnapshot;
 
 use super::{Canvas, Presenter};
@@ -122,6 +125,27 @@ struct SharedSide {
     chip: Option<small_hint::HideChip>,
     down: Option<usize>,
     triggers_were: [bool; 2],
+}
+
+/// What the pane beside what shows small asked of N4N0's menu (batch 1201 B).
+#[derive(Clone, Debug, PartialEq)]
+pub enum PaneAsk {
+    /// The menu on the page of the world whose capture shows; `join`: on its Join page.
+    World { join: bool },
+    /// The menu on History, then Share to … for the 3D picture of this folder.
+    Share(std::path::PathBuf),
+}
+
+/// What the pane offers for `e` ([`small_pane::Kind`]): a friend's view, a 3D picture of this computer, or a world's capture (Join with
+/// the member's own VRChat session in Orbiters, `vrchat`).
+fn pane_kind(e: &Entry, vrchat: bool) -> small_pane::Kind {
+    if e.is_shared() {
+        small_pane::Kind::Friend
+    } else if e.local.is_some() {
+        small_pane::Kind::Picture
+    } else {
+        small_pane::Kind::World { join: vrchat }
+    }
 }
 
 /// What the bar shows: when it changes, it is painted again.
@@ -227,6 +251,8 @@ pub struct Worlds {
     ctx: egui::Context,
     textures: crate::overlay::PaintTextures,
     epoch: Instant,
+    /// Its time when not the clock's: a test's own ([`Worlds::clock_for_test`]).
+    clock: Option<Instant>,
     keys_seen: Option<u32>,
     last_paint: Option<Instant>,
     /// With no SteamVR: nothing can show around or before the person.
@@ -236,14 +262,19 @@ pub struct Worlds {
     hint: Option<small_hint::SmallHint>,
     small_logged: super::vr_log::Every,
     eye_frames_kept: u32,
-    hide_chip: Option<small_hint::HideChip>,
+    /// The pane beside what shows small with no menu up (batch 1201 B; it took the X's place), where it stands, its buttons and which
+    /// hand holds what shows; the hand and row a trigger was pulled on; the triggers a turn ago; what it asked of N4N0's menu.
+    pane: Option<small_pane::SmallPane>,
+    pane_at: Option<(vr::Matrix34, usize, Option<usize>)>,
+    pane_down: Option<(usize, usize)>,
+    pane_triggers_were: [bool; 2],
+    pane_ask: Option<PaneAsk>,
     /// The shared 3D view (`controller/shared_view.rs`): what this side does with it.
     shared: SharedSide,
     small_place: Option<(vr::Matrix34, f32)>,
     /// Where each hand's tool is and which way it points, and its trigger, now and a turn ago.
     small_rays: [Option<([f32; 3], [f32; 3])>; 2],
     small_triggers: [bool; 2],
-    small_triggers_were: [bool; 2],
     hint_used: bool,
     /// The menus up now.
     menu_boxes: Vec<stereo::MenuBox>,
@@ -295,24 +326,15 @@ enum GoTarget {
     New(orbiters_core::vrchat_api::CreateAccess, orbiters_core::vrchat_api::InstanceRegion),
     /// An invite to the instance just gone to, asked for instead (VRChat only showed its page).
     Invite(orbiters_core::vrchat_api::WorldInstance),
+    /// Invite me on an instance of the list, by its exact id (batch 1201 B).
+    InviteListed(String),
+    /// A new instance made for the press, then Invite me to it (batch 1201 B).
+    NewInvite(orbiters_core::vrchat_api::CreateAccess, orbiters_core::vrchat_api::InstanceRegion),
 }
 
-/// Why Go there could not, in words.
+/// Why Go there could not, in words ([`crate::controller::vrchat_data::WorldError::words`]).
 fn go_words(e: &crate::controller::vrchat_data::WorldError) -> String {
-    use crate::controller::vrchat_data::WorldError;
-    match e {
-        WorldError::AccountChanged => tr("Your VRChat account changed: try again."),
-        WorldError::SignInRequired => tr("Sign in to VRChat in Orbiters to go there."),
-        WorldError::InvalidWorld => tr("VRChat does not know this world."),
-        WorldError::NotListed => tr("That instance is no longer on the list: here it is again."),
-        WorldError::Full => tr("That instance is full now."),
-        WorldError::Closed => tr("That instance has closed."),
-        WorldError::NotJoinable => tr("You cannot join that instance."),
-        WorldError::AgentBusy => tr("An agent is using VRChat with your account on this computer: go there once it is done."),
-        WorldError::NotStarted(e) => return tr!("VRChat could not be started there: {error}", error = e),
-        WorldError::Api(e) => return e.to_string(),
-    }
-    .to_string()
+    e.words()
 }
 
 /// Whether VRChat's log's instance (`46657~hidden(usr_…)~region(eu)~nonce(…)`) is the one the API named (it may leave
@@ -414,7 +436,7 @@ impl Worlds {
             me: None,
             accounts: 0,
             infos: crate::worlds::Infos::new(&ctx),
-            pictures: crate::worlds::Pictures::new(&ctx),
+            pictures: crate::worlds::Pictures::new(&ctx).within(super::PICTURES_HOLD),
             finder: finder::Finder::default(),
             visited: finder::Visited::default(),
             found_seen: (0, 0),
@@ -432,16 +454,20 @@ impl Worlds {
             textures: crate::overlay::PaintTextures::of(&ctx),
             ctx,
             epoch: Instant::now(),
+            clock: None,
             keys_seen: None,
             last_paint: None,
             alone: false,
             key: key.to_string(),
             hint: None,
-            hide_chip: None,
+            pane: None,
+            pane_at: None,
+            pane_down: None,
+            pane_triggers_were: [false; 2],
+            pane_ask: None,
             shared: SharedSide::default(),
             small_rays: [None; 2],
             small_triggers: [false; 2],
-            small_triggers_were: [false; 2],
             small_logged: Default::default(),
             eye_frames_kept: 0,
             small_place: None,
@@ -468,7 +494,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
     match reader.read(&compositor, vr::compositor::Eye::Left) {
         Ok(picture) => {
             let dir = orbiters_core::paths::logs_dir().join("vr-test-frames");
-            let _ = std::fs::create_dir_all(&dir);
+            std::fs::create_dir_all(&dir).or_log("a folder could not be made");
             if let Some(image) = image::RgbaImage::from_raw(picture.width, picture.height, picture.rgba) {
                 let half = image::imageops::resize(&image, picture.width / 2, picture.height / 2, image::imageops::FilterType::Triangle);
                 let _ = half.save(dir.join(format!("small-in-its-hole-{n}.png")));
@@ -537,7 +563,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             me: None,
             accounts: 0,
             infos: crate::worlds::Infos::new(&ctx),
-            pictures: crate::worlds::Pictures::new(&ctx),
+            pictures: crate::worlds::Pictures::new(&ctx).within(super::PICTURES_HOLD),
             finder: finder::Finder::default(),
             visited: finder::Visited::default(),
             found_seen: (0, 0),
@@ -555,16 +581,20 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             textures,
             ctx,
             epoch: Instant::now(),
+            clock: None,
             keys_seen: None,
             last_paint: None,
             alone: true,
             key: String::new(),
             hint: None,
-            hide_chip: None,
+            pane: None,
+            pane_at: None,
+            pane_down: None,
+            pane_triggers_were: [false; 2],
+            pane_ask: None,
             shared: SharedSide::default(),
             small_rays: [None; 2],
             small_triggers: [false; 2],
-            small_triggers_were: [false; 2],
             small_logged: Default::default(),
             eye_frames_kept: 0,
             small_place: None,
@@ -781,6 +811,65 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         }
     }
 
+    /// A trackpad's scroll over the side panel, in its units: the list goes with the fingers and macOS's momentum, one to one, gives past its ends and springs back
+    /// ([`panel::Panel::scroll_precise`]); over a capture shown large, it zooms as the wheel does. What took it: the list, or the capture's zoom.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn scroll_points(&mut self, by: f32, how: crate::overlay::elastic::Scrolled, now: Instant) -> crate::overlay::elastic::Surface {
+        if let (Some((_, view)), Some(panel::Target::Hero)) = (&self.live, self.panel.hover) {
+            if how != crate::overlay::elastic::Scrolled::Over {
+                view.zoom(by / (40.0 * 1024.0 / 704.0));
+                return crate::overlay::elastic::Surface::WorldView;
+            }
+        }
+        // (a gesture's end goes to the list whatever is under the pointer: it may hold the list past its end)
+        let time = self.time();
+        self.panel.scroll_precise(-by, how, now, time);
+        crate::overlay::elastic::Surface::Worlds
+    }
+
+    /// The trackpad event that follows is a gesture's end read in a turn the mouse was not ours.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn scroll_ended_away(&mut self) {
+        self.panel.scroll_ended_away();
+    }
+
+    /// The list's turn at each of the overlay's, whatever is painted ([`panel::Panel::step_list`]): its line for `vr-test.log` when it has one.
+    pub fn step_list(&mut self, now: Instant) -> Option<String> {
+        let time = self.time();
+        self.panel.step_list(time, now);
+        self.panel.take_scroll_line()
+    }
+
+    /// The button holds the list.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn holds_list(&self) -> bool {
+        self.panel.holds_list()
+    }
+
+    /// The list put at `to` of its units, at rest (the lab's `list at`).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn list_at(&mut self, to: f32) {
+        self.panel.list_at(to);
+    }
+
+    /// Stretched `past` its start by fingers that hold it still and are heard of no more, nothing of the page to paint.
+    #[cfg(test)]
+    pub fn held_stretched_for_test(&mut self, past: f32, now: Instant) {
+        self.panel.held_stretched_for_test(past, now);
+    }
+
+    /// How far down its list is, past its ends too (the Mac's lab traces it).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn list_scroll(&self) -> f32 {
+        self.panel.list_scroll()
+    }
+
+    /// A trackpad's scroll, or the spring after it, moves the list ([`panel::Panel::gliding`]).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn gliding(&self) -> bool {
+        self.panel.gliding()
+    }
+
     /// The same as [`Worlds::act`] with no SteamVR: nothing can be shown around the person, so a capture opens in the Orbiters window, and what only the view has does nothing.
     fn act_alone(&mut self, actions: Vec<Action>, entries: &[Entry]) {
         let headset = self.status().headset;
@@ -816,6 +905,8 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
                 Action::Join(world) => self.go_load(world),
                 Action::GoTo { world, instance } => self.go_there(world, GoTarget::Listed(instance)),
                 Action::NewInstance { world, access, region } => self.go_there(world, GoTarget::New(access, region)),
+                Action::InviteMe { world, instance } => self.go_there(world, GoTarget::InviteListed(instance)),
+                Action::NewInstanceInvite { world, access, region } => self.go_there(world, GoTarget::NewInvite(access, region)),
                 Action::InviteInstead { world, instance } => {
                     if let Some(gone) = self.go.went.as_ref().filter(|g| g.instance.id == instance) {
                         let target = GoTarget::Invite(gone.instance.clone());
@@ -833,13 +924,13 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
                 Action::OpenWeb(world) => {
                     let Some(link) = finder::web_link(&world) else { continue };
                     let tx = self.said.0.clone();
-                    let _ = std::thread::Builder::new().name("3d-worlds-web".into()).spawn(move || {
+                    std::thread::Builder::new().name("3d-worlds-web".into()).spawn(move || {
                         let said = match crate::controller::open_url(&link) {
                             Ok(()) => tr("Its page opened in the computer's browser").to_string(),
                             Err(e) => tr!("The browser did not open: {e}", e = e),
                         };
                         let _ = tx.send(said);
-                    });
+                    }).or_log("a thread could not be started");
                 }
                 Action::Feedback(ask) => {
                     self.apply(&ask);
@@ -1054,13 +1145,15 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
     #[cfg(test)]
     pub fn draft_for_test(&self) -> &str { &self.panel.draft }
 
-    /// A test's world chosen: its page open on `id`, from `entries` as the listing.
+    /// Choose a world in a fixture listing. An earlier background refresh may still write to the old catalog.
     #[cfg(test)]
-    pub(crate) fn chosen_for_test(&mut self, entries: Vec<Entry>, id: u64) {
+    pub(crate) fn chosen_for_test(&mut self, entries: Vec<Entry>, id: u64) -> catalog::Catalog {
+        let earlier = std::mem::take(&mut self.catalog);
         self.listing_for_test(entries);
         self.open = true;
         self.panel.page = panel::Page::Detail;
         self.panel.selected = Some(id);
+        earlier
     }
 
     /// The world whose capture turns on the side panel now, and whether something reads one.
@@ -1145,8 +1238,8 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         if let Some(hint) = self.hint.take() {
             hint.destroy(overlay);
         }
-        if let Some(chip) = self.hide_chip.take() {
-            chip.destroy(overlay);
+        if let Some(pane) = self.pane.take() {
+            pane.destroy(overlay);
         }
         if let Some(chip) = self.shared.chip.take() {
             chip.destroy(overlay);
@@ -1156,7 +1249,24 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
     }
 
     fn time(&self) -> f64 {
-        self.epoch.elapsed().as_secs_f64()
+        self.now().saturating_duration_since(self.epoch).as_secs_f64()
+    }
+
+    /// Now: the clock's, or a test's own.
+    fn now(&self) -> Instant {
+        self.clock.unwrap_or_else(Instant::now)
+    }
+
+    /// Its time from now on is `at`'s, a test's own clock that a turn moves a fixed step on: its list's spring and its gestures' silences the same whatever the
+    /// machine's load. It goes on from where its own time had got to, so nothing of it jumps.
+    #[cfg(test)]
+    pub fn clock_for_test(&mut self, at: Instant) {
+        if self.clock.is_none() {
+            if let Some(epoch) = at.checked_sub(self.epoch.elapsed()) {
+                self.epoch = epoch;
+            }
+        }
+        self.clock = Some(at);
     }
 
     /// Whether `e` may show now, as a picture, a page or in 3D: shared with the player signed in, and, being one of the listing's captures, still listed as
@@ -1244,6 +1354,45 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
     /// The capture `id` as a Show asks for it (from the list shown, or the one kept, a sheet's relayed one included), when it may show now.
     fn showable(&self, id: u64, entries: &[Entry]) -> Option<Entry> {
         entries.iter().find(|e| e.id == id).or(self.picked.as_ref().filter(|e| e.id == id)).filter(|e| e.capture && self.allowed(e)).cloned()
+    }
+
+    /// In the VR sandbox only (a debug build it started): a capture shown or hidden as a file asks (`worlds-show.txt` in its logs folder:
+    /// part of a world's name, then `small` or `around`; or `hide`), for measuring a capture that stays in VRChat's world (batch 1130 M).
+    fn sandbox_show(&mut self) {
+        if !cfg!(debug_assertions) || std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_none() {
+            return;
+        }
+        let Some(file) = std::env::var_os("ORBITERS_SANDBOX_LOGS").map(|d| std::path::PathBuf::from(d).join("worlds-show.txt")).filter(|f| f.is_file()) else { return };
+        let asked = std::fs::read_to_string(&file).unwrap_or_default().trim().to_lowercase();
+        if asked != "hide" && self.captures().is_empty() {
+            // The listing is read when the panel opens: read it now, and look again once it came (a try every two seconds).
+            static TRIED: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+            let mut tried = TRIED.locked();
+            if tried.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
+                *tried = Some(Instant::now());
+                self.catalog.refresh(&self.source);
+            }
+            return;
+        }
+        let _ = std::fs::remove_file(&file);
+        if asked == "hide" {
+            self.deferred.push(Action::Hide);
+            return;
+        }
+        let (name, small) = match asked.rsplit_once(' ') {
+            Some((name, "small")) => (name.to_string(), Some(true)),
+            Some((name, "around")) => (name.to_string(), Some(false)),
+            _ => (asked.clone(), None),
+        };
+        let found = self.captures().into_iter().find(|e| e.name.to_lowercase().contains(&name));
+        super::vr_log::line(&format!("sandbox: show {asked:?}: {:?}", found.as_ref().map(|e| (&e.name, e.id)))); // i18n: not shown (a log's line)
+        if let Some(entry) = found {
+            if let Some(small) = small {
+                self.deferred.push(Action::Small(small));
+            }
+            self.deferred.push(Action::Show(entry.id));
+            self.picked = Some(entry);
+        }
     }
 
     /// The listing's captures this player may see.
@@ -1485,7 +1634,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         // Across a menu it stays: the menu is drawn over it (Enzo's diagram: menu, 3D view, game). It never fades for that, which made it vanish.
         if self.small_logged.due(std::time::Duration::from_secs(1)) && self.view.small() {
             let hint = self.hint.as_ref().map_or("no hint".to_string(), |h| h.report()); // i18n: not shown (a line of the VR test log)
-            let chip = self.hide_chip.as_ref().map_or("no X".to_string(), |c| c.report()); // i18n: not shown (a line of the VR test log)
+            let chip = self.pane.as_ref().map_or("no pane".to_string(), |c| c.report()); // i18n: not shown (a line of the VR test log)
             super::vr_log::line(&format!("{} | {hint} | {chip} | menus up {} | hint used {}", self.view.report(overlay), self.menu_boxes.len(), self.hint_used)); // i18n: not shown (a log's line)
             // And three times a session, what the eye itself shows while it lies in a hole: what no render can say. Kept in the logs' folder of this computer only.
             // Only in a development build or when asked (`ORBITERS_VR_PICTURES`), as the other eye pictures: it was on for everyone,
@@ -1511,7 +1660,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             match small_hint::SmallHint::new(overlay, &self.key) {
                 Ok(hint) => self.hint = Some(hint),
                 Err(e) => {
-                    eprintln!("{e:#}");
+                    log_warn!("{e:#}", e = e);
                     return;
                 }
             }
@@ -1523,28 +1672,86 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         }
     }
 
-    /// Enzo: with the menu off, an X floating above it, for a laser or a hand, with no menu to reopen. With the menu up, the menu has its own Hide.
-    fn update_hide_chip(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client, presenter: &mut Presenter) {
+    /// The pane beside what shows small while no menu is up (batch 1201 B, [`small_pane`]): for a world's capture Join and Open menu, for a
+    /// 3D picture Share to …, and Close for all; a press acts when let go on the same button, never with the hand holding the view. With a
+    /// menu up, the menu has its own ways (the bar's Hide, the sheet's head).
+    fn update_small_pane(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client, presenter: &mut Presenter) {
         let small = self.view.small_now().copied().filter(|s| !s.docked && self.menu_boxes.is_empty());
+        let kind = self.current.as_ref().map(|e| pane_kind(e, self.vrchat));
         let eye = stereo::position(&view::head_pose(steamvr, 0.0));
-        let wanted = small.map(|s| {
-            let place = small_hint::chip_place(s.anchor, s.radius(), eye, !self.hint_used);
-            // The hand holding it does not press what lies under it.
+        let wanted = small.zip(kind).map(|(s, kind)| {
+            let place = small_pane::place(s.anchor, s.radius(), eye);
+            let acts = small_pane::acts(kind);
+            // The hand holding it does not press what lies beside it.
             let holding = s.held_by();
-            let pointed = (0..2).any(|h| Some(h) != holding && self.small_rays[h].is_some_and(|(tip, along)| small_hint::on_chip(&place, tip, along)));
-            let pressed = (0..2).any(|h| Some(h) != holding && self.small_triggers[h] && !self.small_triggers_were[h] && self.small_rays[h].is_some_and(|(tip, along)| small_hint::on_chip(&place, tip, along)));
-            (place, pointed, pressed)
+            let on: [Option<usize>; 2] = std::array::from_fn(|h| {
+                if Some(h) == holding {
+                    return None;
+                }
+                self.small_rays[h].and_then(|(tip, along)| small_pane::at(&place, tip, along)).and_then(|uv| small_pane::row_at(uv, acts.len()))
+            });
+            (place, acts, on, holding)
         });
-        self.small_triggers_were = self.small_triggers;
-        if wanted.is_some() && self.hide_chip.is_none() {
-            self.hide_chip = small_hint::HideChip::new(overlay, &self.key).map_err(|e| eprintln!("{e:#}")).ok();
+        self.pane_at = wanted.as_ref().map(|(place, acts, _, holding)| (*place, acts.len(), *holding));
+        let on = wanted.as_ref().map_or([None; 2], |w| w.2);
+        let row = small_pane::release(&mut self.pane_down, on, self.small_triggers, self.pane_triggers_were);
+        if wanted.is_none() {
+            self.pane_down = None;
         }
-        if let Some(chip) = self.hide_chip.as_mut() {
-            chip.update(overlay, presenter, wanted.map(|(place, pointed, _)| (place, pointed)));
+        self.pane_triggers_were = self.small_triggers;
+        if wanted.is_some() && self.pane.is_none() {
+            self.pane = small_pane::SmallPane::new(overlay, &self.key).map_err(|e| log_warn!("{e:#}", e = e)).ok();
         }
-        // Not pressed while SteamVR shows an older picture of it.
-        if wanted.is_some_and(|(_, _, pressed)| self.hide_chip.as_ref().is_some_and(|c| c.press(pressed))) {
-            self.deferred.push(Action::Hide);
+        // Not pressed while SteamVR shows an older picture of it: asked of the picture the person saw, before it changes for the let-go.
+        let act = row.zip(wanted.as_ref()).and_then(|(row, w)| w.1.get(row).copied()).filter(|_| self.pane.as_ref().is_some_and(|p| p.press(true)));
+        let hover = on[0].or(on[1]);
+        let pressed = self.pane_down.map(|(_, row)| row);
+        if let Some(pane) = self.pane.as_mut() {
+            pane.update(overlay, presenter, wanted.as_ref().map(|(place, acts, _, _)| (*place, acts.as_slice(), hover, pressed)));
+        }
+        match act {
+            Some(small_pane::Act::Close) => self.deferred.push(Action::Hide),
+            Some(small_pane::Act::Join) => self.pane_ask = Some(PaneAsk::World { join: true }),
+            Some(small_pane::Act::OpenMenu) => self.pane_ask = Some(PaneAsk::World { join: false }),
+            Some(small_pane::Act::Share) => self.pane_ask = self.current.as_ref().and_then(|e| e.local.clone()).map(PaneAsk::Share),
+            None => {}
+        }
+    }
+
+    /// Which hands' lasers are on the pane beside what shows small (as it was placed this turn): those hands' triggers are taken from VRChat
+    /// while they stay there (`overlay::run`, the panels' rules of `orbit::block`). Never the hand holding what shows.
+    pub fn small_pane_hands(&self, lasers: [Option<vr::Matrix34>; 2]) -> [bool; 2] {
+        let Some((place, count, holding)) = self.pane_at else { return [false; 2] };
+        std::array::from_fn(|h| {
+            Some(h) != holding
+                && lasers[h].is_some_and(|m| small_pane::at(&place, stereo::position(&m), stereo::scale(stereo::axis(&m, 2), -1.0)).and_then(|uv| small_pane::row_at(uv, count)).is_some())
+        })
+    }
+
+    /// Share to … for the 3D picture of folder `dir`, asked from elsewhere (the card of a picture just taken, batch 1201 B round 2): N4N0's
+    /// menu opens on its friends to choose, as the pane's Share to … does.
+    pub fn ask_share(&mut self, dir: std::path::PathBuf) {
+        self.pane_ask = Some(PaneAsk::Share(dir));
+    }
+
+    /// What the pane beside what shows small asked of N4N0's menu since last asked (the menu overlay opens it).
+    pub fn take_pane_ask(&mut self) -> Option<PaneAsk> {
+        self.pane_ask.take()
+    }
+
+    /// N4N0's menu opened from the pane (batch 1201 B): the page of the world whose capture shows, and with `join` its Join page, its
+    /// instances read. Back comes back to the 3D worlds as they were.
+    pub fn show_current_world(&mut self, join: bool) {
+        let Some(e) = self.current.clone().filter(|e| e.local.is_none() && !e.is_shared()) else { return };
+        let was = (self.panel.page, self.panel.selected);
+        self.facts_for(&e.world_id);
+        let time = self.time();
+        self.panel.show_detail(e.id, time);
+        self.picked = Some(e.clone());
+        self.opened_from = Some(was);
+        if join && self.vrchat {
+            self.panel.show_join(time);
+            self.deferred.push(Action::Join(e.world_id.clone()));
         }
     }
 
@@ -1667,7 +1874,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         }
         self.shared.triggers_were = self.small_triggers;
         if wanted.is_some() && self.shared.chip.is_none() {
-            self.shared.chip = small_hint::HideChip::share(overlay, &self.key).map_err(|e| eprintln!("{e:#}")).ok();
+            self.shared.chip = small_hint::HideChip::share(overlay, &self.key).map_err(|e| log_warn!("{e:#}", e = e)).ok();
         }
         if let Some(chip) = self.shared.chip.as_mut() {
             chip.set_lit(lit);
@@ -1742,13 +1949,13 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
     }
 
     /// Whether what shows can be taken in a hand.
-    pub fn small_showing(&self) -> bool {
-        self.view.small()
+    /// What its caches hold, in bytes ([`super::held_bytes`]).
+    pub fn held_bytes(&self) -> Vec<(&'static str, u64)> {
+        vec![("captures", self.captures.bytes()), ("small capture", self.view.small_bytes()), ("world pictures", self.pictures.bytes() as u64)] // i18n: not shown (names in a log)
     }
 
-    /// VRChat's turning stick, for what shows around the person.
-    pub fn turn_stick(&mut self, stick: f32, steamvr: &vr::Client) -> f32 {
-        self.view.turn_stick(stick, steamvr)
+    pub fn small_showing(&self) -> bool {
+        self.view.small()
     }
 
     /// The hands, for what shows small.
@@ -1787,6 +1994,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         let (fetching, listing_error) = self.catalog.state();
         let mut s = Status {
             current: self.current.as_ref().map(|e| e.id),
+            current_local: self.current.as_ref().and_then(|e| e.local.clone()),
             quality: self.view.quality(),
             see_through: self.view.see_through,
             small: self.view.small_on(),
@@ -1961,6 +2169,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             self.panel.say(said, time);
             self.panel.dirty = true;
         }
+        self.sandbox_show();
         let deferred = std::mem::take(&mut self.deferred);
         if !deferred.is_empty() {
             let entries = self.entries();
@@ -1981,9 +2190,15 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         }
         self.prepare_ahead();
         self.view.update(overlay, steamvr);
+        // Nothing shown for minutes and the device gone (`IDLE_KEEPS_GPU`): the captures kept for showing again soon go too, up to
+        // `cache::MEMORY_BUDGET` (384 MB) that stayed for the rest of a VR session (the owner's log: 339 MB of them for good after a
+        // few minutes of flipping). The next one is read from the disk's cache as the first was (20-180 ms).
+        if self.view.take_rested() {
+            self.captures.clear();
+        }
         self.log_flip_times();
         self.update_hint(overlay, steamvr, presenter, snap);
-        self.update_hide_chip(overlay, steamvr, presenter);
+        self.update_small_pane(overlay, steamvr, presenter);
         self.update_shared(overlay, steamvr, presenter, snap, backend);
         if self.current.is_some() && self.download.is_none() && !self.view.active() {
             // Hidden (or failed): nothing is current any more.
@@ -2192,12 +2407,12 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         let progress = Arc::new(Progress::default());
         let (tx, rx) = mpsc::channel();
         let (source, p, e) = (self.source.clone(), progress.clone(), entry.clone());
-        let _ = std::thread::Builder::new().name("3d-worlds-ahead".into()).spawn(move || {
+        std::thread::Builder::new().name("3d-worlds-ahead".into()).spawn(move || {
             let _ = tx.send(match &e.local {
                 Some(dir) => catalog::read_kept(&e, dir, &p),
                 None => source.download(&e, &p),
             });
-        });
+        }).or_log("a thread could not be started");
         self.preparing = Some(Download { id: entry.id, key: cache::Key::of(&entry), progress, answer: rx });
     }
 
@@ -2245,7 +2460,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
                 None
             }
             Err(e) if current => {
-                eprintln!("3D worlds: {e:#}");
+                log_warn!("3D worlds: {e:#}", e = e);
                 self.error = Some(short_error(&e));
                 self.current = self.shown.clone();
                 None
@@ -2389,12 +2604,12 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
                     let progress = Arc::new(Progress::default());
                     let (tx, rx) = mpsc::channel();
                     let (source, p, e) = (self.source.clone(), progress.clone(), entry.clone());
-                    let _ = std::thread::Builder::new().name("3d-worlds-download".into()).spawn(move || {
+                    std::thread::Builder::new().name("3d-worlds-download".into()).spawn(move || {
                         let _ = tx.send(match &e.local {
                             Some(dir) => catalog::read_kept(&e, dir, &p),
                             None => source.download(&e, &p),
                         });
-                    });
+                    }).or_log("a thread could not be started");
                     self.download = Some(Download { id, key, progress, answer: rx });
                     self.current = Some(entry);
                 }
@@ -2421,6 +2636,8 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
                 Action::Join(world) => self.go_load(world),
                 Action::GoTo { world, instance } => self.go_there(world, GoTarget::Listed(instance)),
                 Action::NewInstance { world, access, region } => self.go_there(world, GoTarget::New(access, region)),
+                Action::InviteMe { world, instance } => self.go_there(world, GoTarget::InviteListed(instance)),
+                Action::NewInstanceInvite { world, access, region } => self.go_there(world, GoTarget::NewInvite(access, region)),
                 Action::InviteInstead { world, instance } => {
                     if let Some(gone) = self.go.went.as_ref().filter(|g| g.instance.id == instance) {
                         let target = GoTarget::Invite(gone.instance.clone());
@@ -2438,13 +2655,13 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
                 Action::OpenWeb(world) => {
                     let Some(link) = finder::web_link(&world) else { continue };
                     let tx = self.said.0.clone();
-                    let _ = std::thread::Builder::new().name("3d-worlds-web".into()).spawn(move || {
+                    std::thread::Builder::new().name("3d-worlds-web".into()).spawn(move || {
                         let said = match crate::controller::open_url(&link) {
                             Ok(()) => tr("Its page opened in the computer's browser").to_string(),
                             Err(e) => tr!("The browser did not open: {e}", e = e),
                         };
                         let _ = tx.send(said);
-                    });
+                    }).or_log("a thread could not be started");
                 }
                 Action::Feedback(ask) => {
                     self.apply(&ask);
@@ -2481,7 +2698,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             return;
         };
         let tx = self.go_said.0.clone();
-        let _ = std::thread::Builder::new().name("3d-worlds-instances".into()).spawn(move || {
+        std::thread::Builder::new().name("3d-worlds-instances".into()).spawn(move || {
             let read = match backend.vrchat_data(scope.clone(), DataRequest::WorldInstances { world: world.clone() }) {
                 Ok(DataResponse::WorldInstances(list)) => Ok(list),
                 Ok(DataResponse::WorldError(e)) => Err(go_words(&e)),
@@ -2489,7 +2706,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
                 Err(e) => Err(e),
             };
             let _ = tx.send(GoSaid::Listed { world, scope, read });
-        });
+        }).or_log("a thread could not be started");
     }
 
     /// The next batch of Go there's list, by the exact ids VRChat left for it, when the page shown nears the end of what was read.
@@ -2503,7 +2720,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         let (world, instances) = (self.go.world.clone(), list.remaining.clone());
         self.go.more_loading = true;
         let tx = self.go_said.0.clone();
-        let _ = std::thread::Builder::new().name("3d-worlds-instances".into()).spawn(move || {
+        std::thread::Builder::new().name("3d-worlds-instances".into()).spawn(move || {
             let read = match backend.vrchat_data(scope.clone(), DataRequest::WorldInstancesNext { world: world.clone(), instances }) {
                 Ok(DataResponse::WorldInstances(list)) => Ok(list),
                 Ok(DataResponse::WorldError(e)) => Err(go_words(&e)),
@@ -2511,7 +2728,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
                 Err(e) => Err(e),
             };
             let _ = tx.send(GoSaid::More { world, scope, read });
-        });
+        }).or_log("a thread could not be started");
     }
 
     /// To an instance of `world` listed, or to a new one made for the press, directly where it can (L-go-direct), on a
@@ -2525,28 +2742,39 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         self.go.busy = Some(match target {
             GoTarget::Listed(_) => panel::go::GoBusy::Going,
             GoTarget::New(..) => panel::go::GoBusy::Creating,
-            GoTarget::Invite(_) => panel::go::GoBusy::Inviting,
+            GoTarget::Invite(_) | GoTarget::InviteListed(_) => panel::go::GoBusy::Inviting,
+            GoTarget::NewInvite(..) => panel::go::GoBusy::CreatingInvite,
         });
         let listed = match &target {
-            GoTarget::Listed(id) => self.go.list.as_ref().and_then(|l| l.items.iter().find(|i| &i.id == id)).cloned(),
-            GoTarget::New(..) | GoTarget::Invite(_) => None,
+            GoTarget::Listed(id) | GoTarget::InviteListed(id) => self.go.list.as_ref().and_then(|l| l.items.iter().find(|i| &i.id == id)).cloned(),
+            GoTarget::New(..) | GoTarget::Invite(_) | GoTarget::NewInvite(..) => None,
         };
         let tx = self.go_said.0.clone();
-        let _ = std::thread::Builder::new().name("3d-worlds-invite".into()).spawn(move || {
+        std::thread::Builder::new().name("3d-worlds-invite".into()).spawn(move || {
             let ask = |request| match backend.vrchat_data(scope.clone(), request) {
                 Ok(DataResponse::WorldError(e)) => Err((go_words(&e), go_list_changed(&e))),
                 Ok(answer) => Ok(answer),
                 Err(e) => Err((e, false)),
             };
             let unexpected = || (tr("VRChat answered something unexpected.").to_string(), false);
+            // Invite me: only an explicit Invited is an invite sent.
+            let invite = |instance: orbiters_core::vrchat_api::WorldInstance| match backend.vrchat_data(scope.clone(), DataRequest::InviteSelf { world: world.clone(), instance: instance.id.clone() }) {
+                // Only an explicit Invited is an invite sent.
+                Ok(DataResponse::Invited) => Ok((instance, crate::controller::travel::Went::Invited(crate::controller::travel::Detour::Asked))),
+                // What went wrong and what to do (batch 1201 A).
+                Ok(DataResponse::WorldError(e)) => Err((crate::invite_me::failure_words(&e), go_list_changed(&e))),
+                Ok(_) => Err(unexpected()),
+                Err(e) => Err((tr!("The invite could not be sent: {e}", e = e), false)),
+            };
             let sent = match (target, listed) {
-                (GoTarget::Invite(instance), _) => match ask(DataRequest::InviteSelf { world: world.clone(), instance: instance.id.clone() }) {
-                    // Only an explicit Invited is an invite sent.
-                    Ok(DataResponse::Invited) => Ok((instance, crate::controller::travel::Went::Invited(crate::controller::travel::Detour::Asked))),
+                (GoTarget::Invite(instance), _) | (GoTarget::InviteListed(_), Some(instance)) => invite(instance),
+                (GoTarget::Listed(_) | GoTarget::InviteListed(_), None) => Err((go_words(&crate::controller::vrchat_data::WorldError::NotListed), true)),
+                // Made for this one press, then the invite to it.
+                (GoTarget::NewInvite(access, region), _) => match ask(DataRequest::CreateInstance { world: world.clone(), access, region }) {
+                    Ok(DataResponse::CreatedInstance(made)) => invite(made),
                     Ok(_) => Err(unexpected()),
-                    Err((e, changed)) => Err((tr!("The invite could not be sent: {e}", e = e), changed)),
+                    Err((e, _)) => Err((tr!("The instance could not be made: {e}", e = e), false)),
                 },
-                (GoTarget::Listed(_), None) => Err((go_words(&crate::controller::vrchat_data::WorldError::NotListed), true)),
                 (target, listed) => {
                     let instance = match (target, listed) {
                         (GoTarget::Listed(_), Some(instance)) => Ok(instance),
@@ -2567,7 +2795,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
                 }
             };
             let _ = tx.send(GoSaid::Went { world, scope, sent });
-        });
+        }).or_log("a thread could not be started");
     }
 
     /// VRChat's log says the person is in the instance Go there took them to: its card says so.
@@ -2673,7 +2901,8 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         // A real-time caret/fade tick must not keep that settled fixture busy.
         if self.paint_fixture.is_some() { return self.hole_changed || self.panel.dirty || self.facts_pending; }
         let since = self.last_paint.map(|t| t.elapsed());
-        let due = since.is_none_or(|t| t >= Duration::from_millis(22));
+        // (while a trackpad's scroll or its spring moves the list, at each of the display's frames)
+        let due = since.is_none_or(|t| t >= Duration::from_millis(if self.panel.gliding() { 4 } else { 22 }));
         let facts = self.facts_pending && since.is_none_or(|t| t >= FACTS_EVERY);
         self.hole_changed || (due && (self.panel.dirty || self.panel.animating(&self.status(), self.time()) || self.pictures.loading() || facts))
     }
@@ -2874,7 +3103,7 @@ static SIDE_LOADS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn one_load_at_a_time<T>(progress: &Progress, load: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
     progress.check()?;
-    let _turn = SIDE_LOADS.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = SIDE_LOADS.locked();
     progress.check()?;
     load()
 }

@@ -103,7 +103,7 @@ fn key(key: Key, modifiers: Modifiers) -> Event {
 }
 
 fn line(who: N4n0Who, text: &str, minutes_ago: u64) -> N4n0Line {
-    N4n0Line { who, text: text.into(), at_ms: orbiters_n4n0::unix_ms().saturating_sub(minutes_ago * 60_000), streaming: false }
+    N4n0Line { who, text: text.into(), at_ms: orbiters_n4n0::unix_ms().saturating_sub(minutes_ago * 60_000), streaming: false, refs: Vec::new() }
 }
 
 /// The words of a scene in the language drawn.
@@ -433,4 +433,249 @@ fn sheet(frames: &[egui::ColorImage], path: &Path) -> anyhow::Result<()> {
         }
     }
     save_png(path, &sheet)
+}
+
+/// `--only chat-cards` (batch 1129 I): N4N0's answers with the things they name as cards under them, on made-up data (no
+/// real person, world or picture; pictures are drawn here, nothing is read from a network): the owner's case (two worlds
+/// a search found), friends and an instance, a 3D capture and a video, a card's "…" menu open, and Go there turned off
+/// while VRChat runs, with its reason on hover. With `--language fr` or `ja`, the first of them in that language.
+pub(super) fn cards_shots(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: f32) -> anyhow::Result<()> {
+    use orbiters_core::launcher::{Friend, Place, Presence, Source, Status, Whereabouts};
+    use orbiters_n4n0::cited::Cited;
+    orbiters_ui::widgets::watch_controls();
+    let sessions = controller::list_sessions(&settings.sessions_dir);
+    let mut base = ready(&idle_snapshot(settings, &sessions));
+    // VRChat closed: Where on Home can take a place.
+    base.vrchat.running = false;
+    let tag = match orbiters_i18n::language() {
+        orbiters_i18n::Language::En => String::new(),
+        l => format!("-{}", l.tag()),
+    };
+    let wide = vec2(1280.0, 820.0);
+    let (w1, w2, w3) = ("wrld_0a1b2c3d-0000-4000-8000-000000000001", "wrld_0a1b2c3d-0000-4000-8000-000000000002", "wrld_0a1b2c3d-0000-4000-8000-000000000003");
+    let (u1, u2) = ("usr_0a1b2c3d-0000-4000-8000-0000000000a1", "usr_0a1b2c3d-0000-4000-8000-0000000000a2");
+    // A friends list the controller shows only once it is verified as the member's own VRChat account (`vrchat_scope::enforce`);
+    // this made-up one is not, so the friends' cards show as they do before the list is read: a name, "VRChat friend", and
+    // Profile waiting for a VRChat sign-in. The friend's own line (status, where) is the list's, as on Home.
+    base.launcher.source = Source::SignedIn { user_id: "usr_0a1b2c3d-0000-4000-8000-0000000000ff".into(), name: "orbit_sample".into() };
+    let place = Place { world_id: w3.into(), world_name: "Rooftop Bar".into(), world_picture: String::new(), instance_id: "48213~friends(usr_0a1b2c3d-0000-4000-8000-0000000000a1)~region(eu)".into(), access: orbiters_core::launcher::InstanceAccess::Friends, region: "eu".into() };
+    base.launcher.friends = vec![
+        Friend { id: u1.into(), name: "Pebble".into(), status: Status::JoinMe, presence: Presence::InGame, whereabouts: Whereabouts::World(place.clone()), ..Default::default() },
+        Friend { id: u2.into(), name: "Moss".into(), status: Status::Active, presence: Presence::Website, whereabouts: Whereabouts::Website, ..Default::default() },
+    ]
+    .into();
+    // A capture of the library when the library is a throwaway folder (`--sessions` under the temporary folder).
+    let capture_dir = settings.sessions_dir.join("2026-11-28_21-04-10");
+    if settings.sessions_dir.starts_with(std::env::temp_dir()) {
+        std::fs::create_dir_all(&capture_dir)?;
+    }
+    let answer = |text: &str, refs: Vec<Cited>| N4n0Line { refs, ..line(N4n0Who::N4n0, text, 0) };
+    let world = |id: &str, name: &str, author: Option<&str>, people: Option<u32>| Cited::World { id: id.into(), name: name.into(), author: author.map(String::from), people };
+    let worlds = |s: &mut Snapshot| {
+        s.n4n0.lines = vec![
+            line(N4n0Who::You, &said("good map for chilling with sun", "une map sympa pour chiller au soleil", "日差しの中でのんびりできるマップ"), 1),
+            answer(
+                &said(
+                    "Try “Sunset Chill House” or “Sunset Retreat.” Go find real people there—I’m just a bot with no tan.",
+                    "Essaie « Sunset Chill House » ou « Sunset Retreat ». Va trouver de vraies personnes là-bas, moi je suis un bot sans bronzage.",
+                    "「Sunset Chill House」か「Sunset Retreat」はどう？本物の人に会いに行って。私は日焼けしないボットだから。",
+                ),
+                vec![world(w1, "Sunset Chill House", Some("Mira Lane"), Some(14)), world(w2, "Sunset Retreat", Some("Kestrel"), Some(3))],
+            ),
+        ]
+        .into();
+    };
+    // Pictures drawn here: a world's sunset, a friend's colour, a capture's.
+    let gradient = |top: [u8; 3], bottom: [u8; 3]| {
+        let (w, h) = (160usize, 120usize);
+        let mut img = egui::ColorImage::filled([w, h], egui::Color32::BLACK);
+        for y in 0..h {
+            let k = y as f32 / (h - 1) as f32;
+            let c = |i: usize| (top[i] as f32 + (bottom[i] as f32 - top[i] as f32) * k) as u8;
+            for x in 0..w {
+                let sun = (((x as f32 - 110.0).powi(2) + (y as f32 - 70.0).powi(2)).sqrt() < 18.0) as u8 as f32;
+                let px = |i: usize| (c(i) as f32 * (1.0 - sun) + [255.0, 214.0, 140.0][i] * sun) as u8;
+                img[(x, y)] = egui::Color32::from_rgb(px(0), px(1), px(2));
+            }
+        }
+        img
+    };
+    let stage = |s: &mut Shot<'_>| {
+        for (id, top, bottom) in [
+            (w1, [255, 140, 90], [90, 40, 110]),
+            (w2, [250, 190, 110], [40, 70, 120]),
+            (w3, [60, 50, 90], [20, 20, 30]),
+            (u1, [120, 200, 160], [40, 90, 120]),
+            (u2, [200, 150, 230], [90, 60, 140]),
+            (capture_dir.to_str().unwrap_or_default(), [70, 120, 160], [20, 30, 50]),
+        ] {
+            let t = s.ctx.load_texture(format!("staged-{id}"), gradient(top, bottom), egui::TextureOptions::LINEAR);
+            s.app.chat_mut().stage_picture(id, t);
+        }
+    };
+    let open = |gpu: &mut Offscreen, snap: Snapshot, name: &str, then: &dyn Fn(&mut Shot<'_>) -> anyhow::Result<()>| -> anyhow::Result<()> {
+        let mut s = Shot::new(gpu, snap, Page::Home, wide, scale);
+        stage(&mut s);
+        s.wait(1.2)?;
+        s.frame(vec![key(Key::J, Modifiers::COMMAND)], false)?;
+        s.wait(0.8)?;
+        then(&mut s)?;
+        s.shoot(out, name)?;
+        Ok(())
+    };
+    let mut snap = base.clone();
+    worlds(&mut snap);
+    open(gpu, snap.clone(), &format!("chat-cards-worlds{tag}"), &|_| Ok(()))?;
+    if !tag.is_empty() {
+        return Ok(());
+    }
+    // A card's "…": its other actions.
+    open(gpu, snap.clone(), "chat-cards-menu", &|s| {
+        let (more, _) = orbiters_ui::widgets::control(&s.ctx, "More").context("no More button")?;
+        let at = more.center();
+        s.frame(vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }], false)?;
+        s.frame(vec![Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }], false)?;
+        s.wait(0.5)
+    })?;
+    // VRChat runs: Where takes no place, and Go there says why.
+    let mut running = snap.clone();
+    running.vrchat.running = true;
+    open(gpu, running, "chat-cards-vrchat-running", &|s| {
+        let (go, enabled) = orbiters_ui::widgets::control(&s.ctx, "Go there").context("no Go there button")?;
+        anyhow::ensure!(!enabled, "Go there takes presses while VRChat runs");
+        s.frame(vec![Event::PointerMoved(go.center())], false)?;
+        s.wait(1.0)
+    })?;
+    // Friends and an instance.
+    let mut people = base.clone();
+    people.n4n0.lines = vec![
+        line(N4n0Who::You, "who's around?", 1),
+        answer(
+            "Pebble is in Rooftop Bar and Moss is on the website. Rooftop Bar is a Friends instance: hop in.",
+            vec![
+                Cited::User { id: u1.into(), name: "Pebble".into() },
+                Cited::Instance { location: format!("{w3}:{}", place.instance_id), world: "Rooftop Bar".into() },
+                Cited::User { id: u2.into(), name: "Moss".into() },
+            ],
+        ),
+    ]
+    .into();
+    open(gpu, people.clone(), "chat-cards-people", &|_| Ok(()))?;
+    // Owner feedback on 0.3.13-dev.12: the same answer connected through VRCX (no VRChat sign-in in N4N0): Join on the
+    // friend in a Friends instance of a friend, Profile from the copy, nothing greyed.
+    let mut copy = people;
+    copy.launcher.source = Source::Database { app: orbiters_core::launcher::DatabaseApp::Vrcx, read_at: 0, following: true, account: "usr_0a1b2c3d-0000-4000-8000-0000000000ff".into() };
+    open(gpu, copy, "chat-cards-people-vrcx", &|_| Ok(()))?;
+    // A 3D capture and a video.
+    let mut things = base.clone();
+    things.n4n0.lines = vec![
+        line(N4n0Who::You, "my last 3D picture, and that lo-fi video from yesterday?", 1),
+        answer(
+            "Your 3D picture from Rooftop Bar is ready, and Lo-fi beats to chill to is in your video history.",
+            vec![
+                Cited::Capture { key: capture_dir.to_string_lossy().into_owned(), world: "Rooftop Bar".into(), taken: (orbiters_n4n0::unix_ms() / 1000).saturating_sub(26 * 3600) },
+                Cited::Video { url: "https://www.youtube.com/watch?v=sample00001".into(), title: "Lo-fi beats to chill to".into(), channel: Some("Sample Channel".into()) },
+            ],
+        ),
+    ]
+    .into();
+    open(gpu, things, "chat-cards-things", &|_| Ok(()))?;
+    // Round 2: an avatar, a picture and a Unity project; a world's instances open under its card.
+    let mut mine = base.clone();
+    let shot = settings.sessions_dir.join("VRChat_2026-11-28_21-04-10.png");
+    let project = settings.sessions_dir.join("Fox Avatar");
+    if settings.sessions_dir.starts_with(std::env::temp_dir()) {
+        std::fs::create_dir_all(&project)?;
+        orbiters_ui::offscreen::save_png(&shot, &gradient([250, 190, 110], [40, 70, 120]))?;
+    }
+    let avatar = "avtr_4432ea9b-729c-46e3-8eaf-846aa0a37fdd";
+    mine.n4n0.lines = vec![
+        line(N4n0Who::You, "my fox avatar, my last picture and the fox project?", 1),
+        answer(
+            "Fox Hoodie is in your favourites, your last picture is from Sunset Retreat, and Fox Avatar is on Unity 2022.3.",
+            vec![
+                Cited::Avatar { id: avatar.into(), name: "Fox Hoodie".into(), picture: None, from: Some("favourites: Cute".into()) },
+                Cited::Picture { path: shot.to_string_lossy().into_owned(), world: "Sunset Retreat".into(), taken: (orbiters_n4n0::unix_ms() / 1000).saturating_sub(3 * 3600) },
+                Cited::Project { path: project.to_string_lossy().into_owned(), name: "Fox Avatar".into(), unity: "2022.3.22f1".into(), category: "Avatars".into() },
+            ],
+        ),
+    ]
+    .into();
+    let shot_key = shot.to_string_lossy().into_owned();
+    open(gpu, mine, "chat-cards-mine", &|s| {
+        let t = s.ctx.load_texture("staged-avatar", gradient([255, 160, 80], [120, 60, 40]), egui::TextureOptions::LINEAR);
+        s.app.chat_mut().stage_picture(avatar, t);
+        let t = s.ctx.load_texture("staged-shot", gradient([250, 190, 110], [40, 70, 120]), egui::TextureOptions::LINEAR);
+        s.app.chat_mut().stage_picture(&shot_key, t);
+        s.wait(0.3)
+    })?;
+    // A world's public instances under its card: kind, region, people, Join and Invite me.
+    open(gpu, snap.clone(), "chat-cards-instances", &|s| {
+        use orbiters_core::launcher::InstanceAccess;
+        let at = s.ctl.view().n4n0.lines.iter().find(|l| l.who == N4n0Who::N4n0).map_or(0, |l| l.at_ms);
+        let instance = |id: &str, access: InstanceAccess, region: &str, occupants: u32, full: bool| orbiters_core::vrchat_api::WorldInstance {
+            world: w1.into(),
+            id: id.into(),
+            access,
+            region: region.into(),
+            occupants,
+            capacity: Some(32),
+            friends: None,
+            full,
+            closed: false,
+            can_join: !full,
+        };
+        s.app.chat_mut().stage_instances(
+            at,
+            w1,
+            vec![
+                instance("48213~region(eu)", InstanceAccess::Public, "eu", 32, true),
+                instance("10442~region(us)", InstanceAccess::Public, "us", 14, false),
+                instance("77105~group(grp_0a1b2c3d-0000-4000-8000-000000000009)~groupAccessType(public)~region(jp)", InstanceAccess::GroupPublic, "jp", 6, false),
+            ],
+        );
+        s.wait(0.5)
+    })?;
+    // Batch 1201 A: Invite me pressed on an instance, busy until VRChat answers; then refused, with what to do.
+    let staged = |press: Option<Result<String, String>>| {
+        move |s: &mut Shot<'_>| -> anyhow::Result<()> {
+            use orbiters_core::launcher::InstanceAccess;
+            let at = s.ctl.view().n4n0.lines.iter().find(|l| l.who == N4n0Who::N4n0).map_or(0, |l| l.at_ms);
+            let instance = |id: &str, region: &str, occupants: u32| orbiters_core::vrchat_api::WorldInstance {
+                world: w1.into(),
+                id: id.into(),
+                access: InstanceAccess::Public,
+                region: region.into(),
+                occupants,
+                capacity: Some(32),
+                friends: None,
+                full: false,
+                closed: false,
+                can_join: true,
+            };
+            s.app.chat_mut().stage_instances(at, w1, vec![instance("10442~region(us)", "us", 14), instance("20551~region(eu)", "eu", 31)]);
+            s.app.chat_mut().stage_instance_press(w1, "10442~region(us)", false, press.clone());
+            s.wait(0.5)
+        }
+    };
+    open(gpu, snap.clone(), "chat-cards-invite-sending", &staged(None))?;
+    let full = crate::invite_me::failure_words(&crate::controller::vrchat_data::WorldError::Full);
+    open(gpu, snap.clone(), "chat-cards-invite-failed", &staged(Some(Err(full))))?;
+    open(gpu, snap.clone(), "chat-cards-invite-sent", &staged(Some(Ok(orbiters_i18n::tr("Invite sent: look at your VRChat notifications").to_string()))))?;
+    // Batch 1201 A: "who's online?" answered by the app itself, from Home's list, with the friends' cards.
+    let mut online = base.clone();
+    online.n4n0.lines = vec![
+        line(N4n0Who::You, &said("who's online ?", "qui est en ligne ?", "誰がオンライン？"), 1),
+        answer(
+            &format!(
+                "{} {}",
+                orbiters_i18n::tr!("In the game ({count}): {names}.", count = 1, names = orbiters_i18n::tr!("{name} in {world}", name = "Pebble", world = "Rooftop Bar")),
+                orbiters_i18n::tr!("On the website ({count}): {names}.", count = 1, names = "Moss")
+            ),
+            vec![Cited::User { id: u1.into(), name: "Pebble".into() }, Cited::User { id: u2.into(), name: "Moss".into() }],
+        ),
+    ]
+    .into();
+    open(gpu, online, "chat-cards-who-online", &|s| s.wait(0.3))?;
+    Ok(())
 }

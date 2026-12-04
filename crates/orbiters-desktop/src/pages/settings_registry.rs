@@ -118,6 +118,8 @@ pub enum Gate {
     Headset,
     /// The tiles around VRChat's camera, which need its stream.
     CameraTiles,
+    /// The camera's tiles as a headset has them (lining them up, finding the panel in what the eye sees): not on a Mac, which has no headset overlay.
+    CameraTilesInVr,
     /// The beta's menu mismatch buttons.
     Mismatch,
     /// N4N0 in the headset, and what SteamVR gives.
@@ -152,10 +154,12 @@ pub enum Gate {
     /// VRChat runs here and a gun changed this player's avatar once (`avatar_gun.changed_once`): who may do it shows from
     /// then on (Enzo, 2026-11-24).
     AvatarGunChanged,
+    /// My devices: this computer can keep its keys safely, and Orbiters offers it to the member (stream F of 2026-11-30).
+    Devices,
 }
 
 /// What the page knows when it searches: which gates are open.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Open {
     pub bridge: bool,
     pub bridge_absent: bool,
@@ -164,6 +168,8 @@ pub struct Open {
     pub gpu_split: bool,
     /// A gun changed this player's avatar once.
     pub avatar_gun: bool,
+    /// My devices is offered here (this computer and Orbiters).
+    pub devices: bool,
 }
 
 impl Open {
@@ -175,6 +181,7 @@ impl Open {
             Gate::MacLooks => cfg!(target_os = "macos"),
             Gate::Headset => HERE.vr_overlay,
             Gate::CameraTiles => HERE.around() && orbiters_core::here::camera_frames(),
+            Gate::CameraTilesInVr => HERE.vr_overlay && HERE.around() && orbiters_core::here::camera_frames(),
             Gate::Mismatch => HERE.mismatch_buttons,
             Gate::SteamVr => HERE.steam_vr,
             Gate::Reading => HERE.reads(),
@@ -192,11 +199,12 @@ impl Open {
             Gate::GpuChoice => self.gpu_choice,
             Gate::GpuSplit => self.gpu_split,
             Gate::AvatarGunChanged => HERE.vrchat_runs && self.avatar_gun,
+            Gate::Devices => orbiters_core::keystore::devices_here() && self.devices,
         }
     }
 
     /// Everything open (the tests, which draw every card).
-    pub const ALL: Open = Open { bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: true, gpu_split: true, avatar_gun: true };
+    pub const ALL: Open = Open { bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: true, gpu_split: true, avatar_gun: true, devices: true };
 }
 
 /// One setting.
@@ -237,6 +245,10 @@ pub struct Needs {
     /// for your account yet"); `None` while the setting shows. One per cause, so the search never asks for what is so.
     pub unmet: fn(&crate::state::Snapshot) -> Option<&'static str>,
 }
+
+/// Settings › Voice & assistant › Sounds (batch 1201 C round 8): its card's name, and the words its rows are found by.
+const SOUNDS: &str = mark("Sounds");
+const SOUND_WORDS: &str = mark("sound audio notification volume boop invite chime mute");
 
 const fn e(id: &'static str, group: Group, card: &'static str, title: &'static str, about: &'static str, keywords: &'static str) -> Entry {
     Entry { id, group, card, title, rows: &[], about, keywords, context: "", gate: Gate::Always, whole: false, controls: &[], needs: None }
@@ -302,16 +314,23 @@ pub const ROW_HELD: &str = mark("Held parameters");
 pub static ENTRIES: &[Entry] = &[
     // Accounts.
     e("account.orbiters", Account, mark("Orbiters account"), mark("Orbiters account"), mark("One sign-in for Orbiters - N4N0 and your Unity tools: MCB, My Avatar, ReFit and the Logger. Uploads to the Map explorer use it."), mark("sign in log in login sign out website MCB My Avatar"))
-        .rows(&[mark("Sign in"), mark("Connect in your browser"), mark("Shared with your Unity tools")]).controls(&[mark("Sign in"), mark("Cancel"), mark("Open again"), mark("Sign out"), mark("Sign out of every tool")]),
+        .rows(&[mark("Sign in"), mark("Connect in your browser"), mark("Shared with your Unity tools")]).controls(&[super::sign_in_words::SIGN_IN_ORBITERS, mark("Cancel"), mark("Open again"), mark("Sign out"), mark("Sign out of every tool")]),
     e("account.explorer-points", Account, mark("Orbiters account"), EXPLORER_POINTS, mark("Your points and title for sharing the first public 3D pictures of worlds."), mark("points title rank score explorer"))
         .needs("account.orbiters", |s| {
             (!matches!(s.account.state, crate::state::AccountState::SignedIn { .. } | crate::state::AccountState::Offline { username: Some(_) })).then_some(mark("Shown once you are signed in to Orbiters"))
         }),
     e("account.world-notices", Account, mark("Orbiters account"), NOTICES_SWITCH, NOTICES_SWITCH_WHY, mark("notice prompt reminder world 3D picture")).controls(&["explorer-world-notices"]),
     e("account.vrchat", Account, mark("VRChat account"), mark("VRChat account"), mark("Instead of Orbiters' shared account: friends, instances and pictures come from yours."), mark("login password two-factor 2FA code connect friends instances"))
-        .rows(&[mark("Username"), mark("Password"), mark("Authenticator code"), mark("Email code"), mark("Recovery code")])
+        .rows(&[mark("Username"), mark("Password"), mark("Authenticator code"), mark("Email code"), mark("Recovery code"), super::sign_in_words::ORBITERS_FIRST, super::sign_in_words::NOT_OPEN])
         .gate(Gate::VrchatLogin)
-        .whole().controls(&["vrchat-username", "vrchat-factor-code", mark("Show the password"), mark("Hide the password")]),
+        .whole().controls(&["vrchat-username", "vrchat-factor-code", mark("Show the password"), mark("Hide the password"), super::sign_in_words::SIGN_IN_ORBITERS]),
+    e("account.vrchat-links", Account, super::vrchat_link_card::CARD, super::vrchat_link_card::CARD, mark("The VRChat accounts linked to your Orbiters account: how each was linked, the primary one, Confirm and Unlink."), mark("link linked accounts alt alternate several primary unlink confirm friend request"))
+        .whole()
+        .controls(&[super::vrchat_link_card::CONFIRM, super::vrchat_link_card::MAKE_PRIMARY, super::vrchat_link_card::UNLINK, super::vrchat_link_card::UNLINK_SURE, super::vrchat_link_card::YES, super::vrchat_link_card::SESSION_LINK, super::vrchat_link_card::REPORT, super::vrchat_link_card::TRY_AGAIN]),
+    e("account.devices", Account, mark("My devices"), mark("Use my devices together"), super::settings_devices::WHAT_SERVER_READS, mark("devices computers laptop phone sync together approve add code remove start over key"))
+        .rows(&[mark("Use my devices together"), mark("Make this the first device"), mark("Ask to join"), mark("Someone asked to reset your devices"), mark("This device's name"), mark("Leave"), mark("Start over"), mark("Try again")])
+        .gate(Gate::Devices)
+        .controls(&["devices-sync", "devices-name", "devices-code"]),
     // Appearance.
     e("appearance.reset", Appearance, appearance::PREVIEW, appearance::RESET, mark("The colors, the font, the size and the background, as they were."), mark("default theme restore original undo")).controls(&[mark("Reset")]),
     e("appearance.palette", Appearance, appearance::COLOURS, mark("Palette"), mark("The surfaces, the accent and the background's colors together."), mark("theme color scheme dark Aurora Ember Lagoon Daydream")).controls(&["appearance-palette"]),
@@ -322,13 +341,16 @@ pub static ENTRIES: &[Entry] = &[
     e("appearance.font", Appearance, appearance::FONT, appearance::FONT, mark("The letters of the whole app: Orbiters' own, or one of those it brings."), mark("typeface text letters Inter Nunito Montserrat readable dyslexia")).controls(&["appearance-font"]).whole(),
     e("appearance.own-font", Appearance, appearance::FONT, appearance::OWN_FONT, mark("Any font installed here, drawn at Orbiters' size so pages keep their layout."), mark("system font installed Windows typeface")).controls(&[mark("Choose a font"), mark("Hide"), "appearance-font-search", "appearance-installed"]),
     e("appearance.size", Appearance, appearance::FONT, mark("Size"), mark("Of the text and everything in the window."), mark("zoom scale bigger smaller large text")).controls(&["appearance-size"]),
-    e("appearance.background", Appearance, appearance::BACKGROUND, appearance::BACKGROUND, mark("Behind the window's pages: the backgrounds of profiles on orbiters.cc"), mark("wallpaper animated shards waves ASCII window light profile")).controls(&["appearance-background"]).whole(),
+    e("appearance.background", Appearance, appearance::BACKGROUND, appearance::BACKGROUND, mark("Behind the window's pages: the backgrounds of profiles on orbiters.cc, or a picture of your own"), mark("wallpaper animated shards waves ASCII window light profile neon glyphs picture photo")).controls(&["appearance-background"]).whole(),
     e("appearance.background-colors", Appearance, appearance::BACKGROUND, mark("Background's colors"), mark("The colors the background is drawn in."), mark("wallpaper palette color"))
         .needs("appearance.background", appearance::needs_background)
         .controls(&["appearance-background-colors"]),
     e("appearance.motion", Appearance, appearance::BACKGROUND, mark("Motion"), appearance::MOTION_WHY, mark("animate animation motion still wallpaper performance game frame rate"))
         .needs("appearance.background", appearance::needs_background)
         .controls(&["appearance-motion"]),
+    e("appearance.picture", Appearance, appearance::BACKGROUND, mark("Your picture"), mark("Kept in Orbiters' own folder at a large screen's size, and darkened as much as the words over it need."), mark("photo image wallpaper own custom file"))
+        .needs("appearance.background", appearance::needs_picture)
+        .controls(&[mark("Change picture"), mark("Remove")]),
     // N4N0 companion.
     e("n4n0.enabled", N4n0, "N4N0", "N4N0", mark("The panel, the AFK message, carried and held parameters, saved videos."), mark("on off enable disable companion bot")).controls(&["n4n0-enabled"]),
     e("n4n0.show-bot", N4n0, "N4N0", mark("Show N4N0"), mark("The bot beside your head, its beams and its panel, for everyone around. Off, N4N0's menu still opens, before your eyes as ever. Show N4N0 in your Action Menu does the same."), mark("bot hide visible beams")).controls(&["n4n0-bot"]),
@@ -360,31 +382,61 @@ pub static ENTRIES: &[Entry] = &[
     e("n4n0.avatar-gun", N4n0, super::avatar_gun::TITLE, super::avatar_gun::WHO, super::avatar_gun::WHO_WHY, super::avatar_gun::KEYWORDS)
         .gate(Gate::AvatarGunChanged)
         .controls(&["avatar-gun-allow"]),
+    // The N4N0 tab's cards, here since batch 1201 D made the tab Social.
+    e("n4n0.on-avatar", N4n0, mark("On your avatar"), mark("On your avatar"), mark("N4N0 looks at your avatar once VRChat loads it."), mark("panel prop test message picture menu"))
+        .rows(&[mark("Menu")])
+        .controls(&[mark("Show a test message"), mark("Clear"), mark("Picture in 3 s")]),
+    e("n4n0.calls-now", N4n0, mark("Friends to call"), mark("Friends to call"), mark("Call VRChat friends who have Orbiters and N4N0 too"), mark("call contacts link answer hang up"))
+        .whole()
+        .controls(&[mark("Link on Orbiters"), mark("Decline"), mark("Hang up"), mark("Answer"), mark("Call")]),
+    e("n4n0.avatar-gun-load", N4n0, super::avatar_gun::TITLE, super::avatar_gun::TITLE, super::avatar_gun::SUB, super::avatar_gun::KEYWORDS)
+        .gate(Gate::VrchatHere)
+        .controls(&[mark("Choose avatar"), "n4n0-avatar-gun-allow"]),
+    e("n4n0.videos", N4n0, mark("Saved videos"), mark("Saved videos"), mark("Saved videos stay on this computer. Copy a link and paste it in a world's video player."), mark("video link youtube copy save"))
+        .whole()
+        .controls(&[mark("Save it"), mark("Open"), mark("Copy link")]),
+    e("n4n0.friend-alerts", N4n0, mark("Friend alerts"), mark("Friend alerts"), mark("Ask N4N0 to tell you when a friend goes blue, comes online…"), mark("notification online friend watch")).whole(),
+    e("n4n0.footprint", N4n0, mark("Footprint"), mark("Footprint"), mark("What Orbiters and VRChat use on this computer"), mark("memory CPU RAM usage lightweight")).whole(),
+    e("n4n0.testing", N4n0, mark("Testing"), mark("Testing"), mark("Hold N4N0 in one state, as everyone sees it, or play them all, two seconds each. Automatic follows what N4N0 is doing."), mark("states panel text away diagnostics touch"))
+        .rows(&[mark("States"), mark("Panel text"), mark("Act as away"), mark("Picture diagnostics"), mark("Touch N4N0")])
+        .controls(&[mark("Play every state"), "n4n0-test-face", mark("Short"), mark("Full panel"), mark("Several pages"), mark("Every glyph"), mark("Clear"), "n4n0-test-afk", "n4n0-test-pictures", mark("Touch")]),
     // Voice & assistant.
     e("voice.assistant", Voice, mark("Assistant"), mark("AI assistant"), mark("Off, N4N0 is a tool without AI: nothing is transcribed, and nothing goes to Orbiters."), mark("AI brain chat answers")).controls(&["n4n0-ai"]),
     e("voice.personality", Voice, mark("Assistant"), mark("Personality and own key"), mark("N4N0's roast level, its language and your own AI key are on the Orbiters website."), mark("roast API key website")).controls(&[mark("Open")]),
     e("voice.models", Voice, mark("N4N0's ears"), mark("Speech models"), mark("Speech to text on this computer, in 25 languages (NVIDIA Parakeet, Silero VAD): about 490 MB to download. Nothing you say leaves it until it is a sentence for N4N0."), mark("speech recognition transcription install download")).controls(&[mark("Install (490 MB)"), mark("Repair (490 MB)"), mark("Downloading…"), mark("Unpacking…"), mark("Cancel")]),
     e("voice.mic", Voice, mark("N4N0's ears"), mark("Microphone"), mark("The one N4N0 listens to."), mark("mic input device test")).controls(&["n4n0-mic"]),
+    e("voice.sounds", Voice, SOUNDS, mark("Notification sounds"), mark("A short sound when a boop, an invite, an invite request or a friend alert comes in, and when your request or invite goes."), SOUND_WORDS).controls(&["sounds-on"]),
+    e("voice.sounds-volume", Voice, SOUNDS, mark("Volume"), mark("How loud the notification sounds play."), SOUND_WORDS).controls(&["sounds-volume"]),
+    e("voice.sounds-sent", Voice, SOUNDS, super::settings_sounds::SENT, super::settings_sounds::SENT_ABOUT, SOUND_WORDS).controls(&["sounds-sent", "sounds-play-sent", mark("Play")]),
+    e("voice.sounds-message", Voice, SOUNDS, super::settings_sounds::MESSAGE, super::settings_sounds::MESSAGE_ABOUT, SOUND_WORDS).controls(&["sounds-message", "sounds-play-message", mark("Play")]),
+    e("voice.sounds-boop", Voice, SOUNDS, super::settings_sounds::BOOP, super::settings_sounds::BOOP_ABOUT, SOUND_WORDS).controls(&["sounds-boop", "sounds-play-boop", mark("Play")]),
+    e("voice.sounds-other", Voice, SOUNDS, super::settings_sounds::OTHER, super::settings_sounds::OTHER_ABOUT, SOUND_WORDS).controls(&["sounds-other", "sounds-play-other", mark("Play")]),
     e("voice.wake", Voice, mark("N4N0's ears"), mark("Wake word"), mark("Start a sentence with “Nano” (N4N0 said aloud) and N4N0 hears it, any time. Every sentence is transcribed on this computer to find it; none is kept."), mark("Nano listen voice hands-free")).controls(&["n4n0-wake"]),
     e("voice.mute", Voice, mark("N4N0's ears"), mark("Mute VRChat while I hold Talk"), mark("The sentence for N4N0 stays out of the world."), mark("mute talk push to talk")).controls(&["n4n0-mute"]),
     e("voice.windows-mics", Voice, mark("Microphones"), mark("Microphones"), mark("Speak: the one that moves is the one hearing you. Press one to make it Windows' default."), mark("default mic input level Windows")).gate(Gate::Windows).whole().controls(&["mic-tile"]),
     // Overlay & VR.
     e("vr.wheel", Vr, CARD_AROUND, mark("Around the Action Menu's wheel"), AROUND_WHEEL, mark("Action Menu wheel ring radial overlay")).gate(Gate::Around).controls(&["orbit-wheel"]),
     e("vr.camera", Vr, CARD_AROUND, mark("Around the camera"), mark("3D pictures, Record and the QR code beside VRChat's camera. In a headset they appear where VRChat opens it and move with the hand that holds it; in desktop mode, at the left of its panel."), mark("camera tiles 3D picture QR record")).gate(Gate::CameraTiles).controls(&["orbit-camera"]),
+    e("vr.camera-line-up", Vr, CARD_AROUND, mark("Lined up with VRChat's camera"), mark("Line the camera's tools up with VRChat's camera in VR, or go back to what Orbiters measured, for the avatar you wear."), mark("align calibrate offset camera tools corners reset avatar"))
+        .gate(Gate::CameraTilesInVr)
+        .needs("vr.camera", |s| (!s.settings.orbit.camera_tiles).then_some(mark("Shown when Around the camera is on"))).controls(&[mark("Line up in VR"), mark("Reset lining up")]),
     e("vr.camera-find", Vr, CARD_AROUND, mark("Find the camera on screen"), mark("Also looks for the camera's panel in what VRChat shows and moves the tiles onto it. Off by default: it can put them in the wrong place. It keeps nothing it sees."), mark("detect pattern camera panel"))
-        .gate(Gate::CameraTiles)
+        .gate(Gate::CameraTilesInVr)
         .needs("vr.camera", |s| (!s.settings.orbit.camera_tiles).then_some(mark("Shown when Around the camera is on"))).controls(&["orbit-camera-pattern"]),
-    e("vr.turn", Vr, CARD_AROUND, mark("Turn around in a 3D capture"), mark("In a headset, with a capture around you: VRChat's turning stick turns what you see, smoothly or in steps as VRChat is set to."), mark("turning stick snap smooth rotate")).gate(Gate::Headset).controls(&["orbit-immersive-turn"]),
+    e("vr.turn", Vr, CARD_AROUND, mark("A 3D capture stays in VRChat's world"), mark("In a headset: walking, turning, jumping or being moved in VRChat moves you through a capture shown around you, or left small in the room, as through the world itself. Off, it stays in your room."), mark("turning stick snap smooth rotate walk jump locomotion world")).gate(Gate::Headset).controls(&["orbit-immersive-turn"]),
     e("vr.quick-menu", Vr, CARD_AROUND, mark("Around the Quick Menu"), AROUND_QUICK_MENU, mark("Quick Menu side tiles Esc")).gate(Gate::Around).controls(&["orbit-quick-menu"]),
     e("vr.wheel-pick", Vr, CARD_AROUND, mark("Open a tool around the wheel"), WHEEL_PICK, mark("scroll notch rest dwell hover push mouse no key")).gate(Gate::MacLooks).controls(&["orbit-wheel-pick"]),
     e("vr.wheel-rest", Vr, CARD_AROUND, mark("How long a rest opens it"), WHEEL_REST, mark("dwell time delay hover milliseconds")).gate(Gate::MacLooks).controls(&["orbit-wheel-rest"]),
     e("vr.mouse-and-camera", Vr, CARD_AROUND, mark("Use VRChat's mouse and camera"), MOUSE_AND_CAMERA, mark("no key left option pointer spout stream camera engine obelisk launch")).gate(Gate::MacLooks).controls(&["orbit-mouse-and-camera"]),
     e("vr.keep-looks", Vr, CARD_AROUND, mark("Keep a picture when a menu is not found"), KEEP_LOOKS, mark("diagnostic log wheel ring missing picture frame")).gate(Gate::MacLooks).controls(&["orbit-keep-looks"]),
+    e("vr.page-size", Vr, CARD_AROUND, PAGE_SIZE_VR, PAGE_SIZE_VR_WHY, mark("all tools page sheet size scale bigger larger zoom")).gate(Gate::Headset).controls(&["orbit-page-size-vr"]),
+    e("vr.page-size-desktop", Vr, CARD_AROUND, PAGE_SIZE_DESKTOP, PAGE_SIZE_DESKTOP_WHY, mark("all tools page sheet size scale bigger smaller desktop window")).gate(Gate::Around).controls(&["orbit-page-size-desktop"]),
     e("vr.size", Vr, CARD_AROUND, mark("Panels' size in VR"), mark("If they sit too near or too far from VRChat's menu in your headset."), mark("scale bigger smaller distance")).gate(Gate::Headset).controls(&["orbit-vr-size"]),
     e("vr.motion", Vr, CARD_AROUND, mark("How they follow your hand in VR"), mark("The tiles around VRChat's menus each follow your hand on a little spring of their own."), mark("spring rigid follow hand")).gate(Gate::Headset).controls(&["orbit-vr-motion"]),
     e("vr.smoothing-quick-menu", Vr, CARD_AROUND, mark("Smoothing on the Quick Menu"), mark("How softly what is rigid follows your hand: what opens in front of VRChat's menu, always, and the tiles when they match it. About 35 ms lines up with VRChat."), mark("latency smooth jitter")).gate(Gate::Headset).controls(&["orbit-vr-smoothing-quick-menu"]),
     e("vr.smoothing-wheel", Vr, CARD_AROUND, mark("Smoothing on the wheel"), mark("The same around VRChat's Action Menu. About 20 ms lines up with VRChat."), mark("latency smooth jitter")).gate(Gate::Headset).controls(&["orbit-vr-smoothing-wheel"]),
     e("vr.smoothing-reset", Vr, CARD_AROUND, mark("Reset the smoothing"), mark("Puts both smoothings back to the values measured to match VRChat"), mark("default measured smoothing back")).gate(Gate::Headset).controls(&[mark("Reset")]),
+    e("vr.wheel-hold", Vr, CARD_AROUND, mark("Hold time for the wheel menu"), WHEEL_HOLD, mark("long press hold action menu wheel quick menu button delay")).gate(Gate::Headset).controls(&["orbit-vr-wheel-hold"]),
     e("vr.dashboard", Vr, CARD_HEADSET, mark("SteamVR dashboard tab"), mark("Orbiters as a tab in SteamVR's dashboard while SteamVR runs."), mark("SteamVR overlay dashboard tab")).gate(Gate::SteamVr).controls(&["perf-overlay"]),
     e("vr.watch-hand", Vr, CARD_HEADSET, mark("Watch on"), mark("The wrist the watch is on."), mark("wrist hand left right"))
         .gate(Gate::SteamVr)
@@ -394,6 +446,8 @@ pub static ENTRIES: &[Entry] = &[
     e("vr.coverage", Vr, CARD_HEADSET, mark("Coverage while recording"), mark("In VR, the camera path and what it has covered float above a controller while you record, as in the capture options of Photos & captures. SteamVR shows it in your headset only: never in VRChat's camera or the recording."), mark("path coverage controller")).gate(Gate::SteamVr).controls(&["coverage-overlay"]),
     e("vr.walk", Vr, CARD_HEADSET, mark("Walk boost"), mark("In VR, your walking stick carries you further, so you walk faster in VRChat. Also in the SteamVR tab and N4N0's menu."), mark("fast walk speed strength locomotion OVR Advanced Settings driver"))
         .gate(Gate::SteamVr).controls(&["walk-boost"]),
+    e("vr.walk-keep-on", Vr, CARD_HEADSET, mark("Keep Walk boost on next time"), mark("Off: Walk boost turns itself off each time SteamVR starts, so you never find it on by surprise."), mark("fast walk remember stay on session start"))
+        .gate(Gate::SteamVr).controls(&["walk-keep-on"]),
     e("vr.walk-strength", Vr, CARD_HEADSET, mark("Strength"), mark("How much faster than VRChat's own walking."), mark("fast walk speed faster boost"))
         .gate(Gate::SteamVr)
         .needs("vr.walk", |s| (!s.settings.walk_boost.enabled).then_some(mark("Shown when Walk boost is on"))).controls(&["walk-strength"]),
@@ -487,7 +541,8 @@ pub static ENTRIES: &[Entry] = &[
     // Privacy & feedback.
     e("privacy.world-performance", Privacy, CARD_PRIVACY, mark("Share my frame rate per world"), mark("In VR, a summary a minute: the world, your FPS, your avatar, how many people were there and the names of their avatars, never who they are, plus your graphics card, processor and headset. It shows which worlds run well on the Map explorer."), mark("FPS statistics share world Map explorer")).gate(Gate::SteamVr).controls(&["world-performance"]),
     e("privacy.usage", Privacy, CARD_PRIVACY, mark("Beta usage statistics"), mark("Counts which pages and buttons of Orbiters - N4N0 you use, in what order and when, and every few seconds how much processor, graphics card and memory the app, VRChat and the whole computer use, VRChat's frame rate in VR, and the basic hardware (processor and graphics card models, memory size, headset and its refresh rate). When you are signed in, it is linked to your Orbiters account and deleted with it. Only the Orbiters team sees it, to make the app easier and lighter; it is never shared publicly. Never what you type or say, pictures, links, worlds or people. Turned off, nothing more is counted and what was waiting to be sent is deleted."), mark("telemetry analytics statistics data tracking")).controls(&["usage-statistics"]),
-    e("privacy.mismatch", Privacy, mark("Beta feedback"), mark("Menu mismatch buttons"), mark("Shows three buttons, always in view: \"Menu should be off\", \"Wheel should be on\" and \"Quick menu should be on\", in VR on your watch's wrist, on the desktop in the bottom left corner of VRChat's window. Press one when N4N0's menus do not match VRChat's. Each press keeps a report on this computer: the controller buttons and keys used for the menus and what N4N0 decided in the 30 seconds before, and VRChat's log lines about menus and worlds. Never what you type or say, nor anyone's name. Turned off, nothing is recorded."), mark("bug report feedback beta")).gate(Gate::Mismatch).controls(&["mismatch-buttons"]),
+    e("privacy.diagnostics", Privacy, CARD_PRIVACY, crate::pages::diagnostics_notice::SETTING, crate::pages::diagnostics_notice::DETAIL, mark("diagnostics errors crash bug report logs")).controls(&["diagnostics-reports"]),
+    e("privacy.mismatch", Privacy, mark("Beta feedback"), mark("Menu mismatch buttons"), mark("Shows four buttons, always in view: \"Menu should be off\", \"Wheel should be on\", \"Quick menu should be on\" and \"Wrong menu showing\", in VR on your watch's wrist, on the desktop in the bottom left corner of VRChat's window. Press one when N4N0's menus do not match VRChat's: \"Menu should be off\" also puts N4N0's away at once, and \"Wrong menu showing\" shows the other menu's. Each press keeps a report on this computer: the controller buttons and keys used for the menus and what N4N0 decided in the 30 seconds before, and VRChat's log lines about menus and worlds. Never what you type or say, nor anyone's name. Turned off, nothing is recorded."), mark("bug report feedback beta")).gate(Gate::Mismatch).controls(&["mismatch-buttons"]),
     e("privacy.mismatch-picture", Privacy, mark("Beta feedback"), mark("Add a picture of the game"), mark("A small, blurred picture of what VRChat showed at the press goes with the report: the best clue of what its menus did, but it is a picture of your game, and can show the world and the people in it."), mark("screenshot picture report")).gate(Gate::Mismatch).controls(&["mismatch-picture"]),
     // App & updates.
     e("app.reduce-motion", App, mark("Interface"), mark("Reduce motion"), mark("Calmer transitions and a still background."), mark("animations accessibility calm")).controls(&["reduce-motion"]),
@@ -498,8 +553,10 @@ pub static ENTRIES: &[Entry] = &[
     e("app.start-steamvr", App, mark("Start"), mark("Start with SteamVR"), mark("Opens when SteamVR starts, in its dashboard (SteamVR lists it with its startup overlay apps)."), mark("startup autostart SteamVR overlay")).gate(Gate::SteamVr).controls(&["start-steamvr"]),
     e("app.about", App, mark("About"), mark("About"), mark("Copyright © 2026 Enzo DUTRA / blackorbit. Free to use; see the licence for what is allowed."), mark("version licence worker log quit")).whole(),
     e("app.updates", App, mark("About"), mark("Updates"), mark("Orbiters - N4N0 looks for a newer version shortly after it starts, then every few hours."), mark("update version upgrade new release restart")).controls(&[mark("Restart now"), mark("Not after all"), mark("Restart when done"), mark("Restart to update"), mark("Look now")]),
+    e("app.uninstall", App, mark("About"), super::uninstall_offer::TITLE, super::uninstall_offer::ABOUT, mark("uninstall remove delete data clean")).controls(&[super::uninstall_offer::BUTTON]),
     e("app.development", App, mark("About"), mark("Development environment"), mark("For testing development builds: the Orbiters server running on this computer instead of orbiters.cc, with its own account and updates."), mark("dev server testing builds")).controls(&["development"]),
     e("app.log", App, mark("Log"), mark("Log"), mark("Every notice, warning and error N4N0 showed, kept here"), mark("notices errors warnings history messages")).whole(),
+    e("app.error-log", App, mark("Log"), mark("Error log"), mark("When and where something went wrong inside the app, with its error codes. No names, no messages, no sign-in details. It stays on this computer, two weeks at most."), mark("diagnostics errors problems support folder copy")),
 ];
 
 /// What the panels around VRChat's two menus are: on a Mac with how they are pointed at (with an engine from before, "Right now" says Left Option).
@@ -509,6 +566,7 @@ pub const AROUND_WHEEL: &str = if cfg!(target_os = "macos") {
     mark("Orbiters around VRChat's own wheel, with it, whatever N4N0's menu does: opened with R in desktop mode, or by holding the menu button in VR.")
 };
 pub const WHEEL_PICK: &str = mark("VRChat holds the mouse while its wheel is open, and a click presses its own slice. A tool lit past the wheel's edge opens with one notch of the scroll wheel, or when you rest on it; back inside the edge, nothing does.");
+pub const WHEEL_HOLD: &str = mark("How long VRChat's menu button is held for its Action Menu (the wheel) rather than its Quick Menu. VRChat publishes no figure: if the wheel's tiles show when VRChat opened its Quick Menu, raise it; the other way round, lower it.");
 pub const WHEEL_REST: &str = mark("A ring round the pointer closes meanwhile. Any movement starts it again.");
 pub const MOUSE_AND_CAMERA: &str = mark("Home's Play asks the engine that runs VRChat to leave you the mouse in its Quick Menu, so that Orbiters' parts need no key, and to show Orbiters its stream camera's picture. Only on this Mac: nothing is sent to the game. Off, VRChat starts without either, and Left Option points. It takes effect the next time VRChat starts.");
 pub const KEEP_LOOKS: &str = mark("To find out why Orbiters' parts do not come around VRChat's menus. After Esc or R with no menu found, VRChat's picture at that moment stays on this Mac, in the folder of Orbiters' logs, the newest 12 of them. Nothing is sent. Off by default.");
@@ -550,6 +608,27 @@ pub static ACTIONS: &[(&str, &str)] = &[
     // Signing in to VRChat: the form's steps and what follows a failure.
     (mark("VRChat account"), mark("Sign in to VRChat")),
     (mark("VRChat account"), mark("Signing in…")),
+    // My devices: the code, joining, adding, refusing, removing, leaving, answering a start over and starting again are presses,
+    // not choices kept.
+    (mark("My devices"), mark("Save")),
+    (mark("My devices"), mark("Try again")),
+    (mark("My devices"), mark("Cancel")),
+    (mark("My devices"), mark("Send the code")),
+    (mark("My devices"), mark("Confirm")),
+    (mark("My devices"), mark("Ask to join")),
+    (mark("My devices"), mark("Add")),
+    (mark("My devices"), mark("Compare codes")),
+    (mark("My devices"), mark("Same code")),
+    (mark("My devices"), mark("Refuse")),
+    (mark("My devices"), mark("Remove")),
+    (mark("My devices"), mark("Remove it")),
+    (mark("My devices"), mark("Leave")),
+    (mark("My devices"), mark("Leave now")),
+    (mark("My devices"), mark("It was me")),
+    (mark("My devices"), mark("This was not me")),
+    (mark("My devices"), mark("Start over")),
+    (mark("My devices"), mark("Start again on this device")),
+    (mark("My devices"), mark("Start again here")),
     (mark("VRChat account"), mark("Sign out")),
     (mark("VRChat account"), mark("Signing out…")),
     (mark("VRChat account"), "vrchat-factor-method"),
@@ -609,9 +688,11 @@ pub static ACTIONS: &[(&str, &str)] = &[
     // About: the worker's log shown, quitting.
     (mark("About"), mark("Worker log")),
     (mark("About"), mark("Quit")),
-    // The log: its file, copying it.
+    // The logs: the notices, the local diagnostics folder, and its latest errors.
     (mark("Log"), mark("Show the file")),
     (mark("Log"), mark("Copy all")),
+    (mark("Log"), mark("Open the log folder")),
+    (mark("Log"), mark("Copy the last errors")),
 ];
 
 /// Whether `key` in `card` is one of [`ACTIONS`].
@@ -890,3 +971,9 @@ mod tests {
         }
     }
 }
+
+/// The page's size (All tools and the other pages around VRChat's menus), batch 1202 round 3.
+pub const PAGE_SIZE_VR: &str = mark("Size of All tools in VR");
+pub const PAGE_SIZE_VR_WHY: &str = mark("All tools and the other pages beside VRChat's menu, larger or smaller. The side tiles move to stay beside them.");
+pub const PAGE_SIZE_DESKTOP: &str = mark("Size of All tools on the desktop");
+pub const PAGE_SIZE_DESKTOP_WHY: &str = mark("Over VRChat's window: smaller leaves more of the game in view. It never covers the Quick Menu's side tiles.");

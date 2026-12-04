@@ -10,6 +10,8 @@
 mod folders;
 #[path = "gallery_assets.rs"]
 mod assets;
+#[path = "gallery_devices.rs"]
+mod devices;
 
 use super::reconstruct_again::{self as again, Offer};
 use super::{
@@ -17,7 +19,9 @@ use super::{
     sharing::{self, Dialog},
     Cx, Job,
 };
+use crate::controller::shared_inbox as controller_inbox;
 use crate::controller::shares::{self as controller, Entry};
+use egui::emath::GuiRounding as _;
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, Id, Order, Rect, Sense, TextureHandle, Ui, UiBuilder};
 use orbiters_core::{
     account::Server,
@@ -34,6 +38,33 @@ use orbiters_ui::{
     widgets::{self, Button, SegOption, Size, Tone, Variant},
 };
 use std::collections::HashMap;
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: every request of the feed the page built on this thread (review B01: what a search sends).
+    pub(crate) static FEED_ASKED: std::cell::RefCell<Vec<Query>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Tests (review B01): the requests of the feed the gallery's own search path builds over the snapshots `snaps` in turn (as
+/// they would come: the other devices' pictures there, then gone…), `typed` typed in the search field at the first one.
+#[cfg(test)]
+pub(crate) fn search_requests(snaps: &[&crate::state::Snapshot], typed: &str) -> Vec<Query> {
+    FEED_ASKED.with(|q| q.borrow_mut().clear());
+    let ctx = egui::Context::default();
+    let ctl: crate::backend::Ctl = std::sync::Arc::new(crate::backend::Local::new(crate::controller::Controller::new(orbiters_core::settings::Settings::default())));
+    let mut state = State::default();
+    for (n, snap) in snaps.iter().enumerate() {
+        let mut toasts = orbiters_ui::toast::Toasts::default();
+        let cx = Cx { ctl: &ctl, snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+        if n == 0 {
+            follow_lists(&mut state, &ctx, &cx, Server::Development);
+            state.query = typed.into();
+            state.typed(-10.0);
+        }
+        follow_lists(&mut state, &ctx, &cx, Server::Development);
+    }
+    FEED_ASKED.with(|q| q.borrow().clone())
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Filter {
@@ -104,8 +135,20 @@ pub struct State {
     #[cfg(test)]
     sources: Option<(std::path::PathBuf, Option<std::path::PathBuf>)>,
     feed: Feed,
-    feed_job: Job<super::ForAccount<Result<Feed, anyhow::Error>>>,
+    /// A page of the feed, and the item announced as shared with the member when it was asked with it ([`Feed::refresh`]).
+    feed_job: Job<super::ForAccount<Result<(Feed, Announced), anyhow::Error>>>,
     asked: Option<(Filter, String)>,
+    /// The newest grant the member held when the feed was last asked (controller/shared_inbox.rs): a newer one reads its
+    /// first page again.
+    inbox_latest: Option<u64>,
+    /// The page on its way is that first page read again for this newest grant: it joins what shows ([`Feed::refresh`]),
+    /// and only once it did is that grant taken as shown (`inbox_latest`).
+    refreshing: Option<u64>,
+    /// The first page asked for afresh (a visit, another filter) with this newest grant: it is shown once it landed with its
+    /// announced item.
+    fresh: Option<u64>,
+    /// After a read again that failed, the next waits until then (`anim::time`).
+    refresh_retry_at: f64,
     query: String,
     filter: Filter,
     query_changed: f64,
@@ -125,6 +168,9 @@ pub struct State {
     /// The open window came out of a card of the grid (it rides on the window's way and lands back there; a window
     /// opened elsewhere, from a request, keeps to its own origin).
     from_card: bool,
+    /// A picture a card of N4N0's answers asked for (batch 1129 I): its key, what to do with it, and since when it waits for
+    /// this computer's list to have it.
+    n4n0_asked: Option<(String, PictureAsk, f64)>,
     /// Each group's Instance button as last drawn (by its first entry's key).
     instance_buttons: HashMap<String, Rect>,
     serial: u64,
@@ -141,6 +187,17 @@ pub struct State {
     community: super::community::State,
     /// The member's Orbiters assets and their pictures.
     assets: assets::State,
+    /// The pictures of the member's other devices (stream P, experimental): [`devices`].
+    devices: devices::State,
+    /// Searches stay on this computer: what is typed is never sent to Orbiters' feed (the other devices' pictures can show,
+    /// whose worlds and people are personal: review B01). The feed's pages are then filtered here.
+    local_search: bool,
+    /// The other devices' pictures were in this gallery during this session: searches stay here for the rest of it, whatever
+    /// happens to them (review B01: sticky, fail closed).
+    devices_seen: bool,
+    /// The text in the search field was typed while searches stayed here: it is never sent, even once they no longer do (only
+    /// text typed anew where searches are sent is).
+    query_local: bool,
     /// A picture from Orbiters saved from a card's menu (Download).
     download_job: Job<anyhow::Result<std::path::PathBuf>>,
     /// How the groups are laid out: chosen here at once, saved in the settings (`photos_layout`), followed when the
@@ -148,12 +205,24 @@ pub struct State {
     layout: GalleryLayout,
     layout_saved: Option<GalleryLayout>,
     /// The shape of each picture the listing gave no size for, once its thumbnail is decoded (by entry key).
-    aspects: HashMap<String, f32>,
-    scroll_anchor: Option<(String, f32)>,
+    aspects: Shapes,
+    /// The revision of `shown`: another one each time the list is made.
+    entries_rev: u64,
+    /// Where the list's groups and pictures are, made again when what they come from changed.
+    places: Option<arrangement::Places>,
+    /// How many times they were.
+    places_made: u64,
+    /// The topmost picture in view, its place in the list and the [`arrangement::Places`] it has it in.
+    scroll_anchor: Option<(String, f32, u64)>,
     scroll_offset: f32,
     layout_width: f32,
     local_dirty: bool,
-    layout_positions: HashMap<String, f32>,
+    /// How many of the feed's are someone else's.
+    shared_count: usize,
+    /// Where the open window's item was last found in the list.
+    dialog_at: usize,
+    /// Where the list's top left was on screen at the last frame (its places are counted from there).
+    list_base: egui::Pos2,
     /// Screenshots: made-up local pictures added to this computer's (several shapes, a multi-layer picture).
     fixture_extra: Vec<Entry>,
     /// Screenshots: the made-up pictures alone, none of this computer's.
@@ -200,6 +269,21 @@ fn server_only_feed(template: &orbiters_core::shares::Item) -> Vec<orbiters_core
 }
 
 impl State {
+    /// The search field changed (typed): its text takes the scope searches have now, for good (B01).
+    fn typed(&mut self, now: f64) {
+        self.query_changed = now;
+        self.query_local = self.local_search;
+    }
+
+    /// What a request of the feed carries of the search: nothing while searches stay on this computer.
+    fn sent_query(&self) -> String {
+        if self.local_search || self.query_local {
+            String::new()
+        } else {
+            self.query.trim().to_owned()
+        }
+    }
+
     pub fn stage_folders(&mut self) { self.folders.stage(); }
     /// The folders' fixture with the popover closed, for a scenario that opens it with a click.
     pub fn stage_folders_closed(&mut self) { self.folders.stage_closed(); }
@@ -294,6 +378,17 @@ impl State {
         &mut self.community
     }
 
+    /// Screenshots: the first event gallery's event, opened as if its heading was pressed, from where the list has that
+    /// heading, in view or not (only those in view are drawn).
+    pub fn open_community_event(&mut self, ctx: &egui::Context) {
+        let heading = self.community.event_gallery().and_then(|gallery| {
+            let places = self.places.as_ref()?;
+            let group = places.groups.iter().find(|g| self.shown.get(g.entries.start).is_some_and(|e| super::community::gallery_id(e) == Some(gallery)))?;
+            Some(group.heading(places.key.width).translate(self.list_base.to_vec2()))
+        });
+        self.community.open_event(ctx, heading);
+    }
+
     /// The entries the page shows (screenshots open their windows).
     pub fn shown(&self) -> &[Entry] {
         &self.shown
@@ -311,6 +406,12 @@ impl State {
             e.taken = controller::unix("2026-10-28T21:30:00Z") - n as u64 * 300;
         }
         self.locals.extend(self.fixture_extra.iter().cloned());
+        self.shown_key = None;
+    }
+
+    /// Screenshots: the pictures of made-up other devices (stream P), their thumbnails in `thumbs`.
+    pub fn stage_devices(&mut self, tiles: Vec<crate::device_pictures::TileOut>, view: crate::devices::PicturesView, thumbs: std::collections::HashSet<String>) {
+        self.devices.stage(tiles, view, thumbs);
         self.shown_key = None;
     }
 
@@ -390,8 +491,12 @@ impl State {
         if name == "gallery-mine" {
             self.filter = Filter::Mine;
         }
-        if name == "gallery-shared" {
+        if name == "gallery-shared" || name == "gallery-delivery-unlinked" {
             self.filter = Filter::Shared;
+        }
+        if name == "gallery-delivery-unlinked" {
+            // Nothing can be shared with an account no VRChat account is linked to.
+            self.feed.items.retain(|i| i.mine);
         }
         if name == "gallery-search" {
             self.query = "Midnight".into();
@@ -403,6 +508,7 @@ impl State {
             "gallery-friends",
             "gallery-friends-error",
             "gallery-friends-search",
+            "gallery-friends-there",
             "gallery-explicit",
             "gallery-error",
             "gallery-picture",
@@ -418,10 +524,25 @@ impl State {
             "gallery-update-failed",
             "gallery-reconstructed",
             "gallery-again-shared",
+            "gallery-delivery",
         ]
         .contains(&name)
         {
-            let item = self.feed.items[usize::from(matches!(name, "gallery-grantee" | "gallery-picture" | "gallery-request"))].clone();
+            let mut item = self.feed.items[usize::from(matches!(name, "gallery-grantee" | "gallery-picture" | "gallery-request"))].clone();
+            if name == "gallery-delivery" {
+                // One friend at each step of a share (invented names).
+                let grant = |id: u64, name: &str, delivered: bool, seen: bool| orbiters_core::shares::Grant {
+                    id,
+                    vrchat_user_id: format!("usr_00000000-0000-4000-8000-00000000000{id}"),
+                    display_name: Some(name.into()),
+                    granted_by: 7,
+                    created_at: "2026-11-28T21:05:00Z".into(),
+                    delivered_at: Some(delivered.then(|| "2026-11-28T21:05:40Z".into())),
+                    seen_at: Some(seen.then(|| "2026-11-28T21:09:00Z".into())),
+                    ..Default::default()
+                };
+                item.grants = vec![grant(1, "Robin", true, true), grant(2, "Kim", true, false), grant(3, "Sam", false, false), grant(4, "Lee", false, false)]; // i18n: not shown (invented names of a screenshot fixture)
+            }
             let mut entry = controller::remote_entry(item);
             if let Some(p) = self.locals.iter().find(|e| e.picture.is_some()).and_then(|e| e.picture.clone()) {
                 entry.picture = Some(p);
@@ -429,7 +550,7 @@ impl State {
             let mut d = Dialog::new(ctx, entry, false);
             d.fixture(match name {
                 "gallery-request" => "friends",
-                "gallery-copy-link-offer" => "owner",
+                "gallery-copy-link-offer" | "gallery-delivery" => "owner",
                 _ => name.trim_start_matches("gallery-"),
             });
             self.dialog = Some(d);
@@ -454,6 +575,12 @@ impl State {
     /// A capture the capture element asked to open that is not among the cards: the page around opens its detail.
     pub fn take_review(&mut self) -> Option<std::path::PathBuf> {
         self.review_elsewhere.take()
+    }
+
+    /// What a card of N4N0's answers asked of the picture at `path`: done once this computer's list has it (the same window,
+    /// Share to … and Copy as its card's own), or said to be gone.
+    pub fn ask_picture(&mut self, path: &std::path::Path, ask: PictureAsk, now: f64) {
+        self.n4n0_asked = Some((path.to_string_lossy().into_owned(), ask, now));
     }
 
     /// Opens `entry`'s window on its friends to choose ("Share to …" beside VRChat's camera, REQUEST13).
@@ -505,6 +632,21 @@ impl State {
         self.select.stage_said(ctx, text);
     }
 
+    /// Screenshots: the open window's Copy just pressed, the bar saying so over it (the clipboard is not written).
+    pub fn stage_window_copied(&mut self, ctx: &egui::Context) {
+        let what = self.dialog.as_ref().map(|d| if d.entry.is_picture() { tr_n("a picture", "{count} pictures", 1) } else { tr_n("a 3D capture", "{count} 3D captures", 1) });
+        if let Some(what) = what {
+            self.select.stage_said_from_window(ctx, &tr!("Copied {what} to the clipboard", what = what));
+        }
+    }
+
+    /// Screenshots: the open window's picture menu, as a right press on its picture opens it.
+    pub fn stage_window_menu(&mut self, ctx: &egui::Context) {
+        if let Some(d) = self.dialog.as_ref() {
+            d.stage_picture_menu(ctx);
+        }
+    }
+
     /// Copy public link was just pressed in the open window (screenshots).
     pub fn stage_copied_link(&mut self, ctx: &egui::Context) {
         if let Some(d) = self.dialog.as_mut() {
@@ -539,6 +681,10 @@ impl State {
         self.hash_job = Job::default();
         self.feed = Feed::default();
         self.asked = None;
+        self.inbox_latest = None;
+        self.refreshing = None;
+        self.refresh_retry_at = 0.0;
+        self.fresh = None;
         self.shown_key = None;
         for entry in &mut self.locals {
             entry.remote = None;
@@ -553,6 +699,7 @@ impl State {
         self.assets.forget_account();
         self.select.forget_account();
         self.instance = None;
+        self.devices.clear();
     }
 
     fn observe_context(&mut self, key: (u64, u64, std::path::PathBuf, bool, String, u64)) {
@@ -563,20 +710,39 @@ impl State {
         self.key = Some(key);
     }
 
-    fn fetch(&mut self, ctx: &egui::Context, server: Server, more: bool) {
+    /// The feed's next page (`more`) or its first, with the item `announced` as shared with the member read on its own (the
+    /// first page may not hold it: Orbiters lists by when a picture was taken, not by when it was shared).
+    fn fetch(&mut self, ctx: &egui::Context, server: Server, more: bool, announced: Option<(orbiters_core::shares::Kind, u64)>) {
+        if more {
+            self.refreshing = None;
+            self.fresh = None;
+        }
+        let announced = announced.filter(|_| !more && self.filter != Filter::Mine);
         let q = Query {
             filter: self.filter.value().into(),
-            q: self.query.trim().into(),
+            q: self.sent_query(),
             cursor: if more { self.feed.next.clone() } else { None },
             limit: 24,
             ..Default::default()
         };
         self.error = None;
+        #[cfg(test)]
+        FEED_ASKED.with(|a| a.borrow_mut().push(q.clone()));
         let owner = self.account.owner().cloned().unwrap_or_default();
         let member = crate::member::reading(server);
         self.feed_job = super::job_for(ctx, &owner, move || {
             let (api, token) = member.ok_or_else(|| anyhow::anyhow!("{}", tr("Sign in to Orbiters in Settings first.")))?.api();
-            api.captures(&token, &q)
+            let page = api.captures(&token, &q)?;
+            let item = match announced {
+                None => Announced::None,
+                Some((kind, id)) => match api.capture_item(&token, kind, id) {
+                    Ok(item) if !item.mine => Announced::Found(item),
+                    Ok(_) => Announced::Gone,
+                    Err(e) if gone(&e) => Announced::Gone,
+                    Err(_) => Announced::Failed,
+                },
+            };
+            Ok((page, item))
         });
     }
 }
@@ -669,6 +835,55 @@ fn follow_locals(state: &mut State, ui: &Ui, cx: &Cx, server: Server) {
     }
 }
 
+/// What the page shows on its first frame, read before it (`App::prepare`).
+pub fn prepare(ui: &Ui, cx: &Cx, state: &mut State) {
+    let server = if cx.snap.settings.development { Server::Development } else { Server::Production };
+    follow_locals(state, ui, cx, server);
+    follow_lists(state, ui.ctx(), cx, server);
+}
+
+/// Keeps what Orbiters lists as the page shows it: the communities' galleries and the member's assets, and the feed,
+/// asked again when what is asked for changed.
+fn follow_lists(state: &mut State, ctx: &egui::Context, cx: &Cx, server: Server) {
+    // Screenshots read Orbiters' galleries and assets only from their fixtures (staged on their own).
+    if state.community.poll(ctx, cx, state.filter.communities() && !state.fixture) {
+        state.shown_key = None;
+    }
+    if state.assets.poll(ctx, cx, state.filter.assets() && !state.fixture) {
+        state.shown_key = None;
+    }
+    // The other devices' pictures can show, may show (the switch is on, their view not there yet), or showed in this session:
+    // what is typed stays on this computer (review B01: fail closed, and sticky).
+    if cx.snap.devices.pictures.is_some() {
+        state.devices_seen = true;
+    }
+    state.local_search = state.devices_seen || cx.snap.devices.pictures.is_some() || cx.snap.settings.experimental.device_pictures;
+    if state.fixture || !state.filter.own() || anim::time(ctx) - state.query_changed <= 0.3 {
+        return;
+    }
+    let query = state.sent_query();
+    let (latest, announced) = (cx.snap.shared_inbox.latest, cx.snap.shared_inbox.latest_item);
+    if state.asked.as_ref().is_none_or(|(filter, asked)| *filter != state.filter || *asked != query) {
+        state.asked = Some((state.filter, query.clone()));
+        state.feed = Feed::default();
+        state.shown_key = None;
+        state.refreshing = None;
+        state.inbox_latest = None;
+        state.fresh = Some(latest);
+        state.fetch(ctx, server, false, announced);
+    } else if state.filter != Filter::Mine
+        && state.inbox_latest != Some(latest)
+        && !state.feed_job.running()
+        && anim::time(ctx) >= state.refresh_retry_at
+    {
+        // Something was shared with the member, or taken back, since (controller/shared_inbox.rs): the first page and the
+        // announced item are read again and join what shows ([`Feed::refresh`]); nothing is put away meanwhile, and where
+        // the list is scrolled stays (its anchor). The grant counts as shown once that read landed.
+        state.refreshing = Some(latest);
+        state.fetch(ctx, server, false, announced);
+    }
+}
+
 /// Whether the list is out of date: the watch saw (`looked`: when its look began, and the revision it saw) another
 /// revision than the one the list was made from (`listed`: when that was taken, and what it was), in a look begun after
 /// that one was taken. A look begun before says nothing: the list is the newer of the two, and the next look tells.
@@ -688,14 +903,97 @@ fn row_stacks(head_w: f32, filters_w: f32, requests_w: f32) -> bool {
 }
 
 /// The filters over the gallery.
-fn filter_options() -> [SegOption<'static, Filter>; 5] {
+/// `unseen`: what was shared with the member and not opened yet, counted on Shared with me.
+fn filter_options(unseen: Option<&str>) -> [SegOption<'_, Filter>; 5] {
+    let shared = SegOption::new(Filter::Shared, tr("Shared with me"));
+    let shared = match unseen {
+        Some(count) => shared.badge(count).hint(tr("Shared with you and not opened yet")),
+        None => shared,
+    };
     [
         SegOption::new(Filter::All, tr("All")),
         SegOption::new(Filter::Mine, tr("Mine")),
-        SegOption::new(Filter::Shared, tr("Shared with me")),
+        shared,
         SegOption::new(Filter::Communities, tr("Communities")).hint(tr("Pictures of your communities' galleries and their events")),
         SegOption::new(Filter::Assets, tr("My assets")).hint(tr("Pictures of the avatars and other assets you made or own on Orbiters")),
     ]
+}
+
+/// The item announced as shared with the member, as its own read went (the first page may not hold it: Orbiters lists by
+/// when a picture was taken, not by when it was shared).
+#[derive(Debug)]
+pub(super) enum Announced {
+    /// None announced.
+    None,
+    Found(orbiters_core::shares::Item),
+    /// Taken back, or not this member's to see, for good (403, 404, 410): nothing to wait for.
+    Gone,
+    /// Not read this time (a timeout, a server error): the grant stays to be shown, and is read again.
+    Failed,
+}
+
+/// Whether `e` is Orbiters saying the item is not there for this member, for good.
+fn gone(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<orbiters_core::account::ApiError>().is_some_and(|a| matches!(a.status, 403 | 404 | 410))
+}
+
+/// A page of the feed landed (`now`: `anim::time`): the first page read again joins what shows, a first page asked afresh
+/// is the list, any other page is appended. The newest grant they were read for counts as shown only once its announced
+/// item is in the list (or gone for good); else, and when the read failed, it is read again after [`REFRESH_RETRY`].
+fn land_feed(state: &mut State, r: Result<(Feed, Announced), anyhow::Error>, now: f64) {
+    match r {
+        Ok((page, announced)) => {
+            let failed = matches!(announced, Announced::Failed);
+            let item = match announced {
+                Announced::Found(item) => Some(item),
+                _ => None,
+            };
+            let read_for = match state.refreshing.take() {
+                Some(latest) => {
+                    state.feed.refresh(page, item);
+                    Some(latest)
+                }
+                None => {
+                    state.feed.append(page);
+                    if let Some(item) = item {
+                        state.feed.include(item);
+                    }
+                    state.fresh.take()
+                }
+            };
+            if let Some(latest) = read_for {
+                if failed {
+                    state.refresh_retry_at = now + REFRESH_RETRY;
+                } else {
+                    state.inbox_latest = Some(latest);
+                }
+            }
+            state.shown_key = None;
+        }
+        // A page read again in the background that fails changes nothing that shows; it is tried again in a while.
+        Err(e) if state.refreshing.take().is_some() => {
+            state.refresh_retry_at = now + REFRESH_RETRY;
+            log_warn!("the shared items could not be read again: {e:#}", e = e); // i18n: not shown (a log's line)
+        }
+        Err(e) => {
+            // (Shown, with Try again; the background read again waits its pause meanwhile.)
+            state.fresh = None;
+            state.refresh_retry_at = now + REFRESH_RETRY;
+            state.error = Some(e.to_string());
+        }
+    }
+}
+
+/// How long a failed read again of the feed waits before the next (seconds).
+const REFRESH_RETRY: f64 = 30.0;
+
+/// What Shared with me counts: nothing at 0.
+fn unseen_badge(unseen: u32) -> Option<String> {
+    match unseen {
+        0 => None,
+        1..=99 => Some(unseen.to_string()),
+        _ => Some("99+".into()),
+    }
 }
 
 /// The Requests button beside the search.
@@ -706,6 +1004,41 @@ fn requests_button() -> Button<'static> {
 /// `true` opens the existing capture-management surface (reconstruction, storage, import).
 /// The gallery, the capture element at the top of its list (`capture`, `projects`: REQUEST21 5). Whether Manage captures
 /// was pressed.
+/// What a card of N4N0's answers asks of a picture ([`State::ask_picture`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PictureAsk {
+    Open,
+    Share,
+    Copy,
+}
+
+/// How long an asked picture waits for this computer's list (it is read as the page opens).
+const ASKED_FOR: f64 = 8.0;
+
+/// The picture a card of N4N0's answers asked for, once the list has it: its window, its Share to …, or Copy, as from its
+/// own card; gone from the library, the bar says so.
+fn asked_picture(state: &mut State, ctx: &egui::Context, now: f64) {
+    let Some((key, ask, since)) = state.n4n0_asked.clone() else { return };
+    match state.locals.iter().find(|e| e.key == key).cloned() {
+        Some(entry) => {
+            state.n4n0_asked = None;
+            match ask {
+                PictureAsk::Open => {
+                    state.dialog = Some(Dialog::new(ctx, entry, false));
+                    state.from_card = false;
+                }
+                PictureAsk::Share => state.open_share_to(ctx, entry),
+                PictureAsk::Copy => state.select.copy_from_window(ctx, &entry, &state.shown),
+            }
+        }
+        None if now - since > ASKED_FOR => {
+            state.n4n0_asked = None;
+            state.select.say(ctx, tr("This picture is no longer in Photos & captures."));
+        }
+        None => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
+    }
+}
+
 pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::capture::State, projects: &mut super::projects::State) -> bool {
     let ctx = ui.ctx().clone();
     state.requests.poll(&ctx, cx);
@@ -725,14 +1058,13 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
     if state.pictures.is_none() {
         state.pictures = Some(crate::worlds::Pictures::new(&ctx));
     }
+    follow_lists(state, &ctx, cx, server);
+    if state.devices.poll(&ctx, cx) {
+        state.shown_key = None;
+    }
+    asked_picture(state, &ctx, now);
     if let Some(r) = state.feed_job.take().and_then(|r| r.take_for(state.account.owner())) {
-        match r {
-            Ok(page) => {
-                state.feed.append(page);
-                state.shown_key = None;
-            }
-            Err(e) => state.error = Some(e.to_string()),
-        }
+        land_feed(state, r, anim::time(&ctx));
     }
 
     if let Some(hashes) = state.hash_job.take() {
@@ -745,30 +1077,6 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
         }
         state.shown_key = None;
     }
-    if !state.fixture && !state.hash_job.running() {
-        let worlds: std::collections::HashSet<_> =
-            state.feed.items.iter().filter(|i| i.mine && i.picture.is_some() && i.source_key.is_some()).map(|i| i.world.id.as_str()).collect();
-        let paths: Vec<_> = state
-            .locals
-            .iter()
-            .filter(|e| e.source_key.is_none() && worlds.contains(e.world_id.as_str()))
-            .filter_map(|e| match &e.local {
-                Some(controller::Local::Picture(p)) if !state.hash_asked.contains(p) => Some(p.clone()),
-                _ => None,
-            })
-            .collect();
-        if !paths.is_empty() {
-            state.hash_asked.extend(paths.iter().cloned());
-            state.hash_job = Job::spawn(&ctx, move || crate::worlds::hashes(paths));
-        }
-    }
-    // Screenshots read Orbiters' galleries and assets only from their fixtures (staged on their own).
-    if state.community.poll(&ctx, cx, state.filter.communities() && !state.fixture) {
-        state.shown_key = None;
-    }
-    if state.assets.poll(&ctx, cx, state.filter.assets() && !state.fixture) {
-        state.shown_key = None;
-    }
     if let Some(r) = state.download_job.take() {
         match r {
             Ok(path) => {
@@ -779,22 +1087,16 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
             Err(e) => state.select.say(&ctx, &tr!("The picture could not be saved: {e}", e = e)),
         }
     }
-    let requested = (state.filter, state.query.trim().to_string());
-    if !state.fixture && state.filter.own() && state.asked.as_ref() != Some(&requested) && now - state.query_changed > 0.3 {
-        state.feed = Feed::default();
-        state.shown_key = None;
-        state.asked = Some(requested);
-        state.fetch(&ctx, server, false);
-    }
-    if state.asked.as_ref().is_some_and(|(_, q)| q != state.query.trim()) {
-        ctx.request_repaint_after(std::time::Duration::from_millis(320));
+    if state.filter.own() && state.asked.as_ref().is_some_and(|(_, q)| *q != state.sent_query()) {
+        super::frame_in(&ctx, 0.3 - (now - state.query_changed));
     }
     let head = Rect::from_min_size(pos2(page.left() + super::PAD_X, page.top() + cx.top + 8.0), vec2(page.width() - super::PAD_X * 2.0, 72.0));
     let narrow = head.width() < 690.0;
     // The filters on one line, the layout, Requests and the search on the right; narrower, the layout and the search
     // go under them.
     // (Also when the row does not fit in this language: the filters ran under the layout picker in Portuguese.)
-    let stacked = row_stacks(head.width(), widgets::segmented_width(ui, &filter_options(), false), requests_button().desired_width(ui));
+    let unseen = unseen_badge(cx.snap.shared_inbox.unseen);
+    let stacked = row_stacks(head.width(), widgets::segmented_width(ui, &filter_options(unseen.as_deref()), false), requests_button().desired_width(ui));
     // Communities: the galleries as chips under the filters.
     let chips_h = if state.filter == Filter::Communities { 46.0 } else { 0.0 };
     let controls = Rect::from_min_size(pos2(head.left(), head.bottom() + 14.0), vec2(head.width(), if stacked { 88.0 } else { 40.0 } + chips_h));
@@ -806,6 +1108,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
     } else {
         state.shown_key = Some(shown_key);
         state.select.list_changed();
+        state.entries_rev += 1;
+        state.shared_count = state.feed.items.iter().filter(|i| !i.mine).count();
+        hash_what_may_match(&ctx, state);
         let mut entries: Vec<Entry> = state
             .locals
             .iter()
@@ -842,6 +1147,10 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
         }
         let find = orbiters_core::search::Query::new(&q);
         entries.retain(|e| find.matches(&e.world_name));
+        // The member's other devices' pictures: theirs as much as this computer's (All and Mine).
+        if state.filter.own() && state.filter != Filter::Shared && !state.fixture_server_only {
+            entries.extend(state.devices.entries(&find));
+        }
         if state.filter.communities() {
             entries.extend(state.community.entries(&find));
         }
@@ -885,28 +1194,31 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
     let capture_h = capture.height(now);
     let capture_moved = if state.scroll_offset > 1.0 && state.scroll_offset >= state.capture_h { capture_h - state.capture_h } else { 0.0 };
     state.capture_h = capture_h;
-    let mut positions = HashMap::new();
+    let spacing = ui.spacing().item_spacing.y;
     if state.layout_width > 0.0 {
-        let mut y = top - page.top();
-        let spacing = ui.spacing().item_spacing.y;
-        for indices in groups(&entries, |e| state.community.whole(e) || assets::owns(&e.key)) {
-            y += state.community.header_height(&entries[indices[0]]).unwrap_or(52.0) + spacing + 12.0;
-            let aspects: Vec<_> = if tiles { indices.iter().map(|i| aspect(&ctx, &state.aspects, &entries[*i])).collect() } else { vec![0.0; indices.len()] };
-            let (cells, height) = arrangement::arrange(layout, &aspects, state.layout_width, CARD_MIN, CARD_BODY);
-            for (cell, i) in cells.iter().zip(&indices) { positions.insert(entries[*i].key.clone(), y + cell.top()); }
-            y += height + spacing + 32.0;
+        let key = state.places_key(layout, state.layout_width, spacing);
+        if state.places.as_ref().is_none_or(|p| p.key != key) {
+            state.places = Some(state.make_places(key, &entries));
         }
     }
+    // Where the picture held in view went, in the places made since it was last seen.
+    let anchor_moved = match (&state.scroll_anchor, &state.places) {
+        (Some((key, was, made)), Some(p)) if p.made != *made => entries.iter().position(|e| e.key == *key).map(|i| p.cells[i].top() - was),
+        _ => None,
+    };
     let mut scroll = egui::ScrollArea::vertical().id_salt("photos-captures");
     // A new search starts at the top of its results (not held at the picture that was in view).
     if super::new_search(&mut state.searched, &q) {
         scroll = scroll.vertical_scroll_offset(0.0);
-    } else if let Some(offset) = anchored_scroll_offset(state.scroll_offset, state.scroll_anchor.as_ref().map(|(key, _)| key.as_str()), &state.layout_positions, &positions) {
+    } else if let Some(offset) = anchored_scroll_offset(state.scroll_offset, anchor_moved) {
         scroll = scroll.vertical_scroll_offset(offset + capture_moved);
     } else if capture_moved.abs() > 0.1 {
         scroll = scroll.vertical_scroll_offset(state.scroll_offset + capture_moved);
     }
     let mut capture_out = None;
+    // (Out of the state while the cards change it; made for the width drawn where it is another than the last frame's.)
+    let places = state.places.take();
+    let mut drawn = None;
     let output = scroll
         .auto_shrink([false, false])
         .scroll_bar_rect(Rect::from_min_max(pos2(page.left(), top), page.max))
@@ -925,6 +1237,12 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
                 }
                 let width = ui.available_width();
                 state.layout_width = width;
+                // What friends share goes to a VRChat account, and reaches only the Orbiters account linked to it.
+                if state.filter == Filter::Shared {
+                    if let Some(text) = link_said(cx) {
+                        not_linked(ui, cx, width, &text);
+                    }
+                }
                 if entries.is_empty() {
                     if loading {
                         let (cells, h) = shimmer_cells(layout, width, 2);
@@ -938,44 +1256,60 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
                         empty_state(ui, cx, state.filter, !q.is_empty(), (page.bottom() - top) * 0.6);
                     }
                 }
-                let mut index = 0usize;
-                for indices in groups(&entries, |e| state.community.whole(e) || assets::owns(&e.key)) {
-                    let first = &entries[indices[0]];
-                    let last = &entries[*indices.last().unwrap()];
-                    let head_h = state.community.header_height(first).unwrap_or(52.0);
-                    let (r, _) = ui.allocate_exact_size(vec2(width, head_h), Sense::hover());
-                    let (r, a) = super::entering(ui, cx, 1 + index.min(8), r);
-                    let mut hu = ui.new_child(UiBuilder::new().max_rect(r).id_salt(("group-head", &first.key)));
-                    hu.multiply_opacity(a);
-                    if super::community::owns(&first.key) {
-                        let pictures = state.pictures.as_mut().expect("pictures");
-                        state.community.group_header(&mut hu, cx, pictures, first, last, indices.len(), !modal);
-                    } else if assets::owns(&first.key) {
-                        state.assets.group_header(&mut hu, cx, first, indices.len());
-                    } else {
-                        let (button, pressed) = group_header(&mut hu, first, last, indices.len());
-                        state.instance_buttons.insert(first.key.clone(), button);
-                        if pressed && !modal {
-                            instance_clicked = Some((first.clone(), button));
+                let key = state.places_key(layout, width, spacing);
+                if places.as_ref().is_none_or(|p| p.key.width != width) {
+                    drawn = Some(state.make_places(key, &entries));
+                }
+                let at = drawn.as_ref().or(places.as_ref()).expect("just made");
+                let base = ui.cursor().min.round_ui();
+                state.list_base = base;
+                // What is in view, and a little around it (a card's shadow, a heading on its way in).
+                let (from, to) = (ui.clip_rect().top() - base.y - 24.0, ui.clip_rect().bottom() - base.y + 24.0);
+                // The first headings come in one after the other, whether they are in view or not; those after together.
+                for g in &at.groups {
+                    let _ = super::entering(ui, cx, 1 + g.entries.start.min(8), g.heading(width));
+                    if g.entries.start >= 8 {
+                        break;
+                    }
+                }
+                for group in at.groups_within(from, to) {
+                    let (start, count) = (group.entries.start, group.entries.len());
+                    let first = &entries[start];
+                    let last = &entries[group.entries.end - 1];
+                    let r = group.heading(width).translate(base.to_vec2());
+                    if ui.is_rect_visible(r.expand(24.0)) {
+                        let (r, a) = super::entering(ui, cx, 1 + start.min(8), r);
+                        let mut hu = ui.new_child(UiBuilder::new().max_rect(r).id_salt(("group-head", &first.key)));
+                        hu.multiply_opacity(a);
+                        if super::community::owns(&first.key) {
+                            let pictures = state.pictures.as_mut().expect("pictures");
+                            state.community.group_header(&mut hu, cx, pictures, first, last, count, !modal);
+                        } else if assets::owns(&first.key) {
+                            state.assets.group_header(&mut hu, cx, first, count);
+                        } else {
+                            let (button, pressed) = group_header(&mut hu, first, last, count);
+                            match state.instance_buttons.get_mut(&first.key) {
+                                Some(b) => *b = button,
+                                None => drop(state.instance_buttons.insert(first.key.clone(), button)),
+                            }
+                            if pressed && !modal {
+                                instance_clicked = Some((first.clone(), button));
+                            }
                         }
                     }
-                    ui.add_space(12.0);
-                    // Each picture as its shape says (the grid's cards are all one).
-                    let aspects: Vec<f32> =
-                        if tiles { indices.iter().map(|i| aspect(&ctx, &state.aspects, &entries[*i])).collect() } else { vec![0.0; indices.len()] };
-                    let (cells, height) = arrangement::arrange(layout, &aspects, width, CARD_MIN, CARD_BODY);
-                    let (area, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-                    for (n, i) in indices.iter().enumerate() {
-                        let e = &entries[*i];
-                        let r = cells[n].translate(area.min.to_vec2());
-                        index += 1;
+                    for i in at.cells_within(group, from, to) {
+                        let e = &entries[i];
+                        let r = at.cells[i].translate(base.to_vec2());
+                        let index = i + 1;
                         if !ui.is_rect_visible(r) {
                             continue;
                         }
                         if super::community::owns(&e.key) {
                             let pictures = state.pictures.as_mut().expect("pictures");
                             if e.size.is_none() {
-                                learn_aspect(&ctx, &mut state.aspects, e, pictures);
+                                if let Some(t) = e.picture.as_ref().and_then(|p| pictures.get(&ctx, p)) {
+                                    state.aspects.learn(&ctx, e, &t);
+                                }
                             }
                             let marks = state.select.marks(&e.key);
                             if let Some((thumb, resp)) = state.community.card(ui, cx, pictures, index, e, r, !modal, tiles, marks) {
@@ -983,7 +1317,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
                                     if let super::gallery_select::CardAct::Open = state.select.card(&resp, e, super::gallery_select::check_rect(thumb), &entries) {
                                         community_clicked = Some((e.key.clone(), thumb));
                                     }
-                                    if let Some(m) = card_menu(ui, &resp, e, &state.select, cx) {
+                                    if let Some(m) = card_menu(ui, &resp, e, &state.select, cx, &state.devices) {
                                         menu_picked = Some((e.key.clone(), thumb, m));
                                     }
                                 }
@@ -994,7 +1328,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
                         }
                         let tex = e.picture.as_ref().and_then(|p| state.pictures.as_mut()?.get(&ctx, p));
                         if let (None, Some(t)) = (e.size, tex.as_ref()) {
-                            state.aspects.insert(e.key.clone(), t.size_vec2().x / t.size_vec2().y.max(1.0));
+                            state.aspects.learn(&ctx, e, t);
                         }
                         let from_tex = e.remote.as_ref().and_then(|i| i.from.as_ref()).and_then(|from| {
                             if state.fixture {
@@ -1005,6 +1339,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
                         });
                         let shown = if open_key.as_ref() == Some(&e.key) { 0.0 } else { state.community.card_shown(&e.key) };
                         let about = if assets::owns(&e.key) { state.assets.labels(e) } else { None };
+                        let elsewhere = if devices::owns(&e.key) { state.devices.caption(cx, &e.key) } else { None };
+                        state.devices.drawn(&e.key);
                         let running = cx.snap.capture_shares.iter().filter(|j| j.key == e.key && j.outcome.is_none());
                         let (sharing, updating) = running.fold((false, false), |(s, u), j| (s || !j.update, u || j.update));
                         let look = CardLook {
@@ -1020,6 +1356,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
                             carried: state.select.carried(&e.key),
                             tile: tiles,
                             about: about.clone(),
+                            elsewhere: elsewhere.clone(),
                         };
                         let (thumb, resp) = card(ui, cx, index, e, r, &look);
                         if let Some(resp) = resp.filter(|_| !modal) {
@@ -1030,7 +1367,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
                                     clicked = Some((e.clone(), thumb));
                                 }
                             }
-                            if let Some(m) = card_menu(ui, &resp, e, &state.select, cx) {
+                            if let Some(m) = card_menu(ui, &resp, e, &state.select, cx, &state.devices) {
                                 menu_picked = Some((e.key.clone(), thumb, m));
                             }
                         }
@@ -1041,7 +1378,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
                         let picture = if tiles { r } else { Rect::from_min_size(r.min, vec2(r.width(), r.width() * 9.0 / 16.0)) };
                         state.cards.insert(e.key.clone(), picture);
                         if window_key.as_ref() == Some(&e.key) {
-                            let (e, tex, from_tex, about) = (e.clone(), tex.clone(), from_tex.clone(), about.clone());
+                            let (e, tex, from_tex, about, elsewhere) = (e.clone(), tex.clone(), from_tex.clone(), about.clone(), elsewhere.clone());
                             window_card = Some(sharing::Source {
                                 home: r,
                                 picture,
@@ -1059,13 +1396,16 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
                                         carried: false,
                                         tile: tiles,
                                         about: about.clone(),
+                                        elsewhere: elsewhere.clone(),
                                     };
                                     let _ = card(ui, cx, 0, &e, r, &look);
                                 }),
                             });
                         }
                     }
-                    ui.add_space(32.0);
+                }
+                if !at.groups.is_empty() {
+                    ui.add_space(at.height);
                 }
                 let more_feed = state.filter.own() && state.feed.next.is_some() && state.error.is_none();
                 let more_community = state.filter.communities() && state.community.has_more() && state.community.error().is_none();
@@ -1077,7 +1417,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
                     let (r, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
                     if r.top() < ui.clip_rect().bottom() + ui.clip_rect().height() {
                         if more_feed && !state.feed_job.running() {
-                            state.fetch(&ctx, server, true);
+                            state.fetch(&ctx, server, true, None);
                         }
                         if more_community && !state.community.loading() {
                             state.community.more(&ctx, cx);
@@ -1125,7 +1465,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
                     let bw = b.desired_width(ui);
                     let (r, _) = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover());
                     if sharing::pressed(b.show_at(ui, Rect::from_min_size(r.min, vec2(bw, 32.0)))) {
-                        state.fetch(&ctx, server, false);
+                        state.fetch(&ctx, server, false, cx.snap.shared_inbox.latest_item);
                     }
                 }
                 // The selection's bar floats over the bottom: the last row can scroll above it.
@@ -1136,7 +1476,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
         });
     state.scroll_offset = output.state.clamped_offset().y;
     // (The groups' places are counted from under the capture element.)
-    let visible_top = state.scroll_offset + top - page.top() - capture_h;
+    let visible_top = state.scroll_offset - capture_h;
     if let Some(super::capture::Out::Review(dir)) = capture_out {
         let key = dir.to_string_lossy().to_string();
         match entries.iter().position(|e| e.key == key) {
@@ -1146,9 +1486,13 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
     }
     // The topmost item in view; of a row's items, all at the same height, always the same one (by its key): the map
     // gives them in an order of its own at each frame, and the anchor went from one to another without a scroll.
-    state.scroll_anchor = positions.iter().filter(|(_, y)| **y >= visible_top)
-        .min_by(|a, b| a.1.total_cmp(b.1).then_with(|| a.0.cmp(b.0))).map(|(key, y)| (key.clone(), *y));
-    state.layout_positions = positions;
+    // (In the places this frame's offset was for: drawn at another width, the next frame's offset keeps it in view there.)
+    let anchor = places.as_ref().and_then(|p| p.topmost(visible_top, |i| entries[i].key.as_str()).map(|(i, y)| (i, y, p.made)));
+    match (&mut state.scroll_anchor, anchor) {
+        (Some((key, y, made)), Some((i, top, of))) if *key == entries[i].key => (*y, *made) = (top, of),
+        (slot, anchor) => *slot = anchor.map(|(i, y, made)| (entries[i].key.clone(), y, made)),
+    }
+    state.places = drawn.or(places);
     super::under_top(&gu, cx, "photos-captures", from, top);
     if let Some(background) = &background {
         // The keys (Escape, Ctrl+A, Ctrl+C) are not the grid's under a window opened from a card's menu (Export,
@@ -1169,7 +1513,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
         let mut hu = ui.new_child(UiBuilder::new().max_rect(head_r).id_salt("gallery-head"));
         hu.multiply_opacity(head_a);
         let mine = state.locals.len();
-        let shared = state.feed.items.iter().filter(|i| !i.mine).count();
+        let shared = state.shared_count;
         let communities = state.community.count();
         let assets = state.assets.count();
         let sub = if loading {
@@ -1198,7 +1542,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
     state.folders.show(ui, cx, Rect::from_min_size(pos2(b.left() - 10.0 - fw, b.top()), vec2(fw, 40.0)));
     let mut cu = ui.new_child(UiBuilder::new().max_rect(controls).id_salt("gallery-controls"));
     let before_filter = state.filter;
-    widgets::segmented(&mut cu, "gallery-filter", &mut state.filter, &filter_options(), false);
+    widgets::segmented(&mut cu, "gallery-filter", &mut state.filter, &filter_options(unseen.as_deref()), false);
     if state.filter == Filter::Communities {
         let chips = Rect::from_min_size(pos2(controls.left(), controls.bottom() - widgets::CHIP_H), vec2(controls.width(), widgets::CHIP_H));
         let before = state.community.chosen;
@@ -1257,7 +1601,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
     };
     widgets::search_field(&mut su, "gallery-search", &mut state.query, hint, search.width());
     if state.query != before {
-        state.query_changed = now;
+        state.typed(now);
     }
     if let Some((item, origin)) = state.requests.show(ui, cx, request_button) {
         let entry = controller::remote_entry(item);
@@ -1272,6 +1616,16 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
         let mut opened = Opened { clicked: &mut clicked, community: &mut community_clicked, asset: &mut asset_clicked, instance: &mut instance_clicked };
         act_menu(&ctx, cx, state, &entries, e, thumb, m, &mut opened);
     }
+    // The other devices' tiles in view: their thumbnails come, and they count as seen.
+    state.devices.flush(cx, now);
+    // A tile of another device pressed is fetched first (and opens once here, below); its window opens only then.
+    let clicked = clicked.filter(|(e, _)| !state.devices.clicked(cx, e));
+    let arrived = if state.dialog.is_none() && clicked.is_none() { state.devices.take_open(&entries) } else { None };
+    let share_to = arrived.as_ref().is_some_and(|a| a.1);
+    let clicked = clicked.or_else(|| arrived.map(|(e, _)| {
+        let thumb = state.cards.get(&e.key).copied().unwrap_or(Rect::from_center_size(page.center(), vec2(80.0, 80.0)));
+        (e, thumb)
+    }));
     if let Some((e, thumb)) = clicked {
         let mut e = e;
         if let Some(item) = e.remote.as_ref() {
@@ -1279,15 +1633,22 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
                 e.picture = controller::remote_picture(item, development, false);
             }
         }
-        state.dialog = Some(Dialog::new(&ctx, e, false).from(thumb, picture_radius(layout)));
+        state.dialog = Some(Dialog::new(&ctx, e, share_to).from(thumb, picture_radius(layout)));
         state.from_card = true;
     }
     if let Some(d) = state.dialog.as_mut() {
         // The items before and after it in the gallery: arrows and ←/→ go through them (not through the communities' and
         // the assets' pictures, which have a window of their own).
-        let own: Vec<&Entry> = entries.iter().filter(|e| !super::community::owns(&e.key) && !assets::owns(&e.key)).collect();
-        let at = own.iter().position(|e| e.key == d.layers.card_key(&d.entry));
-        d.neighbours = (at.is_some_and(|i| i > 0), at.is_some_and(|i| i + 1 < own.len()));
+        // Nor through another device's picture not here yet: it opens only once fetched, from its card (review S05).
+        let own = |e: &&Entry| !super::community::owns(&e.key) && !assets::owns(&e.key) && !(devices::owns(&e.key) && e.local.is_none());
+        let card = d.layers.card_key(&d.entry);
+        if entries.get(state.dialog_at).is_none_or(|e| e.key != card) {
+            state.dialog_at = entries.iter().position(|e| e.key == card && own(&e)).unwrap_or(usize::MAX);
+        }
+        let at = (state.dialog_at < entries.len()).then_some(state.dialog_at);
+        let before = at.and_then(|i| entries[..i].iter().rev().find(own));
+        let after = at.and_then(|i| entries[i + 1..].iter().find(own));
+        d.neighbours = (before.is_some(), after.is_some());
         let typing = ctx.memory(|m| m.focused().is_some());
         let key = ctx.input(|i| {
             if i.key_pressed(egui::Key::ArrowLeft) {
@@ -1299,9 +1660,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
             }
         });
         let step = d.step.take().or((key != 0 && !typing && d.can_navigate()).then_some(key));
-        if let (Some(step), Some(i)) = (step, at) {
-            if let Some(next) = usize::try_from(i as i64 + step).ok().and_then(|j| own.get(j)) {
-                d.navigate((*next).clone(), step as f32);
+        if let Some(step) = step {
+            if let Some(next) = if step < 0 { before } else { after } {
+                d.navigate(next.clone(), step as f32);
             }
         }
         // Its card where the grid drew it this frame (it follows a scroll, another item's card); off screen, it closes
@@ -1322,6 +1683,11 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
         if std::mem::take(&mut d.dragged) {
             let payload = super::gallery_select::window_payload(&entries, &d.entry, d.layers.card_key(&d.entry));
             state.select.carry(&ctx, &payload);
+        }
+        // Copy in the window (its button, its picture's menu): what a drag out of it hands out, and the picture itself.
+        if std::mem::take(&mut d.copy_asked) {
+            let payload = super::gallery_select::window_payload(&entries, &d.entry, d.layers.card_key(&d.entry));
+            state.select.copy_from_window(&ctx, &payload, &entries);
         }
         if d.changed {
             state.shown_key = None;
@@ -1396,10 +1762,17 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
         state.instance_job = Job::default();
         let location = e.instance.as_ref().map(|i| format!("{}:{i}", e.world_id));
         let taken = e.taken;
-        state.roster_job = Job::spawn(&ctx, move || location.map(|l| orbiters_core::vrchat_accounts::instance_people(&l, taken)).unwrap_or_default());
+        // Another device's picture: who was there as that device recorded it (its index), else as this one did.
+        let recorded = if devices::owns(&e.key) { e.people.clone() } else { Vec::new() };
+        state.roster_job = Job::spawn(&ctx, move || {
+            if !recorded.is_empty() {
+                return recorded;
+            }
+            location.map(|l| orbiters_core::vrchat_accounts::instance_people(&l, taken)).unwrap_or_default()
+        });
     }
     if state.stage_instance && state.instance.is_none() {
-        if let Some(first) = groups(&entries, |e| state.community.whole(e)).first().map(|g| entries[g[0]].clone()) {
+        if let Some(first) = entries.first().cloned() {
             if let Some(anchor) = state.instance_buttons.get(&first.key).copied() {
                 let mut entry = first;
                 entry.instance = Some("12345~friends(usr_11111111-1111-1111-1111-111111111111)~region(eu)".into());
@@ -1442,6 +1815,10 @@ enum Menu {
     World,
     Select,
     Export,
+    /// A picture of another device: keep the copy here ("Keep on this device"; fetched first when it is not here).
+    KeepHere,
+    /// Stop fetching it from the other device.
+    StopFetch,
 }
 
 /// A capture's reconstruction as a row of its card's menu: the press it takes, what the row says, its glyph, and why it
@@ -1461,9 +1838,46 @@ fn again_row(o: Offer, ready: bool) -> Option<(Menu, String, &'static str, Optio
 /// reconstructed, the shares, Copy public link once public, Export… once reconstructed, Reconstruct or Reconstruct again
 /// (or its run to stop, or why not), Copy its picture, Open its folder; what is on Orbiters only: Ask to share
 /// or the owner's shares, Copy, Download, Open on Orbiters; then the group's Instance… and World on VRChat, and Select
-/// (or Deselect). With the card in a selection of several, Copy copies the selection. The picked action, once.
-fn card_menu(ui: &Ui, resp: &egui::Response, e: &Entry, select: &super::gallery_select::Selection, cx: &Cx) -> Option<Menu> {
+/// (or Deselect). With the card in a selection of several, Copy copies the selection. The picked action, once. Made only
+/// as it opens and while it shows.
+fn card_menu(ui: &Ui, resp: &egui::Response, e: &Entry, select: &super::gallery_select::Selection, cx: &Cx, devices: &devices::State) -> Option<Menu> {
+    orbiters_ui::popup::context_menu(
+        ui,
+        resp,
+        "card-menu",
+        || menu_rows(ui, resp, e, select, cx, devices),
+        |(_, label, glyph, why)| {
+            let item = orbiters_ui::popup::Item::new(label).icon(glyph);
+            match *why {
+                Some(why) => item.detail(tr(why)).disabled(),
+                None => item,
+            }
+        },
+    )
+    .map(|row| row.0)
+}
+
+/// A row of a card's menu: what it does, says, its glyph, and why it takes no press (none where it takes one).
+type MenuRow = (Menu, String, &'static str, Option<&'static str>);
+
+/// The rows of a card's menu ([`card_menu`]).
+fn menu_rows(ui: &Ui, resp: &egui::Response, e: &Entry, select: &super::gallery_select::Selection, cx: &Cx, devices: &devices::State) -> Vec<MenuRow> {
     let mut acts: Vec<(Menu, String, &'static str)> = vec![(Menu::Open, tr("Open").into(), icons::ARROWS_OUT)];
+    // Another device's picture not here: open it (it comes first), keep it here, or stop it coming; nothing that needs its
+    // bytes here before they are (sharing is offered once it is here, with the same steps as any picture of this computer).
+    if devices::owns(&e.key) && e.local.is_none() {
+        acts = devices::menu_rows(devices, cx, &e.key);
+        if e.instance.is_some() {
+            acts.push((Menu::Instance, tr("Instance…").into(), icons::INFO));
+        }
+        if e.world_id.starts_with("wrld_") {
+            acts.push((Menu::World, tr("World on VRChat").into(), icons::GLOBE_HEMISPHERE_WEST));
+        }
+        return acts.into_iter().map(|(menu, label, glyph)| (menu, label, glyph, None)).collect();
+    }
+    if devices.kept(&e.key) == Some(false) {
+        acts.extend(devices::menu_rows(devices, cx, &e.key));
+    }
     // Why the row at this place takes no press.
     let mut off: Option<(usize, &'static str)> = None;
     let item = e.remote.as_ref();
@@ -1485,9 +1899,7 @@ fn card_menu(ui: &Ui, resp: &egui::Response, e: &Entry, select: &super::gallery_
     };
     match &e.local {
         Some(controller::Local::Picture(_)) => {
-            if super::editor::source_of(e).is_some() {
-                acts.push((Menu::Edit, tr("Edit").into(), icons::SLIDERS_HORIZONTAL));
-            }
+            acts.push((Menu::Edit, tr("Edit").into(), icons::SLIDERS_HORIZONTAL));
             mine_shares(&mut acts);
             acts.push((Menu::Copy, copy(mark("Copy")), icons::COPY));
             if !e.layers().is_empty() && !several {
@@ -1519,7 +1931,7 @@ fn card_menu(ui: &Ui, resp: &egui::Response, e: &Entry, select: &super::gallery_
             if e.ready {
                 acts.push((Menu::Export, tr("Export…").into(), icons::UPLOAD_SIMPLE));
                 reconstruct(&mut acts);
-                // Read at the right press and kept with the card: a menu is built every frame, for every card.
+                // Read at the right press and kept with the card: an open menu is made every frame.
                 if let Some(controller::Local::Session(dir)) = &e.local {
                     let row_id = resp.id.with("wearer-row");
                     let ctx = ui.ctx();
@@ -1548,7 +1960,7 @@ fn card_menu(ui: &Ui, resp: &egui::Response, e: &Entry, select: &super::gallery_
                 acts.push((Menu::CopyLink, tr("Copy public link").into(), icons::LINK_SIMPLE));
             }
             // A copy of a picture from Orbiters edited (its full picture fetched), saved among this computer's.
-            if !capture && super::editor::source_of(e).is_some() {
+            if !capture && super::editor::can_edit(e, cx.snap.settings.development) {
                 acts.push((Menu::Edit, tr("Edit").into(), icons::SLIDERS_HORIZONTAL));
             }
             if select.can_hand_out(e) {
@@ -1570,18 +1982,7 @@ fn card_menu(ui: &Ui, resp: &egui::Response, e: &Entry, select: &super::gallery_
     }
     let selected = select.has(&e.key);
     acts.push((Menu::Select, if selected { tr("Deselect") } else { tr("Select") }.into(), if selected { icons::X_CIRCLE } else { icons::CHECK_CIRCLE }));
-    let items: Vec<orbiters_ui::popup::Item<'_>> = acts
-        .iter()
-        .enumerate()
-        .map(|(i, (_, label, glyph))| {
-            let item = orbiters_ui::popup::Item::new(label).icon(glyph);
-            match off {
-                Some((at, why)) if at == i => item.detail(tr(why)).disabled(),
-                _ => item,
-            }
-        })
-        .collect();
-    orbiters_ui::popup::context_menu(ui, resp, "card-menu", &items).map(|i| acts[i].0)
+    acts.into_iter().enumerate().map(|(i, (menu, label, glyph))| (menu, label, glyph, off.filter(|(at, _)| *at == i).map(|(_, why)| why))).collect()
 }
 
 /// Where a card's menu opens what it opens (as a press on the card would, the instance popover from the card).
@@ -1600,9 +2001,15 @@ fn act_menu(ctx: &egui::Context, cx: &mut Cx, state: &mut State, entries: &[Entr
         Menu::Open if super::community::owns(&e.key) => *opened.community = Some((e.key.clone(), thumb)),
         Menu::Open if assets::owns(&e.key) => *opened.asset = Some((e.key.clone(), thumb)),
         Menu::Open => *opened.clicked = Some((e, thumb)),
+        Menu::KeepHere => state.devices.keep(cx, &e.key),
+        // Another device's picture not here: fetched first, then its window opens on sharing (S05).
+        Menu::ShareTo | Menu::SharePublicly if devices::owns(&e.key) && e.local.is_none() => {
+            state.devices.share(cx, &e);
+        }
+        Menu::StopFetch => state.devices.stop(cx, &e.key),
         // A picture from Orbiters: the editor at once (what was already fetched for a drag or a copy is not fetched again).
         Menu::Edit if e.local.is_none() => {
-            if let Some(source) = super::editor::source_of(&e) {
+            if let Some(source) = super::editor::source_of(&e, cx.snap.settings.development) {
                 if let Some(fetched) = state.select.fetched(&e.key) {
                     super::editor::files::seed(&source, &fetched);
                 }
@@ -1615,7 +2022,7 @@ fn act_menu(ctx: &egui::Context, cx: &mut Cx, state: &mut State, entries: &[Entr
             let radius = picture_radius(state.layout);
             let d = state.dialog.insert(Dialog::new(ctx, e, m == Menu::ShareTo).from(thumb, radius));
             match m {
-                Menu::Edit => d.edit(ctx),
+                Menu::Edit => d.edit(ctx, cx.snap.settings.development),
                 Menu::SharePublicly => d.public(ctx, server),
                 Menu::Update => d.update(ctx, server),
                 _ => {}
@@ -1728,27 +2135,76 @@ fn picture_radius(layout: GalleryLayout) -> f32 {
     }
 }
 
-/// Keep the anchor at its screen coordinate, while leaving normal scrolling and the top of the feed alone.
-fn anchored_scroll_offset(offset: f32, anchor: Option<&str>, before: &HashMap<String, f32>, after: &HashMap<String, f32>) -> Option<f32> {
-    if offset <= 1.0 { return None; }
-    let key = anchor?;
-    let delta = after.get(key)? - before.get(key)?;
+/// Keep the anchor, which `moved` this far in the list, at its screen coordinate, while leaving normal scrolling and the
+/// top of the feed alone.
+fn anchored_scroll_offset(offset: f32, moved: Option<f32>) -> Option<f32> {
+    let delta = moved.filter(|_| offset > 1.0)?;
     (delta.abs() > 0.1).then_some((offset + delta).max(0.0))
 }
 
-/// A picture's shape from metadata or its decoded thumbnail. Layout never uses an oscillating spring.
-fn aspect(_ctx: &egui::Context, known: &HashMap<String, f32>, e: &Entry) -> f32 {
-    if let Some([w, h]) = e.size.filter(|s| s[0] > 0 && s[1] > 0) {
-        return w as f32 / h as f32;
-    }
-    let target = known.get(&e.key).copied().unwrap_or(arrangement::STAND_IN);
-    target
+/// The shapes of the pictures the listing gave no size for, by entry key, and their revision.
+#[derive(Default)]
+struct Shapes {
+    known: HashMap<String, f32>,
+    rev: u64,
 }
 
-/// Keeps the shape of a picture the listing gave no size for, once its thumbnail is decoded.
-fn learn_aspect(ctx: &egui::Context, known: &mut HashMap<String, f32>, e: &Entry, pictures: &mut crate::worlds::Pictures) {
-    if let Some(t) = e.picture.as_ref().and_then(|p| pictures.get(ctx, p)) {
-        known.insert(e.key.clone(), t.size_vec2().x / t.size_vec2().y.max(1.0));
+impl Shapes {
+    /// A picture's shape from metadata or its decoded thumbnail. Layout never uses an oscillating spring.
+    fn of(&self, e: &Entry) -> f32 {
+        match e.size.filter(|s| s[0] > 0 && s[1] > 0) {
+            Some([w, h]) => w as f32 / h as f32,
+            None => self.known.get(&e.key).copied().unwrap_or(arrangement::STAND_IN),
+        }
+    }
+
+    /// Its thumbnail is decoded: the list takes its shape at the next frame.
+    fn learn(&mut self, ctx: &egui::Context, e: &Entry, t: &TextureHandle) {
+        let shape = t.size_vec2().x / t.size_vec2().y.max(1.0);
+        if self.known.get(&e.key) != Some(&shape) {
+            self.known.insert(e.key.clone(), shape);
+            self.rev += 1;
+            anim::wake(ctx);
+        }
+    }
+}
+
+impl State {
+    /// What the places of the list are made from ([`arrangement::Places`]).
+    fn places_key(&self, layout: GalleryLayout, width: f32, spacing: f32) -> arrangement::Key {
+        // (The communities' galleries decide the headings' heights: the list is made again when they change.)
+        let aspects = if arrangement::tiles(layout) { self.aspects.rev } else { 0 };
+        arrangement::Key { entries: self.entries_rev, aspects, layout, width, spacing }
+    }
+
+    fn make_places(&mut self, key: arrangement::Key, entries: &[Entry]) -> arrangement::Places {
+        self.places_made += 1;
+        let groups = groups(entries, |e| self.community.whole(e) || assets::owns(&e.key));
+        let head = |first: usize| self.community.header_height(&entries[first]).unwrap_or(52.0);
+        arrangement::Places::make(key, self.places_made, &groups, head, |i| self.aspects.of(&entries[i]), CARD_MIN, CARD_BODY)
+    }
+}
+
+/// This computer's pictures of the worlds the member has pictures of on Orbiters are hashed, each once, to find which
+/// they are. Looked at when the list is made: what decides it is what makes the list again.
+fn hash_what_may_match(ctx: &egui::Context, state: &mut State) {
+    if state.fixture || state.hash_job.running() {
+        return;
+    }
+    let worlds: std::collections::HashSet<_> =
+        state.feed.items.iter().filter(|i| i.mine && i.picture.is_some() && i.source_key.is_some()).map(|i| i.world.id.as_str()).collect();
+    let paths: Vec<_> = state
+        .locals
+        .iter()
+        .filter(|e| e.source_key.is_none() && worlds.contains(e.world_id.as_str()))
+        .filter_map(|e| match &e.local {
+            Some(controller::Local::Picture(p)) if !state.hash_asked.contains(p) => Some(p.clone()),
+            _ => None,
+        })
+        .collect();
+    if !paths.is_empty() {
+        state.hash_asked.extend(paths.iter().cloned());
+        state.hash_job = Job::spawn(ctx, move || crate::worlds::hashes(paths));
     }
 }
 
@@ -1790,17 +2246,7 @@ fn group_header(ui: &mut Ui, first: &Entry, last: &Entry, count: usize) -> (Rect
         &Txt::new(&first.world_name, 18.0).weight(weight::SEMIBOLD).tracking(-0.01),
         r.width() - bw - 24.0,
     );
-    let date = super::local_time(&controller::iso(first.taken));
-    let span = if first.taken == last.taken {
-        date
-    } else {
-        // Same day: "28 Oct 2026, 21:30 – 22:30".
-        let start = super::local_time(&controller::iso(last.taken));
-        match (start.rsplit_once(", "), date.rsplit_once(", ")) {
-            (Some((d1, t1)), Some((d2, t2))) if d1 == d2 => format!("{d1}, {t1} – {t2}"),
-            _ => format!("{start} – {date}"),
-        }
-    };
+    let span = super::local_span(last.taken, first.taken);
     let items = tr_n("{count} item", "{count} items", count as u64);
     let mut x = r.left();
     let y = r.top() + 36.0;
@@ -1841,6 +2287,8 @@ struct CardLook<'a> {
     tile: bool,
     /// An asset's picture: what it is ("Avatar picture") and what the asset is to the member ("Made by you").
     about: Option<(String, String)>,
+    /// A picture of another device of the member's: where it lives, or its transfer ([`devices::Caption`]).
+    elsewhere: Option<devices::Caption>,
 }
 
 /// One card, as Visited worlds' and Capture files': the picture with what it is and who sees it, then its kind,
@@ -1935,6 +2383,9 @@ fn card(ui: &mut Ui, cx: &Cx, i: usize, e: &Entry, rect: Rect, look: &CardLook<'
     } else if look.sharing {
         super::sessions::badge(&p, ui, pos2(x, thumb.top() + 12.0), tr("Sharing…"), theme::black(0.55), theme::accent(), false);
     }
+    if let Some(c) = look.elsewhere.as_ref() {
+        devices::paint(&p, ui, id, thumb, tile, x - thumb.left(), c);
+    }
     if let Some(item) = e.remote.as_ref().filter(|i| i.mine) {
         if item.public {
             super::sessions::badge(&p, ui, pos2(thumb.right() - 12.0, thumb.top() + 12.0), tr("Public"), theme::alpha(theme::OK, 0.22), theme::OK, true);
@@ -1977,10 +2428,9 @@ fn card(ui: &mut Ui, cx: &Cx, i: usize, e: &Entry, rect: Rect, look: &CardLook<'
     } else {
         tr("Capture")
     };
-    let time = super::local_time(&controller::iso(e.taken));
-    let time = time.rsplit_once(", ").map_or(time.clone(), |(_, t)| t.to_string());
+    let time = super::local_clock(e.taken);
     if tile {
-        tile_caption(&p, ui, thumb, title, &time, from.map(|f| (f.name.as_str(), look.from)), hover);
+        tile_caption(&p, ui, thumb, title, &time, from.map(|f| (f.shown_name(), look.from)), hover);
         return (thumb, resp.filter(|_| look.interactive));
     }
     let tt = Txt::new(&time, 12.0).color(theme::fg_3());
@@ -1990,16 +2440,21 @@ fn card(ui: &mut Ui, cx: &Cx, i: usize, e: &Entry, rect: Rect, look: &CardLook<'
     let line_y = thumb.bottom() + 46.0;
     if let Some(from) = from {
         let ar = Rect::from_center_size(pos2(bx + 9.0, line_y), vec2(18.0, 18.0));
-        widgets::avatar(&p, ar, look.from, &from.name);
+        widgets::avatar(&p, ar, look.from, from.shown_name());
         widgets::text_truncated(
             &p,
             pos2(ar.right() + 7.0, line_y),
             Align2::LEFT_CENTER,
-            &Txt::new(tr!("from {name}", name = from.name), 12.0).weight(weight::MEDIUM).color(theme::fg_2()),
+            &Txt::new(tr!("from {name}", name = from.shown_name()), 12.0).weight(weight::MEDIUM).color(theme::fg_2()),
             r.right() - ar.right() - 23.0,
         );
     } else {
         let (glyph, label, color) = match &e.remote {
+            // Another device's picture: where it lives, or its transfer.
+            _ if look.elsewhere.is_some() => {
+                let c = look.elsewhere.as_ref().expect("a caption");
+                (c.glyph, c.line.clone(), c.color)
+            }
             // Its splats edited since it was uploaded: what Orbiters shows is not what its 3D view shows.
             _ if e.edited_since_upload() && !look.updating => {
                 let shared = e.remote.as_ref().is_some_and(|i| i.public || !i.grants.is_empty());
@@ -2052,6 +2507,49 @@ fn tile_caption(p: &egui::Painter, ui: &Ui, thumb: Rect, title: &str, time: &str
     if room > 40.0 {
         widgets::text_truncated(&hp, pos2(left, y + dy), Align2::LEFT_CENTER, &Txt::new(title, 12.5).weight(weight::SEMIBOLD), room);
     }
+}
+
+/// No VRChat account is linked to this Orbiters account (controller/shared_inbox.rs): nothing shared with the person can
+/// reach them here, said with the way to change it.
+const NOT_LINKED: &str = mark(
+    "Friends share with your VRChat account, and what they share reaches only the Orbiters account it is linked to. No VRChat account is linked to this one yet: link it on Orbiters to see here what friends shared with you.",
+);
+
+/// What Shared with me says of the VRChat link, if anything: none linked, or linked to another VRChat account than the one
+/// signed in to VRChat in this app (shares to that one go elsewhere).
+fn link_said(cx: &Cx) -> Option<String> {
+    let login = &cx.snap.vrchat_login;
+    let here = login.user.as_ref().or(login.known.as_ref()).map(|u| (u.id.as_str(), u.display_name.as_str()));
+    link_text(&cx.snap.shared_inbox, here)
+}
+
+/// [`link_said`] of what Orbiters says (`inbox`) and the VRChat account signed in here, id and name.
+fn link_text(inbox: &controller_inbox::Status, here: Option<(&str, &str)>) -> Option<String> {
+    match inbox.linked? {
+        false => Some(tr(NOT_LINKED).to_string()),
+        true => {
+            let (id, name) = here?;
+            (!inbox.vrchat_user_ids.is_empty() && !inbox.vrchat_user_ids.contains(&id.to_ascii_lowercase())).then(|| {
+                tr!(
+                    "This Orbiters account is linked to another VRChat account than {name}, the one signed in here. What friends share with {name} goes to the Orbiters account {name} is linked to.",
+                    name = name
+                )
+            })
+        }
+    }
+}
+
+fn not_linked(ui: &mut Ui, cx: &Cx, width: f32, text: &str) {
+    feedback::banner(ui, Id::unique("gallery-shares-not-linked"), Tone::Info, text, false);
+    ui.add_space(8.0);
+    let b = Button::new(tr("Link on Orbiters")).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Primary).size(Size::Sm).id_salt("gallery-link-vrchat");
+    let bw = b.desired_width(ui);
+    let (r, _) = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover());
+    if sharing::pressed(b.show_at(ui, Rect::from_min_size(r.min, vec2(bw, 32.0)))) {
+        let site = if cx.snap.account.development { Server::Development } else { Server::Production };
+        let _ = crate::controller::open_url(&format!("{}account?tab=overview", site.website()));
+    }
+    ui.add_space(20.0);
 }
 
 fn empty_state(ui: &mut Ui, cx: &Cx, filter: Filter, searching: bool, height: f32) {
@@ -2270,17 +2768,16 @@ fn person_txt(name: &str) -> Txt {
 }
 
 /// Runs of pictures of one instance, or of one world (or gallery) and day; `whole` groups (an event's gallery) span days.
-fn groups(entries: &[Entry], whole: impl Fn(&Entry) -> bool) -> Vec<Vec<usize>> {
-    let mut groups: Vec<Vec<usize>> = Vec::new();
+fn groups(entries: &[Entry], whole: impl Fn(&Entry) -> bool) -> Vec<std::ops::Range<usize>> {
+    let mut groups: Vec<std::ops::Range<usize>> = Vec::new();
     for (i, e) in entries.iter().enumerate() {
-        let same = groups.last().and_then(|g| g.first()).is_some_and(|j| {
-            let a = &entries[*j];
+        let same = groups.last().is_some_and(|g| {
+            let a = &entries[g.start];
             a.world_id == e.world_id && a.instance == e.instance && (a.instance.is_some() || a.taken / 86400 == e.taken / 86400 || whole(a))
         });
-        if same {
-            groups.last_mut().unwrap().push(i);
-        } else {
-            groups.push(vec![i]);
+        match groups.last_mut() {
+            Some(g) if same => g.end = i + 1,
+            _ => groups.push(i..i + 1),
         }
     }
     groups
@@ -2352,6 +2849,144 @@ mod tests {
     }
 
     use super::*;
+
+    /// Batch 1129 H: Shared with me says plainly when nothing shared can reach this account: no VRChat account linked to
+    /// it, or one other than the VRChat account signed in here; nothing while it is not known.
+    #[test]
+    fn shared_with_me_says_when_shares_cannot_reach_this_account() {
+        let inbox = |linked: Option<bool>, ids: &[&str]| controller_inbox::Status { linked, vrchat_user_ids: ids.iter().map(|s| s.to_string()).collect(), ..Default::default() };
+        assert_eq!(link_text(&inbox(None, &[]), Some(("usr_a", "Robin"))), None, "not read yet");
+        assert!(link_text(&inbox(Some(false), &[]), None).unwrap().contains("No VRChat account is linked"));
+        assert_eq!(link_text(&inbox(Some(true), &["usr_a"]), Some(("USR_A", "Robin"))), None, "the one signed in here");
+        assert_eq!(link_text(&inbox(Some(true), &["usr_a"]), None), None, "nothing known here: nothing said");
+        let other = link_text(&inbox(Some(true), &["usr_b"]), Some(("usr_a", "Robin"))).unwrap();
+        assert!(other.contains("another VRChat account than Robin"), "{other}");
+    }
+
+    /// Batch 1129 H (review B3): something shared with the member while Shared with me shows (the tray's status names a newer
+    /// grant and its item) reads the first page and that item again; once landed, the item is in the list however old it
+    /// is, with every page already loaded and no next cursor; what shows stays meanwhile; a failed read is not taken as
+    /// shown and is tried again after a pause; Mine asks nothing.
+    #[test]
+    fn a_new_share_is_in_the_open_list_once_its_read_lands() {
+        use orbiters_core::shares::{Item, Kind};
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let ctl: crate::backend::Ctl =
+            std::sync::Arc::new(crate::backend::Local::new(crate::controller::Controller::new(orbiters_core::settings::Settings::default())));
+        let mut snap = (*ctl.view()).clone();
+        let item = |id: u64, taken: &str| Item { kind: Kind::Picture, id, taken_at: Some(taken.into()), created_at: taken.into(), ..Default::default() };
+        // Thirty listed, every page loaded.
+        let listed: Vec<Item> = (0..30).map(|n| item(100 + n, &format!("2026-11-{:02}T10:00:00Z", 28 - n % 27))).collect();
+        let mut state = State { filter: Filter::Shared, asked: Some((Filter::Shared, String::new())), inbox_latest: Some(3), query_changed: -10.0, ..Default::default() };
+        state.feed = Feed { items: listed.clone(), next: None };
+        let step = |snap: &crate::state::Snapshot, state: &mut State| {
+            let mut toasts = orbiters_ui::toast::Toasts::default();
+            let cx = Cx { ctl: &ctl, snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+            follow_lists(state, &ctx, &cx, Server::Development);
+        };
+        snap.shared_inbox.latest = 3;
+        step(&snap, &mut state);
+        assert!(!state.feed_job.running() && state.refreshing.is_none(), "nothing new: nothing asked");
+        // A friend shares a picture taken a year before all thirty.
+        snap.shared_inbox.latest = 5;
+        snap.shared_inbox.latest_item = Some((Kind::Picture, 7));
+        step(&snap, &mut state);
+        assert!(state.feed_job.running() && state.refreshing == Some(5), "the first page and the item are read again");
+        assert_eq!(state.feed.items.len(), 30, "what shows stays while it is read");
+        assert_eq!(state.inbox_latest, Some(3), "not shown yet");
+        state.feed_job = Job::default();
+        // It fails: not taken as shown, and not asked again at once.
+        land_feed(&mut state, Err(anyhow::anyhow!("Orbiters could not be reached")), 100.0);
+        assert_eq!((state.inbox_latest, state.refreshing, state.error.as_deref()), (Some(3), None, None), "nothing changes on screen");
+        assert_eq!(state.refresh_retry_at, 100.0 + REFRESH_RETRY);
+        // (The context's clock is at 0: before the retry.)
+        step(&snap, &mut state);
+        assert!(!state.feed_job.running(), "not before its pause");
+        state.refresh_retry_at = 0.0;
+        step(&snap, &mut state);
+        assert!(state.feed_job.running() && state.refreshing == Some(5), "after it, asked again");
+        state.feed_job = Job::default();
+        // It lands: the first 24 as Orbiters lists them, and the announced picture read on its own.
+        let mut first = listed.clone();
+        first.sort_by(|a, b| b.date().cmp(a.date()).then_with(|| b.id.cmp(&a.id)));
+        let page = Feed { items: first[..24].to_vec(), next: Some("after-24".into()) };
+        land_feed(&mut state, Ok((page, Announced::Found(item(7, "2025-11-01T10:00:00Z")))), 200.0);
+        assert!(state.feed.items.iter().any(|i| i.id == 7), "the picture the notice speaks of is in the list");
+        assert_eq!(state.feed.items.len(), 31);
+        assert_eq!(state.feed.next, None, "every page still loaded");
+        assert_eq!((state.inbox_latest, state.refreshing), (Some(5), None), "shown");
+        step(&snap, &mut state);
+        assert!(!state.feed_job.running(), "and not asked again");
+        // Mine lists no shares: a change there asks nothing.
+        let mut mine = State { filter: Filter::Mine, asked: Some((Filter::Mine, String::new())), inbox_latest: Some(5), query_changed: -10.0, ..Default::default() };
+        snap.shared_inbox.latest = 6;
+        step(&snap, &mut mine);
+        assert!(!mine.feed_job.running());
+    }
+
+    /// Verification of round 1, C (the verifier's case): the first page reads again but the announced item's own read fails.
+    /// The grant is not taken as shown: what landed shows, and the item is read again after the pause until it is in the
+    /// list. Gone for good (404), it is not waited for.
+    #[test]
+    fn an_announced_item_that_could_not_be_read_is_read_again_until_it_is_in_the_list() {
+        use orbiters_core::shares::{Item, Kind};
+        let item = |id: u64, taken: &str| Item { kind: Kind::Picture, id, taken_at: Some(taken.into()), created_at: taken.into(), ..Default::default() };
+        let listed: Vec<Item> = (0..30).map(|n| item(100 + n, &format!("2026-11-{:02}T10:00:00Z", 28 - n % 27))).collect();
+        let mut state = State { filter: Filter::Shared, inbox_latest: Some(3), refreshing: Some(5), ..Default::default() };
+        state.feed = Feed { items: listed.clone(), next: None };
+        let mut first = listed.clone();
+        first.sort_by(|a, b| b.date().cmp(a.date()).then_with(|| b.id.cmp(&a.id)));
+        let page = Feed { items: first[..24].to_vec(), next: Some("after-24".into()) };
+        land_feed(&mut state, Ok((page.clone(), Announced::Failed)), 100.0);
+        assert_eq!(state.inbox_latest, Some(3), "the grant is not taken as shown");
+        assert_eq!(state.refresh_retry_at, 100.0 + REFRESH_RETRY, "read again after the pause");
+        assert_eq!(state.feed.items.len(), 30, "what landed shows");
+        assert!(state.error.is_none());
+        state.refreshing = Some(5);
+        land_feed(&mut state, Ok((page.clone(), Announced::Found(item(7, "2025-11-01T10:00:00Z")))), 200.0);
+        assert!(state.feed.items.iter().any(|i| i.id == 7));
+        assert_eq!(state.inbox_latest, Some(5));
+        // Taken back meanwhile: nothing to wait for.
+        state.refreshing = Some(6);
+        land_feed(&mut state, Ok((page, Announced::Gone)), 300.0);
+        assert_eq!(state.inbox_latest, Some(6));
+    }
+
+    /// The same on a visit: the list asked afresh with an announced item that could not be read shows its first page, and the
+    /// grant stays to be shown (read again after the pause).
+    #[test]
+    fn a_visit_whose_announced_item_could_not_be_read_reads_it_again() {
+        use orbiters_core::shares::{Item, Kind};
+        let mut state = State { filter: Filter::Shared, fresh: Some(5), ..Default::default() };
+        let page = Feed { items: vec![Item { kind: Kind::Capture, id: 4, ..Default::default() }], next: None };
+        land_feed(&mut state, Ok((page.clone(), Announced::Failed)), 10.0);
+        assert_eq!((state.inbox_latest, state.fresh, state.feed.items.len()), (None, None, 1));
+        assert_eq!(state.refresh_retry_at, 10.0 + REFRESH_RETRY);
+        let mut state = State { filter: Filter::Shared, fresh: Some(5), ..Default::default() };
+        land_feed(&mut state, Ok((page, Announced::Found(Item { kind: Kind::Picture, id: 9, ..Default::default() }))), 10.0);
+        assert_eq!((state.inbox_latest, state.feed.items.len()), (Some(5), 2));
+    }
+
+    /// Review H: everything taken back (or the VRChat account unlinked): the status names no grant; the list read again
+    /// keeps nothing of what was shared.
+    #[test]
+    fn what_was_taken_back_leaves_the_open_list() {
+        use orbiters_core::shares::{Item, Kind};
+        let mut state = State { filter: Filter::Shared, inbox_latest: Some(5), refreshing: Some(0), ..Default::default() };
+        state.feed = Feed { items: vec![Item { kind: Kind::Capture, id: 4, ..Default::default() }], next: None };
+        land_feed(&mut state, Ok((Feed::default(), Announced::None)), 0.0);
+        assert!(state.feed.items.is_empty());
+        assert_eq!(state.inbox_latest, Some(0));
+    }
+
+    /// The count on Shared with me.
+    #[test]
+    fn what_is_not_opened_is_counted_on_shared_with_me() {
+        assert_eq!(unseen_badge(0), None);
+        assert_eq!(unseen_badge(3).as_deref(), Some("3"));
+        assert_eq!(unseen_badge(150).as_deref(), Some("99+"));
+    }
     /// The list is made again when the watch saw, after the list was made, another revision than the one it was made
     /// from; a look begun before the list says nothing of it. (The first look used to be taken as the list's own
     /// state: a capture deleted between the list and that look stayed on the page.)
@@ -2609,7 +3244,7 @@ mod tests {
         }
         // An editor of a picture of this computer is the person's own work: it stays.
         frame(&mut state, signed_in("x"));
-        let path = std::env::temp_dir().join("orbiters-test-local-edit.png");
+        let path = orbiters_core::paths::stand_ins().join("local-edit.png");
         state.editor = Some(Editor::open(&ctx, Source::picture(&path), "World"));
         frame(&mut state, signed_in("z"));
         assert!(state.editor.is_some());
@@ -2657,6 +3292,7 @@ mod tests {
                         carried: false,
                         tile: false,
                         about: None,
+                        elsewhere: None,
                     };
                     card(ui, &cx, 0, &e, Rect::from_min_size(pos2(24.0, 24.0), vec2(332.0, 262.0)), &look);
                 });
@@ -2715,15 +3351,196 @@ mod tests {
         assert_eq!(copy_link(&e), None, "as shared: the link is copied at once");
     }
 
+    /// DPG-29: under the splash, before the page is drawn once, its list is read (it was asked for when the splash ended,
+    /// 1.9 s after the window opened).
+    #[test]
+    fn the_list_is_read_before_the_page_shows() {
+        let temp = crate::link_smoke::Scratch::new("orbiters-gallery-prepare", false).unwrap();
+        let root = &temp.path;
+        std::fs::create_dir_all(root.join("Sessions")).unwrap();
+        let history = root.join("visited-worlds.json");
+        orbiters_core::visited::History::default().save(&history).unwrap();
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let ctl: crate::backend::Ctl =
+            std::sync::Arc::new(crate::backend::Local::new(crate::controller::Controller::new(orbiters_core::settings::Settings::default())));
+        let mut snap = (*ctl.view()).clone();
+        snap.settings.sessions_dir = root.join("Sessions");
+        // (Nothing is asked of Orbiters here.)
+        let mut state = State { sources: Some((history.clone(), None)), filter: Filter::Mine, asked: Some((Filter::Mine, String::new())), ..Default::default() };
+        state.folders.set_sources(history, None);
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut time = 0.0;
+        let mut frames = 0;
+        while state.listed.is_none() {
+            time += 1.0 / 60.0;
+            let mut toasts = orbiters_ui::toast::Toasts::default();
+            let mut output = ctx.run_ui(egui::RawInput { time: Some(time), ..Default::default() }, |ui| {
+                let cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+                prepare(ui, &cx, &mut state);
+            });
+            output.textures_delta.clear();
+            frames += 1;
+            assert!(frames > 1 || state.local_job.running() || state.listed.is_some(), "asked at the first frame");
+            assert!(std::time::Instant::now() < limit, "the list");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        // The page's own first frame asks for nothing more.
+        assert!(!state.local_job.running() && !state.local_dirty);
+    }
+
+    /// The page over `n` pictures of this computer, ten to an instance, at rest: what a frame allocates and takes (in
+    /// microseconds), and how many times the list was laid out over those frames.
+    fn frames_over(n: usize, layout: GalleryLayout, remote: bool) -> (u64, f64, u64) {
+        let temp = crate::link_smoke::Scratch::new("orbiters-gallery-frames", false).unwrap();
+        let root = &temp.path;
+        std::fs::create_dir_all(root.join("Sessions")).unwrap();
+        let history = root.join("visited-worlds.json");
+        orbiters_core::visited::History::default().save(&history).unwrap();
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let ctl: crate::backend::Ctl =
+            std::sync::Arc::new(crate::backend::Local::new(crate::controller::Controller::new(orbiters_core::settings::Settings::default())));
+        let mut snap = (*ctl.view()).clone();
+        snap.settings.sessions_dir = root.join("Sessions");
+        let mut state = State { sources: Some((history.clone(), None)), filter: Filter::Mine, asked: Some((Filter::Mine, String::new())), ..Default::default() };
+        state.folders.set_sources(history, None);
+        state.layout = layout;
+        state.layout_saved = Some(snap.settings.photos_layout);
+        state.locals = (0..n)
+            .map(|i| {
+                let mut e = controller::remote_entry(orbiters_core::shares::Item::default());
+                e.key = format!("C:/Pictures/VRChat/picture-{i:06}.png");
+                e.remote = remote.then(|| orbiters_core::shares::Item { kind: orbiters_core::shares::Kind::Picture, id: 1 + i as u64, ..Default::default() });
+                e.local = (!remote).then(|| controller::Local::Picture(e.key.clone().into()));
+                e.world_id = format!("wrld_{}", i / 10);
+                e.world_name = format!("World {}", i / 10);
+                e.instance = Some(format!("{}~friends(usr_x)", i / 10));
+                e.taken = 1_790_000_000 - i as u64 * 60;
+                e.size = Some([1600 + 100 * (i as u32 % 5), 900]);
+                e
+            })
+            .collect();
+        // The list is not read again while this one is looked at.
+        let (hold, held) = std::sync::mpsc::channel::<()>();
+        state.local_job = Job::spawn(&ctx, move || {
+            let _ = held.recv();
+            super::super::ForAccount::new(&Default::default(), (std::time::Instant::now(), 0, Vec::new()))
+        });
+        let (mut capture, mut projects) = (super::super::capture::State::default(), super::super::projects::State::default());
+        let mut time = 0.0;
+        let mut frame = |state: &mut State| {
+            time += 1.0 / 60.0;
+            let input = egui::RawInput { time: Some(time), screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 820.0))), ..Default::default() };
+            let mut toasts = orbiters_ui::toast::Toasts::default();
+            let mut output = ctx.run_ui(input, |ui| {
+                let mut cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+                show(ui, &mut cx, state, &mut capture, &mut projects);
+            });
+            output.textures_delta.clear();
+        };
+        for _ in 0..240 {
+            frame(&mut state);
+        }
+        assert_eq!(state.shown.len(), n);
+        let made = state.places_made;
+        let from = std::time::Instant::now();
+        let allocated = crate::test_alloc::count(|| (0..60).for_each(|_| frame(&mut state)));
+        let took = from.elapsed().as_secs_f64() * 1e6 / 60.0;
+        let made = state.places_made - made;
+        // The same pictures drawn in both, so what a frame costs can be compared.
+        assert!(state.cards.len() < 60, "{} cards drawn", state.cards.len());
+        drop(hold);
+        (allocated / 60, took, made)
+    }
+
+    /// DPG-3: a frame of the gallery costs what is in view, whatever the library. It laid every group out twice, made a
+    /// map of every picture's key, and drew every group's heading, at every frame.
+    #[test]
+    fn a_frame_costs_what_is_in_view_whatever_the_library() {
+        for layout in [GalleryLayout::Rows, GalleryLayout::Masonry, GalleryLayout::Grid] {
+            let (small, small_us, _) = frames_over(200, layout, false);
+            let (large, large_us, made) = frames_over(5000, layout, false);
+            println!("{layout:?}: 200 pictures {small} allocations {small_us:.0} us a frame, 5000 pictures {large} allocations {large_us:.0} us a frame");
+            assert_eq!(made, 0, "{layout:?}: nothing changed, nothing laid out again");
+            assert!(large <= small + small / 5 + 40, "{layout:?}: {large} allocations a frame over 5000 pictures, {small} over 200");
+        }
+    }
+
+    #[test]
+    fn a_frame_of_remote_gallery_uses_published_settings() {
+        let (allocations, micros, layouts) = frames_over(200, GalleryLayout::Grid, true);
+        println!("Remote gallery: {allocations} allocations, {micros:.0} us per frame over 60 frames, {layouts} layouts");
+        assert!(allocations < 5_000, "{allocations} allocations a frame for eight visible Orbiters-only cards");
+        assert_eq!(layouts, 0);
+    }
+
+    /// What every group laid out one after the other gave, as egui stacked them (DPG-3: the list's places are made once
+    /// and looked up), and what is looked up in them is what a walk over everything finds.
+    #[test]
+    fn the_places_of_the_list_are_those_egui_stacked() {
+        for layout in [GalleryLayout::Rows, GalleryLayout::Masonry, GalleryLayout::Grid] {
+            let groups = vec![0..3, 3..4, 4..40, 40..41, 41..90];
+            let aspect = |i: usize| [1.78f32, 0.5625, 1.0, 1.333, 2.2][i % 5];
+            let head = |first: usize| if first == 4 { 116.0 } else { 52.0 };
+            let (width, spacing) = (1013.37f32, 3.0f32);
+            let key = arrangement::Key { entries: 1, aspects: 1, layout, width, spacing };
+            let places = arrangement::Places::make(key, 1, &groups, head, aspect, CARD_MIN, CARD_BODY);
+            let ctx = egui::Context::default();
+            let (mut heads, mut cells, mut bottom, mut base) = (Vec::new(), Vec::new(), 0.0, egui::Pos2::ZERO);
+            let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 820.0))), ..Default::default() }, |ui| {
+                (heads, cells) = (Vec::new(), Vec::new());
+                ui.spacing_mut().item_spacing.y = spacing;
+                ui.add_space(17.3);
+                base = ui.cursor().min.round_ui();
+                for g in &groups {
+                    heads.push(ui.allocate_exact_size(vec2(width, head(g.start)), Sense::hover()).0);
+                    ui.add_space(12.0);
+                    let aspects: Vec<f32> = g.clone().map(aspect).collect();
+                    let (rects, height) = arrangement::arrange(layout, &aspects, width, CARD_MIN, CARD_BODY);
+                    let (area, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+                    cells.extend(rects.into_iter().map(|r| r.translate(area.min.to_vec2())));
+                    ui.add_space(32.0);
+                }
+                bottom = ui.cursor().top();
+            });
+            output.textures_delta.clear();
+            let same = |a: Rect, b: Rect| a.min.distance(b.min) < 0.002 && a.max.distance(b.max) < 0.002;
+            for (g, was) in places.groups.iter().zip(&heads) {
+                let is = g.heading(width).translate(base.to_vec2());
+                assert!(same(is, *was), "{layout:?}: {is:?}, {was:?}");
+            }
+            for (is, was) in places.cells.iter().zip(&cells) {
+                let is = is.translate(base.to_vec2());
+                assert!(same(is, *was), "{layout:?}: {is:?}, {was:?}");
+            }
+            assert!((base.y + places.height - bottom).abs() < 0.05, "{layout:?}");
+            let keys: Vec<String> = (0..90).map(|i| format!("k{}", (i * 37) % 90)).collect();
+            for step in 0..200 {
+                let from = step as f32 * places.height / 190.0 - 100.0;
+                let to = from + 700.0;
+                let shows = |r: &Rect| r.bottom() >= from && r.top() <= to;
+                let mut found = Vec::new();
+                for g in places.groups_within(from, to) {
+                    found.extend(places.cells_within(g, from, to).filter(|i| shows(&places.cells[*i])));
+                }
+                assert_eq!(found, (0..90).filter(|i| shows(&places.cells[*i])).collect::<Vec<_>>(), "{layout:?} from {from}");
+                let headings = places.groups.iter().filter(|g| shows(&g.heading(width))).count();
+                assert_eq!(places.groups_within(from, to).iter().filter(|g| shows(&g.heading(width))).count(), headings, "{layout:?} from {from}");
+                let topmost = (0..90).filter(|i| places.cells[*i].top() >= from).min_by(|a, b| places.cells[*a].top().total_cmp(&places.cells[*b].top()).then_with(|| keys[*a].cmp(&keys[*b])));
+                assert_eq!(places.topmost(from, |i| &keys[i]).map(|t| t.0), topmost, "{layout:?} from {from}");
+            }
+        }
+    }
+
     #[test]
     fn progressive_layout_keeps_the_visible_picture_at_the_same_screen_position() {
-        let before = HashMap::from([("visible".into(), 900.0)]);
-        let after = HashMap::from([("new".into(), 50.0), ("visible".into(), 1240.0)]);
-        let offset = anchored_scroll_offset(850.0, Some("visible"), &before, &after).unwrap();
-        assert_eq!(after["visible"] - offset, before["visible"] - 850.0);
-        assert!(anchored_scroll_offset(0.0, Some("visible"), &before, &after).is_none());
-        assert!(anchored_scroll_offset(850.0, Some("visible"), &before, &before).is_none());
-        assert!(anchored_scroll_offset(850.0, Some("removed"), &before, &after).is_none());
+        let (before, after) = (900.0, 1240.0);
+        let offset = anchored_scroll_offset(850.0, Some(after - before)).unwrap();
+        assert_eq!(after - offset, before - 850.0);
+        assert!(anchored_scroll_offset(0.0, Some(after - before)).is_none());
+        assert!(anchored_scroll_offset(850.0, Some(0.0)).is_none());
+        assert!(anchored_scroll_offset(850.0, None).is_none(), "removed, or nothing laid out again");
     }
 
     #[test]
@@ -2770,8 +3587,8 @@ mod tests {
             entry("a", None, 172796),
             entry("a", None, 86399),
         ];
-        assert_eq!(groups(&entries, |_| false), vec![vec![0, 1], vec![2], vec![3], vec![4], vec![5]]);
-        assert_eq!(groups(&entries, |e| e.world_id == "a" && e.instance.is_none()), vec![vec![0, 1], vec![2], vec![3], vec![4, 5]]);
+        assert_eq!(groups(&entries, |_| false), vec![0..2, 2..3, 3..4, 4..5, 5..6]);
+        assert_eq!(groups(&entries, |e| e.world_id == "a" && e.instance.is_none()), vec![0..2, 2..3, 3..4, 4..6]);
     }
     #[test]
     fn instances_read_as_number_kind_and_region() {

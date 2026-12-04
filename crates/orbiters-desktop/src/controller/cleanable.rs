@@ -1,0 +1,348 @@
+//! Orbiters' own caches in Quick clean's checklist (batch 1201 C rounds 4 and 6): each its own row, with its size and what
+//! removing it costs. They are Orbiters' regenerable data (made again or downloaded again when needed), so emptying one is safe
+//! at any time, VRChat running or not.
+//!
+//! A row is one registration in [`PARTS`]: something that measures and empties, behind [`Cleanable`] ([`Fns`] makes one of two
+//! functions, [`Folders`] of folders in the app's cache folder, [`OldFiles`] of files older than so many days).
+//!
+//! Not offered, on purpose: the speech models (they are N4N0's installed voice, not a cache: Settings › Voice removes them),
+//! Unity's Orbiters cache (a project's Library may be a link into it: the projects' own rule decides, not this list), the
+//! window's own working files (an edit or a drag under way), VRChat's `LocalAvatarData` and `OSC` (settings, not caches).
+
+use super::Controller;
+use orbiters_i18n::mark;
+use std::path::{Path, PathBuf};
+
+/// The avatar search's row (Orbiters' own cache of it, `controller::avatar_cache`).
+pub const AVATAR_SEARCH_ID: &str = "avatar-search";
+pub const AVATAR_SEARCH: &str = mark("Avatar search (Orbiters)");
+/// A part emptied but for entries in use.
+pub const PARTLY: &str = mark("{size} freed; {count} could not be removed (in use).");
+
+/// A part of Orbiters' own data that Quick clean shows and empties; `C` is what it is measured and emptied with (the
+/// service's controller).
+pub trait Cleanable<C: ?Sized>: Sync {
+    /// Its stable name, what the person's choice keeps.
+    fn id(&self) -> &'static str;
+    /// Its row's name (English, marked for translation).
+    fn title(&self) -> &'static str;
+    /// What removing it costs, in one short honest line (English, marked).
+    fn cost(&self) -> &'static str;
+    /// Ticked before the person chooses.
+    fn default_on(&self) -> bool {
+        false
+    }
+    /// Its size on disk now.
+    fn measure(&self, c: &C) -> u64;
+    /// Empties it, safe at any time: the bytes freed, and how many entries could not go.
+    fn empty(&self, c: &C) -> (u64, u64);
+}
+
+/// A part from a measuring and an emptying function.
+pub struct Fns<C: ?Sized + 'static> {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub cost: &'static str,
+    pub measure: fn(&C) -> u64,
+    pub empty: fn(&C) -> (u64, u64),
+}
+
+impl<C: ?Sized + 'static> Cleanable<C> for Fns<C> {
+    fn id(&self) -> &'static str {
+        self.id
+    }
+    fn title(&self) -> &'static str {
+        self.title
+    }
+    fn cost(&self) -> &'static str {
+        self.cost
+    }
+    fn measure(&self, c: &C) -> u64 {
+        (self.measure)(c)
+    }
+    fn empty(&self, c: &C) -> (u64, u64) {
+        (self.empty)(c)
+    }
+}
+
+/// Folders of the app's cache folder (`root`, in a test the test's own), emptied of what is in them (they stay).
+pub struct Folders {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub cost: &'static str,
+    pub names: &'static [&'static str],
+    pub root: fn() -> PathBuf,
+}
+
+impl<C: ?Sized> Cleanable<C> for Folders {
+    fn id(&self) -> &'static str {
+        self.id
+    }
+    fn title(&self) -> &'static str {
+        self.title
+    }
+    fn cost(&self) -> &'static str {
+        self.cost
+    }
+    fn measure(&self, _: &C) -> u64 {
+        let root = (self.root)();
+        self.names.iter().map(|n| size_of(&root.join(n))).sum()
+    }
+    fn empty(&self, _: &C) -> (u64, u64) {
+        let root = (self.root)();
+        self.names.iter().map(|n| empty_dir(&root.join(n))).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
+    }
+}
+
+/// The files directly in a folder last changed more than `days` ago (the app's logs).
+pub struct OldFiles {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub cost: &'static str,
+    pub days: u64,
+    pub dir: fn() -> PathBuf,
+}
+
+impl<C: ?Sized> Cleanable<C> for OldFiles {
+    fn id(&self) -> &'static str {
+        self.id
+    }
+    fn title(&self) -> &'static str {
+        self.title
+    }
+    fn cost(&self) -> &'static str {
+        self.cost
+    }
+    fn measure(&self, _: &C) -> u64 {
+        old_files(&(self.dir)(), self.days, std::time::SystemTime::now()).iter().map(|(_, b)| b).sum()
+    }
+    fn empty(&self, _: &C) -> (u64, u64) {
+        remove_older(&(self.dir)(), self.days, std::time::SystemTime::now())
+    }
+}
+
+/// Whether `meta` is a link of any kind (a symbolic link, a junction): never followed.
+fn is_link(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return true;
+        }
+    }
+    meta.file_type().is_symlink()
+}
+
+/// What `dir` holds: its files, in its folders too; links neither followed nor counted.
+pub fn size_of(dir: &Path) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(dir) else { return 0 };
+    if is_link(&meta) || !meta.is_dir() {
+        return 0;
+    }
+    let mut total = 0;
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let Ok(m) = entry.path().symlink_metadata() else { continue };
+        if is_link(&m) {
+            continue;
+        }
+        total += if m.is_dir() { size_of(&entry.path()) } else { m.len() };
+    }
+    total
+}
+
+/// Empties `dir` (it stays): (freed, could not go). A link inside goes as a link, never what it points to; a link as
+/// `dir` itself is left alone.
+pub fn empty_dir(dir: &Path) -> (u64, u64) {
+    let Ok(meta) = std::fs::symlink_metadata(dir) else { return (0, 0) };
+    if is_link(&meta) || !meta.is_dir() {
+        return (0, 0);
+    }
+    let (mut freed, mut failed) = (0, 0);
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let Ok(m) = path.symlink_metadata() else { continue };
+        if is_link(&m) {
+            // A link: removed as itself (a directory junction with remove_dir, a file link with remove_file).
+            if std::fs::remove_dir(&path).or_else(|_| std::fs::remove_file(&path)).is_err() {
+                failed += 1;
+            }
+        } else if m.is_dir() {
+            let (f, n) = empty_dir(&path);
+            freed += f;
+            failed += n;
+            if std::fs::remove_dir(&path).is_err() && n == 0 {
+                failed += 1;
+            }
+        } else if std::fs::remove_file(&path).is_ok() {
+            freed += m.len();
+        } else {
+            failed += 1;
+        }
+    }
+    (freed, failed)
+}
+
+/// The files directly in `dir` last changed more than `days` before `now`, with their sizes (links left out).
+pub fn old_files(dir: &Path, days: u64, now: std::time::SystemTime) -> Vec<(PathBuf, u64)> {
+    let cut = std::time::Duration::from_secs(days * 86_400);
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let m = e.path().symlink_metadata().ok()?;
+            let old = now.duration_since(m.modified().ok()?).is_ok_and(|age| age > cut);
+            (m.is_file() && !is_link(&m) && old).then(|| (e.path(), m.len()))
+        })
+        .collect()
+}
+
+/// Removes [`old_files`]: (freed, could not go).
+pub fn remove_older(dir: &Path, days: u64, now: std::time::SystemTime) -> (u64, u64) {
+    old_files(dir, days, now).into_iter().fold((0, 0), |(f, n), (path, bytes)| if std::fs::remove_file(&path).is_ok() { (f + bytes, n) } else { (f, n + 1) })
+}
+
+fn avatar_search_measure(c: &Controller) -> u64 {
+    c.measure_avatar_cache().bytes
+}
+
+fn avatar_search_empty(c: &Controller) -> (u64, u64) {
+    let e = c.empty_avatar_cache();
+    (e.freed, e.failed)
+}
+
+fn cache_root() -> PathBuf {
+    orbiters_core::paths::cache_dir()
+}
+
+fn logs() -> PathBuf {
+    orbiters_core::paths::logs_dir()
+}
+
+/// The registered parts, in their rows' order, after VRChat's and the recordings.
+pub static PARTS: &[&dyn Cleanable<Controller>] = &[
+    &Fns {
+        id: AVATAR_SEARCH_ID,
+        title: AVATAR_SEARCH,
+        cost: mark("Your next avatar search waits for VRChat and the search sites again."),
+        measure: avatar_search_measure,
+        empty: avatar_search_empty,
+    },
+    &Folders {
+        id: "world-pictures",
+        title: mark("World and capture pictures"),
+        cost: mark("Downloaded again the next time a page shows them."),
+        names: &["worlds", "captures"],
+        root: cache_root,
+    },
+    &Folders {
+        id: "gallery-thumbnails",
+        title: mark("Gallery thumbnails"),
+        cost: mark("Made again from your pictures when the galleries show them; your pictures stay."),
+        names: &["thumbs-v2"],
+        root: cache_root,
+    },
+    &Folders {
+        id: "3d-worlds",
+        title: mark("3D worlds downloaded"),
+        cost: mark("A 3D world downloads again the next time you open it."),
+        names: &["3d-worlds"],
+        root: cache_root,
+    },
+    &OldFiles {
+        id: "old-logs",
+        title: mark("Logs older than two weeks"),
+        cost: mark("Orbiters' notes of what went wrong: they help when you report a problem."),
+        days: 14,
+        dir: logs,
+    },
+];
+
+/// What emptying a part came to, said.
+pub fn said(freed: u64, failed: u64) -> String {
+    let size = super::vrchat_cache::bytes_said(freed);
+    if failed == 0 {
+        orbiters_i18n::fill(orbiters_i18n::tr(super::quick_clean::DONE), &[("size", &size)])
+    } else {
+        orbiters_i18n::fill(orbiters_i18n::tr(PARTLY), &[("size", &size), ("count", &failed)])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn scratch(name: &str) -> Scratch {
+        let dir = crate::pages::test_root().join(format!("cleanable-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Scratch(dir)
+    }
+
+    fn file(path: &Path, bytes: usize) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, vec![7u8; bytes]).unwrap();
+    }
+
+    /// Every folder row measures and empties only its own folders (they stay), nested folders included; what is beside them stays.
+    #[test]
+    fn a_folder_row_empties_only_its_folders() {
+        let s = scratch("folders");
+        file(&s.0.join("worlds/web/wrld_a.json"), 100);
+        file(&s.0.join("captures/a.img"), 50);
+        file(&s.0.join("thumbs-v2/b.qoi"), 30);
+        file(&s.0.join("settings-like.json"), 9);
+        thread_local!(static ROOT: std::cell::RefCell<PathBuf> = const { std::cell::RefCell::new(PathBuf::new()) });
+        ROOT.with(|r| *r.borrow_mut() = s.0.clone());
+        fn root() -> PathBuf {
+            ROOT.with(|r| r.borrow().clone())
+        }
+        let pictures = Folders { id: "world-pictures", title: "", cost: "", names: &["worlds", "captures"], root };
+        assert_eq!(Cleanable::<()>::measure(&pictures, &()), 150);
+        assert_eq!(Cleanable::<()>::empty(&pictures, &()), (150, 0));
+        assert_eq!(Cleanable::<()>::measure(&pictures, &()), 0);
+        assert!(s.0.join("worlds").is_dir() && s.0.join("captures").is_dir(), "the folders stay");
+        assert!(s.0.join("thumbs-v2/b.qoi").is_file() && s.0.join("settings-like.json").is_file(), "the rest stays");
+        let missing = Folders { id: "x", title: "", cost: "", names: &["nothing-here"], root };
+        assert_eq!((Cleanable::<()>::measure(&missing, &()), Cleanable::<()>::empty(&missing, &())), (0, (0, 0)));
+    }
+
+    /// Only the logs older than the row's days go.
+    #[test]
+    fn only_old_logs_go() {
+        let s = scratch("logs");
+        file(&s.0.join("old.log"), 40);
+        file(&s.0.join("new.log"), 60);
+        let old = std::fs::File::options().write(true).open(s.0.join("old.log")).unwrap();
+        old.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(20 * 86_400)).unwrap();
+        drop(old);
+        let now = std::time::SystemTime::now();
+        assert_eq!(old_files(&s.0, 14, now).iter().map(|(_, b)| *b).sum::<u64>(), 40);
+        assert_eq!(remove_older(&s.0, 14, now), (40, 0));
+        assert!(!s.0.join("old.log").exists() && s.0.join("new.log").is_file());
+    }
+
+    /// Every part registered has a name, a cost line and a stable id; none is ticked before the person chooses.
+    #[test]
+    fn every_part_says_what_it_costs() {
+        let mut ids = std::collections::HashSet::new();
+        for p in PARTS {
+            assert!(!p.title().is_empty() && !p.cost().is_empty() && ids.insert(p.id()), "{}", p.id());
+            assert!(!p.default_on(), "{}", p.id());
+        }
+        assert!(ids.contains(AVATAR_SEARCH_ID));
+    }
+
+    #[test]
+    fn what_a_part_freed_is_said() {
+        assert_eq!(said(212_000_000, 0), "202 MB freed.");
+        assert_eq!(said(1_048_576, 2), "1 MB freed; 2 could not be removed (in use).");
+    }
+}

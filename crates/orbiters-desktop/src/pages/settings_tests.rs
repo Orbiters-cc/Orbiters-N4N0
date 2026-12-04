@@ -19,6 +19,10 @@ struct Recorder {
     /// The worker's log as the service keeps it.
     worker: Mutex<Option<Vec<String>>>,
     bridge: Mutex<Vec<crate::addon::shown::Command>>,
+    /// Orbiters sign-ins asked for (each opens the browser in the app).
+    sign_ins: Mutex<u32>,
+    /// What the linked accounts' card asked (b1203).
+    links: Mutex<Vec<crate::parts::vrchat_link::Ask>>,
 }
 
 impl Backend for Recorder {
@@ -52,7 +56,12 @@ impl Backend for Recorder {
     fn stop_reconstruction(&self) {}
     fn unqueue_reconstruction(&self, _dir: PathBuf) {}
     fn send_to_mixer(&self, _dir: PathBuf, _title: String) {}
-    fn sign_in(&self) {}
+    fn sign_in(&self) {
+        *self.sign_ins.lock().unwrap() += 1;
+    }
+    fn vrchat_link(&self, ask: crate::parts::vrchat_link::Ask) {
+        self.links.lock().unwrap().push(ask);
+    }
     fn reopen_sign_in(&self) {}
     fn cancel_sign_in(&self) {}
     fn sign_out(&self) {}
@@ -66,7 +75,6 @@ impl Backend for Recorder {
     fn maps(&self) -> Option<crate::state::MapsMine> {
         None
     }
-    fn calibrated(&self, _calibration: orbiters_contracts::performance::calibration::Calibration) {}
     fn frames(&self, _chunk: crate::state::FrameChunk) {}
     fn headset(&self, _in_use: bool) {}
     fn walk_boost(&self, _strength: f32) {}
@@ -173,7 +181,7 @@ impl Harness {
 }
 
 /// The gates the harness opens: no window GPU to choose here.
-const HERE: Open = Open { bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: false, gpu_split: false, avatar_gun: true };
+const HERE: Open = Open { bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: false, gpu_split: false, avatar_gun: true, devices: true };
 
 impl Harness {
     /// Every switch and choice that hides another off, signed out of nothing else: the other conditional state.
@@ -382,6 +390,28 @@ fn n4n0_settings_left_the_n4n0_page() {
 
 /// The search lists what matches with its sub-tab; the arrows and Enter open one: its sub-tab shows, the search
 /// clears, the setting comes into view and is lit. Escape clears the search.
+/// DPG-10: with a search typed, every frame folded the words of every setting again: the search is made once for its text.
+#[test]
+fn a_search_is_made_once_for_its_text() {
+    let mut h = Harness::new();
+    h.settle();
+    let frames = |h: &mut Harness| {
+        for _ in 0..120 {
+            h.frame(Vec::new());
+        }
+        let from = std::time::Instant::now();
+        let made = crate::test_alloc::count(|| (0..60).for_each(|_| drop(h.frame(Vec::new()))));
+        (made / 60, from.elapsed().as_secs_f64() * 1e6 / 60.0)
+    };
+    let (still, still_us) = frames(&mut h);
+    h.state.stage_search("qqqq zzzz");
+    let (searched, searched_us) = frames(&mut h);
+    println!("Settings: {still} allocations, {still_us:.0} us a frame; a search that finds nothing: {searched}, {searched_us:.0} us");
+    let one = crate::test_alloc::count(|| drop(registry::search("qqqq zzzz", &HERE)));
+    println!("one search: {one} allocations");
+    assert!(searched + one / 2 < still.max(one), "a frame with a search typed: {searched} allocations; without: {still}; a search: {one}");
+}
+
 #[test]
 fn the_search_opens_a_setting_and_lights_it() {
     let mut h = Harness::new();
@@ -520,7 +550,8 @@ fn each_view_has_one_scrolling_region() {
     ] {
         assert_eq!(count(source), 0, "{name} has a scroll area inside Settings' own");
     }
-    assert_eq!(count(include_str!("n4n0.rs")), 1, "the N4N0 page scrolls once");
+    // The N4N0 tab's cards are Settings' since batch 1201 D (the tab is Social): they scroll with it.
+    assert_eq!(count(include_str!("n4n0.rs")), 0, "the N4N0 tab's cards have a scroll area inside Settings' own");
 }
 
 /// In a window 900 wide the sub-tabs are a row and every row of every card stays inside the page.
@@ -831,13 +862,15 @@ fn hint_of(e: &registry::Entry, snap: &Snapshot) -> Option<&'static str> {
 
 /// The settings that need another to show, every one of them, by id: the count is exact, so a dependency added or lost
 /// without its states below fails here.
-const DEPENDENT: [&str; 19] = [
+const DEPENDENT: [&str; 21] = [
     "appearance.background-colors",
     "appearance.motion",
+    "appearance.picture",
     "account.explorer-points",
     "n4n0.afk-message",
     "n4n0.direct-calls",
     "vr.camera-find",
+    "vr.camera-line-up",
     "vr.watch-hand",
     "vr.walk-strength",
     "vr.walk-driver",
@@ -876,8 +909,16 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
     use orbiters_core::settings::TranslateProvider as P;
     use orbiters_core::appearance::Background;
     vec![
-        ("appearance.background-colors", vec![("a background", |h| h.snap.settings.appearance.background = Background::Grainient, None), ("none", |h| h.snap.settings.appearance.background = Background::None, Some("Shown with a background"))]),
-        ("appearance.motion", vec![("a background", |h| h.snap.settings.appearance.background = Background::LeafShadow, None), ("none", |h| h.snap.settings.appearance.background = Background::None, Some("Shown with a background"))]),
+        ("appearance.background-colors", vec![("a background", |h| h.snap.settings.appearance.background = Background::Grainient, None), ("none", |h| h.snap.settings.appearance.background = Background::None, Some("Shown with a background")), ("one's own picture", |h| (h.snap.settings.appearance.background, h.snap.settings.appearance.picture) = (Background::Picture, "0123456789abcdef.jpg".into()), Some("Shown with an animated background"))]),
+        ("appearance.motion", vec![("a background", |h| h.snap.settings.appearance.background = Background::LeafShadow, None), ("none", |h| h.snap.settings.appearance.background = Background::None, Some("Shown with a background")), ("one's own picture", |h| (h.snap.settings.appearance.background, h.snap.settings.appearance.picture) = (Background::Picture, "0123456789abcdef.jpg".into()), Some("Shown with an animated background"))]),
+        // Batch 1129 E3: a picture of one's own has its own row, and neither colours nor motion.
+        (
+            "appearance.picture",
+            vec![
+                ("one's own picture", |h| (h.snap.settings.appearance.background, h.snap.settings.appearance.picture) = (Background::Picture, "0123456789abcdef.jpg".into()), None),
+                ("a scene", |h| h.snap.settings.appearance.background = Background::Grainient, Some("Shown with a picture of your own as the background")),
+            ],
+        ),
         (
             "account.explorer-points",
             vec![
@@ -899,6 +940,7 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
             ],
         ),
         ("vr.camera-find", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),
+        ("vr.camera-line-up", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),
         ("vr.watch-hand", vec![("watch on", |h| h.snap.settings.floating.watch = true, None), ("watch off", |h| h.snap.settings.floating.watch = false, Some("Shown when Orbiters watch is on"))]),
         ("vr.walk-strength", vec![("walk on", |h| h.snap.settings.walk_boost.enabled = true, None), ("walk off", |h| h.snap.settings.walk_boost.enabled = false, Some("Shown when Walk boost is on"))]),
         ("vr.walk-driver", vec![("walk on", |h| h.snap.settings.walk_boost.enabled = true, None), ("walk off", |h| h.snap.settings.walk_boost.enabled = false, Some("Shown when Walk boost is on"))]),
@@ -977,6 +1019,13 @@ fn every_dependency_in_each_of_its_states() {
             h.open(e.group.id());
             let drawn = h.state.seen.iter().any(|(c, label, _)| *c == e.card && e.has_row(label))
                 || h.state.seen_controls.iter().any(|(c, k, _)| *c == e.card && e.controls.contains(&k.as_str()));
+            // What this computer cannot have (a Mac: the headset's, translation, VRChat's launch options) is never drawn, whatever its parent says.
+            if !super::open_of(&h.snap, None).lets(e.gate) {
+                if drawn {
+                    wrong.push(format!("{id} ({name}): drawn, where its gate is closed on this computer"));
+                }
+                continue;
+            }
             let hint = hint_of(e, &h.snap);
             if hint != said {
                 wrong.push(format!("{id} ({name}): the search says {hint:?}, expected {said:?}"));
@@ -1058,9 +1107,17 @@ fn every_key_the_registry_names_is_in_the_cards_source() {
     let sources = [
         include_str!("settings.rs"),
         include_str!("settings_n4n0.rs"),
+        // The N4N0 tab's cards, in Settings since batch 1201 D.
+        include_str!("n4n0.rs"),
+        include_str!("avatar_gun.rs"),
+        include_str!("settings_devices.rs"),
+        include_str!("vrchat_link_card.rs"),
+        // The words of the Orbiters sign-in, the VRChat sign-in and linking (b1203).
+        include_str!("sign_in_words.rs"),
         include_str!("vr_audio.rs"),
         include_str!("mic.rs"),
         include_str!("mic_grid.rs"),
+        include_str!("settings_sounds.rs"),
         include_str!("form.rs"),
         include_str!("booster_card.rs"),
         include_str!("launch_card.rs"),
@@ -1072,6 +1129,8 @@ fn every_key_the_registry_names_is_in_the_cards_source() {
         include_str!("network.rs"),
         include_str!("perf_card.rs"),
         include_str!("appearance.rs"),
+        // About's Uninstall row (batch 1203 A).
+        include_str!("uninstall_offer.rs"),
     ]
     .concat();
     let named = ENTRIES.iter().flat_map(|e| e.controls.iter().copied()).chain(registry::ACTIONS.iter().map(|(_, k)| *k));
@@ -1201,3 +1260,136 @@ fn appearance_fits_in_every_language_and_font() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// Batch 1129 J round 2: Settings says for which avatar the camera's tools are lined up and by whom, says (and only says) when Orbiters' own measure
+/// keeps disagreeing with the person's lining up, and says when a lining up waits for the headset.
+#[test]
+fn the_camera_s_lining_up_says_for_which_avatar_and_by_whom() {
+    use super::camera_line_up_words as words;
+    use crate::camera_fits::{Disagreement, FitFrom, DISAGREEMENTS_SAID};
+    assert!(words(Some("Velvet Fox"), Some(FitFrom::Person), None, false).contains("Velvet Fox"));
+    assert!(words(Some("Velvet Fox"), Some(FitFrom::Person), None, false).starts_with("Lined up by you"));
+    assert!(words(Some("Velvet Fox"), Some(FitFrom::Picture), None, false).starts_with("Measured by Orbiters"));
+    assert!(words(Some("Velvet Fox"), None, None, false).starts_with("Not measured yet"));
+    assert!(words(None, None, None, false).starts_with("VRChat has not said"));
+    let often = Some(Disagreement { openings: DISAGREEMENTS_SAID, last_mm: 9.4 });
+    assert!(words(Some("Velvet Fox"), Some(FitFrom::Person), often, false).contains("about 9 mm"), "said from the third opening");
+    let once = Some(Disagreement { openings: 1, last_mm: 9.4 });
+    assert!(!words(Some("Velvet Fox"), Some(FitFrom::Person), once, false).contains("mm"), "not for one opening");
+    assert!(!words(Some("Velvet Fox"), Some(FitFrom::Picture), often, false).contains("mm"), "nothing to disagree with but the person's");
+    assert!(words(Some("Velvet Fox"), Some(FitFrom::Picture), None, true).ends_with("show in VR."));
+}
+
+/// Round 2: in Settings › Overlay & VR, next to the other camera settings, "Line up in VR" asks the overlay for a lining up (through the fits' file,
+/// which the overlay reads while the camera's tools show) and is greyed while it waits; Reset forgets the person's lining up of the avatar worn, and
+/// is greyed where there is none.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn the_camera_s_line_up_and_reset_work_from_settings() {
+    use crate::camera_fits::{Fit, FitFrom, Fits};
+    orbiters_ui::widgets::watch_controls();
+    let id = "avtr_settings_line_up_test";
+    let mut fits = Fits::default();
+    fits.keep(Some(id), Fit { by_person: true, ..Fit::HEADSET });
+    fits.save();
+    super::forget_camera_fits();
+    let mut h = Harness::new();
+    assert!(h.snap.settings.orbit.camera_tiles, "Around the camera is on by default");
+    h.snap.n4n0.avatar_id = Some(id.into());
+    h.snap.n4n0.states.avatar_id = Some(id.into());
+    h.snap.n4n0.states.avatar_name = Some("Velvet Fox".into());
+    h.open("vr.camera-line-up");
+    h.row("Lined up with VRChat's camera");
+    let (line_up, on) = orbiters_ui::widgets::control(&h.ctx, "Line up in VR").expect("Line up in VR is drawn");
+    assert!(on);
+    h.press(line_up.center());
+    h.settle();
+    assert!(Fits::load().line_up_asked, "asked of the overlay");
+    assert!(!orbiters_ui::widgets::control(&h.ctx, "Line up in VR").unwrap().1, "greyed while it waits");
+    let (reset, on) = orbiters_ui::widgets::control(&h.ctx, "Reset lining up").expect("Reset lining up is drawn");
+    assert!(on, "the person lined this avatar up: it takes a press");
+    h.press(reset.center());
+    h.settle();
+    assert_eq!(Fits::load().for_avatar(Some(id)).map(|(_, from)| from), None, "the person's lining up forgotten");
+    assert!(Fits::load().line_up_asked, "and the ask kept");
+    assert_ne!(Fits::load().for_avatar(Some(id)).map(|(_, from)| from), Some(FitFrom::Person));
+    assert!(!orbiters_ui::widgets::control(&h.ctx, "Reset lining up").unwrap().1, "nothing left to reset: greyed");
+}
+
+/// b1203 (Enzo's friend: "Sign in to VRChat" led here, and the only button then opened the website): Settings › VRChat
+/// account always shows, and says what stands in the way. Not signed in to Orbiters: the Orbiters sign-in, said as such
+/// (pressed: the Orbiters sign-in, which opens the browser); Orbiters said no: said; not answered yet: asked; yes: the
+/// VRChat form itself.
+#[test]
+fn the_vrchat_account_card_says_what_stands_in_the_way_and_never_hides() {
+    use super::super::sign_in_words as words;
+    orbiters_ui::widgets::watch_controls();
+    let case = |account: AccountState, allowed: bool, refused: bool| {
+        let mut h = Harness::new();
+        h.snap.account.state = account;
+        h.snap.vrchat_login.allowed = allowed;
+        h.snap.vrchat_login.refused = refused;
+        let texts = super::super::rest::texts(&h.open("account.vrchat"));
+        (h, texts)
+    };
+    // The form's own control (its fields are not noted as controls).
+    let form = |h: &Harness| orbiters_ui::widgets::control(&h.ctx, "Show the password").is_some();
+
+    let (mut h, texts) = case(AccountState::SignedOut, false, false);
+    assert!(texts.contains(orbiters_i18n::tr(words::ORBITERS_FIRST)), "{texts}");
+    assert!(!form(&h), "no VRChat form without an Orbiters account");
+    assert!(!texts.contains("Sign in to VRChat"), "nothing under VRChat's name leads to the browser");
+    let (r, on) = orbiters_ui::widgets::control(&h.ctx, orbiters_i18n::tr(words::SIGN_IN_ORBITERS)).expect("the Orbiters sign-in, by its name");
+    assert!(on);
+    h.press(r.center());
+    assert_eq!(*h.recorder.sign_ins.lock().unwrap(), 1, "that press is the Orbiters sign-in, as it says");
+
+    let (h, texts) = case(AccountState::SigningIn, false, false);
+    assert!(texts.contains(orbiters_i18n::tr(words::FINISH_IN_BROWSER)), "{texts}");
+    assert!(!form(&h));
+
+    let (h, texts) = case(AccountState::SignedIn { username: "TestMember".into() }, false, true);
+    assert!(texts.contains(orbiters_i18n::tr(words::NOT_OPEN_WHY)), "{texts}");
+    assert!(!form(&h) && *h.recorder.sign_ins.lock().unwrap() == 0);
+
+    let (h, texts) = case(AccountState::SignedIn { username: "TestMember".into() }, false, false);
+    assert!(texts.contains(orbiters_i18n::tr(words::CHECKING)), "not answered yet: asked, never a no: {texts}");
+    assert!(!form(&h));
+
+    let (h, _) = case(AccountState::SignedIn { username: "TestMember".into() }, true, false);
+    assert!(form(&h), "allowed: the VRChat form, in this app");
+}
+
+/// b1203: the linked accounts' card never stays on "Reading your linked accounts…" once a read failed: each outcome has
+/// its own line, and Try again where pressing can help (not reached, refused).
+#[test]
+fn the_linked_accounts_card_says_why_it_has_no_list() {
+    use crate::pages::vrchat_link_card as card;
+    use crate::parts::vrchat_link::Unread;
+    orbiters_ui::widgets::watch_controls();
+    let case = |unread: Option<Unread>| {
+        let mut h = Harness::new();
+        h.snap.vrchat_link = crate::parts::vrchat_link::Status { read: false, unread, ..Default::default() };
+        let texts = super::super::rest::texts(&h.open("account.vrchat-links"));
+        (h, texts)
+    };
+    let try_again = |h: &Harness| orbiters_ui::widgets::control(&h.ctx, orbiters_i18n::tr(card::TRY_AGAIN));
+    let (h, texts) = case(None);
+    assert!(texts.contains(orbiters_i18n::tr(card::LOADING)) && try_again(&h).is_none(), "the first read under way: {texts}");
+    for (unread, retry) in [
+        (Unread::NotOffered, false),
+        (Unread::SignedOut, false),
+        (Unread::Refused { message: "Made-up refusal".into() }, true),
+        (Unread::Unreachable, true),
+    ] {
+        let (mut h, texts) = case(Some(unread.clone()));
+        assert!(texts.contains(&card::unread_line(&unread)), "{unread:?}: {texts}");
+        assert!(!texts.contains(orbiters_i18n::tr(card::LOADING)), "{unread:?}: no Reading… left");
+        assert_eq!(try_again(&h).is_some(), retry, "{unread:?}");
+        if let Some((r, _)) = try_again(&h) {
+            h.press(r.center());
+            assert_eq!(h.recorder.links.lock().unwrap().last(), Some(&crate::parts::vrchat_link::Ask::Refresh));
+        }
+    }
+}
+

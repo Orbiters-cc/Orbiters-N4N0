@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, UdpSocket};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -34,6 +34,8 @@ static CLIPBOARD: Mutex<Vec<String>> = Mutex::new(Vec::new());
 #[derive(Default)]
 pub(crate) struct TestHost {
     settings: Mutex<Settings>,
+    /// The app wakes N4N0 when what it looks at changes ([`Host::wakes`]).
+    wakes: AtomicBool,
     scene: Mutex<Scene>,
     world: Mutex<WorldState>,
     published: Mutex<N4n0Status>,
@@ -255,6 +257,10 @@ impl Host for TestHost {
 
     fn update_settings(&self, change: &mut dyn FnMut(&mut Settings)) {
         change(&mut self.settings.lock().unwrap());
+    }
+
+    fn wakes(&self) -> bool {
+        self.wakes.load(Ordering::Relaxed)
     }
 
     fn scene(&self) -> Scene {
@@ -782,6 +788,31 @@ fn finds_the_prop_and_shows_text_on_its_panel() {
     assert_eq!(visible, Some(true), "{sent:?}");
     assert_eq!(first_row(&cells), "Bonjour ! Ça va ?");
     assert!(sent.contains(&(parameter(params::STATE), OscType::Int(3))), "N4N0 talks while it shows");
+    t.shutdown(&n);
+}
+
+/// Batch 1129 D: whether the worn avatar has N4N0 is said only once it was looked at. An avatar just loaded is not known
+/// (the last one's prop never stands for it: Drop link stays offered rather than "no N4N0"), until its parameters are read;
+/// then it is known, with N4N0 or without.
+#[test]
+fn whether_the_avatar_has_n4n0_is_known_only_once_it_is_read() {
+    let (t, n, _vrchat) = n4n0_with_vrchat();
+    let s = t.view();
+    assert!(s.avatar_read && s.prop_sync == Some(8), "read: it has N4N0");
+    // Another avatar loads: said at once, not known yet.
+    n.on_avatar("avtr_plain".into());
+    let s = t.view();
+    assert_eq!(s.avatar_id.as_deref(), Some("avtr_plain"));
+    assert!(!s.avatar_read, "just loaded: not known");
+    // Looked at (its tree lists no N4N0): known, without.
+    let mut tree = avatar_tree("avtr_plain");
+    tree["CONTENTS"]["parameters"]["CONTENTS"] = json!({ "Hoodie": { "FULL_PATH": format!("{PARAMETERS_PREFIX}Hoodie"), "TYPE": "T", "VALUE": [false] } });
+    let (_, query) = vrchat(tree);
+    t.set_vrchat_query(query);
+    n.refresh_avatar(Some("avtr_plain".into()), HashMap::new(), 0);
+    assert!(until(|| t.view().avatar_read));
+    let s = t.view();
+    assert_eq!((s.avatar_read, s.prop_sync), (true, None), "read: no N4N0");
     t.shutdown(&n);
 }
 

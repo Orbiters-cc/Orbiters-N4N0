@@ -78,13 +78,13 @@ impl ToolGroup {
             ToolGroup::Videos => "YouTube, the worlds' videos, the clipboard", // i18n: not shown
             ToolGroup::Walk => "Fast walk", // i18n: not shown
             ToolGroup::Worlds => "worlds: where the owner is, search, pages, likes, labels, comments, going there", // i18n: not shown
-            ToolGroup::Instances => "previous instances, invites to them, Home's places and Play", // i18n: not shown
-            ToolGroup::Friends => "VRChat friends: who is online, boops, invite requests, invites", // i18n: not shown
-            ToolGroup::Profile => "the owner's VRChat status, status line and bio", // i18n: not shown
+            ToolGroup::Instances => "previous instances, the last session's worlds, invites to them, Home's places and Play", // i18n: not shown
+            ToolGroup::Friends => "VRChat friends: who is online, one by name, friend alerts (tell me when…), boops, invite requests, invites", // i18n: not shown
+            ToolGroup::Profile => "the owner's VRChat status, status line and bio, their avatars", // i18n: not shown
             ToolGroup::Calls => "voice calls with friends", // i18n: not shown
             ToolGroup::Translation => "live translation", // i18n: not shown
             ToolGroup::Companion => "N4N0 itself: shown or hidden, its light, menu, states, smoothing, AFK message, suggestions", // i18n: not shown
-            ToolGroup::Pages => "opening the app's pages, a few settings, what is not done by voice", // i18n: not shown
+            ToolGroup::Pages => "opening the app's pages, a few settings, what is not done by voice, the Unity projects", // i18n: not shown
             ToolGroup::State => "questions about how things are now, and undo", // i18n: not shown
         }
     }
@@ -138,14 +138,36 @@ fn topics(group: ToolGroup) -> &'static [&'static str] {
         ToolGroup::Instances => &[
             "instance", "instances", "invite me", "rejoin", "go back", "go to", "home", "play", "start vrchat", "launch", "join", "rejoindre", "retourne", "lance",
             "joue", "instancia", "instancias", "vuelve", "inicia", "juega", "volta", "jogar", "iniciar", "インスタンス", "起動", "戻",
+            // Where the owner was (batch 1130 K): "this session", "tonight", "last time", "where was I".
+            "session", "sessions", "tonight", "just now", "earlier", "last time", "today", "this evening", "was i", "were we", "have i been", "did i go",
+            "ce soir", "tout a l heure", "derniere fois", "aujourd hui", "j etais", "suis je alle", "ai je ete",
+            "sesion", "esta noche", "hace un rato", "ultima vez", "hoy", "estuve", "estaba", "fui",
+            "sessao", "hoje a noite", "agora ha pouco", "hoje", "estive", "estava", "eu fui",
+            "セッション", "今夜", "さっき", "前回", "今日", "にいた", "行った",
+            // The owner's history (batch 1201 A3): favourite worlds, time played, who they spend time with.
+            "favorite", "favourite", "favorites", "favourites", "most time", "spend", "spent", "played", "how long", "hours", "history", "visited", "most visited",
+            "map", "maps", "world", "worlds", "avatar i wear", "avatars i wear", "watch", "watched",
+            "prefere", "preferee", "prefere", "carte", "map prefere", "temps", "joue", "historique", "combien de temps", "passe le plus",
+            "favorito", "favorita", "mapa", "tiempo", "jugado", "historial", "cuanto tiempo",
+            "favorito", "mapa", "tempo", "jogado", "historico", "quanto tempo",
+            "お気に入り", "マップ", "ワールド", "プレイ時間", "履歴", "どれくらい",
         ],
         ToolGroup::Friends => &[
             "friend", "friends", "online", "boop", "who is", "invite", "profile", "ami", "amis", "en ligne", "invitation", "profil", "amigo", "amigos", "conectado",
             "invitacion", "perfil", "convite", "フレンド", "友達", "オンライン", "ブープ", "招待",
+            // One friend asked about, and friend alerts (batch 1130 K): "is Kira in game?", "tell me / notify me / ping me when …".
+            "in game", "in the game", "ingame", "playing", "where is", "ou est", "connecte", "connectee", "donde esta", "conectada", "en linea", "onde esta",
+            "どこにいる",
+            "notif", "notify", "notification", "notifications", "tell me when", "tell me every time", "let me know", "ping me", "alert", "alerts", "watch",
+            "watching", "warn me", "previens", "previens moi", "notifie", "dis moi quand", "alerte", "surveille", "surveiller",
+            "avisame", "avisa", "notificame", "notificacion", "dime cuando", "alerta", "vigila", "vigilar",
+            "me avisa", "avise", "me notifica", "notificacao", "me fala quando", "me diz quando", "vigia", "vigiar",
+            "知らせて", "通知", "アラート", "見張", "になったら教えて",
         ],
         ToolGroup::Profile => &[
             "status", "orange", "red", "green", "blue", "busy", "ask me", "join me", "bio", "statut", "rouge", "vert", "bleu", "occupe", "ocupado", "estado", "naranja",
-            "rojo", "verde", "azul", "laranja", "vermelho", "ステータス", "オレンジ", "取り込み中", "自己紹介",
+            "rojo", "verde", "azul", "laranja", "vermelho", "ステータス", "オレンジ", "取り込み中", "自己紹介", "avatars", "my avatar", "mes avatars",
+            "avatares", "mis avatares", "meus avatares", "favorite avatar", "favourite avatar", "アバター一覧",
         ],
         ToolGroup::Calls => &["call", "hang up", "answer", "appel", "appelle", "raccroche", "llama", "llamada", "cuelga", "liga", "ligacao", "chamada", "desliga", "電話", "通話"],
         ToolGroup::Translation => &["translation", "translate", "subtitles", "traduction", "traduis", "traduccion", "traduce", "traducao", "traduz", "legendas", "翻訳", "字幕"],
@@ -156,6 +178,7 @@ fn topics(group: ToolGroup) -> &'static [&'static str] {
         ToolGroup::Pages => &[
             "open", "show me", "page", "settings", "menu", "theme", "language", "sign out", "delete", "ouvre", "affiche", "parametres", "langue", "abre", "muestra",
             "configuracion", "idioma", "mostra", "configuracoes", "開いて", "設定", "言語", "ページ",
+            "unity", "project", "projet", "proyecto", "projeto", "プロジェクト", "ユニティ",
         ],
         ToolGroup::State => &[
             "undo", "is it", "how many", "how much", "what", "points", "annule", "combien", "quel", "quelle", "deshaz", "cuantos", "cuanto", "desfaz", "quantos",
@@ -253,6 +276,14 @@ pub fn route(text: &str, controls: &[String]) -> BTreeSet<ToolGroup> {
     // A question asks how things are.
     if text.contains('?') || text.contains('？') {
         out.insert(ToolGroup::State);
+    }
+    // A status colour asked about ("is Kira in blue?") or waited for ("tell me when Kira goes blue"): a friend's, too.
+    let colour = ["blue", "green", "orange", "red", "join me", "ask me", "bleu", "vert", "rouge", "azul", "verde", "naranja", "rojo", "laranja", "vermelho"]
+        .iter()
+        .any(|w| words.contains(&format!(" {w} ")))
+        || ["青", "緑", "オレンジ", "赤"].iter().any(|w| raw.contains(w));
+    if colour && (out.contains(&ToolGroup::State) || out.contains(&ToolGroup::Friends)) {
+        out.insert(ToolGroup::Friends);
     }
     // A control of the avatar named by its label ("put my Hoodie on").
     if controls.iter().any(|l| names(&words, l)) {

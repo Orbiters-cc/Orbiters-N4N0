@@ -27,6 +27,8 @@
 //! [`Request::CreateInstance`]: crate::controller::vrchat_data::Request::CreateInstance
 //! [`finder::new_instance`]: crate::overlay::worlds::finder::new_instance
 
+use orbiters_core::app_log::OrLog as _;
+use orbiters_core::locks::*;
 use super::selection::{Asker, Desk, Destination, Offer, Origin, Selection, Verified};
 use super::states::PlayState;
 use super::{access_icon, access_name, cover_uv, region_tag, Cx, State};
@@ -38,7 +40,7 @@ use orbiters_i18n::{tr, tr_ctx};
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::{icons, paint, popup, widgets};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -97,6 +99,8 @@ pub enum Reason {
     Previous { at: u64 },
     /// A friend's instance chosen with Select (REQUEST23): who is there.
     Friend { name: String },
+    /// A world or an instance named by one of N4N0's answers and chosen on its card in the chat (batch 1129 I).
+    N4n0,
 }
 
 /// Where Play goes with a card.
@@ -137,7 +141,7 @@ impl Suggestion {
     /// Whether its place comes from this computer alone (Home, the history), not from an account's list: such a card is
     /// started whatever account is on show.
     pub fn local(&self) -> bool {
-        matches!(self.reason, Reason::Home | Reason::Frequent { .. } | Reason::Recent { rejoin: false }) || matches!(self.reason, Reason::Previous { .. } | Reason::Friend { .. }) && self.go == Go::New
+        matches!(self.reason, Reason::Home | Reason::Frequent { .. } | Reason::Recent { rejoin: false }) || matches!(self.reason, Reason::Previous { .. } | Reason::Friend { .. } | Reason::N4n0) && self.go == Go::New
     }
 
     /// Whether Play makes a new instance for it.
@@ -220,7 +224,12 @@ impl HistoryView {
     fn keep(&self, file: &std::path::Path) {
         if let Ok(bytes) = serde_json::to_vec(self) {
             if std::fs::read(file).ok().as_deref() != Some(&bytes) {
-                let _ = orbiters_core::write_atomic(file, &bytes);
+                // On a first start the cache folder may not be there yet (production, 2026-12-02: "a file could not be
+                // written: NotFound (os 3)" a minute after an install).
+                if let Some(folder) = file.parent() {
+                    std::fs::create_dir_all(folder).or_log("a folder could not be made");
+                }
+                orbiters_core::write_atomic(file, &bytes).or_log("a file could not be written");
             }
         }
     }
@@ -267,14 +276,7 @@ pub fn rejoinable(instance: &str, me: &str) -> bool {
 /// `me` made it. A group's members-only or plus instance (membership is not known here), an unknown kind, never. Whether
 /// it is full, age-gated or closed is not known from a location: VRChat is asked whether it is open before Play.
 pub fn joinable_without_asking(instance: &str, me: &str, friend_of: &dyn Fn(&str) -> bool) -> bool {
-    let (access, _) = orbiters_core::launcher_feed::access(instance);
-    let tag = |name: &str| instance.split('~').find_map(|t| t.strip_prefix(name).and_then(|t| t.strip_prefix('(')).and_then(|t| t.strip_suffix(')')));
-    match access {
-        InstanceAccess::Public | InstanceAccess::GroupPublic | InstanceAccess::FriendsPlus => true,
-        InstanceAccess::Friends => tag("friends").is_some_and(|owner| (!me.is_empty() && owner == me) || friend_of(owner)),
-        InstanceAccess::Invite | InstanceAccess::InvitePlus => !me.is_empty() && tag("private") == Some(me),
-        InstanceAccess::GroupPlus | InstanceAccess::Group | InstanceAccess::Unknown => false,
-    }
+    orbiters_core::launcher_feed::joinable_without_asking(instance, me, friend_of)
 }
 
 /// What the cards are made from.
@@ -302,12 +304,14 @@ pub struct Inputs<'a> {
 /// The cards, in the order shown: Home, then the invites, the events, the last instance and the places visited most,
 /// each world once with its strongest reason.
 pub fn suggestions(i: &Inputs) -> Vec<Suggestion> {
+    #[cfg(test)]
+    SUGGESTION_BUILDS.with(|count| count.set(count.get() + 1));
     let mut out = vec![Suggestion { key: "home".into(), world_id: String::new(), name: tr("Home world").into(), picture: None, reason: Reason::Home, go: Go::Home, region: String::new() }];
     let region = i.history.map_or("us", HistoryView::region).to_string();
     let taken = |out: &[Suggestion], world: &str| !world.is_empty() && out.iter().any(|s| s.world_id == world && matches!(s.go, Go::Instance(_) | Go::Held(_) | Go::Invite { .. } | Go::New));
     // The instance chosen among the previous ones, or a friend's: gone to only while VRChat says it is open for this
     // account; being asked, closed or not known, its card says where it is and Play holds.
-    let chosen = i.selection.filter(|(s, _)| matches!(s.origin(), Origin::Previous | Origin::Friend { .. }));
+    let chosen = i.selection.filter(|(s, _)| matches!(s.origin(), Origin::Previous | Origin::Friend { .. } | Origin::N4n0));
     let shown = match chosen {
         Some((s, asker)) => s.destination().visit().map(|v| (v, s.origin(), s.instance().is_some().then(|| s.proven(asker)))),
         // Chosen before: chosen again, it is asked about again; signed out, a new one of its world.
@@ -325,6 +329,7 @@ pub fn suggestions(i: &Inputs) -> Vec<Suggestion> {
         };
         let (reason, picture) = match origin {
             Origin::Friend { name, picture, .. } => (Reason::Friend { name: name.clone() }, picture.clone()),
+            Origin::N4n0 => (Reason::N4n0, None),
             _ => (Reason::Previous { at: v.at }, None),
         };
         out.push(Suggestion { key: v.key(), world_id: v.world_id.clone(), name: world_name(&v.name), picture, reason, go, region });
@@ -412,6 +417,9 @@ pub fn suggestions(i: &Inputs) -> Vec<Suggestion> {
     }
     out
 }
+
+#[cfg(test)]
+thread_local!(pub(in crate::pages) static SUGGESTION_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 
 fn world_name(name: &str) -> String {
     if name.trim().is_empty() { tr("Unnamed world").into() } else { name.to_string() }
@@ -527,7 +535,7 @@ fn refresh<T: Send + 'static>(slot: &Shared<T>, every: Duration, ctx: &egui::Con
     // Reads only, into memory (a file of this computer, Orbiters' events, whether VRChat says an instance is open):
     // nothing of the window's work to finish before it may rest (window_rest's classified threads).
     {
-        let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = slot.locked();
         if s.busy || s.at.is_some_and(|at| at.elapsed() < every) {
             return;
         }
@@ -536,23 +544,23 @@ fn refresh<T: Send + 'static>(slot: &Shared<T>, every: Duration, ctx: &egui::Con
     let (shared, ctx) = (slot.clone(), ctx.clone());
     let started = std::thread::Builder::new().name(format!("where-{name}")).spawn(move || {
         let value = work();
-        let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = shared.locked();
         if value.is_some() {
             s.value = value;
         }
         s.at = Some(Instant::now());
         s.busy = false;
         drop(s);
-        ctx.request_repaint();
+        anim::wake(&ctx);
     });
     if started.is_err() {
-        slot.lock().unwrap_or_else(|e| e.into_inner()).busy = false;
+        slot.locked().busy = false;
     }
 }
 
 /// What was read for `member`: nothing that was for another (verify5-r21 m4), which is read again at once.
 fn theirs<T: Clone>(slot: &Shared<(String, T)>, member: &str) -> Option<T> {
-    let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = slot.locked();
     if s.value.as_ref().is_some_and(|(whose, _)| whose != member) {
         s.value = None;
         s.at = None;
@@ -609,11 +617,11 @@ pub fn event_location(o: &orbiters_core::community::Overview) -> Option<String> 
 /// Where's own state on Home's launcher.
 #[derive(Default)]
 pub struct Places {
-    history: Shared<HistoryView>,
+    history: Shared<Arc<HistoryView>>,
     /// The member's events on now or soon, and whose they are ([`crate::state::AccountStatus::member`]).
-    events: Shared<(String, Vec<EventSoon>)>,
+    events: Shared<(String, Arc<[EventSoon]>)>,
     /// Whether the last instance is open: its location, whom it was asked for, what VRChat said and when.
-    open: Shared<(String, Asker, Option<bool>, Instant)>,
+    open: Shared<Arc<(String, Asker, Option<bool>, Instant)>>,
     /// Where's destination and everything known of it: one value, its one owner ([`super::selection`]).
     pub desk: Desk,
     /// The kind of a new instance chosen on a card, by world (Friends+ otherwise).
@@ -623,11 +631,15 @@ pub struct Places {
     /// A quiet line and when it was said (egui's clock).
     pub(super) notice: Option<(String, f64)>,
     /// The cards drawn last (the Play press uses the very card shown).
-    cards: Vec<Suggestion>,
+    cards: Arc<[Suggestion]>,
+    suggestions: Option<ShownSuggestions>,
     /// Whether the row showed in the last frame (the invite card under Play then stands aside).
     pub(super) showing: bool,
     /// A place was just chosen from outside the row (a friend's Select, REQUEST23): Home shows the row (its top).
     pub(super) reveal: bool,
+    /// A world (`true`: a new instance of it) or an instance chosen on a card of N4N0's chat (batch 1129 I), taken as Where's
+    /// destination at Home's next frame, by the same path as a previous instance.
+    pub(super) from_n4n0: Option<(super::previous::Visit, bool)>,
     /// What the Map explorer says of the worlds (their pictures), once asked.
     infos: Option<crate::worlds::Infos>,
     /// Pictures of the page: what is handed in instead of being read.
@@ -641,6 +653,31 @@ pub struct Places {
     pub previous: super::previous::Previous,
 }
 
+/// Inputs of the latest suggestions. The clock is in whole seconds, as are event and invite expirations.
+struct ShownSuggestions {
+    now: i64,
+    language: orbiters_i18n::Language,
+    data: Arc<orbiters_core::launcher::LauncherState>,
+    feed: bool,
+    me: Option<String>,
+    history: Option<Arc<HistoryView>>,
+    events: Option<Arc<[EventSoon]>>,
+    dismissed: HashSet<String>,
+    last_open: Option<bool>,
+    selection: Selection,
+    asker: Asker,
+    offer: Option<Offer>,
+    list: Arc<[Suggestion]>,
+}
+
+fn same_publication<T: ?Sized>(left: &Option<Arc<T>>, right: &Option<Arc<T>>) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 struct Staged {
     signed_in: bool,
     loading: bool,
@@ -652,10 +689,10 @@ impl Places {
     pub fn stand_in(&mut self, history: Option<HistoryView>, events: Vec<EventSoon>, last_open: Option<bool>, signed_in: bool) {
         let loading = history.is_none();
         let at = Some(Instant::now());
-        *self.history.lock().unwrap() = Read { value: history, at, busy: false };
-        *self.events.lock().unwrap() = Read { value: Some((String::new(), events)), at, busy: false };
-        let location = self.history.lock().unwrap().value.as_ref().and_then(|h| h.last.as_ref()).map(|l| format!("{}:{}", l.world_id, l.instance)).unwrap_or_default();
-        *self.open.lock().unwrap() = Read { value: Some((location, Asker::default(), last_open, Instant::now())), at, busy: false };
+        *self.history.locked() = Read { value: history.map(Arc::new), at, busy: false };
+        *self.events.locked() = Read { value: Some((String::new(), events.into())), at, busy: false };
+        let location = self.history.locked().value.as_ref().and_then(|h| h.last.as_ref()).map(|l| format!("{}:{}", l.world_id, l.instance)).unwrap_or_default();
+        *self.open.locked() = Read { value: Some(Arc::new((location, Asker::default(), last_open, Instant::now()))), at, busy: false };
         self.staged = Some(Staged { signed_in, loading });
     }
 
@@ -792,6 +829,9 @@ pub(super) struct Who {
     pub log: Option<orbiters_core::launcher::LogTrouble>,
     /// The friends list is this account's own, read with its session (its invites can be offered).
     pub feed: bool,
+    /// Stream V round 2: no session here, the account is the one VRCX / VRCNext follow: VRChat cannot be asked anything
+    /// (whether an instance is open, a new instance), its own links go as chosen.
+    pub unasked: bool,
 }
 
 pub(super) fn who(state: &State, cx: &Cx, profile_account: Option<&str>) -> Who {
@@ -802,7 +842,14 @@ pub(super) fn who(state: &State, cx: &Cx, profile_account: Option<&str>) -> Who 
     let verified = login.user.as_ref().filter(|_| login.allowed);
     let feed_of = |id: &str| matches!(&state.data.source, Source::SignedIn { user_id, .. } if user_id == id) && !state.stale();
     let staged = state.places.staged.as_ref();
+    // Stream V round 2: no sign-in, VRCX's / VRCNext's followed copy on show: its account, its invites.
+    let copy = match &state.data.source {
+        Source::Database { following: true, account, .. } if !account.is_empty() && !state.stale() => Some(account.clone()),
+        _ => None,
+    };
+    let unasked = verified.is_none() && presence == Presence::SignedOut && copy.is_some();
     let (me, feed) = match (verified, presence, staged) {
+        (None, Presence::SignedOut, _) if copy.is_some() => (copy.clone(), true),
         (Some(u), _, _) if own(&u.display_name) => (Some(u.id.clone()), feed_of(&u.id)),
         (Some(_), _, _) => (None, false),
         // Pictures of the page and tests that hand the friends list in alone (no sign-in in their snapshot): its account.
@@ -819,56 +866,69 @@ pub(super) fn who(state: &State, cx: &Cx, profile_account: Option<&str>) -> Who 
     let can_create = match staged {
         Some(s) => s.signed_in && me.is_some(),
         None => me.is_some() && login.allowed,
-    };
-    Who { me, can_create, connecting: presence == Presence::Connecting && verified.is_none(), elsewhere, log, feed }
+    } && !unasked;
+    Who { me, can_create, connecting: presence == Presence::Connecting && verified.is_none(), elsewhere, log, feed, unasked }
+}
+
+/// What Where's cards are made from, read before they show (`App::prepare`).
+pub fn prepare(ctx: &egui::Context, cx: &Cx, state: &mut State) {
+    if state.shown() {
+        read_places(ctx, cx, state);
+    }
+}
+
+/// Starts the reads of what the cards are made from, where due; whether they are read here at all.
+fn read_places(ctx: &egui::Context, cx: &Cx, state: &mut State) -> bool {
+    // Tests read nothing of this computer's or the network's (pictures of the page hand everything in).
+    if state.places.staged.is_some() || cfg!(test) {
+        return false;
+    }
+    let file = orbiters_core::paths::cache_dir().join("where.json");
+    {
+        let mut s = state.places.history.locked();
+        if s.value.is_none() && s.at.is_none() && !s.busy {
+            s.value = HistoryView::before(&file).map(Arc::new);
+        }
+    }
+    refresh(&state.places.history, HISTORY_EVERY, ctx, "history", move || {
+        let history = orbiters_core::visited::History::load(&orbiters_core::visited::history_file());
+        let view = HistoryView::of(&history, orbiters_core::visited::now());
+        view.keep(&file);
+        Some(Arc::new(view))
+    });
+    // Only once who it is is known: an empty list read before would stand for theirs.
+    let server = orbiters_core::account::Server::current();
+    if let Some(member) = crate::member::reading(server).filter(|m| cx.snap.account.member.as_deref() == Some(m.key().as_str())) {
+        let _ = theirs(&state.places.events, &member.key());
+        refresh(&state.places.events, EVENTS_EVERY, ctx, "events", move || Some((member.key(), read_events(member, events_now()).into())));
+    }
+    true
 }
 
 /// The cards now, after the reads have been started where due.
-fn cards(ui: &Ui, cx: &Cx, state: &mut State, me: Option<&str>, feed: bool) -> (Vec<Suggestion>, bool) {
+fn cards(ui: &Ui, cx: &Cx, state: &mut State, me: Option<&str>, feed: bool) -> (Arc<[Suggestion]>, bool) {
     let ctx = ui.ctx().clone();
     let now = state.now();
-    // Tests read nothing of this computer's or the network's (pictures of the page hand everything in).
-    let reads = state.places.staged.is_none() && !cfg!(test);
-    if reads {
-        let file = orbiters_core::paths::cache_dir().join("where.json");
-        {
-            let mut s = state.places.history.lock().unwrap_or_else(|e| e.into_inner());
-            if s.value.is_none() && s.at.is_none() && !s.busy {
-                s.value = HistoryView::before(&file);
-            }
-        }
-        refresh(&state.places.history, HISTORY_EVERY, &ctx, "history", move || {
-            let history = orbiters_core::visited::History::load(&orbiters_core::visited::history_file());
-            let view = HistoryView::of(&history, orbiters_core::visited::now());
-            view.keep(&file);
-            Some(view)
-        });
-        // Only once who it is is known: an empty list read before would stand for theirs.
-        let server = orbiters_core::account::Server::current();
-        if let Some(member) = crate::member::reading(server).filter(|m| cx.snap.account.member.as_deref() == Some(m.key().as_str())) {
-            let _ = theirs(&state.places.events, &member.key());
-            refresh(&state.places.events, EVENTS_EVERY, &ctx, "events", move || Some((member.key(), read_events(member, events_now()))));
-        }
-    }
-    let history = state.places.history.lock().unwrap_or_else(|e| e.into_inner()).value.clone();
+    let reads = read_places(&ctx, cx, state);
+    let history = state.places.history.locked().value.clone();
     let loading = match &state.places.staged {
         Some(s) => s.loading,
         None => history.is_none(),
     };
     // (Pictures of the page: nobody's in particular.)
     let whose = if state.places.staged.is_some() { "" } else { cx.snap.account.member.as_deref().unwrap_or_default() };
-    let events = theirs(&state.places.events, whose).unwrap_or_default();
+    let events = theirs(&state.places.events, whose);
     // Whether the last instance is open: asked of VRChat (the overlay's own read) while a rejoin could be offered.
-    let last = history.as_ref().and_then(|h| h.last.clone());
+    let last = history.as_ref().and_then(|h| h.last.as_ref());
     let location = last.as_ref().map(|l| format!("{}:{}", l.world_id, l.instance)).unwrap_or_default();
     let mut last_open = None;
-    if let (Some(last), Some(me)) = (&last, me) {
+    if let (Some(last), Some(me)) = (last, me) {
         if rejoinable(&last.instance, me) {
-            let known = state.places.open.lock().unwrap_or_else(|e| e.into_inner()).value.clone();
+            let known = state.places.open.locked().value.clone();
             if reads {
                 if known.as_ref().is_some_and(|k| k.0 != location || k.1 != *state.places.desk.asker()) {
                     // Another instance, account or profile since: asked about now.
-                    let mut s = state.places.open.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut s = state.places.open.locked();
                     s.at = None;
                     s.value = None;
                 }
@@ -877,21 +937,54 @@ fn cards(ui: &Ui, cx: &Cx, state: &mut State, me: Option<&str>, feed: bool) -> (
                     refresh(&state.places.open, OPEN_EVERY, &ctx, "open", move || {
                         let asked = Instant::now();
                         let (open, at) = super::previous::said(asked, ctl.vrchat_data(scope, Request::InstanceSeen { world, instance, max_age_ms: 30_000 }));
-                        Some((key, by, open, at))
+                        Some(Arc::new((key, by, open, at)))
                     });
                 }
             }
             // What was said to this account (handed in, for pictures of the page: to nobody in particular). On which profile,
             // and how long ago, counts when it is chosen.
-            last_open = state.places.open.lock().unwrap_or_else(|e| e.into_inner()).value.clone().filter(|k| k.0 == location && (k.1.account.as_deref() == Some(me) || !reads)).and_then(|k| k.2);
+            last_open = state.places.open.locked().value.clone().filter(|k| k.0 == location && (k.1.account.as_deref() == Some(me) || !reads)).and_then(|k| k.2);
         }
     }
     let dismissed = |id: &str| state.dismissed.contains(id);
     // Invites are the friends list's: offered only when it is this account's own, read with its session.
     let invites: &[Invite] = if feed { &state.data.invites } else { &[] };
     let desk = &state.places.desk;
-    let inputs = Inputs { now, invites, dismissed: &dismissed, events: &events, history: history.as_ref(), last_open, me, selection: Some((desk.selection(), desk.asker())), offer: desk.offer(), several: state.data.several_profiles };
-    (suggestions(&inputs), loading)
+    let language = orbiters_i18n::language();
+    if let Some(cached) = state.places.suggestions.as_ref().filter(|cached| {
+        cached.now == now
+            && cached.language == language
+            && Arc::ptr_eq(&cached.data, &state.data)
+            && cached.feed == feed
+            && cached.me.as_deref() == me
+            && same_publication(&cached.history, &history)
+            && same_publication(&cached.events, &events)
+            && cached.dismissed == state.dismissed
+            && cached.last_open == last_open
+            && &cached.selection == desk.selection()
+            && &cached.asker == desk.asker()
+            && cached.offer.as_ref() == desk.offer()
+    }) {
+        return (cached.list.clone(), loading);
+    }
+    let inputs = Inputs { now, invites, dismissed: &dismissed, events: events.as_deref().unwrap_or_default(), history: history.as_deref(), last_open, me, selection: Some((desk.selection(), desk.asker())), offer: desk.offer(), several: state.data.several_profiles };
+    let list: Arc<[Suggestion]> = suggestions(&inputs).into();
+    state.places.suggestions = Some(ShownSuggestions {
+        now,
+        language,
+        data: state.data.clone(),
+        feed,
+        me: me.map(str::to_owned),
+        history,
+        events,
+        dismissed: state.dismissed.clone(),
+        last_open,
+        selection: desk.selection().clone(),
+        asker: desk.asker().clone(),
+        offer: desk.offer().cloned(),
+        list: list.clone(),
+    });
+    (list, loading)
 }
 
 /// The clock events are measured with (pictures of the page fix the launcher's).
@@ -941,6 +1034,7 @@ pub fn row(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
     state.places.previous.unreadable = cx.snap.account.unreadable;
     // The account and the profile chosen now first: an answer for another counts for nothing.
     state.places.desk.set_asker(Asker { account: me.clone(), profile });
+    state.places.desk.set_unasked(who.unasked);
     state.places.desk.drawn(ctx.cumulative_pass_nr());
     super::previous::follow(state, cx, clock);
     let (cards, loading) = cards(ui, cx, state, me.as_deref(), who.feed);
@@ -956,7 +1050,7 @@ pub fn row(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
     let card_w = ((width - CARD_GAP * (fit as f32 - 1.0)) / fit as f32).min(CARD_MAX_W);
     let pic_h = (card_w * 9.0 / 16.0).round();
     let card_h = pic_h + BODY_H;
-    let shown_cards: Vec<Suggestion> = if loading { cards.iter().take(1).cloned().collect() } else { cards.clone() };
+    let shown_cards = if loading { &cards[..cards.len().min(1)] } else { &cards };
     // Loading: Home and stand-ins; nothing visited yet: Home and a card that says what comes there.
     let extra = if loading { 2.min(fit.saturating_sub(1)) } else { usize::from(cards.len() == 1 && fit > 1) };
     let total = shown_cards.len() + extra;
@@ -966,7 +1060,8 @@ pub fn row(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
     let signed_out = cx.snap.vrchat_login.presence() == crate::controller::vrchat_login::Presence::SignedOut;
     let hint = hint(state, &cards, me.is_some(), can_create, clock, profile_account.as_deref(), !signed_out, who.log.as_ref());
     // Signed out of VRChat: the way to sign in, at the line's end.
-    let offer_sign_in = signed_out && !matches!(state.data.source, Source::SignedIn { .. }) && state.places.notice.is_none() && state.places.making().is_none() && state.places.held().is_none();
+    // (Connected through VRCX / VRCNext: the friends column's one quiet line offers it, not this row too.)
+    let offer_sign_in = signed_out && !matches!(state.data.source, Source::SignedIn { .. }) && super::states::connected(&state.data).is_none() && state.places.notice.is_none() && state.places.making().is_none() && state.places.held().is_none();
     let mut sign_in = false;
     // The instance chosen is closed, not known or cannot be asked about: what can be had instead, at the line's end.
     let offer_new = state.places.notice.is_none() && super::previous::alternatives(&state.places);
@@ -1058,7 +1153,12 @@ pub fn row(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
         }
         // The Play heading, under the row, over the buttons.
         let py = rect.bottom() - PLAY_HEAD_H * 0.5 - 2.0;
-        widgets::text(&p, pos2(rect.left(), py), Align2::LEFT_CENTER, &Txt::new(tr_ctx("launch", "Play"), 19.0).weight(weight::SEMIBOLD).tracking(-0.01));
+        let play_r = widgets::text(&p, pos2(rect.left(), py), Align2::LEFT_CENTER, &Txt::new(tr_ctx("launch", "Play"), 19.0).weight(weight::SEMIBOLD).tracking(-0.01));
+        // VRChat's launch options, beside it, where VRChat is started through Steam (batch 1129 E1; a Mac's engine takes
+        // none of them).
+        if orbiters_core::vrchat_launch::VR_HERE {
+            super::options::button(ui, cx, state, play_r.right() + 12.0, py);
+        }
     });
     if sign_in {
         cx.go = Some(super::super::Go::VrchatAccount);
@@ -1114,6 +1214,8 @@ fn hint(state: &mut State, cards: &[Suggestion], signed_in: bool, can_create: bo
         }
         // r21: a saved session being restored (or its list on the way) is not "signed out".
         (_, false) if connecting => Some((state.places.previous.connecting_text().into(), Tone::Busy)),
+        // Stream V: connected through VRCX / VRCNext, the friends column says once what the sign-in adds.
+        (Source::Database { following: true, .. }, false) => None,
         (_, false) => Some((tr("Sign in to VRChat to see invites here and open Friends+ instances.").into(), Tone::Quiet)),
         _ => None,
     }
@@ -1146,6 +1248,7 @@ fn reason_line(card: &Suggestion, now: i64) -> (String, &'static str, Color32) {
         Reason::Recent { .. } => (tr("Last visited").into(), icons::CLOCK_COUNTER_CLOCKWISE, theme::fg_3()),
         Reason::Frequent { .. } => (tr("Often visited").into(), icons::STAR, theme::fg_3()),
         Reason::Friend { name } => (orbiters_i18n::tr!("With {name}", name = name), icons::USERS, theme::accent()),
+        Reason::N4n0 => (tr("Named by N4N0").into(), icons::SPARKLE, theme::accent()),
         Reason::Previous { at } => (
             orbiters_i18n::tr!("Previous instance · {when}", when = orbiters_ui::format::relative_time(*at, now.max(0) as u64)),
             icons::CLOCK_COUNTER_CLOCKWISE,
@@ -1328,7 +1431,7 @@ fn picture(state: &mut State, card: &Suggestion) -> Shown {
 /// What a card's own source gives, asked as it always was; nothing for a previous instance or a friend's.
 fn sourced(state: &mut State, card: &Suggestion) -> Option<egui::TextureHandle> {
     match (&card.reason, &card.picture) {
-        (Reason::Home | Reason::Previous { .. } | Reason::Friend { .. }, _) => None,
+        (Reason::Home | Reason::Previous { .. } | Reason::Friend { .. } | Reason::N4n0, _) => None,
         (Reason::Invite { .. }, Some(url)) if url.starts_with("https://") => {
             let url = url.clone();
             state.picture(&url)
@@ -1362,7 +1465,7 @@ fn held_url(state: &State, card: &Suggestion) -> Option<String> {
 /// The card's picture when it is here already: read before, or kept on this computer. Nothing is asked.
 fn here(state: &mut State, card: &Suggestion) -> Option<egui::TextureHandle> {
     use crate::worlds::{Look, Picture};
-    if !matches!(card.reason, Reason::Previous { .. } | Reason::Friend { .. }) {
+    if !matches!(card.reason, Reason::Previous { .. } | Reason::Friend { .. } | Reason::N4n0) {
         return None;
     }
     if let (Some(url), Some(scope), false) = (held_url(state, card), state.scope.clone(), state.places.desk.is_quiet()) {
@@ -1411,12 +1514,12 @@ fn chosen_picture(state: &mut State, card: &Suggestion) -> Shown {
     }
     let (Some(ctx), Some(scope)) = (state.ctx.clone(), state.scope.clone()) else { return Shown::None };
     // A place of this computer's history, or an event, has its own on its way: not asked for twice.
-    if !matches!(card.reason, Reason::Previous { .. } | Reason::Friend { .. } | Reason::Invite { .. }) && page_loading(state, card) {
+    if !matches!(card.reason, Reason::Previous { .. } | Reason::Friend { .. } | Reason::N4n0 | Reason::Invite { .. }) && page_loading(state, card) {
         return Shown::Loading;
     }
     let Some(url) = held_url(state, card) else {
         // No address: the world's page on the Map explorer, then its picture (a previous instance's; the others asked).
-        if matches!(card.reason, Reason::Previous { .. } | Reason::Friend { .. }) {
+        if matches!(card.reason, Reason::Previous { .. } | Reason::Friend { .. } | Reason::N4n0) {
             if let Some(t) = here(state, card).or_else(|| world_picture(state, &card.world_id)) {
                 return Shown::Ready(t);
             }
@@ -1495,14 +1598,13 @@ fn remote_picture(state: &mut State, world_id: &str, url: String) -> Option<egui
 /// A card while the history is read.
 fn stand_in_card(ui: &Ui, rect: Rect, pic_h: f32) {
     let p = ui.painter();
-    let t = anim::clock(ui.ctx(), 30.0) as f32;
+    let t = anim::working(ui.ctx()) as f32;
     let shimmer = 0.5 + 0.5 * (t * 2.4).sin();
     widgets::frame(p, rect, RADIUS, theme::mix(theme::surface_soft(), theme::surface_strong(), 0.2 + 0.15 * shimmer));
     let pic = Rect::from_min_size(rect.min, vec2(rect.width(), pic_h));
     paint::fill_convex(p, &paint::squircle_points(pic, theme::squircle(RADIUS)), |_| theme::white(0.03 + 0.02 * shimmer));
     p.rect_filled(Rect::from_min_size(pos2(rect.left() + 14.0, pic.bottom() + 13.0), vec2(rect.width() * 0.55, 12.0)), theme::radius(6.0), theme::white(0.06));
     p.rect_filled(Rect::from_min_size(pos2(rect.left() + 14.0, pic.bottom() + 35.0), vec2(rect.width() * 0.75, 10.0)), theme::radius(5.0), theme::white(0.04));
-    ui.ctx().request_repaint_after(Duration::from_millis(33));
 }
 
 /// The place of the visited places while there are none yet: what comes there.
@@ -1527,7 +1629,7 @@ fn choose(state: &mut State, cx: &Cx, card: &Suggestion) {
     match (&card.go, &card.reason) {
         (Go::Home, _) => state.places.desk.go_home(),
         // Signed out, or an instance only an invite lets in: a new one of its world, as from its sheet.
-        (_, Reason::Previous { .. } | Reason::Friend { .. }) => super::previous::choose_offered(state, cx, card.go == Go::New),
+        (_, Reason::Previous { .. } | Reason::Friend { .. } | Reason::N4n0) => super::previous::choose_offered(state, cx, card.go == Go::New),
         (Go::Instance(place), Reason::Recent { .. }) => choose_last(state, card, place),
         _ => state.places.desk.choose(Destination::Card { key: card.key.clone(), name: card.name.clone(), instance: matches!(card.go, Go::Instance(_) | Go::Invite { .. }) }, Origin::Card),
     }
@@ -1539,7 +1641,7 @@ fn choose_last(state: &mut State, card: &Suggestion, place: &Place) {
     let asker = state.places.desk.asker().clone();
     let staged = state.places.staged.is_some();
     let said = {
-        let read = state.places.open.lock().unwrap_or_else(|e| e.into_inner());
+        let read = state.places.open.locked();
         // For the very account and profile chosen now, from when VRChat said it.
         read.value.as_ref().filter(|k| k.0 == visit.location() && k.2 == Some(true) && (staged || k.1 == asker)).map(|k| k.3)
     };
@@ -1602,7 +1704,7 @@ pub fn play(state: &mut State, cx: &Cx, clock: f64, mode: LaunchMode, profile: O
     let (ctl, ctx) = (cx.ctl.clone(), state.ctx.clone());
     // Work of the window until VRChat was asked to start: it does not rest to the tray in the middle of it.
     let working = super::super::Working::begin();
-    let _ = std::thread::Builder::new().name("where-new-instance".into()).spawn(move || {
+    std::thread::Builder::new().name("where-new-instance".into()).spawn(move || {
         let _working = working;
         let made = make(ctl.as_ref(), scope, &world, &name, access, region);
         ticket.finish(made, |place| {
@@ -1612,7 +1714,7 @@ pub fn play(state: &mut State, cx: &Cx, clock: f64, mode: LaunchMode, profile: O
         if let Some(ctx) = ctx {
             ctx.request_repaint();
         }
-    });
+    }).or_log("a thread could not be started");
 }
 
 /// VRChat starts in this instance: the selection said it is proven, for `account`. The start goes bound to that account,
@@ -1637,10 +1739,17 @@ fn make(ctl: &dyn crate::backend::Backend, scope: Scope, world: &str, name: &str
 }
 
 fn world_error(e: &WorldError) -> String {
+    use orbiters_core::vrchat_api::Error;
     match e {
         WorldError::AccountChanged => tr("Your VRChat account changed: try again.").into(),
-        WorldError::SignInRequired => tr("Sign in to VRChat in Orbiters to go there.").into(),
+        WorldError::SignInRequired => tr("Sign in to VRChat in Settings to make this instance, or choose a Public one.").into(),
         WorldError::InvalidWorld => tr("VRChat does not know this world.").into(),
+        // What VRChat answers a creation it refuses (batch 1202): a world it does not show, or not on this platform; a kind of
+        // instance the account may not make (a group's without the permission); the rest in its own words.
+        WorldError::Api(Error::NotFound | Error::Refused(404, _)) => tr("VRChat does not show this world to your account, or it is not available on your platform.").into(),
+        WorldError::Api(Error::Refused(403, said)) if said.is_empty() => tr("VRChat does not let your account make this kind of instance here.").into(),
+        WorldError::Api(Error::Refused(403, said)) => orbiters_i18n::tr!("VRChat does not let your account make this kind of instance here ({reason}).", reason = said),
+        WorldError::Api(Error::Unauthorized) => tr("Your VRChat session ended: sign in to VRChat again in Settings, or choose a Public one.").into(),
         WorldError::Api(e) => e.to_string(),
         _ => tr("VRChat answered something unexpected.").into(),
     }
@@ -1653,6 +1762,18 @@ mod tests {
 
     const NOW: i64 = 1_795_000_000;
     const ME: &str = "usr_00000000-0000-4000-8000-0000000000ff";
+
+    /// Production, 2026-12-02: on a first start Where's last view was written before the cache folder existed, and failed.
+    #[test]
+    fn the_view_is_kept_where_no_folder_was_yet() {
+        let root = std::env::temp_dir().join(format!("orbiters-where-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let file = root.join("cache").join("where.json");
+        let view = HistoryView { frequent: Vec::new(), last: None };
+        view.keep(&file);
+        assert_eq!(HistoryView::before(&file), Some(view));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     fn world(n: u32) -> String {
         format!("wrld_00000000-0000-4000-8000-{n:012}")
@@ -1668,6 +1789,7 @@ mod tests {
             place: orbiters_core::launcher_feed::place(&format!("{}:777~friends(usr_00000000-0000-4000-8000-000000000001)~region(jp)", world(n)), "Chill House"),
             message: String::new(),
             received_at,
+            photo: None,
         }
     }
 
@@ -1912,6 +2034,38 @@ mod tests {
         // What Steam is given for it: the profile, then the link last.
         let args = orbiters_core::vrchat_launch::arguments_on(mode, &orbiters_core::vrchat_launch::LaunchSettings { performance: false, ..Default::default() }, Vec::new(), 3, Some((&place.world_id, &place.instance_id)));
         assert_eq!(args, ["--no-vr".to_string(), "--profile=3".into(), format!("vrchat://launch?ref=orbiters.cc&id={}:{}", place.world_id, place.instance_id)]);
+    }
+
+    /// Batch 1129 I: a world one of N4N0's answers named, chosen on its card in the chat, is Where's card right after Home,
+    /// a new instance of it ("Named by N4N0", its kind chosen there); an instance named so is asked about like a previous
+    /// one, and goes only while VRChat says it is open. Nothing starts by itself: Play does, as for any card.
+    #[test]
+    fn a_place_named_by_n4n0_is_where_s_choice_and_only_play_starts_it() {
+        use super::super::previous::Visit;
+        let history = view(Some((3, "9~region(use)")), &[3, 4]);
+        let cards_of = |d: &Desk| suggestions(&Inputs { selection: Some((d.selection(), d.asker())), offer: d.offer(), ..inputs(&[], &[], Some(&history), Some(true), Some(ME)) });
+        // A world: no instance of its own, a new one of it.
+        let world_only = Visit { world_id: world(7), instance: String::new(), name: "Sunset Chill House".into(), at: 0 };
+        let mut d = Desk::default();
+        d.set_asker(Asker { account: Some(ME.into()), profile: Some(0) });
+        d.choose(Destination::NewOf { key: world_only.key(), visit: world_only.clone() }, Origin::N4n0);
+        let cards = cards_of(&d);
+        assert_eq!(keys(&cards)[..2], ["home".to_string(), world_only.key()]);
+        assert_eq!((&cards[1].reason, &cards[1].go, cards[1].name.as_str()), (&Reason::N4n0, &Go::New, "Sunset Chill House"));
+        assert_eq!(reason_line(&cards[1], NOW).0, "Named by N4N0");
+        assert!(cards[1].new_instance() && cards[1].local(), "a new instance of its world, as a previous instance's is");
+        assert_eq!(d.offer().map(|o| o.origin.clone()), Some(Origin::N4n0), "offered again once another card is chosen");
+        // An instance: held until VRChat says it is open.
+        let instance = "48213~friends(usr_00000000-0000-4000-8000-000000000004)~region(eu)";
+        let v = Visit { world_id: world(3), instance: instance.into(), name: "Rooftop Bar".into(), at: 0 };
+        let mut d = Desk::default();
+        d.set_asker(Asker { account: Some(ME.into()), profile: Some(0) });
+        d.stand_in(Destination::Instance { key: v.key(), visit: v.clone() }, Origin::N4n0, Verified::Unverified);
+        let cards = cards_of(&d);
+        assert!(matches!(&cards[1].go, Go::Held(p) if p.instance_id == instance), "{:?}", cards[1].go);
+        assert_eq!(cards[1].reason, Reason::N4n0);
+        d.stand_in(Destination::Instance { key: v.key(), visit: v.clone() }, Origin::N4n0, Verified::Open { at: Instant::now(), by: Asker { account: Some(ME.into()), profile: Some(0) } });
+        assert!(matches!(&cards_of(&d)[1].go, Go::Instance(p) if p.instance_id == instance), "open: that very instance");
     }
 
     /// REQUEST21 7: a previous instance chosen is Where's card right after Home ("Previous instance · …"): open (VRChat

@@ -1,0 +1,6 @@
+# Public Avatars (batch 1201 E, docs/public-avatars.md): the gallery of public avatars to wear (the window's page from Home,
+# the menus' sheet from All tools), its lists, its search through the avatar databases, Equip and what it says.
+crates/orbiters-desktop/src/controller/public_avatars.rs
+crates/orbiters-desktop/src/public_avatars.rs
+crates/orbiters-desktop/src/pages/public_avatars.rs
+crates/orbiters-desktop/src/overlay/orbit/panels/public_avatars_sheet.rs

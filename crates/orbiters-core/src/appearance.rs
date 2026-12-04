@@ -46,18 +46,26 @@ impl InterfaceSize {
     }
 }
 
-/// What lies behind the window's pages: the backgrounds of orbiters.cc's profiles, by the website's ids.
+/// What lies behind the window's pages: the backgrounds of orbiters.cc's profiles, by the website's ids, or a picture of the
+/// person's own ([`AppearanceSettings::picture`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Background {
     #[default]
     None,
+    /// Aero Shards 1, the first one.
     AeroShards,
+    /// Aero Shards 2, react-bits' current one (batch 1129 E round 3: both are offered).
+    #[serde(rename = "aero-shards-2")]
+    AeroShards2,
+    NeonGlyphs,
     Grainient,
     GradientWaves,
     PatternWaves,
     GradientAscii,
     LeafShadow,
+    /// The person's own picture, kept in [`crate::paths::backgrounds_dir`].
+    Picture,
 }
 
 /// The colours a background is drawn in.
@@ -91,6 +99,15 @@ pub struct AppearanceSettings {
     pub animate: bool,
     /// It moves while VRChat or SteamVR runs too.
     pub animate_while_playing: bool,
+    /// The person's own picture for [`Background::Picture`]: the name of its copy in [`crate::paths::backgrounds_dir`]
+    /// ([`is_picture_name`]); empty, none chosen.
+    pub picture: String,
+}
+
+/// Whether `name` is one this app gives a picture it keeps: hexadecimal, then `.jpg`. Nothing else is read from the settings
+/// (a hand-edited path never leads out of the folder).
+pub fn is_picture_name(name: &str) -> bool {
+    name.strip_suffix(".jpg").is_some_and(|stem| (8..=64).contains(&stem.len()) && stem.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
 }
 
 impl Default for AppearanceSettings {
@@ -105,6 +122,7 @@ impl Default for AppearanceSettings {
             background_colors: BackgroundColors::Own,
             animate: true,
             animate_while_playing: false,
+            picture: String::new(),
         }
     }
 }
@@ -116,9 +134,14 @@ impl AppearanceSettings {
         self.tint == d.tint && self.accent == d.accent && self.font.is_empty() && self.size == d.size && self.background == d.background
     }
 
-    /// Back to Orbiters' look; the switches about motion stay.
+    /// Back to Orbiters' look; the switches about motion stay, and so does the picture kept (it is chosen again in one press).
     pub fn reset(&mut self) {
-        *self = Self { animate: self.animate, animate_while_playing: self.animate_while_playing, ..Self::default() };
+        *self = Self { animate: self.animate, animate_while_playing: self.animate_while_playing, picture: std::mem::take(&mut self.picture), ..Self::default() };
+    }
+
+    /// The picture to show behind the pages: its name, while it is the background chosen and a name this app gives.
+    pub fn shown_picture(&self) -> Option<&str> {
+        (self.background == Background::Picture && is_picture_name(&self.picture)).then_some(self.picture.as_str())
     }
 }
 
@@ -137,6 +160,33 @@ mod tests {
         // Settings of before: Orbiters' own look.
         let (old, dropped) = crate::json_lenient::<crate::settings::Settings>("{}");
         assert!(dropped.is_empty() && old.appearance == AppearanceSettings::default() && old.appearance.is_orbiters());
+    }
+
+    /// The person's own picture: by the website's ids the new scene and the picture are read, and only a name this app gives
+    /// is ever looked for (batch 1129 E3).
+    #[test]
+    fn a_picture_of_ones_own_is_a_name_of_ours_and_nothing_else() {
+        let (read, dropped) = crate::json_lenient::<crate::settings::Settings>(r#"{ "appearance": { "background": "picture", "picture": "0123456789abcdef.jpg" } }"#);
+        assert!(dropped.is_empty(), "{dropped:?}");
+        assert_eq!(read.appearance.shown_picture(), Some("0123456789abcdef.jpg"));
+        let (neon, _) = crate::json_lenient::<crate::settings::Settings>(r#"{ "appearance": { "background": "neon-glyphs" } }"#);
+        assert_eq!(neon.appearance.background, Background::NeonGlyphs);
+        // Both Aero Shards, by the website's ids (round 3).
+        for (id, b) in [("aero-shards", Background::AeroShards), ("aero-shards-2", Background::AeroShards2)] {
+            let (read, dropped) = crate::json_lenient::<crate::settings::Settings>(&format!(r#"{{ "appearance": {{ "background": "{id}" }} }}"#));
+            assert!(dropped.is_empty() && read.appearance.background == b, "{id}: {dropped:?}");
+            assert_eq!(serde_json::to_value(b).unwrap(), serde_json::json!(id));
+        }
+        for bad in ["", r"..\0123456789abcdef.jpg","../0123456789abcdef.jpg", "C:/x/0123456789abcdef.jpg", "0123456789ABCDEF.jpg", "0123456789abcdef.png", "abc.jpg", "0123456789abcdef.jpg.exe"] {
+            assert!(!is_picture_name(bad), "{bad}");
+            let a = AppearanceSettings { background: Background::Picture, picture: bad.into(), ..Default::default() };
+            assert_eq!(a.shown_picture(), None, "{bad}");
+        }
+        // Another background chosen: none shown, the picture kept for later.
+        let mut a = AppearanceSettings { background: Background::NeonGlyphs, picture: "0123456789abcdef.jpg".into(), ..Default::default() };
+        assert_eq!(a.shown_picture(), None);
+        a.reset();
+        assert_eq!((a.background, a.picture.as_str()), (Background::None, "0123456789abcdef.jpg"));
     }
 
     #[test]

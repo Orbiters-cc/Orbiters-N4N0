@@ -15,10 +15,12 @@
 
 mod facts;
 pub mod gpu;
+pub mod own;
 pub mod report;
 #[cfg(test)]
 mod tests;
 
+use orbiters_core::app_log::OrLog as _;
 use orbiters_booster::frames::{Frame, Summary};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -181,6 +183,7 @@ impl TurnMeter {
             refresh_hz: self.refresh_hz,
             headset: self.headset.clone(),
             vrchat,
+            holds: Vec::new(),
         };
         *self = Self { refresh_hz: self.refresh_hz, headset: self.headset.take(), ..Self::new(self.process, now) };
         Some(out)
@@ -213,6 +216,13 @@ pub struct ProcessTurns {
     pub headset: Option<String>,
     /// VRChat's frames as SteamVR's compositor saw them (VR only).
     pub vrchat: Option<Summary>,
+    /// What its caches hold, each by its name, in megabytes (VR only).
+    pub holds: Vec<(String, f32)>,
+}
+
+/// Bytes as the memory log has them.
+pub fn megabytes(bytes: u64) -> f32 {
+    round2(bytes as f32 / (1024.0 * 1024.0))
 }
 
 impl ProcessTurns {
@@ -231,6 +241,8 @@ pub struct ProcUse {
     /// Percent of one core (100: a whole core; the whole processor is 100 × its logical processors).
     pub cpu: f32,
     pub working_mb: f32,
+    /// Task Manager's "Memory": the working set's pages of its own.
+    pub private_working_mb: f32,
     pub private_mb: f32,
     pub read_kb_s: f32,
     pub write_kb_s: f32,
@@ -248,6 +260,8 @@ pub struct Raw {
     /// User and kernel time, 100 ns units.
     pub cpu: u64,
     pub working: u64,
+    /// The working set's pages of its own (Task Manager's "Memory"): what the process takes from the computer's RAM.
+    pub private_working: u64,
     pub private: u64,
     pub read: u64,
     pub write: u64,
@@ -264,7 +278,7 @@ pub fn scan() -> Vec<Raw> {
     struct Info {
         next: u32,
         threads: u32,
-        _private_working: i64,
+        private_working: i64,
         _hard_faults: u32,
         _threads_peak: u32,
         _cycles: u64,
@@ -319,6 +333,7 @@ pub fn scan() -> Vec<Raw> {
                     created: info.created,
                     cpu: (info.user + info.kernel).max(0) as u64,
                     working: info.working as u64,
+                    private_working: info.private_working.max(0) as u64,
                     private: info.private as u64,
                     read: info.read.max(0) as u64,
                     write: info.write.max(0) as u64,
@@ -343,7 +358,7 @@ pub fn scan() -> Vec<Raw> {
 
 /// The whole processor's busy and total time since Windows started (100 ns units).
 #[cfg(windows)]
-fn system_times() -> Option<(u64, u64)> {
+pub(crate) fn system_times() -> Option<(u64, u64)> {
     use windows::Win32::Foundation::FILETIME;
     use windows::Win32::System::Threading::GetSystemTimes;
     let (mut idle, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
@@ -356,7 +371,7 @@ fn system_times() -> Option<(u64, u64)> {
 }
 
 #[cfg(not(windows))]
-fn system_times() -> Option<(u64, u64)> {
+pub(crate) fn system_times() -> Option<(u64, u64)> {
     None
 }
 
@@ -401,6 +416,7 @@ pub fn uses(before: &[Raw], now: &[Raw], seconds: f32) -> Vec<ProcUse> {
                 pid: p.pid,
                 cpu: round2(p.cpu.saturating_sub(cpu0) as f32 / 1e5 / seconds),
                 working_mb: round2(p.working as f32 / 1048576.0),
+                private_working_mb: round2(p.private_working as f32 / 1048576.0),
                 private_mb: round2(p.private as f32 / 1048576.0),
                 read_kb_s: round2(p.read.saturating_sub(read0) as f32 / 1024.0 / seconds),
                 write_kb_s: round2(p.write.saturating_sub(write0) as f32 / 1024.0 / seconds),
@@ -579,7 +595,7 @@ pub fn mute_hint(key: &str) {
     let mut muted = hints_muted();
     if !muted.iter().any(|k| k == key) {
         muted.push(key.to_string());
-        let _ = orbiters_core::write_atomic(&hints_file(), &serde_json::to_vec(&muted).unwrap_or_default());
+        orbiters_core::write_atomic(&hints_file(), &serde_json::to_vec(&muted).unwrap_or_default()).or_log("a file could not be written");
     }
 }
 
@@ -745,6 +761,8 @@ pub struct MemoryLine {
     pub mode: String,
     pub ram_free_mb: f32,
     pub ours: Vec<MemoryUse>,
+    /// What the overlay's caches hold, each by its name, in megabytes: what of its memory is whose (DOV-1). Empty while no overlay runs.
+    pub holds: Vec<(String, f32)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -772,6 +790,7 @@ impl MemoryLine {
             mode: line.mode.clone(),
             ram_free_mb: line.ram_free_mb,
             ours: line.ours.iter().map(|p| MemoryUse { role: role(p), pid: p.pid, private_mb: p.private_mb, working_mb: p.working_mb, threads: p.threads }).collect(),
+            holds: line.turns.iter().flat_map(|t| t.holds.iter().cloned()).collect(),
         }
     }
 }
@@ -787,7 +806,7 @@ pub fn append_to<T: Serialize>(path: &Path, line: &T, max: u64) {
     let Ok(mut text) = serde_json::to_string(line) else { return };
     text.push('\n');
     if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+        std::fs::create_dir_all(dir).or_log("a folder could not be made");
     }
     if std::fs::metadata(path).is_ok_and(|m| m.len() + text.len() as u64 > max) {
         let mut old = path.as_os_str().to_owned();
@@ -795,6 +814,6 @@ pub fn append_to<T: Serialize>(path: &Path, line: &T, max: u64) {
         let _ = std::fs::rename(path, PathBuf::from(old));
     }
     if let Ok(mut file) = std::fs::OpenOptions::new().append(true).create(true).open(path) {
-        let _ = file.write_all(text.as_bytes());
+        file.write_all(text.as_bytes()).or_log("a file could not be written");
     }
 }

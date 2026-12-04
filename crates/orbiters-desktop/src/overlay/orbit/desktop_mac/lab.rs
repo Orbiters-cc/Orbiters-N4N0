@@ -2,10 +2,12 @@
 //!
 //! - `frames <testdata> <out> <width> <height>` writes `wheel.bgra`, `qm.bgra`, `none.bgra`, `beside.bgra` and `camera.bgra`: pictures of that size with the real frames of VRChat's menus in their places.
 //! - `desk <launcher's process> [<the engine's host folder>]` turns the overlay's loop over the window of that process's window server, with a keyboard read from its standard input: `press esc|r|option|1..9`,
-//!   `let go ...`, `button down|up`, `scroll` (a notch of the wheel), `point <zone>` (the pointer over that part, while the keyboard is ours), `click`, `type <code>`, `say`, `cpu`, `quit`. Each change of what it
+//!   `let go ...`, `button down|up`, `scroll` (a notch of the wheel), `fill instances <n>`, `sheet <name>` (a page of ours that scrolls), `trace`, `point <zone>` (the pointer over that part, while the keyboard is ours), `click`, `type <code>`, `say`, `cpu`, `quit`. Each change of what it
 //!   does, and each `say`, is a line of JSON on its standard output.
 //! - `picture <window> <process> <width> <height> <out.png>`: one look's picture of a window.
 
+use orbiters_core::locks::*;
+use super::super::panels::Sheet;
 use super::super::zones::{self, Zone};
 use super::keyboard::{self, Source};
 use super::{panel, Desk, Next};
@@ -43,18 +45,22 @@ pub enum Shows {
     Nothing,
     /// The wheel, a little off its place and smaller: where the first-person view, the avatar's height or VRChat itself may have it ([`BESIDE`]).
     Beside,
+    /// The wheel as large and where it was in the owner's session on a Mac ([`LARGER`]).
+    Larger,
 }
 
 /// How far off its place (in radii) and how large that wheel is.
 pub const BESIDE: (Vec2, f32) = (Vec2::new(-0.06, 0.04), 0.93);
+/// The wheel of a real session on a Mac (2026-11-30, 2940 x 1912 at 45 %): how far off its place, in the window's heights, and how large ([`super::wheel`]).
+pub const LARGER: (Vec2, f32) = (Vec2::new(0.0299, 0.0303), 1.25);
 
 impl Shows {
-    const ALL: [(Shows, &'static str); 4] = [(Shows::Wheel, "wheel"), (Shows::QuickMenu, "qm"), (Shows::Nothing, "none"), (Shows::Beside, "beside")];
+    const ALL: [(Shows, &'static str); 5] = [(Shows::Wheel, "wheel"), (Shows::QuickMenu, "qm"), (Shows::Nothing, "none"), (Shows::Beside, "beside"), (Shows::Larger, "larger")];
 
     /// The real frames it is made of ([`super::super::detect`]'s own), by what they show: the wheel's part and the icons' row, of a 1280 x 720 window.
     fn fixtures(self) -> [&'static str; 2] {
         match self {
-            Shows::Wheel | Shows::Beside => ["wheel-forest-1280x720", "wheel-forest-1280x720-row"],
+            Shows::Wheel | Shows::Beside | Shows::Larger => ["wheel-forest-1280x720", "wheel-forest-1280x720-row"],
             Shows::QuickMenu => ["qm-forest-1280x720", "qm-forest-1280x720-row"],
             Shows::Nothing => ["none-forest-1280x720", "none-forest-1280x720-row"],
         }
@@ -116,6 +122,17 @@ fn fixture(data: &Path, name: &str) -> anyhow::Result<(Picture, Vec2, Pos2)> {
 /// A window's whole picture of `client` pixels with the menu `shows` drawn as VRChat draws it at that size, over a world's noise: the real frame's parts, each scaled and laid where
 /// its menu is.
 pub fn frame(data: &Path, shows: Shows, client: Vec2) -> anyhow::Result<Picture> {
+    let [wheel, row] = shows.fixtures();
+    let moved = match shows {
+        Shows::Beside => Some((BESIDE.0 * zones::wheel(client).1 / client.y, BESIDE.1)),
+        Shows::Larger => Some(LARGER),
+        _ => None,
+    };
+    frame_of(data, [wheel, row], moved, client)
+}
+
+/// The same of two real frames' parts by name (the wheel's, the icons' row), the first `moved` off its place (in the window's heights) and that many times as large.
+pub fn frame_of(data: &Path, fixtures: [&str; 2], moved: Option<(Vec2, f32)>, client: Vec2) -> anyhow::Result<Picture> {
     let (w, h) = (client.x as usize, client.y as usize);
     let mut bgra = vec![0u8; w * h * 4];
     // Slow hills of green and brown with a little grain: a world, with nothing of a menu in it.
@@ -128,13 +145,13 @@ pub fn frame(data: &Path, shows: Shows, client: Vec2) -> anyhow::Result<Picture>
         }
     }
     let mut out = Picture { width: w, height: h, bgra };
-    for (name, menu) in shows.fixtures().into_iter().zip([zones::Around::Wheel, zones::Around::QuickMenu]) {
+    for (name, menu) in fixtures.into_iter().zip([zones::Around::Wheel, zones::Around::QuickMenu]) {
         let (part, of, corner) = fixture(data, name)?;
         let (from, to) = (zones::frame(menu, of), zones::frame(menu, client));
         let (mut to, mut k) = (to, to.1 / from.1);
-        if shows == Shows::Beside && menu == zones::Around::Wheel {
-            to.0 += BESIDE.0 * zones::wheel(client).1;
-            k *= BESIDE.1;
+        if let Some((off, size)) = moved.filter(|_| menu == zones::Around::Wheel) {
+            to.0 += off * client.y;
+            k *= size;
         }
         let at = to.0 + (corner - from.0) * k;
         let (pw, ph) = ((part.width as f32 * k).round() as usize, (part.height as f32 * k).round() as usize);
@@ -189,13 +206,13 @@ struct Stub {
 
 impl Stub {
     fn say(&self, what: String) {
-        self.said.lock().unwrap().push(what);
+        self.said.locked().push(what);
     }
 }
 
 impl Backend for Stub {
     fn view(&self) -> Arc<Snapshot> {
-        self.view.lock().unwrap().clone()
+        self.view.locked().clone()
     }
     fn orbit_status(&self, status: crate::state::OrbitStatus) {
         self.say(format!("status {:?} {:?}", status.needs, status.note)); // i18n: not shown
@@ -241,7 +258,6 @@ impl Backend for Stub {
     fn maps(&self) -> Option<crate::state::MapsMine> {
         None
     }
-    fn calibrated(&self, _calibration: orbiters_contracts::performance::calibration::Calibration) {}
     fn frames(&self, _chunk: crate::state::FrameChunk) {}
     fn headset(&self, _in_use: bool) {}
     fn walk_boost(&self, _strength: f32) {}
@@ -324,6 +340,8 @@ fn desk(launcher: u32, host: Option<PathBuf>) -> anyhow::Result<()> {
     let began = Instant::now();
     let mut last = String::new();
     let (mut cpu_at, mut cpu_was, mut turns) = (Instant::now(), cpu(), 0u64);
+    let mut trace: Vec<(f64, f32, u64, bool, f32)> = Vec::new();
+    let mut results_from = None;
     loop {
         loop {
             let line = match rx.try_recv() {
@@ -345,7 +363,7 @@ fn desk(launcher: u32, host: Option<PathBuf>) -> anyhow::Result<()> {
                 ["button", to] => keys.button.set(*to == "down"),
                 // The engine gives VRChat's stream camera, and VRChat says over OSC that its camera is open, or closed, or nothing yet.
                 ["camera", said] => {
-                    let mut view = stub.view.lock().unwrap();
+                    let mut view = stub.view.locked();
                     let snap = Arc::make_mut(&mut view);
                     snap.launcher.camera = true;
                     snap.camera_open_said = match *said {
@@ -356,7 +374,7 @@ fn desk(launcher: u32, host: Option<PathBuf>) -> anyhow::Result<()> {
                 }
                 ["scroll"] => keys.scrolls.set(keys.scrolls.get() + 1),
                 ["pick", how, rest] => {
-                    let mut view = stub.view.lock().unwrap();
+                    let mut view = stub.view.locked();
                     let orbit = &mut Arc::make_mut(&mut view).settings.orbit;
                     orbit.wheel_pick = serde_json::from_value(serde_json::json!(how))?;
                     orbit.wheel_rest_ms = rest.parse()?;
@@ -365,6 +383,12 @@ fn desk(launcher: u32, host: Option<PathBuf>) -> anyhow::Result<()> {
                 // Where a part, or the control of one that does `action`, is on the screen: for the person's own pointer.
                 ["place", zone] => println!("{}", serde_json::json!({ "place": place(&desk, zone, None) })),
                 ["place", zone, action] => println!("{}", serde_json::json!({ "place": place(&desk, zone, Some(action)) })),
+                // A place on a part, by fractions of its width and height from its top left.
+                ["place", zone, fx, fy] => {
+                    let p = desk.panels.all().find(|p| format!("{:?}", p.zone) == *zone && p.shown).map(|p| p.placed.rect);
+                    let at = p.zip(fx.parse::<f32>().ok().zip(fy.parse::<f32>().ok())).and_then(|(r, (fx, fy))| Some(desk.last?.point(r.min + vec2(fx * r.width(), fy * r.height()))));
+                    println!("{}", serde_json::json!({ "place": at }));
+                }
                 ["spot", zone] => println!("{}", serde_json::json!({ "spot": desk.windows.list.iter().find(|(z, w)| format!("{z:?}") == *zone && w.shown()).and_then(|(_, w)| w.spot()) })),
                 // Whose window is in front under the pointer: a real click is for ours and the game's alone, never for a question of macOS's that lies over them.
                 ["top"] => {
@@ -377,6 +401,79 @@ fn desk(launcher: u32, host: Option<PathBuf>) -> anyhow::Result<()> {
                     println!("{}", serde_json::json!({ "top": whose }));
                 }
                 ["scale"] => println!("{}", serde_json::json!({ "scale": desk.last.map(|g| g.scale) })),
+                // N4N0's list of visits, so long that the Instances sheet scrolls.
+                ["fill", "instances", n] => {
+                    let n: u64 = n.parse()?;
+                    let rows = (0..n).map(|i| orbiters_n4n0_core::menu::InstanceRow { location: format!("wrld_{i}:1"), world: format!("World {i}"), at: 1_700_000_000 + i }).collect(); // i18n: not shown (the lab's stand-in visits)
+                    desk.panels.stage.host.menu.set_instances(rows, true, "");
+                }
+                // A page of ours opened as its tile opens it (`Results`: YouTube's, as a search leaves them), for what scrolls on it.
+                ["sheet", name] => {
+                    let sheet = [Sheet::Pictures, Sheet::Instances, Sheet::Results, Sheet::VideoHistory, Sheet::AvatarGun, Sheet::Social, Sheet::Worlds, Sheet::Settings].into_iter().find(|s| format!("{s:?}") == *name);
+                    if let Some(sheet) = sheet {
+                        let snap = stub.view.locked().clone();
+                        // (the menu's own page as it was, once YouTube's results are left: what comes after finds it so)
+                        if let Some(page) = results_from.take() {
+                            desk.panels.stage.host.menu.page = page;
+                        }
+                        desk.panels.open_sheet(sheet, "", &snap);
+                        // (the worlds' page opens its panel as its tile does)
+                        if sheet == Sheet::Worlds {
+                            let layout = desk.panels.stage.host.menu.layout;
+                            if let Some(worlds) = desk.panels.stage.worlds.as_mut() {
+                                worlds.set_moves(!snap.settings.reduce_motion);
+                                worlds.open_panel(layout);
+                            }
+                        }
+                        if sheet == Sheet::Results {
+                            results_from = Some(desk.panels.stage.host.menu.page);
+                            desk.panels.stage.host.open(&snap);
+                            desk.panels.stage.host.menu.page = orbiters_n4n0_core::menu::Page::Results;
+                        }
+                    }
+                    println!("{}", serde_json::json!({ "sheet": sheet.map(|s| format!("{s:?}")) }));
+                }
+                // Each turn since the last `trace` while a sheet is up: its time, where the sheet's list is, the parts' pictures given to macOS so far, whether a trackpad's
+                // scroll runs, the trackpad's points heard so far; and how many pixels a unit of the page is, and a point.
+                ["trace"] => {
+                    let unit = desk.panels.page_unit();
+                    println!("{}", serde_json::json!({ "trace": { "rows": std::mem::take(&mut trace), "unit": unit, "scale": desk.last.map(|g| g.scale) } }));
+                }
+                // The lab's clock, which `trace` times its turns by.
+                ["clock"] => println!("{}", serde_json::json!({ "clock": began.elapsed().as_secs_f64() })),
+                // Where this lab's own logs are (its private folder): what `vr-test.log` said of each scroll.
+                ["logs"] => println!("{}", serde_json::json!({ "logs": orbiters_core::paths::logs_dir() })),
+                // The page's list `units` past its start, held there by fingers laid on the trackpad (an event of the lab's own, with nothing in it) of which nothing
+                // more is heard: what the last guard and the end of a scroll never heard let go.
+                ["stretch", units] => {
+                    let units: f32 = units.parse()?;
+                    desk.panels.throw = 0.0;
+                    (desk.panels.facts.gallery_scroll, desk.panels.gallery_to) = (-units, 0.0);
+                    if desk.panels.facts.sheet == Some(Sheet::Worlds) {
+                        if let Some(worlds) = desk.panels.stage.worlds.as_mut() {
+                            worlds.list_at(-units);
+                        }
+                    }
+                    let _ = desk.panels.scroll_precise(Vec2::ZERO, super::super::Scrolled::Fingers, Instant::now());
+                    if let Some(page) = desk.panels.takeover.as_mut() {
+                        page.dirty = true;
+                    }
+                }
+                // The page's list put at so many of its units, at rest there (each of check.py's hands begins from a place it knows).
+                ["list", "at", units] => {
+                    let units: f32 = units.parse()?;
+                    desk.panels.throw = 0.0;
+                    (desk.panels.facts.gallery_scroll, desk.panels.gallery_to) = (units, units);
+                    // (Worlds' list is its page's own)
+                    if desk.panels.facts.sheet == Some(Sheet::Worlds) {
+                        if let Some(worlds) = desk.panels.stage.worlds.as_mut() {
+                            worlds.list_at(units);
+                        }
+                    }
+                    if let Some(page) = desk.panels.takeover.as_mut() {
+                        page.dirty = true;
+                    }
+                }
                 ["client"] => println!("{}", serde_json::json!({ "client": desk.last.map(|g| [g.client().x, g.client().y]) })),
                 // The pointer over the control of a part that does `action`, as macOS' own pointer goes.
                 ["control", zone, action] => println!("{}", serde_json::json!({ "pointed": control(&mut desk, zone, action) })),
@@ -392,7 +489,7 @@ fn desk(launcher: u32, host: Option<PathBuf>) -> anyhow::Result<()> {
                     post_key(mtm, code.parse()?, false);
                 }
                 ["hide-menus"] => {
-                    let mut view = stub.view.lock().unwrap();
+                    let mut view = stub.view.locked();
                     let snap = Arc::make_mut(&mut view);
                     snap.settings.orbit.wheel = false;
                     snap.settings.orbit.quick_menu = false;
@@ -429,7 +526,15 @@ fn desk(launcher: u32, host: Option<PathBuf>) -> anyhow::Result<()> {
         }
         let next = desk.turn();
         turns += 1;
-        for what in std::mem::take(&mut *stub.said.lock().unwrap()) {
+        if desk.panels.sheet_open() && trace.len() < 20_000 {
+            // (the worlds' list is the Worlds page's own)
+            let list = match (desk.panels.facts.sheet, desk.panels.stage.worlds.as_ref()) {
+                (Some(Sheet::Worlds), Some(worlds)) => worlds.list_scroll(),
+                _ => desk.panels.facts.gallery_scroll,
+            };
+            trace.push((began.elapsed().as_secs_f64(), list, desk.windows.painted, desk.panels.gliding(), desk.precise_heard));
+        }
+        for what in std::mem::take(&mut *stub.said.locked()) {
             println!("{}", serde_json::json!({ "at": began.elapsed().as_secs_f64(), "said": what }));
         }
         let doing = desk.doing();
@@ -578,7 +683,7 @@ mod tests {
         match shows {
             Shows::Wheel => Some(Around::Wheel),
             // (not in its place: what looks around it finds)
-            Shows::Beside => None,
+            Shows::Beside | Shows::Larger => None,
             Shows::QuickMenu => Some(Around::QuickMenu),
             Shows::Nothing => None,
         }
@@ -621,7 +726,12 @@ mod tests {
                             }
                         }
                     }
-                    if shows == Shows::Beside {
+                    let elsewhere = match shows {
+                        Shows::Beside => Some((BESIDE.0 * 0.139, BESIDE.1)),
+                        Shows::Larger => Some(LARGER),
+                        _ => None,
+                    };
+                    if let Some((want, size)) = elsewhere {
                         // (the whole of it is read: in place it is no wheel, around it is one, where it is)
                         let mut bgra = vec![0u8; w * h * 4];
                         for (i, px) in bgra.chunks_exact_mut(4).enumerate() {
@@ -631,8 +741,7 @@ mod tests {
                         let found = capture::measure(&bgra, w, h, w * 4, &shot, &capture::Search::Around).unwrap();
                         assert_eq!(found.menu, Some(Around::Wheel), "around its place, {percent} %: {:?}", found.fit);
                         let fit = found.fit.unwrap();
-                        let want = BESIDE.0 * 0.139;
-                        assert!((fit.off - want).length() <= 0.139 * 0.03 && (fit.size - BESIDE.1).abs() <= 0.03, "{fit}, not {want:?} {}", BESIDE.1);
+                        assert!((fit.off - want).length() <= 0.139 * size * 0.03 && (fit.size - size).abs() <= 0.03, "{name}: {fit}, not {want:?} {size}");
                         // Where it was found, it stays found; and nothing is there once it is gone.
                         let at = capture::Search::At(fit);
                         assert_eq!(capture::measure(&bgra, w, h, w * 4, &shot, &at).unwrap().menu, Some(Around::Wheel));
@@ -642,7 +751,7 @@ mod tests {
                         }
                         // What the log says of a look that found nothing names where it is.
                         let anywhere = super::super::wheel::anywhere(&super::super::super::detect::Part { x0: 0, y0: 0, width: w as u32, height: h as u32, stride: w as u32 * 4, bgra: &bgra }, shot.client()).unwrap();
-                        assert!((anywhere.off - want).length() <= 0.139 * 0.06, "{anywhere}");
+                        assert!((anywhere.off - want).length() <= 0.139 * size * 0.06, "{name}: {anywhere}");
                         continue;
                     }
                     let found = capture::look(&bgra, w, h, w * 4, &shot).expect("a frame of the size asked");

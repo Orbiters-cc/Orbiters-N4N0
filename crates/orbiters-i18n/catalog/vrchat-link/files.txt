@@ -1,0 +1,5 @@
+# Linking the VRChat account played here to the Orbiters member (b1203): Home's section, its popup, Settings' list.
+# And the words that keep the Orbiters sign-in (browser), the VRChat sign-in (this app) and linking apart (b1203).
+crates/orbiters-desktop/src/pages/vrchat_link_card.rs
+crates/orbiters-desktop/src/controller/vrchat_link.rs
+crates/orbiters-desktop/src/pages/sign_in_words.rs

@@ -9,6 +9,7 @@
 //! Windows' modal drag loop after that frame is on screen. The window does not repaint until the drop (winit keeps its
 //! events for later). Windows took the mouse button's release, so egui is told about it afterwards, and where the
 //! pointer is now.
+use orbiters_core::locks::*;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -23,6 +24,39 @@ pub struct Image {
 pub struct Drag {
     pub files: Vec<PathBuf>,
     pub image: Option<Image>,
+}
+
+/// A picture to put on the clipboard as itself, beside its file ([`copy`]): its straight RGBA and its PNG.
+pub struct Still {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    pub png: Vec<u8>,
+}
+
+/// Pictures larger than this many pixels go on the clipboard as their file only (a picture's pixels there take four
+/// bytes each, kept by the system until something else is copied).
+const STILL_PIXELS: u64 = 50_000_000;
+
+/// The picture in `file` as the clipboard takes it ([`Still`]): its own bytes when it is a PNG (VRChat's pictures, a 3D
+/// capture's picture), another picture made into one; none for what is no picture (a video goes as its file) or one too
+/// large. Decoded on a worker: a 4K picture takes a moment.
+pub fn still_of(file: &std::path::Path) -> Option<Still> {
+    let bytes = std::fs::read(file).ok()?;
+    let reader = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format().ok()?;
+    let (w, h) = reader.into_dimensions().ok()?;
+    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > STILL_PIXELS {
+        return None;
+    }
+    let decoded = image::load_from_memory(&bytes).ok()?.into_rgba8();
+    let png = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        bytes
+    } else {
+        let mut out = Vec::new();
+        decoded.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).ok()?;
+        out
+    };
+    Some(Still { width: decoded.width(), height: decoded.height(), rgba: decoded.into_raw(), png })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,29 +74,67 @@ static LAST: Mutex<Option<Outcome>> = Mutex::new(None);
 
 /// Asks for a drag of these files, run before the next frame.
 pub fn start(drag: Drag) {
-    *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some(drag);
+    *PENDING.locked() = Some(drag);
+}
+
+/// Tests: the drag asked for, taken as the window's next frame would.
+#[cfg(test)]
+pub fn take_pending() -> Option<Drag> {
+    PENDING.locked().take()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the files [`copy`] was last given on this thread, and the size of the picture put beside them.
+    static COPIED: std::cell::RefCell<(Vec<PathBuf>, Option<(u32, u32)>)> = const { std::cell::RefCell::new((Vec::new(), None)) };
+}
+
+/// Tests: the files last copied on this thread, taken.
+#[cfg(test)]
+pub fn take_copied() -> Vec<PathBuf> {
+    take_copied_with_still().0
+}
+
+/// Tests: the files last copied on this thread and the size of the picture copied with them, taken.
+#[cfg(test)]
+pub fn take_copied_with_still() -> (Vec<PathBuf>, Option<(u32, u32)>) {
+    COPIED.with(|c| std::mem::take(&mut *c.borrow_mut()))
 }
 
 /// How the last drag ended, once.
 pub fn take_outcome() -> Option<Outcome> {
-    LAST.lock().unwrap_or_else(|e| e.into_inner()).take()
+    LAST.locked().take()
 }
 
 /// Puts these files on the clipboard as Explorer's Copy does (the same shell data object as a drag): pasted in a
 /// folder, Discord or a browser, they are copied there. On the window's thread.
 pub fn copy_files(files: &[PathBuf]) -> Result<(), String> {
-    #[cfg(windows)]
+    copy(files, None)
+}
+
+/// [`copy_files`], with the picture itself beside them when `still` is given (one picture copied): pasted in an image
+/// editor it is the picture, in a folder the file. Windows: CF_DIB and "PNG" on the same data object as the files;
+/// macOS: one pasteboard item with the file's URL and the PNG; Linux: the files (its clipboard here takes one kind at a
+/// time). On the window's thread.
+pub fn copy(files: &[PathBuf], still: Option<&Still>) -> Result<(), String> {
+    // Tests never write the person's clipboard: what would have been put there is kept for the test's thread.
+    #[cfg(test)]
     {
-        win::copy(files)
+        COPIED.with(|c| *c.borrow_mut() = (files.to_vec(), still.map(|s| (s.width, s.height))));
+        Ok(())
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(all(windows, not(test)))]
     {
-        mac::copy(files)
+        win::copy(files, still)
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(all(target_os = "macos", not(test)))]
     {
-        let _ = files;
-        Err(orbiters_i18n::tr("Copying files is for Windows").into())
+        mac::copy(files, still)
+    }
+    #[cfg(not(any(windows, target_os = "macos", test)))]
+    {
+        let _ = still;
+        arboard::Clipboard::new().and_then(|mut c| c.set().file_list(files)).map_err(|e| orbiters_i18n::tr!("Could not copy: {error}", error = e))
     }
 }
 
@@ -76,17 +148,17 @@ pub fn run_pending(ctx: &egui::Context, raw: &mut egui::RawInput) {
     // went to it, and the frames in between see the cards as lifted.
     #[cfg(target_os = "macos")]
     {
-        if let Some(drag) = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        if let Some(drag) = PENDING.locked().take() {
             if let Err(e) = mac::drag(&drag, ctx.clone()) {
-                eprintln!("the drag could not start: {e}");
-                *ENDED.lock().unwrap_or_else(|e| e.into_inner()) = Some((Outcome::Failed, None));
+                log_warn!("the drag could not start: {e}", e = e);
+                *ENDED.locked() = Some((Outcome::Failed, None));
             }
         }
     }
     #[cfg(target_os = "macos")]
-    let Some((outcome, inside)) = ENDED.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+    let Some((outcome, inside)) = ENDED.locked().take() else { return };
     #[cfg(not(target_os = "macos"))]
-    let Some(drag) = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+    let Some(drag) = PENDING.locked().take() else { return };
     #[cfg(windows)]
     let (outcome, inside) = win::drag(&drag, ctx.pixels_per_point());
     #[cfg(not(any(windows, target_os = "macos")))]
@@ -100,7 +172,7 @@ pub fn run_pending(ctx: &egui::Context, raw: &mut egui::RawInput) {
         Some(pos) => raw.events.push(egui::Event::PointerMoved(pos)),
         None => raw.events.push(egui::Event::PointerGone),
     }
-    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(outcome);
+    *LAST.locked() = Some(outcome);
     ctx.request_repaint();
 }
 
@@ -108,15 +180,16 @@ pub fn run_pending(ctx: &egui::Context, raw: &mut egui::RawInput) {
 /// copy only, with the picture the page made under the cursor.
 #[cfg(target_os = "macos")]
 mod mac {
+    use orbiters_core::locks::*;
     use super::{Drag, Image, Outcome, ENDED};
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
     use objc2::{define_class, msg_send, AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
     use objc2_app_kit::{
         NSApplication, NSBitmapImageRep, NSDeviceRGBColorSpace, NSDragOperation, NSDraggingContext, NSDraggingItem, NSDraggingSession, NSDraggingSource, NSEvent,
-        NSEventModifierFlags, NSEventType, NSImage, NSPasteboard, NSPasteboardWriting, NSView,
+        NSEventModifierFlags, NSEventType, NSImage, NSPasteboard, NSPasteboardItem, NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardWriting, NSView,
     };
-    use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, NSURL};
+    use objc2_foundation::{NSArray, NSData, NSPoint, NSRect, NSSize, NSString, NSURL};
     use std::cell::OnceCell;
     use std::path::PathBuf;
 
@@ -144,7 +217,7 @@ mod mac {
             #[unsafe(method(draggingSession:endedAtPoint:operation:))]
             fn ended(&self, _: &NSDraggingSession, _: NSPoint, operation: NSDragOperation) {
                 let outcome = if operation.is_empty() { Outcome::Cancelled } else { Outcome::Copied };
-                *ENDED.lock().unwrap_or_else(|e| e.into_inner()) = Some((outcome, None));
+                *ENDED.locked() = Some((outcome, None));
                 if let Some(ctx) = self.ivars().ctx.get() {
                     ctx.request_repaint();
                 }
@@ -260,8 +333,9 @@ mod mac {
         Ok(())
     }
 
-    /// The files on the clipboard as the Finder's Copy leaves them.
-    pub fn copy(files: &[PathBuf]) -> Result<(), String> {
+    /// The files on the clipboard as the Finder's Copy leaves them; one picture with `still` as one item that is both its
+    /// file's URL and its PNG (the Finder pastes the file, Preview and editors the picture).
+    pub fn copy(files: &[PathBuf], still: Option<&super::Still>) -> Result<(), String> {
         let _ = MainThreadMarker::new().ok_or("not on the window's thread")?; // i18n: not shown
         let urls = urls(files);
         if urls.is_empty() {
@@ -269,6 +343,18 @@ mod mac {
         }
         let board = NSPasteboard::generalPasteboard();
         board.clearContents();
+        if let (Some(still), [url]) = (still, urls.as_slice()) {
+            let item = NSPasteboardItem::new();
+            // SAFETY: AppKit's constant pasteboard types, read-only statics.
+            let (file_type, png_type) = unsafe { (NSPasteboardTypeFileURL, NSPasteboardTypePNG) };
+            let named = url.absoluteString().is_some_and(|s| item.setString_forType(&s, file_type));
+            let pictured = item.setData_forType(&NSData::with_bytes(&still.png), png_type);
+            let writer: &ProtocolObject<dyn NSPasteboardWriting> = ProtocolObject::from_ref(&*item);
+            if named && pictured && board.writeObjects(&NSArray::from_slice(&[writer])) {
+                return Ok(());
+            }
+            board.clearContents();
+        }
         let writers: Vec<&ProtocolObject<dyn NSPasteboardWriting>> = urls.iter().map(|url| ProtocolObject::from_ref(&**url)).collect();
         if board.writeObjects(&NSArray::from_slice(&writers)) {
             Ok(())
@@ -284,7 +370,7 @@ mod win {
     use super::{Drag, Image, Outcome};
     use std::mem::ManuallyDrop;
     use windows::core::{Interface, HSTRING};
-    use windows::Win32::Foundation::{COLORREF, HGLOBAL, HWND, POINT, SIZE};
+    use windows::Win32::Foundation::{GlobalFree, COLORREF, HGLOBAL, HWND, POINT, SIZE};
     use windows::Win32::Graphics::Gdi::{
         CreateDIBSection, DeleteObject, ScreenToClient, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HGDIOBJ,
     };
@@ -338,13 +424,17 @@ mod win {
         }
     }
 
-    /// The files on the clipboard, rendered there at once (they stay pasteable after this app quits).
-    pub fn copy(files: &[std::path::PathBuf]) -> Result<(), String> {
+    /// The files on the clipboard, rendered there at once (they stay pasteable after this app quits); with `still`, the
+    /// picture itself beside them.
+    pub fn copy(files: &[std::path::PathBuf], still: Option<&super::Still>) -> Result<(), String> {
         // SAFETY: OLE calls on the window's thread (an OLE apartment, as for a drag); the data object is the clipboard's
         // once set, and flushing renders it into the clipboard's own memory.
         unsafe {
             let _ = OleInitialize(None);
             let data = offer(&Drag { files: files.to_vec(), image: None }).ok_or_else(|| orbiters_i18n::tr("These files could not be offered"))?;
+            if let Some(still) = still {
+                put_still(&data, still);
+            }
             OleSetClipboard(&data).map_err(|e| orbiters_i18n::tr!("The clipboard is busy: {error}", error = e))?;
             let _ = OleFlushClipboard();
             Ok(())
@@ -372,6 +462,59 @@ mod win {
                 set_image(&data, image);
             }
             Some(data)
+        }
+    }
+
+    /// The picture itself on the files' data object: CF_DIB (what Paint and most editors paste) and "PNG" (what browsers,
+    /// Discord and Office take first, its transparency kept).
+    unsafe fn put_still(data: &IDataObject, still: &super::Still) {
+        unsafe {
+            const CF_DIB: u16 = 8;
+            set_global(data, CF_DIB, &dib(still));
+            set_global(data, RegisterClipboardFormatW(windows::core::w!("PNG")) as u16, &still.png); // i18n: not shown
+        }
+    }
+
+    /// A packed bottom-up 32-bit DIB (a BITMAPINFOHEADER, then BGRA rows from the bottom), as CF_DIB holds one.
+    pub(super) fn dib(still: &super::Still) -> Vec<u8> {
+        let (w, h) = (still.width as usize, still.height as usize);
+        let header = BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w as i32,
+            biHeight: h as i32,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            biSizeImage: (w * h * 4) as u32,
+            ..Default::default()
+        };
+        let mut out = Vec::with_capacity(header.biSize as usize + w * h * 4);
+        // SAFETY: a plain C struct of integers, read as its bytes.
+        out.extend_from_slice(unsafe { std::slice::from_raw_parts((&header as *const BITMAPINFOHEADER).cast::<u8>(), header.biSize as usize) });
+        for y in (0..h).rev() {
+            for p in still.rgba[y * w * 4..(y + 1) * w * 4].chunks_exact(4) {
+                out.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
+            }
+        }
+        out
+    }
+
+    /// `bytes` as `format` on the data object, which owns their memory from then on.
+    unsafe fn set_global(data: &IDataObject, format: u16, bytes: &[u8]) {
+        unsafe {
+            let Ok(memory) = GlobalAlloc(GMEM_MOVEABLE, bytes.len()) else { return };
+            let at = GlobalLock(memory) as *mut u8;
+            if at.is_null() {
+                let _ = GlobalFree(Some(memory));
+                return;
+            }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len());
+            let _ = GlobalUnlock(memory);
+            let f = FORMATETC { cfFormat: format, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+            let medium = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: memory }, pUnkForRelease: ManuallyDrop::new(None) };
+            if data.SetData(&f, &medium, true).is_err() {
+                let _ = GlobalFree(Some(memory));
+            }
         }
     }
 
@@ -492,6 +635,42 @@ mod win {
 
         fn format(cf: u16) -> FORMATETC {
             FORMATETC { cfFormat: cf, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 }
+        }
+
+        /// Batch 1129 G2: one picture copied is its file (CF_HDROP, for a folder or Discord) and the picture itself on the same
+        /// data object: CF_DIB, bottom-up BGRA under its header (Paint, editors), and "PNG", its own bytes (browsers,
+        /// Office). Read back from the data object the clipboard would get; the clipboard itself is not touched.
+        #[test]
+        fn one_picture_copied_is_its_file_and_its_pixels() {
+            let dir = std::env::temp_dir().join(format!("orbiters-copy-dib-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("VRChat_2026-11-29_04-46-00.000_2x2.png");
+            std::fs::write(&file, b"a picture").unwrap();
+            // Top row red then green, bottom row blue then half-transparent white.
+            let still = super::super::Still { width: 2, height: 2, rgba: vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 128], png: b"png bytes".to_vec() };
+            // SAFETY: COM on this test's thread, every medium released below.
+            unsafe {
+                let _ = OleInitialize(None);
+                let data: IDataObject = offer(&Drag { files: vec![file.clone()], image: None }).expect("the shell's data object");
+                put_still(&data, &still);
+                let read = |cf: u16| -> Vec<u8> {
+                    let mut medium = data.GetData(&format(cf)).unwrap_or_else(|e| panic!("format {cf}: {e}"));
+                    let size = windows::Win32::System::Memory::GlobalSize(medium.u.hGlobal);
+                    let at = GlobalLock(medium.u.hGlobal) as *const u8;
+                    let bytes = std::slice::from_raw_parts(at, size).to_vec();
+                    let _ = GlobalUnlock(medium.u.hGlobal);
+                    ReleaseStgMedium(&mut medium);
+                    bytes
+                };
+                let dib = read(8);
+                assert_eq!(&dib[..4], &40u32.to_le_bytes(), "a BITMAPINFOHEADER");
+                assert_eq!(&dib[4..12], &[2, 0, 0, 0, 2, 0, 0, 0], "2 x 2, bottom-up");
+                assert_eq!(&dib[40..56], &[255, 0, 0, 255, 255, 255, 255, 128, 0, 0, 255, 255, 0, 255, 0, 255], "the bottom row first, BGRA");
+                let png = RegisterClipboardFormatW(windows::core::w!("PNG")) as u16;
+                assert_eq!(&read(png)[..9], b"png bytes");
+                assert!(data.QueryGetData(&format(CF_HDROP.0)).is_ok(), "and the file");
+            }
+            let _ = std::fs::remove_dir_all(&dir);
         }
 
         /// What the drag hands out, dropped by hand into Explorer's own drop handler for a folder (as a drop on that folder's

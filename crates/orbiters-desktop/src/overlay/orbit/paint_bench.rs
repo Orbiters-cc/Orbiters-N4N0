@@ -437,7 +437,7 @@ impl Rig {
             let mode = self.mode;
             let worker_sheet = mode == Mode::Vr && self.panels.stage.async_pages && page_top.is_some();
             let sheet = &mut self.sheet;
-            if page_top.is_none() { sheet.page = false; }
+            if page_top.is_none() { sheet.leave(); }
             self.panels.paint(&self.snap, |panel, changed| {
                 if let (Some(top), Zone::SheetBack | Zone::Takeover) = (page_top, panel.zone) {
                     if worker_sheet { return; }
@@ -829,7 +829,7 @@ fn script(rig: &mut Rig) {
     rig.turns(90);
     rig.rest();
     for round in 0..2 {
-        for sheet in [super::panels::Sheet::All, super::panels::Sheet::Pictures, super::panels::Sheet::Settings, super::panels::Sheet::Tracking, super::panels::Sheet::Mics, super::panels::Sheet::Booster, super::panels::Sheet::Talk, super::panels::Sheet::Instances, super::panels::Sheet::Results, super::panels::Sheet::Menu, super::panels::Sheet::Worlds, super::panels::Sheet::Pictures] {
+        for sheet in [super::panels::Sheet::All, super::panels::Sheet::Pictures, super::panels::Sheet::Settings, super::panels::Sheet::Tracking, super::panels::Sheet::Mics, super::panels::Sheet::Booster, super::panels::Sheet::Social, super::panels::Sheet::Instances, super::panels::Sheet::Results, super::panels::Sheet::Menu, super::panels::Sheet::Worlds, super::panels::Sheet::Pictures] {
             rig.begin(&format!("switch-{round}-{sheet:?}"), Rest);
             let opening = Instant::now();
             match sheet {

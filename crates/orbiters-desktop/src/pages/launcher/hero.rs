@@ -68,6 +68,9 @@ pub fn hero(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
     let _ = play;
 }
 
+/// VRChat's own words when it could not find an instance as a link named it (its log's "Failed creating world instance …").
+const BAD_RESPONSE: &str = "Bad response data"; // i18n: not shown (VRChat's own words, matched)
+
 /// The line of a private place on its way ([`Joining`]).
 pub(crate) fn joining_line(joining: &Joining) -> String {
     let name = if joining.world.trim().is_empty() { tr("A world").to_string() } else { joining.world.clone() };
@@ -80,6 +83,15 @@ pub(crate) fn joining_line(joining: &Joining) -> String {
         JoinStep::Failed(JoinFailure::Elsewhere) => tr!("{name} was not joined: another VRChat start came in its place.", name = name),
         JoinStep::Failed(JoinFailure::Log(trouble)) => tr!("{name} was not joined: {reason}", name = name, reason = super::destinations::log_words(trouble)),
         JoinStep::Failed(JoinFailure::NotSent(words)) => tr!("{name} was not joined: {reason}", name = name, reason = words),
+        JoinStep::Entering => tr!("VRChat is opening its first world: joining {name} as soon as it is in…", name = name),
+        JoinStep::Arriving => tr!("Joining {name}…", name = name),
+        JoinStep::PressJoin => tr!("VRChat opened {name}'s page: press Join there.", name = name),
+        JoinStep::Failed(JoinFailure::WentElsewhere(other)) => tr!("{name} was not joined: VRChat went to {other} instead.", name = name, other = other),
+        JoinStep::Failed(JoinFailure::Ignored) => tr!("{name} was not joined: VRChat ignored it while it was loading a world. Press Try again.", name = name),
+        // VRChat's "Bad response data": it could not find the instance as named (2026-12-02).
+        JoinStep::Failed(JoinFailure::Refused(words)) if words.contains(BAD_RESPONSE) => tr!("{name} was not joined: VRChat could not find this instance. Press Try again.", name = name),
+        JoinStep::Failed(JoinFailure::Refused(words)) => tr!("{name} was not joined: VRChat could not open this instance ({reason}). It may have closed, be full or need an invite.", name = name, reason = words),
+        JoinStep::Failed(JoinFailure::NotArrived) => tr!("{name} was not joined: VRChat did not go there. The instance may have closed or be full, or VRChat may be asking you to confirm.", name = name),
     }
 }
 
@@ -245,7 +257,7 @@ fn making(state: &State, play: PlayState) -> PlayState {
 }
 
 /// A profile's chip: its number and the account last seen on it, how it runs now.
-fn chip_label(p: &GameProfile) -> String {
+pub(super) fn chip_label(p: &GameProfile) -> String {
     match &p.account {
         Some(name) if !name.is_empty() => format!("{} · {name}", p.profile),
         _ => orbiters_i18n::tr!("Profile {n}", n = p.profile),
@@ -467,10 +479,9 @@ fn play_button(ui: &mut Ui, rect: Rect, mode: LaunchMode, play: PlayState, big: 
         let c = pos2(x + chip * 0.5, r.center().y - 2.0 * hover);
         p.circle_filled(c, chip * 0.5, if primary { theme::black(0.12) } else { theme::white(0.06) });
         if starting {
-            let t = anim::clock(&ctx, 60.0) as f32;
+            let t = anim::working(&ctx) as f32;
             paint::ring(&p, c, 12.0, 2.5, theme::alpha(fg, 0.25));
             paint::arc(&p, c, 12.0, t * 6.0, 1.9, 2.5, fg);
-            ctx.request_repaint();
         } else if running {
             widgets::icon(&p, c, glyph, 24.0, theme::accent());
             widgets::status_dot(&p, c + vec2(17.0, 15.0), widgets::Tone::Ok, true);
@@ -511,9 +522,8 @@ fn play_button(ui: &mut Ui, rect: Rect, mode: LaunchMode, play: PlayState, big: 
         let w = widgets::text_size(ui, &txt).x + 26.0;
         let x0 = r.center().x - w * 0.5;
         if starting {
-            let t = anim::clock(&ctx, 60.0) as f32;
+            let t = anim::working(&ctx) as f32;
             paint::arc(&p, pos2(x0 + 9.0, r.center().y), 7.0, t * 6.0, 1.9, 2.0, fg);
-            ctx.request_repaint();
         } else {
             widgets::icon(&p, pos2(x0 + 9.0, r.center().y), glyph, 17.0, fg);
         }
@@ -573,7 +583,7 @@ fn invite_card(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, invite: &Inv
     let room = right - x - 36.0;
     // Who, and when.
     let from = Rect::from_min_size(pos2(x, rect.top() + pad), vec2(24.0, 24.0));
-    let icon = state.picture(&invite.from_icon);
+    let icon = state.face(&invite.from_icon, &invite.from_id);
     widgets::avatar(&p, from, icon.as_ref(), &invite.from_name);
     let who = orbiters_i18n::tr!("{name} invited you", name = invite.from_name);
     let w = widgets::text_truncated(&p, pos2(from.right() + 8.0, from.center().y), Align2::LEFT_CENTER, &Txt::new(who, 13.0).weight(weight::MEDIUM).color(theme::fg_2()), room - 70.0);

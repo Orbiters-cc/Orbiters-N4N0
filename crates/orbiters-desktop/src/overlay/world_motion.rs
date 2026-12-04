@@ -1,0 +1,158 @@
+//! How the player moves through VRChat's world, for a 3D capture that stays in that world (batch 2026-11-30, M2).
+//!
+//! VRChat owns the scene: walking with the stick, turning with it, jumping, falling, a world's own movers and teleports
+//! move VRChat's world through SteamVR's play space, and an overlay kept in the play space slides off it. While a 3D
+//! capture shows (around the person, or small and left in the room), the overlay asks the service for VRChat's speeds and
+//! its camera's pose (`ToService::WorldMotion`), and each turn this works out how the world moved through the play space
+//! since the last ([`orbiters_translate::motion::Locomotion`]): the 3D view moves the capture by as much
+//! (`worlds::view::View::world_moved`).
+//!
+//! **Measuring it.** A development build started with `ORBITERS_WORLD_MOTION_RECORD=<file>` writes every turn's head and
+//! sticks and every value VRChat said to that file (`orbiters_translate::replay::Record`, a JSON object a line; in the VR
+//! sandbox, `world-motion.jsonl` in its logs folder when `world-motion.on` is there), and asks
+//! for VRChat's values all the time it runs; a file `<file>.mark` that appears is a mark (its text, then it is removed):
+//! the sandbox harness names the parts of a run with them (`tools/vr-sandbox/world_motion_run.py`).
+//! `orbiters_translate::replay` replays such a file and measures the estimate against VRChat's own camera.
+
+use crate::backend::Ctl;
+use orbiters_translate::geometry::{IDENTITY, M34};
+use orbiters_translate::motion::{Input, Locomotion};
+use orbiters_translate::replay::Record;
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+/// One turn of the overlay, as far as this goes.
+pub struct Turn<'a> {
+    /// A 3D capture shows that follows the world.
+    pub following: bool,
+    /// The head in the standing space, when tracked.
+    pub head: Option<M34>,
+    /// Both hands' sticks (x right, y forward), a stick taken from VRChat at rest; and which hand walks in VRChat.
+    pub sticks: [[f32; 2]; 2],
+    pub walk_hand: usize,
+    /// SteamVR's dashboard is up: VRChat gets no input then.
+    pub dashboard: bool,
+    /// Each hand's grip is held (VRChat's camera may be in that hand).
+    pub grips: [bool; 2],
+    /// What VRChat said since the last turn (`Backend::take_locomotion`).
+    pub locomotion: &'a [(Instant, String, f32)],
+}
+
+/// Where a development build records: `ORBITERS_WORLD_MOTION_RECORD`, or in the VR sandbox (whose programs get no
+/// environment of their own) `world-motion.jsonl` in its logs folder when `world-motion.on` is there as it starts.
+fn record_to() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("ORBITERS_WORLD_MOTION_RECORD") {
+        return Some(PathBuf::from(path));
+    }
+    std::env::var_os("ORBITERS_VR_SANDBOX_ROOT")?;
+    let logs = PathBuf::from(std::env::var_os("ORBITERS_SANDBOX_LOGS")?);
+    logs.join("world-motion.on").is_file().then(|| logs.join("world-motion.jsonl"))
+}
+
+struct Recorder {
+    file: std::io::BufWriter<std::fs::File>,
+    marks: PathBuf,
+    marks_read: Option<Instant>,
+}
+
+pub struct WorldMotion {
+    clock: Instant,
+    motion: Locomotion,
+    /// Following since the last time it was not.
+    following: bool,
+    steps: bool,
+    /// What the service was last told (`Backend::world_motion`).
+    told: Option<bool>,
+    recorder: Option<Recorder>,
+}
+
+impl Default for WorldMotion {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WorldMotion {
+    pub fn new() -> Self {
+        let recorder = if cfg!(debug_assertions) { record_to() } else { None }.and_then(|path| {
+            let file = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|e| super::vr_log::line(&format!("the world motion recording could not be opened: {e}"))).ok()?; // i18n: not shown (a log's line)
+            let mut marks = path.clone().into_os_string();
+            marks.push(".mark");
+            Some(Recorder { file: std::io::BufWriter::new(file), marks: PathBuf::from(marks), marks_read: None })
+        });
+        let mut this = Self { clock: Instant::now(), motion: Locomotion::default(), following: false, steps: false, told: None, recorder };
+        if this.recorder.is_some() {
+            this.begin();
+            let start = Record::Start { t: 0.0, player_height: this.motion.player_height, steps: this.steps, desktop: false };
+            this.write(&start);
+        }
+        this
+    }
+
+    /// A development build records every turn (`ORBITERS_WORLD_MOTION_RECORD`).
+    pub fn recording(&self) -> bool {
+        self.recorder.is_some()
+    }
+
+    fn begin(&mut self) {
+        self.motion = Locomotion::default();
+        self.motion.read_player_height(super::translate::vrchat_player_height());
+        self.steps = super::worlds::view::vrchat_turns_in_steps().unwrap_or(false);
+    }
+
+    fn write(&mut self, record: &Record) {
+        if let Some(r) = self.recorder.as_mut() {
+            if let Ok(line) = serde_json::to_string(record) {
+                let _ = writeln!(r.file, "{line}");
+            }
+        }
+    }
+
+    fn seconds(&self, at: Instant) -> f64 {
+        at.saturating_duration_since(self.clock).as_secs_f64()
+    }
+
+    /// One turn: how the world moved through the play space since the last (tracking space), while a capture follows it.
+    pub fn turn(&mut self, backend: &Ctl, turn: Turn) -> Option<M34> {
+        let wanted = turn.following || self.recorder.is_some();
+        if self.told != Some(wanted) {
+            backend.world_motion(wanted);
+            self.told = Some(wanted);
+        }
+        if turn.following && !self.following && self.recorder.is_none() {
+            // A capture that starts following starts from where the world is now.
+            self.begin();
+        }
+        self.following = turn.following;
+        let now = self.seconds(Instant::now());
+        for (at, name, value) in turn.locomotion {
+            let at = self.seconds(*at);
+            if self.recorder.is_some() {
+                self.write(&Record::Osc { t: at, n: name.clone(), v: *value });
+            }
+            self.motion.osc_value(at, name, *value);
+        }
+        if let Some(r) = self.recorder.as_mut() {
+            if r.marks_read.is_none_or(|t| t.elapsed() >= Duration::from_millis(50)) {
+                r.marks_read = Some(Instant::now());
+                let _ = r.file.flush();
+                if let Ok(text) = std::fs::read_to_string(&r.marks) {
+                    let _ = std::fs::remove_file(&r.marks);
+                    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+                        let mark = Record::Mark { t: now, text: line.trim().to_string() };
+                        self.write(&mark);
+                    }
+                }
+            }
+        }
+        let head = turn.head?;
+        let walk_hand = turn.walk_hand.min(1);
+        let input = Input { now, head, walk: turn.sticks[walk_hand], turn: turn.sticks[1 - walk_hand][0], turn_in_steps: self.steps, menu_up: turn.dashboard, grip: turn.grips.iter().any(|g| *g) };
+        if self.recorder.is_some() {
+            self.write(&Record::Turn { t: now, head, walk: input.walk, turn: input.turn, menu: input.menu_up, grip: input.grip });
+        }
+        let moved = self.motion.step(&input);
+        (turn.following && moved != IDENTITY).then_some(moved)
+    }
+}

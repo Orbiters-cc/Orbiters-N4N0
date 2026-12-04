@@ -1,11 +1,11 @@
 //! The SteamVR overlay process (`orbiters-desktop --overlay --service <port> <token>`): Orbiters as a tab in
-//! SteamVR's dashboard, started by the tray service while SteamVR runs. Its egui interface is painted on the CPU
-//! ([`orbiters_ui::software`], only what changed) and handed to SteamVR as D3D11 textures of a small device on the
+//! SteamVR's dashboard, started by the tray service while SteamVR runs. The tab is the window's Home, the same page from
+//! the same code ([`tab`], batch 1130 P), painted on the CPU ([`orbiters_ui::software`], only what changed) over a
+//! still picture of the window's background, and handed to SteamVR as D3D11 textures of a small device on the
 //! headset's GPU (raw pixels without one), only while the dashboard shows the tab and only the part that changed. It
-//! reads the device poses itself for T-pose calibrations, which also put a mirror and two hand targets in the play
-//! space, and runs walk boost and N4N0's menu in the play space. The same interface also floats in the play space
-//! beside VRChat, opened by a watch on a wrist and used with the controllers' own lasers ([`floating`]): the dashboard
-//! takes the controllers from VRChat, the floating panel does not.
+//! runs walk boost and N4N0's menu in the play space, the menus around VRChat's ([`orbit`]), and the watch, strip and
+//! band beside VRChat used with the controllers' own lasers ([`floating`]): the dashboard takes the controllers from
+//! VRChat, those do not.
 //!
 //! It never starts SteamVR: it initializes once as Background, which SteamVR refuses when it is not running,
 //! and obtains the overlay API on that same connection. Admission and Init failures remain retryable. It ends
@@ -15,8 +15,8 @@ mod actions;
 pub(crate) mod vr_log;
 pub mod slots;
 mod booster;
-pub mod calibration;
 pub mod coverage;
+pub mod quit_veil;
 pub(crate) mod presented;
 pub mod eye_picture;
 pub mod floating;
@@ -25,27 +25,29 @@ mod menu;
 pub mod menu_pages;
 pub mod menu_retro;
 pub mod menu_ui;
+pub mod elastic;
+pub mod offer_card;
 pub mod orbit;
+pub mod tab;
 pub mod translate;
-pub mod ui;
 pub mod walk;
+pub mod world_motion;
 pub mod worlds;
 
+use orbiters_core::app_log::OrLog as _;
+use orbiters_core::locks::*;
 use crate::backend::{Ctl, Remote};
 use crate::ipc::{Client, Endpoint, N4n0Command, Role};
 use anyhow::Context as _;
-use calibration::{MIRROR_PX, MIRROR_WIDTH_M, TARGET_PX, TARGET_WIDTH_M};
 use egui::{pos2, Event, PointerButton, RawInput, Rect, ViewportId, ViewportInfo};
-use orbiters_contracts::performance::tracking::{Device, DeviceClass, Sample};
-use orbiters_openvr::{self as vr, overlay_flag, Pose, MAX_DEVICES};
+use orbiters_openvr::{self as vr, Pose, MAX_DEVICES};
 use orbiters_ui::software::Software;
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Pixels of the dashboard tab (the interface is laid out in points at 1 pixel per point).
-const WIDTH: u32 = ui::SIZE.x as u32;
-const HEIGHT: u32 = ui::SIZE.y as u32;
+/// Pixels of the dashboard tab (the window's Home, laid out in points at [`tab::PPP`] pixels a point).
+const WIDTH: u32 = tab::PX[0];
+const HEIGHT: u32 = tab::PX[1];
 const KEY: &str = "cc.orbiters.desktop";
 
 /// Identifies an established overlay ending because SteamVR quit or disappeared.
@@ -59,6 +61,9 @@ const STEAMVR_GONE_AFTER: Duration = Duration::from_secs(5);
 /// N4N0's menu (a double press) is true for a moment only and SteamVR keeps no press between two reads, and the taps
 /// that open it by default are timed from these reads.
 const TURN: Duration = Duration::from_millis(11);
+/// A turn while nothing of ours can be pointed at or pressed on: VRChat shows no world (it loads), the headset is off the face or SteamVR's dashboard has the controllers, and
+/// nothing of ours shows ([`turn_length`]). One displayed frame later to the first press (the owner's answer, review 1124), for a third of the calls to SteamVR.
+const CALM_TURN: Duration = Duration::from_millis(33);
 /// A turn waiting on the compositor is at least this long, should the wait come back at once.
 const SHORTEST_TURN: Duration = Duration::from_millis(3);
 /// After the D3D11 device was lost (a driver reset), raw pixels this long, then a new device. After a refusal (a
@@ -88,49 +93,29 @@ impl Stalls {
     }
 }
 
+/// What a turn's length hangs on.
+#[derive(Clone, Copy, Debug)]
+struct Calm {
+    /// VRChat shows its world.
+    in_world: bool,
+    /// The headset is on the face (unknown: taken as worn).
+    worn: Option<bool>,
+    dashboard: bool,
+    /// Something of ours shows, moves or is being timed: a menu, the tab, a panel, the 3D view, a calibration, a walk, a recording's hints, two taps.
+    ours: bool,
+}
+
+fn turn_length(calm: Calm) -> Duration {
+    let away = !calm.in_world || calm.worn == Some(false) || calm.dashboard;
+    if away && !calm.ours { CALM_TURN } else { TURN }
+}
+
 /// How long raw pixels last after the `refusals`-th refusal in a row: 5 s, 10 s, 20 s… up to about ten minutes.
 // (Its `cfg` and these words had come to sit on `Stalls`, which every platform's session uses: off Windows that left
 // no `Stalls`, and this function with no `DEVICE_RETRY`.)
 #[cfg(windows)]
 fn after_refusals(refusals: u32) -> Duration {
     DEVICE_RETRY * 2u32.pow(refusals.saturating_sub(1).min(7))
-}
-
-/// SteamVR's device poses for calibrating, each device described when first seen (again after it changed).
-struct SteamVrPoses<'a> {
-    client: &'a vr::Client,
-    described: HashMap<u32, Option<Device>>,
-}
-
-impl SteamVrPoses<'_> {
-    /// A device came, went or changed (its role, a property): it is described again when next read. A role can
-    /// pass from one device to another, so a role change has every device described again.
-    fn forget(&mut self, e: &vr::Event) {
-        if e.event_type == vr::event::TRACKED_DEVICE_ROLE_CHANGED {
-            self.described.clear();
-        } else {
-            self.described.remove(&e.device);
-        }
-    }
-}
-
-impl ui::Poses for SteamVrPoses<'_> {
-    fn read(&mut self) -> (Vec<Device>, Vec<Sample>) {
-        let mut poses = [Pose::default(); MAX_DEVICES];
-        self.client.poses(vr::Universe::Standing, &mut poses);
-        let mut devices = Vec::new();
-        let mut samples = Vec::new();
-        for (i, p) in poses.iter().enumerate() {
-            if !p.device_is_connected {
-                continue;
-            }
-            let d = self.described.entry(i as u32).or_insert_with(|| self.client.describe(i as u32)).clone();
-            let Some(d) = d.filter(|d| d.class != DeviceClass::TrackingReference) else { continue };
-            samples.push(vr::sample_of(0, devices.len(), p));
-            devices.push(d);
-        }
-        (devices, samples)
-    }
 }
 
 /// Hands pictures to SteamVR: through D3D11 textures (raw pixels flicker when they change every frame), uploading
@@ -175,7 +160,7 @@ impl Presenter {
                     self.retry = None;
                 }
                 Err(e) => {
-                    eprintln!("overlay textures: {e}; raw pixels for now");
+                    log_warn!("overlay textures: {e}; raw pixels for now", e = e);
                     self.refusals += 1;
                     self.retry = Some(Instant::now() + after_refusals(self.refusals));
                 }
@@ -216,14 +201,14 @@ impl Presenter {
                     (e, after_refusals(self.refusals))
                 }
             };
-            eprintln!("{}; raw pixels for {} s", failed.0, failed.1.as_secs());
+            log_warn!("{}; raw pixels for {} s", failed.0, failed.1.as_secs());
             self.gpu = None;
             self.retry = Some(Instant::now() + failed.1);
         }
         #[cfg(not(windows))]
         let _ = changed;
         if let Err(code) = overlay.set_raw(handle, rgba, width, height) {
-            eprintln!("overlay pixels: SteamVR overlay error {code}");
+            log_warn!("overlay pixels: SteamVR overlay error {code}", code = code);
             return false;
         }
         true
@@ -302,7 +287,7 @@ fn mismatch_report(kind: crate::mismatch::Kind, steamvr: &vr::Client, snap: &cra
         match read {
             Ok(p) => crate::mismatch::Picture::small(p.width, p.height, &p.rgba),
             Err(e) => {
-                eprintln!("menu mismatch: the eye's picture could not be read: {e}"); // i18n: not shown (a log's line)
+                log_warn!("menu mismatch: the eye's picture could not be read: {e}", e = e); // i18n: not shown (a log's line)
                 None
             }
         }
@@ -311,6 +296,39 @@ fn mismatch_report(kind: crate::mismatch::Kind, steamvr: &vr::Client, snap: &cra
     };
     let context = crate::mismatch::Context { surface: "vr".into(), controllers, bindings, state };
     crate::mismatch::press(kind, context, &snap.settings, snap.vrchat.world.log_file.clone(), picture);
+}
+
+#[cfg(test)]
+mod calm_turns {
+    use super::*;
+
+    /// DOV-24: while VRChat loads, the headset is off or SteamVR's dashboard is up, the loop turns thirty times a second, and 88 otherwise and whenever anything of ours shows.
+    #[test]
+    fn the_loop_takes_its_time_only_where_nothing_can_be_pressed() {
+        let playing = Calm { in_world: true, worn: Some(true), dashboard: false, ours: false };
+        assert_eq!(turn_length(playing), TURN);
+        assert_eq!(turn_length(Calm { worn: None, ..playing }), TURN, "not known: worn");
+        for calm in [Calm { in_world: false, ..playing }, Calm { worn: Some(false), ..playing }, Calm { dashboard: true, ..playing }] {
+            assert_eq!(turn_length(calm), CALM_TURN, "{calm:?}");
+            assert_eq!(turn_length(Calm { ours: true, ..calm }), TURN, "{calm:?}, with something of ours up");
+        }
+    }
+
+    /// Two taps are timed at every short turn from the first touch on.
+    #[test]
+    fn taps_are_timed_at_the_short_turns() {
+        let mut taps = actions::Taps::default();
+        let start = Instant::now();
+        assert!(!taps.timing(start));
+        assert!(!taps.step(true, start));
+        assert!(taps.timing(start), "touched");
+        let off = start + Duration::from_millis(100);
+        taps.step(false, off);
+        assert!(taps.timing(off + Duration::from_millis(20)), "let go, perhaps a flicker");
+        taps.step(false, off + Duration::from_millis(60));
+        assert!(taps.timing(off + Duration::from_millis(60)), "the gap before a second tap");
+        assert!(!taps.timing(off + Duration::from_millis(60) + actions::TAP_GAP), "no second one came");
+    }
 }
 
 #[cfg(test)]
@@ -341,6 +359,22 @@ mod review_texture_registration {
         assert_eq!(arrived.expect("cache accounting waited for page layout"), expected);
         assert_eq!(old_received.recv().unwrap(), expected);
     }
+    /// Batch 1202 round 4: a painter made anew for an interface that already ran (it was sent the fonts' atlas whole once, and only what changes after) still
+    /// draws every letter and shape, as the first painter did.
+    #[test]
+    fn a_new_painter_for_an_interface_that_ran_draws_its_letters() {
+        let draw = |p: &egui::Painter| {
+            p.rect_filled(egui::Rect::from_min_size(egui::pos2(4.0, 4.0), egui::vec2(20.0, 10.0)), 2.0, egui::Color32::WHITE);
+            p.text(egui::pos2(30.0, 4.0), egui::Align2::LEFT_TOP, "Settings", egui::FontId::proportional(14.0), egui::Color32::WHITE);
+        };
+        let mut canvas = Canvas::new(120, 24);
+        let first = canvas.paint(1.0, draw).to_vec();
+        assert!(first.chunks_exact(4).filter(|p| p[3] != 0).count() > 200);
+        canvas.painter = Software::new(120, 24);
+        let again = canvas.paint(1.0, draw).to_vec();
+        assert_eq!(again, first, "the same frame, with its letters and its shape");
+    }
+
     #[test]
     fn review_texture_arrival_does_not_wait_for_the_font_context() {
         use std::sync::mpsc;
@@ -477,6 +511,7 @@ impl Canvas {
         self.pictures_now();
         let phase = Instant::now();
         self.painter.set_textures(&mut full.textures_delta);
+        self.fonts_whole();
         let primitives = self.ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
         record_phase(1, phase.elapsed());
         let phase = Instant::now();
@@ -508,6 +543,7 @@ impl Canvas {
         self.pictures_now();
         let phase = Instant::now();
         self.painter.set_textures(&mut full.textures_delta);
+        self.fonts_whole();
         let primitives = self.ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
         record_phase(1, phase.elapsed());
         let phase = Instant::now();
@@ -515,6 +551,21 @@ impl Canvas {
         record_phase(2, phase.elapsed());
         self.painter.free_textures(&mut full.textures_delta);
         self.painter.pixels()
+    }
+
+    /// The fonts' atlas given whole to its painter where it has none (batch 1202 round 4). egui sends it whole at an interface's first frame and only what
+    /// changes in it after (also when the zoom changes: one atlas holds every size); a painter made anew for an interface that already ran wrote those
+    /// changes nowhere, and drew no letter and no filled shape (every one is drawn from the atlas's white texel) until egui started its atlas over:
+    /// a page of another size had nothing on it but its pictures. A look-up a frame; the atlas is read only when it is missing.
+    fn fonts_whole(&mut self) {
+        if self.painter.has_texture(egui::TextureId::default()) {
+            return;
+        }
+        let atlas = self.ctx.fonts(|f| f.image());
+        vr_log::line(&format!("canvas: its painter lacked its fonts' atlas; given whole ({}x{})", atlas.size[0], atlas.size[1])); // i18n: not shown (a log's line)
+        let mut delta = egui::TexturesDelta::default();
+        delta.set.entry(egui::TextureId::default()).or_default().push(egui::epaint::ImageDelta::full(atlas, egui::TextureOptions::LINEAR));
+        self.painter.set_textures(&mut delta);
     }
 
     /// The last frame (RGBA, premultiplied).
@@ -533,109 +584,6 @@ impl Canvas {
     }
 }
 
-/// The calibration's mirror and hand targets in the play space.
-struct World {
-    mirror: vr::OverlayHandle,
-    targets: [vr::OverlayHandle; 2],
-    mirror_canvas: Canvas,
-    /// One canvas per target: what changed is counted from each one's own last picture.
-    target_canvases: [Canvas; 2],
-    /// What of the mirror's and the targets' pictures SteamVR has taken.
-    mirror_presented: crate::overlay::presented::Presented,
-    targets_presented: [crate::overlay::presented::Presented; 2],
-    /// The frame they were placed for (placed again when a new calibration starts).
-    placed: Option<[f32; 3]>,
-    shown: bool,
-    last_paint: Option<Instant>,
-}
-
-impl World {
-    fn new(overlay: &vr::Overlay) -> anyhow::Result<Self> {
-        let fail = |what: &str, code: i32| anyhow::anyhow!("{what}: SteamVR overlay error {code}"); // i18n: not shown (the overlay process's own stderr, a log nobody reads in a window)
-        let mirror = slots::create(overlay, &format!("{KEY}.mirror"), "Orbiters calibration mirror").map_err(|c| fail("mirror", c))?; // i18n: not shown (a name for SteamVR)
-        let _ = overlay.set_width_in_meters(mirror, MIRROR_WIDTH_M);
-        let mut targets = [0; 2];
-        for (i, side) in ["left", "right"].into_iter().enumerate() {
-            targets[i] = slots::create(overlay, &format!("{KEY}.target.{side}"), &format!("Orbiters {side} hand target")).map_err(|c| fail("hand target", c))?; // i18n: not shown (a name for SteamVR)
-            let _ = overlay.set_width_in_meters(targets[i], TARGET_WIDTH_M);
-        }
-        // Painted premultiplied, as the menu: without the flag the glow shows dim and edges get dark fringes.
-        for h in [mirror, targets[0], targets[1]] {
-            let _ = overlay.set_flag(h, overlay_flag::IS_PREMULTIPLIED, true);
-        }
-        Ok(Self {
-            mirror,
-            targets,
-            mirror_canvas: Canvas::new(MIRROR_PX[0], MIRROR_PX[1]),
-            target_canvases: [Canvas::new(TARGET_PX, TARGET_PX), Canvas::new(TARGET_PX, TARGET_PX)],
-            mirror_presented: Default::default(),
-            targets_presented: Default::default(),
-            placed: None,
-            shown: false,
-            last_paint: None,
-        })
-    }
-
-    fn update(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, cal: &calibration::Calibrator, now: f64) {
-        let frame = cal.frame.filter(|_| cal.in_world(now));
-        let Some(frame) = frame else {
-            if self.shown {
-                for h in [self.mirror, self.targets[0], self.targets[1]] {
-                    let _ = overlay.hide(h);
-                }
-                self.shown = false;
-            }
-            return;
-        };
-        if self.placed != Some(frame.origin) {
-            let _ = overlay.set_transform_absolute(self.mirror, &frame.mirror_transform());
-            for i in 0..2 {
-                let _ = overlay.set_transform_absolute(self.targets[i], &frame.target_transform(i));
-            }
-            self.placed = Some(frame.origin);
-        }
-        // About 30 pictures a second.
-        // What SteamVR did not take is handed over again.
-        self.mirror_presented.hand_over(None, std::time::Instant::now(), |r| presenter.show_part(overlay, self.mirror, self.mirror_canvas.pixels(), MIRROR_PX[0], MIRROR_PX[1], r));
-        for i in 0..2 {
-            let canvas = &self.target_canvases[i];
-            self.targets_presented[i].hand_over(None, std::time::Instant::now(), |r| presenter.show_part(overlay, self.targets[i], canvas.pixels(), TARGET_PX, TARGET_PX, r));
-        }
-        if self.last_paint.is_some_and(|t| t.elapsed() < Duration::from_millis(33)) {
-            return;
-        }
-        self.last_paint = Some(Instant::now());
-        if !self.shown {
-            // Shown again for a new calibration: SteamVR gets whole pictures first.
-            self.mirror_canvas.invalidate();
-            self.target_canvases.iter_mut().for_each(Canvas::invalidate);
-        }
-        self.mirror_canvas.paint(now, |p| calibration::paint_mirror(p, cal, now));
-        let damage = self.mirror_canvas.damage();
-        self.mirror_presented.hand_over(damage, std::time::Instant::now(), |r| presenter.show_part(overlay, self.mirror, self.mirror_canvas.pixels(), MIRROR_PX[0], MIRROR_PX[1], r));
-        for (i, label) in ["L", "R"].into_iter().enumerate() {
-            let on = cal.hand_on_target(i);
-            let canvas = &mut self.target_canvases[i];
-            canvas.paint(now, |p| calibration::paint_target(p, label, on, now));
-            let damage = canvas.damage();
-            let handle = self.targets[i];
-            self.targets_presented[i].hand_over(damage, std::time::Instant::now(), |r| presenter.show_part(overlay, handle, canvas.pixels(), TARGET_PX, TARGET_PX, r));
-        }
-        if !self.shown {
-            for h in [self.mirror, self.targets[0], self.targets[1]] {
-                let _ = overlay.show(h);
-            }
-            self.shown = true;
-        }
-    }
-
-    fn destroy(&self, overlay: &vr::Overlay) {
-        for h in [self.mirror, self.targets[0], self.targets[1]] {
-            let _ = overlay.destroy(h);
-        }
-    }
-}
-
 /// The overlay's sounds: "Reveal" as Orbiters appears in SteamVR (this process starts when SteamVR does, or with the
 /// app while SteamVR runs), "Rocker" on a press. Computed on a thread at start, the short press sound first, so that a
 /// press right away already has it.
@@ -649,11 +597,11 @@ impl Sounds {
         let output = orbiters_sound::Output::new();
         let click = Arc::new(std::sync::OnceLock::new());
         let (out, slot) = (output.clone(), click.clone());
-        let _ = std::thread::Builder::new().name("overlay-sounds".into()).spawn(move || {
+        std::thread::Builder::new().name("overlay-sounds".into()).spawn(move || {
             use orbiters_sound::{render, sounds, RATE};
             let _ = slot.set(Arc::new(render(&sounds::ROCKER, RATE)));
             out.play(&Arc::new(render(&sounds::REVEAL, RATE)));
-        });
+        }).or_log("a thread could not be started");
         Self { output, click }
     }
 
@@ -702,6 +650,9 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     // The overlay's logs are written off its loop (LIGHT-VR-7); dropping the writer writes what is queued, also when a
     // panic unwinds through here.
     let logs = vr_log::Queued::start();
+    // Every set of pictures this process makes (the dashboard's Home pages too) keeps the overlay's budget, not the window's:
+    // the overlay paints on the processor, so its textures are memory of the computer, not of the graphics card.
+    crate::worlds::keep_by_default(PICTURES_HOLD);
     let ended = session(args);
     match &ended {
         Ok(how) => vr_log::line(&format!("overlay ended: {how:?}")), // i18n: not shown (a log's line)
@@ -718,7 +669,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
 
 /// One non-launching runtime connection, admitted after bounded passive process observation.
 /// Overlay APIs use that same Background client: no probe/drop/Overlay Init window.
-fn connect_steamvr() -> anyhow::Result<Option<vr::Client>> {
+pub(crate) fn connect_steamvr() -> anyhow::Result<Option<vr::Client>> {
     let identity = crate::steamvr_start::ready_session();
     let Some(identity) = identity else { return Ok(None) };
     match vr::Client::connect_overlay_without_launch() {
@@ -791,7 +742,7 @@ impl Drop for Server {
 }
 
 /// What the overlay changed in SteamVR and told the service, put back however the session ends (a quit, a close,
-/// SteamVR gone, an error, a panic unwinding): a held Talk let go, N4N0's menu said closed, the play space back where
+/// SteamVR gone, an error, a panic unwinding): what the tab's Home held let go, N4N0's menu said closed, the play space back where
 /// it was, the overlays taken down. (A process killed outside leaves no moved play space: SteamVR goes back to the
 /// saved chaperone once the process previewing one is gone.)
 struct Teardown<'a> {
@@ -799,11 +750,13 @@ struct Teardown<'a> {
     overlay: &'a vr::Overlay<'a>,
     backend: &'a Ctl,
     main: vr::OverlayHandle,
-    state: ui::OverlayUi,
+    /// The dashboard tab: the window's Home.
+    tab: tab::Tab,
     walk: walk::WalkBoost,
-    world: World,
     menu: menu::MenuOverlay,
     coverage: coverage::CoverageOverlayPanel,
+    /// Quit everything's darkening and card (overlay/quit_veil.rs): taken down here on every exit, by SteamVR on any other.
+    quit_veil: quit_veil::QuitVeil,
     /// The floating panel, the watch and their lasers (none when SteamVR would not make their overlays).
     floating: Option<floating::Floating>,
     /// The panels around VRChat's menus (none when SteamVR would not make their overlays).
@@ -818,13 +771,13 @@ struct Teardown<'a> {
 
 impl Drop for Teardown<'_> {
     fn drop(&mut self) {
-        self.state.release(self.backend);
+        self.tab.hidden(self.backend);
         // Always: the menu may have closed on this turn's effects after its state was reported, unheard yet.
         self.backend.n4n0(N4n0Command::MenuState { open: false, dictation: false, keyboard: false });
         self.walk.reset(self.steamvr);
-        self.world.destroy(self.overlay);
         self.menu.destroy(self.overlay);
         self.coverage.destroy(self.overlay);
+        self.quit_veil.destroy(self.overlay);
         self.translate.destroy(self.overlay);
         if let Some(f) = &self.floating {
             f.destroy(self.overlay);
@@ -854,6 +807,11 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let backend: Ctl = Arc::new(Remote(client.clone()));
     crate::member::through(backend.clone());
     crate::usage::forward(backend.clone());
+    // Fast walk starts off in every SteamVR session unless the person keeps it on (batch 1203): never found on by surprise.
+    if backend.view().settings.walk_boost.off_at_start() {
+        vr_log::line("fast walk: turned off as the overlay connects to SteamVR (not kept on)"); // i18n: not shown (a log's line)
+        client.send(&crate::ipc::ToService::PatchSettings { patch: serde_json::json!({"walk_boost": {"enabled": false}}) });
+    }
     let mut startup_seen = backend.view().settings.startup.clone();
     let mut settling = crate::backend::Settling::default();
     if let Some(startup) = crate::startup::reconcile(&steamvr, &startup_seen) {
@@ -871,14 +829,23 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     overlay.set_mouse_input(main).map_err(|c| fail("input", c))?;
     overlay.set_mouse_scale(main, WIDTH as f32, HEIGHT as f32).map_err(|c| fail("mouse scale", c))?; // i18n: not shown (an error text)
     let _ = overlay.set_flag(main, vr::overlay_flag::ENABLE_CLICK_STABILIZATION, true);
+    // Home scrolls: the laser's thumbstick or touchpad is its wheel.
+    let _ = overlay.set_flag(main, vr::overlay_flag::SEND_VR_SMOOTH_SCROLL_EVENTS, true);
 
     let ctx = egui::Context::default();
     orbiters_ui::install(&ctx);
+    // Home's threads ask this context for frames (a picture arrived): the loop draws one then.
+    let repaint = tab::Repaint::of(&ctx);
     let mut stall = Stalls::default();
     let mut mismatch_noted = MismatchNoted::default();
     let mut input_log = vr_log::Every::default();
     // Whose stick VRChat does not get, while it moves in a 3D capture or flips captures (K-small-stick).
     let mut stick_take = actions::StickTake::default();
+    // The pane beside a small 3D view (batch 1201 B): a hand whose laser is on it has its trigger taken from VRChat while it stays there, by
+    // the panels' own rules (`orbit::block`), with the same watch should the loop hang with it taken.
+    let mut pane_block = orbit::block::Block::default();
+    let mut pane_stuck: Option<orbit::block::Stuck> = None;
+    let mut world_motion = world_motion::WorldMotion::new();
     let mut painter = painter();
     let mut presenter = Presenter::new(&steamvr);
     // What of the dashboard tab's picture SteamVR has taken: its laser's events are taken only while its picture is current.
@@ -891,21 +858,19 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     walk.set_driver(Box::new(walk::SmoothLink::default()));
     walk.set_frame(steamvr.float_property(0, vr::prop::DISPLAY_FREQUENCY).filter(|hz| *hz > 1.0).map(|hz| Duration::from_secs_f32(1.0 / hz)));
     let mut devices = crate::tracking::DeviceKindsWatch::default();
-    let mut state = ui::OverlayUi::default();
     // Which required part could not be made is said in `vr-test.log`'s "overlay ended with an error" (OVERLAY-17).
-    let world = World::new(&overlay).context("the calibration overlays")?; // i18n: not shown (a log's line)
     let menu = menu::MenuOverlay::new(&overlay, KEY).context("N4N0's menu overlays")?; // i18n: not shown (a log's line)
     let coverage = coverage::CoverageOverlayPanel::new(&overlay).context("the coverage panel's overlay")?; // i18n: not shown (a log's line)
     // "Reveal" once every required part is made: a start that fails at one of them makes no sound (it played at every
     // retry, every 2 to 4 s, OVERLAY-17).
     let sounds = Sounds::start();
     // The floating panel is an addition: without its overlays the tab and the rest work as before.
-    let floating = floating::Floating::new(&overlay, KEY).map_err(|e| eprintln!("floating panel unavailable: {e}")).ok();
-    let orbit = orbit::vr::OrbitVr::new(&overlay, KEY, backend.clone()).map_err(|e| eprintln!("panels around VRChat's menus unavailable: {e}")).ok();
+    let floating = floating::Floating::new(&overlay, KEY).map_err(|e| log_warn!("floating panel unavailable: {e}", e = e)).ok();
+    let orbit = orbit::vr::OrbitVr::new(&overlay, KEY, backend.clone()).map_err(|e| log_warn!("panels around VRChat's menus unavailable: {e}", e = e)).ok();
     let boost = booster::Host::new(&steamvr);
-    let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, state, walk, world, menu, coverage, floating, orbit, booster: boost, translate: translate::TranslateHost::default(), steamvr_gone: false };
+    let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: tab::Tab::default(), walk, menu, coverage, quit_veil: quit_veil::QuitVeil::default(), floating, orbit, booster: boost, translate: translate::TranslateHost::default(), steamvr_gone: false };
     // Orbiters' translation service is reached through the desktop service, which holds the account's credential.
-    *translate::REMOTE.lock().unwrap_or_else(|e| e.into_inner()) = Some({
+    *translate::REMOTE.locked() = Some({
         let backend = backend.clone();
         Arc::new(move |batch: &orbiters_translate::provider::Batch| backend.translate(batch.clone()).map_err(Into::into))
     });
@@ -913,7 +878,6 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     // What of the touchpads and sticks goes to the avatar's input parameters.
     let mut pads = orbiters_n4n0::input::Pacer::default();
 
-    let mut poses = SteamVrPoses { client: &steamvr, described: HashMap::new() };
     let started = Instant::now();
     let mut events: Vec<Event> = Vec::new();
     let mut shown = None::<Arc<crate::state::Snapshot>>;
@@ -937,6 +901,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     loop {
         let turn = Instant::now();
         let mut part = turn;
+        let mut pane_seen = false;
         t.menu.worlds.view.input_turn(turn);
         if client.should_close() {
             vr_log::line(&format!("overlay: its link to the service ended: {}", client.ended_because().unwrap_or_else(|| "no reason given".into()))); // i18n: not shown (a log's line)
@@ -951,12 +916,16 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                     return Ok(Ended::SteamVrGone);
                 }
                 vr::event::TRACKED_DEVICE_ACTIVATED | vr::event::TRACKED_DEVICE_DEACTIVATED | vr::event::TRACKED_DEVICE_ROLE_CHANGED => {
-                    poses.forget(&e);
                     devices.changed();
                     t.walk.devices_changed();
                     if let Some(orbit)=t.orbit.as_mut() { orbit.invalidate_camera_tracking(); }
                 }
-                vr::event::PROPERTY_CHANGED => poses.forget(&e),
+                // The headset came off: VRChat's menus are no longer what anyone looks at, and nothing of ours stays up for when it comes back on.
+                vr::event::TRACKED_DEVICE_USER_INTERACTION_ENDED if e.device == 0 => {
+                    if let Some(orbit) = t.orbit.as_mut() {
+                        orbit.headset_off();
+                    }
+                }
                 _ => {
                     // A recenter, room setup, another universe: walk boost ends its carry; its own previews' echoes
                     // change nothing.
@@ -972,35 +941,19 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         if let Some(kinds) = devices.due(Instant::now(), |i| steamvr.device_class(i)) {
             backend.steamvr_devices(kinds);
         }
-        // Laser-pointer input: SteamVR's mouse coordinates start at the bottom left.
+        // Laser-pointer input (SteamVR's mouse coordinates start at the bottom left) and SteamVR's keyboard for Home's fields.
         while let Some(e) = overlay.poll_event(main) {
+            if t.tab.keyboard_mut().event(&e, &mut events) {
+                continue;
+            }
             if !tab_presented.admits(e.event_type) {
                 continue;
             }
-            let at = |x: f32, y: f32| pos2(x, HEIGHT as f32 - y);
+            if tab::laser(&e, &mut events) {
+                continue;
+            }
             match e.event_type {
-                vr::event::MOUSE_MOVE => {
-                    let (x, y, _) = e.mouse();
-                    events.push(Event::PointerMoved(at(x, y)));
-                }
-                vr::event::MOUSE_BUTTON_DOWN | vr::event::MOUSE_BUTTON_UP => {
-                    let (x, y, button) = e.mouse();
-                    let button = match button {
-                        2 => PointerButton::Secondary,
-                        4 => PointerButton::Middle,
-                        _ => PointerButton::Primary,
-                    };
-                    events.push(Event::PointerButton {
-                        pos: at(x, y),
-                        button,
-                        pressed: e.event_type == vr::event::MOUSE_BUTTON_DOWN,
-                        modifiers: Default::default(),
-                    });
-                }
-                vr::event::FOCUS_LEAVE => {
-                    let_go(&mut events);
-                    t.state.release(&backend);
-                }
+                vr::event::FOCUS_LEAVE => let_go(&mut events),
                 vr::event::OVERLAY_SHOWN => {
                     // Shown again: a whole picture, should SteamVR have dropped the last one.
                     next_frame = Some(Instant::now());
@@ -1011,11 +964,17 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         }
         let visible = overlay.is_visible(main);
         if was_visible && !visible {
-            // The dashboard closed mid-press: the press's end went with it.
+            // The dashboard closed mid-press: the press's end went with it, and what Home's page held lets go.
             let_go(&mut events);
-            t.state.release(&backend);
+            if t.tab.hidden(&backend) {
+                // Only the keyboard it opened: SteamVR's call closes whoever's is up.
+                overlay.hide_keyboard();
+            }
         }
         was_visible = visible;
+        // What Home's page watches on its threads (the music) looks only while the tab shows: no frame drawn would read as
+        // a page at rest, still looked at (`pages::watch`).
+        crate::pages::watch::follow_window_as(&ctx, Some(visible));
         let snap = backend.view();
         // What is pressed this turn was pressed on pictures of the member shown before it.
         backend.shown(settling.turn(snap.n4n0.account_epoch, Instant::now()), orbiters_n4n0::Surface::Overlay);
@@ -1028,13 +987,6 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         // The language the settings ask for, for the dashboard tab too, whether or not the menus around VRChat are on.
         crate::language::follow(&snap.settings);
         crate::appearance::follow(&snap.settings, || {});
-        // Words that stay on the dashboard are put into the language now, as the settings can change it while they show.
-        if let Some(failed) = &actions.failed {
-            let text = failed.text();
-            if t.state.walk_unavailable.as_deref() != Some(text.as_str()) {
-                t.state.walk_unavailable = Some(text);
-            }
-        }
         // SteamVR's server can end without a quit event: its process is watched here, and by the service.
         if snap.steamvr.running {
             steamvr_seen = Instant::now();
@@ -1043,13 +995,14 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             t.steamvr_gone = true;
             return Ok(Ended::SteamVrGone);
         }
-        // The calibration runs whether the tab is drawn or not (the dashboard is closed while the pose is held).
         let now = started.elapsed().as_secs_f64();
         let dashboard = overlay.is_dashboard_visible();
-        t.state.tick(now, dashboard, &mut poses, &backend);
-        t.world.update(&overlay, &mut presenter, &t.state.calibrator, now);
         // What the recording has covered, on a hand (never in VRChat's camera: overlay/coverage.rs).
         t.coverage.update(&overlay, &steamvr, &mut presenter, &snap, now);
+        // Quit everything: the view darkened with what goes on, until it is over (overlay/quit_veil.rs); either hand's menu button
+        // cancels it while it can be.
+        let menu_held = actions.orbit_menu_buttons(&steamvr).map(|(held, _)| held);
+        t.quit_veil.update(&overlay, &mut presenter, &snap.quit_all, menu_held, &backend, now);
         // VRChat has the scene (not a loading screen): its frames count, and walking may be boosted.
         if vrchat_read.is_none_or(|r| r.elapsed() >= Duration::from_millis(100)) {
             vrchat_read = Some(Instant::now());
@@ -1091,7 +1044,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             settings: &snap.settings.walk_boost,
             walking_allowed: vrchat_scene && !dashboard,
             place: place.as_deref(),
-            held: t.menu.host.menu.open || t.state.busy() || t.state.calibrator.in_world(now),
+            held: t.menu.host.menu.open,
             away: snap.n4n0.afk,
             // VRChat's InStation, Seated and VelocityMagnitude tell whether it walks the avatar; without them (VRChat
             // not talking to Orbiters, or not lately) a sustained unknown state stops and requires stick release.
@@ -1105,7 +1058,6 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         meter.add(crate::perf::Part::SteamVr, part);
         part = Instant::now();
         t.walk.update(&steamvr, &moment);
-        t.state.walk_taken = t.walk.taken_lately(Instant::now());
         if let Some(path) = t.walk.path_changed() {
             backend.walk_path(path);
         }
@@ -1128,6 +1080,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         // avatar's parameters here, for the menus around VRChat's (walking closes the Quick Menu, a stick scrolls a
         // sheet) and for a held capture or the turning stick below, which each read them again.
         let mut pads_now: Option<Option<orbiters_n4n0::input::Pads>> = None;
+        // What VRChat said of how the player moves since the last turn, for all that follows its world (the 3D view, live translation).
+        let locomotion = backend.take_locomotion();
         let paced = match (pads_wanted, input_read) {
             (true, true) => (*pads_now.insert(actions.pads(&steamvr))).and_then(|read| pads.step(Instant::now(), read)),
             (true, false) => None,
@@ -1162,12 +1116,16 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 menu: &pointables,
                 menu_open,
             };
-            let turn = floating.update(cx, &mut t.state, &mut poses);
+            let turn = floating.update(cx);
             if turn.clicked {
                 sounds.click();
             }
             watch = turn.toggle_menu;
             mismatch_pressed = turn.mismatch;
+            // "Share with friends…" on a 3D picture's card: N4N0's menu opens on its friends to choose (batch 1201 B round 2).
+            if let Some(key) = turn.share_friends.clone() {
+                t.menu.worlds.ask_share(std::path::PathBuf::from(key));
+            }
             if turn.menu_moved.is_some() || turn.menu_released {
                 let mut head = [Pose::default(); MAX_DEVICES];
                 steamvr.poses(vr::Universe::Standing, &mut head);
@@ -1266,27 +1224,63 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                     vr_log::line(&format!("small input: read {} sticks {:?} moves {:?} grips {grabs:?} menu hand {menu_hand:?} pointing {pointing:?} pointed stick {:?} taken {:?}", read.is_some(), sticks, moves, pointed.map(|p| p.1), actions.sticks_taken())); // i18n: not shown (a log's line)
                 }
                 t.menu.worlds.small_input(lasers, grabs, sticks, moves, pointed);
-                t.menu.worlds.small_tools(lasers, actions.orbit_triggers(&steamvr, [false; 2]));
-            } else if snap.settings.orbit.immersive_turn && t.menu.worlds.view.active() {
-                // Around the person: VRChat's turning stick is the hand that does not walk, side to side. It turns with a menu up too: a capture shown from these menus goes when they close, so
-                // holding it still then meant it never turned at all. Their lists take the stick's up and down.
-                let hand = if snap.settings.walk_boost.hand == orbiters_core::settings::Hand::Left { 1 } else { 0 };
-                let read = *pads_now.get_or_insert_with(|| actions.pads(&steamvr));
-                let stick = read.as_ref().map_or(0.0, |pads| pads.sticks[hand].x);
-                let turned = t.menu.worlds.turn_stick(stick, &steamvr);
-                let every = if turned != 0.0 || stick.abs() > 0.2 { Duration::from_millis(250) } else { Duration::from_secs(2) };
+                // Read through what took them at this read, whoever did: the pane's hand reads its own trigger there.
+                let triggers = actions.orbit_triggers(&steamvr, actions.blocked_active());
+                let on_pane = t.menu.worlds.small_pane_hands(lasers);
+                pane_block.step(std::array::from_fn(|h| orbit::block::HandNow { on_panel: on_pane[h], trigger: triggers[h] }), true);
+                pane_seen = true;
+                t.menu.worlds.small_tools(lasers, triggers);
+            }
+        }
+        // Nothing small showing (or no panels around VRChat's): nothing of the pane's is taken, at once.
+        if !pane_seen {
+            pane_block.release();
+        }
+        actions.set_pane_block(pane_block.blocked());
+        let pane_taking = pane_block.blocked() != [false; 2];
+        if pane_taking || pane_stuck.is_some() {
+            pane_stuck.get_or_insert_with(orbit::block::Stuck::start).beat(pane_taking);
+        }
+        // VRChat's world moving through the play space (the sticks, VRChat's speeds, jumps): a 3D capture stays where it is in it
+        // (`world_motion`). It moves with a menu up too: a capture shown from these menus goes when they close, so holding it still then
+        // meant it never followed at all. A stick taken from VRChat (on the capture, its carousel) moves nothing of VRChat's.
+        {
+            let following = snap.settings.orbit.immersive_turn && t.menu.worlds.view.active();
+            let read = if following || world_motion.recording() { *pads_now.get_or_insert_with(|| actions.pads(&steamvr)) } else { None };
+            let taken = actions.sticks_taken();
+            let sticks: [[f32; 2]; 2] = std::array::from_fn(|h| read.as_ref().filter(|_| !taken[h]).map_or([0.0; 2], |p| [p.sticks[h].x, p.sticks[h].y]));
+            let mut head = [Pose::default(); MAX_DEVICES];
+            if following || world_motion.recording() {
+                steamvr.poses(vr::Universe::Standing, &mut head);
+            }
+            let walk_hand = if snap.settings.walk_boost.hand == orbiters_core::settings::Hand::Left { 0 } else { 1 };
+            let grips = if following || world_motion.recording() { actions.grabs(&steamvr) } else { [false; 2] };
+            let moved = world_motion.turn(&backend, world_motion::Turn { following, head: head[0].pose_is_valid.then_some(head[0].device_to_absolute.m), sticks, walk_hand, dashboard, grips, locomotion: &locomotion });
+            if following {
+                t.menu.worlds.view.world_moved(moved.map(|m| vr::Matrix34 { m }).as_ref());
+                let every = if moved.is_some() { Duration::from_millis(250) } else { Duration::from_secs(2) };
                 if input_log.due(every) {
-                    vr_log::line(&format!("turn: read {} hand {hand} stick x {stick:.2} turned {:.4} rad steps {} menu up {menu_up}", read.is_some(), turned, t.menu.worlds.view.turns_in_steps())); // i18n: not shown (a log's line)
+                    vr_log::line(&format!("world motion: read {} sticks {sticks:?} moved {moved:?} menus up {menus_up}", read.is_some())); // i18n: not shown (a log's line)
                 }
             }
         }
         if let Some(kind) = mismatch_pressed {
             mismatch_report(kind, &steamvr, &snap, t.orbit.as_ref(), menus_up, dashboard, vrchat_scene, t.menu.host.menu.open);
+            // Then the button helps, as what it says asks (batch 1130 L): the report above has what showed before.
+            if let Some(orbit) = t.orbit.as_mut() {
+                vr_log::line(&format!("mismatch: {}", orbit.feedback(kind, &snap))); // i18n: not shown (a log's line)
+            }
         }
         meter.add(crate::perf::Part::Orbit, part);
         part = Instant::now();
+        // The wrist's N4N0 button (and N4N0's menu button, the service's request) open the standalone menu while the panels around VRChat's can
+        // show (batch 1202 round 3: N4N0's play-space menu is no longer opened); otherwise that menu, as before.
+        t.menu.standalone = t.orbit.is_some() && snap.settings.orbit.any() && snap.vrchat.running;
         if t.menu.update(&overlay, &steamvr, &mut presenter, &snap, &backend, button, watch) {
             sounds.click();
+        }
+        if let (Some(ask), Some(orbit)) = (t.menu.standalone_asked.take(), t.orbit.as_mut()) {
+            orbit.ask_standalone(ask);
         }
         meter.add(crate::perf::Part::Menu, part);
         part = Instant::now();
@@ -1306,7 +1300,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             None
         };
         let walk_hand = if snap.settings.walk_boost.hand == orbiters_core::settings::Hand::Left { 0 } else { 1 };
-        t.translate.update(translate::Cx { overlay: &overlay, steamvr: &steamvr, presenter: &mut presenter, snap: &snap, backend: &backend, covered, frames: frames.fresh(), sticks, walk_hand, dashboard });
+        t.translate.update(translate::Cx { overlay: &overlay, steamvr: &steamvr, presenter: &mut presenter, snap: &snap, backend: &backend, covered, frames: frames.fresh(), sticks, walk_hand, dashboard, locomotion: &locomotion });
         stall.note(began.elapsed(), || t.translate.doing());
         meter.add(crate::perf::Part::Translate, began);
         part = Instant::now();
@@ -1316,6 +1310,21 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         }
         if !events.is_empty() {
             next_frame = Some(Instant::now());
+        }
+        // What Home's page asked for from its threads (a thumbnail, YouTube's answers, the friends list read again).
+        if let Some(at) = repaint.take() {
+            next_frame = Some(next_frame.map_or(at, |f| f.min(at)));
+        }
+        // The service's notices: the tab's toasts while it shows (they are the window's too, and are not kept here).
+        let notices = backend.take_notices();
+        if visible {
+            t.tab.notices(&ctx, notices);
+            // The window's background behind Home: made once for its look, then painted under every frame.
+            if let Some(still) = t.tab.backdrop(&snap, Instant::now()) {
+                if painter.set_backdrop(Some(&still.rgba)) {
+                    next_frame = Some(Instant::now());
+                }
+            }
         }
         // At most 45 pictures a second, whatever asks for them (the laser moving, the service's news), or 30 while the FPS
         // booster paces them.
@@ -1328,16 +1337,26 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             last_frame = Some(Instant::now());
             orbiters_ui::anim::set_live(&ctx, !snap.settings.reduce_motion);
             let mut input = RawInput {
-                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), ui::SIZE)),
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), tab::SIZE)),
                 time: Some(started.elapsed().as_secs_f64()),
                 events: std::mem::take(&mut events),
                 ..Default::default()
             };
-            input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(1.0), focused: Some(true), ..Default::default() });
+            input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(tab::PPP), focused: Some(true), ..Default::default() });
             orbiters_ui::follow(&ctx);
-            let mut full = ctx.run_ui(input, |ui| t.state.show(ui, &snap, &backend, &mut poses));
+            let mut full = ctx.run_ui(input, |ui| t.tab.show(ui, &snap, &backend));
             if orbiters_ui::widgets::take_press(&ctx) {
                 sounds.click();
+            }
+            t.tab.platform(&ctx, &full.platform_output);
+            match t.tab.keyboard_after(&ctx) {
+                Some(tab::KeyboardCall::Show) => {
+                    if let Err(code) = overlay.show_keyboard_for(main) {
+                        vr_log::line(&format!("dashboard: SteamVR's keyboard did not open (overlay error {code})")); // i18n: not shown (a log's line)
+                    }
+                }
+                Some(tab::KeyboardCall::Hide) => overlay.hide_keyboard(),
+                None => {}
             }
             painter.set_textures(&mut full.textures_delta);
             let primitives = ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
@@ -1346,12 +1365,12 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             let damage = painter.damage();
             tab_presented.hand_over(damage, std::time::Instant::now(), |r| presenter.show_part(&overlay, main, painter.pixels(), WIDTH, HEIGHT, r));
             painter.free_textures(&mut full.textures_delta);
-            // egui says when the next frame is due (animations, springs; `Duration::MAX`: nothing to repaint). A
-            // calibration under way shows its progress on whichever tab is up.
+            // egui says when the next frame is due (animations, springs; `Duration::MAX`: nothing to repaint); the background's
+            // picture being made brings one when it is there.
             let delay = full.viewport_output.get(&ViewportId::ROOT).map(|v| v.repaint_delay).unwrap_or(Duration::MAX);
             next_frame = if delay < Duration::from_secs(3600) {
                 Some(Instant::now() + delay.max(min_frame))
-            } else if t.state.busy() {
+            } else if t.tab.backdrop_coming() {
                 Some(Instant::now() + Duration::from_millis(100))
             } else {
                 None
@@ -1377,7 +1396,17 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         } else {
             // Keep input at its existing cadence. Only displayed 3D content gets short, high-resolution service
             // slices: a completed texture need not wait through the rest of this turn. No tick-based channel waits.
-            let end = turn + TURN;
+            let ours = visible
+                || menus_up
+                || t.menu.host.menu.open
+                || t.menu.worlds.view.active()
+                || t.menu.worlds.view.preparing()
+                || t.menu.worlds.small_showing()
+                || t.floating.as_ref().is_some_and(|f| !f.quiet())
+                || t.translate.running() && vrchat_scene
+                || snap.capture.state != crate::state::CaptureState::Idle
+                || actions.timing_taps(Instant::now());
+            let end = turn + turn_length(Calm { in_world: vrchat_scene, worn, dashboard, ours });
             while Instant::now() < end {
                 let now = Instant::now();
                 let left = end.saturating_duration_since(now);
@@ -1391,23 +1420,35 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             }
         }
         meter.turn(busy);
-        if let Some(turns) = meter.take(Instant::now()) {
+        if let Some(mut turns) = meter.take(Instant::now()) {
+            turns.holds = held_bytes(&t).into_iter().map(|(what, bytes)| (what.to_string(), crate::perf::megabytes(bytes))).collect();
             backend.perf_turns(turns);
         }
     }
 }
 
-/// A CPU painter for the tab with its backdrop painted once (it never changes).
+/// Bytes of textures each set of fetched pictures keeps here, but for what shows: about fifty thumbnails, three sheets of them. The window keeps twice that: it shows more of them at once,
+/// and is not beside a game in a headset.
+const PICTURES_HOLD: usize = 24 << 20;
+
+/// The bytes of every texture of an interface.
+fn texture_bytes(ctx: &egui::Context) -> u64 {
+    ctx.tex_manager().read().allocated().map(|(_, meta)| meta.bytes_used() as u64).sum()
+}
+
+/// What this process's caches hold, in bytes: the pictures of the menus and the captures in 3D, each by its own name in the memory log
+/// ([`crate::perf::MEMORY_LOG`]), so that a process of gigabytes says what they are (DOV-1).
+fn held_bytes(t: &Teardown) -> Vec<(&'static str, u64)> {
+    let mut out = t.menu.worlds.held_bytes();
+    if let Some(orbit) = t.orbit.as_ref() {
+        out.extend(orbit.held_bytes());
+    }
+    out
+}
+
+/// A CPU painter for the tab: the page's ink under it until the window's background has its picture ([`tab::Tab::backdrop`]).
 pub fn painter() -> Software {
-    let ctx = egui::Context::default();
-    let mut sw = Software::new(WIDTH, HEIGHT);
-    let mut full = ctx.run_ui(RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), ui::SIZE)), ..Default::default() }, |ui| ui::backdrop(ui));
-    sw.set_textures(&mut full.textures_delta);
-    let primitives = ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
-    sw.paint(&primitives, full.pixels_per_point, orbiters_ui::theme::ink_950());
-    sw.keep_as_backdrop();
-    sw.free_textures(&mut full.textures_delta);
-    sw
+    Software::new(WIDTH, HEIGHT)
 }
 
 /// The dashboard button's picture: the Orbiters mark on ink, 128 × 128 (its own context: the tab's keeps its state).

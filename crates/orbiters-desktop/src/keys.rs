@@ -4,6 +4,8 @@
 //! keyboard layout writes them (Shift, AltGr, Caps Lock); Backspace, Enter (Search or Done), Escape (back) and Ctrl+V
 //! (the clipboard's text) do what they do in a text field. Shift, Ctrl, Alt and the Windows keys go through untouched.
 
+use orbiters_core::app_log::OrLog as _;
+use orbiters_core::locks::*;
 use orbiters_n4n0_core::menu::KeyInput;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
@@ -105,6 +107,22 @@ impl Owners {
         }
         false
     }
+
+    /// One key event as the hook sees it: whether it is swallowed. `wanted`: the menu's keyboard page wants the keyboard;
+    /// `in_front`: VRChat is in front and the key is one the menu may take; `menu_key`: not a shortcut of Windows'.
+    ///
+    /// Whose each key is is kept while the hook is in place even when the page is not wanted (batch 1130 M round 8d): the
+    /// hook stays in until its thread comes round to removing it, and a key pressed in that time (Space, W) went on to VRChat
+    /// unrecorded, so with the page wanted again its repeats became the menu's and its up was swallowed: VRChat held the key.
+    fn route(&mut self, vk: u32, down: bool, injected: bool, wanted: bool, in_front: bool, menu_key: bool) -> bool {
+        if injected {
+            return false;
+        }
+        if !(wanted && in_front) {
+            return self.elsewhere(vk, down);
+        }
+        self.take(vk, down, menu_key)
+    }
 }
 
 #[cfg(windows)]
@@ -117,14 +135,14 @@ pub fn start(sink: mpsc::Sender<KeyInput>) {
     }
     #[cfg(windows)]
     {
-        let _ = std::thread::Builder::new().name("keyboard".into()).spawn(windows_thread);
+        std::thread::Builder::new().name("keyboard".into()).spawn(windows_thread).or_log("a thread could not be started");
     }
 }
 
 /// A key typed where the menu's keyboard page shows over VRChat and holds the keyboard itself (a Mac, `overlay::orbit::desktop_mac`): to where the hook's keys go.
 pub fn typed(key: KeyInput) {
     if let Some(sink) = SINK.get() {
-        let _ = sink.lock().unwrap_or_else(|e| e.into_inner()).send(key);
+        let _ = sink.locked().send(key);
     }
 }
 
@@ -222,38 +240,34 @@ unsafe extern "system" fn hook(
     };
     // SAFETY: Windows hands a valid KBDLLHOOKSTRUCT for HC_ACTION; everything else is passed on as it came.
     unsafe {
-        if code == HC_ACTION as i32 && WANTED.load(Ordering::Relaxed) {
+        if code == HC_ACTION as i32 {
             let info = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
             let injected = info.flags.0 & LLKHF_INJECTED.0 != 0;
-            let mut pid = 0u32;
-            GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
-            let vrchat = VRCHAT.load(Ordering::Relaxed);
+            let wanted = WANTED.load(Ordering::Relaxed);
             let message = wparam.0 as u32;
-            if !injected && !(vrchat != 0 && pid == vrchat && !passes(info.vkCode)) {
-                // Not the menu's to look at: only who holds the key is kept.
-                let down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
-                if KEYS.lock().map(|mut keys| keys.elsewhere(info.vkCode, down)).unwrap_or(false) {
-                    return windows::Win32::Foundation::LRESULT(1);
-                }
-            }
-            if !injected && vrchat != 0 && pid == vrchat && !passes(info.vkCode) {
-                let down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
-                let key_down = |k: u16| (GetAsyncKeyState(k as i32) as u16 & 0x8000) != 0;
-                let (ctrl, alt) = (key_down(VK_CONTROL.0), key_down(VK_MENU.0));
-                let shortcut = windows_shortcut(info.vkCode, ctrl, alt, key_down(VK_SHIFT.0), key_down(VK_LWIN.0) || key_down(VK_RWIN.0));
-                // A down the menu takes, and that down's up: VRChat sees none of it (a W walks nobody). Any other up, a
-                // key held before the menu took the keyboard, and Windows' shortcuts go on.
-                let taken = KEYS.lock().map(|mut k| k.take(info.vkCode, down, !shortcut)).unwrap_or(!shortcut);
-                if taken {
-                    if down {
-                        if let Some(input) = input_of(info.vkCode, info.scanCode, ctrl, alt) {
-                            if let Some(sink) = SINK.get() {
-                                let _ = sink.lock().map(|s| s.send(input));
-                            }
+            let down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+            let vrchat = VRCHAT.load(Ordering::Relaxed);
+            let in_front = wanted && vrchat != 0 && !passes(info.vkCode) && {
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
+                pid == vrchat
+            };
+            let key_down = |k: u16| (GetAsyncKeyState(k as i32) as u16 & 0x8000) != 0;
+            let (ctrl, alt) = if in_front { (key_down(VK_CONTROL.0), key_down(VK_MENU.0)) } else { (false, false) };
+            let shortcut = in_front && windows_shortcut(info.vkCode, ctrl, alt, key_down(VK_SHIFT.0), key_down(VK_LWIN.0) || key_down(VK_RWIN.0));
+            // A down the menu takes, and that down's up: VRChat sees none of it (a W walks nobody). Any other up, a key held
+            // before the menu took the keyboard, and Windows' shortcuts go on; elsewhere (or with the page gone) only who holds
+            // the key is kept, and an up is swallowed only for a down that was.
+            let taken = KEYS.locked().route(info.vkCode, down, injected, wanted, in_front, !shortcut);
+            if taken {
+                if in_front && down {
+                    if let Some(input) = input_of(info.vkCode, info.scanCode, ctrl, alt) {
+                        if let Some(sink) = SINK.get() {
+                            let _ = sink.locked().send(input);
                         }
                     }
-                    return windows::Win32::Foundation::LRESULT(1);
                 }
+                return windows::Win32::Foundation::LRESULT(1);
             }
         }
         CallNextHookEx(Some(HHOOK::default()), code, wparam, lparam)
@@ -281,12 +295,10 @@ fn windows_thread() {
                     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
                     match SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0) {
                         Ok(h) => hooked = Some(h),
-                        Err(e) => eprintln!("keyboard: {e}"),
+                        Err(e) => log_warn!("keyboard: {e}", e = e),
                     }
                     let down = (1u32..256).filter(|&vk| (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0);
-                    if let Ok(mut keys) = KEYS.lock() {
-                        *keys = Owners::taken_with(down);
-                    }
+                    *KEYS.locked() = Owners::taken_with(down);
                 }
                 (false, Some(h)) => {
                     let _ = UnhookWindowsHookEx(h);
@@ -365,6 +377,26 @@ mod owner_tests {
         // A shortcut of Windows' (Alt+Tab): its down goes on, so does its up.
         assert!(!keys.take(0x09, true, false));
         assert!(!keys.take(0x09, false, true));
+        assert_eq!(keys, Owners::new());
+    }
+
+    /// Round 8d: the page goes and comes back before the hook's thread removed the hook; a Space pressed meanwhile went on to
+    /// VRChat. Its repeats and its up must follow it there, or VRChat holds Space (the avatar keeps jumping).
+    #[test]
+    fn a_key_pressed_while_the_page_is_gone_but_the_hook_still_in_stays_vrchats() {
+        let space = 0x20;
+        let mut keys = Owners::new();
+        assert!(!keys.route(space, true, false, false, true, true), "the page is gone: Space goes on to VRChat");
+        assert!(!keys.route(space, true, false, true, true, true), "the page is back: its repeat goes on too");
+        assert!(!keys.route(space, false, false, true, true, true), "and its up: VRChat lets Space go");
+        assert_eq!(keys, Owners::new());
+        // A key the menu took, let go after the page went: its up is still swallowed (VRChat never had its down).
+        let a = 0x41;
+        assert!(keys.route(a, true, false, true, true, true));
+        assert!(keys.route(a, false, false, false, true, true));
+        assert_eq!(keys, Owners::new());
+        // Injected keys are nobody's: always on.
+        assert!(!keys.route(a, true, true, true, true, true));
         assert_eq!(keys, Owners::new());
     }
 

@@ -19,6 +19,9 @@
 
 use crate::geometry::{self, add, axis, compose, normalized, origin, scale, V3, IDENTITY, M34};
 
+/// VRChat's address for the avatar's eye height in the world (`orbiters_n4n0_core::states::EYE_HEIGHT`).
+pub const EYE_HEIGHT: &str = "/avatar/eyeheight";
+
 /// Under this a stick is at rest (VRChat's own dead zone is about this).
 pub const STICK_REST: f32 = 0.15;
 /// VRChat's speeds when a world leaves them as they are (`VRCPlayerApi` defaults): run 4 m/s, walk 2 m/s, strafe 2 m/s.
@@ -39,6 +42,73 @@ pub const TURN_STEP: f32 = std::f32::consts::FRAC_PI_6;
 const TURN_REST: f32 = 0.2;
 const TURN_PUSHED: f32 = 0.7;
 
+/// What [`Locomotion`] follows and with which figures. [`Tuning::before`] is how it followed the world before batch
+/// 2026-11-30 (live translation's); the default is what the recorded runs in the sandbox measured best
+/// (`crate::replay`, stream M's report).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Tuning {
+    /// The walking stick moves the player (at VRChat's speed over OSC).
+    pub walk: bool,
+    /// VRChat's vertical speed moves the player up and down.
+    pub vertical: bool,
+    /// The turning stick turns the player.
+    pub turn: bool,
+    /// A smooth turn with the stick all the way, radians a second; a step.
+    pub turns_per_s: f32,
+    pub turn_step: f32,
+    /// From how far the turning stick is pushed a smooth turn goes at its full speed, and under it not at all, as VRChat
+    /// turned in the sandbox (2026-11-30: half a push turned nothing, a whole push 200 degrees a second); 0: in proportion to
+    /// the push past its rest, as the stick model had it before.
+    pub turn_full_from: f32,
+    /// VRChat's speed still counts this long after the stick was let go.
+    pub coast_s: f64,
+    /// Standing on the ground (`Grounded`), with the stick at rest, a small vertical speed is no motion (metres a second).
+    pub grounded_still: f32,
+    /// Walking goes at VRChat's speed for the push from the moment it is pushed until it is let go ([`stick_velocity`],
+    /// times the world's own speed learnt from VRChat's steady speed); else at the speed VRChat says, which comes late.
+    pub stick_speeds: bool,
+    /// N4N0's world anchor on the avatar, when its values come, replaces what the sticks made of each moment.
+    pub anchor: bool,
+    /// The first anchor's receivers (Toolkit 0.5.6 to 0.5.9) are read as they are on the avatar: on the head bone, turned like
+    /// the avatar's body (upright), not like the headset ([`AnchorFrame::Body`]); off, as the app read them before batch 1130 M
+    /// round 7 (turned like the headset, at the eyes), for comparisons.
+    pub anchor_body_frame: bool,
+}
+
+impl Tuning {
+    pub const fn before() -> Self {
+        Self { walk: true, vertical: true, turn: true, turns_per_s: TURNS_PER_S, turn_step: TURN_STEP, turn_full_from: 0.0, coast_s: COAST_S, grounded_still: 0.0, stick_speeds: false, anchor: false, anchor_body_frame: false }
+    }
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Self { grounded_still: 0.3, turns_per_s: 3.5, turn_full_from: 0.7, stick_speeds: true, anchor: true, anchor_body_frame: true, ..Self::before() }
+    }
+}
+
+/// An estimate that never moves: what a capture fixed in the room does.
+pub const IDENTITY_TUNING: Tuning = Tuning { walk: false, vertical: false, turn: false, ..Tuning::before() };
+
+/// A push held this long (seconds) walks at its steady speed: VRChat's Velocity parameters have caught up with it.
+const WALK_SETTLED_S: f64 = 0.6;
+/// Under this a stick's push walks nothing; from it to all the way, VRChat's speed grows in proportion.
+const WALK_DEAD: f32 = 0.25;
+
+/// What VRChat walks at for a push of the walking stick (x right, y forward), world metres a second sideways and forward,
+/// at its default speeds: forward and back run (4), sideways strafes (2), a part push in proportion past its dead zone.
+/// Measured with VRChat's camera in the sandbox (2026-11-30): forward 4.0, back 4.0, sideways 2.0, diagonal 3.0, half
+/// forward 1.33 m/s.
+pub fn stick_velocity(stick: [f32; 2]) -> [f32; 2] {
+    let m = stick[0].hypot(stick[1]);
+    if m <= WALK_DEAD {
+        return [0.0; 2];
+    }
+    let r = ((m.min(1.0) - WALK_DEAD) / (1.0 - WALK_DEAD)) / m;
+    [stick[0] * r * DEFAULT_STRAFE, stick[1] * r * DEFAULT_RUN]
+}
+
 /// VRChat's turning stick: smoothly, or a step each push (the same rule as the immersive 3D view's
 /// `overlay::worlds::stereo::TurnStick`).
 #[derive(Clone, Copy, Debug, Default)]
@@ -49,14 +119,22 @@ pub struct TurnStick {
 impl TurnStick {
     /// How far the world turns now, in radians about up: pushed right, what is ahead goes to the left.
     pub fn step(&mut self, stick: f32, seconds: f32, in_steps: bool, per_s: f32) -> f32 {
+        self.step_by(stick, seconds, in_steps, per_s, TURN_STEP, 0.0)
+    }
+
+    /// The same, a step being `step` radians.
+    pub fn step_by(&mut self, stick: f32, seconds: f32, in_steps: bool, per_s: f32, step: f32, full_from: f32) -> f32 {
         if in_steps {
             if stick.abs() < TURN_REST {
                 self.pushed = false;
             } else if stick.abs() >= TURN_PUSHED && !self.pushed {
                 self.pushed = true;
-                return TURN_STEP * stick.signum();
+                return step * stick.signum();
             }
             return 0.0;
+        }
+        if full_from > 0.0 {
+            return if stick.abs() >= full_from { stick.signum() * per_s * seconds } else { 0.0 };
         }
         if stick.abs() < TURN_REST {
             return 0.0;
@@ -80,6 +158,8 @@ pub struct Input {
     pub turn_in_steps: bool,
     /// A menu of VRChat's is up: the sticks then move in its lists, not the player.
     pub menu_up: bool,
+    /// A grip is held: VRChat's camera may be in a hand, its pose then says nothing of the world ([`Locomotion::camera`]).
+    pub grip: bool,
 }
 
 /// What VRChat said over OSC lately.
@@ -92,12 +172,325 @@ pub struct Osc {
     /// A speed ever came over OSC: VRChat's OSC is on, and a speed not sent lately is the last one said (VRChat sends
     /// a value when it changes).
     pub speaks: bool,
+    /// The avatar stands on something (`Grounded`), as VRChat last said.
+    pub grounded: Option<bool>,
+}
+
+/// N4N0's world anchor (the Toolkit's `N4N0Installer.World`): its parameters, as VRChat sends them over OSC, and the
+/// service's count of drops (`controller/world_anchor.rs`).
+pub const ANCHOR_PREFIX: &str = "N4N0/World/";
+pub const ANCHOR_HOLD: &str = "N4N0/World/Hold";
+/// How long after a hold its readings are not used yet (seconds).
+pub const ANCHOR_SETTLE_S: f64 = 0.025;
+/// The Toolkit's figures. How far a receiver reads, in VRChat's world metres whatever the avatar's size (VRChat's contacts
+/// read no further than 3 m: a radius of 10 in the prefab, or receivers scaled 10 times, still stopped at 3, and an avatar
+/// scaled 2 times read world metres against 3 m: the SDK's contact simulation, 2026-11-30). In N4N0's own units, which scale
+/// with the avatar: the receivers' spacing (at the eyes, then along the head's right, up and forward), point B from A.
+pub const ANCHOR_REACH: f32 = 3.0;
+pub const ANCHOR_SPACING: f32 = 0.15;
+pub const ANCHOR_BASELINE: f32 = 0.6;
+/// Its senders' radius, N4N0's units: a proximity reads from the sender's surface (the VRChat SDK's contact simulation,
+/// 2026-11-30: `1 - (distance - radius) / reach`, to 0.03 mm).
+pub const ANCHOR_SENDER: f32 = 0.001;
+/// A reading under this is near the receiver's edge: the service drops the anchor anew there.
+pub const ANCHOR_EDGE: f32 = 0.25;
+/// Between two readings the head moving at least this (room metres) teaches the scale.
+const ANCHOR_SCALE_FROM_M: f32 = 0.002;
+
+/// The second anchor's values (Toolkit 0.5.10 on): the same eight, `N4N0/World/Eyes/A0..B3`, read on receivers at the eyes turned
+/// like the head ([`AnchorFrame::Eyes`]).
+pub const ANCHOR_EYES: &str = "Eyes/";
+/// How long after the turning stick was let go a turn of the anchor's line is still the world's (seconds): VRChat's turn and its
+/// readings come a frame or two after the stick.
+const ANCHOR_TURN_TAIL_S: f64 = 0.25;
+/// Where the head bone is from the eyes on an avatar whose eyes are 1.6 m up (the Toolkit's `DefaultEyes`, from the head bone:
+/// 9 cm up, 7 cm forward), N4N0's units (they scale with the avatar), SteamVR's axes (z back).
+const ANCHOR_BONE_FROM_EYES: V3 = [0.0, -0.09, 0.07];
+/// How many of the overlay's turns old a reading is when it comes, against the head's pose of the same turn: VRChat's frame that
+/// made it, one before (round 3: a walk's input showed in the anchor 26 ms later, in VRChat's speed 20 ms later). Learning it
+/// from the walks was tried in round 7's simulation and did not settle (the body's heading moves the readings as much).
+const ANCHOR_LAG: usize = 1;
+/// How fast what is learnt of the body's following fades, a solve (about 3 s at 90 readings a second).
+const ANCHOR_FOLLOW_KEEP: f32 = 0.996;
+/// Walking with the stick, the world goes the other way from where the head faces (VRChat walks where the head faces): the
+/// body's heading in the room is learnt from it. Once this much was walked (world metres), a step that says more than
+/// [`ANCHOR_WALK_OFF_RAD`] off is no walk where the head faces (a wall slid along) and is not learnt from.
+const ANCHOR_WALK_LEARNT_M: f32 = 0.3;
+const ANCHOR_WALK_OFF_RAD: f32 = 0.35;
+/// After a turn of the stick, the body's heading may be off by more, not by this much (radians); a step learns from at least this
+/// much walk (world metres), the stick pushed this long (seconds).
+const ANCHOR_WALK_UNSURE_RAD: f32 = 1.0;
+const ANCHOR_WALK_STEP_M: f32 = 0.003;
+const ANCHOR_WALK_AFTER_S: f64 = 0.15;
+/// A new drop's height is bridged by VRChat's vertical speed when the readings of the two drops are at most this far apart (seconds)
+/// and it says less than this (metres): else (a teleport, a respawn, a lost link) as the turns had it. VRChat's speed has caught
+/// up this long after the old drop's last reading (its Velocity parameters ramp over about 0.4 s, round 1).
+const ANCHOR_GAP_S: f64 = 0.5;
+const ANCHOR_GAP_M: f32 = 3.0;
+const ANCHOR_GAP_SETTLE_S: f64 = 0.5;
+/// VRChat's vertical speed under this (metres a second): the player no longer climbs or falls, the speed has caught up.
+const ANCHOR_GAP_QUIET: f32 = 0.05;
+const ANCHOR_GAP_LONGEST_S: f64 = 15.0;
+/// What VRChat's vertical speed summed may be off by: a part of the climb, and metres.
+const ANCHOR_GAP_TRUST: f32 = 0.15;
+const ANCHOR_GAP_LEAST_M: f32 = 0.04;
+
+impl Gap {
+    /// How much further up the world must move in the room (room metres; the player climbing moves it down) for the gap to be what
+    /// VRChat's speed says, now that it has `climbed` (world metres) in all; `k` room metres a world metre. Nothing without a
+    /// reading of the new drop, or past [`ANCHOR_GAP_M`].
+    fn fix(&self, climbed: f64, k: f32) -> f32 {
+        let up = (climbed - self.climbed) as f32;
+        if !self.read || up.abs() > ANCHOR_GAP_M {
+            return 0.0;
+        }
+        // The player climbed `up`; the anchor saw `-anchor_y / k` of it since the drop froze; the turns made `-turns_y / k` of the gap.
+        let fix = -up * k - self.anchor_y - self.turns_y;
+        // VRChat's speeds summed are no measure to a few per cent (round 1: its walking speeds summed went 14 % too far): only
+        // what is clearly more than that is taken, as a stair lost in a gap is.
+        if fix.abs() < ANCHOR_GAP_TRUST * up.abs() * k + ANCHOR_GAP_LEAST_M {
+            return 0.0;
+        }
+        fix
+    }
+}
+
+/// How the receivers that read the anchor are placed and turned on the avatar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AnchorFrame {
+    /// Toolkit 0.5.6 to 0.5.9 (`N4N0/World/A0..B3`): on a copy of N4N0's head, which is at the head bone and turned like the
+    /// avatar (upright, the body's heading), not like the headset. Its height is the world's own; its heading in the room is the
+    /// body's, which the app does not see: it is followed from the readings (a turn of the line A to B with the turning stick at
+    /// rest is the body turning in the room, not the world), and learnt from walking (VRChat walks where the head faces).
+    #[default]
+    Body,
+    /// Toolkit 0.5.10 on (`N4N0/World/Eyes/A0..B3`): at the eyes, turned like the head: the headset's own pose.
+    Eyes,
+}
+
+/// Which of the anchor's eight values (A0..A3 then B0..B3) a parameter is.
+pub fn anchor_index(name: &str) -> Option<usize> {
+    anchor_value(name).map(|(_, i)| i)
+}
+
+/// Which of the anchor's eight values (A0..A3 then B0..B3) a parameter is, and which anchor says it.
+pub fn anchor_value(name: &str) -> Option<(AnchorFrame, usize)> {
+    let rest = name.strip_prefix(ANCHOR_PREFIX)?;
+    let (frame, rest) = match rest.strip_prefix(ANCHOR_EYES) {
+        Some(rest) => (AnchorFrame::Eyes, rest),
+        None => (AnchorFrame::Body, rest),
+    };
+    if rest.len() != 2 {
+        return None;
+    }
+    let (point, i) = rest.split_at(1);
+    let i: usize = i.parse().ok().filter(|i| *i < 4)?;
+    match point {
+        "A" => Some((frame, i)),
+        "B" => Some((frame, 4 + i)),
+        _ => None,
+    }
+}
+
+/// The parameter of one of the anchor's eight values (A0..A3 then B0..B3).
+pub fn anchor_name(frame: AnchorFrame, i: usize) -> String {
+    let eyes = if frame == AnchorFrame::Eyes { ANCHOR_EYES } else { "" };
+    format!("{ANCHOR_PREFIX}{eyes}{}{}", if i < 4 { "A" } else { "B" }, i % 4)
+}
+
+/// What a receiver reads of a sender: 1 at it, 0 at [`ANCHOR_REACH`] world metres or further. `distance` in world metres,
+/// `size` the world metres an N4N0 unit makes (the avatar's scale). For tests and the replay's simulated anchor.
+pub fn anchor_reading(distance: f32, size: f32) -> f32 {
+    (1.0 - (distance - ANCHOR_SENDER * size) / ANCHOR_REACH).clamp(0.0, 1.0)
+}
+
+/// The receivers' spacing in world metres (an N4N0 unit's world metres times [`ANCHOR_SPACING`]) from both points' readings:
+/// the four distances of a point fix it and the spacing (with `u` the spacing squared, `D_i = d0^2 - d_i^2`:
+/// `3u^2 + (2 sum D - 4 d0^2) u + sum D^2 = 0`), both points share it, and B stands `ANCHOR_BASELINE / ANCHOR_SPACING`
+/// spacings from A. The root that agrees best on all three. `None` while a reading is at the edge or past it.
+pub fn anchor_spacing(readings: [f32; 8]) -> Option<f32> {
+    if readings.iter().any(|r| !r.is_finite() || *r <= 0.0) {
+        return None;
+    }
+    let point = |k: usize| -> [f32; 4] { std::array::from_fn(|i| ANCHOR_REACH * (1.0 - readings[4 * k + i].min(1.0))) };
+    let roots = |d: [f32; 4]| -> [f32; 2] {
+        let dd: [f64; 3] = std::array::from_fn(|i| (d[0] as f64).powi(2) - (d[i + 1] as f64).powi(2));
+        let (a, b, c) = (3.0, 2.0 * dd.iter().sum::<f64>() - 4.0 * (d[0] as f64).powi(2), dd.iter().map(|x| x * x).sum::<f64>());
+        let disc = (b * b - 4.0 * a * c).max(0.0).sqrt();
+        [((-b - disc) / (2.0 * a)) as f32, ((-b + disc) / (2.0 * a)) as f32]
+    };
+    let (da, db) = (point(0), point(1));
+    let ratio = ANCHOR_BASELINE / ANCHOR_SPACING;
+    let mut best: Option<(f32, f32)> = None;
+    for u in roots(da).into_iter().chain(roots(db)) {
+        if !(u > 1e-6) {
+            continue;
+        }
+        let s = u.sqrt();
+        let (Some(a), Some(b)) = (trilaterate_at(da, s), trilaterate_at(db, s)) else { continue };
+        // How far each point's own distance and the baseline are from what this spacing makes of them.
+        let miss = (geometry::norm(a) - da[0]).abs() + (geometry::norm(b) - db[0]).abs() + (geometry::norm(geometry::sub(b, a)) - ratio * s).abs();
+        if best.is_none_or(|(_, m)| miss < m) {
+            best = Some((s, miss));
+        }
+    }
+    best.map(|(s, _)| s)
+}
+
+fn trilaterate_at(d: [f32; 4], s: f32) -> Option<V3> {
+    let d = d.map(|d| d + ANCHOR_SENDER * s / ANCHOR_SPACING);
+    let along = |k: usize| (d[0] * d[0] - d[k] * d[k] + s * s) / (2.0 * s);
+    Some([along(1), along(2), along(3)])
+}
+
+/// A point's place in the head's frame, VRChat's world metres and Unity's axes (x right, y up, z forward), from its four
+/// readings and the receivers' spacing in world metres ([`anchor_spacing`]). `None` while a reading is at the edge or past it.
+pub fn trilaterate(readings: [f32; 4], spacing: f32) -> Option<V3> {
+    if readings.iter().any(|r| !r.is_finite() || *r <= 0.0) || !(spacing > 0.0) {
+        return None;
+    }
+    trilaterate_at(readings.map(|r| ANCHOR_REACH * (1.0 - r.min(1.0))), spacing)
+}
+
+/// What [`Locomotion::solve_anchor`] keeps.
+#[derive(Clone, Debug)]
+pub struct AnchorFix {
+    /// The eight readings as VRChat last said them; some new since the last solve; any ever came.
+    pub values: [Option<f32>; 8],
+    fresh: bool,
+    pub heard: bool,
+    /// The drop the readings belong to; whether it is held (else it follows the head), since when.
+    pub drop: u32,
+    pub held: bool,
+    held_since: Option<f64>,
+    /// The last solve's two points in the room and the head then, and what the sticks moved the world by since.
+    last: Option<(V3, V3, V3, [V3; 2])>,
+    since: M34,
+    /// What the sticks moved the world by in the turns newer than a reading ([`ANCHOR_AGE_S`]: the last one): a reading says
+    /// where the world was when VRChat made it, the sticks say at once what moved since (VRChat walks and stops within a frame of
+    /// the stick); kept on top of the reading (round 7: without it the capture trailed 3 cm behind a run, a frame's walk).
+    recent: M34,
+    /// Room metres a world metre makes (the avatar's size against the person's), learnt from the head moving with the sticks
+    /// at rest; its sums.
+    pub scale: Option<f32>,
+    scale_sums: (f32, f32),
+    /// The receivers' spacing in world metres ([`anchor_spacing`]): the avatar's size, as the last full reading said.
+    pub spacing: Option<f32>,
+    pub used: u64,
+    /// Which anchor the avatar has, as its values' names say.
+    pub frame: AnchorFrame,
+    /// [`AnchorFrame::Body`]: the body's heading in the room (radians, as [`heading`] has it), once a reading came; the line A to
+    /// B's heading among the receivers at the last solve of this drop; when the turning stick was last pushed; world metres walked
+    /// with the stick that taught the body's heading.
+    pub body: Option<f32>,
+    line: Option<f32>,
+    turn_at: Option<f64>,
+    walk_learnt: f32,
+    /// The turning stick turned since walking last said the body's heading (world metres walked since): what was taken of the
+    /// body's turn meanwhile may be off, and the world's turn with it by as much, so what walking says next turns the world too.
+    pub unsure: bool,
+    walked_since_turn: f32,
+    /// Point A from the head bone at the last reading, turned with the body's heading as learnt by its end (what walking compares
+    /// the next reading's with: a correction kept out of the world's turn must not read as a step).
+    walk_ref: Option<V3>,
+    /// How much of the head's turns in the room the body follows (0: none, 1: all), learnt while the turning stick rests (the line's
+    /// turn is then the body's): while it turns, the body is taken to turn by as much of the head's turn. Its sums (body turn times
+    /// head turn, head turn squared, both fading) and the head's heading at the last solve.
+    pub follows: f32,
+    follow_sums: (f32, f32),
+    head_heading: Option<f32>,
+    /// The head's last poses and the world's motion in the last turns (newest last), to read a reading with the head as it was
+    /// when VRChat made it ([`ANCHOR_LAG`] turns before) and to keep what moved after it.
+    heads: std::collections::VecDeque<(M34, M34)>,
+    /// VRChat's vertical speed summed in VRChat's own time (as its values came: metres up, the last value and when), when the
+    /// latest reading came, and that sum at the last reading solved: across a new drop the world went up and down by what
+    /// VRChat's speed says between the last reading of the old drop and the first of the new one, both as late as each other
+    /// (round 7: a stair stepped up while the anchor was dropped anew was lost when the speed, which comes a frame or two late
+    /// and smoothed, was counted in the app's own turns).
+    climbed: (f64, f32, f64),
+    read_at: f64,
+    climbed_solved: Option<(f64, f64)>,
+    /// Across a new drop: that sum and its time at the old drop's last reading, how far up the turns moved the world in the gap,
+    /// how far up the new drop's readings moved it since, and whether one came yet.
+    gap: Option<Gap>,
+}
+
+/// What [`AnchorFix::gap`] keeps.
+#[derive(Clone, Copy, Debug)]
+struct Gap {
+    climbed: f64,
+    at: f64,
+    turns_y: f32,
+    anchor_y: f32,
+    read: bool,
+}
+
+impl Default for AnchorFix {
+    fn default() -> Self {
+        Self { values: [None; 8], fresh: false, heard: false, drop: 0, held: false, held_since: None, last: None, since: IDENTITY, recent: IDENTITY, scale: None, scale_sums: (0.0, 0.0), spacing: None, used: 0, frame: AnchorFrame::Body, body: None, line: None, turn_at: None, walk_learnt: 0.0, unsure: false, walked_since_turn: 0.0, walk_ref: None, follows: 0.0, follow_sums: (0.0, 0.0), head_heading: None, heads: std::collections::VecDeque::new(),  climbed: (0.0, 0.0, 0.0), read_at: 0.0, climbed_solved: None, gap: None }
+    }
+}
+
+/// VRChat sends the camera's pose when it changes (each frame while the world moves through the room), so a pose not sent
+/// is the last one still: poses this far apart (seconds) are still compared. While none comes, the sticks moving the world
+/// this far (metres, radians) in [`CAMERA_SILENT_S`] mean the camera does not follow the room (held to the world, or its
+/// poses lost): it is not compared until it says something again.
+const CAMERA_GAP_S: f64 = 10.0;
+const CAMERA_SILENT_S: f64 = 0.3;
+const CAMERA_SILENT_M: f32 = 0.3;
+const CAMERA_SILENT_RAD: f32 = 0.15;
+/// A grip held this lately: the camera may have been in a hand.
+const CAMERA_GRIP_S: f64 = 0.3;
+/// Between two poses, a turn larger than this (radians) is a moment of turning.
+const CAMERA_TURNING_RAD: f32 = 0.002;
+/// How far the sticks walk before the camera's heading in the room counts as known (room metres).
+const CAMERA_LEARNT_M: f32 = 0.15;
+/// Once the camera's heading is known, a moment whose walk says one further off than this (radians) is not learnt from.
+const CAMERA_HEADING_OFF_RAD: f32 = 0.17;
+
+/// What [`Locomotion::camera`] keeps.
+#[derive(Clone, Debug)]
+pub struct CameraFix {
+    /// Its last pose (world, right-handed) and when.
+    last: Option<(f64, M34)>,
+    /// What the sticks moved the world by since then.
+    since: M34,
+    /// The head at the last turn.
+    head: Option<V3>,
+    grip_at: Option<f64>,
+    /// Since when the sticks have moved the world since the last pose.
+    moving_since: Option<f64>,
+    flying: bool,
+    mode: Option<i32>,
+    /// The camera's heading in the room (radians, as [`heading`] has it), once learnt; and its learning (weighted sine, cosine, weight).
+    pub heading: Option<f32>,
+    learn: (f32, f32, f32),
+    /// Pairs of poses compared; of them, used for where the world went.
+    pub samples: u64,
+    pub used: u64,
+}
+
+impl Default for CameraFix {
+    fn default() -> Self {
+        Self { last: None, since: IDENTITY, head: None, grip_at: None, moving_since: None, flying: false, mode: None, heading: None, learn: (0.0, 0.0, 0.0), samples: 0, used: 0 }
+    }
+}
+
+/// A pose's heading about up, radians (where its +Z points, levelled: atan2(x, z)).
+pub fn heading(m: &M34) -> f32 {
+    let z = axis(m, 2);
+    z[0].atan2(z[2])
+}
+
+fn wrap(a: f32) -> f32 {
+    (a + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
 }
 
 #[derive(Clone, Debug)]
 pub struct Locomotion {
     /// Anchor space to tracking space now.
     pub to_tracking: M34,
+    pub tuning: Tuning,
     pub osc: Osc,
     /// The person's real height (VRChat's Player Height), metres: with the avatar's eye height, the world's scale.
     pub player_height: Option<f32>,
@@ -116,14 +509,29 @@ pub struct Locomotion {
     walked_by: V3,
     /// Walked (metres) and turned (radians) in all, for [`crate::track::Tracker::moved`].
     pub total: [f32; 2],
+    /// VRChat's camera, while it is out (see [`Locomotion::camera`]).
+    pub cam: CameraFix,
+    /// N4N0's world anchor on the avatar, when it has one (see [`Locomotion::solve_anchor`]).
+    pub anchor: AnchorFix,
+    /// The world's walking speeds against VRChat's defaults, learnt from VRChat's steady speed while a push is held.
+    pub world_speed: f32,
     /// The walking stick's last push and when, and since when it is pushed.
     walk_last: Option<([f32; 2], f64)>,
+    /// The push held the same since when ([`Tuning::stick_speeds`]).
+    walk_held: Option<[f32; 2]>,
+    walk_steady_since: Option<f64>,
+    /// VRChat's horizontal speed at the last turn, and since when it has held still.
+    said_last: Option<f32>,
+    said_level_since: Option<f64>,
     walk_since: Option<f64>,
+    /// A desktop VRChat's run (a harness's replay): no headset, the head stands still in the "room" and the avatar turns with
+    /// the world (the mouse turns both), so the anchor's line turning is always the world turning.
+    pub desktop: bool,
 }
 
 impl Default for Locomotion {
     fn default() -> Self {
-        Self { to_tracking: IDENTITY, osc: Osc::default(), player_height: None, gain: 1.0, turn_gain: 1.0, turned_by: 0.0, turn: TurnStick::default(), last: None, walked: 0.0, turned: 0.0, walked_by: [0.0; 3], total: [0.0; 2], walk_last: None, walk_since: None }
+        Self { to_tracking: IDENTITY, tuning: Tuning::default(), osc: Osc::default(), player_height: None, gain: 1.0, turn_gain: 1.0, turned_by: 0.0, turn: TurnStick::default(), last: None, walked: 0.0, turned: 0.0, walked_by: [0.0; 3], total: [0.0; 2], cam: CameraFix::default(), anchor: AnchorFix::default(), world_speed: 1.0, walk_last: None, walk_held: None, walk_steady_since: None, said_last: None, said_level_since: None, walk_since: None, desktop: false }
     }
 }
 
@@ -153,7 +561,8 @@ pub fn moved_by(d: V3) -> M34 {
 }
 
 impl Locomotion {
-    /// World metres a tracking metre makes: an avatar taller than the person makes the world move faster under them.
+    /// World metres a tracking metre makes: an avatar taller than the person makes the world move faster under them. (Walking
+    /// in the room cannot say it: VRChat sends no speed for it, measured in the sandbox 2026-11-30.)
     pub fn world_scale(&self) -> f32 {
         match (self.osc.eye_height, self.player_height) {
             // VRChat fits the person's real height to the avatar's; eyes are about 93 % of a person's height.
@@ -194,8 +603,47 @@ impl Locomotion {
             other => other,
         };
         // Pushed, or let go a moment ago while VRChat still says the player moves.
-        let stick = if pushed { Some(input.walk) } else { self.walk_last.filter(|(_, at)| input.now - at < COAST_S && fresh.is_some()).map(|(s, _)| s) };
-        if let (Some(stick), Some(f), Some(r)) = (stick, forward, right) {
+        let stick = if pushed { Some(input.walk) } else { self.walk_last.filter(|(_, at)| input.now - at < self.tuning.coast_s && fresh.is_some()).map(|(s, _)| s) };
+        if self.tuning.stick_speeds {
+            // VRChat walks at its speed for the push at once and stops as the stick is let go (VRChat's camera in the sandbox,
+            // 2026-11-30: full speed within a frame, still within a frame of the release), while its Velocity parameters ramp
+            // up and down over 0.4 s: integrated, they walked 14 % too far and kept walking after each stop. They teach the
+            // world's speed (their steady value against the push's) and say when a wall stops the player.
+            if let (true, true, Some(f), Some(r)) = (pushed, self.tuning.walk, forward, right) {
+                let model = stick_velocity(input.walk);
+                let model_speed = model[0].hypot(model[1]);
+                let said = self.osc.velocity.filter(|_| self.osc.speaks).map(|(v, _)| v[0].hypot(v[2]));
+                let held = self.walk_since.map_or(0.0, |t| input.now - t);
+                let steady = self.walk_held.is_some_and(|w| (w[0] - input.walk[0]).abs() < 0.05 && (w[1] - input.walk[1]).abs() < 0.05);
+                if !steady {
+                    self.walk_held = Some(input.walk);
+                    self.walk_steady_since = Some(input.now);
+                }
+                let steady_for = self.walk_steady_since.map_or(0.0, |t| input.now - t);
+                let mut speed = model_speed * self.world_speed;
+                // VRChat's speed holding still (within 2 % for a fifth of a second): it caught up with the push.
+                let level = said.is_some_and(|v| self.said_last.is_some_and(|l| (v - l).abs() <= 0.02 * l.max(0.1)));
+                if !level {
+                    self.said_level_since = None;
+                } else if self.said_level_since.is_none() {
+                    self.said_level_since = Some(input.now);
+                }
+                self.said_last = said;
+                if let (Some(said), true) = (said, steady_for > WALK_SETTLED_S && held > WALK_SETTLED_S && model_speed > 0.5) {
+                    if said < 0.5 * speed {
+                        // A wall, or the world slowing the player: as VRChat says.
+                        speed = said;
+                    } else if said < 2.5 * speed && self.said_level_since.is_some_and(|t| input.now - t >= 0.2) {
+                        // VRChat's steady speed for this push: the world's own walking speed (slowly: a wall slows the player too).
+                        self.world_speed = (0.9 * self.world_speed + 0.1 * said / model_speed).clamp(0.25, 4.0);
+                    }
+                }
+                let dir = normalized(add(scale(r, model[0]), scale(f, model[1])));
+                step = scale(dir, speed / self.world_scale() * self.gain * seconds);
+            } else {
+                self.walk_held = None;
+            }
+        } else if let (Some(stick), Some(f), Some(r), true) = (stick, forward, right, self.tuning.walk) {
             let dir = normalized(add(scale(r, stick[0]), scale(f, stick[1])));
             let speed = match fresh {
                 Some(v) => (v[0] * v[0] + v[2] * v[2]).sqrt() / self.world_scale(),
@@ -207,9 +655,19 @@ impl Locomotion {
             };
             step = scale(dir, speed * self.gain * seconds);
         }
-        // Up and down: VRChat's own vertical speed (stairs, jumps, falls), whatever the stick does.
-        if let Some(v) = fresh {
-            step[1] = v[1] / self.world_scale() * seconds;
+        // Up and down: VRChat's own vertical speed (stairs, jumps, falls), whatever the stick does; but standing on the
+        // ground with the stick at rest a little of it is no motion (it crept the world down while standing). With N4N0's anchor
+        // the speed only carries the moments between two drops: the last one VRChat said, however old (it sends a value when it
+        // changes: a lift or a long fall at a steady speed says it once; round 7, a lift lost 13 cm at each drop).
+        let vertical = match fresh {
+            None if self.tuning.anchor_body_frame && self.anchor.heard && self.osc.speaks => self.osc.velocity.map(|(v, _)| [0.0, v[1], 0.0]),
+            other => other,
+        };
+        if let Some(v) = vertical.filter(|_| self.tuning.vertical) {
+            let standing = !pushed && stick.is_none() && self.osc.grounded == Some(true) && v[1].abs() < self.tuning.grounded_still;
+            if !standing {
+                step[1] = v[1] / self.world_scale() * seconds;
+            }
         }
         if geometry::norm(step) > 0.0 {
             // The player moved by `step` through the world: the world moves the other way through tracking space.
@@ -220,7 +678,7 @@ impl Locomotion {
         }
         // Turning: the stick's push at VRChat's usual speed. VRChat's `AngularY` was tried and is no turning speed: for a
         // 31 degree turn in 0.3 s it said 600 to 1000 in steps of 200 (the sandbox, 2026-11-13).
-        let turned = self.turn.step(input.turn, seconds, input.turn_in_steps, TURNS_PER_S * if input.turn_in_steps { 1.0 } else { self.turn_gain });
+        let turned = if self.tuning.turn { self.turn.step_by(input.turn, seconds, input.turn_in_steps, self.tuning.turns_per_s * if input.turn_in_steps { 1.0 } else { self.turn_gain }, self.tuning.turn_step, self.tuning.turn_full_from) } else { 0.0 };
         if !input.turn_in_steps {
             self.turned_by += turned;
         }
@@ -230,6 +688,47 @@ impl Locomotion {
             self.total[1] += turned.abs();
         }
         self.to_tracking = compose(&motion, &self.to_tracking);
+        self.cam.since = compose(&motion, &self.cam.since);
+        self.anchor.since = compose(&motion, &self.anchor.since);
+        // (Not on a desktop's replay: its keys were sent by a harness whose times are not VRChat's frames.)
+        // The turns newer than a reading.
+        let fix = &mut self.anchor;
+        fix.heads.push_back((input.head, motion));
+        while fix.heads.len() > ANCHOR_LAG + 1 {
+            fix.heads.pop_front();
+        }
+        fix.recent = IDENTITY;
+        if self.tuning.anchor_body_frame && !self.desktop {
+            for (_, m) in fix.heads.iter().rev().take(ANCHOR_LAG) {
+                fix.recent = compose(&fix.recent, m);
+            }
+        }
+        if input.turn.abs() > TURN_REST {
+            self.anchor.turn_at = Some(input.now);
+        }
+        // Readings count once the drop has frozen in VRChat (its animator sees the parameter a frame or two later).
+        let settled = self.anchor.held_since.is_some_and(|t| input.now - t >= ANCHOR_SETTLE_S);
+        if self.tuning.anchor && settled && std::mem::take(&mut self.anchor.fresh) {
+            // Walking with the stick a moment already (VRChat's first step and the reading's age behind it).
+            let walking = (pushed && self.tuning.walk && self.walk_since.is_some_and(|t| input.now - t >= ANCHOR_WALK_AFTER_S)).then(|| (input.walk, forward, right));
+            // The head as it was when VRChat made the reading (the pose closest to its age).
+            let head = if self.tuning.anchor_body_frame && !self.desktop { self.anchor.heads.iter().rev().nth(ANCHOR_LAG).map_or(input.head, |h| h.0) } else { input.head };
+            self.solve_anchor(&head, pushed || input.turn.abs() > TURN_REST, input.now, walking);
+        }
+        self.cam.head = Some(head);
+        if motion != IDENTITY && self.cam.moving_since.is_none() {
+            self.cam.moving_since = Some(input.now);
+        }
+        // The sticks moved the world a while and the camera said nothing of it: it does not follow the room.
+        if let (Some(_), Some(from)) = (self.cam.last, self.cam.moving_since) {
+            let (moved, turned) = (geometry::norm(origin(&self.cam.since)), heading(&self.cam.since).abs());
+            if input.now - from > CAMERA_SILENT_S && (moved > CAMERA_SILENT_M || turned > CAMERA_SILENT_RAD) {
+                self.cam.last = None;
+            }
+        }
+        if input.grip {
+            self.cam.grip_at = Some(input.now);
+        }
         motion
     }
 
@@ -271,6 +770,342 @@ impl Locomotion {
         compose(&self.to_tracking, anchored)
     }
 
+    /// A value VRChat said over OSC at `now` (seconds, the clock of [`Input::now`]): its speeds, `Grounded`, its eye height.
+    /// Others are not this one's.
+    pub fn osc_value(&mut self, now: f64, name: &str, value: f32) {
+        let set = |l: &mut Self, i: usize| {
+            let mut v = l.osc.velocity.map_or([0.0; 3], |(v, _)| v);
+            v[i] = value;
+            l.osc.velocity = Some((v, now));
+            l.osc.speaks = true;
+        };
+        match name {
+            "VelocityX" => set(self, 0),
+            "VelocityY" => {
+                let c = &mut self.anchor.climbed;
+                *c = (c.0 + c.1 as f64 * (now - c.2).max(0.0), value, now);
+                set(self, 1)
+            }
+            "VelocityZ" => set(self, 2),
+            "Grounded" => self.osc.grounded = Some(value > 0.5),
+            EYE_HEIGHT => self.osc.eye_height = Some(value),
+            "/usercamera/Mode" | "/usercamera/Flying" => self.camera_state(name, value),
+            ANCHOR_HOLD => {
+                // Held (dropped anew) or let go to follow the head (the service says, as it tells the avatar): nothing is compared
+                // across it, and while it follows the head nothing is read. The values stay: VRChat sends a parameter only when
+                // it changes, and a drop freezes the points where they followed the head, so the values read while it followed
+                // (VRChat sends them about 20 ms after a release) are the drop's own until the player moves; cleared, the drop was
+                // not read until all eight changed again (in VRChat 2026-11-30: 1.4 s after a drop, its first turn lost).
+                let fix = &mut self.anchor;
+                fix.held = value > 0.5;
+                fix.held_since = fix.held.then_some(now);
+                fix.last = None;
+                fix.line = None;
+                fix.walk_ref = None;
+                fix.fresh = fix.held && fix.values.iter().all(Option::is_some);
+                fix.drop += fix.held as u32;
+            }
+            _ => {
+                if let Some((frame, i)) = anchor_value(name) {
+                    if self.anchor.frame != frame {
+                        // Another avatar's anchor: nothing of the other's is compared with it.
+                        self.anchor.frame = frame;
+                        self.anchor.values = [None; 8];
+                        self.anchor.last = None;
+                        self.anchor.line = None;
+                    }
+                    self.anchor.values[i] = Some(value);
+                    self.anchor.read_at = now;
+                    self.anchor.fresh = true;
+                    self.anchor.heard = true;
+                }
+            }
+        }
+    }
+
+    /// Where VRChat says its camera is in the world now (right-handed, as [`crate::replay::unity_pose`] makes it).
+    ///
+    /// Opened and left alone, VRChat's camera stays where it is in the room (its panel lives in SteamVR's space: walking and
+    /// turning with the sticks leave it there to the millimetre, measured 2026-11-13), so between two of its poses the
+    /// world moved through the room exactly as the camera moved through the world, the other way. That replaces what the
+    /// sticks made of the same moment: what turned, always (its heading in the world turned by as much as the room did);
+    /// what moved, once the camera's heading in the room is known (learnt from the first walks: the sticks say which way
+    /// the player went, the camera how far and where in the world), and in moments without a turn (in one, the camera
+    /// also swings round the head, and its place in the room is not known). A world's movers and teleports are moves
+    /// too: nothing else from outside VRChat sees them. While a grip is held (the camera may be in a hand), flying, or
+    /// closed, it says nothing, and its heading is learnt again after a grip.
+    pub fn camera(&mut self, now: f64, pose: M34) {
+        let s = self.world_scale();
+        let fix = &mut self.cam;
+        let usable = !fix.flying && fix.mode != Some(0) && pose.iter().flatten().all(|v| v.is_finite());
+        let held = fix.grip_at.is_some_and(|t| now - t < CAMERA_GRIP_S);
+        if held {
+            fix.heading = None;
+            fix.learn = (0.0, 0.0, 0.0);
+        }
+        let last = fix.last.replace((now, pose));
+        let since = std::mem::replace(&mut fix.since, IDENTITY);
+        fix.moving_since = None;
+        let (Some((then, before)), true, false, Some(head)) = (last, usable, held, fix.head) else { return };
+        if now - then > CAMERA_GAP_S || now <= then {
+            return;
+        }
+        fix.samples += 1;
+        // The world turned by `turned` in the room (about up), the camera by as much in the world the other way.
+        let turned = -wrap(heading(&pose) - heading(&before));
+        let estimated_turn = heading(&since);
+        // How the camera moved through the world, level and up.
+        let d = geometry::sub(origin(&pose), origin(&before));
+        let mut correct = turn_about(head, turned - estimated_turn);
+        let quiet = turned.abs() < CAMERA_TURNING_RAD && estimated_turn.abs() < CAMERA_TURNING_RAD;
+        if quiet {
+            // In the room the world moved by t: the camera moved by -s R t in the world, R the room's yaw there.
+            let estimated = origin(&since);
+            let level = [estimated[0], 0.0, estimated[2]];
+            let world_level = [d[0], 0.0, d[2]];
+            // Which way the camera faces in the room, learnt all along: the sticks' direction against the world's.
+            let (a, b) = (geometry::norm(level), geometry::norm(world_level));
+            if a > 1e-3 && b > 1e-3 {
+                let phi = wrap((-world_level[0]).atan2(-world_level[2]) - level[0].atan2(level[2]));
+                let room_yaw = wrap(heading(&before) - phi);
+                // Once known, a moment far off it is no walk where the head faces (a wall the player slides along): not learnt.
+                if !fix.heading.is_some_and(|h| wrap(room_yaw - h).abs() > CAMERA_HEADING_OFF_RAD) {
+                    fix.learn.0 += a * room_yaw.sin();
+                    fix.learn.1 += a * room_yaw.cos();
+                    fix.learn.2 += a;
+                    if fix.learn.2 >= CAMERA_LEARNT_M {
+                        fix.heading = Some(fix.learn.0.atan2(fix.learn.1));
+                    }
+                }
+            }
+            match fix.heading {
+                Some(room_yaw) => {
+                    let r = geometry::rotation([0.0, 1.0, 0.0], -(heading(&before) - room_yaw), [0.0; 3]);
+                    let t = scale(geometry::rotate(&r, d), -1.0 / s);
+                    correct = compose(&correct, &moved_by(geometry::sub(t, estimated)));
+                    fix.used += 1;
+                }
+                // Up and down is the same whichever way it faces.
+                None => correct = compose(&correct, &moved_by([0.0, -d[1] / s - estimated[1], 0.0])),
+            }
+        }
+        self.to_tracking = compose(&correct, &self.to_tracking);
+    }
+
+    /// N4N0's world anchor on the avatar (round 2 of batch 2026-11-30): two points dropped in VRChat's world, each read from the
+    /// head by four receivers. Trilaterated among the receivers and placed in the room with the headset's pose, they say exactly
+    /// how the world moved through the room between two readings: that replaces what the sticks made of the same moment, turns
+    /// (from the line A to B) and moves alike. The room metres a world metre makes are learnt from the head moving with the
+    /// sticks at rest (the anchor stays put in the world, so the points must stay put in the room); until then, one. Across a new
+    /// drop nothing is compared; past the receivers' reach (a teleport, a respawn) nothing is known: the sticks' estimate goes on
+    /// (the capture keeps its place against the player) until the anchor is dropped again.
+    ///
+    /// Where the receivers are and how they are turned is the anchor's ([`AnchorFrame`]). The first one's (round 7): at the head
+    /// bone, turned like the body, upright. Read as if turned like the headset (as before round 7), looking down 30 degrees at a
+    /// point 1.5 m ahead put it 0.75 m lower in the room, and a head turned 30 degrees from the body put it 0.75 m aside: the world
+    /// "moved" with every look, and each new drop kept what that look had made of it (the owner's stairs, 2026-12-01). Now
+    /// its height is read as it is (upright: the world's own up), from the head bone where the eyes put it; its heading in the
+    /// room is the body's, followed from the readings ([`AnchorFrame::Body`]); `walking` is the walking stick's push and the
+    /// head's level forward and right, while it is pushed.
+    fn solve_anchor(&mut self, head_pose: &M34, sticks: bool, now: f64, walking: Option<([f32; 2], Option<V3>, Option<V3>)>) {
+        let new = self.tuning.anchor_body_frame;
+        let body_frame = new && self.anchor.frame == AnchorFrame::Body;
+        let desktop = self.desktop;
+        // Until the head's moves teach the scale, VRChat's eye height against the Player Height says it, when both are known
+        // (round 7: without it the anchor gave only turns until the head had moved 2 mm between two readings, and the stairs' and
+        // jumps' heights came from VRChat's speeds; the sticks use the same figure).
+        let prior = (self.tuning.anchor_body_frame && self.osc.eye_height.is_some() && self.player_height.is_some()).then(|| 1.0 / self.world_scale());
+        // The scale is learnt only while VRChat says the avatar stands still on the ground: with the sticks at rest a jump, a fall,
+        // a lift or a world's mover still moves the world through the room (round 7: a jump made while the head leant taught 0.6
+        // for 1). VRChat sends no speed for the person's own steps in the room.
+        let still = !self.tuning.anchor_body_frame || (self.osc.grounded != Some(false) && self.osc.velocity.is_none_or(|(v, _)| geometry::norm(v) < 0.05));
+        let fix = &mut self.anchor;
+        let all: [f32; 8] = std::array::from_fn(|i| fix.values[i].unwrap_or(0.0));
+        // The avatar's size can change at any moment (VRChat's avatar scaling): read with each reading; kept when it cannot be.
+        if let Some(s) = anchor_spacing(all) {
+            fix.spacing = Some(s);
+        }
+        let spacing = fix.spacing.unwrap_or(ANCHOR_SPACING);
+        let read = |b: usize| -> Option<V3> { trilaterate(std::array::from_fn(|i| all[4 * b + i]), spacing) };
+        let (Some(a), Some(b)) = (read(0), read(1)) else {
+            fix.last = None;
+            fix.line = None;
+            fix.walk_ref = None;
+            return;
+        };
+        // Unity's axes to SteamVR's (Z back), then into the room at the learnt scale.
+        let flip = |p: V3| [p[0], p[1], -p[2]];
+        let (a, b) = (flip(a), flip(b));
+        let eyes = origin(head_pose);
+        let k = fix.scale.or(prior).unwrap_or(1.0);
+        let (turn, head) = if body_frame {
+            // The body's heading in the room. The line A to B stands still in the world: with the turning stick at rest the world
+            // does not turn in the room, so a turn of the line among the receivers is the body turning (the other way); while the
+            // stick turns (and a moment after), the body is taken as still in the room and the line's turn is the world's. A
+            // desktop's avatar turns with the world: always the world's. The first: the head's heading (the body faces about
+            // where the head does), then learnt from walking below.
+            let ab = geometry::sub(b, a);
+            let line = ab[0].atan2(ab[2]);
+            let turning = desktop || fix.turn_at.is_some_and(|t| now - t < ANCHOR_TURN_TAIL_S);
+            let head_heading = heading(head_pose);
+            let head_turned = fix.head_heading.map_or(0.0, |h| wrap(head_heading - h));
+            fix.head_heading = Some(head_heading);
+            if turning && !desktop && fix.body.is_some() {
+                fix.unsure = true;
+                fix.walked_since_turn = 0.0;
+            }
+            let body = match (fix.body, fix.line) {
+                (Some(body), Some(last)) if !turning => {
+                    let turned = -wrap(line - last);
+                    // How much of the head's turn the body followed.
+                    fix.follow_sums = (ANCHOR_FOLLOW_KEEP * fix.follow_sums.0 + turned * head_turned, ANCHOR_FOLLOW_KEEP * fix.follow_sums.1 + head_turned * head_turned);
+                    fix.follows = (fix.follow_sums.0 / (fix.follow_sums.1 + 1e-4)).clamp(0.0, 1.0);
+                    wrap(body + turned)
+                }
+                (Some(body), _) if !desktop => wrap(body + fix.follows * head_turned),
+                (Some(body), _) => body,
+                (None, _) => head_heading,
+            };
+            fix.body = Some(body);
+            fix.line = Some(line);
+            // The receivers' middle is the head bone: below and behind the eyes, as the head is turned. (A desktop's "room" is the
+            // view's, which VRChat turns about the avatar: the replays of round 3's desktop runs measured best without it.)
+            let bone = if desktop { [0.0; 3] } else { scale(ANCHOR_BONE_FROM_EYES, spacing / ANCHOR_SPACING * k) };
+            (geometry::rotation([0.0, 1.0, 0.0], body, [0.0; 3]), geometry::add(eyes, geometry::rotate(head_pose, bone)))
+        } else {
+            let mut turn = *head_pose;
+            for row in turn.iter_mut() {
+                row[3] = 0.0;
+            }
+            (turn, eyes)
+        };
+        let place = |p: V3| geometry::add(head, scale(geometry::rotate(&turn, p), k));
+        let (va, vb) = (geometry::rotate(&turn, a), geometry::rotate(&turn, b));
+        let (pa, pb) = (place(a), place(b));
+        // What the sticks moved since the last reading, and from now on what they moved after this one (the next reading covers it).
+        let since = std::mem::replace(&mut fix.since, fix.recent);
+        // The heading this reading's places keep (by default the body's as learnt by now).
+        let mut keep: Option<f32> = None;
+        // VRChat's climb summed up to this reading (see `climbed`).
+        let c = fix.climbed;
+        let climbed = c.0 + c.1 as f64 * (fix.read_at - c.2).max(0.0);
+        if fix.last.is_none() {
+            // A new drop starts with the values read while the anchor followed the head (its points at the head): what the turns
+            // made of the moment between the old drop's last reading and this one is kept for now (but for this turn's, which the
+            // next reading replaces), and noted (see below); with one still open (drops in quick succession: a staircase, a
+            // fall) the two make one.
+            let turns_y = since[1][3] - fix.recent[1][3];
+            match (fix.climbed_solved.take().filter(|(_, at)| new && !desktop && fix.read_at - at < ANCHOR_GAP_S), fix.gap.as_mut()) {
+                (Some(_), Some(gap)) => gap.turns_y += turns_y,
+                (Some((climbed, at)), None) => fix.gap = Some(Gap { climbed, at, turns_y, anchor_y: 0.0, read: false }),
+                (None, _) => fix.gap = None,
+            }
+        }
+        if let Some((la, lb, lhead, lv)) = fix.last {
+            // The scale: the points stand still in the world; with the sticks at rest the world stood still in the room, so
+            // head + scale * v must not move: d(head) + scale * d(v) = 0.
+            let dh = geometry::sub(head, lhead);
+            let dv = geometry::sub(va, lv[0]);
+            if !sticks && still && geometry::norm(dh) > ANCHOR_SCALE_FROM_M && geometry::norm(dv) > 1e-4 {
+                fix.scale_sums.0 -= geometry::dot(dh, dv);
+                fix.scale_sums.1 += geometry::dot(dv, dv);
+                if fix.scale_sums.1 > 1e-3 {
+                    fix.scale = Some((fix.scale_sums.0 / fix.scale_sums.1).clamp(0.05, 20.0));
+                }
+            }
+            // The body's heading from walking: the point went the other way from where VRChat walked the player (where the head
+            // faces, as the stick pushes), in the room; the heading it was placed with is off by as much as the two disagree. Learnt
+            // for the next readings. A first heading's error (the head's, taken for the body's) is no turn of the world: this
+            // reading's places are put where the new heading says before they are kept. After a turn of the stick the world's turn was
+            // off by as much as the body's taken meanwhile: the correction turns the world too (the places are kept as they were).
+            let turning = fix.turn_at.is_some_and(|t| now - t < ANCHOR_TURN_TAIL_S);
+            if let (true, false, false, Some((stick, Some(f), Some(r))), Some(body), Some(from)) = (body_frame, desktop, turning, walking, fix.body, fix.walk_ref) {
+                let push = stick_velocity(stick);
+                let went = geometry::sub(va, from);
+                let went = [went[0], 0.0, went[2]];
+                let step = geometry::norm(went);
+                if push[0].hypot(push[1]) > 0.0 && step > ANCHOR_WALK_STEP_M {
+                    let walk = add(scale(r, push[0]), scale(f, push[1]));
+                    let off = wrap((-walk[0]).atan2(-walk[2]) - went[0].atan2(went[2]));
+                    let limit = if fix.walk_learnt < ANCHOR_WALK_LEARNT_M || fix.unsure { ANCHOR_WALK_UNSURE_RAD } else { ANCHOR_WALK_OFF_RAD };
+                    if off.abs() < limit {
+                        fix.body = Some(wrap(body + off * step / (step + 0.1)));
+                        fix.walk_learnt += step;
+                        if fix.unsure {
+                            keep = Some(body);
+                            fix.walked_since_turn += step;
+                            fix.unsure = fix.walked_since_turn < ANCHOR_WALK_LEARNT_M;
+                        }
+                    }
+                }
+            }
+            // How the world moved through the room from the last reading: the line A to B turned by `turned` about up, A went
+            // from `la` to `pa`.
+            let (l, n) = (geometry::sub(lb, la), geometry::sub(pb, pa));
+            let turned = wrap(n[0].atan2(n[2]) - l[0].atan2(l[2]));
+            let r = turn_about([0.0; 3], turned);
+            // Until the scale is known a point's place in the room is not (the turn is: it is the line's), and the head's own moves
+            // would read as the world's: the sticks' move then, about the head.
+            let moved = if fix.scale.or(prior).is_some() {
+                geometry::sub(pa, geometry::rotate(&r, la))
+            } else {
+                geometry::add(geometry::sub(eyes, geometry::rotate(&r, eyes)), origin(&since))
+            };
+            let mut world = r;
+            for k in 0..3 {
+                world[k][3] = moved[k];
+            }
+            // Replace the sticks' estimate since the last reading by the anchor's (but for what moved after it was made, once the
+            // anchor says how the world moves: until the scale is known the sticks' move is taken whole).
+            let after = if fix.scale.or(prior).is_some() { fix.recent } else { IDENTITY };
+            fix.since = after;
+            let correct = compose(&after, &compose(&world, &geometry::inverse(&since)));
+            self.to_tracking = compose(&correct, &self.to_tracking);
+            // The gap of a new drop: how far up the world went in it is what VRChat's vertical speed says from the old drop's last
+            // reading on, less what the new drop's readings say since it froze, once VRChat's speed has caught up (it ramps:
+            // [`ANCHOR_GAP_SETTLE_S`], and the player no longer climbs). The turns' estimate of it (VRChat's speed in the app's own
+            // turns, a frame or two late and ramped) lost a stair stepped up in the gap whole (round 7). Left after
+            // [`ANCHOR_GAP_LONGEST_S`] (VRChat's speed summed so long says less than the anchor).
+            if let Some(gap) = fix.gap.as_mut() {
+                gap.anchor_y += moved[1];
+                gap.read = true;
+                let quiet = fix.climbed.1.abs() < ANCHOR_GAP_QUIET;
+                if fix.read_at - gap.at >= ANCHOR_GAP_SETTLE_S && quiet {
+                    let gap = fix.gap.take().expect("there");
+                    self.to_tracking = compose(&moved_by([0.0, gap.fix(climbed, k), 0.0]), &self.to_tracking);
+                } else if fix.read_at - gap.at > ANCHOR_GAP_LONGEST_S {
+                    fix.gap = None;
+                }
+            }
+            fix.climbed_solved = Some((climbed, fix.read_at));
+            fix.used += 1;
+        }
+        let (va, vb, pa, pb) = match keep.or(fix.body) {
+            Some(body) if body_frame => {
+                let turn = geometry::rotation([0.0, 1.0, 0.0], body, [0.0; 3]);
+                let (va, vb) = (geometry::rotate(&turn, a), geometry::rotate(&turn, b));
+                (va, vb, add(head, scale(va, k)), add(head, scale(vb, k)))
+            }
+            _ => (va, vb, pa, pb),
+        };
+        fix.last = Some((pa, pb, head, [va, vb]));
+        fix.walk_ref = fix.body.filter(|_| body_frame).map(|body| geometry::rotate(&geometry::rotation([0.0, 1.0, 0.0], body, [0.0; 3]), a));
+    }
+
+    /// What VRChat says of its camera besides its pose (`/usercamera/Mode`, `/usercamera/Flying`).
+    fn camera_state(&mut self, name: &str, value: f32) {
+        match name {
+            "/usercamera/Mode" => {
+                self.cam.mode = Some(value.round() as i32);
+                if value.round() as i32 == 0 {
+                    self.cam.last = None;
+                }
+            }
+            "/usercamera/Flying" => self.cam.flying = value > 0.5,
+            _ => {}
+        }
+    }
+
     /// The person's real height from VRChat's settings (its `PlayerHeight`, metres), when it says.
     pub fn read_player_height(&mut self, metres: Option<f32>) {
         self.player_height = metres.filter(|m| (0.5..3.0).contains(m));
@@ -297,10 +1132,10 @@ pub fn median(by: &[V3]) -> Option<V3> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geometry::{apply, norm, sub};
+    use crate::geometry::{apply, inverse, norm, sub};
 
     fn input(now: f64, head: M34, walk: [f32; 2], turn: f32) -> Input {
-        Input { now, head, walk, turn, turn_in_steps: false, menu_up: false }
+        Input { now, head, walk, turn, turn_in_steps: false, menu_up: false, grip: false }
     }
     fn standing(x: f32, z: f32, yaw: f32) -> M34 {
         let mut m = geometry::rotation([0.0, 1.0, 0.0], yaw, [0.0; 3]);
@@ -329,7 +1164,8 @@ mod tests {
 
     #[test]
     fn walking_goes_where_the_head_faces() {
-        let mut l = Locomotion::default();
+        // The rule before batch 1130 (VRChat's speeds integrated), kept as `Tuning::before`.
+        let mut l = Locomotion { tuning: Tuning::before(), ..Locomotion::default() };
         // Facing 90 degrees to the left (-X), stick forward: the world comes along +X.
         let head = standing(0.0, 0.0, std::f32::consts::FRAC_PI_2);
         for k in 0..=50 {
@@ -355,7 +1191,8 @@ mod tests {
 
     #[test]
     fn a_quiet_osc_link_falls_back_to_vrchats_default_speed() {
-        let mut l = Locomotion::default();
+        // The rule before batch 1130 (VRChat's speeds integrated), kept as `Tuning::before`.
+        let mut l = Locomotion { tuning: Tuning::before(), ..Locomotion::default() };
         l.osc.velocity = Some(([0.0, 0.0, 9.0], 0.0));
         for k in 0..=100 {
             l.step(&input(k as f64 * 0.01, standing(0.0, 0.0, 0.0), [0.0, 1.0], 0.0));
@@ -369,7 +1206,7 @@ mod tests {
     fn turning_turns_the_world_about_the_head() {
         let mut l = Locomotion::default();
         let head = standing(0.3, 0.2, 0.0);
-        for k in 0..=100 {
+        for k in 0..=50 {
             l.step(&input(k as f64 * 0.01, head, [0.0; 2], 1.0));
         }
         // The head stays where it is; a sign ahead went to the left (turning right).
@@ -378,7 +1215,7 @@ mod tests {
         let ahead = apply(&l.to_tracking, [0.3, 1.6, -2.0 + 0.2]);
         assert!(ahead[0] < 0.3 - 1.0, "{ahead:?}");
         assert!((norm(sub(ahead, origin(&head))) - 2.0).abs() < 1e-3);
-        assert!((l.turned - TURNS_PER_S).abs() < 0.05);
+        assert!((l.turned - 0.5 * l.tuning.turns_per_s).abs() < 0.05);
     }
 
     #[test]
@@ -452,7 +1289,8 @@ mod tests {
     #[test]
     fn vrchats_speed_counts_a_moment_after_the_stick_is_let_go() {
         // VRChat's speed comes 0.2 s late: pushed 0.5 s, the speed says 4 m/s from 0.2 s to 0.7 s.
-        let mut l = Locomotion::default();
+        // The rule before batch 1130 (VRChat's speeds integrated), kept as `Tuning::before`.
+        let mut l = Locomotion { tuning: Tuning::before(), ..Locomotion::default() };
         for k in 0..=150 {
             let now = k as f64 * 0.01;
             let v = if (0.2..0.7).contains(&now) { 4.0 } else { 0.0 };
@@ -465,7 +1303,8 @@ mod tests {
     #[test]
     fn the_first_speed_is_waited_for_after_a_push() {
         // Standing: VRChat said 0 long ago. Pushed at 1 s; its speeds come from 1.1 s, 4 m/s, until 1.6 s.
-        let mut l = Locomotion::default();
+        // The rule before batch 1130 (VRChat's speeds integrated), kept as `Tuning::before`.
+        let mut l = Locomotion { tuning: Tuning::before(), ..Locomotion::default() };
         l.osc.speaks = true;
         l.osc.velocity = Some(([0.0; 3], 0.0));
         for k in 0..=250 {
@@ -480,12 +1319,247 @@ mod tests {
         assert!((l.total[0] - 2.0).abs() < 0.1, "{}", l.total[0]);
     }
 
+    /// Batch 1130 M: VRChat walks at once at its speed for the push and stops at the release (its camera in the sandbox); its late,
+    /// ramping speeds teach the world's own speed, and say when a wall stops the player.
+    #[test]
+    fn walking_goes_at_the_push_s_speed_from_the_push_to_the_release() {
+        assert_eq!(stick_velocity([0.0, 1.0]), [0.0, 4.0]);
+        assert!((stick_velocity([0.0, 0.5])[1] - 4.0 / 3.0).abs() < 1e-4);
+        assert_eq!(stick_velocity([1.0, 0.0]), [2.0, 0.0]);
+        assert_eq!(stick_velocity([0.1, 0.1]), [0.0, 0.0]);
+        let walk = |said: &dyn Fn(f64) -> f32, seconds: f64| {
+            let mut l = Locomotion::default();
+            for k in 0..=((seconds + 1.0) * 100.0) as usize {
+                let now = k as f64 * 0.01;
+                l.osc_value(now, "VelocityZ", said(now));
+                l.step(&input(now, standing(0.0, 0.0, 0.0), [0.0, if now < seconds { 1.0 } else { 0.0 }], 0.0));
+            }
+            (l.total[0], l.world_speed)
+        };
+        // VRChat's speed ramping up over 0.4 s and down over 0.4 s after the release: 1.5 s at 4 m/s is 6 m, not more.
+        let ramp = |now: f64| (4.0 * (now / 0.4).min(1.0) * ((1.9 - now) / 0.4).clamp(0.0, 1.0)) as f32;
+        let (went, speed) = walk(&ramp, 1.5);
+        assert!((went - 6.0).abs() < 0.1, "{went}");
+        assert!((speed - 1.0).abs() < 0.05);
+        // A world twice as fast: learnt from its steady speed.
+        let (went, speed) = walk(&|now| if now < 3.0 { 8.0 } else { 0.0 }, 3.0);
+        assert!(speed > 1.7, "{speed}");
+        assert!(went > 18.0 && went < 24.0, "{went}");
+        // A wall after a second: as VRChat says from then on.
+        let (went, _) = walk(&|now| if now < 1.0 { 4.0 } else { 0.0 }, 2.0);
+        assert!((went - 4.0).abs() < 0.2, "{went}");
+    }
+
+    /// Round 2 of batch 1130 M: N4N0's world anchor on the avatar. Its eight readings, made from where its two points stand in
+    /// the room against the head's receivers, carry the world as it really moved (the sticks saying nothing of it), and the
+    /// world's scale (1.3 room metres a world metre here) is learnt from the head moving in the room first; N4N0 is 1.7 times
+    /// its size on that avatar, which the readings say by themselves (its receivers' reach is in world metres). The second anchor
+    /// (round 7: receivers turned like the head), which also sees the world turning with no stick (a world's own movers).
+    #[test]
+    fn the_avatar_s_anchor_carries_the_world_and_learns_its_scale() {
+        let (unit, size) = (1.3f32, 1.7f32);
+        // Where the two points were dropped in the room, and the head.
+        let (a0, b0) = ([0.2f32, 1.5, -0.1], [0.2 + ANCHOR_BASELINE * size * unit, 1.5, -0.1]);
+        let readings = |world: &M34, head: &M34| -> [f32; 8] {
+            let (a, b) = (apply(world, a0), apply(world, b0));
+            let mut out = [0.0; 8];
+            for (k, point) in [a, b].iter().enumerate() {
+                for i in 0..4 {
+                    // Unity's head axes (z forward) to SteamVR's (z back), N4N0's units to room metres.
+                    let o = [[0.0, 0.0, 0.0], [ANCHOR_SPACING, 0.0, 0.0], [0.0, ANCHOR_SPACING, 0.0], [0.0, 0.0, -ANCHOR_SPACING]][i];
+                    let at = apply(head, scale(o, size * unit));
+                    out[4 * k + i] = anchor_reading(norm(sub(*point, at)) / unit, size);
+                }
+            }
+            out
+        };
+        let mut l = Locomotion::default();
+        l.osc_value(0.0, ANCHOR_HOLD, 1.0);
+        let mut world = IDENTITY;
+        let mut t = 0.0f64;
+        // Each reading comes a turn after VRChat made it (round 3: a frame), with the head as it was then.
+        let mut made: Option<(M34, M34)> = None;
+        let mut tick = |l: &mut Locomotion, world: &M34, head: M34, t: &mut f64| {
+            let (then_world, then_head) = made.replace((*world, head)).unwrap_or((*world, head));
+            for (i, v) in readings(&then_world, &then_head).iter().enumerate() {
+                l.osc_value(*t, &anchor_name(AnchorFrame::Eyes, i), *v);
+            }
+            l.step(&input(*t, head, [0.0; 2], 0.0));
+            *t += 0.011;
+        };
+        // The head walks 40 cm in the room and back, the world still: the scale is learnt, the world stays.
+        for k in 0..=80 {
+            let x = 0.4 * (k as f32 / 40.0).min(2.0 - k as f32 / 40.0);
+            tick(&mut l, &world, standing(x, 0.0, 0.0), &mut t);
+        }
+        let learnt = l.anchor.scale.expect("learnt");
+        assert!((learnt - unit).abs() < 0.01, "{learnt}");
+        let spacing = l.anchor.spacing.expect("read");
+        assert!((spacing - ANCHOR_SPACING * size).abs() < 1e-3, "{spacing}");
+        // Now the world turns 90 degrees about the head and moves 3 m, with no stick: the anchor alone says so.
+        let start = l.to_tracking;
+        let head = standing(0.0, 0.0, 0.0);
+        for k in 1..=60 {
+            let f = k as f32 / 60.0;
+            world = compose(&moved_by([0.0, 0.0, 3.0 * f]), &turn_about(origin(&head), std::f32::consts::FRAC_PI_2 * f));
+            tick(&mut l, &world, head, &mut t);
+        }
+        tick(&mut l, &world, head, &mut t);
+        let moved = compose(&l.to_tracking, &inverse(&start));
+        for p in [[1.0, 1.0, -2.0], [-3.0, 0.0, 4.0]] {
+            assert!(norm(sub(apply(&moved, p), apply(&world, p))) < 0.01, "{:?} against {:?}", apply(&moved, p), apply(&world, p));
+        }
+        assert!(l.anchor.used > 100);
+        // Let go and held anew: nothing is compared across it, nor read while it follows the head or settles.
+        l.osc_value(t, ANCHOR_HOLD, 0.0);
+        l.osc_value(t, ANCHOR_HOLD, 1.0);
+        let before = l.to_tracking;
+        tick(&mut l, &compose(&moved_by([5.0, 0.0, 0.0]), &world), head, &mut t);
+        assert_eq!(l.to_tracking, before, "settling");
+        for _ in 0..12 {
+            tick(&mut l, &compose(&moved_by([5.0, 0.0, 0.0]), &world), head, &mut t);
+        }
+        assert_eq!(l.to_tracking, before, "the first reading of a new drop only starts it");
+        // Dropped anew where nothing changes: VRChat sends nothing new (a parameter goes out only when it changes), and the
+        // values kept are the drop's. The first move after it counts whole.
+        l.osc_value(t, ANCHOR_HOLD, 0.0);
+        // While it follows the head VRChat says where the points are: dropped by the head, as the first time.
+        let world = IDENTITY;
+        tick(&mut l, &world, head, &mut t);
+        l.osc_value(t, ANCHOR_HOLD, 1.0);
+        for _ in 0..10 {
+            l.step(&input(t, head, [0.0; 2], 0.0));
+            t += 0.011;
+        }
+        let before = l.to_tracking;
+        // (The reading of the move comes a turn later.)
+        for _ in 0..2 {
+            tick(&mut l, &compose(&moved_by([0.0, 0.0, 1.0]), &world), head, &mut t);
+        }
+        let moved = compose(&l.to_tracking, &inverse(&before));
+        assert!(norm(sub(apply(&moved, [0.0, 0.0, 0.0]), [0.0, 0.0, 1.0])) < 0.01, "{:?}", apply(&moved, [0.0, 0.0, 0.0]));
+    }
+
+    /// Round 7 of batch 1130 M: the first anchor's receivers (Toolkit 0.5.6 to 0.5.9) are on a copy of N4N0's head: at the head
+    /// bone, turned like the avatar's body (upright), not like the headset. Read as the headset's (before round 7), looking down at
+    /// the stairs and turning the head from the body moved the world in the room; now neither does, the body turning in the room
+    /// with the sticks at rest is no turn of the world, a step's height is the world's own, and a turn of the stick is the world's.
+    #[test]
+    fn the_first_anchor_is_read_upright_from_the_head_bone() {
+        // The world's motion through the room, the body's heading in the room, the head (eyes) in the room.
+        let readings = |world: &M34, body: f32, head: &M34| -> [f32; 8] {
+            let (a0, b0) = ([0.0f32, 1.5, 0.0], [ANCHOR_BASELINE, 1.5, 0.0]);
+            let (a, b) = (apply(world, a0), apply(world, b0));
+            let bone = apply(head, [0.0, -0.1, 0.06]);
+            let turn = geometry::rotation([0.0, 1.0, 0.0], body, [0.0; 3]);
+            let mut out = [0.0; 8];
+            for (k, point) in [a, b].iter().enumerate() {
+                for i in 0..4 {
+                    let o = [[0.0, 0.0, 0.0], [ANCHOR_SPACING, 0.0, 0.0], [0.0, ANCHOR_SPACING, 0.0], [0.0, 0.0, -ANCHOR_SPACING]][i];
+                    out[4 * k + i] = anchor_reading(norm(sub(*point, add(bone, geometry::rotate(&turn, o)))), 1.0);
+                }
+            }
+            out
+        };
+        let looking = |down: f32, aside: f32| -> M34 {
+            let mut m = compose(&geometry::rotation([0.0, 1.0, 0.0], aside, [0.0; 3]), &geometry::rotation([1.0, 0.0, 0.0], -down, [0.0; 3]));
+            m[1][3] = 1.6;
+            m
+        };
+        let run = |tuning: Tuning| -> [f32; 3] {
+            let mut l = Locomotion { tuning, ..Locomotion::default() };
+            l.anchor.scale = Some(1.0);
+            l.osc_value(0.0, ANCHOR_HOLD, 1.0);
+            let mut t = 0.0f64;
+            let mut worst = [0.0f32; 3];
+            // Each reading comes a turn after VRChat made it, with the head and the body as they were then.
+            let mut made: Option<(M34, f32, M34)> = None;
+            let mut tick = |l: &mut Locomotion, world: &M34, body: f32, head: M34, turn: f32, t: &mut f64| {
+                let (world_then, body_then, head_then) = made.replace((*world, body, head)).unwrap_or((*world, body, head));
+                for (i, v) in readings(&world_then, body_then, &head_then).iter().enumerate() {
+                    l.osc_value(*t, &anchor_name(AnchorFrame::Body, i), *v);
+                }
+                l.step(&input(*t, head, [0.0; 2], turn));
+                *t += 0.011;
+                // How far a point 2 m before the start is from where the world has it.
+                norm(sub(apply(&l.to_tracking, [0.0, 0.0, -2.0]), apply(world, [0.0, 0.0, -2.0])))
+            };
+            // 1. The world still: the head looks down 35 degrees and 40 degrees aside, then the body turns 30 degrees in the room.
+            let world = IDENTITY;
+            for k in 0..=60 {
+                let f = k as f32 / 60.0;
+                worst[0] = worst[0].max(tick(&mut l, &world, 0.0, looking(0.6 * f, 0.7 * f), 0.0, &mut t));
+            }
+            for k in 0..=30 {
+                worst[0] = worst[0].max(tick(&mut l, &world, 0.5 * k as f32 / 30.0, looking(0.6, 0.7), 0.0, &mut t));
+            }
+            // 2. Up three steps of 18 cm (the world goes down in the room), still looking down: once each step's reading came.
+            let mut world = IDENTITY;
+            for step in 1..=3 {
+                world = moved_by([0.0, -0.18 * step as f32, 0.0]);
+                for k in 0..10 {
+                    let e = tick(&mut l, &world, 0.5, looking(0.6, 0.7), 0.0, &mut t);
+                    if k > 0 {
+                        worst[1] = worst[1].max(e);
+                    }
+                }
+            }
+            // 3. The turning stick turns the world 90 degrees about the head, the body still in the room.
+            let head = looking(0.1, 0.5);
+            for _ in 0..30 {
+                tick(&mut l, &world, 0.5, head, 0.0, &mut t);
+            }
+            let start = world;
+            for k in 1..=36 {
+                let turned = compose(&turn_about(origin(&head), std::f32::consts::FRAC_PI_2 * k as f32 / 36.0), &start);
+                worst[2] = worst[2].max(tick(&mut l, &turned, 0.5, head, 1.0, &mut t));
+                world = turned;
+            }
+            for _ in 0..30 {
+                worst[2] = worst[2].max(tick(&mut l, &world, 0.5, head, 0.0, &mut t));
+            }
+            worst
+        };
+        let before = run(Tuning { anchor_body_frame: false, ..Tuning::default() });
+        assert!(before[0] > 0.5, "before round 7 the looks moved the world: {before:?}");
+        let now = run(Tuning::default());
+        assert!(now[0] < 0.01 && now[1] < 0.01 && now[2] < 0.03, "{now:?}");
+    }
+
     #[test]
     fn a_taller_avatar_moves_the_world_faster_per_metre() {
         let mut l = Locomotion::default();
         l.read_player_height(Some(1.73));
         l.osc.eye_height = Some(1.73 * 0.93 * 2.0);
         assert!((l.world_scale() - 2.0).abs() < 1e-4);
+    }
+
+    /// The receivers' spacing comes out of the readings alone, for an avatar of any size and any place of the points, even with
+    /// A dropped at the eyes (its four distances then say the spacing twice over).
+    #[test]
+    fn the_readings_say_the_avatar_s_size() {
+        for size in [0.3f32, 1.0, 2.0, 6.0] {
+            let s = ANCHOR_SPACING * size;
+            for (a, b) in [([0.0f32, 0.0, 0.0], [0.6 * size, 0.0, 0.0]), ([0.4, -0.2, 1.1], [0.9, 0.1, 0.8]), ([-1.5, 0.3, 1.2], [-0.9, 0.3, 1.0])] {
+                // Keep B on the baseline from A.
+                let dir = sub(b, a);
+                let b = add(a, scale(dir, ANCHOR_BASELINE * size / norm(dir)));
+                let mut r = [0.0f32; 8];
+                for (k, p) in [a, b].iter().enumerate() {
+                    for i in 0..4 {
+                        let o = [[0.0, 0.0, 0.0], [s, 0.0, 0.0], [0.0, s, 0.0], [0.0, 0.0, s]][i];
+                        r[4 * k + i] = anchor_reading(norm(sub(*p, o)), size);
+                    }
+                }
+                if r.iter().any(|v| *v <= 0.0) {
+                    continue;
+                }
+                let got = anchor_spacing(r).expect("spacing");
+                assert!((got - s).abs() < 2e-3 * size.max(1.0), "size {size}: {got} for {s}");
+                let at = trilaterate(std::array::from_fn(|i| r[i]), got).unwrap();
+                assert!(norm(sub(at, a)) < 5e-3 * size.max(1.0), "size {size}: {at:?} for {a:?}");
+            }
+        }
     }
 
     #[test]

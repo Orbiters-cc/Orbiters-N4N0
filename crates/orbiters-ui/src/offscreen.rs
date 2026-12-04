@@ -21,7 +21,9 @@ pub struct Offscreen {
 impl Offscreen {
     pub fn new() -> anyhow::Result<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::PRIMARY,
+            // `WGPU_BACKEND` as the window reads it: a test or a screenshot run on the backend the window draws with (DX12
+            // on Windows) rather than the first one found.
+            backends: wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY),
             flags: wgpu::InstanceFlags::default(),
             backend_options: wgpu::BackendOptions::default(),
             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
@@ -34,6 +36,65 @@ impl Offscreen {
             apply_limit_buckets: false,
         }))
         .context("no GPU adapter")?; // i18n: not shown (only the screenshot tools, run by developers, draw off screen; their failure goes to a console)
+        Self::on(adapter)
+    }
+
+    /// Every GPU of this computer (its integrated GPU and its graphics card) on the backend the window draws with (DX12 on Windows, Metal on a Mac, else Vulkan), with
+    /// its shaders compiled as a release build compiles them (no debug flags: the driver's compiler optimizes, and may refuse
+    /// what it took unoptimized): what the person's window gets, for the tests.
+    pub fn every_window_gpu() -> Vec<wgpu::Adapter> {
+        let backends = if cfg!(windows) {
+            wgpu::Backends::DX12
+        } else if cfg!(target_os = "macos") {
+            wgpu::Backends::METAL
+        } else {
+            wgpu::Backends::VULKAN
+        };
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends,
+            // Without `DEBUG` alone (it compiles shaders unoptimized, which a release build does not), keeping the validation
+            // layer the other tests of this process turn on: D3D12 removes a device made before its debug layer was enabled.
+            flags: wgpu::InstanceFlags::default().with_env().difference(wgpu::InstanceFlags::DEBUG),
+            backend_options: wgpu::BackendOptions::default(),
+            memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
+            display: None,
+        });
+        // The two kinds the window chooses between (`settings::WindowGpu`): not a virtual display's adapter (Virtual Desktop's
+        // monitor driver is listed too, and makes no device), nor a software one.
+        let kinds = [wgpu::DeviceType::IntegratedGpu, wgpu::DeviceType::DiscreteGpu];
+        pollster::block_on(instance.enumerate_adapters(backends)).into_iter().filter(|a| kinds.contains(&a.get_info().device_type)).collect()
+    }
+
+    /// A renderer for one picture of a process that paints on the CPU (SteamVR's dashboard tab, `overlay::tab`): on the
+    /// backend the window draws with and the GPU a game plays on (the high-performance one, whose driver that process has
+    /// loaded already for its own textures), made for the picture and dropped after it.
+    pub fn for_one_picture() -> anyhow::Result<Self> {
+        let backends = if cfg!(windows) {
+            wgpu::Backends::DX12
+        } else if cfg!(target_os = "macos") {
+            wgpu::Backends::METAL
+        } else {
+            wgpu::Backends::VULKAN
+        };
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends,
+            flags: wgpu::InstanceFlags::default().with_env(),
+            backend_options: wgpu::BackendOptions::default(),
+            memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
+            display: None,
+        });
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            apply_limit_buckets: false,
+        }))
+        .context("no GPU adapter")?; // i18n: not shown (a log's line)
+        Self::on(adapter)
+    }
+
+    /// An offscreen renderer on `adapter`.
+    pub fn on(adapter: wgpu::Adapter) -> anyhow::Result<Self> {
         // Small allocator blocks and a small D3D12 view heap: the defaults reserve hundreds of MB up front.
         let limits = wgpu::Limits { max_texture_dimension_2d: 8192, max_non_sampler_bindings: 16_384, ..wgpu::Limits::default() };
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {

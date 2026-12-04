@@ -12,6 +12,7 @@
 //! [`Verified::Open`] of the last minute, for the account and the profile chosen now. "Busy" is not kept anywhere: it is
 //! a check (or a new instance being made) of the current generation that Play waits for ([`Desk::busy`]).
 
+use orbiters_core::locks::*;
 use super::previous::Visit;
 use orbiters_core::launcher::LaunchMode;
 use std::sync::mpsc;
@@ -79,6 +80,9 @@ pub enum Origin {
     Recent,
     /// Select on a friend (REQUEST23): who, and the world's picture as their row shows it.
     Friend { id: String, name: String, picture: Option<String> },
+    /// A world or an instance one of N4N0's answers named, chosen on its card in the chat (batch 1129 I): what a previous
+    /// instance is, with no visit of its own to tell.
+    N4n0,
 }
 
 /// What is known of a [`Destination::Instance`] (of nothing else: the rest needs no check).
@@ -231,7 +235,7 @@ impl MakeTicket {
     /// which cannot change while it runs (another page may be shown by now: the press still counts).
     pub fn finish<T>(mut self, made: Result<T, String>, start: impl FnOnce(T) -> Result<(), String>) {
         let result = {
-            let current = self.fence.lock().unwrap_or_else(|e| e.into_inner());
+            let current = self.fence.locked();
             match made {
                 Err(e) => Err(e),
                 Ok(t) if *current == self.generation => start(t),
@@ -273,6 +277,9 @@ pub struct Desk {
     picture: Option<(u64, String)>,
     /// Pictures of the page: nothing is asked, and what was handed in stays.
     quiet: bool,
+    /// Stream V round 2: no VRChat session here (connected through VRCX / VRCNext): VRChat is never asked whether an
+    /// instance is open; Play goes into the one chosen by VRChat's own link, and VRChat says at the door if it is closed.
+    unasked: bool,
 }
 
 impl Default for Desk {
@@ -291,6 +298,7 @@ impl Default for Desk {
             drawn: 0,
             picture: None,
             quiet: false,
+            unasked: false,
         }
     }
 }
@@ -312,10 +320,10 @@ impl Desk {
     /// before (a press of Play, a check, an instance being made) counts for nothing from here on.
     fn replace(&mut self, destination: Destination, origin: Origin, verified: Verified) {
         let generation = self.selection.generation + 1;
-        *self.fence.lock().unwrap_or_else(|e| e.into_inner()) = generation;
+        *self.fence.locked() = generation;
         self.pending = None;
         self.creating = None;
-        if let (Some(visit), Origin::Previous | Origin::Friend { .. }) = (destination.visit(), &origin) {
+        if let (Some(visit), Origin::Previous | Origin::Friend { .. } | Origin::N4n0) = (destination.visit(), &origin) {
             self.offer = Some(Offer { visit: visit.clone(), origin: origin.clone() });
         }
         self.selection = Selection { destination, origin, verified, generation };
@@ -343,6 +351,15 @@ impl Desk {
 
     /// The account or the profile chosen now. Another one than before: the destination stays, nothing known of it does,
     /// and what waited is off. Whether it changed.
+    /// Whether VRChat can be asked about instances now ([`Desk::unasked`]).
+    pub fn set_unasked(&mut self, unasked: bool) {
+        self.unasked = unasked;
+    }
+
+    pub fn unasked(&self) -> bool {
+        self.unasked
+    }
+
     pub fn set_asker(&mut self, now: Asker) -> bool {
         if now == self.asker {
             return false;
@@ -405,6 +422,9 @@ impl Desk {
     /// Starts a check of the selected instance, for the press `play` when there is one: the wait is in place before the
     /// ticket exists, so no answer can come before it. `None` when there is nothing to check, or nobody to ask for.
     pub fn check(&mut self, play: Option<LaunchMode>, now: Instant) -> Option<Ticket> {
+        if self.unasked {
+            return None;
+        }
         let visit = self.selection.instance().cloned()?;
         self.asker.account.as_ref()?;
         let generation = self.selection.generation + 1;
@@ -490,6 +510,8 @@ impl Desk {
             Destination::Home => Decision::Plain,
             Destination::Card { key, .. } => Decision::Card(key.clone()),
             Destination::NewOf { visit, .. } => Decision::New(visit.clone()),
+            // Nobody to ask (stream V round 2): the instance as chosen.
+            Destination::Instance { visit, .. } if self.unasked && self.asker.account.is_some() => Decision::Enter(visit.clone()),
             Destination::Instance { .. } => match (self.enterable(now), &self.selection.verified) {
                 (Some(visit), _) => Decision::Enter(visit),
                 (None, Verified::Checking { .. }) => Decision::Wait,
@@ -549,6 +571,22 @@ impl Desk {
 
 #[cfg(test)]
 mod tests {
+    /// Stream V round 2: no session here (connected through VRCX / VRCNext): VRChat is never asked whether the instance
+    /// is open; Play goes into it as chosen, and without an account it is held as before.
+    #[test]
+    fn with_nobody_to_ask_play_enters_the_instance_as_chosen() {
+        let now = Instant::now();
+        let mut d = desk();
+        d.set_unasked(true);
+        d.choose(Destination::Instance { key: visit(1).key(), visit: visit(1) }, Origin::Previous);
+        assert!(d.check(Some(LaunchMode::Vr), now).is_none(), "nothing asked");
+        assert_eq!(d.decide(now, 10.0), Decision::Enter(visit(1)));
+        let mut d = Desk::default();
+        d.set_unasked(true);
+        d.choose(Destination::Instance { key: visit(1).key(), visit: visit(1) }, Origin::Previous);
+        assert_eq!(d.decide(now, 10.0), Decision::Held, "no account: held");
+    }
+
     use super::*;
 
     fn visit(n: u32) -> Visit {

@@ -1,4 +1,4 @@
-//! N4N0 page (talking to N4N0 is the bar at the top of the window, `crate::chat_bar`, on every page): what N4N0 knows of the avatar (the N4N0 prop and its panel),
+//! The N4N0 tab's cards, in Settings › N4N0 companion since batch 1201 D made the tab Social (talking to N4N0 is the bar at the top of the window, `crate::chat_bar`, on every page, and N4N0's conversation in Social): what N4N0 knows of the avatar (the N4N0 prop and its panel),
 //! calls, saved videos, what Orbiters costs this computer, and testing what everyone sees of N4N0 (its states, sample
 //! texts, away, hidden, touched). N4N0's settings (the bot, the AFK message, carried and held parameters, its menu, calls
 //! on or off, its ears and its assistant) are in Settings › N4N0 companion and Voice & assistant (REQUEST21 2): the
@@ -7,7 +7,7 @@
 use super::{section, Cx};
 use crate::ipc::N4n0Command;
 use crate::state::{CallLink, CallPhase, CallView, N4n0Face, N4n0Status};
-use egui::{pos2, vec2, Align2, Layout, Rect, Sense, Ui, UiBuilder};
+use egui::{pos2, vec2, Align2, Layout, Sense, Ui, UiBuilder};
 use orbiters_i18n::{mark, tr, tr_ctx, tr_latin, tr_n};
 use orbiters_ui::icons;
 use orbiters_ui::theme::{self, weight, Txt};
@@ -25,34 +25,63 @@ impl State {
         &mut self.gun
     }
 
-    /// Leaving the page (talking to N4N0, and a held Talk, are the chat bar's: `crate::chat_bar`).
-    pub fn leave(&mut self, _cx: &crate::backend::Ctl) {}
 }
 
-pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
+/// Friend alerts (controller/friend_watch.rs, batch 1130 K): each with the friend's name as Home shows it, what it waits for,
+/// once or every time, and its Stop; how they are told; how to make one.
+fn friend_alerts(ui: &mut Ui, cx: &Cx) {
     let snap = cx.snap;
-    // A setting of N4N0's asked for (the heading's Settings, the Calls card's): Settings opens on it.
-    let mut to_settings: Option<&'static str> = None;
-    let n4n0 = &snap.n4n0;
-
-    let from = orbiters_ui::blur::next_shape(ui);
-    egui::ScrollArea::vertical().id_salt("n4n0").auto_shrink([false, false]).scroll_bar_rect(super::below_bar(ui, cx)).show(ui, |ui| {
-        egui::Frame::NONE.inner_margin(egui::Margin { left: 32, right: 32, top: 8 + cx.top as i8, bottom: 40 }).show(ui, |ui| {
-            ui.spacing_mut().item_spacing = vec2(0.0, 20.0);
-            let sub = heading_line(snap);
-            super::block(ui, cx, 0, 72.0, |ui, rect| {
-                let b = Button::new(tr("Settings")).icon(icons::SLIDERS_HORIZONTAL).variant(Variant::Secondary).size(Size::Sm);
-                let bw = b.desired_width(ui);
-                super::heading_in(ui, rect, tr("Companion"), "N4N0", Some(&sub), rect.width() - bw - 24.0);
-                if b.show_at(ui, Rect::from_min_size(pos2(rect.right() - bw, rect.bottom() - 36.0), vec2(bw, 32.0))).clicked() {
-                    to_settings = Some("n4n0");
+    let watches = &snap.friend_watch.watches;
+    let sub = if watches.is_empty() { tr("Ask N4N0 to tell you when a friend goes blue, comes online…").to_string() } else { tr_n("{count} alert", "{count} alerts", watches.len() as u64) };
+    // (Stream V round 2: VRCX's / VRCNext's followed copy is watched too, as `friend_watch::live_account` does.)
+    let shown = match &snap.launcher.source {
+        orbiters_core::launcher::Source::SignedIn { user_id, .. } => Some(user_id.as_str()),
+        orbiters_core::launcher::Source::Database { following: true, account, .. } if !account.is_empty() => Some(account.as_str()),
+        _ => None,
+    };
+    section(ui, cx, 7, icons::BELL, tr("Friend alerts"), Some(&sub), |ui| {
+        for (i, w) in watches.iter().enumerate() {
+            if i > 0 {
+                widgets::separator(ui);
+            }
+            let name = snap.launcher.friends.iter().find(|f| f.id == w.friend).map_or(w.name.as_str(), |f| f.name.as_str());
+            let mut desc = format!("{} · {}", w.waits(), if w.every { tr("Every time") } else { tr("Once") });
+            if shown.is_some_and(|me| me != w.account) {
+                desc = format!("{desc} · {}", tr("Another VRChat account"));
+            }
+            widgets::field(ui, name, Some(&desc), 40.0, |ui| {
+                if Button::new("").icon(icons::TRASH).variant(Variant::Ghost).size(Size::Sm).hint(tr("Stop this alert")).id_salt(("friend-alert-stop", w.id)).confirm(ui) {
+                    cx.ctl.friend_watch(crate::controller::friend_watch::Command::Remove { id: w.id });
                 }
             });
+        }
+        if !watches.is_empty() {
+            ui.add_space(4.0);
+        }
+        let how = if shown.is_none() {
+            tr("Friend alerts watch your VRChat friends list: sign in to VRChat in Settings.")
+        } else if crate::system_notice::here() {
+            tr("N4N0 tells you with a Windows notification, and in the headset while the VR overlay runs.")
+        } else {
+            tr("N4N0 tells you in this window: this system shows no notifications from Orbiters yet.")
+        };
+        note(ui, how, theme::fg_3());
+        ui.add_space(8.0);
+    })
+}
 
-            // Talking to N4N0 is the bar at the top of the window, on every page (REQUEST21 3).
-            let mut m = super::Masonry::new(ui, "n4n0");
+/// The N4N0 tab's cards, in Settings › N4N0 companion since the tab became Social (batch 1201 D, Enzo: "All the options that
+/// wouldn't make sense or integrate well there from the current 'N4N0' tab will go in the settings tab"): what N4N0 knows of
+/// the avatar, calls under way, the avatar gun, saved videos, friend alerts, the footprint and the tests, under Settings' own
+/// cards, from `key` on; each card's English title and where it went join `cards`, as Settings' own do (its search and its
+/// lights find them by it, `settings_registry`).
+pub fn cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: usize, cards: &mut Vec<(&'static str, egui::Rect)>) {
+    let snap = cx.snap;
+    let n4n0 = &snap.n4n0;
+    {
+        {
             let avatar_sub = avatar_line(snap);
-            m.add(2, |ui| section(ui, cx, 2, icons::PERSON, tr("On your avatar"), Some(&avatar_sub), |ui| {
+            placed(m, cards, key + 2, mark("On your avatar"), |ui| section(ui, cx, key + 2, icons::PERSON, tr("On your avatar"), Some(&avatar_sub), |ui| {
                 panel_preview(ui, n4n0);
                 ui.add_space(10.0);
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
@@ -101,25 +130,19 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 (None, CallLink::NoAccount) => tr("Open VRChat, VRCX or VRCNext once so Orbiters knows your VRChat account").to_string(),
                 (None, CallLink::NotLinked { .. }) => tr("Link your VRChat account on Orbiters to be called").to_string(),
             };
-            m.add(4, |ui| section(ui, cx, 4, icons::BROADCAST, tr("Calls"), Some(&calls_sub), |ui| {
-                // Calls on or off, and directly or not, are settings (Settings › N4N0 companion); here, what calls do.
-                let (why, settings) = if calls.coming_soon() {
-                    (tr(CALLS_SOON_WHY_PAGE), false)
-                } else if snap.settings.n4n0.calls {
-                    (tr(CALLS_ON), true)
-                } else {
-                    (tr(CALLS_OFF), true)
-                };
-                widgets::field(ui, tr("Calls"), Some(why), 150.0, |ui| {
-                    if settings && Button::new(tr("Settings")).icon(icons::SLIDERS_HORIZONTAL).variant(Variant::Secondary).size(Size::Sm).show(ui).clicked() {
-                        to_settings = Some("n4n0.calls");
-                    }
-                });
+            // Beside Settings' own Calls card (its switch): who can be called now, the call under way, linking the account.
+            placed(m, cards, key + 4, mark("Friends to call"), |ui| section(ui, cx, key + 4, icons::BROADCAST, tr("Friends to call"), Some(&calls_sub), |ui| {
+                if calls.coming_soon() {
+                    note(ui, tr(CALLS_SOON_WHY_PAGE), theme::fg_3());
+                    ui.add_space(8.0);
+                } else if !snap.settings.n4n0.calls {
+                    note(ui, tr(CALLS_OFF), theme::fg_3());
+                    ui.add_space(8.0);
+                }
                 if let CallLink::NotLinked { account, source } = &calls.link {
-                    widgets::separator(ui);
-                    let desc = tr!("{source} says this computer uses {account}. Confirm it's yours on Orbiters (a friend request, once) so friends can call you.", source = source, account = account);
+                    let desc = tr!("{source} says this computer uses {account}. Link it on the Orbiters website, in your browser (a code in its VRChat bio, once), so friends can call you.", source = source, account = account);
                     widgets::field(ui, tr("Link your VRChat account"), Some(&desc), 160.0, |ui| {
-                        if Button::new(tr("Link on Orbiters")).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Primary).size(Size::Sm).show(ui).clicked() {
+                        if Button::new(tr("Link on Orbiters")).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Primary).size(Size::Sm).hint(tr(super::sign_in_words::IN_BROWSER)).show(ui).clicked() {
                             let site = if snap.account.development { orbiters_core::account::Server::Development } else { orbiters_core::account::Server::Production };
                             let _ = crate::controller::open_url(&format!("{}account?tab=overview", site.website()));
                         }
@@ -166,9 +189,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             // The avatar gun: what it is loaded with, its picker, who may change this avatar (where VRChat runs here).
             if orbiters_core::osc::VRCHAT_RUNS_HERE {
                 let gun = &mut state.gun;
-                m.add(6, |ui| super::avatar_gun::card(ui, cx, 6, gun));
+                placed(m, cards, key + 6, super::avatar_gun::TITLE, |ui| super::avatar_gun::card(ui, cx, key + 6, gun));
             }
-            m.add(5, |ui| section(ui, cx, 5, icons::FILM_STRIP, tr("Saved videos"), Some(&videos_sub), |ui| {
+            placed(m, cards, key + 5, mark("Saved videos"), |ui| section(ui, cx, key + 5, icons::FILM_STRIP, tr("Saved videos"), Some(&videos_sub), |ui| {
                 if let Some(video) = &snap.vrchat.world.last_video {
                     widgets::field(ui, tr("Playing in this world"), Some(&video.url), 150.0, |ui| {
                         if Button::new(tr("Save it")).icon(icons::DOWNLOAD_SIMPLE).size(Size::Sm).show(ui).clicked() {
@@ -206,20 +229,62 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 }
             }));
 
-            m.add(8, |ui| section(ui, cx, 8, icons::CPU, tr("Footprint"), Some(tr("What Orbiters and VRChat use on this computer")), |ui| {
+            // Friend alerts N4N0 keeps (batch 1130 K): the one place they are listed and stopped.
+            placed(m, cards, key + 7, mark("Friend alerts"), |ui| friend_alerts(ui, cx));
+
+            placed(m, cards, key + 8, mark("Footprint"), |ui| section(ui, cx, key + 8, icons::CPU, tr("Footprint"), Some(tr("What Orbiters and VRChat use on this computer")), |ui| {
+                // Round 5: while this card shows, the service also measures the graphics card and the whole computer.
+                if ui.is_rect_visible(ui.max_rect()) {
+                    crate::footprint_view::watch(ui.ctx(), cx.ctl);
+                }
                 if n4n0.resources.is_empty() {
                     note(ui, tr("Measured every few seconds while Orbiters runs."), theme::fg_3());
                     ui.add_space(8.0);
                 }
-                for (i, p) in n4n0.resources.iter().enumerate() {
-                    if i > 0 {
+                if let Some(line) = crate::footprint_view::machine(snap) {
+                    note(ui, &tr!("This computer: {figures}", figures = line), theme::fg_2());
+                    ui.add_space(8.0);
+                }
+                // Four columns from the right: RAM, CPU (of the whole computer · in cores), GPU, GPU memory.
+                const COLUMNS: [f32; 5] = [72.0, 112.0, 52.0, 76.0, 64.0];
+                let column_x = |right: f32, i: usize| right - COLUMNS[i + 1..].iter().sum::<f32>() - 12.0 * (COLUMNS.len() - 1 - i) as f32;
+                let rows = crate::footprint_view::rows(snap);
+                if !rows.is_empty() {
+                    let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+                    for (i, label) in [tr("RAM"), tr("CPU"), tr("GPU"), tr("GPU memory"), tr_ctx("gpu memory", "Shared")].into_iter().enumerate() {
+                        widgets::text(ui.painter(), pos2(column_x(head.right(), i), head.center().y), Align2::RIGHT_CENTER, &Txt::caps(label));
+                    }
+                }
+                for (i, p) in rows.iter().enumerate() {
+                    // A process of Orbiters (its window, its service…) under the whole: no line between them, set in.
+                    if i > 0 && !p.part {
                         widgets::separator(ui);
                     }
-                    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+                    let tall = if p.part { 30.0 } else { 40.0 } + if p.note.is_some() { 14.0 } else { 0.0 };
+                    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::hover());
                     let painter = ui.painter();
-                    widgets::text(painter, row.left_center(), Align2::LEFT_CENTER, &Txt::new(&p.name, 13.5).weight(weight::MEDIUM));
-                    let usage = format!("{:.0} % CPU · {:.0} MB", p.cpu_percent, p.memory_mb);
-                    widgets::text(painter, row.right_center(), Align2::RIGHT_CENTER, &Txt::new(usage, 12.5).color(theme::fg_2()).mono());
+                    let name_w = column_x(row.right(), 0) - COLUMNS[0] - row.left() - 16.0;
+                    let name = if p.part { Txt::new(&p.name, 12.5).color(theme::fg_2()) } else { Txt::new(&p.name, 13.5).weight(weight::MEDIUM) };
+                    let left = row.left() + if p.part { 16.0 } else { 0.0 };
+                    let name_y = if p.note.is_some() { row.center().y - 7.0 } else { row.center().y };
+                    widgets::text_truncated(painter, pos2(left, name_y), Align2::LEFT_CENTER, &name, name_w);
+                    if let Some(why) = &p.note {
+                        // On its own line under the figures: the row's whole width.
+                        widgets::text_truncated(painter, pos2(left, name_y + 15.0), Align2::LEFT_CENTER, &Txt::new(why, 11.5).color(theme::fg_3()), row.right() - left);
+                    }
+                    let ink = if p.part { theme::fg_3() } else { theme::fg_2() };
+                    for (c, value) in [&p.ram, &p.cpu, &p.gpu, &p.vram, &p.shared].into_iter().enumerate() {
+                        widgets::text(painter, pos2(column_x(row.right(), c), name_y), Align2::RIGHT_CENTER, &Txt::new(value, if p.part { 12.0 } else { 12.5 }).color(ink).mono());
+                    }
+                }
+                if !n4n0.resources.is_empty() {
+                    ui.add_space(4.0);
+                    note(ui, tr("Memory as Task Manager counts it: what each process takes for itself."), theme::fg_3());
+                    if let Some(why) = crate::footprint_view::gpu_note(snap) {
+                        ui.add_space(2.0);
+                        note(ui, why, theme::fg_3());
+                    }
+                    ui.add_space(8.0);
                 }
             }));
 
@@ -228,7 +293,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 Some(n) => tr!("What everyone sees of your N4N0 · {count} text slots", count = n),
                 None => tr("Wear an avatar with the N4N0 prop in VRChat to test it").to_string(),
             };
-            m.add(9, |ui| section(ui, cx, 9, icons::FLASK, tr("Testing"), Some(&testing_sub), |ui| {
+            placed(m, cards, key + 9, mark("Testing"), |ui| section(ui, cx, key + 9, icons::FLASK, tr("Testing"), Some(&testing_sub), |ui| {
                 // The button's own width (a longer word in another language), so the description does not run under it.
                 let play_w = Button::new(tr("Play every state")).icon(icons::PLAY).size(Size::Sm).desired_width(ui).max(150.0);
                 widgets::field(
@@ -294,16 +359,21 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                     }
                 });
             }));
-            m.finish(ui);
-        });
-    });
-    super::under_top(ui, cx, "n4n0", from, ui.max_rect().top() + cx.top + 8.0);
-    if let Some(target) = to_settings {
-        cx.go = Some(super::Go::Settings(target));
+        }
     }
-    // The avatar gun's picker, over the page while it shows.
-    let ctx = ui.ctx().clone();
-    super::avatar_gun::detail(&ctx, cx, &mut state.gun);
+}
+
+/// Card `key` (its English title `card`) in its column, noted where it went.
+fn placed(m: &mut super::Masonry, cards: &mut Vec<(&'static str, egui::Rect)>, key: usize, card: &'static str, f: impl FnOnce(&mut Ui)) {
+    m.add(key, |ui| {
+        let r = ui.scope(f);
+        cards.push((card, r.response.rect));
+    });
+}
+
+/// The avatar gun's picker, over the page while it shows (Settings › N4N0 companion draws it after its cards).
+pub fn over_page(ctx: &egui::Context, cx: &mut Cx, state: &mut State) {
+    super::avatar_gun::detail(ctx, cx, &mut state.gun);
 }
 
 pub(super) fn heading_line(snap: &crate::state::Snapshot) -> String {
@@ -346,8 +416,7 @@ fn avatar_line(snap: &crate::state::Snapshot) -> String {
 /// Where a call stands, in a few words.
 /// The Calls section's line, and what it says under the switch, while calls are not open to this account.
 pub(super) const CALLS_SOON_SUB: &str = mark("Coming soon: calls aren't open for your account yet");
-/// The Calls card's first row, while calls are on or off for this account (the switch is in Settings).
-const CALLS_ON: &str = mark("On: friends with Orbiters and N4N0 can call you, and you them. Turned off, and direct or not, in Settings.");
+/// The Calls card's first row while calls are off for this account (the switch is in Settings).
 const CALLS_OFF: &str = mark("Off: nobody can call you. Turn calls on in Settings to call friends who have Orbiters and N4N0 too.");
 pub(super) const CALLS_SOON_WHY_PAGE: &str = mark("Calls between VRChat friends are on their way to Orbiters - N4N0. Your Orbiters account doesn't have them yet; they'll open here once it does.");
 

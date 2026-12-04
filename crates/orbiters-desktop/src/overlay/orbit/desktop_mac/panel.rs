@@ -120,6 +120,24 @@ define_class!(
 );
 
 /// A rectangle of macOS's global coordinates (y down from the main display's top) in AppKit's (y up from its foot).
+/// How long one of the display's frames lasts on the screen the game is on: what macOS says that screen can show at most (120 a second on this Mac's ProMotion screen,
+/// where CoreGraphics' mode says 60). Asked of AppKit once a second at most.
+pub fn frame_interval(mtm: MainThreadMarker, game: &Game) -> std::time::Duration {
+    use std::time::{Duration, Instant};
+    thread_local!(static KNOWN: Cell<Option<(Instant, Duration)>> = const { Cell::new(None) });
+    if let Some((_, frame)) = KNOWN.get().filter(|(at, _)| at.elapsed() < Duration::from_secs(1)) {
+        return frame;
+    }
+    let w = &game.window;
+    let middle = to_appkit(w.x + w.width / 2.0, w.y + w.height / 2.0, 0.0, 0.0).origin;
+    let screens = objc2_app_kit::NSScreen::screens(mtm);
+    let inside = |f: NSRect| middle.x >= f.origin.x && middle.x < f.origin.x + f.size.width && middle.y >= f.origin.y && middle.y < f.origin.y + f.size.height;
+    let fps = screens.iter().find(|s| inside(s.frame())).or_else(|| objc2_app_kit::NSScreen::mainScreen(mtm)).map_or(60, |s| s.maximumFramesPerSecond());
+    let frame = Duration::from_secs_f64(1.0 / fps.clamp(24, 240) as f64);
+    KNOWN.set(Some((Instant::now(), frame)));
+    frame
+}
+
 fn to_appkit(x: f64, y: f64, w: f64, h: f64) -> NSRect {
     let high = orbiters_core::mac_windows::main_display_height();
     NSRect::new(NSPoint::new(x, high - y - h), NSSize::new(w, h))

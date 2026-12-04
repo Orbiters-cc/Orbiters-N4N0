@@ -1,36 +1,47 @@
 //! Shared logic of Orbiters - N4N0, used by the app and its workers.
 
 pub mod account;
+pub mod app_log;
 pub mod appearance;
 pub mod assets;
+pub mod avatar_history;
+pub mod avatar_search;
 pub mod bundle;
 pub mod call;
 pub mod cleanup;
 pub mod child;
 pub mod clock;
 pub mod community;
+pub mod diagnostics;
 pub mod disk;
 mod dpapi;
 pub mod explicit;
 pub mod explorer;
+pub mod folder_watch;
 pub mod picture;
 pub mod features;
 pub mod gallery_talk;
+pub mod event_sources;
+pub mod vrc_search;
 pub mod group_events;
 pub mod groups;
 pub mod here;
 pub mod keyframes;
+pub mod keystore;
 pub mod lan;
 pub mod launcher;
 pub mod launcher_feed;
 pub mod launcher_local;
 pub mod handoff;
+pub mod launcher_seen;
 #[cfg(test)]
 mod launcher_live;
+pub mod locks;
 #[cfg(target_os = "macos")]
 pub mod mac_process;
 pub mod mac_sight;
 pub mod mac_windows;
+
 pub mod maps;
 pub mod measured;
 pub mod notice_log;
@@ -54,6 +65,8 @@ pub mod settings;
 pub mod shared_view;
 pub mod shares;
 pub mod slice;
+pub mod my_history;
+pub mod social;
 /// The app's own sources, for the tests that read them.
 #[cfg(any(test, feature = "test-support"))]
 pub mod source;
@@ -64,6 +77,7 @@ pub mod vrchat_accounts;
 pub mod vrchat_api;
 pub mod vrchat_head;
 pub mod vrchat_launch;
+pub mod vrchat_links;
 pub mod vrchat_log;
 pub mod vrchat_pipe;
 pub mod vrchat_source;
@@ -71,6 +85,7 @@ pub mod vrchat_start;
 pub mod vrchat_store;
 pub mod world_feedback;
 
+use crate::locks::*;
 pub use orbiters_contracts as contracts;
 
 /// Ends this worker when the service that started it goes, even killed or crashed. On Windows the service's job object
@@ -146,6 +161,33 @@ pub fn now_local_for_names() -> String {
 /// Writes a file through a temporary one beside it, flushed to the disk, then renamed over it: a reader, a crash or
 /// a power cut finds the old content or the new one, never part of it (nor the zeros NTFS can leave in a renamed file
 /// whose data never reached the disk). Each write has a temporary file of its own, so two writers of one file at once
+/// `dir`'s files down to `files` and `bytes`, the oldest written first out (a folder of pictures that would otherwise
+/// only grow). Returns how many went.
+pub fn trim_folder(dir: &std::path::Path, files: usize, bytes: u64) -> usize {
+    let Ok(read) = std::fs::read_dir(dir) else { return 0 };
+    let mut all: Vec<(std::time::SystemTime, u64, std::path::PathBuf)> = read
+        .flatten()
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            m.is_file().then(|| (m.modified().unwrap_or(std::time::UNIX_EPOCH), m.len(), e.path()))
+        })
+        .collect();
+    all.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
+    let mut total: u64 = all.iter().map(|f| f.1).sum();
+    let (mut count, mut gone) = (all.len(), 0);
+    for (_, len, path) in all {
+        if count <= files && total <= bytes {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            gone += 1;
+        }
+        count -= 1;
+        total = total.saturating_sub(len);
+    }
+    gone
+}
+
 /// never mix their bytes: the last rename wins whole.
 pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     write_atomic_as(path, bytes, false)
@@ -162,7 +204,7 @@ pub fn write_atomic_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Re
 static UNREADABLE: std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
 
 fn mark_unreadable(path: &std::path::Path, unreadable: bool) {
-    let mut set = UNREADABLE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut set = UNREADABLE.locked();
     if unreadable {
         set.insert(path.to_path_buf());
     } else if !set.is_empty() {
@@ -172,7 +214,7 @@ fn mark_unreadable(path: &std::path::Path, unreadable: bool) {
 
 /// Whether the last [`read_text`] of `path` failed (not "there is none": it could not be read).
 pub fn was_unreadable(path: &std::path::Path) -> bool {
-    UNREADABLE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(path)
+    UNREADABLE.locked().contains(path)
 }
 
 /// A file whose last read failed is never replaced unseen: it is first copied aside ([`keep_aside`]) or, when it still
@@ -276,13 +318,28 @@ fn read_retrying(path: &std::path::Path) -> std::io::Result<Option<Vec<u8>>> {
 /// rather than all of `n4n0`). A UTF-8 byte order mark (some editors add one) is fine. Returns the value and the fields
 /// left out (`"n4n0.keyboard"`; `"(not JSON)"` when nothing could be read), empty when the text fit as it was.
 pub fn json_lenient<T: serde::de::DeserializeOwned + serde::Serialize + Default>(text: &str) -> (T, Vec<String>) {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let Ok(input) = serde_json::from_str::<serde_json::Value>(text) else { return (T::default(), vec!["(not JSON)".into()]) };
+    let Ok(input) = json_document(text) else { return (T::default(), vec!["(not JSON)".into()]) };
+    json_lenient_value(input)
+}
+
+/// Parses a saved JSON document, with or without a byte order mark.
+fn json_document(text: &str) -> serde_json::Result<serde_json::Value> {
+    #[cfg(test)]
+    DOCUMENT_PARSES.set(DOCUMENT_PARSES.get() + 1);
+    serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(text))
+}
+
+/// Decodes a parsed JSON document with the same field recovery as json_lenient.
+fn json_lenient_value<T: serde::de::DeserializeOwned + serde::Serialize + Default>(input: serde_json::Value) -> (T, Vec<String>) {
     if let Ok(value) = serde_json::from_value::<T>(input.clone()) {
         return (value, Vec::new());
     }
     let (Ok(mut base), Some(fields)) = (serde_json::to_value(T::default()), input.as_object()) else { return (T::default(), vec!["(not JSON)".into()]) };
-    let fits = |candidate: &serde_json::Value| serde_json::from_value::<T>(candidate.clone()).is_ok();
+    let fits = |candidate: &serde_json::Value| {
+        #[cfg(test)]
+        RECOVERY_PROBES.set(RECOVERY_PROBES.get() + 1);
+        serde_json::from_value::<T>(candidate.clone()).is_ok()
+    };
     let mut dropped = Vec::new();
     for (key, value) in fields {
         let mut candidate = base.clone();
@@ -307,6 +364,12 @@ pub fn json_lenient<T: serde::de::DeserializeOwned + serde::Serialize + Default>
         }
     }
     (serde_json::from_value(base).unwrap_or_default(), dropped)
+}
+
+#[cfg(test)]
+thread_local! {
+    static DOCUMENT_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static RECOVERY_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// When a file that keeps how far VRChat's logs were read beside what was found in them (the visited worlds, the

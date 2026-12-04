@@ -10,6 +10,10 @@ const ROW_LANGUAGE: usize = 4;
 const ROW_THEME: usize = 5;
 const ROW_COLOUR: usize = 6;
 const ROW_PICTURES: usize = 7;
+/// The FPS booster's page (batch 1202: Enzo took its tile out of All tools; the window has it in its Settings too), where SteamVR is.
+const ROW_BOOSTER: usize = 8;
+/// The size of All tools and the other pages (batch 1202 round 3, Enzo: "Make the all tools menu scalable with a setting in the settings page").
+const ROW_PAGE: usize = 9;
 
 /// Where a row starts, and where its controls do.
 fn settings_row(i: usize) -> f32 {
@@ -20,10 +24,33 @@ fn settings_row(i: usize) -> f32 {
 const ROWS: [usize; 8] = [0, 1, ROW_SOUND, ROW_MICS, ROW_LANGUAGE, ROW_THEME, ROW_COLOUR, ROW_PICTURES];
 const MAC_ROWS: [usize; 5] = [0, ROW_LANGUAGE, ROW_THEME, ROW_COLOUR, ROW_PICTURES];
 
+fn rows_here(facts: &Facts) -> Vec<usize> {
+    let mut rows: Vec<usize> = if facts.mac { MAC_ROWS.to_vec() } else { ROWS.to_vec() };
+    if !facts.mac && orbiters_core::here::HERE.steam_vr {
+        // After Microphones: the headset's things together.
+        rows.insert(4, ROW_BOOSTER);
+    }
+    // Under Layout: where the parts lie, then how large the page is.
+    rows.insert(1, ROW_PAGE);
+    rows
+}
+
+/// How far apart the rows are: more than eight a little closer, still on the page.
+fn pitch(facts: &Facts) -> f32 {
+    let n = rows_here(facts).len();
+    if n > 8 { (566.0 / n as f32).floor() } else { 70.0 }
+}
+
+/// How tall a row's controls are: never under a laser's size (44).
+fn high(facts: &Facts) -> f32 {
+    (pitch(facts) - 6.0).min(SETTINGS_HIGH)
+}
+
 /// Where row `i` starts, if it is there.
 fn row_at(i: usize, facts: &Facts) -> Option<f32> {
-    let rows: &[usize] = if facts.mac { &MAC_ROWS } else { &ROWS };
-    rows.iter().position(|r| *r == i).map(settings_row)
+    let rows = rows_here(facts);
+    let pitch = pitch(facts);
+    rows.iter().position(|r| *r == i).map(|n| 8.0 + n as f32 * pitch)
 }
 const SETTINGS_X: f32 = 276.0;
 const SETTINGS_HIGH: f32 = 58.0;
@@ -49,10 +76,11 @@ pub(super) fn hue_color(t: f32) -> [u8; 3] {
 
 pub(super) fn settings_items(facts: &Facts) -> Vec<Item> {
     let mut out = Vec::new();
+    let high = high(facts);
     let mut two = |i: usize, first: (Pick, &'static str, &'static str, bool), second: (Pick, &'static str, &'static str, bool)| {
         let Some(row) = row_at(i, facts) else { return };
         for (n, (pick, icon, label, on)) in [first, second].into_iter().enumerate() {
-            out.push(Item { action: Action::Set(pick), rect: r(SETTINGS_X + n as f32 * 318.0, row + 4.0, 306.0, SETTINGS_HIGH), look: Look::Choice { icon, label, on } });
+            out.push(Item { action: Action::Set(pick), rect: r(SETTINGS_X + n as f32 * 318.0, row + 4.0, 306.0, high), look: Look::Choice { icon, label, on } });
         }
     };
     let o = &facts.orbit;
@@ -67,18 +95,23 @@ pub(super) fn settings_items(facts: &Facts) -> Vec<Item> {
     }
     let mut stepper = |row: usize, before: Pick, after: Pick, name: Look| {
         let Some(y) = row_at(row, facts).map(|y| y + 4.0) else { return };
-        out.push(Item { action: Action::Set(before), rect: r(SETTINGS_X, y + 1.0, 56.0, 56.0), look: Look::Step(false) });
-        out.push(Item { action: Action::Idle, rect: r(SETTINGS_X + 64.0, y, 1000.0 - SETTINGS_X - 128.0, SETTINGS_HIGH), look: name });
-        out.push(Item { action: Action::Set(after), rect: r(1000.0 - 56.0, y + 1.0, 56.0, 56.0), look: Look::Step(true) });
+        let step = (high - 2.0).min(56.0);
+        out.push(Item { action: Action::Set(before), rect: r(SETTINGS_X, y + 1.0, step, step), look: Look::Step(false) });
+        out.push(Item { action: Action::Idle, rect: r(SETTINGS_X + 64.0, y, 1000.0 - SETTINGS_X - 128.0, high), look: name });
+        out.push(Item { action: Action::Set(after), rect: r(1000.0 - step, y + 1.0, step, step), look: Look::Step(true) });
     };
+    stepper(ROW_PAGE, Pick::PageSize(false), Pick::PageSize(true), Look::PageSizeName);
     stepper(ROW_SOUND, Pick::Sound(false), Pick::Sound(true), Look::SoundName);
     stepper(ROW_LANGUAGE, Pick::Language(false), Pick::Language(true), Look::LanguageName);
     if let Some(row) = row_at(ROW_MICS, facts) {
-        out.push(Item { action: Action::Page(Target::Microphones), rect: r(SETTINGS_X, row + 4.0, 1000.0 - SETTINGS_X, SETTINGS_HIGH), look: Look::MicsOpen });
+        out.push(Item { action: Action::Page(Target::Microphones), rect: r(SETTINGS_X, row + 4.0, 1000.0 - SETTINGS_X, high), look: Look::MicsOpen });
+    }
+    if let Some(row) = row_at(ROW_BOOSTER, facts) {
+        out.push(Item { action: Action::Booster, rect: r(SETTINGS_X, row + 4.0, 1000.0 - SETTINGS_X, high), look: Look::BoosterOpen });
     }
     let colour = row_at(ROW_COLOUR, facts).unwrap_or(settings_row(ROW_COLOUR));
     for i in 0..SWATCHES.len() {
-        out.push(Item { action: Action::Set(Pick::Swatch(i)), rect: r(SETTINGS_X + i as f32 * 60.0, colour + 6.0, 54.0, 54.0), look: Look::Swatch(i) });
+        out.push(Item { action: Action::Set(Pick::Swatch(i)), rect: r(SETTINGS_X + i as f32 * 60.0, colour + 4.0, high.min(54.0), high.min(54.0)), look: Look::Swatch(i) });
     }
     out.push(Item { action: Action::Set(Pick::Hue), rect: hue_bar_at(colour), look: Look::HueBar });
     out
@@ -89,9 +122,11 @@ pub(super) fn draw_settings(p: &Painter, facts: &Facts) {
     let retro = facts.orbit.theme == MenuLook::Retro;
     let mut rows = vec![
         (0, tr("Layout"), tr("Where the tiles lie on the Quick Menu")),
+        (ROW_PAGE, tr("Size of All tools"), tr("This page and the others, larger or smaller")),
         (1, tr("Tiles in VR"), tr("How they follow your hand")),
         (ROW_SOUND, tr("Sound in VR"), tr("The output Windows uses when SteamVR starts")),
         (ROW_MICS, tr("Microphones"), tr("What each hears, and which is used")),
+        (ROW_BOOSTER, tr("FPS booster"), tr("Spend what helps your frames")),
         (ROW_LANGUAGE, tr("Language"), tr("Of Orbiters - N4N0 and your Orbiters account")),
         (ROW_THEME, tr("Theme"), tr("How these menus look")),
         (ROW_COLOUR, tr("Colour"), if retro { tr("The one colour of everything") } else { tr("The accent of every button") }),
@@ -104,7 +139,7 @@ pub(super) fn draw_settings(p: &Painter, facts: &Facts) {
         let font = look::font(20.0, weight::BOLD);
         p.text(pos2(26.0, y + 15.0), Align2::LEFT_CENTER, name, font, look::label());
         let mut job = egui::text::LayoutJob::simple(about.to_string(), look::font(15.0, weight::MEDIUM), look::label(), SETTINGS_X - 40.0);
-        job.wrap.max_rows = 2;
+        job.wrap.max_rows = if rows_here(facts).len() > 8 { 1 } else { 2 };
         p.galley(pos2(26.0, y + 28.0), p.layout_job(job), look::label());
     }
 }

@@ -14,30 +14,65 @@ use orbiters_ui::{paint, widgets};
 
 /// The account itself at the top: picture, name, status; Read again (and Close over the page).
 pub(super) fn me(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer: bool, clock: f64) {
-    let me = state.data.me.clone();
-    if let Some(me) = &me {
+    let data = state.data.clone();
+    let me = &data.me;
+    if let Some(me) = me {
         super::backdrop(ui.painter(), rect, 14.0, state, &me.look, column_fill(), 0.15, 0.85);
     }
     let pic = Rect::from_min_size(pos2(rect.left() + 6.0, rect.center().y - 21.0), vec2(42.0, 42.0));
     let text_x = pic.right() + 12.0;
-    let right_room = if drawer { 76.0 } else { 42.0 };
+    // Room on the right for the drawer's close, Read again and the Notifications bell (batch 1201 C round 3).
+    let right_room = if drawer { 112.0 } else { 78.0 };
     let max_w = rect.right() - text_x - right_room;
     let p = ui.painter().clone();
-    match &me {
+    match me {
         Some(me) => {
+            let ctx = ui.ctx().clone();
+            // The account the status menu changes is the one on show (Home's card may not be drawn: Social).
+            super::mine::sync_account(state);
+            // Owner, 2026-12-03: "if I click on the rest of the element, it opens a modal with my profile, like for all the
+            // other users in the list". The row, but its status and its buttons.
+            let whole = Rect::from_min_max(rect.min, pos2(rect.right() - right_room, rect.bottom()));
+            let row_id = Id::unique("launcher-me-row");
+            let row_resp = ui.interact(whole, row_id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr("Your profile"));
+            let row_hover = anim::toggle(&ctx, row_id.with("hover"), row_resp.hovered(), Spring::SNAPPY);
+            if row_hover > 0.01 {
+                p.rect_filled(whole.shrink(2.0), theme::radius(12.0), theme::white(0.05 * row_hover));
+            }
             let picture = state.picture(&me.look.icon);
             let frame = state.picture(&me.look.icon_frame);
-            person_picture(&p, pic, picture.as_ref(), frame.as_ref(), me, column_fill());
+            // What is on its way to VRChat shows at once.
+            let mut shown = me.clone();
+            shown.status = super::mine::shown_status(state, me);
+            shown.status_text = super::mine::shown_text(state, me);
+            person_picture(&p, pic, picture.as_ref(), frame.as_ref(), &shown, column_fill());
             widgets::text_truncated(&p, pos2(text_x, rect.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(&me.name, 15.0).weight(weight::SEMIBOLD), max_w);
-            let line = if me.status_text.is_empty() { status_name(me.status).to_string() } else { me.status_text.clone() };
-            widgets::text_truncated(&p, pos2(text_x, rect.center().y + 11.0), Align2::LEFT_CENTER, &Txt::new(line, 12.0).color(theme::fg_2()), max_w);
+            // Owner, same day: "Make it so I can change my status directly from there": the status line is its menu.
+            let line = if shown.status_text.is_empty() { status_name(shown.status).to_string() } else { shown.status_text.clone() };
+            let lt = Txt::new(line, 12.0).color(theme::fg_2());
+            let lw = widgets::text_size(ui, &lt).x.min((max_w - 34.0).max(40.0));
+            let pill = Rect::from_min_size(pos2(text_x - 6.0, rect.center().y + 1.0), vec2(lw + 36.0, 20.0));
+            let status_id = Id::unique("launcher-me-status");
+            let status_resp = ui.interact(pill, status_id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr("Change your status"));
+            let lit = anim::toggle(&ctx, status_id.with("hover"), status_resp.hovered() || state.mine.status_open(), Spring::SNAPPY);
+            p.rect_filled(pill, theme::radius(10.0), theme::white(0.04 + 0.08 * lit));
+            p.circle_filled(pos2(pill.left() + 11.0, pill.center().y), 4.0, super::status_color(shown.status));
+            widgets::text_truncated(&p, pos2(pill.left() + 21.0, pill.center().y), Align2::LEFT_CENTER, &lt, lw);
+            widgets::icon(&p, pos2(pill.right() - 9.0, pill.center().y + 0.5), icons::CARET_DOWN, 10.0, theme::mix(theme::fg_4(), theme::fg_2(), lit));
+            widgets::note_control(&ctx, tr("Change your status"), pill, true);
+            if widgets::activated(&status_resp) {
+                state.mine.open_status(pill, clock);
+            } else if widgets::activated(&row_resp) {
+                state.open_profile(&ctx, &me.id, rect);
+                state.act(cx, clock, Action::OpenProfile { id: me.id.clone() });
+            }
         }
         None => {
             p.circle_filled(pic.center(), 21.0, theme::control());
             widgets::icon(&p, pic.center(), icons::USER, 19.0, theme::fg_3());
             widgets::text(&p, pos2(text_x, rect.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(tr("Friends"), 15.0).weight(weight::SEMIBOLD));
-            let line = if state.data.loading { tr("Reading your friends…") } else { "VRChat" };
-            widgets::text(&p, pos2(text_x, rect.center().y + 11.0), Align2::LEFT_CENTER, &Txt::new(line, 12.0).color(theme::fg_3()));
+            let line = if state.data.loading { tr("Reading your friends…").to_string() } else { through_line(ui.ctx(), state).unwrap_or_else(|| "VRChat".into()) };
+            widgets::text_truncated(&p, pos2(text_x, rect.center().y + 11.0), Align2::LEFT_CENTER, &Txt::new(line, 12.0).color(theme::fg_3()), max_w);
         }
     }
     let mut x = rect.right() - 20.0;
@@ -56,7 +91,49 @@ pub(super) fn me(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, drawer
             state.mine.read_again();
             state.mine_listed.clear();
         }
+        x -= 36.0;
     }
+    // Notifications: every friend alert, the assistant's and the friend menu's, to switch off or delete; how many are on.
+    let bell = Rect::from_center_size(pos2(x, rect.center().y), vec2(32.0, 32.0));
+    crate::pages::friend_alerts::bell(ui, cx, bell);
+    crate::pages::friend_alerts::show(ui, cx);
+    super::mine::status_popover(ui, cx, state);
+}
+
+/// The Friends header's line while the list is VRCX's or VRCNext's copy (stream V): "Through VRCX", and how old it is only
+/// when that app stopped writing.
+pub(super) fn through_line(ctx: &egui::Context, state: &State) -> Option<String> {
+    let orbiters_core::launcher::Source::Database { app, read_at, following, .. } = state.data.source else { return None };
+    let app = states::app_name(app);
+    Some(if following {
+        orbiters_i18n::tr!("Through {app}", app = app)
+    } else {
+        orbiters_i18n::tr!("Through {app} · as of {when}", app = app, when = super::super::ago(ctx, read_at.max(0) as u64, state.now().max(0) as u64))
+    })
+}
+
+/// Connected through VRCX or VRCNext: no card, one quiet line of what signing in to VRChat in N4N0 would add, and a small
+/// way to do it. Returns where the next part starts.
+fn connected_line(ui: &mut Ui, cx: &mut Cx, inner: Rect, y: f32, ended: bool) -> f32 {
+    let p = ui.painter().clone();
+    let b = widgets::Button::new(tr_ctx("sign in to VRChat, short", "Sign in")).variant(widgets::Variant::Ghost).size(widgets::Size::Sm).id_salt("launcher-connected-sign-in");
+    let bw = b.desired_width(ui);
+    let text = if ended {
+        tr("Your VRChat session in N4N0 ended: sign in again to send invites, requests and boops from here.")
+    } else {
+        tr("Signing in to VRChat in N4N0 adds invites, requests and boops from here.")
+    };
+    // Whole, on as many lines as the column needs (a narrow column never cuts it).
+    let left = inner.left() + 2.0;
+    let room = inner.width() - 4.0 - 22.0 - bw - 6.0;
+    let galley = p.layout_job(Txt::new(text, 12.0).color(theme::fg_3()).line_height(16.0).job(room));
+    let row = Rect::from_min_size(pos2(left, y), vec2(inner.width() - 4.0, (galley.size().y + 12.0).max(30.0)));
+    widgets::icon(&p, pos2(row.left() + 10.0, row.top() + 6.0 + 8.0), icons::INFO, 13.0, theme::fg_3());
+    p.galley(pos2(row.left() + 22.0, row.center().y - galley.size().y * 0.5), galley, theme::fg_3());
+    if b.show_at(ui, Rect::from_min_size(pos2(row.right() - bw, row.center().y - 14.0), vec2(bw, 28.0))).clicked() {
+        cx.go = Some(super::super::Go::VrchatAccount);
+    }
+    y + row.height() + 6.0
 }
 
 /// What needs the VRChat sign-in, said once at the head of the list, with the way to sign in. Returns where the next
@@ -69,6 +146,8 @@ pub(super) fn sign_in_note(ui: &mut Ui, cx: &mut Cx, state: &mut State, inner: R
         let text = match (vrchat, name) {
             (crate::controller::vrchat_login::Presence::SignedIn, _) => tr("Reading your friends from VRChat…").to_string(),
             _ if cx.snap.account.unreadable => cx.snap.account.connecting().to_string(),
+            // Sync 1130 S: another of the member's devices gives its sign-in.
+            _ if cx.snap.vrchat_login.connecting_from().is_some() => cx.snap.vrchat_login.connecting_from().unwrap_or_default(),
             (_, Some(name)) => orbiters_i18n::tr!("Connecting to VRChat as {name}…", name = name),
             (_, None) => tr("Connecting to VRChat…").to_string(),
         };
@@ -77,16 +156,25 @@ pub(super) fn sign_in_note(ui: &mut Ui, cx: &mut Cx, state: &mut State, inner: R
         widgets::frame(&p, row, 12.0, theme::white(0.04));
         orbiters_ui::feedback::spinner(&p, pos2(row.left() + 18.0, row.center().y), 6.0, 2.0, theme::fg_3());
         widgets::text_truncated(&p, pos2(row.left() + 34.0, row.center().y), Align2::LEFT_CENTER, &Txt::new(&text, 12.5).color(theme::fg_2()), row.width() - 44.0);
-        anim::request_frame(ui.ctx());
         return y + row.height() + 10.0;
+    }
+    // VRChat ended the session (it expired, or was signed out elsewhere): said as that, with whose it was (batch 1129 B).
+    let login = &cx.snap.vrchat_login;
+    let ended = (vrchat == crate::controller::vrchat_login::Presence::SignedOut && login.known.is_some() && login.recovery == crate::controller::vrchat_login::Recovery::None)
+        .then(|| login.error.clone())
+        .flatten();
+    if states::live(&state.data) == states::Live::SignedIn {
+        return y;
+    }
+    // Stream V: VRCX or VRCNext follows VRChat here: the list is live as their files; one quiet line instead of the card.
+    if states::connected(&state.data).is_some() {
+        return connected_line(ui, cx, inner, y, ended.is_some());
     }
     let text = match (states::live(&state.data), &state.data.source) {
         (states::Live::SignedIn, _) => return y,
-        (states::Live::Copy, orbiters_core::launcher::Source::Database { app, read_at }) => {
-            let app = match app {
-                orbiters_core::launcher::DatabaseApp::Vrcx => "VRCX",
-                orbiters_core::launcher::DatabaseApp::VrcNext => "VRCNext",
-            };
+        (_, _) if ended.is_some() => (tr("Your VRChat session ended").to_string(), ended.unwrap_or_default()),
+        (states::Live::Copy, orbiters_core::launcher::Source::Database { app, read_at, .. }) => {
+            let app = states::app_name(*app);
             let when = super::super::ago(ui.ctx(), (*read_at).max(0) as u64, state.now().max(0) as u64);
             (
                 orbiters_i18n::tr!("From {app}'s copy, {when}", app = app, when = when),
@@ -117,20 +205,81 @@ pub(super) fn sign_in_note(ui: &mut Ui, cx: &mut Cx, state: &mut State, inner: R
 
 /// What was received, as its row draws it.
 enum Got {
-    Boop { id: String, from: String, name: String, icon: String, at: i64 },
+    Boop { id: String, from: String, name: String, icon: String, at: i64, emoji: Option<String> },
     Request { id: String, name: String, icon: String, at: i64 },
 }
 
 /// The boop or invite request `id` received.
 fn got(state: &State, id: &str) -> Option<Got> {
     if let Some(b) = state.data.boops.iter().find(|b| b.id == id) {
-        return Some(Got::Boop { id: b.id.clone(), from: b.from_id.clone(), name: b.from_name.clone(), icon: b.from_icon.clone(), at: b.received_at });
+        return Some(Got::Boop { id: b.id.clone(), from: b.from_id.clone(), name: b.from_name.clone(), icon: b.from_icon.clone(), at: b.received_at, emoji: b.emoji.clone() });
     }
     state.data.invites.iter().find(|i| i.id == id && i.kind == InviteKind::Request).map(|i| Got::Request { id: i.id.clone(), name: i.from_name.clone(), icon: i.from_icon.clone(), at: i.received_at })
 }
 
-/// Over two or more received rows, as a section's header says its name and count: what they are, how many.
-fn got_head(ui: &Ui, rect: Rect, count: usize, boops: usize) {
+/// How long ago a boop came, short enough to stand whole under its sender's name (batch 1203): "now", "2 min", "3 h", "yesterday",
+/// "4 d", then its date ("12 Oct") beyond a week.
+pub(super) fn boop_age(at: i64, now: i64) -> String {
+    let seconds = (now - at).max(0);
+    match seconds {
+        0..60 => tr("now").into(),
+        60..3600 => orbiters_i18n::tr!("{minutes} min", minutes = seconds / 60),
+        3600..86_400 => orbiters_i18n::tr!("{hours} h", hours = seconds / 3600),
+        86_400..172_800 => tr("yesterday").into(),
+        172_800..604_800 => orbiters_i18n::tr!("{days} d", days = seconds / 86_400),
+        _ => {
+            let date = time::OffsetDateTime::from_unix_timestamp(at).unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
+            const MONTHS: [&str; 12] = [
+                orbiters_i18n::mark("Jan"), orbiters_i18n::mark("Feb"), orbiters_i18n::mark("Mar"), orbiters_i18n::mark("Apr"), orbiters_i18n::mark("May"), orbiters_i18n::mark("Jun"),
+                orbiters_i18n::mark("Jul"), orbiters_i18n::mark("Aug"), orbiters_i18n::mark("Sep"), orbiters_i18n::mark("Oct"), orbiters_i18n::mark("Nov"), orbiters_i18n::mark("Dec"),
+            ];
+            orbiters_i18n::tr!("{day} {month}", day = date.day(), month = tr(MONTHS[date.month() as usize - 1]))
+        }
+    }
+}
+
+/// Over two or more received rows, as a section's header says its name and count: what they are, how many; and at its right end
+/// (batch 1203, Enzo: "add a small 'dismiss all' button here") "Dismiss all" when they are all boops, "Dismiss boops" when invite
+/// requests are among them (theirs is hidden at VRChat, which Undo could not take back: each keeps its own cross).
+fn got_head(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, count: usize, boops: usize, clock: f64) {
+    if boops > 0 {
+        let label = if boops == count { tr("Dismiss all") } else { tr("Dismiss boops") };
+        let w = widgets::text_size(ui, &Txt::new(label, 11.5).weight(weight::SEMIBOLD)).x + 22.0;
+        let at = Rect::from_min_size(pos2(rect.right() - 6.0 - w, rect.center().y - 12.0), vec2(w, 24.0));
+        let pressed = widgets::Button::new(label).variant(widgets::Variant::Ghost).size(widgets::Size::Sm).width(w).id_salt("launcher-dismiss-all").show_at(ui, at);
+        if widgets::activated(&pressed) {
+            let ids = state.listed_boops();
+            if !ids.is_empty() {
+                state.act(cx, clock, Action::DismissBoops { ids });
+            }
+        }
+    }
+    let reserve = if boops > 0 { widgets::text_size(ui, &Txt::new(if boops == count { tr("Dismiss all") } else { tr("Dismiss boops") }, 11.5).weight(weight::SEMIBOLD)).x + 30.0 } else { 0.0 };
+    got_title(ui, rect, count, boops, reserve);
+}
+
+/// "Dismiss all" just put `count` boops away: said where they were, with Undo for a few seconds (batch 1203: undone rather than asked
+/// first, since it can be).
+fn undone(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, count: usize, clock: f64) {
+    let p = ui.painter().clone();
+    let cy = rect.center().y + 1.0;
+    widgets::icon(&p, pos2(rect.left() + 16.0, cy), icons::CHECK, 13.0, theme::fg_3());
+    let words = orbiters_i18n::tr_n("{count} boop dismissed", "{count} boops dismissed", count as u64);
+    let label = tr("Undo");
+    let w = widgets::text_size(ui, &Txt::new(label, 11.5).weight(weight::SEMIBOLD)).x + 22.0;
+    widgets::text_truncated(&p, pos2(rect.left() + 29.0, cy), Align2::LEFT_CENTER, &Txt::new(words, 12.5).weight(weight::SEMIBOLD).color(theme::fg_2()), rect.width() - 50.0 - w);
+    let at = Rect::from_min_size(pos2(rect.right() - 6.0 - w, rect.center().y - 12.0), vec2(w, 24.0));
+    let pressed = widgets::Button::new(label).variant(widgets::Variant::Secondary).size(widgets::Size::Sm).width(w).id_salt("launcher-undo-dismiss").show_at(ui, at);
+    if widgets::activated(&pressed) {
+        let ids = state.undo_ids();
+        if !ids.is_empty() {
+            state.act(cx, clock, Action::UndoDismiss { ids });
+        }
+    }
+}
+
+/// The heading's words: what they are, how many.
+fn got_title(ui: &Ui, rect: Rect, count: usize, boops: usize, reserve: f32) {
     let title = match boops {
         b if b == count => tr("Boops"),
         0 => tr("Invite requests"),
@@ -139,7 +288,7 @@ fn got_head(ui: &Ui, rect: Rect, count: usize, boops: usize) {
     let p = ui.painter();
     let cy = rect.center().y + 1.0;
     widgets::icon(p, pos2(rect.left() + 16.0, cy), icons::HAND_WAVING, 13.0, theme::accent());
-    let t = widgets::text_truncated(p, pos2(rect.left() + 29.0, cy), Align2::LEFT_CENTER, &Txt::new(title, 12.5).weight(weight::SEMIBOLD), rect.width() - 80.0);
+    let t = widgets::text_truncated(p, pos2(rect.left() + 29.0, cy), Align2::LEFT_CENTER, &Txt::new(title, 12.5).weight(weight::SEMIBOLD), rect.width() - 80.0 - reserve);
     widgets::text(p, pos2(t.right() + 7.0, cy), Align2::LEFT_CENTER, &Txt::new(count.to_string(), 11.5).weight(weight::MEDIUM).color(theme::fg_4()));
 }
 
@@ -160,14 +309,28 @@ fn got_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, g: &Got, clo
         p.circle_filled(c, 9.0, theme::ink_900());
         widgets::icon(&p, c, icons::HAND_WAVING, 11.0, theme::accent());
     }
-    let what = if accent { tr("booped you") } else { tr("asks for an invite") };
+    // A boop says how long ago it came, whole (batch 1203, Enzo: "We don't need to have 'Booped you' here and it hides how old the
+    // boop is": the heading and the hand say it is a boop); a request still says what it asks.
+    let what = tr("asks for an invite");
     let x = pic.right() + 10.0;
     // Boop back as wide as its words in the language.
     let back_w = pill_width(ui, tr("Boop back")).max(92.0);
     let room = rect.right() - x - if accent { back_w + 46.0 } else { 40.0 };
     widgets::text_truncated(&p, pos2(x, rect.center().y - 8.0), Align2::LEFT_CENTER, &Txt::new(&name, 13.0).weight(weight::SEMIBOLD), room);
-    let when = super::super::ago(ui.ctx(), at.max(0) as u64, now.max(0) as u64);
-    widgets::text_truncated(&p, pos2(x, rect.center().y + 9.0), Align2::LEFT_CENTER, &Txt::new(format!("{what} · {when}"), 11.5).color(theme::fg_3()), room);
+    if let Got::Boop { emoji, .. } = g {
+        if let Some(wait) = orbiters_ui::format::relative_time_changes_in(at.max(0) as u64, now.max(0) as u64) {
+            ui.ctx().request_repaint_after(super::super::after_seconds(wait));
+        }
+        let mut left = x;
+        if let Some(e) = emoji {
+            widgets::icon(&p, pos2(left + 6.0, rect.center().y + 9.0), emoji_icon(e), 12.0, theme::accent());
+            left += 17.0;
+        }
+        widgets::text(&p, pos2(left, rect.center().y + 9.0), Align2::LEFT_CENTER, &Txt::new(boop_age(at, now), 11.5).weight(weight::MEDIUM).color(theme::fg_3()));
+    } else {
+        let when = super::super::ago(ui.ctx(), at.max(0) as u64, now.max(0) as u64);
+        widgets::text_truncated(&p, pos2(x, rect.center().y + 9.0), Align2::LEFT_CENTER, &Txt::new(format!("{what} · {when}"), 11.5).color(theme::fg_3()), room);
+    }
     let close = Rect::from_center_size(pos2(rect.right() - 20.0, rect.center().y), vec2(28.0, 28.0));
     if widgets::activated(&widgets::IconButton::new(icons::X, orbiters_i18n::mark("Dismiss")).size(28.0, 13.0).id_salt(("launcher-got-x", &id)).show_at(ui, close)) {
         state.act(cx, clock, Action::Dismiss { id: id.clone() });
@@ -192,9 +355,40 @@ fn got_row(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, g: &Got, clo
 /// seconds left while it cools down; nothing for what is not possible now. Returns whether it was pressed.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn reach_pill(ui: &mut Ui, rect: Rect, salt: (&str, &str), reach: Reach, glyph: &str, label: &str, sent_at: Option<f64>, clock: f64) -> bool {
+    reach_pill_why(ui, rect, salt, reach, glyph, label, sent_at, clock, None)
+}
+
+/// Why a friend cannot be joined or asked from VRCX's / VRCNext's copy (stream V round 2): their instance takes only
+/// people invited (or a group's members), or the place is not known; asking needs the sign-in.
+pub(super) fn copy_reason(friend: &Friend) -> &'static str {
+    use orbiters_core::launcher::InstanceAccess;
+    match &friend.whereabouts {
+        Whereabouts::World(p) if matches!(p.access, InstanceAccess::Invite | InstanceAccess::InvitePlus) => {
+            tr("Their instance takes only invited people: asking them for an invite needs your VRChat sign-in in N4N0.")
+        }
+        Whereabouts::World(p) if matches!(p.access, InstanceAccess::Group | InstanceAccess::GroupPlus) => {
+            tr("Their group instance takes its members (or their friends) as VRChat checks: asking for an invite needs your VRChat sign-in in N4N0.")
+        }
+        Whereabouts::World(p) if p.access == InstanceAccess::Friends => tr("Their instance takes only the owner's friends: asking for an invite needs your VRChat sign-in in N4N0."),
+        Whereabouts::Private => tr("They are in a private instance: asking them for an invite needs your VRChat sign-in in N4N0."),
+        _ => tr("Needs your VRChat sign-in in N4N0 (Settings, VRChat account)."),
+    }
+}
+
+/// [`reach_pill`], with what a greyed pill says on hover when it needs the sign-in.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn reach_pill_why(ui: &mut Ui, rect: Rect, salt: (&str, &str), reach: Reach, glyph: &str, label: &str, sent_at: Option<f64>, clock: f64, why: Option<&str>) -> bool {
     let id = Id::unique(salt);
     match reach {
-        Reach::NotNow | Reach::SignIn => false,
+        Reach::NotNow => false,
+        // A copy (VRCX / VRCNext): there, greyed, and why on hover (stream V: never a dead button).
+        Reach::SignIn => {
+            let p = ui.painter();
+            p.rect_filled(rect, theme::radius(rect.height() * 0.5), theme::white(0.05));
+            pill_content(p, rect, glyph, label, theme::fg_4());
+            ui.interact(rect, id.with("sign-in"), Sense::hover()).on_hover_text(why.unwrap_or(tr("Needs your VRChat sign-in in N4N0 (Settings, VRChat account).")));
+            false
+        }
         Reach::Waiting => {
             let p = ui.painter();
             p.rect_filled(rect, theme::radius(rect.height() * 0.5), theme::white(0.07));
@@ -276,7 +470,11 @@ pub(super) fn boop_button(ui: &mut Ui, center: egui::Pos2, size: f32, salt: (&st
             (theme::white(0.05), theme::fg_4())
         }
         Reach::Waiting => (theme::white(0.05), theme::fg_4()),
-        Reach::NotNow | Reach::SignIn => return false,
+        Reach::SignIn => {
+            ui.interact(rect, id.with("sign-in"), Sense::hover()).on_hover_text(tr("Boops need your VRChat sign-in in N4N0 (Settings, VRChat account)."));
+            (theme::white(0.04), theme::fg_4())
+        }
+        Reach::NotNow => return false,
     };
     let p = ui.painter().clone();
     let since = booped.as_ref().map(|b| clock - b.0).filter(|t| *t < states::BOOP_FOR);
@@ -323,6 +521,10 @@ pub(super) fn emoji_icon(id_or_glyph: &str) -> &'static str {
 
 /// The list's sections and people, only the rows in view drawn.
 pub(super) fn list(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, clock: f64) {
+    state.undo_shown = state.undo_count(clock);
+    if state.undo_shown.is_some() {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+    }
     let jump = state.refresh_rows();
     let mut child = ui.new_child(UiBuilder::new().max_rect(rect).id_salt("launcher-list"));
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
@@ -346,7 +548,8 @@ pub(super) fn list(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, cloc
             match row {
                 Row::Header { group, section, name, count, folded } => header(ui, state, r, &group, section, &name, count, folded),
                 Row::Person { group, friend } => person(ui, cx, state, r, &group, friend, clock),
-                Row::GotHead { count, boops } => got_head(ui, r, count, boops),
+                Row::GotHead { count, boops } => got_head(ui, cx, state, r, count, boops, clock),
+                Row::Undone { count } => undone(ui, cx, state, r, count, clock),
                 // As wide as a person's card, the gap under it.
                 Row::Got { id } => {
                     if let Some(g) = got(state, &id) {
@@ -430,43 +633,52 @@ fn header(ui: &mut Ui, state: &mut State, rect: Rect, group: &str, section: Sect
 /// A person's row: picture and status, name in their rank's colour, where they are or their status line, their
 /// profile's banner behind; on hover, Boop and Request invite at its end. A press opens their profile.
 fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, index: usize, clock: f64) {
-    let Some(friend) = state.data.friends.get(index).cloned() else { return };
+    let data = state.data.clone();
+    let Some(friend) = data.friends.get(index) else { return };
     let ctx = ui.ctx().clone();
     let card = rect.shrink2(vec2(4.0, 2.0));
     let id = Id::unique(("launcher-person", group, &friend.id));
     let resp = ui.interact(card, id, Sense::click());
+    // A right press: the friend row's menu, the same on every list of friends (batch 1201 C).
+    crate::pages::friend_menu::attach(ui, cx.ctl, cx.snap, &resp, friend);
     let inside = ui.rect_contains_pointer(card) && !super::modal::covers(&ctx);
     let hover = anim::toggle(&ctx, id.with("hover"), inside, Spring::SNAPPY);
-    let open = state.modal.as_ref().is_some_and(|m| m.id == friend.id && m.closing.is_none());
+    let open = if state.picking { state.selected.as_deref() == Some(friend.id.as_str()) } else { state.modal.as_ref().is_some_and(|m| m.id == friend.id && m.closing.is_none()) };
     let p = ui.painter().clone();
     let fill = theme::mix(column_fill(), theme::ink_800(), hover.max(if open { 1.0 } else { 0.0 }));
     widgets::frame(&p, card, 14.0, fill);
     super::backdrop(&p, card, 14.0, state, &friend.look, fill, 0.32, 0.9);
     let offline = friend.presence == Presence::Offline;
     let pic = Rect::from_center_size(pos2(card.left() + 26.0, card.center().y), vec2(40.0, 40.0));
-    let picture = state.picture(&friend.look.icon);
+    let picture = state.face(&friend.look.icon, &friend.id);
     let mut faded = p.clone();
     if offline {
         faded.multiply_opacity(0.55);
     }
     let frame = state.picture(&friend.look.icon_frame);
-    person_picture(&faded, pic, picture.as_ref(), frame.as_ref(), &friend, fill);
+    person_picture(&faded, pic, picture.as_ref(), frame.as_ref(), friend, fill);
+    // A friend with alerts: a small bell on their picture (batch 1201 C round 3).
+    if crate::controller::friend_watch::watched(cx.snap, &friend.id) > 0 {
+        crate::pages::friend_alerts::row_mark(&p, pic, fill);
+    }
 
     // The buttons at the end, on hover: their room comes off the text's.
     let now = state.now();
-    let request = states::request(&state.data, &friend, state.requested.get(&friend.id).copied(), clock, now);
+    let request = states::request(&state.data, friend, state.requested.get(&friend.id).copied(), clock, now);
     let booped = state.booped.get(&friend.id).cloned();
-    let boop = states::boop(&state.data, &friend, booped.as_ref().map(|b| b.0), clock, now);
+    let boop = states::boop(&state.data, friend, booped.as_ref().map(|b| b.0), clock, now);
     // An instance that takes the account without asking: Select (into Where) in Request's place (REQUEST23); both words
     // get the wider one's room, so a row never jumps between them.
-    let select = (request == Reach::Ready).then(|| super::previous::friend_selectable(state, &friend)).flatten();
+    // (A copy's row too, stream V round 2: Select needs no session, VRChat's link goes there.)
+    let select = matches!(request, Reach::Ready | Reach::SignIn).then(|| super::previous::friend_selectable(state, friend)).flatten();
     let request_w = match request {
-        Reach::Ready | Reach::Waiting => pill_width(ui, tr_ctx("request invite, short", "Request")).max(pill_width(ui, tr_ctx("choose an instance", "Select"))),
+        Reach::Ready | Reach::Waiting | Reach::SignIn => pill_width(ui, tr_ctx("request invite, short", "Request")).max(pill_width(ui, tr_ctx("choose an instance", "Select"))),
         Reach::Sent => pill_width(ui, tr_ctx("sent", "Sent")),
         Reach::Cooling(_) => 74.0,
         _ => 0.0,
     };
-    let boop_shows = !matches!(boop, Reach::SignIn);
+    // Without any sign-in and no copy, nothing to say on a row; a copy's rows show the boop greyed with its reason.
+    let boop_shows = !matches!(boop, Reach::SignIn) || states::live(&state.data) == states::Live::Copy;
     let busy = booped.as_ref().is_some_and(|b| clock - b.0 < states::SENT_FOR) || state.requested.get(&friend.id).is_some_and(|at| clock - at < states::SENT_FOR);
     let reveal = hover.max(if busy { 1.0 } else { 0.0 });
     let actions_w = if boop_shows { 36.0 } else { 0.0 } + if request_w > 0.0 { request_w + 6.0 } else { 0.0 };
@@ -476,7 +688,7 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
     let name_color = if offline { theme::mix(rank_color(friend.look.rank), theme::fg_3(), 0.45) } else { rank_color(friend.look.rank) };
     widgets::text_truncated(&p, pos2(x, card.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(&friend.name, 13.5).weight(weight::SEMIBOLD).color(name_color), room);
     let seen = friend.last_seen.filter(|_| friend.presence == Presence::Offline).map(|at| super::super::ago(&ctx, at.max(0) as u64, now.max(0) as u64));
-    second_line(&p, &friend, pos2(x, card.center().y + 10.0), room, booped.as_ref().filter(|b| clock - b.0 < states::SENT_FOR).is_some(), seen);
+    second_line(&p, friend, pos2(x, card.center().y + 10.0), room, booped.as_ref().filter(|b| clock - b.0 < states::SENT_FOR).is_some(), seen);
 
     if reveal > 0.01 {
         let mut right = card.right() - 10.0 + 8.0 * (1.0 - reveal);
@@ -498,7 +710,7 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
             // Short on the row, so the name keeps its room; the whole words in its tooltip and the profile.
             let label = tr_ctx("request invite, short", "Request");
             let hint = orbiters_i18n::tr!("Request an invite from {name}", name = friend.name);
-            let pressed = reach_pill(&mut q, r, ("launcher-request", salt.as_str()), request, icons::PAPER_PLANE_TILT, label, state.requested.get(&friend.id).copied(), clock);
+            let pressed = reach_pill_why(&mut q, r, ("launcher-request", salt.as_str()), request, icons::PAPER_PLANE_TILT, label, state.requested.get(&friend.id).copied(), clock, Some(copy_reason(friend)));
             if request == Reach::Ready {
                 q.interact(r, Id::unique(("launcher-request-hint", salt.as_str())), Sense::hover()).on_hover_text(hint);
             }
@@ -511,7 +723,10 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect, group: &str, 
             state.act(cx, clock, Action::Boop { to: friend.id.clone(), emoji: None });
         }
     }
-    if resp.clicked() {
+    if resp.clicked() && state.picking {
+        // Social: the conversation with them.
+        state.picked = Some(friend.id.clone());
+    } else if resp.clicked() {
         state.open_profile(&ctx, &friend.id, card);
         state.act(cx, clock, Action::OpenProfile { id: friend.id.clone() });
     }
@@ -611,14 +826,19 @@ pub(super) fn rail(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect) {
         let r = Rect::from_center_size(c, vec2(40.0, 40.0));
         let rid = Id::unique(("launcher-rail", &friend.id));
         let resp = ui.interact(r, rid, Sense::click());
+        crate::pages::friend_menu::attach(ui, cx.ctl, cx.snap, &resp, &friend);
         let h = anim::toggle(&ctx, rid.with("hover"), resp.hovered(), Spring::SNAPPY);
         let r = Rect::from_center_size(c, vec2(40.0, 40.0) * (1.0 + 0.08 * h));
-        let picture = state.picture(&friend.look.icon);
+        let picture = state.face(&friend.look.icon, &friend.id);
         let frame = state.picture(&friend.look.icon_frame);
         person_picture(&p, r, picture.as_ref(), frame.as_ref(), &friend, column_fill());
         if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(&friend.name).clicked() {
-            state.open_profile(&ctx, &friend.id, r);
-            state.act(cx, clock, Action::OpenProfile { id: friend.id.clone() });
+            if state.picking {
+                state.picked = Some(friend.id.clone());
+            } else {
+                state.open_profile(&ctx, &friend.id, r);
+                state.act(cx, clock, Action::OpenProfile { id: friend.id.clone() });
+            }
         }
     }
     if more > 0 {
@@ -672,6 +892,22 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
+    /// Batch 1203 (Enzo: "We don't need to have 'Booped you' here and it hides how old the boop is"): a boop's age, short, in every
+    /// language: now, minutes, hours, yesterday, days, then its date; never longer than a few characters' room under the name.
+    #[test]
+    fn a_boop_says_its_age_short_in_every_language() {
+        let now = 1_765_000_000;
+        let ages = |lang| orbiters_i18n::in_language(lang, || [0, 120, 3 * 3600, 30 * 3600, 4 * 86_400, 20 * 86_400].map(|s| boop_age(now - s, now)));
+        let en = ages(orbiters_i18n::Language::En);
+        assert_eq!(en[..5], ["now".to_string(), "2 min".into(), "3 h".into(), "yesterday".into(), "4 d".into()]);
+        assert!(en[5].chars().any(|c| c.is_ascii_digit()) && en[5].len() <= 8, "a date: {}", en[5]);
+        for lang in orbiters_i18n::Language::TRANSLATED {
+            for age in ages(lang) {
+                assert!(age.chars().count() <= 12, "{lang:?}: {age}");
+            }
+        }
+    }
+
     /// Nothing is sent from these pictures of the list.
     struct Still;
     impl Backend for Still {
@@ -712,7 +948,6 @@ mod tests {
         fn maps(&self) -> Option<crate::state::MapsMine> {
             None
         }
-        fn calibrated(&self, _calibration: orbiters_contracts::performance::calibration::Calibration) {}
         fn frames(&self, _chunk: crate::state::FrameChunk) {}
         fn headset(&self, _in_use: bool) {}
         fn walk_boost(&self, _strength: f32) {}
@@ -734,7 +969,7 @@ mod tests {
         }
         let painted = |login: crate::controller::vrchat_login::Status| {
             let mut data = orbiters_core::launcher::sample();
-            data.source = orbiters_core::launcher::Source::Database { app: orbiters_core::launcher::DatabaseApp::VrcNext, read_at: 0 };
+            data.source = orbiters_core::launcher::Source::Database { app: orbiters_core::launcher::DatabaseApp::VrcNext, read_at: 0, following: false, account: String::new() };
             let mut state = State { data: Arc::new(data), ..Default::default() };
             let ctx = egui::Context::default();
             orbiters_ui::install(&ctx);

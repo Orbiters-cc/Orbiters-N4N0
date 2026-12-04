@@ -27,6 +27,8 @@ pub struct App {
     gpu: Option<crate::gpu::Handles>,
     page: Page,
     page_since: f64,
+    /// Since when the 3D view of Photos & captures is open while another page shows ([`App::let_go_of_unseen`]).
+    view_unseen_since: Option<std::time::Instant>,
     visit: u64,
     started: Option<f64>,
     show_splash: bool,
@@ -42,7 +44,8 @@ pub struct App {
     events: pages::events::State,
     videos: pages::videos::State,
     settings: pages::settings::State,
-    n4n0: pages::n4n0::State,
+    /// Social (batch 1201 D): its conversation, what is typed; the friends list beside it is Home's.
+    social: pages::social::State,
     /// N4N0's bar in the title strip and the chat it grows into (REQUEST21 3).
     chat: crate::chat_bar::ChatBar,
     logo_glitch: Option<(f64, f32)>,
@@ -53,6 +56,8 @@ pub struct App {
     usage_here: Option<(Page, Option<orbiters_n4n0_core::menu::Page>)>,
     /// The usage statistics' notice was closed here (the service's settings say so a moment later).
     usage_told: bool,
+    /// The diagnostics reports' notice was answered here (the service's settings say so a moment later).
+    diagnostics_told: bool,
     /// Minimised for long while VRChat runs: the countdown to closing to the tray (`crate::window_rest`), on its clock.
     #[cfg(target_os = "macos")]
     cover: crate::mac_cover::Cover,
@@ -63,7 +68,13 @@ pub struct App {
     rest_clock: std::time::Instant,
     #[cfg(windows)]
     rest_card: crate::window_rest::card::Card,
+    /// "Restart N4N0?" while it would interrupt something (`crate::restart_ask`).
+    restart_ask: Option<crate::restart_ask::Ask>,
 }
+
+/// How long a heavy part of a page (the 3D view) stays while the window shows other pages ([`App::let_go_of_unseen`]): a
+/// look at another page and back finds it as it was.
+pub const UNSEEN_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// A Mac window's three buttons, in macOS's own colours, and the room they take at the title bar's left.
 const MAC_CLOSE: egui::Color32 = egui::Color32::from_rgb(0xff, 0x5f, 0x57);
@@ -106,6 +117,7 @@ impl App {
             gpu: None,
             page: Page::Home,
             page_since: 0.0,
+            view_unseen_since: None,
             visit: 0,
             started: None,
             show_splash: true,
@@ -120,13 +132,14 @@ impl App {
             events: Default::default(),
             videos: Default::default(),
             settings: Default::default(),
-            n4n0: Default::default(),
+            social: Default::default(),
             chat: Default::default(),
             logo_glitch: None,
             logo_hovered: false,
             wallpaper: Default::default(),
             usage_here: None,
             usage_told: false,
+            diagnostics_told: false,
             #[cfg(target_os = "macos")]
             cover: Default::default(),
             #[cfg(target_os = "macos")]
@@ -135,6 +148,7 @@ impl App {
             rest_clock: std::time::Instant::now(),
             #[cfg(windows)]
             rest_card: Default::default(),
+            restart_ask: None,
         }
     }
 
@@ -146,8 +160,8 @@ impl App {
         if self.page == Page::Settings && page != Page::Settings {
             self.settings.stop_mic_test();
         }
-        if self.page == Page::N4n0 && page != Page::N4n0 {
-            self.n4n0.leave(&self.ctl);
+        if self.page == Page::Social && page != Page::Social {
+            self.social.leave(&self.ctl);
         }
         if self.page == Page::Home && page != Page::Home {
             self.home.left(&self.ctl);
@@ -160,6 +174,25 @@ impl App {
             self.page = page;
             self.page_since = now;
             self.visit += 1;
+        }
+    }
+
+    /// What a page left behind and nobody sees is let go once the window has shown other pages for [`UNSEEN_FOR`]: the 3D
+    /// view of Photos & captures (batch 1130 O: "memory comes back after leaving a heavy page"). Asks for a turn at that
+    /// time, so that a window nobody touches lets go too. On the clock (`now`), not the interface's time: a minimized
+    /// window runs only this, and the interface's time stands still meanwhile.
+    fn let_go_of_unseen(&mut self, ctx: &egui::Context, now: std::time::Instant) {
+        if self.page == Page::Sessions || !self.sessions.has_view() {
+            self.view_unseen_since = None;
+            return;
+        }
+        let away = now.saturating_duration_since(*self.view_unseen_since.get_or_insert(now));
+        if away >= UNSEEN_FOR {
+            if self.sessions.let_go_of_unseen_view() {
+                self.view_unseen_since = None;
+            }
+        } else {
+            ctx.request_repaint_after(UNSEEN_FOR - away + std::time::Duration::from_millis(50));
         }
     }
 
@@ -211,6 +244,48 @@ impl App {
         }
     }
 
+    /// What a card under one of N4N0's answers asked (batch 1129 I): the page it goes by, as its other ways there do.
+    fn chat_handoff(&mut self, ctx: &egui::Context, handoff: crate::chat_bar::Handoff, now: f64) {
+        use crate::chat_bar::Handoff;
+        match handoff {
+            Handoff::Place { world_id, instance, name, new } => {
+                self.set_page(Page::Home, now);
+                self.home.choose_place(world_id, instance, name, new);
+            }
+            Handoff::Profile => {
+                self.set_page(Page::Home, now);
+                self.home.back_home();
+            }
+            Handoff::Capture { dir, share: false } => {
+                // As a capture turning on a sheet opens here ("session:").
+                self.set_page(Page::Sessions, now);
+                let middle = ctx.content_rect().center();
+                self.sessions.open_session(ctx, dir, Rect::from_center_size(middle, vec2(300.0, 200.0)));
+            }
+            Handoff::Capture { dir, share: true } => {
+                // As "Share to …" beside VRChat's camera opens here ("share-to:").
+                let server = if self.ctl.view().settings.development { orbiters_core::account::Server::Development } else { orbiters_core::account::Server::Production };
+                if let Some(entry) = crate::controller::shares::session_entry(&dir, server) {
+                    self.set_page(Page::Sessions, now);
+                    self.sessions.gallery_mut().open_share_to(ctx, entry);
+                }
+            }
+            Handoff::Picture { path, ask } => {
+                self.set_page(Page::Sessions, now);
+                self.sessions.gallery_mut().ask_picture(&path, ask, now);
+            }
+            Handoff::Project { path, unity } => {
+                self.set_page(Page::Projects, now);
+                self.projects.open_from_n4n0(ctx, path, unity);
+            }
+            Handoff::WorldPage { id } => {
+                self.set_page(Page::Worlds, now);
+                self.worlds.ask_world(&id);
+            }
+            Handoff::Told(text) => self.toasts.push(ctx, toast::Kind::Info, text),
+        }
+    }
+
     /// The capture element of Photos & captures (screenshots stage it).
     pub fn capture_mut(&mut self) -> &mut pages::capture::State {
         &mut self.capture
@@ -227,8 +302,13 @@ impl App {
         &mut self.settings
     }
 
+    /// The N4N0 tab's cards, in Settings › N4N0 companion (the avatar gun's picker).
     pub fn n4n0_mut(&mut self) -> &mut pages::n4n0::State {
-        &mut self.n4n0
+        self.settings.n4n0_mut()
+    }
+
+    pub fn social_mut(&mut self) -> &mut pages::social::State {
+        &mut self.social
     }
 
     pub fn home_mut(&mut self) -> &mut pages::home::State {
@@ -361,8 +441,13 @@ impl App {
 
         let title = Rect::from_min_size(full.min, vec2(full.width(), TITLE_H));
         let body = Rect::from_min_max(pos2(full.left(), full.top() + TITLE_H), full.max);
+        if !content_ready {
+            self.prepare(ui, &snap);
+        }
         // The shortcut to N4N0's bar, Esc, and the keys of the page while the bar or the chat has the keyboard.
         if content_ready {
+            // What Unity projects' first visit shows at once, read now that the first page is drawn (not beside it).
+            self.projects.warm();
             let modal = self.modal_up(&ctx);
             self.chat.before_page(&ctx, &snap, modal);
         }
@@ -380,11 +465,41 @@ impl App {
                     self.open_settings("privacy.usage", now);
                 }
             }
+            // Diagnostics reports: their notice once the usage statistics' one is closed, never both at once; nothing is sent
+            // before it is answered (or the switch moved in Settings).
+            let diagnostics = &snap.settings.diagnostics;
+            let diagnostics_told = self.diagnostics_told || diagnostics.told || !diagnostics.enabled;
+            if told {
+                if let Some(answer) = pages::diagnostics_notice::show(ui, page_rect, diagnostics_told) {
+                    self.diagnostics_told = true;
+                    let enabled = answer == pages::diagnostics_notice::Answer::Understood;
+                    self.ctl.patch_settings(serde_json::json!({ "diagnostics": { "told": true, "enabled": enabled } }));
+                }
+            }
+            // The VRChat account played here, once per account (b1203): after the notices, never over them.
+            if told && diagnostics_told {
+                pages::vrchat_link_card::popup(ui, &self.ctl, &snap.vrchat_link, page_rect);
+            }
         }
         let strip = self.title_bar(ui, &snap, title);
         // N4N0's bar in the strip, on every page, and the chat it grows into over the page (REQUEST21 3).
         if content_ready {
             self.chat.show(ui, &self.ctl, &snap, strip, self.gpu.as_ref());
+            if let Some(handoff) = self.chat.take_handoff() {
+                self.chat_handoff(&ctx, handoff, now);
+            }
+            // A message's report dialog (Social's bubbles, N4N0's chat): over everything while it is up.
+            pages::message_actions::show(&ctx, &self.ctl, &snap);
+        }
+        // "Restart N4N0?", when the restart would interrupt something.
+        if let Some(ask) = self.restart_ask.as_mut() {
+            let (up, now) = ask.show(&ctx);
+            if now {
+                self.ctl.restart(self.restart_page());
+            }
+            if !up {
+                self.restart_ask = None;
+            }
         }
         self.toasts.show(&ctx);
         // "Talk with N4N0?": the wake word heard during a call.
@@ -404,8 +519,8 @@ impl App {
         };
         crate::world_notice::window(&ctx, &self.ctl, snap.explorer.notice.as_ref(), lift);
         // The avatar gun's question or notice (`crate::avatar_gun_ui`), over all of them.
-        let notice_up = snap.explorer.notice.as_ref().is_some_and(|n| n.up(crate::controller::explorer::now_ms()));
-        let lift = lift + if notice_up { crate::world_notice::CARD.y * 1.1 + 12.0 } else { 0.0 };
+        let notice_up = snap.explorer.notice.as_ref().filter(|n| n.up(crate::controller::explorer::now_ms()));
+        let lift = lift + notice_up.map_or(0.0, |n| crate::world_notice::size(n).y * 1.1 + 12.0);
         let gun_card = snap.avatar_gun.card.as_ref().filter(|c| c.up(crate::controller::unix_ms()));
         let picture = gun_card.filter(|c| !c.thumbnail.is_empty()).and_then(|c| {
             let scope = crate::controller::vrchat_data::Scope::of(&snap);
@@ -527,6 +642,9 @@ impl App {
             let p = ui.painter();
             p.rect_filled(br, theme::radius(8.0), bg);
             widgets::icon(p, br.center(), glyph, size, fg);
+            if i == 2 {
+                self.close_menu(ui, &resp);
+            }
             if resp.clicked() && self.windowed {
                 match i {
                     0 => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
@@ -540,6 +658,56 @@ impl App {
             }
         }
         strip
+    }
+
+    /// The close button's right-click menu (batch 1129 A): hide the window, as its click does (the app goes on in the tray, or
+    /// the menu bar), restart the whole app on this page (batch 1203 B), or end every process of the app, as the tray's Quit does. Where closing already quits (Linux, no tray
+    /// yet) the click is all there is.
+    fn close_menu(&mut self, ui: &Ui, close: &egui::Response) {
+        #[derive(Clone, Copy)]
+        enum Act {
+            Hide,
+            Restart,
+            Exit,
+        }
+        if cfg!(target_os = "linux") {
+            return;
+        }
+        let rows = || {
+            vec![
+                (tr("Hide window"), icons::EYE_SLASH, Act::Hide),
+                (tr("Restart N4N0"), icons::ARROW_CLOCKWISE, Act::Restart),
+                (tr("Exit all N4N0 processes"), icons::POWER, Act::Exit),
+            ]
+        };
+        // Not drawn as a danger: quitting loses nothing (the recording under way is saved), as the tray's Quit.
+        let picked = orbiters_ui::popup::context_menu(ui, close, "close", rows, |(label, glyph, _)| orbiters_ui::popup::Item::new(label).icon(glyph));
+        match picked.map(|(_, _, act)| act) {
+            Some(Act::Hide) if self.windowed => ui.ctx().send_viewport_cmd(ViewportCommand::Close),
+            // Batch 1203 B: the whole app closes and starts again on this page; asked first when it would interrupt something.
+            Some(Act::Restart) => self.restart_or_ask(ui.ctx(), close.rect),
+            // The service closes this window first, then ends everything else (`Service::quit`).
+            Some(Act::Exit) => self.ctl.quit(),
+            _ => {}
+        }
+    }
+
+    /// "Restart N4N0": at once when nothing would be cut short, otherwise asked in a dialog that grows from `origin`.
+    pub(crate) fn restart_or_ask(&mut self, ctx: &egui::Context, origin: Rect) {
+        match crate::restart_ask::decide(&self.ctl.view()) {
+            crate::restart_ask::Decision::Now => self.ctl.restart(self.restart_page()),
+            crate::restart_ask::Decision::Ask(work) => {
+                if self.restart_ask.is_none() {
+                    self.restart_ask = Some(crate::restart_ask::Ask::new(work, origin));
+                }
+                bring_to_front(ctx);
+            }
+        }
+    }
+
+    /// The page the app comes back on after a restart (`relaunch.rs`): this one.
+    fn restart_page(&self) -> Option<String> {
+        Some(format!("{:?}", self.page))
     }
 
     /// A Mac's window buttons, where and as every Mac window has them: close, minimize and full screen as red, yellow
@@ -562,6 +730,9 @@ impl App {
             p.circle_stroke(c, 6.0, egui::Stroke::new(0.5, theme::black(0.2)));
             if over {
                 widgets::icon(p, c, glyph, 8.5, theme::black(0.6));
+            }
+            if i == 0 {
+                self.close_menu(ui, &resp);
             }
             if resp.clicked() && self.windowed {
                 match i {
@@ -608,7 +779,7 @@ impl App {
         let nav_top = logo_rect.bottom() + 28.0;
         let items = [
             (Page::Home, tr("Home"), icons::HOUSE),
-            (Page::N4n0, "N4N0", icons::N4N0),
+            (Page::Social, tr("Social"), icons::CHAT_CIRCLE_TEXT),
             (Page::Projects, tr("Unity projects"), icons::CUBE),
             (Page::Sessions, tr("Photos & captures"), icons::IMAGES),
             (Page::Worlds, tr("Visited worlds"), icons::GLOBE),
@@ -714,7 +885,11 @@ impl App {
                 };
                 (tr_n("{count} VRChat", "{count} VRChats", snap.vrchat.runs.len() as u64), text)
             }
-            None => ("VRChat".to_string(), vrchat_text),
+            // Stream V: no sign-in here, VRCX or VRCNext follows VRChat: the row says through which.
+            None => match pages::launcher::states::connected(&snap.launcher).filter(|_| snap.vrchat_login.user.is_none()) {
+                Some(app) => (tr!("VRChat through {app}", app = pages::launcher::states::app_name(app)), vrchat_text),
+                None => ("VRChat".to_string(), vrchat_text),
+            },
         };
         let vrchat_row = Rect::from_min_size(pos2(inner.left(), bottom - 34.0 - 88.0), vec2(inner.width(), 40.0));
         if several.is_some() {
@@ -735,6 +910,34 @@ impl App {
             AccountState::SignedOut | AccountState::Unknown => (tr("Not signed in").into(), widgets::Tone::Off),
         };
         side_status(ui, pos2(inner.left(), bottom - 34.0 - 132.0), "Orbiters", &account_text, account_tone, inner.width());
+        // VRChat's servers as status.vrchat.com says (batch 1201 C), over the rest: a press opens that page. Only where the window is tall enough to leave
+        // it clear of the navigation.
+        let service_row = Rect::from_min_size(pos2(inner.left(), bottom - 34.0 - 176.0), vec2(inner.width(), 40.0));
+        let nav_bottom = nav_top + 8.0 * 48.0;
+        if service_row.top() > nav_bottom + 8.0 {
+            let service = &snap.vrchat_service;
+            let resp = ui.interact(service_row, Id::unique("side-vrchat-service"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            let resp = if service.incidents.is_empty() { resp.on_hover_text(crate::controller::vrchat_service::PAGE) } else { resp.on_hover_text(service.incidents.join("\n")) };
+            if resp.hovered() {
+                ui.painter().rect_filled(service_row.shrink2(vec2(4.0, 0.0)), theme::radius(10.0), theme::white(0.04));
+            }
+            // Round 4: a fold, folded by default, its state kept between starts; unfolded, all the status page gives beside the side.
+            let open = snap.settings.status_details_open;
+            if widgets::pressed(&resp) {
+                self.ctl.patch_settings(serde_json::json!({ "status_details_open": !open }));
+            }
+            let text = match service.incidents.first() {
+                Some(first) if service.health.troubled() => format!("{} · {first}", service.health.says()),
+                _ => service.health.says().to_string(),
+            };
+            side_status(ui, service_row.min, tr("VRChat servers"), &text, crate::appearance::service_tone(service.health), inner.width() - 22.0);
+            widgets::icon(ui.painter(), pos2(service_row.right() - 12.0, service_row.center().y), if open { icons::CARET_LEFT } else { icons::CARET_RIGHT }, 13.0, theme::fg_3());
+            if open {
+                if pages::vrchat_status::details(ui, snap, &self.ctl, service_row) {
+                    self.ctl.patch_settings(serde_json::json!({ "status_details_open": false }));
+                }
+            }
+        }
     }
 
     /// The Update button beside the name (its right edge at `right_center`), as soon as a newer version is found: a
@@ -751,7 +954,7 @@ impl App {
                 let work = tr(snap.busy_with().unwrap_or(mark("the running work")));
                 (tr("Waiting"), tr!("Version {version} installs once {work} ends (Settings, About)", version = version, work = work), None, false)
             }
-            UpdateState::Ready { version, notes } => {
+            UpdateState::Ready { version, notes, .. } => {
                 let first = notes.lines().map(str::trim).find(|l| !l.is_empty()).map(|l| format!("\n{l}")).unwrap_or_default();
                 let tip = match snap.busy_with() {
                     Some(work) => tr!("Version {version} is ready: it installs once {work} ends{first}", version = version, work = tr(work), first = first),
@@ -783,7 +986,6 @@ impl App {
             Some(f) => {
                 orbiters_ui::paint::ring(p, at, 5.0, 2.0, theme::alpha(theme::accent(), 0.3));
                 orbiters_ui::paint::arc(p, at, 5.0, -std::f32::consts::FRAC_PI_2, std::f32::consts::TAU * f.clamp(0.0, 1.0), 2.0, theme::accent());
-                ctx.request_repaint_after(std::time::Duration::from_millis(200));
             }
             None if with_icon => widgets::icon(p, at, icons::DOWNLOAD_SIMPLE, 12.5, if live { theme::on_accent() } else { theme::accent() }),
             None => {}
@@ -811,12 +1013,38 @@ impl App {
         }
     }
 
+    /// Under the splash: what the page about to show asks for at its first frame is asked now, so that it is there (or
+    /// nearly) when the page is. Nothing is drawn: a page's entrances are to be seen.
+    fn prepare(&mut self, ui: &Ui, snap: &Arc<Snapshot>) {
+        let mut cx = pages::Cx {
+            ctl: &self.ctl,
+            snap,
+            toasts: &mut self.toasts,
+            entered: self.page_since,
+            visit: self.visit,
+            windowed: self.windowed,
+            gpu: self.gpu.as_ref(),
+            top: TITLE_H,
+            go: None,
+        };
+        match self.page {
+            Page::Home => pages::home::prepare(ui, &mut cx, &mut self.home),
+            Page::Projects => pages::projects::prepare(ui, &cx, &mut self.projects),
+            Page::Sessions => pages::sessions::prepare(ui, &cx, &mut self.sessions),
+            Page::Worlds => pages::worlds::prepare(ui, &cx, &mut self.worlds),
+            Page::Events => pages::events::prepare(ui, &cx, &mut self.events),
+            Page::Videos => pages::videos::prepare(ui, &cx, &mut self.videos),
+            Page::Social | Page::Settings => {}
+        }
+    }
+
     fn page(&mut self, ui: &mut Ui, snap: &Arc<Snapshot>, rect: Rect) {
         let ctx = ui.ctx().clone();
         self.note_screen();
         // Enter: slide in from the right and fade up with a soft spring.
         let v = anim::spring_from(&ctx, Id::unique(("orbiters-page", self.visit)), [0.0], [1.0], Spring::SOFT)[0];
         let shifted = rect.translate(vec2(24.0 * (1.0 - v), 0.0));
+        pages::set_page_motion(&ctx, pages::PageMotion { shift: vec2(24.0 * (1.0 - v), 0.0), opacity: v.clamp(0.0, 1.0) });
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(shifted).id_salt(("page", self.visit)));
         child.set_clip_rect(rect.intersect(ui.clip_rect()));
         child.multiply_opacity(v.clamp(0.0, 1.0));
@@ -836,7 +1064,16 @@ impl App {
         match self.page {
             Page::Home => pages::home::show(&mut child, &mut cx, &mut self.home),
             Page::Projects => pages::projects::show(&mut child, &mut cx, &mut self.projects),
-            Page::N4n0 => pages::n4n0::show(&mut child, &mut cx, &mut self.n4n0),
+            Page::Social => {
+                pages::social::show(&mut child, &mut cx, &mut self.social, self.home.launcher_mut());
+                // What was typed to N4N0 there goes to N4N0 as typed in the bar; its whole chat, when asked.
+                if let Some(text) = self.social.take_ask() {
+                    self.chat.ask(&self.ctl, snap, &text);
+                }
+                if self.social.take_open_chat() {
+                    self.chat.open();
+                }
+            }
             Page::Sessions => pages::sessions::show(&mut child, &mut cx, &mut self.sessions, &mut self.capture, &mut self.projects),
             Page::Worlds => pages::worlds::show(&mut child, &mut cx, &mut self.worlds),
             Page::Events => pages::events::show(&mut child, &mut cx, &mut self.events),
@@ -992,6 +1229,7 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         #[cfg(not(target_os = "macos"))]
         let _ = frame;
+        self.let_go_of_unseen(ctx, std::time::Instant::now());
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         // A Mac's window that macOS called covered is not drawn (eframe skips it), and macOS does not always say when
         // it shows again (mac_cover.rs).
@@ -1014,6 +1252,13 @@ impl eframe::App for App {
                 // Previous instances' Connect VRChat in the menus around VRChat (REQUEST20 4): where Home's Sign in to VRChat leads.
                 self.open_settings("account.vrchat", anim::time(ctx));
                 bring_to_front(ctx);
+            } else if page == "restart" {
+                // The tray's Restart: here, where what it would interrupt can be asked.
+                let middle = ctx.content_rect().center();
+                self.restart_or_ask(ctx, Rect::from_center_size(middle, vec2(300.0, 200.0)));
+            } else if let Some(name) = page.strip_prefix("window:") {
+                // The page a restart comes back on (relaunch.rs).
+                self.go_named(name, anim::time(ctx));
             } else if let Some(target) = page.strip_prefix("settings:") {
                 // A setting of the window's Settings, by its registry id or its sub-tab's (REQUEST21 2).
                 self.open_settings(target, anim::time(ctx));
@@ -1068,7 +1313,7 @@ impl eframe::App for App {
 
     /// The window closes with Talk held: let go of it, or VRChat would stay muted and N4N0 go on listening.
     fn on_exit(&mut self) {
-        self.n4n0.leave(&self.ctl);
+        self.social.leave(&self.ctl);
         self.chat.leave(&self.ctl);
         crate::usage::flush(&self.ctl);
     }
@@ -1279,7 +1524,7 @@ fn page_named(name: &str) -> Option<Page> {
 }
 
 /// The window's pages, in the sidebar's order.
-const PAGES: [Page; 8] = [Page::Home, Page::N4n0, Page::Projects, Page::Sessions, Page::Worlds, Page::Events, Page::Videos, Page::Settings];
+const PAGES: [Page; 8] = [Page::Home, Page::Social, Page::Projects, Page::Sessions, Page::Worlds, Page::Events, Page::Videos, Page::Settings];
 
 /// Shows the window and gives it focus (a second launch or the tray asked for it).
 fn bring_to_front(ctx: &egui::Context) {
@@ -1383,5 +1628,51 @@ mod tests {
         assert!(groups.reveal, "the section comes into view");
         assert!(groups.open.is_none() && groups.studio.is_none() && groups.flow.is_none(), "no group, no write");
     }
-}
 
+    /// Batch 1130 O: a 3D view left open on Photos & captures closes once the window has shown other pages for a minute
+    /// (what it held comes back), not before (a look at Home and back finds it), not while its page shows, and not when
+    /// closing would lose something (here: a picture of the view being saved). On the offscreen GPU (skipped without one).
+    #[test]
+    fn a_3d_view_left_unseen_for_a_minute_closes_and_gives_its_memory_back() {
+        let Ok(gpu) = orbiters_ui::offscreen::Offscreen::new() else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let handles = crate::gpu::Handles::of_offscreen(&gpu);
+        let ctl: Ctl = Arc::new(pages::capture::tests::Recorder::default());
+        let ctx = egui::Context::default();
+        let start = std::time::Instant::now();
+        let at = |app: &mut App, seconds: u64| {
+            let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.let_go_of_unseen(ctx, start + std::time::Duration::from_secs(seconds)));
+        };
+        let minute = UNSEEN_FOR.as_secs();
+        let none = std::env::temp_dir().join("orbiters-no-such-capture-b1130o");
+        let mut app = App::offline(ctl);
+        app.set_page(Page::Sessions, 1.0);
+        app.sessions.open_view_of(&ctx, &handles, &none);
+        at(&mut app, 0);
+        at(&mut app, 10 * minute);
+        assert!(app.sessions.has_view(), "its page shows: it stays");
+        app.set_page(Page::Home, 2.0);
+        at(&mut app, 10 * minute);
+        at(&mut app, 11 * minute - 1);
+        assert!(app.sessions.has_view(), "a look at another page: it stays");
+        app.set_page(Page::Sessions, 3.0);
+        at(&mut app, 11 * minute);
+        app.set_page(Page::Worlds, 4.0);
+        at(&mut app, 11 * minute + 1);
+        at(&mut app, 12 * minute);
+        assert!(app.sessions.has_view(), "back on its page in between: the minute starts again");
+        at(&mut app, 12 * minute + 1);
+        assert!(!app.sessions.has_view(), "a minute on other pages: closed");
+        // A picture of the view being saved: kept, whatever the time.
+        app.set_page(Page::Sessions, 5.0);
+        app.sessions.open_view_of(&ctx, &handles, &none);
+        app.sessions.viewer_mut().expect("open").hold_for_test();
+        at(&mut app, 13 * minute);
+        app.set_page(Page::Home, 6.0);
+        at(&mut app, 13 * minute);
+        at(&mut app, 30 * minute);
+        assert!(app.sessions.has_view(), "something would be lost: it stays");
+    }
+}

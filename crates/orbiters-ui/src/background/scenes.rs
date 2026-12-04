@@ -1,5 +1,5 @@
 //! The scenes themselves: what each draws, pass by pass, with the parameters the website gives it
-//! (`CreatorBackground.jsx`). React Bits' scenes (Aero Shards, Grainient, Gradient Waves, Pattern Waves, Gradient ASCII)
+//! (`CreatorBackground.jsx`). React Bits' scenes (Aero Shards, Neon Glyphs, Grainient, Gradient Waves, Pattern Waves, Gradient ASCII)
 //! are Copyright (c) 2026 David Haz, MIT + Commons Clause (`assets/licenses/react-bits.txt`): part of this application,
 //! never a library of their own. Window Light is Orbiters' own.
 
@@ -10,14 +10,20 @@ use egui_wgpu::wgpu;
 use std::sync::{Arc, OnceLock};
 use wgpu::util::DeviceExt;
 
+#[path = "aero.rs"]
+mod aero;
+#[path = "aero1.rs"]
+mod aero1;
+
 const FULL: &str = include_str!("full.wgsl");
 const OUT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const HALO: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
-const AERO_SHARDS: &str = include_str!("aero_shards.wgsl");
-const AERO_BLOOM: &str = include_str!("aero_bloom.wgsl");
+const AERO_SHARDS: &str = include_str!("aero1_shards.wgsl");
+const AERO_BLOOM: &str = include_str!("aero1_bloom.wgsl");
 const AERO_BLUR: &str = include_str!("aero_blur.wgsl");
-const AERO_FINISH: &str = include_str!("aero_finish.wgsl");
+const AERO_FINISH: &str = include_str!("aero1_finish.wgsl");
+const NEON_POST: &str = include_str!("neon_post.wgsl");
 
 fn full(parts: &[&str]) -> String {
     std::iter::once(FULL).chain(parts.iter().copied()).collect()
@@ -37,9 +43,14 @@ fn source(name: &str) -> String {
         "ascii-halo" => full(&[common, glyphs, include_str!("ascii_halo.wgsl")]),
         "ascii-composite" => full(&[common, glyphs, include_str!("ascii_composite.wgsl")]),
         "ascii-blur" | "aero-blur" => AERO_BLUR.into(),
-        "aero-shards" => AERO_SHARDS.into(),
-        "aero-bloom" => AERO_BLOOM.into(),
-        "aero-finish" => AERO_FINISH.into(),
+        "aero1-shards" => AERO_SHARDS.into(),
+        "aero1-bloom" => AERO_BLOOM.into(),
+        "aero1-finish" => AERO_FINISH.into(),
+        "neon-scene" => full(&[include_str!("neon_scene.wgsl")]),
+        "neon-down" => [NEON_POST, include_str!("neon_down.wgsl")].concat(),
+        "neon-up" => [NEON_POST, include_str!("neon_up.wgsl")].concat(),
+        "neon-accum" => [NEON_POST, include_str!("neon_accum.wgsl")].concat(),
+        "neon-finish" => [NEON_POST, include_str!("neon_finish.wgsl")].concat(),
         _ => full(&[include_str!("composite.wgsl")]),
     }
 }
@@ -47,9 +58,13 @@ fn source(name: &str) -> String {
 /// Every shader, as it is compiled (tests).
 #[cfg(test)]
 pub(super) fn sources() -> Vec<(&'static str, String)> {
-    ["composite", "grainient", "waves", "leaf", "pattern-field", "pattern-mark", "ascii-field", "ascii-halo", "ascii-composite", "aero-shards", "aero-bloom", "aero-blur", "aero-finish"]
+    [
+        "composite", "grainient", "waves", "leaf", "pattern-field", "pattern-mark", "ascii-field", "ascii-halo", "ascii-composite", "aero1-shards", "aero1-bloom", "aero-blur",
+        "aero1-finish", "neon-scene", "neon-down", "neon-up", "neon-accum", "neon-finish",
+    ]
         .into_iter()
         .map(|n| (n, source(n)))
+        .chain(aero::sources())
         .collect()
 }
 
@@ -85,6 +100,9 @@ pub(super) struct Onto {
 /// A scene's pipelines, and the one that lays it onto the window.
 pub(super) struct Made {
     made: std::collections::HashMap<&'static str, wgpu::RenderPipeline>,
+    /// The GPU refused one of them (a shader its compiler would not take): the scene is never drawn, and the page shows
+    /// without it rather than in a frame the GPU throws away whole (black).
+    refused: bool,
 }
 
 /// The pipelines of each scene, made the first time it shows: on a thread of their own, where they may take tens of
@@ -120,16 +138,43 @@ impl Pipelines {
             }
             slot
         });
-        made.get().is_some().then(|| made.clone())
+        let refused = made.get().is_some_and(|m| m.refused);
+        (made.get().is_some() && !refused).then(|| made.clone())
+    }
+
+    /// Whether the GPU refused `scene`'s pipelines.
+    pub(super) fn refused(&self, scene: Scene) -> bool {
+        self.scenes.get(&scene).is_some_and(|m| m.get().is_some_and(|m| m.refused))
     }
 }
 
 impl Made {
-    fn make(device: &wgpu::Device, scene: Scene, onto: Onto) -> Self {
+    /// [`Made::build`] watched by the GPU's error scopes: whatever it refuses (as an optimizing shader compiler can refuse
+    /// what an unoptimized one took) leaves the scene out.
+    pub(super) fn make(device: &wgpu::Device, scene: Scene, onto: Onto) -> Self {
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let mut made = Self::build(device, scene, onto);
+        let refused = [crate::offscreen::block_on(internal.pop()), crate::offscreen::block_on(validation.pop())].into_iter().flatten().next();
+        if let Some(error) = refused {
+            super::note_refusal(scene, &error);
+            made.refused = true;
+        }
+        made
+    }
+
+    /// Whether the GPU refused one of them.
+    #[cfg(test)]
+    pub(super) fn refused(&self) -> bool {
+        self.refused
+    }
+
+    fn build(device: &wgpu::Device, scene: Scene, onto: Onto) -> Self {
         // What the scene reads is drawn here too, not on the window's thread.
         match scene {
             Scene::WindowLight => drop(leaves()),
             Scene::GradientAscii => drop(levels()),
+            Scene::NeonGlyphs => drop(neon_levels()),
             _ => {}
         }
         let mut made = std::collections::HashMap::new();
@@ -155,13 +200,22 @@ impl Made {
             }
             Scene::AeroShards => {
                 let blend = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
-                add("aero-shards", "vs_main", &[Some(wgpu::ColorTargetState { format: OUT, blend, write_mask: wgpu::ColorWrites::ALL })]);
-                add("aero-bloom", "vs_full", &[plain(HALO)]);
+                add("aero1-shards", "vs_main", &[Some(wgpu::ColorTargetState { format: OUT, blend, write_mask: wgpu::ColorWrites::ALL })]);
+                add("aero1-bloom", "vs_full", &[plain(HALO)]);
                 add("aero-blur", "vs_full", &[plain(HALO)]);
-                add("aero-finish", "vs_full", &[plain(OUT)]);
+                add("aero1-finish", "vs_full", &[plain(OUT)]);
+            }
+            Scene::AeroShards2 => aero::make(device, &mut made),
+            Scene::NeonGlyphs => {
+                add("neon-scene", "vs_full", &[plain(HALO)]);
+                add("neon-down", "vs_full", &[plain(HALO)]);
+                add("aero-blur", "vs_full", &[plain(HALO)]);
+                add("neon-up", "vs_full", &[plain(HALO)]);
+                add("neon-accum", "vs_full", &[plain(HALO)]);
+                add("neon-finish", "vs_full", &[plain(OUT)]);
             }
         }
-        Self { made }
+        Self { made, refused: false }
     }
 
     pub(super) fn get(&self, name: &str) -> &wgpu::RenderPipeline {
@@ -292,7 +346,9 @@ enum Kind {
     One(One),
     Pattern(Pattern),
     Ascii(Box<Ascii>),
-    Aero(Box<Aero>),
+    Aero1(Box<aero1::Aero>),
+    Aero2(Box<aero::Aero>),
+    Neon(Box<Neon>),
 }
 
 struct One {
@@ -328,27 +384,6 @@ struct Ascii {
     composite_group: wgpu::BindGroup,
 }
 
-struct Aero {
-    view: wgpu::Buffer,
-    post: wgpu::Buffer,
-    scene: wgpu::TextureView,
-    bloom: wgpu::TextureView,
-    scratch: wgpu::TextureView,
-    bloom_size: [u32; 2],
-    /// How far along its path the stream is, and when that was.
-    travel: f64,
-    at: f64,
-    shards_group: wgpu::BindGroup,
-    bloom_group: wgpu::BindGroup,
-    blur_x_group: wgpu::BindGroup,
-    blur_y_group: wgpu::BindGroup,
-    finish_group: wgpu::BindGroup,
-}
-
-/// Aero Shards: the website's medium quality (a page is wider than its small canvases' high one), balanced detail, at a
-/// density of 1.5.
-const SHARDS: u32 = 4800;
-
 /// Pixels per point of a scene. The website's rules are the most; under them a budget of pixels: a game may share the GPU. The
 /// scenes that are soft all over are drawn small and scaled up, as the website already does Window Light; those with an
 /// edge to lose (dots, characters, shards) keep the screen's pixels up to a full HD's worth.
@@ -359,6 +394,12 @@ fn density(scene: Scene, css: [f32; 2], ppp: f32) -> f32 {
         Scene::PatternWaves => budget(2.0, 2.1e6),
         Scene::GradientAscii => budget(1.5, 2.1e6).max(0.5),
         Scene::AeroShards => budget(2.0, 2.1e6),
+        // Each shard's pixels trace a glass prism (batch 1129: 11.9 ms a picture on a UHD 770 within 1.05 Mpx): fewer of them,
+        // its edges kept by its own anti-aliasing.
+        Scene::AeroShards2 => budget(1.25, 0.75e6),
+        // Each pixel marches up to 56 cells: the smallest picture that keeps a near glyph's strokes (UHD 770: 20 ms a
+        // picture at 1.2 Mpx, batch 1129).
+        Scene::NeonGlyphs => budget(1.0, 0.5e6),
         Scene::WindowLight => (0.6 * ppp.min(2.0)).min((0.4e6 / area).sqrt()),
         Scene::None | Scene::Grainient | Scene::GradientWaves => budget(1.0, 0.4e6),
     }
@@ -439,36 +480,6 @@ impl Ascii {
     }
 }
 
-impl Aero {
-    fn new(device: &wgpu::Device, queue: &wgpu::Queue, pipelines: &Made, sampler: &wgpu::Sampler, css: [f32; 2], size: [u32; 2]) -> Self {
-        let bloom_size = css.map(|v| ((v * 0.25).round() as u32).max(1));
-        let scene = target(device, size, OUT);
-        let (bloom, scratch) = (target(device, bloom_size, HALO), target(device, bloom_size, HALO));
-        let (params, post) = (uniforms(device, 72), uniforms(device, 24));
-        let (blur_x, blur_y) = blur_steps(device, queue, bloom_size);
-        let blur = pipelines.get("aero-blur");
-        Aero {
-            travel: 0.0,
-            at: 0.0,
-            bloom_size,
-            shards_group: bind(device, pipelines.get("aero-shards"), &[(0, Bound::Uniforms(&params))]),
-            bloom_group: bind(device, pipelines.get("aero-bloom"), &[(0, Bound::Texture(&scene)), (1, Bound::Sampler(sampler)), (2, Bound::Uniforms(&post))]),
-            blur_x_group: bind(device, blur, &[(0, Bound::Texture(&bloom)), (1, Bound::Sampler(sampler)), (2, Bound::Uniforms(&blur_x))]),
-            blur_y_group: bind(device, blur, &[(0, Bound::Texture(&scratch)), (1, Bound::Sampler(sampler)), (2, Bound::Uniforms(&blur_y))]),
-            finish_group: bind(
-                device,
-                pipelines.get("aero-finish"),
-                &[(0, Bound::Texture(&scene)), (1, Bound::Texture(&bloom)), (2, Bound::Sampler(sampler)), (3, Bound::Uniforms(&post))],
-            ),
-            scene: view(&scene),
-            bloom: view(&bloom),
-            scratch: view(&scratch),
-            view: params,
-            post,
-        }
-    }
-}
-
 fn blur_steps(device: &wgpu::Device, queue: &wgpu::Queue, size: [u32; 2]) -> (wgpu::Buffer, wgpu::Buffer) {
     let (x, y) = (uniforms(device, 4), uniforms(device, 4));
     queue.write_buffer(&x, 0, bytemuck::cast_slice(&[1.0 / size[0] as f32, 0.0, 0.0, 0.0]));
@@ -497,7 +508,9 @@ impl Scenic {
             Scene::WindowLight => Kind::One(One::leaf(device, queue, pipelines, sampler)),
             Scene::PatternWaves => Kind::Pattern(Pattern::new(device, pipelines, css, size)),
             Scene::GradientAscii => Kind::Ascii(Box::new(Ascii::new(device, queue, pipelines, sampler, css, size))),
-            Scene::AeroShards => Kind::Aero(Box::new(Aero::new(device, queue, pipelines, sampler, css, size))),
+            Scene::AeroShards => Kind::Aero1(Box::new(aero1::Aero::new(device, queue, pipelines, sampler, css, size))),
+            Scene::AeroShards2 => Kind::Aero2(Box::new(aero::Aero::new(device, pipelines, sampler, css, size))),
+            Scene::NeonGlyphs => Kind::Neon(Box::new(Neon::new(device, queue, pipelines, sampler, size))),
         };
         let output = target(device, size, OUT);
         Some(Self { scene, css, ppp, size, out: view(&output), output, kind, made })
@@ -523,7 +536,9 @@ impl Scenic {
             }
             Kind::Pattern(s) => s.draw(queue, encoder, pipelines, out, self.css, size, backdrop, time),
             Kind::Ascii(s) => s.draw(queue, encoder, pipelines, out, size, backdrop, time),
-            Kind::Aero(s) => s.draw(queue, encoder, pipelines, out, size, backdrop, moved),
+            Kind::Aero1(s) => s.draw(queue, encoder, pipelines, out, size, backdrop, moved),
+            Kind::Aero2(s) => s.draw(queue, encoder, pipelines, out, backdrop, time),
+            Kind::Neon(s) => s.draw(queue, encoder, pipelines, out, self.css, backdrop, time),
         }
     }
 }
@@ -610,55 +625,184 @@ impl Ascii {
     }
 }
 
-impl Aero {
+/// Neon Glyphs: its scene, the six levels of its bloom, the two pictures its trails go between, and where the last draw
+/// left them.
+struct Neon {
+    params: wgpu::Buffer,
+    accum: wgpu::Buffer,
+    finish: wgpu::Buffer,
+    scene: wgpu::TextureView,
+    scene_group: wgpu::BindGroup,
+    /// Per level: its two pictures (the one it ends in first) and the passes into it.
+    levels: Vec<NeonLevel>,
+    /// Up the levels, from the second smallest to the first: each into its second picture.
+    ups: Vec<(wgpu::BindGroup, usize)>,
+    trail: [wgpu::TextureView; 2],
+    /// The accumulation reading picture 0 or 1 (and writing the other), and the finish reading picture 1 or 0.
+    accum_groups: [wgpu::BindGroup; 2],
+    finish_groups: [wgpu::BindGroup; 2],
+    flip: usize,
+    /// When it was last drawn (its time), or none: then the next draw starts afresh.
+    last: Option<f64>,
+    /// The scene's size in pixels (its trails' and its output's).
+    size: [f32; 2],
+}
+
+struct NeonLevel {
+    a: wgpu::TextureView,
+    b: wgpu::TextureView,
+    down: wgpu::BindGroup,
+    blur_x: wgpu::BindGroup,
+    blur_y: wgpu::BindGroup,
+}
+
+/// Neon Glyphs' look: react-bits' default, as reactbits.dev shows it (`NeonGlyphs.jsx`, its demo's `LOOK`).
+mod neon {
+    pub const LEVELS: usize = 6;
+    pub const CELL: f32 = 16.0;
+    pub const DEPTH: f32 = 12.0;
+    pub const TILT: f32 = 25.0;
+    pub const PERSPECTIVE: f32 = 60.0;
+    pub const SWAY: f32 = 0.5;
+    pub const SPEED: f64 = 0.15;
+    pub const DENSITY: f32 = 0.1;
+    pub const TRAILS: f64 = 0.25;
+    pub const GLOW: f32 = 0.75;
+    pub const FLICKER: f32 = 0.5;
+    pub const SCRAMBLE: f64 = 0.5;
+    pub const FADE: f32 = 0.75;
+    pub const ABERRATION: f32 = 0.5;
+    pub const INTRO: f64 = 2.4;
+}
+
+/// The plane's axes for a tilt (pitch), a turn (yaw) and a rotation (roll), in degrees (`planeBasis`).
+fn plane_basis(tilt: f32, turn: f32, rotation: f32) -> [[f32; 3]; 3] {
+    let (a, b, c) = (tilt.to_radians(), turn.to_radians(), rotation.to_radians());
+    let roll = |v: [f32; 3]| [v[0] * c.cos() - v[1] * c.sin(), v[0] * c.sin() + v[1] * c.cos(), v[2]];
+    let pitch = |v: [f32; 3]| [v[0], v[1] * a.cos() + v[2] * a.sin(), -v[1] * a.sin() + v[2] * a.cos()];
+    let yaw = |v: [f32; 3]| [v[0] * b.cos() + v[2] * b.sin(), v[1], -v[0] * b.sin() + v[2] * b.cos()];
+    let apply = |v: [f32; 3]| yaw(pitch(roll(v)));
+    [apply([1.0, 0.0, 0.0]), apply([0.0, 1.0, 0.0]), apply([0.0, 0.0, 1.0])]
+}
+
+/// Neon Glyphs' five colours from a backdrop's glyph and accent colours, as the website makes them (`neonGlyphsLook.js`):
+/// react-bits' own alternate a light cyan, a pink, a cyan, a deeper pink and a blue; these the two, lighter, deeper, bluer.
+fn neon_colors(backdrop: &Backdrop) -> [[f32; 3]; 5] {
+    let [_, b, c] = backdrop.colors.map(rgb);
+    let blue = rgb(Color32::from_rgb(0x4a, 0x86, 0xe8));
+    [mixed(b, [1.0; 3], 0.4), c, b, mixed(c, [0.0; 3], 0.12), mixed(b, blue, 0.5)]
+}
+
+impl Neon {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue, pipelines: &Made, sampler: &wgpu::Sampler, size: [u32; 2]) -> Self {
+        let params = uniforms(device, 4 * 15);
+        let (accum, finish) = (uniforms(device, 4), uniforms(device, 8));
+        let atlas = atlas_of(device, queue, neon_levels());
+        let scene = target(device, size, HALO);
+        let scene_group = bind(device, pipelines.get("neon-scene"), &[(0, Bound::Uniforms(&params)), (1, Bound::Texture(&atlas)), (2, Bound::Sampler(sampler))]);
+        let blur = pipelines.get("aero-blur");
+        let mut textures: Vec<(wgpu::Texture, wgpu::Texture)> = Vec::new();
+        let mut levels = Vec::new();
+        let mut at = size;
+        for i in 0..neon::LEVELS {
+            at = at.map(|v| (v / 2).max(1));
+            let (a, b) = (target(device, at, HALO), target(device, at, HALO));
+            let down = {
+                let from = if i == 0 { &scene } else { &textures[i - 1].0 };
+                bind(device, pipelines.get("neon-down"), &[(0, Bound::Texture(from)), (1, Bound::Sampler(sampler))])
+            };
+            let (bx, by) = blur_steps(device, queue, at);
+            let blur_x = bind(device, blur, &[(0, Bound::Texture(&a)), (1, Bound::Sampler(sampler)), (2, Bound::Uniforms(&bx))]);
+            let blur_y = bind(device, blur, &[(0, Bound::Texture(&b)), (1, Bound::Sampler(sampler)), (2, Bound::Uniforms(&by))]);
+            levels.push(NeonLevel { a: view(&a), b: view(&b), down, blur_x, blur_y });
+            textures.push((a, b));
+        }
+        // Up: level i gets i + 1's result (its first picture for the smallest, its second for the others) over its own.
+        let last = neon::LEVELS - 1;
+        let ups = (0..last)
+            .rev()
+            .map(|i| {
+                let source = if i + 1 == last { &textures[i + 1].0 } else { &textures[i + 1].1 };
+                (bind(device, pipelines.get("neon-up"), &[(0, Bound::Texture(source)), (1, Bound::Texture(&textures[i].0)), (2, Bound::Sampler(sampler))]), i)
+            })
+            .collect();
+        let bloom = &textures[0].1;
+        let trail = [target(device, size, HALO), target(device, size, HALO)];
+        let accum_group = |read: usize| {
+            bind(
+                device,
+                pipelines.get("neon-accum"),
+                &[(0, Bound::Texture(&scene)), (1, Bound::Texture(bloom)), (2, Bound::Texture(&trail[read])), (3, Bound::Sampler(sampler)), (4, Bound::Uniforms(&accum))],
+            )
+        };
+        let finish_group = |read: usize| bind(device, pipelines.get("neon-finish"), &[(0, Bound::Texture(&trail[read])), (1, Bound::Sampler(sampler)), (2, Bound::Uniforms(&finish))]);
+        Neon {
+            accum_groups: [accum_group(0), accum_group(1)],
+            finish_groups: [finish_group(1), finish_group(0)],
+            trail: [view(&trail[0]), view(&trail[1])],
+            scene: view(&scene),
+            scene_group,
+            levels,
+            ups,
+            params,
+            accum,
+            finish,
+            flip: 0,
+            last: None,
+            size: size.map(|v| v as f32),
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
-    fn draw(&mut self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, pipelines: &Made, out: &wgpu::TextureView, [w, h]: [f32; 2], backdrop: &Backdrop, moved: f64) {
-        const SPEED: f64 = 0.2 * 0.34;
-        let aspect = w / h.max(1.0);
-        let length = f64::from((2.44 * aspect).hypot(5.0f32.sqrt()));
-        // The stream goes on from where it is when the window's shape, and so its path, changes.
-        self.travel = (self.travel + (moved - self.at).max(0.0) * SPEED / length) % 1.0;
-        self.at = moved;
-        let [a, b, c] = backdrop.colors.map(rgb);
-        let k = ((luma(a) - 0.58) / 0.24).clamp(0.0, 1.0);
-        let surface = k * k * (3.0 - 2.0 * k);
-        let light = (0.38f32 * 0.38 + 0.58 * 0.58 + 1.0).sqrt();
-        let floats: [[f32; 4]; 18] = [
-            [aspect, 0.0125 * 0.96 * 1.1, 1.0, (moved * SPEED) as f32],
-            [1.0, 1.0, 0.36, 0.0],
-            [1.0, 2.0, 1.0 + (0.2f32 * 0.34).min(1.2) * 0.1, 1.12 + (0.96 - 1.12) * surface],
-            [0.0, 0.0, 0.0, 1.0],
-            [self.travel as f32, 0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0, 0.0],
-            [0.0; 4],
-            [0.0, 0.0, 0.54, 0.0],
-            [0.0; 4],
-            [0.0; 4],
-            [0.0; 4],
-            [0.0; 4],
-            [0.46, 0.0, 0.92, 0.54],
-            [-0.38 / light, 0.58 / light, 1.0 / light, 0.0],
-            [surface, 0.0, 0.0, 0.0],
-            four(b),
-            four(mixed(c, [1.0; 3], 0.78)),
-            four(c),
+    fn draw(&mut self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, pipelines: &Made, out: &wgpu::TextureView, css: [f32; 2], backdrop: &Backdrop, time: Time) {
+        // Scenes the website has no still frame of stand where they show themselves.
+        let moved = if time.still { 8.0 } else { time.moved };
+        let clock = moved as f32;
+        let tilt = neon::TILT + neon::SWAY * 4.0 * (clock * 0.17 + 1.1).sin();
+        let turn = neon::SWAY * 9.0 * (clock * 0.11).sin();
+        let [bu, bv, bn] = plane_basis(tilt, turn, 0.0);
+        let focal = 1.0 / (neon::PERSPECTIVE.to_radians() / 2.0).tan();
+        let intro = if time.still { neon::INTRO } else { moved.min(neon::INTRO) };
+        let columns = made::NEON_COLUMNS as f32;
+        let count = made::NEON_CHARACTERS.chars().count() as f32;
+        let colors = neon_colors(backdrop);
+        let size = self.size;
+        let mut floats: Vec<[f32; 4]> = vec![
+            [size[0], size[1], neon::CELL / css[1].max(1.0), focal],
+            [bu[0], bu[1], bu[2], neon::DEPTH],
+            [bv[0], bv[1], bv[2], (moved * neon::SPEED) as f32],
+            [bn[0], bn[1], bn[2], (moved * neon::SCRAMBLE) as f32],
+            [neon::DENSITY, neon::FLICKER * 0.07, 1.0, 0.0],
+            [columns, (count / columns).ceil(), count, intro as f32],
+            [colors.len() as f32, 1.5 * css[1].max(1.0) / size[1].max(1.0), 0.0, 0.0],
         ];
-        queue.write_buffer(&self.view, 0, bytemuck::cast_slice(&floats));
-        let post: [[f32; 4]; 6] = [
-            [w, h, 1.0 / w, 1.0 / h],
-            [1.0 / self.bloom_size[0] as f32, 1.0 / self.bloom_size[1] as f32, 0.2, 0.12],
-            [0.5, 0.05, 0.0075, surface],
-            four(a),
-            [moved as f32, 0.0, 0.0, 0.0],
-            four(mixed(b, c, 0.4)),
-        ];
-        queue.write_buffer(&self.post, 0, bytemuck::cast_slice(&post));
-        let ground = wgpu::Color { r: a[0] as f64, g: a[1] as f64, b: a[2] as f64, a: 1.0 };
-        pass(encoder, &[&self.scene], ground, pipelines.get("aero-shards"), &self.shards_group, (6, SHARDS));
-        pass(encoder, &[&self.bloom], wgpu::Color::BLACK, pipelines.get("aero-bloom"), &self.bloom_group, ONCE);
-        pass(encoder, &[&self.scratch], wgpu::Color::BLACK, pipelines.get("aero-blur"), &self.blur_x_group, ONCE);
-        pass(encoder, &[&self.bloom], wgpu::Color::BLACK, pipelines.get("aero-blur"), &self.blur_y_group, ONCE);
-        pass(encoder, &[out], ground, pipelines.get("aero-finish"), &self.finish_group, ONCE);
+        floats.extend((0..8).map(|i| four(colors[i % colors.len()])));
+        queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&floats));
+        // The trails: what was drawn before fades out over react-bits' time; a fresh start (or the still frame) has none.
+        let dt = self.last.map(|l| moved - l).filter(|d| *d > 0.0 && !time.still);
+        self.last = Some(moved);
+        let blend = match dt {
+            Some(dt) => 1.0 - (-(dt.max(1.0 / 240.0)) / (neon::TRAILS * 0.15)).exp(),
+            None => 1.0,
+        };
+        queue.write_buffer(&self.accum, 0, bytemuck::cast_slice(&[neon::GLOW * 1.8, blend as f32, 0.0, 0.0]));
+        let [a, ..] = backdrop.colors.map(rgb);
+        queue.write_buffer(&self.finish, 0, bytemuck::cast_slice(&[[size[0], size[1], neon::FADE, neon::ABERRATION], four(a)]));
+
+        let black = wgpu::Color::BLACK;
+        pass(encoder, &[&self.scene], black, pipelines.get("neon-scene"), &self.scene_group, ONCE);
+        for level in &self.levels {
+            pass(encoder, &[&level.a], black, pipelines.get("neon-down"), &level.down, ONCE);
+            pass(encoder, &[&level.b], black, pipelines.get("aero-blur"), &level.blur_x, ONCE);
+            pass(encoder, &[&level.a], black, pipelines.get("aero-blur"), &level.blur_y, ONCE);
+        }
+        for (group, i) in &self.ups {
+            pass(encoder, &[&self.levels[*i].b], black, pipelines.get("neon-up"), group, ONCE);
+        }
+        let read = self.flip;
+        pass(encoder, &[&self.trail[1 - read]], black, pipelines.get("neon-accum"), &self.accum_groups[read], ONCE);
+        pass(encoder, &[out], black, pipelines.get("neon-finish"), &self.finish_groups[read], ONCE);
+        self.flip = 1 - read;
     }
 }
 
@@ -674,8 +818,17 @@ fn levels() -> &'static [(usize, usize, Vec<u8>)] {
     LEVELS.get_or_init(made::glyphs)
 }
 
+/// Neon Glyphs' characters, drawn once per process.
+fn neon_levels() -> &'static [(usize, usize, Vec<u8>)] {
+    static LEVELS: OnceLock<Vec<(usize, usize, Vec<u8>)>> = OnceLock::new();
+    LEVELS.get_or_init(made::neon_glyphs)
+}
+
 fn atlas(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::Texture {
-    let levels = levels();
+    atlas_of(device, queue, levels())
+}
+
+fn atlas_of(device: &wgpu::Device, queue: &wgpu::Queue, levels: &[(usize, usize, Vec<u8>)]) -> wgpu::Texture {
     let t = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("orbiters glyphs"), // i18n: not shown (names a graphics debugger shows)
         size: wgpu::Extent3d { width: levels[0].0 as u32, height: levels[0].1 as u32, depth_or_array_layers: 1 },

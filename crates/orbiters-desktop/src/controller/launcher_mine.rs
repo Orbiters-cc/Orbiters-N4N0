@@ -38,8 +38,33 @@ pub fn my_profile(v: &Value, kept: Option<&MyProfile>) -> MyProfile {
         icon: https(v, "userIcon"),
         avatar_picture: Some(https(v, "currentAvatarThumbnailImageUrl")).filter(|u| !u.is_empty()).unwrap_or_else(|| https(v, "currentAvatarImageUrl")),
         supporter: v.get("hasVrcPlus").and_then(Value::as_bool).unwrap_or(kept.supporter),
+        recent_texts: status_history(v).unwrap_or_else(|| kept.recent_texts.clone()),
         ..kept
     }
+}
+
+#[cfg(test)]
+#[test]
+fn the_recent_status_texts_are_vrchats_each_once() {
+    use serde_json::json;
+    assert_eq!(status_history(&json!({"id": "usr_x"})), None, "said nothing of them");
+    let v = json!({"statusHistory": ["  out for a walk ", "", "out for a walk", "building worlds", "x".repeat(STATUS_TEXT_MAX + 1), 7]});
+    assert_eq!(status_history(&v), Some(vec!["out for a walk".to_string(), "building worlds".to_string()]));
+    let kept = MyProfile { recent_texts: vec!["kept".into()], ..MyProfile::default() };
+    assert_eq!(my_profile(&json!({"bio": "b"}), Some(&kept)).recent_texts, ["kept"], "a read without them keeps the last ones");
+}
+
+/// The account's recent status texts as VRChat answers them (`statusHistory` of its own user, newest first): each once,
+/// none empty or past what a status text holds, eight at most. `None` when the answer says nothing of them.
+pub fn status_history(v: &Value) -> Option<Vec<String>> {
+    let list = v.get("statusHistory")?.as_array()?;
+    let mut out: Vec<String> = Vec::new();
+    for t in list.iter().filter_map(Value::as_str).map(str::trim) {
+        if !t.is_empty() && t.chars().count() <= STATUS_TEXT_MAX && !out.iter().any(|o| o == t) && out.len() < 8 {
+            out.push(t.to_string());
+        }
+    }
+    Some(out)
 }
 
 /// A file of the account's (`getFiles`): its id and its latest version's address.
@@ -141,7 +166,7 @@ impl Controller {
         }
         // One change at a time, a few seconds apart.
         {
-            let mut rt = self.launcher.lock().unwrap();
+            let mut rt = self.launcher.locked();
             if let Some(at) = rt.mine_next.filter(|at| Instant::now() < *at) {
                 let left = at.saturating_duration_since(Instant::now()).as_secs().max(1);
                 drop(rt);
@@ -183,6 +208,10 @@ impl Controller {
             Ok(v) => drop(self.publish_launcher(&by, |l| {
                 if !matches!(&l.source, Source::SignedIn { user_id, .. } if *user_id == account) {
                     return;
+                }
+                // A status change answers with the whole account: its recent texts with it.
+                if let (Some(texts), Some(mine)) = (status_history(&v), l.mine.as_mut()) {
+                    mine.recent_texts = texts;
                 }
                 let avatar = l.mine.as_ref().map(|m| m.avatar_picture.clone()).unwrap_or_default();
                 if let Some(me) = l.me.as_mut() {

@@ -1,5 +1,6 @@
 //! User settings, stored as JSON in the config folder. Unknown fields are kept out, missing ones defaulted.
 
+use crate::locks::*;
 use crate::contracts::manifest::{CaptureMode, StorageQuality};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -11,6 +12,35 @@ pub struct BoosterSettings {
     pub level: orbiters_booster::Level,
     /// Moving to Avatars asks once what that does to how other people look.
     pub avatars_told: bool,
+}
+
+/// What Home's Quick clean cleans (batch 1201 C round 6): the rows ticked (by their ids), and of the 3D captures' recordings only
+/// The notification sounds (batch 1201 C round 8): a master switch, their volume (0 … 1) and a switch for each — a request or
+/// invite sent, a message received, a boop received, any other notification received.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SoundSettings {
+    pub on: bool,
+    pub volume: f32,
+    pub sent: bool,
+    pub message: bool,
+    pub boop: bool,
+    pub other: bool,
+}
+
+impl Default for SoundSettings {
+    fn default() -> Self {
+        Self { on: true, volume: 0.8, sent: true, message: true, boop: true, other: true }
+    }
+}
+
+/// those of captures older than `age_days` (0: any age).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuickCleanChoice {
+    #[serde(default)]
+    pub ticked: Vec<String>,
+    #[serde(default)]
+    pub age_days: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -67,6 +97,9 @@ pub struct Settings {
     /// Orbiters' development environment instead of orbiters.cc: the server a developer runs on this computer, its
     /// account and its update feed (development builds of Orbiters - N4N0).
     pub development: bool,
+    /// The update channel the person chose in Settings › About (`nightly` or `stable`); `None`: the setup's choice, else
+    /// the channel the feed names for installs that chose none (`orbiters_update::channels`).
+    pub update_channel: Option<String>,
     /// SteamVR's tracking smoothed by Orbiters - N4N0's driver (its Tracking page).
     pub tracking: TrackingSettings,
     /// While recording, N4N0's camera rig (contracts' `Docs/rig-frames.md`) turns on for a moment this often, wherever
@@ -97,6 +130,15 @@ pub struct Settings {
     pub photos_layout: GalleryLayout,
     /// Additional picture folders, including archives on removable drives.
     pub picture_folders: Vec<PathBuf>,
+    /// The window's side shows VRChat's status unfolded, with all the status page gives (batch 1201 C round 4): kept between starts.
+    #[serde(default)]
+    pub status_details_open: bool,
+    /// The notification sounds (batch 1201 C round 8).
+    #[serde(default)]
+    pub sounds: SoundSettings,
+    /// What Quick clean ticks (batch 1201 C round 6): none until the person chooses (then its rows ticked by default).
+    #[serde(default)]
+    pub quick_clean_choice: Option<QuickCleanChoice>,
     /// Windows' default sound output and input while SteamVR runs (`docs/vr-audio-devices.md`).
     pub vr_audio: VrAudioSettings,
     /// What this person turned on among the experimental features. A feature here only ever narrows what the server
@@ -106,6 +148,8 @@ pub struct Settings {
     pub translate: TranslateSettings,
     /// The beta's usage statistics (which controls and pages are used): on unless turned off, told once.
     pub usage: UsageSettings,
+    /// Diagnostics reports to Orbiters (the app's warnings, errors and crashes, masked): on unless turned off, told once.
+    pub diagnostics: DiagnosticsSettings,
     /// The beta's menu mismatch buttons (Settings, Beta feedback): off until turned on.
     pub mismatch: MismatchSettings,
     /// How Home's Play buttons start VRChat (the launcher's performance launch options).
@@ -113,6 +157,37 @@ pub struct Settings {
     /// The avatar gun (contracts `Docs/avatar-gun.md`): who may change this player's avatar with one, and the avatar this
     /// player's own gun is loaded with.
     pub avatar_gun: AvatarGunSettings,
+    /// One Orbiters account, several apps that work as one (contracts `Docs/n4n0-devices.md`, Settings, My devices).
+    pub devices: DevicesSettings,
+    /// The Events tab: the sources switched off (batch 1202).
+    pub events: EventsSettings,
+}
+
+/// The Events tab (batch 1202).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EventsSettings {
+    /// The sources switched off in its filter row, by their keys (`orbiters_core::event_sources::Kind::key`).
+    pub sources_off: Vec<String>,
+}
+
+/// This app among the member's devices.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DevicesSettings {
+    /// This app joins the member's devices: what is put away or received on one shows on the others. Off until switched on
+    /// (stream F of 2026-11-30: it stays off by default until its security review).
+    pub sync: bool,
+    /// This device's name as the member chose it (empty: the computer's name).
+    pub name: String,
+    /// "Keep a copy of everything from my other devices here" (stream P; shown only while `experimental.device_pictures`
+    /// is on): off until chosen, a setting of each device.
+    #[serde(default)]
+    pub keep_copies: bool,
+    /// What the person dismissed on another of their devices is hidden AT VRCHAT by this one too (round 6 of stream F: off by
+    /// default; off, it is hidden in Orbiters on every device and nothing is sent to VRChat by a device where nobody acted).
+    #[serde(default)]
+    pub hide_at_vrchat: bool,
 }
 
 /// Who may change this player's avatar with an avatar gun (contracts `Docs/avatar-gun.md`, `avatar_gun.allow`).
@@ -190,6 +265,22 @@ impl UsageSettings {
     }
 }
 
+/// Diagnostics reports (`orbiters_core::diagnostics`, `docs/diagnostics.md`): the app's warnings, errors and crashes, with the log
+/// lines before them and a few milestones, masked, sent to Orbiters' Issues page. On unless turned off (Enzo, 2026-12-02: the
+/// beta reports by default); nothing is sent before the person was told once (`told`: the notice answered, or the switch moved).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiagnosticsSettings {
+    pub enabled: bool,
+    pub told: bool,
+}
+
+impl Default for DiagnosticsSettings {
+    fn default() -> Self {
+        Self { enabled: true, told: false }
+    }
+}
+
 /// Live translation: the text the headset shows (signs, posters, chat bubbles) read a few times a second and its
 /// translation laid over it in the room. Nothing of it runs while it is off.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -244,6 +335,16 @@ pub struct ExperimentalSettings {
     /// The developer VR sandbox's folder (with Python and psutil), for the
     /// bridge's VR sessions: empty, none. Not shown in Settings.
     pub vrchat_bridge_vr_sandbox: String,
+    /// The direct link between this member's own devices (crate `orbiters-link`, its `LINK.md`): off, and not shown in
+    /// Settings, until the device list and its approval (sync stream F) are wired to it. Until then it admits nobody.
+    pub device_link: bool,
+    /// Pictures and 3D pictures of the member's other devices in Photos & captures, over the direct link only (stream P,
+    /// crate `orbiters-pictures`): off, and not shown in Settings. Needs `device_link` on too.
+    pub device_pictures: bool,
+    /// VRChat across the member's own devices (sync 1130 S): a device without a VRChat session gets one from another of them
+    /// (with the person's consent there), and one of them holds VRChat's events for the others. Needs `device_link`; off, and
+    /// not shown in Settings, until it was reviewed.
+    pub vrchat_devices: bool,
 }
 
 /// The sound devices Windows uses by default while SteamVR runs: set for all three of Windows' roles (console,
@@ -371,15 +472,27 @@ pub struct OrbitSettings {
     /// with no picture read: where the panel opens by the left hand, the hand that grabs it, its X pressed (Enzo, 2026-11-13: the looking
     /// "seems to work pretty shit", make it an option, off by default).
     pub camera_pattern: bool,
-    /// VRChat's turning stick turns what shows around the person, in a headset.
+    /// What shows around the person, or small in the room, stays in VRChat's world as the player walks, turns, jumps or is moved
+    /// there (`overlay::world_motion`; before batch 2026-11-30 only the turning stick turned it). The name is the setting's from then.
     pub immersive_turn: bool,
     /// How large the panels are in VR against where they are measured to be, one of [`OrbitSettings::VR_SIZES`]: VRChat
     /// scales its menus with things only the headset shows.
     pub vr_size: f32,
+    /// How large All tools and the other pages (sheets) are, against the rest of these menus (Enzo, 2026-12-03: "Make the all tools
+    /// menu scalable with a setting in the settings page"): in a headset, one of [`OrbitSettings::PAGE_SIZES_VR`] (on top of
+    /// [`OrbitSettings::vr_size`]), and around VRChat's window, one of [`OrbitSettings::PAGE_SIZES_DESKTOP`].
+    pub page_size_vr: f32,
+    pub page_size_desktop: f32,
     pub vr_motion: VrMotion,
     /// How smoothly what is rigid follows the hand on the Quick Menu, and on the wheel: the time constants of their filters, in milliseconds. Enzo, in the headset: VRChat's own are about 35 ms and 20 ms. VRChat's menu moves as if smoothed, which no delay matched (Enzo: "even at 1.5 frames ahead").
     pub vr_smoothing_quick_menu_ms: f32,
     pub vr_smoothing_wheel_ms: f32,
+    /// How long VRChat's menu button is held before it is the wheel's (the Action Menu) rather than the Quick Menu's, in milliseconds
+    /// ([`OrbitSettings::wheel_hold`]). VRChat publishes no figure: the default is the best estimate, and this lets it be tuned in the headset.
+    pub vr_wheel_hold_ms: u32,
+    /// The default of [`OrbitSettings::vr_wheel_hold_ms`] when these were saved: a file from before the measured default ([`OrbitSettings::EARLIER_WHEEL_HOLD_MS`]
+    /// saved, chosen or not) is taken to the new one once (`migrate_fields`).
+    pub vr_wheel_hold_default: u32,
     /// Where they lie around the Quick Menu.
     pub layout: OrbitLayout,
     /// How they look: Orbiters' own, or as N4N0's retro menu.
@@ -411,6 +524,41 @@ impl OrbitSettings {
     }
 
     pub const VR_SIZES: [f32; 3] = [0.8, 1.0, 1.25];
+    /// The page's sizes in a headset: today's (smaller would take Now playing's timeline under the 2 degrees a laser needs) to as large as stays
+    /// in view.
+    pub const PAGE_SIZES_VR: [f32; 3] = [1.0, 1.15, 1.3];
+    /// Around VRChat's window: no larger than today's, as the page stands between VRChat's Quick Menu's side tiles, which stay (an owner
+    /// decision); smaller lets more of the game show.
+    pub const PAGE_SIZES_DESKTOP: [f32; 3] = [0.8, 0.9, 1.0];
+
+    /// The page's size where it shows, kept within its steps' bounds.
+    pub fn page_size(&self, desktop: bool) -> f32 {
+        let (v, steps): (f32, &[f32]) = if desktop { (self.page_size_desktop, &Self::PAGE_SIZES_DESKTOP) } else { (self.page_size_vr, &Self::PAGE_SIZES_VR) };
+        if v.is_finite() { v.clamp(steps[0], steps[steps.len() - 1]) } else { 1.0 }
+    }
+
+    /// The next step of the page's size, larger (`up`) or smaller, where it shows.
+    pub fn page_size_step(&self, desktop: bool, up: bool) -> f32 {
+        let steps: &[f32] = if desktop { &Self::PAGE_SIZES_DESKTOP } else { &Self::PAGE_SIZES_VR };
+        let now = self.page_size(desktop);
+        let at = steps.iter().position(|s| (s - now).abs() < 0.001).unwrap_or_else(|| steps.iter().position(|s| *s >= now).unwrap_or(steps.len() - 1));
+        let to = if up { (at + 1).min(steps.len() - 1) } else { at.saturating_sub(1) };
+        steps[to]
+    }
+
+    /// What [`OrbitSettings::vr_wheel_hold_ms`] may be: shorter than the slowest tap, longer than the quickest hold.
+    pub const VR_WHEEL_HOLD_MS: std::ops::RangeInclusive<u32> = 150..=900;
+    /// Its default: VRChat's own, measured in the SteamVR sandbox on 2026-11-30 (batch 1130 L; Touch controllers, "Hold Quick Menu for
+    /// Action Menu" on): presses held 225 and 230 ms always opened its Quick Menu (eight of eight), 235 ms once in four its wheel, 240 ms
+    /// and longer always its wheel. VRChat publishes no figure. Enzo's taps in his reports were 112 to 213 ms.
+    pub const DEFAULT_WHEEL_HOLD_MS: u32 = 240;
+    /// The default until 0.3.13: a guess, which took 240 to 400 ms holds for the Quick Menu while VRChat opened its wheel.
+    pub const EARLIER_WHEEL_HOLD_MS: u32 = 400;
+
+    /// How long a press of VRChat's menu button must be held to be the wheel's.
+    pub fn wheel_hold(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(u64::from(self.vr_wheel_hold_ms.clamp(*Self::VR_WHEEL_HOLD_MS.start(), *Self::VR_WHEEL_HOLD_MS.end())))
+    }
 
     /// The wheel's panels are wanted.
     pub fn around_wheel(&self) -> bool {
@@ -457,7 +605,7 @@ impl OrbitSettings {
 
 impl Default for OrbitSettings {
     fn default() -> Self {
-        Self { camera_tiles: true, camera_pattern: false, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, display: MenuDisplay::AvatarScreen, wheel: true, quick_menu: true, vr_size: 1.0, vr_motion: VrMotion::Springy, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0 }
+        Self { camera_tiles: true, camera_pattern: false, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, display: MenuDisplay::AvatarScreen, wheel: true, quick_menu: true, vr_size: 1.0, page_size_vr: 1.0, page_size_desktop: 1.0, vr_motion: VrMotion::Springy, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0, vr_wheel_hold_ms: Self::DEFAULT_WHEEL_HOLD_MS, vr_wheel_hold_default: Self::DEFAULT_WHEEL_HOLD_MS }
     }
 }
 
@@ -670,15 +818,23 @@ pub struct WalkBoostSettings {
     /// Through Orbiters - N4N0's SteamVR driver, which moves every device's pose, when it runs: other applications that move
     /// the play space then add up with the walk. Off, or without the driver, the play space itself moves, as it used to.
     pub through_driver: bool,
+    /// Stays on when N4N0 connects to SteamVR again (a SteamVR start, the app's start): off by default, so that it is never
+    /// found on by surprise in a new session (batch 1203: a friend found it "stuck on").
+    pub keep_on: bool,
 }
 
 impl WalkBoostSettings {
     pub const MAX_EXTRA: f32 = 2.0;
+
+    /// Whether it is turned off as N4N0 connects to SteamVR: on, and not kept on.
+    pub fn off_at_start(&self) -> bool {
+        self.enabled && !self.keep_on
+    }
 }
 
 impl Default for WalkBoostSettings {
     fn default() -> Self {
-        Self { enabled: false, strength: 0.5, hand: Hand::Left, follow: Follow::Head, through_driver: true }
+        Self { enabled: false, strength: 0.5, hand: Hand::Left, follow: Follow::Head, through_driver: true, keep_on: false }
     }
 }
 
@@ -963,6 +1119,7 @@ impl Default for Settings {
             view_gpu: ViewGpu::default(),
             startup: StartupSettings::default(),
             development: false,
+            update_channel: None,
             tracking: TrackingSettings::default(),
             rig_views: RigViews::default(),
             coverage_overlay: CoverageOverlay::default(),
@@ -974,13 +1131,19 @@ impl Default for Settings {
             dolly_streams: false,
             photos_layout: GalleryLayout::default(),
             picture_folders: Vec::new(),
+            status_details_open: false,
+            sounds: SoundSettings::default(),
+            quick_clean_choice: None,
             vr_audio: VrAudioSettings::default(),
             experimental: ExperimentalSettings::default(),
             translate: TranslateSettings::default(),
             usage: UsageSettings::default(),
+            diagnostics: DiagnosticsSettings::default(),
             mismatch: MismatchSettings::default(),
             launch: crate::vrchat_launch::LaunchSettings::default(),
             avatar_gun: AvatarGunSettings::default(),
+            devices: DevicesSettings::default(),
+            events: EventsSettings::default(),
         }
     }
 }
@@ -1004,14 +1167,13 @@ impl Settings {
         };
         // A later read that works does NOT end the unreadable state: what this process holds (the service's live
         // settings) is still the defaults, and a save must go onto the person's file ([`Settings::save_to`]).
-        let migrated = migrated(&text);
-        let (settings, dropped) = Self::parse(migrated.as_deref().unwrap_or(&text));
+        let (settings, dropped, migrated) = Self::parse(&text);
         known_until_unreadable(path, &settings);
         if !dropped.is_empty() {
             let aside = crate::keep_aside(path);
             eprintln!("settings: {} left at their default ({}), the file kept as {:?}", dropped.join(", "), path.display(), aside);
         }
-        if migrated.is_some() {
+        if migrated {
             // Written again at once under today's names: the earlier one is read this once only.
             if let Err(e) = settings.save_to(path) {
                 eprintln!("settings: {}: {e:#}", path.display());
@@ -1026,12 +1188,19 @@ impl Settings {
 
     /// The settings in `text` as [`crate::json_lenient`] reads them, a statistics switch that did not read off, never on
     /// by default (the person may have turned it off; PRIV-12); with the fields left out.
-    fn parse(text: &str) -> (Self, Vec<String>) {
-        let (mut settings, dropped) = crate::json_lenient::<Self>(text);
+    pub(crate) fn parse(text: &str) -> (Self, Vec<String>, bool) {
+        let Ok(mut input) = crate::json_document(text) else {
+            return (Self::unread(), vec!["(not JSON)".into()], false);
+        };
+        let migrated = migrate_fields(&mut input);
+        let (mut settings, dropped) = crate::json_lenient_value::<Self>(input);
         if dropped.iter().any(|d| d == "usage" || d == "usage.enabled" || d == "(not JSON)") {
             settings.usage.enabled = false;
         }
-        (settings, dropped)
+        if dropped.iter().any(|d| d == "diagnostics" || d == "diagnostics.enabled" || d == "(not JSON)") {
+            settings.diagnostics.enabled = false;
+        }
+        (settings, dropped, migrated)
     }
 
     /// The language a program of its own (the call, capture and speech workers) speaks: the one these settings hold (what the account gave
@@ -1070,8 +1239,7 @@ impl Settings {
                         eprintln!("settings: {} kept as {} before the first save onto it", path.display(), aside.display());
                         set_kept_aside(path);
                     }
-                    let migrated = migrated(&text);
-                    let (on_disk, _) = Self::parse(migrated.as_deref().unwrap_or(&text));
+                    let (on_disk, _, _) = Self::parse(&text);
                     rebased = self.changes_onto(on_disk, &baseline(path));
                     &rebased
                 }
@@ -1093,6 +1261,7 @@ impl Settings {
     fn unread() -> Self {
         let mut s = Self::default();
         s.usage.enabled = false;
+        s.diagnostics.enabled = false;
         s
     }
 
@@ -1205,8 +1374,6 @@ fn field_mut<'v>(value: &'v mut serde_json::Value, path: &[String]) -> Option<&'
 /// The key N4N0's section was saved under before the companion took its name (0.3.4-dev.8 and earlier).
 const LEGACY_N4N0_KEY: &str = "orb";
 
-/// The settings' text with N4N0's section moved from its earlier key to `n4n0` (today's wins when both are there),
-/// or `None` when the text has no earlier key (or is not a JSON object: [`crate::json_lenient`] deals with that).
 /// The settings files this process could not read when it loaded them ([`Settings::load_from`]): it holds defaults for
 /// them, which must never be saved over the real ones.
 /// For the life of the process (whatever is read afterwards): the settings it started from are not the file's. The
@@ -1214,13 +1381,13 @@ const LEGACY_N4N0_KEY: &str = "orb";
 static LOADED_UNREADABLE: std::sync::Mutex<std::collections::BTreeMap<PathBuf, bool>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 fn loaded_unreadable(path: &Path) {
-    LOADED_UNREADABLE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(path.to_path_buf()).or_insert(false);
+    LOADED_UNREADABLE.locked().entry(path.to_path_buf()).or_insert(false);
 }
 
 /// What this process last knew each settings file to hold: what it read while the file could still be read, then what
 /// it saved. What a save after a failed read puts on the file is what changed since then (night4, verify2: never "since
 /// the start-up defaults", which turned a switch the person turned back off on again).
-static KNOWN: std::sync::Mutex<std::collections::BTreeMap<PathBuf, serde_json::Value>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+static KNOWN: std::sync::Mutex<std::collections::BTreeMap<PathBuf, Settings>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 /// A read that worked: what the file holds, while it never failed to read in this process (a read after a failure is
 /// no knowledge of what this process holds).
@@ -1228,46 +1395,51 @@ fn known_until_unreadable(path: &Path, settings: &Settings) {
     if was_loaded_unreadable(path).is_some() {
         return;
     }
-    if let Ok(value) = serde_json::to_value(settings) {
-        KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(path.to_path_buf(), value);
-    }
+    saved(path, settings);
 }
 
 fn saved(path: &Path, settings: &Settings) {
-    if let Ok(value) = serde_json::to_value(settings) {
-        KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(path.to_path_buf(), value);
-    }
+    KNOWN.locked().insert(path.to_path_buf(), settings.clone());
 }
 
 /// What a save onto the file as it reads puts what changed from: what this process last knew it to hold, else the
 /// defaults it started from.
 fn baseline(path: &Path) -> serde_json::Value {
-    KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(path).cloned().unwrap_or_else(|| serde_json::to_value(Settings::unread()).unwrap_or_default())
+    let known = KNOWN.locked().get(path).cloned();
+    serde_json::to_value(known.unwrap_or_else(Settings::unread)).unwrap_or_default()
 }
 
 fn set_kept_aside(path: &Path) {
-    LOADED_UNREADABLE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(path.to_path_buf(), true);
+    LOADED_UNREADABLE.locked().insert(path.to_path_buf(), true);
 }
 
 /// Whether this process loaded `path` unreadable, and if so whether the file was kept beside since.
 fn was_loaded_unreadable(path: &Path) -> Option<bool> {
-    LOADED_UNREADABLE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(path).copied()
+    LOADED_UNREADABLE.locked().get(path).copied()
 }
 
-fn migrated(text: &str) -> Option<String> {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let mut value: serde_json::Value = serde_json::from_str(text).ok()?;
-    let fields = value.as_object_mut()?;
+fn migrate_fields(value: &mut serde_json::Value) -> bool {
+    let Some(fields) = value.as_object_mut() else { return false };
     let legacy = fields.remove(LEGACY_N4N0_KEY);
     let moved = legacy.is_some();
     if let Some(legacy) = legacy {
         fields.entry("n4n0").or_insert(legacy);
     }
     let rendered = cfg!(target_os = "macos") && saved_on_a_mac(fields) && fields.get_mut("launch").is_some_and(earlier_render_default);
-    if !moved && !rendered {
-        return None;
+    let held = fields.get_mut("orbit").is_some_and(earlier_wheel_hold);
+    moved || rendered || held
+}
+
+/// VR's hold for VRChat's wheel saved while its default was a guess (0.40 s, batch 1129 C): every file said it, chosen or not, and it is
+/// taken for that default once and becomes VRChat's measured one (any other value was chosen and stays; 0.40 s chosen from now on stays).
+fn earlier_wheel_hold(orbit: &mut serde_json::Value) -> bool {
+    let Some(orbit) = orbit.as_object_mut() else { return false };
+    let earlier = !orbit.contains_key("vr_wheel_hold_default") && orbit.get("vr_wheel_hold_ms").and_then(serde_json::Value::as_u64) == Some(u64::from(OrbitSettings::EARLIER_WHEEL_HOLD_MS));
+    if earlier {
+        orbit.insert("vr_wheel_hold_ms".into(), OrbitSettings::DEFAULT_WHEEL_HOLD_MS.into());
+        orbit.insert("vr_wheel_hold_default".into(), OrbitSettings::DEFAULT_WHEEL_HOLD_MS.into());
     }
-    serde_json::to_string(&value).ok()
+    earlier
 }
 
 /// Whether settings were last written on a Mac, as far as they can tell: by where recordings go, a folder of the computer that
@@ -1288,9 +1460,92 @@ fn earlier_render_default(launch: &mut serde_json::Value) -> bool {
     earlier
 }
 
+/// Settings whose saved value a migration changes on purpose ([`migrate_fields`]), left out of the comparison of
+/// `the_settings_of_every_earlier_version_are_read_whole`.
+#[cfg(test)]
+const MIGRATED: &[&str] = &[
+    // Batch 1130 L: the earlier default hold (400 ms, a guess) becomes VRChat's measured 240 ms once.
+    "orbit.vr_wheel_hold_ms",
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The owner, 2026-12-03: every installed version reaches the new builds with its settings. `tests/old-settings/<version>.json`
+    /// is the file each family writes, made by that version's own code (its tag's `Settings`, serialized as its save does):
+    /// all of it is read, nothing left at its default, and every value it wrote is still there once saved again, but for what
+    /// a migration changes on purpose.
+    #[test]
+    fn the_settings_of_every_earlier_version_are_read_whole() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("old-settings");
+        let mut read = Vec::new();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let version = path.file_stem().unwrap().to_string_lossy().into_owned();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let (settings, dropped, _) = Settings::parse(&text);
+            assert!(dropped.is_empty(), "{version}: {dropped:?} left at their default");
+            let wrote: serde_json::Value = serde_json::from_str(&text).unwrap();
+            // As the app writes it (an f32 is written as its own shortest text, as it was then).
+            let now: serde_json::Value = serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+            // Every value it wrote, at any depth, is the same now; a setting the app no longer has is not compared.
+            fn kept(wrote: &serde_json::Value, now: &serde_json::Value, at: &str, changed: &mut Vec<String>) {
+                match (wrote, now) {
+                    (serde_json::Value::Object(wrote), serde_json::Value::Object(now)) => {
+                        for (name, value) in wrote {
+                            let at = if at.is_empty() { name.clone() } else { format!("{at}.{name}") };
+                            if let Some(v) = now.get(name).filter(|_| !MIGRATED.contains(&at.as_str())) {
+                                kept(value, v, &at, changed);
+                            }
+                        }
+                    }
+                    (wrote, now) if wrote != now => changed.push(format!("{at}: {wrote} -> {now}")),
+                    _ => {}
+                }
+            }
+            let mut changed = Vec::new();
+            kept(&wrote, &now, "", &mut changed);
+            assert!(changed.is_empty(), "{version}: {changed:#?}");
+            read.push(version);
+        }
+        read.sort();
+        assert_eq!(read.len(), 10, "{read:?}");
+    }
+
+    /// Batch 1130 L: the VR hold for VRChat's wheel saved at its earlier default (0.40 s, a guess) becomes VRChat's measured 0.24 s once; a hold
+    /// chosen otherwise, or 0.40 s chosen after that, stays.
+    #[test]
+    fn the_earlier_default_hold_for_the_wheel_becomes_vrchats_measured_one() {
+        let dir = std::env::temp_dir().join(format!("orbiters-settings-hold-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        for (saved, wanted) in [(r#"{"orbit": {"vr_wheel_hold_ms": 400}}"#, 240), (r#"{"orbit": {"vr_wheel_hold_ms": 520}}"#, 520), (r#"{"orbit": {"vr_wheel_hold_ms": 400, "vr_wheel_hold_default": 240}}"#, 400), ("{}", 240)] {
+            std::fs::write(&path, saved).unwrap();
+            let loaded = Settings::load_from(&path);
+            assert_eq!(loaded.orbit.vr_wheel_hold_ms, wanted, "{saved}");
+            assert_eq!(loaded.orbit.vr_wheel_hold_default, OrbitSettings::DEFAULT_WHEEL_HOLD_MS, "{saved}");
+        }
+        assert_eq!(OrbitSettings::default().wheel_hold(), std::time::Duration::from_millis(240));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// COR-28: a load parses its file once, whatever it holds: today's settings, an earlier key, a field that does not fit.
+    #[test]
+    fn a_load_parses_its_file_once() {
+        let dir = std::env::temp_dir().join(format!("orbiters-settings-parses-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let today = serde_json::to_string_pretty(&Settings { storage_limit_gb: 7.0, ..Default::default() }).unwrap();
+        let earlier = format!("{{\"storage_limit_gb\": 7, \"{LEGACY_N4N0_KEY}\": {{\"wake_word\": true}}}}");
+        for text in [today, earlier, r#"{"storage_limit_gb": 7, "capture_mode": 12}"#.into()] {
+            std::fs::write(&path, &text).unwrap();
+            let before = crate::DOCUMENT_PARSES.get();
+            assert_eq!(Settings::load_from(&path).storage_limit_gb, 7.0);
+            assert_eq!(crate::DOCUMENT_PARSES.get() - before, 1, "{text}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     /// Anyone's gun changes the avatar unless the person chose otherwise, the gun has no avatar until one is chosen, and no
     /// change happened yet; what was chosen is read back as saved.
@@ -1358,11 +1613,18 @@ mod tests {
         let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert!(saved.get(LEGACY_N4N0_KEY).is_none() && saved["n4n0"]["wake_word"] == true, "{saved}");
         assert_eq!(Settings::load_from(&path), s, "and read the same way afterwards");
-        assert!(migrated(&std::fs::read_to_string(&path).unwrap()).is_none(), "nothing left to move");
+        assert!(!Settings::parse(&std::fs::read_to_string(&path).unwrap()).2, "nothing left to move");
         // Both keys (an earlier version wrote the file after a newer one): today's wins.
         let both = format!("{{\"{LEGACY_N4N0_KEY}\": {{\"wake_word\": true}}, \"n4n0\": {{\"wake_word\": false}}}}");
         std::fs::write(&path, both).unwrap();
         assert!(!Settings::load_from(&path).n4n0.wake_word);
+
+        // The JSON spelling of the key is independent of its decoded name.
+        let escaped = format!(r#"\u{:04x}{}"#, LEGACY_N4N0_KEY.as_bytes()[0], &LEGACY_N4N0_KEY[1..]);
+        std::fs::write(&path, earlier.replace(LEGACY_N4N0_KEY, &escaped)).unwrap();
+        crate::DOCUMENT_PARSES.set(0);
+        assert!(Settings::load_from(&path).n4n0.wake_word);
+        assert_eq!(crate::DOCUMENT_PARSES.replace(0), 1, "migration and settings use the same parsed document");
         std::fs::remove_dir_all(dir).ok();
     }
 
@@ -1421,7 +1683,11 @@ mod tests {
         std::fs::write(&path, serde_json::to_string_pretty(&real).unwrap()).unwrap();
         let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
         let loaded = Settings::load_from(&path);
-        assert_eq!(loaded, Settings { usage: UsageSettings { enabled: false, ..Default::default() }, ..Default::default() }, "unreadable: the defaults for now, statistics off");
+        assert_eq!(
+            loaded,
+            Settings { usage: UsageSettings { enabled: false, ..Default::default() }, diagnostics: DiagnosticsSettings { enabled: false, ..Default::default() }, ..Default::default() },
+            "unreadable: the defaults for now, statistics and diagnostics reports off"
+        );
         let changed = Settings { dolly_streams: true, n4n0: N4n0Settings { wake_word: !N4n0Settings::default().wake_word, ..loaded.n4n0.clone() }, ..loaded };
         assert!(changed.save_to(&path).is_err(), "not written while it cannot be read");
         drop(lock);
@@ -1563,6 +1829,28 @@ mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
+    /// Home's Options are saved by the window as a patch of what it changed: a profile's Options added, changed and taken
+    /// back to the defaults each arrive whole (batch 1129 E1).
+    #[test]
+    fn launch_options_per_profile_go_through_a_patch() {
+        use crate::vrchat_launch::LaunchOptions;
+        let base = Settings::default();
+        let mut window = base.clone();
+        window.launch.choose(2, LaunchOptions { watch_worlds: true, ..Default::default() });
+        let (now, left_out) = base.patched(&base.diff(&window));
+        assert!(left_out.is_empty(), "{left_out:?}");
+        assert!(now.launch.chosen(2).watch_worlds);
+        let mut more = now.clone();
+        more.launch.choose(0, LaunchOptions { fps: Some(120), ..Default::default() });
+        more.launch.choose(2, LaunchOptions { debug_gui: true, ..Default::default() });
+        let (now, _) = now.patched(&now.diff(&more));
+        assert_eq!((now.launch.chosen(0).fps, now.launch.chosen(2).debug_gui, now.launch.chosen(2).watch_worlds), (Some(120), true, false));
+        let mut back = now.clone();
+        back.launch.choose(2, LaunchOptions::default());
+        let (now, _) = now.patched(&now.diff(&back));
+        assert!(!now.launch.chosen(2).changed() && now.launch.chosen(0).fps == Some(120));
+    }
+
     #[test]
     fn a_patch_changes_its_fields_only() {
         let mut now = Settings::default();
@@ -1648,5 +1936,31 @@ mod tests {
         let kept = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).any(|e| e.file_name().to_string_lossy().starts_with("settings.json.bad-"));
         assert!(kept, "the file that needed repair is kept beside");
         std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod page_size_tests {
+    use super::OrbitSettings;
+
+    /// The page's size: its steps in each place, kept within its bounds whatever a file says, a step at each end going nowhere.
+    #[test]
+    fn the_page_size_keeps_to_its_steps() {
+        let mut o = OrbitSettings::default();
+        assert_eq!((o.page_size(true), o.page_size(false)), (1.0, 1.0));
+        o.page_size_vr = 9.0;
+        o.page_size_desktop = 0.1;
+        assert_eq!(o.page_size(false), *OrbitSettings::PAGE_SIZES_VR.last().unwrap());
+        assert_eq!(o.page_size(true), OrbitSettings::PAGE_SIZES_DESKTOP[0]);
+        assert_eq!(o.page_size_step(false, true), *OrbitSettings::PAGE_SIZES_VR.last().unwrap(), "the largest stays the largest");
+        assert_eq!(o.page_size_step(true, false), OrbitSettings::PAGE_SIZES_DESKTOP[0]);
+        o.page_size_vr = 1.0;
+        assert_eq!(o.page_size_step(false, true), 1.15);
+        assert_eq!(o.page_size_step(false, false), 1.0, "today's is the smallest");
+        o.page_size_vr = f32::NAN;
+        assert_eq!(o.page_size(false), 1.0);
+        // An older file without them: today's size.
+        let old: OrbitSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!((old.page_size_vr, old.page_size_desktop), (1.0, 1.0));
     }
 }

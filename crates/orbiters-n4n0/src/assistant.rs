@@ -158,6 +158,50 @@ pub(crate) struct AssistantRuntime {
     share_next: Option<ShareNext>,
     /// The last failed message, which Retry sends again once.
     pub(crate) retry: Option<Retrying>,
+    /// What the app's tools gave the model with an id in this conversation's turns so far, newest last ([`crate::cited`]):
+    /// an answer may name one of them again. Gone with the conversation and with the account.
+    pub(crate) cited: Vec<crate::cited::Cited>,
+    /// The opaque references the model has for things of this computer (their [`crate::cited::LOCAL`]): gone with the
+    /// conversation and with the account.
+    pub(crate) local_refs: LocalRefs,
+    /// This conversation named something of the owner's alone (A01): its answers stay off the avatar's panel and screen
+    /// until it is started over ([`crate::runtime::Audience`]). Gone with the conversation and with the account.
+    pub(crate) private_said: bool,
+}
+
+/// Opaque references for things of this computer (a picture's file, a project's folder, a capture's session), one
+/// conversation long: the model gets `local-<n>`, the same for the same thing, and nothing of the path; this computer
+/// keeps the path beside it in the item ([`crate::cited::LOCAL`]).
+#[derive(Default)]
+pub(crate) struct LocalRefs {
+    given: HashMap<String, String>,
+}
+
+impl LocalRefs {
+    /// The reference of `local` in this conversation.
+    pub(crate) fn of(&mut self, local: &str) -> String {
+        let next = self.given.len() + 1;
+        self.given.entry(local.to_string()).or_insert_with(|| format!("local-{next}")).clone()
+    }
+
+    /// Every item of `value` with a [`crate::cited::LOCAL`] gets its reference as its `ref` (whatever it had there).
+    pub(crate) fn give(&mut self, value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                if let Some(local) = map.get(crate::cited::LOCAL).and_then(Value::as_str).map(str::to_string) {
+                    map.insert("ref".into(), Value::String(self.of(&local)));
+                }
+                map.values_mut().for_each(|v| self.give(v));
+            }
+            Value::Array(items) => items.iter_mut().for_each(|v| self.give(v)),
+            _ => {}
+        }
+    }
+}
+
+/// What an item names on this computer when it has one ([`crate::cited::LOCAL`]), else its `ref`.
+pub(crate) fn local_or_ref(item: &Value) -> Option<&str> {
+    item.get(crate::cited::LOCAL).and_then(Value::as_str).or_else(|| item.get("ref").and_then(Value::as_str))
 }
 
 impl AssistantRuntime {
@@ -189,9 +233,10 @@ fn list_of(intent: &Intent) -> Option<&'static str> {
     Some(match intent {
         Intent::YoutubeSearch { .. } | Intent::YoutubeWatch { .. } | Intent::YoutubeCopy { .. } | Intent::YoutubeDrop { .. } => "youtube",
         Intent::VideoHistory | Intent::HistoryCopy { .. } | Intent::HistoryDrop { .. } => "video_history",
-        Intent::WorldSearch { .. } | Intent::WorldPage { index: Some(_) } | Intent::GoToWorld { .. } | Intent::CopyWorldName { index: Some(_) } => "worlds",
+        Intent::WorldSearch { .. } | Intent::WorldsLike { .. } | Intent::WorldPage { index: Some(_) } | Intent::GoToWorld { .. } | Intent::CopyWorldName { index: Some(_) } => "worlds",
         Intent::Places | Intent::Play { index: Some(_), .. } => "places",
-        Intent::Instances | Intent::InviteMe { .. } | Intent::GoToInstance { .. } => "instances",
+        // The last session's instances are a list of instances too ("go back to the second one").
+        Intent::Instances | Intent::LastSession | Intent::InviteMe { .. } | Intent::GoToInstance { .. } => "instances",
         Intent::Invites | Intent::AcceptInvite { .. } => "invites",
         Intent::Captures | Intent::ShareCapture { which: Which::Index(_), .. } => "captures",
         _ => return None,
@@ -209,6 +254,7 @@ fn index_of(intent: &Intent) -> Option<usize> {
         | Intent::GoToInstance { index }
         | Intent::AcceptInvite { index }
         | Intent::WorldPage { index: Some(index) }
+        | Intent::WorldsLike { index: Some(index), .. }
         | Intent::GoToWorld { index }
         | Intent::CopyWorldName { index: Some(index) }
         | Intent::Play { index: Some(index), .. }
@@ -245,23 +291,18 @@ fn name_matches(said: &str, name: &str) -> u8 {
     }
 }
 
-/// The one of `candidates` (id, name) the owner named: exact first; several alike is a question for the owner.
+/// The one of `candidates` (id, name) the owner named: the whole name first, then its start, then inside it, look-alike
+/// letters and symbols aside; several alike is a question for the owner, a close spelling a "did you mean"
+/// ([`orbiters_n4n0_core::names`], batch 1130 K).
 pub(crate) fn pick_person<'a>(said: &str, candidates: impl Iterator<Item = (&'a str, &'a str)>) -> Result<(String, String), String> {
-    let scored: Vec<(u8, &str, &str)> = candidates.map(|(id, name)| (name_matches(said, name), id, name)).filter(|(s, ..)| *s > 0).collect();
-    let best = scored.iter().map(|s| s.0).max().ok_or_else(|| format!("Nobody called {} among the owner's friends here: ask who they meant.", context::quoted(said, NAME_CHARS)))?; // i18n: not shown
-    let top: Vec<_> = scored.iter().filter(|s| s.0 == best).collect();
-    if top.len() > 1 {
-        let names: Vec<String> = top.iter().take(5).map(|s| context::quoted(s.2, NAME_CHARS)).collect();
-        return Err(format!("Several friends match {}: {}. Ask the owner which one.", context::quoted(said, NAME_CHARS), names.join(", "))); // i18n: not shown
-    }
-    Ok((top[0].1.to_string(), top[0].2.to_string()))
+    orbiters_n4n0_core::names::pick(said, candidates, |n| context::quoted(n, NAME_CHARS))
 }
 
 impl crate::N4n0 {
     /// What the app can do now, for the intents' needs: the app's own ([`crate::Host::assistant_facts`]) and N4N0's.
     pub(crate) fn assistant_facts(&self) -> Facts {
         let mut facts = self.host.assistant_facts();
-        let rt = self.n4n0.lock().unwrap();
+        let rt = self.n4n0.locked();
         facts.n4n0_prop |= rt.sender.is_some() || rt.screen_present;
         facts.can_drop |= rt.screen.card_ready();
         facts
@@ -270,7 +311,7 @@ impl crate::N4n0 {
     /// A newer capture is ready: the share asked for "the next one" goes now (once), while the member who asked it is
     /// signed in.
     pub(crate) fn share_next_check(self: &Shared) {
-        let Some(epoch) = self.n4n0.lock().unwrap().assistant.share_next.as_ref().map(|n| n.epoch) else { return };
+        let Some(epoch) = self.n4n0.locked().assistant.share_next.as_ref().map(|n| n.epoch) else { return };
         let Some(fence) = self.fence(&Ticket::input(epoch)) else { return };
         // The switch, and the assistant, as they are now (verify4-r21 P11): off, it never goes.
         let share = Action::App(Intent::ShareCapture { which: Which::Next, public: true, friends: Vec::new() });
@@ -279,7 +320,7 @@ impl crate::N4n0 {
             return;
         }
         let ask = {
-            let mut rt = fence.n4n0.lock().unwrap();
+            let mut rt = fence.n4n0.locked();
             let Some(next) = rt.assistant.share_next.as_ref().filter(|n| n.epoch == epoch) else { return };
             if next.asked.elapsed() > std::time::Duration::from_secs(30 * 60) {
                 rt.assistant.share_next = None;
@@ -301,7 +342,7 @@ impl crate::N4n0 {
 
     /// A share asked for the next capture is not made any more.
     pub(crate) fn cancel_share_next(&self) {
-        if self.n4n0.lock().unwrap().assistant.share_next.take().is_some() {
+        if self.n4n0.locked().assistant.share_next.take().is_some() {
             self.add_line(N4n0Who::Note, tr("The next 3D capture is not shared after all: what N4N0 does from your account is off."));
             self.publish();
         }
@@ -315,7 +356,7 @@ impl crate::N4n0 {
         }
         self.cancel_share_next();
         let dropped = {
-            let mut rt = self.n4n0.lock().unwrap();
+            let mut rt = self.n4n0.locked();
             rt.drop_account_question()
         };
         if dropped {
@@ -332,7 +373,7 @@ impl Fence<'_> {
     }
 
     pub(crate) fn log_line(&self, name: &str, said: String, risk: Risk, outcome: Outcome, why: Option<String>, via: Via) {
-        let mut rt = self.n4n0.lock().unwrap();
+        let mut rt = self.n4n0.locked();
         let view = &mut *rt.assistant.view;
         view.log.push(LogEntry { at_ms: crate::unix_ms(), intent: name.to_string(), said, risk, outcome, why, via });
         let excess = view.log.len().saturating_sub(intents::LOG_KEPT);
@@ -341,7 +382,7 @@ impl Fence<'_> {
 
     /// What is being done now (the Ask page's line under the conversation), or nothing.
     pub(crate) fn intent_doing(&self, doing: Option<String>) {
-        let mut rt = self.n4n0.lock().unwrap();
+        let mut rt = self.n4n0.locked();
         if rt.assistant.view.doing != doing {
             rt.assistant.view.doing = doing;
         }
@@ -357,7 +398,7 @@ impl Fence<'_> {
     /// [`Fence::intent_run`] for `target`, as it was asked about.
     pub(crate) fn intent_run_for(&self, permit: &Permit, intent: Intent, via: Via, target: &Target) -> Result<Value, String> {
         let risk = intent.risk();
-        let limited = self.n4n0.lock().unwrap().assistant.limiter.take(if risk == Risk::Confirm { Risk::Confirm } else { Risk::Act }, Instant::now());
+        let limited = self.n4n0.locked().assistant.limiter.take(if risk == Risk::Confirm { Risk::Confirm } else { Risk::Act }, Instant::now());
         if let Err(why) = limited {
             self.intent_log(&intent, Outcome::Refused, Some(tr("Too many actions in a short time: wait a moment.").into()), via);
             self.publish();
@@ -390,7 +431,7 @@ impl Fence<'_> {
     }
 
     fn keep_undo(&self, what: String, step: UndoStep) {
-        let mut rt = self.n4n0.lock().unwrap();
+        let mut rt = self.n4n0.locked();
         rt.assistant.undo.push((what, step));
         let excess = rt.assistant.undo.len().saturating_sub(UNDO_KEPT);
         rt.assistant.undo.drain(..excess);
@@ -412,13 +453,13 @@ impl Fence<'_> {
         let call = || self.host.calls().call.ok_or_else(|| "No call now.".to_string()); // i18n: not shown
         match intent {
             Intent::YoutubeWatch { index } | Intent::YoutubeCopy { index } | Intent::YoutubeDrop { index } => {
-                let video = self.n4n0.lock().unwrap().assistant.youtube.get(index - 1).cloned().ok_or("No such result: search again.")?; // i18n: not shown
+                let video = self.n4n0.locked().assistant.youtube.get(index - 1).cloned().ok_or("No such result: search again.")?; // i18n: not shown
                 t.says = name(&video.title);
                 t.video = Some(video);
             }
             Intent::ShareCapture { which, friends, .. } => {
                 t.recipients = if friends.is_empty() { Vec::new() } else { self.recipients(friends)? };
-                let view = (*self.n4n0.lock().unwrap().captures).clone();
+                let view = (*self.n4n0.locked().captures).clone();
                 match which {
                     Which::Next => {}
                     Which::Latest => {
@@ -426,7 +467,7 @@ impl Fence<'_> {
                         (t.capture, t.says) = (Some(row.key.clone()), name(&row.world));
                     }
                     Which::Index(_) => {
-                        t.capture = Some(t.item.as_ref().and_then(|i| field(i, "ref")).map(str::to_string).ok_or("No such capture in the last list.")?); // i18n: not shown
+                        t.capture = Some(t.item.as_ref().and_then(local_or_ref).map(str::to_string).ok_or("No such capture in the last list.")?); // i18n: not shown
                     }
                 }
                 // The friends their names mean, in full.
@@ -439,6 +480,8 @@ impl Fence<'_> {
             }
             // Sent from the VRChat account connected now, or not at all.
             Intent::InviteMe { .. } => t.app = json!({ "vrchat": self.host.invite_account() }),
+            // Worlds like the one the owner is in, when no world of a list is named.
+            Intent::WorldsLike { index: None, .. } => t.app = json!({ "world": self.host.world().world_id }),
             Intent::Call { friend } => {
                 let calls = self.host.calls();
                 let (id, full) = pick_person(friend, calls.contacts.iter().map(|c| (c.id.as_str(), c.name.as_str())))?;
@@ -449,7 +492,7 @@ impl Fence<'_> {
                 (t.call, t.says) = (Some(call.number), name(&call.name));
             }
             Intent::ApplyState { name: said } => {
-                let rt = self.n4n0.lock().unwrap();
+                let rt = self.n4n0.locked();
                 let view = rt.states.view(rt.avatar_id.as_deref(), None);
                 let names: Vec<String> = view.states.iter().map(|s| s.name.clone()).collect();
                 let state = pick_person(said, view.states.iter().map(|s| (s.id.as_str(), s.name.as_str())))
@@ -470,7 +513,7 @@ impl Fence<'_> {
     /// The item an index names in its list, as the last answer gave it.
     fn item(&self, intent: &Intent) -> Result<Option<Value>, String> {
         let (Some(kind), Some(i)) = (list_of(intent), index_of(intent)) else { return Ok(None) };
-        let rt = self.n4n0.lock().unwrap();
+        let rt = self.n4n0.locked();
         let list = rt.assistant.lists.get(kind).ok_or_else(|| format!("No {kind} list yet: read it first (its query intent), then use its numbers."))?; // i18n: not shown
         list.get(i - 1).cloned().map(Some).ok_or_else(|| format!("The last {kind} list has {} items: ask the owner which one.", list.len())) // i18n: not shown
     }
@@ -484,7 +527,7 @@ impl Fence<'_> {
             v
         }).collect();
         if let Some(kind) = list_of(intent) {
-            self.n4n0.lock().unwrap().assistant.lists.insert(kind, items.clone());
+            self.n4n0.locked().assistant.lists.insert(kind, items.clone());
         }
         items
     }
@@ -498,7 +541,7 @@ impl Fence<'_> {
             Intent::FastWalk { on } => {
                 let was = settings.walk_boost.enabled;
                 self.screen_effects(vec![Effect::FastWalk(*on)]);
-                let desktop = self.n4n0.lock().unwrap().screen.menu.desktop_mode;
+                let desktop = self.n4n0.locked().screen.menu.desktop_mode;
                 let note = (desktop && *on).then_some("VRChat runs in desktop mode: Fast walk carries the owner in VR only."); // i18n: not shown
                 (json!({ "done": true, "fast_walk": on, "note": note }), (was != *on).then(|| UndoStep::Effects(vec![Effect::FastWalk(was)])))
             }
@@ -526,7 +569,7 @@ impl Fence<'_> {
                 }
             }
             Intent::Captures => {
-                let view = (*self.n4n0.lock().unwrap().captures).clone();
+                let view = (*self.n4n0.locked().captures).clone();
                 if !view.listed {
                     self.captures_list();
                 }
@@ -534,7 +577,8 @@ impl Fence<'_> {
                 rows.extend(view.history.iter().filter(|r| view.latest.as_ref().is_none_or(|l| l.key != r.key)));
                 let items: Vec<Value> = rows
                     .iter()
-                    .map(|r| json!({ "ref": r.key, "world": context::data(&r.world, NAME_CHARS), "taken_unix": r.taken, "ready": matches!(r.phase, orbiters_n4n0_core::captures::CapturePhase::Ready), "public": r.public }))
+                    // The key is the session's folder, a path of this computer: the model gets a reference for it.
+                    .map(|r| json!({ (crate::cited::LOCAL): r.key, "world": context::data(&r.world, NAME_CHARS), "taken_unix": r.taken, "ready": matches!(r.phase, orbiters_n4n0_core::captures::CapturePhase::Ready), "public": r.public }))
                     .collect();
                 let items = self.keep_list(intent, items);
                 (intents::untrusted(json!({ "captures": items, "listed": view.listed })), None)
@@ -542,7 +586,7 @@ impl Fence<'_> {
             Intent::ShareCapture { which, public, .. } => {
                 let recipients = target.recipients.clone();
                 if *which == Which::Next {
-                    let mut rt = self.n4n0.lock().unwrap();
+                    let mut rt = self.n4n0.locked();
                     let after = rt.captures.latest.as_ref().map(|l| l.key.clone());
                     rt.assistant.share_next = Some(ShareNext { after, public: *public, recipients, asked: Instant::now(), epoch: self.epoch() });
                     return Ok((json!({ "done": true, "note": "It is shared once the next 3D capture is ready (its 3D view made)." }), None)); // i18n: not shown
@@ -557,9 +601,9 @@ impl Fence<'_> {
                 let videos: Vec<_> = results.videos.into_iter().take(LIST_ITEMS).collect();
                 let items: Vec<Value> = videos
                     .iter()
-                    .map(|v| json!({ "title": context::data(&v.title, NAME_CHARS), "channel": context::data(&v.channel, NAME_CHARS), "duration": v.duration, "live": v.live }))
+                    .map(|v| json!({ "ref": v.link(), "title": context::data(&v.title, NAME_CHARS), "channel": context::data(&v.channel, NAME_CHARS), "duration": v.duration, "live": v.live }))
                     .collect();
-                self.n4n0.lock().unwrap().assistant.youtube = videos;
+                self.n4n0.locked().assistant.youtube = videos;
                 let items = self.keep_list(intent, items);
                 (intents::untrusted(json!({ "results": items })), None)
             }
@@ -577,7 +621,7 @@ impl Fence<'_> {
             }
             Intent::HistoryCopy { .. } | Intent::HistoryDrop { .. } => {
                 let item = item.ok_or("No such video in the last list.")?; // i18n: not shown
-                let link = field(&item, "ref").ok_or("No link for that video.")?.to_string(); // i18n: not shown
+                let link = local_or_ref(&item).ok_or("No link for that video.")?.to_string(); // i18n: not shown
                 let title = field(&item, "title").unwrap_or_default().to_string();
                 let video = orbiters_n4n0_core::videos::youtube_id(&link);
                 let effect = if matches!(intent, Intent::HistoryCopy { .. }) { Effect::Copy { link, title } } else { Effect::Drop { link, title, video } };
@@ -592,15 +636,28 @@ impl Fence<'_> {
             Intent::WhereAmI => {
                 let world = self.host.world();
                 let kind = world.instance.as_deref().map(|i| orbiters_n4n0_core::menu::InstanceRow { location: format!("w:{i}"), world: String::new(), at: 0 }.kind());
-                (
-                    intents::untrusted(json!({
-                        "in_world": world.in_world,
-                        "world": world.world_name.as_deref().map(|n| context::data(n, NAME_CHARS)),
-                        "instance_type": kind,
-                        "people_besides_owner": world.others(),
-                    })),
-                    None,
-                )
+                let mut value = json!({
+                    "in_world": world.in_world,
+                    "world": world.world_name.as_deref().map(|n| context::data(n, NAME_CHARS)),
+                    "instance_type": kind,
+                    "people_besides_owner": world.others(),
+                });
+                // VRChat closed (batch 1130 K): the owner means where they just were. Their last session, as last_session
+                // gives it (its instances kept as the list "the second one" counts in).
+                if !self.host.scene().vrchat {
+                    value["vrchat_running"] = json!(false);
+                    match self.host.assistant_intent(&Intent::LastSession, None, &Value::Null) {
+                        Ok(mut last) => {
+                            if let Some(items) = last.get("items").and_then(Value::as_array).cloned() {
+                                last["items"] = Value::Array(self.keep_list(&Intent::LastSession, items));
+                            }
+                            value["last_session"] = last;
+                            value["note"] = json!("VRChat is closed: the owner means their last session, below (oldest first)."); // i18n: not shown
+                        }
+                        Err(e) => value["note"] = json!(format!("VRChat is closed, and the last session cannot be read here: {e}")), // i18n: not shown
+                    }
+                }
+                (intents::untrusted(value), None)
             }
             Intent::WorldPage { index } => {
                 let world = match index {
@@ -655,7 +712,7 @@ impl Fence<'_> {
             Intent::WorldFeedback => {
                 let world = target.world.clone().ok_or("The owner is in no world now.")?; // i18n: not shown
                 self.feedback_ask(orbiters_n4n0_core::feedback::FeedbackAsk::Show { world: world.clone() });
-                let rt = self.n4n0.lock().unwrap();
+                let rt = self.n4n0.locked();
                 let f = rt.feedback.world(&world);
                 let value = match f {
                     Some(f) if !f.loading => json!({
@@ -675,7 +732,7 @@ impl Fence<'_> {
                 if target.app.get("vrchat").and_then(Value::as_str) != self.host.invite_account().as_deref() {
                     return Err(tr("Your VRChat account changed meanwhile: nothing was sent.").into());
                 }
-                self.invite_send(location, false);
+                self.invite_send(location, false, true);
                 (json!({ "done": true, "note": "The invite's answer shows on Previous instances." }), None) // i18n: not shown
             }
             Intent::Call { .. } => {
@@ -694,7 +751,7 @@ impl Fence<'_> {
             }
             Intent::ShowN4n0 { on } => {
                 let (was, avatar) = {
-                    let rt = self.n4n0.lock().unwrap();
+                    let rt = self.n4n0.locked();
                     (rt.bot, rt.avatar_id.clone())
                 };
                 if was.is_none() {
@@ -705,7 +762,7 @@ impl Fence<'_> {
             }
             Intent::N4n0Menu { open } => {
                 let is_open = {
-                    let rt = self.n4n0.lock().unwrap();
+                    let rt = self.n4n0.locked();
                     rt.screen.menu.open
                 };
                 // Opened as touching N4N0 opens it; closed as its own toggle closes it.
@@ -734,7 +791,7 @@ impl Fence<'_> {
                 (json!({ "done": true, "on": on, "ms": ms }), Some(UndoStep::Effects(vec![Effect::Tracking { on: was_on, ms: was_ms }])))
             }
             Intent::StayHere { on } => {
-                let was = self.n4n0.lock().unwrap().screen.menu.pinned;
+                let was = self.n4n0.locked().screen.menu.pinned;
                 self.screen_effects(vec![Effect::StayHere(*on)]);
                 (done(), (was != *on).then(|| UndoStep::Effects(vec![Effect::StayHere(was)])))
             }
@@ -770,7 +827,7 @@ impl Fence<'_> {
             }
             Intent::State { about } => (intents::untrusted(self.state_answer(about)), None),
             Intent::Undo => {
-                let last = self.n4n0.lock().unwrap().assistant.undo.pop();
+                let last = self.n4n0.locked().assistant.undo.pop();
                 let (undone, step) = last.ok_or("Nothing to undo.")?; // i18n: not shown
                 match step {
                     UndoStep::Effects(effects) => self.screen_effects(effects),
@@ -856,7 +913,7 @@ impl Fence<'_> {
 
     /// Asks the interfaces to open `page` (each opens a request once); the window's pages through the app as well.
     pub(crate) fn open_page(&self, page: Page, world: Option<(String, String)>) {
-        let mut rt = self.n4n0.lock().unwrap();
+        let mut rt = self.n4n0.locked();
         let id = rt.assistant.view.open.as_ref().map_or(1, |o| o.id.wrapping_add(1));
         rt.assistant.view.open = Some(OpenAsk { id, page, world });
         drop(rt);
@@ -883,7 +940,7 @@ impl Fence<'_> {
             out.insert("pictures".into(), json!({ "timer_seconds": s.photo_3d_timer, "length_seconds": crate::screen::photo_length(s.photo_3d).seconds(), "of": if s.photo_3d_mode == orbiters_core::settings::PictureMode::World { "world" } else { "people" } }));
         }
         {
-            let rt = self.n4n0.lock().unwrap();
+            let rt = self.n4n0.locked();
             if wants(About::Light) {
                 out.insert("light".into(), rt.light.map_or(json!({ "available": false }), |l| json!({ "on": l.on, "color": orbiters_contracts::n4n0::LIGHT_COLORS.get(l.color as usize).map(|c| c.0.to_lowercase()), "brightness": l.level })));
             }
@@ -930,6 +987,118 @@ impl Fence<'_> {
     /// Whether a copy could be undone, when `intent` is one (the clipboard is read for nothing else).
     pub(crate) fn see_clipboard(&self, intent: &Intent, facts: &mut Facts) {
         facts.clipboard = intent.copies() && self.device.clipboard.restorable().is_some();
+    }
+
+    /// A question the app answers by itself (batch 1201 A: "who's online" went through the model for dozens of seconds, and
+    /// the model misread the list): from the very list Home shows and VRChat's log, at once, with no network. Said in the
+    /// conversation with its cards, on the avatar's panel, and told to the model at its next turn.
+    pub(crate) fn answer_locally(&self, text: &str, question: intents::quick::Question) {
+        use intents::quick::Question;
+        let started = Instant::now();
+        self.add_line(N4n0Who::You, text.to_string());
+        let quoted = context::quoted(text, 200);
+        let (answer, panel, note, refs, taint) = match question {
+            Question::WhoIsOnline => {
+                let listed = self.host.assistant_intent(&Intent::FriendsOnline, None, &Value::Null);
+                match listed {
+                    Ok(value) => {
+                        let (answer, panel, english) = who_is_online_words(&value);
+                        let found = crate::cited::of_result(&Intent::FriendsOnline, &value);
+                        let refs = crate::cited::cite(&answer, &found, &[]);
+                        let note = format!("The owner asked {quoted}; Orbiters - N4N0 answered it itself from Home's friends list: {english}"); // i18n: not shown
+                        (answer, panel, note, refs, context::Taint::Others)
+                    }
+                    Err(_) => {
+                        let answer = tr("No friends list yet: connect your VRChat account in Orbiters - N4N0's Settings, or run VRCX or VRCNext.").to_string();
+                        let panel = orbiters_n4n0_core::text::latin(|| tr("No friends list yet: connect VRChat in Settings.").to_string());
+                        let note = format!("The owner asked {quoted}; Orbiters - N4N0 said itself that it has no friends list (no VRChat account connected, no VRCX or VRCNext)."); // i18n: not shown
+                        (answer, panel, note, Vec::new(), context::Taint::None)
+                    }
+                }
+            }
+            Question::WhereAmI => {
+                let running = self.host.scene().vrchat;
+                let world = self.host.world();
+                let name = world.world_name.as_deref().filter(|n| world.in_world && !n.trim().is_empty()).map(|n| context::data(n, NAME_CHARS));
+                let others = world.others();
+                // Only what VRChat's log confirmed (A02): a join under way has no roster yet, and a new world's name may come
+                // only on arrival.
+                let words = |latin: bool| -> String {
+                    let say = || match (&name, running, world.in_world, world.arrived) {
+                        (_, false, _, _) => tr("VRChat is not running.").to_string(),
+                        (_, true, false, _) => tr("You're not in a world yet.").to_string(),
+                        (Some(n), true, true, false) => tr!("You're joining {world}: VRChat has not said who is there yet.", world = n),
+                        (None, true, true, false) => tr("You're joining a world: VRChat has not named it yet.").to_string(),
+                        (None, true, true, true) => tr("You're in a world VRChat's log has not named.").to_string(),
+                        (Some(n), true, true, true) if others == 0 => tr!("You're in {world}, with nobody else.", world = n),
+                        (Some(n), true, true, true) if others == 1 => tr!("You're in {world}, with 1 other person.", world = n),
+                        (Some(n), true, true, true) => tr!("You're in {world}, with {count} other people.", world = n, count = others),
+                    };
+                    if latin { orbiters_n4n0_core::text::latin(say) } else { say() }
+                };
+                let refs = match (&name, &world.world_id, &world.instance) {
+                    (Some(n), Some(id), Some(instance)) if !instance.is_empty() => {
+                        vec![crate::cited::Cited::Instance { location: format!("{id}:{instance}"), world: n.clone() }]
+                    }
+                    (Some(n), Some(id), _) => vec![crate::cited::Cited::World { id: id.clone(), name: n.clone(), author: None, people: None }],
+                    _ => Vec::new(),
+                };
+                let refs: Vec<crate::cited::Cited> = refs.into_iter().filter(crate::cited::Cited::valid).collect();
+                let english = orbiters_i18n::in_language(orbiters_i18n::Language::En, || words(false));
+                let note = format!("The owner asked {quoted}; Orbiters - N4N0 answered it itself from VRChat's log: {english}"); // i18n: not shown
+                (words(false), words(true), note, refs, if name.is_some() { context::Taint::Others } else { context::Taint::None })
+            }
+            // The owner's own history (batch 1201 A3), from this computer's records: what the data shows, and from when.
+            Question::FavoriteWorld | Question::PlayedThisWeek | Question::TopPeople => {
+                let (ask, days) = match question {
+                    Question::FavoriteWorld => (intents::HistoryAsk::TopWorlds, 90),
+                    Question::PlayedThisWeek => (intents::HistoryAsk::PlayTime, 7),
+                    _ => (intents::HistoryAsk::TopPeople, 90),
+                };
+                let value = self.host.assistant_intent(&Intent::MyHistory { ask, days: Some(days), subject: None }, None, &Value::Null).unwrap_or(Value::Null);
+                let say = || history_words(question, &value);
+                let answer = say();
+                let english = orbiters_i18n::in_language(orbiters_i18n::Language::En, say);
+                let note = format!("The owner asked {quoted}; Orbiters - N4N0 answered it itself from the history on this computer: {english}"); // i18n: not shown
+                // The panel never shows it (owner-only below): its line is the neutral one.
+                (answer, String::new(), note, Vec::new(), context::Taint::Others)
+            }
+        };
+        // Who may read it (A01): the friends list is the owner's alone, whatever the avatar's panel would show of it.
+        let audience = match question {
+            Question::WhereAmI => crate::runtime::Audience::Anyone,
+            // Friends, places and time of the owner's own: theirs alone.
+            Question::WhoIsOnline | Question::FavoriteWorld | Question::PlayedThisWeek | Question::TopPeople => crate::runtime::Audience::Owner,
+        };
+        let mut rt = self.n4n0.locked();
+        // A conversation that already named something of the owner's keeps its answers off the avatar (A01).
+        let audience = if rt.assistant.private_said { crate::runtime::Audience::Owner } else { audience };
+        rt.answer_line(answer, refs);
+        rt.show_answer(if panel.is_empty() { "-" } else { &panel }, audience);
+        if audience == crate::runtime::Audience::Owner {
+            rt.assistant.private_said = true;
+        }
+        rt.notes.push(context::Note::new(&note, taint));
+        drop(rt);
+        self.log_line(
+            match question {
+                Question::WhoIsOnline => "friends_online",
+                Question::WhereAmI => "where_am_i",
+                _ => "my_history",
+            },
+            match question {
+                Question::WhoIsOnline => Intent::FriendsOnline.says(),
+                Question::WhereAmI => Intent::WhereAmI.says(),
+                _ => Intent::MyHistory { ask: intents::HistoryAsk::TopWorlds, days: None, subject: None }.says(),
+            },
+            Risk::Act,
+            Outcome::Done,
+            None,
+            Via::Quick,
+        );
+        crate::timing::local_answer(started.elapsed());
+        self.publish();
+        self.keep_conversation();
     }
 
     /// The offline path: the person's sentence `text` was a known command; `actions` run now, in order. Said in the
@@ -988,7 +1157,7 @@ impl Fence<'_> {
                 }
             }
         }
-        let mut rt = self.n4n0.lock().unwrap();
+        let mut rt = self.n4n0.locked();
         if !said.is_empty() {
             rt.line(N4n0Who::N4n0, said.join(" · "));
         }
@@ -1018,7 +1187,213 @@ impl Fence<'_> {
     }
 }
 
+/// A proper name of a history's source.
+fn source_name(key: &str) -> &'static str {
+    match key {
+        "vrcx" => "VRCX",                     // i18n: not shown (a program's name)
+        "vrcnext" => "VRCNext",               // i18n: not shown (a program's name)
+        "vrchat" => "VRChat",                 // i18n: not shown (a program's name)
+        _ => "Orbiters - N4N0",               // i18n: not shown (a program's name)
+    }
+}
+
+/// From when the history knows, and from where (batch 1201 A3): "This history goes back to 2026-06-02 (VRCX, VRCNext)."
+fn since_words(value: &Value) -> Option<String> {
+    let sources = value.get("sources").and_then(Value::as_array)?;
+    let from = sources.iter().filter_map(|s| s.get("from").and_then(Value::as_str)).min()?;
+    let names: Vec<&str> = sources.iter().filter_map(|s| s.get("source").and_then(Value::as_str)).map(source_name).collect();
+    Some(tr!("This history goes back to {date} ({sources}).", date = from, sources = names.join(", ")))
+}
+
+/// N4N0's own answer to a history question from `my_history`'s value (batch 1201 A3), in the person's language.
+pub(crate) fn history_words(question: intents::quick::Question, value: &Value) -> String {
+    use intents::quick::Question;
+    let str_of = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+    let hours = |v: &Value| v.get("hours").and_then(Value::as_f64).map_or_else(String::new, |h| format!("{h}"));
+    let mut parts: Vec<String> = Vec::new();
+    match question {
+        Question::FavoriteWorld => {
+            let worlds = value.get("worlds").and_then(Value::as_array).cloned().unwrap_or_default();
+            match worlds.first().filter(|w| w.get("hours").and_then(Value::as_f64).unwrap_or(0.0) > 0.0) {
+                Some(w) => parts.push(tr!("Over the last 3 months, the world you spent the most time in is {world}: {hours} h over {visits} visits.", world = str_of(w, "world"), hours = hours(w), visits = w.get("visits").and_then(Value::as_u64).unwrap_or(0))),
+                None => match worlds.first() {
+                    Some(w) => parts.push(tr!("Over the last 3 months, the world you visited most is {world} ({visits} visits).", world = str_of(w, "world"), visits = w.get("visits").and_then(Value::as_u64).unwrap_or(0))),
+                    None => parts.push(tr("Nothing is logged on this computer for the last 3 months yet.").to_string()),
+                },
+            }
+            if let Some(v) = value.get("most_visited").filter(|v| v.is_object()) {
+                parts.push(tr!("The one you visited most is {world} ({visits} visits).", world = str_of(v, "world"), visits = v.get("visits").and_then(Value::as_u64).unwrap_or(0)));
+            }
+            let mut favorites: Vec<String> = Vec::new();
+            for key in ["vrchat_favorites", "local_favorites"] {
+                for f in value.get(key).and_then(Value::as_array).into_iter().flatten() {
+                    let name = str_of(f, "world");
+                    if !name.is_empty() && !favorites.contains(&name) {
+                        favorites.push(name);
+                    }
+                }
+            }
+            if !favorites.is_empty() {
+                let more = favorites.len().saturating_sub(3);
+                let mut shown: Vec<String> = favorites.into_iter().take(3).collect();
+                if more > 0 {
+                    shown.push(tr!("{count} more", count = more));
+                }
+                parts.push(tr!("In your favourites: {worlds}.", worlds = shown.join(", ")));
+            }
+        }
+        Question::PlayedThisWeek => {
+            let visits = value.get("visits").and_then(Value::as_u64).unwrap_or(0);
+            if visits == 0 {
+                parts.push(tr("No VRChat visit is logged on this computer for the last 7 days.").to_string());
+            } else {
+                parts.push(tr!("In the last 7 days you played {hours} h, over {visits} visits.", hours = hours(value), visits = visits));
+                let unknown = value.get("visits_without_length").and_then(Value::as_u64).unwrap_or(0);
+                if unknown > 0 {
+                    parts.push(tr!("{count} of them have no known length and are not counted.", count = unknown));
+                }
+            }
+        }
+        _ => {
+            let people = value.get("people").and_then(Value::as_array).cloned().unwrap_or_default();
+            if people.is_empty() {
+                parts.push(tr("No time with other people is logged on this computer for the last 3 months.").to_string());
+            } else {
+                let listed: Vec<String> = people.iter().take(5).map(|p| tr!("{name} ({hours} h)", name = str_of(p, "name"), hours = hours(p))).collect();
+                parts.push(tr!("Over the last 3 months you spent the most time with: {people}.", people = listed.join(", ")));
+            }
+        }
+    }
+    if let Some(since) = since_words(value) {
+        parts.push(since);
+    }
+    parts.join(" ")
+}
+
+/// Names listed in a local "who is online" answer at most, per section; the rest is counted.
+const LOCAL_NAMES: usize = 12;
+
+/// N4N0's own answer to "who is online" from `friends_online`'s value (batch 1201 A): the window's words, the avatar panel's
+/// (Latin letters, short), and the model's note (English).
+pub(crate) fn who_is_online_words(value: &Value) -> (String, String, String) {
+    let items: Vec<&Value> = value.get("friends").and_then(Value::as_array).map(|a| a.iter().collect()).unwrap_or_default();
+    let in_game: Vec<&Value> = items.iter().copied().filter(|f| f.get("_where").and_then(Value::as_str).is_some_and(|w| !matches!(w, "website" | "offline"))).collect();
+    let website: Vec<&Value> = items.iter().copied().filter(|f| f.get("_where").and_then(Value::as_str) == Some("website")).collect();
+    let count = |k: &str, listed: usize| value.get(k).and_then(Value::as_u64).map_or(listed, |n| n as usize);
+    let (n_game, n_web) = (count("in_game_count", in_game.len()), count("on_website_count", website.len()));
+    let behind = value.get("_behind").and_then(Value::as_bool).unwrap_or(false);
+    let name = |f: &Value| f.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+    let one = |f: &Value| -> String {
+        let n = name(f);
+        match f.get("_where").and_then(Value::as_str) {
+            Some("world") => match f.get("_world").and_then(Value::as_str).filter(|w| !w.is_empty()) {
+                Some(w) => tr!("{name} in {world}", name = n, world = w),
+                None => n,
+            },
+            Some("private") => tr!("{name} (private)", name = n),
+            Some("traveling") => tr!("{name} (between worlds)", name = n),
+            _ => n,
+        }
+    };
+    let list = |people: &[&Value], total: usize, each: &dyn Fn(&Value) -> String| -> String {
+        let mut shown: Vec<String> = people.iter().take(LOCAL_NAMES).map(|f| each(f)).collect();
+        let more = total.saturating_sub(shown.len());
+        if more > 0 {
+            shown.push(tr!("{count} more", count = more));
+        }
+        shown.join(", ")
+    };
+    let say = |each: &dyn Fn(&Value) -> String| -> String {
+        let mut parts = Vec::new();
+        // What the list shows, and first whether it may be behind (A02).
+        if behind {
+            parts.push(tr("This list may be out of date.").to_string());
+        }
+        if n_game > 0 {
+            parts.push(tr!("In the game ({count}): {names}.", count = n_game, names = list(&in_game, n_game, each)));
+        } else {
+            parts.push(tr("Your friends list shows nobody in the game.").to_string());
+        }
+        if n_web > 0 {
+            parts.push(tr!("On the website ({count}): {names}.", count = n_web, names = list(&website, n_web, &|f: &Value| name(f))));
+        }
+        parts.join(" ")
+    };
+    let answer = say(&one);
+    // The avatar's panel: short, names only.
+    let panel = orbiters_n4n0_core::text::latin(|| {
+        let names: Vec<String> = in_game.iter().take(5).map(|f| name(f)).collect();
+        match n_game {
+            0 => tr("Your friends list shows nobody in the game.").to_string(),
+            _ => tr!("In the game ({count}): {names}", count = n_game, names = names.join(", ")),
+        }
+    });
+    let english = orbiters_i18n::in_language(orbiters_i18n::Language::En, || say(&one));
+    (answer, panel, english)
+}
+
 /// The start of an error, for a line.
 fn short(e: &str) -> String {
     e.chars().take(120).collect()
+}
+
+#[cfg(test)]
+mod local_answer_tests {
+    use super::*;
+
+    /// Batch 1201 A: "who's online" answered by the app itself from Home's list: those in the game named with where they
+    /// are, those on the website after, a list not live said so; nobody in the game said plainly.
+    #[test]
+    fn who_is_online_is_said_from_the_list_home_shows() {
+        let value = json!({
+            "in_game_count": 3, "on_website_count": 1, "offline_count": 190, "_behind": true,
+            "friends": [
+                { "ref": "usr_a", "name": "Kira", "section": "in the game", "_where": "world", "_world": "Midnight Rooftop" },
+                { "ref": "usr_b", "name": "Moth", "section": "in the game", "_where": "private", "_world": "" },
+                { "ref": "usr_c", "name": "Juni", "section": "in the game", "_where": "unknown", "_world": "" },
+                { "ref": "usr_d", "name": "Pebble", "section": "on the website", "_where": "website", "_world": "" },
+            ],
+        });
+        let (answer, panel, english) = orbiters_i18n::in_language(orbiters_i18n::Language::En, || who_is_online_words(&value));
+        assert_eq!(answer, "This list may be out of date. In the game (3): Kira in Midnight Rooftop, Moth (private), Juni. On the website (1): Pebble.");
+        assert!(panel.starts_with("In the game (3): Kira, Moth, Juni"), "{panel}");
+        assert_eq!(english, answer);
+        let nobody = json!({ "in_game_count": 0, "on_website_count": 0, "offline_count": 193, "friends": [] });
+        let (answer, _, _) = orbiters_i18n::in_language(orbiters_i18n::Language::En, || who_is_online_words(&nobody));
+        assert_eq!(answer, "Your friends list shows nobody in the game.");
+    }
+}
+
+#[cfg(test)]
+mod history_answer_tests {
+    use super::*;
+    use intents::quick::Question;
+
+    /// Batch 1201 A3: "what's my favourite map?" answered from the history: the most time, the most visits, the favourites,
+    /// and from when it knows; nothing logged said as such.
+    #[test]
+    fn the_favourite_map_is_said_from_what_the_history_shows() {
+        let value = json!({
+            "worlds": [{ "world": "Midnight Rooftop", "hours": 14.0, "visits": 9 }, { "world": "Moon Garden", "hours": 3.5, "visits": 12 }],
+            "most_visited": { "world": "Moon Garden", "visits": 12 },
+            "vrchat_favorites": [{ "world": "Sky Lounge", "list": "Chill" }],
+            "local_favorites": [{ "world": "Midnight Rooftop", "list": "Best", "app": "vrcnext" }],
+            "sources": [{ "source": "vrcx", "from": "2026-03-04", "to": "2026-12-01" }, { "source": "orbiters_n4n0", "from": "2026-10-20", "to": "2026-12-02" }],
+        });
+        let said = orbiters_i18n::in_language(orbiters_i18n::Language::En, || history_words(Question::FavoriteWorld, &value));
+        assert_eq!(
+            said,
+            "Over the last 3 months, the world you spent the most time in is Midnight Rooftop: 14 h over 9 visits. The one you visited most is Moon Garden (12 visits). In your favourites: Sky Lounge, Midnight Rooftop. This history goes back to 2026-03-04 (VRCX, Orbiters - N4N0)."
+        );
+        let nothing = orbiters_i18n::in_language(orbiters_i18n::Language::En, || history_words(Question::FavoriteWorld, &json!({ "worlds": [], "sources": [] })));
+        assert_eq!(nothing, "Nothing is logged on this computer for the last 3 months yet.");
+        let week = json!({ "hours": 6.5, "visits": 11, "visits_without_length": 2, "sources": [{ "source": "orbiters_n4n0", "from": "2026-11-01" }] });
+        let said = orbiters_i18n::in_language(orbiters_i18n::Language::En, || history_words(Question::PlayedThisWeek, &week));
+        assert!(said.starts_with("In the last 7 days you played 6.5 h, over 11 visits. 2 of them have no known length"), "{said}");
+        // In each language, a sentence of its own (the catalog has them all: orbiters-i18n's test).
+        for language in [orbiters_i18n::Language::Fr, orbiters_i18n::Language::Es, orbiters_i18n::Language::Ja] {
+            let said = orbiters_i18n::in_language(language, || history_words(Question::FavoriteWorld, &value));
+            assert!(said.contains("Midnight Rooftop") && !said.starts_with("Over the last"), "{language:?}: {said}");
+        }
+    }
 }

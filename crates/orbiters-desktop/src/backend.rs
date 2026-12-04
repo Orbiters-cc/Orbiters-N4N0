@@ -2,10 +2,10 @@
 //! same process (screenshots, the end-to-end test). Actions are fire-and-forget: the interface shows them at once
 //! and failures come back as notices.
 
+use orbiters_core::locks::*;
 use crate::controller::{self, Notice, NoticeKind};
 use crate::ipc::{Client, N4n0Command, ToService, UpdateAction};
 use crate::state::{AccountState, MapsMine, Snapshot};
-use orbiters_contracts::performance::calibration::Calibration;
 use orbiters_core::settings::Settings;
 use orbiters_i18n::tr;
 use orbiters_n4n0::{Stamp, Surface};
@@ -83,6 +83,13 @@ pub trait Backend: Send + Sync {
     fn start_camera_recording(&self) {}
     fn camera_qr(&self, _active: bool) {}
     fn switch_demo_avatar(&self) {}
+    /// Wears `avatar` for the VRChat account `account` (a card of N4N0's answers, the person's press): VRChat's own select,
+    /// as the demo avatar's switch makes it ([`controller::Controller::wear_avatar`]).
+    fn wear_avatar(&self, _account: String, _avatar: String) {}
+    /// Previous instances shows: the VRChat account's world favourites are read (`controller/world_favorites.rs`).
+    fn world_favorites_read(&self) {}
+    /// A world's star pressed: put in `group` (none: the first with room) when `on`, else taken out.
+    fn world_favorite(&self, _world: &str, _group: Option<&str>, _on: bool) {}
     fn stop_capture(&self);
     /// The Orbiters window to the front.
     fn show_window(&self) {}
@@ -102,10 +109,13 @@ pub trait Backend: Send + Sync {
     fn typed(&self, _key: orbiters_n4n0_core::menu::KeyInput) {}
     /// What live translation in VR is doing, for the menus and Settings.
     fn translate_status(&self, _status: crate::state::TranslateStatus) {}
+    /// A 3D capture that stays in VRChat's world shows in the overlay, or no longer does: how the player moves comes meanwhile.
+    fn world_motion(&self, _on: bool) {}
     /// The beta's usage statistics noted in this process since the last call (`usage`): only a process linked to the service sends them.
     fn usage(&self, _steps: Vec<crate::usage::Step>) {}
     /// What VRChat said over OSC of how the player moves since the last call (the service forwards it while live
-    /// translation is on): when it came, the name (`VelocityX`, `VelocityY`, `VelocityZ`, `/avatar/eyeheight`), the value.
+    /// translation is on or a 3D capture follows the world): when it came, the name (`VelocityX`, `VelocityY`,
+    /// `VelocityZ`, `Grounded`, `/avatar/eyeheight`, `/usercamera/Pose.0` to `.5`...), the value.
     fn take_locomotion(&self) -> Vec<(std::time::Instant, String, f32)> {
         Vec::new()
     }
@@ -185,14 +195,40 @@ pub trait Backend: Send + Sync {
     fn capture_share(&self, _request: controller::shares::Request) {}
     /// Share to … opened on a 3D capture not uploaded yet: the tray makes its upload files while friends are chosen.
     fn prepare_share(&self, _session: PathBuf) {}
-    /// A T-pose calibration taken in the overlay.
-    fn calibrated(&self, calibration: Calibration);
     /// N4N0: a question, the Talk button, the panel, saved videos.
     fn n4n0(&self, command: N4n0Command);
     /// Explorer points: the world notice's and the camera's share buttons' presses (controller/explorer.rs).
     fn explorer(&self, _command: controller::explorer::Command) {}
     /// The avatar gun: a press on the hit player's card (Allow, Not now, Undo).
     fn avatar_gun(&self, _command: controller::avatar_gun::Command) {}
+    /// Public Avatars: Equip pressed (controller/public_avatars.rs).
+    fn public_avatars(&self, _command: controller::public_avatars::Command) {}
+    /// Friend alerts: a Stop on the list, the band's cross or its being held back (controller/friend_watch.rs).
+    fn friend_watch(&self, _command: controller::friend_watch::Command) {}
+    /// VRChat's caches measured, or cleaned while VRChat is closed (Home, All tools: controller/vrchat_cache.rs).
+    fn vrchat_cache(&self, _ask: controller::vrchat_cache::Ask) {}
+    /// VRChat's status unfolded, or its Retry (`force`): read again unless fresh (controller/vrchat_service.rs).
+    fn vrchat_status(&self, _force: bool) {}
+    /// A footprint panel shows: the GPU is measured while this keeps coming (controller/n4n0.rs).
+    fn watch_footprint(&self) {}
+    /// The Translation page shows: the processes are measured every second while this keeps coming (controller/n4n0.rs).
+    fn watch_translation(&self) {}
+    /// Quick clean: measured, cleaned at the second press, a capture kept (Home, All tools: controller/quick_clean.rs).
+    fn quick_clean(&self, _ask: crate::parts::quick_clean::Ask) {}
+    /// Linking VRChat accounts: Yes, Not now, Don't ask again, Confirm, Unlink, Primary (controller/vrchat_link.rs).
+    fn vrchat_link(&self, _ask: crate::parts::vrchat_link::Ask) {}
+    /// VRChat's pictures moved to `destination` (controller/move_pictures.rs).
+    fn move_pictures(&self, _destination: std::path::PathBuf) {}
+    /// All tools' Quit everything, confirmed: VRChat, then SteamVR (controller/quit_all.rs).
+    fn quit_everything(&self) {}
+    /// Cancels the quit under way while it still can be (the tile again, the headset's menu button).
+    fn cancel_quit(&self) {}
+    /// Social: an instances history asked for, or put away (controller/social.rs).
+    fn social(&self, _command: controller::social::Command) {}
+    /// The conversation shown in front of the person: its notifications make no sound (controller/notify_sounds.rs).
+    fn social_looking(&self, _person: Option<String>) {}
+    /// My devices: rename, approve, remove, start over (controller/devices.rs).
+    fn devices(&self, _command: crate::devices::Command) {}
     /// VRChat's frames the overlay saw, for world performance statistics.
     fn frames(&self, chunk: crate::state::FrameChunk);
     /// Whether someone wears the headset (the overlay reads SteamVR's activity level).
@@ -217,6 +253,9 @@ pub trait Backend: Send + Sync {
     fn updates(&self, action: UpdateAction);
     /// Quits the whole app (the tray service and every window).
     fn quit(&self);
+    /// "Restart N4N0": the whole app quits and starts again, its window on `page` (relaunch.rs). Nothing where there is no
+    /// service to restart.
+    fn restart(&self, _page: Option<String>) {}
     /// The service asked this window to come to the front.
     fn take_show(&self) -> bool {
         false
@@ -259,6 +298,11 @@ impl Backend for Remote {
     fn keep_window_open(&self, id: u64) { self.0.send(&ToService::KeepWindowOpen { id }); }
     fn shared_view(&self, command: crate::ipc::SharedViewCommand) { self.0.send(&ToService::SharedView { command, epoch: self.shown_epoch() }); }
     fn switch_demo_avatar(&self) { self.0.send(&ToService::SwitchDemoAvatar); }
+    fn wear_avatar(&self, account: String, avatar: String) { self.0.send(&ToService::WearAvatar { account, avatar }); }
+    fn world_favorites_read(&self) { self.0.send(&ToService::WorldFavoritesRead); }
+    fn world_favorite(&self, world: &str, group: Option<&str>, on: bool) {
+        self.0.send(&ToService::WorldFavorite { world: world.into(), group: group.map(str::to_owned), on });
+    }
     fn show_window(&self) {
         self.0.send(&ToService::ShowWindow);
     }
@@ -276,6 +320,9 @@ impl Backend for Remote {
     }
     fn translate_status(&self, status: crate::state::TranslateStatus) {
         self.0.send(&ToService::TranslateStatus { status });
+    }
+    fn world_motion(&self, on: bool) {
+        self.0.send(&ToService::WorldMotion { on });
     }
     fn usage(&self, steps: Vec<crate::usage::Step>) {
         self.0.send(&ToService::Usage { steps });
@@ -346,8 +393,10 @@ impl Backend for Remote {
     fn patch_smoothing(&self, patch: serde_json::Value) { self.0.patch_smoothing(patch); }
 
     fn patch_settings(&self, patch: serde_json::Value) {
-        self.0.update_local(|s| s.settings = s.settings.patched(&patch).0.into());
-        self.0.send(&ToService::PatchSettings { patch });
+        self.0.send_edit(|id, s| {
+            s.settings = s.settings.patched(&patch).0.into();
+            ToService::EditSettings { id, patch }
+        });
     }
 
     fn trash_session(&self, dir: PathBuf) {
@@ -356,8 +405,10 @@ impl Backend for Remote {
 
     fn clean_up(&self, trim: Vec<PathBuf>, delete: Vec<PathBuf>) {
         // Under way at once; the service's snapshots carry it on (and end it, a refusal too).
-        self.0.update_local(|s| s.cleanup.get_or_insert_with(Default::default).add(&trim, &delete));
-        self.0.send(&ToService::CleanUp { trim, delete });
+        self.0.send_edit(|edit, s| {
+            s.cleanup.get_or_insert_with(Default::default).add(&trim, &delete);
+            ToService::CleanUp { edit, trim, delete }
+        });
     }
 
     fn reconstruct(&self, dir: PathBuf) {
@@ -378,11 +429,11 @@ impl Backend for Remote {
 
     fn sign_in(&self) {
         // Finishing in the browser at once: the service asks Orbiters for the link, then opens it.
-        self.0.update_local(|s| {
+        self.0.send_edit(|edit, s| {
             s.account.state = AccountState::SigningIn;
             s.account.error = None;
+            ToService::SignIn { edit }
         });
-        self.0.send(&ToService::SignIn);
     }
 
     fn reopen_sign_in(&self) {
@@ -402,11 +453,11 @@ impl Backend for Remote {
     }
 
     fn vrchat_login(&self, command: crate::controller::vrchat_login::Command) {
-        self.0.update_local(|s| {
+        self.0.send_edit(|edit, s| {
             s.vrchat_login.busy = true;
             s.vrchat_login.error = None;
+            ToService::VrchatLogin { edit, command }
         });
-        self.0.send(&ToService::VrchatLogin { command });
     }
 
     fn launcher(&self, action: orbiters_core::launcher::Action) -> bool {
@@ -485,10 +536,6 @@ impl Backend for Remote {
         self.0.send(&ToService::OscReconnect);
     }
 
-    fn calibrated(&self, calibration: Calibration) {
-        self.0.send(&ToService::Calibrated { calibration: Box::new(calibration) });
-    }
-
     fn n4n0(&self, command: N4n0Command) {
         self.0.send(&ToService::N4n0 { command: self.0.shown.stamp(command, self.shown_epoch()) });
     }
@@ -499,6 +546,48 @@ impl Backend for Remote {
     fn avatar_gun(&self, command: controller::avatar_gun::Command) {
         self.0.send(&ToService::AvatarGun { command });
     }
+    fn public_avatars(&self, command: controller::public_avatars::Command) {
+        self.0.send(&ToService::PublicAvatars { command });
+    }
+    fn friend_watch(&self, command: controller::friend_watch::Command) {
+        self.0.send(&ToService::FriendWatch { command });
+    }
+    fn vrchat_cache(&self, ask: controller::vrchat_cache::Ask) {
+        self.0.send(&ToService::VrchatCache { ask });
+    }
+    fn vrchat_status(&self, force: bool) {
+        self.0.send(&ToService::VrchatStatus { force });
+    }
+    fn watch_footprint(&self) {
+        self.0.send(&ToService::WatchFootprint);
+    }
+    fn watch_translation(&self) {
+        self.0.send(&ToService::WatchTranslation);
+    }
+    fn quick_clean(&self, ask: crate::parts::quick_clean::Ask) {
+        self.0.send(&ToService::QuickClean { ask });
+    }
+    fn vrchat_link(&self, ask: crate::parts::vrchat_link::Ask) {
+        self.0.send(&ToService::VrchatLink { ask });
+    }
+    fn move_pictures(&self, destination: std::path::PathBuf) {
+        self.0.send(&ToService::MovePictures { destination });
+    }
+    fn quit_everything(&self) {
+        self.0.send(&ToService::QuitEverything);
+    }
+    fn cancel_quit(&self) {
+        self.0.send(&ToService::CancelQuit);
+    }
+    fn social(&self, command: controller::social::Command) {
+        self.0.send(&ToService::Social { command });
+    }
+    fn social_looking(&self, person: Option<String>) {
+        self.0.send(&ToService::SocialLooking { person });
+    }
+    fn devices(&self, command: crate::devices::Command) {
+        self.0.send(&ToService::Devices { command });
+    }
 
     fn updates(&self, action: UpdateAction) {
         self.0.send(&ToService::Updates { action });
@@ -506,6 +595,10 @@ impl Backend for Remote {
 
     fn quit(&self) {
         self.0.send(&ToService::Quit);
+    }
+
+    fn restart(&self, page: Option<String>) {
+        self.0.send(&ToService::Restart { page });
     }
 
     fn take_show(&self) -> bool {
@@ -563,8 +656,12 @@ impl Backend for Local {
     fn keep_window_open(&self, id: u64) { self.ctl.keep_window_open(id); }
     fn shared_view(&self, command: crate::ipc::SharedViewCommand) { self.ctl.shared_view(command, self.shown_epoch()); }
     fn translate_status(&self, status: crate::state::TranslateStatus) { self.ctl.set_translate_status(status); }
+    fn world_motion(&self, on: bool) { self.ctl.set_world_motion(on); }
     fn translate(&self, batch: orbiters_translate::provider::Batch) -> controller::translate::Answer { self.ctl.translate_remote(&batch, false) }
     fn switch_demo_avatar(&self) { self.ctl.switch_demo_avatar(); }
+    fn wear_avatar(&self, account: String, avatar: String) { self.ctl.wear_avatar(account, avatar); }
+    fn world_favorites_read(&self) { self.ctl.world_favorites_read(); }
+    fn world_favorite(&self, world: &str, group: Option<&str>, on: bool) { self.ctl.world_favorite(world.into(), group.map(str::to_owned), on); }
     fn vrchat_data(&self, scope: controller::vrchat_data::Scope, request: controller::vrchat_data::Request) -> controller::vrchat_data::Result {
         self.ctl.vrchat_data(scope, request)
     }
@@ -689,11 +786,11 @@ impl Backend for Local {
     }
 
     fn request_worker_log(&self) {
-        *self.log.lock().unwrap() = Some(self.ctl.worker_log());
+        *self.log.locked() = Some(self.ctl.worker_log());
     }
 
     fn worker_log(&self) -> Option<Vec<String>> {
-        self.log.lock().unwrap().clone()
+        self.log.locked().clone()
     }
 
     fn upload_pictures(&self, world_id: String, world_name: String, paths: Vec<PathBuf>) {
@@ -725,7 +822,7 @@ impl Backend for Local {
     }
 
     fn perf_turns(&self, turns: crate::perf::ProcessTurns) {
-        crate::perf::keeper().lock().unwrap_or_else(|e| e.into_inner()).turns(turns);
+        crate::perf::keeper().locked().turns(turns);
     }
 
     fn perf(&self, command: crate::perf::Command) {
@@ -744,10 +841,6 @@ impl Backend for Local {
         self.ctl.osc_rediscover();
     }
 
-    fn calibrated(&self, calibration: Calibration) {
-        self.ctl.calibrated(calibration);
-    }
-
     fn n4n0(&self, command: N4n0Command) {
         self.ctl.n4n0_command(self.shown.stamp(command, self.shown_epoch()));
     }
@@ -756,8 +849,55 @@ impl Backend for Local {
         self.ctl.explorer_command(command, self.shown_epoch());
     }
 
+    fn vrchat_cache(&self, ask: controller::vrchat_cache::Ask) {
+        self.ctl.vrchat_cache(ask);
+    }
+    fn vrchat_status(&self, force: bool) {
+        self.ctl.vrchat_status_refresh(force);
+    }
+    fn watch_footprint(&self) {
+        self.ctl.watch_footprint();
+    }
+    fn watch_translation(&self) {
+        self.ctl.watch_translation();
+    }
+    fn quick_clean(&self, ask: crate::parts::quick_clean::Ask) {
+        self.ctl.quick_clean(ask);
+    }
+    fn vrchat_link(&self, ask: crate::parts::vrchat_link::Ask) {
+        self.ctl.vrchat_link(ask);
+    }
+    fn move_pictures(&self, destination: std::path::PathBuf) {
+        self.ctl.move_pictures(destination);
+    }
+    fn quit_everything(&self) {
+        self.ctl.quit_everything();
+    }
+    fn cancel_quit(&self) {
+        self.ctl.cancel_quit();
+    }
+    fn friend_watch(&self, command: controller::friend_watch::Command) {
+        self.ctl.friend_watch_command(command);
+    }
+
+    fn social(&self, command: controller::social::Command) {
+        self.ctl.social_command(command);
+    }
+
+    fn social_looking(&self, person: Option<String>) {
+        self.ctl.social_looking(person);
+    }
+
+    fn devices(&self, command: crate::devices::Command) {
+        self.ctl.devices_command(command);
+    }
+
     fn avatar_gun(&self, command: controller::avatar_gun::Command) {
         self.ctl.avatar_gun_command(command);
+    }
+
+    fn public_avatars(&self, command: controller::public_avatars::Command) {
+        self.ctl.public_avatars_command(command);
     }
 
     fn updates(&self, action: UpdateAction) {

@@ -6,24 +6,38 @@
 // No console window in release builds on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[macro_use(log_error, log_info, log_warn)]
+extern crate orbiters_core;
+
 mod addon;
 mod addon_ask;
 mod app;
 mod appearance;
+mod footprint_view;
+mod status_view;
+mod wallpaper_picture;
 mod chat_bar;
+mod children;
 mod audio_devices;
 mod backend;
 mod background_bench;
 mod booster;
 mod bench;
+mod camera_fits;
 mod capture_picture;
 mod controller;
 mod coverage_window;
 mod device;
+mod devices;
+mod device_link;
+mod device_pictures;
+mod device_link_view;
 mod drag_out;
+mod drop_link;
 mod gpu;
 mod harness;
 mod idle_frames;
+mod idle_service;
 mod ipc;
 mod keys;
 mod language;
@@ -45,12 +59,17 @@ mod member;
 mod menu_host;
 mod mismatch;
 mod mixer_inbox;
+#[cfg(windows)]
+mod overlay_soak;
 mod overlay;
 mod perf;
 mod pages;
 mod qr;
 mod reconstruct;
 mod roster;
+mod relaunch;
+mod remove_data;
+mod restart_ask;
 mod screenshot;
 mod service;
 mod single;
@@ -60,15 +79,23 @@ mod steamvr_start;
 mod state;
 mod streams;
 mod tracking;
+mod system_notice;
 mod tray;
+mod uninstall_cleanup;
 mod upload_prep;
 mod usage;
 mod views;
 mod shared_view_ui;
 mod avatar_gun_picker;
+mod parts;
+mod public_avatars;
+mod shared_marks;
 mod avatar_gun_ui;
 mod wake_offer;
 mod world_notice;
+mod friend_watch_ui;
+mod invite_me;
+mod world_favorites;
 mod window_rest;
 mod worlds;
 mod window;
@@ -76,6 +103,12 @@ mod words;
 mod worker;
 #[cfg(test)]
 mod layers;
+#[cfg(test)]
+mod quit_tests;
+#[cfg(test)]
+mod unseen;
+#[cfg(test)]
+mod test_alloc;
 #[cfg(all(test, windows))]
 mod test_crash;
 
@@ -113,7 +146,7 @@ pub(crate) fn hold_the_mta() {
     HELD.call_once(|| {
         // SAFETY: a plain call; its cookie is never handed back, so the apartment lasts as long as the process.
         if let Err(e) = unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() } {
-            eprintln!("COM: the multithreaded apartment could not be held ({e})"); // i18n: not shown (a log's line)
+            log_warn!("COM: the multithreaded apartment could not be held ({e})", e = e); // i18n: not shown (a log's line)
         }
     });
 }
@@ -130,6 +163,13 @@ fn main() -> anyhow::Result<()> {
         ipc::SAY_STATE.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     orbiters_core::panic_log::install();
+    // Which process of the app this is, in its log (`orbiters_core::app_log`).
+    let role = args.first().and_then(|a| a.strip_prefix("--")).filter(|a| *a != "hidden" && *a != "page").unwrap_or("service");
+    orbiters_core::app_log::open(&orbiters_core::paths::logs_dir(), role);
+    // Its warnings, errors and panics reported to Orbiters (the app's own processes, in a release build), masked; sent by the
+    // service once the person was told (`orbiters_core::diagnostics`, docs/diagnostics.md).
+    orbiters_core::diagnostics::start(&orbiters_core::paths::logs_dir(), role);
+    orbiters_core::diagnostics::bridge_logs();
     let result = match args.first().map(String::as_str) {
         Some("--screenshot") => {
             // On a thread of its own: its table of scenarios and a page's frames outgrow the main thread's 1 MB stack in
@@ -146,6 +186,7 @@ fn main() -> anyhow::Result<()> {
         Some(orbiters_booster::system::RESTORE_ARGUMENT) => controller::booster_restore_at_sign_in(),
         Some("--gpu-bench") => bench::run(&args[1..]),
         Some("--idle-frames") => idle_frames::run(&args[1..]),
+        Some("--idle-service") => idle_service::run(&args[1..]),
         Some("--publish-cost") => controller::publish_cost::run(&args[1..]),
         Some("--repair-capture-pictures") => controller::picture_repair::run(&args[1..]),
         Some("--link-smoke") => link_smoke::run(&args[1..]),
@@ -169,16 +210,36 @@ fn main() -> anyhow::Result<()> {
         Some("--prepare-upload") => upload_prep::run(&args[1..]),
         #[cfg(windows)]
         Some("--eye-picture") => overlay::eye_picture::run(&args[1..]),
+        #[cfg(windows)]
+        Some("--overlay-soak") => overlay_soak::run(&args[1..]),
         #[cfg(target_os = "macos")]
         Some("--apply-update") => mac_update::run(&args[1..]),
+        // "Restart N4N0": waits for the app to have quit, then starts it again (relaunch.rs).
+        Some(relaunch::ARGUMENT) => relaunch::run(&args[1..]),
+        // Run by the uninstaller once the app has closed: what only the app knows how to undo (uninstall_cleanup.rs).
+        Some(uninstall_cleanup::ARGUMENT) => uninstall_cleanup::run(&args[1..]),
+        // A Mac's "Remove its data and quit" (Settings, About): once the app has quit (remove_data.rs).
+        Some(remove_data::ARGUMENT) => remove_data::run(&args[1..]),
         Some("--quit") => {
             single::signal(single::Request::Quit);
             Ok(())
         }
         // (What was the add-on's own in this program once: nothing is started in its place.)
         Some(other) if other.starts_with("--bridge-") => Err(anyhow::anyhow!("{other}: that is not in this program any more")), // i18n: not shown (a command line's answer)
-        _ => service::run(args.iter().any(|a| a == "--hidden")),
+        // As a second launch does: the running app's window (a sandboxed service's, with `--sandbox`).
+        Some("--show") => {
+            single::signal(single::Request::Show);
+            Ok(())
+        }
+        _ => {
+            let start = relaunch::Relaunch::parse(&args);
+            service::run(start.hidden, start.page)
+        }
     };
+    if let Err(e) = &result {
+        log_error!("the process ends: {e:#}", e = e);
+    }
+    orbiters_core::app_log::flush(std::time::Duration::from_secs(1));
     if let Some(private_roots) = private_roots { private_roots.cleanup()?; }
     result
 }

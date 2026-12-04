@@ -101,8 +101,13 @@ impl Grant {
 
     /// Whether to ask the server now.
     pub fn due(&self, now: Instant) -> bool {
-        let wait = if self.proof.is_some() { self.refresh } else { Self::RETRY.min(self.refresh) };
-        self.asked.is_none_or(|t| now.duration_since(t) >= wait)
+        self.wait(now).is_zero()
+    }
+
+    /// How long until then.
+    pub fn wait(&self, now: Instant) -> Duration {
+        let every = if self.proof.is_some() { self.refresh } else { Self::RETRY.min(self.refresh) };
+        self.asked.map_or(Duration::ZERO, |t| every.saturating_sub(now.duration_since(t)))
     }
 
     /// Whether the feature is granted now: the server said yes, recently enough.
@@ -113,6 +118,17 @@ impl Grant {
     /// Whether the server's last answer was a no (a refused credential included), not "out of reach".
     pub fn refused(&self) -> bool {
         self.refused
+    }
+
+    /// Asked, and no yes that still holds came of it, and no no either: the server is out of reach (or its last yes is too
+    /// old while it is).
+    pub fn unanswered(&self, now: Instant) -> bool {
+        self.asked.is_some() && !self.refused && !self.allowed(now)
+    }
+
+    /// Asked again at the next look, whatever its clock says (the person's "Try again"). Its last answer stands meanwhile.
+    pub fn ask_again(&mut self) {
+        self.asked = None;
     }
 
     /// Back to knowing nothing (another account, another server).

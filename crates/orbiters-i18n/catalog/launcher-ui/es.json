@@ -139,5 +139,22 @@
   "{name} was not joined: VRChat did not start, or closed too soon.": "No se entró en {name}: VRChat no se inició, o se cerró antes.",
   "{name} was not joined: {reason}": "No se entró en {name}: {reason}",
   "{name} was not joined: another VRChat start came in its place.": "No se entró en {name}: otro inicio de VRChat ocupó su lugar.",
-  "× takes it off this list: VRChat keeps its sign-in.": "× lo quita de esta lista: VRChat conserva su inicio de sesión."
+  "× takes it off this list: VRChat keeps its sign-in.": "× lo quita de esta lista: VRChat conserva su inicio de sesión.",
+  "VRChat is opening its first world: joining {name} as soon as it is in…": "VRChat está abriendo su primer mundo: entrará en {name} en cuanto esté dentro…",
+  "Joining {name}…": "Entrando en {name}…",
+  "{name} was not joined: VRChat went to {other} instead.": "No se entró en {name}: VRChat fue a {other} en su lugar.",
+  "{name} was not joined: VRChat ignored it while it was loading a world. Press Try again.": "No se entró en {name}: VRChat lo ignoró mientras cargaba un mundo. Pulsa Reintentar.",
+  "{name} was not joined: VRChat could not open this instance ({reason}). It may have closed, be full or need an invite.": "No se entró en {name}: VRChat no pudo abrir esta instancia ({reason}). Puede que se haya cerrado, esté llena o necesite una invitación.",
+  "{name} was not joined: VRChat did not go there. The instance may have closed or be full, or VRChat may be asking you to confirm.": "No se entró en {name}: VRChat no fue allí. Puede que la instancia se haya cerrado o esté llena, o que VRChat te pida confirmarlo.",
+  "{name} was not joined: VRChat could not find this instance. Press Try again.": "No se entró en {name}: VRChat no encontró esta instancia. Pulsa Reintentar.",
+  "Sign in to VRChat in Settings to make this instance, or choose a Public one.": "Inicia sesión en VRChat en Ajustes para crear esta instancia, o elige una Público.",
+  "VRChat does not show this world to your account, or it is not available on your platform.": "VRChat no muestra este mundo a tu cuenta, o no está disponible en tu plataforma.",
+  "VRChat does not let your account make this kind of instance here.": "VRChat no deja que tu cuenta cree este tipo de instancia aquí.",
+  "VRChat does not let your account make this kind of instance here ({reason}).": "VRChat no deja que tu cuenta cree este tipo de instancia aquí ({reason}).",
+  "Your VRChat session ended: sign in to VRChat again in Settings, or choose a Public one.": "Tu sesión de VRChat terminó: vuelve a iniciar sesión en VRChat en Ajustes, o elige una instancia Público.",
+  "VRChat opened {name}'s page: press Join there.": "VRChat abrió la página de {name}: pulsa Unirse ahí.",
+  "VRChat's profile {profile} was last signed in as {other}, not {me}: this instance is {me}'s. Choose {me}'s profile, or a New · Public instance.": "El perfil {profile} de VRChat tenía la sesión iniciada como {other}, no {me}: esta instancia es de {me}. Elige el perfil de {me}, o una instancia Nueva · Público.",
+  "Press Join in VRChat": "Pulsa Unirse en VRChat",
+  "VRChat opened this world's page in its menu: press Join there to go. A running VRChat does not move on its own.": "VRChat abrió la página de este mundo en su menú: pulsa Unirse ahí para ir. Un VRChat ya abierto no se mueve solo.",
+  "VRChat opened the world: press Join there": "VRChat abrió el mundo: pulsa Unirse ahí"
 }

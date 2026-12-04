@@ -1,0 +1,3 @@
+# The texts of sync 1130, stream P (the pictures of the member's other devices); the files it adds.
+crates/orbiters-desktop/src/pages/gallery_devices.rs
+crates/orbiters-desktop/src/pages/settings_device_pictures.rs

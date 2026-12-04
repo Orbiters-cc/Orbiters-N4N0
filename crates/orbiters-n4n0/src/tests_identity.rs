@@ -104,6 +104,16 @@ fn model_asks(t: &TestHost, n: &Shared, friend: &str, token: &str) {
     turn_ended(n, &bodies, 2);
 }
 
+/// The model asks to set the VRChat status to `status`: a question that names nobody (batch 1201 A2: one naming a friend
+/// never goes on the avatar, A01).
+fn model_asks_status(t: &TestHost, n: &Shared, status: &str, token: &str) {
+    let calls = json!([{ "id": "s1", "name": "orbiters_profile", "input": { "intent": "set_status", "status": status } }]);
+    let (base, bodies) = orbiters(vec![done(json!([{ "role": "user", "content": "x" }]), calls), done(json!([]), json!([]))]);
+    t.sign_in(base, token);
+    n.asked(format!("could you maybe change my vrchat status to {status} later"), "typed");
+    turn_ended(n, &bodies, 2);
+}
+
 fn stamp(question: Option<u64>, epoch: u64) -> Option<Stamp> {
     Some(Stamp { epoch, question, surface: Surface::Window, seq: crate::next_input() })
 }

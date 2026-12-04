@@ -1,0 +1,19 @@
+{
+  "3D picture ready": "3D写真の準備完了",
+  "Create an instance": "インスタンスを作成",
+  "It waits for its 3D view: press to call it off, nothing is sent.": "3Dビューの完成を待っています。押すと取り消し、何も送信されません。",
+  "Its 3D view is next in line": "次に3Dビューを作成します",
+  "Join an instance": "インスタンスに参加",
+  "Join an instance or create one. Invite me sends you an invite to accept in VRChat.": "インスタンスに参加するか、新しく作成します。「招待を受け取る」でVRChatに承認用の招待が届きます。",
+  "Making its 3D view {percent}": "3Dビューを作成中 {percent}",
+  "Not offered again for this capture. It stays in Photos & captures.": "このキャプチャでは再表示しません。写真とキャプチャには残ります。",
+  "Open menu": "メニューを開く",
+  "Put away": "しまう",
+  "Share with friends…": "フレンドと共有…",
+  "Showing around you": "まわりに表示中",
+  "Showing small": "ミニ表示中",
+  "Shows it around you, as if you stood there.": "その場に立っているように、まわりに表示します。",
+  "Shows it small before you: grip it to take it, its hand's stick zooms.": "目の前にミニ表示します：グリップで掴めます。その手のスティックでズームします。",
+  "Small view": "ミニ表示",
+  "The 3D picture showing goes.": "表示中の3D写真を閉じます。"
+}

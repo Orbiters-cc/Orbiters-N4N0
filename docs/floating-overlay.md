@@ -1,5 +1,11 @@
 # The floating Orbiters panel, the watch and N4N0's menu in the play space
 
+> **Batch 1130 P (2026-11-30): the floating panel is gone.** It showed the old dashboard tab's pages (recorder, N4N0's
+> Talk, walk boost, T-pose calibration) and opened from that tab's Float button; the owner had the tab replaced by the
+> window's Home (`docs/dashboard-home.md`), and the panel, its bar and the calibration went with those pages. The watch,
+> the strip, the band, the lasers and N4N0's menu in the play space below are unchanged; what this page says of the panel
+> is history. `floating/input.rs` keeps its surface 0 (`PANEL`), never offered now.
+
 Date: 2026-10-30 (the watch, N4N0's menu on the lasers, its distance and grab, and the menu's bindings changed the same
 evening after Enzo tried 0.3.4-dev.3). Code: `crates/orbiters-desktop/src/overlay/floating/`,
 `overlay/menu.rs`, `overlay/actions.rs`.
@@ -34,7 +40,6 @@ XSOverlay.
 
 | File | What |
 |---|---|
-| `floating/panel.rs` | The panel: `overlay::ui::OverlayUi::show_in(.., Surface::Floating)` (the tab's interface and state, its own egui context and CPU painter with the tab's backdrop), 1024 × 640 px, 0.8 m wide by default. Under it, a bar like N4N0's screen handle: smaller, larger, the handle, close. |
 | `floating/watch.rs` | The watch: 4.5 cm, device-relative to the chosen hand's controller (`space::on_wrist`), faded with a spring from `space::watch_shown`. |
 | `floating/laser.rs` | Each hand's beam (device-relative to its controller, stretched with `SetOverlayTexelAspect`, turned about itself toward the eyes) and the dot where it ends. Shown only while a laser is on the panel, its bar, N4N0's menu or the watch. |
 | `floating/input.rs` | Pure interaction state machine, tested without SteamVR: what each laser is on among the surfaces (the panel, N4N0's menu and what hangs under it), each surface's pointer and its button, presses on the bar and watch, grabs of the panel or the menu. |
@@ -106,7 +111,7 @@ its mechanism and makes it drift:
 His controllers are Quest Pro Touch on SteamVR's `oculus` driver, whose input profile
 (`drivers/oculus/resources/input/touch_profile.json`) gives `/input/thumbrest` `"click": false, "touch": true`: there is
 no click for SteamVR to send, whatever is bound (the Steam Frame's thumbrest is the same). The overlay reads `open` once
-every turn (11 ms) on its rising edge, so a click or a double press from any input that has one does open it. People
+every turn (11 ms; 33 ms while VRChat shows no world, the headset is off or SteamVR's dashboard is up, and nothing of ours shows) on its rising edge, so a click or a double press from any input that has one does open it. People
 who changed Orbiters' bindings before keep theirs: SteamVR's controller settings, Orbiters, choose the default
 binding again to get these.
 

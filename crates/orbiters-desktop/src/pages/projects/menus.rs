@@ -18,6 +18,8 @@ pub(super) enum ProjectAct {
     Open,
     /// Open in Unity already: its window to the front, quit (Unity asks to save), ended (after the panel's confirmation).
     ShowUnity,
+    /// Unity stuck while opening the project: closed and the project opened again.
+    ReopenStuck,
     SaveExit,
     Kill,
     Add,
@@ -36,6 +38,9 @@ pub(super) fn project_items(state: &State, project: &Project, opening: bool) -> 
     let mut acts = Vec::new();
     if opening {
         let session = state.session(&project.path);
+        if let orbiters_projects::starting::Verdict::Stuck { .. } = state.verdict(&project.path) {
+            acts.push((Item::new(tr("Close Unity and open again")).icon(icons::ARROW_COUNTER_CLOCKWISE), ProjectAct::ReopenStuck));
+        }
         if project.registered && session.open() {
             acts.push((Item::new(tr("Show in Unity")).icon(icons::ARROW_SQUARE_OUT), ProjectAct::ShowUnity));
             if matches!(session, orbiters_projects::editor::Session::Open { .. }) {
@@ -98,6 +103,13 @@ pub(super) fn project_act(ctx: &egui::Context, cx: &mut Cx, state: &mut State, p
             state.open_unity(ctx, project, false);
         }
         ProjectAct::ShowUnity => state.show_editor(ctx, project),
+        // Said in the panel, where the project opens.
+        ProjectAct::ReopenStuck => {
+            if let orbiters_projects::starting::Verdict::Stuck { who, .. } = state.verdict(&project.path) {
+                state.reopen_stuck(ctx, project, who);
+            }
+            state.open(ctx, project.path.clone());
+        }
         ProjectAct::SaveExit => state.save_and_exit(ctx, project),
         // Its confirmation is the panel's: the project opens there, Kill asking first.
         ProjectAct::Kill => {
@@ -170,6 +182,37 @@ enum RowAct {
 /// its Blender files.
 pub(super) fn row_menu(ui: &Ui, cx: &mut Cx, state: &mut State, project: &Project, a: &Avatar, row: &egui::Response) {
     let world = a.is_world();
+    let rows = || row_acts(cx, state, project, a);
+    let Some((_, _, act)) = popup::context_menu(ui, row, ("row", &a.id), rows, |(label, g, _)| Item::new(label).icon(g)) else { return };
+    let ctx = ui.ctx().clone();
+    match act {
+        RowAct::OpenVrchat => {
+            let url = format!("https://vrchat.com/home/{}/{}", if world { "world" } else { "avatar" }, a.id);
+            if let Err(e) = crate::controller::open_url(&url) {
+                cx.toasts.push(&ctx, orbiters_ui::toast::Kind::Error, tr!("The page could not open: {error}", error = e));
+            }
+        }
+        RowAct::CopyId => {
+            ctx.copy_text(a.id.clone());
+            cx.toasts.push(&ctx, orbiters_ui::toast::Kind::Success, tr("ID copied"));
+        }
+        RowAct::ChangePicture => super::vrchat_picture::change(&ctx, cx, state, a),
+        RowAct::AddN4n0 | RowAct::MyAvatar => {
+            let n4n0 = act == RowAct::AddN4n0;
+            state.modal_fill = if n4n0 { theme::control() } else { theme::ink_850() };
+            state.install(&ctx, project.clone(), a.clone(), n4n0, server(cx), row.rect);
+        }
+        RowAct::Blender(i) => {
+            if let Some(link) = super::blend::links(state, a).get(i) {
+                super::blend::open(&ctx, state, link);
+            }
+        }
+    }
+}
+
+/// What [`row_menu`] offers: each row's label, glyph and act.
+fn row_acts(cx: &Cx, state: &State, project: &Project, a: &Avatar) -> Vec<(String, &'static str, RowAct)> {
+    let world = a.is_world();
     let links = super::blend::links(state, a);
     let mut acts: Vec<(String, &'static str, RowAct)> = vec![
         (tr("Open on VRChat").into(), icons::ARROW_SQUARE_OUT, RowAct::OpenVrchat),
@@ -191,28 +234,7 @@ pub(super) fn row_menu(ui: &Ui, cx: &mut Cx, state: &mut State, project: &Projec
             acts.push((label, icons::BLENDER, RowAct::Blender(k)));
         }
     }
-    let items: Vec<Item> = acts.iter().map(|(label, g, _)| Item::new(label).icon(g)).collect();
-    let Some(k) = popup::context_menu(ui, row, ("row", &a.id), &items) else { return };
-    let ctx = ui.ctx().clone();
-    match acts[k].2 {
-        RowAct::OpenVrchat => {
-            let url = format!("https://vrchat.com/home/{}/{}", if world { "world" } else { "avatar" }, a.id);
-            if let Err(e) = crate::controller::open_url(&url) {
-                cx.toasts.push(&ctx, orbiters_ui::toast::Kind::Error, tr!("The page could not open: {error}", error = e));
-            }
-        }
-        RowAct::CopyId => {
-            ctx.copy_text(a.id.clone());
-            cx.toasts.push(&ctx, orbiters_ui::toast::Kind::Success, tr("ID copied"));
-        }
-        RowAct::ChangePicture => super::vrchat_picture::change(&ctx, cx, state, a),
-        RowAct::AddN4n0 | RowAct::MyAvatar => {
-            let n4n0 = acts[k].2 == RowAct::AddN4n0;
-            state.modal_fill = if n4n0 { theme::control() } else { theme::ink_850() };
-            state.install(&ctx, project.clone(), a.clone(), n4n0, server(cx), row.rect);
-        }
-        RowAct::Blender(i) => super::blend::open(&ctx, state, &links[i]),
-    }
+    acts
 }
 
 #[cfg(test)]

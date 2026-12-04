@@ -1,8 +1,10 @@
+use orbiters_core::locks::*;
 use orbiters_i18n::{mark, tr, tr_n};
 use super::thumb_cache;
 use crate::pages::{Cx, Job};
 use egui::{ColorImage, Id, Rect, TextureHandle};
 use orbiters_core::account::Server;
+use orbiters_core::slice::Slice;
 use orbiters_projects::{
     avatars::Avatar,
     blender,
@@ -66,6 +68,14 @@ pub(super) struct Flow {
     /// What the person is told before uploading from this project.
     pub warning: Option<String>,
     pub acknowledged: bool,
+    /// Update & upload of a gallery asset the avatar carries (batch 1201 F), rather than adding N4N0.
+    pub update: Option<super::gallery_card::ItemUpdate>,
+    /// The request as written for Unity: followed look after look (`setup::progress`), taken back by Cancel, asked again.
+    pub sent: Option<setup::Request>,
+    /// How it stood at the last look (batch 1202: an answer that never came used to be waited for with no end).
+    pub progress: Option<setup::Progress>,
+    /// When the wait for Unity's answer began (the request written, asked again, or Unity opened for it).
+    pub since: Instant,
 }
 pub(super) enum Outcome {
     Changed(String),
@@ -105,7 +115,7 @@ const ICON_BATCH: usize = 12;
 pub(super) type ThumbBatch = (HashMap<String, (ColorImage, u64)>, Vec<String>, Vec<String>, HashMap<String, u64>);
 
 pub struct State {
-    pub(super) scan: Scan,
+    pub(super) scan: Slice<Scan>,
     pub(super) started: bool,
     pub(super) fixture: bool,
     pub(super) visit: u64,
@@ -128,7 +138,7 @@ pub struct State {
     pub(super) all_packages: bool,
     /// The package an action changes (its row shows it working).
     pub(super) busy_package: Option<String>,
-    pub(super) view: vpm::View,
+    pub(super) view: Slice<vpm::View>,
     pub(super) view_job: Job<ViewResult>,
     /// The selected project's Git repository (its branch, changes, last commits, remote page), when it is one.
     pub(super) git: Option<git::Repo>,
@@ -158,6 +168,8 @@ pub struct State {
     pub(super) thumb_ids: HashSet<String>,
     pub(super) thumb_versions: Arc<Mutex<HashMap<String, u64>>>,
     thumb_preload_waited: bool,
+    /// The preload was started.
+    thumb_warmed: bool,
     /// Pictures checked less than [`thumb_cache::FRESH`] ago: never asked for again meanwhile, whatever the account,
     /// VRChat session or update (only Refresh asks for them).
     pub(super) thumb_fresh: HashSet<String>,
@@ -199,7 +211,7 @@ pub struct State {
     /// A project added or created, opened once the scan lists it.
     pub(super) reveal: Option<PathBuf>,
     pub(super) flow: Option<Flow>,
-    pub(super) result_job: Job<Result<Option<setup::ResultFile>, String>>,
+    pub(super) result_job: Job<Result<(String, setup::Progress), String>>,
     pub(super) ack_job: Job<Result<(), String>>,
     pub(super) result_at: Option<Instant>,
     pub(super) action: Job<Result<Outcome, String>>,
@@ -210,7 +222,7 @@ pub struct State {
     pub(super) storage_watch: crate::pages::Watch<PathBuf, super::storage_card::Seen>,
     pub(super) storage_health: Option<(PathBuf, orbiters_projects::storage::Health)>,
     pub(super) storage: super::storage_card::Storage,
-    /// Screenshots: a real run's Repair storage was pressed.
+    /// Screenshots: a real run's Move to <disk> (the Library's move) was pressed.
     pub(super) stage_repair_started: bool,
     pub(super) error: Option<String>,
     /// Open in Unity: what it came to, and the editor being installed (`opening`).
@@ -290,6 +302,24 @@ pub struct State {
     pub(super) vrchat_pictures: super::vrchat_picture::Pictures,
     /// The selected project's package updates (for releases and with pre-releases) and the check running.
     pub(super) updates: Option<(PathBuf, updates::Check)>,
+    /// Orbiters' own listings asked again (every minute while a project is shown, and at once when Orbiters' event stream says
+    /// one changed): when last, and the look running (`vpm::refresh_orbiters`).
+    pub(super) ours_checked: Option<Instant>,
+    pub(super) ours_job: Job<Result<bool, String>>,
+    /// The count of changed listings the event stream brought, last seen (`Snapshot::listings_changed`).
+    pub(super) listings_seen: Option<u64>,
+    /// Gallery assets on the selected project's avatars with a newer release, the look for them, and when it was taken.
+    pub(super) gallery: Option<super::gallery_card::Look>,
+    pub(super) gallery_job: Job<(PathBuf, Result<super::gallery_card::Look, String>)>,
+    pub(super) gallery_checked: Option<(PathBuf, Instant)>,
+    /// The asset (avatar, asset) whose release notes are shown whole.
+    pub(super) gallery_unfolded: Option<(String, u64)>,
+    /// Whether each avatar of the shown project carries N4N0 (batch 1203), the look reading it, and when it was taken.
+    pub(super) n4n0_on: Option<(PathBuf, HashMap<String, orbiters_projects::gallery_updates::N4n0On>)>,
+    pub(super) n4n0_job: Job<(PathBuf, HashMap<String, orbiters_projects::gallery_updates::N4n0On>)>,
+    pub(super) n4n0_checked: Option<(PathBuf, Instant)>,
+    /// Update & upload under way, before its flow exists.
+    pub(super) pending_update: Option<super::gallery_card::ItemUpdate>,
     pub(super) updates_job: Job<(PathBuf, Result<updates::Check, String>)>,
     /// The repositories last downloaded again for the update check (once a window, then every half hour).
     pub(super) repos_checked: Option<Instant>,
@@ -305,7 +335,14 @@ pub struct State {
     pub(super) sessions: HashMap<PathBuf, (editor::Session, Option<Instant>)>,
     /// The editors as a look at the processes sees them, by project, taken on a thread while the page shows; and when
     /// a look was last taken in.
-    pub(super) editors: crate::pages::Watch<u64, HashMap<PathBuf, Option<(u32, bool)>>>,
+    pub(super) editors: crate::pages::Watch<u64, super::unity_session::Looks>,
+    /// What each project's editor is doing as it opens: still opening, or stuck there (`orbiters_projects::starting`).
+    pub(super) verdicts: HashMap<PathBuf, orbiters_projects::starting::Verdict>,
+    /// Close Unity and open again, for an editor stuck while opening (not the page's one action: a package change may be waiting
+    /// for that very editor).
+    pub(super) stuck_fix: Job<(PathBuf, Result<(), String>)>,
+    /// Screenshots: a wait as a package change or Open in Unity has it.
+    pub(super) fixture_waiting: Option<orbiters_projects::starting::Waiting>,
     pub(super) editors_at: Option<Instant>,
     /// Show, Save & Exit or Kill running (not the page's one action: Unity may be asked while packages change).
     pub(super) editor_action: Job<Result<(), String>>,
@@ -321,6 +358,8 @@ pub struct State {
     pub(super) places: [std::collections::HashMap<PathBuf, usize>; 2],
     /// Each card's and row's place in the gallery this frame (its layout place, before any spring), in screen points.
     pub(super) row_places: Vec<(PathBuf, egui::Rect)>,
+    /// How many of them this frame placed so far ([`State::place_row`]).
+    pub(super) rows_placed: usize,
     /// The first project in view and its place in the gallery's content, kept while a scan adds rows (verifier, point 8).
     pub(super) scroll_anchor: Option<(PathBuf, f32)>,
     /// A one-time scroll that keeps that project where it was.
@@ -335,7 +374,7 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
-            scan: Scan::default(),
+            scan: Slice::new(Scan::default()),
             started: false,
             fixture: false,
             visit: 0,
@@ -351,7 +390,7 @@ impl Default for State {
             all_proposals: false,
             all_packages: false,
             busy_package: None,
-            view: vpm::View::default(),
+            view: Slice::new(vpm::View::default()),
             view_job: Job::default(),
             git: None,
             commit_open: HashSet::new(),
@@ -366,7 +405,8 @@ impl Default for State {
             thumb_before: HashMap::new(),
             thumb_swaps: 0,
             // Read at the window's start, so that the page's first visit shows them; never in unit tests.
-            thumb_preload: (!cfg!(test)).then(thumb_cache::preload),
+            thumb_preload: None,
+            thumb_warmed: false,
             thumb_ids: HashSet::new(),
             thumb_versions: Arc::default(),
             thumb_preload_waited: false,
@@ -459,6 +499,17 @@ impl Default for State {
             scroll_gallery: None,
             vrchat_pictures: Default::default(),
             updates: None,
+            ours_checked: None,
+            ours_job: Job::default(),
+            listings_seen: None,
+            gallery: None,
+            gallery_job: Job::default(),
+            gallery_checked: None,
+            gallery_unfolded: None,
+            n4n0_on: None,
+            n4n0_job: Job::default(),
+            n4n0_checked: None,
+            pending_update: None,
             updates_job: Job::default(),
             repos_checked: None,
             view_quiet: false,
@@ -467,6 +518,9 @@ impl Default for State {
             missing: None,
             sessions: HashMap::new(),
             editors: Default::default(),
+            verdicts: HashMap::new(),
+            stuck_fix: Job::default(),
+            fixture_waiting: None,
             editors_at: None,
             editor_action: Job::default(),
             kill_confirm: None,
@@ -475,6 +529,7 @@ impl Default for State {
             bridge_changes: None,
             places: Default::default(),
             row_places: vec![],
+            rows_placed: 0,
             scroll_anchor: None,
             scroll_fix: None,
             was_scanning: false,
@@ -568,7 +623,29 @@ impl State {
     pub(super) fn anchor(&self, name: &str) -> Rect {
         self.anchors.get(name).copied().unwrap_or(Rect::NOTHING)
     }
+    /// The frame's next row or card is `path`'s, at `rect`: the same ones as the frame before, most of the time, whose
+    /// paths are kept.
+    pub(super) fn place_row(&mut self, path: &std::path::Path, rect: egui::Rect) {
+        match self.row_places.get_mut(self.rows_placed) {
+            Some((was, at)) => {
+                if was.as_path() != path {
+                    *was = path.to_path_buf();
+                }
+                *at = rect;
+            }
+            None => self.row_places.push((path.to_path_buf(), rect)),
+        }
+        self.rows_placed += 1;
+    }
+    /// Starts reading the pictures the last window kept, once (every core decodes them: not beside the window's first
+    /// frame, where the page's making started it).
+    pub fn warm(&mut self) {
+        if !std::mem::replace(&mut self.thumb_warmed, true) && !cfg!(test) {
+            self.thumb_preload = Some(thumb_cache::preload());
+        }
+    }
     pub(super) fn ensure(&mut self, ctx: &egui::Context) {
+        self.warm();
         if !self.started {
             self.started = true;
             self.refresh(ctx, false);
@@ -588,10 +665,10 @@ impl State {
         // The window's first look shows the projects the last one knew at once (a small file), so their covers are
         // there on the first frame; the scan then goes on from them.
         if self.scan.projects.is_empty() {
-            self.scan = discovery::cached();
+            self.scan = Slice::new(discovery::cached());
         }
         // A revisit must not replace live discoveries with an older (or temporarily unreadable) disk snapshot.
-        let retained = (!self.scan.projects.is_empty()).then(|| self.scan.clone());
+        let retained = (!self.scan.projects.is_empty()).then(|| (*self.scan).clone());
         // Work of the window (it writes the projects' list it keeps): the window does not close to the tray meanwhile.
         let working = super::super::Working::begin();
         let hidden_saved = self.hidden_saved.clone();
@@ -604,7 +681,7 @@ impl State {
             ctx.request_repaint();
             let result = discovery::discover(scan, force, &cancel, |s| {
                 let _ = tx.send(ScanEvent::Update(s.clone()));
-                ctx.request_repaint();
+                orbiters_ui::anim::wake(&ctx);
             })
             .map_err(|e| format!("{e:#}"));
             let _ = tx.send(ScanEvent::Done(result));
@@ -624,6 +701,16 @@ impl State {
             Ok((view, templates::list(&root), repo))
         });
     }
+    /// A project a card of N4N0's answers asked for (batch 1129 I): its pane, and (`unity`) Open in Unity as the pane's own
+    /// button does, with its refusals. One the tab does not list is not opened.
+    pub fn open_from_n4n0(&mut self, ctx: &egui::Context, path: PathBuf, unity: bool) {
+        let Some(project) = self.scan.projects.iter().find(|p| orbiters_projects::discovery::same(&p.path, &path)).cloned() else { return };
+        self.open(ctx, project.path.clone());
+        if unity {
+            self.open_unity(ctx, &project, false);
+        }
+    }
+
     pub(super) fn open(&mut self, ctx: &egui::Context, path: PathBuf) {
         if self.selected.as_ref() == Some(&path) && !self.panel_closing {
             return;
@@ -636,6 +723,7 @@ impl State {
         self.switches += 1;
         self.panel_closing = false;
         self.scroll_to_packages = false;
+        self.u6.unfolded = None;
         if !self.fixture {
             self.view.packages.clear();
             self.git = None;
@@ -723,6 +811,7 @@ impl State {
         }
         self.poll_thumbs(ctx);
         self.poll_unity6(ctx, cx);
+        self.poll_listings(ctx, cx);
         let environment = crate::controller::vrchat_data::Scope::of(cx.snap);
         // Another account or VRChat session: every picture is asked for again, the ones shown staying until their
         // replacements arrive (a sign-in must not blank the page's covers first).
@@ -741,13 +830,13 @@ impl State {
                     ScanEvent::Hidden(list, saved) if saved == self.hidden_changes => self.hidden = list,
                     ScanEvent::Hidden(..) => {}
                     ScanEvent::Update(scan) => {
-                        self.scan = scan;
+                        self.scan = Slice::new(scan);
                         self.scan_serial += 1;
                     }
                     ScanEvent::Done(result) => {
                         done = true;
                         match result {
-                            Ok(scan) => self.scan = scan,
+                            Ok(scan) => self.scan = Slice::new(scan),
                             Err(e) => self.error = Some(e),
                         }
                     }
@@ -765,7 +854,7 @@ impl State {
                     if self.new_location.is_empty() {
                         self.new_location = view.default_path.display().to_string();
                     }
-                    self.view = view;
+                    self.view = Slice::new(view);
                     self.templates = templates;
                     self.git = repo;
                     self.load_banners(ctx);
@@ -838,8 +927,18 @@ impl State {
                     self.open_modal(ctx, Modal::Conflict, origin);
                 }
                 Ok(Outcome::Setup(flow)) => {
+                    // Update & upload opens the project itself: My Avatar runs the update there, then the SDK panel opens.
+                    let open = flow.update.is_some() && !flow.unity_open;
+                    let project = flow.project.clone();
                     self.flow = Some(flow);
                     self.pending = None;
+                    self.pending_update = None;
+                    if open {
+                        self.open_unity(ctx, &project, true);
+                        if let Some(f) = self.flow.as_mut() {
+                            f.unity_open = true;
+                        }
+                    }
                     self.open_modal(ctx, Modal::Setup, Rect::NOTHING);
                     self.result_at = None;
                     self.load_view(ctx, false);
@@ -884,7 +983,7 @@ impl State {
                 // What is shown already: a picture that is the same is neither kept again nor shown again.
                 let known: HashMap<String, u64> = ids.iter().filter_map(|id| Some((id.clone(), *self.thumb_sums.get(id)?))).collect();
                 let versions = self.thumb_versions.clone();
-                let requested_versions = versions.lock().unwrap().clone();
+                let requested_versions = versions.locked().clone();
                 self.thumb_job = Job::spawn(ctx, move || {
                     use crate::controller::vrchat_data::{Request, Response};
                     let mut images = HashMap::new();
@@ -907,7 +1006,7 @@ impl State {
                         }
                     }
                     // Hold through disk writes: an upload cannot be overwritten by an older response.
-                    let current = versions.lock().unwrap();
+                    let current = versions.locked();
                     let mut same = Vec::new();
                     let images = images
                         .into_iter()
@@ -936,24 +1035,36 @@ impl State {
                 Err(e) => self.error = Some(e),
             }
         }
-        if !self.fixture && matches!(self.modal, Some(Modal::Setup)) && self.flow.as_ref().is_some_and(|f| f.request.is_some() && f.result.is_none()) {
+        // The request followed until it ends one way or another (batch 1202): Unity's answer, My Avatar's work on it, or the item on
+        // the avatar by any route (the person's own Update press in Unity included).
+        let followed = |f: &Flow| f.sent.is_some() && f.result.is_none() && !matches!(f.progress, Some(setup::Progress::Reached { .. } | setup::Progress::Gone));
+        if !self.fixture && matches!(self.modal, Some(Modal::Setup)) && self.flow.as_ref().is_some_and(followed) {
             ctx.request_repaint_after(Duration::from_secs(1));
             if !self.result_job.running() && self.result_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
                 let f = self.flow.as_ref().unwrap();
-                let path = f.project.path.clone();
-                let id = f.request.clone().unwrap();
+                let (path, sent) = (f.project.path.clone(), f.sent.clone().unwrap());
                 self.result_at = Some(Instant::now());
-                self.result_job = Job::spawn(ctx, move || setup::read_result(&path, &id).map_err(|e| e.to_string()));
+                self.result_job = Job::spawn(ctx, move || {
+                    let now = setup::progress(&path, &sent).map_err(|e| e.to_string())?;
+                    // On the avatar another way: the question is taken back, so that Unity never asks it later.
+                    if matches!(now, setup::Progress::Reached { .. }) {
+                        let _ = setup::withdraw(&path, &sent.id);
+                    }
+                    Ok((sent.id, now))
+                });
             }
         }
         if let Some(result) = self.result_job.take() {
             match result {
-                Ok(Some(result)) => {
-                    if let Some(f) = &mut self.flow {
-                        f.result = Some(result);
+                // (A look at a request asked again since is not this one's.)
+                Ok((id, now)) => {
+                    if let Some(f) = self.flow.as_mut().filter(|f| f.sent.as_ref().is_some_and(|s| s.id == id)) {
+                        match now {
+                            setup::Progress::Answered(result) => f.result = Some(result),
+                            now => f.progress = Some(now),
+                        }
                     }
                 }
-                Ok(None) => {}
                 Err(e) => self.error = Some(e),
             }
         }
@@ -964,7 +1075,7 @@ impl State {
     }
     fn apply_thumb_batch(&mut self, ctx: &egui::Context, batch: ThumbBatch) {
         let (images, same, errors, requested_versions) = batch;
-        let current = self.thumb_versions.lock().unwrap().clone();
+        let current = self.thumb_versions.locked().clone();
         self.thumb_fresh.extend(same.into_iter().filter(|id| current.get(id) == requested_versions.get(id)));
         for (id, (image, sum)) in images {
             if current.get(&id) != requested_versions.get(&id) {
@@ -988,9 +1099,10 @@ impl State {
         self.scan
             .projects
             .iter()
-            .flat_map(|p| p.avatars.iter().chain(&p.worlds).map(|a| a.id.clone()))
-            .filter(|id| !self.thumb_ids.contains(id) && seen.insert(id.clone()))
+            .flat_map(|p| p.avatars.iter().chain(&p.worlds).map(|a| &a.id))
+            .filter(|id| !self.thumb_ids.contains(*id) && seen.insert(*id))
             .take(8)
+            .cloned()
             .collect()
     }
     /// Shows `image` (its sum `sum`) as the picture of `id`. Nothing changes when it is the picture shown already; a
@@ -1075,7 +1187,7 @@ impl State {
                     self.sizes.insert(path, s);
                 }
                 // Measuring is a nicety: a project it fails on shows no size (the folder went away, say).
-                Err(e) => eprintln!("project size {}: {e}", path.display()),
+                Err(e) => log_warn!("project size {}: {e}", path.display(), e = e),
             }
         }
         // The first waiting is walked; it stays listed (as measuring) until its answer arrives.
@@ -1148,7 +1260,7 @@ impl State {
             match change.save() {
                 Ok(()) => drop(saved.fetch_add(1, Ordering::SeqCst)),
                 // (Not counted as saved: the list as it is here stays.)
-                Err(e) => eprintln!("hidden projects: {e:#}"),
+                Err(e) => log_warn!("hidden projects: {e:#}", e = e),
             }
         });
     }
@@ -1296,6 +1408,7 @@ impl State {
         }
         self.open_modal(ctx, Modal::Setup, origin);
         self.flow = None;
+        self.pending_update = None;
         self.pending = Some((project.name.clone(), avatar.name.clone(), nano));
         self.task(ctx, if nano { tr("Installing My Avatar and preparing N4N0…") } else { tr("Installing My Avatar…") }, move || {
             // It ends in an upload of the avatar: leave for that first, from the project as it is now.
@@ -1305,15 +1418,16 @@ impl State {
             if !nano {
                 leave.still(&project.path).map_err(|why| anyhow::anyhow!("{why}"))?;
             }
-            let request = if nano {
+            let sent = if nano {
                 let r = setup::request(avatar.clone(), server.n4n0_gallery_asset_id().unwrap(), server.api(), env!("ORBITERS_VERSION"))?;
                 setup::write(&project.path, &r, &leave)?;
-                Some(r.id)
+                Some(r)
             } else {
                 None
             };
             let unity_open = orbiters_projects::unity_open(&project.path);
-            Ok(Outcome::Setup(Flow { project, avatar, request, unity_open, result: None, packages_only: !nano, acknowledged: false, warning: leave.warning }))
+            let request = sent.as_ref().map(|r| r.id.clone());
+            Ok(Outcome::Setup(Flow { project, avatar, request, unity_open, result: None, packages_only: !nano, acknowledged: false, warning: leave.warning, update: None, sent, progress: None, since: Instant::now() }))
         });
     }
     /// The registered projects' copies of the avatar `id`, with their projects.
@@ -1545,6 +1659,10 @@ impl State {
             packages_only,
             warning: None,
             acknowledged: true,
+            update: None,
+            sent: None,
+            progress: None,
+            since: Instant::now(),
         };
         let now = discovery::now();
         let commit = |short: &str, author: &str, ago: u64, subject: &str, body: &str| git::Commit {
@@ -1614,6 +1732,18 @@ impl State {
                 self.selected = Some(first.path.clone());
                 self.scroll_to_packages = matches!(name, "projects-packages" | "projects-dropdown");
             }
+            // The Packages card whole, its Check now row in sight (batch 1201 F).
+            "projects-packages-check" => {
+                self.selected = Some(first.path.clone());
+                self.scroll_to_packages = true;
+                let mut kept = 0;
+                for p in self.view.packages.iter_mut().filter(|p| p.installed.is_some()) {
+                    kept += 1;
+                    if kept > 2 {
+                        p.installed = None;
+                    }
+                }
+            }
             // Duplicated, created or added here, and not in Creator Companion's list.
             "projects-only-here" => {
                 self.scan.companion = true;
@@ -1633,6 +1763,77 @@ impl State {
                 self.view.packages.clear();
                 self.git = None;
                 self.fixture_view_loading = true;
+            }
+            // Batch 1203: the Avatars card says which avatar carries N4N0 (and its version), which has none, and which is not known yet.
+            "projects-n4n0-on" => {
+                use orbiters_projects::gallery_updates::N4n0On;
+                self.selected = Some(first.path.clone());
+                let on = first.avatars.iter().enumerate().map(|(i, a)| {
+                    let on = match i {
+                        0 => N4n0On::Yes { version: Some("1.0.26".into()) },
+                        1 => N4n0On::Unknown,
+                        _ => N4n0On::No,
+                    };
+                    (a.id.clone(), on)
+                });
+                self.n4n0_on = Some((first.path.clone(), on.collect()));
+            }
+            name if name.starts_with("projects-asset-") => {
+                use orbiters_projects::gallery_updates::{Carried, Release, Update};
+                self.selected = Some(first.path.clone());
+                // The first avatar carries N4N0 1.0.23: its row offers the update rather than Add N4N0.
+                if let Some(a) = first.avatars.first() {
+                    let on = [(a.id.clone(), orbiters_projects::gallery_updates::N4n0On::Yes { version: Some("1.0.23".into()) })];
+                    self.n4n0_on = Some((first.path.clone(), on.into_iter().collect()));
+                }
+                let carried = Carried {
+                    avatar_id: first.avatars.first().map(|a| a.id.clone()).unwrap_or_default(),
+                    avatar_name: first.avatars.first().map(|a| a.name.clone()).unwrap_or_default(),
+                    scene: "Assets/Avatar.unity".into(),
+                    asset_id: 30,
+                    name: "N4N0".into(),
+                    version: "1.0.23".into(),
+                };
+                let release = |version: &str, changelog: &str| Release { version: version.into(), title: "N4N0".into(), changelog: changelog.into() };
+                let notes = vec![
+                    release("1.0.25", "The world anchor: with Orbiters - N4N0, a 3D picture shown in VR stays where it is in VRChat's world as you walk, turn, jump or fall.\nNo synced bits; its contacts are local and don't count in VRChat's performance rank."), // i18n: not shown (sample data of the screenshot scenes)
+                    release("1.0.24", "Carries the avatar gun's receiver: another player's avatar gun can change your avatar, as your settings allow."), // i18n: not shown (sample data of the screenshot scenes)
+                ];
+                let update = Update { carried: carried.clone(), latest: "1.0.25".into(), notes };
+                let in_place = name != "projects-asset-update-old";
+                self.gallery = Some(super::gallery_card::Look { path: first.path.clone(), updates: vec![update], in_place });
+                if name.starts_with("projects-asset-updating") {
+                    let avatar = Avatar { id: carried.avatar_id.clone(), name: carried.avatar_name.clone(), scene: carried.scene.clone(), ..Avatar::default() };
+                    let item = super::gallery_card::ItemUpdate { asset_id: 30, name: "N4N0".into(), from: "1.0.23".into(), to: "1.0.25".into() };
+                    // Batch 1202: the question unanswered for minutes, My Avatar at work, the version reached by the person's own press.
+                    let (progress, since) = match name {
+                        "projects-asset-updating-lost" => (None, Instant::now().checked_sub(Duration::from_secs(300)).unwrap_or_else(Instant::now)),
+                        "projects-asset-updating-working" => (Some(setup::Progress::Working { step: Some("Importing N4N0 1.0.25…".into()), asks: None }), Instant::now()), // i18n: not shown (sample data of the screenshot scenes)
+                        "projects-asset-updating-reached" => (Some(setup::Progress::Reached { version: "1.0.25".into() }), Instant::now()),
+                        _ => (None, Instant::now()),
+                    };
+                    self.flow = Some(Flow { project: first.clone(), avatar, request: Some("00000000-0000-4000-8000-000000000002".into()), unity_open: true, result: None, packages_only: false, acknowledged: false, warning: None, update: Some(item), sent: None, progress, since });
+                    self.modal = Some(Modal::Setup);
+                }
+            }
+            name if name.starts_with("projects-unity-") => {
+                use orbiters_projects::starting::{Verdict, Waiting};
+                self.selected = Some(first.path.clone());
+                let pid = 4242;
+                self.sessions.insert(first.path.clone(), (editor::Session::Open { pid }, None));
+                let log = Some(PathBuf::from(r"C:\Users\Avatar\AppData\Local\Unity\Editor\Editor.log")); // i18n: not shown (sample data of the screenshot scenes)
+                match name {
+                    "projects-unity-stuck" => {
+                        let who = orbiters_projects::starting::Identity { pid, started: 1_764_600_000, command: vec!["Unity.exe".into(), "-projectPath".into(), first.path.display().to_string()] };
+                        self.verdicts.insert(first.path.clone(), Verdict::Stuck { who, log });
+                    }
+                    "projects-unity-waiting" => {
+                        self.verdicts.insert(first.path.clone(), Verdict::Opening { pid, asking: false });
+                        self.fixture_waiting = Some(Waiting::ForUnity);
+                        self.fixture_action = Some(tr!("Updating {n} packages…", n = 3));
+                    }
+                    _ => {}
+                }
             }
             name if name.starts_with("projects-opening-") => {
                 use orbiters_projects::unity_install::{End, Step, Wanted};
@@ -1665,7 +1866,7 @@ impl State {
             "projects-busy" => {
                 self.selected = Some(first.path.clone());
                 self.fixture_action = Some(tr!("Duplicating {name}…", name = SAMPLE_PROJECT));
-                *self.copy_progress.lock().unwrap() = templates::Progress {
+                *self.copy_progress.locked() = templates::Progress {
                     copied: 1840,
                     total: 4310,
                     file: "Assets/MasculineCanine/Textures/Body_Albedo.png".into(),
@@ -1794,7 +1995,7 @@ impl State {
                 self.duplicate = true;
                 self.new_name = "My avatars copy".into(); // i18n: not shown (sample data of the screenshot scenes)
                 self.fixture_action = Some(tr("Creating project…").into());
-                *self.copy_progress.lock().unwrap() = templates::Progress {
+                *self.copy_progress.locked() = templates::Progress {
                     copied: 1840,
                     total: 4310,
                     file: "Assets/MasculineCanine/Textures/Body_Albedo.png".into(),
@@ -1989,7 +2190,7 @@ impl State {
                 };
                 if name == "projects-duplicate-copying" {
                     self.fixture_action = Some(tr!("Duplicating {name}…", name = SAMPLE_PROJECT));
-                    *self.copy_progress.lock().unwrap() = templates::Progress {
+                    *self.copy_progress.locked() = templates::Progress {
                         copied: 1840,
                         total: 4310,
                         file: "Assets/MasculineCanine/Textures/Body_Albedo.png".into(),

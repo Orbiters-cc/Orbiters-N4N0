@@ -11,12 +11,16 @@ use crate::pages::{Cx, Job};
 use egui::{pos2, vec2, Align2, Rect, Ui};
 use orbiters_projects::discovery::Project;
 use orbiters_projects::editor::{self, Event, Session};
+use orbiters_projects::starting::{self, Verdict, Waiting};
 use orbiters_ui::theme::{self, Txt};
 use orbiters_ui::widgets::{self, Button, Size, Variant};
 use orbiters_ui::{feedback, icons};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+
+/// One look at the editors: each project's (its process, whether it waits on a dialog), and what it is doing as it opens.
+pub(super) type Looks = HashMap<PathBuf, (Option<(u32, bool)>, Verdict)>;
 
 /// How often the editors are looked at.
 const EVERY: Duration = Duration::from_millis(1500);
@@ -41,6 +45,7 @@ impl State {
                 self.editors.stop();
             }
         }
+        self.poll_stuck(ctx, cx);
         if self.fixture {
             return;
         }
@@ -59,12 +64,14 @@ impl State {
             move || {
                 let editors = editor::running();
                 let unread = editors.iter().any(|e| e.project.as_os_str().is_empty());
+                // Still opening, or stuck there: followed look after look (`starting`).
+                let verdicts: HashMap<PathBuf, Verdict> = starting::here().see_all(&starting::Here, &editors, &projects, Instant::now()).into_iter().collect();
                 projects
                     .iter()
                     .map(|p| {
                         // The lock file is read only for an editor whose command line could not be.
                         let locked = unread && orbiters_projects::unity_open(p);
-                        (p.clone(), editor::of(&editors, p, locked).map(|e| (e.pid, e.asking)))
+                        (p.clone(), (editor::of(&editors, p, locked).map(|e| (e.pid, e.asking)), verdicts.get(p).cloned().unwrap_or_default()))
                     })
                     .collect()
             }
@@ -87,9 +94,14 @@ impl State {
     fn quitting(&self) -> bool {
         self.sessions.values().any(|s| matches!(s.0, Session::Closing { answered: true, asking: false, .. }))
     }
-    fn apply_sessions(&mut self, ctx: &egui::Context, cx: &mut Cx, seen: HashMap<PathBuf, Option<(u32, bool)>>) {
+    fn apply_sessions(&mut self, ctx: &egui::Context, cx: &mut Cx, seen: Looks) {
         let now = Instant::now();
-        for (key, seen) in seen {
+        for (key, (seen, verdict)) in seen {
+            if verdict == Verdict::Closed {
+                self.verdicts.remove(&key);
+            } else {
+                self.verdicts.insert(key.clone(), verdict);
+            }
             let (old, answered) = self.sessions.get(&key).copied().unwrap_or_default();
             let mut new = old.next(Event::Seen(seen));
             let project = self.scan.projects.iter().find(|p| p.path == key).cloned();
@@ -145,6 +157,49 @@ impl State {
             .map_err(|e| format!("{e:#}"))
         });
     }
+    /// What the editor of `path` is doing as it opens.
+    pub(super) fn verdict(&self, path: &std::path::Path) -> Verdict {
+        self.verdicts.get(path).cloned().unwrap_or_default()
+    }
+
+    /// What a package change or Open in Unity of `path` waits for, in this window.
+    pub(super) fn waiting(&self, path: &std::path::Path) -> Option<Waiting> {
+        if self.fixture {
+            return self.fixture_waiting.filter(|_| self.selected.as_deref() == Some(path));
+        }
+        starting::here().waiting(path)
+    }
+
+    /// Ends what `path` waits for: the change is not made, or Unity not opened.
+    pub(super) fn cancel_wait(&mut self, path: &std::path::Path) {
+        if self.fixture {
+            self.fixture_waiting = None;
+            return;
+        }
+        starting::here().cancel(path);
+    }
+
+    /// The person's Close Unity and open again: closes `who`, the editor of `project` that looks stuck, if it still is that process
+    /// and still silent (checked at that moment), and opens the project again.
+    pub(super) fn reopen_stuck(&mut self, ctx: &egui::Context, project: &Project, who: starting::Identity) {
+        if self.stuck_fix.running() || self.fixture {
+            return;
+        }
+        let p = project.clone();
+        self.stuck_fix = Job::spawn(ctx, move || (p.path.clone(), orbiters_projects::close_and_reopen(&p, &who).map(|_| ()).map_err(|e| format!("{e:#}"))));
+    }
+
+    /// Takes in Close Unity and open again when it ended.
+    fn poll_stuck(&mut self, ctx: &egui::Context, cx: &mut Cx) {
+        if let Some((path, done)) = self.stuck_fix.take() {
+            match done {
+                Ok(()) => cx.toasts.push(ctx, orbiters_ui::toast::Kind::Success, tr("Project sent to Unity")),
+                Err(e) => self.not_opened(ctx, super::opening::Note::said(&path, e)),
+            }
+            self.editors.look_now();
+        }
+    }
+
     pub(super) fn show_editor(&mut self, ctx: &egui::Context, project: &Project) {
         self.editor_act(ctx, project, Event::Seen(None));
     }
@@ -265,4 +320,212 @@ pub(super) fn controls(ui: &mut Ui, state: &mut State, project: &Project, rect: 
         }
     }
     true
+}
+
+/// What the panel says, right under its hero, of a project whose Unity is stuck while opening it, or whose package change or Open
+/// in Unity waits for the other: in plain words, with what the person can do. Nothing drawn (false) when there is nothing to say.
+pub(super) fn opening_card(ui: &mut Ui, state: &mut State, project: &Project, salt: &str) -> bool {
+    let ctx = ui.ctx().clone();
+    #[derive(Clone, Copy, PartialEq)]
+    enum Act {
+        Reopen,
+        Log,
+        Cancel,
+    }
+    let verdict = state.verdict(&project.path);
+    let fixing = state.stuck_fix.running();
+    /// Its tint, icon, title, words and buttons.
+    type Said = (egui::Color32, &'static str, String, String, Vec<(String, &'static str, Act)>);
+    let (tint, icon, title, words, buttons): Said = match (state.waiting(&project.path), &verdict) {
+        (_, Verdict::Stuck { log, .. }) => {
+            let mut buttons = vec![];
+            if !fixing {
+                buttons.push((tr("Close Unity and open again").to_string(), icons::ARROW_COUNTER_CLOCKWISE, Act::Reopen));
+            }
+            if log.is_some() {
+                buttons.push((tr("Show Unity's log").to_string(), icons::FOLDER_OPEN, Act::Log));
+            }
+            let (title, words) = if fixing {
+                (tr("Closing Unity and opening the project again…"), tr("Unity never showed its window, so nothing is lost."))
+            } else {
+                // Only said: a slow server can look the same, so nothing is closed until the person asks (REVIEW-2 F01).
+                (
+                    tr("Unity looks stuck while opening this project"),
+                    tr("It has shown only its splash for minutes without working or writing to its log. It may still be waiting on something slow; if it stays so, close it and open the project again. It never opened the project, so nothing is lost."),
+                )
+            };
+            (theme::WARN, icons::WARNING, title.to_string(), words.to_string(), buttons)
+        }
+        (Some(Waiting::ForUnity), _) => (
+            theme::accent(),
+            icons::CLOCK,
+            tr("Waiting for Unity to finish opening this project").to_string(),
+            tr("The package change runs by itself once Unity's window is up: packages changed while Unity loads them can leave it stuck.").to_string(),
+            vec![(tr("Cancel").to_string(), icons::X, Act::Cancel)],
+        ),
+        (Some(Waiting::ForChange), _) => (
+            theme::accent(),
+            icons::CLOCK,
+            tr("Waiting for the package change to end").to_string(),
+            tr("Unity opens this project by itself once the change is over.").to_string(),
+            vec![(tr("Cancel").to_string(), icons::X, Act::Cancel)],
+        ),
+        _ => return false,
+    };
+    let id = egui::Id::unique(("unity-opening-card", salt));
+    let w = ui.available_width();
+    let top_left = ui.cursor().min;
+    let bg = ui.painter().add(egui::Shape::Noop);
+    let inner = Rect::from_min_size(top_left + vec2(44.0, 12.0), vec2(w - 44.0 - 16.0, 100_000.0));
+    let mut cu = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)).id_salt(id));
+    cu.spacing_mut().item_spacing = vec2(8.0, 6.0);
+    let para = |ui: &mut Ui, txt: Txt| {
+        let w = ui.available_width();
+        let galley = ui.painter().layout_job(txt.job(w));
+        let (r, _) = ui.allocate_exact_size(vec2(w, galley.size().y), egui::Sense::hover());
+        ui.painter().galley(r.min, galley, theme::fg());
+    };
+    para(&mut cu, Txt::new(title, 13.5).weight(theme::weight::SEMIBOLD).line_height(19.0));
+    para(&mut cu, Txt::new(words, 12.5).color(theme::fg_2()).line_height(18.0));
+    let mut pressed = None;
+    if !buttons.is_empty() {
+        let widths: Vec<f32> = buttons.iter().map(|(l, g, _)| Button::new(l).icon(g).size(Size::Sm).desired_width(&cu)).collect();
+        let (spots, h) = widgets::flow(&widths, cu.available_width(), 32.0, 8.0);
+        let (r, _) = cu.allocate_exact_size(vec2(cu.available_width(), h), egui::Sense::hover());
+        for (i, ((label, glyph, act), at)) in buttons.iter().zip(spots).enumerate() {
+            let rect = Rect::from_min_size(r.min + at, vec2(widths[i], 32.0));
+            let variant = if i == 0 && *act != Act::Cancel { Variant::Primary } else { Variant::Secondary };
+            let name = match act {
+                Act::Reopen => "reopen",
+                Act::Log => "log",
+                Act::Cancel => "cancel",
+            };
+            state.anchors.insert(format!("unity-opening-{salt}-{name}"), rect);
+            if widgets::activated(&Button::new(label).icon(glyph).size(Size::Sm).variant(variant).id_salt((id, name)).show_at(&mut cu, rect)) {
+                pressed = Some(*act);
+            }
+        }
+    }
+    let h = cu.min_rect().height() + 12.0 + 14.0;
+    let rect = Rect::from_min_size(top_left, vec2(w, h));
+    state.anchors.insert(format!("unity-opening-{salt}"), rect);
+    let p = ui.painter();
+    p.set(bg, egui::Shape::mesh(orbiters_ui::paint::squircle_mesh(rect, theme::squircle(14.0), theme::mix(theme::ink_900(), tint, 0.12), 1.0 / ctx.pixels_per_point())));
+    let icon_at = pos2(rect.left() + 24.0, rect.top() + 21.5);
+    if fixing || tint != theme::WARN {
+        feedback::spinner(p, icon_at, 7.0, 2.0, tint);
+    } else {
+        widgets::icon(p, icon_at, icon, 16.0, tint);
+    }
+    ui.allocate_exact_size(vec2(w, h), egui::Sense::hover());
+    ui.add_space(2.0);
+    match pressed {
+        Some(Act::Reopen) => {
+            if let Verdict::Stuck { who, .. } = &verdict {
+                state.reopen_stuck(&ctx, project, who.clone());
+            }
+        }
+        Some(Act::Log) => {
+            if let (Verdict::Stuck { log: Some(log), .. }, false) = (&verdict, state.fixture) {
+                let log = log.clone();
+                std::thread::spawn(move || orbiters_projects::reveal(&log));
+            }
+        }
+        Some(Act::Cancel) => state.cancel_wait(&project.path),
+        None => {}
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pages::Cx;
+    use egui::{Event, PointerButton, RawInput, UiBuilder};
+    use std::sync::Arc;
+
+    struct Harness {
+        ctx: egui::Context,
+        state: State,
+        toasts: orbiters_ui::toast::Toasts,
+        ctl: crate::backend::Ctl,
+        snap: crate::state::Snapshot,
+        frame: u32,
+    }
+
+    impl Harness {
+        fn new(scene: &str) -> Self {
+            let ctx = egui::Context::default();
+            orbiters_ui::install(&ctx);
+            let mut state = State::default();
+            state.fixture = true;
+            state.stage(&ctx, scene);
+            let snap = crate::state::Snapshot::new(orbiters_core::settings::Settings::default());
+            let mut h = Self { ctx, state, toasts: Default::default(), ctl: Arc::new(crate::screenshot::Still), snap, frame: 0 };
+            h.frames(40);
+            h
+        }
+
+        fn run(&mut self, events: Vec<Event>) {
+            self.frame += 1;
+            let view = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 820.0));
+            let input = RawInput { screen_rect: Some(view), time: Some(self.frame as f64 / 60.0), events, ..Default::default() };
+            let (state, toasts, ctl, snap) = (&mut self.state, &mut self.toasts, &self.ctl, &self.snap);
+            state.anchors.retain(|k, _| !k.starts_with("unity-opening-"));
+            let mut output = self.ctx.run_ui(input, |ui| {
+                let mut cx = Cx { ctl, snap, toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 40.0, go: None };
+                let mut child = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(pos2(230.0, 60.0), view.max - vec2(20.0, 20.0))));
+                super::super::show(&mut child, &mut cx, state);
+            });
+            output.textures_delta.clear();
+        }
+
+        fn frames(&mut self, n: u32) {
+            for _ in 0..n {
+                self.run(vec![]);
+            }
+        }
+
+        fn at(&self, name: &str) -> Option<Rect> {
+            self.state.anchors.get(&format!("unity-opening-panel{name}")).copied()
+        }
+
+        fn press(&mut self, name: &str) {
+            let at = self.at(name).unwrap_or_else(|| panic!("no {name}: {:?}", self.state.anchors.keys().collect::<Vec<_>>())).center();
+            self.run(vec![Event::PointerMoved(at)]);
+            for pressed in [true, false] {
+                self.run(vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() }]);
+            }
+            self.frames(2);
+        }
+    }
+
+    /// 2026-12-01: Unity stuck on its splash, said where Open in Unity is, in sight, with its one fix and its log; a package change
+    /// waiting for Unity to finish opening, said with Cancel, which ends the wait. The cards' menu has the fix too.
+    #[test]
+    fn a_stuck_editor_and_a_waiting_change_are_said_in_the_panel() {
+        let view = Rect::from_min_max(pos2(230.0, 60.0), pos2(1260.0, 800.0));
+        for (scene, buttons) in [("projects-unity-stuck", &["-reopen", "-log"][..]), ("projects-unity-waiting", &["-cancel"][..])] {
+            let h = Harness::new(scene);
+            let card = h.at("").unwrap_or_else(|| panic!("{scene}: no card"));
+            assert!(view.contains_rect(card), "{scene}: {card:?}");
+            for b in buttons {
+                assert!(h.at(b).is_some_and(|r| card.contains_rect(r)), "{scene}: {b}");
+            }
+            let project = h.state.scan.projects.first().cloned().unwrap();
+            let stuck = matches!(h.state.verdict(&project.path), Verdict::Stuck { .. });
+            let menu = super::super::menus::project_items(&h.state, &project, true);
+            assert_eq!(menu.iter().any(|(_, a)| *a == super::super::menus::ProjectAct::ReopenStuck), stuck, "{scene}");
+        }
+        let mut h = Harness::new("projects-unity-waiting");
+        h.press("-cancel");
+        assert_eq!(h.state.fixture_waiting, None);
+        assert!(h.at("").is_none(), "the wait is over");
+        // Nothing is said of an editor that opens as it should.
+        let mut h = Harness::new("projects-detail");
+        let path = h.state.scan.projects.first().unwrap().path.clone();
+        h.state.verdicts.insert(path, Verdict::Opening { pid: 1, asking: false });
+        h.frames(3);
+        assert!(h.at("").is_none());
+    }
 }

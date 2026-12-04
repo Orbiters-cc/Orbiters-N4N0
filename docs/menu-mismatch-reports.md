@@ -6,21 +6,27 @@ led to it as a report, so that an agent can improve the rules from real cases (E
 
 ## For testers
 
-Settings › **Beta feedback** › **Menu mismatch buttons** (off by default). With it on, three buttons stay in view:
+Settings › **Beta feedback** › **Menu mismatch buttons** (off by default). With it on, four buttons stay in view:
 
 | Button | Means |
 |---|---|
 | Menu should be off | Something of N4N0 shows around VRChat's menus while VRChat has none of them up. Covers "wheel should be off" and "quick menu should be off": whichever of ours shows, it should not. |
 | Wheel should be on | VRChat's wheel is up, N4N0's ring is not (nothing of ours, or our Quick Menu parts instead). |
 | Quick menu should be on | VRChat's Quick Menu is up, N4N0's parts beside it are not (nothing, or the ring instead). |
+| Wrong menu showing | N4N0 shows another menu's parts than VRChat's: its Quick Menu's around VRChat's wheel, or the ring beside its Quick Menu. |
 
 - **VR**: a strip on the watch's wrist (Settings › the watch's hand, left by default), beside the watch, along the forearm. It is
   there whenever the switch is on, whatever N4N0's or VRChat's menus do. Press a row like the watch: the other hand's laser or
   fingertip on it, and a pull of its trigger. The row says "Noted" for a moment, with the usual click.
-- **Desktop mode**: three rows in the bottom left corner of VRChat's window (VRChat's own hints are in its top corners), lifted
+- **Desktop mode**: four rows in the bottom left corner of VRChat's window (VRChat's own hints are in its top corners), lifted
   over N4N0's strip under the Quick Menu in squarish windows. A plain click, or **Left Alt + F7 / F8 / F9**, which also works
   while VRChat's wheel holds the pointer at the window's centre.
-- A press only reports: it never opens or closes anything.
+- A press reports first (what showed is in the report), then two of them put it right at once (batch 1130, Enzo): **Menu should be off** puts
+  everything of N4N0's around VRChat's menus away (the parts, a page, the camera's tools) and takes VRChat's state anew (VR: its Main Menu as its log says
+  now, and no look at the eye's picture brings the Quick Menu's parts back before the next press; desktop: nothing is looked at again before the next Esc
+  or R; the camera's tools stay away while OSC says the same of VRChat's camera). **Wrong menu showing** shows the other menu's parts on the same hand (VR,
+  and the following presses go on from there as VRChat's do; with VRChat's Main Menu up, ours go) or while VRChat's window shows the same (desktop); with
+  nothing of ours up it only reports. The two "should be on" only report: nothing of N4N0's can open VRChat's menus.
 - **Add a picture of the game** (a second switch, off by default) adds a small, blurred picture of what VRChat showed.
 - Reports are kept in `%LOCALAPPDATA%\Orbiters\menu-reports` (Settings › Beta feedback › Open folder); **Send reports** sends the
   ones not sent yet to Orbiters; **Delete all** deletes them.
@@ -35,7 +41,7 @@ pixel the average of a block of the original: what menus show is visible, names 
 | Field | What |
 |---|---|
 | `format`, `id` | 1; 32 hex characters, random |
-| `kind` | `menu-should-be-off`, `wheel-should-be-on`, `quick-menu-should-be-on` |
+| `kind` | `menu-should-be-off`, `wheel-should-be-on`, `quick-menu-should-be-on`, `wrong-menu` |
 | `pressed_at`, `pressed_ms` | when, UTC (ISO, and ms since 1970) |
 | `build`, `os`, `language`, `surface` | the app's version, `windows`/`macos`, the app's language, `vr` or `desktop` |
 | `controllers` | VR: each hand's SteamVR `controller_type` (left, right) |
@@ -46,13 +52,14 @@ pixel the average of a block of the original: what menus show is visible, names 
 | `vrchat_log` | VRChat's log lines about menus, input, the camera, OSC and worlds in the same time (same shape) |
 | `picture` | `picture.png` or null |
 
-`state`, VR: `taken as open` (the buttons' `Open`: `Closed`, `QuickMenu(hand)`, `Wheel(hand)`, 0 left 1 right), `why` (the rule that
-last changed it, in words, e.g. "menu button held past HOLD (500 ms) with no wheel open on that hand: the wheel"), `press under way`,
+`state`, VR: `taken as open` (the buttons' `Open`: `Closed`, `QuickMenu(hand)`, `Wheel(hand)`, 0 left 1 right), `layout shown (ours)` (which of ours
+showed, on what, a page up or not: what a "Wrong menu showing" report is about), `why` (the rule that
+last changed it, in words, e.g. "menu button held past the hold time with no wheel open on that hand: the wheel"), `press under way`,
 `Main Menu taken as up`, `last hand`, `ours` (what of ours is up), `Quick Menu check` (why a look at the headset's picture is under way),
 `a part of ours is up around VRChat's menus`, `N4N0's own menu open`, `SteamVR's dashboard up`, `VRChat shows a scene`,
 `VRChat's camera open (OSC)`.
 
-`state`, desktop: `seen` (the window watcher's `Seen`: `Resting`, `Looking`, `Open(Wheel|QuickMenu)`), `watcher` (its counting:
+`state`, desktop: `seen` (the window watcher's `Seen`: `Resting`, `Looking`, `Open(Wheel|QuickMenu)`), `layout shown (ours)`, `watcher` (its counting:
 candidate, hits, misses, closing, R first, opened on the rim alone, looking after a key), `ours follow`, `ours`,
 `VRChat's camera panel seen`, `window client size`, `Left Alt held`.
 
@@ -73,6 +80,7 @@ candidate, hits, misses, closing, R first, opened on the rim alone, looking afte
 | `vr-test.log` | VR | every line of `vr-test.log` (the Quick Menu's look at the headset picture and its verdict, toggles sent to VRChat, lasers, sticks) |
 | `vr: VRChat shows a scene, SteamVR's dashboard is up` | VR | |
 | `vrchat: camera open (OSC)`, `vrchat: OSC receiving, in a station or seated`, `vrchat: instance changed` | both | what VRChat says |
+| `vrchat: Main Menu up (its log)`, `vr: the headset came off` | VR | VRChat's log naming its Main Menu's pages; SteamVR's proximity sensor |
 | `window: VRChat in front, its size` | desktop | |
 | `press` | both | the press itself (t = 0) |
 

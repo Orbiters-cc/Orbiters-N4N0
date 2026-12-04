@@ -1,0 +1,177 @@
+//! `controller::social`'s part of the state (moved here unchanged: the state is below the service, `layers`).
+
+use orbiters_core::social::{Entry, Read, SeenVideo, Visit};
+use orbiters_i18n::tr;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// What the Social tab and the overlay's Social window read.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Status {
+    /// The VRChat account it is of.
+    pub account: Option<String>,
+    /// Each person's newest entries, oldest first.
+    pub threads: BTreeMap<String, Vec<Entry>>,
+    /// The people with an entry, the newest conversation first, and its time.
+    pub recent: Vec<(String, i64)>,
+    /// Names of people met who are not in the friends list.
+    pub names: BTreeMap<String, String>,
+    /// The instances history asked for.
+    pub history: Option<History>,
+    /// Whether Orbiters takes reports of messages from this member (`GET /n4n0/message-reports`, behind its gate): the app
+    /// offers Report only on `Some(true)` (batch 1201 D round 3).
+    #[serde(default)]
+    pub reports_open: Option<bool>,
+    /// The reports of this run, by the reported message's key: what each bubble says of it.
+    #[serde(default)]
+    pub reports: BTreeMap<String, ReportState>,
+}
+
+/// What kind of message a report is about (contracts `Docs/n4n0-message-reports.md`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReportKind {
+    /// A VRChat invite's message, from a VRChat user.
+    Invite,
+    /// A VRChat invite request's message.
+    Request,
+    /// A VRChat boop.
+    Boop,
+    /// An answer of N4N0's assistant.
+    Answer,
+}
+
+impl ReportKind {
+    /// Whether it came through VRChat (Orbiters cannot act on a VRChat account).
+    pub fn vrchat(self) -> bool {
+        self != ReportKind::Answer
+    }
+}
+
+/// Who wrote a line of a report's surrounding messages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Party {
+    Them,
+    You,
+    N4n0,
+}
+
+/// One surrounding message a report includes (only when the person ticked it).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportLine {
+    pub from: Party,
+    pub text: String,
+    /// Unix seconds.
+    pub at: i64,
+}
+
+/// A report as the person confirmed it: exactly what goes to Orbiters.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageReport {
+    /// The message's key in the app: its bubble shows the report's state.
+    pub key: String,
+    pub kind: ReportKind,
+    /// Who sent it: their VRChat id (`usr_…`), or the answer's id (`answer-<ms>`).
+    pub from: String,
+    pub text: String,
+    /// Unix seconds.
+    pub at: i64,
+    pub context: Vec<ReportLine>,
+    /// One of the server's reasons for its kind.
+    pub reason: String,
+    pub note: String,
+}
+
+/// Where a report stands.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReportState {
+    Sending,
+    /// Orbiters filed it (a new case).
+    Sent,
+    /// Orbiters already had this person's report of this message.
+    AlreadySent,
+    /// Not sent: why, in the person's language.
+    Failed(String),
+}
+
+/// Someone's instances history, newest first.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct History {
+    pub person: String,
+    pub visits: Vec<Visit>,
+    /// Which apps' logs were read.
+    pub read: Read,
+    /// The videos seen together, newest first (what the app saw in the room, and the video history's plays matched to the
+    /// visits together).
+    #[serde(default)]
+    pub videos: Vec<SeenVideo>,
+    /// Still being read.
+    pub loading: bool,
+}
+
+/// A message that can be copied and reported, as its conversation shows it: in the window (`pages::message_actions`) and on the overlay's Social sheet alike.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Message {
+    /// Its key in the app (a VRChat notification's id, `answer-<ms>`…): its report's state is kept under it.
+    pub key: String,
+    pub kind: ReportKind,
+    /// Who sent it: their VRChat id, or the answer's id (`answer-<ms>`).
+    pub from: String,
+    /// Their name, as shown.
+    pub from_name: String,
+    pub text: String,
+    /// Unix seconds.
+    pub at: i64,
+    /// The messages around it in its conversation (a few each side), sent only if the person includes them.
+    pub around: Vec<ReportLine>,
+    /// The person's own message: copied, never reported (nobody reports themselves).
+    pub own: bool,
+}
+
+/// The id an answer of N4N0's goes by (the app is not given the server's turn id; staff find the turn by member and time).
+pub fn answer_id(at_ms: u64) -> String {
+    format!("answer-{at_ms}")
+}
+
+/// Report is offered: Orbiters takes reports from this member, it is not the person's own message, and not reported yet.
+pub fn can_report(snap: &crate::state::Snapshot, m: &Message) -> bool {
+    !m.own && snap.social.reports_open == Some(true) && !matches!(snap.social.reports.get(&m.key), Some(ReportState::Sending | ReportState::Sent | ReportState::AlreadySent))
+}
+
+/// The reasons offered for a kind of message, as the server takes them, with their words.
+pub fn reasons(kind: ReportKind) -> Vec<(&'static str, &'static str)> {
+    if kind == ReportKind::Answer {
+        vec![
+            ("assistant_feedback", tr("Wrong or unhelpful")),
+            ("harassment", tr("Offensive")),
+            ("personal_data", tr("Personal data")),
+            ("illegal_content", tr("Illegal content")),
+            ("other", tr("Something else")),
+        ]
+    } else {
+        vec![
+            ("harassment", tr("Harassment or threats")),
+            ("scam", tr("Scam")),
+            ("spam", tr("Spam")),
+            ("personal_data", tr("Personal data")),
+            ("illegal_content", tr("Illegal content")),
+            ("other", tr("Something else")),
+        ]
+    }
+}
+
+/// What the person confirmed, as it is sent.
+pub fn confirmed(m: &Message, reason: &str, note: &str, include: bool) -> MessageReport {
+    MessageReport {
+        key: m.key.clone(),
+        kind: m.kind,
+        from: m.from.clone(),
+        text: m.text.clone(),
+        at: m.at,
+        context: if include { m.around.clone() } else { Vec::new() },
+        reason: reason.to_string(),
+        note: note.trim().chars().take(NOTE_MAX).collect(),
+    }
+}
+
+/// The note's most characters (the server's).
+pub const NOTE_MAX: usize = 1000;

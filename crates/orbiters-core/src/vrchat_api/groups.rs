@@ -11,7 +11,7 @@
 //! the client's pacing and shared 429 back-off. Errors are local codes ([`Failure`]); VRChat's own words of a refusal are kept
 //! beside ([`Refusal`]), for the person it refused to read them (REQUEST28).
 use super::*;
-use crate::group_events::{is_event_id, CalendarEvent, Events, Month};
+use crate::group_events::{is_event_id, CalendarEvent, Events, Feed, Month};
 use crate::groups::{self as g, ArtSlot, FileTag, Group, GroupCard, InventoryFile, Member, MyMember, PermissionInfo, Post, PostDraft, Role, RoleChange, RoleDraft, RoleField, Visibility};
 use serde_json::{json, Map, Value};
 
@@ -415,6 +415,8 @@ pub(crate) fn parse_event(v: &Value) -> Option<CalendarEvent> {
         draft: flag("isDraft"),
         role_ids: strings(v, "roleIds", 64).into_iter().filter(|r| g::is_role_id(r)).collect(),
         repeats: v.get("recurrence").map(|r| g::label(&s(r, "frequency"), 16)).filter(|f| !f.is_empty()),
+        owner_id: Some(s(v, "ownerId")).filter(|o| g::is_group_id(o)).unwrap_or_default(),
+        owner_name: g::label(&s(v, "ownerName"), 64),
         id,
     })
 }
@@ -558,7 +560,7 @@ impl Client {
         loop {
             self.permitted().map_err(|e| Failure::of(e, false))?;
             let wait = {
-                let limiter = self.limiter.lock().unwrap();
+                let limiter = self.limiter.locked();
                 let now = Instant::now();
                 if let Some(wait) = limiter.blocked.map(|b| b.saturating_duration_since(now)).filter(|w| !w.is_zero()) {
                     return Err(Failure::RateLimited(wait.as_secs().max(1)));
@@ -776,6 +778,19 @@ impl Client {
         Ok(Events { raw: list.len(), more: more && !list.is_empty(), items: list.iter().take(EVENTS_PAGE).filter(of_it).filter_map(parse_event).collect() })
     }
 
+    /// `GET /calendar[/following|/featured]?date&n&offset` (batch 1202, Events): a month of the events of the account's groups,
+    /// of those it follows, or of VRChat's featured ones; `{results,hasNext,totalCount}` as a group's calendar. Read only.
+    pub fn calendar_feed(&mut self, feed: Feed, month: Month, offset: usize) -> GroupResult<Events> {
+        let v = self.group_read(&format!("{}?date={}&n={EVENTS_PAGE}&offset={offset}", feed.path(), encode(&month.date())))?;
+        let list = v.get("results").and_then(Value::as_array).ok_or(Failure::BadAnswer)?;
+        let more = match (v.get("hasNext").and_then(Value::as_bool), count(&v, "totalCount")) {
+            (Some(more), _) => more,
+            (None, Some(total)) => offset + list.len() < total as usize,
+            (None, None) => list.len() >= EVENTS_PAGE,
+        };
+        Ok(Events { raw: list.len(), more: more && !list.is_empty(), items: list.iter().take(EVENTS_PAGE).filter_map(parse_event).collect() })
+    }
+
     /// `GET G/posts?n&offset`: `{posts,total}`.
     pub fn group_posts(&mut self, group: &str, offset: usize) -> GroupResult<Posts> {
         let path = Self::group_path(group)?;
@@ -842,7 +857,7 @@ impl Client {
             return Err(Failure::Invalid);
         }
         self.authenticated().map_err(|e| Failure::of(e, false))?;
-        let form = Form { fields: vec![("tag", tag.wire().to_string())], file_name: "orbiters.png", mime: "image/png", bytes: png };
+        let form = Form { fields: vec![("tag", tag.wire().to_string())], file_field: "file", file_name: "orbiters.png", mime: "image/png", bytes: png };
         let answer = self.group_call("POST", "/file/image", None, Some(form), Some(leave))?;
         // One of this account's, of the kind asked (the schema requires both): another file's answer settles nothing (J2).
         let made = body_json(&answer).as_ref().and_then(parse_file_detail).ok_or(Failure::Unknown)?;
@@ -1054,6 +1069,30 @@ mod tests {
         assert!(sent.iter().all(|r| r.method == "GET"));
         assert!(sent[0].url.ends_with(&format!("/calendar/{G}?n=100&offset=0")), "{}", sent[0].url);
         assert!(sent[1].url.contains("offset=100&date=2026-12-15T12%3A00%3A00.000Z"), "{}", sent[1].url);
+    }
+
+    /// Batch 1202: the account's groups', followed and featured events, a month at a time: GET only, every group's events with
+    /// its name.
+    #[test]
+    fn calendar_feeds_are_read() {
+        let other = "grp_00000000-0000-4000-8000-0000000000b2";
+        let page = json!({"results": [
+            {"id": "cal_a1", "ownerId": G, "ownerName": "Made-up Makers", "title": "Open\u{202e}Mic", "description": "", "startsAt": "2026-12-05T20:00:00.000Z", "endsAt": "2026-12-05T22:00:00.000Z", "accessType": "public", "category": "music", "languages": ["eng"], "platforms": ["standalonewindows"], "tags": ["chill"]},
+            {"id": "cal_b2", "ownerId": other, "ownerName": "Pretend Club", "title": "Quiz", "description": "x", "startsAt": "2026-12-06T19:00:00.000Z", "endsAt": "2026-12-06T20:00:00.000Z", "accessType": "group", "category": "gaming"},
+            {"id": "cal_c3", "ownerId": "nope", "title": "Lost owner", "startsAt": "2026-12-07T19:00:00.000Z"}
+        ], "hasNext": false});
+        let (mut c, sent) = mock_signed_in(vec![raw_response(200, &page.to_string()), raw_response(200, r#"{"results":[],"totalCount":0}"#), raw_response(200, r#"{"nope":1}"#)]);
+        let month = Month { year: 2026, month: 12 };
+        let e = c.calendar_feed(Feed::MyGroups, month, 0).unwrap();
+        assert_eq!(e.items.iter().map(|e| (e.id.as_str(), e.owner_name.as_str())).collect::<Vec<_>>(), vec![("cal_a1", "Made-up Makers"), ("cal_b2", "Pretend Club"), ("cal_c3", "")]);
+        assert_eq!((e.items[0].title.as_str(), e.items[0].owner_id.as_str(), e.items[2].owner_id.as_str(), e.more), ("OpenMic", G, "", false));
+        assert!(c.calendar_feed(Feed::Following, month, 100).unwrap().items.is_empty());
+        assert_eq!(c.calendar_feed(Feed::Featured, month, 0), Err(Failure::BadAnswer));
+        let sent = sent.lock().unwrap();
+        assert!(sent.iter().all(|r| r.method == "GET"));
+        assert!(sent[0].url.ends_with("/calendar?date=2026-12-15T12%3A00%3A00.000Z&n=100&offset=0"), "{}", sent[0].url);
+        assert!(sent[1].url.contains("/calendar/following?date=") && sent[1].url.ends_with("&offset=100"), "{}", sent[1].url);
+        assert!(sent[2].url.contains("/calendar/featured?date="), "{}", sent[2].url);
     }
 
     /// REQUEST28: the shapes VRChat's roles come in. No field is required and each flag has a default (`GroupRole` in the API

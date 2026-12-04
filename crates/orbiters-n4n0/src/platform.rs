@@ -6,6 +6,7 @@
 //! keyboard and mouse are read, and the voice workers started and told, under N4N0's locks, so they answer at once
 //! and never call N4N0 back from within.
 
+use orbiters_core::locks::*;
 use crate::status::{CallsStatus, NoticeKind, N4n0Status};
 use orbiters_core::account::Api;
 use orbiters_i18n::tr;
@@ -106,6 +107,11 @@ pub trait Host: Send + Sync + 'static {
     fn with_settings(&self, read: &mut dyn FnMut(&Settings));
     /// Changes the settings in place; the app publishes and saves them.
     fn update_settings(&self, change: &mut dyn FnMut(&mut Settings));
+    /// Whether the app wakes N4N0 ([`crate::N4n0::look`]) when what this says changes (the settings, the scene, the world's
+    /// video, the calls, the account, smoothing): N4N0 then sleeps while nothing happens, instead of looking.
+    fn wakes(&self) -> bool {
+        false
+    }
     /// VRChat and SteamVR now.
     fn scene(&self) -> Scene;
     /// The world VRChat is in, as its log says (a phone has no log: nothing known).
@@ -432,7 +438,7 @@ impl Actions {
 
     /// Runs `action` after the ones before it; false when it was dropped.
     pub fn run(&self, action: Action) -> bool {
-        let mut sender = self.sender.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut sender = self.sender.locked();
         if sender.is_none() {
             let (tx, rx) = mpsc::sync_channel::<Action>(Self::MOST);
             let spawned = std::thread::Builder::new().name("osc-actions".into()).spawn(move || {

@@ -75,6 +75,11 @@ pub(super) fn pictured<'a>(state: &State, project: &'a Project) -> Vec<&'a Avata
     project.worlds.iter().chain(&project.avatars).filter(|a| state.thumbs.contains_key(&a.id)).collect()
 }
 
+/// Whether the project has one of those.
+pub(super) fn has_picture(state: &State, project: &Project) -> bool {
+    project.worlds.iter().chain(&project.avatars).any(|a| state.thumbs.contains_key(&a.id))
+}
+
 /// A project's cover in `rect` (squircle corners `radii`): the pictures it has, as a collage (one alone, two side by
 /// side, three as one large and two small, four or more in a square with how many more on the last); avatars without
 /// a picture are left out. A project without any picture shows a still of its last-open scene's 3D preview once the
@@ -253,6 +258,38 @@ pub(super) fn card_with(
     right: impl FnOnce(&mut Ui, Rect),
     body: impl FnOnce(&mut Ui),
 ) {
+    frame(ui, salt, tile, title, count, None, right, body);
+}
+
+/// [`card`] that folds: its heading is pressed to show or hide the body (a caret after the title turns, as the friend
+/// list's sections fold, `launcher/row.rs`); folded, only the heading shows. True when the heading was pressed this
+/// frame; the caller keeps whether it is open.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn card_folding(
+    ui: &mut Ui,
+    salt: &str,
+    glyph: &str,
+    title: &str,
+    count: Option<String>,
+    open: bool,
+    right: impl FnOnce(&mut Ui, Rect),
+    body: impl FnOnce(&mut Ui),
+) -> bool {
+    frame(ui, salt, |p, t| tile(p, t, glyph, theme::accent()), title, count, Some(open), right, body)
+}
+
+/// A panel card: `fold`, when it folds, whether it is open now; true when its heading was pressed.
+#[allow(clippy::too_many_arguments)]
+fn frame(
+    ui: &mut Ui,
+    salt: &str,
+    tile: impl FnOnce(&Painter, Rect),
+    title: &str,
+    count: Option<String>,
+    fold: Option<bool>,
+    right: impl FnOnce(&mut Ui, Rect),
+    body: impl FnOnce(&mut Ui),
+) -> bool {
     let width = ui.available_width();
     let top_left = ui.cursor().min;
     let bg = ui.painter().add(Shape::Noop);
@@ -260,20 +297,42 @@ pub(super) fn card_with(
     let mut child = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::top_down(egui::Align::Min)).id_salt(("panel-card", salt)));
     child.spacing_mut().item_spacing = vec2(0.0, 8.0);
     let (head, _) = child.allocate_exact_size(vec2(inner.width(), 36.0), Sense::hover());
+    // A folding card's heading is one press, under the slot's buttons (made after it, they keep their own presses), with
+    // the hover wash of the friend list's section headings.
+    let fold_id = Id::unique(("panel-card-fold", salt));
+    let fold_resp = fold.map(|_| child.interact(head.expand2(vec2(8.0, 4.0)), fold_id, Sense::click()));
+    if let Some(resp) = &fold_resp {
+        let hover = anim::toggle(child.ctx(), fold_id.with("hover"), resp.hovered(), Spring::SNAPPY);
+        if hover > 0.01 {
+            child.painter().rect_filled(head.expand2(vec2(8.0, 4.0)), theme::radius(10.0), theme::white(0.035 * hover));
+        }
+    }
     let t = Rect::from_min_size(pos2(head.left(), head.center().y - 16.0), vec2(32.0, 32.0));
     tile(child.painter(), t);
     let tr = widgets::text(child.painter(), pos2(t.right() + 12.0, head.center().y), Align2::LEFT_CENTER, &Txt::new(title, 14.5).weight(weight::SEMIBOLD));
     if let Some(c) = count {
         widgets::pill_at(child.painter(), &child, pos2(tr.right() + 8.0, head.center().y), None, &c);
     }
+    // The caret at the heading's end, the slot's buttons before it.
+    let mut end = head.right();
+    if let (Some(open), Some(resp)) = (fold, &fold_resp) {
+        let hover = anim::toggle(child.ctx(), fold_id.with("hover"), resp.hovered(), Spring::SNAPPY);
+        let glyph = if open { icons::CARET_DOWN } else { icons::CARET_RIGHT };
+        widgets::icon(child.painter(), pos2(head.right() - 8.0, head.center().y), glyph, 13.0, theme::mix(theme::fg_4(), theme::fg_2(), hover));
+        end -= 26.0;
+    }
     // Room for two buttons (Update all and Restore) when the title leaves it.
-    let slot = Rect::from_min_max(pos2((head.right() - 320.0).max(tr.right() + 48.0).min(head.right() - 200.0), head.top()), head.max);
+    let slot = Rect::from_min_max(pos2((end - 320.0).max(tr.right() + 48.0).min(end - 200.0), head.top()), pos2(end, head.bottom()));
     let mut su = child.new_child(UiBuilder::new().max_rect(slot).id_salt(("panel-card-right", salt)));
     right(&mut su, slot);
-    child.add_space(2.0);
-    body(&mut child);
+    let pressed = fold_resp.is_some_and(|r| r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked());
+    if fold != Some(false) {
+        child.add_space(2.0);
+        body(&mut child);
+    }
     let h = child.min_rect().height() + 14.0 + 16.0;
     let rect = Rect::from_min_size(top_left, vec2(width, h));
     ui.painter().set(bg, Shape::mesh(paint::squircle_mesh(rect, theme::squircle(theme::CARD_RADIUS), theme::surface(), 1.0 / ui.ctx().pixels_per_point())));
     ui.allocate_exact_size(vec2(width, h), Sense::hover());
+    pressed
 }

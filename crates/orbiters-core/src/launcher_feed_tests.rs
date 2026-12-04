@@ -120,6 +120,17 @@ fn invites_requests_and_boops_from_notifications() {
 }
 
 #[test]
+fn a_photo_invite_keeps_its_picture_only_from_vrchats_own_servers() {
+    let with = |url: &str| json!({"id": "not_6", "type": "requestInvite", "senderUserId": A, "senderUsername": "Nova", "details": {"requestMessage": "hi", "imageUrl": url}, "created_at": "2026-11-18T09:00:00Z"});
+    let vrchat = "https://api.vrchat.cloud/api/1/file/file_00000000-0000-4000-8000-0000000000aa/1/file";
+    assert_eq!(invite(&with(vrchat)).unwrap().photo.as_deref(), Some(vrchat));
+    for elsewhere in ["https://example.com/a.png", "http://api.vrchat.cloud/api/1/file/x", "https://api.vrchat.cloud/api/1/file/../../steal", "https://api.vrchat.cloud.example.com/x", "file:///C:/x.png", ""] {
+        assert_eq!(invite(&with(elsewhere)).unwrap().photo, None, "{elsewhere}");
+    }
+    assert_eq!(invite(&json!({"id": "not_7", "type": "requestInvite", "senderUserId": A, "details": {}})).unwrap().photo, None);
+}
+
+#[test]
 fn the_pipeline_keeps_the_list_live() {
     let mut state = LauncherState::default();
     let groups = vec![("group_0".to_string(), "best".to_string())];
@@ -319,4 +330,51 @@ fn the_profiles_large_picture_is_vrchats_choice_too() {
     let older = json!({"id": A, "profilePicOverride": pic(22, 1), "currentAvatarImageUrl": pic(21, 1)});
     assert_eq!(profile(base.clone(), &Value::Null, &older, None).picture, pic(22, 1));
     assert_eq!(profile(base, &Value::Null, &json!({"id": A}), None).picture, pic(20, 1), "else the small one");
+}
+
+/// Batch 1129 B, compared with VRCX: the section is the account's own word (`/auth/user`'s `onlineFriends`, `activeFriends`,
+/// `offlineFriends`), as VRCX sorts its friends, not a guess from the entry's location.
+#[test]
+fn the_accounts_own_lists_decide_the_section_as_vrcx_does() {
+    const C: &str = "usr_00000000-0000-4000-8000-000000000003";
+    let me = json!({"id": "usr_00000000-0000-4000-8000-0000000000ff", "onlineFriends": [A, "not an id"], "activeFriends": [B, A], "offlineFriends": [C]});
+    let states = friend_states(&me);
+    assert_eq!((states[A], states[B], states[C], states.len()), ("online", "active", "offline", 3), "the first list an id is in; nothing that is not an id");
+    let with = |v: Value, state: &str| {
+        let mut v = v;
+        v["state"] = Value::String(state.into());
+        v
+    };
+    // In the game with the location hidden or empty (VRChat gives `offline` or nothing for some): in the game, private.
+    for location in ["offline", ""] {
+        let f = friend(&with(json!({"id": A, "displayName": "Nova", "location": location, "status": "ask me"}), "online"), true).unwrap();
+        assert_eq!((f.presence, &f.whereabouts, f.status), (Presence::InGame, &Whereabouts::Private, Status::AskMe), "{location:?}");
+    }
+    // "Do not disturb" in a private instance: in the game, its status kept.
+    let f = friend(&with(json!({"id": A, "displayName": "Nova", "location": "private", "status": "busy"}), "online"), true).unwrap();
+    assert_eq!((f.presence, &f.whereabouts, f.status), (Presence::InGame, &Whereabouts::Private, Status::Busy));
+    // The app or the website open, the game closed ("active"): on the website, whatever an old location says.
+    let f = friend(&with(json!({"id": B, "displayName": "Kite", "location": "private", "platform": "android", "status": "active"}), "active"), true).unwrap();
+    assert_eq!((f.presence, &f.whereabouts, f.platform), (Presence::Website, &Whereabouts::Website, Platform::Web));
+    // Offline by the account's word: offline, no place.
+    let f = friend(&with(json!({"id": C, "displayName": "Moth", "location": format!("{W}:1~region(eu)"), "status": "join me"}), "offline"), true).unwrap();
+    assert_eq!((f.presence, &f.whereabouts, f.status), (Presence::Offline, &Whereabouts::Offline, Status::Offline));
+    // Without the account's word, as before: the online list's `offline` location is the website, a place is the game.
+    assert_eq!(friend(&json!({"id": A, "location": "offline", "platform": "web"}), true).unwrap().presence, Presence::Website);
+    assert_eq!(friend(&json!({"id": A, "location": "private"}), true).unwrap().presence, Presence::InGame);
+    assert_eq!(friend(&json!({"id": A, "location": "offline"}), false).unwrap().presence, Presence::Offline);
+}
+
+/// A `friend-location` to `offline` is no place in the game: it made a person on the website show in a private instance.
+#[test]
+fn a_move_to_offline_is_not_a_private_instance() {
+    let message = |kind: &str, content: Value| json!({"type": kind, "content": content.to_string()}).to_string();
+    let mut state = LauncherState::default();
+    state.friends = vec![friend(&json!({"id": A, "displayName": "Nova", "location": "offline", "state": "active"}), true).unwrap()];
+    apply(&mut state, &[], &message("friend-location", json!({"userId": A, "location": "offline", "user": {"id": A, "displayName": "Nova", "status": "active", "tags": []}})), 100);
+    let f = state.friend(A).unwrap();
+    assert_eq!((f.presence, &f.whereabouts), (Presence::Website, &Whereabouts::Website));
+    // A move into a world is the game, as ever.
+    apply(&mut state, &[], &message("friend-location", json!({"userId": A, "location": format!("{W}:9~region(us)"), "user": {"id": A, "displayName": "Nova", "status": "active", "tags": []}})), 101);
+    assert_eq!(state.friend(A).unwrap().presence, Presence::InGame);
 }

@@ -13,6 +13,8 @@
 //! OSC: what VRChat sends is only recorded on its receiving thread; every write goes from this module's own thread, one
 //! edge of a parameter per turn at most.
 
+use orbiters_core::app_log::OrLog as _;
+use orbiters_core::locks::*;
 use super::{Controller, NoticeKind, Shared};
 use orbiters_contracts::avatar_gun::{self as gun, params, Event, Outcome};
 use orbiters_core::account::Api;
@@ -365,34 +367,55 @@ impl Controller {
             return;
         }
         let ctl = self.clone();
-        let _ = std::thread::Builder::new().name("avatar-gun".into()).spawn(move || loop {
-            if ctl.avatar_gun.lock().unwrap().stop {
+        let rest = self.rest("avatar-gun", |s| (s.vrchat.running, s.avatar_gun.card.is_some()));
+        std::thread::Builder::new().name("avatar-gun".into()).spawn(move || loop {
+            if ctl.avatar_gun.locked().stop {
                 return;
             }
             let fast = ctl.avatar_gun_turn();
-            std::thread::sleep(if fast { TRIGGER_TURN } else { TURN });
-        });
+            rest.wait(ctl.avatar_gun_rests(fast));
+        }).or_log("a thread could not be started");
+    }
+
+    /// How long until the next turn: at once again while the trigger is read, a turn while the avatar has the gun or a receiver
+    /// or anything of a shot is under way; else the next look at the avatar's tree (a parameter or another avatar wakes it), and
+    /// nothing without VRChat.
+    fn avatar_gun_rests(&self, fast: bool) -> Option<Duration> {
+        let view = self.view();
+        let rt = self.avatar_gun.locked();
+        if fast {
+            return Some(TRIGGER_TURN);
+        }
+        if !rt.edges.is_empty() || rt.streaming.is_some() || rt.hit.is_some() || view.avatar_gun.card.is_some() || view.vrchat.running && (rt.gun || rt.receiver) {
+            return Some(TURN);
+        }
+        view.vrchat.running.then(|| match rt.avatar_at {
+            Some(at) => super::rest::until(Some(at), SETTLE),
+            None => super::rest::until(rt.looked, LOOK_AGAIN),
+        }.max(TURN))
     }
 
     pub(super) fn stop_avatar_gun(&self) {
-        let mut rt = self.avatar_gun.lock().unwrap();
+        let mut rt = self.avatar_gun.locked();
         rt.stop = true;
         rt.streaming = None;
+        self.rests.wake("avatar-gun");
     }
 
     /// An avatar parameter VRChat sent, on the OSC receiving thread: only kept (the gun's thread acts on it).
     pub(super) fn avatar_gun_parameter(&self, name: &str, value: &OscValue) {
         let Some(&param) = params::ALL.iter().find(|p| **p == name) else { return };
         let on = value.truthy();
-        let mut rt = self.avatar_gun.lock().unwrap();
+        let mut rt = self.avatar_gun.locked();
         if rt.values.insert(param, on) != Some(on) && rt.edges.len() < 64 {
             rt.edges.push((param, on));
+            self.rests.wake("avatar-gun");
         }
     }
 
     /// VRChat loaded an avatar (the OSC receiving thread): its tree is read once it settled.
     pub(super) fn avatar_gun_avatar(&self, id: &str) {
-        let mut rt = self.avatar_gun.lock().unwrap();
+        let mut rt = self.avatar_gun.locked();
         rt.avatar_at = Some(Instant::now());
         rt.values.clear();
         rt.edges.clear();
@@ -403,6 +426,7 @@ impl Controller {
             rt.before = None;
             rt.put_on = None;
         }
+        self.rests.wake("avatar-gun");
     }
 
     /// A card's button.
@@ -414,17 +438,19 @@ impl Controller {
         };
         let shown = self.view().avatar_gun.card.clone().filter(|c| c.id == card);
         let Some(shown) = shown else { return };
-        let hit = self.avatar_gun.lock().unwrap().hit.clone().filter(|h| h.card == card);
+        let hit = self.avatar_gun.locked().hit.clone().filter(|h| h.card == card);
         match (&shown.kind, main) {
             (CardKind::Ask, true) => {
                 if let Some(hit) = hit {
-                    eprintln!("avatar gun: {} allowed by the person", hit.shot); // i18n: not shown (a log's line)
+                    log_info!("avatar gun: {} allowed by the person", hit.shot); // i18n: not shown (a log's line)
+                    orbiters_core::diagnostics::event("avatar gun: a change asked for was allowed by the player", &[]); // i18n: not shown (a diagnostics event)
                     self.avatar_gun_change(Hit { allowed: true, ..hit });
                 }
             }
             (CardKind::Ask, false) => {
                 if let Some(hit) = hit {
-                    eprintln!("avatar gun: {} refused by the person", hit.shot); // i18n: not shown (a log's line)
+                    log_info!("avatar gun: {} refused by the person", hit.shot); // i18n: not shown (a log's line)
+                    orbiters_core::diagnostics::event("avatar gun: a change asked for was refused by the player", &[]); // i18n: not shown (a diagnostics event)
                     self.avatar_gun_answer(&hit.to, &hit.shot, Outcome::Refused);
                 }
                 self.avatar_gun_end(card);
@@ -444,7 +470,7 @@ impl Controller {
         if !self.view().avatar_gun.card.as_ref().is_some_and(|c| c.id == card && c.hinted() && c.hint == Hint::Offered) {
             return;
         }
-        eprintln!("avatar gun: first change's hint: {}", if keep { "kept on" } else { "turned off" }); // i18n: not shown (a log's line)
+        log_info!("avatar gun: first change's hint: {}", if keep { "kept on" } else { "turned off" }); // i18n: not shown (a log's line)
         if !keep {
             self.update_settings(|s| s.avatar_gun.allow = AvatarGunAllow::Nobody);
         }
@@ -462,7 +488,7 @@ impl Controller {
 
     /// The hit of card `card` is over: another's stays.
     fn avatar_gun_release(&self, card: u64) {
-        let mut rt = self.avatar_gun.lock().unwrap();
+        let mut rt = self.avatar_gun.locked();
         if rt.hit.as_ref().is_some_and(|h| h.card == card) {
             rt.hit = None;
         }
@@ -472,12 +498,12 @@ impl Controller {
     /// allowed by the person or by the settings as they are now. Asked as each request is about to leave.
     fn avatar_gun_permitted(&self, hit: &Hit) -> bool {
         let (here, allow) = {
-            let s = self.snapshot.lock().unwrap();
+            let s = self.snapshot.locked();
             (s.vrchat.world.instance_hash().as_deref() == Some(hit.instance.as_str()), s.settings.avatar_gun.allow)
         };
         here && self.identity_epoch() == hit.to.epoch
             && (hit.allowed || decide(allow, hit.friend, None, true, false) == Decision::Change)
-            && self.avatar_gun.lock().unwrap().hit.as_ref().is_some_and(|h| h.card == hit.card)
+            && self.avatar_gun.locked().hit.as_ref().is_some_and(|h| h.card == hit.card)
     }
 
     /// The card `card` and its hit go.
@@ -520,7 +546,7 @@ impl Controller {
         let now = Instant::now();
         // The tree, once the avatar settled, and again now and then.
         let look = {
-            let rt = self.avatar_gun.lock().unwrap();
+            let rt = self.avatar_gun.locked();
             match rt.avatar_at {
                 Some(at) => now.duration_since(at) >= SETTLE,
                 None => rt.looked.is_none_or(|t| now.duration_since(t) >= LOOK_AGAIN),
@@ -534,7 +560,7 @@ impl Controller {
         let account = self.account_api().filter(|_| self.identity_epoch() == epoch).map(|(api, token)| Member { api, token, epoch });
         let instance = snap.vrchat.world.instance_hash().filter(|_| snap.vrchat.running);
         let (gun_worn, receiver) = {
-            let rt = self.avatar_gun.lock().unwrap();
+            let rt = self.avatar_gun.locked();
             (rt.gun, rt.receiver)
         };
         // The stream: while a gun is worn, or a receiver with hits allowed; opened again in another instance.
@@ -542,34 +568,34 @@ impl Controller {
         if let (true, Some(member), Some(instance)) = (want, account.as_ref(), instance.as_ref()) {
             self.avatar_gun_stream(member, instance);
         } else {
-            let mut rt = self.avatar_gun.lock().unwrap();
+            let mut rt = self.avatar_gun.locked();
             if rt.streaming.take().is_some() {
-                eprintln!("avatar gun: event stream closed (not needed)"); // i18n: not shown (a log's line)
+                log_info!("avatar gun: event stream closed (not needed)"); // i18n: not shown (a log's line)
             }
             rt.connected = false;
         }
         // What VRChat said since the last turn.
-        let edges = std::mem::take(&mut self.avatar_gun.lock().unwrap().edges);
-        let connected = self.avatar_gun.lock().unwrap().connected;
+        let edges = std::mem::take(&mut self.avatar_gun.locked().edges);
+        let connected = self.avatar_gun.locked().connected;
         let ready = loaded(settings.loaded.is_some(), gun_worn, account.is_some(), connected);
         for (param, on) in edges {
             match (param, on) {
                 (params::FIRE, true) if gun_worn => match (ready, account.as_ref(), instance.as_ref(), settings.loaded.as_ref()) {
                     (true, Some(member), Some(instance), Some(loaded)) => self.avatar_gun_shoot(&member.api, &member.token, instance, loaded),
-                    _ => eprintln!("avatar gun: Fire rose, not loaded: no shot reported"), // i18n: not shown (a log's line)
+                    _ => log_info!("avatar gun: Fire rose, not loaded: no shot reported"), // i18n: not shown (a log's line)
                 },
                 (params::CHOOSE, true) if gun_worn => {
                     let choose = {
-                        let mut rt = self.avatar_gun.lock().unwrap();
+                        let mut rt = self.avatar_gun.locked();
                         rt.choose += 1;
                         rt.choose
                     };
-                    eprintln!("avatar gun: Choose pressed: the picker opens"); // i18n: not shown (a log's line)
+                    log_info!("avatar gun: Choose pressed: the picker opens"); // i18n: not shown (a log's line)
                     self.update(|s| s.avatar_gun.choose = choose);
                 }
                 (params::HIT, true) if receiver && settings.allow != AvatarGunAllow::Nobody => match (connected, account.as_ref(), instance.as_ref()) {
                     (true, Some(member), Some(instance)) => self.avatar_gun_report_hit(&member.api, &member.token, instance),
-                    _ => eprintln!("avatar gun: Hit rose, the stream is not open: not reported"), // i18n: not shown (a log's line)
+                    _ => log_info!("avatar gun: Hit rose, the stream is not open: not reported"), // i18n: not shown (a log's line)
                 },
                 _ => {}
             }
@@ -577,19 +603,19 @@ impl Controller {
         // AvatarGun/Loaded, again every LOADED_REFRESH_MS while the gun is worn.
         if gun_worn {
             let due = {
-                let rt = self.avatar_gun.lock().unwrap();
+                let rt = self.avatar_gun.locked();
                 rt.loaded_sent.is_none_or(|(was, at)| was != ready || now.duration_since(at) >= Duration::from_millis(gun::LOADED_REFRESH_MS))
             };
             if due && self.avatar_gun_send(params::LOADED, ready) {
-                let mut rt = self.avatar_gun.lock().unwrap();
+                let mut rt = self.avatar_gun.locked();
                 if rt.loaded_sent.is_none_or(|(was, _)| was != ready) {
-                    eprintln!("avatar gun: Loaded {ready}"); // i18n: not shown (a log's line)
+                    log_info!("avatar gun: Loaded {ready}", ready = ready); // i18n: not shown (a log's line)
                 }
                 rt.loaded_sent = Some((ready, now));
             }
         }
         // Desktop mode's trigger: the left button while VRChat has the mouse (mouse-look) and the gun is out.
-        let out = self.avatar_gun.lock().unwrap().values.get(params::OUT).copied().unwrap_or(false);
+        let out = self.avatar_gun.locked().values.get(params::OUT).copied().unwrap_or(false);
         let reading = gun_worn && out && snap.n4n0.desktop_mode && snap.vrchat.pid.is_some();
         let pulled = reading && snap.vrchat.pid.is_some_and(|pid| {
             use orbiters_n4n0::Mouse;
@@ -597,7 +623,7 @@ impl Controller {
             m.down && m.front && !m.cursor
         });
         let pull_due = {
-            let rt = self.avatar_gun.lock().unwrap();
+            let rt = self.avatar_gun.locked();
             // One edge a turn, never two in one frame: a change waits for the turn after the last one.
             match rt.pull_sent {
                 Some((was, at)) => was != pulled && now.duration_since(at) >= TRIGGER_TURN,
@@ -605,20 +631,21 @@ impl Controller {
             }
         };
         if pull_due && self.avatar_gun_send(params::PULL, pulled) {
-            self.avatar_gun.lock().unwrap().pull_sent = Some((pulled, now));
+            self.avatar_gun.locked().pull_sent = Some((pulled, now));
         }
         // Shots that paired with nothing: forgotten.
         {
-            let mut rt = self.avatar_gun.lock().unwrap();
+            let mut rt = self.avatar_gun.locked();
             rt.shots.retain(|(_, at)| now.duration_since(*at) < Duration::from_secs(60));
         }
         // The card's time.
         let ms = now_ms();
         if let Some(card) = snap.avatar_gun.card.clone().filter(|c| !c.up(ms)) {
             if card.kind == CardKind::Ask {
-                let hit = self.avatar_gun.lock().unwrap().hit.clone().filter(|h| h.card == card.id);
+                let hit = self.avatar_gun.locked().hit.clone().filter(|h| h.card == card.id);
                 if let Some(hit) = hit {
-                    eprintln!("avatar gun: {} not answered in time: refused", hit.shot); // i18n: not shown (a log's line)
+                    log_info!("avatar gun: {} not answered in time: refused", hit.shot); // i18n: not shown (a log's line)
+                    orbiters_core::diagnostics::event("avatar gun: a change asked for was not answered in time: refused", &[]); // i18n: not shown (a diagnostics event)
                     self.avatar_gun_answer(&hit.to, &hit.shot, Outcome::Refused);
                 }
             }
@@ -641,7 +668,7 @@ impl Controller {
     /// (VRChat's OSCQuery not found yet): what was known stays, and it is read again soon.
     fn avatar_gun_look(&self) {
         let values = self.with_osc(|o| o.vrchat_query()).flatten().and_then(|addr| orbiters_core::osc::vrchat_values(addr, Duration::from_millis(800)).ok());
-        let mut rt = self.avatar_gun.lock().unwrap();
+        let mut rt = self.avatar_gun.locked();
         rt.looked = Some(Instant::now());
         let Some(values) = values.filter(|v| v.iter().any(|(a, _)| a.starts_with(PARAMETERS_PREFIX))) else {
             // Asked again in a moment rather than at the next long look.
@@ -654,7 +681,7 @@ impl Controller {
         let has = |name: &str| values.iter().any(|(a, _)| a.strip_prefix(PARAMETERS_PREFIX) == Some(name));
         let (gun_worn, receiver) = (has(params::FIRE), has(params::HIT));
         if (gun_worn, receiver) != (rt.gun, rt.receiver) {
-            eprintln!("avatar gun: the avatar has the gun {gun_worn}, a receiver {receiver}"); // i18n: not shown (a log's line)
+            log_info!("avatar gun: the avatar has the gun {gun_worn}, a receiver {receiver}", gun_worn = gun_worn, receiver = receiver); // i18n: not shown (a log's line)
         }
         (rt.gun, rt.receiver) = (gun_worn, receiver);
         for (address, value) in &values {
@@ -672,9 +699,9 @@ impl Controller {
     /// Keeps the stream of `member` open for `instance`: opened when it is not, opened anew in another instance.
     fn avatar_gun_stream(self: &Shared, member: &Member, instance: &str) {
         let number = {
-            let mut rt = self.avatar_gun.lock().unwrap();
+            let mut rt = self.avatar_gun.locked();
             if rt.streaming.as_ref().is_some_and(|(_, t, i, e)| *t != member.token || i != instance || *e != member.epoch) {
-                eprintln!("avatar gun: another instance or account: the event stream is opened again"); // i18n: not shown (a log's line)
+                log_info!("avatar gun: another instance or account: the event stream is opened again"); // i18n: not shown (a log's line)
                 rt.streaming = None;
                 rt.connected = false;
                 rt.retry_at = None;
@@ -690,11 +717,11 @@ impl Controller {
         };
         let ctl = self.clone();
         let (member, instance) = (member.clone(), instance.to_string());
-        let _ = std::thread::Builder::new().name("avatar-gun-events".into()).spawn(move || {
+        std::thread::Builder::new().name("avatar-gun-events".into()).spawn(move || {
             let url = member.api.url(&format!("{}?instance={instance}", gun::routes::EVENTS));
-            eprintln!("avatar gun: event stream opening"); // i18n: not shown (a log's line)
+            log_info!("avatar gun: event stream opening"); // i18n: not shown (a log's line)
             let still = || {
-                let mut rt = ctl.avatar_gun.lock().unwrap();
+                let mut rt = ctl.avatar_gun.locked();
                 let current = !rt.stop && rt.streaming.as_ref().is_some_and(|(n, ..)| *n == number);
                 if current {
                     rt.connected = true;
@@ -704,21 +731,21 @@ impl Controller {
             let result = super::event_stream::follow(&url, &member.token, STREAM_IDLE, EVENT_MOST, still, |event, data| {
                 match Event::parse(event, data) {
                     Some(e) => ctl.avatar_gun_event(e, &member, &instance),
-                    None => eprintln!("avatar gun: event {event} not read"), // i18n: not shown (a log's line)
+                    None => log_warn!("avatar gun: event {event} not read", event = event), // i18n: not shown (a log's line)
                 }
                 true
             });
             if let Err(e) = &result {
-                eprintln!("avatar gun events: {e:#}"); // i18n: not shown (a log's line)
+                log_warn!("avatar gun events: {e:#}", e = e); // i18n: not shown (a log's line)
             }
             ctl.avatar_gun_stream_ended(number, matches!(result, Ok(true)));
-        });
+        }).or_log("a thread could not be started");
     }
 
     /// The stream `number` ended, `well` or not: when the next one is tried, unless another took its place meanwhile (its
     /// waits are its own).
     fn avatar_gun_stream_ended(&self, number: u64, well: bool) {
-        let mut rt = self.avatar_gun.lock().unwrap();
+        let mut rt = self.avatar_gun.locked();
         if !rt.streaming.as_ref().is_some_and(|(n, ..)| *n == number) {
             return;
         }
@@ -732,16 +759,16 @@ impl Controller {
     /// `AvatarGun/Fire` rose with the gun loaded: the shot goes to Orbiters.
     fn avatar_gun_shoot(&self, api: &Api, token: &str, instance: &str, loaded: &orbiters_core::settings::LoadedAvatar) {
         let Some(avatar) = gun::Avatar::for_shot(&loaded.id, &loaded.name, Some(&loaded.thumbnail)) else {
-            eprintln!("avatar gun: the loaded avatar is not an avatar's id: no shot"); // i18n: not shown (a log's line)
+            log_info!("avatar gun: the loaded avatar is not an avatar's id: no shot"); // i18n: not shown (a log's line)
             return;
         };
         let shot = uuid::Uuid::new_v4().to_string();
-        self.avatar_gun.lock().unwrap().shots.push((shot.clone(), Instant::now()));
+        self.avatar_gun.locked().shots.push((shot.clone(), Instant::now()));
         let report = gun::ShotReport { instance: instance.to_string(), shot: shot.clone(), avatar };
         let (api, token) = (api.clone(), token.to_string());
         std::thread::spawn(move || match post(&api, &token, gun::routes::SHOTS, &report) {
-            Ok(()) => eprintln!("avatar gun: shot {shot} reported"), // i18n: not shown (a log's line)
-            Err(e) => eprintln!("avatar gun: shot {shot} not reported: {e:#}"), // i18n: not shown (a log's line)
+            Ok(()) => log_info!("avatar gun: shot {shot} reported", shot = shot), // i18n: not shown (a log's line)
+            Err(e) => log_warn!("avatar gun: shot {shot} not reported: {e:#}", shot = shot, e = e), // i18n: not shown (a log's line)
         });
     }
 
@@ -750,8 +777,8 @@ impl Controller {
         let report = gun::HitReport { instance: instance.to_string() };
         let (api, token) = (api.clone(), token.to_string());
         std::thread::spawn(move || match post(&api, &token, gun::routes::HITS, &report) {
-            Ok(()) => eprintln!("avatar gun: hit reported"), // i18n: not shown (a log's line)
-            Err(e) => eprintln!("avatar gun: hit not reported: {e:#}"), // i18n: not shown (a log's line)
+            Ok(()) => log_info!("avatar gun: hit reported"), // i18n: not shown (a log's line)
+            Err(e) => log_warn!("avatar gun: hit not reported: {e:#}", e = e), // i18n: not shown (a log's line)
         });
     }
 
@@ -765,7 +792,7 @@ impl Controller {
         let (to, report) = (to.clone(), gun::AnswerReport { shot: shot.to_string(), result });
         std::thread::spawn(move || {
             if let Err(e) = post(&to.api, &to.token, gun::routes::ANSWERS, &report) {
-                eprintln!("avatar gun: answer {:?} for {} not sent: {e:#}", report.result, report.shot); // i18n: not shown (a log's line)
+                log_warn!("avatar gun: answer {:?} for {} not sent: {e:#}", report.result, report.shot, e = e); // i18n: not shown (a log's line)
             }
         });
     }
@@ -776,18 +803,18 @@ impl Controller {
             Event::Hit(hit) => self.avatar_gun_hit(hit, to, instance),
             Event::Landed(landed) => {
                 // What the hit player then does comes as an answer: nothing to say yet.
-                eprintln!("avatar gun: shot {} landed on {}", landed.shot, landed.name); // i18n: not shown (a log's line)
+                log_info!("avatar gun: shot {} landed", landed.shot); // i18n: not shown (a log's line)
             }
             Event::Answer(answer) => {
-                eprintln!("avatar gun: shot {} answered {:?}", answer.shot, answer.result); // i18n: not shown (a log's line)
-                if self.avatar_gun.lock().unwrap().shots.iter().any(|(s, _)| *s == answer.shot) {
+                log_info!("avatar gun: shot {} answered {:?}", answer.shot, answer.result); // i18n: not shown (a log's line)
+                if self.avatar_gun.locked().shots.iter().any(|(s, _)| *s == answer.shot) {
                     let kind = if answer.result == Outcome::Changed { NoticeKind::Success } else { NoticeKind::Info };
                     self.notify(kind, shooter_says(answer.result, &answer.name));
                 }
             }
             Event::Crossed(crossed) => {
-                eprintln!("avatar gun: shot {} crossed another", crossed.shot); // i18n: not shown (a log's line)
-                if self.avatar_gun.lock().unwrap().shots.iter().any(|(s, _)| *s == crossed.shot) {
+                log_info!("avatar gun: shot {} crossed another", crossed.shot); // i18n: not shown (a log's line)
+                if self.avatar_gun.locked().shots.iter().any(|(s, _)| *s == crossed.shot) {
                     self.notify(NoticeKind::Info, tr(CROSSED));
                 }
             }
@@ -797,7 +824,7 @@ impl Controller {
     /// A hit of another player's shot: what the settings say of it ([`decide`]).
     fn avatar_gun_hit(self: &Shared, hit: gun::Hit, to: &Member, instance: &str) {
         if !gun::is_avatar_id(&hit.avatar.id) {
-            eprintln!("avatar gun: hit {} names no avatar: refused", hit.shot); // i18n: not shown (a log's line)
+            log_warn!("avatar gun: hit {} names no avatar: refused", hit.shot); // i18n: not shown (a log's line)
             self.avatar_gun_answer(to, &hit.shot, Outcome::Refused);
             return;
         }
@@ -817,7 +844,7 @@ impl Controller {
             let avatar = gun::Avatar { name: hit.avatar.name.chars().take(gun::NAME_MOST).collect(), ..hit.avatar.clone() };
             // Decided and taken in one step: of two hits at once, one is.
             let (decision, pending) = {
-                let mut rt = ctl.avatar_gun.lock().unwrap();
+                let mut rt = ctl.avatar_gun.locked();
                 let decision = decide(allow, friend, rt.changed_at.map(|t| t.elapsed()), here, rt.hit.is_some());
                 rt.cards += 1;
                 let pending = Hit { shot: hit.shot.clone(), avatar, from: name, card: rt.cards, instance: instance.clone(), to: to.clone(), friend, allowed: false };
@@ -826,7 +853,14 @@ impl Controller {
                 }
                 (decision, pending)
             };
-            eprintln!("avatar gun: hit {} by {} ({}), {:?} in {instance}: {decision:?}", hit.shot, hit.from.name, if friend { "a friend" } else { "not a friend" }, allow); // i18n: not shown (a log's line)
+            log_info!("avatar gun: hit {} ({}), {:?} in {instance}: {decision:?}", hit.shot, if friend { "a friend" } else { "not a friend" }, allow, instance = instance, decision = decision); // i18n: not shown (a log's line)
+            let decided = match &decision {
+                Decision::Refuse(_) => "refused by the setting", // i18n: not shown (a diagnostics event)
+                Decision::Ask => "the player is asked", // i18n: not shown (a diagnostics event)
+                Decision::Change => "changing at once", // i18n: not shown (a diagnostics event)
+            };
+            let by = if friend { "a friend" } else { "someone who is not a friend" }; // i18n: not shown (a diagnostics event)
+            orbiters_core::diagnostics::event("avatar gun: a hit", &[orbiters_core::diagnostics::Fact::word("by", by), orbiters_core::diagnostics::Fact::word("decision", decided)]); // i18n: not shown (a diagnostics event)
             match decision {
                 Decision::Refuse(_) => ctl.avatar_gun_answer(&to, &hit.shot, Outcome::Refused),
                 Decision::Ask => {
@@ -852,11 +886,11 @@ impl Controller {
                 Ok(Some(_)) => true,
                 Ok(None) => false,
                 Err(e) => {
-                    eprintln!("avatar gun: {} could not be read: {e:#}", hit.avatar.id); // i18n: not shown (a log's line)
+                    log_warn!("avatar gun: {} could not be read: {e:#}", hit.avatar.id, e = e); // i18n: not shown (a log's line)
                     false
                 }
             };
-            eprintln!("avatar gun: {} is public: {public} (signed in to VRChat: {signed_in})", hit.avatar.id); // i18n: not shown (a log's line)
+            log_info!("avatar gun: {} is public: {public} (signed in to VRChat: {signed_in})", hit.avatar.id, public = public, signed_in = signed_in); // i18n: not shown (a log's line)
             if !public {
                 ctl.avatar_gun_card(&hit, CardKind::Failed(Failure::NotPublic), FAILED_FOR_MS);
                 ctl.avatar_gun_answer(&hit.to, &hit.shot, Outcome::Refused);
@@ -866,7 +900,7 @@ impl Controller {
             let worn = ctl.avatar_gun_worn();
             if ctl.avatar_gun_wear(&hit.avatar.id, || ctl.avatar_gun_permitted(&hit)) {
                 {
-                    let mut rt = ctl.avatar_gun.lock().unwrap();
+                    let mut rt = ctl.avatar_gun.locked();
                     // The avatar worn before, by hand: kept until the next change by hand, through several shots.
                     if rt.before.is_none() || rt.put_on.as_deref() != worn.as_deref() {
                         rt.before = worn;
@@ -889,7 +923,7 @@ impl Controller {
                     ctl.avatar_gun_card(&hit, CardKind::Failed(Failure::DidNotFollow { signed_in }), FAILED_FOR_MS);
                     ctl.avatar_gun_release(hit.card);
                 } else {
-                    eprintln!("avatar gun: {} is not allowed any more (the instance left, the setting changed): stopped", hit.shot); // i18n: not shown (a log's line)
+                    log_info!("avatar gun: {} is not allowed any more (the instance left, the setting changed): stopped", hit.shot); // i18n: not shown (a log's line)
                     ctl.avatar_gun_end(hit.card);
                 }
                 ctl.avatar_gun_answer(&hit.to, &hit.shot, Outcome::Refused);
@@ -899,24 +933,24 @@ impl Controller {
 
     /// Undo: back to the avatar worn before, by the same means; Orbiters tells the shooter.
     fn avatar_gun_undo(self: &Shared, hit: Hit) {
-        let Some(before) = self.avatar_gun.lock().unwrap().before.clone() else {
-            eprintln!("avatar gun: Undo, but the avatar worn before is not known"); // i18n: not shown (a log's line)
+        let Some(before) = self.avatar_gun.locked().before.clone() else {
+            log_info!("avatar gun: Undo, but the avatar worn before is not known"); // i18n: not shown (a log's line)
             self.avatar_gun_card(&hit, CardKind::Failed(Failure::UndoFailed), FAILED_FOR_MS);
             return;
         };
         self.avatar_gun_card(&hit, CardKind::Undoing, gun::CHANGE_WAIT_S * 2000 + 4000);
         let ctl = self.clone();
         std::thread::spawn(move || {
-            eprintln!("avatar gun: Undo of {}: back to {before}", hit.shot); // i18n: not shown (a log's line)
+            log_info!("avatar gun: Undo of {}: back to {before}", hit.shot, before = before); // i18n: not shown (a log's line)
             // The person's own, whatever the settings say.
             if ctl.avatar_gun_wear(&before, || true) {
                 {
-                    let mut rt = ctl.avatar_gun.lock().unwrap();
+                    let mut rt = ctl.avatar_gun.locked();
                     (rt.before, rt.put_on) = (None, None);
                 }
                 ctl.avatar_gun_end(hit.card);
                 if let Err(e) = post(&hit.to.api, &hit.to.token, gun::routes::UNDONE, &gun::UndoneReport { shot: hit.shot.clone() }) {
-                    eprintln!("avatar gun: undone of {} not sent: {e:#}", hit.shot); // i18n: not shown (a log's line)
+                    log_warn!("avatar gun: undone of {} not sent: {e:#}", hit.shot, e = e); // i18n: not shown (a log's line)
                 }
             } else {
                 ctl.avatar_gun_card(&hit, CardKind::Failed(Failure::UndoFailed), FAILED_FOR_MS);
@@ -927,7 +961,7 @@ impl Controller {
 
     /// The avatar VRChat says is worn.
     fn avatar_gun_worn(&self) -> Option<String> {
-        match self.osc_values.lock().unwrap().latest.get(AVATAR_CHANGE).and_then(|(v, _)| v.first().cloned()) {
+        match self.osc_values.locked().latest.get(AVATAR_CHANGE).and_then(|(v, _)| v.first().cloned()) {
             Some(OscValue::Text(id)) if !id.is_empty() => Some(id),
             _ => self.view().n4n0.avatar_id.clone(),
         }
@@ -935,7 +969,7 @@ impl Controller {
 
     /// Whether VRChat said `/avatar/change` with `id` since `since_ns`.
     fn avatar_gun_echo(&self, id: &str, since_ns: u64) -> bool {
-        self.osc_values.lock().unwrap().latest.get(AVATAR_CHANGE).is_some_and(|(v, at)| *at >= since_ns && matches!(v.first(), Some(OscValue::Text(a)) if a == id))
+        self.osc_values.locked().latest.get(AVATAR_CHANGE).is_some_and(|(v, at)| *at >= since_ns && matches!(v.first(), Some(OscValue::Text(a)) if a == id))
     }
 
     /// Waits up to [`gun::CHANGE_WAIT_S`] for VRChat to say it wears `id`.
@@ -953,41 +987,45 @@ impl Controller {
     /// Puts `id` on: VRChat's API with the sign-in, held as done once VRChat names it; else, or when VRChat did not follow,
     /// OSC's `/avatar/change`, waited for the same way; each only if `permitted` says so as it is about to leave. Each step a line
     /// of the log.
-    fn avatar_gun_wear(&self, id: &str, permitted: impl Fn() -> bool) -> bool {
+    /// (Also the world notice's avatar switch, `notice_switch`: the one way the app changes the avatar worn.)
+    pub(super) fn avatar_gun_wear(&self, id: &str, permitted: impl Fn() -> bool) -> bool {
         let source = self.vrchat_source();
         if source.direct_available() {
             let asked = orbiters_core::clock::now_ns();
             match source.select_avatar_while(id, &permitted) {
                 Ok(()) => {
-                    eprintln!("avatar gun: {id} selected through VRChat's API; waiting for VRChat"); // i18n: not shown (a log's line)
+                    log_info!("avatar gun: {id} selected through VRChat's API; waiting for VRChat", id = id); // i18n: not shown (a log's line)
                     if self.avatar_gun_wait(id, asked) {
-                        eprintln!("avatar gun: {id} worn: VRChat followed its API"); // i18n: not shown (a log's line)
+                        log_info!("avatar gun: {id} worn: VRChat followed its API", id = id); // i18n: not shown (a log's line)
+                        orbiters_core::diagnostics::event("avatar change: applied through VRChat's API", &[]); // i18n: not shown (a diagnostics event)
                         return true;
                     }
-                    eprintln!("avatar gun: VRChat did not follow its API within {} s", gun::CHANGE_WAIT_S); // i18n: not shown (a log's line)
+                    log_warn!("avatar gun: VRChat did not follow its API within {} s", gun::CHANGE_WAIT_S); // i18n: not shown (a log's line)
                 }
-                Err(e) => eprintln!("avatar gun: VRChat's API refused the selection: {e:#}"), // i18n: not shown (a log's line)
+                Err(e) => log_warn!("avatar gun: VRChat's API refused the selection: {e:#}", e = e), // i18n: not shown (a log's line)
             }
         } else {
-            eprintln!("avatar gun: not signed in to VRChat here: OSC only"); // i18n: not shown (a log's line)
+            log_info!("avatar gun: not signed in to VRChat here: OSC only"); // i18n: not shown (a log's line)
         }
         if !permitted() {
             return false;
         }
         let asked = orbiters_core::clock::now_ns();
         match self.with_osc(|o| o.send(AVATAR_CHANGE, vec![rosc::OscType::String(id.to_string())])) {
-            Some(Ok(())) => eprintln!("avatar gun: /avatar/change {id} sent over OSC; waiting for VRChat"), // i18n: not shown (a log's line)
+            Some(Ok(())) => log_info!("avatar gun: /avatar/change {id} sent over OSC; waiting for VRChat", id = id), // i18n: not shown (a log's line)
             Some(Err(e)) => {
-                eprintln!("avatar gun: OSC /avatar/change failed: {e:#}"); // i18n: not shown (a log's line)
+                log_warn!("avatar gun: OSC /avatar/change failed: {e:#}", e = e); // i18n: not shown (a log's line)
                 return false;
             }
             None => {
-                eprintln!("avatar gun: OSC is off: nothing sent"); // i18n: not shown (a log's line)
+                log_info!("avatar gun: OSC is off: nothing sent"); // i18n: not shown (a log's line)
+                orbiters_core::diagnostics::event("avatar change: not applied, OSC is off", &[]); // i18n: not shown (a diagnostics event)
                 return false;
             }
         }
         let worn = self.avatar_gun_wait(id, asked);
-        eprintln!("avatar gun: {id} {}", if worn { "worn: VRChat followed OSC" } else { "not worn: VRChat did not follow OSC" }); // i18n: not shown (a log's line)
+        orbiters_core::diagnostics::event(if worn { "avatar change: applied through OSC" } else { "avatar change: not applied, VRChat did not follow OSC" }, &[]); // i18n: not shown (a diagnostics event)
+        log_warn!("avatar gun: {id} {}", if worn { "worn: VRChat followed OSC" } else { "not worn: VRChat did not follow OSC" }, id = id); // i18n: not shown (a log's line)
         worn
     }
 }

@@ -1,6 +1,7 @@
 Your world, in your words.
 Aya
-Aero Shards
+Aero Shards 1
+Aero Shards 2
 Grainient
 Gradient Waves
 Pattern Waves
@@ -12,3 +13,4 @@ Nunito
 Montserrat
 Roboto Slab
 JetBrains Mono
+Neon Glyphs

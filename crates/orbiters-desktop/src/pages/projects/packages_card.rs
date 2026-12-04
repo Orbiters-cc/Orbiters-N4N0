@@ -17,7 +17,8 @@ use orbiters_ui::{feedback, icons};
 
 pub(super) fn packages(ui: &mut Ui, state: &mut State, project: &Project) {
     let ctx = ui.ctx().clone();
-    let installed: Vec<vpm::Package> = state.view.packages.iter().filter(|p| p.installed.is_some()).cloned().collect();
+    let view = state.view.arc();
+    let installed: Vec<&vpm::Package> = view.packages.iter().filter(|p| p.installed.is_some()).collect();
     let count = (!installed.is_empty()).then(|| installed.len().to_string());
     let loading = state.view_loading() && installed.is_empty();
     let busy = state.running();
@@ -34,7 +35,8 @@ pub(super) fn packages(ui: &mut Ui, state: &mut State, project: &Project) {
         count,
         |ui, slot| {
             let enabled = !busy && !project.missing;
-            let b = Button::new(tr("Restore")).icon(icons::ARROW_COUNTER_CLOCKWISE).variant(Variant::Ghost).size(Size::Sm).enabled(enabled).id_salt("restore");
+            // A download, which it is: the round arrow said "refresh" (the owner, 2026-12-01).
+            let b = Button::new(tr("Restore")).icon(icons::DOWNLOAD_SIMPLE).variant(Variant::Ghost).size(Size::Sm).enabled(enabled).id_salt("restore");
             let restore_hint = tr("Downloads the packages the project lists but does not have (VCC's Resolve)");
             // Update all and Restore in what the title leaves: Update all's count, then Restore's word go first.
             let full = tr!("Update all · {count}", count = all_n);
@@ -53,7 +55,7 @@ pub(super) fn packages(ui: &mut Ui, state: &mut State, project: &Project) {
             };
             let r = if restore_icon {
                 let r = Rect::from_min_size(pos2(slot.right() - 32.0, slot.center().y - 16.0), vec2(32.0, 32.0));
-                let ib = IconButton::new(icons::ARROW_COUNTER_CLOCKWISE, restore_hint).size(32.0, 15.0).id_salt("restore-icon");
+                let ib = IconButton::new(icons::DOWNLOAD_SIMPLE, restore_hint).size(32.0, 15.0).id_salt("restore-icon");
                 restore = enabled && widgets::activated(&ib.show_at(ui, r));
                 r
             } else {
@@ -98,6 +100,8 @@ pub(super) fn packages(ui: &mut Ui, state: &mut State, project: &Project) {
             widgets::field(ui, tr("Pre-release versions"), Some(tr("Beta versions in the version lists and updates")), 48.0, |ui| {
                 widgets::toggle(ui, "prerelease", &mut state.prerelease);
             });
+            widgets::separator(ui);
+            super::gallery_card::check_row(ui, state);
         },
     );
     if restore {
@@ -116,7 +120,7 @@ fn row(ui: &mut Ui, state: &mut State, project: &Project, pkg: &vpm::Package, up
     let ctx = ui.ctx().clone();
     let busy = state.running();
     let current = pkg.installed.clone().unwrap_or_default();
-    let list: Vec<String> = versions(pkg, state.prerelease).into_iter().cloned().collect();
+    let list = versions(pkg, state.prerelease);
     let working = state.busy_package.as_deref() == Some(pkg.name.as_str());
     state.icons_wanted.push(pkg.name.clone());
     let icon = state.icons.get(&pkg.name).cloned();
@@ -157,9 +161,9 @@ fn row(ui: &mut Ui, state: &mut State, project: &Project, pkg: &vpm::Package, up
             feedback::spinner(ui.painter(), dd.center(), 8.0, 2.0, theme::accent());
         } else {
             let items: Vec<Item> = list.iter().map(|v| if v.contains('-') { Item::new(v).detail(tr("Pre-release")) } else { Item::new(v) }).collect();
-            let selected = list.iter().position(|v| *v == current);
+            let selected = list.iter().position(|v| **v == current);
             if let Some(k) = popup::dropdown(ui, ("version", &pkg.name), dd, &current, &items, selected, !busy) {
-                if list[k] != current {
+                if *list[k] != current {
                     state.anchors.insert("conflict-origin".into(), dd);
                     let change = vpm::Change::Install { names: vec![(pkg.name.clone(), Some(list[k].clone()))], prerelease: state.prerelease };
                     package_action(state, &ctx, project, change, &tr!("Changing {package} to {version}…", package = pkg.display_name, version = list[k]), &pkg.name);

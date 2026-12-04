@@ -4,6 +4,9 @@
 //! (`State::open`) opens its sub-tab, scrolls it into view and lights it briefly. Changes apply as they are made (shown
 //! at once, saved in the background); text fields apply with their Save button (see [`super::form`]).
 
+use orbiters_core::app_log::OrLog as _;
+#[cfg(target_os = "macos")]
+use orbiters_core::locks::*;
 use super::form::{self, Texts};
 use super::mic::{mic_test, MicTest};
 use super::settings_registry::{self as registry, Entry, Found, Group, Open};
@@ -28,6 +31,8 @@ enum Folder {
 
 #[derive(Default)]
 pub struct State {
+    /// About's "Uninstall Orbiters - N4N0…" dialog, while it is open (batch 1203 A).
+    uninstall: Option<super::uninstall_offer::Offer>,
     vrchat: VrchatForm,
     /// The Spout sender, the record parameter and N4N0's AFK message as typed, until saved.
     texts: Texts,
@@ -39,6 +44,10 @@ pub struct State {
     mic_grid: super::mic_grid::State,
     /// "Sign out" was pressed once: it asks before signing every tool out.
     confirm_sign_out: bool,
+    /// The linked VRChat account whose Unlink waits for its second press (b1203).
+    unlinking_vrchat: Option<String>,
+    /// My devices: the name as typed, what asks before it is done.
+    devices: super::settings_devices::DevicesUi,
     /// Whether Windows starts the app: read when the page opens (on the visit it was read), set at once by its switch
     /// while the registry is written.
     windows_start: Option<bool>,
@@ -59,6 +68,8 @@ pub struct State {
     appearance: super::appearance::State,
     /// Beta feedback: the menu mismatch buttons and their reports.
     beta: super::beta_feedback::State,
+    /// The N4N0 tab's cards, here since the tab became Social (batch 1201 D): the avatar gun's picker.
+    n4n0: super::n4n0::State,
     /// The sub-tab shown: kept while the app runs, whatever page is visited in between.
     group: Group,
     /// When it was chosen (its cards enter from then), and how many times one was.
@@ -81,6 +92,8 @@ pub struct State {
     found: Option<&'static str>,
     /// How many of the notices the log shows.
     log_shown: usize,
+    /// What the search finds, for the text, the language and what can show here it was looked for with.
+    results: Option<((String, orbiters_i18n::Language, registry::Open), Vec<registry::Found>)>,
     /// Tests: the rows drawn last frame (their card's English title, their label, where), and the cards.
     /// The arrows moved the lit result this frame: it is brought into view.
     keyed: bool,
@@ -116,6 +129,11 @@ struct Jump {
 
 impl State {
     /// Ends the mic test (leaving the page).
+    /// The N4N0 tab's cards shown here (batch 1201 D): the avatar gun's picker.
+    pub fn n4n0_mut(&mut self) -> &mut super::n4n0::State {
+        &mut self.n4n0
+    }
+
     pub fn stop_mic_test(&mut self) {
         self.mic = MicTest::default();
         self.ears_mic = MicTest::default();
@@ -203,8 +221,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let now = anim::time(&ctx);
     // The controls edit a copy of the settings as published; what they change is saved over the settings as they
     // are by then (`form::save`).
-    let base = cx.snap.settings.clone();
-    let mut draft = base.clone();
+    let base = cx.snap.settings.arc();
+    let mut draft = (*base).clone();
     let mut asked = Asked::default();
 
     // A folder chosen in the picker.
@@ -275,7 +293,13 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     // The search: Ctrl (⌘) K takes the keys there; while it has them, the arrows move along the results, Enter opens
     // one and Escape clears it (the website's keys).
     let words = registry::words(&state.query);
-    let found = registry::search(&state.query, &open);
+    // Looked for again when the text, the language or what can show here changed: it reads some 150 entries' words.
+    let key = (state.query.clone(), orbiters_i18n::language(), open);
+    if state.results.as_ref().is_none_or(|(of, _)| *of != key) {
+        let found = registry::search(&state.query, &open);
+        state.results = Some((key, found));
+    }
+    let found = state.results.as_ref().map(|(_, found)| found.clone()).unwrap_or_default();
     let searching = !words.is_empty();
     state.limit = state.limit.max(RESULTS);
     let search_focused = state.search_id.is_some_and(|id| ctx.memory(|m| m.has_focus(id)));
@@ -391,6 +415,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     if asked.apply {
         form::save(cx.ctl, &base, &draft);
     }
+    super::uninstall_offer::show(&ctx, cx.ctl, cx.snap, &mut state.uninstall);
 }
 
 /// Which of the registry's gates are open here.
@@ -400,17 +425,17 @@ fn open_here(cx: &Cx) -> Open {
 
 /// [`open_here`] for a snapshot, and whether the window's GPU can be chosen (and is the integrated one).
 fn open_of(snap: &Snapshot, gpu_integrated: Option<bool>) -> Open {
-    let status = &snap.vrchat_login;
-    let orbiters = matches!(snap.account.state, AccountState::SignedIn { .. } | AccountState::Checking { .. } | AccountState::Offline { .. });
-    // As `vrchat_account` decides to draw its card (a saved session being restored shows too).
-    let connecting = status.presence() == crate::controller::vrchat_login::Presence::Connecting && status.methods.is_empty();
     Open {
         bridge: orbiters_core::here::HERE.bridge && snap.bridge.shown() && snap.bridge.part.installed(),
         bridge_absent: orbiters_core::here::HERE.bridge && snap.bridge.shown() && !snap.bridge.part.installed(),
-        vrchat_login: (status.allowed || status.waiting || connecting) && orbiters,
+        // b1203: the card always shows; when its form cannot be offered it says why in words (`vrchat_account_blocked`),
+        // so Home's "Sign in to VRChat" never lands on a page whose only button is another sign-in.
+        vrchat_login: true,
         gpu_choice: gpu_integrated.is_some(),
         gpu_split: gpu_integrated == Some(false),
         avatar_gun: snap.settings.avatar_gun.changed_once,
+        // Offered by Orbiters, or switched on (so it can always be turned off: F14).
+        devices: super::settings_devices::offered_or_on(&snap.devices, snap.settings.devices.sync),
     }
 }
 
@@ -704,6 +729,10 @@ fn group_page(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, draf
     }
     let _ = &card_of;
     light(ui, state, &cards, &rows, &controls, now);
+    if state.group == Group::N4n0 {
+        let ctx = ui.ctx().clone();
+        super::n4n0::over_page(&ctx, cx, &mut state.n4n0);
+    }
 }
 
 /// Above a sub-tab, the setting the search opened in it: where it is, and a cross. True when it is dismissed.
@@ -820,6 +849,17 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
                 vrchat_account(ui, cx, &mut state.vrchat);
                 false
             });
+            place(&mut m, c, 3, super::vrchat_link_card::CARD, |ui| {
+                super::vrchat_link_card::settings_card(ui, cx, &mut state.unlinking_vrchat);
+                false
+            });
+            // Absent where this computer cannot keep its keys safely or Orbiters does not offer it: nothing of it shows.
+            if open_here(cx).lets(registry::Gate::Devices) {
+                place(&mut m, c, 4, mark("My devices"), |ui| {
+                    super::settings_devices::card(ui, cx, 4, &mut state.devices);
+                    false
+                });
+            }
         }
         Group::N4n0 => {
             apply |= place(&mut m, c, 1, "N4N0", |ui| super::settings_n4n0::n4n0_card(ui, cx, 1, base, draft, &mut state.texts));
@@ -829,6 +869,8 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
             if open_here(cx).lets(registry::Gate::AvatarGunChanged) {
                 apply |= place(&mut m, c, 4, super::avatar_gun::TITLE, |ui| super::settings_n4n0::avatar_gun_card(ui, cx, 4, draft));
             }
+            // What the N4N0 tab showed, under the settings (batch 1201 D: the tab is Social now).
+            super::n4n0::cards(&mut m, cx, &mut state.n4n0, 4, c);
         }
         Group::Voice => {
             apply |= place(&mut m, c, 1, mark("Assistant"), |ui| super::settings_n4n0::assistant_card(ui, cx, 1, draft));
@@ -840,6 +882,8 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
                     false
                 });
             }
+            // Round 8: the notification sounds.
+            apply |= place(&mut m, c, 4, mark("Sounds"), |ui| super::settings_sounds::card(ui, cx, 4, draft));
         }
         Group::Vr => {
             let mut smoothing_reset = false;
@@ -1113,8 +1157,7 @@ fn performance_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings, mi
     let perf_sub = match (&vr.calibration, vr.running) {
         (Some(c), _) => tr!("Calibrated: eyes at {height} m, hands {span} m apart", height = format!("{:.2}", c.head_height_m), span = format!("{:.2}", c.arm_span_m)),
         _ if snap.vrchat.running => tr("No T-pose needed in VRChat: it sends its head and hand poses").into(),
-        (None, true) => tr("SteamVR is running: calibrate in the Orbiters tab of its dashboard").into(),
-        (None, false) => tr("What a session records besides the frames").into(),
+        (None, _) => tr("What a session records besides the frames").into(),
     };
     section(ui, cx, index, icons::PERSON_ARMS_SPREAD, tr("Performance"), Some(&perf_sub), |ui| {
         widgets::field(
@@ -1177,7 +1220,7 @@ fn headset_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> boo
     let mut apply = false;
     section(ui, cx, index, icons::VIRTUAL_REALITY, tr(registry::CARD_HEADSET), Some(tr("What Orbiters adds to SteamVR while you play")), |ui| {
         let tab = match (vr.running, vr.overlay) {
-            (true, true) => tr("Orbiters is in SteamVR's dashboard: record and calibrate without leaving VR."),
+            (true, true) => tr("Orbiters is in SteamVR's dashboard: your Home, without leaving VR."),
             (true, false) => tr("SteamVR is running; the tab appears in a moment."),
             (false, _) => tr("Orbiters as a tab in SteamVR's dashboard while SteamVR runs."),
         };
@@ -1223,6 +1266,11 @@ fn headset_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> boo
                 apply |= widgets::toggle(ui, "walk-boost", &mut draft.walk_boost.enabled);
             },
         );
+        // Off in every new SteamVR session unless kept on (batch 1203): it is never found on by surprise.
+        widgets::separator(ui);
+        widgets::field(ui, tr("Keep Walk boost on next time"), Some(tr("Off: Walk boost turns itself off each time SteamVR starts, so you never find it on by surprise.")), 48.0, |ui| {
+            apply |= widgets::toggle(ui, "walk-keep-on", &mut draft.walk_boost.keep_on);
+        });
         if draft.walk_boost.enabled {
             widgets::separator(ui);
             let max = orbiters_core::settings::WalkBoostSettings::MAX_EXTRA * 100.0;
@@ -1335,6 +1383,14 @@ fn privacy_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> boo
                 apply |= widgets::toggle(ui, "usage-statistics", &mut draft.usage.enabled);
             },
         );
+        widgets::separator(ui);
+        widgets::field(ui, tr(crate::pages::diagnostics_notice::SETTING), Some(tr(crate::pages::diagnostics_notice::DETAIL)), 48.0, |ui| {
+            if widgets::toggle(ui, "diagnostics-reports", &mut draft.diagnostics.enabled) {
+                // A choice made here is an answer to the notice.
+                draft.diagnostics.told = true;
+                apply = true;
+            }
+        });
     });
     apply
 }
@@ -1449,6 +1505,7 @@ fn about_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings, state: &
         }
         widgets::separator(ui);
         updates(ui, cx.ctl, snap);
+        apply |= channel_row(ui, cx.ctl, snap, draft);
         widgets::separator(ui);
         let note = if draft.development {
             tr("On: the Orbiters server running on this computer, its account and its builds of Orbiters - N4N0 as updates.")
@@ -1458,6 +1515,11 @@ fn about_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings, state: &
         widgets::field(ui, tr("Development environment"), Some(note), 48.0, |ui| {
             apply |= widgets::toggle(ui, "development", &mut draft.development);
         });
+        // Batch 1203 A: Windows' uninstaller from here, with the sign-outs only the app can do first; a Mac's data.
+        if cfg!(any(windows, target_os = "macos")) {
+            widgets::separator(ui);
+            super::uninstall_offer::row(ui, cx.ctl, snap, &mut state.uninstall);
+        }
         if state.log_open {
             // The worker's last lines; older ones a press of Show more away, in the page's one scroll.
             let lines = cx.ctl.worker_log().unwrap_or_default();
@@ -1557,6 +1619,55 @@ fn updates(ui: &mut Ui, ctl: &Ctl, snap: &Snapshot) {
     }
 }
 
+/// The update channel (CHANNELS.md, batch 1203): Nightly or Stable, applied at once with a look. On Stable with a build
+/// newer than the latest stable release, the choice between waiting for Stable to catch up (nothing to do) and
+/// installing the latest Stable now, or why that cannot be.
+fn channel_row(ui: &mut Ui, ctl: &Ctl, snap: &Snapshot, draft: &mut Settings) -> bool {
+    use orbiters_update::channels::NIGHTLY;
+    use orbiters_update::STABLE;
+    let u = &snap.update;
+    if !u.enabled {
+        return false;
+    }
+    let mut channel: &str = draft.update_channel.as_deref().filter(|c| orbiters_update::channels::is_channel(c)).unwrap_or(&u.channel);
+    channel = if channel == STABLE { STABLE } else { NIGHTLY };
+    let mut picked = channel;
+    let about = if channel == NIGHTLY { tr("New builds as they are made: may have rough edges.") } else { tr("Tested releases, less often.") };
+    let about = if u.chosen || draft.update_channel.is_some() { about.to_string() } else { tr!("{about} (the default for now)", about = about) };
+    let options = [widgets::SegOption::new(NIGHTLY, tr("Nightly")), widgets::SegOption::new(STABLE, tr("Stable"))];
+    let width = widgets::segmented_width(ui, &options, true);
+    widgets::separator(ui);
+    widgets::field(ui, tr("Update channel"), Some(&about), width, |ui| {
+        widgets::segmented(ui, "update-channel", &mut picked, &options, true);
+    });
+    let changed = picked != channel;
+    if changed {
+        draft.update_channel = Some(picked.to_string());
+    }
+    if channel == STABLE && !changed {
+        if let Some(stable) = &u.stable_behind {
+            let older_ready = matches!(&u.state, UpdateState::Ready { older: true, .. });
+            let text = match &u.stable_refused {
+                Some(why) => why.clone(),
+                None => tr!(
+                    "This build ({version}) is newer than Stable ({stable}): it stays until Stable catches up, or Stable {stable} can be installed now in its place.",
+                    version = snap.version,
+                    stable = stable
+                ),
+            };
+            widgets::field(ui, tr("Stable"), Some(&text), 200.0, |ui| {
+                if u.stable_refused.is_none() && !older_ready {
+                    let label = tr!("Install Stable {stable} now", stable = stable);
+                    if Button::new(&label).size(Size::Sm).confirm(ui) {
+                        ctl.updates(UpdateAction::InstallStable);
+                    }
+                }
+            });
+        }
+    }
+    changed
+}
+
 fn pick(ctx: &egui::Context, current: &std::path::Path) -> Job<Option<PathBuf>> {
     let start = current.to_path_buf();
     Job::spawn(ctx, move || rfd::FileDialog::new().set_directory(&start).pick_folder())
@@ -1596,8 +1707,9 @@ fn account(ui: &mut Ui, cx: &Cx, confirm_sign_out: &mut bool) {
             }
             AccountState::SignedOut | AccountState::Expired { .. } | AccountState::Unknown => {
                 let desc = tr("One sign-in for Orbiters - N4N0 and your Unity tools: MCB, My Avatar, ReFit and the Logger. Uploads to the Map explorer use it.");
-                widgets::field(ui, tr("Sign in"), Some(desc), 140.0, |ui| {
-                    if Button::new(tr("Sign in")).icon(icons::SIGN_IN).variant(Variant::Primary).size(Size::Sm).show(ui).clicked() {
+                widgets::field(ui, tr("Sign in"), Some(desc), 200.0, |ui| {
+                    // The Orbiters sign-in opens the browser: said by its words and its mark (b1203, sign_in_words.rs).
+                    if Button::new(tr(super::sign_in_words::SIGN_IN_ORBITERS)).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Primary).size(Size::Sm).hint(tr(super::sign_in_words::IN_BROWSER)).show(ui).clicked() {
                         cx.ctl.sign_in();
                     }
                 });
@@ -1781,7 +1893,7 @@ fn code_cells(ui: &mut Ui, code: &mut String) -> egui::Response {
 }
 
 /// The signed-in account: picture with a presence ring, name, how it is kept; Sign out on the right.
-fn vrchat_identity(ui: &mut Ui, name: &str, picture: Option<&egui::TextureHandle>, busy: bool) -> bool {
+fn vrchat_identity(ui: &mut Ui, name: &str, picture: Option<&egui::TextureHandle>, busy: bool, button: bool) -> bool {
     let w = ui.available_width();
     let (row, _) = ui.allocate_exact_size(vec2(w, 72.0), Sense::hover());
     let p = ui.painter().clone();
@@ -1801,9 +1913,40 @@ fn vrchat_identity(ui: &mut Ui, name: &str, picture: Option<&egui::TextureHandle
         &Txt::new(tr("Connected · the session stays encrypted on this computer"), 12.0).color(theme::fg_3()),
         w - 240.0,
     );
+    if !button {
+        return false;
+    }
     let b = Button::new(if busy { tr("Signing out…") } else { tr("Sign out") }).icon(icons::SIGN_OUT).variant(Variant::Secondary).size(Size::Sm).enabled(!busy);
     let bw = b.desired_width(ui);
     vrchat_pressed(b.show_at(ui, Rect::from_min_size(pos2(row.right() - bw, row.center().y - 16.0), vec2(bw, 32.0))))
+}
+
+/// The VRChat account card while its form cannot be offered (b1203): what stands in the way, in words, never a button
+/// that leads to a website under VRChat's name. Not signed in to Orbiters: the Orbiters sign-in, marked as opening the
+/// browser; Orbiters said no: said so; its answer not known yet: asked, with a spinner (it is a yes by default).
+fn vrchat_account_blocked(ui: &mut Ui, cx: &Cx, orbiters: bool, refused: bool) {
+    use super::sign_in_words as words;
+    let signing_in = cx.snap.account.state == AccountState::SigningIn;
+    // What stands in the way is the row's own title: the card keeps its usual subtitle.
+    section(ui, cx, 2, icons::VIRTUAL_REALITY, tr("VRChat account"), Some(tr("Your own account, kept on this computer")), |ui| {
+        ui.add_space(6.0);
+        if signing_in {
+            super::sharing::working(ui, tr(words::FINISH_IN_BROWSER));
+        } else if cx.snap.account.state == AccountState::Unknown {
+            // The account not read yet at start: not "signed out", it settles in a moment.
+            super::sharing::working(ui, tr(words::CHECKING));
+        } else if !orbiters {
+            widgets::field(ui, tr(words::ORBITERS_FIRST), Some(tr(words::ORBITERS_FIRST_WHY)), 200.0, |ui| {
+                if Button::new(tr(words::SIGN_IN_ORBITERS)).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Secondary).size(Size::Sm).hint(tr(words::IN_BROWSER)).id_salt("vrchat-orbiters-first").show(ui).clicked() {
+                    cx.ctl.sign_in();
+                }
+            });
+        } else if refused {
+            widgets::field(ui, tr(words::NOT_OPEN), Some(tr(words::NOT_OPEN_WHY)), 0.0, |_| {});
+        } else {
+            super::sharing::working(ui, tr(words::CHECKING));
+        }
+    });
 }
 
 fn vrchat_account(ui: &mut Ui, cx: &Cx, state: &mut VrchatForm) {
@@ -1816,6 +1959,7 @@ fn vrchat_account(ui: &mut Ui, cx: &Cx, state: &mut VrchatForm) {
     let connecting = status.presence() == crate::controller::vrchat_login::Presence::Connecting && status.methods.is_empty();
     if !(status.allowed || status.waiting || connecting) || !orbiters {
         *state = VrchatForm::default();
+        vrchat_account_blocked(ui, cx, orbiters, status.refused);
         return;
     }
     if status.busy {
@@ -1847,7 +1991,8 @@ fn vrchat_account(ui: &mut Ui, cx: &Cx, state: &mut VrchatForm) {
         } else if connecting {
             state.picture = None;
             ui.add_space(6.0);
-            super::sharing::working(ui, cx.snap.account.connecting());
+            // Sync 1130 S: "Getting your sign-in from <device>…" while another device gives its session.
+            super::sharing::working(ui, &status.connecting_from().unwrap_or_else(|| cx.snap.account.connecting().to_string()));
         } else if let Some(user) = &status.user {
             if let Some(picture) = &status.picture {
                 if state.picture.as_ref().is_none_or(|(id, revision, _)| id != &user.id || *revision != status.revision) {
@@ -1858,13 +2003,48 @@ fn vrchat_account(ui: &mut Ui, cx: &Cx, state: &mut VrchatForm) {
             } else {
                 state.picture = None;
             }
-            if vrchat_identity(ui, &user.display_name, state.picture.as_ref().map(|(_, _, t)| t), busy) {
+            if vrchat_identity(ui, &user.display_name, state.picture.as_ref().map(|(_, _, t)| t), busy, !status.shared) {
                 command = Some(Command::SignOut);
+            }
+            // Sync 1130 S: a session shared with the member's other devices: here only, or everywhere, said plainly.
+            if status.shared {
+                widgets::separator(ui);
+                widgets::field(
+                    ui,
+                    tr("Signed in on your other devices too"),
+                    Some(tr("Your devices share this VRChat sign-in. Here only: this device forgets it, the others stay signed in. Everywhere: VRChat ends it, and every device asks you to sign in again.")),
+                    300.0,
+                    |ui| {
+                        if Button::new(if busy { tr("Signing out…") } else { tr("Sign out everywhere") }).variant(Variant::Danger).size(Size::Sm).id_salt("vrchat-out-everywhere").enabled(!busy).confirm(ui) {
+                            command = Some(Command::SignOutEverywhere { version: status.session });
+                        }
+                        ui.add_space(8.0);
+                        if Button::new(tr("Sign out here only")).icon(icons::SIGN_OUT).variant(Variant::Secondary).size(Size::Sm).id_salt("vrchat-out-here").enabled(!busy).confirm(ui) {
+                            command = Some(Command::SignOutHere { version: status.session });
+                        }
+                    },
+                );
             }
         } else {
             state.picture = None;
             ui.add_enabled_ui(!busy, |ui| {
                 if status.methods.is_empty() {
+                    // Stream V: VRCX keeps a copy here: its sign-in, taken only at this press, said in one sentence what it does.
+                    let vrcx = matches!(cx.snap.launcher.source, orbiters_core::launcher::Source::Database { app: orbiters_core::launcher::DatabaseApp::Vrcx, .. });
+                    if vrcx {
+                        widgets::field(
+                            ui,
+                            tr("Your VRCX sign-in"),
+                            Some(tr("N4N0 reads the VRChat sign-in VRCX saved on this computer and keeps its own protected copy. Signing out here leaves VRCX signed in.")),
+                            300.0,
+                            |ui| {
+                                if Button::new(tr("Use my VRCX sign-in")).icon(icons::SIGN_IN).size(Size::Sm).show(ui).clicked() {
+                                    command = Some(Command::UseVrcx);
+                                }
+                            },
+                        );
+                        widgets::separator(ui);
+                    }
                     widgets::field(ui, tr("Username"), Some(tr("Your VRChat login name or email, not your display name.")), 300.0, |ui| {
                         widgets::text_field(ui, "vrchat-username", &mut state.username, tr("VRChat username or email"), 300.0, false);
                     });
@@ -1981,7 +2161,7 @@ fn vrchat_account(ui: &mut Ui, cx: &Cx, state: &mut VrchatForm) {
         state.saw_busy = false;
         state.code.clear();
         cx.ctl.vrchat_login(command);
-        orbiters_ui::anim::request_frame(ui.ctx());
+        orbiters_ui::anim::wake(ui.ctx());
     }
 }
 /// Folder row: label, path, Change button. True when Change was clicked.
@@ -2034,13 +2214,19 @@ fn orbit_settings(ui: &mut egui::Ui, snap: &Snapshot, orbit: &mut orbiters_core:
     }
     if here.vr_overlay {
         widgets::separator(ui);
-        widgets::field(ui, tr("Turn around in a 3D capture"), Some(tr("In a headset, with a capture around you: VRChat's turning stick turns what you see, smoothly or in steps as VRChat is set to.")), 48.0, |ui| {
+        widgets::field(ui, tr("A 3D capture stays in VRChat's world"), Some(tr("In a headset: walking, turning, jumping or being moved in VRChat moves you through a capture shown around you, or left small in the room, as through the world itself. Off, it stays in your room.")), 48.0, |ui| {
             apply |= widgets::toggle(ui, "orbit-immersive-turn", &mut orbit.immersive_turn);
         });
     }
     widgets::separator(ui);
     widgets::field(ui, tr("Around the Quick Menu"), Some(tr(registry::AROUND_QUICK_MENU)), 48.0, |ui| {
         apply |= widgets::toggle(ui, "orbit-quick-menu", &mut orbit.quick_menu);
+    });
+    // The page's size (batch 1202 round 3, Enzo: "Make the all tools menu scalable with a setting in the settings page"), around VRChat's window.
+    widgets::separator(ui);
+    let pages = [SegOption::new(0.8f32, "80 %"), SegOption::new(0.9f32, "90 %"), SegOption::new(1.0f32, "100 %")]; // i18n: not shown (numbers)
+    widgets::field(ui, tr(registry::PAGE_SIZE_DESKTOP), Some(tr(registry::PAGE_SIZE_DESKTOP_WHY)), 300.0, |ui| {
+        apply |= widgets::segmented(ui, "orbit-page-size-desktop", &mut orbit.page_size_desktop, &pages, true);
     });
     if cfg!(target_os = "macos") {
         use orbiters_core::settings::{OrbitSettings, WheelPick};
@@ -2097,7 +2283,7 @@ fn orbit_now(snap: &Snapshot) -> (Option<String>, Option<crate::state::OrbitNeed
             let now = snap.orbit.note.as_deref().or(snap.orbit.pointing.map(crate::state::OrbitPointing::words));
             return (now.map(|now| tr(now).to_string()), snap.orbit.needs);
         }
-        let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+        let mut asked = ASKED.locked();
         let allowed = match *asked {
             Some((at, allowed)) if at.elapsed().as_secs() < 2 => allowed,
             _ => {
@@ -2133,16 +2319,119 @@ fn orbit_camera(ui: &mut egui::Ui, snap: &Snapshot, orbit: &mut orbiters_core::s
     widgets::field(ui, tr("Around the camera"), Some(tr("3D pictures, Record and the QR code beside VRChat's camera. In a headset they appear where VRChat opens it and move with the hand that holds it; in desktop mode, at the left of its panel.")), 48.0, |ui| {
         *apply |= widgets::toggle(ui, "orbit-camera", &mut orbit.camera_tiles);
     });
-    if orbit.camera_tiles {
+    // Both are the headset's alone (`vr.rs`): on a Mac, which has no headset overlay, a press would wait for ever.
+    let headset = orbiters_core::here::HERE.vr_overlay;
+    if orbit.camera_tiles && headset {
         widgets::separator(ui);
         widgets::field(ui, tr("Find the camera on screen"), Some(tr("Also looks for the camera's panel in what VRChat shows and moves the tiles onto it. Off by default: it can put them in the wrong place. It keeps nothing it sees.")), 48.0, |ui| {
             *apply |= widgets::toggle(ui, "orbit-camera-pattern", &mut orbit.camera_pattern);
         });
     }
+    if orbit.camera_tiles && headset {
+        widgets::separator(ui);
+        camera_line_up(ui, snap);
+    }
     if let Some(why) = snap.orbit.camera_note.as_ref().filter(|_| orbit.camera_tiles) {
         widgets::separator(ui);
         widgets::field(ui, tr("The camera's tiles, right now"), Some(tr(why)), 48.0, |_| {});
     }
+}
+
+/// What lines the camera's tools up with VRChat's camera for the avatar worn (batch 1129 J round 2): the person's own lining up, Orbiters' measure, or
+/// nothing yet; and the two things the tools beside the camera do too, from here: line up in VR (asked of the overlay through the fits' file, it
+/// begins where the camera's tools show next) and Reset (forgets the person's lining up of that avatar).
+fn camera_line_up(ui: &mut egui::Ui, snap: &Snapshot) {
+    use crate::camera_fits::FitFrom;
+    let avatar = snap.n4n0.avatar_id.clone();
+    let name = snap.n4n0.states.avatar_name.clone().filter(|_| snap.n4n0.states.avatar_id == avatar).or_else(|| avatar.clone());
+    let fits = camera_fits();
+    let from = fits.for_avatar(avatar.as_deref()).map(|(_, from)| from).filter(|from| *from != FitFrom::Latest);
+    let disagreed = avatar.as_deref().and_then(|id| fits.disagreements.get(id)).copied();
+    let said = camera_line_up_words(name.as_deref(), from, disagreed, fits.line_up_asked);
+    widgets::field(ui, tr("Lined up with VRChat's camera"), Some(&said), 300.0, |ui| {
+        ui.horizontal(|ui| {
+            let asked = fits.line_up_asked;
+            let line_up = Button::new(tr("Line up in VR"))
+                .icon(icons::FRAME_CORNERS)
+                .variant(Variant::Secondary)
+                .size(Size::Sm)
+                .enabled(!asked)
+                .id_salt("orbit-camera-line-up")
+                .hint(if asked { tr("Asked already: it begins where the camera's tools show next in VR") } else { tr("Drag the tools onto VRChat's camera in VR, from where they show next") });
+            if line_up.show(ui).clicked() {
+                change_camera_fits(|fits| fits.line_up_asked = true);
+            }
+            let mine = from == Some(FitFrom::Person);
+            let reset = Button::new(tr("Reset lining up"))
+                .icon(icons::ARROW_COUNTER_CLOCKWISE)
+                .variant(Variant::Secondary)
+                .size(Size::Sm)
+                .enabled(mine)
+                .id_salt("orbit-camera-line-up-reset")
+                .hint(if mine { tr("Forgets your lining up for this avatar: the tools go back to where Orbiters measured VRChat's camera.") } else { tr("Nothing to reset: you have not lined up this avatar") });
+            if reset.show(ui).clicked() {
+                let avatar = avatar.clone();
+                change_camera_fits(move |fits| {
+                    fits.forget_person(avatar.as_deref());
+                });
+            }
+        });
+    });
+}
+
+/// What the camera's lining up row says: for which avatar, who lined it up, whether Orbiters' own measure disagrees with the person's (only said:
+/// theirs is kept until they reset it), and whether a lining up waits for the headset.
+pub(super) fn camera_line_up_words(name: Option<&str>, from: Option<crate::camera_fits::FitFrom>, disagreed: Option<crate::camera_fits::Disagreement>, asked: bool) -> String {
+    use crate::camera_fits::{FitFrom, DISAGREEMENTS_SAID};
+    let mut said = match (name, from) {
+        (None, _) => tr("VRChat has not said which avatar you wear yet. Lining up is kept for the avatar worn.").to_string(),
+        (Some(name), Some(FitFrom::Person)) => tr!("Lined up by you for {avatar}. Orbiters keeps it until you reset it.", avatar = name),
+        (Some(name), Some(_)) => tr!("Measured by Orbiters for {avatar}.", avatar = name),
+        (Some(name), None) => tr!("Not measured yet for {avatar}: the tools open where VRChat usually puts its camera, and settle when Orbiters sees it.", avatar = name),
+    };
+    if let Some(d) = disagreed.filter(|d| d.openings >= DISAGREEMENTS_SAID && from == Some(FitFrom::Person)) {
+        said.push(' ');
+        said.push_str(&tr!("At {count} openings Orbiters saw VRChat's camera about {mm} mm from your lining up. Reset if the tools sit off it.", count = d.openings, mm = d.last_mm.round() as i32));
+    }
+    if asked {
+        said.push(' ');
+        said.push_str(tr("Lining up begins the next time the camera's tools show in VR."));
+    }
+    said
+}
+
+/// What Settings last read of the camera's fits, and when.
+static CAMERA_FITS: std::sync::Mutex<Option<(std::time::Instant, crate::camera_fits::Fits)>> = std::sync::Mutex::new(None);
+
+/// The camera's fits as the overlay keeps them, read again at most once a second while Settings shows them (the overlay writes the file).
+fn camera_fits() -> crate::camera_fits::Fits {
+    use crate::camera_fits::Fits;
+    use orbiters_core::locks::Locked as _;
+    let mut kept = CAMERA_FITS.locked();
+    match kept.as_ref() {
+        Some((at, fits)) if at.elapsed() < std::time::Duration::from_secs(1) => fits.clone(),
+        _ => {
+            let fits = Fits::load();
+            *kept = Some((std::time::Instant::now(), fits.clone()));
+            fits
+        }
+    }
+}
+
+/// What Settings kept of the fits is forgotten: read again at the next frame (tests write the file under it).
+#[cfg(test)]
+pub(super) fn forget_camera_fits() {
+    use orbiters_core::locks::Locked as _;
+    *CAMERA_FITS.locked() = None;
+}
+
+/// Changes the fits' file (read fresh, written whole), and what Settings shows of it at once.
+fn change_camera_fits(change: impl FnOnce(&mut crate::camera_fits::Fits)) {
+    let mut fits = crate::camera_fits::Fits::load();
+    change(&mut fits);
+    fits.save();
+    use orbiters_core::locks::Locked as _;
+    *CAMERA_FITS.locked() = Some((std::time::Instant::now(), fits));
 }
 
 /// What is the headset's alone.
@@ -2151,6 +2440,11 @@ fn orbit_headset(ui: &mut egui::Ui, orbit: &mut orbiters_core::settings::OrbitSe
     let sizes = [SegOption::new(0.8f32, tr("Smaller")), SegOption::new(1.0f32, tr("As measured")), SegOption::new(1.25f32, tr("Larger"))];
     widgets::field(ui, tr("Panels' size in VR"), Some(tr("If they sit too near or too far from VRChat's menu in your headset.")), 300.0, |ui| {
         *apply |= widgets::segmented(ui, "orbit-vr-size", &mut orbit.vr_size, &sizes, true);
+    });
+    widgets::separator(ui);
+    let pages = [SegOption::new(1.0f32, "100 %"), SegOption::new(1.15f32, "115 %"), SegOption::new(1.3f32, "130 %")]; // i18n: not shown (numbers)
+    widgets::field(ui, tr(registry::PAGE_SIZE_VR), Some(tr(registry::PAGE_SIZE_VR_WHY)), 300.0, |ui| {
+        *apply |= widgets::segmented(ui, "orbit-page-size-vr", &mut orbit.page_size_vr, &pages, true);
     });
     widgets::separator(ui);
     use orbiters_core::settings::VrMotion;
@@ -2189,6 +2483,18 @@ fn orbit_headset(ui: &mut egui::Ui, orbit: &mut orbiters_core::settings::OrbitSe
             *reset = true;
         }
     });
+    // Where a press of VRChat's menu button stops being the Quick Menu's and becomes the wheel's: VRChat publishes no figure.
+    widgets::separator(ui);
+    use orbiters_core::settings::OrbitSettings;
+    let (least, most) = (*OrbitSettings::VR_WHEEL_HOLD_MS.start() as f32, *OrbitSettings::VR_WHEEL_HOLD_MS.end() as f32);
+    let mut hold = orbit.vr_wheel_hold_ms.clamp(least as u32, most as u32) as f32;
+    let about = tr!("{about} By default {seconds}.", about = tr(registry::WHEEL_HOLD), seconds = format!("{:.2} s", OrbitSettings::DEFAULT_WHEEL_HOLD_MS as f32 / 1000.0));
+    widgets::field(ui, tr("Hold time for the wheel menu"), Some(&about), 300.0, |ui| {
+        if widgets::slider(ui, "orbit-vr-wheel-hold", &mut hold, least..=most, 10.0, |v| format!("{:.2} s", v / 1000.0)) {
+            orbit.vr_wheel_hold_ms = hold.round() as u32;
+            *apply = true;
+        }
+    });
 }
 
 /// How many notices Settings shows (the file keeps more).
@@ -2214,6 +2520,8 @@ fn notice_log(ui: &mut Ui, shown: &mut usize) {
     };
     ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
     ui.add_space(8.0);
+    app_log(ui, &logs);
+    widgets::separator(ui);
     if entries.is_empty() {
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
         widgets::text(ui.painter(), pos2(row.left(), row.center().y), Align2::LEFT_CENTER, &Txt::new(tr("Nothing yet."), 13.0).color(theme::fg_3()));
@@ -2223,7 +2531,7 @@ fn notice_log(ui: &mut Ui, shown: &mut usize) {
     let mut bu = ui.new_child(UiBuilder::new().max_rect(bar).layout(Layout::right_to_left(egui::Align::Center)));
     bu.spacing_mut().item_spacing = vec2(8.0, 0.0);
     if Button::new(tr("Show the file")).icon(icons::FOLDER_OPEN).variant(Variant::Ghost).size(Size::Sm).id_salt("notice-log-file").show(&mut bu).clicked() {
-        let _ = super::editor::files::reveal(&file);
+        super::editor::files::reveal(&file).or_log("a folder could not be shown");
     }
     if Button::new(tr("Copy all")).icon(icons::COPY).variant(Variant::Ghost).size(Size::Sm).id_salt("notice-log-copy").show(&mut bu).clicked() {
         let text: Vec<String> = entries.iter().map(|e| format!("{}  {}  {}", super::local_time_unix(e.at.max(0) as u64), e.kind, e.text)).collect();
@@ -2262,6 +2570,45 @@ fn notice_log(ui: &mut Ui, shown: &mut usize) {
         }
         ui.add_space(8.0);
     }
+}
+
+/// How many errors of the app's own log are copied.
+const APP_LOG_COPIED: usize = 60;
+
+/// The app's own log (`orbiters_core::app_log`), for who helps to find out what went wrong: a row of the card like any
+/// other, its folder and its last errors at its right.
+fn app_log(ui: &mut Ui, logs: &std::path::Path) {
+    let folder = Button::new(tr("Open the log folder")).icon(icons::FOLDER_OPEN).variant(Variant::Ghost).size(Size::Sm).id_salt("app-log-folder");
+    let copy = Button::new(tr("Copy the last errors")).icon(icons::COPY).variant(Variant::Ghost).size(Size::Sm).id_salt("app-log-copy");
+    let width = folder.desired_width(ui) + 8.0 + copy.desired_width(ui);
+    let about = tr("When and where something went wrong inside the app, with its error codes. No names, no messages, no sign-in details. It stays on this computer, two weeks at most.");
+    widgets::field(ui, tr("Error log"), Some(about), width, |bu| {
+        bu.spacing_mut().item_spacing = vec2(8.0, 0.0);
+        // Right to left: the folder at the far right, as the notices' file below.
+        if folder.show(bu).clicked() {
+            let dir = orbiters_core::app_log::folder(logs);
+            let working = super::Working::begin();
+            std::thread::Builder::new().name("open-app-log".into()).spawn(move || {
+                let _working = working;
+                (|| -> anyhow::Result<()> {
+                    std::fs::create_dir_all(&dir)?;
+                    crate::controller::open_path(&dir)
+                })().or_log("the log's folder could not be opened");
+            }).or_log("the thread to open the log's folder could not be started");
+        }
+        if copy.show(bu).clicked() {
+            let logs = logs.to_path_buf();
+            let ctx = bu.ctx().clone();
+            let empty = tr("No error in the app's log.").to_string();
+            let working = super::Working::begin();
+            std::thread::Builder::new().name("copy-app-log".into()).spawn(move || {
+                let _working = working;
+                let lines = orbiters_core::app_log::last_errors(&logs, APP_LOG_COPIED);
+                ctx.copy_text(if lines.is_empty() { empty } else { lines.join("\n") });
+                ctx.request_repaint();
+            }).or_log("the thread to copy the log could not be started");
+        }
+    });
 }
 
 #[cfg(test)]

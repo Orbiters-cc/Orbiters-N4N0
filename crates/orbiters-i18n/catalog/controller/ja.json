@@ -13,7 +13,6 @@
   "About Orbiters - N4N0": "Orbiters - N4N0について",
   "Action Menu": "アクションメニュー",
   "Body tracking": "ボディトラッキング",
-  "Calibrated: eyes at {eyes} m, hands {hands} m apart.": "キャリブレーションしました：目の高さ{eyes} m、両手の間隔{hands} m。",
   "Call from {name} declined.": "{name}からの通話を拒否しました。",
   "Call with {name} ended.": "{name}との通話が終了しました。",
   "Call: the call worker stopped.": "通話：通話の処理が停止しました。",
@@ -31,7 +30,6 @@
   "Codex's settings file was not found.": "Codexの設定ファイルが見つかりません。",
   "Connected to {label}.": "{label}に接続しました。",
   "Could not copy: {error}": "コピーできませんでした：{error}",
-  "Could not keep the calibration: {error}": "キャリブレーションを保存できませんでした：{error}",
   "Could not note what this 3D picture is of: {error}": "この3D写真の内容を記録できませんでした：{error}",
   "Could not save capture content flags: {error}": "キャプチャの内容フラグを保存できませんでした：{error}",
   "Could not save the settings: {error}": "設定を保存できませんでした：{error}",
@@ -342,5 +340,8 @@
   "its last reconstruction was only partly saved (a file was open in another program): reconstruct it again to export it": "前回の再構築は一部しか保存されていません（ファイルが別のプログラムで開かれていました）。書き出すには、もう一度再構築してください",
   "Point and click, with no key: VRChat's Quick Menu leaves you the mouse. Around its wheel, push past the edge to a tool, then scroll one notch or rest on it.": "キーなしで、指してクリックできます。VRChatのクイックメニューではマウスを自由に使えます。ホイールの周りでは、縁を越えてツールまで動かし、1目盛りスクロールするか、その上で止めます。",
   "Hold Left Option to point: the engine this VRChat started with keeps the mouse for it. With Obelisk's engine 0.1.15 or later and Use VRChat's mouse and camera on, no key is needed.": "左Optionを押している間だけ指せます。このVRChatを起動したエンジンがマウスを離さないためです。Obeliskのエンジン0.1.15以降で「VRChatのマウスとカメラを使う」がオンなら、キーは要りません。",
-  "VRChat on this Mac": "このMacのVRChat"
+  "VRChat on this Mac": "このMacのVRChat",
+  "This version was taken back because of a problem. {why}": "このバージョンは問題のため取り下げられました。{why}",
+  "Version {version} is no longer for this install: Orbiters looks for updates again.": "バージョン {version} はこのインストールの対象ではなくなりました。Orbiters がもう一度アップデートを確認します。",
+  "Version {version} is not installed: the settings could not be kept aside first ({error}).": "バージョン {version} はインストールされません。先に設定のコピーを保存できませんでした（{error}）。"
 }

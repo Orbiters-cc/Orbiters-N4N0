@@ -49,12 +49,16 @@ struct Open {
     tiles: HashMap<usize, Rect>,
     /// Reconstruct again's question, over the page ([`super::reconstruct_again`]).
     again: Option<super::reconstruct_again::Ask>,
+    /// What VRC Search knows of it, and worlds like it (batch 1202 round 2).
+    vrc: super::world_vrc_search::VrcWorld,
 }
 
 #[derive(Default)]
 pub struct State {
     /// The text searched for at the last frame ([`super::new_search`]).
     searched: Option<String>,
+    /// A world a card of N4N0's answers asked to open (batch 1129 I): its page opens once the list has it.
+    asked: Option<String>,
     sharing: Option<super::sharing::Dialog>,
     share_prepare: Job<Vec<crate::controller::shares::Entry>>,
     share_public: bool,
@@ -154,6 +158,11 @@ impl State {
         self.list.running() || self.pictures.as_ref().is_some_and(|p| p.loading()) || self.share_prepare.running()
     }
 
+    /// Opens the world `id`'s page once the list of visited worlds is read and has it (a card of N4N0's answers).
+    pub fn ask_world(&mut self, id: &str) {
+        self.asked = Some(id.to_string());
+    }
+
     /// Opens a world as if its card was clicked (screenshots): out of its card's picture when it was drawn.
     pub fn open_world(&mut self, ctx: &egui::Context, id: &str, origin: Rect) {
         let origin = self.card_thumbs.get(id).copied().unwrap_or(origin);
@@ -211,7 +220,24 @@ impl State {
             viewer_serial: 0,
             tiles: HashMap::new(),
             again: None,
+            vrc: Default::default(),
         });
+    }
+
+    /// Screenshots: VRC Search's part of the open world's page, invented; with no visited world on this computer, an
+    /// invented one opened first.
+    pub fn stage_vrc_search(&mut self, ctx: &egui::Context) {
+        if self.open.is_none() {
+            let id = "wrld_00000000-0000-4000-8000-0000000000aa".to_string();
+            let made_up = VisitedWorld { id: id.clone(), name: "Rainy Window Café".into(), last: now_secs(), visits: 4, shots: Vec::new(), layers: HashMap::new(), sessions: Vec::new() }; // i18n: not shown (screenshots' made-up world)
+            self.worlds.get_or_insert_with(Vec::new).push(Arc::new(made_up));
+            self.shown = None;
+            self.open(ctx, id, Rect::from_min_size(pos2(264.0, 152.0), vec2(300.0, 169.0)));
+        }
+        if let Some(o) = self.open.as_mut() {
+            let id = o.id.clone();
+            o.vrc.stage(&id);
+        }
     }
 }
 
@@ -272,27 +298,41 @@ fn mine_of<'a>(mine: &'a Option<crate::state::MapsMine>, id: &str) -> Option<&'a
     mine.as_ref()?.worlds.iter().find(|w| w.world_id == id)
 }
 
-pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
-    let ctx = ui.ctx().clone();
-    let page = ui.max_rect();
+/// What the page shows on its first frame, read before it (`App::prepare`).
+pub fn prepare(ui: &Ui, cx: &Cx, state: &mut State) {
+    follow_list(ui.ctx(), cx, state);
+}
 
-    // Reload when the library changes, the folder changes, or the page is entered again.
+/// Reads the worlds again when the library changes, the folder changes, or the page is entered again.
+fn follow_list(ctx: &egui::Context, cx: &Cx, state: &mut State) {
     let key = (cx.ctl.library_version(), cx.snap.settings.sessions_dir.clone(), cx.visit);
     if state.loaded.as_ref() != Some(&key) {
         let entered = state.loaded.as_ref().is_none_or(|k| k.2 != key.2);
         state.loaded = Some(key);
         let dir = cx.snap.settings.sessions_dir.clone();
-        state.list = Job::spawn(&ctx, move || worlds::load(&dir));
+        state.list = Job::spawn(ctx, move || worlds::load(&dir));
         if entered {
             cx.ctl.request_maps();
         }
     }
+}
+
+pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
+    let ctx = ui.ctx().clone();
+    let page = ui.max_rect();
+    follow_list(&ctx, cx, state);
     if let Some(list) = state.list.take() {
         state.worlds = Some(list.into_iter().map(Arc::new).collect());
         state.shown = None;
     }
     state.infos.get_or_insert_with(|| Infos::new(&ctx));
     state.pictures.get_or_insert_with(|| Pictures::new(&ctx));
+    // A world a card of N4N0's answers asked for, as its card here opens it (from the middle of the page).
+    if let Some(list) = state.worlds.as_ref() {
+        if let Some(id) = state.asked.take().filter(|id| list.iter().any(|w| w.id == *id)) {
+            state.open_world(&ctx, &id, Rect::from_center_size(page.center(), vec2(320.0, 180.0)));
+        }
+    }
     // A world shared to gets its page fetched again.
     for u in &cx.snap.uploads {
         if !u.running() && state.finished.insert(u.id) && matches!(u.state, UploadState::Done { .. }) {
@@ -414,12 +454,13 @@ fn grid(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, shown: f32, int
                     clicked = Some((world.id.clone(), cover_r));
                 }
                 // A right press: what the world offers.
-                let sharable = (world.reconstructed() > 0 || !world.shots.is_empty()) && !state.share_prepare.running();
-                let acts = if interactive && !open_here { card_acts(world, sharable) } else { Vec::new() };
-                let items: Vec<orbiters_ui::popup::Item> = acts.iter().map(|(i, _)| *i).collect();
-                if let Some(k) = orbiters_ui::popup::context_menu(ui, &resp, "world-card", &items) {
+                let acts = || {
+                    let sharable = (world.reconstructed() > 0 || !world.shots.is_empty()) && !state.share_prepare.running();
+                    if interactive && !open_here { card_acts(world, sharable) } else { Vec::new() }
+                };
+                if let Some((_, act)) = orbiters_ui::popup::context_menu(ui, &resp, "world-card", acts, |(i, _)| *i) {
                     let thumb = Rect::from_min_size(r.min, vec2(r.width(), r.width() * 9.0 / 16.0));
-                    match acts[k].1 {
+                    match act {
                         CardAct::Open => clicked = Some((world.id.clone(), thumb)),
                         CardAct::Share(public) => share_clicked = Some((share_paths(world), public, thumb)),
                         act => menu_picked = Some((act, world.clone())),
@@ -892,6 +933,20 @@ fn detail(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
                 }
                 ui.add_space(32.0);
 
+                // What VRC Search knows of it, and worlds like it: a public world only.
+                if (!matches!(info, Some(Info::Unlisted)) || o.vrc.staged()) && orbiters_core::vrc_search::is_world_id(&world.id) {
+                    let mut vu = ui.new_child(UiBuilder::new().max_rect(ui.available_rect_before_wrap().translate(vec2(0.0, dy))).id_salt("world-vrc-search"));
+                    vu.multiply_opacity(content);
+                    vu.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    if let Some(super::world_vrc_search::Act::Url(url)) = o.vrc.show(&mut vu, &world.id, server(cx), w, state.pictures.as_mut()) {
+                        let r = crate::controller::open_url(&url);
+                        cx.run(&ctx, r);
+                    }
+                    let used = vu.min_rect().height();
+                    ui.allocate_exact_size(vec2(w, used), Sense::hover());
+                    ui.add_space(32.0);
+                }
+
                 // 3D preview: the sessions recorded here.
                 let (title_r, _) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
                 let preview_sub = match sharing.mine.and_then(|m| m.preview.as_ref()) {
@@ -934,6 +989,7 @@ fn detail(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
                 // Pictures.
                 let (title_r, _) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
                 let title_r = title_r.translate(vec2(0.0, dy));
+                let new: Vec<&Shot> = world.shots.iter().filter(|s| !sharing.shared(s)).collect();
                 let shared_n = world.shots.iter().filter(|s| sharing.shared(s)).count();
                 let pictures_sub = if world.shots.is_empty() {
                     tr("Pictures you take here in VRChat show up here.").to_string()
@@ -943,7 +999,6 @@ fn detail(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
                     tr!("{count} on this computer · pick the ones to show on the Map explorer", count = world.shots.len())
                 };
                 section_title(&cu, title_r, tr("Pictures"), &pictures_sub);
-                let new: Vec<&Shot> = world.shots.iter().filter(|s| !sharing.shared(s)).collect();
                 if !new.is_empty() && sharing.blocked.is_none() {
                     let label = if selecting { tr("Clear selection") } else { tr("Select all new") };
                     let b = Button::new(label).variant(Variant::Ghost).size(Size::Sm);
@@ -1098,7 +1153,7 @@ fn detail(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
 }
 
 /// 1 234 → "1.2K", 668 000 000 → "668M".
-fn compact(n: u64) -> String {
+pub(super) fn compact(n: u64) -> String {
     let f = n as f64;
     match n {
         0..1_000 => n.to_string(),
@@ -1592,7 +1647,8 @@ fn action_bar(ctx: &egui::Context, o: &Open, world: &VisitedWorld, sharing: &Sha
                     .variant(Variant::Secondary)
                     .hint(tr("Connect on the Orbiters page in your browser"))
             } else {
-                Button::new(tr("Sign in to share")).icon(icons::SIGN_IN).variant(Variant::Primary)
+                // The Orbiters sign-in opens the browser: its words and mark say so (b1203).
+                Button::new(tr(crate::pages::sign_in_words::SIGN_IN_ORBITERS)).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Primary).hint(tr(crate::pages::sign_in_words::IN_BROWSER))
             };
             let sw = sign_in.desired_width(ui);
             let sr = Rect::from_min_size(pos2(right - sw, rect.center().y - 20.0), vec2(sw, 40.0));

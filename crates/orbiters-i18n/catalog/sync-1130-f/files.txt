@@ -1,0 +1,4 @@
+# The texts of sync 1130, stream F (My devices: one account, several apps that work as one); the files it adds.
+crates/orbiters-desktop/src/controller/devices.rs
+crates/orbiters-desktop/src/pages/settings_devices.rs
+crates/orbiters-desktop/src/devices.rs

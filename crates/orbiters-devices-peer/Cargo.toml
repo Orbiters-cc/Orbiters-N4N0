@@ -1,0 +1,24 @@
+[package]
+name = "orbiters-devices-peer"
+description = "A headless test device for My devices (developers only, never in the installer): the real orbiters-sync engine against a test server, the real iroh link and the real pictures crates, driven by commands and printing what it sees."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "n4n0-devices-peer"
+path = "src/main.rs"
+
+[dependencies]
+orbiters-core = { workspace = true }
+orbiters-sync = { workspace = true }
+orbiters-link = { workspace = true }
+orbiters-pictures = { workspace = true }
+orbiters-version = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+blake3 = "1"
+zeroize = "1"
+# Plain HTTP to the test server (through an SSH tunnel on the other machines): no TLS needed for a loopback address.
+ureq = { version = "3", default-features = false, features = ["json"] }

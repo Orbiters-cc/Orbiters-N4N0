@@ -2,12 +2,12 @@
 //! A direct session's cookies are private to `vrchat_api`; the fallback sees only the Orbiters bearer credential.
 use crate::account::Api;
 use orbiters_i18n::tr;
-use crate::vrchat_api::{Avatar, Client, Error, Replaced, Step, Turns, User};
-use std::sync::{Arc, Mutex};
+use crate::vrchat_api::{Avatar, Client, ClientLock, Error, Replaced, Step, Turns, User};
+use std::sync::Arc;
 
 #[derive(Clone)]
 pub struct Source {
-    direct: Option<Arc<Mutex<Client>>>,
+    direct: Option<Arc<ClientLock>>,
     orbiters: Option<(Api, String)>,
     log_account: Option<String>,
     operation: Option<crate::vrchat_api::Operation>,
@@ -21,7 +21,7 @@ impl Source {
         // Capture cancellation before contending for the mutex.
         let direct = self.direct.as_ref().ok_or(Error::Unauthorized)?;
         let operation = self.operation.as_ref().copied().ok_or(Error::Disabled)?;
-        let mut client = direct.lock().unwrap();
+        let mut client = direct.locked();
         if !client.signed_in() { return Err(Error::Unauthorized); }
         // Cached authenticated identity, no additional HTTP request.
         if client.signed_in_user_id() != Some(user) { return Err(Error::Unauthorized); }
@@ -31,7 +31,7 @@ impl Source {
         result
     }
     pub fn direct_available(&self) -> bool {
-        self.direct.as_ref().is_some_and(|c| c.lock().unwrap().signed_in())
+        self.direct.as_ref().is_some_and(|c| c.locked().signed_in())
     }
     /// Selection changes the playing account, so a matching log identity is mandatory.
     pub fn select_avatar(&self, id: &str) -> anyhow::Result<()> {
@@ -45,17 +45,17 @@ impl Source {
             c.select_avatar_while(id, current)
         }).ok_or(Error::Unauthorized)?
     }
-    pub fn new(direct: Option<Arc<Mutex<Client>>>, orbiters: Option<(Api, String)>, log_account: Option<String>) -> Self {
-        let operation = direct.as_ref().map(|c| c.lock().unwrap().operation(std::time::Instant::now() + std::time::Duration::from_secs(60)));
+    pub fn new(direct: Option<Arc<ClientLock>>, orbiters: Option<(Api, String)>, log_account: Option<String>) -> Self {
+        let operation = direct.as_ref().map(|c| c.locked().operation(std::time::Instant::now() + std::time::Duration::from_secs(60)));
         Self { direct, orbiters, log_account, operation }
     }
-    pub fn scoped(direct: Option<Arc<Mutex<Client>>>, orbiters: Option<(Api, String)>, log_account: Option<String>, operation: crate::vrchat_api::Operation) -> Self {
+    pub fn scoped(direct: Option<Arc<ClientLock>>, orbiters: Option<(Api, String)>, log_account: Option<String>, operation: crate::vrchat_api::Operation) -> Self {
         Self { direct, orbiters, log_account, operation: Some(operation) }
     }
     /// [`Self::direct`] for a read of several requests: the client is held for one at a time ([`Turns`]).
     fn in_turns<T>(&self, f: impl FnOnce(&mut Turns) -> crate::vrchat_api::Result<T>) -> Option<anyhow::Result<T>> {
         let client = self.direct.as_ref()?;
-        if !client.lock().unwrap().signed_in() {
+        if !client.locked().signed_in() {
             return None;
         }
         let mut turns = Turns::new(client);
@@ -66,7 +66,7 @@ impl Source {
         }
     }
     fn direct<T>(&self, f: impl FnOnce(&mut Client) -> crate::vrchat_api::Result<T>) -> Option<anyhow::Result<T>> {
-        let mut c = self.direct.as_ref()?.lock().unwrap();
+        let mut c = self.direct.as_ref()?.locked();
         if !c.signed_in() {
             return None;
         }
@@ -115,7 +115,7 @@ impl Source {
     /// Replaces the picture of an avatar or world the signed-in VRChat account uploaded
     /// ([`crate::vrchat_api::replace_image`]). A change has no fallback: it needs the personal session.
     pub fn replace_image(&self, id: &str, png: &[u8], progress: impl FnMut(Step)) -> anyhow::Result<Replaced> {
-        let Some(client) = self.direct.as_ref().filter(|c| c.lock().unwrap().signed_in()) else {
+        let Some(client) = self.direct.as_ref().filter(|c| c.locked().signed_in()) else {
             anyhow::bail!("{}", tr("Sign in to VRChat in Settings to change pictures."))
         };
         Ok(crate::vrchat_api::replace_image(client, id, png, progress)?)
@@ -141,18 +141,53 @@ impl Source {
     /// Map explorer (a search, the featured worlds; the lists only VRChat has say to sign in).
     pub fn worlds(&self, list: &crate::maps::WorldList, page: usize) -> anyhow::Result<crate::maps::FoundWorlds> {
         use crate::maps::{FoundBy, FoundWorlds};
-        if let Some(r) = self.direct(|c| c.find_worlds(list, page)) {
-            return r.map(|(items, more)| FoundWorlds { items, more, source: FoundBy::Vrchat });
-        }
-        let api = match &self.orbiters {
-            Some((api, _)) => api.clone(),
-            None => Api::new(crate::account::Server::current()),
+        let mut found = match self.direct(|c| c.find_worlds(list, page)) {
+            Some(r) => r.map(|(items, more)| FoundWorlds { items, more, source: FoundBy::Vrchat })?,
+            None => {
+                let api = match &self.orbiters {
+                    Some((api, _)) => api.clone(),
+                    None => Api::new(crate::account::Server::current()),
+                };
+                api.find_worlds(list, page)?
+            }
         };
-        api.find_worlds(list, page)
+        // What VRC Search adds, by world id, through Orbiters for a member signed in there (never in place of VRChat's).
+        if let Some((api, token)) = &self.orbiters {
+            crate::vrc_search::enrich(api, token, &mut found.items);
+        }
+        Ok(found)
+    }
+
+    /// VRC Search's VibeDive through Orbiters: worlds like these, or of these themes. Needs Orbiters' sign-in.
+    pub fn worlds_like(&self, like: &crate::vrc_search::Like) -> anyhow::Result<crate::maps::FoundWorlds> {
+        let Some((api, token)) = &self.orbiters else { anyhow::bail!("{}", tr("Sign in to Orbiters to find worlds like this one.")) };
+        let items = api.vrc_search_like(token, like)?.into_iter().map(|f| crate::maps::FoundWorld { world: f.world, vrc_search: Some(f.data), ..Default::default() }).collect();
+        Ok(crate::maps::FoundWorlds { items, more: false, source: crate::maps::FoundBy::VrcSearch })
     }
     /// The signed-in VRChat account's world playlists (favourite groups): tag and name. Needs the personal session.
     pub fn favorite_world_groups(&self) -> anyhow::Result<Vec<(String, String)>> {
         match self.direct(|c| c.favorite_world_groups()) {
+            Some(r) => r,
+            None => Err(Error::Unauthorized.into()),
+        }
+    }
+    /// The signed-in VRChat account's world favourites (which world in which group), every page. Needs the personal session.
+    pub fn world_favorites(&self) -> anyhow::Result<Vec<crate::vrchat_api::WorldFavorite>> {
+        match self.in_turns(|c| Client::world_favorites(c)) {
+            Some(r) => r,
+            None => Err(Error::Unauthorized.into()),
+        }
+    }
+    /// Puts `world` in the signed-in account's world favourite group `group` (the person's own press). Needs the personal session.
+    pub fn add_world_favorite(&self, world: &str, group: &str) -> anyhow::Result<crate::vrchat_api::WorldFavorite> {
+        match self.direct(|c| c.add_world_favorite(world, group)) {
+            Some(r) => r,
+            None => Err(Error::Unauthorized.into()),
+        }
+    }
+    /// Takes the favourite `id` (`fvrt_…`) out of its group (the person's own press). Needs the personal session.
+    pub fn remove_favorite(&self, id: &str) -> anyhow::Result<()> {
+        match self.direct(|c| c.remove_favorite(id)) {
             Some(r) => r,
             None => Err(Error::Unauthorized.into()),
         }
@@ -167,6 +202,45 @@ impl Source {
     /// The public avatars of the account's avatar favourite group `tag`, every page. Needs the personal session.
     pub fn favorite_avatars(&self, tag: &str) -> anyhow::Result<Vec<Avatar>> {
         match self.in_turns(|c| Client::favorite_avatars(c, tag)) {
+            Some(r) => r,
+            None => Err(Error::Unauthorized.into()),
+        }
+    }
+    /// The avatar as the personal session sees it (its release status, builds, author); None when VRChat does not know it.
+    /// Never Orbiters' fallback, which cannot say whether it is public. Needs the personal session.
+    pub fn avatar_seen(&self, id: &str) -> anyhow::Result<Option<Avatar>> {
+        match self.direct(|c| c.avatar(id)) {
+            Some(Err(e)) if e.downcast_ref::<Error>() == Some(&Error::NotFound) => Ok(None),
+            Some(r) => r.map(Some),
+            None => Err(Error::Unauthorized.into()),
+        }
+    }
+    /// The avatar as VRChat says it now, with each build's file (Public Avatars' details); None when VRChat does not know
+    /// it. Needs the personal session.
+    pub fn avatar_now(&self, id: &str) -> anyhow::Result<Option<Avatar>> {
+        match self.direct(|c| c.avatar_now(id)) {
+            Some(Err(e)) if e.downcast_ref::<Error>() == Some(&Error::NotFound) => Ok(None),
+            Some(r) => r.map(Some),
+            None => Err(Error::Unauthorized.into()),
+        }
+    }
+    /// The signed-in account's own public avatars, page `page`, and whether more may follow. Needs the personal session.
+    pub fn own_avatars(&self, page: usize) -> anyhow::Result<(Vec<Avatar>, bool)> {
+        match self.in_turns(|c| Client::own_avatars(c, page)) {
+            Some(r) => r,
+            None => Err(Error::Unauthorized.into()),
+        }
+    }
+    /// What VRChat measured of an avatar file's version (sizes, counts). Needs the personal session.
+    pub fn file_analysis(&self, file: &str, version: u64) -> anyhow::Result<Option<crate::vrchat_api::FileAnalysis>> {
+        match self.direct(|c| c.file_analysis(file, version)) {
+            Some(r) => r,
+            None => Err(Error::Unauthorized.into()),
+        }
+    }
+    /// VRChat's featured public avatars, page `page`, and whether more may follow. Needs the personal session.
+    pub fn featured_avatars(&self, page: usize) -> anyhow::Result<(Vec<Avatar>, bool)> {
+        match self.in_turns(|c| Client::featured_avatars(c, page)) {
             Some(r) => r,
             None => Err(Error::Unauthorized.into()),
         }
@@ -270,7 +344,7 @@ mod tests {
         });
         // An expired personal session falls back too.
         let direct = crate::vrchat_api::tests::expired_session();
-        let source = Source::new(Some(Arc::new(Mutex::new(direct))), Some((api, "orbit-test".into())), None);
+        let source = Source::new(Some(Arc::new(ClientLock::new(direct))), Some((api, "orbit-test".into())), None);
         let found = source.worlds(&crate::maps::WorldList::Search("black cat".into()), 1).unwrap();
         server.join().unwrap();
         assert_eq!(found.source, crate::maps::FoundBy::Orbiters);
@@ -303,7 +377,7 @@ mod tests {
         // The direct request really starts with a cookie, expires, and then falls back to Orbiters.
         let direct = crate::vrchat_api::tests::expired_session();
         assert!(direct.signed_in());
-        assert!(Source::new(Some(Arc::new(Mutex::new(direct))), Some((api, "orbit-test".into())), None).avatar("avtr_test").unwrap().is_none());
+        assert!(Source::new(Some(Arc::new(ClientLock::new(direct))), Some((api, "orbit-test".into())), None).avatar("avtr_test").unwrap().is_none());
         server.join().unwrap();
     }
 }

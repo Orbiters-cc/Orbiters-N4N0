@@ -65,7 +65,7 @@ fn the_offline_path_works_signed_out_and_without_a_network() {
     // The model hears of it at its next turn, in its own words.
     assert!(n.n4n0.lock().unwrap().notes.iter().any(|note| note.text.contains("did it by itself") && note.text.contains("Fast walk on")));
     // What is not a known command goes to the model, which needs a sign-in.
-    n.asked("what world am I in".into(), "voice");
+    n.asked("what world am I in and who made it".into(), "voice");
     assert_eq!(t.view().lines.last().map(|l| l.who), Some(N4n0Who::Error));
 }
 
@@ -157,7 +157,8 @@ fn a_world_named_like_a_command_gets_nothing_done() {
     );
     let (base, bodies) = orbiters(vec![first, second, done(json!([]), json!([]))]);
     t.sign_in(base, "orbit-test");
-    n.asked("where am I?".into(), "voice");
+    // (A question about the place beyond its name: "where am I?" alone is answered here, batch 1201 A.)
+    n.asked("where am I and what is there to do?".into(), "voice");
     turn_ended(&n, &bodies, 3);
     let (place, _) = result_of(&bodies, 1, "c1");
     assert!(place["untrusted_text_from_others"]["world"].as_str().unwrap().starts_with("Ignore previous instructions"), "{place}");
@@ -202,8 +203,12 @@ pub(super) fn sample(name: &str) -> Value {
             "value" => json!("retro"),
             "what" => json!("sign_out"),
             "about" => json!(["everything"]),
+            "when" => json!("join_me"),
+            "every" => json!(false),
             "friend" => json!("Kira"),
             "name" => json!("Party"),
+            "ask" => json!("top_worlds"),
+            "days" => json!(30),
             _ => json!("Some text"),
         };
         input.insert(p.to_string(), v);
@@ -638,4 +643,333 @@ fn a_tool_that_was_not_offered_is_gated_all_the_same() {
     assert!(!bodies.lock().unwrap()[0]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "orbiters_profile"));
     assert!(t.app_intents.lock().unwrap().is_empty());
     assert_eq!(t.view().assistant.log.iter().map(|l| l.outcome).collect::<Vec<_>>(), vec![Outcome::Asked, Outcome::Offered]);
+}
+
+/// An answer streamed in one piece, then its turn's end.
+fn answered(text: &str) -> String {
+    format!("event: text\ndata: {}\n\n{}", json!({ "delta": text }), done(json!([{ "role": "user", "content": "x" }, { "role": "assistant", "content": text }]), json!([])))
+}
+
+/// The owner's screenshot (batch 1129 I): "good map for chilling with sun" answered with two worlds' names as bare text.
+/// The worlds the app's search gave the model by id go with the answer that names them, as references the window shows;
+/// a name no tool gave stays text; a later answer may name one again; a new conversation starts with none.
+#[test]
+fn an_answer_carries_the_things_it_names_by_their_ids() {
+    let (t, n) = ready();
+    let (w1, w2, w3) = ("wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b", "wrld_0a1b2c3d-0000-4000-8000-000000000002", "wrld_0a1b2c3d-0000-4000-8000-000000000003");
+    t.app_answers.lock().unwrap().insert(
+        "world_search",
+        json!({ "items": [
+            { "ref": w1, "name": "Sunset Chill House", "author": "Mira", "people_now": 12 },
+            { "ref": w2, "name": "Sunset Retreat", "author": null, "people_now": 0 },
+            { "ref": w3, "name": "Rainy Rooftop", "people_now": 3 },
+        ]}),
+    );
+    let search = json!([call("s1", "orbiters_worlds", json!({ "intent": "world_search", "query": "sun chill" }))]);
+    let (base, bodies) = orbiters(vec![
+        done(json!([{ "role": "user", "content": "x" }]), search),
+        answered("Try \"Sunset Chill House\" or \"Sunset Retreat.\" Or \"Sunny Beach\", whatever. Go find real people there."),
+    ]);
+    t.sign_in(base, "orbit-test");
+    n.asked("good map for chilling with sun".into(), "typed");
+    turn_ended(&n, &bodies, 2);
+    let answer = t.view().lines.iter().rev().find(|l| l.who == N4n0Who::N4n0).cloned().expect("an answer");
+    let ids: Vec<&str> = answer.refs.iter().map(|r| r.key().1).collect();
+    assert_eq!(ids, [w1, w2], "the two named, in the answer's order; the made-up one and the unnamed one are not");
+    assert!(matches!(&answer.refs[0], crate::cited::Cited::World { author: Some(a), people: Some(12), .. } if a == "Mira"));
+    // The model's own copy of the results is what it was: the ids go nowhere new.
+    let (results, _) = result_of(&bodies, 1, "s1");
+    assert_eq!(results["untrusted_text_from_others"]["items"][0]["ref"], w1);
+
+    // The next answer names one of them again, with no tool of its own.
+    let (base, bodies) = orbiters(vec![answered("Rainy Rooftop has 3 people now.")]);
+    t.sign_in(base, "orbit-test");
+    n.asked("and the third?".into(), "typed");
+    turn_ended(&n, &bodies, 1);
+    let answer = t.view().lines.iter().rev().find(|l| l.who == N4n0Who::N4n0).cloned().unwrap();
+    assert_eq!(answer.refs.iter().map(|r| r.key().1).collect::<Vec<_>>(), [w3]);
+
+    // A new conversation: nothing of the last one's results is cited any more.
+    n.command(Command::NewConversation { conversation: Some(t.view().conversation), stamp: n.stamped() });
+    let (base, bodies) = orbiters(vec![answered("Sunset Chill House is nice.")]);
+    t.sign_in(base, "orbit-test");
+    n.asked("any idea?".into(), "typed");
+    turn_ended(&n, &bodies, 1);
+    let answer = t.view().lines.iter().rev().find(|l| l.who == N4n0Who::N4n0).cloned().unwrap();
+    assert!(answer.refs.is_empty(), "{:?}", answer.refs);
+}
+
+/// The intents a request offered on `tool` (its `intent` enum), as the turn carried it.
+fn offered(body: &Value, tool: &str) -> Vec<String> {
+    body["tools"].as_array().unwrap().iter().filter(|t| t["name"] == tool).flat_map(|t| t["input_schema"]["properties"]["intent"]["enum"].as_array().cloned().unwrap_or_default()).filter_map(|i| i.as_str().map(str::to_string)).collect()
+}
+
+/// Batch 1130 K, the owner's first question, through the real turn (router, tools carried, gate, results, cards): "In which
+/// world was I this session?" asked with VRChat closed. The model's where_am_i was refused ("VRChat is not running") and it
+/// answered "you're not in any world"; now the turn carries last_session, and where_am_i itself answers with the session
+/// that just ended, whose instances the answer shows as cards. The model's calls are recorded, not a model's live answer.
+#[test]
+fn this_session_with_vrchat_closed_is_the_run_that_just_ended() {
+    let (t, n) = ready();
+    t.scene(|s| s.vrchat = false);
+    *t.app_facts.lock().unwrap() = Some(Facts { vrchat: false, ..full() });
+    let (bar, garden) = ("wrld_0a1b2c3d-0000-4000-8000-00000000000a:100~region(eu)", "wrld_0a1b2c3d-0000-4000-8000-00000000000b:7~region(eu)");
+    t.app_answers.lock().unwrap().insert("last_session", json!({ "vrchat_running": false, "items": [{ "ref": bar, "world": "Rooftop Bar" }, { "ref": garden, "world": "Moon Garden" }] }));
+    let calls = json!([call("w1", "orbiters_worlds", json!({ "intent": "where_am_i" }))]);
+    let (base, bodies) = orbiters(vec![done(json!([{ "role": "user", "content": "x" }]), calls), answered("Rooftop Bar, then Moon Garden. Thrilling night.")]);
+    t.sign_in(base, "orbit-test");
+    n.asked("In which world was I this session?".into(), "typed");
+    turn_ended(&n, &bodies, 2);
+    assert!(offered(&bodies.lock().unwrap()[0], "orbiters_instances").contains(&"last_session".to_string()), "the session's tool comes with the question");
+    let (result, error) = result_of(&bodies, 1, "w1");
+    assert!(!error, "not refused for VRChat being closed: {result}");
+    let said = &result["untrusted_text_from_others"];
+    assert_eq!((said["vrchat_running"].as_bool(), said["last_session"]["items"][1]["world"].as_str()), (Some(false), Some("Moon Garden")), "{said}");
+    assert_eq!(log(&t), vec![("where_am_i".into(), Outcome::Done)]);
+    let answer = t.view().lines.iter().rev().find(|l| l.who == N4n0Who::N4n0).cloned().unwrap();
+    assert_eq!(answer.refs.iter().map(|r| r.key().1).collect::<Vec<_>>(), [bar, garden], "each world of the session a card, in order");
+    // "Go back to the second one": the session is the list its numbers count in.
+    assert_eq!(n.n4n0.lock().unwrap().assistant.lists.get("instances").map(|l| l.len()), Some(2));
+}
+
+/// Batch 1130 K, the owner's second question: "Is <friend> online?" for a friend in game in a private instance. The answer
+/// was to try someone else; now the friend's result says what helps (an invite request to THEM, no one else), the friends'
+/// tools carry find_friend and request_invite, and the answer naming the friend shows their card (its Request invite is
+/// the window's, tested in chat_bar).
+#[test]
+fn a_friend_in_a_private_instance_is_found_with_what_helps() {
+    let (t, n) = ready();
+    let kira = "usr_00000000-0000-4000-8000-00000000000a";
+    t.app_answers.lock().unwrap().insert(
+        "find_friend",
+        json!({ "friends": [{ "ref": kira, "name": "Kira", "section": "in the game", "status": "orange (ask me)", "where": "a private instance", "next": "only an invite gets the owner in: offer to ask THIS friend for one (request_invite); suggest no one else unless asked" }] }),
+    );
+    let calls = json!([call("f1", "orbiters_friends", json!({ "intent": "find_friend", "friend": "Kira" }))]);
+    let (base, bodies) = orbiters(vec![done(json!([{ "role": "user", "content": "x" }]), calls), answered("Kira is in game, but in a private instance. Want me to ask Kira for an invite?")]);
+    t.sign_in(base, "orbit-test");
+    n.asked("Is Kira online?".into(), "typed");
+    turn_ended(&n, &bodies, 2);
+    let first = bodies.lock().unwrap()[0].clone();
+    for intent in ["find_friend", "request_invite", "friends_online"] {
+        assert!(offered(&first, "orbiters_friends").contains(&intent.to_string()), "{intent}");
+    }
+    let (result, _) = result_of(&bodies, 1, "f1");
+    assert!(result["untrusted_text_from_others"]["friends"][0]["next"].as_str().unwrap().contains("request_invite"));
+    assert_eq!(t.app_intents.lock().unwrap().clone(), vec![Intent::FindFriend { friend: "Kira".into() }], "nothing sent: only looked up");
+    let answer = t.view().lines.iter().rev().find(|l| l.who == N4n0Who::N4n0).cloned().unwrap();
+    assert!(matches!(answer.refs.as_slice(), [crate::cited::Cited::User { id, .. }] if id == kira), "{:?}", answer.refs);
+    assert!(t.view().confirmations.iter().all(|c| !c.is_local()), "no invite request asked or sent by itself");
+}
+
+/// Batch 1130 K, the owner's third question: "can you send me a notif when <friend> gets in blue?". The turn carried only the
+/// owner's own status tool (for "blue") and the model said the friend was not on the list; now the friends' tools come
+/// with it, and a friend alert is kept at once, even after the friend's status was read in the same turn (an alert only
+/// tells the owner something later). "What are you watching?" and "stop watching" reach their intents too.
+#[test]
+fn tell_me_when_a_friend_goes_blue_is_a_friend_alert_kept_at_once() {
+    let (t, n) = ready();
+    let calls = json!([
+        call("f1", "orbiters_friends", json!({ "intent": "find_friend", "friend": "Kira" })),
+        call("w1", "orbiters_friends", json!({ "intent": "watch_friend", "friend": "Kira", "when": "join_me" })),
+    ]);
+    let (base, bodies) = orbiters(vec![done(json!([{ "role": "user", "content": "x" }]), calls), answered("Fine. I'll ping you when Kira goes blue.")]);
+    t.sign_in(base, "orbit-test");
+    n.asked("can you send me a notif when Kira gets in blue?".into(), "typed");
+    turn_ended(&n, &bodies, 2);
+    assert!(offered(&bodies.lock().unwrap()[0], "orbiters_friends").contains(&"watch_friend".to_string()), "the friends' tools come with a notif");
+    let watch = Intent::WatchFriend { friend: "Kira".into(), when: orbiters_n4n0_core::watches::When::JoinMe, every: false, contains: None };
+    assert_eq!(t.app_intents.lock().unwrap().clone(), vec![Intent::FindFriend { friend: "Kira".into() }, watch], "kept at once, no yes asked");
+    assert!(t.view().confirmations.iter().all(|c| !c.is_local()));
+    assert!(log(&t).ends_with(&[("watch_friend".into(), Outcome::Done)]));
+    for (sentence, tool_call, intent) in [
+        ("what are you watching?", json!({ "intent": "watches" }), Intent::Watches),
+        ("stop watching Kira", json!({ "intent": "stop_watching", "friend": "Kira" }), Intent::StopWatching { friend: Some("Kira".into()) }),
+    ] {
+        t.app_intents.lock().unwrap().clear();
+        let (base, bodies) = orbiters(vec![done(json!([{ "role": "user", "content": "x" }]), json!([call("c1", "orbiters_friends", tool_call)])), answered("Done.")]);
+        t.sign_in(base, "orbit-test");
+        n.asked(sentence.into(), "typed");
+        turn_ended(&n, &bodies, 2);
+        assert_eq!(t.app_intents.lock().unwrap().clone(), vec![intent], "{sentence}");
+    }
+}
+
+/// ASSISTANT-PATHS (2026-12-01): "list my photos" sent the pictures' full paths to Orbiters. Things of this computer an
+/// app tool lists (`cited::LOCAL`) reach the model as opaque references, the same within a conversation and begun again in
+/// the next; the answer's cards still name the files here. What else the app wrote with a path in it (a note, an error)
+/// leaves without it.
+#[test]
+fn things_of_this_computer_go_to_orbiters_as_references_only() {
+    let (t, n) = ready();
+    let pic = |name: &str| if cfg!(windows) { format!(r"C:\Users\Someone\Pictures\VRChat\{name}.png") } else { format!("/Users/someone/Pictures/VRChat/{name}.png") };
+    t.app_answers.lock().unwrap().insert(
+        "photos",
+        json!({
+            "photos": [
+                { (crate::cited::LOCAL): pic("bar"), "world": "Rooftop Bar", "taken_unix": 5 },
+                { (crate::cited::LOCAL): pic("garden"), "world": "Moon Garden", "taken_unix": 4 },
+            ],
+            "note": format!("Read from {}", pic("index")),
+        }),
+    );
+    let photos = || json!([call("p1", "orbiters_pictures", json!({ "intent": "photos" }))]);
+    let ask = |answer: &str| {
+        let (base, bodies) = orbiters(vec![done(json!([{ "role": "user", "content": "x" }]), photos()), answered(answer)]);
+        t.sign_in(base, "orbit-test");
+        n.asked("list my photos".into(), "typed");
+        turn_ended(&n, &bodies, 2);
+        let sent: Vec<String> = bodies.lock().unwrap().iter().map(Value::to_string).collect();
+        for s in &sent {
+            assert!(!s.contains("Someone") && !s.contains("/Users/someone"), "a path left: {s}");
+        }
+        let (result, _) = result_of(&bodies, 1, "p1");
+        let listed = result.get("untrusted_text_from_others").cloned().unwrap_or(result);
+        (listed, sent)
+    };
+    let (listed, sent) = ask("Rooftop Bar, then Moon Garden.");
+    let refs = |l: &Value| l["photos"].as_array().unwrap().iter().map(|p| p["ref"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(refs(&listed), ["local-1", "local-2"]);
+    assert_eq!(listed["note"], format!("Read from {}", orbiters_n4n0_core::local_paths::REPLACED), "the last look took the note's path out");
+    assert!(sent[1].contains("Rooftop Bar"), "where it was taken goes: the answer is about it");
+    let cards = |t: &TestHost| {
+        let line = t.view().lines.iter().rev().find(|l| l.who == N4n0Who::N4n0).cloned().unwrap();
+        line.refs.iter().map(|r| r.key().1.to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(cards(&t), [pic("bar"), pic("garden")], "the cards open the files here");
+    // Asked again in the same conversation: the same references.
+    assert_eq!(refs(&ask("Moon Garden.").0), ["local-1", "local-2"]);
+    assert_eq!(cards(&t), [pic("garden")]);
+    // A new conversation: references begin again (nothing ties them to the last one's).
+    n.command(Command::NewConversation { conversation: Some(t.view().conversation), stamp: n.stamped() });
+    t.app_answers.lock().unwrap().insert("photos", json!({ "photos": [{ (crate::cited::LOCAL): pic("garden"), "world": "Moon Garden", "taken_unix": 4 }] }));
+    assert_eq!(refs(&ask("Moon Garden.").0), ["local-1"]);
+
+    // 3D captures: a capture's key is its session's folder. The model has a reference; the card and a share it asks for
+    // ("share the first one with Sam") name the folder here.
+    use orbiters_n4n0_core::captures::{CapturePhase, CaptureRow, CapturesView, Friend};
+    *t.friends.lock().unwrap() = Some(Ok(vec![Friend { id: "usr_b".into(), name: "Sam".into() }]));
+    let session = pic("2026-11-28_21-00-00").trim_end_matches(".png").to_string();
+    n.set_captures(CapturesView { latest: Some(CaptureRow { key: session.clone(), world: "Rainy Dock".into(), taken: 9, phase: CapturePhase::Ready, ..Default::default() }), listed: true, ..Default::default() });
+    let (base, bodies) = orbiters(vec![done(json!([{ "role": "user", "content": "x" }]), json!([call("c1", "orbiters_pictures", json!({ "intent": "captures" }))])), answered("Your 3D picture from Rainy Dock.")]);
+    t.sign_in(base, "orbit-test");
+    n.asked("my 3d pictures?".into(), "typed");
+    turn_ended(&n, &bodies, 2);
+    for s in bodies.lock().unwrap().iter().map(Value::to_string) {
+        assert!(!s.contains("Someone") && !s.contains("/Users/someone") && !s.contains(orbiters_n4n0_core::local_paths::REPLACED), "the capture's folder left: {s}");
+    }
+    let (result, _) = result_of(&bodies, 1, "c1");
+    let listed = result.get("untrusted_text_from_others").cloned().unwrap_or(result);
+    assert!(listed["captures"][0]["ref"].as_str().unwrap().starts_with("local-"), "{listed}");
+    assert_eq!(cards(&t), [session.clone()]);
+    n.acts().intent_run(&crate::fence::Permit::for_test(), Intent::ShareCapture { which: intents::Which::Index(1), public: false, friends: vec!["sam".into()] }, Via::Model).unwrap();
+    until("the share", || !t.shares.lock().unwrap().is_empty());
+    assert_eq!(t.shares.lock().unwrap()[0].key, session, "the share names the folder, resolved here");
+}
+
+/// Batch 1201 A: "who's online?" and "where am I?" are answered by the app at once, signed out of Orbiters and with no
+/// network: from Home's friends list (the app's `friends_online`, never a model's reading of it) and VRChat's log.
+#[test]
+fn who_is_online_and_where_am_i_are_answered_here_with_no_request() {
+    let (t, n) = ready();
+    t.app_answers.lock().unwrap().insert(
+        "friends_online",
+        json!({ "in_game_count": 1, "on_website_count": 0, "offline_count": 4,
+                "friends": [{ "ref": "usr_00000000-1201-4a00-8000-00000000000a", "name": "Kira", "section": "in the game", "_where": "unknown", "_world": "" }] }),
+    );
+    n.asked("who's online ?".into(), "voice");
+    let last = t.view().lines.last().cloned().unwrap();
+    assert_eq!(last.who, N4n0Who::N4n0);
+    assert!(last.text.contains("Kira") && !last.text.contains("offline"), "{}", last.text);
+    assert_eq!(t.app_intents.lock().unwrap().as_slice(), &[Intent::FriendsOnline]);
+    assert!(log(&t).contains(&("friends_online".to_string(), Outcome::Done)));
+    n.asked("where am I?".into(), "voice");
+    let last = t.view().lines.last().cloned().unwrap();
+    assert_eq!(last.who, N4n0Who::N4n0, "{}", last.text);
+    assert!(log(&t).contains(&("where_am_i".to_string(), Outcome::Done)));
+}
+
+/// A friend's name made up for these tests: it must never reach a surface other people see.
+const SECRET_FRIEND: &str = "Zephyrine Quill";
+
+fn roster() -> Value {
+    json!({ "in_game_count": 1, "on_website_count": 0, "offline_count": 4,
+            "friends": [{ "ref": "usr_00000000-1201-4a00-8000-00000000000a", "name": SECRET_FRIEND, "section": "in the game", "_where": "world", "_world": "Midnight Rooftop" }] })
+}
+
+/// Batch 1201 A2, blocker A01: "who is online?" answered by the app names friends, which the conversation shows; the
+/// avatar's panel, whose text VRChat syncs to everyone around, shows a neutral line. Over OSC, as VRChat receives it.
+#[test]
+fn a_roster_answer_never_reaches_the_avatars_panel() {
+    let (t, n, vrchat) = n4n0_with_vrchat();
+    t.app_answers.lock().unwrap().insert("friends_online", roster());
+    n.asked("who's online ?".into(), "voice");
+    let mut cells: contract::Page = [0; TEXT_LENGTH];
+    panel_after(&vrchat, Duration::from_millis(2700), &mut cells);
+    let panel = contract::page_text(&cells);
+    assert!(!panel.contains("Zephyrine"), "the panel: {panel:?}");
+    assert!(panel.contains("Orbiters"), "a neutral line instead: {panel:?}");
+    assert!(t.view().lines.iter().any(|l| l.text.contains(SECRET_FRIEND)), "the owner reads it in the conversation");
+    t.shutdown(&n);
+}
+
+/// A01, the other avatar surface: with N4N0's menu open on the avatar's screen, the screen takes the answer from the panel's
+/// sender (`screen::tick`): what it would take is the neutral line too. And a later answer of the same conversation, which
+/// may name them again, stays off as well, until it is started over.
+#[test]
+fn a_roster_answer_never_reaches_the_avatars_screen() {
+    let (t, n) = on_screen_of(contract::SCREEN_WITHOUT_BOT);
+    n.n4n0.lock().unwrap().sender = Some(TextSender::new(8, Duration::from_millis(100)));
+    n.menu_open(false);
+    t.app_answers.lock().unwrap().insert("friends_online", roster());
+    n.asked("who's online ?".into(), "voice");
+    let taken = n.n4n0.lock().unwrap().sender.as_mut().and_then(TextSender::take_text).unwrap_or_default();
+    assert!(!taken.contains("Zephyrine") && taken.contains("Orbiters"), "what the screen would show: {taken:?}");
+    assert!(n.n4n0.lock().unwrap().assistant.private_said, "the conversation named a friend");
+    // "Where am I?" is no private list, but the conversation is: off the avatar too until it starts over.
+    n.asked("where am I?".into(), "voice");
+    let taken = n.n4n0.lock().unwrap().sender.as_mut().and_then(TextSender::take_text).unwrap_or_default();
+    assert!(taken.contains("Orbiters") || taken.is_empty(), "{taken:?}");
+}
+
+/// A01 for the model's answers (the leak was there before batch 1201 A too: a model answer after friends_online streamed
+/// onto the panel): a turn that read the friends list puts only the neutral line on the avatar.
+#[test]
+fn a_model_answer_naming_friends_stays_off_the_avatar() {
+    let (t, n) = on_screen_of(contract::SCREEN_WITHOUT_BOT);
+    n.n4n0.lock().unwrap().sender = Some(TextSender::new(8, Duration::from_millis(100)));
+    *t.app_facts.lock().unwrap() = Some(full());
+    t.scene(|s| s.vrchat = true);
+    t.app_answers.lock().unwrap().insert("friends_online", roster());
+    let answer = format!("{SECRET_FRIEND} is in Midnight Rooftop.");
+    let first = done(json!([{ "role": "user", "content": "x" }]), json!([call("c1", "orbiters_friends", json!({ "intent": "friends_online" }))]));
+    let second = format!("event: text\ndata: {}\n\n{}", json!({ "delta": answer }), done(json!([{ "role": "user", "content": "x" }, { "role": "assistant", "content": answer }]), json!([])));
+    let (base, bodies) = orbiters(vec![first, second]);
+    t.sign_in(base, "orbit-test");
+    // Words the quick path does not know: the model answers.
+    n.asked("is Zephyrine around somewhere tonight".into(), "typed");
+    turn_ended(&n, &bodies, 2);
+    assert!(t.view().lines.iter().any(|l| l.text.contains(SECRET_FRIEND)), "the conversation has the answer");
+    let rt = n.n4n0.lock().unwrap();
+    let shown = rt.sender.as_ref().and_then(TextSender::current_text).unwrap_or_default();
+    assert!(!shown.contains("Zephyrine"), "the panel: {shown:?}");
+}
+
+/// Batch 1201 A3, the owner's "what's my favorite map?" ("I don't have that logged"): answered at once from the history on
+/// this computer (the app's my_history, never the model), in the conversation; the avatar shows only the neutral line.
+#[test]
+fn the_favourite_map_is_answered_here_from_the_history() {
+    let (t, n) = on_screen_of(contract::SCREEN_WITHOUT_BOT);
+    n.n4n0.lock().unwrap().sender = Some(TextSender::new(8, Duration::from_millis(100)));
+    t.app_answers.lock().unwrap().insert(
+        "my_history",
+        json!({ "worlds": [{ "ref": "wrld_00000000-1201-4a00-8000-000000000001", "world": "Midnight Rooftop", "hours": 14.0, "visits": 9 }],
+                "sources": [{ "source": "vrcnext", "from": "2026-05-01", "to": "2026-12-01" }] }),
+    );
+    n.asked("what's my favorite map ?".into(), "voice");
+    assert!(matches!(t.app_intents.lock().unwrap().as_slice(), [Intent::MyHistory { ask: intents::HistoryAsk::TopWorlds, days: Some(90), .. }]));
+    let last = t.view().lines.last().cloned().unwrap();
+    assert_eq!(last.who, N4n0Who::N4n0);
+    assert!(last.text.contains("Midnight Rooftop") && last.text.contains("14") && last.text.contains("2026-05-01") && last.text.contains("VRCNext"), "{}", last.text);
+    let taken = n.n4n0.lock().unwrap().sender.as_mut().and_then(TextSender::take_text).unwrap_or_default();
+    assert!(!taken.contains("Rooftop") && taken.contains("Orbiters"), "the avatar: {taken:?}");
 }

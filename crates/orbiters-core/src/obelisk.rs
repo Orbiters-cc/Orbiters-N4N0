@@ -221,6 +221,8 @@ pub struct SessionRecord {
     /// read: `played.frames.measured` false, obelisk-cli 0.1.5).
     pub seconds: Option<u64>,
     pub frames: Option<u64>,
+    /// The game's exit code once it ended (`played.exit_code`), when the engine read one.
+    pub exit_code: Option<i64>,
     /// When the game's process (the engine's launcher) was born, as the supervisor recorded it: seconds, microseconds.
     pub game_birth: Option<(u64, u32)>,
     /// While it runs, the frames shown so far (obelisk-cli 0.1.5 and later).
@@ -294,6 +296,7 @@ pub fn session_record(text: &str) -> Option<SessionRecord> {
         game: game.and_then(|g| g.get("pid")).and_then(serde_json::Value::as_u64).and_then(|p| u32::try_from(p).ok()).filter(|p| *p > 1),
         seconds: played.and_then(|p| p.get("seconds")).and_then(serde_json::Value::as_u64),
         frames: frames.and_then(|f| f.get("count")).and_then(serde_json::Value::as_u64).filter(|_| measured),
+        exit_code: played.and_then(|p| p.get("exit_code")).and_then(serde_json::Value::as_i64),
         game_birth: game.and_then(birth),
         shown: shown.and_then(|s| {
             Some(Shown { frames: s.get("frames")?.as_u64()?, at: s.get("at")?.as_u64()?, continuous: s.get("continuous")?.as_bool()? })
@@ -362,9 +365,9 @@ pub struct Damaged {
 /// What the engine's records say for the start gate.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RecordScan {
-    /// Every VRChat start that ended early: when its record was last written (wall clock), and the boot-clock moment it
-    /// ended when the record says it (obelisk-cli 0.1.6 and later).
-    pub early_ends: Vec<(std::time::SystemTime, Option<BootInstant>)>,
+    /// Every VRChat start that ended early: when its record was last written (wall clock), the boot-clock moment it
+    /// ended when the record says it (obelisk-cli 0.1.6 and later), and its Game session.
+    pub early_ends: Vec<(std::time::SystemTime, Option<BootInstant>, String)>,
     pub damaged: Vec<Damaged>,
 }
 
@@ -471,7 +474,7 @@ pub fn scan_records(library: &Path) -> Result<RecordScan, Unlistable> {
             Some(record) => {
                 if record.ended_early() {
                     let written = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
-                    scan.early_ends.push((written, ended_at(&value)));
+                    scan.early_ends.push((written, ended_at(&value), record.id.clone()));
                 }
             }
             None => damage(&mut scan, false),
@@ -522,6 +525,20 @@ pub fn engine_log(home: &Path) -> PathBuf {
 /// (measured 2026-11-22, three starts: 5 to 46 s after the world loaded, the game ran on without a frame).
 pub fn renderer_lost(engine_log: &str) -> bool {
     engine_log.contains("VTEST_CLIENT_ERROR_CONTEXT_LOST") || engine_log.contains("npt: destroying Neptune context") // i18n: not shown (the engine's log lines)
+}
+
+/// Whether VRChat's own log of a launch says the game was asked to quit, by the person (its menu's Quit, its window closed) or by
+/// `steam quit`: Unity's quit handler, which a crash, a kill or a lost engine never runs (read on this Mac 2026-11-30: three
+/// quits, two of the player's and one asked, all say it; the crash of 2026-11-23 11:27 does not).
+pub fn quit_asked(vrchat_log: &str) -> bool {
+    vrchat_log.contains("VRCApplication: HandleApplicationQuit") // i18n: not shown (VRChat's log line)
+}
+
+/// Whether a launch's logs say its game crashed: Wine's unhandled exception or page fault in the engine's log (the crash of
+/// 2026-11-23 11:27: "wine: Unhandled page fault on execute access"), or Unity's own crash report in VRChat's.
+pub fn crash_said(engine_log: &str, vrchat_log: &str) -> bool {
+    // i18n: not shown (the engine's and VRChat's log lines)
+    engine_log.contains("wine: Unhandled") || engine_log.contains("Unhandled exception:") || vrchat_log.contains("Crash!!!")
 }
 
 /// What a line of the engine's log says of the game's graphics.
@@ -1041,6 +1058,13 @@ mod tests {
         let long = r#"{"version":2,"id":"a","store":{"app_id":438100},"phase":"Finished","played":{"seconds":3600,"frames":{"count":0,"measured":true}}}"#;
         assert!(!session_record(long).unwrap().ended_early());
         assert!(early(Some(599), Some(0)) && !early(Some(600), Some(0)) && early(Some(10), None) && !early(None, None));
+        // The game's exit code, when the engine read it (2026-11-30 13:41: a quit from VRChat's menu after 86 s).
+        let quit = r#"{"id":"0f3c5a2e-1d4b-4c8e-9a7f-2b6e8d1c4a90","store":{"app_id":438100},"phase":"Finished","played":{"seconds":86,"frames":{"count":3211,"measured":true},"exit_code":0,"exit_signal":null}}"#;
+        let quit = session_record(quit).unwrap();
+        assert_eq!((quit.seconds, quit.frames, quit.exit_code), (Some(86), Some(3211), Some(0)));
+        assert!(quit.ended_early(), "by its time alone: what tells a quit from a crash is its logs");
+        let before = r#"{"id":"0f3c5a2e-1d4b-4c8e-9a7f-2b6e8d1c4a90","store":{"app_id":438100},"phase":"Finished","played":{"seconds":86,"frames":{"count":3211}}}"#;
+        assert_eq!(session_record(before).unwrap().exit_code, None, "a record that says none");
     }
 
     #[test]

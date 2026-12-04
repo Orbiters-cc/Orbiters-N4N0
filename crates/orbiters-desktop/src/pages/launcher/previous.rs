@@ -15,6 +15,8 @@
 //!
 //! [`Request::Instance`]: crate::controller::vrchat_data::Request::Instance
 
+use orbiters_core::app_log::OrLog as _;
+use orbiters_core::locks::*;
 use super::destinations::{joinable_without_asking, kind_access, kinds, rejoinable, Places, Tone};
 use super::selection::{Asker, Destination, Offer, Origin, Outcome, Verified};
 use super::{access_icon, access_name, cover_uv, region_tag, Cx, State};
@@ -90,6 +92,8 @@ pub struct Previous {
     query: String,
     /// The text searched for at the last frame ([`crate::pages::new_search`]).
     searched: Option<String>,
+    /// Which of the rows the search finds: the rows and the text they were looked for in.
+    found: Option<(Arc<[Visit]>, String, Arc<[usize]>)>,
     /// The history's instances, read when the sheet opens (pictures of the page hand them in), and whether a read is
     /// under way: one lock, so a read finishing while the sheet is closed is never lost (verify-r21 Major 5).
     history: Arc<Mutex<HistoryRead>>,
@@ -110,6 +114,12 @@ pub struct Previous {
     pub(super) connecting: bool,
     /// Because the saved Orbiters account cannot be read now.
     pub(super) unreadable: bool,
+    /// The sheet's opening the VRChat account's world favourites were asked for, and the last of their presses' outcomes
+    /// already said (only a newer one is said, as a toast, while the sheet is up).
+    favorites_asked: Option<u64>,
+    favorites_said: Option<u64>,
+    /// Pictures of the page: the VRChat account its stars are for (nothing is signed in there).
+    staged_account: Option<String>,
 }
 
 impl Previous {
@@ -123,7 +133,7 @@ type Reader = Arc<dyn Fn() -> Vec<Visit> + Send + Sync>;
 
 #[derive(Default)]
 struct HistoryRead {
-    rows: Option<Vec<Visit>>,
+    rows: Option<Arc<[Visit]>>,
     reading: bool,
 }
 
@@ -140,7 +150,7 @@ impl Previous {
 
     /// Pictures of the page and tests: the history's instances handed in (nothing read), the sheet up with `query`.
     pub fn stand_in(&mut self, rows: Vec<Visit>, query: &str) {
-        self.history.lock().unwrap_or_else(|e| e.into_inner()).rows = Some(rows);
+        self.history.locked().rows = Some(rows.into());
         self.staged = true;
         self.quiet = true;
         self.query = query.into();
@@ -150,7 +160,7 @@ impl Previous {
     /// Tests: the history's instances handed in (nothing read); a row picked is asked of the backend as on the app.
     #[cfg(test)]
     pub fn stand_in_rows(&mut self, rows: Vec<Visit>) {
-        self.history.lock().unwrap_or_else(|e| e.into_inner()).rows = Some(rows);
+        self.history.lock().unwrap_or_else(|e| e.into_inner()).rows = Some(rows.into());
         self.staged = true;
     }
 
@@ -159,6 +169,11 @@ impl Previous {
     pub fn stand_in_reader(&mut self, reader: impl Fn() -> Vec<Visit> + Send + Sync + 'static) {
         self.reader = Some(Arc::new(reader));
         self.staged = false;
+    }
+
+    /// Pictures of the page: the stars as the VRChat account `user` has them (its favorites come in the snapshot).
+    pub fn stand_in_account(&mut self, user: &str) {
+        self.staged_account = Some(user.to_string());
     }
 
     /// Pictures of the page: the sheet put away (the choice kept).
@@ -171,7 +186,7 @@ impl Previous {
         self.query.clear();
         if !self.staged {
             // Read again (it changes as VRChat runs), unless a read is under way: its rows come.
-            let mut h = self.history.lock().unwrap_or_else(|e| e.into_inner());
+            let mut h = self.history.locked();
             if !h.reading {
                 h.rows = None;
             }
@@ -206,6 +221,16 @@ pub(super) fn button(ui: &mut Ui, state: &mut State, right_center: Pos2) -> f32 
 /// and an instance chosen before who is signed in was known (or chosen for another account or profile than now's): asked
 /// about as soon as there is someone to ask for, or given up when it takes this account no more.
 pub(super) fn follow(state: &mut State, cx: &Cx, clock: f64) {
+    // A place chosen on a card of N4N0's chat: as a row of the previous instances is (a new instance of a world, else asked
+    // of VRChat whether it is still open). Nothing starts: Play is the person's.
+    if let Some((visit, new)) = state.places.from_n4n0.take() {
+        if new {
+            take_new(state, &visit, Origin::N4n0);
+        } else {
+            pick(state, cx, &visit, Origin::N4n0);
+        }
+        state.places.reveal = true;
+    }
     // Who left comes first: an answer that came with the news of it starts nothing there (verify3-r21 M3).
     friend_left(state, clock);
     for outcome in state.places.desk.take(Instant::now()) {
@@ -233,10 +258,7 @@ pub(super) fn follow(state: &mut State, cx: &Cx, clock: f64) {
 /// friends of now.
 fn joins(state: &State, visit: &Visit, origin: &Origin, me: &str) -> bool {
     match origin {
-        Origin::Friend { .. } => {
-            let friends: std::collections::HashSet<&str> = state.data.friends.iter().map(|f| f.id.as_str()).collect();
-            joinable_without_asking(&visit.instance, me, &|id| friends.contains(id))
-        }
+        Origin::Friend { .. } => joinable_without_asking(&visit.instance, me, &|id| state.has_friend(id)),
         _ => rejoinable(&visit.instance, me),
     }
 }
@@ -389,7 +411,7 @@ pub(super) fn check(state: &mut State, cx: &Cx, play: Option<LaunchMode>) {
     // A read into memory (whether VRChat says the instance is open): nothing of the window's work, unless Play waits for
     // it: the window does not rest to the tray in the middle of that.
     let working = play.map(|_| crate::pages::Working::begin());
-    let _ = std::thread::Builder::new().name("where-previous-open".into()).spawn(move || {
+    std::thread::Builder::new().name("where-previous-open".into()).spawn(move || {
         let _working = working;
         let (world, instance) = (ticket.visit.world_id.clone(), ticket.visit.instance.clone());
         #[cfg(test)]
@@ -400,9 +422,9 @@ pub(super) fn check(state: &mut State, cx: &Cx, play: Option<LaunchMode>) {
         pause_before_publishing(&paused);
         ticket.answer(open, at);
         if let Some(ctx) = ctx {
-            ctx.request_repaint();
+            anim::wake(&ctx);
         }
-    });
+    }).or_log("a thread could not be started");
 }
 
 /// What VRChat said of an instance asked about at `asked`, and when it said so: the service may hand on an answer it kept,
@@ -435,13 +457,12 @@ pub(super) fn friend_selectable(state: &State, friend: &orbiters_core::launcher:
         return None;
     }
     // Signed out, or a profile of another account: nothing can be asked of VRChat for it; Request as before.
-    let me = match &state.places.desk.asker().account {
-        Some(me) => me.clone(),
-        None if state.places.previous.connecting => String::new(),
+    let me = match state.places.desk.asker().account.as_deref() {
+        Some(me) => me,
+        None if state.places.previous.connecting => "",
         None => return None,
     };
-    let friends: std::collections::HashSet<&str> = state.data.friends.iter().map(|f| f.id.as_str()).collect();
-    joinable_without_asking(&place.instance_id, &me, &|id| friends.contains(id)).then(|| place.clone())
+    joinable_without_asking(&place.instance_id, me, &|id| state.has_friend(id)).then(|| place.clone())
 }
 
 /// Select on a friend's row or profile (REQUEST23): their instance becomes Where's destination, nothing sent to VRChat.
@@ -487,7 +508,7 @@ pub(super) fn sheet(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
     };
     if let (false, Some(reader)) = (state.places.previous.staged, reader) {
         let start = {
-            let mut h = state.places.previous.history.lock().unwrap_or_else(|e| e.into_inner());
+            let mut h = state.places.previous.history.locked();
             let start = h.rows.is_none() && !h.reading;
             h.reading |= start;
             start
@@ -496,18 +517,29 @@ pub(super) fn sheet(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
             let (history, ctx2) = (state.places.previous.history.clone(), ctx.clone());
             let started = std::thread::Builder::new().name("where-previous-history".into()).spawn(move || {
                 let rows = reader();
-                let mut h = history.lock().unwrap_or_else(|e| e.into_inner());
-                h.rows = Some(rows);
+                let mut h = history.locked();
+                h.rows = Some(rows.into());
                 h.reading = false;
                 drop(h);
-                ctx2.request_repaint();
+                anim::wake(&ctx2);
             });
             if started.is_err() {
-                let mut h = state.places.previous.history.lock().unwrap_or_else(|e| e.into_inner());
-                h.rows = Some(Vec::new());
+                let mut h = state.places.previous.history.locked();
+                h.rows = Some(Vec::new().into());
                 h.reading = false;
             }
         }
+    }
+    // The stars (batch 1129 D): the account's world favourites read once per opening, and what a press did said.
+    if !state.places.previous.quiet && closing.is_none() && state.places.previous.favorites_asked != Some(opened.to_bits()) {
+        state.places.previous.favorites_asked = Some(opened.to_bits());
+        state.places.previous.favorites_said = cx.snap.world_favorites.said.as_ref().map(|s| s.id);
+        cx.ctl.world_favorites_read();
+    }
+    if let Some(said) = cx.snap.world_favorites.said.as_ref().filter(|s| closing.is_none() && state.places.previous.favorites_said.is_none_or(|seen| s.id > seen)) {
+        state.places.previous.favorites_said = Some(said.id);
+        let kind = if said.failed { orbiters_ui::toast::Kind::Warning } else { orbiters_ui::toast::Kind::Success };
+        cx.toasts.push(&ctx, kind, said.words.clone());
     }
     let layer = LayerId::new(Order::Foreground, Id::unique("where-previous-layer"));
     orbiters_ui::front::layer(&ctx, layer, closing.is_none());
@@ -532,7 +564,7 @@ pub(super) fn sheet(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
     // The head: its name, what it is, and close.
     let p = panel.painter().clone();
     widgets::text(&p, pos2(inner.left(), inner.top() + 14.0), Align2::LEFT_CENTER, &Txt::new(tr("Previous instances"), 20.0).weight(weight::SEMIBOLD).tracking(-0.01));
-    let rows = state.places.previous.history.lock().unwrap_or_else(|e| e.into_inner()).rows.clone();
+    let rows = state.places.previous.history.locked().rows.clone();
     let sub = match &rows {
         Some(rows) if !rows.is_empty() => tr_n("{count} instance you were in, newest first", "{count} instances you were in, newest first", rows.len() as u64),
         _ => tr("Instances you were in").into(),
@@ -569,9 +601,20 @@ pub(super) fn sheet(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
 
     // The rows: one list that scrolls, only those in view laid out.
     let list = Rect::from_min_max(pos2(inner.left() - 8.0, y), pos2(inner.right() + 8.0, inner.bottom()));
-    let find = orbiters_core::search::Query::new(state.places.previous.query.trim());
-    let shown: Vec<Visit> = rows.as_deref().unwrap_or_default().iter().filter(|v| find.matches(&v.name)).cloned().collect();
+    let previous = &mut state.places.previous;
+    let query = previous.query.trim();
+    // Which of them the search finds, looked for again when it or they changed.
+    if !previous.found.as_ref().is_some_and(|(of, asked, _)| asked == query && rows.as_ref().is_some_and(|r| Arc::ptr_eq(of, r))) {
+        let find = orbiters_core::search::Query::new(query);
+        previous.found = rows.as_ref().map(|r| (r.clone(), query.to_owned(), r.iter().enumerate().filter(|(_, v)| find.matches(&v.name)).map(|(i, _)| i).collect()));
+    }
+    let shown = previous.found.as_ref().map(|(.., found)| found.clone()).unwrap_or_default();
     let mut pressed: Option<(Visit, bool)> = None;
+    let mut starred: Option<Starred> = None;
+    let mut favorites = Favorites::of(cx.snap);
+    if let Some(user) = state.places.previous.staged_account.clone().filter(|_| state.places.previous.quiet) {
+        favorites.user = Some(user);
+    }
     let mut lu = panel.new_child(UiBuilder::new().max_rect(list).id_salt("where-previous-list"));
     lu.set_clip_rect(list.intersect(panel.clip_rect()));
     match &rows {
@@ -591,7 +634,7 @@ pub(super) fn sheet(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
             widgets::text(&p, c + vec2(0.0, 34.0), Align2::CENTER_CENTER, &Txt::new(title, 15.0).weight(weight::SEMIBOLD));
             widgets::text(&p, c + vec2(0.0, 56.0), Align2::CENTER_CENTER, &Txt::new(text, 12.5).color(theme::fg_3()));
         }
-        Some(_) => {
+        Some(rows) => {
             let mut scroll = egui::ScrollArea::vertical().id_salt("where-previous-rows").auto_shrink([false, false]);
             let searched = &mut state.places.previous.searched;
             if crate::pages::new_search(searched, state.places.previous.query.as_str()) {
@@ -601,15 +644,18 @@ pub(super) fn sheet(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
             scroll.show_rows(&mut lu, ROW_H, shown.len(), |ui, range| {
                 ui.spacing_mut().item_spacing = vec2(0.0, 6.0);
                 for i in range {
-                    let v = &shown[i];
+                    let v = &rows[shown[i]];
                     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
                     let r = r.shrink2(vec2(8.0, 0.0));
-                    if let Some(p) = row(ui, state, r, v, now) {
+                    if let Some(p) = row(ui, state, &favorites, r, v, now, &mut starred) {
                         pressed = Some((v.clone(), p));
                     }
                 }
             });
         }
+    }
+    if let Some(Starred { world, group, on }) = starred {
+        cx.ctl.world_favorite(&world, group.as_deref(), on);
     }
     if let Some((visit, new)) = pressed {
         if new {
@@ -631,7 +677,7 @@ pub(super) fn sheet(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
 /// One instance: its world's picture, name, kind, region and when; what VRChat said of it once picked, and the way to a
 /// new instance of its world where it cannot be rejoined. `Some(false)` pressed to pick it, `Some(true)` its new
 /// instance taken.
-fn row(ui: &mut Ui, state: &mut State, r: Rect, v: &Visit, now: u64) -> Option<bool> {
+fn row(ui: &mut Ui, state: &mut State, favorites: &Favorites, r: Rect, v: &Visit, now: u64, starred: &mut Option<Starred>) -> Option<bool> {
     let ctx = ui.ctx().clone();
     let id = Id::unique(("where-previous-row", v.location()));
     let resp = ui.interact(r, id, Sense::click());
@@ -660,8 +706,14 @@ fn row(ui: &mut Ui, state: &mut State, r: Rect, v: &Visit, now: u64) -> Option<b
             widgets::icon(&p, pic.center(), icons::GLOBE_HEMISPHERE_WEST, 20.0, theme::alpha(theme::fg(), 0.55));
         }
     }
-    // The right: what it is now.
+    // The right: its world's star (with a VRChat account here), then what it is now.
     let mut right = r.right() - 12.0;
+    if let Some(at) = favorites.user.as_deref().map(|_| pos2(right - STAR / 2.0, r.center().y)) {
+        if let Some(press) = star(ui, favorites, at, &v.world_id) {
+            *starred = Some(press);
+        }
+        right -= STAR + 12.0;
+    }
     let mut took_new = false;
     let nobody = state.places.desk.asker().account.is_none();
     let connecting = state.places.previous.connecting;
@@ -698,7 +750,6 @@ fn row(ui: &mut Ui, state: &mut State, r: Rect, v: &Visit, now: u64) -> Option<b
         widgets::text(&p, pos2(right, y), Align2::RIGHT_CENTER, &txt);
         if *glyph == icons::HOURGLASS_MEDIUM {
             orbiters_ui::feedback::spinner(&p, pos2(right - tw - 12.0, y), 6.0, 1.6, *color);
-            ctx.request_repaint_after(std::time::Duration::from_millis(33));
         } else {
             widgets::icon(&p, pos2(right - tw - 12.0, y), glyph, 13.0, *color);
         }
@@ -731,6 +782,98 @@ fn row(ui: &mut Ui, state: &mut State, r: Rect, v: &Visit, now: u64) -> Option<b
     }
     // A press on the row picks it (again: asked again).
     (widgets::pressed_fresh(&resp) && !popup::any_open(&ctx)).then_some(false)
+}
+
+/// A star's size.
+const STAR: f32 = 30.0;
+
+/// What the stars of the rows go by this frame: the VRChat account signed in here (none: no star) and its favourites.
+pub(crate) struct Favorites<'a> {
+    user: Option<String>,
+    status: &'a crate::controller::world_favorites::Status,
+}
+
+impl<'a> Favorites<'a> {
+    pub(crate) fn of(snap: &'a crate::state::Snapshot) -> Self {
+        let user = snap.vrchat_login.user.as_ref().map(|u| u.id.clone());
+        Favorites { user, status: &snap.world_favorites }
+    }
+}
+
+/// A star pressed: its world put in `group` (`on`), or taken out.
+pub(crate) struct Starred {
+    pub(crate) world: String,
+    pub(crate) group: Option<String>,
+    pub(crate) on: bool,
+}
+
+/// `world`'s star centred at `at`: filled in amber with its list's name on hover when it is in the account's favorites, else
+/// outlined; pressed, a list of the account's world favorite lists to put it in (a full one dim, saying so), or, filled, the
+/// one way to take it out. While its favorites are read, or a press is under way, it waits.
+pub(crate) fn star(ui: &mut Ui, favorites: &Favorites, at: Pos2, world: &str) -> Option<Starred> {
+    use crate::controller::world_favorites::Star;
+    let ctx = ui.ctx().clone();
+    let r = Rect::from_center_size(at, vec2(STAR, STAR));
+    let id = Id::unique(("where-previous-star", world));
+    let list = id.with("list");
+    let now = favorites.status.star(favorites.user.as_deref(), world);
+    let live = matches!(now, Star::Off | Star::On { .. });
+    let resp = ui.interact(r, id, if live { Sense::click() } else { Sense::hover() });
+    let label = match &now {
+        Star::On { name, .. } => orbiters_i18n::tr!("In your favorites: {list}", list = name),
+        Star::Off => tr("Add to your VRChat favorites").to_string(),
+        Star::Unknown => match favorites.status.failed.as_deref().filter(|_| favorites.status.user == favorites.user) {
+            Some(why) => orbiters_i18n::tr!("Your favorites could not be read: {why}", why = why),
+            None => tr("Reading your favorites…").to_string(),
+        },
+        Star::Busy => tr("Asking VRChat…").to_string(),
+    };
+    widgets::note_control(&ctx, &label, r, live);
+    let hover = anim::toggle(&ctx, id.with("hover"), live && (resp.hovered() || popup::is_open(&ctx, list)), Spring::SNAPPY);
+    let p = ui.painter();
+    p.circle_filled(r.center(), STAR / 2.0, theme::mix(theme::white(0.0), theme::white(0.08), hover));
+    match &now {
+        Star::On { .. } => widgets::icon_fill(p, r.center(), icons::STAR, 16.0, theme::WARN),
+        Star::Off => widgets::icon(p, r.center(), icons::STAR, 16.0, theme::mix(theme::fg_3(), theme::fg(), hover)),
+        Star::Busy => orbiters_ui::feedback::spinner(p, r.center(), 6.0, 1.6, theme::fg_3()),
+        Star::Unknown => widgets::icon(p, r.center(), icons::STAR, 16.0, theme::fg_4()),
+    }
+    let resp = if live { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
+    resp.clone().on_hover_text(label);
+    if !live {
+        return None;
+    }
+    let pressed = widgets::activated(&resp);
+    let status = favorites.status;
+    match now {
+        Star::On { name, .. } => {
+            let words = orbiters_i18n::tr!("Remove from {list}", list = name);
+            let items = [popup::Item::new(&words).icon(icons::X)];
+            popup::list_from(&ctx, list, r, pressed, &items, None, popup::list_width(ui, &items).max(200.0))
+                .map(|_| Starred { world: world.to_string(), group: None, on: false })
+        }
+        _ => {
+            let held: Vec<(String, String)> = status
+                .groups
+                .iter()
+                .map(|(tag, _)| {
+                    let n = status.held(tag);
+                    (tag.clone(), if n >= orbiters_core::vrchat_api::WORLD_GROUP_MOST { orbiters_i18n::tr_ctx("favorite list", "Full").to_string() } else { format!("{n} / {}", orbiters_core::vrchat_api::WORLD_GROUP_MOST) })
+                })
+                .collect();
+            let mut items: Vec<popup::Item> = Vec::new();
+            for ((tag, name), (_, detail)) in status.groups.iter().zip(&held) {
+                let item = popup::Item::new(name).detail(detail).icon(icons::STAR);
+                items.push(if status.held(tag) >= orbiters_core::vrchat_api::WORLD_GROUP_MOST { item.disabled() } else { item });
+            }
+            // VRChat named none (an account it shows no world list for): the press says so.
+            if items.is_empty() {
+                return pressed.then(|| Starred { world: world.to_string(), group: None, on: true });
+            }
+            popup::list_from(&ctx, list, r, pressed, &items, None, popup::list_width(ui, &items).max(200.0))
+                .map(|i| Starred { world: world.to_string(), group: status.groups.get(i).map(|(t, _)| t.clone()), on: true })
+        }
+    }
 }
 
 /// The kind of a new instance of `v`'s world, as Where's card pill chooses it: a pill whose list has VRChat's kinds,
@@ -770,13 +913,12 @@ fn kind_choice(ui: &mut Ui, state: &mut State, right_center: Pos2, v: &Visit) ->
 /// A row while the history is read.
 fn stand_in_row(ui: &Ui, r: Rect) {
     let p = ui.painter();
-    let t = anim::clock(ui.ctx(), 30.0) as f32;
+    let t = anim::working(ui.ctx()) as f32;
     let shimmer = 0.5 + 0.5 * (t * 2.4).sin();
     p.rect_filled(r, theme::radius(RADIUS + 2.0), theme::white(0.02 + 0.02 * shimmer));
     p.rect_filled(Rect::from_min_size(pos2(r.left() + 8.0, r.center().y - 27.0), vec2(PIC_W, 54.0)), theme::radius(RADIUS), theme::white(0.04));
     p.rect_filled(Rect::from_min_size(pos2(r.left() + PIC_W + 22.0, r.center().y - 14.0), vec2(r.width() * 0.35, 11.0)), theme::radius(5.0), theme::white(0.06));
     p.rect_filled(Rect::from_min_size(pos2(r.left() + PIC_W + 22.0, r.center().y + 6.0), vec2(r.width() * 0.22, 9.0)), theme::radius(4.5), theme::white(0.04));
-    ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
 }
 
 /// A world's picture for this sheet: only one already kept on this computer, never fetched (verify-r21 Major 6: opening

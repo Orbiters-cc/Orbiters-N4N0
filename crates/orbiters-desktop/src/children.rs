@@ -1,0 +1,326 @@
+//! The programs of the app this process starts, and how Quit ends every one of them (batch 1129, stream A: "Quit N4N0 does
+//! not close everything: two processes remain, and stopping one makes the other start it again").
+//!
+//! Every program of the app the service starts goes through [`start`]: the window, the SteamVR overlay, the panels around
+//! VRChat's menus, the capture, call, voice and reconstruction workers, an upload's preparation, the bridge's input guard, a
+//! picture of VRChat's window, the face finder. [`start`] keeps a handle of each. Two things follow:
+//! - once Quit began ([`begin_quit`]) [`start`] starts nothing more: no keeper, sibling, worker's end or timer brings a
+//!   process of ours back while the app goes, whatever it was waiting for when Quit came;
+//! - Quit ends what is still running after its moment to leave ([`end_all`]): by the handle kept at its start, which names
+//!   that very process and no other that may have its number since (never a process found by its name or its number).
+//!
+//! What a program of ours starts in turn (a browser, Unity, VRChat itself) is not ours to end: it is never in this list.
+
+use orbiters_core::locks::*;
+use std::process::{Child, Command};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// Windows' creation flags for a worker program of the app that is a console program (`orbiters-capture`, `-call`, `-voice`,
+/// `-reconstruct`), talking over its piped standard input and output: DETACHED_PROCESS, no console at all. With
+/// CREATE_NO_WINDOW, as before, Windows still gave each a hidden console host (`conhost.exe`), one more process of the app
+/// while it runs: the capture worker's, there from the app's start to its end, was 5 MB of private memory and 12 MB of
+/// working set with the window closed (measured, batch 1129 A). Such a worker starts no program of its own.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const CONSOLE_WORKER: u32 = 0x0000_0008;
+
+/// How a process is tied to the service besides this list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tie {
+    /// In the service's job ([`crate::worker::keep_with_service`]): Windows ends it with the service, even when the service is
+    /// killed or crashes.
+    Job,
+    /// Deliberately outside it: it outlives a crash of the service on purpose and leaves when its standard input closes (the
+    /// capture worker saves the session it records; the input guard lets go of what the bridge held down). Quit still ends
+    /// it once its moment to leave is over.
+    Own,
+}
+
+struct Known {
+    pid: u32,
+    what: &'static str,
+    #[cfg(windows)]
+    handle: std::os::windows::io::OwnedHandle,
+}
+
+#[derive(Default)]
+struct Members {
+    quitting: bool,
+    known: Vec<Known>,
+}
+
+/// A list of programs and its Quit: the app's own ([`start`], [`end_all`]…), or a test's.
+pub struct Family(Mutex<Members>);
+
+static APP: Family = Family::new();
+
+/// Starts `cmd`, a program of the app, as `what` (its role, for the log): refused once Quit began.
+pub fn start(cmd: &mut Command, what: &'static str, tie: Tie) -> std::io::Result<Child> {
+    APP.start(cmd, what, tie)
+}
+
+/// The programs of the app this process started that still run, by their process number and role (the N4N0 page's
+/// footprint names Orbiters' processes by them).
+pub fn running() -> Vec<(u32, &'static str)> {
+    APP.running()
+}
+
+/// From now on nothing of the app is started ([`start`] refuses). Whether it was already so.
+pub fn begin_quit() -> bool {
+    APP.begin_quit()
+}
+
+/// Gives every program of the app still running until `grace` to leave by itself, then ends each that has not, by its own
+/// handle. Returns those it had to end.
+pub fn end_all(grace: Duration) -> Vec<(u32, &'static str)> {
+    APP.end_all(grace)
+}
+
+impl Family {
+    pub const fn new() -> Self {
+        Self(Mutex::new(Members { quitting: false, known: Vec::new() }))
+    }
+
+    pub fn start(&self, cmd: &mut Command, what: &'static str, tie: Tie) -> std::io::Result<Child> {
+        // Held while it starts: Quit either sees this one in the list, or this one sees Quit.
+        let mut family = self.0.locked();
+        if family.quitting {
+            return Err(std::io::Error::other(format!("{what} was not started: the app is quitting"))); // i18n: not shown (a log's line)
+        }
+        family.known.retain(Known::alive);
+        let child = cmd.spawn()?;
+        if tie == Tie::Job {
+            crate::worker::keep_with_service(&child);
+        }
+        match Known::of(&child, what) {
+            Ok(known) => family.known.push(known),
+            // Its job still ends it with the service; an own one leaves when its input closes.
+            Err(e) => log_warn!("{what} (process {}) is not in the app's list: {e}", child.id(), what = what, e = e), // i18n: not shown (a log's line)
+        }
+        Ok(child)
+    }
+
+    pub fn begin_quit(&self) -> bool {
+        std::mem::replace(&mut self.0.locked().quitting, true)
+    }
+
+    /// The programs still running, by their process number and role.
+    pub fn running(&self) -> Vec<(u32, &'static str)> {
+        let mut family = self.0.locked();
+        family.known.retain(Known::alive);
+        family.known.iter().map(|k| (k.pid, k.what)).collect()
+    }
+
+    pub fn end_all(&self, grace: Duration) -> Vec<(u32, &'static str)> {
+        let until = Instant::now() + grace;
+        let mut known = std::mem::take(&mut self.0.locked().known);
+        loop {
+            known.retain(Known::alive);
+            if known.is_empty() || Instant::now() >= until {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let mut ended = Vec::new();
+        for k in &known {
+            match k.end() {
+                Ok(()) => ended.push((k.pid, k.what)),
+                Err(e) => log_warn!("{} (process {}) could not be ended: {e}", k.what, k.pid, e = e), // i18n: not shown (a log's line)
+            }
+        }
+        // What was ended is waited for a moment, so that it is gone when this returns.
+        let until = Instant::now() + Duration::from_secs(2);
+        while known.iter().any(Known::still_there) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        ended
+    }
+}
+
+impl Known {
+    /// Not yet gone, after it was ended.
+    fn still_there(&self) -> bool {
+        #[cfg(unix)]
+        return self.alive() || !self.exited();
+        #[cfg(not(unix))]
+        return self.alive();
+    }
+}
+
+#[cfg(windows)]
+impl Known {
+    fn of(child: &Child, what: &'static str) -> std::io::Result<Self> {
+        use std::os::windows::io::AsHandle;
+        Ok(Self { pid: child.id(), what, handle: child.as_handle().try_clone_to_owned()? })
+    }
+
+    fn alive(&self) -> bool {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::{HANDLE, WAIT_TIMEOUT};
+        use windows::Win32::System::Threading::WaitForSingleObject;
+        // SAFETY: a handle this list owns.
+        unsafe { WaitForSingleObject(HANDLE(self.handle.as_raw_handle()), 0) == WAIT_TIMEOUT }
+    }
+
+    fn end(&self) -> std::io::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::Threading::TerminateProcess;
+        // SAFETY: a handle this list owns, of the very process it started.
+        unsafe { TerminateProcess(HANDLE(self.handle.as_raw_handle()), 1) }.map_err(std::io::Error::other)
+    }
+}
+
+/// A Mac (and Linux): by its number, and only while that number is still a child of this process that has not ended (a
+/// number taken again by another program has another parent).
+#[cfg(unix)]
+impl Known {
+    fn of(child: &Child, what: &'static str) -> std::io::Result<Self> {
+        Ok(Self { pid: child.id(), what })
+    }
+
+    fn ours(&self) -> Option<sysinfo::System> {
+        let mut system = sysinfo::System::new();
+        let pid = sysinfo::Pid::from_u32(self.pid);
+        system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::Some(&[pid]), true, sysinfo::ProcessRefreshKind::nothing());
+        let process = system.process(pid)?;
+        let mine = process.parent() == Some(sysinfo::Pid::from_u32(std::process::id())) && process.status() != sysinfo::ProcessStatus::Zombie;
+        mine.then_some(system)
+    }
+
+    fn alive(&self) -> bool {
+        self.ours().is_some()
+    }
+
+    /// Ended for good: it is a child of this process and has exited (not reaped here, so that its owner's `wait` still has it).
+    /// sysinfo stops listing a killed process before the kernel is done with it; this asks the kernel itself.
+    fn exited(&self) -> bool {
+        // SAFETY: a zeroed siginfo is a valid out-value; WNOWAIT leaves the child to be waited for by its owner.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let said = unsafe { libc::waitid(libc::P_PID, self.pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) };
+        // (not a child any more, or already waited for: nothing of it is left)
+        #[cfg(target_os = "linux")]
+        // SAFETY: filled by the call above when it said something.
+        let pid = unsafe { info.si_pid() };
+        #[cfg(not(target_os = "linux"))]
+        let pid = info.si_pid;
+        said != 0 || pid != 0
+    }
+
+    fn end(&self) -> std::io::Result<()> {
+        let Some(system) = self.ours() else { return Ok(()) };
+        let ended = system.process(sysinfo::Pid::from_u32(self.pid)).is_some_and(|p| p.kill());
+        if ended { Ok(()) } else { Err(std::io::Error::other("the system refused")) } // i18n: not shown (a log's line)
+    }
+}
+
+/// The folder a whole sandboxed service runs in (`--hidden --sandbox <folder>`, and `--show`/`--quit --sandbox <folder>` for
+/// it, set by `harness::prepare`): a test's or a measurement's own app, with its own single instance, beside the person's
+/// (`service::run` says what it leaves out).
+static SANDBOXED: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// [`SANDBOXED`], in a service started so (and in `--show`/`--quit` for it).
+pub fn sandboxed_service() -> Option<&'static std::path::Path> {
+    SANDBOXED.get().map(std::path::PathBuf::as_path)
+}
+
+/// `harness::prepare` names the sandbox of a whole service, once.
+pub fn set_sandboxed_service(root: std::path::PathBuf) -> anyhow::Result<()> {
+    SANDBOXED.set(root).map_err(|_| anyhow::anyhow!("the sandbox was given already")) // i18n: not shown (a developer's command line)
+}
+
+/// Neither VRChat nor SteamVR runs here: what `--idle-service` and a sandboxed service ask before they start.
+pub fn require_idle_host() -> anyhow::Result<()> {
+    #[cfg(windows)]
+    let processes = orbiters_booster::programs::scan().into_iter().map(|p| p.name);
+    #[cfg(target_os = "linux")]
+    let processes = orbiters_core::processes::all().into_iter().map(|p| p.name);
+    // A Mac: every process's name (VRChat under the engine is `VRChat.exe` there too).
+    #[cfg(target_os = "macos")]
+    let processes = {
+        let mut system = sysinfo::System::new();
+        system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing());
+        system.processes().values().map(|p| p.name().to_string_lossy().into_owned()).collect::<Vec<_>>()
+    };
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    let processes = std::iter::empty::<String>();
+    let names = ["vrchat.exe", "vrchat", "vrserver.exe", "vrserver"];
+    anyhow::ensure!(
+        !processes.into_iter().any(|p| names.iter().any(|name| p.eq_ignore_ascii_case(name))),
+        "VRChat or SteamVR runs: not an idle computer" // i18n: not shown (a developer's command line)
+    );
+    Ok(())
+}
+
+/// A development build's test of Quit (quit_tests.rs) makes `role` hang when told to leave: `ORBITERS_TEST_HANG_AT_QUIT`.
+/// A release build never reads it.
+pub fn test_hang(role: &str) -> bool {
+    cfg!(debug_assertions) && std::env::var("ORBITERS_TEST_HANG_AT_QUIT").is_ok_and(|v| v == role)
+}
+
+/// [`test_hang`]: this thread, for good.
+pub fn hang_here() -> ! {
+    loop {
+        std::thread::sleep(Duration::from_secs(3600));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A program that waits a minute and leaves only when ended.
+    fn sleeper() -> Command {
+        #[cfg(windows)]
+        let mut cmd = {
+            use std::os::windows::process::CommandExt;
+            let mut cmd = Command::new("ping");
+            cmd.args(["-n", "60", "127.0.0.1"]).creation_flags(0x0800_0000);
+            cmd
+        };
+        #[cfg(unix)]
+        let mut cmd = {
+            let mut cmd = Command::new("sleep");
+            cmd.arg("60");
+            cmd
+        };
+        cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        cmd
+    }
+
+    /// A program that does not leave by itself is ended by Quit, by its own handle, after its moment (and before it, nothing
+    /// is touched); once Quit began nothing starts any more.
+    #[test]
+    fn quit_ends_what_hangs_and_starts_nothing_after() {
+        let family = Family::new();
+        let mut hung = family.start(&mut sleeper(), "a test's sleeper", Tie::Own).unwrap();
+        let pid = hung.id();
+        assert_eq!(family.running(), vec![(pid, "a test's sleeper")]);
+        assert!(!family.begin_quit());
+        let refused = family.start(&mut sleeper(), "a second one", Tie::Own);
+        assert!(refused.is_err(), "nothing starts once Quit began");
+        let begun = Instant::now();
+        let ended = family.end_all(Duration::from_millis(300));
+        assert!(begun.elapsed() >= Duration::from_millis(300), "its moment to leave was given");
+        assert_eq!(ended, vec![(pid, "a test's sleeper")]);
+        assert!(matches!(hung.try_wait(), Ok(Some(_))), "it is gone when end_all returns");
+        assert!(family.running().is_empty());
+    }
+
+    /// One that leaves by itself within its moment is not ended; one that ended long ago is not touched (its number may be
+    /// another program's by now).
+    #[test]
+    fn what_leaves_by_itself_is_not_ended() {
+        let family = Family::new();
+        #[cfg(windows)]
+        let mut quick = Command::new("cmd");
+        #[cfg(windows)]
+        quick.args(["/C", "exit 0"]);
+        #[cfg(unix)]
+        let mut quick = Command::new("true");
+        let mut child = family.start(&mut quick, "a quick one", Tie::Own).unwrap();
+        child.wait().unwrap();
+        family.begin_quit();
+        assert!(family.end_all(Duration::from_secs(5)).is_empty());
+    }
+}

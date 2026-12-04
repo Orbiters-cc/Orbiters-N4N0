@@ -259,6 +259,8 @@ impl State {
         }
         self.u6.show_packages = name == "projects-u6-packages";
         match name {
+            // The card as a project opens: folded under the cards before it.
+            "projects-u6-folded" => self.selected = shown,
             "projects-u6-gallery" | "projects-u6-jobs" | "projects-u6-damaged" => {
                 self.selected = Some(first.path.clone());
                 if name != "projects-u6-gallery" {
@@ -323,6 +325,10 @@ impl State {
                 self.selected = shown;
                 self.u6.scroll_to = true;
             }
+        }
+        // What the card holds is what these pictures are of: unfolded as a press on its heading leaves it.
+        if self.u6.scroll_to {
+            self.u6.unfolded = self.selected.clone();
         }
     }
 }

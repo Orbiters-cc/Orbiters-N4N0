@@ -20,8 +20,71 @@ use orbiters_ui::{
     viewer::{self, Arrangement, Morph},
     widgets::{self, Button, Chip, Size, Tone, Variant},
 };
-use std::collections::{BTreeSet, HashMap};
+use orbiters_core::visited::Present;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Where a share to one person stands for whoever made it (contracts `Docs/capture-sharing.md`, Delivery).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Standing {
+    /// Still being sent (its upload, or the grant asked for): it does not exist for them yet.
+    Sending,
+    Is(shares::Delivery),
+}
+
+const STAND_SENDING: &str = mark("Sending: {names}. They will see it once it is uploaded.");
+const STAND_SENT: &str = mark("Sent, not delivered yet: {names}");
+const STAND_DELIVERED: &str = mark("Delivered, not opened yet: {names}");
+const STAND_OPENED: &str = mark("Opened: {names}");
+/// Under "Sent", the same for everyone: whether a VRChat account belongs to an Orbiters member is never said.
+const STAND_SENT_HINT: &str = mark("They will see it in Photos & captures once their VRChat account is linked to their Orbiters account.");
+
+fn standing_text(standing: Standing) -> Option<&'static str> {
+    Some(match standing {
+        Standing::Sending => STAND_SENDING,
+        Standing::Is(shares::Delivery::Sent) => STAND_SENT,
+        Standing::Is(shares::Delivery::Delivered) => STAND_DELIVERED,
+        Standing::Is(shares::Delivery::Seen) => STAND_OPENED,
+        // An Orbiters from before says nothing of it: nothing is made up.
+        Standing::Is(shares::Delivery::Unknown) => return None,
+    })
+}
+
+/// One person's line (their chip's hover text); "Sent" with its hint.
+fn standing_line(standing: Standing, name: &str) -> Option<String> {
+    let line = standing_text(standing).map(|t| orbiters_i18n::fill(tr(t), &[("names", &name)]))?;
+    Some(match standing {
+        Standing::Is(shares::Delivery::Sent) => format!("{line}. {}", tr(STAND_SENT_HINT)),
+        _ => line,
+    })
+}
+
+/// The lines under the chips: one per standing, in the order a share goes, naming who stands there. Names are other
+/// people's words: only shown.
+fn standing_lines(shown: &[(Standing, &str)]) -> Vec<(Standing, String)> {
+    let order = [
+        Standing::Sending,
+        Standing::Is(shares::Delivery::Sent),
+        Standing::Is(shares::Delivery::Delivered),
+        Standing::Is(shares::Delivery::Seen),
+    ];
+    order
+        .into_iter()
+        .filter_map(|standing| {
+            let names: Vec<&str> = shown.iter().filter(|(s, _)| *s == standing).map(|(_, n)| *n).collect();
+            let text = standing_text(standing)?;
+            (!names.is_empty()).then(|| (standing, orbiters_i18n::fill(tr(text), &[("names", &names.join(", "))])))
+        })
+        .collect()
+}
+
+fn standing_color(standing: Standing) -> Color32 {
+    match standing {
+        Standing::Sending | Standing::Is(shares::Delivery::Sent) | Standing::Is(shares::Delivery::Unknown) => theme::fg_4(),
+        Standing::Is(shares::Delivery::Delivered) => theme::OK,
+        Standing::Is(shares::Delivery::Seen) => theme::OK,
+    }
+}
 
 /// Use the shared press activation, with the keyboard's and the accessibility tools' clicks, never a held key's repeats
 /// (what this window presses makes public, shares and unshares).
@@ -34,6 +97,8 @@ static OPENED: AtomicU64 = AtomicU64::new(0);
 
 /// Friends the picker shows at once; the search finds the others.
 const FRIEND_ROWS: usize = 3;
+/// Rows of each group when those who were there come first: theirs, then the other friends'.
+const GROUP_ROWS: usize = 2;
 /// Space around the window inside the page.
 const GUTTER: f32 = 24.0;
 const PAD: f32 = 24.0;
@@ -63,6 +128,11 @@ pub struct Dialog {
     friends_requested: bool,
     friends_list: Vec<Friend>,
     friends_error: Option<String>,
+    /// Who was in the instance when it was taken ([`orbiters_core::visited::who_was_there`]), read once per item (its
+    /// key): their friends come first in Share to … .
+    there: Job<(String, Vec<Present>)>,
+    there_for: Option<String>,
+    there_list: Vec<Present>,
     query: String,
     selected: BTreeSet<String>,
     message: String,
@@ -135,6 +205,10 @@ pub struct Dialog {
     pub drag_out: bool,
     /// The picture's press became a drag out this frame: the page hands its file to Windows.
     pub dragged: bool,
+    /// Where the picture's response was last drawn (its id and rect), for a staged menu (screenshots).
+    picture_at: Option<(Id, Rect)>,
+    /// Copy was pressed this frame (its button over the picture, its picture's menu): the page puts it on the clipboard.
+    pub copy_asked: bool,
     /// The page carries the picture out of the window: drawn lifted until the drop.
     pub lifted: bool,
     drag: super::gallery_select::WindowDrag,
@@ -163,6 +237,9 @@ impl Dialog {
             friends_requested: false,
             friends_list: Vec::new(),
             friends_error: None,
+            there: Job::default(),
+            there_for: None,
+            there_list: Vec::new(),
             query: String::new(),
             selected: BTreeSet::new(),
             message: String::new(),
@@ -208,6 +285,8 @@ impl Dialog {
             layers: Default::default(),
             drag_out: false,
             dragged: false,
+            picture_at: None,
+            copy_asked: false,
             lifted: false,
             drag: Default::default(),
         }
@@ -299,13 +378,13 @@ impl Dialog {
 
     /// Edit: a 3D capture's 3D view directly in Edit in 3D; for a picture the photo editor on a copy of it (a multi-layer
     /// picture with a stack of effects for each of its layers, whichever layer the window shows).
-    pub fn edit(&mut self, ctx: &egui::Context) {
+    pub fn edit(&mut self, ctx: &egui::Context, development: bool) {
         if matches!(self.entry.local, Some(controller::Local::Session(_))) {
             self.edit_3d = true;
             return;
         }
         let entry = self.layers.layered(&self.entry);
-        if let Some(source) = super::editor::source_of(entry) {
+        if let Some(source) = super::editor::source_of(entry, development) {
             self.editor = Some(super::editor::Editor::open(ctx, source, entry.world_name.clone()));
         }
     }
@@ -339,6 +418,13 @@ impl Dialog {
                 self.selected.clear();
                 self.message.clear();
                 self.query = "neonix".into();
+            }
+            // Two of them were there when it was taken: one known by id, one by the name the picture gave.
+            if state == "friends-there" {
+                self.selected.clear();
+                self.message.clear();
+                self.there_for = Some(self.entry.key.clone());
+                self.there_list = vec![Present { id: Some("usr_3".into()), name: "Sora".into() }, Present { id: None, name: "Juniper".into() }];
             }
             if state == "friends-error" {
                 self.friends_list.clear();
@@ -613,6 +699,26 @@ impl Dialog {
                 Err(e) => self.friends_error = Some(e),
             }
         }
+        // Who was there when it was taken (a look at its picture and at VRChat's log of that moment, on a worker), for the
+        // chooser's first chips: once per item the member shares.
+        if !self.fixture_active && self.entry.mine() && (self.picker || shareable) && self.there_for.as_deref() != Some(self.entry.key.as_str()) {
+            self.there_for = Some(self.entry.key.clone());
+            self.there_list.clear();
+            let picture = match &self.entry.local {
+                Some(controller::Local::Picture(p)) => Some(p.clone()),
+                _ => None,
+            };
+            let (key, world, instance, taken) = (self.entry.key.clone(), self.entry.world_id.clone(), self.entry.instance.clone(), self.entry.taken);
+            self.there = Job::spawn(&ctx, move || {
+                let there = orbiters_core::visited::who_was_there(picture.as_deref(), &world, instance.as_deref(), taken, vrchat_logs().as_deref());
+                (key, there)
+            });
+        }
+        if let Some((key, there)) = self.there.take() {
+            if key == self.entry.key {
+                self.there_list = there;
+            }
+        }
         self.backend = Some(cx.ctl.clone());
         if let Some(request) = self.pending.take() {
             cx.ctl.capture_share(request);
@@ -721,7 +827,7 @@ impl Dialog {
                 if let Some(entry) = self.rollback.take() {
                     self.entry = entry;
                 }
-                let from = self.entry.remote.as_ref().and_then(|i| i.from.as_ref()).map(|p| p.name.clone());
+                let from = self.entry.remote.as_ref().and_then(|i| i.from.as_ref()).map(|p| p.name.clone()).filter(|n| !n.trim().is_empty());
                 self.notice = Some(match from {
                     Some(from) => tr!("Request sent: {from} decides", from = from),
                     None => tr("Request sent: the person who shared it decides").to_string(),
@@ -912,6 +1018,15 @@ impl Dialog {
             self.layers.paint(&np, at, radii, k, &mut self.pictures, &self.entry);
             let cursor = if self.lifted || pic_resp.dragged() && self.drag_out { egui::CursorIcon::Grabbing } else { egui::CursorIcon::ZoomIn };
             let pic_resp = pic_resp.on_hover_cursor(cursor);
+            self.picture_at = Some((pic_resp.id, picture));
+            // Its menu (a right press on the picture), where its page hands pictures out: Copy, and its folder.
+            if self.drag_out && !closing {
+                if let Some((a, ..)) = orbiters_ui::popup::context_menu(ui, &pic_resp, "capture-window-menu", || self.picture_menu(), |(_, label, glyph)| {
+                    orbiters_ui::popup::Item::new(label).icon(glyph)
+                }) {
+                    act = Some(a);
+                }
+            }
             let shown_whole = if self.drag_out { pic_resp.clicked() } else { pressed(pic_resp) };
             if self.entry.is_picture() && shown_whole {
                 toggle_full = true;
@@ -1017,7 +1132,7 @@ impl Dialog {
             let can = cx.gpu.is_some();
             return self.entry.ready.then(|| b.enabled(can).hint(if can { tr("Edit in 3D: this capture's 3D view with the photo editor's layers") } else { tr("Edit in 3D takes a graphics card this window does not have") }));
         }
-        super::editor::source_of(self.layers.layered(&self.entry)).is_some().then_some(b.hint(tr("Edits a copy in the photo editor: this picture stays as it is")))
+        super::editor::can_edit(self.layers.layered(&self.entry), cx.snap.settings.development).then_some(b.hint(tr("Edits a copy in the photo editor: this picture stays as it is")))
     }
 
     /// Over the picture: what it is (top left), its 3D view or folder (bottom right), a share's or a reconstruction's
@@ -1057,13 +1172,10 @@ impl Dialog {
             if sent.is_some() {
                 bp.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * shown, 3.0)), theme::radius(1.5), theme::alpha(tone, running));
             } else {
-                let k = ((anim::time(ui.ctx()) * 0.8) % 1.0) as f32;
+                let k = ((anim::working(ui.ctx()) * 0.8) % 1.0) as f32;
                 let w = bar.width() * 0.35;
                 let x = bar.left() - w + k * (bar.width() + w);
                 bp.rect_filled(Rect::from_min_size(pos2(x, bar.top()), vec2(w, 3.0)), theme::radius(1.5), theme::alpha(theme::accent(), running));
-            }
-            if anim::is_live(ui.ctx()) {
-                ui.ctx().request_repaint();
             }
         }
 
@@ -1113,6 +1225,15 @@ impl Dialog {
             }
             right = r.left() - 8.0;
         }
+        // Copy, beside its folder, where its page hands pictures out: the picture itself and its file.
+        if self.drag_out {
+            let r = Rect::from_min_size(pos2(right - 32.0, bottom - 32.0), vec2(32.0, 32.0));
+            let resp = widgets::IconButton::new(icons::COPY, self.copy_label()).size(32.0, 15.0).backdrop(theme::black(0.5)).show_at(ui, r);
+            if pressed(resp) {
+                *act = Some(Act::Copy);
+            }
+            right = r.left() - 8.0;
+        }
         // Beside what shows its 3D view, what makes it again: while it has one, and while a run goes on (a capture without
         // one has Reconstruct to share among its actions).
         if let Some(o) = offer.filter(|o| self.entry.ready || matches!(o, Offer::Running { .. } | Offer::Paused { .. } | Offer::Waiting { .. })) {
@@ -1140,6 +1261,37 @@ impl Dialog {
             if pressed(resp) {
                 *act = Some(Act::Full);
             }
+        }
+    }
+
+    /// Screenshots: the picture's menu open, as a right press at its middle opens it (`popup::context_menu`'s point and
+    /// open flag).
+    pub fn stage_picture_menu(&self, ctx: &egui::Context) {
+        if let Some((id, rect)) = self.picture_at {
+            let menu = id.with(("context-menu", "capture-window-menu"));
+            ctx.data_mut(|d| {
+                d.insert_temp(menu.with("at"), rect.center());
+                d.insert_temp(menu.with("popup-open"), true);
+            });
+        }
+    }
+
+    /// The rows of the picture's menu: what each does, says, its glyph.
+    fn picture_menu(&self) -> Vec<(Act, String, &'static str)> {
+        let mut rows = vec![(Act::Copy, tr(self.copy_label()).to_string(), icons::COPY)];
+        if let Some(local) = &self.entry.local {
+            let label = if matches!(local, controller::Local::Picture(_)) { tr("Show in its folder") } else { tr("Open its folder") };
+            rows.push((Act::Folder, label.to_string(), icons::FOLDER_OPEN));
+        }
+        rows
+    }
+
+    /// What Copy says: a picture is copied itself, a 3D capture as its picture.
+    fn copy_label(&self) -> &'static str {
+        if self.entry.is_picture() {
+            mark("Copy")
+        } else {
+            mark("Copy its picture")
         }
     }
 
@@ -1339,7 +1491,7 @@ impl Dialog {
                 },
                 Some(Action::Unshare(_)) => tr("Updating who sees it…").to_string(),
                 Some(Action::Share(_)) if !mine => match item.as_ref().and_then(|i| i.from.as_ref()) {
-                    Some(from) => tr!("Asking {name}…", name = from.name),
+                    Some(from) => tr!("Asking {name}…", name = from.shown_name()),
                     None => tr("Asking them…").to_string(),
                 },
                 Some(Action::Share(s)) => match self.stage {
@@ -1450,8 +1602,8 @@ impl Dialog {
                     let tex = from.avatar_url.as_ref().filter(|_| !self.fixture_active).and_then(|url| {
                         self.pictures.get(ui.ctx(), &crate::worlds::Picture::Remote { world_id: format!("person-{}", from.id), url: url.clone(), large: false })
                     });
-                    widgets::avatar(&p, ar, tex.as_ref(), &from.name);
-                    let t = Txt::new(tr!("from {name}", name = from.name), 12.5).weight(weight::MEDIUM).color(theme::fg_2());
+                    widgets::avatar(&p, ar, tex.as_ref(), from.shown_name());
+                    let t = Txt::new(tr!("from {name}", name = from.shown_name()), 12.5).weight(weight::MEDIUM).color(theme::fg_2());
                     widgets::text_truncated(&p, pos2(ar.right() + 6.0, at.y), Align2::LEFT_CENTER, &t, (at.x + max_w - ar.right() - 6.0).max(10.0));
                     return;
                 }
@@ -1511,6 +1663,8 @@ impl Dialog {
             chips.push((C::Grant(id.clone()), Chip::new(name).person(tex.as_ref()).removable(!on_way).enabled(!busy).id_salt(("grant", id))));
             coming.push(on_way);
         }
+        // Where each share stands, said on its chip and in the lines under them.
+        let standing: Vec<Standing> = item.grants.iter().map(|g| if self.on_its_way.contains(&g.vrchat_user_id) { Standing::Sending } else { Standing::Is(g.delivery()) }).collect();
         let all = Button::new(tr("Unshare everything")).icon(icons::EYE_SLASH).variant(Variant::Danger).size(Size::Sm).enabled(!busy).id_salt("unshare-all");
         const SPIN: f32 = 22.0;
         let mut widths: Vec<f32> = chips.iter().zip(&coming).map(|((_, c), on_way)| c.width(ui) + if *on_way { SPIN } else { 0.0 }).collect();
@@ -1528,6 +1682,13 @@ impl Dialog {
                 feedback::spinner(ui.painter(), pos2(r.right() + SPIN * 0.5 + 2.0, r.center().y), 5.5, 1.8, theme::accent());
             }
             let resp = chip.show_at(ui, r);
+            if let C::Grant(id) = &what {
+                if let Some(i) = item.grants.iter().position(|g| &g.vrchat_user_id == id) {
+                    if let Some(line) = standing_line(standing[i], &names[i].1) {
+                        resp.response.clone().on_hover_text(line);
+                    }
+                }
+            }
             if resp.removed {
                 *act = Some(match what {
                     C::Public => Act::Unshare(Unshare { public: true, ..Default::default() }),
@@ -1540,6 +1701,26 @@ impl Dialog {
             let r = Rect::from_min_size(area.min + at[n], vec2(widths[n].min(w), widgets::CHIP_H));
             if pressed(all.show_at(ui, r)) {
                 *act = Some(Act::Unshare(Unshare { all: true, ..Default::default() }));
+            }
+        }
+        let shown: Vec<(Standing, &str)> = standing.iter().zip(&names).map(|(s, (_, name))| (*s, name.as_str())).collect();
+        for (standing, line) in standing_lines(&shown) {
+            ui.add_space(8.0);
+            let galley = ui.painter().layout_job(Txt::new(&line, 12.0).color(theme::fg_3()).line_height(17.0).job(w - 16.0));
+            let (r, _) = ui.allocate_exact_size(vec2(w, galley.size().y), Sense::hover());
+            // Delivered is a ring of the green that Opened fills.
+            let dot = pos2(r.left() + 3.5, r.top() + 8.5);
+            if standing == Standing::Is(shares::Delivery::Delivered) {
+                ui.painter().circle_stroke(dot, 3.0, egui::Stroke::new(1.4, standing_color(standing)));
+            } else {
+                ui.painter().circle_filled(dot, 3.5, standing_color(standing));
+            }
+            ui.painter().galley(pos2(r.left() + 16.0, r.top()), galley, theme::fg_3());
+            if standing == Standing::Is(shares::Delivery::Sent) {
+                ui.add_space(2.0);
+                let hint = ui.painter().layout_job(Txt::new(tr(STAND_SENT_HINT), 11.5).color(theme::fg_4()).line_height(16.0).job(w - 16.0));
+                let (h, _) = ui.allocate_exact_size(vec2(w, hint.size().y), Sense::hover());
+                ui.painter().galley(pos2(h.left() + 16.0, h.top()), hint, theme::fg_4());
             }
         }
     }
@@ -1590,10 +1771,9 @@ impl Dialog {
 
     /// Friends to share with (or to ask the sharer for): search, chips that toggle, a message, then send.
     fn picker_panel(&mut self, ui: &mut Ui, cx: &Cx, busy: bool, act: &mut Option<Act>) {
-        let ctx = ui.ctx().clone();
         let w = ui.available_width();
         let mine = self.entry.mine();
-        let from = self.entry.remote.as_ref().and_then(|i| i.from.as_ref()).map(|p| p.name.clone());
+        let from = self.entry.remote.as_ref().and_then(|i| i.from.as_ref()).map(|p| p.name.clone()).filter(|n| !n.trim().is_empty());
         let (title, sub) = match (mine, from) {
             (true, _) => (tr("Share with friends").to_string(), tr("They find it in Photos & captures, under Shared with me.").to_string()),
             (false, Some(from)) => (tr!("Ask {from} to share it", from = from), tr!("{from} decides who else may see it.", from = from)),
@@ -1646,30 +1826,21 @@ impl Dialog {
             paragraph(ui, text, 12.5, theme::fg_3(), w);
         } else {
             let matches = found_friends(&self.friends_list, &q);
-            let pictures: Vec<Option<egui::TextureHandle>> = matches
-                .iter()
-                .map(|f| f.image.as_ref().and_then(|url| self.pictures.get(&ctx, &crate::worlds::Picture::Profile { scope: scope.clone(), url: url.clone(), user: None })))
-                .collect();
-            let chips: Vec<Chip> = matches
-                .iter()
-                .zip(&pictures)
-                .map(|(f, tex)| {
-                    let chosen = self.selected.contains(&f.id);
-                    Chip::new(&f.name).person(tex.as_ref()).selected(chosen).enabled(!busy && (chosen || self.selected.len() < 50)).id_salt(("friend", &f.id))
-                })
-                .collect();
-            let widths: Vec<f32> = chips.iter().map(|c| c.width(ui)).collect();
-            let (at, _) = widgets::flow(&widths, w, widgets::CHIP_H, 8.0);
-            let limit = (FRIEND_ROWS as f32 - 1.0) * (widgets::CHIP_H + 8.0);
-            let shown = at.iter().take_while(|o| o.y <= limit + 0.5).count();
-            let h = if shown == 0 { 0.0 } else { at[shown - 1].y + widgets::CHIP_H };
-            let (area, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+            // With nothing typed, the friends who were there when it was taken come first, under their label; then the
+            // others, as before.
+            let there = if self.query.trim().is_empty() { were_there(&matches, &self.there_list) } else { HashSet::new() };
+            let (first, rest): (Vec<Friend>, Vec<Friend>) = matches.iter().cloned().partition(|f| there.contains(&f.id));
             let mut toggled = None;
-            for (n, chip) in chips.into_iter().enumerate().take(shown) {
-                if chip.show_at(ui, Rect::from_min_size(area.min + at[n], vec2(widths[n].min(w), widgets::CHIP_H))).pressed {
-                    toggled = Some(matches[n].id.clone());
+            let mut shown = 0;
+            if !first.is_empty() {
+                caption(ui, tr("Were there with you"), w);
+                shown += self.friend_chips(ui, &scope, &first, GROUP_ROWS, busy, &mut toggled);
+                if !rest.is_empty() {
+                    ui.add_space(12.0);
+                    caption(ui, tr("Other friends"), w);
                 }
             }
+            shown += self.friend_chips(ui, &scope, &rest, if first.is_empty() { FRIEND_ROWS } else { GROUP_ROWS }, busy, &mut toggled);
             if let Some(id) = toggled {
                 if !self.selected.remove(&id) {
                     self.selected.insert(id);
@@ -1731,6 +1902,36 @@ impl Dialog {
         if pressed(cancel.show_at(ui, Rect::from_min_size(pos2(r.right() - sw - 8.0 - cw, r.top()), vec2(cw, 32.0)))) {
             *act = Some(Act::CancelPicker);
         }
+    }
+
+    /// `friends` as chips that toggle, in at most `rows` rows: how many were shown; the one pressed goes into `toggled`.
+    fn friend_chips(&mut self, ui: &mut Ui, scope: &crate::controller::vrchat_data::Scope, friends: &[Friend], rows: usize, busy: bool, toggled: &mut Option<String>) -> usize {
+        let ctx = ui.ctx().clone();
+        let w = ui.available_width();
+        let pictures: Vec<Option<egui::TextureHandle>> = friends
+            .iter()
+            .map(|f| f.image.as_ref().and_then(|url| self.pictures.get(&ctx, &crate::worlds::Picture::Profile { scope: scope.clone(), url: url.clone(), user: None })))
+            .collect();
+        let chips: Vec<Chip> = friends
+            .iter()
+            .zip(&pictures)
+            .map(|(f, tex)| {
+                let chosen = self.selected.contains(&f.id);
+                Chip::new(&f.name).person(tex.as_ref()).selected(chosen).enabled(!busy && (chosen || self.selected.len() < 50)).id_salt(("friend", &f.id))
+            })
+            .collect();
+        let widths: Vec<f32> = chips.iter().map(|c| c.width(ui)).collect();
+        let (at, _) = widgets::flow(&widths, w, widgets::CHIP_H, 8.0);
+        let limit = (rows as f32 - 1.0) * (widgets::CHIP_H + 8.0);
+        let shown = at.iter().take_while(|o| o.y <= limit + 0.5).count();
+        let h = if shown == 0 { 0.0 } else { at[shown - 1].y + widgets::CHIP_H };
+        let (area, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+        for (n, chip) in chips.into_iter().enumerate().take(shown) {
+            if chip.show_at(ui, Rect::from_min_size(area.min + at[n], vec2(widths[n].min(w), widgets::CHIP_H))).pressed {
+                *toggled = Some(friends[n].id.clone());
+            }
+        }
+        shown
     }
 
     /// Copy public link: what it says now (copied for a moment, making it public, or the offer) at one width for all three,
@@ -1829,7 +2030,8 @@ impl Dialog {
                 }
             }
             Act::Full => self.full = !self.full,
-            Act::Edit => self.edit(ctx),
+            Act::Copy => self.copy_asked = true,
+            Act::Edit => self.edit(ctx, cx.snap.settings.development),
             Act::Export => {
                 if let Some(controller::Local::Session(dir)) = &self.entry.local {
                     self.export = Some(super::splat_export::Export::open(ctx, dir, &self.entry.world_name, self.export_button));
@@ -1917,6 +2119,7 @@ enum Act {
     StopReconstruct,
     Unqueue,
     Folder,
+    Copy,
     Full,
     Unshare(Unshare),
     Send,
@@ -2003,6 +2206,36 @@ fn megabytes(bytes: u64) -> String {
 /// best matches first, all of them when nothing is typed.
 fn found_friends(friends: &[Friend], q: &orbiters_core::search::Query) -> Vec<Friend> {
     orbiters_core::search::filter_ranked(q, friends.iter(), |f| vec![f.name.as_str()]).into_iter().cloned().collect()
+}
+
+/// The friends among `friends` who were there (`present`): by VRChat user id, and by display name (whatever its case)
+/// where only a name was recorded.
+fn were_there(friends: &[Friend], present: &[Present]) -> HashSet<String> {
+    let ids: HashSet<&str> = present.iter().filter_map(|p| p.id.as_deref()).collect();
+    let names: HashSet<String> = present.iter().filter(|p| p.id.is_none()).map(|p| p.name.trim().to_lowercase()).collect();
+    friends.iter().filter(|f| ids.contains(f.id.as_str()) || names.contains(&f.name.trim().to_lowercase())).map(|f| f.id.clone()).collect()
+}
+
+/// VRChat's log folder, where who was there at a picture's moment is read; tests read none (never the person's own).
+fn vrchat_logs() -> Option<std::path::PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    // A Mac: the log of the VRChat the engine runs, in its own Wine prefix (read only, as the game's own captures are), unless a
+    // harness gave this run folders of its own.
+    #[cfg(target_os = "macos")]
+    if orbiters_core::paths::others_folders_in_roots().is_none() {
+        use orbiters_core::obelisk;
+        return Some(obelisk::vrchat_log_dir(&obelisk::library(&obelisk::home()))).filter(|p| p.is_dir());
+    }
+    orbiters_core::paths::vrchat_log_dir()
+}
+
+/// A small label in capitals over a group of chips.
+fn caption(ui: &mut Ui, text: &str, w: f32) {
+    let (r, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
+    widgets::text(ui.painter(), r.left_center(), Align2::LEFT_CENTER, &Txt::caps(text));
+    ui.add_space(4.0);
 }
 
 /// Who a share goes to, as the start of what is said while it goes: "Sharing with Alex", "Sharing publicly and with 3 friends".
@@ -2117,6 +2350,42 @@ pub fn morph(ui: &mut Ui, id: Id, right: egui::Pos2, expanded_width: f32, enable
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Batch 1129 H: the sender sees where each share stands, grouped and in the order a share goes; a server that says
+    /// nothing gets no line, and one person's hover says only them.
+    #[test]
+    fn where_each_share_stands_is_said_to_its_sender() {
+        use shares::Delivery::*;
+        let shown = [
+            (Standing::Is(Seen), "Robin"),
+            (Standing::Is(Sent), "Sam"),
+            (Standing::Is(Delivered), "Kim"),
+            (Standing::Is(Sent), "Lee"),
+            (Standing::Sending, "Ash"),
+            (Standing::Is(Unknown), "Old"),
+        ];
+        let lines: Vec<String> = standing_lines(&shown).into_iter().map(|(_, l)| l).collect();
+        assert_eq!(
+            lines,
+            ["Sending: Ash. They will see it once it is uploaded.", "Sent, not delivered yet: Sam, Lee", "Delivered, not opened yet: Kim", "Opened: Robin"]
+        );
+        // Verification of round 1, B: nothing says whether a VRChat account belongs to an Orbiters member; "Sent" carries
+        // the same hint for everyone.
+        assert_eq!(
+            standing_line(Standing::Is(Sent), "Robin").as_deref(),
+            Some("Sent, not delivered yet: Robin. They will see it in Photos & captures once their VRChat account is linked to their Orbiters account.")
+        );
+        assert_eq!(standing_line(Standing::Is(Unknown), "Robin"), None);
+        for language in orbiters_i18n::Language::TRANSLATED {
+            orbiters_i18n::in_language(language, || {
+                for s in [Standing::Sending, Standing::Is(Sent), Standing::Is(Delivered), Standing::Is(Seen)] {
+                    let line = standing_line(s, "Robin").unwrap();
+                    assert!(line.contains("Robin") && line != standing_text(s).unwrap().replace("{names}", "Robin"), "{language:?}: {line}");
+                }
+                assert_ne!(tr(STAND_SENT_HINT), STAND_SENT_HINT, "{language:?}");
+            });
+        }
+    }
 
     /// Verifier (night3, point 4): Escape on a session's open Share chooser folds it and is taken, so the world's page
     /// under it, which asks after it on the same frame, does not close too.
@@ -2464,6 +2733,51 @@ mod tests {
         h.settle();
         assert!(h.control("Update the shared capture").is_some_and(|(_, on)| on));
         assert!(h.control("Share to …").is_some(), "its other actions stay");
+    }
+
+    /// Batch 1129 G1: in Share to …, the friends who were there when the picture was taken come first, under "Were there
+    /// with you" (matched by id, and by name where the picture gave a name alone), then the other friends; with something
+    /// typed, the search's order as before. Who was there is read by the window's own worker from the picture (VRCX's list
+    /// in it here; tests read no VRChat log).
+    #[test]
+    fn share_to_puts_the_friends_who_were_there_first() {
+        let dir = std::env::temp_dir().join(format!("orbiters-share-there-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let picture = dir.join("VRChat_2026-11-29_04-46-00.000_1920x1080.png");
+        let players = r#"{"application":"VRCX","players":[{"id":"usr_00000000-0000-4000-8000-000000000003","displayName":"Sora"},{"displayName":"juniper"}]}"#;
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        for (kind, data) in [(&b"IHDR"[..], [1920u32.to_be_bytes(), 1080u32.to_be_bytes()].concat()), (&b"iTXt"[..], [&b"Description"[..], &[0u8; 5][..], players.as_bytes()].concat()), (&b"IEND"[..], vec![])] {
+            png.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            png.extend_from_slice(kind);
+            png.extend_from_slice(&data);
+            png.extend_from_slice(&[0; 4]);
+        }
+        std::fs::write(&picture, png).unwrap();
+        let mut entry = crate::controller::shares::remote_entry(Item { kind: shares::Kind::Picture, id: 9, mine: true, can_share: true, ..Default::default() });
+        entry.key = picture.to_string_lossy().into_owned();
+        entry.remote = None;
+        entry.local = Some(controller::Local::Picture(picture.clone()));
+        entry.world_id = "wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b".into();
+        let mut h = Harness::new(entry);
+        let friend = |i: usize, n: &str| Friend { id: format!("usr_00000000-0000-4000-8000-00000000000{i}"), name: n.into(), image: None };
+        h.dialog.friends_list = vec![friend(0, "Alex"), friend(1, "Mika"), friend(2, "Robin"), friend(3, "Sora"), friend(4, "Juniper"), friend(5, "Taylor")];
+        h.dialog.picker = true;
+        h.until("who was there", |h| h.dialog.there_list.len() == 2);
+        h.settle();
+        let at = |h: &Harness, name: &str| h.control(name).unwrap_or_else(|| panic!("{name}'s chip")).0;
+        let (sora, juniper, alex, taylor) = (at(&h, "Sora"), at(&h, "Juniper"), at(&h, "Alex"), at(&h, "Taylor"));
+        assert!(sora.top() < alex.top() && juniper.top() < alex.top(), "those who were there first: {sora:?} {juniper:?} / {alex:?}");
+        assert!((sora.top() - juniper.top()).abs() < 1.0 && sora.left() < juniper.left(), "in the list's order");
+        assert!((alex.top() - taylor.top()).abs() < 1.0, "the others after them, as before");
+        h.shoot("share-to-were-there");
+
+        // Typed: the search's order, nobody set apart.
+        h.dialog.query = "a".into();
+        h.settle();
+        let (alex, taylor) = (at(&h, "Alex"), at(&h, "Taylor"));
+        assert!((alex.top() - taylor.top()).abs() < 1.0 && alex.left() < taylor.left());
+        assert!(h.control("Sora").is_none_or(|(r, _)| r.left() > alex.left()), "Sora is not set first while searching");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Enzo typed "neonix" and his friend, whose VRChat name is written in full-width letters, was not found

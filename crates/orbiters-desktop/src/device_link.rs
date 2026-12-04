@@ -1,0 +1,537 @@
+//! The direct link between the member's own devices (`orbiters-link`, its `LINK.md`), run by the account's devices actor
+//! (`controller/devices.rs`, protocol v2) behind `experimental.device_link` (off, not in Settings).
+//!
+//! It runs only while this device is a member of its account's verified device log, and with that account's device key as
+//! its identity: the actor's end (another account, another environment, signed out, removed) ends it, and a new key (Start
+//! again) starts another. Who it admits is the roster of this device's verified log and nothing else; a roster change
+//! reaches it at the actor's next turn (a removed device loses every connection). Its addresses travel as the account's
+//! encrypted `link` items (`orbiters_sync::link`), and a device that can only call out is asked to call back through a
+//! `dial` item addressed to it.
+
+use crate::device_link_view::LinkLine;
+use orbiters_core::locks::*;
+use orbiters_link::{Background, Bind, BlobSource, Config, Handlers, Inbound, LinkStatus, NetworkCost, PeerPath, Peers, RelayPolicy, Signalling};
+use orbiters_sync::engine::Engine;
+use orbiters_sync::DeviceId;
+use serde_json::json;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::time::{Duration, Instant};
+
+/// How long the pictures may be served after the last time the actor verified the member's devices (it does every minute,
+/// longer after failures, at most every five): past it, nothing is served until it verifies again.
+pub const SERVE_GRACE: Duration = Duration::from_secs(360);
+
+/// A request to call back lives this long in the mailbox (and is acted on only while this fresh).
+const DIAL_TTL_MS: u64 = 10 * 60 * 1000;
+/// A device that could not be reached is tried again at most this often (besides every change of the roster or addresses).
+const REACH_AGAIN: Duration = Duration::from_secs(300);
+
+/// What the link asks of the actor (which alone owns the engine).
+pub enum ToActor {
+    /// Publish this device's addressing info (the item `link` about itself).
+    Publish(Vec<u8>),
+    /// Ask that device (which can only call out) to dial this one on this protocol.
+    AskDial([u8; 32], u8),
+    /// The link's status changed: the view only.
+    Show,
+    /// Publish this device's picture index pointer (stream P): two numbers, the item `pictures` about itself.
+    PicturesPointer(orbiters_pictures::Pointer),
+}
+
+pub type Wake = Arc<dyn Fn(ToActor) + Send + Sync>;
+
+fn link_id(d: &DeviceId) -> Option<orbiters_link::DeviceId> {
+    orbiters_link::DeviceId::from_bytes(d.as_bytes()).ok()
+}
+
+/// The roster of the verified log, as the actor last saw it (minus this device), and the LAN key of the current epoch.
+struct Roster {
+    ids: RwLock<Vec<orbiters_link::DeviceId>>,
+    lan_key: RwLock<Option<[u8; 32]>>,
+}
+
+impl Peers for Roster {
+    fn approved(&self) -> Vec<orbiters_link::DeviceId> {
+        self.ids.read_locked().clone()
+    }
+
+    fn lan_key(&self) -> Option<[u8; 32]> {
+        *self.lan_key.read_locked()
+    }
+}
+
+/// The account's mailbox, through the actor: what it last read, and messages to it.
+struct Mailbox {
+    wake: Wake,
+    records: Arc<Mutex<Vec<(orbiters_link::DeviceId, Vec<u8>, u64)>>>,
+}
+
+impl Signalling for Mailbox {
+    fn publish(&self, payload: &[u8]) -> Result<(), String> {
+        (self.wake)(ToActor::Publish(payload.to_vec()));
+        Ok(())
+    }
+
+    fn read_all(&self) -> Result<Vec<(orbiters_link::DeviceId, Vec<u8>, u64)>, String> {
+        Ok(self.records.locked().clone())
+    }
+
+    fn ask_to_dial(&self, to: orbiters_link::DeviceId, alpn: &'static [u8]) -> Result<(), String> {
+        (self.wake)(ToActor::AskDial(*to.as_bytes(), orbiters_link::wire::alpn_code(alpn)));
+        Ok(())
+    }
+}
+
+/// The files this device serves, by hash: the picture index's (stream P, `pictures`), and one a test sets.
+#[derive(Default)]
+pub struct Served(RwLock<Option<Arc<dyn BlobSource>>>, orbiters_pictures::holder::Slot);
+
+impl BlobSource for Served {
+    fn path_of(&self, hash: &[u8; 32]) -> Option<std::path::PathBuf> {
+        let set = self.0.read_locked().clone();
+        set.and_then(|s| s.path_of(hash)).or_else(|| self.1.path_of(hash))
+    }
+
+    fn still(&self, hash: &[u8; 32]) -> bool {
+        self.0.read_locked().is_some() || self.1.still(hash)
+    }
+}
+
+/// The link of one account's actor.
+pub struct AccountLink {
+    /// Held here alone: other threads (the VRChat hand-over and event host, sync 1130 S) keep a `Weak` and never outlive it.
+    running: Arc<Background>,
+    served: Arc<Served>,
+    id: DeviceId,
+    roster: Arc<Roster>,
+    records: Arc<Mutex<Vec<(orbiters_link::DeviceId, Vec<u8>, u64)>>>,
+    epoch: Option<u32>,
+    /// `dial` items acted on (source → the server's change counter of the version acted on: a new request is a new version).
+    dials_done: HashMap<String, u64>,
+    reached_at: Option<Instant>,
+    /// The other devices' pictures (stream P), while `experimental.device_pictures` is on too.
+    pictures: Option<crate::device_pictures::Pictures>,
+    wake: Wake,
+    data: std::path::PathBuf,
+    /// The "keep a copy of everything" setting as last told to the pictures.
+    mirror_sent: Option<bool>,
+    /// Its endpoint has no relay at all: every connection is a direct path, for as long as it lives (sync 1130 S, S15).
+    relays_off: bool,
+}
+
+impl Drop for AccountLink {
+    /// The pictures first (their threads use the link): stopped and joined before the endpoint closes.
+    fn drop(&mut self) {
+        self.pictures = None;
+    }
+}
+
+/// Tests: what each device's pictures scan finds (by device id), so that two devices in one process have their own.
+/// Tests: the free space each device's disks report (by device id): a test makes one "full".
+#[cfg(test)]
+pub(crate) static TEST_FREE: std::sync::LazyLock<Mutex<HashMap<String, crate::device_pictures::Free>>> = std::sync::LazyLock::new(Mutex::default);
+
+#[cfg(test)]
+pub(crate) static TEST_SCANS: std::sync::LazyLock<Mutex<HashMap<String, crate::device_pictures::Scan>>> = std::sync::LazyLock::new(Mutex::default);
+
+impl AccountLink {
+    /// Starts the link of `engine`'s device (a member); `wake` reaches the actor. Loopback only in tests and in a process
+    /// told not to listen on the network.
+    pub fn start(engine: &Engine, wake: Wake, handlers: Handlers) -> Option<AccountLink> {
+        let loopback = cfg!(test) || orbiters_core::osc::no_network_listening();
+        Self::start_on(engine, wake, if loopback { Bind::Loopback } else { Bind::Network }, orbiters_core::paths::local_data_root(), handlers)
+    }
+
+    fn start_on(engine: &Engine, wake: Wake, bind: Bind, data: std::path::PathBuf, handlers: Handlers) -> Option<AccountLink> {
+        let id = engine.id();
+        let mut config = Config::new(*engine.key().to_bytes(), data.join("link").join(id.to_string()).join("blobs"));
+        config.app_version = orbiters_version::get().to_string();
+        config.bind = bind;
+        config.free_space = Arc::new(orbiters_core::disk::free_space);
+        // The firewall does not filter loopback: an endpoint on loopback only is always reachable from this computer.
+        config.inbound = if bind == Bind::Loopback { Arc::new(|_| Inbound::Allowed) } else { Arc::new(inbound) };
+        let relays_off = matches!(config.relay, RelayPolicy::Off);
+        let roster = Arc::new(Roster { ids: RwLock::new(Vec::new()), lan_key: RwLock::new(None) });
+        let records = Arc::new(Mutex::new(Vec::new()));
+        let mailbox = Arc::new(Mailbox { wake: wake.clone(), records: records.clone() });
+        let served = Arc::new(Served::default());
+        // Stream P's kinds are answered from the pictures' holder once they run ("not ready" until then), beside the others'.
+        let handlers = served.1.handlers(handlers);
+        let running = match Background::start(config, roster.clone(), mailbox, served.clone(), Arc::new(SystemCost), handlers) {
+            Ok(running) => running,
+            Err(orbiters_link::LinkError::Start(_)) => {
+                orbiters_core::log_warn!("the device link could not bind its endpoint"); // i18n: not shown (the log)
+                return None;
+            }
+            Err(_) => {
+                orbiters_core::log_warn!("the device link could not start"); // i18n: not shown (the log)
+                return None;
+            }
+        };
+        let running = Arc::new(running);
+        // Every change of how the devices are reached: the view again (no turn, no request to Orbiters).
+        let mut status = running.status();
+        let shown = wake.clone();
+        running.spawn(async move {
+            while status.changed().await.is_ok() {
+                shown(ToActor::Show);
+            }
+        });
+        orbiters_core::log_info!("the device link runs"); // i18n: not shown (the log)
+        let mut link = AccountLink { running, served, id, roster, records, epoch: None, dials_done: HashMap::new(), reached_at: None, pictures: None, wake, data, mirror_sent: None, relays_off };
+        link.turn(engine, 0);
+        Some(link)
+    }
+
+    /// What this device serves to the others (the picture index, stream P).
+    pub fn serve(&self, source: Arc<dyn BlobSource>) {
+        *self.served.0.write_locked() = Some(source);
+    }
+
+    /// The other devices' pictures (stream P), after each turn: running while `on` (the setting), fed with the members, their
+    /// names and the pointers each published about itself (a pointer about another device is not believed).
+    pub fn pictures_turn(&mut self, engine: &Engine, on: bool, keep_copies: bool, current: crate::device_pictures::Current) {
+        if !on {
+            self.pictures = None;
+            self.mirror_sent = None;
+            return;
+        }
+        let me = engine.id();
+        let self_said = |kind: &str| -> HashMap<String, serde_json::Value> {
+            let prefix = format!("{kind}/");
+            engine
+                .st
+                .slots
+                .iter()
+                .filter(|(k, _)| k.starts_with(&prefix))
+                .filter_map(|(_, s)| {
+                    let r = s.record.as_ref().filter(|r| !r.deleted)?;
+                    (s.writer.map(|w| w.to_string()).as_deref() == Some(r.source.as_str())).then(|| (r.source.clone(), r.body.clone()))
+                })
+                .collect()
+        };
+        let names = self_said("device");
+        let pointers = self_said(orbiters_pictures::wire::POINTER_KIND);
+        let peers: Vec<(orbiters_pictures::remote::DeviceKey, String, Option<orbiters_pictures::Pointer>)> = engine
+            .roster()
+            .into_iter()
+            .filter(|d| *d != me)
+            .map(|d| {
+                let id = d.to_string();
+                let name = names.get(&id).and_then(|b| b["name"].as_str()).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| id[..6].to_string());
+                let pointer = pointers.get(&id).and_then(|b| Some(orbiters_pictures::Pointer { g: b["g"].as_u64()?, n: b["n"].as_u64()? }));
+                (*d.as_bytes(), name, pointer)
+            })
+            .collect();
+        if self.pictures.is_none() {
+            self.mirror_sent = None;
+            let keys: Vec<_> = peers.iter().map(|p| p.0).collect();
+            let wake = self.wake.clone();
+            let pointer: Arc<dyn Fn(orbiters_pictures::Pointer) + Send + Sync> = Arc::new(move |p| wake(ToActor::PicturesPointer(p)));
+            let wake = self.wake.clone();
+            let show: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake(ToActor::Show));
+            #[cfg(test)]
+            let scan = TEST_SCANS.locked().get(&me.to_string()).cloned().unwrap_or_else(|| Arc::new(Vec::new));
+            #[cfg(not(test))]
+            let scan = crate::device_pictures::app_scan();
+            let started = crate::device_pictures::Pictures::start(crate::device_pictures::Setup {
+                link: self.running.clone(),
+                slot: self.served.1.clone(),
+                device: me.to_string(),
+                data: self.data.clone(),
+                documents: orbiters_core::paths::documents_root(),
+                scan,
+                thumbnailer: Arc::new(crate::device_pictures::AppThumbs),
+                key: orbiters_pictures::at_rest_key(&engine.key().to_bytes()),
+                pointer,
+                show,
+                current,
+                member: {
+                    let roster = self.roster.clone();
+                    Arc::new(move |k: &orbiters_pictures::remote::DeviceKey| roster.ids.read_locked().iter().any(|d| d.as_bytes() == k))
+                },
+                roster: keys,
+                #[cfg(test)]
+                free: TEST_FREE.locked().get(&me.to_string()).cloned().unwrap_or_else(|| Arc::new(orbiters_core::disk::free_space)),
+                #[cfg(not(test))]
+                free: Arc::new(orbiters_core::disk::free_space),
+            });
+            match started {
+                Ok(p) => self.pictures = Some(p),
+                Err(e) => {
+                    orbiters_core::log_warn!("pictures: the store could not be opened ({e})", e = e); // i18n: not shown (the log)
+                    return;
+                }
+            }
+        }
+        if let Some(p) = &self.pictures {
+            p.send(crate::device_pictures::Cmd::Peers(peers));
+            if self.mirror_sent != Some(keep_copies) {
+                self.mirror_sent = Some(keep_copies);
+                p.send(crate::device_pictures::Cmd::Mirror(keep_copies));
+            }
+        }
+    }
+
+    /// The actor has just verified who the member's devices are (a sync of the log): the pictures may be served for
+    /// [`SERVE_GRACE`] from now. Without another verification within it, nothing is served (fail closed, review B10).
+    pub fn roster_verified(&self, obtained: Instant) {
+        self.served.1.authorize_from(obtained, SERVE_GRACE);
+    }
+
+    /// What the window shows of the other devices' pictures.
+    pub fn pictures_view(&self) -> Option<crate::devices::PicturesView> {
+        self.pictures.as_ref().map(|p| p.view())
+    }
+
+    /// A press of the gallery about the other devices' pictures.
+    pub fn pictures_act(&self, action: crate::devices::PictureAction) {
+        use crate::device_pictures::Cmd;
+        use crate::devices::PictureAction as A;
+        let Some(p) = &self.pictures else { return };
+        let id = |h: &str| orbiters_pictures::from_hex(h);
+        let cmd = match action {
+            A::Seen(ids) => Some(Cmd::Seen(ids.iter().take(256).filter_map(|h| id(h)).collect())),
+            A::Open(h) => id(&h).map(Cmd::Open),
+            A::Keep(h) => id(&h).map(Cmd::Keep),
+            A::Cancel(h) => id(&h).map(Cmd::Cancel),
+            A::Mirror(on) => Some(Cmd::Mirror(on)),
+            A::Pause(on) => Some(Cmd::Pause(on)),
+        };
+        if let Some(cmd) = cmd {
+            p.send(cmd);
+        }
+    }
+
+    /// Tests: takes a device out of the link's roster at once (as the actor does when it learns a removal).
+    #[cfg(test)]
+    pub(crate) fn unroster_for_tests(&self) -> impl Fn(&DeviceId) + Send + 'static {
+        let roster = self.roster.clone();
+        move |d: &DeviceId| roster.ids.write_locked().retain(|x| x.as_bytes() != d.as_bytes())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pictures(&self) -> Option<&crate::device_pictures::Pictures> {
+        self.pictures.as_ref()
+    }
+
+    /// The device this link is (a new key means a new link).
+    pub fn id(&self) -> DeviceId {
+        self.id
+    }
+
+    /// The running link, for a thread that calls the other devices (it ends when the actor drops this link).
+    pub fn background(&self) -> Weak<Background> {
+        Arc::downgrade(&self.running)
+    }
+
+    /// Whether this endpoint can use no relay at all (what a VRChat session may leave by, S15).
+    pub fn relays_off(&self) -> bool {
+        self.relays_off
+    }
+
+    /// How each device is reached, as it changes.
+    pub fn watch(&self) -> tokio::sync::watch::Receiver<LinkStatus> {
+        self.running.status()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn running(&self) -> &Background {
+        &self.running
+    }
+
+    /// Tests: how many calls back this device acted on.
+    #[cfg(test)]
+    pub(crate) fn dialed(&self) -> usize {
+        self.dials_done.len()
+    }
+
+    /// After each of the actor's turns: the roster and the LAN key, the others' addresses, the calls back asked of this
+    /// device, and a connection to every reachable device.
+    pub fn turn(&mut self, engine: &Engine, now: u64) {
+        let me = engine.id();
+        let ids: Vec<orbiters_link::DeviceId> = engine.roster().iter().filter(|d| **d != me).filter_map(link_id).collect();
+        let epoch = engine.ring().epoch();
+        let mut changed = false;
+        if *self.roster.ids.read_locked() != ids || self.epoch != epoch {
+            *self.roster.ids.write_locked() = ids;
+            let key = epoch.and_then(|e| engine.ring().get(e)).map(|k| orbiters_link::lan_key_from(k.bytes()));
+            *self.roster.lan_key.write_locked() = key;
+            self.epoch = epoch;
+            // A device removed loses every connection now; the LAN tags follow the key.
+            self.running.peers_changed();
+            changed = true;
+        }
+        let records: Vec<_> = orbiters_sync::link::read_all(engine).into_iter().filter_map(|(d, p, at)| Some((link_id(&d)?, p, at))).collect();
+        if *self.records.locked() != records {
+            *self.records.locked() = records;
+            self.running.signalling_changed();
+            changed = true;
+        }
+        self.calls_back(engine, now);
+        if changed || self.reached_at.is_none_or(|t| t.elapsed() >= REACH_AGAIN) {
+            self.reached_at = Some(Instant::now());
+            self.running.reach_all(REACH_AGAIN);
+        }
+    }
+
+    /// The `dial` items addressed to this device by a member (its writer, verified by the log) and still alive. Freshness is the
+    /// item's life by the server's clock (its writer gave it from the server's time, A16) against this device's estimate of that
+    /// clock, never the writer's clock against this one's (B6); a request is acted on once per version (the server's counter).
+    fn calls_back(&mut self, engine: &Engine, now: u64) {
+        let me = engine.id().to_string();
+        let roster = engine.roster();
+        let t = engine.time(now);
+        for (key, slot) in &engine.st.slots {
+            let Some(record) = slot.record.as_ref().filter(|r| key.starts_with("dial/") && !r.deleted) else { continue };
+            let Some((from, to)) = record.source.split_once('>') else { continue };
+            let Ok(from) = from.parse::<DeviceId>() else { continue };
+            let alive = slot.expires_at > t;
+            let alpn = record.body["alpn"].as_u64().and_then(|c| orbiters_link::wire::alpn_of(c as u8));
+            if to != me || slot.writer != Some(from) || !roster.contains(&from) || !alive || self.dials_done.get(&record.source) == Some(&slot.counter) {
+                continue;
+            }
+            if let (Some(alpn), Some(peer)) = (alpn, link_id(&from)) {
+                self.dials_done.insert(record.source.clone(), slot.counter);
+                self.running.dial_back(peer, alpn);
+            }
+        }
+    }
+
+    /// A message of the link, carried out by the actor on its engine (sent at the turn that follows).
+    pub fn message(&mut self, message: ToActor, engine: &mut Engine, now: u64) {
+        match message {
+            ToActor::Publish(payload) => {
+                if let Err(f) = orbiters_sync::link::publish(engine, &payload, now) {
+                    orbiters_core::log_warn!("devices: the link's address could not be queued ({f})", f = f); // i18n: not shown (the log)
+                }
+            }
+            ToActor::AskDial(to, code) => {
+                let me = engine.id();
+                // Who asks whom is inside the encrypted item (its id is a keyed hash); the operation id is random (B6).
+                let source = format!("{me}>{}", DeviceId::from_bytes(to));
+                if let Err(f) = engine.write(&Engine::op_id(), "dial", &source, json!({ "alpn": code, "n": Engine::op_id() }), false, DIAL_TTL_MS, now) {
+                    orbiters_core::log_warn!("devices: a call back could not be asked ({f})", f = f); // i18n: not shown (the log)
+                }
+            }
+            ToActor::Show => {}
+            ToActor::PicturesPointer(p) => {
+                let me = engine.id().to_string();
+                let body = json!({ "g": p.g, "n": p.n });
+                if engine.effective(orbiters_pictures::wire::POINTER_KIND, &me).is_some_and(|r| !r.deleted && r.body == body) {
+                    return;
+                }
+                if let Err(f) = engine.write(&Engine::op_id(), orbiters_pictures::wire::POINTER_KIND, &me, body, false, crate::device_pictures::POINTER_TTL_MS, now) {
+                    orbiters_core::log_warn!("devices: the pictures' pointer could not be queued ({f})", f = f); // i18n: not shown (the log)
+                }
+            }
+        }
+    }
+
+    fn status(&self) -> LinkStatus {
+        self.running.status().borrow().clone()
+    }
+
+    /// This device's own line: only when it can only call out.
+    pub fn this_line(&self) -> Option<LinkLine> {
+        (self.status().inbound == Inbound::Blocked).then_some(LinkLine::CallsOutOnly)
+    }
+
+    /// How `peer` is reached, once that is known.
+    pub fn line(&self, peer: &DeviceId) -> Option<LinkLine> {
+        let peer = link_id(peer)?;
+        let status = self.status();
+        let calls_out = status.outbound_only_peers.contains(&peer);
+        match status.peers.get(&peer) {
+            Some(PeerPath::Direct { lan: true, .. }) => Some(LinkLine::Lan),
+            Some(PeerPath::Direct { lan: false, .. }) => Some(LinkLine::Internet),
+            Some(PeerPath::Relayed { .. }) => Some(LinkLine::NotPossible),
+            Some(PeerPath::Unreachable) if calls_out && status.inbound != Inbound::Blocked => Some(LinkLine::CallsOutOnly),
+            Some(PeerPath::Unreachable) => Some(LinkLine::NotPossible),
+            Some(PeerPath::Offline) | None if calls_out => Some(LinkLine::CallsOutOnly),
+            Some(PeerPath::Offline) | None => None,
+        }
+    }
+}
+
+/// Whether this computer's network costs by the byte, as the system says.
+pub struct SystemCost;
+
+impl NetworkCost for SystemCost {
+    fn metered(&self) -> bool {
+        metered()
+    }
+}
+
+#[cfg(windows)]
+fn metered() -> bool {
+    use windows::Networking::Connectivity::{NetworkCostType, NetworkInformation};
+    let Ok(cost) = NetworkInformation::GetInternetConnectionProfile().and_then(|p| p.GetConnectionCost()) else { return false };
+    let kind = cost.NetworkCostType().unwrap_or(NetworkCostType::Unknown);
+    kind == NetworkCostType::Fixed || kind == NetworkCostType::Variable || cost.Roaming().unwrap_or(false) || cost.OverDataLimit().unwrap_or(false)
+}
+
+/// Whether Windows' firewall lets incoming UDP reach this program on `port`: asked of the firewall's own manager
+/// (`INetFwMgr::IsPortAllowed`, read-only: no rule is added, nothing is shown, no elevation). A program the person never
+/// allowed (or blocked at Windows' prompt) is `Blocked`, and the link runs outbound-only.
+#[cfg(windows)]
+fn inbound(port: u16) -> Inbound {
+    use windows::core::BSTR;
+    use windows::Win32::NetworkManagement::WindowsFirewall::{INetFwMgr, NetFwMgr, NET_FW_IP_PROTOCOL_UDP, NET_FW_IP_VERSION_ANY};
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+    use windows::Win32::System::Variant::VARIANT;
+    let Ok(exe) = std::env::current_exe() else { return Inbound::Unknown };
+    // SAFETY: COM is initialised on this (blocking-pool) thread for the call and released after; the interface and the
+    // VARIANTs live only inside it.
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let asked = (|| -> windows::core::Result<bool> {
+            let firewall: INetFwMgr = CoCreateInstance(&NetFwMgr, None, CLSCTX_INPROC_SERVER)?;
+            let (mut allowed, mut restricted) = (VARIANT::default(), VARIANT::default());
+            let image = BSTR::from(exe.to_string_lossy().as_ref());
+            firewall.IsPortAllowed(&image, NET_FW_IP_VERSION_ANY, i32::from(port), &BSTR::new(), NET_FW_IP_PROTOCOL_UDP, &mut allowed, &mut restricted)?;
+            bool::try_from(&allowed)
+        })();
+        if init.is_ok() {
+            CoUninitialize();
+        }
+        match asked {
+            Ok(true) => Inbound::Allowed,
+            Ok(false) => Inbound::Blocked,
+            Err(_) => Inbound::Unknown,
+        }
+    }
+}
+
+/// macOS's application firewall and Linux' are not asked yet: not known (treated as allowed).
+#[cfg(not(windows))]
+fn inbound(_port: u16) -> Inbound {
+    Inbound::Unknown
+}
+
+/// macOS and Linux do not tell a program like this one without more of their frameworks: never metered there yet.
+#[cfg(not(windows))]
+fn metered() -> bool {
+    false
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_system_s_network_cost_can_be_read() {
+        let _ = SystemCost.metered();
+    }
+
+    /// Read-only: whatever the answer, the question is asked without a prompt or a change to the firewall.
+    #[test]
+    fn the_firewall_can_be_asked_about_a_port() {
+        let answer = inbound(9);
+        #[cfg(windows)]
+        assert_ne!(answer, Inbound::Unknown, "Windows' firewall manager answers");
+        let _ = answer;
+    }
+}

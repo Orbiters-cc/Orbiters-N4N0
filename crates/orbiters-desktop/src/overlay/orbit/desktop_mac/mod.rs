@@ -27,10 +27,12 @@ pub mod panel;
 pub mod pointing;
 pub mod wheel;
 
+use orbiters_core::app_log::OrLog as _;
 use super::desk_shared::{self, hit, Clicks, Hints, Presence};
 use super::detect::{MenuKey, Seen, Watcher};
 use super::zones::{self, Around, Zone};
-use super::Panels;
+use super::super::elastic::{Dropped, Intake, Raw, Took};
+use super::{Panels, Scrolled};
 use crate::backend::Ctl;
 use crate::ipc::{Client, Endpoint, Role};
 use crate::state::{OrbitNeeds, OrbitPointing, OrbitStatus, Snapshot};
@@ -159,6 +161,8 @@ enum Heard {
     Button(bool),
     /// The scroll wheel, in notches.
     Wheel(f32),
+    /// A trackpad's scroll (or a mouse's that says points), in points, and what of it this is.
+    Precise(Vec2, Scrolled),
     Key { code: u16, down: bool, command: bool, control: bool, modifiers: u32 },
 }
 
@@ -183,14 +187,14 @@ impl Watchdog {
         if holding && !self.running {
             self.running = true;
             let (held, started) = (self.held.clone(), self.started);
-            let _ = std::thread::Builder::new().name("orbit-watchdog".into()).spawn(move || loop {
+            std::thread::Builder::new().name("orbit-watchdog".into()).spawn(move || loop {
                 std::thread::sleep(Duration::from_millis(250));
                 if hung(held.load(Ordering::Acquire), started.elapsed().as_millis() as u64 + 1) {
-                    eprintln!("orbit: the loop hung while it held the keyboard: ending"); // i18n: not shown (a log's line)
+                    log_info!("orbit: the loop hung while it held the keyboard: ending"); // i18n: not shown (a log's line)
                     // SAFETY: the process ends here, whatever its main thread waits for.
                     unsafe { libc::_exit(70) };
                 }
-            });
+            }).or_log("a thread could not be started");
         }
     }
 }
@@ -417,6 +421,11 @@ pub struct Desk {
     leaving: Option<Instant>,
     arrow: Arrow,
     given_back: bool,
+    /// A trackpad's points heard on a page, summed (what the lab compares with what it posted).
+    precise_heard: f32,
+    /// Every scroll event that reached this process, counted, and what became of it ([`Intake`]); why this turn's were dropped if nothing took them.
+    intake: Intake,
+    drop_why: Dropped,
     /// An accent typed and waiting for its letter.
     dead: u32,
     clicks: Clicks,
@@ -497,6 +506,9 @@ impl Desk {
             leaving: None,
             arrow: Arrow::default(),
             given_back: false,
+            precise_heard: 0.0,
+            intake: Intake::default(),
+            drop_why: Dropped::NoGame,
             dead: 0,
             clicks: Clicks::start(),
             said: None,
@@ -529,11 +541,13 @@ impl Desk {
         });
     }
 
-    /// What our windows heard since the last turn.
-    fn heard(&self) -> Vec<Heard> {
+    /// What our windows heard since the last turn. Each scroll event is counted as it came ([`Intake`]).
+    fn heard(&mut self, now: Instant) -> Vec<Heard> {
         let app = NSApplication::sharedApplication(self.mtm);
         let past = NSDate::distantPast();
         let mut out = Vec::new();
+        // (the window numbers of ours, to tell what lay under the pointer of a scroll event)
+        let ours: Vec<i64> = self.windows.list.values().map(|w| w.number() as i64).collect();
         // (bounded: a flood of events never keeps the loop from its turn)
         for _ in 0..256 {
             // SAFETY: AppKit's own run loop mode.
@@ -541,10 +555,19 @@ impl Desk {
             match event.r#type() {
                 NSEventType::LeftMouseDown => out.push(Heard::Button(true)),
                 NSEventType::LeftMouseUp => out.push(Heard::Button(false)),
+                NSEventType::ScrollWheel if event.hasPreciseScrollingDeltas() => {
+                    // A trackpad says points, and whether the fingers are on it or macOS's momentum goes on after them, in any combination of its two phases.
+                    let by = vec2(event.scrollingDeltaX() as f32, event.scrollingDeltaY() as f32);
+                    let [continuous, count, option, under] = cg_scroll_fields(&event);
+                    let over_ours = (under != 0).then(|| ours.contains(&under));
+                    let raw = Raw { phase: event.phase().0 as u32, momentum: event.momentumPhase().0 as u32, empty: by == Vec2::ZERO, continuous: continuous != 0, count, option, over_ours };
+                    self.intake.arrived(raw, now);
+                    out.push(Heard::Precise(by, raw.scrolled()));
+                }
+                // A wheel says its lines.
                 NSEventType::ScrollWheel => {
-                    let dy = event.scrollingDeltaY();
-                    // A trackpad says points, a wheel its lines.
-                    out.push(Heard::Wheel((if event.hasPreciseScrollingDeltas() { dy / 40.0 } else { dy }) as f32));
+                    self.intake.wheel(now);
+                    out.push(Heard::Wheel(event.scrollingDeltaY() as f32));
                 }
                 kind @ (NSEventType::KeyDown | NSEventType::KeyUp) => {
                     let flags = event.modifierFlags();
@@ -624,8 +647,7 @@ impl Desk {
             // Its first tile.
             Some(Around::Camera) => &[Zone::CameraPeople],
             Some(Around::Wheel) => {
-                let (center, radius) = zones::wheel(size);
-                let center = center + self.wheel_at.map_or(Vec2::ZERO, |fit| fit.moved(size));
+                let (center, radius) = self.wheel_at.map_or_else(|| zones::wheel(size), |fit| fit.circle(size));
                 // The middle of the ring's first cell (Windows starts there too).
                 return Some(center + vec2(0.0, -1.4 * radius));
             }
@@ -677,7 +699,9 @@ impl Desk {
         let now = Instant::now();
         let dt = now.duration_since(self.last_turn).as_secs_f32();
         self.last_turn = now;
-        let heard = self.heard();
+        let heard = self.heard(now);
+        // (scroll events this turn that nothing takes: no game window of VRChat's, until one is found)
+        self.drop_why = Dropped::NoGame;
         let snap = self.backend.view();
         // What is pressed this turn was pressed on pictures of the member shown before it.
         self.backend.shown(self.settling.turn(snap.n4n0.account_epoch, now), orbiters_n4n0::Surface::Overlay);
@@ -756,6 +780,7 @@ impl Desk {
             self.panels.serve_menu(&snap);
             return self.end(now, REST);
         };
+        self.drop_why = Dropped::NoMenu;
         // VRChat's camera panel: its window of another size, its panel goes with it now, not two looks later.
         let size = game.client();
         let camera_wanted = snap.launcher.camera && snap.settings.orbit.camera_tiles && self.allowed.0;
@@ -837,22 +862,20 @@ impl Desk {
         // VRChat's menus first: they close its camera on the desktop.
         let open = open.or(camera_panel.filter(|_| !menu_up).map(|_| Around::Camera));
         let places = open.map_or_else(Vec::new, |menu| {
-            let mut places = match (menu, camera_panel) {
-                (Around::Camera, Some(panel)) => zones::camera_on_screen(panel, size),
+            let mut places = match (menu, camera_panel, self.wheel_at) {
+                (Around::Camera, Some(panel), _) => zones::camera_on_screen(panel, size),
+                // Around the wheel where it really is, and as large as it is.
+                (Around::Wheel, _, Some(fit)) => {
+                    let (center, radius) = fit.circle(size);
+                    zones::layout_wheel_at(size, center, radius)
+                }
                 _ => zones::layout_as(menu, size, snap.settings.orbit.layout == orbiters_core::settings::OrbitLayout::Strip),
             };
             places.retain(|p| snap.launcher.camera || !p.zone.needs_the_camera_s_frames());
-            // Around the wheel where it really is.
-            if let Some(fit) = self.wheel_at.filter(|_| menu == Around::Wheel) {
-                let moved = fit.moved(size);
-                for p in &mut places {
-                    (p.rect, p.center) = (p.rect.translate(moved), p.center + moved);
-                }
-            }
             places
         });
-        self.panels.takeover_place = zones::place(Zone::Takeover, size);
-        self.panels.back_place = zones::place(Zone::SheetBack, size);
+        // The page at its size chosen in Settings (batch 1202 round 3).
+        (self.panels.takeover_place, self.panels.back_place) = zones::sheet_places(size, snap.settings.orbit.page_size(true));
         self.panels.hint_place = zones::place(Zone::SheetHint, size);
         self.panels.set_open(open, places, &snap);
         self.panels.serve_menu(&snap);
@@ -906,6 +929,23 @@ impl Desk {
                 }
                 Heard::Wheel(notches) if active && pushed.is_none() => self.panels.wheel(notches),
                 Heard::Wheel(_) => {}
+                // In the page's units: what is under the fingers stays under them.
+                Heard::Precise(by, how) if active && pushed.is_none() => {
+                    self.precise_heard += by.y;
+                    let unit = self.panels.page_unit().unwrap_or(1.0);
+                    let took = self.panels.scroll_precise(by * (game.scale as f32 / unit), how, now);
+                    self.intake.took(took, false);
+                }
+                // Read in a turn the mouse was not ours (it went to the game a moment, or around the wheel): the fingers lifting, or the momentum's end, all the same,
+                // with nothing in it. Dropped, a list past its end stayed there, the fingers gone (Enzo, on 0.3.13-dev.10: "it stays stuck at the top of the stretch").
+                Heard::Precise(_, how) => {
+                    let took = self.panels.scroll_ended_away(how, now);
+                    let took = match took {
+                        Took::Dropped(Dropped::MouseNotOurs) if pushed.is_some() => Took::Dropped(Dropped::AroundTheWheel),
+                        other => other,
+                    };
+                    self.intake.took(took, matches!(how, Scrolled::Lifted | Scrolled::Over));
+                }
                 Heard::Key { code, down, command, control, modifiers } => self.key(code, down, command, control, modifiers),
             }
         }
@@ -914,8 +954,8 @@ impl Desk {
                 self.clicks.play();
             }
         }
-        // A button let go off a part never reaches its window: what is held ends with it.
-        if !self.source.button() && self.panels.all().any(|p| p.pressed.is_some()) {
+        // A button let go off a part never reaches its window: what is held ends with it, a list dragged by its empty space too (held, it would never move again).
+        if !self.source.button() && (self.panels.all().any(|p| p.pressed.is_some()) || self.panels.button_holds_a_list()) {
             self.panels.release();
         }
         let layer = if front { Layer::Above(panel::level(&game, true)) } else { Layer::With(game.window.id) };
@@ -925,7 +965,9 @@ impl Desk {
         }
         let moving = self.mouse && self.moved.is_some_and(|t| now.duration_since(t) < MOVED_FOR);
         let quick = self.hold.held() || looking && self.watcher.look_every(now).is_zero() || self.panels.busy() || moving || pushed.is_some() || !moves.is_empty() && open == Some(Around::Wheel);
-        self.end(now, if quick { TURN } else { REST })
+        // A trackpad's scroll and its momentum: a page at each of the display's frames, and back to rest after.
+        let wait = if self.panels.gliding() { panel::frame_interval(self.mtm, &game) } else if quick { TURN } else { REST };
+        self.end(now, wait)
     }
 
     /// Takes the keyboard or gives it back as [`Pointing`] says, and puts the pointer on the parts once the engine let it go.
@@ -1036,7 +1078,7 @@ impl Desk {
         let lit = self.gesture.at().is_some();
         if opens || lit != self.was_lit {
             // What the thresholds of the gesture are judged by after a real session.
-            super::super::vr_log::line(&format!("desk: the ring {} at {:?} radii (wheel's radius {:.0} points), {} moves so far, opens {opens} (scroll wheel {scrolled})", if lit { "lit" } else { "out" }, self.gesture.at().map(|a| (a.x, a.y)), zones::wheel(game.client()).1 / game.scale as f32, self.gesture.counted())); // i18n: not shown (a log's line)
+            super::super::vr_log::line(&format!("desk: the ring {} at {:?} radii (wheel's radius {:.0} points), {} moves so far, opens {opens} (scroll wheel {scrolled})", if lit { "lit" } else { "out" }, self.gesture.at().map(|a| (a.x, a.y)), self.wheel_at.map_or_else(|| zones::wheel(game.client()), |fit| fit.circle(game.client())).1 / game.scale as f32, self.gesture.counted())); // i18n: not shown (a log's line)
         }
         self.was_lit = lit;
         let level = panel::level(game, true);
@@ -1119,6 +1161,11 @@ impl Desk {
 
     fn end(&mut self, began: Instant, wait: Duration) -> Next {
         self.log(began);
+        // Every scroll event this turn is accounted for, and a gesture's account written once nothing more came of it.
+        self.intake.unclaimed(self.drop_why);
+        if let Some(line) = self.intake.line(Instant::now()) {
+            super::super::vr_log::line(&line);
+        }
         self.watchdog.beat(self.hold.held());
         self.meter.turn(began.elapsed());
         if let Some(turns) = self.meter.take(Instant::now()) {
@@ -1182,4 +1229,34 @@ mod tests {
         assert!(hung(5_000, 6_500));
         assert!(!hung(6_000, 5_000), "a beat after the clock was read");
     }
+}
+
+/// CoreGraphics' event, as AppKit names its type (`-[NSEvent CGEvent]` returns `^{__CGEvent=}`).
+#[repr(C)]
+struct CgEvent {
+    _opaque: [u8; 0],
+}
+
+// SAFETY: the encoding AppKit gives the pointer `-[NSEvent CGEvent]` returns.
+unsafe impl objc2::encode::RefEncode for CgEvent {
+    const ENCODING_REF: objc2::encode::Encoding = objc2::encode::Encoding::Pointer(&objc2::encode::Encoding::Struct("__CGEvent", &[]));
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGEventGetIntegerValueField(event: *const CgEvent, field: u32) -> i64;
+}
+
+/// Of a scroll event, what CoreGraphics says beside AppKit, for `vr-test.log`'s account of what a real trackpad gives: whether it is continuous (points, a trackpad's or
+/// a smooth mouse's), its scroll count (the legacy count of a gesture's accelerated flicks), its momentum option phase, and the window under the pointer (0: not said).
+fn cg_scroll_fields(event: &objc2_app_kit::NSEvent) -> [i64; 4] {
+    // kCGScrollWheelEventIsContinuous, kCGScrollWheelEventScrollCount, kCGScrollWheelEventMomentumOptionPhase, kCGMouseEventWindowUnderMousePointer
+    const FIELDS: [u32; 4] = [88, 100, 173, 91];
+    // SAFETY: an NSEvent's CGEvent is its own, alive as long as it is (null for one made with none).
+    let cg: *const CgEvent = unsafe { msg_send![event, CGEvent] };
+    if cg.is_null() {
+        return [0; 4];
+    }
+    // SAFETY: a CGEvent of a scroll wheel's, and fields any event has (an unknown one reads 0).
+    FIELDS.map(|field| unsafe { CGEventGetIntegerValueField(cg, field) })
 }

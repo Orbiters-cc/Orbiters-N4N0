@@ -198,6 +198,10 @@ pub enum Target {
     GoInstance(usize),
     /// A new instance of this kind ([`go::NEW_KINDS`]), then there.
     NewInstance(u8),
+    /// Invite me (batch 1201 B, Enzo: "'join' / 'create instance' -> 'invite me'"): an invite to oneself in VRChat to an instance of
+    /// the list (its place), or to a new one of this kind made for the press.
+    GoInviteMe(usize),
+    NewInviteMe(u8),
     /// On the card of a direct trip: an invite to it instead.
     GoInvite,
     /// The region a new instance is made in: the next one.
@@ -245,6 +249,10 @@ pub enum Action {
     NewInstance { world: String, access: orbiters_core::vrchat_api::CreateAccess, region: orbiters_core::vrchat_api::InstanceRegion },
     /// An invite to oneself to this instance, instead of the direct trip.
     InviteInstead { world: String, instance: String },
+    /// Invite me: an invite to oneself to an instance of the list (batch 1201 B).
+    InviteMe { world: String, instance: String },
+    /// A new instance made for the press, then an invite to oneself to it (batch 1201 B).
+    NewInstanceInvite { world: String, access: orbiters_core::vrchat_api::CreateAccess, region: orbiters_core::vrchat_api::InstanceRegion },
 }
 
 /// What a stick does where a laser is on a capture's side panel in a headset (K-small-stick, K-carousel): elsewhere it is VRChat's.
@@ -261,6 +269,8 @@ pub enum StickSpot {
 pub struct Status {
     /// The capture shown or on its way (its listing id).
     pub current: Option<u64>,
+    /// When it is a 3D picture of this computer: its session folder (the Pictures sheet lights its tile, batch 1201 B).
+    pub current_local: Option<std::path::PathBuf>,
     /// 0 to 1 while it downloads; `None` once it is past that.
     pub download: Option<f32>,
     /// What happens now ("Downloading 12 of 33 MB", "Getting your graphics card ready", "Appearing").
@@ -536,6 +546,10 @@ pub struct Panel {
     vr_throw: f32,
     vr_throw_at: f64,
     vr_most: std::cell::Cell<f32>,
+    /// What a trackpad does to the list, on a Mac: past its ends it gives, and springs back, as every list of a sheet does ([`crate::overlay::elastic::Scroller`]); and the
+    /// last line it has for `vr-test.log`, until the overlay takes it.
+    scroller: crate::overlay::elastic::Scroller,
+    scroll_line: Option<String>,
     pub hover: Option<Target>,
     pub pressed: Option<Target>,
     /// The capture whose page shows (its listing id).
@@ -1096,6 +1110,106 @@ impl Panel {
         self.vr_scroll
     }
 
+    /// A trackpad's scroll on the list (a Mac), by `by` of its units at `time` (the panel's clock; `now`, the event's): with the fingers and macOS's momentum one to one;
+    /// past its ends it gives as Apple's rubber band does, and let go there, or carried into an end by the momentum, it springs back from the speed it had. The button
+    /// on the list (a drag) holds it: fingers resting on the trackpad meanwhile are nothing.
+    pub fn scroll_precise(&mut self, by: f32, how: crate::overlay::elastic::Scrolled, now: std::time::Instant, time: f64) {
+        use crate::overlay::elastic::{Moved, Surface};
+        self.scroller.on(Surface::Worlds);
+        match self.scroller.event(self.vr_scroll, by, how, self.list_span(), self.vr_hold.is_some(), now) {
+            Moved::Nothing => {}
+            Moved::To(to) => {
+                self.vr_throw = 0.0;
+                self.vr_show(to);
+            }
+            Moved::Bounce(to, speed) => {
+                self.vr_show(to);
+                (self.vr_throw, self.vr_throw_at) = (speed, time);
+            }
+        }
+    }
+
+    /// The trackpad event that follows is a gesture's end read in a turn the mouse was not ours.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn scroll_ended_away(&mut self) {
+        self.scroller.ended_away();
+    }
+
+    /// Where the list's ends are, and how it gives past them.
+    fn list_span(&self) -> crate::overlay::elastic::Span {
+        let shape = self.list_shape(self.list_headset.get());
+        crate::overlay::elastic::Span { max: self.vr_most.get(), length: shape.bottom - shape.top, elastic: self.moves }
+    }
+
+    /// One turn of the list at `time` (the panel's clock; `now`, the loop's), whatever is painted: the trackpad's scroll ends when it is over, and nothing holding it,
+    /// past an end, its spring brings it home a frame on ([`crate::overlay::elastic::Scroller::frame`]). Asked at each of the overlay's turns as well as at each paint:
+    /// stepped only when the page was painted, a list let go past its start stood there until something else of the page changed, and then jumped home (Enzo, on
+    /// 0.3.13-dev.13: "the scroll getting stuck at the stretch position"). Whether it moved.
+    pub fn step_list(&mut self, time: f64, now: std::time::Instant) -> bool {
+        use crate::overlay::elastic::Holder;
+        let span = self.list_span();
+        let holder = if self.vr_hold.is_some() { Holder::Button } else { Holder::Nothing };
+        let (free, line) = self.scroller.frame(self.vr_scroll, self.vr_throw, span, holder, now);
+        if line.is_some() {
+            self.scroll_line = line;
+        }
+        if free && (self.vr_scroll < 0.0 || self.vr_scroll > span.max) {
+            self.vr_spring(time, span.max);
+            return true;
+        }
+        // (the spring's first frame is one frame long, however long the fingers held it out there)
+        if self.vr_throw == 0.0 {
+            self.vr_throw_at = time;
+        }
+        false
+    }
+
+    /// The line the list has for `vr-test.log`, once.
+    pub fn take_scroll_line(&mut self) -> Option<String> {
+        self.scroll_line.take()
+    }
+
+    /// The button holds the list (a press on it, that may be a drag).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn holds_list(&self) -> bool {
+        self.vr_hold.is_some()
+    }
+
+    /// The list put at `to` of its units, at rest there, nothing of a trackpad's scroll going on (the lab's `list at`).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn list_at(&mut self, to: f32) {
+        self.vr_throw = 0.0;
+        self.scroller.forget();
+        self.vr_show(to);
+    }
+
+    /// Stretched `past` its start by fingers that hold it still and are heard of no more, with nothing of the page to paint: only the last guard lets it go.
+    #[cfg(test)]
+    pub fn held_stretched_for_test(&mut self, past: f32, now: std::time::Instant) {
+        self.vr_throw = 0.0;
+        self.vr_show(-past);
+        self.scroller.held_unheard_for_test(-past, now);
+        self.dirty = false;
+    }
+
+    /// A trackpad's scroll or the spring after it moves the list: it is drawn at each of the display's frames.
+    pub fn gliding(&self) -> bool {
+        self.scroller.holds() || self.vr_scroll < 0.0 || self.vr_scroll > self.vr_most.get() || (self.vr_throw != 0.0 && self.vr_hold.is_none())
+    }
+
+    /// How far down the list is, past its ends too.
+    pub fn list_scroll(&self) -> f32 {
+        self.vr_scroll
+    }
+
+    /// The list shown at `to`, past its ends too.
+    fn vr_show(&mut self, to: f32) {
+        self.vr_scroll = to;
+        let (row, columns) = self.list_step.get();
+        self.results_page = ((to.clamp(0.0, self.vr_most.get()) / row.max(1.0)) as usize * columns.max(1)) / PER_PAGE;
+        self.dirty = true;
+    }
+
     /// The list moved by so much, by a stick or a wheel.
     pub fn scroll_by(&mut self, by: f32) {
         self.vr_throw = 0.0;
@@ -1159,8 +1273,17 @@ impl Panel {
         hold.target
     }
 
-    /// A list thrown goes on, slowing.
+    /// A list thrown goes on, slowing. Past an end (where only a trackpad takes it), the spring brings it back ([`Panel::step_list`]).
+    #[cfg(test)]
     pub fn vr_coast(&mut self, time: f64) {
+        self.vr_coast_at(time, std::time::Instant::now());
+    }
+
+    /// [`Panel::vr_coast`] at `now`, the turn's time (a test's own clock, else the clock's).
+    pub fn vr_coast_at(&mut self, time: f64, now: std::time::Instant) {
+        if self.step_list(time, now) {
+            return;
+        }
         if self.vr_throw == 0.0 {
             return;
         }
@@ -1173,6 +1296,16 @@ impl Panel {
             self.vr_throw = 0.0;
         }
         self.dirty = true;
+    }
+
+    /// One frame of the spring that brings a list past its end back to it, every list's ([`crate::overlay::elastic::home`]); a throw that came back in goes on as one.
+    fn vr_spring(&mut self, time: f64, most: f32) {
+        // (the spring is exact over any time: a slow paint leaves it where it would be, not behind)
+        let seconds = (time - self.vr_throw_at).clamp(0.0, 0.5) as f32;
+        self.vr_throw_at = time;
+        let (x, v) = crate::overlay::elastic::home(self.vr_scroll, self.vr_throw, most, seconds);
+        self.vr_throw = v;
+        self.vr_show(x);
     }
 
     /// How far a list of `n` goes, with a row more when more are coming.
@@ -1777,6 +1910,21 @@ impl Panel {
                 let Some(access) = go::NEW_KINDS.get(k as usize).copied().filter(|_| go.busy.is_none() && !go.world.is_empty()) else { return Vec::new() };
                 vec![Action::NewInstance { world: go.world.clone(), access, region: self.go_region_now(go) }]
             }
+            Target::GoInviteMe(i) => {
+                let go = &status.go;
+                if go.busy.is_some() {
+                    return Vec::new();
+                }
+                match go.list.as_ref().and_then(|l| l.items.get(i)).filter(|x| x.can_join) {
+                    Some(x) => vec![Action::InviteMe { world: go.world.clone(), instance: x.id.clone() }],
+                    None => Vec::new(),
+                }
+            }
+            Target::NewInviteMe(k) => {
+                let go = &status.go;
+                let Some(access) = go::NEW_KINDS.get(k as usize).copied().filter(|_| go.busy.is_none() && !go.world.is_empty()) else { return Vec::new() };
+                vec![Action::NewInstanceInvite { world: go.world.clone(), access, region: self.go_region_now(go) }]
+            }
             Target::GoRegion => {
                 let now = self.go_region_now(&status.go);
                 let at = go::REGIONS.iter().position(|r| *r == now).unwrap_or(0);
@@ -1933,6 +2081,12 @@ impl Panel {
     }
 
     /// The page of the world `id` (picked by the caller), opened from elsewhere: no list press brought it.
+    /// The Join page of the world whose page shows, from its first page of instances (the pane beside a small view, batch 1201 B).
+    pub fn show_join(&mut self, time: f64) {
+        self.go_page = 0;
+        self.go(Page::Go, time);
+    }
+
     pub fn show_detail(&mut self, id: u64, time: f64) {
         self.select(id);
         self.note = None;
@@ -2186,7 +2340,7 @@ impl Panel {
             if most > 0.0 {
                 let track = VR_LIST_BOTTOM - VR_LIST_TOP;
                 let high = (track * track / (track + most)).max(48.0);
-                let y = VR_LIST_TOP + (track - high) * (self.vr_scroll / most);
+                let y = VR_LIST_TOP + (track - high) * (self.vr_scroll / most).clamp(0.0, 1.0);
                 p.rect_filled(Rect::from_min_size(pos2(VR_LIST_RIGHT + 3.0, y), vec2(4.0, high)), CornerRadius::same(2), theme::white(0.3));
             }
             return;
@@ -2210,6 +2364,7 @@ impl Panel {
             let from = match d.status.list.source {
                 Some(FoundBy::Vrchat) => tr("Every VRChat world, from your VRChat account"),
                 Some(FoundBy::Orbiters) => tr("Every public VRChat world, from Orbiters"),
+                Some(FoundBy::VrcSearch) => tr("Worlds like it, from VRC Search"),
                 None => tr("Every VRChat world"),
             };
             text_cut(p, pos2(ONLY_3D.max.x + 14.0, 106.0), (if side { SIDE_SORT.min.x } else { SORT.min.x }) - ONLY_3D.max.x - 24.0, orbit_look::txt(from, 15.0).color(theme::fg_3()));
@@ -2327,7 +2482,7 @@ impl Panel {
             if most > 0.0 {
                 let track = shape.bottom - shape.top;
                 let high = (track * track / (track + most)).max(48.0);
-                let y = shape.top + (track - high) * (self.vr_scroll / most);
+                let y = shape.top + (track - high) * (self.vr_scroll / most).clamp(0.0, 1.0);
                 p.rect_filled(Rect::from_min_size(pos2(shape.right - 5.0, y), vec2(4.0, high)), CornerRadius::same(2), theme::white(0.3));
             }
         }
@@ -2590,7 +2745,8 @@ impl Panel {
                 }
                 Target::SmallBack => pill_button(p, *rect, Some(icons::ARROW_U_UP_LEFT), tr("Back here"), orbit_look::accent(), orbit_look::on_accent(), h, pr, rest),
                 Target::Join => {
-                    let (glyph, label) = (if status.list.vrchat { icons::SIGN_IN } else { icons::PLAY }, tr("Go there"));
+                    // Its page: join an instance or create one, directly or by Invite me (batch 1201 B).
+                    let (glyph, label) = (if status.list.vrchat { icons::SIGN_IN } else { icons::PLAY }, tr("Join"));
                     if entry.capture && vr {
                         pill_button(p, *rect, Some(glyph), label, RAISED2, theme::fg(), h, pr, rest);
                     } else if entry.capture {
@@ -2639,6 +2795,8 @@ impl Panel {
                     p.galley(pos2(x, 510.0), p.layout_job(job), theme::fg());
                 }
             } else if self.note(time).is_none() && wf.error.is_none() && (current || status.error.is_none()) {
+                // VRC Search's themes of it first (batch 1202 round 2), credited, on one line.
+                let says = SIDE_SAYS + vrc_themes(p, entry, x, width, rest);
                 // On a screen: as many whole lines as end over the panel's foot, by what they measure, and its last one cut with an ellipsis.
                 let lines = |rows: usize| {
                     let mut job = orbit_look::txt(said.clone(), 17.5).color(fade(theme::fg_2(), rest)).job(width);
@@ -2646,8 +2804,8 @@ impl Panel {
                     job.wrap.overflow_character = Some('\u{2026}');
                     p.layout_job(job)
                 };
-                let galley = (1..=3).rev().map(&lines).find(|g| SIDE_SAYS + g.size().y <= SIDE_FOOT).unwrap_or_else(|| lines(1));
-                p.galley(pos2(x, SIDE_SAYS), galley, theme::fg_2());
+                let galley = (1..=3).rev().map(&lines).find(|g| says + g.size().y <= SIDE_FOOT).unwrap_or_else(|| lines(1));
+                p.galley(pos2(x, says), galley, theme::fg_2());
             }
         }
         if vr {
@@ -2725,6 +2883,17 @@ impl Panel {
             x += icon_w + wide + 8.0;
         }
     }
+}
+
+/// VRC Search's themes of a world, on one line where the side panel's words start, with its credit; the height it took
+/// (none without themes).
+fn vrc_themes(p: &Painter, entry: &Entry, x: f32, width: f32, rest: f32) -> f32 {
+    let Some(themes) = entry.vrc_search.as_ref().map(|v| &v.themes).filter(|t| !t.is_empty()) else { return 0.0 };
+    let y = SIDE_SAYS + 10.0;
+    widgets::icon(p, pos2(x + 8.0, y), icons::TAG, 15.0, fade(theme::fg_3(), rest));
+    let label = tr!("{themes} · VRC Search", themes = themes.iter().take(4).cloned().collect::<Vec<_>>().join(" · "));
+    text_cut(p, pos2(x + 24.0, y - 10.0), width - 24.0, orbit_look::txt(label, 16.0).weight(weight::MEDIUM).color(fade(theme::fg_3(), rest)));
+    26.0
 }
 
 /// A neighbour peeking out of the carousel's gutter: the edge of its picture nearest the one shown (`right_edge`: its right one), as if the row of them went on
@@ -3333,6 +3502,64 @@ mod tests {
     }
 
     /// Round 5's judges: beside the panel, the list lost its fifth world.
+    /// Enzo, on a Mac: "the apple like scroll stretch / bounce". The worlds' list under a trackpad: one to one with the fingers, past its start Apple's rubber band, let
+    /// go there home in about half a second with no swing; carried into its end by the momentum, past it in proportion to its speed and back, the rest of the momentum
+    /// ignored; with Reduce motion it stops at its ends. A headset's drag and throw are as they were.
+    #[test]
+    fn a_trackpad_stretches_the_worlds_list_and_it_springs_back() {
+        use crate::overlay::elastic::Scrolled::{Fingers, Lifted, Momentum, Over};
+        let t0 = std::time::Instant::now();
+        let ms = |n: u64| t0 + std::time::Duration::from_millis(n);
+        let mut panel = Panel { page: Page::Browse, moves: true, ..Default::default() };
+        panel.vr_measure(40, false, false);
+        let most = panel.vr_most.get();
+        assert!(most > 1000.0, "{most}");
+        panel.scroll_precise(30.0, Fingers, ms(0), 0.0);
+        assert_eq!(panel.vr_scroll, 30.0);
+        for i in 0..10u64 {
+            panel.scroll_precise(-20.0, Fingers, ms(8 + 8 * i), 0.0);
+        }
+        assert!(panel.vr_scroll < -50.0 && panel.vr_scroll > -170.0 && panel.gliding(), "{}", panel.vr_scroll);
+        panel.scroll_precise(0.0, Lifted, ms(90), 1.0);
+        let mut back = vec![panel.vr_scroll];
+        let mut time = 1.0;
+        while panel.vr_scroll != 0.0 {
+            time += 1.0 / 120.0;
+            panel.vr_coast(time);
+            back.push(panel.vr_scroll);
+            assert!(back.len() < 240, "{back:?}");
+        }
+        let furthest = (0..back.len()).min_by(|a, b| back[*a].total_cmp(&back[*b])).unwrap();
+        let took = (back.len() - 1) as f64 / 120.0;
+        assert!((0.3..0.65).contains(&took) && back[furthest..].windows(2).all(|w| w[1] >= w[0]) && back.iter().all(|x| *x <= 0.0), "{took}: {back:?}");
+        assert!(!panel.gliding());
+        // Into its end with macOS's momentum, at 1500 a second.
+        panel.scroll_precise(most - 100.0, Fingers, ms(1000), time);
+        panel.scroll_precise(0.0, Lifted, ms(1008), time);
+        let mut furthest = 0.0f32;
+        for i in 0..60u64 {
+            panel.scroll_precise(12.0, Momentum, ms(1016 + 8 * i), time);
+            time += 0.008;
+            panel.vr_coast(time);
+            furthest = furthest.max(panel.vr_scroll - most);
+            assert!(panel.vr_scroll >= most - 100.0);
+        }
+        panel.scroll_precise(0.0, Over, ms(1600), time);
+        for _ in 0..120 {
+            time += 1.0 / 120.0;
+            panel.vr_coast(time);
+        }
+        let want = 1500.0 / (crate::overlay::elastic::RETURN * std::f32::consts::E);
+        assert!(furthest > 0.7 * want && furthest < 1.4 * want, "{furthest} for {want}");
+        assert_eq!(panel.vr_scroll, most);
+        // With Reduce motion, no give.
+        panel.moves = false;
+        panel.scroll_precise(-300.0, Fingers, ms(3000), time);
+        assert_eq!(panel.vr_scroll, most - 300.0);
+        panel.scroll_precise(400.0, Fingers, ms(3008), time);
+        assert_eq!(panel.vr_scroll, most);
+    }
+
     /// Enzo: "infinite scroll creates less friction". A press stays a press; a drag moves the list and presses nothing; a throw coasts and stops at the end.
     #[test]
     fn a_headsets_list_of_worlds_is_endless() {
@@ -3790,6 +4017,21 @@ mod tests {
         assert_eq!(panel.press(Target::GoInstance(0), &d, 2.0), [Action::GoTo { world: HOME.into(), instance: "48213~hidden(usr_a)~region(eu)~nonce(x)".into() }]);
         assert!(panel.press(Target::GoInstance(1), &d, 2.0).is_empty());
         assert_eq!(panel.press(Target::NewInstance(1), &d, 3.0), [Action::NewInstance { world: HOME.into(), access: CreateAccess::FriendsPlus, region: InstanceRegion::Eu }]);
+        // Batch 1201 B: Invite me on each instance that can be joined (over its row, pressed before it) and on each kind of new one; an
+        // invite to oneself by the exact id, or a new instance of that kind and then the invite to it.
+        let placed = panel.targets(&d);
+        let rect_of = |t: Target| placed.iter().find(|(x, _)| *x == t).map(|(_, r)| *r);
+        let (row, pill) = (rect_of(Target::GoInstance(0)).unwrap(), rect_of(Target::GoInviteMe(0)).unwrap());
+        assert!(row.contains_rect(pill), "{pill:?} on {row:?}");
+        assert_eq!(panel.hit(&d, pill.center().x, pill.center().y), Some(Target::GoInviteMe(0)));
+        assert_eq!(panel.hit(&d, row.min.x + 30.0, row.center().y), Some(Target::GoInstance(0)), "the row still goes there directly");
+        assert!(rect_of(Target::GoInviteMe(1)).is_none(), "a full one: no Invite me");
+        assert_eq!(panel.press(Target::GoInviteMe(0), &d, 2.0), [Action::InviteMe { world: HOME.into(), instance: "48213~hidden(usr_a)~region(eu)~nonce(x)".into() }]);
+        assert!(panel.press(Target::GoInviteMe(1), &d, 2.0).is_empty());
+        let (kind, kind_pill) = (rect_of(Target::NewInstance(4)).unwrap(), rect_of(Target::NewInviteMe(4)).unwrap());
+        assert!(kind.contains_rect(kind_pill));
+        assert_eq!(panel.hit(&d, kind_pill.center().x, kind_pill.center().y), Some(Target::NewInviteMe(4)));
+        assert_eq!(panel.press(Target::NewInviteMe(4), &d, 3.0), [Action::NewInstanceInvite { world: HOME.into(), access: CreateAccess::Invite, region: InstanceRegion::Eu }]);
         assert!(panel.press(Target::GoRegion, &d, 3.0).is_empty());
         assert_eq!(panel.press(Target::NewInstance(4), &d, 3.0), [Action::NewInstance { world: HOME.into(), access: CreateAccess::Invite, region: InstanceRegion::Us }], "the region picked");
         // One on its way: nothing more is sent.

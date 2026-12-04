@@ -19,15 +19,22 @@ fn older(name: &str) -> Option<&'static str> {
         "settings-start" => "app.start-windows",
         "settings-watch" => "vr.watch",
         "settings-vr-audio" => "vr.audio-output",
+        "settings-diagnostics" => "privacy.diagnostics",
+        // b1203: the VRChat accounts linked (screenshot.rs makes the scene).
+        n if n.starts_with("settings-vrchat-links") => "account.vrchat-links",
         // REQUEST21: the smoothing's Reset, the values moved off the measured ones (photos_capture.rs makes the scene).
         "settings-smoothing-reset" => "vr.smoothing-reset",
+        // Batch 2026-11-29 C: the hold time of VRChat's menu button, at its default (photos_capture.rs makes the scene).
+        "settings-wheel-hold" => "vr.wheel-hold",
+        // Batch 2026-11-29 J round 2: the camera's lining up (photos_capture.rs makes the scene).
+        "settings-camera-line-up" => "vr.camera-line-up",
         "network-settings" => "vrchat.network",
         "vrchat-bridge" => "vrchat.bridge",
         // A build without the add-on, an account without it, and the card as it was made for.
         n if n.starts_with("settings-experimental-absent") => "vrchat.bridge-absent",
         "settings-experimental-member" => "vrchat",
         n if n.starts_with("settings-experimental") => "vrchat.bridge",
-        n if n.starts_with("vrchat-login") || n.starts_with("launcher-") => "account.vrchat",
+        n if n.starts_with("vrchat-login") || n.starts_with("launcher-") || n.starts_with("settings-vrchat-") && !n.starts_with("settings-vrchat-links") => "account.vrchat",
         _ => return None,
     })
 }
@@ -107,5 +114,5 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     scenarios.push(scene("r21-no-results", Page::Settings, 90));
     // Lit at its brightest: half a second after it was chosen.
     scenarios.push(scene("r21-jump", Page::Settings, 60));
-    scenarios.push(scene("r21-n4n0-page", Page::N4n0, 90));
+    scenarios.push(scene("r21-n4n0-page", Page::Social, 90));
 }

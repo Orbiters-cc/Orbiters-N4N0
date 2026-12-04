@@ -30,9 +30,15 @@ sha2 = "0.10"
 base64 = "0.22"
 rusqlite = { version = "0.40", features = ["bundled"] }
 ureq = { version = "3", default-features = false, features = ["json", "gzip", "multipart"] }
+# Diagnostics reports (`diagnostics`): the masking rules, and the graphics crates' errors through the `log` facade.
+regex = "1.13"
+log = "0.4"
+# The keys of My devices' store (`keystore`): AES-256-GCM, secrets wiped from memory.
+ring = "0.17"
+zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = ["Win32_Security_Cryptography"] }
+windows = { workspace = true, features = ["Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp"] }
 
 # The session store's key in the login keychain, and its AES-GCM (`dpapi`; ring is already built for the releases' signatures).
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -54,12 +60,14 @@ native-tls = "0.2"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# The Secret Service over the session bus (`keystore`): the version accesskit already brings, with its blocking calls.
+zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
 # VRChat's pipeline (`pipeline.rs`): the TLS ureq already brings in there.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
 # The session store's AES-GCM and its key (`dpapi`).
 ring = "0.17"
 
-# A disk's free space (`disk`), the clock ticks of `/proc` (`processes`).
-[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+# A disk's free space (`disk`), the clock ticks of `/proc` (`processes`), the key store's private files (`keystore`).
+[target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "android"))'.dependencies]
 libc = "0.2"

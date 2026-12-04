@@ -157,6 +157,51 @@ sends the same web preview and full-quality PC, Quest and coarse files.
   `explicit-acknowledgement` displays the server message and Share anyway / Cancel; the retry sets
   `acknowledgeExplicit: true`. A locally flagged item shows this warning before its public request.
 
+### Delivery: where a share stands, and its arrival (batch 1129, H)
+
+A share is made to a VRChat account (`usr_…`) and reaches only the Orbiters account that account is linked to (the
+website's VRChat link, the same one N4N0 calls need). A friend who runs the app signed in to Orbiters but never linked
+their VRChat account there, or linked it to another Orbiters account, sees nothing under Shared with me, whatever the app
+does. So both sides are now told:
+
+- **The sender**, under the chips of Shared with (and on each chip's hover): *Sending* (its upload or grant is still on
+  its way: until the upload is done the share does not exist for them), *Sent, not delivered yet*, *Delivered, not
+  opened yet* (their own app or the website listed it to them), *Opened* (the file was sent to them). Under *Sent* one
+  hint, the same for everyone: "They will see it in Photos & captures once their VRChat account is linked to their
+  Orbiters account." Whether a VRChat account belongs to an Orbiters member is never told to the sender: no field, no
+  value, no error and no timing differs (the recipients are told after the answer). New recipients are capped per member
+  (30 an hour, 200 a day, across captures and approved requests; people shared with before never count again; past it
+  the share is refused with a plain message), share requests to 120 an hour. An Orbiters from before sends no receipts:
+  no line is shown.
+- **Receipts are the recipient's own**: delivered and opened are written only by the recipient's own session, never under
+  a support administrator's impersonation, and opened only once the file was sent whole (a card thumbnail, the capture's
+  picture, a missing file are not). A public picture opened through its public address leaves no receipt.
+- **The recipient**: the tray service (`controller/shared_inbox.rs`) reads `GET /captures/shared/status` (linked or not,
+  the newest readable grant and its item, how many are not opened) at once when Orbiters says `capture_shared` on the
+  member's event stream (the stream of N4N0 calls and the shared 3D view, when it is open), and every 60 s while signed in
+  otherwise (doubling after failures, at most 15 min). Each read is for one identity: the environment, the Orbiters
+  credential and the VRChat account signed in here. What it read is shown and said only while that identity is the one of
+  now (under its fence: an account switch waits for it); when any of the three changes, what was shown goes and what was
+  said is taken back from the queue and every window, before a window shows anything. A newer grant is a notice ("Robin
+  shared a 3D picture of Rooftop with you…") only once its item can be read (else looked at again after 30 s, the grant not
+  taken as said; gone for good, never said); the first read after signing in says how many wait unopened; Shared with me
+  shows that count. Photos & captures reads its first page and the announced item again (`Feed::refresh`): the item is in
+  the list wherever it falls by date, the range the page covers is what the page says, the rest and its cursor stay,
+  nothing is blanked and the scroll anchor keeps the view; the grant counts as shown only once its item landed (an item
+  that could not be read is read again after 30 s). Shared with me says plainly, with **Link on Orbiters**, when no VRChat
+  account is linked to the signed-in Orbiters account, or another one than the VRChat account signed in here.
+- An item whose owner or sharer has no Orbiters name (`username` unset, sent as `null`) was dropped from the recipient's
+  list whole by every desktop build before this one; it now reads, shown as "Someone".
+- The server adds the two grant columns in its start-up (`models/migrations/captureGrantDelivery.js`): when they are there
+  (every start after the first) it only reads the catalogue and takes no lock. Missing, it tries to add them with a 2 s
+  lock wait each time, for a minute in all; still not added, the server starts and serves anyway with delivery off (no
+  receipt, no state, the feed as before) and adds them in the background every 30 s, then delivery is on. `remove` takes
+  them away again.
+
+Not changed: a share is still made only after its upload is complete. Closing the app or a sleep during the upload ends
+that job (a failed upload says so in the window and as a notice; a quit says nothing) and nothing is shared; Share to …
+must be asked again.
+
 Visited worlds cards and capture rows share the same dialog. Share expands into Share publicly and Share to …
 with animated width, label fades and separating halves. Its spring matches the website sign-in button's
 340 stiffness / 25 damping / 0.8 mass. Pointer down acts immediately; outside press and Escape collapse it. A
@@ -464,3 +509,31 @@ rendered and inspected at widths 1280 and 900 after `cargo build -p orbiters-des
 also passes with an extra archive folder.
 Native-picker interaction and physical drive reconnection remain unverified. These changes are local; the lead owns
 commits, release builds and publication.
+
+## Sharing a 3D picture right after it is taken (batch 2026-12-01 B, round 2)
+
+Enzo: "When taking a world 3D picture, it would be nice if there was a button appearing right after the picture is taken to share it
+publicly or with friends." The service offers each 3D picture for sharing once it is saved (`controller/explorer.rs`, `Offer`), for
+three minutes, longer while it is pointed at or a share runs. With VRChat's camera open (and its tools on), the camera's share row has
+it, as before. Otherwise the card of `overlay/offer_card.rs` does, where the world notice shows: the band before the eyes in a headset,
+the bottom right corner of VRChat's window in desktop mode, never over a menu. It says where the picture stands (saved, its 3D view
+being made and how far, ready), **Share with friends…** (N4N0's menu on its friends in a headset, the window's share dialog on a
+screen) and **Share publicly** (the same job and first time's question as beside the camera; the line under it says what it means),
+and its cross. A share pressed before the 3D view is made waits for it, says "Shares when ready", and its button calls it off
+(`Command::ShareCancel`: only while it waits; an upload begun goes on). VRChat's camera closing no longer takes the offer away.
+
+"Share 3D capture" under the Quick Menu's tiles is one compact row since then (42 units tall, it was 102): its thumbnail, its words
+(the press), its cross (`Command::ShareHereDismiss`: not offered again for that capture in this run); the first time's question is
+Cancel and Yes in the same row, its meaning in the wing's caption.
+
+## Said on arrival, never during a load (batch 2026-12-01 B, round 3)
+
+Enzo: "I got a 'No 3D picture yet' popup before the world even finished to load. Wait for the user to arrive in the world to show
+that." "No 3D picture of this world yet" counted 25 s from VRChat's `Joining wrld_…` line, which a long load outlasts. It now follows
+the join through the launcher's reader of that VRChat's own log (`vrchat_log::Travels`, batch 1202: `Finished entering world.` /
+the local `PlayerAPI`), `explorer::join_now` and `explorer::arrival`: the world is asked about at the join (by its id, nothing shown),
+and the notice may come only `SETTLE` = **2 s after the arrival**, and its 12 s start when it is made. A new join (another world,
+another instance, the same one rejoined) cancels what was pending and takes a shown notice away; leaving the room for a load takes the
+arrival back. Where that log is not read, VRChat's main log's arrival counts, else **45 s** after the join (`UNREAD_ARRIVAL`), never at
+once. A world told once is not told again (as before, kept per account). "Share 3D capture" under the Quick Menu and the card of a
+3D picture just taken follow the same rule: nothing world-triggered shows while VRChat loads (`explorer::loading`).

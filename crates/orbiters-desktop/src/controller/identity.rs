@@ -138,7 +138,7 @@ impl Epochs {
             Ok(())
         });
         if let Err(e) = written {
-            eprintln!("identity epoch: {e:#}");
+            log_warn!("identity epoch: {e:#}", e = e);
         }
     }
 }
@@ -152,7 +152,7 @@ impl Controller {
         // Before the account's lock: what acts holds this and asks for the account (orbiters_n4n0's `fence`).
         let paused = self.n4n0.pause_effects();
         let (out, moved, epoch, known, left, now) = {
-            let mut rt = self.account_runtime.lock().unwrap();
+            let mut rt = self.account_runtime.locked();
             let before = rt.signed_as();
             let left = rt.epochs.identity.clone();
             let out = install(&mut rt);
@@ -174,6 +174,10 @@ impl Controller {
                 Identity::Anonymous => paused.forget_account(epoch),
             },
         }
+        // Nothing of the identity before stays shown or queued (what friends shared with it: controller/shared_inbox.rs).
+        self.shared_inbox_prune();
+        // What each of the service's loops may do follows the account.
+        self.rests.wake_all();
         out
     }
 
@@ -192,14 +196,14 @@ impl Controller {
 
     /// The identity's epoch goes on from where the service last left it (`file`): before anything shows it.
     pub(super) fn load_identity(&self, file: &Path) {
-        let mut rt = self.account_runtime.lock().unwrap();
+        let mut rt = self.account_runtime.locked();
         rt.epochs = Epochs::load(file);
         self.identity_epoch.store(rt.epochs.epoch(), Ordering::SeqCst);
     }
 
     /// Who is signed in, as far as it is known now.
     pub(super) fn signed_as(&self) -> SignedAs {
-        self.account_runtime.lock().unwrap().signed_as()
+        self.account_runtime.locked().signed_as()
     }
 
     /// [`Controller::account_api`] of the member of `epoch`, read in the same step as the epoch is checked; `None` for
@@ -210,7 +214,7 @@ impl Controller {
 
     /// The server and the account of the member of `epoch`, read in the same step as the epoch is checked.
     pub(super) fn member_of(&self, epoch: u64) -> Option<(Server, Account)> {
-        let rt = self.account_runtime.lock().unwrap();
+        let rt = self.account_runtime.locked();
         if rt.epochs.epoch() != epoch || rt.identity().is_none_or(|i| i.signed_as() != SignedAs::Member) {
             return None;
         }
@@ -222,6 +226,15 @@ impl Controller {
 #[cfg(test)]
 impl Controller {
     /// Tests: member `user` is signed in, as the account thread installs them.
+    /// Tests: the same member's credential replaced (a token refreshed or re-issued): the identity epoch stays.
+    pub(crate) fn replace_credential_for_test(&self, token: &str) {
+        self.install_account(|rt| {
+            if let Some(a) = rt.account.as_mut() {
+                a.token = token.to_string();
+            }
+        });
+    }
+
     pub(crate) fn sign_in_for_test(&self, user: &str) {
         self.install_account(|rt| {
             rt.read = Some((Server::current(), None));
@@ -323,11 +336,13 @@ mod tests {
             ("account.rs", "account::read_saved(", 3, "the account thread itself: what it reads is installed under the gate; and whether the file still holds the credential whose member's id is written to it"),
             ("assistant.rs", "self.account_api()", 1, "whether somebody is signed in"),
             ("avatar_gun.rs", "account_api()", 1, "the stream's own member, read with its identity's epoch: what a hit may still do is checked against it as it leaves, and answered as it"),
-            ("calls.rs", "account_api()", 5, "the calls' own identity: every request is stamped with it and checked as it goes (verify3 of calls)"),
+            ("calls.rs", "account_api()", 6, "the calls' own identity: every request is stamped with it and checked as it goes (verify3 of calls); and whether somebody is signed in, for how long the calls' loop rests (XCT-23)"),
+            ("devices.rs", "account_api()", 1, "My devices' own member, read with its identity's epoch, and the stream ends when the epoch moves"),
             ("explorer.rs", "account_api()", 1, "reading the points shown"),
             ("maps.rs", "account_api()", 2, "reading My maps, kept by whose they are"),
             ("n4n0.rs", "c.account_api()", 1, "Host::account: whether somebody is signed in (tests_identity holds its uses)"),
             ("shared_view.rs", "account_api()", 3, "its own identity, stamped on every request and checked as it goes"),
+            ("shared_inbox.rs", "account_api()", 2, "its own identity with its epoch, stamped on the status read and checked again under that epoch's fence as it lands (batch 1129 H)"),
             ("shares.rs", "account_api()", 1, "this computer's own presence"),
             ("shares.rs", "account::read(", 2, "Whose::saved: one read of who it is and their records, for what has no surface (the bridge, a developer's command), and a listing"),
             ("translate.rs", "account_api()", 1, "a line of the player's own, translated as it is asked"),

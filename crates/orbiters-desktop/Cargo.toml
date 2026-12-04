@@ -27,6 +27,17 @@ orbiters-n4n0 = { workspace = true }
 orbiters-update = { workspace = true, features = ["net"] }
 orbiters-reconstruct = { workspace = true }
 orbiters-translate = { workspace = true }
+# My devices: the device key, the sync key and the encrypted mailbox (controller/devices.rs).
+orbiters-sync = { workspace = true }
+zeroize = "1"
+orbiters-link = { workspace = true }
+orbiters-pictures = { workspace = true }
+# VRChat across the member's devices (sync 1130 S, controller/vrchat_devices.rs): the session sealed to the asking device's key
+# (the same crates and features orbiters-sync seals the sync key with), and the link's runtime for its handlers.
+crypto_box = { version = "0.9", features = ["seal", "std"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["fast", "zeroize"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+tokio = { version = "1", features = ["rt", "sync", "time"] }
 bytemuck = { workspace = true }
 orbiters-openvr = { workspace = true }
 orbiters-smooth = { workspace = true }
@@ -59,7 +70,7 @@ orbiters-qr = { workspace = true }
 [target.'cfg(windows)'.dependencies]
 orbiters-spout = { workspace = true }
 orbiters-web = { path = "../orbiters-web" }
-windows = { workspace = true, features = ["Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_JobObjects", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Media_Control", "Storage_Streams", "Foundation", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_Graphics_Direct3D12", "Graphics_Capture", "Graphics_DirectX", "Graphics_DirectX_Direct3D11", "Win32_System_WinRT", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture", "Win32_Storage_Xps", "Win32_UI_Input", "Win32_UI_HiDpi", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Diagnostics_ToolHelp", "Win32_Storage_Packaging_Appx", "Win32_UI_Shell_PropertiesSystem", "Wdk_System_SystemInformation", "Win32_System_Power", "Win32_System_Kernel", "Win32_System_Performance", "Win32_Storage_FileSystem"] }
+windows = { workspace = true, features = ["Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_JobObjects", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Accessibility", "Win32_Storage_FileSystem", "Media_Control", "Storage_Streams", "Foundation", "Data_Xml_Dom", "UI_Notifications", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_Graphics_Direct3D12", "Graphics_Capture", "Graphics_DirectX", "Graphics_DirectX_Direct3D11", "Win32_System_WinRT", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture", "Win32_Storage_Xps", "Win32_UI_Input", "Win32_UI_HiDpi", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Diagnostics_ToolHelp", "Win32_Storage_Packaging_Appx", "Win32_UI_Shell_PropertiesSystem", "Wdk_System_SystemInformation", "Win32_System_Power", "Win32_System_Kernel", "Win32_System_Performance", "Networking_Connectivity", "Win32_NetworkManagement_WindowsFirewall"] }
 raw-window-handle = "0.6"
 tray-icon = "0.26"
 
@@ -79,7 +90,7 @@ block2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSArray", "NSString", "NSURL", "NSGeometry", "NSNotification", "NSObject", "NSProcessInfo", "NSRunLoop", "NSDate", "NSError"] }
 objc2-app-kit = { version = "0.3", features = [
     "NSApplication", "NSRunningApplication", "NSResponder", "NSEvent", "NSWindow", "NSView", "NSGraphics", "NSImage", "NSImageRep", "NSBitmapImageRep",
-    "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSPasteboard", "NSPasteboardItem", "NSWorkspace", "NSPanel", "NSColor", "objc2-core-foundation",
+    "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSPasteboard", "NSPasteboardItem", "NSWorkspace", "NSPanel", "NSColor", "NSScreen", "objc2-core-foundation",
 ] }
 objc2-core-foundation = { version = "0.3", features = ["CFCGTypes", "CFString"] }
 
@@ -88,6 +99,7 @@ orbiters-core = { workspace = true, features = ["test-support"] }
 orbiters-addon = { workspace = true, features = ["package", "fake"] }
 # Signs what the add-on's manager is tested with.
 ring = "0.17"
+orbiters-sync = { workspace = true, features = ["fake"] }
 dirs = { workspace = true }
 # Reads back the SPZ files Export writes (version 3: one gzip stream).
 flate2 = { workspace = true }

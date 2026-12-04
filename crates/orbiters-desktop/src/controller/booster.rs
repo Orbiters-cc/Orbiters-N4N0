@@ -2,10 +2,13 @@
 //! back whatever an earlier run left. It looks at SteamVR's frames through the overlay and never opens a connection of its
 //! own: its connections disturbed the overlay's input ("asks SteamVR nothing itself", `overlay/mod.rs`).
 //!
-//! Every second it compares what the overlay wants with what is so. The overlay gone means nothing is wanted: priorities come
+//! Every second it compares what the overlay wants with what is so (at rest, when one of the two changes). The overlay gone means nothing is wanted: priorities come
 //! back then. A service that itself is killed leaves programs in efficiency mode until its next start or until they exit, and that gap
 //! is real and is said in `docs/fps-booster.md`.
 
+use orbiters_core::app_log::OrLog as _;
+use orbiters_core::locks::*;
+use super::rest::{Part, Rest};
 use super::Shared;
 use crate::booster::{Command, OverlayReport};
 use orbiters_booster::engine::{Request, Wants};
@@ -14,13 +17,15 @@ use orbiters_booster::journal::{Store, Target};
 use orbiters_booster::programs::{self, RealOs, Seen};
 use orbiters_booster::{system, vrchat_read, Level};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// How old the overlay's last report may be for it to count as there.
 const REPORT_GONE_AFTER: Duration = Duration::from_secs(5);
 /// How often other programs are looked at while VRChat runs here with SteamVR.
 const SCAN_EVERY: Duration = Duration::from_secs(5);
+/// How often the limits on avatars are read for the list.
+const LIMITS_EVERY: Duration = Duration::from_secs(10);
 /// How often a SteamVR value still owed is tried again through its file while SteamVR stays closed.
 const OFFLINE_EVERY: Duration = Duration::from_secs(60);
 /// How often step 1 looks again: for programs that started since, for one that started playing sound (put back), and for a
@@ -37,7 +42,7 @@ pub(crate) struct Hub {
     holds_preparing: AtomicBool,
     inner: Mutex<Inner>,
     generation: AtomicU64,
-    worker: Mutex<Option<std::thread::Thread>>,
+    worker: Mutex<Option<Arc<Rest>>>,
 }
 
 #[derive(Default)]
@@ -54,7 +59,7 @@ struct Inner {
 impl Hub {
     pub(crate) fn cancel_work(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
-        if let Some(worker) = self.worker.lock().unwrap().as_ref() { worker.unpark(); }
+        if let Some(worker) = self.worker.locked().as_ref() { worker.wake(); }
     }
 
     pub(crate) fn holds_reconstructions(&self) -> bool {
@@ -98,7 +103,7 @@ impl super::Controller {
 
     /// What the overlay said.
     pub fn booster_report(self: &Shared, report: OverlayReport) {
-        let mut inner = self.booster.inner.lock().unwrap();
+        let mut inner = self.booster.inner.locked();
         // Answered: the request leaves the snapshot, so a new overlay does not do it again.
         if inner.pending.is_some_and(|(n, _)| report.answered >= n) {
             inner.pending = None;
@@ -111,7 +116,7 @@ impl super::Controller {
 
     /// The overlay's link closed: nothing it wanted holds any more. The thread below acts on this within a second.
     pub fn booster_overlay_gone(self: &Shared) {
-        let mut inner = self.booster.inner.lock().unwrap();
+        let mut inner = self.booster.inner.locked();
         inner.report = OverlayReport::default();
         inner.report_at = None;
         // What it was asked and did not answer goes with it: a simulated crash asked of the next one too would never end.
@@ -126,7 +131,7 @@ impl super::Controller {
         let cancelling = matches!(command, Command::Overlay(Request::StopTest) | Command::PutBack);
         match command {
             Command::Overlay(request) => {
-                let mut inner = self.booster.inner.lock().unwrap();
+                let mut inner = self.booster.inner.locked();
                 inner.next_request += 1;
                 inner.pending = Some((inner.next_request, request));
             }
@@ -137,7 +142,7 @@ impl super::Controller {
             Command::OpenLogs => open_folder(&orbiters_core::paths::logs_dir()),
             Command::GuidedDone(item) => {
                 let was = current_of(item, &self.view());
-                let mut inner = self.booster.inner.lock().unwrap();
+                let mut inner = self.booster.inner.locked();
                 if !inner.to_put_back.iter().any(|t| t.item == item) {
                     inner.to_put_back.push(ToPutBack { item, was });
                     keep_to_put_back(&inner.to_put_back);
@@ -146,12 +151,12 @@ impl super::Controller {
                 inner.pending = Some((inner.next_request, Request::GuidedDone));
             }
             Command::PutBackDone => {
-                let mut inner = self.booster.inner.lock().unwrap();
+                let mut inner = self.booster.inner.locked();
                 inner.to_put_back.clear();
                 keep_to_put_back(&inner.to_put_back);
             }
             Command::TestLoad(on) => {
-                let mut inner = self.booster.inner.lock().unwrap();
+                let mut inner = self.booster.inner.locked();
                 inner.test_load = None;
                 if on && dev_build() {
                     inner.test_load = TestLoad::start();
@@ -159,7 +164,7 @@ impl super::Controller {
             }
             Command::WriteTestReport => {
                 let path = write_test_report(&self.view());
-                self.booster.inner.lock().unwrap().test_report = path;
+                self.booster.inner.locked().test_report = path;
             }
         }
         self.booster_publish();
@@ -167,7 +172,7 @@ impl super::Controller {
     }
 
     fn booster_publish(self: &Shared) {
-        let inner = self.booster.inner.lock().unwrap();
+        let inner = self.booster.inner.locked();
         let watching = inner.report_at.is_some_and(|at| at.elapsed() < REPORT_GONE_AFTER);
         let (overlay, request, to_put_back, test_load, test_report) = (
             if watching { inner.report.clone() } else { OverlayReport::default() },
@@ -209,12 +214,14 @@ impl super::Controller {
             });
         }
         let Some(store) = store else { return };
-        self.booster.inner.lock().unwrap().to_put_back = read_to_put_back();
-        let _ = std::thread::Builder::new().name("fps-booster".into()).spawn(move || ctl.booster_thread(store));
+        self.booster.inner.locked().to_put_back = read_to_put_back();
+        std::thread::Builder::new().name("fps-booster".into()).spawn(move || ctl.booster_thread(store)).or_log("a thread could not be started");
     }
 
     fn booster_thread(self: Shared, store: Store) {
-        *self.booster.worker.lock().unwrap() = Some(std::thread::current());
+        let rest = self.rest("fps-booster", |s| (s.vrchat.running, s.vrchat.remote, s.steamvr.running, s.settings.booster.clone(), Part::of(&s.booster)));
+        *self.booster.worker.locked() = Some(rest.clone());
+        let mut turn = Some(Duration::from_secs(1));
         let mut os = RealOs;
         let mut last_seen: Option<(Instant, Vec<Seen>)> = None;
         let mut last_lower: Option<Instant> = None;
@@ -227,7 +234,7 @@ impl super::Controller {
         let mut slower = programs::Slower::default();
         let mut level = Level::Off;
         loop {
-            std::thread::park_timeout(Duration::from_secs(1));
+            rest.wait(turn);
             if self.quitting.load(Ordering::Relaxed) {
                 let _ = programs::restore_all(&store, &mut os);
                 return;
@@ -331,13 +338,13 @@ impl super::Controller {
 
             // What the limits on avatars are set to, read only, for the list: only while someone could be looking at it.
             let wanted_limits = snap.settings.booster.level == Level::Avatars || !snap.booster.to_put_back.is_empty();
-            if wanted_limits && last_limits.is_none_or(|at| at.elapsed() >= Duration::from_secs(10)) {
+            if wanted_limits && last_limits.is_none_or(|at| at.elapsed() >= LIMITS_EVERY) {
                 last_limits = Some(Instant::now());
                 let account = vrchat_read::account_of(snap.vrchat.world.local_player.as_deref(), &snap.vrchat.world.players);
                 let limits = vrchat_read::read(account.as_deref());
                 // VRChat may only write these as it exits: with it closed, what reads as it was is back.
                 if !snap.vrchat.running {
-                    let mut inner = self.booster.inner.lock().unwrap();
+                    let mut inner = self.booster.inner.locked();
                     let before = inner.to_put_back.len();
                     inner.to_put_back.retain(|t| !(t.was.is_some() && t.was == current_from(t.item, limits.max_shown, limits.hide_beyond)));
                     if inner.to_put_back.len() != before {
@@ -351,6 +358,17 @@ impl super::Controller {
                     changed
                 });
             }
+
+            // With no game, no SteamVR, nothing in force and nobody's report: until one of them comes, but for what is looked at now
+            // and then (the limits' list, a value owed to SteamVR).
+            let busy = here || snap.steamvr.running || snap.booster.watching || lowered_any || stopping_prep || holding;
+            turn = if busy {
+                Some(Duration::from_secs(1))
+            } else if wanted_limits {
+                Some(LIMITS_EVERY)
+            } else {
+                store.entries().map_or(true, |e| system::owed_to_steamvr(&e)).then_some(OFFLINE_EVERY)
+            };
         }
     }
 
@@ -395,8 +413,8 @@ fn keep_to_put_back(list: &[ToPutBack]) {
     if list.is_empty() {
         let _ = std::fs::remove_file(path);
     } else if let (Some(dir), Ok(bytes)) = (path.parent(), serde_json::to_vec_pretty(list)) {
-        let _ = std::fs::create_dir_all(dir);
-        let _ = std::fs::write(path, bytes);
+        std::fs::create_dir_all(dir).or_log("a folder could not be made");
+        std::fs::write(path, bytes).or_log("a file could not be written");
     }
 }
 
@@ -410,11 +428,11 @@ pub(crate) fn dev_build() -> bool {
 }
 
 fn open_folder(path: &std::path::Path) {
-    let _ = std::fs::create_dir_all(path);
+    std::fs::create_dir_all(path).or_log("a folder could not be made");
     #[cfg(windows)]
-    let _ = std::process::Command::new("explorer").arg(path).spawn();
+    std::process::Command::new("explorer").arg(path).spawn().or_log("a program could not be started");
     #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg(path).spawn();
+    std::process::Command::new("open").arg(path).spawn().or_log("a program could not be started");
     #[cfg(target_os = "linux")]
     let _ = crate::linux::open::path(path);
 }
@@ -450,7 +468,7 @@ impl Drop for TestLoad {
 /// What was measured, to the logs folder, in the language of the app: Enzo reads it after the test.
 fn write_test_report(snap: &crate::state::Snapshot) -> Option<std::path::PathBuf> {
     let path = orbiters_core::paths::logs_dir().join("fps-test-report.txt");
-    let _ = std::fs::create_dir_all(path.parent()?);
+    std::fs::create_dir_all(path.parent()?).or_log("a folder could not be made");
     let compositor = orbiters_booster::vrsettings::compositor_log_for_user()
         .and_then(|log| std::fs::read_to_string(log).ok())
         .and_then(|text| orbiters_booster::log::parse_compositor(&text).pop());

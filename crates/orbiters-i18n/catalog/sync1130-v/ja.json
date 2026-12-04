@@ -1,0 +1,21 @@
+{
+  "Through {app}": "{app} 経由",
+  "Through {app} · as of {when}": "{app} 経由 · {when}時点",
+  "sign in to VRChat, short\u0004Sign in": "ログイン",
+  "Your VRChat session in N4N0 ended: sign in again to send invites, requests and boops from here.": "N4N0 の VRChat セッションが終了しました。ここから招待・リクエスト・ブープを送るには再ログインしてください。",
+  "Signing in to VRChat in N4N0 adds invites, requests and boops from here.": "N4N0 で VRChat にログインすると、ここから招待・リクエスト・ブープを送れます。",
+  "Needs your VRChat sign-in in N4N0 (Settings, VRChat account).": "N4N0 での VRChat ログインが必要です（設定 › VRChat アカウント）。",
+  "Boops need your VRChat sign-in in N4N0 (Settings, VRChat account).": "ブープには N4N0 での VRChat ログインが必要です（設定 › VRChat アカウント）。",
+  "Boops and invite requests need your VRChat sign-in in N4N0.": "ブープと招待リクエストには N4N0 での VRChat ログインが必要です。",
+  "VRChat through {app}": "{app} 経由の VRChat",
+  "Your VRCX sign-in": "VRCX のログイン",
+  "N4N0 reads the VRChat sign-in VRCX saved on this computer and keeps its own protected copy. Signing out here leaves VRCX signed in.": "N4N0 は VRCX がこのコンピューターに保存した VRChat のログインを読み取り、保護された自分用のコピーを保持します。ここでログアウトしても VRCX はログインしたままです。",
+  "Use my VRCX sign-in": "VRCX のログインを使う",
+  "VRCX has no VRChat sign-in saved on this computer: sign in here, or in VRCX first.": "VRCX にはこのコンピューターに保存された VRChat のログインがありません。ここでログインするか、先に VRCX でログインしてください。",
+  "VRChat did not accept VRCX's saved sign-in (it may have ended): sign in here, or in VRCX again.": "VRChat は VRCX に保存されたログインを受け付けませんでした（終了している可能性があります）。ここでログインするか、VRCX で再度ログインしてください。",
+  "Their instance takes only invited people: asking them for an invite needs your VRChat sign-in in N4N0.": "このインスタンスは招待された人だけが入れます。招待をリクエストするには N4N0 での VRChat ログインが必要です。",
+  "Their group instance takes its members (or their friends) as VRChat checks: asking for an invite needs your VRChat sign-in in N4N0.": "このグループインスタンスには VRChat が確認したメンバー（またはそのフレンド）だけが入れます。招待をリクエストするには N4N0 での VRChat ログインが必要です。",
+  "Their instance takes only the owner's friends: asking for an invite needs your VRChat sign-in in N4N0.": "このインスタンスには作成者のフレンドだけが入れます。招待をリクエストするには N4N0 での VRChat ログインが必要です。",
+  "They are in a private instance: asking them for an invite needs your VRChat sign-in in N4N0.": "プライベートインスタンスにいます。招待をリクエストするには N4N0 での VRChat ログインが必要です。",
+  "On VRChat's website": "VRChat のウェブサイトで開く"
+}

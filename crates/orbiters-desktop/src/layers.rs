@@ -9,19 +9,19 @@ use std::collections::BTreeMap;
 const LAYERS: &[(&str, &[&str])] = &[
     // Data and what is on this computer: no service, no window.
     ("state", &[
-        "addon", "audio_devices", "booster", "device", "gpu", "ipc", "keys", "language", "linux", "mac_display", "mailbox", "media", "member", "perf", "roster", "single", "startup", "state", "steamvr_start", "streams", "tracking", "views",
-        "words", "worker",
+        "addon", "audio_devices", "booster", "device", "devices", "device_link_view", "gpu", "ipc", "keys", "language", "linux", "mac_display", "mailbox", "media", "member", "perf", "roster", "single", "startup", "state", "steamvr_start", "streams", "tracking", "views",
+        "words", "worker", "children", "world_favorites", "system_notice", "parts",
     ]),
     // What the service does, with no interface.
-    ("service", &["capture_picture", "controller", "mac_update", "mixer_inbox", "reconstruct", "upload_prep", "usage"]),
+    ("service", &["capture_picture", "controller", "device_link", "device_pictures", "mac_update", "mixer_inbox", "reconstruct", "upload_prep", "usage"]),
     // What the window and the overlay share.
-    ("surface", &["appearance", "avatar_gun_picker", "avatar_gun_ui", "backend", "drag_out", "mac_cover", "mismatch", "shared_view_ui", "wake_offer", "window_rest", "world_notice", "worlds"]),
+    ("surface", &["appearance", "footprint_view", "status_view", "camera_fits", "avatar_gun_picker", "avatar_gun_ui", "public_avatars", "backend", "drag_out", "drop_link", "friend_watch_ui", "invite_me", "mac_cover", "shared_marks", "mismatch", "shared_view_ui", "wake_offer", "wallpaper_picture", "window_rest", "world_notice", "worlds"]),
     ("overlay", &["coverage_window", "menu_host", "overlay", "qr"]),
     ("pages", &["addon_ask", "chat_bar", "pages", "splat_export"]),
     // The programs: the service's process, the window's.
     ("programs", &["app", "mac", "service", "tray", "window"]),
     // What developers run.
-    ("developer", &["background_bench", "bench", "harness", "idle_frames", "link_between", "link_smoke", "screenshot"]),
+    ("developer", &["background_bench", "bench", "harness", "idle_frames", "idle_service", "link_between", "link_smoke", "overlay_soak", "screenshot"]),
 ];
 
 const BESIDE: (&str, &str) = ("overlay", "pages");
@@ -43,14 +43,15 @@ const KNOWN: &[(&str, &str, usize)] = &[
     ("controller/shares.rs", "worlds", 14),
     ("device.rs", "controller", 1),
     ("ipc.rs", "backend", 1),
-    ("ipc.rs", "controller", 31),
+    ("ipc.rs", "controller", 32),
     ("ipc.rs", "usage", 1),
     ("linux/tray.rs", "service", 1),
     ("member.rs", "backend", 1),
+    ("overlay/mod.rs", "pages", 1),
     ("overlay/orbit/mod.rs", "pages", 2),
     ("overlay/orbit/paint_bench.rs", "screenshot", 2),
     ("overlay/orbit/panels/mic_sheet.rs", "pages", 1),
-    ("overlay/ui.rs", "pages", 2),
+    ("overlay/tab.rs", "pages", 3),
     ("pages/avatar_gun.rs", "app", 1),
     ("pages/community.rs", "app", 2),
     ("pages/events.rs", "app", 1),
@@ -65,7 +66,7 @@ const KNOWN: &[(&str, &str, usize)] = &[
     ("pages/states.rs", "overlay", 1),
     ("pages/translate_card.rs", "overlay", 6),
     ("pages/worlds.rs", "app", 1),
-    ("state.rs", "controller", 7),
+    ("state.rs", "controller", 9),
     ("usage/mod.rs", "backend", 3),
     ("window_rest.rs", "overlay", 3),
     ("worlds.rs", "overlay", 2),

@@ -40,6 +40,34 @@ pub struct CalendarEvent {
     pub role_ids: Vec<String>,
     /// How often it repeats (`daily`, `weekly`, `monthly`, `yearly`), when it does.
     pub repeats: Option<String>,
+    /// The group whose calendar it is on (`grp_…`) and its name, as VRChat gives them with lists of several groups' events
+    /// (`/calendar`, `/calendar/featured`, `/calendar/following`); empty when it does not say.
+    #[serde(default)]
+    pub owner_id: String,
+    #[serde(default)]
+    pub owner_name: String,
+}
+
+/// VRChat's lists of calendar events beyond one group's (read only, a month at a time).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Feed {
+    /// `GET /calendar`: the events of the groups the signed-in account is in.
+    MyGroups,
+    /// `GET /calendar/following`: the events the account follows.
+    Following,
+    /// `GET /calendar/featured`: VRChat's featured events.
+    Featured,
+}
+
+impl Feed {
+    pub const ALL: [Feed; 3] = [Feed::MyGroups, Feed::Following, Feed::Featured];
+    pub fn path(self) -> &'static str {
+        match self {
+            Feed::MyGroups => "/calendar",
+            Feed::Following => "/calendar/following",
+            Feed::Featured => "/calendar/featured",
+        }
+    }
 }
 
 fn unix(iso: Option<&str>) -> Option<i64> {

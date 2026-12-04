@@ -2,6 +2,7 @@
 //! this computer: how many, Send reports (to Orbiters), Open folder, Delete all. The app has no feedback page of its own: this card is where a
 //! beta tester gives feedback, beside the beta's usage statistics.
 
+use orbiters_core::app_log::OrLog as _;
 use super::{section, Cx, Job};
 use egui::{vec2, Align2, Sense, Ui};
 use orbiters_core::settings::Settings;
@@ -51,7 +52,7 @@ pub fn card(ui: &mut Ui, cx: &Cx, id: usize, state: &mut State, draft: &mut Sett
         widgets::field(
             ui,
             tr("Menu mismatch buttons"),
-            Some(tr("Shows three buttons, always in view: \"Menu should be off\", \"Wheel should be on\" and \"Quick menu should be on\", in VR on your watch's wrist, on the desktop in the bottom left corner of VRChat's window. Press one when N4N0's menus do not match VRChat's. Each press keeps a report on this computer: the controller buttons and keys used for the menus and what N4N0 decided in the 30 seconds before, and VRChat's log lines about menus and worlds. Never what you type or say, nor anyone's name. Turned off, nothing is recorded.")),
+            Some(tr("Shows four buttons, always in view: \"Menu should be off\", \"Wheel should be on\", \"Quick menu should be on\" and \"Wrong menu showing\", in VR on your watch's wrist, on the desktop in the bottom left corner of VRChat's window. Press one when N4N0's menus do not match VRChat's: \"Menu should be off\" also puts N4N0's away at once, and \"Wrong menu showing\" shows the other menu's. Each press keeps a report on this computer: the controller buttons and keys used for the menus and what N4N0 decided in the 30 seconds before, and VRChat's log lines about menus and worlds. Never what you type or say, nor anyone's name. Turned off, nothing is recorded.")),
             48.0,
             |ui| {
                 apply |= widgets::toggle(ui, "mismatch-buttons", &mut draft.mismatch.buttons);
@@ -88,7 +89,7 @@ pub fn card(ui: &mut Ui, cx: &Cx, id: usize, state: &mut State, draft: &mut Sett
             }
             if Button::new(tr("Open folder")).icon(icons::FOLDER_OPEN).variant(Variant::Secondary).size(Size::Sm).show(ui).clicked() {
                 let dir = crate::mismatch::folder();
-                let _ = std::fs::create_dir_all(&dir);
+                std::fs::create_dir_all(&dir).or_log("a folder could not be made");
                 if let Err(e) = crate::controller::open_path(&dir) {
                     state.said = Some((e.to_string(), theme::WARN));
                 }

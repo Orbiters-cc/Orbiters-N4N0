@@ -5,6 +5,7 @@
 //! [`State::task`], which greys out every other button while it runs: it has its own worker, the gallery and other
 //! projects stay usable, and the card (or, from elsewhere in the page, the capsule over the cards) shows how far it got
 //! and offers Cancel.
+use orbiters_core::locks::*;
 use orbiters_i18n::{tr, tr_n};
 use super::state::{Poke, State};
 use crate::pages::{Cx, Job};
@@ -69,6 +70,11 @@ fn drive_of(path: &Path) -> String {
         Some(name) => name.as_os_str().to_string_lossy().into_owned(),
         None => tr("the startup disk").to_string(),
     }
+}
+
+/// The button that moves a Library to `cache_root`: "Move to C:", by the disk it goes to.
+fn move_to(cache_root: &Path) -> String {
+    tr!("Move to {disk}", disk = drive_of(cache_root))
 }
 
 /// The same at the start of a sentence.
@@ -175,7 +181,7 @@ impl State {
         if run.still {
             return;
         }
-        ctx.request_repaint_after(Duration::from_millis(200));
+        orbiters_ui::anim::working_read(ctx);
         let Some(end) = run.job.take() else { return };
         let run = self.storage.run.take().expect("just looked at");
         // Everything known about the disk and the Library has changed.
@@ -212,7 +218,7 @@ impl State {
         if self.selected.as_ref().is_some_and(|p| discovery::same(p, &run.project)) {
             return None;
         }
-        let p = run.progress.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let p = run.progress.locked().clone();
         let cancelling = run.cancel.load(Ordering::Relaxed);
         let label = format!("{}: {}", run.name, heading(&p, cancelling));
         Some((label, detail(&p), p.fraction(), p.cancellable() && !cancelling))
@@ -405,7 +411,7 @@ pub(super) fn card(ui: &mut Ui, state: &mut State, project: &Project) {
         Some(f) if f.plan.is_some() => f.plan.clone(),
         _ => state.storage.plan.as_ref().filter(|(p, _)| discovery::same(p, &project.path)).map(|(_, plan)| plan.clone()),
     };
-    let measuring = fixture.as_ref().and_then(|f| f.measuring.clone()).or_else(|| plan.is_none().then(|| state.storage.plan_progress.lock().unwrap_or_else(|e| e.into_inner()).clone()));
+    let measuring = fixture.as_ref().and_then(|f| f.measuring.clone()).or_else(|| plan.is_none().then(|| state.storage.plan_progress.locked().clone()));
     let other_running = state.storage.run.as_ref().map(|r| r.name.clone());
     let action_running = state.running();
     let mut anchor = None;
@@ -420,7 +426,7 @@ pub(super) fn card(ui: &mut Ui, state: &mut State, project: &Project) {
                 let p = measuring.clone().unwrap_or_default();
                 let (r, _) = cu.allocate_exact_size(vec2(cu.available_width(), 22.0), Sense::hover());
                 feedback::spinner(cu.painter(), pos2(r.left() + 8.0, r.center().y), 6.0, 1.8, theme::accent());
-                let text = tr!("Measuring the Library, to say what a repair would move: {detail}", detail = detail(&Progress { phase: Phase::Measuring, ..p }));
+                let text = tr!("Measuring the Library, to say what moving it would take: {detail}", detail = detail(&Progress { phase: Phase::Measuring, ..p }));
                 widgets::text_truncated(cu.painter(), pos2(r.left() + 22.0, r.center().y), Align2::LEFT_CENTER, &note(text), r.width() - 22.0);
                 false
             }
@@ -434,7 +440,8 @@ pub(super) fn card(ui: &mut Ui, state: &mut State, project: &Project) {
             Some(Ok(plan)) => match &plan.verdict {
                 Verdict::Ready { cache_root, free } => {
                     para(cu, body(tr!(
-                        "Repair storage moves this project's generated Library to a disk with room: {size} in {files} to {folder} ({free} free there). Assets, Packages and settings stay where they are.",
+                        "“{button}” moves this project's generated Library to a disk with room: {size} in {files} to {folder} ({free} free there). Assets, Packages and settings stay where they are.",
+                        button = move_to(cache_root),
                         size = bytes(plan.bytes),
                         files = files(plan.files),
                         folder = cache_root.display(),
@@ -486,7 +493,21 @@ pub(super) fn card(ui: &mut Ui, state: &mut State, project: &Project) {
         cu.add_space(2.0);
         let enabled = ready && !health.open && other_running.is_none() && !action_running;
         let variant = if notice == Notice::OutOfSpace { Variant::Primary } else { Variant::Secondary };
-        let resp = Button::new(tr("Repair storage")).icon(icons::HARD_DRIVE).variant(variant).size(Size::Sm).enabled(enabled).id_salt("storage-repair").show(cu);
+        // Named for what it does (the owner, 2026-12-03: "Repair storage" read as something else): it only ever moves the Library, to
+        // the disk the plan found; until that is known, to "another disk".
+        let target = match &plan {
+            Some(Ok(p)) => match &p.verdict {
+                Verdict::Ready { cache_root, .. } => Some(cache_root.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let label = target.as_deref().map_or_else(|| tr("Move to another disk").to_string(), move_to);
+        let hint = match target.as_deref() {
+            Some(folder) => tr!("Copies the Library to {folder}, checks every file, then removes the old one. You can cancel until then.", folder = folder.display()),
+            None => tr("Measuring first: the disk it goes to is said once that is known.").to_string(),
+        };
+        let resp = Button::new(&label).icon(icons::HARD_DRIVE).variant(variant).size(Size::Sm).enabled(enabled).id_salt("storage-repair").show(cu).on_hover_text(hint);
         anchor = Some(resp.rect);
         if widgets::activated(&resp) {
             repair = true;
@@ -508,7 +529,7 @@ pub(super) fn card(ui: &mut Ui, state: &mut State, project: &Project) {
 fn progress_card(ui: &mut Ui, state: &mut State) {
     let ctx = ui.ctx().clone();
     let Some(run) = state.storage.run.as_mut() else { return };
-    let p = run.progress.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let p = run.progress.locked().clone();
     if p.phase == Phase::Copying && run.copying_since.is_none() {
         run.copying_since = Some(Instant::now());
     }
@@ -766,7 +787,7 @@ impl State {
             return None;
         };
         if name == "projects-repair-real-cancel" {
-            let p = run.progress.lock().unwrap().clone();
+            let p = run.progress.locked().clone();
             if p.phase == Phase::Copying && p.bytes_copied * 4 > p.bytes_total && !run.cancel.load(Ordering::Relaxed) {
                 return self.anchors.get("storage-cancel").map(|r| Poke::Press(r.center()));
             }

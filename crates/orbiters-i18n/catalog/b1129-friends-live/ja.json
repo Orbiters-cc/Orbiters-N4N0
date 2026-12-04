@@ -1,0 +1,8 @@
+{
+  "N4N0 uses your VRChat sign-in only once Orbiters confirms it, and Orbiters can't be reached right now. N4N0 keeps trying by itself.": "N4N0 は Orbiters が確認してから VRChat のログインを使いますが、今は Orbiters に接続できません。N4N0 は自動で再試行を続けます。",
+  "{error} N4N0 keeps trying by itself.": "{error} N4N0 は自動で再試行を続けます。",
+  "VRChat's live updates were cut. N4N0 is reconnecting, and reads the whole list every 10 minutes until then.": "VRChat のリアルタイム更新が切断されました。N4N0 は再接続中で、それまでは10分ごとにリスト全体を読み込みます。",
+  "Your VRChat session ended": "VRChat のセッションが終了しました",
+  "Not updated since {when}": "{when} から更新されていません",
+  "Not updated yet": "まだ更新されていません"
+}

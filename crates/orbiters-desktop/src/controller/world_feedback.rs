@@ -5,6 +5,9 @@
 //! worlds N4N0's menus give feedback on (the shown capture's world, the one the player is in, previous instances'),
 //! handed to N4N0 ([`orbiters_n4n0::N4n0::set_feedback`]) whenever what they show changes.
 
+use orbiters_core::app_log::OrLog as _;
+use orbiters_core::locks::*;
+use super::rest::Part;
 use super::Shared;
 use orbiters_contracts::world_feedback::{self as contract, Action as Line, Refusal};
 use orbiters_core::account::Api;
@@ -53,8 +56,6 @@ pub(super) struct WorldFeedbackRuntime {
     known: HashMap<String, Known>,
     /// Worlds shown somewhere (the menus, the N4N0 world), since when.
     wanted: HashMap<String, Instant>,
-    /// Names the menus and the world gave worlds.
-    names: HashMap<String, String>,
     queue: Queue,
     queue_path: PathBuf,
     /// The last error of a menu's action, by world.
@@ -64,6 +65,8 @@ pub(super) struct WorldFeedbackRuntime {
     instances: (Vec<orbiters_n4n0_core::menu::InstanceRow>, Option<Instant>),
     /// Why the local address cannot be served (another program has the port).
     pub(super) port_note: Option<String>,
+    /// Where the local address waits for connections, while it does.
+    listening: Option<std::net::SocketAddr>,
     sent: Option<FeedbackView>,
     /// Bumped when the environment changes: an answer to a call made before is the other server's.
     scope: u64,
@@ -89,13 +92,13 @@ impl WorldFeedbackRuntime {
             world: WorldSession::default(),
             known: HashMap::new(),
             wanted: HashMap::new(),
-            names: HashMap::new(),
             queue: Queue::load(&queue_path, now_ms()),
             queue_path,
             menu_errors: HashMap::new(),
             asked: Vec::new(),
             instances: (Vec::new(), None),
             port_note: None,
+            listening: None,
             sent: None,
             scope: 0,
             stamp: Stamp::default(),
@@ -167,9 +170,6 @@ impl WorldFeedbackRuntime {
             Line::Hello => {}
             Line::Select { world, name, .. } => {
                 let world = world.to_ascii_lowercase();
-                if !name.is_empty() {
-                    self.names.insert(world.clone(), name.clone());
-                }
                 self.wanted.insert(world.clone(), Instant::now());
                 self.world.selected = Some((world, name));
             }
@@ -189,7 +189,7 @@ impl WorldFeedbackRuntime {
     /// Queues an action (kept on disk at once).
     fn push(&mut self, world: &str, action: Action) {
         if let Action::Comment { client_id, .. } = &action {
-            if self.queue.for_stamp(&self.stamp).items.iter().any(|p| matches!(&p.action, Action::Comment { client_id: c, .. } if c == client_id)) {
+            if self.queue.for_stamp(&self.stamp).any(|p| matches!(&p.action, Action::Comment { client_id: c, .. } if c == client_id)) {
                 return;
             }
         }
@@ -224,14 +224,14 @@ impl WorldFeedbackRuntime {
 
     fn save(&self) {
         if let Err(e) = self.queue.save(&self.queue_path) {
-            eprintln!("world feedback: the queue could not be kept: {e}");
+            log_warn!("world feedback: the queue could not be kept: {e}", e = e);
         }
     }
 
     /// What the member sees: Orbiters' answer with what waits FOR THIS server and account (another account's waiting
     /// comment on this computer is never shown as this one's).
     fn seen(&self, world: &str) -> Seen {
-        self.known.get(world).cloned().unwrap_or_default().seen(world, &self.queue.for_stamp(&self.stamp), tr_latin(ME))
+        self.known.get(world).unwrap_or(&Known::default()).seen(world, self.queue.for_stamp(&self.stamp), tr_latin(ME))
     }
 
     /// The server and account of the moment: another than before (an environment switch, another account) and what
@@ -367,6 +367,15 @@ impl WorldFeedbackRuntime {
         // Not asked again before this answer comes.
         self.known.entry(world.clone()).or_default().read_at = now;
         Some(Call::Read { world })
+    }
+
+    /// When the sender next needs to send, read or expire an action. New queue entries and requests wake it directly.
+    fn next_due(&self, now: u64) -> Option<Duration> {
+        let parked = self.parked.iter().filter(|(stamp, until)| stamp.sends_as(&self.stamp) && now < *until).map(|(_, until)| *until).max();
+        let queued = self.queue.items.iter().filter(|p| p.to.as_ref().is_some_and(|to| to.sends_as(&self.stamp))).map(|p| p.due.max(parked.unwrap_or(0)));
+        let expiry = self.queue.items.iter().filter(|p| p.to.is_some()).map(|p| p.since.saturating_add(orbiters_core::world_feedback::DROP_AFTER.as_millis() as u64));
+        let read = self.wanted.keys().map(|w| self.known.get(w).map_or(now, |k| k.read_at + READ_AGAIN.as_millis() as u64 + 1));
+        queued.chain(expiry).chain(read).min().map(|at| Duration::from_millis(at.saturating_sub(now).max(300)))
     }
 
     /// The other server's answers are forgotten, and those still coming are not taken.
@@ -558,7 +567,7 @@ impl super::Controller {
 
     /// The world the player is in now (VRChat's log as the watchers read it), with its name.
     fn feedback_here(&self) -> Option<(String, String)> {
-        let s = self.snapshot.lock().unwrap();
+        let s = self.snapshot.locked();
         let w = &s.vrchat.world;
         if !w.in_world {
             return None;
@@ -571,7 +580,7 @@ impl super::Controller {
         let here = self.feedback_here();
         let signed_in = self.feedback_api().is_some();
         let view = {
-            let mut rt = self.world_feedback.lock().unwrap();
+            let mut rt = self.world_feedback.locked();
             let view = rt.view(here, signed_in);
             if rt.sent.as_ref() == Some(&view) {
                 return;
@@ -586,7 +595,7 @@ impl super::Controller {
     pub(super) fn world_feedback_ask(self: &Shared, ask: FeedbackAsk) {
         let (_, stamp) = self.account_api_for();
         {
-            let mut rt = self.world_feedback.lock().unwrap();
+            let mut rt = self.world_feedback.locked();
             rt.set_stamp(stamp);
             match menu_action(&ask) {
                 Some((world, action)) => {
@@ -608,6 +617,7 @@ impl super::Controller {
                 }
             }
         }
+        self.rests.wake("world-feedback-send");
         self.feedback_publish();
     }
 
@@ -696,25 +706,31 @@ impl super::Controller {
 
     /// Why the N4N0 world cannot reach this app, when it cannot (for the window).
     pub fn world_feedback_note(&self) -> Option<String> {
-        self.world_feedback.lock().unwrap().port_note.clone()
+        self.world_feedback.locked().port_note.clone()
     }
 
     /// World label changes and comments waiting to be sent (to whichever environment is active when they go).
     pub(super) fn feedback_pending(&self) -> u32 {
-        let rt = self.world_feedback.lock().unwrap();
-        rt.queue.for_stamp(&rt.stamp).items.len() as u32
+        let rt = self.world_feedback.locked();
+        rt.queue.for_stamp(&rt.stamp).count() as u32
     }
 
     /// The Development environment was switched: what Orbiters answered for worlds is the other server's, so it is read again.
     pub(super) fn world_feedback_environment_changed(&self) {
-        self.world_feedback.lock().unwrap().environment_changed();
+        self.world_feedback.locked().environment_changed();
     }
 
     fn feedback_follow(self: &Shared) -> bool {
         let (development, api, stamp) = self.feedback_context();
-        let mut rt = self.world_feedback.lock().unwrap();
+        let mut rt = self.world_feedback.locked();
         rt.set_stamp(stamp);
-        rt.follow(development, api.is_some())
+        let changed = rt.follow(development, api.is_some());
+        drop(rt);
+        if changed {
+            // A world to read, an action to send.
+            self.rests.wake("world-feedback-send");
+        }
+        changed
     }
 
     /// One read of whom world feedback is for now, for EVERY reader of the log (the follower, the world's local address):
@@ -730,25 +746,30 @@ impl super::Controller {
 /// Starts world feedback: the log's follower, the calls to Orbiters and the local address.
 pub(super) fn spawn(ctl: Shared) {
     let c = ctl.clone();
-    let _ = std::thread::Builder::new().name("world-feedback-log".into()).spawn(move || {
+    std::thread::Builder::new().name("world-feedback-log".into()).spawn(move || {
         let mut beat = 0u32;
+        let rest = c.rest("world-feedback-log", |s| (s.vrchat.running, s.steamvr.running, Part::of(&s.account), s.settings.development));
         while !c.quitting.load(std::sync::atomic::Ordering::Relaxed) {
             let changed = c.feedback_follow();
             // The menus follow the world, the queue and what Orbiters answers (at most every second when nothing moves).
             if changed || beat.is_multiple_of(4) {
                 c.feedback_publish();
             }
-            beat = beat.wrapping_add(1);
-            std::thread::sleep(LOG_EVERY);
+            // Without VRChat no line of its log comes, and nothing moves but what publishes itself.
+            let view = c.view();
+            let here = view.vrchat.running || view.steamvr.running || c.shown();
+            beat = if here { beat.wrapping_add(1) } else { 0 };
+            rest.wait(here.then_some(LOG_EVERY));
         }
-    });
+    }).or_log("a thread could not be started");
     let c = ctl.clone();
-    let _ = std::thread::Builder::new().name("world-feedback-send".into()).spawn(move || {
+    std::thread::Builder::new().name("world-feedback-send".into()).spawn(move || {
+        let rest = c.rest("world-feedback-send", |s| (Part::of(&s.account), s.settings.development));
         while !c.quitting.load(std::sync::atomic::Ordering::Relaxed) {
             // The account and server read once: what is handed out is for them, and goes with them.
             let (api, stamp) = c.account_api_for();
             let (call, scope) = {
-                let mut rt = c.world_feedback.lock().unwrap();
+                let mut rt = c.world_feedback.locked();
                 // Switched between reading the account and here: read it again, never a call for the other server.
                 if stamp.server != Api::new(orbiters_core::account::Server::current()).url("") {
                     drop(rt);
@@ -759,7 +780,8 @@ pub(super) fn spawn(ctl: Shared) {
                 (rt.next_call(), rt.scope)
             };
             let Some(call) = call else {
-                std::thread::sleep(Duration::from_millis(300));
+                let due = c.world_feedback.locked().next_due(now_ms());
+                rest.wait(due);
                 continue;
             };
             let Some(result) = c.feedback_call(&call, api.as_ref()) else {
@@ -769,47 +791,72 @@ pub(super) fn spawn(ctl: Shared) {
             if matches!(result, Err(Failure::SignedOut)) && api.is_none() {
                 // Nothing to send with: kept until an account is signed in.
                 if let Call::Send { op, .. } = &call {
-                    let mut rt = c.world_feedback.lock().unwrap();
+                    let mut rt = c.world_feedback.locked();
                     if let Some(i) = rt.queue.items.iter().position(|p| p.op == *op) {
                         rt.queue.items[i].due = now_ms() + 10_000;
                     }
                 }
             } else {
-                c.world_feedback.lock().unwrap().answered_in(&call, result, scope);
+                c.world_feedback.locked().answered_in(&call, result, scope);
             }
             c.feedback_publish();
         }
-    });
-    let _ = std::thread::Builder::new().name("world-feedback-probe".into()).spawn(move || serve(ctl));
+    }).or_log("a thread could not be started");
+    if !cfg!(test) && !orbiters_core::osc::no_network_listening() {
+        std::thread::Builder::new().name("world-feedback-probe".into()).spawn(move || serve(ctl)).or_log("a thread could not be started");
+    }
+}
+
+impl super::Controller {
+    /// Ends the local address's wait for a connection once the app quits (W23-verify m1): a connection of its own, which it
+    /// leaves unanswered.
+    pub(super) fn wake_feedback_listener(&self) {
+        let listening = self.world_feedback.locked().listening.take();
+        if let Some(at) = listening {
+            let _ = TcpStream::connect_timeout(&at, Duration::from_millis(500));
+        }
+    }
 }
 
 /// The local address: `GET /n4n0/feedback/v1` on 127.0.0.1:22541 (contracts `Docs/world-feedback.md`).
 fn serve(ctl: Shared) {
+    let rest = ctl.rest("world-feedback-probe", |_| ());
     let listener = loop {
         if ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
         match TcpListener::bind(("127.0.0.1", contract::PORT)) {
             Ok(l) => {
-                ctl.world_feedback.lock().unwrap().port_note = None;
+                ctl.world_feedback.locked().port_note = None;
                 break l;
             }
             Err(e) => {
-                ctl.world_feedback.lock().unwrap().port_note =
+                ctl.world_feedback.locked().port_note =
                     Some(tr!("Port {port} is taken ({error}): the N4N0 world cannot reach Orbiters - N4N0 to give feedback", port = contract::PORT, error = e));
-                std::thread::sleep(Duration::from_secs(30));
+                rest.wait(Some(Duration::from_secs(30)));
             }
         }
     };
+    listen(&ctl, listener);
+}
+
+/// Answers each connection until the app quits, then lets the port go: quitting ends the wait for the next connection
+/// ([`super::Controller::wake_feedback_listener`]).
+fn listen(ctl: &Shared, listener: TcpListener) {
+    ctl.world_feedback.locked().listening = listener.local_addr().ok();
+    // (Quitting before the address was there to wake.)
+    if ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     for stream in listener.incoming() {
         if ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
         let Ok(stream) = stream else { continue };
         let c = ctl.clone();
-        let _ = std::thread::Builder::new().name("world-feedback-answer".into()).spawn(move || {
+        std::thread::Builder::new().name("world-feedback-answer".into()).spawn(move || {
             let _ = answer(&c, stream);
-        });
+        }).or_log("a thread could not be started");
     }
 }
 
@@ -857,7 +904,7 @@ fn answer(ctl: &Shared, stream: TcpStream) -> std::io::Result<()> {
 fn respond(runtime: &std::sync::Mutex<WorldFeedbackRuntime>, mut stream: TcpStream, development: bool, signed_in: bool, stamp: Option<Stamp>) -> std::io::Result<()> {
     let Some((method, target, host)) = request(&mut stream) else { return Ok(()) };
     let (status, body) = {
-        let mut rt = runtime.lock().unwrap();
+        let mut rt = runtime.locked();
         // The lines this reads are queued for whom the follower would queue them now (verify2: never the scope of before).
         if let Some(stamp) = stamp {
             rt.set_stamp(stamp);
@@ -886,6 +933,26 @@ fn respond(runtime: &std::sync::Mutex<WorldFeedbackRuntime>, mut stream: TcpStre
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn quitting_lets_the_local_address_go() {
+        let ctl = super::super::Controller::new(orbiters_core::settings::Settings::default());
+        let listener = super::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let c = ctl.clone();
+        let listening = std::thread::spawn(move || super::listen(&c, listener));
+        let at = std::time::Instant::now();
+        while ctl.world_feedback.lock().unwrap().listening.is_none() && at.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // Nobody connects: the wait for a connection ends with the app (W23-verify m1).
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        ctl.shutdown();
+        let at = std::time::Instant::now();
+        while !listening.is_finished() && at.elapsed() < std::time::Duration::from_secs(3) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(listening.is_finished(), "still waiting for a connection after quitting");
+    }
+
     use super::*;
 
     const WORLD: &str = "wrld_4432ea9b-729c-46e3-8eaf-846aa0a37fdd";
@@ -897,7 +964,7 @@ mod tests {
     #[test]
     fn the_worlds_lines_become_actions_once_each() {
         let mut rt =
-            WorldFeedbackRuntime { queue: Queue::default(), queue_path: std::env::temp_dir().join("orbiters-feedback-unit.json"), ..Default::default() };
+            WorldFeedbackRuntime { queue: Queue::default(), queue_path: orbiters_core::paths::stand_ins().join("feedback-unit.json"), ..Default::default() };
         assert!(rt.line(line(1, r#""t":"hello""#), false, true));
         rt.line(line(2, &format!(r#""t":"select","world":"{WORLD}","name":"Home","preview":1,"slot":2,"key":3"#)), false, true);
         assert_eq!(rt.world.selected, Some((WORLD.into(), "Home".into())));
@@ -1133,6 +1200,51 @@ mod tests {
         assert!(rt.known.get(WORLD).is_none_or(|k| k.view.is_none()), "A's answer is not B's view");
         assert!(rt.seen(WORLD).comments.iter().all(|c| c.2 != "A's draft") && rt.seen(WORLD).pending == 0, "A's waiting comment is not shown to B");
         assert!(rt.next_call().is_none_or(|c| !matches!(c, Call::Send { .. })), "nor sent as B");
+        let _ = std::fs::remove_file(&rt.queue_path);
+    }
+
+    /// DCT-14: the sender sleeps until a call or expiry is due and waits for a signal when its queue is empty.
+    #[test]
+    fn the_sender_sleeps_until_its_next_call() {
+        let stamp = Stamp { server: "s".into(), account: Some("1".into()), credential: None };
+        let mut rt = WorldFeedbackRuntime {
+            queue: Queue::default(),
+            queue_path: std::env::temp_dir().join(format!("orbiters-feedback-due-{}.json", uuid::Uuid::new_v4())),
+            instances: (Vec::new(), Some(Instant::now())),
+            stamp: stamp.clone(),
+            ..Default::default()
+        };
+        let now = now_ms();
+        assert!(rt.next_call().is_none() && rt.next_due(now).is_none(), "nothing to do: nothing is due");
+        // The sender never sends another account's waiting action. It still removes it when its retention period ends.
+        rt.queue.push_to(WORLD, Action::Set(Set { liked: Some(true), ..Default::default() }), now, Stamp { account: Some("2".into()), ..stamp.clone() });
+        assert!(rt.next_call().is_none());
+        assert_eq!(rt.next_due(now), Some(orbiters_core::world_feedback::DROP_AFTER));
+        rt.queue.items[0].since = now - orbiters_core::world_feedback::DROP_AFTER.as_millis() as u64;
+        assert!(rt.next_call().is_none() && rt.next_due(now).is_none());
+        // Its own is, once its wait is over; parked, once the pause ends.
+        rt.push(WORLD, Action::Set(Set { liked: Some(true), ..Default::default() }));
+        rt.wanted.clear();
+        let mine = rt.queue.items.len() - 1;
+        let first = Duration::from_millis(rt.queue.items[mine].due.saturating_sub(now_ms()));
+        assert!(rt.next_due(now_ms()).is_some_and(|due| due <= first.max(Duration::from_millis(300))), "when it may go");
+        rt.queue.items[mine].due = now + 8_000;
+        let due = rt.next_due(now).unwrap();
+        assert_eq!(due, Duration::from_secs(8));
+        assert!(rt.next_call().is_none());
+        rt.queue.items[mine].due = now;
+        assert!(matches!(rt.next_call(), Some(Call::Send { .. })));
+        rt.parked.push((stamp.clone(), now + 60_000));
+        assert!(rt.next_call().is_none());
+        assert!(rt.next_due(now).unwrap() >= Duration::from_secs(60));
+        rt.parked.clear();
+        rt.queue.items.clear();
+        // A world shown is read, then again once its answer is old.
+        rt.wanted.insert(WORLD.into(), Instant::now());
+        assert_eq!(rt.next_due(now_ms()), Some(Duration::from_millis(300)));
+        assert!(matches!(rt.next_call(), Some(Call::Read { .. })));
+        let due = rt.next_due(now_ms()).unwrap();
+        assert!(due > READ_AGAIN - Duration::from_secs(5) && due <= READ_AGAIN + Duration::from_secs(1), "{due:?}");
         let _ = std::fs::remove_file(&rt.queue_path);
     }
 

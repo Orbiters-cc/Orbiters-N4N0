@@ -1,0 +1,188 @@
+//! `public-avatars*` scenes (batch 1201 E): Public Avatars in the window (Home's place, its lists, the avatar picked with
+//! all VRChat says of it and Equip in each of its states, a search with no database connected, a maker's list, the avatars
+//! worn, the filters, few and many results down to the window's foot, signed out) and the menus' sheet (`--only
+//! public-avatars`: beside the Quick Menu on a screen and as a headset lays it, the same states, All tools offering it).
+//! Made-up avatars, names, makers and pictures only; nothing is asked of anyone.
+
+use super::{Page, Scenario};
+use crate::app::App;
+use crate::controller::public_avatars::{Equip, EquipState, Why};
+use crate::public_avatars::{sample, sample_details, Checked, Kind, Load, Section, Staged};
+use orbiters_core::avatar_search::{Author, Filters, Platform, Platforms, Rank, Sort};
+
+const FEATURED: [&str; 14] = ["Neon Fox", "Paper Robot", "Mossy Golem", "Starlight Witch", "Tiny Dragon", "Glass Cat", "Retro Astronaut", "Moon Rabbit", "Cloud Whale", "Pixel Knight", "Velvet Moth", "Cactus Pal", "Paper Crane", "Neon Jelly"]; // i18n: not shown (made-up avatars)
+const WORN: [&str; 5] = ["Copper Owl", "Sunset Kitsune", "Rubber Duck", "Walking Toaster", "A Very Long Avatar Name That Goes On And On"]; // i18n: not shown (made-up avatars)
+const FAVORITES: [&str; 4] = ["Glass Cat", "Frost Lynx", "Ink Hare", "Bubble Golem"]; // i18n: not shown (made-up avatars)
+const FOUND: [&str; 7] = ["Paper Fox", "Fox Hoodie", "Arctic Fox", "Fennec Explorer", "Neon Fox", "Fox Spirit", "Desert Fox"]; // i18n: not shown (made-up avatars)
+
+fn ready(kind: Kind, avatars: Vec<orbiters_core::avatar_search::PublicAvatar>, more: bool) -> Section {
+    Section { kind, avatars, load: Load::Ready { more }, note: None }
+}
+
+/// The avatar a scene picks (the second featured one), with all VRChat would say of it.
+fn picked() -> (String, Checked) {
+    let a = sample(&FEATURED, 0).remove(1);
+    (a.id.clone(), Checked::Public(Box::new(sample_details(&a))))
+}
+
+/// The maker of the featured ones at 0 and 4 (Maker Of Foxes).
+fn maker() -> Author {
+    let a = sample(&FEATURED, 0).remove(0);
+    Author { id: a.author_id, name: a.author }
+}
+
+/// What a scene shows (window or sheet), by the scene's state.
+fn staged(state: &str, signed_in: bool) -> Staged {
+    let off = |kind| Section { kind, avatars: Vec::new(), load: Load::Off(orbiters_i18n::tr(crate::public_avatars::SIGN_IN_LISTS).to_string()), note: None };
+    let browse = |featured: usize| Staged {
+        featured: Some(if signed_in { ready(Kind::Featured, sample(&FEATURED[..featured], 0), featured == FEATURED.len()) } else { off(Kind::Featured) }),
+        worn: Some(ready(Kind::Worn, sample(&WORN, 20), false)),
+        favorites: Some(if signed_in { ready(Kind::Favorites, sample(&FAVORITES, 40), false) } else { off(Kind::Favorites) }),
+        ..Staged::default()
+    };
+    let pick = || Some(picked());
+    match state {
+        "browse" => browse(FEATURED.len()),
+        "few" => Staged { featured: Some(ready(Kind::Featured, sample(&FEATURED[..2], 0), false)), worn: Some(ready(Kind::Worn, Vec::new(), false)), favorites: Some(ready(Kind::Favorites, sample(&FAVORITES[..1], 40), false)), selected: pick(), ..Staged::default() },
+        "search" => Staged { query: "fox".into(), found: Some(ready(Kind::Found, sample(&FOUND, 60), true)), selected: pick(), ..browse(FEATURED.len()) },
+        "no-database" => Staged {
+            query: "neon".into(),
+            found: Some(Section { note: Some(orbiters_i18n::tr(crate::public_avatars::NO_DATABASE).to_string()), ..ready(Kind::Found, sample(&["Neon Fox"], 0), false) }),
+            ..browse(FEATURED.len())
+        },
+        "maker" => {
+            let mut s = browse(FEATURED.len());
+            s.author = Some((maker(), Section { note: Some(orbiters_i18n::tr(crate::public_avatars::AUTHOR_LIMITED).to_string()), ..ready(Kind::Author, sample(&["Arctic Fox", "Paper Fox"], 100), false) }));
+            s.selected = pick();
+            s
+        }
+        "filters" => Staged { filters: Filters { platforms: Platforms { pc: true, android: true, ..Default::default() }, at_least: Some(Rank::Good), updated_within: Some(365), style: Some("Furry".into()), sort: Sort::Updated, ..Default::default() }, selected: pick(), ..browse(FEATURED.len()) },
+        "signed-out" => browse(FEATURED.len()),
+        // Picked, in each of Equip's states.
+        _ => Staged { selected: pick(), ..browse(FEATURED.len()) },
+    }
+}
+
+/// The window scenes: their names and states.
+const WINDOW: [(&str, &str); 13] = [
+    ("public-avatars", "picked"),
+    ("public-avatars-browse", "browse"),
+    ("public-avatars-few", "few"),
+    ("public-avatars-search", "search"),
+    ("public-avatars-no-database", "no-database"),
+    ("public-avatars-maker", "maker"),
+    ("public-avatars-filters", "filters"),
+    ("public-avatars-equipping", "picked"),
+    ("public-avatars-worn", "picked"),
+    ("public-avatars-other-account", "picked"),
+    ("public-avatars-not-running", "picked"),
+    ("public-avatars-signed-out", "signed-out"),
+    ("public-avatars-scrolled", "browse"),
+];
+
+/// The scene's first frame: Home's Public Avatars open, its made-up lists and pictures.
+pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str) {
+    let Some((_, state)) = WINDOW.iter().find(|(n, _)| *n == name) else { return };
+    let staged = staged(state, name != "public-avatars-signed-out");
+    app.home_mut().open_public_avatars().stage(ctx, staged, &super::orbit::avatar_portrait);
+}
+
+pub(super) fn append(scenarios: &mut Vec<Scenario>) {
+    // The service keeps a VRChat session only for the Orbiters member it was recorded for: these scenes record it for theirs
+    // (`vrchat_kept::member` stands that member in, as the kept-* scenes do).
+    let mut snapshot = scenarios[0].snapshot.clone();
+    snapshot.account.state = crate::state::AccountState::SignedIn { username: "tester".into() };
+    snapshot.vrchat_login.allowed = true;
+    snapshot.vrchat_login.user = serde_json::from_value(serde_json::json!({"id": "usr_00000000-0000-4000-8000-000000000009", "displayName": "SampleMember"})).ok();
+    snapshot.vrchat_login.verified_for = Some(orbiters_core::launcher::VerifiedFor { epoch: 1, member: "00000000000000000000000000000b29".into(), user: Some("usr_00000000-0000-4000-8000-000000000009".into()) });
+    snapshot.vrchat.running = true;
+    snapshot.vrchat.world.local_player = Some("SampleMember".into());
+    snapshot.vrchat.world.players.insert("usr_00000000-0000-4000-8000-000000000009".into(), "SampleMember".into());
+    let id = picked().0;
+    for (name, _) in WINDOW {
+        let mut s = snapshot.clone();
+        let equip = |state: EquipState| Some(Equip { id: id.clone(), name: "Paper Robot".into(), state, serial: 1 }); // i18n: not shown (a made-up avatar)
+        match name {
+            "public-avatars-equipping" => s.public_avatars.equip = equip(EquipState::Busy),
+            "public-avatars-worn" => s.public_avatars.equip = equip(EquipState::Worn),
+            "public-avatars-other-account" => s.public_avatars.equip = equip(EquipState::Failed(Why::OtherAccount)),
+            "public-avatars-not-running" => s.vrchat.running = false,
+            "public-avatars-signed-out" => s.vrchat_login.user = None,
+            _ => {}
+        }
+        scenarios.push(Scenario {
+            name,
+            page: Page::Home,
+            snapshot: s,
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            // Scrolled to the grid's foot: what the window's edge does to the last row.
+            scroll: if name == "public-avatars-scrolled" { 4000.0 } else { 0.0 },
+            world: None,
+            home: None,
+            library: None,
+        });
+    }
+}
+
+/// `--only public-avatars`: the menus' sheet in each of its states, on a screen (`-desk`) and in a headset (`-vr`), and All
+/// tools offering it. The language is the run's (`--language`).
+pub(super) fn sheet_shots(out: &std::path::Path) -> anyhow::Result<()> {
+    use crate::overlay::orbit::panels::{public_avatars_sheet, Action, Facts, Sheet};
+    use orbiters_n4n0_core::menu::KeyboardLayout;
+    let lang = orbiters_i18n::language().tag();
+    let hd = egui::vec2(1280.0, 720.0);
+    let desk = Facts { n4n0: true, desktop: true, beside_wing: true, ..Default::default() };
+    let vr = Facts { desktop: false, vr_close: true, beside_wing: false, ..desk.clone() };
+    let mut snap = crate::state::Snapshot::new(Default::default());
+    snap.vrchat_login.allowed = true;
+    snap.vrchat_login.user = serde_json::from_value(serde_json::json!({"id": "usr_00000000-0000-4000-8000-000000000009", "displayName": "SampleMember"})).ok();
+    snap.vrchat.running = true;
+    snap.vrchat.world.local_player = Some("SampleMember".into());
+    snap.vrchat.world.players.insert("usr_00000000-0000-4000-8000-000000000009".into(), "SampleMember".into());
+    let (id, _) = picked();
+    let facts_of = |state: &str, signed_in: bool, typing: bool, snap: &crate::state::Snapshot| {
+        let mut g = crate::public_avatars::Gallery::default();
+        g.stand_in(staged(state, signed_in));
+        public_avatars_sheet::facts(&g, snap, typing, KeyboardLayout::Qwerty)
+    };
+    let mut busy = snap.clone();
+    busy.public_avatars.equip = Some(Equip { id: id.clone(), name: "Paper Robot".into(), state: EquipState::Busy, serial: 1 }); // i18n: not shown (a made-up avatar)
+    let mut signed_out = snap.clone();
+    signed_out.vrchat_login.user = None;
+    let mut not_public = facts_of("picked", true, false, &snap);
+    if let Some(sel) = not_public.selected.as_mut() {
+        sel.1 = Checked::NotPublic;
+    }
+    not_public.equip = not_public.selected.as_ref().map(|(a, c, _)| crate::public_avatars::equip_view(&snap, &a.id, c, None));
+    let scenes: Vec<(&str, public_avatars_sheet::AvatarsFacts, f32, Option<Action>)> = vec![
+        ("browse", facts_of("browse", true, false, &snap), 0.0, Some(Action::PublicAvatarPick(4))),
+        ("few", facts_of("few", true, false, &snap), 0.0, None),
+        ("picked", facts_of("picked", true, false, &snap), 0.0, Some(Action::PublicAvatarEquip)),
+        ("scrolled", facts_of("browse", true, false, &snap), 4000.0, None),
+        ("typing", facts_of("search", true, true, &snap), 0.0, Some(Action::PublicAvatarKey('x'))),
+        ("searched", facts_of("search", true, false, &snap), 0.0, None),
+        ("no-database", facts_of("no-database", true, false, &snap), 0.0, None),
+        ("maker", facts_of("maker", true, false, &snap), 0.0, Some(Action::PublicAvatarMakerClear)),
+        ("filters", facts_of("filters", true, false, &snap), 0.0, Some(Action::PublicAvatarSort)),
+        ("equipping", facts_of("picked", true, false, &busy), 0.0, None),
+        ("not-public", not_public, 0.0, None),
+        ("signed-out", facts_of("signed-out", false, false, &signed_out), 0.0, Some(Action::ConnectVrchat)),
+    ];
+    for (form, base) in [("desk", &desk), ("vr", &vr)] {
+        for (state, f, scroll, pointed) in &scenes {
+            // At most the list's end: as the sheet itself keeps it.
+            let page = Facts { sheet: Some(Sheet::PublicAvatars), sheet_title: "Public Avatars".into(), public_avatars: f.clone(), pointed: *pointed, ..base.clone() }; // i18n: not shown (the sheet's title as the run staged it)
+            let scroll = scroll.min(public_avatars_sheet::max_scroll(&page.public_avatars));
+            let page = Facts { gallery_scroll: scroll, ..page };
+            super::orbit::public_avatars_scene(&format!("public-avatars-sheet-{state}-{form}-{lang}"), out, hd, &page, *pointed)?;
+        }
+        let all = Facts { sheet: Some(Sheet::All), sheet_title: "All tools".into(), pointed: Some(Action::PublicAvatars), ..base.clone() }; // i18n: not shown (the sheet's title as the run staged it)
+        super::orbit::public_avatars_all_tools(&format!("public-avatars-all-tools-{form}-{lang}"), out, hd, &all)?;
+    }
+    let _ = (Platform::Pc, Rank::Good);
+    Ok(())
+}

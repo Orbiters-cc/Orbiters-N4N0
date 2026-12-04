@@ -132,9 +132,18 @@ pub(super) fn idle_agent(connect: Duration, idle: Duration) -> ureq::Agent {
 /// whole event goes to `each`
 /// (its name and data), which says whether to go on. A line or an event's data longer than `most` is dropped. True
 /// when it delivered something.
-pub(super) fn follow(url: &str, token: &str, idle: Duration, most: usize, mut still: impl FnMut() -> bool, mut each: impl FnMut(&str, &str) -> bool) -> anyhow::Result<bool> {
+pub(super) fn follow(url: &str, token: &str, idle: Duration, most: usize, still: impl FnMut() -> bool, each: impl FnMut(&str, &str) -> bool) -> anyhow::Result<bool> {
+    follow_with(url, token, &[], idle, most, still, each)
+}
+
+/// [`follow`] with more request headers (My devices' stream names its device's session).
+pub(super) fn follow_with(url: &str, token: &str, headers: &[(&str, &str)], idle: Duration, most: usize, mut still: impl FnMut() -> bool, mut each: impl FnMut(&str, &str) -> bool) -> anyhow::Result<bool> {
     let agent = idle_agent(Duration::from_secs(15), idle);
-    let response = agent.get(url).header("Authorization", &format!("Bearer {token}")).header("Accept", "text/event-stream").call()?;
+    let mut request = agent.get(url).header("Authorization", &format!("Bearer {token}")).header("Accept", "text/event-stream");
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let response = request.call()?;
     // Asked once the server took it too (before its first line, which may be its first ping): who waits for the stream
     // to be open knows it is.
     if !still() {

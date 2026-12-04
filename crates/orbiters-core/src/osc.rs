@@ -16,6 +16,7 @@
 //! [`Discovery::Platform`]: the system's Bonjour registers the services and browses, the app hands what it sees to
 //! [`OscService::saw`], and the answers VRChat takes also go to the chosen VRChat directly ([`announce`]).
 
+use crate::locks::*;
 use orbiters_i18n::tr;
 use rosc::{OscMessage, OscPacket, OscType};
 use serde::{Deserialize, Serialize};
@@ -300,7 +301,7 @@ pub fn host_info(name: &str, osc_ip: Ipv4Addr, osc_port: u16) -> serde_json::Val
 /// The OSC socket's read timeout: the receiving thread looks whether the service stopped this often, in case the wake-up
 /// of [`OscService`]'s `Drop` is lost. A minute in this crate's tests, so that a stop that waited for it rather than being
 /// woken takes a minute and shows, whatever the speed of the machine (with a second, a busy one could not tell them apart).
-const RECEIVE_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(60) } else { Duration::from_secs(1) };
+const RECEIVE_TIMEOUT: Duration = if cfg!(test) { Duration::from_secs(60) } else { Duration::from_secs(15) };
 
 /// OSCQuery requests answered at once at most: each has a thread for up to a second and a half.
 const MAX_ANSWERING: usize = 8;
@@ -622,15 +623,15 @@ impl Route {
     }
 
     fn target(&self) -> Option<SocketAddr> {
-        if let Some((lent, _)) = *self.lent.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
+        if let Some((lent, _)) = *self.lent.locked() {
             return Some(lent);
         }
-        *self.target.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        *self.target.locked()
     }
 
     /// Whether a datagram from `from` is taken by the filter (no filter: all).
     fn takes(&self, from: SocketAddr, datagram: &[u8]) -> bool {
-        let filter = self.filter.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let filter = self.filter.locked().clone();
         filter.is_none_or(|f| (f.0)(from, datagram))
     }
 
@@ -641,13 +642,13 @@ impl Route {
     }
 
     fn peer(&self) -> Option<Ipv4Addr> {
-        *self.peer.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        *self.peer.locked()
     }
 
     /// The VRChat at `ip`, listening on `osc_port`, is the one talked with now (LAN).
     fn choose(&self, ip: Ipv4Addr, osc_port: u16) {
-        *self.peer.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ip);
-        *self.target.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(SocketAddr::from((ip, osc_port)));
+        *self.peer.locked() = Some(ip);
+        *self.target.locked() = Some(SocketAddr::from((ip, osc_port)));
     }
 }
 
@@ -927,7 +928,8 @@ impl OscService {
                 // The system browses, and what it saw comes in through `saw`.
                 let (tx, rx) = mpsc::channel::<Sighting>();
                 let (stop, found, a, route) = (stop.clone(), vrchat_query.clone(), announcement.clone(), route.clone());
-                let next = move || match rx.recv_timeout(Duration::from_millis(250)) {
+                // (The service's end hangs up, see `Drop`.)
+                let next = move |most| match rx.recv_timeout(most) {
                     Ok(sighting) => Some(Some(sighting)),
                     Err(mpsc::RecvTimeoutError::Timeout) => Some(None),
                     Err(mpsc::RecvTimeoutError::Disconnected) => None,
@@ -941,7 +943,8 @@ impl OscService {
                         match d.browse("_oscjson._tcp.local.") {
                             Ok(events) => {
                                 let (stop, found, a, route) = (stop.clone(), vrchat_query.clone(), announcement.clone(), route.clone());
-                                let next = move || match events.recv_timeout(Duration::from_millis(250)) {
+                                // (The daemon's end hangs up, see `Drop`.)
+                                let next = move |most| match events.recv_timeout(most) {
                                     Ok(mdns_sd::ServiceEvent::ServiceResolved(info)) => Some(Some(Sighting::Found {
                                         name: info.get_fullname().to_string(),
                                         addresses: info.get_addresses_v4().into_iter().collect(),
@@ -1032,32 +1035,32 @@ impl OscService {
 
     /// VRChat's OSCQuery service when it was found.
     pub fn vrchat_query(&self) -> Option<SocketAddr> {
-        if let Some((_, query)) = *self.route.lent.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
+        if let Some((_, query)) = *self.route.lent.locked() {
             return Some(query);
         }
-        *self.vrchat_query.lock().unwrap()
+        *self.vrchat_query.locked()
     }
 
     /// Lends the app to another VRChat on this machine for a while (the add-on's 3D picture in a session of its
     /// own): messages go to `osc` and VRChat's tree is read from `query` until `None` gives it back.
     pub fn lend(&self, to: Option<(SocketAddr, SocketAddr)>) {
-        *self.route.lent.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = to;
+        *self.route.lent.locked() = to;
     }
 
     /// Where the app is lent to now ([`OscService::lend`]).
     pub fn lent(&self) -> Option<(SocketAddr, SocketAddr)> {
-        *self.route.lent.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        *self.route.lent.locked()
     }
 
     /// Which datagrams are taken, by their source: the app drops those of the VRChats started beside the person's, which
     /// find these services over mDNS like any VRChat and would mix their avatar's values with the person's.
     pub fn set_datagram_filter(&self, filter: Option<DatagramFilter>) {
-        *self.route.filter.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = filter.map(FilterSlot);
+        *self.route.filter.locked() = filter.map(FilterSlot);
     }
 
     /// Uses this OSCQuery address for VRChat (tests, or a known port).
     pub fn set_vrchat_query(&self, addr: Option<SocketAddr>) {
-        *self.vrchat_query.lock().unwrap() = addr;
+        *self.vrchat_query.locked() = addr;
     }
 
     /// Where messages go now, or why none can.
@@ -1424,8 +1427,11 @@ fn named(full: &str, name: Option<&str>) -> bool {
 /// ([`VrchatServices`]), or, on the network (`lan`: the VRChat wanted there), at the chosen VRChat's, whose address and
 /// input port the `route` takes. A VRChat that starts while the services run looks for them only as it starts, before
 /// it could hear them: when its own service shows up, they are announced again ([`announce`]) so that it finds them.
+///
+/// `next(most)` is what is seen next, `Some(None)` after `most` with nothing: it waits until the next look at the service in
+/// use at most, so that what else is seen meanwhile never puts that look off.
 fn watch_vrchat(
-    mut next: impl FnMut() -> Option<Option<Sighting>>,
+    mut next: impl FnMut(Duration) -> Option<Option<Sighting>>,
     stop: &AtomicBool,
     found: &Mutex<Option<SocketAddr>>,
     announcement: &Announcement,
@@ -1437,7 +1443,7 @@ fn watch_vrchat(
     let mut checked = Instant::now();
     while !stop.load(Ordering::Relaxed) {
         let before = services.current();
-        match next() {
+        match next(RECHECK.saturating_sub(checked.elapsed())) {
             // A short name from the system's Bonjour, a full one from mdns-sd.
             Some(Some(Sighting::Found { name, addresses, port })) if name.starts_with("VRChat-Client-") => {
                 let addr = match lan {
@@ -1464,7 +1470,7 @@ fn watch_vrchat(
         }
         if services.current() != before {
             let current = services.current();
-            *found.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = current;
+            *found.locked() = current;
             // On the network, the VRChat found is the one talked with now, at the input port it says. One that went
             // stays chosen: the Quest may come back, and nothing else is heard meanwhile.
             if let (Some(wanted), Some(addr)) = (lan, current) {
@@ -1479,6 +1485,8 @@ fn watch_vrchat(
 impl Drop for OscService {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        // The browsing thread waits for what comes next: nothing comes any more.
+        self.sightings = None;
         if let Some(d) = self.mdns.take() {
             let _ = d.shutdown();
         }
@@ -1522,6 +1530,46 @@ mod platform_tests {
     fn lan_service(ports: Ports) -> OscService {
         let network = Network::Lan { ip: Ipv4Addr::LOCALHOST, vrchat: LanVrchat { osc_port: VRCHAT_OSC_PORT, ..Default::default() } };
         OscService::start_with("Test", &[], network, Discovery::Platform, ports, |_, _| {}).unwrap()
+    }
+
+    /// XCT-23: the browsing thread sleeps until something is seen; the service's end wakes it, it does not wait for its next look
+    /// ([`RECHECK`]).
+    #[test]
+    fn the_browsing_thread_ends_with_the_service() {
+        let service = lan_service(Ports::default());
+        assert!(service.threads.iter().any(|t| t.thread().name() == Some("oscquery-browse")));
+        std::thread::sleep(Duration::from_millis(100));
+        let started = Instant::now();
+        drop(service);
+        assert!(started.elapsed() < RECHECK / 2, "{:?}", started.elapsed());
+    }
+
+    /// The browsing thread waits until the next look at the VRChat service in use at most: what else is seen meanwhile (other
+    /// services, the daemon's own events) does not put that look off a whole wait, so a VRChat gone without a word is gone
+    /// after [`MISSES`] looks [`RECHECK`] apart, as when the wait was a quarter of a second (before review 1124's W3).
+    #[test]
+    fn what_is_seen_between_two_looks_does_not_put_the_next_one_off() {
+        let (stop, found) = (AtomicBool::new(false), Mutex::new(None));
+        let route = Route::of(&Network::Loopback { vrchat_port: 9000 });
+        let a = Announcement { interface: None, instance: "Test-1".into(), host: "test-1.local".into(), address: Ipv4Addr::LOCALHOST, osc_port: 1, query_port: 2, direct: None };
+        let mut asked = Vec::new();
+        watch_vrchat(
+            |most| {
+                asked.push(most);
+                if asked.len() > 1 {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(300));
+                Some(Some(Sighting::Gone { name: "Another-Service".into() }))
+            },
+            &stop,
+            &found,
+            &a,
+            None,
+            &route,
+        );
+        assert!(asked[0] <= RECHECK, "{asked:?}");
+        assert!(asked[1] <= RECHECK - Duration::from_millis(300), "the next look stays where it was: {asked:?}");
     }
 
     /// `next` as the mdns-sd and system-Bonjour paths both drive it. (127.0.0.1 is no address of the local network, so

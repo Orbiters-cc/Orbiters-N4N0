@@ -75,8 +75,9 @@ pub fn start(args: &[String]) -> Result<(), StartError> {
     if let Some(steam) = steam_exe() {
         spawn(Command::new(steam).args(steam_args(args)))
     } else if let Some(launcher) = vrchat_launcher() {
-        // As the registered link: the link first.
-        spawn(Command::new(launcher).args(args.iter().rev().take(1)).args(&args[..args.len().saturating_sub(1)]))
+        // As the registered link: the link first. (It took the last argument for the link, whatever it was: a start
+        // without one began with its last option, `-screen-fullscreen 0` lost its value.)
+        spawn(Command::new(launcher).args(beside_args(args)))
     } else {
         Err(StartError::NotInstalled)
     }
@@ -150,5 +151,79 @@ mod tests {
         assert_eq!(steam_args(&args)[..3], ["-applaunch", "438100", "--no-vr"].map(String::from));
         assert_eq!(beside_args(&args), ["vrchat://launch?ref=orbiters.cc&id=wrld_1:2", "--no-vr", "-screen-fullscreen", "0", "--profile=1"].map(String::from));
         assert_eq!(beside_args(&args[..1]), ["--no-vr".to_string()]);
+    }
+
+    const W: &str = "wrld_00000000-0000-4000-8000-0000000000aa";
+
+    /// Every kind of instance Home's Where, an invite or Go there hands over, each made of every character VRChat's ids have.
+    fn every_kind() -> Vec<String> {
+        [
+            "77505~region(eu)",
+            "53787~hidden(usr_00000000-0000-4000-8000-000000000001)~region(eu)",
+            "48213~hidden(usr_00000000-0000-4000-8000-000000000001)~region(eu)~nonce(0a1b2c3d-0000-4000-8000-000000000000)",
+            "1~friends(usr_00000000-0000-4000-8000-000000000001)~region(us)~nonce(x.y_z-1)",
+            "19621~private(usr_00000000-0000-4000-8000-000000000001)~canRequestInvite~region(use)~nonce(0a1b2c3d-0000-4000-8000-000000000000)",
+            "8~group(grp_00000000-0000-4000-8000-000000000001)~groupAccessType(plus)~canRequestInvite~region(jp)~ageGate",
+            "MyRoom~private(usr_00000000-0000-4000-8000-000000000001)",
+        ]
+        .map(String::from)
+        .to_vec()
+    }
+
+    /// The start of every kind of place, as Home makes it, put in the order each starter takes: Steam keeps it whole; VRChat's
+    /// launcher has the link first and every other argument after it in its order, with or without a link (it took the last
+    /// argument for the link: a start without one began with `0`, the value of `-screen-fullscreen`).
+    #[test]
+    fn each_starter_gets_every_argument_in_its_order() {
+        use crate::vrchat_launch::{arguments_on, LaunchMode, LaunchSettings};
+        let off = LaunchSettings { performance: false, ..Default::default() };
+        let window = || ["-screen-width", "1280", "-screen-height", "720", "-screen-fullscreen", "0"].map(String::from).to_vec();
+        for instance in every_kind() {
+            let args = arguments_on(LaunchMode::Desktop, &off, window(), 2, Some((W, &instance)));
+            let link = format!("vrchat://launch?ref=orbiters.cc&id={W}:{instance}");
+            assert_eq!(args.last(), Some(&link), "{instance}");
+            assert_eq!(steam_args(&args)[..2], ["-applaunch".to_string(), "438100".into()]);
+            assert_eq!(steam_args(&args)[2..], args[..]);
+            let mut expected = vec![link];
+            expected.extend(args[..args.len() - 1].iter().cloned());
+            assert_eq!(beside_args(&args), expected, "{instance}");
+        }
+        let plain = arguments_on(LaunchMode::Desktop, &off, window(), 2, None);
+        assert_eq!(beside_args(&plain), plain, "nothing moves without a link");
+        assert_eq!(plain.last().map(String::as_str), Some("--profile=2"));
+    }
+
+    /// End to end without VRChat: a stand-in for its launcher, built for the test in a folder of its own, is started as a start
+    /// is (no shell, no Steam) and writes what it was given. Every argument arrives whole: the link with its `&`, `~`, `(`, `)`,
+    /// `:` and `=` as one argument, the options after it.
+    #[test]
+    fn a_stand_in_vrchat_gets_each_link_whole() {
+        let dir = std::env::temp_dir().join(format!("orbiters-stand-in-vrchat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("stand_in.rs");
+        std::fs::write(&source, "fn main() { let me = std::env::current_exe().unwrap(); let args: Vec<String> = std::env::args().skip(1).collect(); std::fs::write(me.with_extension(\"part\"), args.join(\"\\n\")).unwrap(); std::fs::rename(me.with_extension(\"part\"), me.with_extension(\"argv\")).unwrap(); }").unwrap();
+        let exe = dir.join(if cfg!(windows) { "launch.exe" } else { "launch" });
+        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        match std::process::Command::new(rustc).arg("--edition=2021").arg(&source).arg("-o").arg(&exe).current_dir(&dir).status() {
+            Ok(status) => assert!(status.success(), "the stand-in did not build"),
+            // (No compiler where the tests run: nothing to start.)
+            Err(_) => return,
+        }
+        use crate::vrchat_launch::{arguments_on, LaunchMode, LaunchSettings};
+        let off = LaunchSettings { performance: false, ..Default::default() };
+        for instance in every_kind() {
+            let args = beside_args(&arguments_on(LaunchMode::Desktop, &off, vec!["-screen-fullscreen".into(), "0".into()], 3, Some((W, &instance))));
+            let argv = exe.with_extension("argv");
+            let _ = std::fs::remove_file(&argv);
+            spawn(Command::new(&exe).args(&args)).unwrap();
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !argv.exists() && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let got = std::fs::read_to_string(&argv).expect("the stand-in wrote what it was given");
+            assert_eq!(got.split('\n').collect::<Vec<_>>(), args.iter().map(String::as_str).collect::<Vec<_>>(), "{instance}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

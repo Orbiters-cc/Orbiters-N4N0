@@ -39,6 +39,7 @@ pub(crate) fn busy_evening() -> Snapshot {
     s.account.state = crate::state::AccountState::SignedIn { username: "Orbit".into() };
     s.vrchat.running = true;
     s.vrchat.pid = Some(4242);
+    super::vrchat_scope::stand_in_picture(&mut s, super::vrchat_login::Picture { width: 96, height: 96, rgba: vec![200; 96 * 96 * 4].into() });
     s.vrchat.log_found = true;
     s.vrchat.motion = Some(Default::default());
     let world = &mut s.vrchat.world;
@@ -119,6 +120,7 @@ fn busy_n4n0() -> N4n0Status {
             text: format!("Line {i} of the evening's conversation: drafted “Movie night” for Saturday 21:00 in Cozy Cinema, approve it on Orbiters and I'll announce it."),
             at_ms: 1_762_800_000_000 + i as u64 * 20_000,
             streaming: false,
+            refs: Vec::new(),
         })
         .collect();
     o.videos = (0..40)
@@ -178,7 +180,7 @@ fn usage(round: usize) -> Vec<ProcessUsage> {
     ["Orbiters - N4N0", "Capture worker", "N4N0's ears", "VRChat"]
         .iter()
         .enumerate()
-        .map(|(i, name)| ProcessUsage { name: name.to_string(), cpu_percent: 1.5 * i as f32 + (round % 7) as f32 * 0.1, memory_mb: 148.0 + 300.0 * i as f32 })
+        .map(|(i, name)| ProcessUsage { name: name.to_string(), cpu_percent: 1.5 * i as f32 + (round % 7) as f32 * 0.1, memory_mb: 148.0 + 300.0 * i as f32, part: false, ..Default::default() })
         .collect()
 }
 

@@ -3,6 +3,8 @@
 //! overlay over the IPC link. It never creates a GPU device: the window process does, and exits when closed; the
 //! overlay process runs while SteamVR does.
 
+use orbiters_core::app_log::OrLog as _;
+use orbiters_core::locks::*;
 use crate::controller::{self, Controller, NoticeKind};
 use crate::ipc::{self, Endpoint, N4n0Command, Role, ToClient, ToService};
 use crate::mailbox::Mailbox;
@@ -66,6 +68,9 @@ pub struct Service {
     /// Which link opened the Ask N4N0 page and has not closed it.
     ask: Mutex<TalkHolder>,
     quitting: AtomicBool,
+    /// This service is the app's own process ([`run`]): its Quit ends every program of the app (`crate::children`) and the
+    /// process itself, however long what it waits for takes. A test's, `--link-smoke`'s or `--idle-service`'s is not.
+    the_app: AtomicBool,
     /// File work being done now on the links' work threads; Quit waits for it, bounded, and none starts after
     /// (verify2-controller).
     file_work: Mutex<usize>,
@@ -105,6 +110,7 @@ impl Service {
             talk: Mutex::new(TalkHolder::default()),
             ask: Mutex::new(TalkHolder::default()),
             quitting: AtomicBool::new(false),
+            the_app: AtomicBool::new(false),
             file_work: Mutex::new(0),
             file_work_done: std::sync::Condvar::new(),
             usage: Arc::default(),
@@ -138,21 +144,60 @@ impl Service {
             .map(|_| ())
     }
 
+    /// The service's own looks, each on a thread: the overlay and the panels' processes, tracking smoothing, Windows' sound
+    /// devices while SteamVR runs, a recording's coverage on the desktop.
+    pub(crate) fn keep(self: &Arc<Self>) -> std::io::Result<()> {
+        // A sandboxed service starts nothing that reaches a game or the computer's sound (`run`).
+        if crate::children::sandboxed_service().is_some() {
+            return Ok(());
+        }
+        let svc = self.clone();
+        let rest = self.ctl.rest("overlay-keeper", |s| {
+            (s.vrchat.running, s.vrchat.remote, s.steamvr.running, s.steamvr.pid, s.launcher.desktop_game, controller::rest::Part::of(&s.settings), s.n4n0.desktop_mode)
+        });
+        std::thread::Builder::new().name("overlay-keeper".into()).spawn(move || while !svc.quitting.load(Ordering::Relaxed) {
+            svc.keep_overlay();
+            svc.keep_orbit();
+            svc.keep_steamvr_start();
+            svc.keep_tracking();
+            rest.wait(Some(svc.keeper_rests()));
+        })?;
+        let svc = self.clone();
+        std::thread::Builder::new().name("smoothing".into()).spawn(move || svc.follow_tracking())?;
+        // Windows' default sound devices while SteamVR runs (Settings, "When SteamVR starts").
+        let ctl = self.ctl.clone();
+        std::thread::Builder::new().name("vr-audio".into()).spawn(move || controller::vr_audio::run(ctl))?;
+        // In desktop mode, a recording's coverage in a corner of the screen (in VR the SteamVR overlay shows it).
+        crate::coverage_window::start(self.ctl.clone());
+        Ok(())
+    }
+
+    /// How long until the keepers' next look: two seconds while a game or SteamVR runs or a process of theirs does (or may still
+    /// have to be seen ended); else once a minute, for the smoothing driver's block and an install to try again.
+    fn keeper_rests(&self) -> Duration {
+        let snap = self.ctl.view();
+        let game = snap.vrchat.running || snap.steamvr.running || snap.launcher.desktop_game.is_some();
+        let linked = self.links.locked().iter().any(|l| l.role != Role::Window);
+        let overlay = self.overlay.locked().as_mut().is_some_and(|(child, ..)| matches!(child.try_wait(), Ok(None)));
+        let orbit = self.orbit.locked().as_mut().is_some_and(|(child, _)| matches!(child.try_wait(), Ok(None)));
+        if game || linked || overlay || orbit { Duration::from_secs(2) } else { Duration::from_secs(60) }
+    }
+
     /// How many clients of `role` are linked now.
     pub(crate) fn linked(&self, role: Role) -> usize {
-        self.links.lock().unwrap().iter().filter(|l| l.role == role).count()
+        self.links.locked().iter().filter(|l| l.role == role).count()
     }
 
     /// The window to the front on `page` (started when it is closed): the overlay's Open in app, the assistant's pages.
     pub fn show_page(&self, page: String) {
-        let linked = self.links.lock().unwrap().iter().find(|l| l.role == Role::Window).map(|l| (l.pid, l.mailbox.clone()));
+        let linked = self.links.locked().iter().find(|l| l.role == Role::Window).map(|l| (l.pid, l.mailbox.clone()));
         match linked {
             Some((pid, mailbox)) => {
                 allow_foreground(pid);
                 mailbox.post(ToClient::ShowPage { page });
             }
             None => {
-                *self.page_for_window.lock().unwrap() = Some(page);
+                *self.page_for_window.locked() = Some(page);
                 self.show_window(false);
             }
         }
@@ -173,12 +218,12 @@ impl Service {
         if self.quitting.load(Ordering::Relaxed) {
             return;
         }
-        if let Some(link) = self.links.lock().unwrap().iter().find(|l| l.role == Role::Window) {
+        if let Some(link) = self.links.locked().iter().find(|l| l.role == Role::Window) {
             allow_foreground(link.pid);
             link.mailbox.post(ToClient::Show);
             return;
         }
-        let mut window = self.window.lock().unwrap();
+        let mut window = self.window.locked();
         if let Some((child, started)) = window.as_mut() {
             if matches!(child.try_wait(), Ok(None)) && started.elapsed() < Duration::from_secs(15) {
                 return; // Still starting.
@@ -189,19 +234,22 @@ impl Service {
         if splash {
             cmd.arg("--splash");
         }
+        // A sandboxed service's window works over its folder, and does not take the foreground from the person.
+        if let Some(root) = crate::children::sandboxed_service() {
+            cmd.arg("--sandbox").arg(root).arg("--no-focus");
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console for debug builds
         }
-        match cmd.spawn() {
+        match crate::children::start(&mut cmd, "window", crate::children::Tie::Job) {
             Ok(child) => {
-                crate::worker::keep_with_service(&child);
                 allow_foreground(child.id());
-                crate::perf::keeper().lock().unwrap_or_else(|e| e.into_inner()).role(child.id(), "window");
+                crate::perf::keeper().locked().role(child.id(), "window");
                 *window = Some((child, Instant::now()));
             }
-            Err(e) => eprintln!("could not start the window: {e}"),
+            Err(e) => log_warn!("could not start the window: {e}", e = e),
         }
     }
 
@@ -219,18 +267,18 @@ impl Service {
             return;
         }
         let Some(session) = crate::steamvr_start::ready_session() else { return };
-        if (*self.steamvr_start_seen.lock().unwrap() == Some(session) && !snap.settings.startup.steamvr_pending)
+        if (*self.steamvr_start_seen.locked() == Some(session) && !snap.settings.startup.steamvr_pending)
             || Some(session.0) != snap.steamvr.pid {
             return;
         }
         // Closing an overlay is asynchronous: do not overlap its connection.
-        if self.links.lock().unwrap().iter().any(|l| l.role == Role::Overlay)
-            || self.overlay.lock().unwrap().as_mut().is_some_and(|(child, _, _, _, _)| child_exited(child.try_wait()).is_none()) { return; }
+        if self.links.locked().iter().any(|l| l.role == Role::Overlay)
+            || self.overlay.locked().as_mut().is_some_and(|(child, _, _, _, _)| child_exited(child.try_wait()).is_none()) { return; }
         // Not yet answering (it is starting, or going): asked again next turn.
         let Ok(client) = orbiters_openvr::Client::connect(orbiters_openvr::AppType::Background) else { return };
         if crate::steamvr_start::current_session() != Some(session) { return; }
-        *self.steamvr_start_seen.lock().unwrap() = Some(session);
-        self.smoothing.lock().unwrap().set_kinds((0..64).map(|i| crate::tracking::DeviceKind::of(client.device_class(i))).collect());
+        *self.steamvr_start_seen.locked() = Some(session);
+        self.smoothing.locked().set_kinds((0..64).map(|i| crate::tracking::DeviceKind::of(client.device_class(i))).collect());
         if let Some(startup) = crate::startup::reconcile(&client, &snap.settings.startup) {
             self.ctl.update_settings(|s| s.startup = startup);
         }
@@ -240,7 +288,8 @@ impl Service {
     /// what it does now goes to N4N0's Tracking page. Run every keeper turn, at once when the settings change
     /// (`follow_tracking`) and when the overlay says which device is which.
     fn keep_tracking(&self) {
-        if self.quitting.load(Ordering::Relaxed) {
+        // A run over private folders (`--idle-service`) never takes the driver's block from the app the person runs.
+        if self.quitting.load(Ordering::Relaxed) || orbiters_core::paths::roots().is_some() {
             return;
         }
         let snap = self.ctl.view();
@@ -250,7 +299,7 @@ impl Service {
             steamvr_pid: snap.steamvr.pid,
             overlay: snap.steamvr.overlay,
         };
-        let note = self.smoothing.lock().unwrap().keep(&world);
+        let note = self.smoothing.locked().keep(&world);
         self.ctl.set_tracking_note(note);
     }
 
@@ -283,7 +332,7 @@ impl Service {
         }
         let snap = self.ctl.view();
         let wanted = snap.steamvr.running && snap.settings.steamvr_overlay;
-        let links = self.links.lock().unwrap();
+        let links = self.links.locked();
         let connected = links.iter().find(|l| l.role == Role::Overlay);
         if !wanted {
             if let Some(link) = connected {
@@ -294,9 +343,9 @@ impl Service {
             return;
         }
         if connected.is_some() {
-            if let Some((_, started, _, failures, errors)) = self.overlay.lock().unwrap().as_mut() {
+            if let Some((_, started, _, failures, errors)) = self.overlay.locked().as_mut() {
                 *failures = 0;
-                self.overlay_after_quit.lock().unwrap().reset();
+                self.overlay_after_quit.locked().reset();
                 // Connected is not started: one that ends with an error after connecting counts until it lived a while.
                 if started.elapsed() >= OVERLAY_LIVED {
                     *errors = 0;
@@ -306,14 +355,14 @@ impl Service {
         }
         let Some(session) = crate::steamvr_start::ready_session().filter(|s| Some(s.0) == snap.steamvr.pid) else { return };
         drop(links);
-        let mut overlay = self.overlay.lock().unwrap();
+        let mut overlay = self.overlay.locked();
         let mut errors = 0;
         if let Some((child, started, steamvr, failures, prior_errors)) = overlay.as_mut() {
             let exited = child_exited(child.try_wait());
-            let lived = lived_at_exit(&mut self.overlay_lived.lock().unwrap(), exited.is_some(), started.elapsed());
+            let lived = lived_at_exit(&mut self.overlay_lived.locked(), exited.is_some(), started.elapsed());
             errors = if *steamvr == Some(session) { short_errors(*prior_errors, exited, lived) } else { 0 };
             let after_quit = {
-                let mut after_quit = self.overlay_after_quit.lock().unwrap();
+                let mut after_quit = self.overlay_after_quit.locked();
                 if let Some(code) = exited {
                     after_quit.exited(code, *steamvr, Instant::now());
                 }
@@ -335,14 +384,13 @@ impl Service {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
-        match cmd.spawn() {
+        match crate::children::start(&mut cmd, "overlay", crate::children::Tie::Job) {
             Ok(child) => {
-                crate::worker::keep_with_service(&child);
-                crate::perf::keeper().lock().unwrap_or_else(|e| e.into_inner()).role(child.id(), "overlay");
-                self.overlay_after_quit.lock().unwrap().started(Some(session));
+                crate::perf::keeper().locked().role(child.id(), "overlay");
+                self.overlay_after_quit.locked().started(Some(session));
                 *overlay = Some((child, Instant::now(), Some(session), failures, errors));
             }
-            Err(e) => eprintln!("could not start the SteamVR overlay: {e}"),
+            Err(e) => log_warn!("could not start the SteamVR overlay: {e}", e = e),
         }
     }
 
@@ -358,7 +406,7 @@ impl Service {
         if !crate::overlay::orbit::wanted_on_desktop(&snap) {
             return;
         }
-        let mut orbit = self.orbit.lock().unwrap();
+        let mut orbit = self.orbit.locked();
         if let Some((child, started)) = orbit.as_mut() {
             let running = matches!(child.try_wait(), Ok(None));
             // One that ended on its own may start again, not at once: whatever made it end must not spin.
@@ -373,39 +421,60 @@ impl Service {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
-        match cmd.spawn() {
+        match crate::children::start(&mut cmd, "orbit-desktop", crate::children::Tie::Job) {
             Ok(child) => {
-                crate::worker::keep_with_service(&child);
-                crate::perf::keeper().lock().unwrap_or_else(|e| e.into_inner()).role(child.id(), "orbit-desktop");
+                crate::perf::keeper().locked().role(child.id(), "orbit-desktop");
                 *orbit = Some((child, Instant::now()));
             }
-            Err(e) => eprintln!("could not start the panels around VRChat's menus: {e}"),
+            Err(e) => log_warn!("could not start the panels around VRChat's menus: {e}", e = e),
         }
     }
 
-    /// Closes every window, stops the worker (it finishes a running session) and leaves.
+    /// Closes every window, stops the worker (it finishes a running session) and leaves. In the app's own process
+    /// ([`Service::the_app`]) every program of the app goes with it, for good (batch 1129 A): nothing of the app starts from
+    /// the first moment, the tray's icon goes at once, what has not left once the service is done is ended, and a Quit
+    /// that cannot finish within [`QUIT_LIMIT`] (something hangs) ends the app's programs and the process all the same.
     pub fn quit(&self) {
         if self.quitting.swap(true, Ordering::Relaxed) {
             return;
         }
-        for link in self.links.lock().unwrap().iter() {
+        // A run that quits on purpose is no run that "ended without quitting" at the next start.
+        orbiters_core::diagnostics::closing();
+        let the_app = self.the_app.load(Ordering::Relaxed);
+        if the_app {
+            // No keeper, sibling, worker's end or timer starts a program of the app from now on.
+            crate::children::begin_quit();
+            #[cfg(windows)]
+            post_to_tray(self.main_thread, TRAY_GOES);
+            leave_anyway_after(quit_limit());
+        }
+        for link in self.links.locked().iter() {
             link.mailbox.post(ToClient::Close);
         }
         // A file operation under way (an export, a Trash) ends before the teardown, for a while at most; no other
         // starts (the work threads see `quitting`).
         let until = Instant::now() + FILE_WORK_AT_QUIT;
-        let mut running = self.file_work.lock().unwrap();
+        let mut running = self.file_work.locked();
         while *running > 0 {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                eprintln!("quitting: {} file operation(s) still under way after {:?}", *running, FILE_WORK_AT_QUIT);
+                log_info!("quitting: {} file operation(s) still under way after {:?}", *running, FILE_WORK_AT_QUIT);
                 break;
             }
-            running = self.file_work_done.wait_timeout(running, left).unwrap().0;
+            running = self.file_work_done.wait_timeout_locked(running, left).0;
         }
         drop(running);
-        self.ctl.booster_quit();
+        if crate::children::sandboxed_service().is_none() {
+            self.ctl.booster_quit();
+        }
         self.ctl.shutdown();
+        if the_app {
+            // The windows and the overlay were told to close first, the workers were asked to leave: what is still there
+            // now (one that hangs) is ended, by its own handle.
+            for (pid, what) in crate::children::end_all(LEAVE_WITHIN) {
+                log_warn!("quitting: {what} (process {pid}) had not left; ended", what = what, pid = pid); // i18n: not shown (a log's line)
+            }
+        }
         #[cfg(windows)]
         unsafe {
             use windows::Win32::Foundation::{LPARAM, WPARAM};
@@ -413,7 +482,7 @@ impl Service {
             let _ = PostThreadMessageW(self.main_thread, WM_QUIT, WPARAM(0), LPARAM(0));
         }
         #[cfg(not(windows))]
-        if let Some(tx) = self.quit_tx.lock().unwrap().take() {
+        if let Some(tx) = self.quit_tx.locked().take() {
             let _ = tx.send(());
         }
     }
@@ -430,10 +499,44 @@ impl Service {
     /// Restarts into an update's setup (controller/update.rs): starts it, then quits; the setup replaces the files
     /// once the app has gone and starts it again, with its window if one is open now, in the tray otherwise.
     fn restart_into(&self, setup: &std::path::Path, dir: &std::path::Path) {
-        let window_open = self.links.lock().unwrap().iter().any(|l| l.role == Role::Window);
+        let window_open = self.links.locked().iter().any(|l| l.role == Role::Window);
         match controller::update::start_setup(setup, dir, !window_open) {
             Ok(()) => self.quit(),
             Err(e) => self.ctl.notify(NoticeKind::Error, tr!("The update could not start: {error}", error = e)),
+        }
+    }
+
+    /// "Restart N4N0" (batch 1203 B): the relauncher starts first, outside the app (`relaunch.rs`), then the app quits as
+    /// its Quit does; it comes back on `page` with its window when one was open, else in the tray. A sandboxed service does
+    /// not restart itself (its relauncher would need the sandbox's arguments): it says so. What the restart would cut short
+    /// was asked about by the window before this (`App::restart_or_ask`).
+    pub fn restart(&self, page: Option<String>) {
+        if self.quitting.load(Ordering::Relaxed) {
+            return;
+        }
+        if crate::children::sandboxed_service().is_some() {
+            self.ctl.notify(NoticeKind::Warning, tr("A test service does not restart itself."));
+            return;
+        }
+        let window_open = self.links.locked().iter().any(|l| l.role == Role::Window);
+        let plan = crate::relaunch::Relaunch { hidden: !window_open, page };
+        match crate::relaunch::start_detached(&self.exe, &plan.relauncher_args()) {
+            Ok(()) => {
+                log_info!("restarting: the app quits and starts again");
+                self.quit();
+            }
+            Err(e) => self.ctl.notify(NoticeKind::Error, tr!("Orbiters - N4N0 could not restart: {error}", error = e)),
+        }
+    }
+
+    /// The tray's (or the menu bar's) Restart: through the window when one is open (it comes back on its page) or when the
+    /// restart would interrupt something (the window opens and asks); otherwise at once, back in the tray.
+    pub fn restart_from_tray(&self) {
+        let window_open = self.links.locked().iter().any(|l| l.role == Role::Window);
+        if tray_restart_goes_through_window(window_open, self.ctl.view().busy_with()) {
+            self.show_page("restart".into());
+        } else {
+            self.restart(None);
         }
     }
 
@@ -454,7 +557,16 @@ impl Service {
 
     /// [`Service::handle`]; `library`: the sessions folder when the command was read (file work done later on the link's
     /// work thread is judged against it, not against a folder the settings switched to meanwhile).
+    fn settle_edit(&self, link: u64, edit: Option<u64>) {
+        if let Some(id) = edit {
+            if let Some(link) = self.links.locked().iter().find(|l| l.id == link) {
+                link.mailbox.post(ToClient::EditSettled { id });
+            }
+        }
+    }
+
     fn handle_in(&self, link: u64, role: Role, msg: ToService, library: Option<&std::path::Path>) {
+        let edit = msg.edit_id();
         let ctl = &self.ctl;
         let report = |r: anyhow::Result<()>| {
             if let Err(e) = r {
@@ -470,6 +582,9 @@ impl Service {
             ToService::KeepWindowOpen { id } => ctl.keep_window_open(id),
             ToService::SharedView { command, epoch } => ctl.shared_view(command, epoch),
             ToService::SwitchDemoAvatar => ctl.switch_demo_avatar(),
+            ToService::WearAvatar { account, avatar } => ctl.wear_avatar(account, avatar),
+            ToService::WorldFavoritesRead => ctl.world_favorites_read(),
+            ToService::WorldFavorite { world, group, on } => ctl.world_favorite(world, group, on),
             ToService::StopCapture => report(ctl.stop_capture(controller::StopOf::Person)),
             ToService::Pause { paused } => report(ctl.pause_capture(paused)),
             ToService::ChooseVrchat { pid } => report(ctl.choose_vrchat(pid)),
@@ -480,7 +595,7 @@ impl Service {
                 ctl.save_settings(*settings);
                 self.follow_usage_switch();
             }
-            ToService::PatchSettings { patch } => {
+            ToService::PatchSettings { patch } | ToService::EditSettings { patch, .. } => {
                 ctl.patch_settings(&patch);
                 self.follow_usage_switch();
             }
@@ -492,7 +607,7 @@ impl Service {
                 ctl.patch_settings(&patch);
                 ctl.update(|s| s.smoothing_revision += 1);
                 let revision = ctl.view().smoothing_revision;
-                if let Some(l) = self.links.lock().unwrap().iter().find(|l| l.id == link) {
+                if let Some(l) = self.links.locked().iter().find(|l| l.id == link) {
                     l.mailbox.post(ToClient::SmoothingAck { id, revision });
                 }
             }
@@ -507,7 +622,7 @@ impl Service {
                 report(r);
             }
             // Deleting runs on a thread of its own; the job shows in the snapshot.
-            ToService::CleanUp { trim, delete } => report(ctl.clean_up(trim, delete)),
+            ToService::CleanUp { trim, delete, .. } => report(ctl.clean_up(trim, delete)),
             ToService::Reconstruct { dir } => report(ctl.reconstruct(dir)),
             ToService::SendToMixer { dir, title } => {
                 #[cfg(test)]
@@ -516,22 +631,27 @@ impl Service {
                 }
                 report(ctl.send_to_mixer(dir, title))
             }
-            ToService::SignIn => {
+            ToService::SignIn { edit } => {
                 // Asking Orbiters for the link is a network call: not on the link's reading thread.
                 let c = ctl.clone();
+                let mailbox = self.links.locked().iter().find(|l| l.id == link).map(|l| l.mailbox.clone());
                 std::thread::spawn(move || {
                     if let Err(e) = c.sign_in() {
                         c.notify(NoticeKind::Error, tr!("Could not start the sign-in: {error}", error = e));
                     }
+                    if let Some(mailbox) = mailbox {
+                        mailbox.post(ToClient::EditSettled { id: edit });
+                    }
                 });
+                return;
             }
             ToService::ReopenSignIn => report(ctl.reopen_sign_in()),
             ToService::CancelSignIn => ctl.cancel_sign_in(),
             ToService::SignOut => report(ctl.sign_out()),
-            ToService::VrchatLogin { command } => ctl.vrchat_command(command),
+            ToService::VrchatLogin { command, .. } => ctl.vrchat_command(command),
             ToService::Launcher { action } => ctl.launcher_action(action),
             ToService::VrchatData { id, scope, request } => {
-                let mailbox = self.links.lock().unwrap().iter().find(|l| l.id == link).map(|l| l.mailbox.clone());
+                let mailbox = self.links.locked().iter().find(|l| l.id == link).map(|l| l.mailbox.clone());
                 if let Some(mailbox) = mailbox {
                     let ctl = ctl.clone();
                     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -543,7 +663,7 @@ impl Service {
             }
             // VRChat groups: the window's alone (M10), answered to its link alone (M9).
             ToService::Groups { id, scope, request } => {
-                let mailbox = self.links.lock().unwrap().iter().find(|l| l.id == link).map(|l| l.mailbox.clone());
+                let mailbox = self.links.locked().iter().find(|l| l.id == link).map(|l| l.mailbox.clone());
                 if let Some(mailbox) = mailbox {
                     use crate::controller::groups::{Failure, Reply};
                     if !crate::controller::groups::allowed_from(role) {
@@ -567,7 +687,7 @@ impl Service {
                 }
             }
             ToService::Member { id, epoch, request } => {
-                let mailbox = self.links.lock().unwrap().iter().find(|l| l.id == link).map(|l| l.mailbox.clone());
+                let mailbox = self.links.locked().iter().find(|l| l.id == link).map(|l| l.mailbox.clone());
                 if let Some(mailbox) = mailbox {
                     let ctl = ctl.clone();
                     std::thread::spawn(move || {
@@ -592,8 +712,9 @@ impl Service {
             ToService::Typed { key } if role == Role::Orbit => crate::keys::typed(key),
             ToService::Typed { .. } => {}
             ToService::TranslateStatus { status } => self.ctl.set_translate_status(status),
+            ToService::WorldMotion { on } => self.ctl.set_world_motion(on),
             ToService::Translate { id, batch } => {
-                let mailbox = self.links.lock().unwrap().iter().find(|l| l.id == link).map(|l| l.mailbox.clone());
+                let mailbox = self.links.locked().iter().find(|l| l.id == link).map(|l| l.mailbox.clone());
                 if let Some(mailbox) = mailbox {
                     let ctl = ctl.clone();
                     std::thread::spawn(move || {
@@ -611,7 +732,7 @@ impl Service {
             ToService::Unqueue { dir } => ctl.unqueue_reconstruction(&dir),
             ToService::WorkerLog => {
                 let lines = ctl.worker_log();
-                if let Some(l) = self.links.lock().unwrap().iter().find(|l| l.id == link) {
+                if let Some(l) = self.links.locked().iter().find(|l| l.id == link) {
                     l.mailbox.post(ToClient::WorkerLog { lines });
                 }
             }
@@ -620,16 +741,15 @@ impl Service {
             ToService::CaptureShare { request, epoch } => ctl.capture_share(*request, epoch),
             ToService::PrepareShare { session } => ctl.prepare_share(session),
             ToService::Maps => ctl.refresh_maps(),
-            ToService::Calibrated { calibration } => ctl.calibrated(*calibration),
             ToService::Frames { chunk } => ctl.frames(chunk),
             ToService::Headset { in_use } => ctl.set_headset(Some(in_use)),
             ToService::SteamVrDevices { kinds } => {
-                self.smoothing.lock().unwrap().set_kinds(kinds);
+                self.smoothing.locked().set_kinds(kinds);
                 self.keep_tracking();
             }
             ToService::WalkBoost { strength } => ctl.set_walk_boost(strength, false),
             ToService::BoosterReport { report } => ctl.booster_report(*report),
-            ToService::PerfTurns { turns } => crate::perf::keeper().lock().unwrap_or_else(|e| e.into_inner()).turns(*turns),
+            ToService::PerfTurns { turns } => crate::perf::keeper().locked().turns(*turns),
             ToService::PerfReport { command } => ctl.perf(command),
             ToService::Booster { command } => ctl.booster_command(command),
             ToService::WalkPath { path } => ctl.set_walk_path(crate::tracking::walk_path_said(path)),
@@ -640,7 +760,7 @@ impl Service {
                 } else {
                     // Held through the runtime's transition, as a link's close holds it: a press, a release and a close
                     // are taken one at a time (verify-controller, AD-1).
-                    let mut talk = self.talk.lock().unwrap();
+                    let mut talk = self.talk.locked();
                     if talk.talk(link, down) {
                         if down {
                             talk.press = stamp.map(|s| s.seq);
@@ -652,18 +772,34 @@ impl Service {
             ToService::N4n0 { command: N4n0Command::AskPage { open } } => {
                 // Whose Ask N4N0 page is open: only that link's going away closes it (verify-vr: the panels closing ended a
                 // sentence the window was saying, though they never opened Ask).
-                self.ask.lock().unwrap().ask(link, open);
+                self.ask.locked().ask(link, open);
                 ctl.n4n0_command(N4n0Command::AskPage { open })
             }
             ToService::N4n0 { command } => ctl.n4n0_command(command),
             ToService::Explorer { command, epoch } => ctl.explorer_command(command, epoch),
             ToService::AvatarGun { command } => ctl.avatar_gun_command(command),
+            ToService::PublicAvatars { command } => ctl.public_avatars_command(command),
+            ToService::FriendWatch { command } => ctl.friend_watch_command(command),
+            ToService::VrchatCache { ask } => ctl.vrchat_cache(ask),
+            ToService::VrchatStatus { force } => ctl.vrchat_status_refresh(force),
+            ToService::WatchFootprint => ctl.watch_footprint(),
+            ToService::WatchTranslation => ctl.watch_translation(),
+            ToService::QuickClean { ask } => ctl.quick_clean(ask),
+            ToService::VrchatLink { ask } => ctl.vrchat_link(ask),
+            ToService::MovePictures { destination } => ctl.move_pictures(destination),
+            ToService::QuitEverything => ctl.quit_everything(),
+            ToService::CancelQuit => ctl.cancel_quit(),
+            ToService::Social { command } => ctl.social_command(command),
+            ToService::SocialLooking { person } => ctl.social_looking(person),
+            ToService::Devices { command } => ctl.devices_command(command),
             ToService::OscReconnect => ctl.osc_rediscover(),
             ToService::Updates { action } => ctl.update_action(action),
             // Quickly, on this thread: Stop is the person taking control back.
             ToService::Bridge { command } => ctl.bridge_command(command),
             ToService::Quit => self.quit(),
+            ToService::Restart { page } => self.restart(page),
         }
+        self.settle_edit(link, edit);
     }
 
     /// One client: check its token (the accept loop counted it among the unauthenticated), then stream every change
@@ -721,14 +857,14 @@ impl Service {
         self.ctl.subscribe(mailbox.clone());
         let id = self.next_link.fetch_add(1, Ordering::Relaxed);
         self.usage.linked(id, role);
-        self.links.lock().unwrap().push(Link { id, role, pid, mailbox: mailbox.clone(),
+        self.links.locked().push(Link { id, role, pid, mailbox: mailbox.clone(),
             #[cfg(test)]
             writes,
         });
         match role {
             Role::Window => {
-                *self.window.lock().unwrap() = None;
-                if let Some(page) = self.page_for_window.lock().unwrap().take() {
+                *self.window.locked() = None;
+                if let Some(page) = self.page_for_window.locked().take() {
                     mailbox.post(ToClient::ShowPage { page });
                 }
             }
@@ -748,15 +884,17 @@ impl Service {
                     // The app quits: what waits is not started under the teardown's feet. Checked under the lock Quit
                     // counts the work in progress under: either Quit sees this one, or this one sees Quit.
                     {
-                        let mut running = svc.file_work.lock().unwrap();
+                        let mut running = svc.file_work.locked();
                         if svc.quitting.load(Ordering::SeqCst) {
+                            drop(running);
+                            svc.settle_edit(id, msg.0.edit_id());
                             continue;
                         }
                         *running += 1;
                     }
                     let (msg, library) = msg;
                     svc.handle_in(id, role, msg, Some(&library));
-                    *svc.file_work.lock().unwrap() -= 1;
+                    *svc.file_work.locked() -= 1;
                     svc.file_work_done.notify_all();
                 }
             }).ok().map(|_| tx)
@@ -766,10 +904,14 @@ impl Service {
             if let Ok(msg) = serde_json::from_str::<ToService>(&line) {
                 match msg {
                     // Quitting: no new file work is taken.
-                    msg if is_file_work(&msg) && self.quitting.load(Ordering::Relaxed) => {}
+                    msg if is_file_work(&msg) && self.quitting.load(Ordering::Relaxed) => {
+                        self.settle_edit(id, msg.edit_id());
+                    }
                     msg if is_file_work(&msg) => {
+                        let edit = msg.edit_id();
                         let library = self.ctl.with_settings(|s| s.sessions_dir.clone());
                         if !hand_over(work.as_ref(), (msg, library)) {
+                            self.settle_edit(id, edit);
                             self.ctl.notify(NoticeKind::Error, tr("Orbiters is busy with many requests: try again in a moment."));
                         }
                     }
@@ -777,6 +919,11 @@ impl Service {
                     ToService::Quit => {
                         let svc = self.clone();
                         std::thread::spawn(move || svc.quit());
+                    }
+                    // The same for a restart: its quit waits too.
+                    ToService::Restart { page } => {
+                        let svc = self.clone();
+                        std::thread::spawn(move || svc.restart(page));
                     }
                     msg => self.handle(id, role, msg),
                 }
@@ -787,11 +934,11 @@ impl Service {
         mailbox.close();
         self.usage.collecting(self.ctl.usage_stamp());
         self.usage.unlinked(id, self.ctl.view().settings.usage.enabled);
-        self.links.lock().unwrap().retain(|l| l.id != id);
+        self.links.locked().retain(|l| l.id != id);
         if role == Role::Window {
             self.ctl.groups_link_closed(id);
         }
-        let still_there = self.links.lock().unwrap().iter().any(|l| l.role == role);
+        let still_there = self.links.locked().iter().any(|l| l.role == role);
         if role == Role::Window && !still_there {
             // Its offer to close went with it.
             self.ctl.window_rest(None);
@@ -805,9 +952,9 @@ impl Service {
         // The app's Talk (the window's or the panels') is let go only by the link that holds it down: the panels
         // closing must not end, nor send, a sentence the window is saying (AD-1).
         // The Ask N4N0 page this link opened (taken before Talk's lock, never inside it).
-        let held_ask = self.ask.lock().unwrap().closed(id);
+        let held_ask = self.ask.locked().closed(id);
         // Held until what the closed link let go is done: a press of another link waits for it (verify-controller).
-        let mut talk = self.talk.lock().unwrap();
+        let mut talk = self.talk.locked();
         let held_talk = role != Role::Overlay && talk.closed(id);
         let press = talk.press;
         if role == Role::Overlay && !still_there {
@@ -858,6 +1005,57 @@ fn is_atomic_temporary(name: &str) -> bool {
     let Some((pid, serial)) = tag.split_once('-') else { return false };
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     !file.is_empty() && digits(pid) && digits(serial)
+}
+
+/// How long Quit may take in all before the app's programs and its process are ended anyway: past every wait it makes on
+/// purpose (a file operation, 20 s; the capture worker saving a recording, 30 s; a reconstruction pausing, 10 s).
+const QUIT_LIMIT: Duration = Duration::from_secs(75);
+/// How long a program of the app has to leave once the service is done, before it is ended.
+const LEAVE_WITHIN: Duration = Duration::from_secs(5);
+
+/// [`QUIT_LIMIT`]; a development build's test may shorten it (`ORBITERS_TEST_QUIT_LIMIT_S`, quit.rs).
+fn quit_limit() -> Duration {
+    let asked = cfg!(debug_assertions).then(|| std::env::var("ORBITERS_TEST_QUIT_LIMIT_S").ok()?.parse::<u64>().ok()).flatten();
+    asked.map_or(QUIT_LIMIT, Duration::from_secs)
+}
+
+/// A Quit that has not ended the process by `limit` (something it waits for hangs) ends every program of the app and the
+/// process itself: no destructor, no exit handler (a thread that hangs may hold what they would need).
+fn leave_anyway_after(limit: Duration) {
+    std::thread::Builder::new()
+        .name("quit-limit".into())
+        .spawn(move || {
+            std::thread::sleep(limit);
+            log_warn!("quitting took more than {} s: what of the app still runs is ended, and the app with it", limit.as_secs()); // i18n: not shown (a log's line)
+            for (pid, what) in crate::children::end_all(Duration::ZERO) {
+                log_warn!("quitting: {what} (process {pid}) ended", what = what, pid = pid); // i18n: not shown (a log's line)
+            }
+            orbiters_core::app_log::flush(Duration::from_secs(1));
+            #[cfg(windows)]
+            // SAFETY: ends this very process.
+            unsafe {
+                let _ = windows::Win32::System::Threading::TerminateProcess(windows::Win32::System::Threading::GetCurrentProcess(), 0);
+            }
+            #[cfg(unix)]
+            // SAFETY: ends this very process at once.
+            unsafe {
+                libc::_exit(0)
+            }
+        })
+        .or_log("a thread could not be started");
+}
+
+/// The tray's loop: its icon goes (Quit began).
+#[cfg(windows)]
+const TRAY_GOES: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 2;
+
+#[cfg(windows)]
+fn post_to_tray(main_thread: u32, message: u32) {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    // SAFETY: a plain message to this process's main thread.
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW(main_thread, message, WPARAM(0), LPARAM(0));
+    }
 }
 
 /// How long Quit waits for a file operation under way.
@@ -1081,13 +1279,24 @@ fn allow_foreground(pid: u32) {
 }
 
 /// Runs the service until Quit. `hidden` starts in the tray without opening the window.
-pub fn run(hidden: bool) -> anyhow::Result<()> {
+///
+/// With `--hidden --sandbox <folder>` (`children::sandboxed_service`) it is a whole app of its own over that folder, for the
+/// test of Quit (quit.rs) and the measurement of what the app holds with its window closed: its own single instance, its
+/// programs started over the same folder, and nothing of what reaches beyond it: no tray icon, keyboard hook, network
+/// listening, FPS booster, SteamVR overlay or panels around VRChat's menus, sound devices or SteamVR start. It refuses to
+/// start beside VRChat or SteamVR.
+/// `page`: the window's page to open first (a restart's, `relaunch.rs`).
+pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
+    if crate::children::sandboxed_service().is_some() {
+        crate::children::require_idle_host()?;
+        std::env::set_var("ORBITERS_NO_NETWORK_LISTENING", "1");
+    }
     // A second launch shows the window instead (or quits the app with `--quit`); a hidden one (Windows or SteamVR
     // starting the app while it runs) changes nothing.
     let slot: Arc<Mutex<Option<Arc<Service>>>> = Arc::default();
     let requests = slot.clone();
     let _instance = match single::acquire(!hidden, move |request| {
-        let Some(svc) = requests.lock().unwrap().clone() else { return };
+        let Some(svc) = requests.locked().clone() else { return };
         match request {
             single::Request::Show => svc.show_window(false),
             single::Request::Quit => svc.quit(),
@@ -1102,24 +1311,29 @@ pub fn run(hidden: bool) -> anyhow::Result<()> {
     if let Some((setup, dir)) = controller::update::pending_setup() {
         match controller::update::start_setup(&setup, &dir, hidden) {
             Ok(()) => return Ok(()),
-            Err(e) => eprintln!("the update could not start: {e}"),
+            Err(e) => log_warn!("the update could not start: {e}", e = e),
         }
     }
 
+    // (a sandbox's service never touches the person's own launch agent: it would name the test's program)
     #[cfg(target_os = "macos")]
-    crate::startup::mac::follow_this_program();
+    if crate::children::sandboxed_service().is_none() {
+        crate::startup::mac::follow_this_program();
+    }
 
     let settings = Settings::load();
-    let _ = std::fs::create_dir_all(&settings.sessions_dir);
-    let _ = std::fs::create_dir_all(&settings.raw_captures_dir);
+    std::fs::create_dir_all(&settings.sessions_dir).or_log("a folder could not be made");
+    std::fs::create_dir_all(&settings.raw_captures_dir).or_log("a folder could not be made");
     let ctl = Controller::new(settings);
     // What an earlier run of the FPS booster left comes back before anything else starts.
-    ctl.start_booster();
+    if crate::children::sandboxed_service().is_none() {
+        ctl.start_booster();
+    }
     // What writes killed between their temporary file and its rename left beside the settings (REL-14 c).
     if let Some(dir) = orbiters_core::paths::settings_file().parent().map(std::path::Path::to_path_buf) {
-        let _ = std::thread::Builder::new().name("tmp-sweep".into()).spawn(move || {
+        std::thread::Builder::new().name("tmp-sweep".into()).spawn(move || {
             remove_stale_temporaries(&dir, Duration::from_secs(24 * 3600));
-        });
+        }).or_log("a thread could not be started");
     }
     ctl.start();
     ctl.start_bridge();
@@ -1129,11 +1343,12 @@ pub fn run(hidden: bool) -> anyhow::Result<()> {
     #[cfg(not(windows))]
     let (quit_tx, quit_rx) = mpsc::channel();
     let service = Service::around(ctl, endpoint, std::env::current_exe()?);
+    service.the_app.store(true, Ordering::Relaxed);
     #[cfg(not(windows))]
     {
-        *service.quit_tx.lock().unwrap() = Some(quit_tx);
+        *service.quit_tx.locked() = Some(quit_tx);
     }
-    *slot.lock().unwrap() = Some(service.clone());
+    *slot.locked() = Some(service.clone());
     let weak = Arc::downgrade(&service);
     service.ctl.set_restarter(Box::new(move |setup, dir| {
         if let Some(svc) = weak.upgrade() {
@@ -1155,27 +1370,35 @@ pub fn run(hidden: bool) -> anyhow::Result<()> {
             known.then(|| (crate::usage::perf::agent_driving(&snap), who.usage_account()))
         },
     );
+    // Diagnostics reports (docs/diagnostics.md): a run of before that ended without quitting is reported now, and what every
+    // process queued goes to Orbiters while the setting is on and once the person was told.
+    let consent = service.ctl.view().settings.diagnostics;
+    orbiters_core::diagnostics::setting_applied(consent.enabled, consent.told);
+    orbiters_core::diagnostics::service_started(&orbiters_core::paths::logs_dir());
+    orbiters_core::diagnostics::send::run(orbiters_core::diagnostics::spool_dir(&orbiters_core::paths::logs_dir()));
+    // The people this app knows by name now (the VRChat account, its friends): masked by name in this process's reports.
+    if orbiters_core::diagnostics::reporting_build() {
+        let known = service.ctl.clone();
+        std::thread::Builder::new().name("diagnostics-names".into()).spawn(move || loop {
+            let snap = known.view();
+            let launcher = &snap.launcher;
+            let names = launcher.me.iter().chain(launcher.friends.iter()).map(|f| f.name.clone());
+            orbiters_core::diagnostics::set_names("vrchat", names.collect::<Vec<_>>());
+            drop(snap);
+            std::thread::sleep(Duration::from_secs(60));
+        }).or_log("a thread could not be started");
+    }
     service.accept(listener)?;
 
     if !hidden {
+        // A restart comes back on the page the window showed: the window opens on it once linked.
+        if let Some(page) = page {
+            *service.page_for_window.locked() = Some(format!("window:{page}"));
+        }
         service.show_window(true);
     }
 
-    let svc = service.clone();
-    std::thread::Builder::new().name("overlay-keeper".into()).spawn(move || loop {
-        svc.keep_overlay();
-        svc.keep_orbit();
-        svc.keep_steamvr_start();
-        svc.keep_tracking();
-        std::thread::sleep(Duration::from_secs(2));
-    })?;
-    let svc = service.clone();
-    std::thread::Builder::new().name("smoothing".into()).spawn(move || svc.follow_tracking())?;
-    // Windows' default sound devices while SteamVR runs (Settings, "When SteamVR starts").
-    let ctl = service.ctl.clone();
-    std::thread::Builder::new().name("vr-audio".into()).spawn(move || controller::vr_audio::run(ctl))?;
-    // In desktop mode, a recording's coverage in a corner of the screen (in VR the SteamVR overlay shows it).
-    crate::coverage_window::start(service.ctl.clone());
+    service.keep()?;
 
     #[cfg(windows)]
     tray_loop(&service)?;
@@ -1205,10 +1428,11 @@ fn tray_loop(service: &Arc<Service>) -> anyhow::Result<()> {
     use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, PostThreadMessageW, TranslateMessage, MSG, WM_APP};
     const CAPTURE_CHANGED: u32 = WM_APP + 1;
 
-    let mut tray = match crate::tray::Tray::new(service.clone()) {
-        Ok(t) => Some(t),
+    // A sandboxed service (`run`) shows no icon beside the person's app.
+    let mut tray = match crate::children::sandboxed_service().map_or_else(|| crate::tray::Tray::new(service.clone()).map(Some), |_| Ok(None)) {
+        Ok(t) => t,
         Err(e) => {
-            eprintln!("tray icon: {e}");
+            log_warn!("tray icon: {e}", e = e);
             None
         }
     };
@@ -1244,6 +1468,11 @@ fn tray_loop(service: &Arc<Service>) -> anyhow::Result<()> {
             }
             continue;
         }
+        // Quit began: the icon goes at once, while the service saves what it records and its programs leave.
+        if msg.message == TRAY_GOES {
+            tray = None;
+            continue;
+        }
         unsafe {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
@@ -1252,9 +1481,23 @@ fn tray_loop(service: &Arc<Service>) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Whether the tray's Restart is left to the window: to come back on its page, or to ask about what it would interrupt.
+fn tray_restart_goes_through_window(window_open: bool, busy_with: Option<&str>) -> bool {
+    window_open || busy_with.is_some()
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// Batch 1203 B: the tray's Restart restarts at once only with no window and nothing running; otherwise the window
+    /// keeps its page or asks first.
+    #[test]
+    fn the_tray_s_restart_asks_through_the_window_when_it_must() {
+        assert!(!tray_restart_goes_through_window(false, None));
+        assert!(tray_restart_goes_through_window(true, None), "the page comes back");
+        assert!(tray_restart_goes_through_window(false, Some("the recording")), "the window opens and asks");
+    }
 
     #[test]
     fn transient_unready_and_quit_retry_on_the_same_server_forever() {
@@ -1508,7 +1751,7 @@ pub(crate) mod tests {
     }
 
     fn said(text: &str) -> N4n0Line {
-        N4n0Line { who: N4n0Who::N4n0, text: text.into(), at_ms: 1, streaming: false }
+        N4n0Line { who: N4n0Who::N4n0, text: text.into(), at_ms: 1, streaming: false, refs: Vec::new() }
     }
 
     fn whole(snapshot: &crate::state::Snapshot) -> serde_json::Value {
@@ -1527,6 +1770,27 @@ pub(crate) mod tests {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn a_refused_optimistic_edit_is_settled_on_its_own_link() {
+        use crate::backend::{Backend, Remote};
+        use crate::controller::vrchat_login::Command;
+
+        let service = service();
+        let other = linked(&service, Role::Orbit);
+        let editor = linked(&service, Role::Window);
+        let unchanged = other.snapshot();
+        let publishes = service.ctl.publishes();
+
+        // Nobody is signed in, so the service refuses Resume without publishing.
+        Remote(editor.clone()).vrchat_login(Command::Resume);
+        // This reply travels behind the answer to Resume on the same connection.
+        editor.send(&ToService::WorkerLog);
+        assert!(until(|| editor.worker_log().is_some()));
+        assert!(!editor.snapshot().vrchat_login.busy, "refusal must clear the optimistic value");
+        assert_eq!(service.ctl.publishes(), publishes);
+        assert!(Arc::ptr_eq(&unchanged, &other.snapshot()));
     }
 
     /// The whole way, as the app runs it: the controller publishes, each link's thread writes what changed since what
@@ -1556,18 +1820,17 @@ pub(crate) mod tests {
         let after = overlay.snapshot();
         assert_eq!(after.settings.walk_boost.strength, 0.75);
         assert!(Slice::same(&before.n4n0.lines, &after.n4n0.lines) && Slice::same(&before.storage, &after.storage), "what did not change was not sent again");
-        // A publish that changes nothing is told all the same: the client holds a new snapshot, and draws for it.
+        // A publish that changes nothing is told to nobody (XCT-18): no link writes, no client holds a new snapshot or draws.
         let before = overlay.snapshot();
-        let told = ctl.publishes();
-        ctl.update(|_| {});
-        assert_eq!(ctl.publishes(), told + 1);
-        let started = Instant::now();
-        while Arc::ptr_eq(&before, &overlay.snapshot()) && started.elapsed() < Duration::from_secs(5) {
-            std::thread::sleep(Duration::from_millis(5));
+        let (told, wrote) = (ctl.publishes(), service.links.lock().unwrap()[0].writes.load(Ordering::Relaxed));
+        for _ in 0..50 {
+            ctl.update(|s| s.n4n0.afk = false);
+            ctl.update(|s| s.settings.walk_boost.strength = 0.75);
         }
-        let after = overlay.snapshot();
-        assert!(!Arc::ptr_eq(&before, &after), "told of a publish that changed nothing");
-        assert!(Slice::same(&before.settings, &after.settings) && Slice::same(&before.capture, &after.capture));
+        assert_eq!(ctl.publishes(), told);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(service.links.lock().unwrap()[0].writes.load(Ordering::Relaxed), wrote);
+        assert!(Arc::ptr_eq(&before, &overlay.snapshot()), "told of a publish that changed nothing");
         // A window that opens later is handed everything, and then only what changes, at its own pace.
         let window = linked(&service, Role::Window);
         assert!(in_step(&service, &window));
@@ -1578,7 +1841,7 @@ pub(crate) mod tests {
                 s.account.state = crate::state::AccountState::SignedIn { username: format!("member-{round}") };
                 s.n4n0.calls.picked = round as usize;
                 if round % 50 == 0 {
-                    s.n4n0.lines.push(crate::state::N4n0Line { who: crate::state::N4n0Who::You, text: format!("line {round}"), at_ms: round as u64, streaming: false });
+                    s.n4n0.lines.push(crate::state::N4n0Line { who: crate::state::N4n0Who::You, text: format!("line {round}"), at_ms: round as u64, streaming: false, refs: Vec::new() });
                 }
             });
             // Whatever state a client holds meanwhile is one the service published: the two parts agree.
@@ -1604,25 +1867,25 @@ pub(crate) mod tests {
         let ctl = service.ctl.clone();
         let (first, between) = linked_through(&service, Role::Overlay);
         ctl.update(|s| s.projects_changed = 42);
+        assert!(until(|| ctl.view().steamvr.overlay && service.linked(Role::Overlay) == 1));
         assert!(in_step(&service, &first));
-        assert!(ctl.view().steamvr.overlay && service.linked(Role::Overlay) == 1);
         // The connection drops: the client says the service is gone, the service lets the link go and no longer counts
         // an overlay as linked.
         between.hang_up();
         assert!(until(|| first.should_close()));
         assert!(until(|| service.linked(Role::Overlay) == 0 && !ctl.view().steamvr.overlay));
         let held = first.snapshot();
-        // The service goes on, with nobody linked.
-        ctl.update(|s| s.n4n0.lines.push(said("said while nobody was linked")));
+        // Change settings while nobody is linked. The old link can still publish N4N0's status as it finishes closing.
         ctl.update(|s| s.settings.walk_boost.strength = 0.5);
         // It comes back: handed everything, and then what changes.
         let again = linked(&service, Role::Overlay);
         assert!(in_step(&service, &again));
-        assert_eq!(again.snapshot().n4n0.lines.len(), 1);
+        assert_eq!(again.snapshot().settings.walk_boost.strength, 0.5);
         assert_eq!(again.snapshot().projects_changed, 42);
         assert!(until(|| ctl.view().steamvr.overlay));
-        ctl.update(|s| s.n4n0.afk = true);
+        ctl.update(|s| s.projects_changed = 43);
         assert!(in_step(&service, &again));
+        assert_eq!(again.snapshot().projects_changed, 43);
         assert!(Arc::ptr_eq(&held, &first.snapshot()), "nothing of the new link reaches the client that went");
         // Coming and going again and again leaves no link behind.
         for _ in 0..3 {

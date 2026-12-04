@@ -1,4 +1,4 @@
-//! Tray icon of the service: show the window, start or stop recording, quit. Closing the window leaves the app
+//! Tray icon of the service: show the window, start or stop recording, restart, quit. Closing the window leaves the app
 //! here, capturing in the background.
 
 #[cfg(windows)]
@@ -17,6 +17,7 @@ mod win {
         _icon: TrayIcon,
         show: MenuItem,
         toggle: MenuItem,
+        restart: MenuItem,
         quit: MenuItem,
         capturing: bool,
         /// The language the entries were last written in.
@@ -42,8 +43,9 @@ mod win {
             let show = MenuItem::with_id("show", tr("Show Orbiters - N4N0"), true, None);
             // Stop only: a recording starts beside VRChat's camera in VR (Enzo, F15). Greyed with nothing to stop, it says where.
             let toggle = MenuItem::with_id("toggle", tr("Record beside VRChat's camera"), false, None);
+            let restart = MenuItem::with_id("restart", tr("Restart Orbiters - N4N0"), true, None);
             let quit = MenuItem::with_id("quit", tr("Quit Orbiters - N4N0"), true, None);
-            let menu = Menu::with_items(&[&show, &toggle, &PredefinedMenuItem::separator(), &quit])?;
+            let menu = Menu::with_items(&[&show, &toggle, &PredefinedMenuItem::separator(), &restart, &quit])?;
             let tray =
                 TrayIconBuilder::new().with_tooltip("Orbiters - N4N0").with_menu(Box::new(menu)).with_menu_on_left_click(false).with_icon(icon()?).build()?;
 
@@ -64,7 +66,17 @@ mod win {
                         }
                     });
                 }
-                "quit" => svc.quit(),
+                // Batch 1203 B: as the close button's Restart (`Service::restart_from_tray`), off the tray's thread.
+                "restart" => {
+                    let svc = svc.clone();
+                    std::thread::spawn(move || svc.restart_from_tray());
+                }
+                // Off the tray's thread: its loop takes the icon away at once while the app saves what it records and its
+                // programs leave (`Service::quit`).
+                "quit" => {
+                    let svc = svc.clone();
+                    std::thread::spawn(move || svc.quit());
+                }
                 _ => {}
             }));
             TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
@@ -72,7 +84,7 @@ mod win {
                     service.show_window(false);
                 }
             }));
-            Ok(Self { _icon: tray, show, toggle, quit, capturing: false, language: language() })
+            Ok(Self { _icon: tray, show, toggle, restart, quit, capturing: false, language: language() })
         }
 
         /// Keeps the menu's start/stop entry in step with the capture.
@@ -84,6 +96,7 @@ mod win {
                 self.toggle.set_text(if capturing { tr("Stop recording") } else { tr("Record beside VRChat's camera") });
                 self.toggle.set_enabled(capturing);
                 self.show.set_text(tr("Show Orbiters - N4N0"));
+                self.restart.set_text(tr("Restart Orbiters - N4N0"));
                 self.quit.set_text(tr("Quit Orbiters - N4N0"));
             }
         }

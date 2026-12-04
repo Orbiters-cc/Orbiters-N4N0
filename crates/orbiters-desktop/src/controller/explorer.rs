@@ -16,6 +16,9 @@
 //! THAT answer says (its `explorer`, with the upload's for a picture uploaded by this share): reading the points before
 //! and after would count another share or a removal in between.
 
+use orbiters_core::locks::*;
+use orbiters_core::app_log::OrLog as _;
+use super::rest::Part;
 use super::Shared;
 use crate::controller::shares::{Outcome, ShareJob};
 use orbiters_core::account::Server;
@@ -26,9 +29,71 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// How long the person is in a world before it may be said that it has no 3D picture yet: they look around first, and
-/// someone only passing through hears nothing.
-pub const SETTLE: Duration = Duration::from_secs(25);
+/// How long after the person ARRIVED in a world (VRChat's loading screen gone, its log says the local player is in the room) it may
+/// be said that it has no 3D picture yet: so that it does not land on the first frame (batch 1201 B round 3, Enzo: "I got a 'No 3D
+/// picture yet' popup before the world even finished to load. Wait for the user to arrive in the world to show that."). Until then
+/// it counted 25 s from VRChat's "Joining" line, which a long load outlasts.
+pub const SETTLE: Duration = Duration::from_secs(2);
+/// Where that VRChat's own log is not read (the launcher's reader says so, `Travels::read`): its arrival is taken as done this long
+/// after the join, unless VRChat's main log said the local player arrived before.
+pub const UNREAD_ARRIVAL: Duration = Duration::from_secs(45);
+
+/// The join followed, as VRChat's log tells it: the world, the place (world and instance) and how many joins its log named so far
+/// (a second join to the same place is another), and whether the local player is in it (`None`: that VRChat's log is not read).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Join {
+    pub world: String,
+    pub place: String,
+    pub joins: u32,
+    pub entered: Option<bool>,
+    /// VRChat's main log (the watcher of [`crate::state::VrchatStatus::world`]) says the local player arrived.
+    pub main_log_arrived: bool,
+}
+
+/// The join of the VRChat followed now (the one pictures are taken in), from the launcher's reader of its own log (`Travels`, batch
+/// 1202): its last join and whether the player entered it; where that reader has read nothing, from VRChat's main log alone.
+pub fn join_now(snap: &crate::state::Snapshot) -> Option<Join> {
+    if !snap.vrchat.running {
+        return None;
+    }
+    let world = &snap.vrchat.world;
+    let run = snap.vrchat.runs.iter().find(|r| r.target).or(snap.vrchat.runs.first());
+    if let Some(t) = run.map(|r| &r.travels).filter(|t| t.read) {
+        let place = t.at.clone()?;
+        let id = place.split(':').next().unwrap_or_default().to_string();
+        return ex::is_world_id(&id).then(|| Join { world: id, place, joins: t.joins, entered: Some(t.entered), main_log_arrived: world.arrived });
+    }
+    let id = world.world_id.clone().filter(|w| world.in_world && ex::is_world_id(w))?;
+    let place = format!("{id}:{}", world.instance.clone().unwrap_or_default());
+    Some(Join { world: id, place, joins: 0, entered: None, main_log_arrived: world.arrived })
+}
+
+/// When the player arrived in the place joined at `since`, given what the log says now (`join`) and what was known (`was`): at once when
+/// the log says they entered (kept until a new join); never while it says they have not (loading, or left the room); where the log
+/// is not read, when VRChat's main log says so, or [`UNREAD_ARRIVAL`] after the join.
+pub fn arrival(join: &Join, since: Instant, now: Instant, was: Option<Instant>) -> Option<Instant> {
+    match join.entered {
+        Some(true) => was.or(Some(now)),
+        Some(false) => None,
+        None => was.or((join.main_log_arrived || now.duration_since(since) >= UNREAD_ARRIVAL).then_some(now)),
+    }
+}
+
+/// VRChat is loading a world now (its log says the player has not entered the place joined): nothing world-triggered shows then.
+pub fn loading(snap: &crate::state::Snapshot) -> bool {
+    join_now(snap).is_some_and(|j| j.entered == Some(false))
+}
+
+/// The join the explorer follows: its world and place, since when, when the player arrived (none: not yet), whether its world was
+/// asked about.
+#[derive(Clone, Debug)]
+struct Here {
+    world: String,
+    key: (String, u32),
+    since: Instant,
+    arrived: Option<Instant>,
+    asked: bool,
+}
 /// The least time between two notices, whatever the worlds.
 pub const QUIET: Duration = Duration::from_secs(10 * 60);
 /// How long a notice waits behind what is in the way before it is let go for this visit.
@@ -146,11 +211,29 @@ pub struct WorldNotice {
     pub earns: Option<f64>,
     pub until_ms: u64,
     pub for_ms: u64,
+    /// The avatar worn cannot take a 3D picture (no capture kit): one to switch to (batch 1129 D, [`super::notice_switch`]).
+    #[serde(default)]
+    pub switch: Option<super::notice_switch::Switch>,
 }
 
 impl WorldNotice {
     pub fn up(&self, now_ms: u64) -> bool {
         now_ms < self.until_ms
+    }
+
+    /// Pointed at, at `now_ms` (batch 1201 B): it stays its whole time from now, its fade in where it was (it shows whole at
+    /// once, even half way through its fade out), never less than it had. Says whether that changed anything.
+    pub fn pointed(&mut self, now_ms: u64) -> bool {
+        if !self.up(now_ms) {
+            return false;
+        }
+        let until = now_ms + NOTICE_MS;
+        if until <= self.until_ms {
+            return false;
+        }
+        self.for_ms += until - self.until_ms;
+        self.until_ms = until;
+        true
     }
 }
 
@@ -167,6 +250,51 @@ pub struct Offer {
     pub until_ms: u64,
     pub public: Step,
     pub people: Step,
+    /// Where the picture itself stands (batch 1201 B round 2): saved, its 3D view being made, ready.
+    #[serde(default)]
+    pub stage: OfferStage,
+    /// Offered because the picture was just taken (not by "Share 3D capture" later): the band before the eyes, or the corner of
+    /// VRChat's window, says it when VRChat's camera and its buttons are not there to.
+    #[serde(default)]
+    pub fresh: bool,
+}
+
+/// Where a picture offered for sharing stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum OfferStage {
+    /// Saved; its 3D view not begun yet.
+    #[default]
+    Saved,
+    /// Its 3D view being made (how far, when it is the one being made).
+    Reconstructing(Option<f32>),
+    /// Its 3D view is made: it shows in 3D, and a share goes at once.
+    Ready,
+}
+
+/// Where the picture in folder `key` stands now: made (its report is there), being made (how far), waiting to be, or saved.
+pub fn offer_stage(key: &str, snap: &crate::state::Snapshot) -> OfferStage {
+    let name = Path::new(key).file_name().map(|n| n.to_os_string());
+    let is = |p: &Path| name.is_some() && p.file_name().map(|n| n.to_os_string()) == name;
+    if let Some(job) = snap.reconstruction.as_ref().filter(|j| is(&j.session_dir)) {
+        return OfferStage::Reconstructing(Some(job.progress.clamp(0.0, 1.0)));
+    }
+    if snap.reconstruct_queue.iter().any(|d| is(d)) {
+        return OfferStage::Reconstructing(None);
+    }
+    if orbiters_core::reconstruction::read_report(Path::new(key)).is_some() {
+        return OfferStage::Ready;
+    }
+    OfferStage::Saved
+}
+
+/// Its stage in a few words: "Saved", "Making its 3D view 42%", "Ready in 3D".
+pub fn stage_words(stage: OfferStage) -> String {
+    match stage {
+        OfferStage::Saved => tr("3D picture saved").into(),
+        OfferStage::Reconstructing(Some(k)) => orbiters_i18n::tr!("Making its 3D view {percent}", percent = orbiters_ui::format::percent(k as f64, 1.0)),
+        OfferStage::Reconstructing(None) => tr("Its 3D view is next in line").into(),
+        OfferStage::Ready => tr("3D picture ready").into(),
+    }
 }
 
 impl Offer {
@@ -233,8 +361,13 @@ pub enum Command {
     NoticeTake { id: u64 },
     /// Its close.
     NoticeDismiss { id: u64 },
+    /// Its avatar switch (batch 1129 D): the avatar it names put on.
+    NoticeSwitch { id: u64 },
     /// It could not show: a menu is up. It waits (a little).
     NoticeHeld { id: u64 },
+    /// A laser or the pointer is on it (batch 1201 B, Enzo: "if the user is pointing at it, it resets the countdown"): its
+    /// time starts again, so that it does not go while a press is coming. Said again while it stays pointed at.
+    NoticePointed { id: u64 },
     /// "Share publicly" on the picture `offer`; `confirmed` the first time's question was answered yes (the settings
     /// remember it).
     SharePublic { offer: u64, confirmed: bool },
@@ -242,6 +375,14 @@ pub enum Command {
     ShareTo { offer: u64, recipients: Vec<(String, String)> },
     /// The buttons put away.
     OfferDismiss { offer: u64 },
+    /// "Share 3D capture" under the Quick Menu put away by its cross, for the capture `key` (batch 1201 B round 2): not offered again
+    /// in this run (another capture may be).
+    ShareHereDismiss { key: String },
+    /// A laser or the pointer is on its card (batch 1201 B round 2): it stays at least [`OFFER_MS`] from now.
+    OfferPointed { offer: u64 },
+    /// A share asked before its 3D view was made, still waiting for it, called off (`public`: the public one, else the friends'):
+    /// nothing is sent. Once its upload began it goes on (Photos & captures can stop it).
+    ShareCancel { offer: u64, public: bool },
     /// "Share 3D capture" on the Quick Menu's side tiles (REQUEST18 3) for the capture `key` it offers: shared publicly
     /// as "Share publicly" shares a picture, its question answered when `confirmed`.
     ShareCapture { key: String, confirmed: bool },
@@ -355,9 +496,9 @@ impl Told {
     fn write(&self, path: &Path) {
         if let Ok(bytes) = serde_json::to_vec(self) {
             if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
+                std::fs::create_dir_all(dir).or_log("a folder could not be made");
             }
-            let _ = orbiters_core::write_atomic(path, &bytes);
+            orbiters_core::write_atomic(path, &bytes).or_log("a file could not be written");
         }
     }
 }
@@ -409,8 +550,8 @@ pub fn after_refusal(refused: Option<crate::controller::shares::Refusal>, retrie
 /// What the explorer keeps between ticks.
 #[derive(Default)]
 pub(super) struct ExplorerState {
-    /// The world the person is in, since when, and whether it was asked about on this visit.
-    here: Option<(String, Instant, bool)>,
+    /// The join followed (batch 1201 B round 3: arrival, not the join line, starts the notice's settle).
+    here: Option<Here>,
     /// Worlds' answers, when.
     lookups: HashMap<String, (Option<WorldLookup>, Instant)>,
     /// A world answered as having none, waiting to be told (since when it waits).
@@ -429,41 +570,57 @@ pub(super) struct ExplorerState {
     /// Worlds a public share was confirmed for in this run: the tile is not offered there again, whatever the records
     /// say yet.
     shared_worlds: std::collections::HashSet<String>,
+    /// Captures whose "Share 3D capture" was put away by its cross in this run (batch 1201 B round 2): not offered again.
+    share_put_away: std::collections::HashSet<u64>,
 }
 
-/// The explorer's own thread: a look once a second while the service runs.
+/// The explorer's own thread: a look once a second while there is something to follow (a world, a notice, an offer), else when
+/// there comes to be.
 pub(super) fn spawn(ctl: Shared) {
     let started = std::thread::Builder::new().name("explorer".into()).spawn(move || {
+        let rest = ctl.rest("explorer", |s| {
+            let e = &s.explorer;
+            (s.vrchat.running, Part::of(&s.vrchat.world), Part::of(&s.account), s.settings.development, e.notice.is_some(), e.offer.is_some(), e.share_here.is_some(), s.worn_kit)
+        });
         while !ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
-            ctl.explorer_tick();
-            std::thread::sleep(Duration::from_secs(1));
+            rest.wait(ctl.explorer_tick());
         }
     });
     if let Err(e) = started {
-        eprintln!("explorer: {e}"); // i18n: not shown (a log's line)
+        log_warn!("explorer: {e}", e = e); // i18n: not shown (a log's line)
     }
 }
 
 impl super::Controller {
-    /// Once a second, on its own thread: arrival in a world, the offer's shares and timeouts, the points.
-    pub(super) fn explorer_tick(self: &Shared) {
+    /// On its own thread: arrival in a world, the offer's shares and timeouts, the points. How long until the next look
+    /// (never, but for what it watches, with nothing to follow).
+    pub(super) fn explorer_tick(self: &Shared) -> Option<Duration> {
         let snap = self.view();
         let server = if snap.settings.development { Server::Development } else { Server::Production };
         let now = Instant::now();
-        let mut s = self.explorer.lock().unwrap();
-        // Arrival.
+        let mut s = self.explorer.locked();
+        // The join, then the arrival (batch 1201 B round 3): a new join (another world, another instance, the same one again) starts
+        // over, and takes away what was pending or shown for the last.
         let world = &snap.vrchat.world;
-        let here = world.world_id.clone().filter(|_| snap.vrchat.running && world.in_world).filter(|w| ex::is_world_id(w));
-        if here.as_deref() != s.here.as_ref().map(|h| h.0.as_str()) {
-            s.here = here.map(|w| (w, now, false));
+        let join = join_now(&snap);
+        let key = join.as_ref().map(|j| (j.place.clone(), j.joins));
+        if key != s.here.as_ref().map(|h| h.key.clone()) {
+            s.here = join.as_ref().map(|j| Here { world: j.world.clone(), key: (j.place.clone(), j.joins), since: now, arrived: None, asked: false });
             s.candidate = None;
+            if self.explorer_status().notice.is_some() {
+                self.update(|st| st.explorer.notice = None);
+            }
+        }
+        if let (Some(h), Some(j)) = (s.here.as_mut(), join.as_ref()) {
+            h.arrived = arrival(j, h.since, now, h.arrived);
         }
         let account = account_key(&snap);
         let on = snap.settings.explorer.world_notices;
-        if let Some((world_id, since, asked)) = s.here.clone() {
+        if let Some(Here { world: world_id, arrived, asked, .. }) = s.here.clone() {
             let told = s.told.get_or_insert_with(|| Told::read(&told_path())).has(&account, &world_id);
-            if on && !told && !asked && now.duration_since(since) >= SETTLE {
-                s.here.as_mut().unwrap().2 = true;
+            // Asked about at the join (its id alone, nothing shown): the answer is there by the arrival.
+            if on && !told && !asked {
+                s.here.as_mut().unwrap().asked = true;
                 let fresh = s.lookups.get(&world_id).filter(|(_, at)| at.elapsed() < LOOKUP_KEPT).map(|(l, _)| *l);
                 match fresh {
                     Some(lookup) => {
@@ -481,8 +638,10 @@ impl super::Controller {
                     camera_open: snap.camera_open_said == Some(true),
                     menu_open: snap.n4n0.screen_open || snap.n4n0.calls.menu_open,
                 };
-                let waited = now.duration_since(waiting);
-                match decide(on, told, now.duration_since(since), s.last_notice.map(|l| now.duration_since(l)), way, waited) {
+                // Counted from the arrival only: a long load neither lets it come early nor uses up its patience.
+                let in_world = arrived.map_or(Duration::ZERO, |a| now.duration_since(a));
+                let waited = arrived.map_or(Duration::ZERO, |a| now.duration_since(waiting.max(a)));
+                match decide(on, told, in_world, s.last_notice.map(|l| now.duration_since(l)), way, waited) {
                     Decision::Show if self.explorer_status().notice.is_none() => {
                         s.next_id += 1;
                         let earns = s.lookups.get(&cand).and_then(|(l, _)| l.and_then(|l| l.next_earns));
@@ -493,6 +652,7 @@ impl super::Controller {
                             earns,
                             until_ms: now_ms() + NOTICE_MS,
                             for_ms: NOTICE_MS,
+                            switch: None,
                         };
                         s.candidate = None;
                         s.held = None;
@@ -510,8 +670,13 @@ impl super::Controller {
         // A notice whose time is over goes; one for another world than this one too.
         let status = self.explorer_status();
         if let Some(n) = status.notice.as_ref() {
-            if !n.up(now_ms()) || s.here.as_ref().is_none_or(|h| h.0 != n.world_id) {
+            if !n.up(now_ms()) || s.here.as_ref().is_none_or(|h| h.world != n.world_id || h.arrived.is_none()) {
                 self.update(|st| st.explorer.notice = None);
+            } else {
+                // Its avatar switch, as VRChat says the avatar worn is (batch 1129 D).
+                let (kit, wearing) = (snap.worn_kit, snap.n4n0.avatar_id.clone());
+                let avatars = orbiters_core::paths::avatars_dir();
+                self.update_if(|st| st.explorer.notice.as_mut().is_some_and(|n| super::notice_switch::follow(n, kit, wearing.as_deref(), &avatars)));
             }
         }
         // The offer: its shares, then its time.
@@ -519,12 +684,24 @@ impl super::Controller {
         let status = self.explorer_status();
         if let Some(offer) = status.offer.as_ref() {
             let recording = snap.is_capturing();
-            // VRChat's camera closed: the buttons go with it (the picture is still in Photos & captures).
-            let closed = snap.camera_open_said == Some(false) && offer.until_ms.saturating_sub(OFFER_MS) + 5_000 < now_ms();
-            if ((now_ms() >= offer.until_ms || closed) && !offer.busy()) || recording {
+            // Its time over (and nothing of it running), or the next picture begun. VRChat's camera closing no longer takes the buttons
+            // away (batch 1201 B round 2, Enzo: a button "right after the picture is taken"): the band before the eyes, or the corner of
+            // VRChat's window, has them then.
+            if (now_ms() >= offer.until_ms && !offer.busy()) || recording {
                 self.update(|st| st.explorer.offer = None);
                 s.public = None;
                 s.people = None;
+            } else {
+                // Saved, its 3D view being made, ready: what its card says under its buttons.
+                let stage = offer_stage(&offer.key, &snap);
+                let id = offer.id;
+                self.update_if(|st| match st.explorer.offer.as_mut().filter(|o| o.id == id && o.stage != stage) {
+                    Some(o) => {
+                        o.stage = stage;
+                        true
+                    }
+                    None => false,
+                });
             }
         }
         // "Share 3D capture": looked for again when what it depends on changed.
@@ -539,6 +716,11 @@ impl super::Controller {
             s.points_at = Some((now, account.clone()));
             self.explorer_read_points();
         }
+        let status = self.explorer_status();
+        if s.here.is_some() || status.notice.is_some() || status.offer.is_some() || s.public.is_some() || s.people.is_some() {
+            return Some(Duration::from_secs(1));
+        }
+        s.points_at.as_ref().map(|(at, _)| super::rest::until(Some(*at), POINTS_EVERY) + Duration::from_secs(1))
     }
 
     fn explorer_status(&self) -> Status {
@@ -550,9 +732,9 @@ impl super::Controller {
         let ctl = self.clone();
         std::thread::spawn(move || {
             let lookup = orbiters_core::account::Api::new(server).world_public_capture(&world_id).ok().flatten();
-            let mut s = ctl.explorer.lock().unwrap();
+            let mut s = ctl.explorer.locked();
             s.lookups.insert(world_id.clone(), (lookup, Instant::now()));
-            if notice && lookup.is_some_and(|l| !l.has_public) && s.here.as_ref().is_some_and(|h| h.0 == world_id) {
+            if notice && lookup.is_some_and(|l| !l.has_public) && s.here.as_ref().is_some_and(|h| h.world == world_id) {
                 s.candidate = Some((world_id.clone(), Instant::now()));
             }
             drop(s);
@@ -587,12 +769,13 @@ impl super::Controller {
         let world_id = snap.vrchat.world.world_id.clone().unwrap_or_default();
         let server = if snap.settings.development { Server::Development } else { Server::Production };
         let would_earn = {
-            let mut s = self.explorer.lock().unwrap();
+            let mut s = self.explorer.locked();
             s.public = None;
             s.people = None;
             s.lookups.get(&world_id).filter(|(_, at)| at.elapsed() < LOOKUP_KEPT).and_then(|(l, _)| l.and_then(|l| l.next_earns))
         };
-        let offer = Offer { id: offer_id(&key), key, world_id: world_id.clone(), would_earn, until_ms: now_ms() + OFFER_MS, public: Step::Idle, people: Step::Idle };
+        let stage = offer_stage(&key, &snap);
+        let offer = Offer { id: offer_id(&key), key, world_id: world_id.clone(), would_earn, until_ms: now_ms() + OFFER_MS, public: Step::Idle, people: Step::Idle, stage, fresh: true };
         self.update(|st| st.explorer.offer = Some(offer.clone()));
         if would_earn.is_none() && ex::is_world_id(&world_id) {
             self.explorer_look_up(server, world_id, false);
@@ -611,7 +794,7 @@ impl super::Controller {
             Command::NoticeTake { .. } | Command::NoticeDismiss { .. } => {
                 let account = account_key(&self.view());
                 let pressed = {
-                    let mut s = self.explorer.lock().unwrap();
+                    let mut s = self.explorer.locked();
                     let told = s.told.get_or_insert_with(|| Told::read(&told_path()));
                     let pressed = notice_pressed(&command, status.notice.as_ref(), told, &account);
                     if pressed == Pressed::Closed {
@@ -627,9 +810,14 @@ impl super::Controller {
                     self.n4n0_command(crate::ipc::N4n0Command::Photo3DWhenCamera { seconds: 3 });
                 }
             }
+            Command::NoticeSwitch { id } => self.notice_switch(id),
+            Command::NoticePointed { id } => {
+                let now = now_ms();
+                self.update_if(|st| st.explorer.notice.as_mut().filter(|n| n.id == id).is_some_and(|n| n.pointed(now)));
+            }
             Command::NoticeHeld { id } => {
                 // Held behind a menu: its time starts again, up to HOLD_MAX after it came.
-                let mut s = self.explorer.lock().unwrap();
+                let mut s = self.explorer.locked();
                 let first = *s.held.get_or_insert_with(Instant::now);
                 drop(s);
                 if first.elapsed() < HOLD_MAX {
@@ -641,6 +829,47 @@ impl super::Controller {
                         None => false,
                     });
                 }
+            }
+            Command::ShareHereDismiss { key } => {
+                let id = offer_id(&key);
+                self.explorer.locked().share_put_away.insert(id);
+                self.update_if(|st| st.explorer.share_here.take_if(|h| offer_id(&h.key) == id).is_some());
+            }
+            Command::OfferPointed { offer } => {
+                let until = now_ms() + OFFER_MS;
+                self.update_if(|st| match st.explorer.offer.as_mut().filter(|o| o.id == offer && o.until_ms < until) {
+                    Some(o) => {
+                        o.until_ms = until;
+                        true
+                    }
+                    None => false,
+                });
+            }
+            Command::ShareCancel { offer, public } => {
+                let Some(o) = status.offer.as_ref().filter(|o| o.id == offer) else { return };
+                let step = if public { &o.public } else { &o.people };
+                if !matches!(step, Step::Busy { making: true, .. }) || !self.menu_share_cancel(&o.key) {
+                    return;
+                }
+                {
+                    let mut s = self.explorer.locked();
+                    if public {
+                        s.public = None;
+                    } else {
+                        s.people = None;
+                    }
+                }
+                self.update_if(|st| match st.explorer.offer.as_mut().filter(|o| o.id == offer) {
+                    Some(o) => {
+                        if public {
+                            o.public = Step::Idle;
+                        } else {
+                            o.people = Step::Idle;
+                        }
+                        true
+                    }
+                    None => false,
+                });
             }
             Command::OfferDismiss { offer } => {
                 if status.offer.as_ref().is_some_and(|o| o.id == offer && !o.busy()) {
@@ -665,12 +894,12 @@ impl super::Controller {
             Some(o) if o.busy() => return,
             _ => {
                 let would_earn = {
-                    let mut s = self.explorer.lock().unwrap();
+                    let mut s = self.explorer.locked();
                     s.public = None;
                     s.people = None;
                     s.lookups.get(&here.world_id).filter(|(_, at)| at.elapsed() < LOOKUP_KEPT).and_then(|(l, _)| l.and_then(|l| l.next_earns))
                 };
-                let offer = Offer { id, key: here.key.clone(), world_id: here.world_id.clone(), would_earn, until_ms: now_ms() + OFFER_MS, public: Step::Idle, people: Step::Idle };
+                let offer = Offer { id, key: here.key.clone(), world_id: here.world_id.clone(), would_earn, until_ms: now_ms() + OFFER_MS, public: Step::Idle, people: Step::Idle, stage: offer_stage(&here.key, &self.view()), fresh: false };
                 self.update(|st| st.explorer.offer = Some(offer.clone()));
             }
         }
@@ -688,7 +917,8 @@ impl super::Controller {
     /// What "Share 3D capture" offers, looked for again (on a thread) when the world, the account, a capture being made or
     /// a share's end changed, and every five minutes; gone at once out of a world, signed out, or in another world.
     fn explorer_share_here(self: &Shared, s: &mut ExplorerState, snap: &crate::state::Snapshot, account: &str) {
-        let world = s.here.as_ref().map(|h| h.0.clone()).filter(|_| !account.is_empty());
+        // Only once arrived: nothing world-triggered comes during a load.
+        let world = s.here.as_ref().filter(|h| h.arrived.is_some()).map(|h| h.world.clone()).filter(|_| !account.is_empty());
         let shown = snap.explorer.share_here.as_ref();
         if shown.is_some_and(|h| Some(&h.world_id) != world.as_ref() || s.shared_worlds.contains(&h.world_id)) {
             self.update(|st| st.explorer.share_here = None);
@@ -707,11 +937,14 @@ impl super::Controller {
         let server = if snap.settings.development { Server::Development } else { Server::Production };
         let sessions_dir = snap.settings.sessions_dir.clone();
         let ctl = self.clone();
-        let _ = std::thread::Builder::new().name("share-here".into()).spawn(move || {
+        std::thread::Builder::new().name("share-here".into()).spawn(move || {
             let uploads = crate::controller::shares::uploads(server);
             let found = share_here(&world, &captures_of(&sessions_dir, &world, &uploads), public_now);
-            // Still in that world: else the next look is under way.
-            let here = ctl.explorer.lock().unwrap().here.as_ref().map(|h| h.0.clone());
+            // Still in that world: else the next look is under way. One put away by its cross is not offered again.
+            let (here, found) = {
+                let s = ctl.explorer.locked();
+                (s.here.as_ref().filter(|h| h.arrived.is_some()).map(|h| h.world.clone()), found.filter(|f| !s.share_put_away.contains(&offer_id(&f.key))))
+            };
             if here.as_deref() != Some(world.as_str()) {
                 return;
             }
@@ -727,7 +960,7 @@ impl super::Controller {
                 st.explorer.share_here = found;
                 true
             });
-        });
+        }).or_log("a thread could not be started");
     }
 
     fn explorer_share(self: &Shared, offer: u64, public: bool, recipients: Vec<(String, String)>, confirmed: bool, epoch: u64) {
@@ -775,7 +1008,7 @@ impl super::Controller {
             match ctl.menu_capture_share(ask, epoch) {
                 Ok(()) => {
                     let asked = Asked { public, people: recipients.iter().map(|r| r.0.clone()).collect(), since: Instant::now(), ask: ask_again, epoch, retried: false, retry_at: None, skip_job: None };
-                    let mut s = ctl.explorer.lock().unwrap();
+                    let mut s = ctl.explorer.locked();
                     if public {
                         s.public = Some(asked);
                     } else {
@@ -1025,6 +1258,85 @@ mod tests {
 
     /// Once per world, after the settling time, never within the quiet time of the last, never with something in the
     /// way (it waits, then lets go), never with the switch off.
+    /// VRChat's log lines as VRChat writes them (made-up ids and names).
+    fn log(lines: &[&str]) -> String {
+        lines.iter().map(|l| format!("2026.12.03 21:04:{:02} Debug      -  {l}", 10)).collect::<Vec<_>>().join("\n")
+    }
+
+    const PARK: &str = "wrld_11111111-2222-4333-8444-555555555555";
+    const CAFE: &str = "wrld_66666666-7777-4888-9999-aaaaaaaaaaaa";
+
+    /// A snapshot of one VRChat running, its own log read up to `travels` (as the launcher's reader read it), VRChat's main log at `world`.
+    fn snap_with(travels: orbiters_core::vrchat_log::Travels, world: orbiters_core::vrchat_log::WorldState) -> crate::state::Snapshot {
+        let mut snap = crate::state::Snapshot::new(Default::default());
+        snap.vrchat.running = true;
+        snap.vrchat.runs = vec![crate::state::VrchatRunShown { pid: 7, target: true, travels, ..Default::default() }];
+        snap.vrchat.world = world.into();
+        snap
+    }
+
+    /// Batch 1201 B round 3 (Enzo: "I got a 'No 3D picture yet' popup before the world even finished to load. Wait for the user to arrive
+    /// in the world"), on recorded log sequences: a join is followed, but nothing counts until VRChat's log says the player entered the
+    /// room; then [`SETTLE`] (2 s) and the notice may come; a second join before that starts over (another world, or the same world's
+    /// other instance), and leaving the room for it takes the arrival back.
+    #[test]
+    fn the_notice_waits_for_the_arrival_not_the_join() {
+        use orbiters_core::vrchat_log::{Travels, WorldState};
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut travels = Travels::default();
+        travels.read(&log(&["[Behaviour] Entering Room: Sample Park", &format!("[Behaviour] Joining {PARK}:4021~region(eu)"), "[Behaviour] Joining or Creating Room: Sample Park"]));
+        let joined = join_now(&snap_with(travels.clone(), WorldState::default())).expect("a join");
+        assert_eq!((joined.world.as_str(), joined.entered), (PARK, Some(false)));
+        assert!(loading(&snap_with(travels.clone(), WorldState::default())), "loading: nothing world-triggered shows");
+        // A minute of loading: no arrival, so no notice (it would have come at 25 s from the join before).
+        assert_eq!(arrival(&joined, at(0), at(60), None), None);
+        assert_eq!(decide(true, false, Duration::ZERO, None, NOTHING, Duration::ZERO), Decision::Wait);
+        // In the room: arrived now; the notice may come SETTLE later, not on the first frame.
+        travels.read(&log(&["[Behaviour] Finished entering world.", "[Behaviour] Initialized PlayerAPI \"Sample Name\" is local"]));
+        let entered = join_now(&snap_with(travels.clone(), WorldState::default())).unwrap();
+        assert_eq!(entered.entered, Some(true));
+        assert!(!loading(&snap_with(travels.clone(), WorldState::default())));
+        let arrived = arrival(&entered, at(0), at(61), None).expect("arrived");
+        assert_eq!(arrived, at(61));
+        assert_eq!(arrival(&entered, at(0), at(70), Some(arrived)), Some(arrived), "kept until a new join");
+        assert_eq!(decide(true, false, at(62).duration_since(arrived) - Duration::from_millis(1), None, NOTHING, Duration::ZERO), Decision::Wait, "the first frames");
+        assert_eq!(decide(true, false, at(63).duration_since(arrived), None, NOTHING, Duration::ZERO), Decision::Show);
+        assert!(SETTLE >= Duration::from_secs(1) && SETTLE <= Duration::from_secs(3));
+        // Travelling on: leaving the room and a second join are another join (the key changes), not arrived.
+        travels.read(&log(&["[Behaviour] OnLeftRoom", "[Behaviour] Entering Room: Sample Cafe", &format!("[Behaviour] Joining {CAFE}:88~region(us)")]));
+        let next = join_now(&snap_with(travels.clone(), WorldState::default())).unwrap();
+        assert_ne!((next.place.clone(), next.joins), (entered.place.clone(), entered.joins), "a new join: what was pending for the park goes");
+        assert_eq!((next.world.as_str(), next.entered), (CAFE, Some(false)));
+        assert_eq!(arrival(&next, at(70), at(71), None), None);
+        // The same world again (another instance, or the same one rejoined) is a new join too.
+        travels.read(&log(&[&format!("[Behaviour] Joining {CAFE}:88~region(us)")]));
+        assert_ne!(join_now(&snap_with(travels.clone(), WorldState::default())).unwrap().joins, next.joins);
+    }
+
+    /// Batch 1201 B round 3: where the launcher's reader has not read that VRChat's log, the arrival is VRChat's main log's word, or
+    /// [`UNREAD_ARRIVAL`] after the join: never at once.
+    #[test]
+    fn an_unread_log_waits_a_safe_time_after_the_join() {
+        use orbiters_core::vrchat_log::{Travels, WorldState};
+        let t0 = Instant::now();
+        let world = WorldState { world_id: Some(PARK.into()), instance: Some("4021~region(eu)".into()), in_world: true, ..Default::default() };
+        let join = join_now(&snap_with(Travels::default(), world.clone())).expect("the main log's join");
+        assert_eq!((join.world.as_str(), join.entered), (PARK, None));
+        assert!(!loading(&snap_with(Travels::default(), world.clone())), "unknown is not loading");
+        assert_eq!(arrival(&join, t0, t0 + Duration::from_secs(5), None), None, "not at once");
+        assert_eq!(arrival(&join, t0, t0 + UNREAD_ARRIVAL, None), Some(t0 + UNREAD_ARRIVAL));
+        assert!(UNREAD_ARRIVAL >= Duration::from_secs(30));
+        // The main log says the local player is in: that is the arrival.
+        let arrived = WorldState { arrived: true, ..world };
+        let join = join_now(&snap_with(Travels::default(), arrived)).unwrap();
+        assert_eq!(arrival(&join, t0, t0 + Duration::from_secs(5), None), Some(t0 + Duration::from_secs(5)));
+        // No VRChat: no join.
+        let mut off = snap_with(Travels::default(), WorldState::default());
+        off.vrchat.running = false;
+        assert_eq!(join_now(&off), None);
+    }
+
     #[test]
     fn the_notice_comes_once_per_world_and_keeps_its_quiet() {
         let settled = SETTLE + S;
@@ -1072,7 +1384,7 @@ mod tests {
     fn closing_the_notice_keeps_that_world_quiet_and_only_that_world() {
         let dir = std::env::temp_dir().join(format!("orbiters-explorer-{}", uuid::Uuid::new_v4().simple()));
         let path = dir.join("explorer-worlds.json");
-        let notice = WorldNotice { id: 4, world_id: "wrld_a".into(), world_name: "A".into(), earns: None, until_ms: u64::MAX, for_ms: NOTICE_MS };
+        let notice = WorldNotice { id: 4, world_id: "wrld_a".into(), world_name: "A".into(), earns: None, until_ms: u64::MAX, for_ms: NOTICE_MS, switch: None };
         let mut told = Told::read(&path);
         assert_eq!(notice_pressed(&Command::NoticeDismiss { id: 3 }, Some(&notice), &mut told, "ada"), Pressed::Nothing, "another notice's cross");
         assert_eq!(notice_pressed(&Command::NoticeDismiss { id: 4 }, None, &mut told, "ada"), Pressed::Nothing, "it went already");
@@ -1092,12 +1404,43 @@ mod tests {
     /// waits for VRChat's camera); a press for a notice no longer up does not.
     #[test]
     fn the_press_on_the_notice_takes_a_3d_picture() {
-        let notice = WorldNotice { id: 9, world_id: "wrld_a".into(), world_name: "A".into(), earns: Some(1.0), until_ms: u64::MAX, for_ms: NOTICE_MS };
+        let notice = WorldNotice { id: 9, world_id: "wrld_a".into(), world_name: "A".into(), earns: Some(1.0), until_ms: u64::MAX, for_ms: NOTICE_MS, switch: None };
         let mut told = Told::default();
         assert_eq!(notice_pressed(&Command::NoticeTake { id: 9 }, Some(&notice), &mut told, "ada"), Pressed::Take);
         assert_eq!(notice_pressed(&Command::NoticeTake { id: 8 }, Some(&notice), &mut told, "ada"), Pressed::Nothing);
         assert_eq!(notice_pressed(&Command::NoticeTake { id: 9 }, None, &mut told, "ada"), Pressed::Nothing);
         assert_eq!(notice_pressed(&Command::NoticeHeld { id: 9 }, Some(&notice), &mut told, "ada"), Pressed::Nothing);
+    }
+
+    /// Batch 1201 B (Enzo: "if the user is pointing at it, it resets the countdown for it to disappear, so it doesn't disappear
+    /// while he was about to click on it"): pointed at, its whole time starts again from now, shown whole at once even half way
+    /// through its fade out, its fade in left where it was; never shortened; a notice already gone is not brought back. Not a
+    /// press: nothing is taken, nothing told.
+    #[test]
+    fn pointing_at_the_notice_gives_it_its_whole_time_again() {
+        let came = 1_000_000;
+        let mut n = WorldNotice { id: 9, world_id: "wrld_a".into(), world_name: "A".into(), earns: None, until_ms: came + NOTICE_MS, for_ms: NOTICE_MS, switch: None };
+        // Half way through its fade out, pointed at.
+        let late = came + NOTICE_MS - crate::world_notice::FADE_OUT_MS / 2;
+        assert!(crate::world_notice::opacity(&n, late) < 0.6);
+        assert!(n.pointed(late));
+        assert_eq!(n.until_ms, late + NOTICE_MS, "its whole time from now");
+        assert_eq!(n.until_ms - n.for_ms, came, "its fade in where it was");
+        assert_eq!(crate::world_notice::opacity(&n, late), 1.0, "whole at once");
+        assert!(n.up(late + NOTICE_MS - 1), "still up just before its new end");
+        // Pointed at again a moment later: a little more; at the same moment: nothing changes.
+        assert!(!n.pointed(late), "said twice at once: nothing to change");
+        assert!(n.pointed(late + 1_000) && n.until_ms == late + 1_000 + NOTICE_MS);
+        // Never shortened: a notice kept longer (its avatar switch) keeps its time.
+        let mut long = WorldNotice { until_ms: came + 60_000, for_ms: 60_000, ..n.clone() };
+        assert!(!long.pointed(came + 1_000) && long.until_ms == came + 60_000);
+        // Gone: not brought back.
+        let mut gone = WorldNotice { until_ms: came + NOTICE_MS, for_ms: NOTICE_MS, ..n.clone() };
+        assert!(!gone.pointed(came + NOTICE_MS) && !gone.up(came + NOTICE_MS));
+        // Not a press.
+        let mut told = Told::default();
+        assert_eq!(notice_pressed(&Command::NoticePointed { id: 9 }, Some(&n), &mut told, "ada"), Pressed::Nothing);
+        assert!(!told.has("ada", "wrld_a"));
     }
 
     fn item(id: u64, public: bool, grants: &[&str]) -> Item {

@@ -14,6 +14,7 @@
 //!   wheel lights the ring's cells one by one and a click opens the one lit ([`scroll`]). The hook that sees it lets VRChat have every movement and click
 //!   but those: its click is ours only after a scroll, and a movement of the mouse gives it back.
 
+use orbiters_core::locks::*;
 use super::desk_shared::{self, hit, Clicks, Hints, Presence, SCROLL_TO_PICK};
 use super::detect::{self, Part, Seen, MenuKey, Watcher};
 use super::zones::{self, Around, Placed, Zone};
@@ -101,6 +102,12 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let clicks = Clicks::start();
     let mut corner = Corner::default();
     let mut noted = MismatchNoted::default();
+    // What the person said with the corner's buttons (batch 1130 L): "Wrong menu showing" shows the other menu's parts while VRChat's window shows what the
+    // watcher saw at the press; "Menu should be off" over the camera's tools keeps them away while OSC says the same of VRChat's camera.
+    let mut swapped: Option<(Seen, Around)> = None;
+    // Ours kept as they were while another window has the keyboard, and looked for again when VRChat's comes back (batch 1202).
+    let mut refocus = super::desk_shared::Refocus::default();
+    let mut camera_said_off: Option<Option<bool>> = None;
     // The performance self-check (`perf`): this loop's cost, to the service every ten seconds.
     let mut meter = crate::perf::TurnMeter::new("orbit-desktop", Instant::now());
     // Translation on the desktop (REQUEST15 item 2): its reading thread while it is on, and its translations over VRChat's window.
@@ -109,6 +116,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let mut notice = super::desk_notice::Card::<crate::controller::explorer::WorldNotice>::default();
     // The avatar gun's question or notice, in the same corner (over the world notice, which waits meanwhile).
     let mut gun_card = super::desk_notice::Card::<crate::controller::avatar_gun::Card>::default();
+    // The card of a 3D picture just taken, with its shares, in the same corner while VRChat's camera does not show them (batch 1201 B round 2).
+    let mut capture_card = super::desk_notice::Card::<crate::overlay::offer_card::OfferCard>::default();
     let mut settling = crate::backend::Settling::default();
     loop {
         let turn = Instant::now();
@@ -143,6 +152,12 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             *m = rest;
             mine.into_iter().map(|(down, _)| down).collect()
         });
+        let capture_clicks: Vec<bool> = MOUSE.with(|m| {
+            let mut m = m.borrow_mut();
+            let (mine, rest): (Vec<_>, Vec<_>) = m.drain(..).partition(|(_, h)| capture_card.owns(*h));
+            *m = rest;
+            mine.into_iter().map(|(down, _)| down).collect()
+        });
         let found = game.find(&snap);
         // Exclusive full screen shows no other window: say so, and do nothing.
         if found.is_some() && exclusive_said.1.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(1)) {
@@ -169,13 +184,14 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             // Laid again, in order, when the layer changes or another window came between VRChat's and ours.
             let layer = (!keyboard).then_some(game);
             let changed = stack::set(layer);
-            if changed || layer.is_some_and(|g| !stack::holds(g, &shown_windows(&windows, &pointer, &corner, &pill, &translations, &[notice.window.as_ref(), gun_card.window.as_ref()]))) {
+            if changed || layer.is_some_and(|g| !stack::holds(g, &shown_windows(&windows, &pointer, &corner, &pill, &translations, &[notice.window.as_ref(), gun_card.window.as_ref(), capture_card.window.as_ref()]))) {
                 // The translations lowest: they lie on VRChat's text, under anything of ours.
                 translations.raise();
                 windows.raise_all();
                 pill.raise();
                 notice.raise();
                 gun_card.raise();
+                capture_card.raise();
                 pointer.raise();
                 corner.raise();
             }
@@ -187,6 +203,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             corner.show(false, pos2(0.0, 0.0), vec2(0.0, 0.0), turn);
             notice.hide();
             gun_card.hide();
+            capture_card.hide();
             // The parts of menus that closed are kept for a while; with the game behind another window nothing else comes by to let them go.
             panels.let_go(turn);
             pill.show(None, pos2(0.0, 0.0), vec2(0.0, 0.0));
@@ -204,6 +221,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             // N4N0's menu here went with VRChat's window: the service hears it closed.
             panels.serve_menu(&snap);
             keys.reset();
+            refocus = Default::default();
             beat(&mut meter, &backend, turn);
             std::thread::sleep(REST);
             continue;
@@ -222,7 +240,9 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         // VRChat's window of another size: its camera panel's place goes with it now, not two looks later.
         camera.follow_size(client_size(window));
         // Another program's keyboard: what is typed there is never a key of ours (R typed in a chat is not VRChat's R).
+        let mut key_pressed = false;
         if let Some(key) = if keyboard { keys.pressed() } else { keys.reset(); None } {
+            key_pressed = true;
             crate::mismatch::note("input: key", || format!("{key:?}")); // i18n: not shown (a menu mismatch report's line)
             watcher.pressed(key, turn);
             if key == MenuKey::Esc {
@@ -263,6 +283,25 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             Seen::Open(Around::QuickMenu) if snap.settings.orbit.around_quick_menu() => Some(Around::QuickMenu),
             _ => None,
         };
+        let menu = match swapped {
+            Some((at, other)) if at == seen => Some(other),
+            _ => {
+                swapped = None;
+                menu
+            }
+        };
+        // Another window in front and back again (batch 1202): ours as they were, and a look at VRChat's menu when its window has the keyboard again.
+        let was = refocus;
+        let (menu, look_again) = refocus.turn(keyboard, key_pressed, seen, menu, turn);
+        if look_again {
+            watcher.refocused(turn);
+        }
+        if was != refocus {
+            super::super::vr_log::line(&format!("desk: keyboard {keyboard}, ours {was:?} -> {refocus:?}")); // i18n: not shown (a log's line)
+        }
+        if camera_said_off.is_some_and(|said| said != snap.camera_open_said) {
+            camera_said_off = None;
+        }
         // A menu of VRChat's that went may have opened its camera (with OSC off, nothing else says so).
         let menu_up = matches!(seen, Seen::Open(_));
         if was_menu && !menu_up {
@@ -276,7 +315,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             None => None,
         };
         // VRChat's menus first: they close its camera on the desktop.
-        let open = menu.or(panel.filter(|_| !menu_up).map(|_| Around::Camera));
+        let mut open = menu.or(panel.filter(|_| !menu_up && camera_said_off.is_none()).map(|_| Around::Camera));
         crate::mismatch::note_change("decide: ours follow", &mut noted.open, open); // i18n: not shown (a menu mismatch report's line)
         let size = client_size(window);
         let origin = client_origin(window);
@@ -296,6 +335,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 ("seen".to_owned(), format!("{seen:?}")),
                 ("watcher".to_owned(), watcher.why()),
                 ("ours follow".to_owned(), format!("{open:?}")), // i18n: not shown (a menu mismatch report's line)
+                ("layout shown (ours)".to_owned(), format!("{open:?}, {:?}{}", snap.settings.orbit.layout, if swapped.is_some() { ", swapped by the person" } else { "" })), // i18n: not shown (a menu mismatch report's line)
                 ("ours".to_owned(), panels.doing()),
                 ("VRChat's camera panel seen".to_owned(), format!("{:?}", panel.is_some())), // i18n: not shown (a menu mismatch report's line)
                 ("window client size".to_owned(), format!("{} x {}", size.x, size.y)), // i18n: not shown (a menu mismatch report's line)
@@ -304,20 +344,24 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             // VRChat's own frame with ours laid over it: never the screen, which may hold another program's window or a notification by then
             // (verify2-r15 blocker 2). No frame within half a second: no picture.
             let picture = if crate::mismatch::switches(&snap.settings).picture {
-                let ours: Vec<&PanelWindow> = windows.list.values().chain(corner.window.as_ref()).chain(pill.window.as_ref()).chain(notice.window.as_ref()).chain(gun_card.window.as_ref()).chain(pointer.window()).chain(translations.windows()).collect();
+                let ours: Vec<&PanelWindow> = windows.list.values().chain(corner.window.as_ref()).chain(pill.window.as_ref()).chain(notice.window.as_ref()).chain(gun_card.window.as_ref()).chain(capture_card.window.as_ref()).chain(pointer.window()).chain(translations.windows()).collect();
                 report_picture(window, origin, size, &ours)
             } else {
                 None
             };
             crate::mismatch::press(kind, crate::mismatch::Context { surface: "desktop".into(), state, ..Default::default() }, &snap.settings, snap.vrchat.world.log_file.clone(), picture);
+            // Then it helps, as it says (batch 1130 L): the report above has what showed.
+            open = feedback(kind, open, seen, snap.camera_open_said, &mut watcher, &mut swapped, &mut camera_said_off);
+            pointer.stop();
+            super::super::vr_log::line(&format!("desk mismatch: {kind:?} pressed, ours now follow {open:?}")); // i18n: not shown (a log's line)
         }
         let places = match (open, panel) {
             (Some(Around::Camera), Some(panel)) => zones::camera_on_screen(panel, size),
             (Some(menu), _) => zones::layout_as(menu, size, snap.settings.orbit.layout == orbiters_core::settings::OrbitLayout::Strip),
             (None, _) => Vec::new(),
         };
-        panels.takeover_place = zones::place(Zone::Takeover, size);
-        panels.back_place = zones::place(Zone::SheetBack, size);
+        // The page at its size chosen in Settings (batch 1202 round 3).
+        (panels.takeover_place, panels.back_place) = zones::sheet_places(size, snap.settings.orbit.page_size(true));
         panels.hint_place = zones::place(Zone::SheetHint, size);
         panels.set_open(open, places, &snap);
         // The service's request for N4N0's menu, on the desktop with no avatar screen for it: All tools on the sheet (REQUEST15 item 3 fix B1).
@@ -338,7 +382,14 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             if gun_card.update(&backend, gun, in_the_way, &parts, origin, size, &gun_clicks, cursor_at(), turn) {
                 clicks.play();
             }
-            if notice.update(&backend, snap.explorer.notice.as_ref().filter(|_| gun.is_none()), in_the_way, &parts, origin, size, &notice_clicks, cursor_at(), turn) {
+            let capture = crate::overlay::offer_card::wanted(&snap, crate::overlay::offer_card::desk_asking()).filter(|_| gun.is_none());
+            if capture.is_none() {
+                crate::overlay::offer_card::desk_ask(None);
+            }
+            if capture_card.update(&backend, capture.as_ref(), in_the_way, &parts, origin, size, &capture_clicks, cursor_at(), turn) {
+                clicks.play();
+            }
+            if notice.update(&backend, snap.explorer.notice.as_ref().filter(|_| gun.is_none() && capture.is_none()), in_the_way, &parts, origin, size, &notice_clicks, cursor_at(), turn) {
                 clicks.play();
             }
         }
@@ -678,7 +729,7 @@ impl FrameRate {
         self.frames += 1;
         let since = *self.since.get_or_insert(now);
         if now.duration_since(since) >= Duration::from_secs(10) {
-            eprintln!("orbit: {} looks in {:.1} s", self.frames, now.duration_since(since).as_secs_f32());
+            log_info!("orbit: {} looks in {:.1} s", self.frames, now.duration_since(since).as_secs_f32());
             self.since = Some(now);
             self.frames = 0;
         }
@@ -930,7 +981,7 @@ impl Looker {
                 let mut capture: Option<(isize, Capture)> = None;
                 let (mut last_menu, mut last_camera) = (None::<Instant>, None::<Instant>);
                 while !stopping.load(std::sync::atomic::Ordering::Relaxed) {
-                    let Some(ask) = *wanted.lock().unwrap() else {
+                    let Some(ask) = *wanted.locked() else {
                         // Nothing to look for: no capture at all.
                         capture = None;
                         std::thread::sleep(Duration::from_millis(15));
@@ -940,10 +991,10 @@ impl Looker {
                         // The old window's capture ends before the new one starts.
                         drop(capture.take());
                         if gpu.is_none() {
-                            gpu = Gpu::new().map_err(|e| eprintln!("capture: {e}")).ok();
+                            gpu = Gpu::new().map_err(|e| log_warn!("capture: {e}", e = e)).ok();
                         }
                         let window = HWND(ask.window as *mut _);
-                        capture = gpu.as_ref().filter(|_| is_vrchat_window(window, ask.pid)).and_then(|g| Capture::new(window, g).map_err(|e| eprintln!("capture: {e}")).ok()).map(|c| (ask.window, c));
+                        capture = gpu.as_ref().filter(|_| is_vrchat_window(window, ask.pid)).and_then(|g| Capture::new(window, g).map_err(|e| log_warn!("capture: {e}", e = e)).ok()).map(|c| (ask.window, c));
                         // A device lost (a driver's update, say) is made again next time.
                         if capture.is_none() {
                             gpu = None;
@@ -984,7 +1035,7 @@ impl Looker {
 
     /// What to look for from now on; `None`: nothing, and the capture goes.
     fn ask(&self, ask: Option<Ask>) {
-        let mut asked = self.asked.lock().unwrap();
+        let mut asked = self.asked.locked();
         if *asked != ask {
             *asked = ask;
         }
@@ -1253,7 +1304,7 @@ impl PanelWindow {
             // A layered window shown without its picture is drawn as an opaque black rectangle of its whole size: what round 17's judges saw round the wheel's
             // caption. It shows only with its picture on it, and is hidden, to try again on the next turn, when Windows refused the picture.
             if let Err(e) = updated {
-                eprintln!("panel window: its picture was refused ({e}), it stays hidden"); // i18n: not shown (a log's line)
+                log_warn!("panel window: its picture was refused ({e}), it stays hidden", e = e); // i18n: not shown (a log's line)
                 if self.shown {
                     let _ = ShowWindow(self.hwnd, SW_HIDE);
                     self.shown = false;
@@ -1375,7 +1426,7 @@ impl Windows {
                 std::collections::hash_map::Entry::Vacant(e) => match PanelWindow::new(w, h, clicks) {
                     Ok(made) => e.insert(made),
                     Err(err) => {
-                        eprintln!("panel window: {err}");
+                        log_warn!("panel window: {err}", err = err);
                         return;
                     }
                 },
@@ -1664,9 +1715,10 @@ fn on_screen(game: HWND) -> bool {
 
 // --------------------------------------------------------------------------------------------- the menu mismatch corner
 
-/// The beta's menu mismatch buttons on the desktop ([`crate::mismatch`]): three rows in the bottom left corner of VRChat's window (VRChat's own hints are in its top
+/// The beta's menu mismatch buttons on the desktop ([`crate::mismatch`]): four rows in the bottom left corner of VRChat's window (VRChat's own hints are in its top
 /// corners), above every window of ours, each pressed with a plain click or with Left Alt and its function key, which also works while VRChat's wheel holds the
-/// pointer at its window's centre. Only its rows take the mouse; a press says Noted on its row for a moment and reports, nothing else.
+/// pointer at its window's centre. Only its rows take the mouse; a press says Noted on its row for a moment and reports, and two of them put it right
+/// ([`crate::mismatch::Kind::helps`]).
 #[derive(Default)]
 pub(crate) struct Corner {
     window: Option<PanelWindow>,
@@ -1676,12 +1728,13 @@ pub(crate) struct Corner {
     /// What its picture shows: the row that says Noted, and the language.
     drawn: Option<(Option<crate::mismatch::Kind>, orbiters_i18n::Language)>,
     noted: Option<(crate::mismatch::Kind, Instant)>,
-    keys: [bool; 3],
+    keys: [bool; 4],
 }
 
 impl Corner {
     /// Its size in its units (pixels of a 720 high window), its margin from the window's edges.
-    pub(crate) const SIZE: Vec2 = vec2(320.0, 3.0 * Self::ROW + 2.0 * Self::GAP);
+    /// Narrow enough to fit beside the wheel's second ring over the strip under the Quick Menu in a square window, with its four rows (batch 1130 L).
+    pub(crate) const SIZE: Vec2 = vec2(300.0, crate::mismatch::Kind::ALL.len() as f32 * (Self::ROW + Self::GAP) - Self::GAP);
     const ROW: f32 = 30.0;
     const GAP: f32 = 5.0;
     pub(super) const MARGIN: f32 = 14.0;
@@ -1738,7 +1791,7 @@ impl Corner {
         let (rect, zoom) = Self::rect(client);
         let px = [rect.width().ceil() as u32, rect.height().ceil() as u32];
         if self.px != px || self.window.is_none() {
-            self.window = PanelWindow::new(px[0], px[1], true).map_err(|e| eprintln!("mismatch corner window: {e}")).ok(); // i18n: not shown (a menu mismatch report's line)
+            self.window = PanelWindow::new(px[0], px[1], true).map_err(|e| log_warn!("mismatch corner window: {e}", e = e)).ok(); // i18n: not shown (a menu mismatch report's line)
             self.canvas = Some(crate::overlay::Canvas::zoomed(px[0], px[1], zoom));
             self.px = px;
             self.zoom = zoom;
@@ -1794,6 +1847,30 @@ impl Corner {
     }
 }
 
+/// What a press of the corner's `kind` does after its report, with ours following `open` and the window watcher seeing `seen` (batch 1130 L). "Menu should be
+/// off": everything of ours goes at once, and the watcher rests until the next Esc or R, which looks at VRChat's window anew (so nothing comes back from the
+/// look that was wrong); over the camera's tools, they stay away while OSC says the same of VRChat's camera. "Wrong menu showing": the other menu's parts, while
+/// the window shows what the watcher saw at the press. The others only report. Returns what ours follow now.
+pub(super) fn feedback(kind: crate::mismatch::Kind, open: Option<Around>, seen: Seen, camera: Option<bool>, watcher: &mut Watcher, swapped: &mut Option<(Seen, Around)>, camera_said_off: &mut Option<Option<bool>>) -> Option<Around> {
+    use crate::mismatch::Kind;
+    match (kind, open) {
+        (Kind::MenuShouldBeOff, _) => {
+            if open == Some(Around::Camera) {
+                *camera_said_off = Some(camera);
+            }
+            watcher.reset();
+            *swapped = None;
+            None
+        }
+        (Kind::WrongMenu, Some(menu @ (Around::Wheel | Around::QuickMenu))) => {
+            let other = if menu == Around::Wheel { Around::QuickMenu } else { Around::Wheel };
+            *swapped = Some((seen, other));
+            Some(other)
+        }
+        _ => open,
+    }
+}
+
 /// The corner's picture in its units: a row a kind, its words and its keys, the one just pressed saying Noted.
 pub(crate) fn paint_corner(p: &egui::Painter, noted: Option<crate::mismatch::Kind>) {
     use orbiters_ui::theme::{self, weight, Txt};
@@ -1809,6 +1886,8 @@ pub(crate) fn paint_corner(p: &egui::Painter, noted: Option<crate::mismatch::Kin
         } else if kind == crate::mismatch::Kind::MenuShouldBeOff {
             p.circle_stroke(dot, 5.5, egui::Stroke::new(1.6, theme::fg_3()));
             p.line_segment([dot + vec2(-4.0, 4.0), dot + vec2(4.0, -4.0)], egui::Stroke::new(1.6, theme::fg_3()));
+        } else if kind == crate::mismatch::Kind::WrongMenu {
+            crate::overlay::floating::strip::swap_mark(p, dot, 5.5, egui::Stroke::new(1.6, theme::accent()));
         } else {
             p.circle_filled(dot, 5.5, theme::accent());
         }
@@ -1910,7 +1989,7 @@ impl Pill {
         let zoom = (client.y / 720.0).max(0.5);
         let px = [(Self::SIZE.x * zoom).ceil() as u32, (Self::SIZE.y * zoom).ceil() as u32];
         if self.px != px || self.window.is_none() {
-            self.window = PanelWindow::new(px[0], px[1], false).map_err(|e| eprintln!("pill window: {e}")).ok();
+            self.window = PanelWindow::new(px[0], px[1], false).map_err(|e| log_warn!("pill window: {e}", e = e)).ok();
             self.canvas = Some(crate::overlay::Canvas::zoomed(px[0], px[1], zoom));
             self.px = px;
             self.words = None;
@@ -1930,6 +2009,20 @@ impl Pill {
 
 // --------------------------------------------------------------------------------------------- the pointer while the wheel has the mouse
 
+/// A mouse button's edge as a hook sees it: whether it is kept from the game. A press is kept when the hook `takes` it now, and
+/// a release only when its own press was (batch 1130 M round 8d): a button pressed before the hook took the mouse (the right
+/// button held as Alt went down, the left one held as the wheel scrolled) is the game's, and its release reaches the game, or
+/// the game holds the button. `kept`: this button's press was kept, until its release.
+fn kept_from_game(takes: bool, kept: &std::sync::atomic::AtomicBool, down: bool) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    if down {
+        kept.store(takes, Relaxed);
+        takes
+    } else {
+        kept.swap(false, Relaxed)
+    }
+}
+
 /// While the wheel is open VRChat holds the system's pointer (clipped to one pixel) and reads the mouse's movement for its slices. Holding Left Alt keeps the mouse
 /// from the game for that time and moves a pointer of ours over the panels. A low-level hook is the one means to keep it from the game; it is set only
 /// for as long as Alt is held with the wheel open, on a thread that does nothing else (a hook must answer at once), and anything that ends this ends the thread.
@@ -1948,6 +2041,8 @@ pub mod scroll {
     static NOTCHES: AtomicI32 = AtomicI32::new(0);
     static MOVED: AtomicI32 = AtomicI32::new(0);
     static DOWNS: AtomicU32 = AtomicU32::new(0);
+    /// The left button's press was kept from the game (a scroll's click), until its release.
+    static LEFT: AtomicBool = AtomicBool::new(false);
     static REST_X: AtomicI32 = AtomicI32::new(0);
     static REST_Y: AtomicI32 = AtomicI32::new(0);
     /// How far the mouse moves, in pixels from where VRChat holds it, before the ring gives the click back.
@@ -1971,11 +2066,15 @@ pub mod scroll {
                         ENGAGED.store(false, Ordering::Relaxed);
                     }
                 }
-                WM_LBUTTONDOWN if ENGAGED.load(Ordering::Relaxed) => {
-                    DOWNS.fetch_add(1, Ordering::Relaxed);
-                    return LRESULT(1);
+                WM_LBUTTONDOWN | WM_LBUTTONUP => {
+                    let down = wparam.0 as u32 == WM_LBUTTONDOWN;
+                    if kept_from_game(down && ENGAGED.load(Ordering::Relaxed), &LEFT, down) {
+                        if down {
+                            DOWNS.fetch_add(1, Ordering::Relaxed);
+                        }
+                        return LRESULT(1);
+                    }
                 }
-                WM_LBUTTONUP if ENGAGED.load(Ordering::Relaxed) => return LRESULT(1),
                 _ => {}
             }
         }
@@ -2030,7 +2129,7 @@ pub mod scroll {
                 return None;
             }
             self.downs = downs;
-            eprintln!("orbit: a scroll's click on cell {:?}", self.lit); // i18n: not shown (a log's line)
+            log_info!("orbit: a scroll's click on cell {:?}", self.lit); // i18n: not shown (a log's line)
             let cell = self.lit;
             // Done: the click is VRChat's again until the next scroll.
             ENGAGED.store(false, Ordering::Relaxed);
@@ -2040,6 +2139,7 @@ pub mod scroll {
 
         fn begin(&mut self) {
             ENGAGED.store(false, Ordering::Relaxed);
+            LEFT.store(false, Ordering::Relaxed);
             MOVED.store(0, Ordering::Relaxed);
             self.taken_notches = NOTCHES.load(Ordering::Relaxed);
             self.downs = DOWNS.load(Ordering::Relaxed);
@@ -2063,7 +2163,7 @@ pub mod scroll {
                     SET.store(false, Ordering::Relaxed);
                     let _ = UnhookWindowsHookEx(set);
                 }
-                eprintln!("orbit: the scroll wheel's hook ended"); // i18n: not shown (a log's line)
+                log_info!("orbit: the scroll wheel's hook ended"); // i18n: not shown (a log's line)
             });
             if let (Ok(handle), Ok(id)) = (spawned, rx.recv_timeout(Duration::from_secs(1))) {
                 if id != 0 {
@@ -2149,6 +2249,9 @@ pub mod pointer {
     static REST_Y: AtomicI32 = AtomicI32::new(0);
     static EDGES: std::sync::Mutex<Option<Edges>> = std::sync::Mutex::new(None);
     static SET: AtomicBool = AtomicBool::new(false);
+    /// The right and middle buttons' presses kept from the game, until their releases.
+    static RIGHT: AtomicBool = AtomicBool::new(false);
+    static MIDDLE: AtomicBool = AtomicBool::new(false);
     /// VRChat's window while the hook is set: the hook keeps nothing from anyone once it is not in front (verify-r15).
     static GAME: AtomicI64 = AtomicI64::new(0);
 
@@ -2160,6 +2263,20 @@ pub mod pointer {
     }
 
     unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        // The right and middle buttons: kept from the game while the hook takes the mouse, a release only for a press that was,
+        // and followed even when VRChat is not in front (a kept press let go elsewhere is over: its button is the game's again).
+        if code >= 0 && SET.load(Ordering::Relaxed) {
+            let message = wparam.0 as u32;
+            if matches!(message, WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP) {
+                let down = message == WM_RBUTTONDOWN || message == WM_MBUTTONDOWN;
+                let button = if message == WM_RBUTTONDOWN || message == WM_RBUTTONUP { &RIGHT } else { &MIDDLE };
+                if kept_from_game(takes_now(GAME.load(Ordering::Relaxed) as isize), button, down) {
+                    return LRESULT(1);
+                }
+                // SAFETY: passing on what the system passed.
+                return unsafe { CallNextHookEx(None, code, wparam, lparam) };
+            }
+        }
         if code >= 0 && SET.load(Ordering::Relaxed) && takes_now(GAME.load(Ordering::Relaxed) as isize) {
             let message = wparam.0 as u32;
             // SAFETY: for WH_MOUSE_LL, lparam is a live MSLLHOOKSTRUCT.
@@ -2173,7 +2290,7 @@ pub mod pointer {
                 }
                 WM_LBUTTONDOWN | WM_LBUTTONUP => {
                     let down = message == WM_LBUTTONDOWN;
-                    let swallowed = EDGES.lock().map(|mut e| e.get_or_insert_with(Edges::default).edge(down)).unwrap_or(false);
+                    let swallowed = EDGES.locked().get_or_insert_with(Edges::default).edge(down);
                     if swallowed {
                         return LRESULT(1);
                     }
@@ -2182,7 +2299,6 @@ pub mod pointer {
                     WHEEL.fetch_add((info.mouseData >> 16) as u16 as i16 as i32, Ordering::Relaxed);
                     return LRESULT(1);
                 }
-                WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP => return LRESULT(1),
                 _ => {}
             }
         }
@@ -2246,7 +2362,7 @@ pub mod pointer {
                 self.window = None;
             }
             if self.window.is_none() {
-                self.window = PanelWindow::new(px, px, false).map_err(|e| eprintln!("pointer window: {e}")).ok().map(|mut w| {
+                self.window = PanelWindow::new(px, px, false).map_err(|e| log_warn!("pointer window: {e}", e = e)).ok().map(|mut w| {
                     let picture = super::cursor::picture(px, px as f32 / PX as f32, accent);
                     w.picture(&picture, [0, 0, px, px]);
                     w
@@ -2263,6 +2379,8 @@ pub mod pointer {
         fn begin(&mut self) {
             DX.store(0, Ordering::Relaxed);
             DY.store(0, Ordering::Relaxed);
+            RIGHT.store(false, Ordering::Relaxed);
+            MIDDLE.store(false, Ordering::Relaxed);
             let (x, y) = cursor_at();
             REST_X.store(x, Ordering::Relaxed);
             REST_Y.store(y, Ordering::Relaxed);
@@ -2281,9 +2399,7 @@ pub mod pointer {
                     // The left button as it is now that the hook is in (no event reaches it before this thread pumps): held, it is
                     // the game's until it is let go (verify2: read before the hook, a press in between was swallowed).
                     let held = windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x01) as u16 & 0x8000 != 0;
-                    if let Ok(mut edges) = EDGES.lock() {
-                        *edges = Some(Edges::started(held));
-                    }
+                    *EDGES.locked() = Some(Edges::started(held));
                     if late.load(Ordering::Acquire) || tx.send(windows::Win32::System::Threading::GetCurrentThreadId()).is_err() {
                         let _ = UnhookWindowsHookEx(set);
                         return;
@@ -2337,7 +2453,7 @@ pub mod pointer {
 
         /// The left button's changes since the last read (true: down), in order.
         pub fn take_buttons(&mut self) -> Vec<bool> {
-            EDGES.lock().ok().and_then(|mut e| e.as_mut().map(Edges::take)).unwrap_or_default()
+            EDGES.locked().as_mut().map(Edges::take).unwrap_or_default()
         }
     }
 
@@ -2375,6 +2491,20 @@ mod tests {
         }
         assert!(!edges.edge(false), "full: a release goes on to the game rather than vanish");
         assert_eq!(edges.take().len(), EDGES_AT_MOST, "bounded");
+    }
+
+    /// Round 8d: a hook keeps a button's release from the game only when it kept its press: a button the game held when the hook
+    /// took the mouse (right button held as Alt went down; left button held as the wheel scrolled) is let go in the game.
+    #[test]
+    fn a_release_is_kept_from_the_game_only_for_a_press_that_was() {
+        use super::kept_from_game;
+        use std::sync::atomic::AtomicBool;
+        let button = AtomicBool::new(false);
+        assert!(!kept_from_game(false, &button, true), "pressed before the hook takes: the game's");
+        assert!(!kept_from_game(true, &button, false), "its release reaches the game although the hook takes now");
+        assert!(kept_from_game(true, &button, true), "a press while the hook takes is kept");
+        assert!(kept_from_game(false, &button, false), "and its release, even once the hook no longer takes (a scroll's click done)");
+        assert!(!kept_from_game(true, &button, false), "a second release is nobody's: it goes on");
     }
 
     /// REL-3: a part's copy box is used only when it lies wholly inside the frame (a frame of the window's older size read with the
@@ -3486,7 +3616,7 @@ mod tests {
             Up::Page(Sheet::Pictures),
             Up::Page(Sheet::Instances),
             Up::Page(Sheet::Menu),
-            Up::Page(Sheet::Talk),
+            Up::Page(Sheet::Social),
             Up::Page(Sheet::Settings),
             Up::Wheel,
             Up::WheelPage,

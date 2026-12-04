@@ -326,6 +326,7 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
         copy(&crate::root().join(document), &resources.join(document))?;
     }
     InstallRecord {
+        channel_chosen: false,
         product: PRODUCT.into(),
         version: version.clone(),
         channel: options.channel.clone(),
@@ -334,6 +335,8 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
         start_with_windows: false,
         start_with_steamvr: false,
         installed: time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339)?,
+        made: Vec::new(),
+        app_cleanup: false,
     }
     .write(&resources)?;
     check_libraries(&macos)?;
@@ -421,6 +424,7 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
     match crate::private_key(config) {
         Ok(key) => {
             let release = Release {
+                data_format: orbiters_update::channels::DATA_FORMAT,
                 product: PRODUCT.into(),
                 channel: options.channel.clone(),
                 version: version.clone(),

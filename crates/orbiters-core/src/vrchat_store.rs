@@ -17,6 +17,7 @@
 //!
 //! Nothing here talks to the network.
 
+use crate::locks::*;
 use crate::launcher::{Friend, Game, LauncherState, Source, VerifiedFor};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::de::DeserializeOwned;
@@ -101,6 +102,16 @@ pub fn root() -> PathBuf {
 /// Whether the account has a folder here: it is named in it.
 pub fn there(root: &Path, account: &Account) -> bool {
     marked(&account.dir(root)).as_ref() == Some(account)
+}
+
+/// The folder of the VRChat account `user` here, when exactly one Orbiters member has one (its mark names it): the
+/// pictures kept while that account was signed in, for a list of the same account read from VRCX or VRCNext with no
+/// session (owner feedback on 0.3.13-dev.12). Two members' folders of one account: neither (nothing of one member is shown
+/// to another).
+pub fn only_folder_of(root: &Path, user: &str) -> Option<Account> {
+    let mut found = std::fs::read_dir(root).ok()?.flatten().filter_map(|e| marked(&e.path())).filter(|a| a.user == user && there(root, a));
+    let one = found.next()?;
+    found.next().is_none().then_some(one)
 }
 
 fn marked(dir: &Path) -> Option<Account> {
@@ -500,7 +511,7 @@ impl Pictures {
         Self { dir, mark: None, cap: Mutex::new(cap), touched: Mutex::default(), measured: Mutex::default() }
     }
     pub fn set_cap(&self, cap: u64) {
-        *self.cap.lock().unwrap_or_else(|e| e.into_inner()) = cap;
+        *self.cap.locked() = cap;
     }
     fn writable(&self) -> bool {
         self.mark.as_ref().is_none_or(|(root, account)| there(root, account))
@@ -592,9 +603,9 @@ impl Pictures {
                 let _ = crate::write_atomic(&of, key.as_bytes());
             }
         }
-        self.touched.lock().unwrap_or_else(|e| e.into_inner()).insert(path);
+        self.touched.locked().insert(path);
         let due = {
-            let mut measured = self.measured.lock().unwrap_or_else(|e| e.into_inner());
+            let mut measured = self.measured.locked();
             let due = measured.is_none_or(|at| at.elapsed() >= MEASURE_EVERY);
             if due {
                 *measured = Some(Instant::now());
@@ -609,7 +620,7 @@ impl Pictures {
 
     /// One shown now is used: it goes last (once a run a file).
     fn touch(&self, path: &Path) {
-        if self.touched.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf()) {
+        if self.touched.locked().insert(path.to_path_buf()) {
             if let Ok(file) = std::fs::File::options().write(true).open(path) {
                 let _ = file.set_modified(SystemTime::now());
             }
@@ -619,7 +630,7 @@ impl Pictures {
     /// Past the size allowed: what VRChat sent goes first (the small copies are what is shown), then the small copies, each
     /// the ones used longest ago, until a quarter is free; and what an interrupted write left over an hour ago.
     pub fn evict(&self) {
-        let cap = *self.cap.lock().unwrap_or_else(|e| e.into_inner());
+        let cap = *self.cap.locked();
         let mut files: Vec<(bool, SystemTime, u64, PathBuf)> = Vec::new();
         for folder in folders(&self.dir) {
             let people = folder.file_name().is_some_and(|n| n == "people");
@@ -649,7 +660,7 @@ impl Pictures {
             }
             if std::fs::remove_file(&path).is_ok() {
                 total -= size;
-                self.touched.lock().unwrap_or_else(|e| e.into_inner()).remove(&path);
+                self.touched.locked().remove(&path);
             }
         }
     }
@@ -657,6 +668,23 @@ impl Pictures {
 
 #[cfg(test)]
 mod tests {
+    /// Owner feedback on 0.3.13-dev.12: the pictures kept while an account was signed in are found for VRCX's / VRCNext's
+    /// copy of it with no session: its folder, when exactly one Orbiters member has one; two members': neither.
+    #[test]
+    fn the_folder_of_an_account_is_found_by_its_vrchat_id_alone_when_it_is_the_only_one() {
+        let root = std::env::temp_dir().join(format!("n4n0-only-folder-{}", uuid::Uuid::new_v4()));
+        let user = "usr_00000000-0000-4000-8000-0000000000c1";
+        let a = Account::of("0123456789abcdef0123456789abcdef", user).unwrap();
+        assert_eq!(only_folder_of(&root, user), None, "nothing kept yet");
+        assert!(begin(&root, &a));
+        assert_eq!(only_folder_of(&root, user), Some(a.clone()));
+        assert_eq!(only_folder_of(&root, "usr_00000000-0000-4000-8000-0000000000c2"), None, "another account's: not");
+        let b = Account::of("fedcba9876543210fedcba9876543210", user).unwrap();
+        assert!(begin(&root, &b));
+        assert_eq!(only_folder_of(&root, user), None, "two members' folders of one account: neither");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     use super::*;
     use crate::launcher::{FriendGroup, GroupKind, Presence, Whereabouts};
 

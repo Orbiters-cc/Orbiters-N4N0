@@ -1,5 +1,6 @@
 //! Uses ALCOM's VPM resolver, in an environment of Orbiters' own ([`crate::repos`]): nothing of Creator Companion's or ALCOM's is
 //! ever written. Never hand-edit a VPM manifest.
+use orbiters_core::locks::*;
 use anyhow::{bail, Context};
 use orbiters_i18n::tr;
 use serde::{Deserialize, Serialize};
@@ -152,7 +153,7 @@ static BROKEN_TRIED: std::sync::Mutex<Vec<(PathBuf, std::time::Instant)>> = std:
 const BROKEN_RETRY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 /// Whether some of `broken` was not tried lately; those are counted as tried now.
 fn retry_broken(broken: &[PathBuf]) -> bool {
-    let mut tried = BROKEN_TRIED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut tried = BROKEN_TRIED.locked();
     tried.retain(|(_, at)| at.elapsed() < BROKEN_RETRY);
     let due: Vec<&PathBuf> = broken.iter().filter(|p| !tried.iter().any(|(t, _)| t == *p)).collect();
     let any = !due.is_empty();
@@ -227,6 +228,34 @@ pub(crate) async fn collection(root: &Path, refresh: bool) -> anyhow::Result<(Se
         crate::listings::load(root, &listed_in(root, &settings), PackageCollection::load_cache(&settings, &io)).await?
     };
     Ok((settings, EnabledCollection { inner, hidden }))
+}
+/// Whether `url` is a listing Orbiters itself serves (`/vpm/<slug>/index.json` on orbiters.cc, or on either server's API).
+pub fn is_orbiters_listing(url: &url::Url) -> bool {
+    use orbiters_core::account::Server;
+    let at = |base: &str| url::Url::parse(base).is_ok_and(|b| b.host_str() == url.host_str() && b.port_or_known_default() == url.port_or_known_default());
+    url.path().starts_with("/vpm/") && (url.host_str() == Some("orbiters.cc") || at(Server::Production.api()) || at(Server::Development.api()))
+}
+/// Asks Orbiters' own listings again ([`is_orbiters_listing`]), and no other: cheap enough to do every minute while the Unity
+/// projects tab is shown (a conditional request each; the server answers "not modified" until a version is published).
+/// Whether one changed.
+pub async fn refresh_orbiters(root: &Path) -> anyhow::Result<bool> {
+    refresh_listings(root, is_orbiters_listing).await
+}
+/// Asks again the person's repositories `wanted` names, and no other; whether a listing of theirs changed (its cache was written).
+pub async fn refresh_listings(root: &Path, wanted: impl Fn(&url::Url) -> bool + Sync) -> anyhow::Result<bool> {
+    let (io, settings) = environment(root).await?;
+    let repos = crate::repos::dir(root);
+    let files: Vec<PathBuf> = settings.get_user_repos().iter().filter(|r| r.url().is_some_and(&wanted)).map(|r| repos.join(r.local_path())).collect();
+    if files.is_empty() {
+        return Ok(false);
+    }
+    let stamps = || files.iter().map(|p| crate::listings::stamp(p)).collect::<Vec<_>>();
+    let before = stamps();
+    let usable = usable_caches(&repos, &settings);
+    let client = crate::vpm_http::Client::new(http()?, &settings)?;
+    PackageCollection::load(&settings, &io, Some(&crate::vpm_http::Only { client: &client, wanted })).await?;
+    restore_usable(&usable);
+    Ok(stamps() != before)
 }
 /// Whether `action` in the project at `path` needs the repositories downloaded first (PRJ-21): not what removes, nor what asks for
 /// exact versions the listings here have. The rest may take a version that came out since.
@@ -406,11 +435,68 @@ pub(crate) fn may_change(path: &Path) -> anyhow::Result<()> {
 }
 
 pub async fn change(root: &Path, path: &Path, action: Change) -> anyhow::Result<()> {
+    change_with(root, path, action, &crate::starting::Request::new(), &crate::starting::Here, crate::starting::here()).await
+}
+
+/// [`change`] whose waits end when `cancel` is set (a job of the bridge: `unity_cancel_job`).
+pub async fn change_cancellable(root: &Path, path: &Path, action: Change, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>) -> anyhow::Result<()> {
+    change_with(root, path, action, &crate::starting::Request::with_cancel(cancel), &crate::starting::Here, crate::starting::here()).await
+}
+
+/// What a change was allowed on, as it began (REVIEW-2 F02): the project's folder itself (not another one put at its path, a
+/// restore or a copy) and the packages its list names and locks. Checked again, with what may be done with the project, after
+/// every wait: a change that waited never runs on a project that changed meanwhile.
+struct Approved {
+    folder: crate::owned::FileId,
+    list: Option<serde_json::Value>,
+}
+
+impl Approved {
+    fn list(path: &Path) -> Option<serde_json::Value> {
+        let bytes = std::fs::read(path.join("Packages/vpm-manifest.json")).ok()?;
+        let text = String::from_utf8_lossy(&bytes);
+        let v: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+        // What it asks for and locks; how it is written (spacing, order of keys) does not matter.
+        Some(serde_json::json!({ "dependencies": v["dependencies"], "locked": v["locked"] }))
+    }
+
+    fn take(path: &Path) -> anyhow::Result<Self> {
+        Ok(Self { folder: crate::owned::id_of(path)?, list: Self::list(path) })
+    }
+
+    fn still(&self, path: &Path) -> anyhow::Result<()> {
+        may_change(path)?;
+        anyhow::ensure!(
+            crate::owned::is_same(path, self.folder) && Self::list(path) == self.list,
+            "{}",
+            tr!("{path} changed while this package change waited (another program, a restore or a copy): nothing was changed. Look at its packages again.", path = path.display())
+        );
+        Ok(())
+    }
+}
+
+/// [`change`] with its request (one cancel, one deadline for all its waits) and, for tests, the computer and the openings it looks at.
+pub(crate) async fn change_with(
+    root: &Path,
+    path: &Path,
+    action: Change,
+    request: &crate::starting::Request,
+    system: &dyn crate::starting::System,
+    openings: &crate::starting::Openings,
+) -> anyhow::Result<()> {
+    use crate::starting::Waiting;
     // A Unity 6 trial keeps its packages until Creator Companion migrated it, whoever asks (the page, the bridge, the
     // Toolkit's update).
     may_change(path)?;
     // Before anything is made, here or in Orbiters' own folder.
     crate::disk::staging(path)?;
+    let approved = Approved::take(path)?;
+    // The project's gate (`starting`): no start of Unity by this app until the change ended. Then, never while Unity is opening
+    // the project: replaced under an editor loading their assemblies, its packages left it stuck on its splash (2026-12-01).
+    let _gate = openings.gate_for_change(root, path, request).await?;
+    openings.clear_of_opening(system, path, request).await?;
+    // The same project, still to be changed so, before anything is put back or changed (REVIEW-2 F02).
+    approved.still(path)?;
     // Serialize mutations across this app's windows. VCC's database has its own upstream shared LiteDB mutex.
     let (io, _) = environment(root).await?;
     let mut lock = named_lock(&io, &crate::repos::dir(root), PACKAGES_LOCK).await?;
@@ -429,10 +515,15 @@ pub async fn change(root: &Path, path: &Path, action: Change) -> anyhow::Result<
         collection(root, false).await?
     };
     let _lock = lock;
+    // Unity started on it by another program (Unity Hub, Creator Companion) while this downloaded: waited for again, and what
+    // was allowed checked again after.
+    openings.clear_of_opening(system, path, request).await?;
+    approved.still(path)?;
     // A private repository's headers go to its own origin only, not to wherever its listing puts an archive (AS-11).
     let client = crate::vpm_http::Client::new(http()?, &settings)?;
     let mut project = UnityProject::load(crate::disk::project_io(path)?).await?;
     if let Change::Plan { install, remove, prerelease } = &action {
+        request.go_on(Waiting::ForUnity)?;
         return apply_plan(root, &io, &client, &packages, path, project, install, remove, *prerelease, &plan_journals(root)).await;
     }
     let mut asked: Vec<(String, String)> = vec![];
@@ -472,10 +563,12 @@ pub async fn change(root: &Path, path: &Path, action: Change) -> anyhow::Result<
         );
     }
     ready(root, path, &changes)?;
+    // Cancelled while it was being prepared: nothing is changed (REVIEW-2 F03).
+    request.go_on(Waiting::ForUnity)?;
     let making = crate::installs::Installing::begin(root, path, changes.package_changes().keys().map(|name| name.as_ref()))?;
     let Err(e) = project.apply_pending_changes(&PackageInstaller::new(&io, Some(&client)), changes).await else {
+        // apply_pending_changes has saved the manifests before reporting success.
         making.over();
-        project.save().await?;
         return Ok(());
     };
     // What vrc-get could not move back (its folder in use a moment ago) is tried once more, and said where it stays.
@@ -820,20 +913,30 @@ fn make_link(target: &Path, at: &Path) -> std::io::Result<()> {
 /// very one it made, says so; anything else (a plan folder that came with a copied or imported project) is not looked at. `ours`:
 /// the journals are in Orbiters' own folder, where one that has nothing left to say goes.
 fn unfinished(project: &Path, journals: &Path, ours: bool) -> anyhow::Result<()> {
-    let Ok(entries) = std::fs::read_dir(journals) else { return Ok(()) };
-    for e in entries.flatten() {
-        let path = e.path();
-        let Some(journal) = crate::own::steady(&path).ok().flatten().and_then(|b| serde_json::from_slice::<Journal>(&b).ok()) else { continue };
+    // A journal, or their folder, that cannot be read now is not "none" (W1-2): the change it may say stopped halfway is not
+    // known, and nothing more is changed until it is.
+    let entries = match std::fs::read_dir(journals) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        entries => entries.map_err(|e| crate::installs::unreadable(journals, e))?,
+    };
+    for e in entries {
+        let path = e.map_err(|e| crate::installs::unreadable(journals, e))?.path();
+        // (Journals only: a write's own temporary file is not one yet.)
+        if path.extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        let bytes = crate::own::steady(&path).map_err(|e| crate::installs::unreadable(&path, e))?;
+        let Some(journal) = bytes.and_then(|b| serde_json::from_slice::<Journal>(&b).ok()) else { continue };
         if crate::discovery::key(&journal.project) != crate::discovery::key(project) {
             continue;
         }
         // The same folder it was written for, and its own folder of copies inside it: by identity, not by name.
         let staging_inside = journal.staging.parent().is_some_and(|p| crate::discovery::key(p) == crate::discovery::key(project))
             && journal.staging.file_name().is_some_and(|n| n.to_string_lossy().starts_with(".orbiters-plan-"));
-        if !crate::owned::is_same(project, journal.project_id) || !staging_inside {
+        if !staging_inside || !crate::owned::try_is_same(project, journal.project_id).map_err(|e| crate::installs::unreadable(project, e))? {
             continue;
         }
-        let there = crate::owned::is_same(&journal.staging, journal.staging_id);
+        let there = crate::owned::try_is_same(&journal.staging, journal.staging_id).map_err(|e| crate::installs::unreadable(&journal.staging, e))?;
         if journal.state == "committed" {
             // It went through: only its copies are left, this app's own.
             if ours {
@@ -907,6 +1010,68 @@ pub async fn install_my_avatar(root: &Path, path: &Path) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A project locking `com.a` 1.0.0 (and `more`), its folder there.
+    fn locked_project(p: &Path, more: &[&str]) {
+        std::fs::create_dir_all(p.join("ProjectSettings")).unwrap();
+        std::fs::write(p.join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 2022.3.22f1\n").unwrap();
+        let mut deps = serde_json::Map::new();
+        let mut locked = serde_json::Map::new();
+        for name in std::iter::once("com.a").chain(more.iter().copied()) {
+            std::fs::create_dir_all(p.join("Packages").join(name)).unwrap();
+            std::fs::write(p.join("Packages").join(name).join("package.json"), serde_json::json!({"name": name, "version": "1.0.0"}).to_string()).unwrap();
+            deps.insert(name.into(), serde_json::json!({"version": "1.0.0"}));
+            locked.insert(name.into(), serde_json::json!({"version": "1.0.0", "dependencies": {}}));
+        }
+        std::fs::write(p.join("Packages/vpm-manifest.json"), serde_json::json!({"dependencies": deps, "locked": locked}).to_string()).unwrap();
+        std::fs::write(p.join("Packages/manifest.json"), r#"{"dependencies":{}}"#).unwrap();
+    }
+
+    /// REVIEW-2 F02: a Remove waits while Unity opens the project; meanwhile the project is replaced at its path (a restore, a copy)
+    /// or its package list changes. After the wait it changes nothing, and says why. With nothing changed meanwhile the same
+    /// Remove goes through, so the refusal is the check's.
+    #[test]
+    fn a_change_that_waited_never_runs_on_a_project_that_changed_meanwhile() {
+        use crate::starting::{fake::Fake, Face, Openings, Request, Waiting};
+        use std::sync::Arc;
+        for meanwhile in ["replaced", "list changed", "nothing"] {
+            let temp = tempfile::tempdir().unwrap();
+            let (root, p) = (temp.path().join("vcc"), temp.path().join("Project"));
+            crate::write_json(&root.join("vrc-get/settings.json"), &serde_json::json!({"ignoreOfficialRepository": true, "ignoreCuratedRepository": true})).unwrap();
+            crate::write_json(&root.join("vrc-get/gui-config.json"), &serde_json::json!({"guiHiddenRepositories": []})).unwrap();
+            locked_project(&p, &[]);
+            let (fake, openings) = (Arc::new(Fake::with(10, &p, Face::Splash)), Arc::new(Openings::default()));
+            let change = {
+                let (root, p, fake, openings) = (root.clone(), p.clone(), fake.clone(), openings.clone());
+                std::thread::spawn(move || {
+                    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(change_with(&root, &p, Change::Remove("com.a".into()), &Request::new(), &*fake, &openings))
+                })
+            };
+            let began = std::time::Instant::now();
+            while openings.waiting(&p) != Some(Waiting::ForUnity) {
+                assert!(began.elapsed() < std::time::Duration::from_secs(10), "{meanwhile}: it waits");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            match meanwhile {
+                "replaced" => {
+                    std::fs::rename(&p, temp.path().join("Before")).unwrap();
+                    locked_project(&p, &[]);
+                }
+                "list changed" => locked_project(&p, &["com.b"]),
+                _ => {}
+            }
+            fake.set(10, |l| l.face = Some(Face::Open));
+            let done = change.join().unwrap();
+            if meanwhile == "nothing" {
+                done.unwrap_or_else(|e| panic!("{e:#}"));
+                assert!(!p.join("Packages/com.a").exists(), "the same Remove goes through when nothing changed");
+            } else {
+                let said = format!("{:#}", done.unwrap_err());
+                assert!(said.contains("changed while this package change waited"), "{meanwhile}: {said}");
+                assert!(p.join("Packages/com.a/package.json").is_file(), "{meanwhile}: nothing removed");
+            }
+        }
+    }
 
     fn plan_project(p: &Path) {
         std::fs::create_dir_all(p.join("Packages/com.a")).unwrap();
@@ -986,6 +1151,25 @@ mod tests {
         std::fs::rename(&moved, &p).unwrap();
         assert!(unfinished(&p, &journals, true).is_err());
         assert!(p.join("Packages/com.a/Mine.cs").is_file());
+    }
+
+    /// W1-2's sibling: a plan's journal held a moment by another program is not "no journal": nothing more is changed until it
+    /// can be read; a write's temporary file is no journal.
+    #[cfg(windows)]
+    #[test]
+    fn a_plan_journal_that_cannot_be_read_now_stops_the_change() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let (p, journals) = (temp.path().join("Project"), temp.path().join("plans"));
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::create_dir_all(&journals).unwrap();
+        std::fs::write(journals.join("j.json"), b"{}").unwrap();
+        std::fs::write(journals.join("j.json.1-0.tmp"), b"{").unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(journals.join("j.json")).unwrap();
+        let said = unfinished(&p, &journals, true).unwrap_err().to_string();
+        drop(held);
+        assert!(said.contains("j.json"), "{said}");
+        unfinished(&p, &journals, true).unwrap();
     }
 
     /// A VCC folder with VRChat's caches and one remote repository of the person's, its cache holding `cache`.

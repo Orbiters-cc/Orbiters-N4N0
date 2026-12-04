@@ -25,9 +25,9 @@ fn snapshot_of(scenarios: &[Scenario], name: &str) -> crate::state::Snapshot {
     scenarios.iter().find(|s| s.name == name).map(|s| s.snapshot.clone()).unwrap_or_else(|| scenarios[0].snapshot.clone())
 }
 
-/// The made-up pictures' folder (the layouts' own, written once to the temporary folder).
+/// The made-up pictures' folder (the layouts' own, written once).
 fn fixture() -> std::path::PathBuf {
-    std::env::temp_dir().join("orbiters-gallery-fixture")
+    orbiters_core::paths::stand_ins().join("gallery-fixture")
 }
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
@@ -40,6 +40,40 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         name: "settings-smoothing-reset",
         page: Page::Settings,
         snapshot: moved,
+        frames: 120,
+        splash: false,
+        open_detail: false,
+        toasts: vec![],
+        pointer: None,
+        scroll: 0.0,
+        world: None,
+        home: None,
+        library: None,
+    });
+    // Batch 2026-11-29 J round 2: Settings › VR, the camera's lining up for the avatar worn (made-up), with its Line up in VR and Reset.
+    let mut worn = idle.clone();
+    worn.n4n0.avatar_id = Some("avtr_00000000-0000-4000-8000-00000000f0c5".into());
+    worn.n4n0.states.avatar_id = worn.n4n0.avatar_id.clone();
+    worn.n4n0.states.avatar_name = Some("Velvet Fox".into());
+    scenarios.push(Scenario {
+        name: "settings-camera-line-up",
+        page: Page::Settings,
+        snapshot: worn,
+        frames: 120,
+        splash: false,
+        open_detail: false,
+        toasts: vec![],
+        pointer: None,
+        scroll: 0.0,
+        world: None,
+        home: None,
+        library: None,
+    });
+    // Batch 2026-11-29 C: Settings › VR at the hold time for the wheel menu, as it comes.
+    scenarios.push(Scenario {
+        name: "settings-wheel-hold",
+        page: Page::Settings,
+        snapshot: idle.clone(),
         frames: 120,
         splash: false,
         open_detail: false,

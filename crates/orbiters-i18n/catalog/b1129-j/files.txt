@@ -1,0 +1,1 @@
+# Batch 2026-11-29, stream J: the camera tools lined up with VRChat's camera (its strings live in overlay/orbit/panels.rs, covered by the orbit area).

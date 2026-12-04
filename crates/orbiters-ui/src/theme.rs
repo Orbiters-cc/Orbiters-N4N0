@@ -135,8 +135,14 @@ pub fn set_look_over(look: &Look, ground: Option<Color32>) {
     }
 }
 
-/// Whether a background lies behind the pages (the window's process alone).
+/// Whether a background lies behind the pages (the window's process alone). Inside [`with_background`] it is said for
+/// this thread only, until that ends: a picture of a background made beside other interfaces (SteamVR's dashboard tab,
+/// beside the menus around VRChat's) changes nothing of theirs.
 pub fn set_over_background(over: bool) {
+    if HERE_OVER.with(|h| h.get().is_some()) {
+        HERE_OVER.with(|h| h.set(Some(over)));
+        return;
+    }
     OVER_BACKGROUND.store(over, Ordering::Relaxed);
 }
 

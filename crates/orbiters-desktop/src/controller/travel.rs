@@ -7,6 +7,7 @@
 //! (`GetNamedPipeServerProcessId`) and the link is written only when it is the person's own VRChat: never one an agent
 //! drives (`crate::roster`), or any VRChat whose `--osc` names other ports than VRChat's own 9000).
 
+use orbiters_core::app_log::OrLog as _;
 use serde::{Deserialize, Serialize};
 
 /// The launch link of `world`'s instance `instance`, as VRChat's website and `launch.exe` write it.
@@ -52,8 +53,8 @@ pub trait Travel: Send + Sync {
     /// Connects to VRChat's link pipe: the connection, and the process serving it when Windows says.
     fn connect(&self) -> std::io::Result<(Box<dyn LinkPipe>, Option<u32>)>;
     /// Starts VRChat (its own launcher, the default profile named so that no running VRChat is handed the link) in the
-    /// instance of `link`.
-    fn start(&self, link: &str) -> Result<(), String>;
+    /// instance of `link`, with `options` (the mode and the default profile's options, as Home's Play gives them).
+    fn start(&self, link: &str, options: &[String]) -> Result<(), String>;
 }
 
 /// Whose a running VRChat is.
@@ -120,19 +121,32 @@ pub fn route(remote: bool, running: &[u32], agents: &Agents, mut whose: impl FnM
     }
 }
 
+/// The person's own VRChat among `running`, where there is exactly one: the one a link through the pipe reached.
+pub fn the_persons(running: &[u32], agents: &Agents, travel: &dyn Travel) -> Option<u32> {
+    let mut theirs = running.iter().copied().filter(|pid| agents.whose(*pid, |p| travel.whose(p)) == Side::Person);
+    match (theirs.next(), theirs.next()) {
+        (Some(one), None) => Some(one),
+        _ => None,
+    }
+}
+
 /// Takes the person to `world`'s `instance`: the way taken, or why there is none (words for the page).
 #[cfg(test)]
 pub fn go(travel: &dyn Travel, remote: bool, agents: &Agents, world: &str, instance: &str) -> Result<Went, GoFailure> {
     let running = travel.running();
     let chosen = route(remote, &running, agents, |p| travel.whose(p));
-    go_on(travel, chosen, &running, agents, world, instance, &|_| true)
+    go_on(travel, chosen, &running, agents, world, instance, &|| None, &[], &|_| true)
 }
 
 /// [`go`] along a route already chosen from `running` (the caller decided it once, under its start lock): the process
 /// list is not looked at again, so a VRChat that quits in between can never turn a pipe hand-off into a second start.
 /// `may`: whether the VRChat of this process (`None`: one started on the default profile) may be handed this instance, asked
-/// of the very one that would take the link.
-pub fn go_on(travel: &dyn Travel, chosen: Route, running: &[u32], agents: &Agents, world: &str, instance: &str, may: &dyn Fn(Option<u32>) -> bool) -> Result<Went, GoFailure> {
+/// of the very one that would take the link. `options`: what a start adds (the mode, the default profile's Options). `short`: reads
+/// the instance's short name, which the link into a running VRChat carries for an instance that is not public
+/// ([`orbiters_core::vrchat_launch::link_with`]); asked only once that VRChat may have the link, right before it is written. A start
+/// carries the bare link, which VRChat opens on its own.
+#[allow(clippy::too_many_arguments)]
+pub fn go_on(travel: &dyn Travel, chosen: Route, running: &[u32], agents: &Agents, world: &str, instance: &str, short: &dyn Fn() -> Option<String>, options: &[String], may: &dyn Fn(Option<u32>) -> bool) -> Result<Went, GoFailure> {
     // Ids come from the network: only VRChat's own grammar reaches the pipe, the link or `launch.exe`.
     if !orbiters_core::vrchat_launch::is_destination(world, instance) {
         return Err(GoFailure::BadDestination);
@@ -142,7 +156,7 @@ pub fn go_on(travel: &dyn Travel, chosen: Route, running: &[u32], agents: &Agent
         Route::Invite(why) => Err(GoFailure::Invite(why)),
         Route::AgentBusy => Err(GoFailure::AgentBusy),
         Route::Start if !may(None) => Err(GoFailure::Invite(Detour::OtherAccount)),
-        Route::Start => travel.start(&link).map(|()| Went::Started).map_err(GoFailure::Start),
+        Route::Start => travel.start(&link, options).map(|()| Went::Started).map_err(GoFailure::Start),
         Route::Pipe => {
             let Ok((pipe, server)) = travel.connect() else { return Err(GoFailure::Invite(Detour::LinkRefused)) };
             // The person's: running, and no agent's. Unknown or another: nothing is written.
@@ -151,7 +165,8 @@ pub fn go_on(travel: &dyn Travel, chosen: Route, running: &[u32], agents: &Agent
             if !may(Some(theirs)) {
                 return Err(GoFailure::Invite(Detour::OtherAccount));
             }
-            pipe.send(&link).map(|()| Went::Direct).map_err(|_| GoFailure::Invite(Detour::LinkRefused))
+            let short = if orbiters_core::vrchat_launch::is_public_instance(instance) { None } else { short() };
+            pipe.send(&orbiters_core::vrchat_launch::link_with(world, instance, short.as_deref())).map(|()| Went::Direct).map_err(|_| GoFailure::Invite(Detour::LinkRefused))
         }
     }
 }
@@ -209,8 +224,9 @@ impl Travel for Real {
         Ok((Box::new(pipe), server))
     }
 
-    fn start(&self, link: &str) -> Result<(), String> {
-        let args = [link.to_string(), "--profile=0".to_string()];
+    fn start(&self, link: &str, options: &[String]) -> Result<(), String> {
+        // The profile Orbiters names never comes from the options (they cannot hold one: `vrchat_launch::extra_arguments`).
+        let args: Vec<String> = std::iter::once(link.to_string()).chain(options.iter().filter(|a| !a.starts_with("--profile")).cloned()).chain(["--profile=0".to_string()]).collect();
         #[cfg(target_os = "linux")]
         return super::linux_vrchat::start(&args);
         #[cfg(not(target_os = "linux"))]
@@ -247,6 +263,7 @@ pub(crate) mod tests {
         pub start_fails: bool,
         pub written: Arc<Mutex<Vec<String>>>,
         pub started: Mutex<Vec<String>>,
+        pub options: Mutex<Vec<Vec<String>>>,
         pub connects: Mutex<u32>,
     }
     struct FakePipe(Arc<Mutex<Vec<String>>>, bool);
@@ -277,11 +294,12 @@ pub(crate) mod tests {
             }
             Ok((Box::new(FakePipe(self.written.clone(), self.pipe_breaks)), self.server))
         }
-        fn start(&self, link: &str) -> Result<(), String> {
+        fn start(&self, link: &str, options: &[String]) -> Result<(), String> {
             if self.start_fails {
                 return Err("VRChat's launcher was not found on this computer.".into()); // i18n: not shown (a test double's words)
             }
             self.started.lock().unwrap().push(link.into());
+            self.options.lock().unwrap().push(options.to_vec());
             Ok(())
         }
     }
@@ -304,7 +322,7 @@ pub(crate) mod tests {
     #[test]
     fn a_vrchat_of_another_account_never_gets_the_link() {
         let pc = Fake { running: vec![10], server: Some(10), ..Default::default() };
-        let go = |pc: &Fake, chosen: Route, may: &dyn Fn(Option<u32>) -> bool| go_on(pc, chosen, &pc.running.clone(), &none(), W, I, may);
+        let go = |pc: &Fake, chosen: Route, may: &dyn Fn(Option<u32>) -> bool| go_on(pc, chosen, &pc.running.clone(), &none(), W, I, &|| None, &[], may);
         assert_eq!(go(&pc, Route::Pipe, &|pid| pid != Some(10)), Err(GoFailure::Invite(Detour::OtherAccount)));
         assert!(pc.written.lock().unwrap().is_empty());
         assert_eq!(go(&pc, Route::Pipe, &|pid| pid == Some(10)), Ok(Went::Direct));
@@ -366,6 +384,17 @@ pub(crate) mod tests {
             assert_eq!(go(&pc, false, &none(), world, instance), Err(GoFailure::BadDestination), "nothing started");
             assert!(pc.started.lock().unwrap().is_empty());
         }
+    }
+
+    /// Batch 1202: the link written into a running VRChat carries the short name it is given; a start's does not.
+    #[test]
+    fn the_pipe_link_carries_the_short_name() {
+        let pc = Fake { running: vec![10], server: Some(10), ..Default::default() };
+        assert_eq!(go_on(&pc, Route::Pipe, &[10], &none(), W, I, &|| Some("02u7yz8j".into()), &[], &|_| true), Ok(Went::Direct));
+        assert_eq!(*pc.written.lock().unwrap(), [format!("{}&shortName=02u7yz8j", link(W, I))]);
+        let none_running = Fake::default();
+        assert_eq!(go_on(&none_running, Route::Start, &[], &none(), W, I, &|| Some("02u7yz8j".into()), &[], &|_| true), Ok(Went::Started));
+        assert_eq!(*none_running.started.lock().unwrap(), [link(W, I)], "a start carries the bare link, which VRChat opens");
     }
 
     #[test]

@@ -41,8 +41,10 @@ pub enum GoBusy {
     Creating,
     /// On the way to one of the list.
     Going,
-    /// The invite the person asked for instead.
+    /// The invite the person asked for instead, or Invite me.
     Inviting,
+    /// A new instance is made, then an invite to it is sent (Invite me on a kind, batch 1201 B).
+    CreatingInvite,
 }
 
 /// Where Go there took the person, and how.
@@ -61,7 +63,9 @@ pub fn went_words(gone: &GoneTo) -> (&'static str, String) {
     }
     let invite = tr("In VRChat, open the Quick Menu's notifications and accept the invite. It takes you there.");
     match gone.how {
-        Went::Direct => (tr("Taking you there"), tr("Your VRChat has the instance and takes you there now. If it shows the world's page instead, press Join on it.").to_string()),
+        // Owner's rule 2 (2026-12-03), measured in the sandbox that day: a running VRChat handed an instance's link opens that world's
+        // page and waits for its Join; it never travels on its own. Nothing here says it takes you there.
+        Went::Direct => (tr("Press Join in VRChat"), tr("VRChat opened this world's page in its menu: press Join there to go. A running VRChat does not move on its own.").to_string()),
         Went::Started => (tr("Starting VRChat"), tr("VRChat is starting, right in this instance.").to_string()),
         Went::Invited(Detour::Asked) => (tr("Invite sent"), invite.to_string()),
         Went::Invited(why) => {
@@ -105,6 +109,16 @@ fn row_rect(slot: usize) -> Rect {
 
 fn new_rect(k: usize) -> Rect {
     Rect::from_min_size(pos2(NEW_LEFT, 202.0 + k as f32 * 54.0), vec2(992.0 - NEW_LEFT, 46.0))
+}
+
+/// Invite me at the end of an instance's row (batch 1201 B), a laser's size: the row itself still goes there directly.
+fn invite_rect(row: Rect) -> Rect {
+    Rect::from_min_max(pos2(row.max.x - 10.0 - 150.0, row.center().y - 21.0), pos2(row.max.x - 10.0, row.center().y + 21.0))
+}
+
+/// Invite me at the end of a new kind's row: that instance made, then an invite to it.
+fn new_invite_rect(row: Rect) -> Rect {
+    Rect::from_min_max(pos2(row.max.x - 6.0 - 132.0, row.min.y + 5.0), pos2(row.max.x - 6.0, row.max.y - 5.0))
 }
 
 /// VRChat's name of a region (`eu`), as the API and instance ids write it.
@@ -205,6 +219,7 @@ impl Panel {
             for i in first..(first + GO_ROWS).min(list.items.len()) {
                 if list.items[i].can_join {
                     out.push((Target::GoInstance(i), row_rect(i - first)));
+                    out.push((Target::GoInviteMe(i), invite_rect(row_rect(i - first))));
                 }
             }
             if pages > 1 {
@@ -218,14 +233,15 @@ impl Panel {
         out.push((Target::GoRegion, REGION));
         for k in 0..NEW_KINDS.len() {
             out.push((Target::NewInstance(k as u8), new_rect(k)));
+            out.push((Target::NewInviteMe(k as u8), new_invite_rect(new_rect(k))));
         }
     }
 
     pub(super) fn draw_go(&self, p: &Painter, d: &Data, time: f64, targets: &[(Target, Rect)], shown: f32) {
         let go = &d.status.go;
         let state = |t: Target| (self.hover == Some(t), self.pressed == Some(t));
-        self.title(p, tr("Go there"), self.entry(d).map(|e| e.name.as_str()), 990.0, shown);
-        text_cut(p, pos2(32.0, 86.0), 960.0, orbit_look::txt(tr("Pick an instance, or make one: Orbiters takes you there in VRChat."), 17.0).color(fade(theme::fg_3(), shown)));
+        self.title(p, tr("Join"), self.entry(d).map(|e| e.name.as_str()), 990.0, shown);
+        text_cut(p, pos2(32.0, 86.0), 960.0, orbit_look::txt(tr("Join an instance or create one. Invite me sends you an invite to accept in VRChat."), 17.0).color(fade(theme::fg_3(), shown)));
         let head = |p: &Painter, x: f32, words: &str| text(p, pos2(x, 128.0), Align2::LEFT_CENTER, orbit_look::txt(words, 15.0).weight(weight::SEMIBOLD).color(fade(theme::fg_2(), shown)));
         // On the way: how, and what to do now if anything, large, where the list was (the end of this story is in VRChat).
         if let Some(gone) = &go.went {
@@ -258,7 +274,7 @@ impl Panel {
                 }
             }
         } else {
-            head(p, 32.0, tr("Instances now"));
+            head(p, 32.0, tr("Join an instance"));
             match (&go.list, go.loading) {
                 (None, true) => {
                     widgets::icon(p, pos2(LIST.center().x, LIST.center().y - 30.0), icons::GLOBE_HEMISPHERE_WEST, 40.0, fade(theme::fg_4(), shown));
@@ -308,7 +324,17 @@ impl Panel {
                         } else {
                             (tr("Cannot join"), theme::fg_3())
                         };
-                        text(p, pos2(rect.max.x - 20.0, rect.center().y), Align2::RIGHT_CENTER, orbit_look::txt(word, 17.0).weight(weight::SEMIBOLD).color(fade(tint, alpha)));
+                        // Invite me at its end (batch 1201 B); Join, the row's own press, just before it.
+                        let word_right = if item.can_join {
+                            let (ih, ipr) = state(Target::GoInviteMe(i));
+                            let busy = go.busy.is_some();
+                            let pill = invite_rect(row_rect(slot));
+                            pill_button(p, pill, Some(icons::ENVELOPE_SIMPLE), tr("Invite me"), if ih && !busy { orbit_look::accent() } else { RAISED2 }, if ih && !busy { orbit_look::on_accent() } else { theme::fg() }, ih && !busy, ipr, if busy { appear * 0.5 } else { appear });
+                            pill.min.x - 16.0
+                        } else {
+                            rect.max.x - 20.0
+                        };
+                        text(p, pos2(word_right, rect.center().y), Align2::RIGHT_CENTER, orbit_look::txt(word, 17.0).weight(weight::SEMIBOLD).color(fade(tint, alpha)));
                     }
                     if list.unavailable > 0 && pages == 1 && list.remaining.is_empty() {
                         let line = tr_n("{count} more is hidden from you", "{count} more are hidden from you", list.unavailable as u64);
@@ -323,7 +349,7 @@ impl Panel {
         }
         // Making one: where, then which kind. A press makes it and goes there. Not beside the card of a trip.
         if go.went.is_none() {
-            head(p, NEW_LEFT, tr("Make a new one"));
+            head(p, NEW_LEFT, tr("Create an instance"));
         }
         let busy = go.busy.is_some();
         let region = self.go_region_now(go);
@@ -347,7 +373,16 @@ impl Panel {
                     let galley = p.layout_job(name.job_truncated(120.0));
                     let wide = galley.size().x;
                     p.galley(pos2(rect.min.x + 44.0, rect.center().y - galley.size().y / 2.0), galley, theme::fg());
-                    text_cut(p, pos2(rect.min.x + 52.0 + wide, rect.center().y - 9.0), rect.max.x - 16.0 - (rect.min.x + 52.0 + wide), orbit_look::txt(new_kind_says(kind), 15.0).color(fade(theme::fg_3(), alpha)));
+                    let pill = new_invite_rect(rect);
+                    // Who can join it, where it fits whole beside Invite me (cut, it said nothing).
+                    let room = pill.min.x - 10.0 - (rect.min.x + 52.0 + wide);
+                    let says = orbit_look::txt(new_kind_says(kind), 15.0).color(fade(theme::fg_3(), alpha));
+                    if p.layout_job(says.clone().job(f32::INFINITY)).size().x <= room {
+                        text_cut(p, pos2(rect.min.x + 52.0 + wide, rect.center().y - 9.0), room, says);
+                    }
+                    // Invite me on it (batch 1201 B): made for the press, then the invite.
+                    let (ih, ipr) = state(Target::NewInviteMe(k));
+                    pill_button(p, pill, Some(icons::ENVELOPE_SIMPLE), tr("Invite me"), if ih && !busy { orbit_look::accent() } else { RAISED2 }, if ih && !busy { orbit_look::on_accent() } else { theme::fg() }, ih && !busy, ipr, alpha);
                 }
                 Target::Previous => round_button(p, rect.center(), icons::CARET_LEFT, h, pr, shown),
                 Target::Next => round_button(p, rect.center(), icons::CARET_RIGHT, h, pr, shown),
@@ -362,13 +397,21 @@ impl Panel {
             (Some(GoBusy::Creating), _) => (tr("Making the instance, then taking you there…").to_string(), theme::fg_2()),
             (Some(GoBusy::Going), _) => (tr("Taking you there…").to_string(), theme::fg_2()),
             (Some(GoBusy::Inviting), _) => (tr("Sending you an invite…").to_string(), theme::fg_2()),
+            (Some(GoBusy::CreatingInvite), _) => (tr("Making the instance, then sending you an invite…").to_string(), theme::fg_2()),
             (None, Some(error)) if go.list.is_some() || go.went.is_some() => (error.clone(), theme::WARN),
             (None, _) if go.loading && go.list.is_some() => (tr("Reading the instances again…").to_string(), theme::fg_3()),
             _ => (String::new(), theme::fg_3()),
         };
         if !line.is_empty() {
             let room = if go_pages(go) > 1 { 380.0 } else { 760.0 };
-            text_cut(p, pos2(32.0, 520.0), room, orbit_look::txt(line, 16.0).color(fade(tint, shown)));
+            // Busy: a turning spinner before what it does, until VRChat answers (batch 1201 A).
+            let left = if go.busy.is_some() {
+                orbiters_ui::feedback::spinner(p, pos2(40.0, 529.0), 8.0, 2.2, fade(orbit_look::accent(), shown));
+                58.0
+            } else {
+                32.0
+            };
+            text_cut(p, pos2(left, 520.0), room - (left - 32.0), orbit_look::txt(line, 16.0).color(fade(tint, shown)));
         }
     }
 }

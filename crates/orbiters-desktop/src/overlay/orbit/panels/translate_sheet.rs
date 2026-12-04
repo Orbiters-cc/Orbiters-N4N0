@@ -425,7 +425,8 @@ pub(super) fn draw_translate(p: &Painter, facts: &Facts) {
     if let Some(advice) = small_model_advice(f) {
         // Under the status, whole, above the memory row (batch 1130 M: at the status's +66 its two lines ran into the memory
         // line): the largest size from 16 down to 13 at which it fits there.
-        let room = row(ROW_MEMORY) + 2.0 - under_status;
+        // The row under the status is the memory's, or in VR the notice's while Orbiters asks.
+        let room = row(row_status(facts.desktop) + 1) + 2.0 - under_status;
         let galley = [16.0, 15.0, 14.0, 13.0]
             .into_iter()
             .map(|size| p.layout_job(egui::text::LayoutJob::simple(advice.clone(), look::font(size, weight::MEDIUM), look::muted(), 1000.0 - X)))

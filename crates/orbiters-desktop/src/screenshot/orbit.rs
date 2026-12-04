@@ -1807,6 +1807,24 @@ fn translate_scenes(out: &std::path::Path, size: egui::Vec2, idle: &Facts) -> an
         f.translate.usage = usage(2190.0, 96.0);
         f.translate.status.world = crate::state::WorldFollow::NoAnchor;
     })?;
+    // Rounds 10 and 11 merged: in a headset, with the Where row, Orbiters asking puts its notice in the memory's row; and the
+    // small model's advice above it on the VR rows.
+    stage("orbit-translate-vr-orbiters", TranslateState::NeedsAgreement, &|f| {
+        f.desktop = false;
+        f.vr_close = true;
+        f.translate.provider = TranslateProvider::Orbiters;
+        f.translate.status.world = crate::state::WorldFollow::Eyes;
+    })?;
+    stage("orbit-translate-vr-small", TranslateState::Translating(3), &|f| {
+        f.desktop = false;
+        f.vr_close = true;
+        f.translate.status.lines = 3;
+        f.translate.status.small_model = Some("qwen3.5-2b".into());
+        f.translate.status.waited_s = Some(4);
+        f.translate.status.model = model(crate::state::ModelHeld::InMemory);
+        f.translate.usage = usage(2190.0, 96.0);
+        f.translate.status.world = crate::state::WorldFollow::NoAnchor;
+    })?;
     Ok(())
 }
 

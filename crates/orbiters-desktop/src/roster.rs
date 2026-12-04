@@ -476,7 +476,7 @@ mod tests {
     }
 
     fn run(pid: u32, started: u64, driver: Driver) -> VrchatRun {
-        VrchatRun { pid, started_ns: BornNs::of_ns(started * 1_000_000_000), profile: 0, profile_known: true, log: None, osc_in: VRCHAT_OSC_IN, query: None, account_sure: true, log_sure: true, account: None, signed_out: false, one_profile: true, world: None, desktop: None, camera: None, driver }
+        VrchatRun { pid, started_ns: BornNs::of_ns(started * 1_000_000_000), profile: 0, profile_known: true, log: None, osc_in: VRCHAT_OSC_IN, query: None, account_sure: true, log_sure: true, account: None, signed_out: false, one_profile: true, world: None, travels: Default::default(), desktop: None, camera: None, driver }
     }
 
     /// A person's two VRChats, nobody else on the computer: the one on VRChat's own ports, else the last started, until they

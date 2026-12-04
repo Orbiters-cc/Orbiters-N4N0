@@ -18,6 +18,9 @@
 // No console window in release builds on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[macro_use(log_error, log_info, log_warn)]
+extern crate orbiters_core;
+
 pub mod capture;
 pub mod caps;
 use orbiters_addon::shown::{ClientSeen, LogLine, Said};

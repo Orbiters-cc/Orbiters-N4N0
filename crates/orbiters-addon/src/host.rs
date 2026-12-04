@@ -110,6 +110,8 @@ pub enum Refusal {
     Full(u8),
     /// A start ended early a moment ago: none for this long.
     StartWait(Duration),
+    /// A game was closed a moment ago (quit, not crashed): none for this long either.
+    StartSettling(Duration),
     /// A record of an earlier start cannot be read: for how long that holds it, when known.
     StartRecords(Option<Duration>),
     /// What runs VRChat here is missing.

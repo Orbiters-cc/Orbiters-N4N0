@@ -7,7 +7,6 @@
 //! (`GetNamedPipeServerProcessId`) and the link is written only when it is the person's own VRChat: never one an agent
 //! drives (`crate::roster`), or any VRChat whose `--osc` names other ports than VRChat's own 9000).
 
-use orbiters_core::app_log::OrLog as _;
 use serde::{Deserialize, Serialize};
 
 /// The launch link of `world`'s instance `instance`, as VRChat's website and `launch.exe` write it.

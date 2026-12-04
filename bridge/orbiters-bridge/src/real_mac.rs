@@ -741,7 +741,8 @@ fn start_failure(refusal: Refusal) -> Failure {
         return failure;
     }
     match refusal {
-        Refusal::StartWait(wait) => start_wait_failure(wait),
+        Refusal::StartWait(wait) => start_wait_failure(wait, false),
+        Refusal::StartSettling(wait) => start_wait_failure(wait, true),
         Refusal::StartRecords(wait) => records_failure(wait),
         Refusal::ProgramTooOld => Failure::new(
             "start_failed",

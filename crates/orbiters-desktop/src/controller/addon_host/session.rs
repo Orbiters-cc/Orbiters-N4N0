@@ -83,6 +83,7 @@ pub(super) fn refused(why: super::super::obelisk_cli::Refused) -> Refusal {
     match why {
         Refused::Busy => Refusal::StartUnderWay,
         Refused::Wait(wait) => Refusal::StartWait(wait),
+        Refused::Settling(wait) => Refusal::StartSettling(wait),
         Refused::Records(trouble) => Refusal::StartRecords(trouble.wait()),
         Refused::Failed(why) => Refusal::StartFailed(plain(why)),
     }

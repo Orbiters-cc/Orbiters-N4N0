@@ -345,7 +345,7 @@ pub(super) fn sends(published: &Arc<Mutex<Vec<PathBuf>>>, outside: &Arc<Watched>
 }
 
 pub(super) fn run(pid: u32, profile: u32, osc_in: u16, driver: Driver) -> VrchatRun {
-    VrchatRun { pid, started_ns: orbiters_booster::vrchat::BornNs::of_ns(now() * 1_000_000_000), profile, profile_known: true, log: None, osc_in, query: None, account: None, account_sure: true, log_sure: true, signed_out: false, one_profile: true, world: None, desktop: Some(true), camera: None, driver }
+    VrchatRun { pid, started_ns: orbiters_booster::vrchat::BornNs::of_ns(now() * 1_000_000_000), profile, profile_known: true, log: None, osc_in, query: None, account: None, account_sure: true, log_sure: true, signed_out: false, one_profile: true, world: None, travels: Default::default(), desktop: Some(true), camera: None, driver }
 }
 
 pub(super) fn beside(profile: u32) -> Start {

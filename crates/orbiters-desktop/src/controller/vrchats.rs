@@ -932,7 +932,7 @@ mod tests {
             }
             log
         };
-        let run = |pid: u32, log: &str, text: &str| VrchatRun { log_sure: true, ..run_of(pid, 1_794_749_922, Some(Path::new(log)), Some(&facts(text))) };
+        let run = |pid: u32, log: &str, text: &str| VrchatRun { log_sure: true, ..run_of(pid, BornNs::of_ns(1_794_749_922), Some(Path::new(log)), Some(&facts(text))) };
         let own = run(37076, "logs/own.txt", OWN_LOG);
         let proven = |runs: &[VrchatRun]| shown_all(runs, None, None).into_iter().map(|r| r.account_id).collect::<Vec<_>>();
 

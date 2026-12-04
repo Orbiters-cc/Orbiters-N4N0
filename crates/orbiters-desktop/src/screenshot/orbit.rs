@@ -1738,6 +1738,8 @@ fn translate_scenes(out: &std::path::Path, size: egui::Vec2, idle: &Facts) -> an
     // In a headset: the row is not offered on the desktop, which has no hand to hold a frame.
     hand.desktop = false;
     hand.vr_close = true;
+    // With round 11's line under the status: how the world is followed (here by the eyes anchor).
+    hand.translate.status.world = crate::state::WorldFollow::Eyes;
     qm_scene("orbit-translate-hand", out, size, &hand, None, Some(Sheet::Translate))?;
     // A batch waited for, with a model too small to translate well.
     let mut small = at(TranslateProvider::ThisComputer, false, TranslateState::Translating(3), 2);

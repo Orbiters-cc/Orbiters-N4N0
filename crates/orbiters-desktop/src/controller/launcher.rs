@@ -1873,6 +1873,7 @@ impl Controller {
         if woke {
             log_info!("friends list: a look after a sleep: the pipeline opened again and the list read in full"); // i18n: not shown (a log line)
         }
+        self.service_accounts_tick();
         self.launcher_look(woke);
         self.launcher_follow();
         self.launcher.locked().following.looked = Some((Instant::now(), now()));

@@ -609,6 +609,10 @@ fn header(ui: &mut Ui, state: &mut State, rect: Rect, group: &str, section: Sect
         Section::Offline => {
             p.circle_filled(mark, 4.0, theme::fg_4());
         }
+        // Accounts of organisations and bots: no presence mark, they are never "online" here.
+        Section::Service => {
+            p.circle_stroke(mark, 3.3, egui::Stroke::new(1.4, theme::fg_4()));
+        }
     }
     let x = x + 16.0;
     let title = match section {
@@ -618,6 +622,7 @@ fn header(ui: &mut Ui, state: &mut State, rect: Rect, group: &str, section: Sect
         Section::InGame => Txt::caps(tr_ctx("friends section", "In game")).color(theme::fg_2()),
         Section::Website => Txt::caps(tr_ctx("friends section", "On the website")).color(theme::fg_2()),
         Section::Offline => Txt::caps(tr_ctx("friends section", "Offline")).color(theme::fg_2()),
+        Section::Service => Txt::caps(tr_ctx("friends section", "Service accounts")).color(theme::fg_2()),
     };
     let t = widgets::text_truncated(p, pos2(x, y), Align2::LEFT_CENTER, &title, rect.width() - 90.0);
     widgets::text(p, pos2(t.right() + 7.0, y), Align2::LEFT_CENTER, &Txt::new(count.to_string(), 11.5).weight(weight::MEDIUM).color(theme::fg_4()));
@@ -813,8 +818,10 @@ pub(super) fn rail(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect) {
     }
     p.hline(rect.shrink(14.0).x_range(), top.bottom() + 12.0, egui::Stroke::new(1.0, theme::white(0.06)));
     // Online first: in the game, then on the website.
-    let mut order: Vec<usize> = (0..state.data.friends.len()).filter(|&i| state.data.friends[i].presence == Presence::InGame).collect();
-    order.extend((0..state.data.friends.len()).filter(|&i| state.data.friends[i].presence == Presence::Website));
+    // Service accounts (batch 1205) are never "online".
+    let person = |i: usize| !orbiters_core::service_accounts::is_service(&state.data.friends[i].id);
+    let mut order: Vec<usize> = (0..state.data.friends.len()).filter(|&i| state.data.friends[i].presence == Presence::InGame && person(i)).collect();
+    order.extend((0..state.data.friends.len()).filter(|&i| state.data.friends[i].presence == Presence::Website && person(i)));
     let step = 50.0;
     let first = top.bottom() + 24.0 + 20.0;
     let fits = (((rect.bottom() - 16.0 - first) / step).floor().max(0.0) as usize + 1).min(order.len());

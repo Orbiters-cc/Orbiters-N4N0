@@ -51,6 +51,24 @@ pub struct Toasts {
 const WIDTH: f32 = 380.0;
 const LEAVE: f64 = 0.18;
 
+/// Where [`post`] leaves its toasts for the window's [`Toasts`].
+fn posted_id() -> Id {
+    Id::unique("orbiters-toast-posted")
+}
+
+/// A toast asked for from wherever a context is (a page's menu that copied something): the window's [`Toasts`] shows it at
+/// its next [`Toasts::show`].
+pub fn post(ctx: &Context, kind: Kind, message: impl Into<String>) {
+    let message = message.into();
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<(Kind, String)>>(posted_id()).push((kind, message)));
+    ctx.request_repaint();
+}
+
+/// What [`post`] left and nobody showed yet (tests).
+pub fn posted(ctx: &Context) -> Vec<(Kind, String)> {
+    ctx.data(|d| d.get_temp::<Vec<(Kind, String)>>(posted_id())).unwrap_or_default()
+}
+
 impl Toasts {
     pub fn push(&mut self, ctx: &Context, kind: Kind, message: impl Into<String>) {
         self.next += 1;
@@ -76,6 +94,11 @@ impl Toasts {
     }
 
     pub fn show(&mut self, ctx: &Context) {
+        if let Some(posted) = ctx.data_mut(|d| d.remove_temp::<Vec<(Kind, String)>>(posted_id())) {
+            for (kind, message) in posted {
+                self.push(ctx, kind, message);
+            }
+        }
         let now = anim::time(ctx);
         for t in &mut self.items {
             if t.leaving.is_none() && now - t.born >= t.kind.lifetime() {

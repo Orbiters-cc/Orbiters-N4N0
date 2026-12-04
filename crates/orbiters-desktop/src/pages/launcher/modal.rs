@@ -159,6 +159,9 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
     });
     let x_rect = Rect::from_center_size(pos2(f.right() - 28.0, f.top() + 28.0), vec2(34.0, 34.0));
     let closed = widgets::activated(&widgets::IconButton::new(icons::X, orbiters_i18n::mark("Close")).size(34.0, 16.0).backdrop(theme::black(0.45)).id_salt("launcher-profile-close").show_at(ui, x_rect));
+    // Their link, name and ID (batch 1205), beside ×.
+    let copy_rect = Rect::from_center_size(pos2(x_rect.center().x - 42.0, x_rect.center().y), vec2(34.0, 34.0));
+    crate::pages::copy_menu::button(ui, "launcher-profile-copy", copy_rect, &crate::pages::copy_menu::Target::user(&friend.id, &friend.name));
 
     let rise = 14.0 * (1.0 - settle);
     let pic = Rect::from_min_size(pos2(f.left() + 28.0, band.bottom() - PICTURE * 0.62 + rise), vec2(PICTURE, PICTURE));

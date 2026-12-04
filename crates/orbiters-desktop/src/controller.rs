@@ -282,6 +282,8 @@ pub struct Controller {
     pub(crate) avatar_cache: Mutex<avatar_cache::AvatarCache>,
     /// Friend alerts (controller/friend_watch.rs): read once, the alerts' numbers, the one held back.
     friend_watch: Mutex<friend_watch::Runtime>,
+    /// VRChat service accounts (controller/service_accounts.rs): the environment of the list in force, its next read.
+    service_accounts: Mutex<service_accounts::Runtime>,
     /// Social (controller/social.rs): the account's conversations and places, the friend alert written last.
     social: Mutex<social::Runtime>,
     /// Orbiters messages (controller/social_messages.rs): the member, the gate, this app's key, the contacts, what waits.
@@ -701,6 +703,7 @@ pub mod publish_cost;
 pub mod picture_repair;
 mod rig;
 mod scan;
+mod service_accounts;
 pub mod shares;
 pub mod update;
 mod videos;
@@ -844,6 +847,7 @@ impl Controller {
             avatar_gun: Mutex::new(avatar_gun::Runtime::default()),
             avatar_cache: Mutex::new(avatar_cache::AvatarCache::here()),
             friend_watch: Mutex::new(friend_watch::Runtime::default()),
+            service_accounts: Mutex::new(service_accounts::Runtime::default()),
             social: Mutex::new(social::Runtime::default()),
             social_messages: Mutex::new(social_messages::Runtime::default()),
             devices: Mutex::new(devices::Runtime::default()),

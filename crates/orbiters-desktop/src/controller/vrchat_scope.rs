@@ -464,6 +464,25 @@ impl Controller {
         })
     }
 
+    /// Home's list sorted into its sections again, the same friends (the service accounts changed: batch 1205).
+    pub(super) fn regroup_launcher(&self) {
+        self.update_if(|s| {
+            // A list never sorted into sections (none read yet) stays as it is.
+            if s.launcher.groups.is_empty() {
+                return false;
+            }
+            let favourites: Vec<(String, String)> =
+                s.launcher.groups.iter().filter(|g| g.kind == orbiters_core::launcher::GroupKind::Favourite).map(|g| (g.id.clone(), g.name.clone())).collect();
+            let mut state = (*s.launcher).clone();
+            orbiters_core::launcher_feed::regroup(&mut state, &favourites);
+            let changed = state != *s.launcher;
+            if changed {
+                *s.launcher = state;
+            }
+            changed
+        });
+    }
+
     /// Home's list with something taken away (a profile closed, an invite put away), or whether it is being read.
     pub(super) fn forget_launcher(&self, f: impl FnOnce(&mut LauncherState)) {
         self.update_if(|s| {

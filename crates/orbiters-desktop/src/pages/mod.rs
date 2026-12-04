@@ -15,6 +15,7 @@ pub mod events;
 pub mod experimental;
 pub mod form;
 pub mod friend_alerts;
+pub mod copy_menu;
 pub mod friend_menu;
 pub mod groups;
 pub mod header;

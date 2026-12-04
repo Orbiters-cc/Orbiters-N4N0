@@ -236,6 +236,7 @@ fn section_words(section: column::Section, name: &str) -> String {
         Section::InGame => tr_ctx("friends section", "In game").to_string(),
         Section::Website => tr_ctx("friends section", "On the website").to_string(),
         Section::Offline => tr_ctx("friends section", "Offline").to_string(),
+        Section::Service => tr_ctx("friends section", "Service accounts").to_string(),
     }
 }
 
@@ -516,7 +517,7 @@ pub fn people(snap: &Snapshot) -> Vec<String> {
             push(id, &mut out);
         }
     }
-    let mut online: Vec<&Friend> = friends.iter().filter(|f| f.presence == Presence::InGame).collect();
+    let mut online: Vec<&Friend> = friends.iter().filter(|f| f.presence == Presence::InGame && !orbiters_core::service_accounts::is_service(&f.id)).collect();
     online.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     for f in online {
         push(&f.id, &mut out);
@@ -566,7 +567,8 @@ fn ago(at: i64, now: i64) -> String {
 /// All tools' tile: friends online and in joinable instances, the newest waiting boop or invite, faces of the ones online.
 fn tile(snap: &Snapshot, people: &[String], now: i64) -> SocialTile {
     let friends = &snap.launcher.friends;
-    let online: Vec<&Friend> = friends.iter().filter(|f| f.presence == Presence::InGame).collect();
+    // Service accounts (batch 1205) never count as online.
+    let online: Vec<&Friend> = friends.iter().filter(|f| f.presence == Presence::InGame && !orbiters_core::service_accounts::is_service(&f.id)).collect();
     let joinable = online.iter().filter(|f| matches!(&f.whereabouts, Whereabouts::World(p) if !p.world_id.is_empty())).count();
     let mut unread: Vec<(i64, String, String)> = snap.launcher.boops.iter().map(|b| (b.received_at, b.from_id.clone(), tr!("{name} booped you", name = b.from_name))).collect();
     unread.extend(snap.launcher.invites.iter().map(|i| {
@@ -580,7 +582,7 @@ fn tile(snap: &Snapshot, people: &[String], now: i64) -> SocialTile {
     let faces = people
         .iter()
         .filter_map(|id| friend(snap, id))
-        .filter(|f| f.presence == Presence::InGame)
+        .filter(|f| f.presence == Presence::InGame && !orbiters_core::service_accounts::is_service(&f.id))
         .take(8)
         .map(|f| (SocialKey::Person(share_sheet::person_key(&f.id)), f.name.clone(), (f.look.icon.clone(), f.id.clone())))
         .collect();
@@ -699,7 +701,12 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
             f.can_request = f.friend && signed;
             f.can_invite = f.friend && signed && inside;
             f.orbiters = f.friend && orbiters_to(snap, &id);
-            f.call_no = (f.friend && call_refused(snap, &id, &name)).then(|| tr!("{name} doesn't use Orbiters - N4N0", name = name));
+            f.call_no = if f.friend && orbiters_core::service_accounts::is_service(&id) {
+                // An organisation's or a bot's VRChat account (batch 1205): never offered a call.
+                Some(tr!("{name} is a service account: it cannot be called", name = name))
+            } else {
+                (f.friend && call_refused(snap, &id, &name)).then(|| tr!("{name} doesn't use Orbiters - N4N0", name = name))
+            };
             f.can_write = f.friend && ((signed && (!state.with_invite || inside)) || (f.orbiters && !state.with_invite));
             f.can_dictate = f.friend && assistant;
             // A picture with an invite or a request (Enzo, 2026-12-02): VRChat carries one for VRChat Plus members; the window's
@@ -2422,6 +2429,24 @@ mod tests {
         social.orbiters.reachable.insert(id.clone());
         s.social.set(social);
         assert_eq!(shown(&s).social.call_no, None);
+    }
+
+    /// Batch 1205: a service account (Orbiters' own, built in) is never offered Call, whatever Orbiters' calls answer, and
+    /// is not among the faces and counts of friends online.
+    #[test]
+    fn a_service_account_is_never_offered_a_call() {
+        orbiters_core::service_accounts::reset();
+        let mut s = snap(3, 3);
+        let bot = orbiters_core::service_accounts::BUILT_IN[0].0.to_string();
+        let mut l = (*s.launcher).clone();
+        l.friends[1].id = bot.clone();
+        orbiters_core::launcher_feed::regroup(&mut l, &[]);
+        s.launcher.set(l);
+        let state = SocialState { open: SocialKey::Person(share_sheet::person_key(&bot)), ..Default::default() };
+        let f = Facts { can_call: true, ..of(&s, &state) };
+        assert_eq!(f.social.call_no.as_deref(), Some("Friend 01 is a service account: it cannot be called"));
+        assert!(!f.social.orbiters, "no Orbiters messages either");
+        assert!(!people(&s).contains(&bot), "not among the friends online");
     }
 
     #[test]

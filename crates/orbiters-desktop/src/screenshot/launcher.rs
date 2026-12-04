@@ -284,6 +284,14 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, splash: false, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
         }
     }
+    // Batch 1205: Orbiters' and Furality's VRChat accounts (the built-in service accounts) among the made-up friends, one of
+    // them in a world ([`data`]): listed last, under Offline, in "Service accounts", not counted online; then a friend row's
+    // menu with Copy link, Copy name and Copy ID (`-right-click`).
+    for (name, pointer, scroll) in [("launcher-b1205-service", Some(pos2(1100.0, 520.0)), 3000.0), ("launcher-b1205-copy-right-click", Some(pos2(1100.0, 436.0)), 0.0)] {
+        let mut snapshot = base.clone();
+        *snapshot.launcher = data(name);
+        scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, splash: false, open_detail: false, toasts: vec![], pointer, scroll, world: None, home: None, library: None });
+    }
     // Batch 1201 C round 3: three friend alerts on made-up friends (one with a state, one on status words, one with both, switched
     // off): their rows' bells and the header's count, the Notifications list, the "Notify when…" editor; on Home and on Social.
     for (name, page) in [
@@ -870,6 +878,19 @@ pub(super) fn data(name: &str) -> LauncherState {
             s.invites.retain(|i| i.kind != InviteKind::Request);
         }
     }
+    // Batch 1205: the two built-in service accounts are friends too, one in a world (made-up looks, no picture).
+    if name.starts_with("launcher-b1205") {
+        for (n, (id, label)) in orbiters_core::service_accounts::BUILT_IN.iter().enumerate() {
+            let mut bot = s.friends[n].clone();
+            bot.id = id.to_string();
+            bot.name = label.to_string();
+            bot.status_text = String::new();
+            bot.favourite_groups.clear();
+            s.friends.push(bot);
+        }
+        let favourites: Vec<(String, String)> = s.groups.iter().filter(|g| g.kind == GroupKind::Favourite).map(|g| (g.id.clone(), g.name.clone())).collect();
+        orbiters_core::launcher_feed::regroup(&mut s, &favourites);
+    }
     // b1203: nobody signed in to VRChat here, Play alone (Home's "Your VRChat profile" card asks for a sign-in).
     if name.starts_with("launcher-vrchat-sign-in") {
         s.source = Source::Nothing;
@@ -1026,7 +1047,7 @@ pub(super) fn data(name: &str) -> LauncherState {
             match g.kind {
                 GroupKind::Offline => g.members = all.clone(),
                 GroupKind::InGame | GroupKind::Website => g.members.clear(),
-                GroupKind::Favourite => {}
+                GroupKind::Favourite | GroupKind::Service => {}
             }
         }
     }

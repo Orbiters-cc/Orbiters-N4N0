@@ -17,7 +17,7 @@ use orbiters_ui::anim::{self, ease, Spring};
 use orbiters_ui::paint::{self, Gradient};
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, IconButton, Size, Variant};
-use orbiters_ui::{format, icons, logo, morph, toast};
+use orbiters_ui::{format, icons, logo, morph};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -559,12 +559,17 @@ enum CardAct {
     OpenVrchat,
     /// VRChat's page that launches the world.
     Launch,
-    CopyId,
-    CopyLink,
+    /// Its link, name or ID (batch 1205, [`super::copy_menu`]).
+    Copy(super::copy_menu::Copy),
     /// Share to … (`false`) or Share publicly, as the card's share pill.
     Share(bool),
     /// The folder of its newest picture.
     Pictures,
+}
+
+/// What a world's link, name and ID are copied from.
+fn copy_target(world: &VisitedWorld) -> super::copy_menu::Target {
+    super::copy_menu::Target::world(&world.id, &world.name)
 }
 
 /// The right-click menu of `world`'s card; `sharable`: it has a 3D capture or pictures and no share is being prepared.
@@ -574,9 +579,8 @@ fn card_acts(world: &VisitedWorld, sharable: bool) -> Vec<(orbiters_ui::popup::I
         (Item::new(tr("Open the world's page")).icon(icons::ARROW_RIGHT), CardAct::Open),
         (Item::new(tr("Open on VRChat")).icon(icons::ARROW_SQUARE_OUT), CardAct::OpenVrchat),
         (Item::new(tr("Launch in VRChat")).icon(icons::PLAY), CardAct::Launch),
-        (Item::new(tr("Copy the world's ID")).icon(icons::COPY), CardAct::CopyId),
-        (Item::new(tr("Copy its VRChat link")).icon(icons::LINK_SIMPLE), CardAct::CopyLink),
     ];
+    acts.extend(super::copy_menu::items(&copy_target(world)).into_iter().map(|(item, what)| (item, CardAct::Copy(what))));
     if sharable {
         acts.push((Item::new(tr("Share to…")).icon(icons::PAPER_PLANE_TILT), CardAct::Share(false)));
         acts.push((Item::new(tr("Share publicly")).icon(icons::GLOBE), CardAct::Share(true)));
@@ -604,14 +608,7 @@ fn card_act(ctx: &egui::Context, cx: &mut Cx, act: CardAct, world: &VisitedWorld
             let r = controller::open_url(&format!("https://vrchat.com/home/launch?worldId={}", world.id));
             cx.run(ctx, r);
         }
-        CardAct::CopyId => {
-            ctx.copy_text(world.id.clone());
-            cx.toasts.push(ctx, toast::Kind::Success, tr("World ID copied"));
-        }
-        CardAct::CopyLink => {
-            ctx.copy_text(vrchat_url(&world.id));
-            cx.toasts.push(ctx, toast::Kind::Success, tr("Link copied"));
-        }
+        CardAct::Copy(what) => super::copy_menu::copy(ctx, &copy_target(world), what),
         CardAct::Pictures => {
             if let Some(dir) = world.shots.first().and_then(|s| s.path.parent()) {
                 let r = controller::open_path(dir);
@@ -1213,7 +1210,8 @@ fn hero(
         Some(Info::Listed(page)) => Some(page),
         _ => None,
     };
-    let buttons_w = 2.0 * 168.0 + 8.0;
+    // View on VRChat, Map explorer, and the round "…" that copies its link, name or ID (batch 1205).
+    let buttons_w = 2.0 * 168.0 + 8.0 + 48.0;
     // Copy name right after the name (REQUEST20 1): its room comes off the name's.
     let copy_room = 32.0 + 8.0 + 72.0;
     let name_at = widgets::text_truncated(
@@ -1253,6 +1251,8 @@ fn hero(
     let y = rect.bottom() - 24.0 - 40.0 + dy;
     let map_r = Rect::from_min_size(pos2(rect.right() - 24.0 - 168.0, y), vec2(168.0, 40.0));
     let vrc_r = Rect::from_min_size(pos2(map_r.left() - 8.0 - 168.0, y), vec2(168.0, 40.0));
+    let copy_r = Rect::from_min_size(pos2(vrc_r.left() - 8.0 - 40.0, y), vec2(40.0, 40.0));
+    super::copy_menu::button(&mut hu, ("world-page-copy", &world.id), copy_r, &super::copy_menu::Target::world(&world.id, &world.name));
     if Button::new(tr("View on VRChat")).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Glass).width(168.0).show_at(&mut hu, vrc_r).clicked() {
         let r = controller::open_url(&vrchat_url(&world.id));
         cx.run(&ctx, r);

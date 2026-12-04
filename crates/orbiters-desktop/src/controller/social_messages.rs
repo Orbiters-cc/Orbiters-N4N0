@@ -400,7 +400,9 @@ impl super::Controller {
         let (open, reported, reachable, pending, problem) = {
             let rt = self.social_messages.locked();
             let open = rt.open == Some(true) && rt.identity.is_some();
-            (open, rt.reported.clone(), rt.contacts.keys().cloned().collect::<BTreeSet<_>>(), rt.pending.clone(), rt.problem.clone())
+            // A service account (Orbiters', Furality's: batch 1205) is never offered Orbiters messages.
+            let reachable = rt.contacts.keys().filter(|id| !orbiters_core::service_accounts::is_service(id)).cloned().collect::<BTreeSet<_>>();
+            (open, rt.reported.clone(), reachable, rt.pending.clone(), rt.problem.clone())
         };
         self.update(|s| {
             let shown = s.social.account.clone();

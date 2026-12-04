@@ -8,9 +8,15 @@
 //! and 1 in its values): readings are not used while the anchor follows the head, and nothing is compared across a drop.
 //! Meanwhile only the sticks say how the world moves, so the drop is as short as VRChat allows. An avatar without the anchor
 //! ignores the parameter: nothing else is sent, and nothing to the account.
+//!
+//! **Another avatar** (`/avatar/change`, batch 1205: the owner wore one without N4N0 and came back, and the tracking was "very
+//! bad"): the overlay is told to forget the last avatar's anchor ([`ANCHOR_AVATAR`]: its readings, its scale, the drop) and that it
+//! is not held; the new avatar's anchor follows its head until it is held, which is done on its first reading (its parameters
+//! exist then: a Hold sent with the change itself may reach an avatar not loaded yet), or after [`AVATAR_HOLD_AT_MOST`] if none
+//! comes (an avatar without N4N0 says nothing: holding it is harmless, and the overlay then says there is no anchor).
 
 use orbiters_core::locks::*;
-use orbiters_translate::motion::{anchor_value, ANCHOR_EDGE, ANCHOR_HOLD};
+use orbiters_translate::motion::{anchor_value, ANCHOR_AVATAR, ANCHOR_EDGE, ANCHOR_HOLD};
 use std::time::{Duration, Instant};
 
 /// How long the anchor follows the head at most before it is held again, when VRChat does not say it is back at the head
@@ -19,6 +25,9 @@ const RELEASE_AT_MOST: Duration = Duration::from_millis(150);
 /// Point A's reading at the receivers' middle while the anchor follows the head (1: at the receiver): `N4N0/World/A0`, or
 /// `N4N0/World/Eyes/A0` on the second anchor (`orbiters_translate::motion::AnchorFrame`).
 const A_AT_HEAD: f32 = 0.9999;
+/// After another avatar, held this long at the latest when its anchor says nothing (an avatar without N4N0, or one whose readings
+/// do not change until it is held): the time VRChat takes to make a new avatar's parameters (`super::KIT_SETTLE`).
+const AVATAR_HOLD_AT_MOST: Duration = Duration::from_millis(1500);
 
 #[derive(Default)]
 pub struct AnchorRuntime {
@@ -27,6 +36,82 @@ pub struct AnchorRuntime {
     dropping_since: Option<Instant>,
     /// Drops so far, told to the overlay.
     drops: u32,
+    /// Another avatar since then, and no reading of its anchor yet: it is held at its first.
+    awaiting: Option<Instant>,
+}
+
+/// What a reading asks of the service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reading {
+    Nothing,
+    /// Hold the anchor again (told to VRChat and the overlay): back at the head after a drop, or the new avatar's first reading.
+    HoldAgain,
+    /// Let it follow the head to drop it anew where the head is now (near a receiver's edge).
+    LetGo,
+}
+
+impl AnchorRuntime {
+    /// The overlay wants the anchor held or not: whether that changes anything (then VRChat and the overlay are told).
+    pub fn want(&mut self, on: bool) -> bool {
+        if self.held == on {
+            return false;
+        }
+        self.held = on;
+        self.dropping_since = None;
+        self.awaiting = None;
+        self.drops += on as u32;
+        true
+    }
+
+    /// VRChat changed avatars: whether the overlay is to be told (only while the anchor is wanted).
+    pub fn avatar_changed(&mut self, now: Instant) -> bool {
+        self.dropping_since = None;
+        if !self.held {
+            self.awaiting = None;
+            return false;
+        }
+        self.awaiting = Some(now);
+        true
+    }
+
+    /// A reading of the anchor came.
+    pub fn reading(&mut self, name: &str, value: f32, now: Instant) -> Reading {
+        if anchor_value(name).is_none() {
+            return Reading::Nothing;
+        }
+        // The new avatar's first reading: it has N4N0's anchor and its parameters exist.
+        if self.awaiting.take().is_some() && self.held {
+            self.drops += 1;
+            return Reading::HoldAgain;
+        }
+        if back_at_head(self.dropping_since.is_some(), name, value) {
+            self.dropping_since = None;
+            if self.held {
+                self.drops += 1;
+                return Reading::HoldAgain;
+            }
+            return Reading::Nothing;
+        }
+        if !redrop_due(self.held, self.dropping_since.is_some(), value) {
+            return Reading::Nothing;
+        }
+        self.dropping_since = Some(now);
+        Reading::LetGo
+    }
+
+    /// A while after a drop or an avatar change with nothing said: whether to hold it now (`since`: the moment that started it).
+    pub fn timed_out(&mut self, since: Instant, avatar: bool) -> bool {
+        let slot = if avatar { &mut self.awaiting } else { &mut self.dropping_since };
+        if *slot != Some(since) {
+            return false;
+        }
+        *slot = None;
+        if !self.held {
+            return false;
+        }
+        self.drops += 1;
+        true
+    }
 }
 
 /// What a reading asks of the anchor: nothing, or to drop it anew.
@@ -46,14 +131,8 @@ fn hold_message(on: bool) -> (String, Vec<rosc::OscType>) {
 impl super::Controller {
     /// The overlay wants the anchor held (a capture follows the world) or not.
     pub(super) fn world_anchor_wanted(self: &super::Shared, on: bool) {
-        {
-            let mut a = self.world_anchor.locked();
-            if a.held == on {
-                return;
-            }
-            a.held = on;
-            a.dropping_since = None;
-            a.drops += on as u32;
+        if !self.world_anchor.locked().want(on) {
+            return;
         }
         let _ = self.with_osc(|o| o.send_bundle(vec![hold_message(on)]));
         self.post_locomotion(vec![(ANCHOR_HOLD.to_string(), on as u8 as f32)]);
@@ -62,44 +141,32 @@ impl super::Controller {
     /// A reading of the anchor came (on the OSC receiving thread, which sends nothing itself): near the edge, the anchor is
     /// let go to follow the head, and held again as soon as it is back there.
     pub(super) fn world_anchor_reading(self: &super::Shared, name: &str, value: f32) {
-        let since = {
-            let mut a = self.world_anchor.locked();
-            if back_at_head(a.dropping_since.is_some(), name, value) {
-                a.dropping_since = None;
-                if a.held {
-                    a.drops += 1;
-                    self.osc_action(|ctl| ctl.world_anchor_hold_again());
-                }
+        let now = Instant::now();
+        match self.world_anchor.locked().reading(name, value, now) {
+            Reading::Nothing => return,
+            Reading::HoldAgain => {
+                self.osc_action(|ctl| ctl.world_anchor_hold_again());
                 return;
             }
-            if !redrop_due(a.held, a.dropping_since.is_some(), value) {
-                return;
-            }
-            let now = Instant::now();
-            a.dropping_since = Some(now);
-            now
-        };
+            Reading::LetGo => {}
+        }
         self.osc_action(|ctl| {
             let _ = ctl.with_osc(|o| o.send_bundle(vec![hold_message(false)]));
             ctl.post_locomotion(vec![(ANCHOR_HOLD.to_string(), 0.0)]);
         });
         // VRChat may say nothing (a reading lost, an avatar that changed meanwhile): held anyway after a while.
+        self.world_anchor_hold_later(now, RELEASE_AT_MOST, false);
+    }
+
+    /// Holds the anchor again after `wait` unless something else did meanwhile (`since`: the drop or the avatar change).
+    fn world_anchor_hold_later(self: &super::Shared, since: Instant, wait: Duration, avatar: bool) {
         let ctl = std::sync::Arc::downgrade(self);
         let _ = std::thread::Builder::new().name("n4n0-anchor-release".into()).spawn(move || {
-            std::thread::sleep(RELEASE_AT_MOST);
+            std::thread::sleep(wait);
             let Some(ctl) = ctl.upgrade() else { return };
-            {
-                let mut a = ctl.world_anchor.locked();
-                if a.dropping_since != Some(since) {
-                    return;
-                }
-                a.dropping_since = None;
-                if !a.held {
-                    return;
-                }
-                a.drops += 1;
+            if ctl.world_anchor.locked().timed_out(since, avatar) {
+                ctl.osc_action(|ctl| ctl.world_anchor_hold_again());
             }
-            ctl.osc_action(|ctl| ctl.world_anchor_hold_again());
         });
     }
 
@@ -108,18 +175,15 @@ impl super::Controller {
         self.post_locomotion(vec![(ANCHOR_HOLD.to_string(), 1.0)]);
     }
 
-    /// Another avatar: it starts with its anchor following the head; dropped again if one is wanted.
+    /// Another avatar: it starts with its anchor following the head. The overlay forgets the last one's and waits; the new one is
+    /// held at its first reading, or after a while if it says nothing (see the module's doc).
     pub(super) fn world_anchor_avatar_changed(self: &super::Shared) {
-        {
-            let mut a = self.world_anchor.locked();
-            if !a.held {
-                return;
-            }
-            a.dropping_since = None;
-            a.drops += 1;
+        let now = Instant::now();
+        if !self.world_anchor.locked().avatar_changed(now) {
+            return;
         }
-        let _ = self.with_osc(|o| o.send_bundle(vec![hold_message(true)]));
-        self.post_locomotion(vec![(ANCHOR_HOLD.to_string(), 1.0)]);
+        self.post_locomotion(vec![(ANCHOR_AVATAR.to_string(), 1.0), (ANCHOR_HOLD.to_string(), 0.0)]);
+        self.world_anchor_hold_later(now, AVATAR_HOLD_AT_MOST, true);
     }
 
     /// Values for the overlay's estimate of how VRChat's world moves ([`crate::ipc::ToClient::Locomotion`]).
@@ -150,5 +214,43 @@ mod tests {
         assert!(!back_at_head(true, "N4N0/World/Eyes/A1", 1.0), "only point A at the eyes says it");
         assert!(!back_at_head(false, A0, 1.0), "not being dropped: nothing to do");
         assert_eq!(hold_message(true).0, "/avatar/parameters/N4N0/World/Hold");
+    }
+
+    /// Batch 1205, the owner's "switching to an avatar not equipped by N4N0 and then switching back seem to have thrown the use of
+    /// the 3D space help away": on `/avatar/change` the Hold was sent again at once (to an avatar whose parameters may not exist
+    /// yet) and the overlay kept the last avatar's anchor. Now, on faked OSC: the overlay is told, the avatar without N4N0 says
+    /// nothing and is held after a while (harmless), and the avatar with it is held at its first reading.
+    #[test]
+    fn another_avatar_is_held_at_its_first_reading_and_the_overlay_forgets_the_last() {
+        const A0: &str = "N4N0/World/Eyes/A0";
+        const B1: &str = "N4N0/World/Eyes/B1";
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut a = AnchorRuntime::default();
+        assert!(!a.avatar_changed(at(0)), "not wanted: nothing to tell");
+        assert!(a.want(true) && !a.want(true), "translation on: held once");
+        // The avatar with N4N0 reads and walks away from its anchor: dropped anew, held back at the head.
+        assert_eq!(a.reading(A0, 0.8, at(10)), Reading::Nothing);
+        assert_eq!(a.reading(B1, 0.2, at(20)), Reading::LetGo);
+        assert_eq!(a.reading(A0, 1.0, at(40)), Reading::HoldAgain);
+        // Another avatar (no N4N0): told, then nothing comes; held after the wait (to nothing).
+        assert!(a.avatar_changed(at(1000)));
+        assert!(!a.timed_out(at(999), true), "an older wait does nothing");
+        assert!(a.timed_out(at(1000), true), "nothing read: held anyway");
+        // Back to the avatar with N4N0: told again; its very first reading holds it, whatever its value.
+        assert!(a.avatar_changed(at(5000)));
+        assert_eq!(a.reading("VelocityX", 1.0, at(5100)), Reading::Nothing, "not the anchor's");
+        assert_eq!(a.reading(B1, 0.8, at(5200)), Reading::HoldAgain, "the new avatar's first reading");
+        assert!(!a.timed_out(at(5000), true), "already held: the wait does nothing");
+        assert_eq!(a.reading(A0, 0.9, at(5210)), Reading::Nothing);
+        // A change while a drop waits for the head: the drop's wait is over, the new avatar's starts.
+        assert_eq!(a.reading(B1, 0.1, at(6000)), Reading::LetGo);
+        assert!(a.avatar_changed(at(6010)));
+        assert!(!a.timed_out(at(6000), false), "the drop's wait is gone with the old avatar");
+        assert_eq!(a.reading(A0, 1.0, at(6050)), Reading::HoldAgain);
+        // Translation off: an avatar change tells nothing.
+        assert!(a.want(false));
+        assert!(!a.avatar_changed(at(7000)));
+        assert_eq!(a.reading(A0, 1.0, at(7010)), Reading::Nothing);
     }
 }

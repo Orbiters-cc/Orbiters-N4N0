@@ -2494,7 +2494,7 @@ impl Controller {
         match went {
             super::travel::Went::Direct => self.launcher_follow_arrival(&errand, super::travel::the_persons(processes, agents, travel), Vec::new(), roster, true),
             super::travel::Went::Started => self.launcher_follow_arrival(&errand, None, processes.to_vec(), &[], true),
-            super::travel::Went::Invited(super::travel::Detour::InGame) => self.launcher_follow_invite(&errand, super::travel::the_persons(processes, bridge, travel), roster),
+            super::travel::Went::Invited(super::travel::Detour::InGame) => self.launcher_follow_invite(&errand, super::travel::the_persons(processes, agents, travel), roster),
             super::travel::Went::Invited(_) => {}
         }
     }

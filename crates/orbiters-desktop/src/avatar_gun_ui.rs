@@ -86,6 +86,20 @@ fn hint_pills(card: &Card) -> Option<(Rect, Rect)> {
     })
 }
 
+/// Its parts that take a press, in reading order, the cross last, each with its place (desktop keys, batch 1203): its two pills
+/// (Allow, Not now) or its main one, the hint's two, then the cross.
+pub fn keyed(card: &Card) -> Vec<(Part, Rect)> {
+    let (main, other) = parts(&card.kind);
+    let cross = has_cross(&card.kind);
+    let mut out: Vec<(Part, Rect)> = main.map(|r| (Part::Main, r)).into_iter().collect();
+    out.extend(other.filter(|_| !cross).map(|r| (Part::Other, r)));
+    if let Some((off, keep)) = hint_pills(card) {
+        out.extend([(Part::TurnOff, off), (Part::KeepOn, keep)]);
+    }
+    out.extend(other.filter(|_| cross).map(|r| (Part::Other, r)));
+    out
+}
+
 /// The part at `p`, in the card's units from its top left. A pill takes a little room around it.
 pub fn part_at(card: &Card, p: Pos2) -> Option<Part> {
     if !Rect::from_min_size(Pos2::ZERO, size(card)).contains(p) {

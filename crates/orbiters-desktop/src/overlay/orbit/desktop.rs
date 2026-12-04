@@ -369,27 +369,52 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         panels.serve_assistant(&snap);
         panels.serve_avatar_gun(&snap);
         panels.follow_note(&snap);
-        // "No 3D picture of this world yet" (Request20): in the bottom right corner while nothing is in its way. One of our
-        // pages, VRChat's wheel (it holds the pointer) or its camera panel puts it away; VRChat's Quick Menu or a part of
-        // ours only where they lie on its place.
+        // The corner cards: "No 3D picture of this world yet" (Request20), the avatar gun's, a 3D picture just taken's. They stay
+        // while a menu is open, where nothing of it lies, their time waiting (batch 1203: the Quick Menu is how a pointer is had on
+        // the desktop, and it put the card away); only VRChat's camera panel puts them away. Left Alt and a number presses them.
         {
             let mut parts: Vec<egui::Rect> = panels.all().filter(|p| p.shown).map(|p| p.placed.rect).collect();
-            if seen == Seen::Open(Around::QuickMenu) {
-                parts.push(super::desk_notice::quick_menu_rect(size));
+            match seen {
+                Seen::Open(Around::QuickMenu) => parts.push(super::desk_notice::quick_menu_rect(size)),
+                Seen::Open(Around::Wheel) => parts.push(super::desk_notice::wheel_rect(size)),
+                _ => {}
             }
-            let in_the_way = panels.sheet_open() || matches!(seen, Seen::Open(Around::Wheel | Around::Camera)) || panel.is_some();
+            if mismatch_on {
+                parts.push(Corner::rect(size).0);
+            }
+            let alt = keyboard && alt_held();
+            // The numbers are the wheel's while it is open with no page on it.
+            let wheel_digits = open == Some(Around::Wheel) && !panels.sheet_open();
+            let card_keys = keyboard && !wheel_digits && !panels.typing();
+            let room = super::desk_notice::Room {
+                away: matches!(seen, Seen::Open(Around::Camera)) || panel.is_some(),
+                parts: &parts,
+                origin,
+                client: size,
+                hold: matches!(seen, Seen::Open(_)) || !panels.is_empty() || alt,
+                keys: card_keys,
+                alt,
+            };
+            let key = keys.card_digit(card_keys && alt);
+            // Over VRChat's wheel, the pointer that Left Alt gives presses a card it is on (its buttons are kept from the game).
+            let pointed = pointer.at().filter(|p| gun_card.covers(*p) || capture_card.covers(*p) || notice.covers(*p));
+            let pointer_clicks = if pointed.is_some() { pointer.take_buttons() } else { Vec::new() };
+            let input = |own: Vec<bool>| match pointed {
+                Some(p) => super::desk_notice::Input { clicks: pointer_clicks.clone(), cursor: (p.x.round() as i32, p.y.round() as i32), key },
+                None => super::desk_notice::Input { clicks: own, cursor: cursor_at(), key },
+            };
             let gun = snap.avatar_gun.card.as_ref().filter(|c| c.up(crate::controller::unix_ms()));
-            if gun_card.update(&backend, gun, in_the_way, &parts, origin, size, &gun_clicks, cursor_at(), turn) {
+            if gun_card.update(&backend, gun, &room, &input(gun_clicks), turn) {
                 clicks.play();
             }
             let capture = crate::overlay::offer_card::wanted(&snap, crate::overlay::offer_card::desk_asking()).filter(|_| gun.is_none());
             if capture.is_none() {
                 crate::overlay::offer_card::desk_ask(None);
             }
-            if capture_card.update(&backend, capture.as_ref(), in_the_way, &parts, origin, size, &capture_clicks, cursor_at(), turn) {
+            if capture_card.update(&backend, capture.as_ref(), &room, &input(capture_clicks), turn) {
                 clicks.play();
             }
-            if notice.update(&backend, snap.explorer.notice.as_ref().filter(|_| gun.is_none() && capture.is_none()), in_the_way, &parts, origin, size, &notice_clicks, cursor_at(), turn) {
+            if notice.update(&backend, snap.explorer.notice.as_ref().filter(|_| gun.is_none() && capture.is_none()), &room, &input(notice_clicks), turn) {
                 clicks.play();
             }
         }
@@ -675,6 +700,8 @@ pub(super) fn is_vrchat_window(hwnd: HWND, pid: u32) -> bool {
 struct Keys {
     was: [bool; 2],
     digits: [bool; 9],
+    /// The numbers as a corner card's keys (with Left Alt).
+    card: [bool; 9],
 }
 
 impl Keys {
@@ -701,6 +728,25 @@ impl Keys {
         }
         let mut pressed = None;
         for (i, was) in self.digits.iter_mut().enumerate() {
+            // SAFETY: a plain query.
+            let down = unsafe { GetAsyncKeyState(0x31 + i as i32) } as u16 & 0x8000 != 0;
+            if down && !*was {
+                pressed = pressed.or(Some(i));
+            }
+            *was = down;
+        }
+        pressed
+    }
+
+    /// A number from 1 to 9 just pressed with Left Alt held, as an index, when `live` (Left Alt held, the card's keys live): a corner card's key
+    /// (batch 1203). A key already down when it became live counts for nothing.
+    fn card_digit(&mut self, live: bool) -> Option<usize> {
+        if !live {
+            self.card = [true; 9];
+            return None;
+        }
+        let mut pressed = None;
+        for (i, was) in self.card.iter_mut().enumerate() {
             // SAFETY: a plain query.
             let down = unsafe { GetAsyncKeyState(0x31 + i as i32) } as u16 & 0x8000 != 0;
             if down && !*was {

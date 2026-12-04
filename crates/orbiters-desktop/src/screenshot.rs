@@ -325,6 +325,11 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("quiet-prompt") {
         return quiet_prompt::shots(&out);
     }
+    // Batch 1203: the corner cards over desktop VRChat with a menu open, and their keys' caps.
+    #[cfg(windows)]
+    if only.as_deref() == Some("notice-desk") {
+        return quiet_prompt::notice_desk_shots(&out);
+    }
     if only.as_deref() == Some("explorer") {
         return orbit::explorer_shots(&out);
     }

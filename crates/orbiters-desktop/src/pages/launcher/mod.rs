@@ -937,8 +937,10 @@ pub fn steady_column(ui: &mut Ui, visit: u64, column: Rect) -> (Ui, Rect) {
         rect = rect.translate(-motion.shift);
     }
     let mut child = ui.new_child(UiBuilder::new().id(Id::unique("launcher-steady-column-ui")).max_rect(rect));
-    if steady && motion.opacity > 0.0 && motion.opacity < 1.0 {
-        child.set_opacity((ui.opacity() / motion.opacity).min(1.0));
+    // Drawn at what the page is drawn in, not at the page's fade (which is nothing at a switch's first frame: owner's video,
+    // 2026-12-04, the column gone for a frame).
+    if steady {
+        child.set_opacity(motion.base);
     }
     (child, rect)
 }
@@ -1291,7 +1293,7 @@ mod tests {
             out
         };
         let rest = PageMotion::default();
-        let entering = PageMotion { shift: vec2(24.0, 0.0), opacity: 0.2 };
+        let entering = PageMotion { shift: vec2(24.0, 0.0), opacity: 0.0, base: 1.0 };
         // Home, settled.
         let mut home = None;
         for _ in 0..40 {
@@ -1317,6 +1319,6 @@ mod tests {
         }
         let (r, opacity, _) = run(4, 48.0, entering, true).unwrap();
         assert_eq!((r.top(), r.left()), (48.0, 724.0), "no spring from where it was before; it slides in with its page");
-        assert!(opacity < 0.5, "it fades in with its page");
+        assert!(opacity < 0.1, "it fades in with its page");
     }
 }

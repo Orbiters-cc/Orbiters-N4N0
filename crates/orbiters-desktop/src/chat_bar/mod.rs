@@ -147,11 +147,47 @@ fn draft_taken_id() -> Id {
     Id::unique("orbiters-chat-draft-taken")
 }
 
+fn row_drawn_id() -> Id {
+    Id::unique("orbiters-chat-row-drawn")
+}
+
+/// Social's N4N0 row as it rests: where, its fill, whether it is the conversation shown (its accent mark).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DockRow {
+    pub rect: Rect,
+    pub fill: egui::Color32,
+    pub lit: bool,
+}
+
+fn dock_drawn_id() -> Id {
+    Id::unique("orbiters-chat-dock-drawn")
+}
+
+fn bar_drawn_id() -> Id {
+    Id::unique("orbiters-chat-bar-drawn")
+}
+
+/// How many N4N0s showed this frame: the bar in the top bar, the bar travelling, Social's row (tests: always exactly one).
+#[cfg(test)]
+pub fn n4n0_shown(ctx: &egui::Context) -> u32 {
+    // (Read after the frame: egui has counted its pass by then, so the last pass drawn is the latest mark.)
+    let marks = [row_drawn_id(), dock_drawn_id(), bar_drawn_id()].map(|id| ctx.data(|d| d.get_temp::<u64>(id)));
+    let last = marks.iter().flatten().max().copied();
+    marks.iter().filter(|m| m.is_some() && **m == last).count() as u32
+}
+
+/// Social drew its N4N0 row this frame (the bar is there): the bar's travelling shape is not drawn with it, so there is
+/// never a frame with two N4N0s, nor one with none (Social draws before the bar).
+pub fn row_drawn(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(row_drawn_id(), pass));
+}
+
 /// Social's N4N0 row is at `row` this frame (owner, 2026-12-03: "when switching to it, I would like the N4N0 text field from
 /// the top bar to morph into becoming the N4N0 user selection button here. Then when switching out of the Socials tab, it
 /// morphs back"). The bar travels there and becomes it; while it is on its way, Social leaves the row empty ([`docked`]).
 /// `row` is where the row rests (the page's slide taken back).
-pub fn dock_at(ctx: &egui::Context, row: Rect) {
+pub fn dock_at(ctx: &egui::Context, row: DockRow) {
     ctx.data_mut(|d| d.insert_temp(dock_id(), row));
 }
 
@@ -186,7 +222,9 @@ pub struct ChatBar {
     /// What is being typed (kept across pages, and when the chat shrinks back).
     draft: String,
     /// Where Social's N4N0 row was last (the bar comes back from there), and whether the bar is to be there now.
-    dock_row: Option<Rect>,
+    dock_row: Option<DockRow>,
+    /// The bar's contents are drawn without N4N0's face (the travelling shape draws its own, one face).
+    faceless: bool,
     dock_target: bool,
     /// Whether the field had the keyboard in the last two frames (a press on the sidebar takes it before the switch).
     had_focus: [bool; 2],
@@ -451,8 +489,8 @@ impl ChatBar {
         // Social's N4N0 row: the bar becomes it (and back), unless the chat is up (it grows from the bar) or the strip has
         // only the round button, or motion is reduced (then it is simply there, or not).
         let asked = ctx.data_mut(|d| {
-            let got = d.get_temp::<Rect>(dock_id());
-            d.remove::<Rect>(dock_id());
+            let got = d.get_temp::<DockRow>(dock_id());
+            d.remove::<DockRow>(dock_id());
             got
         });
         if let Some(row) = asked {
@@ -475,11 +513,15 @@ impl ChatBar {
         };
         ctx.data_mut(|d| d.insert_temp(dock_progress_id(), k));
         if !chat_up && k > 0.001 {
-            // On its way (either way), or resting as the row (Social draws it then: one N4N0 at a time).
-            if let (Some(row), true) = (self.dock_row, k < 0.999 || !target) {
-                self.draw_dock(&ctx, snap, strip, row, k);
+            // On its way (either way), or resting as the row: drawn whenever Social did not draw the row this frame, so that
+            // there is always exactly one N4N0 (Social draws the row once the bar has arrived, a frame after).
+            let row_drawn = ctx.data(|d| d.get_temp::<u64>(row_drawn_id())) == Some(ctx.cumulative_pass_nr());
+            if let (Some(row), false) = (self.dock_row, row_drawn) {
+                self.draw_dock(&ctx, ctl, snap, strip, row, k);
             }
         } else if self.morph.reduced() {
+            let pass = ctx.cumulative_pass_nr();
+            ctx.data_mut(|d| d.insert_temp(bar_drawn_id(), pass));
             // No morph: the bar stays, the chat fades in over it.
             self.draw(&ctx, ctl, snap, strip, 0.0, 1.0, !self.morph.is_open(), Id::unique("orbiters-chat-bar"));
             // Over the bar (only the chat is raised: egui raises what asks in no set order).
@@ -487,6 +529,8 @@ impl ChatBar {
                 self.draw(&ctx, ctl, snap, strip, 1.0, self.morph.alpha(), self.morph.is_open(), Id::unique("orbiters-chat"));
             }
         } else {
+            let pass = ctx.cumulative_pass_nr();
+            ctx.data_mut(|d| d.insert_temp(bar_drawn_id(), pass));
             self.draw(&ctx, ctl, snap, strip, self.morph.shape(), 1.0, true, Id::unique("orbiters-chat"));
         }
         self.had_focus = [self.had_focus[1], ctx.memory(|m| m.has_focus(field_id()))];
@@ -507,33 +551,53 @@ impl ChatBar {
     /// The bar on its way to Social's N4N0 row (`k` 1) or back (0): its frame travels and reshapes (place, size, corners,
     /// fill) while what it shows crosses over: the bar's face and words out, the row's face, name and line in. The tab's
     /// spring, so that it lands as the friends column below it settles (`pages::launcher::steady_column`).
-    fn draw_dock(&mut self, ctx: &egui::Context, snap: &Snapshot, strip: Strip, row: Rect, k: f32) {
+    fn draw_dock(&mut self, ctx: &egui::Context, ctl: &Ctl, snap: &Snapshot, strip: Strip, row: DockRow, k: f32) {
         let bar = strip.bar.rect();
-        let rect = Rect::from_min_max(bar.min.lerp(row.min, k), bar.max.lerp(row.max, k));
+        let to = row.rect;
+        let rect = Rect::from_min_max(bar.min.lerp(to.min, k), bar.max.lerp(to.max, k));
         let radius = egui::lerp(layout::BAR_RADIUS..=14.0, k);
-        orbiters_ui::front::area(ctx, Id::unique("orbiters-chat-dock"), Order::Middle, false).fixed_pos(rect.min).interactable(false).constrain(false).show(ctx, |ui| {
-            let p = ui.painter();
-            let fill = theme::mix(theme::white(0.055), crate::pages::launcher::column_fill(), smoothstep(0.0, 1.0, k));
-            p.rect_filled(rect, theme::radius(radius), fill);
-            let rail = row.width() < 120.0;
-            let face_x = egui::lerp((bar.left() + 15.0)..=(if rail { row.center().x } else { row.left() + 30.0 }), k);
-            let face = pos2(face_x, rect.center().y);
-            panel::n4n0_face(p, face, egui::lerp(8.0..=18.0, k));
-            let bar_alpha = 1.0 - smoothstep(0.0, 0.45, k);
-            if bar_alpha > 0.0 {
-                let words = if self.draft.is_empty() { tr("Talk to N4N0").to_string() } else { self.draft.clone() };
-                let mut bp = p.clone();
-                bp.multiply_opacity(bar_alpha);
-                widgets::text_truncated(&bp, pos2(face.x + 15.0, rect.center().y), Align2::LEFT_CENTER, &Txt::new(words, 13.0).color(theme::fg_3()), (rect.right() - face.x - 24.0).max(0.0));
+        // What it shows crosses over in one overlapping fade (never a frame with neither): the bar's words out, the row's in.
+        let c = smoothstep(0.35, 0.65, k);
+        let pass = ctx.cumulative_pass_nr();
+        ctx.data_mut(|d| d.insert_temp(dock_drawn_id(), pass));
+        // In the bar's own area: an area that appears is laid out unseen for its first frame (and faded in), which left the
+        // owner's video with frames of no N4N0 at the start and the end of the trip.
+        orbiters_ui::front::area(ctx, Id::unique("orbiters-chat"), Order::Middle, false).fixed_pos(rect.min).fade_in(false).interactable(false).constrain(false).show(ctx, |ui| {
+            // From the bar's glass to the row's own fill (opaque when it is the conversation shown): no pop on arrival.
+            let fill = theme::mix(theme::white(0.055), row.fill, smoothstep(0.0, 1.0, k));
+            let shape = ui.interact(rect, Id::unique("orbiters-chat-dock-shape"), Sense::hover());
+            if k < 0.5 {
+                ui.painter().rect_filled(rect, theme::radius(radius), fill);
+            } else {
+                widgets::frame(ui.painter(), rect, radius, fill);
             }
-            let row_alpha = smoothstep(0.55, 1.0, k);
-            if row_alpha > 0.0 && !rail {
+            // The bar's own contents (its words, the shortcut, the microphone) in the moving shape, without their face.
+            if c < 1.0 {
+                let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                inner.set_clip_rect(rect);
+                self.faceless = true;
+                self.bar_contents(&mut inner, ctl, snap, layout::Bar::Full(rect), 1.0 - c, &shape);
+                self.faceless = false;
+            }
+            let p = ui.painter();
+            // One face, growing from the bar's to the row's.
+            let rail = to.width() < 120.0;
+            // It grows as the words cross over (not before: it would cover the bar's words while they still show).
+            let g = smoothstep(0.2, 0.8, k);
+            let face = pos2(egui::lerp((rect.left() + 15.0)..=(if rail { rect.center().x } else { rect.left() + 30.0 }), g), rect.center().y);
+            panel::n4n0_face(p, face, egui::lerp(8.0..=18.0, g));
+            if c > 0.0 {
                 let mut rp = p.clone();
-                rp.multiply_opacity(row_alpha);
-                let x = face.x + 30.0;
-                let room = (rect.right() - x - 10.0).max(0.0);
-                widgets::text_truncated(&rp, pos2(x, rect.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new("N4N0", 13.5).weight(theme::weight::SEMIBOLD), room);
-                widgets::text_truncated(&rp, pos2(x, rect.center().y + 10.0), Align2::LEFT_CENTER, &Txt::new(panel::status_line(snap), 12.0).color(theme::fg_3()), room);
+                rp.multiply_opacity(c);
+                if row.lit {
+                    rp.rect_filled(Rect::from_center_size(pos2(rect.left() + 1.5, rect.center().y), vec2(3.0, 22.0)), theme::radius(1.5), theme::accent());
+                }
+                if !rail {
+                    let x = face.x + 30.0;
+                    let room = (rect.right() - x - 10.0).max(0.0);
+                    widgets::text_truncated(&rp, pos2(x, rect.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new("N4N0", 13.5).weight(theme::weight::SEMIBOLD), room);
+                    widgets::text_truncated(&rp, pos2(x, rect.center().y + 10.0), Align2::LEFT_CENTER, &Txt::new(panel::status_line(snap), 12.0).color(theme::fg_3()), room);
+                }
             }
         });
     }
@@ -571,7 +635,8 @@ impl ChatBar {
         let panel = layout::panel(strip.window);
         let bar = strip.bar.rect();
         let (rect, radius) = layout::shape(bar, panel, t);
-        orbiters_ui::front::area(ctx, id, Order::Middle, false).fixed_pos(rect.min).interactable(true).constrain(false).show(ctx, |ui| {
+        // Not faded in when it shows again (after travelling back from Social's row, it is the same bar).
+        orbiters_ui::front::area(ctx, id, Order::Middle, false).fixed_pos(rect.min).fade_in(false).interactable(true).constrain(false).show(ctx, |ui| {
             ui.set_clip_rect(rect.expand(64.0));
             ui.multiply_opacity(alpha);
             let shape = ui.allocate_rect(rect, if self.modal { Sense::hover() } else { Sense::click() });
@@ -639,7 +704,9 @@ impl ChatBar {
             let _ = shape.clone().on_hover_text(tr!("Talk to N4N0 ({shortcut})", shortcut = shortcut_text())).on_hover_cursor(CursorIcon::PointingHand);
             return;
         }
-        panel::n4n0_face(&p, pos2(rect.left() + 15.0, rect.center().y), 8.0);
+        if !self.faceless {
+            panel::n4n0_face(&p, pos2(rect.left() + 15.0, rect.center().y), 8.0);
+        }
         if unread {
             p.circle_filled(pos2(rect.left() + 21.0, rect.center().y - 6.5), 3.0, theme::accent());
         }

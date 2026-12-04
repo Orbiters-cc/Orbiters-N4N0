@@ -30,7 +30,7 @@ fn background(id: &str) -> Option<Background> {
 }
 
 /// A made-up picture of one's own (a dusk sky over hills, painted here), kept as the app keeps a chosen one: its name.
-fn sample_picture() -> Option<String> {
+pub(super) fn sample_picture() -> Option<String> {
     let dir = orbiters_core::paths::stand_ins().join("appearance");
     std::fs::create_dir_all(&dir).ok()?;
     let path = dir.join("dusk.png");

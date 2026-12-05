@@ -1,0 +1,3 @@
+# Batch 2026-12-06: the camera's tools in a headset as Enzo drew them, round buttons above VRChat's camera (World and People pictures,
+# the timer's and the length's arcs, QR code, Translation, the hands and Reposition), or above a hand.
+crates/orbiters-desktop/src/overlay/orbit/panels/camera_cluster.rs

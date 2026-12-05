@@ -1300,6 +1300,7 @@ pub(super) fn camera_shots(out: &Path) -> anyhow::Result<()> {
         camera_state_at(name, out, facts, *right, *off)?;
     }
     desk_camera_shots(out)?;
+    b1206_camera_shots(out)?;
     let hd = vec2(1280.0, 720.0);
     let desk = Facts { desktop: true, vr_close: false, ..recording.clone() };
     wheel_scene("orbit-wheel-recording", out, hd, &desk, None, None, false)?;
@@ -1311,6 +1312,100 @@ pub(super) fn camera_shots(out: &Path) -> anyhow::Result<()> {
     qm_scene("orbit-sheet-head-stop-vr", out, hd, &Facts { desktop: false, vr_close: true, sheet: Some(Sheet::Instances), sheet_title: "Instances".into(), ..desk.clone() }, None, Some(Sheet::Instances))?;
     qm_scene("orbit-sheet-head-stopping", out, hd, &Facts { sheet: Some(Sheet::All), sheet_title: "All tools".into(), recording: false, rec_stopping: true, beside_wing: true, ..desk.clone() }, None, Some(Sheet::All))?;
     qm_scene("orbit-sheet-pictures-idle", out, hd, &Facts { sheet: Some(Sheet::Pictures), sheet_title: "Pictures".into(), beside_wing: true, ..Facts { desktop: true, ..idle.clone() } }, None, Some(Sheet::Pictures))?;
+    Ok(())
+}
+
+/// Batch 1206: the camera's tools in a headset as Enzo drew them (round buttons over the camera's top edge), each button pointed at, the
+/// timer's "…" open, every language, and above either hand. `orbit-camera-b1206-<state>.png`; `--only orbit-camera-b1206` makes these alone.
+pub(super) fn b1206_camera_shots(out: &Path) -> anyhow::Result<()> {
+    use orbiters_core::settings::{CameraToolsOn, Photo3dLength};
+    use orbiters_n4n0_core::menu::PhotoMode;
+    use panels::{Action, CameraNow};
+    let idle = Facts { recent: recent(), timer: 3, n4n0: true, desktop: false, vr_close: true, camera: CameraNow { kit: Some(true), ..Default::default() }, ..Default::default() };
+    let more = Facts { camera: CameraNow { more: true, ..idle.camera.clone() }, ..idle.clone() };
+    let pointed = |action: Action, facts: &Facts| Facts { pointed: Some(action), ..facts.clone() };
+    let states: Vec<(String, Facts)> = vec![
+        ("idle".into(), idle.clone()),
+        ("point-world".into(), pointed(Action::Picture(PhotoMode::World), &idle)),
+        ("point-people".into(), pointed(Action::Picture(PhotoMode::People), &idle)),
+        ("point-timer-10".into(), pointed(Action::PictureTimerSet(10), &idle)),
+        ("point-timer-more".into(), pointed(Action::CameraMore, &idle)),
+        ("point-length-8".into(), pointed(Action::PictureLengthSet(Photo3dLength::Full), &idle)),
+        ("point-qr".into(), pointed(Action::CameraQr, &idle)),
+        ("point-translate".into(), pointed(Action::Set(panels::Pick::Translate(panels::TranslatePick::Camera(true))), &idle)),
+        ("point-left-hand".into(), pointed(Action::CameraToolsOn(CameraToolsOn::LeftHand), &idle)),
+        ("point-reposition".into(), pointed(Action::CameraReposition, &idle)),
+        ("point-right-hand".into(), pointed(Action::CameraToolsOn(CameraToolsOn::RightHand), &idle)),
+        ("timer-off-length-1".into(), Facts { timer: 0, length: Photo3dLength::Quick, ..idle.clone() }),
+        ("more".into(), more.clone()),
+        ("more-point-record".into(), pointed(Action::Record, &more)),
+        ("countdown".into(), Facts { countdown: Some(3), picture_mode: Some(PhotoMode::People), capture_busy: true, ..idle.clone() }),
+        ("flying".into(), Facts { picture_flying: true, picture_mode: Some(PhotoMode::World), capture_busy: true, ..idle.clone() }),
+        ("recording".into(), Facts { recording: true, recording_seconds: Some(42), capture_busy: true, ..idle.clone() }),
+        ("no-kit".into(), Facts { no_kit: true, camera: CameraNow { kit: Some(false), demo: Some(panels::DemoSwitch::Offered), ..Default::default() }, ..idle.clone() }),
+        ("qr-looking".into(), Facts { camera: CameraNow { qr: panels::CameraQr::Looking, ..idle.camera.clone() }, ..idle.clone() }),
+        ("translate-reading".into(), {
+            let mut f = idle.clone();
+            f.translate.camera = true;
+            f.translate.status = crate::state::TranslateStatus { state: crate::state::TranslateState::Looking, ..Default::default() };
+            f
+        }),
+    ];
+    for (name, facts) in &states {
+        camera_state(&format!("orbit-camera-b1206-{name}"), out, facts, false)?;
+    }
+    camera_state("orbit-camera-b1206-right", out, &Facts { camera: CameraNow { on_the_right: true, ..idle.camera.clone() }, ..idle.clone() }, true)?;
+    for language in orbiters_i18n::Language::TRANSLATED {
+        orbiters_i18n::in_language(language, || -> anyhow::Result<()> {
+            for (name, facts) in states.iter().filter(|(n, _)| matches!(n.as_str(), "idle" | "more" | "point-length-8" | "point-reposition")) {
+                camera_state(&format!("orbit-camera-b1206-{name}-{}", language.tag()), out, facts, false)?;
+            }
+            camera_hand_state(&format!("orbit-camera-b1206-left-hand-{}", language.tag()), out, &Facts { camera: CameraNow { tools_on: CameraToolsOn::LeftHand, ..idle.camera.clone() }, ..idle.clone() }, 0)?;
+            Ok(())
+        })?;
+    }
+    for (name, hand, on) in [("left-hand", 0, CameraToolsOn::LeftHand), ("right-hand", 1, CameraToolsOn::RightHand)] {
+        let facts = Facts { camera: CameraNow { tools_on: on, ..idle.camera.clone() }, ..idle.clone() };
+        camera_hand_state(&format!("orbit-camera-b1206-{name}"), out, &facts, hand)?;
+        camera_hand_state(&format!("orbit-camera-b1206-{name}-point-center"), out, &Facts { pointed: Some(Action::CameraToolsOn(CameraToolsOn::Camera)), ..facts.clone() }, hand)?;
+    }
+    Ok(())
+}
+
+/// The cluster above a hand (batch 1206): a stand-in controller held up, the buttons over it as `camera_cluster_on_hand` lays them.
+fn camera_hand_state(name: &str, out: &Path, facts: &Facts, hand: usize) -> anyhow::Result<()> {
+    const PX: f32 = 2.0;
+    let (x0, y0, x1, y1) = (-320.0f32, -480.0f32, 320.0f32, 200.0f32);
+    let (w, h) = (((x1 - x0) * PX) as u32, ((y1 - y0) * PX) as u32);
+    let at = move |x: f32, y: f32| pos2((x - x0) * PX, (y - y0) * PX);
+    let foot = zones::CAMERA_CLUSTER_FOOT;
+    let mut ground = Canvas::new(w, h);
+    ground.paint(0.0, |p| {
+        p.rect_filled(egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(w as f32, h as f32)), 0.0, Color32::from_rgb(58, 62, 70));
+        // The controller under the cluster's foot: its ring and its grip.
+        let ring = at(0.0, foot + 120.0);
+        p.circle_stroke(ring, 46.0 * PX, egui::Stroke::new(10.0 * PX, Color32::from_rgb(28, 30, 34)));
+        p.rect_filled(egui::Rect::from_center_size(at(if hand == 0 { 24.0 } else { -24.0 }, foot + 190.0), vec2(52.0, 120.0) * PX), 22.0 * PX, Color32::from_rgb(28, 30, 34));
+    });
+    let mut image = ground.pixels().to_vec();
+    for placed in zones::camera_cluster_on_hand(hand) {
+        let zone = placed.zone;
+        if zone.only_while_needed() && !panels::needed(zone, facts) {
+            continue;
+        }
+        if zone == Zone::CameraCaption && panels::camera_words(facts).is_none() {
+            continue;
+        }
+        let units = placed.rect;
+        let rect = egui::Rect::from_min_max(at(units.min.x, units.min.y), at(units.max.x, units.max.y));
+        let placed = Placed { zone, rect, center: at(0.0, 0.0), unit: PX };
+        let hovered = facts.pointed.and_then(|a| panels::items(zone, units.size(), facts).iter().position(|i| i.action == a));
+        let (pixels, px) = picture(&placed, facts, hovered, None);
+        blit(&mut image, w, &pixels, px, rect.min);
+    }
+    let path = out.join(format!("{name}.png"));
+    save_png(&path, &over_ground(&image, w, h))?;
+    println!("{}", path.display());
     Ok(())
 }
 
@@ -1407,7 +1502,8 @@ fn camera_state_at(name: &str, out: &Path, facts: &Facts, right: bool, off: egui
         if zone.only_while_needed() && !panels::needed(zone, facts) {
             continue;
         }
-        let mut units = if right { zones::in_units(zone).mirrored().rect } else { zone.units() }.translate(off);
+        // The cluster over the camera's top edge (batch 1206) is the same on either side; what is under VRChat's row is mirrored.
+        let mut units = if right && !zone.in_camera_cluster() { zones::in_units(zone).mirrored().rect } else { zone.units() }.translate(off);
         // As a headset lays them: the caption under the share row while it is up.
         if zone == Zone::CameraCaption && panels::needed(Zone::CameraShare, facts) {
             let row = facts.camera.share.as_ref().map_or(0.0, panels::share_sheet::row_height);

@@ -323,11 +323,14 @@ impl MenuButtons {
         }
     }
 
-    /// VRChat's camera opened: its wheel goes then (Enzo).
+    /// VRChat's camera opened: its wheel goes then (Enzo). Its Quick Menu stays (batch 1206, Enzo's picture: the camera opened from the Quick
+    /// Menu's camera icon, both up, "vrchat allows displaying both at the same time"), and our tools show beside both.
     pub fn camera_opened(&mut self) {
-        self.open = Open::Closed;
+        if !matches!(self.open, Open::QuickMenu(_)) {
+            self.open = Open::Closed;
+            self.why = "VRChat said its camera opened: its wheel goes then"; // i18n: not shown (a menu mismatch report's line)
+        }
         self.second_wheel = false;
-        self.why = "VRChat said its camera opened: its wheel goes then"; // i18n: not shown (a menu mismatch report's line)
         self.presses = [None; 2];
     }
 
@@ -825,7 +828,7 @@ impl Jelly {
 
 /// A tile's character now, from -1 to 1. It keeps changing, slowly, each tile on its own course, so that its springiness is never something to recognise (Enzo).
 fn character(zone: Zone, seconds: f32) -> f32 {
-    let order = Zone::WHEEL.iter().position(|z| *z == zone).or_else(|| Zone::QUICK_MENU.iter().position(|z| *z == zone)).unwrap_or(0) as f32;
+    let order = Zone::WHEEL.iter().position(|z| *z == zone).or_else(|| Zone::QUICK_MENU.iter().position(|z| *z == zone)).or_else(|| Zone::CAMERA.iter().position(|z| *z == zone)).unwrap_or(0) as f32;
     let slow = (seconds * (0.23 + 0.09 * (order * 1.7).sin().abs()) + order * 2.4).sin();
     let quick = (seconds * (0.71 + 0.23 * (order * 0.9).cos().abs()) + order * 4.1).sin();
     slow * 0.65 + quick * 0.35
@@ -1008,13 +1011,128 @@ const CAMERA_PAGE_STANDS: f32 = 1.4;
 
 /// The camera's column, and what it says under the camera, moved out by what the fit is unsure of beyond the 10 units its gap already allowed for it
 /// (camera-core's clearance is measured from that older gap). The scanning corners and the page stay on the camera.
-pub fn camera_column_out(places: &mut [Placed], clearance: f32, right: bool) {
+pub fn camera_column_out(places: &mut [Placed], clearance: f32, right: bool, on_hand: bool) {
     // On the right, VRChat's arrow beyond its row of buttons reaches past its picture (Request 18): the column stands clear of it too.
     let arrow = if right { (zones::VRCHAT_CAMERA_ROW[1] - zones::CAMERA_HALF[0] - zones::CAMERA_GAP + 8.0).max(0.0) } else { 0.0 };
     let out = ((clearance + 10.0 - zones::CAMERA_GAP).max(0.0) + arrow) * if right { 1.0 } else { -1.0 };
-    for placed in places.iter_mut().filter(|p| matches!(p.zone, Zone::CameraTimer | Zone::CameraPeople | Zone::CameraWorld | Zone::CameraRecord | Zone::CameraQr | Zone::CameraTranslate | Zone::CameraCaption | Zone::CameraAct | Zone::CameraShare)) {
-        placed.rect = placed.rect.translate(egui::vec2(out, 0.0));
+    // The cluster over the camera (batch 1206) stands up by the same, and its count with it; above a hand it is not on the camera at all.
+    let up = (clearance + 10.0 - zones::CAMERA_CLUSTER_GAP).max(0.0);
+    for placed in places.iter_mut() {
+        if on_hand && on_the_hand(placed.zone) {
+            continue;
+        }
+        if placed.zone.in_camera_cluster() || (placed.zone == Zone::CameraCount && !on_hand) {
+            placed.rect = placed.rect.translate(egui::vec2(0.0, -up));
+        } else if matches!(placed.zone, Zone::CameraRecord | Zone::CameraCaption | Zone::CameraAct | Zone::CameraShare) {
+            placed.rect = placed.rect.translate(egui::vec2(out, 0.0));
+        }
     }
+}
+
+/// The camera's parts in a headset (batch 1206), in the panel's units: the cluster over the camera, unmirrored (it is the same on either side),
+/// what is under VRChat's row of buttons on the side with room (`right`: mirrored); or the cluster above a hand, with its own row and words, the
+/// count then over the camera's top edge.
+pub fn camera_places(right: bool, on: orbiters_core::settings::CameraToolsOn) -> Vec<Placed> {
+    let hand = on.hand();
+    let mut out: Vec<Placed> = Zone::CAMERA
+        .iter()
+        .filter(|z| hand.is_none() || !(on_the_hand(**z) || **z == Zone::CameraCount))
+        .map(|z| {
+            let placed = zones::in_units(*z);
+            if right && !z.in_camera_cluster() { placed.mirrored() } else { placed }
+        })
+        .collect();
+    if let Some(hand) = hand {
+        out.extend(zones::camera_cluster_on_hand(hand));
+        out.push(zones::camera_count_alone());
+    }
+    out
+}
+
+/// What floats above a hand with the cluster: its parts and what they say.
+fn on_the_hand(zone: Zone) -> bool {
+    zone.in_camera_cluster() || zone == Zone::CameraCaption
+}
+
+/// How high over the controller the cluster's foot floats when it rides a hand (batch 1206): clear of the hand and of what it holds.
+pub const CAMERA_OVER_HAND_M: f32 = 0.07;
+
+/// The cluster's plane above a hand: its foot [`CAMERA_OVER_HAND_M`] over the controller, facing the eyes, upright; in the camera's units, so
+/// that the buttons are as large as over the camera.
+pub fn camera_hand_plane(grip: &Matrix34, head: &Matrix34, unit: f32) -> Option<Plane> {
+    let foot = space::add(space::position(grip), [0.0, CAMERA_OVER_HAND_M, 0.0]);
+    let frame = space::facing(foot, space::position(head), [0.0, 1.0, 0.0])?;
+    Some(Plane { frame: space::offset(&frame, [0.0, zones::CAMERA_CLUSTER_FOOT * unit, 0.0]), unit })
+}
+
+/// Where one of the camera's parts lies: on VRChat's camera's plane, facing the eyes; the page a code opened stood up on its top edge; above a
+/// hand on that hand's plane.
+pub fn camera_part_quad(placed: &Placed, camera: &Plane, hand: Option<&Plane>, head: &Matrix34) -> Quad {
+    if matches!(placed.zone, Zone::CameraWeb | Zone::CameraWebBar | Zone::CameraChooser) {
+        return camera_top_plane(camera).camera_quad_facing(&on_camera_top(*placed), head);
+    }
+    match hand.filter(|_| on_the_hand(placed.zone)) {
+        Some(hand) => hand.camera_quad(placed),
+        None => camera.camera_quad_facing(placed, head),
+    }
+}
+
+/// How each of the camera's parts follows where it goes (batch 1206, Enzo: "the buttons all have independent spring effects like the quick menu
+/// tiles by default, so it feels less attached to the vrchat camera UI"): the cluster's buttons on the Quick Menu's tiles' own spring ([`Jelly`]),
+/// each with its own character, looser the farther from the cluster's foot; what marks VRChat's picture (its corners, the page on its edge, the
+/// count, the words under its buttons) stays rigid on it. A laser finds each where it is seen ([`seen_at`]), so it presses what it sees.
+#[allow(clippy::too_many_arguments)]
+fn camera_placing(zone: Zone, placed: &Placed, quad: &Quad, springy: bool, unit: f32, jelly: &mut HashMap<Zone, Jelly>, seconds: f32, dt: f32) -> Placing {
+    if !(springy && zone.in_camera_cluster()) {
+        return Placing::Room;
+    }
+    let target = quad.transform;
+    let c = placed.rect.center();
+    let soft = (c.x.hypot(c.y - zones::CAMERA_CLUSTER_FOOT) * unit / 0.25).min(1.0);
+    let state = jelly.entry(zone).or_insert_with(|| Jelly::at(&target));
+    // Turned round to face the eyes from the other side of the camera: there at once, never through edge-on.
+    if space::dot(state.axes[2], space::axis(&target, 2)) < 0.0 {
+        *state = Jelly::at(&target);
+    }
+    Placing::At(state.step(&target, soft, character(zone, seconds), dt))
+}
+
+/// Whether a part of the camera's, as laid, lies over VRChat's Quick Menu or our parts beside it (`menu`: its plane, the side tiles' wings
+/// included): within 10 cm of its plane and over its area.
+pub fn over_the_quick_menu(quad: &Quad, menu: &Plane) -> bool {
+    let back = space::inverse(&menu.frame);
+    let corners = [(-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)].map(|(u, v)| space::apply(&back, space::apply(&quad.transform, [u * quad.width, v * quad.height, 0.0])));
+    let near = corners.iter().map(|c| c[2].abs()).fold(f32::MAX, f32::min) < 0.10;
+    let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+    for c in &corners {
+        let at = [c[0] / menu.unit, -c[1] / menu.unit];
+        for i in 0..2 {
+            lo[i] = lo[i].min(at[i]);
+            hi[i] = hi[i].max(at[i]);
+        }
+    }
+    let [x0, y0, x1, y1] = quick_menu_area();
+    near && hi[0] > x0 && lo[0] < x1 && hi[1] > y0 && lo[1] < y1
+}
+
+/// The Quick Menu and every part of ours round it, either hand's wing or the strip, in its units (y down): left, top, right, foot.
+fn quick_menu_area() -> [f32; 4] {
+    static AREA: std::sync::OnceLock<[f32; 4]> = std::sync::OnceLock::new();
+    *AREA.get_or_init(|| {
+        let menu = egui::Rect::from_center_size(egui::Pos2::ZERO, egui::vec2(704.0, 524.0));
+        let all = quick_menu_places(0)
+            .into_iter()
+            .chain(quick_menu_places(1))
+            .chain(strip_places())
+            .filter(|p| !matches!(p.zone, Zone::Takeover | Zone::SheetBack | Zone::SheetPeek | Zone::SheetCorner))
+            .fold(menu, |area, p| area.union(p.rect));
+        [all.min.x, all.min.y, all.max.x, all.max.y]
+    })
+}
+
+/// The camera's parts with a SteamVR slot that are not up: they give it back.
+fn camera_parts_to_give_back(handles: &HashMap<Zone, vr::OverlayHandle>, up: &[Zone]) -> Vec<Zone> {
+    handles.keys().filter(|z| Zone::CAMERA.contains(z) && !up.contains(z)).copied().collect()
 }
 
 /// A zone over the camera's top edge, in that edge's units ([`camera_top_plane`]).
@@ -1249,7 +1367,7 @@ impl OrbitVr {
         let was = self.buttons.open();
         match kind {
             Kind::MenuShouldBeOff => {
-                if self.panels.open_menu() == Some(Around::Camera) {
+                if self.panels.camera_tools_up() {
                     self.camera_said_off = Some(snap.camera_open_said);
                 }
                 self.buttons.person_said_off(main_menu_up);
@@ -1630,10 +1748,13 @@ impl OrbitVr {
         }).unwrap_or(hands);
         let scene_hands=std::array::from_fn(|i|hands[i].and(scene_hands[i]));
         let hint=self.camera_exclusion.first().and_then(|(_,size,mirror,_)|poses[0].pose_is_valid.then(|| self.camera_follow.search_hint(*size,*mirror,&space::compose(&poses[0].device_to_absolute,&steamvr.eye_to_head(vr::compositor::Eye::Left)),scene_hands)).flatten());
-        let record_hint=self.camera_follow.panel_in_hands(scene_hands).and_then(|(frame,unit)| {
+        // Our Record tile, as seen in the eye, times the compositor (camera_track's clock). Batch 1206: in a headset it is behind the timer's "…"
+        // (not in Enzo's drawing), so the clock is only read while a Record tile shows; without it the follow pairs looks with the hands now.
+        let record_up=self.panels.all().any(|p| p.zone==Zone::CameraRecord && p.shown);
+        let record_hint=self.camera_follow.panel_in_hands(scene_hands).filter(|_| record_up).and_then(|(frame,unit)| {
             let mut placed=zones::in_units(Zone::CameraRecord);
             if self.camera_side==camera_track::Side::Right {placed=placed.mirrored();}
-            camera_column_out(std::slice::from_mut(&mut placed),self.camera_clearance,self.camera_side==camera_track::Side::Right);
+            camera_column_out(std::slice::from_mut(&mut placed),self.camera_clearance,self.camera_side==camera_track::Side::Right,false);
             let quad=Plane{frame,unit}.camera_quad(&placed);
             let eye=space::compose(&poses[0].device_to_absolute,&steamvr.eye_to_head(vr::compositor::Eye::Left));
             let inverse=space::inverse(&eye);
@@ -2244,6 +2365,11 @@ pub struct OrbitVr {
     aligning: Option<Aligning>,
     /// Each part on its spring.
     jelly: HashMap<Zone, Jelly>,
+    /// The camera's buttons, each on a spring of its own (batch 1206); the plane of VRChat's camera while its tools are up (alone, or beside the
+    /// Quick Menu); where the tools floated last turn (a change starts their springs anew).
+    camera_jelly: HashMap<Zone, Jelly>,
+    camera_plane_now: Option<Plane>,
+    camera_tools_were: Option<orbiters_core::settings::CameraToolsOn>,
     /// The hand holding the menu, smoothed; when this began, for the springs' changing characters; whether this asked for a capture in 3D, which goes when the menu goes; whether the camera
     /// was open.
     smooth: Option<(usize, Smooth)>,
@@ -2378,6 +2504,9 @@ impl OrbitVr {
             main_menu_changes: None,
             aligning: None,
             jelly: HashMap::new(),
+            camera_jelly: HashMap::new(),
+            camera_plane_now: None,
+            camera_tools_were: None,
             smooth: None,
             born: now,
             showed_view: false,
@@ -2463,6 +2592,18 @@ impl OrbitVr {
 
     /// SteamVR's overlay slots are all taken and the 3D view needs some: the overlays of the parts not up now go back (the wheel's, the
     /// camera's, a page's, while they are away). Says how many.
+    /// The camera's parts not up give their SteamVR slots back at once (batch 1206: the cluster has more parts than the column had, and with the
+    /// Quick Menu's beside it more are up together; slots all taken made tools invisible before, `slots.rs`). Each is made again when it shows.
+    fn give_back_camera_parts(&mut self, cx: &mut Cx<'_, '_>, up: &[Zone]) {
+        for zone in camera_parts_to_give_back(&self.handles, up) {
+            if let Some(h) = self.handles.remove(&zone) {
+                let _ = cx.overlay.destroy(h);
+                cx.presenter.forget(h);
+                self.sent.forget(h);
+            }
+        }
+    }
+
     pub fn give_back_hidden(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter) -> usize {
         let up: Vec<Zone> = self.panels.all().map(|p| p.zone).collect();
         let gone = make_room(&mut self.handles, &mut self.refused, &up, |h| overlay.is_visible(h));
@@ -2823,8 +2964,19 @@ impl OrbitVr {
             Open::Closed if camera_plane.is_some() && self.camera_said_off.is_none() => Some(Around::Camera),
             _ => None,
         };
-        if camera_plane.is_some() && menu != Some(Around::Camera) {
+        // VRChat shows its Quick Menu and its camera together, and so do we (batch 1206, Enzo: "vrchat allows displaying both at the same time"):
+        // the camera's tools join the Quick Menu's parts, each on its own plane. The wheel still shows alone, as VRChat closes it for its camera.
+        let camera_too = menu == Some(Around::QuickMenu) && camera_plane.is_some() && self.camera_said_off.is_none();
+        let camera_on = menu == Some(Around::Camera) || camera_too;
+        if camera_plane.is_some() && !camera_on {
             self.camera_verdicts.hidden(format!("{open:?} is up")); // i18n: not shown (diagnostics)
+        }
+        self.camera_plane_now = camera_plane.filter(|_| camera_on);
+        // Where the camera's tools float (batch 1206): over the camera, or above a hand.
+        let tools_on = self.panels.camera_tools_on(cx.snap);
+        if self.camera_tools_were != Some(tools_on) {
+            self.camera_jelly.clear();
+            self.camera_tools_were = Some(tools_on);
         }
         if menu.is_none() && self.panels.is_empty() {
             if self.last_shown {
@@ -2878,7 +3030,7 @@ impl OrbitVr {
             _ if standalone => quick_menu_places(1),
             (Some(Around::QuickMenu), Open::QuickMenu(_)) if settings.layout == orbiters_core::settings::OrbitLayout::Strip => strip_places(),
             (Some(Around::QuickMenu), Open::QuickMenu(hand)) => quick_menu_places(hand),
-            (Some(Around::Camera), _) if self.camera_side == camera_track::Side::Right => Zone::CAMERA.iter().map(|z| zones::in_units(*z).mirrored()).collect(),
+            (Some(Around::Camera), _) => camera_places(self.camera_side == camera_track::Side::Right, tools_on),
             (Some(Around::Wheel), _) => Zone::around(Around::Wheel).iter().map(|z| wheel_place(*z)).collect(),
             (Some(m), _) => Zone::around(m).iter().map(|z| zones::in_units(*z)).collect(),
             (None, _) => Vec::new(),
@@ -2887,6 +3039,14 @@ impl OrbitVr {
         if menu == Some(Around::Wheel) && !self.panels.sheet_open() {
             places.push(wheel_place(Zone::WheelHide));
         }
+        if camera_too {
+            places.extend(camera_places(self.camera_side == camera_track::Side::Right, tools_on));
+        }
+        // Above a hand (batch 1206): the cluster's plane rides that controller, facing the eyes; until the hand is seen, over the camera.
+        let hand_plane: Option<Plane> = tools_on.hand().zip(self.camera_plane_now).and_then(|(hand, camera)| {
+            let device = devices[hand]?;
+            camera_hand_plane(&poses[device as usize].device_to_absolute, &head, camera.unit)
+        });
         // What the camera's tiles say lines up on their side; they say where the camera is not seen yet; the column stands off by what the fit is unsure of.
         // "Finding" only until a look placed them: a width measured by one eye is enough to stand beside it.
         self.panels.camera_tracking(self.camera_side == camera_track::Side::Right,self.camera_watch.is_some() && self.camera_panel_seen_ns.is_none());
@@ -2903,22 +3063,27 @@ impl OrbitVr {
             self.camera_drag = None;
             self.reset_camera_line_up(true, camera_sandbox);
         }
-        let tools_shown = menu == Some(Around::Camera) && !settings.camera_pattern;
+        let tools_shown = camera_on && !settings.camera_pattern;
         if tools_shown && self.camera_fits_looked.due(Duration::from_secs(1)) {
             self.camera_window_asked(camera_sandbox);
         }
         // Round 2: always in reach while the tools show; offered in full while where they are is a guess.
         let guess = !self.camera_measuring.by_person && !self.camera_measuring.measured;
         self.panels.camera_line_up_state(guess, tools_shown);
-        self.camera_lining = self.panels.lining_up() && menu == Some(Around::Camera);
+        self.camera_lining = self.panels.lining_up() && camera_on;
         if !self.camera_lining {
             self.camera_drag = None;
         }
-        if menu == Some(Around::Camera) {
-            camera_column_out(&mut places, self.camera_clearance, self.camera_side == camera_track::Side::Right);
-            if let Some(row) = self.panels.share_row_up() {
+        if camera_on {
+            camera_column_out(&mut places, self.camera_clearance, self.camera_side == camera_track::Side::Right, hand_plane.is_some());
+            if let Some(row) = self.panels.share_row_up().filter(|_| hand_plane.is_none()) {
                 zones::caption_under_share(&mut places, row);
             }
+        }
+        // Beside VRChat's Quick Menu, none of the camera's parts lies over it or our side tiles (batch 1206): a part that would steps away until the
+        // camera or the menu moves off.
+        if let (true, Some(camera), Some(menu_plane)) = (camera_too, self.camera_plane_now, self.plane) {
+            places.retain(|p| !Zone::CAMERA.contains(&p.zone) || !over_the_quick_menu(&camera_part_quad(p, &camera, hand_plane.as_ref(), &head), &menu_plane));
         }
         // Hidden: only the way back, and nothing else, whatever VRChat's menu does.
         self.panels.way_back(menu, &mut places);
@@ -2926,6 +3091,10 @@ impl OrbitVr {
         self.panels.back_place = Some(sheet_place_at(Zone::SheetBack, page));
         self.panels.view_taken = cx.world_status.small_taken;
         self.panels.set_open(menu, places, cx.snap);
+        if self.panels.take_reposition() {
+            // The hook b1206/camera-reposition builds on: today it begins the lining up by hand (`Panels`).
+            super::super::vr_log::line("camera tools: Reposition pressed"); // i18n: not shown (a log's line)
+        }
         // The standalone menu opens on All tools, and its page closed closes it (its close, Back from All tools).
         if standalone {
             if !self.standalone.homed {
@@ -2970,19 +3139,20 @@ impl OrbitVr {
             self.takeover_plane = None;
         }
         let sheet_up = self.panels.takeover.is_some();
+        let camera_now = self.camera_plane_now;
         let quads: Vec<(Quad, Placed)> = self
             .panels
             .all()
             .map(|p| {
                 let sheet = matches!(p.zone, Zone::Takeover | Zone::SheetBack | Zone::SheetPeek | Zone::SheetCorner);
-                // The page a code opened, and its bar: stood up on the camera's top edge.
-                if matches!(p.zone, Zone::CameraWeb | Zone::CameraWebBar | Zone::CameraChooser) {
-                    return (camera_top_plane(&plane).camera_quad_facing(&on_camera_top(p.placed), &head), p.placed);
+                // The camera's parts lie in the fitted panel's own plane, with no depth (camera-core); the page a code opened stood up on its top
+                // edge; the cluster above a hand on that hand's plane (batch 1206).
+                if let Some(camera) = camera_now.filter(|_| Zone::CAMERA.contains(&p.zone)) {
+                    return (camera_part_quad(&p.placed, &camera, hand_plane.as_ref(), &head), p.placed);
                 }
                 let on = if sheet { self.takeover_plane.unwrap_or(plane) } else { plane };
                 let near = near(p.zone, sheet_up);
                 let placed = clear_of_sheet_at(p.placed, sheet_up, page);
-                // Camera tools lie in the fitted panel's own plane, with no spring or depth (camera-core).
                 let quad = if menu == Some(Around::Camera) && !sheet { on.camera_quad_facing(&placed, &head) } else { on.quad(&placed, -p.outward(), near) };
                 (quad, p.placed)
             })
@@ -3015,13 +3185,18 @@ impl OrbitVr {
             (pose, smooth.step(&pose, ms.max(0.0) / 1000.0, dt))
         });
         let jelly = &mut self.jelly;
+        let camera_jelly = &mut self.camera_jelly;
+        let camera_unit = camera_now.map_or(super::camera_reckon::PANEL_WIDTH_M / camera_track::PANEL_SIZE[0], |c| c.unit);
         let aligning = self.aligning.is_some();
         let from_wheel = self.takeover_plane.is_some();
         let placing: Vec<Placing> = self
             .panels
             .all()
             .zip(&quads)
-            .map(|(p, _)| {
+            .map(|(p, (quad, _))| {
+                if camera_now.is_some() && Zone::CAMERA.contains(&p.zone) {
+                    return camera_placing(p.zone, &p.placed, quad, springy, camera_unit, camera_jelly, seconds, dt);
+                }
                 let sheet = matches!(p.zone, Zone::Takeover | Zone::SheetBack | Zone::SheetPeek | Zone::SheetCorner);
                 // A sheet from the wheel stays in the room. What is being laid on VRChat's menu goes with the other hand.
                 if aligning || (sheet && from_wheel) {
@@ -3044,6 +3219,9 @@ impl OrbitVr {
         if hand_now.is_none() || !springy {
             self.jelly.clear();
         }
+        if camera_now.is_none() || !springy {
+            self.camera_jelly.clear();
+        }
         if hand_now.is_none() {
             self.smooth = None;
         }
@@ -3058,7 +3236,7 @@ impl OrbitVr {
         // Where each part is seen, smoothed or on its spring, and not where it is going: a pointer on what it sees is on it.
         let where_seen: Vec<(Quad, Placed)> = quads.iter().zip(self.panels.all()).zip(&placing).map(|((q, p), place)| (seen_at(q.0, place, p.shown && has_overlay(&self.handles, p.zone)), q.1)).collect();
         // VRChat's camera panel, while our tools stand around it: a laser by its X is VRChat's alone (`camera_reckon::by_the_close`).
-        let camera_panel = self.plane.filter(|_| menu == Some(Around::Camera));
+        let camera_panel = self.camera_plane_now;
         let mut by_the_x = [false; 2];
         let sheet_unshown = self.sheet_unshown;
         let hits: [Option<(usize, [f32; 2], space::Hit)>; 2] = std::array::from_fn(|i| {
@@ -3070,6 +3248,10 @@ impl OrbitVr {
                 let (o, d) = space::ray(&tip);
                 let hit = laser_on(&where_seen, o, d)?;
                 if !sheet_pressable(where_seen[hit.0].1.zone, sheet_unshown) {
+                    return None;
+                }
+                // The cluster above this very hand is pointed at by the other (batch 1206).
+                if hand_plane.is_some() && tools_on.hand() == Some(i) && on_the_hand(where_seen[hit.0].1.zone) {
                     return None;
                 }
                 // The line under VRChat's buttons is ours only where its button is: the line-up button is narrower than it (batch 1129 J).
@@ -3226,6 +3408,9 @@ impl OrbitVr {
                 _ => (704.0, 524.0),
             };
             turn.menus_up.push(super::super::worlds::stereo::MenuBox { place: plane.frame, width: width * plane.unit, height: height * plane.unit });
+        }
+        if let Some(camera) = self.camera_plane_now.filter(|_| camera_too) {
+            turn.menus_up.push(super::super::worlds::stereo::MenuBox { place: camera.frame, width: camera_track::PANEL_SIZE[0] * camera.unit, height: camera_track::PANEL_SIZE[1] * camera.unit });
         }
         turn.camera_only = menu == Some(Around::Camera) && self.panels.all().all(|p| !p.shown || Zone::CAMERA.contains(&p.zone));
         turn.small_place = self.panels.small_place_on_sheet().and_then(|hole| small_place_in(&turn_zones, &quads, &placing, hole));
@@ -3415,6 +3600,8 @@ impl OrbitVr {
                 super::super::vr_log::line(&format!("camera first shown: ns={}, zone={:?}, provisional={}", orbiters_core::clock::now_ns(), zone, self.camera_looks < CAMERA_LOOKS_TO_SHOW || self.camera_follow.awaiting_confirmation() || !self.camera_follow.settled() || !self.camera_scale_measured())); // i18n: not shown (diagnostics)
             }
         }
+        let up: Vec<Zone> = self.panels.all().map(|p| p.zone).collect();
+        self.give_back_camera_parts(cx, &up);
     }
 
     /// Everything down and the trigger free, at once.
@@ -3428,6 +3615,8 @@ impl OrbitVr {
         self.panels.set_open(None, Vec::new(), cx.snap);
         self.panels.menu_turn(cx.snap);
         tell_parts(cx.overlay, &mut self.sent, &self.handles, std::iter::empty());
+        self.give_back_camera_parts(cx, &[]);
+        self.camera_jelly.clear();
         for hand in 0..2 {
             self.lasers.update(cx.overlay, cx.presenter, hand, None);
         }
@@ -4519,14 +4708,17 @@ mod tests {
 
     /// Enzo: "when I open the camera, the wheel menu disappears".
     #[test]
-    fn the_camera_opening_closes_both_companion_menus() {
+    fn the_camera_opening_closes_the_wheel_and_keeps_the_quick_menu() {
         let t0 = Instant::now();
         let mut b = fresh(t0);
         assert_eq!(run(&mut b, t0, &[(1, 100, 900)], 1000), Open::Wheel(1));
         b.camera_opened();
         assert_eq!(b.open(), Open::Closed);
         assert_eq!(run(&mut b, t0, &[(1, 1100, 1200)], 1300), Open::QuickMenu(1), "and the next press is the Quick Menu's");
+        // Batch 1206: VRChat keeps its Quick Menu up with its camera (Enzo's picture), and so do we.
         b.camera_opened();
+        assert_eq!(b.open(), Open::QuickMenu(1), "the Quick Menu stays with the camera");
+        b.walking();
         assert_eq!(b.open(), Open::Closed);
         b.step([false,true],t0+Duration::from_millis(1500));
         assert_eq!(b.step([false,true],t0+Duration::from_millis(2000)),Open::Wheel(1));
@@ -4755,8 +4947,8 @@ mod tests {
                 for right in [false, true] {
                     // VRChat's row of buttons under its picture and its arrow beyond it on the right, whichever side our tools are on.
                     let row = egui::Rect::from_min_max(egui::pos2(-zones::VRCHAT_CAMERA_ROW[0], zones::CAMERA_HALF[1]), egui::pos2(zones::VRCHAT_CAMERA_ROW[1], zones::VRCHAT_CAMERA_ROW[2]));
-                    let mut places: Vec<Placed> = Zone::CAMERA.iter().map(|z| zones::in_units(*z)).map(|p| if right { p.mirrored() } else { p }).collect();
-                    camera_column_out(&mut places, 10.0, right);
+                    let mut places: Vec<Placed> = camera_places(right, orbiters_core::settings::CameraToolsOn::Camera);
+                    camera_column_out(&mut places, 10.0, right, false);
                     for placed in places.iter().filter(|p| !matches!(p.zone, Zone::CameraScan | Zone::CameraLineUp | Zone::CameraWeb | Zone::CameraWebBar | Zone::CameraChooser | Zone::CameraShareDesk)) {
                         let quad = plane.camera_quad(placed);
                         assert!((quad.width - placed.rect.width() * unit).abs() < 1e-6 && (quad.height - placed.rect.height() * unit).abs() < 1e-6, "{name}: scales with the panel");
@@ -4838,8 +5030,8 @@ mod tests {
                 let (frame, _) = r.step(hands, if drop { [false; 2] } else { grips }, [false; 2]);
                 let plane = Plane { frame: frame.unwrap(), unit: r.unit() };
                 let back = space::inverse(&truth);
-                let mut places: Vec<Placed> = Zone::CAMERA.iter().map(|z| zones::in_units(*z)).map(|p| if right { p.mirrored() } else { p }).collect();
-                camera_column_out(&mut places, 10.0, right);
+                let mut places: Vec<Placed> = camera_places(right, orbiters_core::settings::CameraToolsOn::Camera);
+                camera_column_out(&mut places, 10.0, right, false);
                 places
                     .iter()
                     .filter(|p| !matches!(p.zone, Zone::CameraWeb | Zone::CameraWebBar | Zone::CameraChooser | Zone::CameraShareDesk))
@@ -4956,5 +5148,177 @@ mod tests {
             }
             assert!(space::axis(&top.frame, 2)[2] > 0.5, "{name}: it faces the person");
         }
+    }
+
+    /// Batch 1206 (Enzo: "the buttons all have independent spring effects like the quick menu tiles by default"): each of the cluster's
+    /// buttons follows on its own spring, what marks VRChat's picture stays rigid, and a laser presses a button where it is seen, mid-motion.
+    #[test]
+    fn the_camera_s_buttons_spring_on_their_own_and_are_pressed_where_seen() {
+        let head = space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.6, 0.0]);
+        let camera = camera_at([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.2, -0.6]);
+        let moved = camera_at([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.03, 1.2, -0.6]);
+        let dt = 1.0 / 90.0;
+        let mut jelly = HashMap::new();
+        // Rigid: the caption, the corners, the count; and every part when springs are off.
+        for zone in [Zone::CameraCaption, Zone::CameraScan, Zone::CameraCount, Zone::CameraWeb] {
+            let placed = zones::in_units(zone);
+            assert!(matches!(camera_placing(zone, &placed, &camera_part_quad(&placed, &camera, None, &head), true, camera.unit, &mut jelly, 0.0, dt), Placing::Room), "{zone:?}");
+        }
+        let people = zones::in_units(Zone::CameraPeople);
+        assert!(matches!(camera_placing(Zone::CameraPeople, &people, &camera_part_quad(&people, &camera, None, &head), false, camera.unit, &mut jelly, 0.0, dt), Placing::Room));
+        // Springy: each cluster button starts where it goes, then lags behind a jump of the camera, each by its own amount.
+        let mut lags = Vec::new();
+        let mut seen = Vec::new();
+        for zone in Zone::CAMERA.into_iter().filter(|z| z.in_camera_cluster()) {
+            let placed = zones::in_units(zone);
+            let still = camera_part_quad(&placed, &camera, None, &head);
+            let Placing::At(first) = camera_placing(zone, &placed, &still, true, camera.unit, &mut jelly, 1.0, dt) else { panic!("{zone:?} has no spring") };
+            assert!(space::length(space::sub(space::position(&first), space::position(&still.transform))) < 1e-4, "{zone:?} starts where it goes");
+            let target = camera_part_quad(&placed, &moved, None, &head);
+            let mut place = Placing::Room;
+            for frame in 1..=3 {
+                place = camera_placing(zone, &placed, &target, true, camera.unit, &mut jelly, 1.0 + frame as f32 * dt, dt);
+            }
+            let Placing::At(at) = place else { panic!("{zone:?}") };
+            let lag = space::length(space::sub(space::position(&target.transform), space::position(&at)));
+            assert!(lag > 0.005 && lag < 0.03, "{zone:?} lags behind the move ({lag} m)");
+            lags.push(lag);
+            seen.push((zone, placed, target, place));
+        }
+        assert!(lags.windows(2).any(|w| (w[0] - w[1]).abs() > 1e-5), "each button has its own spring: {lags:?}");
+        // The laser finds each where it is seen, not where it is going.
+        let quads: Vec<(Quad, Placed)> = seen.iter().map(|(_, placed, target, place)| (seen_at(*target, place, true), *placed)).collect();
+        let eyes = space::position(&head);
+        for (i, (zone, _, target, place)) in seen.iter().enumerate() {
+            let Placing::At(at) = place else { unreachable!() };
+            let toward = |p: V3| space::unit(space::sub(p, eyes)).unwrap();
+            let hit = laser_on(&quads, eyes, toward(space::position(at))).unwrap_or_else(|| panic!("{zone:?} is not found where it is seen"));
+            assert_eq!(hit.0, i, "{zone:?}: the laser at it found {:?}", seen[hit.0].0);
+            let _ = target;
+        }
+        // A turn round to face the eyes from behind the camera puts it there at once, never edge-on.
+        let behind = camera_at([-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.2, -0.6]);
+        let back_head = space::from_axes([-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.6, -1.2]);
+        let target = camera_part_quad(&people, &behind, None, &back_head);
+        let Placing::At(at) = camera_placing(Zone::CameraPeople, &people, &target, true, camera.unit, &mut jelly, 2.0, dt) else { panic!() };
+        assert!(space::dot(space::axis(&at, 2), space::axis(&target.transform, 2)) > 0.99);
+    }
+
+    /// Batch 1206: the cluster over the camera is the same on either side, stands up from the camera's edge with the clearance (VRChat's row of
+    /// buttons and the words under it go sideways as before), and above a hand brings its own Center and other hand, the count staying on
+    /// the camera.
+    #[test]
+    fn the_camera_s_places_over_the_camera_and_above_a_hand() {
+        use orbiters_core::settings::CameraToolsOn;
+        let left = camera_places(false, CameraToolsOn::Camera);
+        let right = camera_places(true, CameraToolsOn::Camera);
+        for (l, r) in left.iter().zip(&right) {
+            assert_eq!(l.zone, r.zone);
+            if l.zone.in_camera_cluster() || l.zone == Zone::CameraCount {
+                assert_eq!(l.rect, r.rect, "{:?} is not mirrored", l.zone);
+            }
+        }
+        let mut out = left.clone();
+        camera_column_out(&mut out, 30.0, false, false);
+        for (before, after) in left.iter().zip(&out) {
+            let moved = after.rect.center() - before.rect.center();
+            if before.zone.in_camera_cluster() || before.zone == Zone::CameraCount {
+                assert!(moved.x == 0.0 && moved.y < 0.0, "{:?} stands up ({moved:?})", before.zone);
+            } else if matches!(before.zone, Zone::CameraRecord | Zone::CameraCaption | Zone::CameraAct | Zone::CameraShare) {
+                assert!(moved.y == 0.0 && moved.x < 0.0, "{:?} goes aside ({moved:?})", before.zone);
+            } else {
+                assert_eq!(moved, egui::Vec2::ZERO, "{:?}", before.zone);
+            }
+        }
+        for (on, hand) in [(CameraToolsOn::LeftHand, 0usize), (CameraToolsOn::RightHand, 1)] {
+            let places = camera_places(false, on);
+            let zones: Vec<Zone> = places.iter().map(|p| p.zone).collect();
+            let mut unique = zones.clone();
+            unique.sort_by_key(|z| format!("{z:?}"));
+            unique.dedup();
+            assert_eq!(unique.len(), zones.len(), "no part twice: {zones:?}");
+            let own = if hand == 0 { Zone::CameraLeftHand } else { Zone::CameraRightHand };
+            assert!(!zones.contains(&own), "the hand it floats above has no button");
+            assert!(zones.contains(&Zone::CameraReposition), "Center");
+            assert_eq!(places.iter().filter(|p| p.zone == Zone::CameraCount).count(), 1);
+            // Above the hand, nothing moves sideways with VRChat's row, and the count stays over the camera's edge.
+            let mut moved = places.clone();
+            camera_column_out(&mut moved, 30.0, false, true);
+            for (a, b) in places.iter().zip(&moved) {
+                if on_the_hand(a.zone) {
+                    assert_eq!(a.rect, b.rect, "{:?}", a.zone);
+                }
+            }
+        }
+        // The hand's plane: the cluster's foot over the controller, facing the eyes, upright, in the camera's units.
+        let grip = space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.2, 1.1, -0.4]);
+        let head = space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.6, 0.0]);
+        let unit = 0.0007;
+        let plane = camera_hand_plane(&grip, &head, unit).unwrap();
+        assert_eq!(plane.unit, unit);
+        let foot = space::apply(&plane.frame, [0.0, -zones::CAMERA_CLUSTER_FOOT * unit, 0.0]);
+        assert!(space::length(space::sub(foot, [0.2, 1.1 + CAMERA_OVER_HAND_M, -0.4])) < 1e-4, "{foot:?}");
+        let toward_eyes = space::unit(space::sub(space::position(&head), foot)).unwrap();
+        assert!(space::dot(space::axis(&plane.frame, 2), toward_eyes) > 0.99);
+        assert!(space::axis(&plane.frame, 1)[1] > 0.7, "upright");
+        let world = zones::camera_cluster_on_hand(0).into_iter().find(|p| p.zone == Zone::CameraWorld).unwrap();
+        let quad = camera_part_quad(&world, &camera_at([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.2, -0.6]), Some(&plane), &head);
+        assert!(space::position(&quad.transform)[1] > 1.1 + CAMERA_OVER_HAND_M, "the cluster floats above the hand");
+    }
+
+    /// Batch 1206 (Enzo: "the quick menu overlay doesn't display when the camera overlay is on ... vrchat allows displaying both at the same
+    /// time"): the camera's tools show beside the Quick Menu, and none of them lies over it or our parts round it.
+    #[test]
+    fn the_camera_s_tools_show_beside_the_quick_menu_without_covering_it() {
+        use orbiters_core::settings::CameraToolsOn;
+        // The area kept clear holds VRChat's menu and every part of ours round it, either hand, wing or strip.
+        let [x0, y0, x1, y1] = quick_menu_area();
+        assert!(x0 <= -352.0 && x1 >= 352.0 && y0 <= -262.0 && y1 >= 262.0, "{:?}", quick_menu_area());
+        assert!(x1 - x0 < 1600.0 && y1 - y0 < 1000.0, "not the whole room: {:?}", quick_menu_area());
+        let head = space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.6, 0.0]);
+        let menu = Plane { frame: space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.25, -0.45]), unit: Tune::default().qm_unit };
+        let laid = |camera: &Plane| -> Vec<Zone> {
+            camera_places(false, CameraToolsOn::Camera)
+                .iter()
+                .filter(|p| p.zone.in_camera_cluster())
+                .filter(|p| !over_the_quick_menu(&camera_part_quad(p, camera, None, &head), &menu))
+                .map(|p| p.zone)
+                .collect()
+        };
+        let cluster = Zone::CAMERA.iter().filter(|z| z.in_camera_cluster()).count();
+        // Held off to the side of the menu: all of it shows.
+        assert_eq!(laid(&camera_at([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.75, 1.25, -0.45])).len(), cluster);
+        // Held well in front of it (VRChat draws its camera there over the menu): all of it shows too.
+        assert_eq!(laid(&camera_at([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.0, -0.25])).len(), cluster);
+        // Held right over the menu, in its plane: what would cover it steps away.
+        let over = laid(&camera_at([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.05, -0.46]));
+        assert!(over.len() < cluster, "{over:?}");
+        // The opening keeps the Quick Menu (the companion's state) - see the_camera_opening_closes_the_wheel_and_keeps_the_quick_menu.
+    }
+
+    /// Batch 1206: SteamVR has 128 overlay slots for everyone (slots.rs). The Quick Menu's parts, a page and the camera's all up together stay
+    /// well under what N4N0 may take, and the camera's parts give their slots back as soon as they are not up.
+    #[test]
+    fn the_quick_menu_and_the_camera_together_fit_in_steamvr_s_slots() {
+        use orbiters_core::settings::CameraToolsOn;
+        let mut up: Vec<Zone> = quick_menu_places(1).into_iter().map(|p| p.zone).collect();
+        up.extend([Zone::Takeover, Zone::SheetBack, Zone::SheetPeek, Zone::SheetCorner]);
+        let camera: Vec<Zone> = camera_places(false, CameraToolsOn::Camera).into_iter().map(|p| p.zone).collect();
+        let hand: Vec<Zone> = camera_places(false, CameraToolsOn::LeftHand).into_iter().map(|p| p.zone).collect();
+        up.extend(camera.iter().chain(&hand).copied());
+        up.sort_by_key(|z| format!("{z:?}"));
+        up.dedup();
+        // Every part a slot at most (the cluster takes one per button); a third of SteamVR's slots at most, so the 3D view, VRChat's and
+        // other programs' overlays keep room.
+        assert!(up.len() <= 48, "{} parts: {up:?}", up.len());
+        assert!(camera.len() <= Zone::CAMERA.len() && hand.len() <= Zone::CAMERA.len());
+        // Slots given back: every camera part with a slot that is not up, and nothing else.
+        let mut handles: HashMap<Zone, vr::OverlayHandle> = HashMap::new();
+        for (i, zone) in [Zone::CameraWorld, Zone::CameraPeople, Zone::CameraTimer, Zone::WingWorlds, Zone::QmCaption].into_iter().enumerate() {
+            handles.insert(zone, i as u64 + 1);
+        }
+        let mut back = camera_parts_to_give_back(&handles, &[Zone::CameraWorld, Zone::WingWorlds]);
+        back.sort_by_key(|z| format!("{z:?}"));
+        assert_eq!(back, vec![Zone::CameraPeople, Zone::CameraTimer]);
     }
 }

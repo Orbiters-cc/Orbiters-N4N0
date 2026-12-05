@@ -1172,6 +1172,11 @@ pub struct Panels {
     camera_line_up: panels::LineUp,
     line_up_done: bool,
     line_up_reset: bool,
+    /// The headset's camera cluster (batch 1206): the timer's "…" open; where the tools float, as just chosen here until the settings say it
+    /// back; Reposition pressed since [`Panels::take_reposition`].
+    camera_more: bool,
+    camera_tools_held: Option<(orbiters_core::settings::CameraToolsOn, Instant)>,
+    reposition_asked: bool,
     /// The page a code found beside the camera opened over it, and which of the camera's scans found it.
     web: Option<camera_web::CameraWeb>,
     /// The share buttons after a 3D picture: the first time's question, the friends' chooser (REQUEST13).
@@ -1339,6 +1344,9 @@ impl Panels {
             camera_line_up: panels::LineUp::Hidden,
             line_up_done: false,
             line_up_reset: false,
+            camera_more: false,
+            camera_tools_held: None,
+            reposition_asked: false,
             web: None,
             share: Default::default(),
             share_held: None,
@@ -2445,7 +2453,7 @@ impl Panels {
         };
         let web = self.web.as_ref().map(camera_web::CameraWeb::facts);
         let share = self.share.view(snap);
-        panels::CameraNow { finding: self.camera_finding, kit: snap.worn_kit, demo, qr, web, on_the_right: self.camera_right, share, line_up: self.camera_line_up }
+        panels::CameraNow { finding: self.camera_finding, kit: snap.worn_kit, demo, qr, web, on_the_right: self.camera_right, share, line_up: self.camera_line_up, tools_on: self.camera_tools_on(snap), more: self.camera_more }
     }
 
     /// A code's page in the computer's own browser, off this thread (the shell may take a moment). Tests count it rather than open anything.
@@ -2523,6 +2531,21 @@ impl Panels {
     }
 
     /// Done was pressed since this was last asked.
+    /// Where the camera's tools float in a headset: as just chosen with their buttons, until the settings say it back (batch 1206).
+    pub(super) fn camera_tools_on(&self, snap: &Snapshot) -> orbiters_core::settings::CameraToolsOn {
+        self.camera_tools_held.filter(|(_, at)| at.elapsed() < LENGTH_HELD_FOR).map_or(snap.settings.orbit.camera_tools_on, |(on, _)| on)
+    }
+
+    /// Reposition was pressed since this was last asked (batch 1206): the hook `b1206/camera-reposition` builds on.
+    pub(super) fn take_reposition(&mut self) -> bool {
+        std::mem::take(&mut self.reposition_asked)
+    }
+
+    /// Whether the camera's tools are among the parts up: around VRChat's camera alone, or beside its Quick Menu (batch 1206).
+    pub(super) fn camera_tools_up(&self) -> bool {
+        self.list.iter().any(|p| Zone::CAMERA.contains(&p.zone))
+    }
+
     pub(super) fn take_line_up_done(&mut self) -> bool {
         std::mem::take(&mut self.line_up_done)
     }
@@ -4041,6 +4064,47 @@ impl Panels {
                     panel.dirty = true;
                 }
             }
+            // The headset's cluster (batch 1206): a timer's chip sets that timer (the same one as every 3D picture's button, kept), and closes "…".
+            Action::PictureTimerSet(seconds) => {
+                let host = &mut self.stage.host;
+                if let Some(at) = TIMERS.iter().position(|t| *t == seconds) {
+                    let effects = host.press(Target::Timer(at as u8));
+                    host.effects(effects, snap, &self.backend);
+                    self.facts.timer = seconds;
+                }
+                self.camera_more = false;
+                self.camera_dirty();
+            }
+            Action::PictureLengthSet(length) => {
+                self.length_held = Some((length, Instant::now()));
+                self.facts.length = length;
+                let mut settings = snap.settings.clone();
+                settings.photo_3d = length;
+                self.backend.save_changes(&snap.settings, &settings);
+                self.camera_dirty();
+            }
+            Action::CameraMore => {
+                self.camera_more = !self.camera_more;
+                self.camera_dirty();
+            }
+            // Over the camera, or above a hand: kept in the settings, so that they open where they were left.
+            Action::CameraToolsOn(on) => {
+                self.camera_tools_held = Some((on, Instant::now()));
+                self.facts.camera.tools_on = on;
+                let mut settings = snap.settings.clone();
+                settings.orbit.camera_tools_on = on;
+                self.backend.save_changes(&snap.settings, &settings);
+                self.camera_dirty();
+            }
+            // The hook for putting the tools back on VRChat's camera (b1206/camera-reposition makes it the N4N0 avatar's pattern): today the
+            // lining up by hand it already offered under VRChat's buttons.
+            Action::CameraReposition => {
+                self.reposition_asked = true;
+                if self.camera_line_up != panels::LineUp::On {
+                    self.camera_line_up = panels::LineUp::On;
+                }
+                self.camera_dirty();
+            }
             // 1, 4, 8 s, then 1 s again: the Capture page's setting, shown on both 3D tiles.
             Action::PictureLength => {
                 let length = panels::next_length(self.facts.length);
@@ -4055,7 +4119,8 @@ impl Panels {
             }
             // Beside VRChat's camera alone, whose picture it records (Enzo, F14 and F15): no other part has Record, and this one does nothing elsewhere.
             Action::Record => {
-                if self.open == Some(Around::Camera) && !self.facts.capture_busy {
+                self.camera_more = false;
+                if self.camera_tools_up() && !self.facts.capture_busy {
                     self.backend.start_camera_recording();
                 } else {
                     out.clicked = false;

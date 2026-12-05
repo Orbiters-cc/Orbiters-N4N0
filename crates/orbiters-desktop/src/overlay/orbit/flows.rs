@@ -2095,6 +2095,11 @@ fn a_recording_starts_beside_the_camera_alone_and_stops_from_anywhere() {
     person.turns(2);
     person.around = Some(Around::Camera);
     person.turns(3);
+    // In a headset (batch 1206) Record is behind the timer's "…", as Enzo's drawing has none.
+    if !person.panels.facts.desktop && person.find(Action::Record).is_none() {
+        assert!(person.press(Action::CameraMore).clicked);
+        person.turns(2);
+    }
     assert!(person.find(Action::Record).is_some(), "no Record beside the camera");
 
     let mut snap = (*person.snap).clone();
@@ -4014,10 +4019,16 @@ fn the_camera_s_3d_tiles_show_and_change_the_pictures_length() {
         }
         let length_said = |heard: &Heard| heard.patches.lock().unwrap().iter().rev().find_map(|p| p.get("photo_3d").cloned());
         assert_eq!(person.panels.facts.length, Photo3dLength::Standard, "the setting's default, 4 s");
-        let tiles: Vec<Zone> = person.panels.all().filter(|p| p.items.iter().any(|i| i.action == Action::PictureLength)).map(|p| p.zone).collect();
-        assert_eq!(tiles, [Zone::CameraPeople, Zone::CameraWorld], "desktop {desktop}: the length is on both 3D tiles, and nowhere else");
+        let lengths = |person: &Person| -> Vec<Zone> { person.panels.all().filter(|p| p.items.iter().any(|i| matches!(i.action, Action::PictureLength | Action::PictureLengthSet(_)))).map(|p| p.zone).collect() };
+        // In a headset (batch 1206, Enzo's drawing) the length has its own arc, a chip for each.
+        let length_action = |want: Photo3dLength| if desktop { Action::PictureLength } else { Action::PictureLengthSet(want) };
+        if desktop {
+            assert_eq!(lengths(&person), [Zone::CameraPeople, Zone::CameraWorld], "desktop: the length is on both 3D tiles, and nowhere else");
+        } else {
+            assert_eq!(lengths(&person), [Zone::CameraLength], "headset: the length is on its own arc, and nowhere else");
+        }
         for want in [Photo3dLength::Full, Photo3dLength::Quick, Photo3dLength::Standard] {
-            assert!(person.press(Action::PictureLength).clicked);
+            assert!(person.press(length_action(want)).clicked);
             assert_eq!(person.panels.facts.length, want, "desktop {desktop}");
             assert_eq!(length_said(&heard), Some(serde_json::to_value(want).unwrap()), "desktop {desktop}: saved as the Capture page's setting");
             // The service says it back.
@@ -4028,7 +4039,7 @@ fn the_camera_s_3d_tiles_show_and_change_the_pictures_length() {
             assert_eq!(person.panels.facts.length, want);
         }
         // 8 s chosen, and the settings have not said it back yet: the picture pressed at once still takes 8 s.
-        assert!(person.press(Action::PictureLength).clicked);
+        assert!(person.press(length_action(Photo3dLength::Full)).clicked);
         assert_eq!(person.panels.facts.length, Photo3dLength::Full);
         heard.patches.lock().unwrap().clear();
         assert!(person.press(Action::Picture(PhotoMode::World)).clicked);
@@ -4038,7 +4049,7 @@ fn the_camera_s_3d_tiles_show_and_change_the_pictures_length() {
         snap.worn_kit = Some(false);
         person.snap = Arc::new(snap);
         person.turns(3);
-        assert!(person.find(Action::PictureLength).is_none());
+        assert!(lengths(&person).is_empty());
     }
 }
 

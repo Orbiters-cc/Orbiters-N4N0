@@ -24,6 +24,7 @@ use std::path::PathBuf;
 mod booster_sheet;
 pub mod share_sheet;
 pub mod share_here;
+pub mod camera_cluster;
 pub mod history_sheet;
 pub mod avatar_gun_sheet;
 pub mod footprint_sheet;
@@ -256,6 +257,14 @@ pub enum Action {
     StopRecording,
     /// The camera's QR code: looks for one through VRChat's camera, or stops looking.
     CameraQr,
+    /// In a headset's camera cluster (batch 1206): a timer's chip (seconds, 0 off), a length's chip, "…" (the rest of the timer's arc:
+    /// Off and Record), where the tools float (over the camera, or above a hand), and Reposition (puts them back on VRChat's camera: for now
+    /// the lining up by hand; `b1206/camera-reposition` makes it the N4N0 avatar's pattern).
+    PictureTimerSet(u32),
+    PictureLengthSet(orbiters_core::settings::Photo3dLength),
+    CameraMore,
+    CameraToolsOn(orbiters_core::settings::CameraToolsOn),
+    CameraReposition,
     /// Puts on the public demo avatar, which has the capture kit.
     DemoAvatar,
     /// Lining our tools up with VRChat's camera by hand: begins it, or ends it and keeps where they are for the avatar worn (batch 1129 J).
@@ -1024,6 +1033,10 @@ pub struct CameraNow {
     pub share: Option<ShareView>,
     /// Lining the tools up with VRChat's camera by hand (batch 1129 J).
     pub line_up: LineUp,
+    /// Where the tools float in a headset (batch 1206): over the camera, or above a hand.
+    pub tools_on: orbiters_core::settings::CameraToolsOn,
+    /// The timer's "…" is open: Off and Record in its arc.
+    pub more: bool,
 }
 
 /// Lining the camera's tools up with VRChat's camera by hand: offered in full while where they are is a guess (nothing measured it at this
@@ -1088,8 +1101,14 @@ pub enum WebState {
 
 /// Whether a part that shows only while it has something to do has it now ([`Zone::only_while_needed`]).
 pub fn needed(zone: Zone, facts: &Facts) -> bool {
+    if let Some(needed) = camera_cluster::needed(zone, facts) {
+        return needed;
+    }
     let camera = &facts.camera;
     match zone {
+        // The headset's (batch 1206); Record is the desktop's column's alone, behind the timer's "…" in a headset.
+        Zone::CameraLength | Zone::CameraLeftHand | Zone::CameraReposition | Zone::CameraRightHand => !facts.desktop,
+        Zone::CameraRecord => facts.desktop,
         Zone::WheelStop | Zone::QmStop => stop_shown(facts),
         // Where Stop is: never while a recording runs (the capture being made is not one to share yet).
         Zone::QmShare => facts.share_here.is_some() && !stop_shown(facts),
@@ -1186,6 +1205,10 @@ pub struct Item {
 /// What an item is drawn as.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Look {
+    /// The headset's camera cluster (batch 1206): a round button, an arc's backing with its name, a chip of an arc.
+    CameraOrb(camera_cluster::Orb),
+    CameraArc(camera_cluster::Arc),
+    CameraChip(camera_cluster::Chip),
     /// A 3D picture's button on its tile ([`TileAct`]).
     TileAct(usize, TileAct),
     /// A microphone and how much it hears.
@@ -1434,6 +1457,9 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
     let cell = |action, icon, label, badge| vec![Item { action, rect: whole, look: Look::Cell { icon, label, badge } }];
     let tile = |action, icon, label, badge| vec![Item { action, rect: whole, look: Look::Tile { icon, label, badge } }];
     let transport_icon = if facts.music.as_ref().is_some_and(|m| m.1) { icons::PAUSE } else { icons::PLAY };
+    if let Some(items) = camera_cluster::items(zone, w, h, facts) {
+        return items;
+    }
     match zone {
         Zone::WheelWorlds => cell(Action::Worlds, icons::GLOBE_HEMISPHERE_WEST, tr("Worlds in 3D"), true),
         Zone::WheelYouTube => cell(Action::Page(Target::YouTube), icons::YOUTUBE_LOGO, "YouTube", false),
@@ -1470,6 +1496,8 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         },
         Zone::CameraScan => vec![Item { action: Action::Idle, rect: whole, look: Look::Scan }],
         Zone::CameraTimer => vec![Item { action: Action::PictureTimer, rect: whole, look: Look::CameraTimer }],
+        // A headset's alone (batch 1206, `camera_cluster::items`).
+        Zone::CameraLength | Zone::CameraLeftHand | Zone::CameraReposition | Zone::CameraRightHand => Vec::new(),
         Zone::CameraCount => vec![Item { action: Action::Idle, rect: whole, look: Look::CameraCount }],
         // All of it is what a laser drags (`vr.rs`): the press is not a button's.
         Zone::CameraLineUp => vec![Item { action: Action::Idle, rect: whole, look: Look::LineUp }],
@@ -3439,12 +3467,13 @@ pub fn hit(items: &[Item], p: Pos2) -> Option<usize> {
 
 /// What the caption says of what is pointed at, in words for someone who has never seen any of this: a title and what it does.
 pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
-    if let Some(said) = settings_caption(action).or_else(|| tracking_caption(action)).or_else(|| booster_caption(action)).or_else(|| translate_caption(action, facts.desktop)) {
+    if let Some(said) = settings_caption(action).or_else(|| tracking_caption(action)).or_else(|| booster_caption(action)).or_else(|| translate_caption(action, facts.desktop)).or_else(|| camera_cluster::caption(action, facts)) {
         return Some(said);
     }
     let (a, b): (String, String) = match action {
         // Said above.
         Action::Settings => return None,
+        Action::PictureTimerSet(_) | Action::PictureLengthSet(_) | Action::CameraMore | Action::CameraToolsOn(_) | Action::CameraReposition => return None,
         Action::ShareTo(_) => (tr(share_sheet::SHARE_TO).into(), tr(share_sheet::SHARE_TO_WHY).into()),
         Action::SharePublic(_) => (tr(share_sheet::SHARE_PUBLICLY).into(), tr(share_sheet::SHARE_PUBLICLY_WHY).into()),
         Action::ShareWaitCancel(..) => (tr(share_sheet::CANCEL).into(), tr("It waits for its 3D view: press to call it off, nothing is sent.").into()),
@@ -4953,6 +4982,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 camera_label(p, rect, tr_ctx("start recording", "Record"), if dim { theme::fg_4() } else { look::label() });
             }
         }
+        Look::CameraOrb(_) | Look::CameraArc(_) | Look::CameraChip(_) => camera_cluster::draw(p, item, facts, hovered, pressed),
         Look::CameraQr => {
             let looking = facts.camera.qr != CameraQr::Off;
             let tint = if matches!(facts.camera.qr, CameraQr::NoPicture(_)) { theme::WARN } else { theme::INDIGO };
@@ -8350,6 +8380,100 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Batch 1206: the camera's cluster in a headset, in every language and every state (idle, each pointed, counting, flying, no kit, the
+    /// timer's "…", recording and its start and stop, QR looking and failing, Translation's stages, above either hand): every word whole, in
+    /// its part, under its own button and on no other, and no two words on each other.
+    #[test]
+    fn the_camera_cluster_s_words_fit_in_every_language_and_state() {
+        use crate::state::{TranslateState, TranslateStatus};
+        use orbiters_core::settings::{CameraToolsOn, Photo3dLength};
+        use orbiters_i18n::Language;
+        use orbiters_n4n0_core::menu::PhotoMode;
+        let idle = Facts { desktop: false, vr_close: true, camera: CameraNow { kit: Some(true), ..Default::default() }, ..facts() };
+        let camera = |change: &dyn Fn(&mut CameraNow)| {
+            let mut c = idle.camera.clone();
+            change(&mut c);
+            Facts { camera: c, ..idle.clone() }
+        };
+        let translating = |state: TranslateState| {
+            let mut f = idle.clone();
+            f.translate.camera = true;
+            f.translate.status = TranslateStatus { state, ..Default::default() };
+            f
+        };
+        let mut states: Vec<(String, Facts)> = vec![
+            ("idle".into(), idle.clone()),
+            ("timer off".into(), Facts { timer: 0, ..idle.clone() }),
+            ("timer 10, 8 s".into(), Facts { timer: 10, length: Photo3dLength::Full, ..idle.clone() }),
+            ("countdown".into(), Facts { countdown: Some(10), timer: 10, picture_mode: Some(PhotoMode::People), capture_busy: true, ..idle.clone() }),
+            ("flying".into(), Facts { picture_flying: true, picture_mode: Some(PhotoMode::World), capture_busy: true, ..idle.clone() }),
+            ("no kit".into(), Facts { no_kit: true, camera: CameraNow { kit: Some(false), demo: Some(DemoSwitch::Offered), ..Default::default() }, ..idle.clone() }),
+            ("more".into(), camera(&|c| c.more = true)),
+            ("recording".into(), Facts { recording: true, recording_seconds: Some(42), capture_busy: true, ..idle.clone() }),
+            ("starting".into(), Facts { rec_starting: true, capture_busy: true, ..idle.clone() }),
+            ("stopping".into(), Facts { rec_stopping: true, capture_busy: true, ..idle.clone() }),
+            ("qr looking".into(), camera(&|c| c.qr = CameraQr::Looking)),
+            ("qr unclear".into(), camera(&|c| c.qr = CameraQr::Unclear)),
+            ("left hand".into(), camera(&|c| c.tools_on = CameraToolsOn::LeftHand)),
+            ("right hand".into(), camera(&|c| c.tools_on = CameraToolsOn::RightHand)),
+        ];
+        for state in [TranslateState::Starting, TranslateState::LoadingTranslator, TranslateState::Aim { camera: true }, TranslateState::Looking, TranslateState::Translating(2)] {
+            states.push((format!("translate {state:?}"), translating(state)));
+        }
+        let mut failures = Vec::new();
+        for language in Language::ALL {
+            orbiters_i18n::in_language(language, || {
+                for (name, base) in &states {
+                    let hand = base.camera.tools_on.hand();
+                    let places: Vec<zones::Placed> = match hand {
+                        Some(h) => zones::camera_cluster_on_hand(h).into_iter().filter(|p| p.zone.in_camera_cluster()).collect(),
+                        None => Zone::CAMERA.iter().filter(|z| z.in_camera_cluster()).map(|z| zones::in_units(*z)).collect(),
+                    };
+                    for placed in places {
+                        let zone = placed.zone;
+                        if !needed(zone, base) {
+                            continue;
+                        }
+                        let size = placed.rect.size();
+                        let controls = items(zone, size, base);
+                        assert!(!controls.is_empty(), "{name}: {zone:?} needed but empty");
+                        // Each control pointed at in turn, and none.
+                        for pointed in std::iter::once(None).chain(controls.iter().map(|i| Some(i.action))) {
+                            let facts = Facts { pointed, ..base.clone() };
+                            let controls = items(zone, size, &facts);
+                            let hover = pointed.and_then(|a| controls.iter().position(|i| i.action == a));
+                            let texts = painted_texts(size, |p| paint(p, zone, size, &facts, hover, None));
+                            let at = format!("{} {name} {zone:?} pointed {pointed:?}", language.tag());
+                            let part = Rect::from_min_size(pos2(0.0, 0.0), size).expand(1.5);
+                            for (i, (text, rect)) in texts.iter().enumerate() {
+                                let ink = rect.shrink2(vec2(0.0, (rect.height() * 0.12).min(3.0)));
+                                let stage = crate::translate_words::camera_tile(&facts.translate).word;
+                                if text.ends_with('\u{2026}') && text.as_str() != tr("Stopping…") && text.as_str() != tr("Starting…") && *text != stage {
+                                    failures.push(format!("{at}: {text:?} is cut"));
+                                }
+                                if !part.contains_rect(ink) {
+                                    failures.push(format!("{at}: {text:?} at {ink:?} leaves the part {size:?}"));
+                                }
+                                for (other, o) in &texts[i + 1..] {
+                                    // A label's own shadow, painted under it a pixel off.
+                                    if other == text && (o.center() - rect.center()).length() < 3.0 {
+                                        continue;
+                                    }
+                                    let o = o.shrink2(vec2(0.0, (o.height() * 0.12).min(3.0)));
+                                    if ink.shrink(1.0).intersects(o.shrink(1.0)) {
+                                        failures.push(format!("{at}: {text:?} lies on {other:?}"));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        failures.dedup();
+        assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
     }
 }
 

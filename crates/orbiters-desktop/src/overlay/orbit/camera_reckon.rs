@@ -1575,25 +1575,26 @@ mod tests {
         };
         let (o, d) = at(CLOSE_AT[0], CLOSE_AT[1]);
         assert!(by_the_close(&panel, unit, o, d));
-        // Picture D's spot: the top right corner of our top tile, the one nearest the X.
-        let people = zones::in_units(Zone::CameraPeople).rect;
-        let (o, d) = at(people.max.x - 4.0, people.min.y + 4.0);
+        // Picture D's spot, as laid since batch 1206: the foot of our QR code button, the one nearest the X, just over it.
+        let qr = zones::in_units(Zone::CameraQr).rect;
+        let (o, d) = at(CLOSE_AT[0], qr.max.y - 4.0);
         assert!(by_the_close(&panel, unit, o, d), "picture D's spot is left to VRChat");
-        // The middle of every tile of the column, and of the line under the panel, stays ours.
-        for zone in [Zone::CameraPeople, Zone::CameraWorld, Zone::CameraRecord, Zone::CameraQr, Zone::CameraTranslate, Zone::CameraCaption, Zone::CameraAct] {
+        // The middle of every button over the camera, and of the line under the panel, stays ours.
+        for zone in Zone::CAMERA.into_iter().filter(|z| z.in_camera_cluster()).chain([Zone::CameraCaption, Zone::CameraAct]) {
             let c = zones::in_units(zone).rect.center();
             let (o, d) = at(c.x, c.y);
             assert!(!by_the_close(&panel, unit, o, d), "{zone:?}");
         }
-        // How much of the top tile is given up: under a fifth of it.
+        // How much of the QR code button is given up: under a fifth of it.
+        let (w, h) = (qr.width() as usize, qr.height() as usize);
         let mut given = 0;
-        for i in 0..92 {
-            for j in 0..60 {
-                let (o, d) = at(people.min.x + i as f32 + 0.5, people.min.y + j as f32 + 0.5);
+        for i in 0..w {
+            for j in 0..h {
+                let (o, d) = at(qr.min.x + i as f32 + 0.5, qr.min.y + j as f32 + 0.5);
                 given += by_the_close(&panel, unit, o, d) as usize;
             }
         }
-        assert!(given * 5 < 92 * 60, "{given} of {}", 92 * 60);
+        assert!(given * 5 < w * h, "{given} of {}", w * h);
         // Every recorded press that closed VRChat's camera was by the X.
         let data = recorded();
         for aim in data["aims"].as_array().unwrap().iter().chain(data["aims_m4"].as_array().unwrap()).filter(|a| a["closed_in_vrchat"].as_bool().unwrap()) {

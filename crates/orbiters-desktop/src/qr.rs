@@ -199,11 +199,19 @@ fn run(wanted: &str, events: &QrEvents, stop: &AtomicBool) {
         let mut framed = false;
         if connected {
             let read = receiver.receive(Duration::from_millis(250), |f| {
+                // The worn avatar's camera marks, while the overlay asks for them (contracts' `marks`): left out of what is read.
+                let masked = orbiters_core::contracts::marks::any_shown(f.data, f.stride, f.width, f.height).then(|| {
+                    let row = f.width as usize * 4;
+                    let mut straight: Vec<u8> = (0..f.height as usize).flat_map(|y| f.data.get(y * f.stride..y * f.stride + row).unwrap_or(&[]).iter().copied()).collect();
+                    straight.resize(row * f.height as usize, 0);
+                    orbiters_core::contracts::marks::mask_shown(&mut straight, f.width, f.height);
+                    straight
+                });
                 let pixels = Pixels {
                     width: f.width as usize,
                     height: f.height as usize,
-                    stride: f.stride,
-                    data: f.data,
+                    stride: masked.as_ref().map_or(f.stride, |_| f.width as usize * 4),
+                    data: masked.as_deref().unwrap_or(f.data),
                     bgra: f.order == orbiters_spout::ChannelOrder::Bgra,
                 };
                 (looks.copy(&pixels), (pixels.width, pixels.height))

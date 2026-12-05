@@ -1841,7 +1841,12 @@ impl FlatRead {
         let read = rx.receive(Duration::from_millis(100), |f| {
             let size = [f.width, f.height];
             let signature = flat_signature(f.data, f.stride, size);
-            (signature, size, due.then(|| super::translate_flat::rgba_of(f.data, f.stride, size, f.order == ChannelOrder::Bgra)))
+            // The worn avatar's camera marks (contracts' `marks`, on while the tools are kept on the panel): left out of what is read.
+            (signature, size, due.then(|| {
+                let mut rgba = super::translate_flat::rgba_of(f.data, f.stride, size, f.order == ChannelOrder::Bgra);
+                orbiters_core::contracts::marks::mask_shown(&mut rgba, size[0], size[1]);
+                rgba
+            }))
         });
         let (signature, size, picture) = match read {
             Ok(Some(r)) => r,

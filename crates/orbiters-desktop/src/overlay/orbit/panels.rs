@@ -5995,10 +5995,13 @@ fn wrapped_center(p: &Painter, top: Pos2, words: &str, width: f32) {
 /// recording, the capture kit. Nothing when all is well and nothing is pointed at: the tiles say enough.
 /// What a press of Reposition came to, said under the camera for a moment (nothing while idle).
 fn reposition_words(shown: super::camera_reposition::Shown) -> Option<(String, String)> {
-    use super::camera_reposition::{Missed, Shown};
+    use super::camera_reposition::{Method, Missed, Shown};
     Some(match shown {
         Shown::Idle => return None,
         Shown::Measuring => (tr("Repositioning…").into(), tr("Keep looking at the camera a moment.").into()),
+        // Which way the panel was found: by the worn avatar's N4N0 (its camera marks), or by VRChat's own outline.
+        Shown::Done { by_mm, by: Method::Marks, .. } if by_mm < 2 => (tr("Repositioned").into(), tr("These tools were already on VRChat's camera, found by your avatar's N4N0.").into()),
+        Shown::Done { by_mm, by: Method::Marks, .. } => (tr("Repositioned").into(), tr!("Moved {mm} mm onto VRChat's camera, found by your avatar's N4N0.", mm = by_mm)),
         Shown::Done { by_mm, .. } if by_mm < 2 => (tr("Repositioned").into(), tr("These tools were already on VRChat's camera.").into()),
         Shown::Done { by_mm, .. } => (tr("Repositioned").into(), tr!("Moved {mm} mm onto VRChat's camera.", mm = by_mm)),
         Shown::Missed(Missed::NotInView) => (tr("Look at the camera and press again").into(), tr("All of it, and a little around it, needs to be in view.").into()),
@@ -8162,7 +8165,11 @@ mod tests {
         assert!(!needed(Zone::CameraPattern, &Facts { desktop: true, ..with(Some(Shown::Measuring), LineUp::Again, false) }), "never on a screen");
         let said = |shown| camera_words(&with(Some(shown), LineUp::Again, false)).map(|w| w.0);
         assert_eq!(said(Shown::Measuring), Some(tr("Repositioning…").to_string()));
-        assert_eq!(said(Shown::Done { by_mm: 14, deg_tenths: 21 }), Some(tr("Repositioned").to_string()));
+        assert_eq!(said(Shown::Done { by_mm: 14, deg_tenths: 21, by: super::super::camera_reposition::Method::Outline }), Some(tr("Repositioned").to_string()));
+        // Which way it was found is said: by the avatar's N4N0, or not.
+        let second = |by| camera_words(&with(Some(Shown::Done { by_mm: 14, deg_tenths: 21, by }), LineUp::Again, false)).map(|w| w.1);
+        assert_eq!(second(super::super::camera_reposition::Method::Marks), Some(tr!("Moved {mm} mm onto VRChat's camera, found by your avatar's N4N0.", mm = 14)));
+        assert_eq!(second(super::super::camera_reposition::Method::Outline), Some(tr!("Moved {mm} mm onto VRChat's camera.", mm = 14)));
         assert_eq!(said(Shown::Missed(Missed::NotInView)), Some(tr("Look at the camera and press again").to_string()));
         assert_eq!(said(Shown::Missed(Missed::Moving)), Some(tr("Hold the camera still and press again").to_string()));
         assert_eq!(said(Shown::Idle), camera_words(&with(None, LineUp::Again, false)).map(|w| w.0), "idle: nothing of its own");

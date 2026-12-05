@@ -79,6 +79,14 @@ impl MirrorSource {
         // SAFETY: IVRCompositor_029 entry 10 is GetFrameTiming. The caller retains the live Client.
         unsafe { entry::<F>(self.table,10)(&mut timing,0) }.then_some(timing.frame_index)
     }
+
+    /// The latest compositor frame's timing, with the head pose the scene application drew it with (`hmd_pose`).
+    pub fn frame_timing(&self) -> Option<FrameTiming> {
+        type F = unsafe extern "system" fn(*mut FrameTiming, u32) -> bool;
+        let mut timing = FrameTiming { size: std::mem::size_of::<FrameTiming>() as u32, ..Default::default() };
+        // SAFETY: IVRCompositor_029 entry 10 is GetFrameTiming. The caller retains the live Client.
+        unsafe { entry::<F>(self.table, 10)(&mut timing, 0) }.then_some(timing)
+    }
     /// See [`Compositor::mirror_d3d11`].
     ///
     /// # Safety

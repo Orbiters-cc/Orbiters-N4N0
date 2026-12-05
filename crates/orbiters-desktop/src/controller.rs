@@ -240,6 +240,8 @@ pub struct Controller {
     /// The overlay shows a 3D capture that follows VRChat's world (`ToService::WorldMotion`): how the player moves is
     /// forwarded to it, as for live translation.
     world_motion: AtomicBool,
+    /// The overlay wants the worn avatar's camera marks on ([`crate::state::OrbitStatus::camera_marks`]).
+    camera_marks: AtomicBool,
     /// N4N0's world anchor on the avatar, held while a capture follows the world (controller/world_anchor.rs).
     world_anchor: Mutex<world_anchor::AnchorRuntime>,
     /// What the FPS booster holds back, and all it keeps here (controller/booster.rs).
@@ -822,6 +824,7 @@ impl Controller {
             camera_loan: Mutex::new(None),
             camera_loans: AtomicU64::new(0),
             world_motion: AtomicBool::new(false),
+            camera_marks: AtomicBool::new(false),
             world_anchor: Mutex::default(),
             booster: Default::default(),
             reconstruction_failures: Mutex::default(),
@@ -2061,16 +2064,33 @@ impl Controller {
     /// The overlay process connected or left (with it, whether the headset is worn is unknown).
     /// What the panels around VRChat's menus say of themselves, for Settings.
     pub fn set_orbit_status(self: &Shared, status: crate::state::OrbitStatus) {
+        let marks = status.camera_marks;
         self.update(|s| {
             s.orbit.set(status);
         });
+        self.want_camera_marks(marks);
+    }
+
+    /// The overlay asks for the worn avatar's camera marks, or no longer: told to VRChat when it changes (`N4N0/Capture/Marks`, local to the
+    /// avatar, read by nothing else). An avatar without them ignores it.
+    fn want_camera_marks(&self, on: bool) {
+        if self.camera_marks.swap(on, Ordering::AcqRel) != on {
+            self.send_camera_marks(on);
+        }
+    }
+
+    fn send_camera_marks(&self, on: bool) {
+        let _ = self.with_osc(|o| o.send(&format!("{PARAMETERS_PREFIX}{}", orbiters_core::osc::MARKS_PARAMETER), vec![rosc::OscType::Bool(on)]));
     }
 
     /// Reads again whether the avatar worn has the capture kit, for what offers 3D pictures. Published only when it changed.
     pub fn follow_worn_kit(self: &Shared) {
         let epoch=self.kit_epoch.locked().clone();
-        let kit = if self.view().vrchat.running { self.worn_avatar_has_kit() } else { None };
-        self.apply_kit_observation(&epoch,kit);
+        let (kit, marks) = if self.view().vrchat.running {
+            let tree = self.vrchat_avatar_values().1;
+            (orbiters_core::osc::capture_kit_in(&tree), orbiters_core::osc::capture_marks_in(&tree))
+        } else { (None, None) };
+        self.apply_kit_observation(&epoch,kit,marks);
         if self.view().camera_open_said.is_none() {
             let route = self.camera_route.load(Ordering::Acquire);
             let camera = self.camera_values().into_iter().find_map(|(p,v)| match v {
@@ -2100,22 +2120,27 @@ impl Controller {
         let mut epoch=self.kit_epoch.locked();
         epoch.0=epoch.0.wrapping_add(1);
         epoch.1=avatar;
-        self.update(|s| s.worn_kit=None);
+        self.update(|s| { s.worn_kit=None; s.worn_marks=None; });
     }
 
-    fn apply_kit_observation(&self, observed: &(u64,Option<String>), kit: Option<bool>) -> bool {
+    fn apply_kit_observation(&self, observed: &(u64,Option<String>), kit: Option<bool>, marks: Option<bool>) -> bool {
         let epoch=self.kit_epoch.locked();
         if *epoch != *observed { return false; }
         if let Some(expected)=&epoch.1 {
             if !self.osc_values.locked().latest.get(AVATAR_CHANGE).is_some_and(|(v,_)| matches!(v.first(),Some(OscValue::Text(id)) if id==expected)) { return false; }
         }
+        let mut marks_came = false;
         self.update_if(|s| {
-            let changed=s.worn_kit!=kit;
+            let changed=s.worn_kit!=kit || s.worn_marks!=marks;
+            marks_came = marks == Some(true) && s.worn_marks != marks;
             s.worn_kit=kit;
+            s.worn_marks=marks;
             changed
         });
         // Worn with the kit: remembered, the world notice's switch offers the last one worn (batch 1129 D).
         if let (Some(true), Some(avatar)) = (kit, epoch.1.as_deref()) { notice_switch::remember_worn(avatar); }
+        // Another avatar starts with the marks off: still wanted, they are asked for again.
+        if marks_came && self.camera_marks.load(Ordering::Acquire) { self.send_camera_marks(true); }
         true
     }
 
@@ -2132,6 +2157,7 @@ impl Controller {
             changed
         });
         if !connected {
+            self.want_camera_marks(false);
             self.set_headset(None);
         }
     }
@@ -4938,19 +4964,19 @@ mod tests {
         let ctl=Controller::new(Settings::default());
         let old=ctl.kit_epoch.lock().unwrap().clone();
         ctl.on_osc(vec![(AVATAR_CHANGE.into(),vec![OscValue::Text("avtr_first".into())])],clock::now_ns());
-        assert!(!ctl.apply_kit_observation(&old,Some(true)));
+        assert!(!ctl.apply_kit_observation(&old,Some(true),None));
         assert_eq!(ctl.view().worn_kit,None);
         let first=ctl.kit_epoch.lock().unwrap().clone();
-        assert!(ctl.apply_kit_observation(&first,Some(false)));
+        assert!(ctl.apply_kit_observation(&first,Some(false),None));
         assert_eq!(ctl.view().worn_kit,Some(false));
         ctl.invalidate_kit(Some("avtr_second".into()));
         let second=ctl.kit_epoch.lock().unwrap().clone();
-        assert!(!ctl.apply_kit_observation(&first,Some(true)));
-        assert!(!ctl.apply_kit_observation(&second,Some(true)), "new avatar payload has not arrived yet");
+        assert!(!ctl.apply_kit_observation(&first,Some(true),None));
+        assert!(!ctl.apply_kit_observation(&second,Some(true),None), "new avatar payload has not arrived yet");
         assert_eq!(ctl.view().worn_kit,None);
         ctl.on_osc(vec![(AVATAR_CHANGE.into(),vec![OscValue::Text("avtr_second".into())])],clock::now_ns());
         let second=ctl.kit_epoch.lock().unwrap().clone();
-        assert!(ctl.apply_kit_observation(&second,Some(true)));
+        assert!(ctl.apply_kit_observation(&second,Some(true),None));
         assert_eq!(ctl.view().worn_kit,Some(true));
     }
 

@@ -1070,7 +1070,8 @@ pub fn needed(zone: Zone, facts: &Facts) -> bool {
         Zone::CameraAct => demo_shown(facts) || line_up_shown(facts),
         Zone::CameraScan => camera.qr != CameraQr::Off,
         // In a headset: on the desktop VRChat's whole window is read by the desktop's Translation.
-        Zone::CameraTranslate => !facts.desktop,
+        // On the desktop too where VRChat's window can be read (batch 1206): the panel's own picture is read there.
+        Zone::CameraTranslate => !facts.desktop || orbiters_core::here::HERE.window_text,
         // Not where the tiles are locked (no capture kit), as their length.
         Zone::CameraTimer => !facts.no_kit,
         // While the timer counts, and while a picture of people flies (hold still); in a headset, where no page lies over the camera's top edge.
@@ -5854,7 +5855,7 @@ pub fn camera_words(facts: &Facts) -> Option<(String, String)> {
         CameraQr::Off => {}
     }
     // Translating what the camera shows: what it does, in the status's words.
-    if facts.translate.camera && !facts.desktop {
+    if facts.translate.camera {
         if let Some(card) = crate::translate_words::camera_tile(&facts.translate).card {
             return Some(card);
         }

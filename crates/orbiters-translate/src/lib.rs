@@ -13,12 +13,15 @@
 //!   built in for a computer without one,
 //! - [`paint`]: a translation drawn as the world's own text,
 //! - [`pipeline`] and [`core`]: one look from pictures to quads, and the whole of it with the translator's thread,
-//! - [`picture`]: pictures, text drawn with the interface's fonts, stand-in eyes for the tests.
+//! - [`picture`]: pictures, text drawn with the interface's fonts, stand-in eyes for the tests,
+//! - [`view_track`]: VRChat's desktop view followed frame by frame (its turns, from the frames), [`scene_sim`] a made-up
+//!   room to measure it on.
 
 #[cfg(test)]
 mod anchor_sim;
 pub mod builtin;
 pub mod core;
+pub mod desk_follow;
 pub mod follow;
 pub mod geometry;
 pub mod language;
@@ -33,4 +36,6 @@ pub mod place;
 pub mod provider;
 pub mod replay;
 pub mod runs;
+pub mod scene_sim;
 pub mod track;
+pub mod view_track;

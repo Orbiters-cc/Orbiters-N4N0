@@ -39,7 +39,9 @@ pub const INNER_RGB: [u8; 3] = [60, 255, 140];
 pub const RING_RGB: [u8; 3] = [255, 60, 235];
 
 /// How long a press may measure at most, from the pattern's first frame asked: the person sees it for this long at the worst.
-pub const MEASURE_AT_MOST: Duration = Duration::from_millis(900);
+/// A debug build (the sandbox's) reads a pair in seconds rather than tens of milliseconds: it gets longer, as the heads kept to date its pictures.
+pub const MEASURE_AT_MOST: Duration = Duration::from_millis(if cfg!(debug_assertions) { 15_000 } else { 900 });
+const HEADS_KEPT_FOR: Duration = Duration::from_millis(if cfg!(debug_assertions) { 16_000 } else { 1_200 });
 /// Pictures that must agree, and how closely.
 pub const AGREEING: usize = 3;
 pub const AGREE_M: f32 = 0.004;
@@ -521,7 +523,7 @@ impl Reposition {
         if let Some(head) = head {
             self.kept.push_back((now, head, hands));
         }
-        while self.kept.front().is_some_and(|(t, ..)| now.saturating_duration_since(*t) > Duration::from_millis(600)) {
+        while self.kept.front().is_some_and(|(t, ..)| now.saturating_duration_since(*t) > HEADS_KEPT_FOR) {
             self.kept.pop_front();
         }
     }
@@ -793,6 +795,7 @@ fn look(
     };
     let mut whole: Option<[f32; 2]> = None;
     let mut last_index = None;
+    let keep_timing = keep.is_some();
     while !stop.load(Ordering::Relaxed) {
         let began = Instant::now();
         let Some(now) = *aim.locked() else {
@@ -806,9 +809,16 @@ fn look(
                 Some(area_for(&q, size, READ_SLACK))
             })
         });
-        match reader.read_pair(source, areas.unwrap_or([None, None])) {
+        // The first read only learns the eyes' size: a whole eye is millions of pixels.
+        let tiny = Some([0, 0, 8, 8]);
+        match reader.read_pair(source, areas.unwrap_or([tiny, tiny])) {
             Ok(([left, right], index)) => {
+                let first = whole.is_none();
                 whole = Some([left.whole[0] as f32, left.whole[1] as f32]);
+                if first {
+                    continue;
+                }
+                let read_ms = began.elapsed().as_secs_f32() * 1000.0;
                 // The same compositor frame as the last pair: nothing new to measure.
                 if index.is_some() && index == last_index {
                     std::thread::sleep(Duration::from_millis(3));
@@ -816,11 +826,15 @@ fn look(
                 }
                 last_index = index;
                 let shots = [shot_of(&left, now.mirrors[0], now.eyes[0], &now.markers), shot_of(&right, now.mirrors[1], now.eyes[1], &now.markers)];
+                let found_ms = began.elapsed().as_secs_f32() * 1000.0 - read_ms;
                 let result = if shots[0].markers.iter().all(Option::is_some) {
                     measure(&shots[0], shots[1].markers.iter().all(Option::is_some).then_some(&shots[1]), &now.markers, now.eye_to_head, now.width_m)
                 } else {
                     Err("not every marker found on the left eye")  // i18n: not shown (diagnostics)
                 };
+                if keep_timing {
+                    super::super::vr_log::line(&format!("camera reposition: pair {}x{} + {}x{} px read in {read_ms:.0} ms, found in {found_ms:.0} ms, solved in {:.0} ms; markers {:?} / {:?}, panel {} / {}", left.width, left.height, right.width, right.height, began.elapsed().as_secs_f32() * 1000.0 - read_ms - found_ms, shots[0].markers.map(|m| m.is_some()), shots[1].markers.map(|m| m.is_some()), shots[0].panel.is_some(), shots[1].panel.is_some())); // i18n: not shown (diagnostics)
+                }
                 if result.is_ok() {
                     if let Some(folder) = keep.take() {
                         for (picture, side) in [(&left, "left"), (&right, "right")] {

@@ -1485,16 +1485,12 @@ impl OrbitVr {
                     };
                     if let Some(room) = room {
                         let (by_m, deg) = (rp::apart_m(&room, &plane), rp::turned_deg(&room, &plane));
-                        // Its offset in its own frame first, so that what is kept for the avatar's next openings has it; then exactly there.
-                        let back = super::camera_reckon::undone(&plane);
-                        let by: [f32; 3] = std::array::from_fn(|i| back.m[i][0] * room.m[0][3] + back.m[i][1] * room.m[1][3] + back.m[i][2] * room.m[2][3] + back.m[i][3]);
-                        self.camera_reckon.shift(by, Some(rp::width_m(measured_unit)));
+                        // Exactly there, at its measured width. Nothing is kept for the avatar's next openings: what drifted since this
+                        // opening is not where the camera opens (the sandbox, 2026-12-05: kept, an injected drift became the next opening's).
+                        self.camera_reckon.shift([0.0; 3], Some(rp::width_m(measured_unit)));
                         self.camera_reckon.put(held, room, held.and_then(|h| hands[h]));
                         self.camera_resync.repositioned();
                         self.camera_blend = None;
-                        if !self.camera_measuring.by_person {
-                            self.keep_camera_fit(false);
-                        }
                         self.camera_measuring.measured = true;
                         self.camera_reposition_ease = Some((now, super::camera_reckon::then(&super::camera_reckon::undone(&room), &plane)));
                         self.camera_reposition.done(now, by_m, deg);

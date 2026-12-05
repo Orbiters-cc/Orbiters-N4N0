@@ -362,6 +362,57 @@ mod tests {
         (errors, hidden, in_view)
     }
 
+    /// What following costs a frame of a 1920 x 1080 window turning at 60 degrees a second, each line of the room in view
+    /// followed: the view's turn alone, then the whole frame (turn and lines). A measure, not a check:
+    /// `cargo test -p orbiters-translate --lib -- --ignored what_a_frame_costs --nocapture` (opt-level 2, as the app's builds).
+    #[test]
+    #[ignore]
+    fn what_a_frame_costs() {
+        let size = [1920u32, 1080];
+        let room = Room::panels(3);
+        let mut f = DeskFollower::new(size, 4.0);
+        let lens = Lens::new(size, 60.0);
+        let (mut turn, mut whole, mut frames, mut lines) = (std::time::Duration::ZERO, std::time::Duration::ZERO, 0u32, 0usize);
+        let mut look: Option<Arc<LookRef>> = None;
+        let mut targets = Vec::new();
+        for i in 0..150 {
+            let t = i as f32 / 60.0;
+            let pose = Pose { yaw: -1.05 * (t - 0.5).max(0.0), pitch: 0.05 * (t * 2.0).sin() };
+            let shot = Shot { size, fov_v_deg: 60.0, pose, eye: [0.0; 3] };
+            let full = room.render(&shot);
+            let small = full.half().half();
+            if i == 2 {
+                let mut read = Vec::new();
+                for (p, panel) in room.panels.iter().enumerate() {
+                    for k in 0..panel.lines.len() {
+                        let (Some(b), Some(c)) = (room.line_box(&shot, p, k), room.line_centre(&shot, p, k)) else { continue };
+                        if b[0] < 0.0 || b[1] < 0.0 || b[2] > size[0] as f32 || b[3] > size[1] as f32 {
+                            continue;
+                        }
+                        let track = (p * 10 + k) as u64 + 1;
+                        read.push(track);
+                        targets.push(Target { track, dir: lens.direction(&pose.rows(), c), size: [b[2] - b[0], b[3] - b[1]] });
+                    }
+                }
+                look = Some(Arc::new(LookRef { no: 1, gray: full.clone(), read, pose, lens }));
+            }
+            let mut probe = f.view.clone();
+            let began = std::time::Instant::now();
+            probe.step(&small, t as f64);
+            let turned = began.elapsed();
+            let began = std::time::Instant::now();
+            let now = f.frame(&small, t as f64, look.as_ref(), &targets, &mut |parts| parts.iter().map(|p| Some(full.cut(*p))).collect());
+            if i >= 10 {
+                turn += turned;
+                whole += began.elapsed();
+                frames += 1;
+                lines += now.lines.iter().filter(|l| l.in_view).count();
+            }
+        }
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0 / frames as f64;
+        eprintln!("a frame: the turn {:.2} ms, turn and lines {:.2} ms, {:.1} lines in view on average", ms(turn), ms(whole), lines as f32 / frames as f32);
+    }
+
     fn pct(v: &[f32], p: f32) -> f32 {
         v.get(((v.len() as f32 - 1.0) * p) as usize).copied().unwrap_or(0.0)
     }

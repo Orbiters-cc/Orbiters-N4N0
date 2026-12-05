@@ -8,12 +8,14 @@
 //! - points with texture in all directions are picked over the whole (quarter size) picture, a few per cell of a grid,
 //!   away from VRChat's own figures along the top and its dot in the middle, which do not move with the view;
 //! - each is found again in the next frame (pyramidal Lucas-Kanade, seeded where the last turn's speed puts it, checked
-//!   by finding it back), then
+//!   by finding it back); when many are not, they are looked for again from where the whole picture moved (a flick from
+//!   still, a stop after a fast turn: farther than Lucas-Kanade reaches alone), then
 //! - the turn that best carries them there is solved for (yaw and pitch, Gauss-Newton with weights that let points on
-//!   moving things, avatars and videos, count for little).
+//!   moving things, avatars and videos, count for little), started from the points that moved together with the most
+//!   others (what stays on the screen cannot hold a flick back).
 //!
 //! The view's field (VRChat lets it be set) is learnt from the turns themselves: a wrong one bends where points off the
-//! middle go. A turn is kept for each frame by the time of its picture ([`ViewTracker::pose_at`]): a translation read in a
+//! middle go. It is learnt against a key frame the view turned two degrees or more from, so slow turns teach it too. A turn is kept for each frame by the time of its picture ([`ViewTracker::pose_at`]): a translation read in a
 //! picture is given the direction of its text in the world, and shows wherever that direction is in later frames. Walking
 //! moves near things more than far ones: that part is left to each line's own picture ([`crate::follow`]).
 
@@ -249,8 +251,9 @@ fn find(from: &Pyramid, to: &Pyramid, p: [f32; 2], seed: [f32; 2]) -> Option<[f3
     from.0[0].inside(q[0], q[1], WINDOW as f32 + 1.0).then_some(q)
 }
 
-/// Cells of the grid points are picked in, across and down.
-const GRID: [usize; 2] = [24, 14];
+/// Cells of the grid points are picked in, across and down: 144 points, plenty for two angles (24 x 14 cost twice as much,
+/// batch 1206: 19 ms a frame with the field of view's learning).
+const GRID: [usize; 2] = [16, 9];
 /// Less texture than this (the smaller eigenvalue of a 7 x 7 window's gradients, grey levels squared) is not followed.
 const LEAST_TEXTURE: f32 = 20.0;
 
@@ -362,6 +365,95 @@ fn fit(lens: &Lens, from: Pose, dirs: &[V3], to: &[[f32; 2]], weights: &[f32], h
     (pose, r)
 }
 
+/// Weights for the fit's start: 1 for the points that one turn carries where they were found, the turn that carries the
+/// most of them (each tried through one point: the turn that carries that one exactly), 0 for the rest; within `reach`
+/// pixels, and a tenth of how far a point moved from where `guess` puts it (a field of view still wrong bends a large turn).
+/// A flick moves the world hundreds of pixels in one frame while VRChat's figures, or a window over the game, stay: a fit
+/// weighted from the start (Huber) would then stop between the two, short of the turn (batch 1206: 77 of 241 pixels in
+/// Enzo's recording). From the crowd one turn carries it does not. Crowds are judged by turns, not shifts: a turn of a wide
+/// view moves its sides several times as far as its middle.
+fn together(lens: &Lens, guess: Pose, dirs: &[V3], to: &[[f32; 2]], reach: f32) -> Vec<f32> {
+    let n = dirs.len();
+    let rows_g = guess.rows();
+    let off: Vec<f32> = dirs.iter().zip(to).map(|(d, q)| lens.project(&rows_g, *d).map_or(0.0, |p| (q[0] - p[0]).hypot(q[1] - p[1]))).collect();
+    let mut best: Option<(usize, Vec<f32>)> = None;
+    for i in (0..n).step_by((n / 48).max(1)) {
+        let (pose, _) = fit(lens, guess, &dirs[i..=i], &to[i..=i], &[1.0], f32::MAX);
+        let rows = pose.rows();
+        let w: Vec<f32> = (0..n)
+            .map(|j| lens.project(&rows, dirs[j]).is_some_and(|p| (p[0] - to[j][0]).hypot(p[1] - to[j][1]) < reach + 0.1 * off[j]))
+            .map(|ok| if ok { 1.0 } else { 0.0 })
+            .collect();
+        let count = w.iter().filter(|x| **x > 0.0).count();
+        if best.as_ref().is_none_or(|b| count > b.0) {
+            best = Some((count, w));
+        }
+    }
+    best.map_or_else(|| vec![1.0; n], |b| b.1)
+}
+
+/// The shift (pixels of the smallest pictures) that lays the most of `from`'s texture on `to`, of every shift up to a quarter
+/// of the picture across and down: where to start following the points the turn's speed did not carry (a flick from still, a
+/// stop after a fast turn), farther than Lucas-Kanade reaches on its own. What stays on the screen (VRChat's figures, a window
+/// over the game) cannot hold it while the world is the larger part. `None` on a picture with too little texture.
+fn coarse_shift(from: &Pyramid, to: &Pyramid) -> Option<[i32; 2]> {
+    let (a, b) = (from.0.last()?, to.0.last()?);
+    if a.w != b.w || a.h != b.h || a.w < 16 || a.h < 12 {
+        return None;
+    }
+    let (w, h) = (a.w as i32, a.h as i32);
+    // The third of its pixels with the most texture.
+    let mut texture: Vec<(f32, i32, i32)> = Vec::new();
+    // (Its texture, then where it is.)
+    for y in 1..h - 1 {
+        for x in 1..w - 1 {
+            if !screen_fixed(x as f32 / w as f32, y as f32 / h as f32) {
+                let i = (y * w + x) as usize;
+                texture.push((a.gx[i].abs() + a.gy[i].abs(), x, y));
+            }
+        }
+    }
+    texture.sort_by(|p, q| q.0.total_cmp(&p.0));
+    texture.truncate(texture.len() / 3);
+    if texture.len() < 20 || texture.last().is_some_and(|t| t.0 < 1.0) {
+        return None;
+    }
+    // Each shift's mean difference over those pixels it keeps in the picture, each in its own pixel's texture and counted up
+    // to 1: a few bright figures that stay on the screen (VRChat's, translations burned into a recording) count as one pixel
+    // each, as the many dim ones of the world do. A shift keeping fewer than half of them is not tried. Batch 1206: counting
+    // the pixels alike tied most shifts on a blurred picture (the tie went to no move), and plain differences let five bright
+    // labels outweigh a dim room.
+    let (rx, ry) = (w / 4, h / 4);
+    let mut best: Option<(f32, [i32; 2])> = None;
+    for dy in -ry..=ry {
+        for dx in -rx..=rx {
+            let (mut sum, mut n) = (0.0f32, 0usize);
+            for &(_, x, y) in &texture {
+                let (u, v) = (x + dx, y + dy);
+                if u >= 0 && v >= 0 && u < w && v < h {
+                    let i = (y * w + x) as usize;
+                    let own = 2.0 * (a.gx[i].abs() + a.gy[i].abs()) + 2.0;
+                    sum += ((b.px[(v * w + u) as usize] - a.px[i]).abs() / own).min(1.0);
+                    n += 1;
+                }
+            }
+            if n * 2 < texture.len() {
+                continue;
+            }
+            let cost = sum / n as f32;
+            if best.is_none_or(|b| cost < b.0 - 1e-4) {
+                best = Some((cost, [dx, dy]));
+            }
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// Which of `candidates` is `fov` (`usize::MAX`: none).
+fn current_index(candidates: &[f32], fov: f32) -> usize {
+    candidates.iter().position(|f| (*f - fov).abs() < 0.01).unwrap_or(usize::MAX)
+}
+
 fn median(mut v: Vec<f32>) -> f32 {
     if v.is_empty() {
         return 0.0;
@@ -382,12 +474,21 @@ pub struct Step {
     pub residual_px: f32,
     /// Enough points agreed for the turn to be trusted.
     pub sure: bool,
+    /// Points missed where the turn's speed put them, and found again from where the whole picture moved
+    /// ([`coarse_shift`]; `None`: not looked for).
+    pub rescued: Option<usize>,
 }
 
 /// Fields of view tried while learning it, degrees from top to bottom.
 fn fov_candidates() -> Vec<f32> {
-    (0..=28).map(|i| 40.0 + 2.5 * i as f32).collect()
+    (0..=36).map(|i| 20.0 + 2.5 * i as f32).collect()
 }
+
+/// How far the view turns from a key frame before the field of view is learnt against it (radians, yaw plus pitch): a turn
+/// this large tells the fields apart even when slow (a frame of a slow turn moves too little, batch 1206). Past the most,
+/// the key frame is taken again.
+const KEY_TURN: f32 = 0.035;
+const KEY_TURN_MOST: f32 = 0.26;
 
 /// Where the view looked at `t` (a frame's time) among `poses` (by time): between the two about it, or a little past the
 /// latest at `rate` (radians a second); `None` before the first, or long after the latest.
@@ -415,7 +516,14 @@ pub struct ViewTracker {
     pub fov_deg: f32,
     fov_cost: Vec<f64>,
     fov_frames: u32,
+    /// Samples since the field of view last changed, and key frames taken.
+    fov_steady: u32,
+    keys: u32,
     last: Option<(f64, Pyramid)>,
+    /// The frame the field of view is learnt against, and where the view looked in it ([`KEY_TURN`]).
+    key: Option<(Pose, Pyramid)>,
+    /// When the field of view last changed, and where the view looked then.
+    fov_since: (f64, Pose),
     pose: Pose,
     /// Radians a second, about the world's up and the view's side axis.
     rate: [f32; 2],
@@ -429,7 +537,7 @@ const KEPT_S: f64 = 4.0;
 impl ViewTracker {
     /// For a window of `size` pixels, followed on pictures `scale` times smaller.
     pub fn new(size: [u32; 2], scale: f32) -> Self {
-        Self { size, scale, fov_deg: FOV_DEFAULT_DEG, fov_cost: vec![0.0; fov_candidates().len()], fov_frames: 0, last: None, pose: Pose::default(), rate: [0.0; 2], poses: VecDeque::new(), last_step: Step::default() }
+        Self { size, scale, fov_deg: FOV_DEFAULT_DEG, fov_cost: vec![0.0; fov_candidates().len()], fov_frames: 0, fov_steady: 0, keys: 0, last: None, key: None, fov_since: (f64::MIN, Pose::default()), pose: Pose::default(), rate: [0.0; 2], poses: VecDeque::new(), last_step: Step::default() }
     }
 
     pub fn size(&self) -> [u32; 2] {
@@ -460,6 +568,7 @@ impl ViewTracker {
     /// speed.
     pub fn pause(&mut self) {
         self.last = None;
+        self.key = None;
         self.rate = [0.0; 2];
     }
 
@@ -481,31 +590,61 @@ impl ViewTracker {
         let full = |p: [f32; 2]| [p[0] * k + 0.5 * (k - 1.0), p[1] * k + 0.5 * (k - 1.0)];
         let small_of = |p: [f32; 2]| [(p[0] - 0.5 * (k - 1.0)) / k, (p[1] - 0.5 * (k - 1.0)) / k];
         let mut dirs = Vec::new();
-        let mut from_px = Vec::new();
         let mut to = Vec::new();
         let mut moved = Vec::new();
-        for p in corners(&last.0[0]) {
-            let d = lens.direction(&rows0, full(p));
-            // Seeded where the last turn's speed carries it.
-            let seed = lens.project(&rows_g, d).map(small_of).map_or([0.0; 2], |s| [s[0] - p[0], s[1] - p[1]]);
-            let Some(q) = find(&last, &pyramid, p, seed) else { continue };
-            // Found back where it was: not a place that only looks alike.
-            let Some(back) = find(&pyramid, &last, q, [p[0] - q[0], p[1] - q[1]]) else { continue };
-            if (back[0] - p[0]).hypot(back[1] - p[1]) > 0.6 {
-                continue;
-            }
+        // Found from `p + seed`, and back where it was from there: not a place that only looks alike.
+        let follow = |p: [f32; 2], seed: [f32; 2]| -> Option<[f32; 2]> {
+            let q = find(&last, &pyramid, p, seed)?;
+            let back = find(&pyramid, &last, q, [p[0] - q[0], p[1] - q[1]])?;
+            ((back[0] - p[0]).hypot(back[1] - p[1]) <= 0.6).then_some(q)
+        };
+        let mut missed = Vec::new();
+        let mut rescued = None;
+        let mut found = |p: [f32; 2], q: [f32; 2], d: V3| {
             dirs.push(d);
             let (pf, qf) = (full(p), full(q));
             moved.push((qf[0] - pf[0]).hypot(qf[1] - pf[1]));
-            from_px.push(pf);
             to.push(qf);
+        };
+        let points = corners(&last.0[0]);
+        let tried = points.len();
+        for p in points {
+            let d = lens.direction(&rows0, full(p));
+            // Seeded where the last turn's speed carries it.
+            let seed = lens.project(&rows_g, d).map(small_of).map_or([0.0; 2], |s| [s[0] - p[0], s[1] - p[1]]);
+            match follow(p, seed) {
+                Some(q) => found(p, q, d),
+                None => missed.push((p, d)),
+            }
+        }
+        // Many missed: the view moved otherwise than its speed said. Those are looked for again from where the whole picture
+        // moved to.
+        if missed.len() * 10 > tried * 3 {
+            let top = (last.0.len().min(pyramid.0.len()) - 1) as i32;
+            if let Some(c) = coarse_shift(&last, &pyramid) {
+                // The shift as a turn from the last frame (the world shows farther right turning left), each point seeded
+                // through it: a turn of a wide view moves its sides several times as far as its middle.
+                let f = lens.f();
+                let (sx, sy) = ((c[0] << top) as f32 * k, (c[1] << top) as f32 * k);
+                let turned = Pose { yaw: self.pose.yaw + (sx / f).atan(), pitch: (self.pose.pitch + (sy / f).atan()).clamp(-1.55, 1.55) };
+                let rows_c = turned.rows();
+                let mut n = 0;
+                for (p, d) in missed {
+                    let Some(seed) = lens.project(&rows_c, d).map(small_of).map(|s| [s[0] - p[0], s[1] - p[1]]) else { continue };
+                    if let Some(q) = follow(p, seed) {
+                        found(p, q, d);
+                        n += 1;
+                    }
+                }
+                rescued = Some(n);
+            }
         }
         let points = dirs.len();
-        let mut step = Step { points, moved_px: median(moved.clone()), ..Step::default() };
+        let mut step = Step { points, moved_px: median(moved.clone()), rescued, ..Step::default() };
         let mut sure = false;
         if points >= 8 {
-            let ones = vec![1.0; points];
-            let (pose, r) = fit(&lens, guess, &dirs, &to, &ones, 1.5 * k);
+            let start = together(&lens, guess, &dirs, &to, 4.0 * k);
+            let (pose, r) = fit(&lens, guess, &dirs, &to, &start, 1.5 * k);
             // The points that agree, then the turn from them alone.
             let spread = 1.4826 * median(r.clone());
             let cut = (3.0 * spread).max(1.5 * k);
@@ -516,10 +655,11 @@ impl ViewTracker {
             step.residual_px = median(r.iter().zip(&agree).filter(|(_, w)| **w > 0.0).map(|(e, _)| *e).collect());
             sure = agreeing >= 8 && agreeing * 10 >= points * 4;
             if sure {
-                let turned = (pose.yaw - self.pose.yaw).abs() + (pose.pitch - self.pose.pitch).abs();
-                if turned > 0.6f32.to_radians() && agreeing * 10 >= points * 6 && agreeing >= 24 {
-                    let chosen: Vec<usize> = (0..points).filter(|i| agree[*i] > 0.0).collect();
-                    self.learn_fov(&chosen.iter().map(|i| to[*i]).collect::<Vec<_>>(), &chosen.iter().map(|i| from_px[*i]).collect::<Vec<_>>(), self.pose, pose);
+                // A field of view learnt rescales the turn measured since the last one was, this frame's too.
+                let s = self.learn_from_key(&lens, pose, &pyramid);
+                let pose = self.rescaled(pose, s);
+                if s != 1.0 {
+                    self.fov_since = (t, pose);
                 }
                 let new_rate = [(pose.yaw - self.pose.yaw) / dt, (pose.pitch - self.pose.pitch) / dt];
                 self.rate = if dt < 0.1 { [0.3 * self.rate[0] + 0.7 * new_rate[0], 0.3 * self.rate[1] + 0.7 * new_rate[1]] } else { new_rate };
@@ -528,6 +668,7 @@ impl ViewTracker {
         }
         if !sure {
             self.rate = [0.0; 2];
+            self.key = None;
         }
         step.sure = sure;
         self.poses.push_back((t, self.pose));
@@ -539,11 +680,71 @@ impl ViewTracker {
         step
     }
 
+    /// The field of view learnt from the points followed from the key frame into this one (`pyramid`, seen turned to `pose`),
+    /// once the view turned [`KEY_TURN`] from it; the key frame taken again then. How much the turns kept were rescaled by
+    /// (1: not).
+    fn learn_from_key(&mut self, lens: &Lens, pose: Pose, pyramid: &Pyramid) -> f32 {
+        let Some((key_pose, key)) = self.key.take() else {
+            self.key = Some((pose, pyramid.clone()));
+            return 1.0;
+        };
+        let turned = (pose.yaw - key_pose.yaw).abs() + (pose.pitch - key_pose.pitch).abs();
+        if turned < KEY_TURN {
+            self.key = Some((key_pose, key));
+            return 1.0;
+        }
+        let mut s = 1.0;
+        // Once the field has held for a while, it is checked on every fourth key frame only (its cost, batch 1206).
+        self.keys += 1;
+        let settled = self.fov_frames >= 24 && self.fov_steady >= 24;
+        if turned <= KEY_TURN_MOST && (!settled || self.keys % 4 == 0) {
+            let k = self.scale;
+            let full = |p: [f32; 2]| [p[0] * k + 0.5 * (k - 1.0), p[1] * k + 0.5 * (k - 1.0)];
+            let small_of = |p: [f32; 2]| [(p[0] - 0.5 * (k - 1.0)) / k, (p[1] - 0.5 * (k - 1.0)) / k];
+            let (rows0, rows1) = (key_pose.rows(), pose.rows());
+            let (mut dirs, mut from, mut to) = (Vec::new(), Vec::new(), Vec::new());
+            // Every second point: plenty to tell the fields apart.
+            for p in corners(&key.0[0]).into_iter().step_by(2) {
+                let d = lens.direction(&rows0, full(p));
+                let Some(seed) = lens.project(&rows1, d).map(small_of).map(|s| [s[0] - p[0], s[1] - p[1]]) else { continue };
+                let Some(q) = find(&key, pyramid, p, seed) else { continue };
+                let Some(back) = find(pyramid, &key, q, [p[0] - q[0], p[1] - q[1]]) else { continue };
+                if (back[0] - p[0]).hypot(back[1] - p[1]) > 0.6 {
+                    continue;
+                }
+                dirs.push(d);
+                from.push(full(p));
+                to.push(full(q));
+            }
+            let n = dirs.len();
+            if n >= 16 {
+                let start = together(lens, pose, &dirs, &to, 4.0 * k);
+                let (_, r) = fit(lens, pose, &dirs, &to, &start, 1.5 * k);
+                let cut = (3.0 * 1.4826 * median(r.clone())).max(1.5 * k);
+                let chosen: Vec<usize> = (0..n).filter(|i| r[*i] < cut).collect();
+                if chosen.len() >= 16 && chosen.len() * 10 >= n * 6 {
+                    s = self.learn_fov(&chosen.iter().map(|i| to[*i]).collect::<Vec<_>>(), &chosen.iter().map(|i| from[*i]).collect::<Vec<_>>(), key_pose, pose);
+                }
+            }
+        }
+        self.key = Some((self.rescaled(pose, s), pyramid.clone()));
+        s
+    }
+
+    /// `pose` as the turn since the field of view last changed, measured with a field `s` times as narrow (pixels: the same
+    /// pixels are a larger turn in a wider field).
+    fn rescaled(&self, pose: Pose, s: f32) -> Pose {
+        let a = self.fov_since.1;
+        Pose { yaw: a.yaw + (pose.yaw - a.yaw) * s, pitch: a.pitch + (pose.pitch - a.pitch) * s }
+    }
+
     /// Each field of view tried on a frame whose turn could tell them apart (`from` and `to`: the agreeing points in the last
-    /// frame and this one, pixels); the cheapest over the recent ones taken once clearly better.
-    fn learn_fov(&mut self, to: &[[f32; 2]], from: &[[f32; 2]], pose0: Pose, pose1: Pose) {
+    /// frame and this one, pixels); the cheapest over the recent ones taken once clearly better. How much the turns kept were
+    /// rescaled by (1: not).
+    fn learn_fov(&mut self, to: &[[f32; 2]], from: &[[f32; 2]], pose0: Pose, pose1: Pose) -> f32 {
         let candidates = fov_candidates();
         let mut costs = Vec::with_capacity(candidates.len());
+        let mut turns = Vec::with_capacity(candidates.len());
         for fov in &candidates {
             let lens = Lens::new(self.size, *fov);
             let rows0 = pose0.rows();
@@ -552,29 +753,45 @@ impl ViewTracker {
             // Started from the turn scaled to this field (the same pixels are a larger turn in a wider field).
             let s = (self.lens().f() / lens.f()).clamp(0.2, 5.0);
             let start = Pose { yaw: pose0.yaw + (pose1.yaw - pose0.yaw) * s, pitch: pose0.pitch + (pose1.pitch - pose0.pitch) * s };
-            let (_, r) = fit(&lens, start, &dirs, to, &ones, 2.0 * self.scale);
+            let (found, r) = fit(&lens, start, &dirs, to, &ones, 2.0 * self.scale);
             let c: f64 = r.iter().map(|e| (e.min(3.0 * self.scale) as f64).powi(2)).sum::<f64>() / r.len().max(1) as f64;
             costs.push(c);
+            turns.push([found.yaw - pose0.yaw, found.pitch - pose0.pitch]);
         }
         let least = costs.iter().copied().fold(f64::MAX, f64::min).max(1e-6);
         for (k, c) in costs.iter().enumerate() {
             self.fov_cost[k] = 0.97 * self.fov_cost[k] + c / least;
         }
         self.fov_frames += 1;
+        self.fov_steady += 1;
         if self.fov_frames < 12 {
-            return;
+            return 1.0;
         }
         let (best, cost) = self.fov_cost.iter().enumerate().min_by(|a, b| a.1.total_cmp(b.1)).map(|(i, c)| (i, *c)).unwrap_or((0, 0.0));
-        let current = candidates.iter().position(|f| (*f - self.fov_deg).abs() < 0.01).map_or(f64::MAX, |i| self.fov_cost[i]);
+        let current = self.fov_cost.get(current_index(&candidates, self.fov_deg)).copied().unwrap_or(f64::MAX);
         if cost < 0.97 * current {
-            // The turn so far is kept in the angle it was measured in, as far as one frame's scale can tell.
-            let s = Lens::new(self.size, self.fov_deg).f() / Lens::new(self.size, candidates[best]).f();
-            self.pose = Pose { yaw: self.pose.yaw * s, pitch: self.pose.pitch * s };
-            for p in &mut self.poses {
-                p.1 = Pose { yaw: p.1.yaw * s, pitch: p.1.pitch * s };
+            // The turn since the field last changed was measured with this one: rescaled by as much as this sample's turn is
+            // larger through the new field (not the ratio of the two fields' focal lengths: a turn fitted through a wrong field
+            // is already partly right, batch 1206: 1.45 for 0.9 overshot by 12 degrees), and only it (a field that changes
+            // again does not rescale what an earlier one measured).
+            let (old, new) = (turns.get(current_index(&candidates, self.fov_deg)).copied(), turns[best]);
+            let measured = [pose1.yaw - pose0.yaw, pose1.pitch - pose0.pitch];
+            let base = old.unwrap_or(measured);
+            let along = base[0] * base[0] + base[1] * base[1];
+            let s = if along > 1e-6 { ((new[0] * base[0] + new[1] * base[1]) / along).clamp(0.2, 5.0) } else { 1.0 };
+            self.pose = self.rescaled(self.pose, s);
+            let since = self.fov_since.0;
+            for i in 0..self.poses.len() {
+                if self.poses[i].0 >= since {
+                    self.poses[i].1 = self.rescaled(self.poses[i].1, s);
+                }
             }
+            self.rate = [self.rate[0] * s, self.rate[1] * s];
             self.fov_deg = candidates[best];
+            self.fov_steady = 0;
+            return s;
         }
+        1.0
     }
 }
 
@@ -602,22 +819,30 @@ mod tests {
 
     /// The turn measured from frames of a room seen by a turning view, against the turn that made them.
     fn turns(fov: f32, path: &dyn Fn(f32) -> Pose, seconds: f32) -> (ViewTracker, Vec<(Pose, Pose)>) {
+        let (tracker, out, _) = turns_under(fov, path, seconds, &|_| {});
+        (tracker, out)
+    }
+
+    /// [`turns`], with `over` drawn on each frame (what stays on the screen while the view turns).
+    fn turns_under(fov: f32, path: &dyn Fn(f32) -> Pose, seconds: f32, over: &dyn Fn(&mut Gray)) -> (ViewTracker, Vec<(Pose, Pose)>, Vec<Step>) {
         let room = Room::panels(7);
         let (w, h) = (480u32, 270u32);
         let mut tracker = ViewTracker::new([w * 4, h * 4], 4.0);
         let mut out = Vec::new();
+        let mut steps = Vec::new();
         let frames = (seconds * 60.0) as usize;
         let start = path(0.0);
         for i in 0..frames {
             let t = i as f32 / 60.0;
             let truth = path(t);
             let shot = Shot { size: [w, h], fov_v_deg: fov, pose: truth, eye: [0.0; 3] };
-            let g = room.render(&shot);
-            tracker.step(&g, t as f64);
+            let mut g = room.render(&shot);
+            over(&mut g);
+            steps.push(tracker.step(&g, t as f64));
             let (_, got) = tracker.now().unwrap();
             out.push((Pose { yaw: truth.yaw - start.yaw, pitch: truth.pitch - start.pitch }, got));
         }
-        (tracker, out)
+        (tracker, out, steps)
     }
 
     #[test]
@@ -639,10 +864,67 @@ mod tests {
         let path = |t: f32| Pose { yaw: 0.8 * (t * 2.5).sin(), pitch: 0.25 * (t * 1.7).sin() };
         let (tracker, out) = turns(80.0, &path, 4.0);
         assert!((tracker.fov_deg - 80.0).abs() <= 5.0, "learnt {}", tracker.fov_deg);
+        let worst = out.iter().enumerate().map(|(i, (a, b))| ((a.yaw - b.yaw).abs().to_degrees(), i)).fold((0.0f32, 0), |m, x| if x.0 > m.0 { x } else { m });
+        eprintln!("field learnt {} (since {:?}); worst {:.2} degrees at frame {}", tracker.fov_deg, tracker.fov_since, worst.0, worst.1);
         // The turn measured before the field was learnt is rescaled as a whole when it is: a few degrees off at most, which
         // each line's own picture takes back when it comes into view again.
         let (a, b) = out.last().unwrap();
         assert!((a.yaw - b.yaw).abs().to_degrees() < 3.0, "{a:?} {b:?}");
+    }
+
+    /// Batch 1206, Enzo's recording, frame 83: the world moved 241 pixels in one frame while translations drawn over it stayed;
+    /// the turn found was 77 pixels. A flick is followed whole, past what stays on the screen.
+    #[test]
+    fn a_flick_is_followed_whole_past_what_stays_on_the_screen() {
+        // Labels that stay put (as translations shown over the game do, burned into Enzo's recording): high contrast, so they
+        // hold the corners of a fifth of the grid's cells.
+        let over = |g: &mut Gray| {
+            let (w, h) = (g.w as usize, g.h as usize);
+            for (x0, y0) in [(0.12, 0.2), (0.55, 0.25), (0.2, 0.6), (0.6, 0.65), (0.4, 0.45)] {
+                let (x0, y0) = ((x0 * w as f32) as usize, (y0 * h as f32) as usize);
+                for y in y0..y0 + h / 14 {
+                    for x in x0..x0 + w / 9 {
+                        let (a, b) = ((x - x0) / 3, (y - y0) / 4);
+                        g.px[y * w + x] = if (a * 7 + b * 13 + (a * b) % 5) % 3 == 0 { 230 } else { 30 };
+                    }
+                }
+            }
+        };
+        // Still, then 0.25 radians (14 degrees, about 230 pixels at 1080 high) in one frame, then still.
+        let path = |t: f32| Pose { yaw: if t < 0.25 { 0.0 } else { -0.25 }, pitch: 0.0 };
+        let (_, out, steps) = turns_under(60.0, &path, 0.5, &over);
+        let (a, b) = out.last().unwrap();
+        let room = Room::panels(7);
+        let shot = |yaw: f32| {
+            let mut g = room.render(&Shot { size: [480, 270], fov_v_deg: 60.0, pose: Pose { yaw, pitch: 0.0 }, eye: [0.0; 3] });
+            over(&mut g);
+            Pyramid::of(&g)
+        };
+        let coarse = coarse_shift(&shot(0.0), &shot(-0.25));
+        let around: Vec<(f32, Step)> = out[14..18].iter().zip(&steps[14..18]).map(|((_, b), s)| (b.yaw.to_degrees(), *s)).collect();
+        assert!((a.yaw - b.yaw).abs().to_degrees() < 0.5, "turned {:.2} degrees, found {:.2}; whole picture moved {coarse:?}; frames 14 to 17 {around:?}", a.yaw.to_degrees(), b.yaw.to_degrees());
+    }
+
+    /// The whole picture's shift after a flick (where points are looked for again when the turn's speed did not carry them).
+    #[test]
+    fn the_whole_picture_s_shift_is_found_after_a_flick() {
+        let room = Room::panels(7);
+        let shot = |yaw: f32| Shot { size: [480, 270], fov_v_deg: 60.0, pose: Pose { yaw, pitch: 0.0 }, eye: [0.0; 3] };
+        let (a, b) = (Pyramid::of(&room.render(&shot(0.0))), Pyramid::of(&room.render(&shot(-0.25))));
+        let top = (a.0.len() - 1) as i32;
+        // 0.25 radians at 270 high and 60 degrees: about 59 pixels to the left, at the smallest size that many over 2^top.
+        let expected = -(270.0 * 0.5 / 30f32.to_radians().tan() * 0.25f32.tan()) / (1 << top) as f32;
+        let got = coarse_shift(&a, &b);
+        assert!(got.is_some_and(|g| (g[0] as f32 - expected).abs() <= 1.5 && g[1].abs() <= 1), "{got:?}, expected about [{expected:.1}, 0]");
+    }
+
+    /// Batch 1206: a view 33 degrees high turning slowly was followed as a 60 degree one (learnt only from frames that
+    /// turned more than 0.6 degrees each, and never below 40). It is learnt against a key frame.
+    #[test]
+    fn a_narrow_field_is_learnt_from_a_slow_turn() {
+        let path = |t: f32| Pose { yaw: 0.16 * (t * 1.2).sin(), pitch: 0.05 * (t * 0.9).sin() };
+        let (tracker, _) = turns(33.0, &path, 6.0);
+        assert!((tracker.fov_deg - 33.0).abs() <= 3.0, "learnt {}", tracker.fov_deg);
     }
 
     #[test]

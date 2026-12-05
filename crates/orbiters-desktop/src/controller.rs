@@ -3998,6 +3998,7 @@ fn spawn_watchers(ctl: Shared) {
                 // after VRChat closes; only a running VRChat is in a world. Until the log is read to its end, the world
                 // it names may be one left long ago: it is neither shown nor given to a session.
                 let events = log.poll();
+                ctl.world_anchor_log(&events);
                 if let Some((name, from, to)) = log.last_read() {
                     history_changed |= history.follow(name, from, to, &events);
                 }

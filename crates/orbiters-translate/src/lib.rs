@@ -23,6 +23,7 @@ pub mod builtin;
 pub mod core;
 pub mod desk_follow;
 pub mod follow;
+pub mod fuse;
 pub mod geometry;
 pub mod language;
 pub mod models;

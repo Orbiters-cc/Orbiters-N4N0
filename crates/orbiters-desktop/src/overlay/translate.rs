@@ -295,6 +295,11 @@ pub struct TranslateHost {
     placed_with: M34,
     /// OSC speeds taken since the last line in translate.log.
     osc_count: u32,
+    /// VRChat's tracking scale as last said (batch 1206), for a fresh estimate.
+    tracking_scale: Option<f32>,
+    /// The fused anchor's references and movers, and its last correction, as last written to translate.log (batch 1206: each
+    /// decision of the anchor is a line, so a failed try can be told from the log).
+    fused_logged: (u64, u64, (f32, f32)),
     motion_logged: Option<Instant>,
     /// Development builds: `ORBITERS_TRANSLATE_NO_MOTION` leaves translations in tracking space as before 0.3.5-dev.49
     /// (sticks not followed, lines found again elsewhere measured and logged but not moved), to measure the difference.
@@ -347,6 +352,8 @@ impl Default for TranslateHost {
             turn_in_steps: false,
             placed_with: orbiters_translate::geometry::IDENTITY,
             osc_count: 0,
+            tracking_scale: None,
+            fused_logged: (0, 0, (0.0, 0.0)),
             motion_logged: None,
             no_motion: cfg!(debug_assertions) && std::env::var_os("ORBITERS_TRANSLATE_NO_MOTION").is_some(),
             log_osc: cfg!(debug_assertions) && std::env::var_os("ORBITERS_TRANSLATE_LOG_TEXT").is_some(),
@@ -474,7 +481,15 @@ impl TranslateHost {
         if self.thread.is_none() {
             self.start(cx.steamvr);
             self.motion = Locomotion::default();
+            self.fused_logged = (0, 0, (0.0, 0.0));
+            if let Some(tuning) = super::world_motion::sandbox_tuning() {
+                note("world following: the VR sandbox asked for batch 1205's anchor estimate (anchor-batch-1205.on)"); // i18n: not shown (a log's line)
+                self.motion.tuning = tuning;
+            }
             self.motion.read_player_height(vrchat_player_height());
+            if let Some(s) = self.tracking_scale {
+                self.motion.osc_value(0.0, motion::TRACKING_SCALE, s);
+            }
             self.turn_in_steps = super::worlds::view::vrchat_turns_in_steps().unwrap_or(false);
             self.placed_with = self.motion.to_tracking;
         }
@@ -487,6 +502,9 @@ impl TranslateHost {
         for (at, name, value) in cx.locomotion.iter() {
             let (at, value) = (at.saturating_duration_since(self.clock).as_secs_f64(), *value);
             self.motion.osc_value(at, name, value);
+            if name == motion::TRACKING_SCALE {
+                self.tracking_scale = Some(value);
+            }
             if self.log_osc && value != 0.0 {
                 note(&format!("osc {name} {value:.3} at {at:.3}")); // i18n: not shown (a log's line)
             }
@@ -884,8 +902,42 @@ impl TranslateHost {
         }
     }
 
+    /// Each decision of the fused anchor as it is taken: a new reference (the anchor dropped anew), a world that moved by itself,
+    /// a correction too large to ease (shown at once), with what it was decided on.
+    fn log_anchor_decisions(&mut self) {
+        let f = &self.motion.fused;
+        let (references, movers, fix) = self.fused_logged;
+        let snapped = f.last_fix != fix && (f.last_fix.0.abs() > orbiters_translate::fuse::SNAP_RAD || f.last_fix.1 > orbiters_translate::fuse::SNAP_M);
+        if f.references == references && f.movers == movers && !snapped {
+            self.fused_logged.2 = f.last_fix;
+            return;
+        }
+        let what = if f.movers != movers {
+            "the world moved by itself (readings far beyond their noise three times running), the estimate follows the anchor"
+        } else if f.references != references {
+            "the anchor was dropped anew, its first reading is its own reference"
+        } else {
+            "a correction too large to ease is shown at once"
+        };
+        note(&format!(
+            "world following: {what}; correction {:.2} deg {:.0} mm, references {}, movers {}, readings used {}, scale {:.3} (VRChat's {:?}, from distances {:?}), readings' head {:.0} ms after they came, head turned {:.1} rad", // i18n: not shown (a log's line)
+            f.last_fix.0.to_degrees(),
+            1000.0 * f.last_fix.1,
+            f.references,
+            f.movers,
+            self.motion.anchor.used,
+            self.motion.world_scale(),
+            self.motion.vrchat_scale,
+            f.range.k.map(|k| 1.0 / k),
+            1000.0 * self.motion.anchor.lead,
+            self.motion.anchor.lead_turned,
+        ));
+        self.fused_logged = (f.references, f.movers, f.last_fix);
+    }
+
     /// Every ten seconds while the sticks moved the player: how, for translate.log.
     fn log_motion(&mut self) {
+        self.log_anchor_decisions();
         let due = self.motion_logged.is_none_or(|t| t.elapsed() >= Duration::from_secs(10));
         if !due {
             return;
@@ -893,12 +945,14 @@ impl TranslateHost {
         let moved = self.motion.total;
         if self.motion_logged.is_some() && (moved[0] > 0.0 || moved[1] > 0.0 || self.osc_count > 0) {
             note(&format!(
-                "sticks moved the player {:.1} m and {:.0} degrees in all; {} OSC speeds in 10 s, last {:?}; world scale {:.2}, walking speed x{:.2}, turning speed x{:.2}, turning in steps {}; anchor scale {:?} learnt {}, readings' head {:.0} ms after they came (head turned {:.1} rad to learn it), {} readings used", // i18n: not shown (a log's line)
+                "sticks moved the player {:.1} m and {:.0} degrees in all; {} OSC speeds in 10 s, last {:?}; world scale {:.2} (VRChat's {:?}, from distances {:?}), walking speed x{:.2}, turning speed x{:.2}, turning in steps {}; anchor scale {:?} learnt {}, readings' head {:.0} ms after they came (head turned {:.1} rad to learn it), {} readings used; fused {} on {} references, {} movers, largest correction {:.2} deg {:.0} mm", // i18n: not shown (a log's line)
                 moved[0],
                 moved[1].to_degrees(),
                 self.osc_count,
                 self.motion.osc.velocity.map(|(v, _)| v),
                 self.motion.world_scale(),
+                self.motion.vrchat_scale,
+                self.motion.fused.range.k.map(|k| 1.0 / k),
                 self.motion.gain,
                 self.motion.turn_gain,
                 self.turn_in_steps,
@@ -906,8 +960,14 @@ impl TranslateHost {
                 self.motion.anchor.learnt,
                 1000.0 * self.motion.anchor.lead,
                 self.motion.anchor.lead_turned,
-                self.motion.anchor.used
+                self.motion.anchor.used,
+                self.motion.fused.updates,
+                self.motion.fused.references,
+                self.motion.fused.movers,
+                self.motion.fused.most_fix.0.to_degrees(),
+                1000.0 * self.motion.fused.most_fix.1
             ));
+            self.motion.fused.most_fix = (0.0, 0.0);
         }
         self.osc_count = 0;
         self.motion_logged = Some(Instant::now());
@@ -1363,11 +1423,11 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool, from: (Option<vr::compositor::
     core.locked().save_cache(true);
 }
 
-/// Where translations are kept between sessions (a development build in the VR sandbox keeps them in its logs folder:
+/// Where translations are kept between sessions (a build the VR sandbox started keeps them in its logs folder:
 /// a test build never writes the person's own files).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn kept_translations() -> std::path::PathBuf {
-    if cfg!(debug_assertions) {
+    if cfg!(debug_assertions) || std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_some() {
         if let Some(dir) = std::env::var_os("ORBITERS_SANDBOX_LOGS").filter(|d| !d.is_empty()) {
             return std::path::PathBuf::from(dir).join("translations.jsonl");
         }

@@ -432,11 +432,20 @@ pub struct Real {
     pub old_service: bool,
     /// The anchor read at all (off: the sticks and VRChat's speeds alone).
     pub anchor: bool,
+    /// The fused estimate (batch 1206), else batch 1205's anchor.
+    pub fused: bool,
+    /// VRChat's tracking scale told at the start (batch 1206: the service reads it from VRChat's log).
+    pub scale_said: bool,
 }
 
 impl Real {
     pub fn his() -> Self {
-        Self { vrchat_hz: 72.0, reading_hz: 48.0, overlay_hz: 110.0, lead: 0.035, transport: 0.008, neck: [0.0, 0.10, -0.08], player_height: None, size: 1.0, swap: None, params_after: 0.0, old_service: false, anchor: true }
+        Self { vrchat_hz: 72.0, reading_hz: 48.0, overlay_hz: 110.0, lead: 0.035, transport: 0.008, neck: [0.0, 0.10, -0.08], player_height: None, size: 1.0, swap: None, params_after: 0.0, old_service: false, anchor: true, fused: true, scale_said: true }
+    }
+
+    /// His session as batch 1205's overlay read it: no scale said, the anchor's own estimate.
+    pub fn batch_1205() -> Self {
+        Self { fused: false, scale_said: false, ..Self::his() }
     }
 }
 
@@ -503,7 +512,7 @@ fn turn_speed_deg(t: f64, neck: V3) -> f32 {
 pub fn run_real(r: &Real, seconds: f64) -> RealErrors {
     let frame = AnchorFrame::Eyes;
     let mut l = Locomotion::default();
-    l.tuning = Tuning { anchor: r.anchor, ..Tuning::default() };
+    l.tuning = Tuning { anchor: r.anchor, fused: r.fused, ..Tuning::default() };
     l.read_player_height(r.player_height);
     let size = r.size;
     let (mut w, mut t_world) = (0.0f32, [0.0f32; 3]);
@@ -523,6 +532,9 @@ pub fn run_real(r: &Real, seconds: f64) -> RealErrors {
     // The service: wanted held; being dropped anew; waiting for the new avatar's first reading (new service).
     let (mut dropping, mut awaiting): (bool, Option<f64>) = (false, None);
     let mut queue: Vec<(f64, String, f32)> = vec![(0.0, EYE_HEIGHT.into(), 1.6 * size)];
+    if r.scale_said {
+        queue.push((0.0, crate::motion::TRACKING_SCALE.into(), size));
+    }
     // The service holds it as translation starts: sent to VRChat, told to the overlay.
     pending_hold.push((0.0, true));
     queue.push((0.0, ANCHOR_HOLD.into(), 1.0));
@@ -818,7 +830,7 @@ mod tests {
     fn his_looks_about_no_longer_move_the_world() {
         // (VRChat's head ahead of its frame, the avatar's size; the p95 at 2 m and the still world's drift allowed.)
         for (lead, size, p95_max, still_max) in [(0.035, 1.0, 150.0, 30.0), (0.0, 1.0, 150.0, 30.0), (0.06, 1.0, 300.0, 60.0), (0.035, 1.3, 150.0, 30.0)] {
-            let r = Real { lead, size, ..Real::his() };
+            let r = Real { lead, size, ..Real::batch_1205() };
             let e = run_real(&r, 25.0);
             let scale = e.scale.expect("learnt");
             assert!((scale - e.truth).abs() < 0.03 * e.truth, "lead {lead} size {size}: scale {scale}, truth {}", e.truth);
@@ -840,7 +852,7 @@ mod tests {
     #[test]
     fn an_avatar_without_n4n0_and_back_takes_the_anchor_again_at_once() {
         for params_after in [0.0, 0.5] {
-            let r = Real { swap: Some((14.0, 18.0)), params_after, ..Real::his() };
+            let r = Real { swap: Some((14.0, 18.0)), params_after, ..Real::batch_1205() };
             let e = run_real(&r, 30.0);
             let again = e.reacquired_after.expect("taken again");
             assert!((0.0..1.0).contains(&again), "params after {params_after} s: the anchor again {again} s after its parameters");
@@ -849,6 +861,42 @@ mod tests {
             assert!((e.scale.expect("learnt") - e.truth).abs() < 0.03 * e.truth);
             let idle = crate::replay::idle_drift(&e.records, &crate::replay::mapped_track(&e.records));
             assert!(idle.per_second() < 30.0, "params after {params_after} s: a still world moved {} mm a second", idle.per_second());
+        }
+    }
+
+    /// Batch 1206, the fused anchor with VRChat's scale said (what the service now tells): his looks about, at VRChat's leads and
+    /// avatar sizes, keep a still world still and the world 2 m before him on its place while he walks and turns.
+    #[test]
+    fn fused_his_looks_about_and_walks_keep_the_world_in_place() {
+        // (VRChat's head ahead of its frame, the avatar's size; the still world's drift and the p95 at 2 m allowed. At 60 ms ahead
+        // batch 1205's estimate was held to 60 mm/s and 300 mm; the fused one measured 62 mm/s and 222 mm there: no better at a
+        // lead that large, which the sandbox (30 ms) did not show; unproven for the owner's headset. Measured at 35 ms ahead: 25.7
+        // mm/s and p95 94 mm at size 1, 23.3 and 72 at 1.3, 32.4 and 117 at 0.8; 20.1 and 36 at no lead.)
+        let mut failed = Vec::new();
+        for (lead, size, still_max, p95_max) in [(0.035, 1.0, 35.0, 150.0), (0.0, 1.0, 35.0, 150.0), (0.06, 1.0, 70.0, 250.0), (0.035, 1.3, 35.0, 150.0), (0.035, 0.8, 40.0, 150.0)] {
+            let r = Real { lead, size, ..Real::his() };
+            let e = run_real(&r, 25.0);
+            let scale = e.scale.expect("said");
+            let idle = crate::replay::idle_drift(&e.records, &crate::replay::mapped_track(&e.records));
+            let [all, ..] = real_stats(&e);
+            println!("fused lead {lead} size {size}: scale {scale} (truth {}), still world {:.1} mm/s over {:.1} s, 2 m before the head median {:.0} p95 {:.0} mm", e.truth, idle.per_second(), idle.seconds, all.0, all.1);
+            if (scale - e.truth).abs() > 0.001 * e.truth || idle.seconds < 10.0 || idle.per_second() > still_max || all.1 > p95_max {
+                failed.push(format!("lead {lead} size {size}"));
+            }
+        }
+        assert!(failed.is_empty(), "{failed:?}");
+    }
+
+    /// Batch 1206: the fused anchor through his avatar swap: the anchor taken again at once, nothing of the last wear compared.
+    #[test]
+    fn fused_an_avatar_without_n4n0_and_back_takes_the_anchor_again() {
+        for params_after in [0.0, 0.5] {
+            let e = run_real(&Real { swap: Some((14.0, 18.0)), params_after, ..Real::his() }, 30.0);
+            let again = e.reacquired_after.expect("taken again");
+            assert!((0.0..1.0).contains(&again), "params after {params_after} s: the anchor again {again} s after its parameters");
+            let after = stats(&e.after_swap);
+            println!("fused swap, params after {params_after} s: after coming back median {:.0} p95 {:.0} mm", after.0, after.1);
+            assert!(after.1 < 150.0, "params after {params_after} s: p95 {} mm after coming back", after.1);
         }
     }
 

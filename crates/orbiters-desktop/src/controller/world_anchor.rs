@@ -16,7 +16,8 @@
 //! comes (an avatar without N4N0 says nothing: holding it is harmless, and the overlay then says there is no anchor).
 
 use orbiters_core::locks::*;
-use orbiters_translate::motion::{anchor_value, ANCHOR_AVATAR, ANCHOR_EDGE, ANCHOR_HOLD};
+use orbiters_core::vrchat_log::LogEvent;
+use orbiters_translate::motion::{anchor_value, ANCHOR_AVATAR, ANCHOR_EDGE, ANCHOR_HOLD, TRACKING_SCALE};
 use std::time::{Duration, Instant};
 
 /// How long the anchor follows the head at most before it is held again, when VRChat does not say it is back at the head
@@ -38,6 +39,16 @@ pub struct AnchorRuntime {
     drops: u32,
     /// Another avatar since then, and no reading of its anchor yet: it is held at its first.
     awaiting: Option<Instant>,
+    /// VRChat's tracking scale as its log last said (batch 1206), told to the overlay with the anchor.
+    pub tracking_scale: Option<f32>,
+}
+
+/// The tracking scale the latest of these log lines says, if one does.
+pub fn tracking_scale(events: &[LogEvent]) -> Option<f32> {
+    events.iter().rev().find_map(|e| match e {
+        LogEvent::TrackingScale { millionths } => Some(*millionths as f32 / 1e6),
+        _ => None,
+    })
 }
 
 /// What a reading asks of the service.
@@ -131,6 +142,11 @@ fn hold_message(on: bool) -> (String, Vec<rosc::OscType>) {
 impl super::Controller {
     /// The overlay wants the anchor held (a capture follows the world) or not.
     pub(super) fn world_anchor_wanted(self: &super::Shared, on: bool) {
+        // VRChat's tracking scale, said long before (at the avatar's load): told again to whoever asks for the anchor.
+        let scale = self.world_anchor.locked().tracking_scale;
+        if let (true, Some(s)) = (on, scale) {
+            self.post_locomotion(vec![(TRACKING_SCALE.to_string(), s)]);
+        }
         if !self.world_anchor.locked().want(on) {
             return;
         }
@@ -186,6 +202,21 @@ impl super::Controller {
         self.world_anchor_hold_later(now, AVATAR_HOLD_AT_MOST, true);
     }
 
+    /// VRChat's log lines read: a new tracking scale is told to the overlay (batch 1206: the world's scale for the anchor and the
+    /// sticks, exact where learning it from the head's moves was 10 to 45 % off in the owner's session).
+    pub(super) fn world_anchor_log(self: &super::Shared, events: &[LogEvent]) {
+        let Some(scale) = tracking_scale(events) else { return };
+        let changed = {
+            let mut anchor = self.world_anchor.locked();
+            let changed = anchor.tracking_scale != Some(scale);
+            anchor.tracking_scale = Some(scale);
+            changed
+        };
+        if changed {
+            self.post_locomotion(vec![(TRACKING_SCALE.to_string(), scale)]);
+        }
+    }
+
     /// Values for the overlay's estimate of how VRChat's world moves ([`crate::ipc::ToClient::Locomotion`]).
     pub(super) fn post_locomotion(self: &super::Shared, values: Vec<(String, f32)>) {
         let mut subs = self.subscribers.locked();
@@ -197,6 +228,14 @@ impl super::Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Batch 1206: of the lines VRChat writes at an avatar's load (several, the last one right), the latest scale is told.
+    #[test]
+    fn the_latest_tracking_scale_of_vrchat_s_log_is_the_one_told() {
+        let events = [LogEvent::TrackingScale { millionths: 1_043_738 }, LogEvent::LeftRoom, LogEvent::TrackingScale { millionths: 1_063_266 }];
+        assert_eq!(tracking_scale(&events), Some(1.063266));
+        assert_eq!(tracking_scale(&[LogEvent::LeftRoom]), None);
+    }
 
     /// A reading near its edge drops the anchor anew, once, and only while it is held.
     #[test]

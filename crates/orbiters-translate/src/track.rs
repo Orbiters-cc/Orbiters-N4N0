@@ -195,6 +195,9 @@ pub struct Tracker {
     /// the look and among the lines followed (the view turned faster than its translation was followed). Before (batch 1130 M round 12), it was a new
     /// line that showed two looks later while the old one stayed where its text had been.
     pub snap: bool,
+    /// How long a line out of view is kept (seconds); [`OUT_OF_VIEW_S`] when `None`. The desktop keeps them a minute: its lines lie in the world as exactly
+    /// as the view's turn is measured (batch 1206), so turning back finds each where it was, translated, with no new look.
+    pub away_s: Option<f64>,
 }
 
 /// The signed angle about up (+Y) from `a` to `b`, seen from `about`, in the horizontal plane; `None` too near it.
@@ -342,7 +345,7 @@ impl Tracker {
                     t.in_view = now;
                     now - t.last_seen < UNCONFIRMED_S
                 }
-                Seen::Away => now - t.in_view < OUT_OF_VIEW_S,
+                Seen::Away => now - t.in_view < self.away_s.unwrap_or(OUT_OF_VIEW_S),
             };
             if stays {
                 keep.push(t);
@@ -494,6 +497,16 @@ mod tests {
         assert_eq!(t.tracks.len(), 1);
         t.update(OUT_OF_VIEW_S + 0.5, vec![], &|_| Seen::Away);
         assert!(t.tracks.is_empty(), "off the screen long enough: gone");
+    }
+
+    #[test]
+    fn a_line_out_of_view_is_kept_as_long_as_asked() {
+        let mut t = Tracker { away_s: Some(60.0), ..Tracker::default() };
+        t.update(0.0, vec![seen("出口", 0.0)], &|_| Seen::Open);
+        t.update(OUT_OF_VIEW_S + 10.0, vec![], &|_| Seen::Away);
+        assert_eq!(t.tracks.len(), 1, "the desktop keeps a line turned away from a minute");
+        t.update(61.0, vec![], &|_| Seen::Away);
+        assert!(t.tracks.is_empty());
     }
 
     #[test]

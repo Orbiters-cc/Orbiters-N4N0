@@ -977,6 +977,17 @@ impl Resync {
         self.pairs.clear();
     }
 
+    /// Reposition measured VRChat's panel and put the copy on it (batch 1206): how VRChat's world lies over the room is learnt anew from here
+    /// (what was learnt is what let the copy drift), and no offset of the person's is kept against a measure.
+    pub fn repositioned(&mut self) {
+        self.world = None;
+        self.pairs.clear();
+        self.kept_offset = [0.0; 3];
+        self.last_truth = None;
+        self.still_candidate = None;
+        self.settled_exactly = false;
+    }
+
     /// The person lined the tools up by hand: the copy keeps its `offset` from VRChat's pose (in its frame) rather than being put on it.
     pub fn keep_offset(&mut self, offset: [f32; 3]) {
         self.kept_offset = offset;

@@ -183,6 +183,9 @@ pub enum Zone {
     CameraCount,
     /// While the person lines our tools up with VRChat's camera (batch 1129 J): the corners round where we have its picture, which a laser drags.
     CameraLineUp,
+    /// A press of Reposition (`camera_reposition`): four markers just off VRChat's panel's corners, on the plane where the tools have it, for under
+    /// a second. The eye's picture of them against VRChat's panel says where the panel really is. Nothing here is pressed.
+    CameraPattern,
     CameraWebBar,
     CameraWeb,
     /// Right after a 3D picture, under what the tiles say (REQUEST13): "Share to …" and "Share publicly", then how each share
@@ -271,11 +274,12 @@ impl Zone {
         [Zone::WingName, Zone::WingWorlds, Zone::WingYouTube, Zone::WingInstances, Zone::WingPictures, Zone::WingTalk, Zone::WingAll, Zone::WingSocial, Zone::WingPlaying, Zone::QmCaption, Zone::QmStop, Zone::QmShare];
 
     /// The zones around a menu.
-    pub const CAMERA: [Zone; 16] = [
+    pub const CAMERA: [Zone; 17] = [
         Zone::CameraScan,
         Zone::CameraTimer,
         Zone::CameraCount,
         Zone::CameraLineUp,
+        Zone::CameraPattern,
         Zone::CameraPeople,
         Zone::CameraWorld,
         Zone::CameraRecord,
@@ -352,13 +356,13 @@ impl Zone {
 
     /// Nothing is pressed here: the pointer and a click pass through to what is under it.
     pub fn passes_clicks(self) -> bool {
-        matches!(self, Zone::WheelCaption | Zone::QmCaption | Zone::CameraCaption | Zone::CameraScan | Zone::CameraCount | Zone::WheelVeil | Zone::SheetHint)
+        matches!(self, Zone::WheelCaption | Zone::QmCaption | Zone::CameraCaption | Zone::CameraScan | Zone::CameraCount | Zone::CameraPattern | Zone::WheelVeil | Zone::SheetHint)
     }
 
     /// A part that shows only while it has something to do (a recording to stop, a code being looked for, a page opened, a button to offer): it joins the menu's
     /// parts and leaves them as that changes ([`super::Panels::set_open`]).
     pub fn only_while_needed(self) -> bool {
-        matches!(self, Zone::WheelStop | Zone::QmStop | Zone::QmShare | Zone::CameraTranslate | Zone::CameraAct | Zone::CameraScan | Zone::CameraTimer | Zone::CameraCount | Zone::CameraLineUp | Zone::CameraWebBar | Zone::CameraWeb | Zone::CameraShare | Zone::CameraShareDesk | Zone::CameraChooser)
+        matches!(self, Zone::WheelStop | Zone::QmStop | Zone::QmShare | Zone::CameraTranslate | Zone::CameraAct | Zone::CameraScan | Zone::CameraTimer | Zone::CameraCount | Zone::CameraLineUp | Zone::CameraPattern | Zone::CameraWebBar | Zone::CameraWeb | Zone::CameraShare | Zone::CameraShareDesk | Zone::CameraChooser)
     }
 
     /// Its place in the menu's units from the menu's centre, y down: around the wheel in hundredths of its radius (a 1280 x 720 window's pixels, nearly), around the Quick
@@ -427,6 +431,8 @@ impl Zone {
             Zone::CameraCount => r(-CAMERA_COUNT[0] / 2.0, -CAMERA_HALF[1] - 16.0 - CAMERA_COUNT[1], CAMERA_COUNT[0] / 2.0, -CAMERA_HALF[1] - 16.0),
             // The same corners, while they are lined up by hand: the person matches them to VRChat's picture.
             Zone::CameraLineUp => r(-CAMERA_HALF[0] - CAMERA_SCAN_OUT, -CAMERA_HALF[1] - CAMERA_SCAN_OUT, CAMERA_HALF[0] + CAMERA_SCAN_OUT, CAMERA_HALF[1] + CAMERA_SCAN_OUT),
+            // Reposition's markers, just off the picture's corners ([`super::camera_reposition::PATTERN_HALF`]).
+            Zone::CameraPattern => r(-super::camera_reposition::PATTERN_HALF[0], -super::camera_reposition::PATTERN_HALF[1], super::camera_reposition::PATTERN_HALF[0], super::camera_reposition::PATTERN_HALF[1]),
             // Over the camera's top edge, never in front of it: its bar nearest the camera, the page above. Stood up on that edge in a headset ([`super::vr`]).
             Zone::CameraWebBar => r(-CAMERA_HALF[0], CAMERA_WEB_BAR[0], CAMERA_HALF[0], CAMERA_WEB_BAR[1]),
             Zone::CameraWeb => r(-CAMERA_HALF[0], CAMERA_WEB_BAR[0] - 6.0 - CAMERA_WEB_TALL, CAMERA_HALF[0], CAMERA_WEB_BAR[0] - 6.0),
@@ -1003,6 +1009,16 @@ mod tests {
             let at = |zone: Zone| if right { in_units(zone).mirrored().rect } else { in_units(zone).rect };
             for zone in Zone::CAMERA {
                 let r = at(zone);
+                if zone == Zone::CameraPattern {
+                    // Round the picture; its markers, all that is drawn, are off the picture, clear of VRChat's buttons.
+                    assert!(r.contains_rect(picture), "{r:?}");
+                    for m in super::super::camera_reposition::MARKERS {
+                        let reach = super::super::camera_reposition::RING_UNITS;
+                        let marker = Rect::from_center_size(pos2(m[0], m[1]), vec2(2.0 * reach, 2.0 * reach));
+                        assert!(!marker.intersects(picture) && !marker.intersects(buttons), "{marker:?}");
+                    }
+                    continue;
+                }
                 if matches!(zone, Zone::CameraScan | Zone::CameraLineUp) {
                     // Round the picture, just off it: corners only are drawn.
                     assert!(r.contains_rect(picture) && r.width() - picture.width() <= 20.0, "{r:?}");

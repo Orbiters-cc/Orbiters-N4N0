@@ -107,6 +107,9 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let mut swapped: Option<(Seen, Around)> = None;
     // Ours kept as they were while another window has the keyboard, and looked for again when VRChat's comes back (batch 1202).
     let mut refocus = super::desk_shared::Refocus::default();
+    // Left Alt's pointer over the wheel (batch 1206), and what was in front the last turn it held while VRChat was not, said once a hold.
+    let mut alt_pointer = super::desk_shared::AltPointer::default();
+    let mut alt_front_said = false;
     let mut camera_said_off: Option<Option<bool>> = None;
     // The performance self-check (`perf`): this loop's cost, to the service every ten seconds.
     let mut meter = crate::perf::TurnMeter::new("orbit-desktop", Instant::now());
@@ -224,6 +227,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             panels.serve_menu(&snap);
             keys.reset();
             refocus = Default::default();
+            alt_pointer = Default::default();
             beat(&mut meter, &backend, turn);
             std::thread::sleep(REST);
             continue;
@@ -438,8 +442,22 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         // The pointer: Windows' with the Quick Menu; ours while Alt is held with the wheel, which holds Windows'. A sheet opened from the wheel keeps it, with no key held.
         let cursor = cursor_at();
         let sheet_on_wheel = open == Some(Around::Wheel) && panels.sheet_open();
-        // Only while VRChat has the keyboard: the hook keeps the mouse from every program, and Alt held in another one is that one's.
-        pointer.follow(keyboard && open == Some(Around::Wheel) && (alt_held() || sheet_on_wheel), origin, size, window, sheet_on_wheel);
+        // Started only while VRChat has the keyboard (Alt held in another program is that one's); then as long as Left Alt is held, whoever comes in front
+        // meanwhile (batch 1206: it stopped after a few seconds of holding, when VRChat's window was no longer the one in front).
+        let alt = alt_held();
+        let was_on = alt_pointer.holds();
+        let wanted = alt_pointer.turn(super::desk_shared::AltTurn { alt, keyboard, wheel: open == Some(Around::Wheel), sheet_on_wheel, switching: switch_key_held() });
+        if alt_pointer.holds() && !keyboard && !alt_front_said {
+            alt_front_said = true;
+            super::super::vr_log::line(&format!("desk: Alt pointer kept while {} is in front", front_said())); // i18n: not shown (a log's line)
+        }
+        if was_on && !alt_pointer.holds() {
+            let why = if open != Some(Around::Wheel) { "the wheel went" } else if !alt { "Alt let go" } else { "a key that changes windows" }; // i18n: not shown (a log's line)
+            super::super::vr_log::line(&format!("desk: Alt pointer ended: {why}, VRChat in front {keyboard}")); // i18n: not shown (a log's line)
+            alt_front_said = false;
+        }
+        pointer::hold(alt_pointer.holds());
+        pointer.follow(wanted, origin, size, window, sheet_on_wheel);
         // With no key held, the scroll wheel picks a cell (VRChat's wheel has no use for it), and the next click opens it.
         scroller.follow(SCROLL_TO_PICK && keyboard && open == Some(Around::Wheel) && !pointer.active() && !panels.sheet_open());
         let scrolled = scroller.lit();
@@ -559,6 +577,40 @@ fn seen_at(at: (i32, i32), game: HWND) -> bool {
     // SAFETY: a plain query.
     let under = unsafe { windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(POINT { x: at.0, y: at.1 }) };
     under == game || stack::ours(under)
+}
+
+/// A key that changes windows while Alt is held (Alt+Tab, Alt+Esc) or on its own (a Windows key): the pointer's hold gives the mouse back.
+fn switch_key_held() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LWIN, VK_RWIN, VK_TAB};
+    // SAFETY: plain queries.
+    [VK_TAB, VK_ESCAPE, VK_LWIN, VK_RWIN].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } as u16 & 0x8000 != 0)
+}
+
+/// What is in front, for the log: its window class and its program's file name, never its title.
+fn front_said() -> String {
+    use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: plain queries about the window in front; its process opened to read its program's name only, closed at once.
+    unsafe {
+        let front = GetForegroundWindow();
+        if front.is_invalid() {
+            return "no window".into(); // i18n: not shown (a log's line)
+        }
+        let mut class = [0u16; 64];
+        let n = GetClassNameW(front, &mut class).max(0) as usize;
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(front, Some(&mut pid));
+        let program = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok().and_then(|process| {
+            let mut buffer = [0u16; 512];
+            let mut size = buffer.len() as u32;
+            let read = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, windows::core::PWSTR(buffer.as_mut_ptr()), &mut size);
+            let _ = windows::Win32::Foundation::CloseHandle(process);
+            read.ok()?;
+            let path = String::from_utf16_lossy(&buffer[..size as usize]);
+            std::path::Path::new(&path).file_name().map(|f| f.to_string_lossy().into_owned())
+        });
+        let hung = windows::Win32::UI::WindowsAndMessaging::IsHungAppWindow(front).as_bool();
+        format!("{} of {} (not answering {hung})", String::from_utf16_lossy(&class[..n]), program.unwrap_or_else(|| format!("process {pid}"))) // i18n: not shown (a log's line)
+    }
 }
 
 fn alt_held() -> bool {
@@ -2302,11 +2354,23 @@ pub mod pointer {
     /// The right and middle buttons' presses kept from the game, until their releases.
     static RIGHT: AtomicBool = AtomicBool::new(false);
     static MIDDLE: AtomicBool = AtomicBool::new(false);
-    /// VRChat's window while the hook is set: the hook keeps nothing from anyone once it is not in front (verify-r15).
+    /// VRChat's window while the hook is set: the hook keeps nothing from anyone once it is not in front (verify-r15), but while Left Alt's hold has the
+    /// pointer ([`HOLD`]).
     static GAME: AtomicI64 = AtomicI64::new(0);
+    /// Left Alt is held for the pointer (`desk_shared::AltPointer`): the mouse stays ours whoever comes in front for a moment, until Alt is let go
+    /// (batch 1206).
+    static HOLD: AtomicBool = AtomicBool::new(false);
 
-    /// Whether the hook may keep the mouse now: VRChat (or a window of ours) has the keyboard.
+    /// What the loop's [`super::super::desk_shared::AltPointer`] says this turn.
+    pub fn hold(on: bool) {
+        HOLD.store(on, Ordering::Relaxed);
+    }
+
+    /// Whether the hook may keep the mouse now: VRChat (or a window of ours) has the keyboard, or Left Alt's hold has the pointer.
     pub(super) fn takes_now(game: isize) -> bool {
+        if game != 0 && HOLD.load(Ordering::Relaxed) {
+            return true;
+        }
         // SAFETY: a plain query.
         let front = unsafe { GetForegroundWindow() };
         game != 0 && (front.0 as isize == game || stack::ours(front))
@@ -2488,6 +2552,7 @@ pub mod pointer {
         pub fn stop(&mut self) {
             // First, as the scroll's `stop` does: the hook passes everything on from now, whatever its thread does.
             SET.store(false, Ordering::Relaxed);
+            HOLD.store(false, Ordering::Relaxed);
             if let Some((id, handle)) = self.thread.take() {
                 // SAFETY: a message to the hook's own thread.
                 unsafe {

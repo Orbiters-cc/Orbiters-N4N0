@@ -352,8 +352,15 @@ pub enum Action {
     Invite(usize, usize),
     /// A world of the Instances sheet (its row): its page, as the 3D worlds sheet shows a world (Enzo, VR feedback F10). Never an invite.
     WorldInfo(usize),
-    /// A world of the Instances sheet's star: put in the person's VRChat favorites, or taken out (batch 1129 D).
+    /// A world of the Instances sheet's star: its list of the person's VRChat favorite lists to choose from, or the way to take it out (batch 1206; it put
+    /// the world in the first list with room before, Enzo: "I would like it to let the choice to the user").
     Favorite(usize),
+    /// On that list: the favorite list of this place in VRChat's order, chosen.
+    FavoriteList(usize),
+    /// On that list, for a world in the favorites already: take it out.
+    FavoriteRemove,
+    /// Anywhere else on the page while that list shows: it goes, nothing else is pressed.
+    FavoriteAway,
     /// The computer's volume up or down, and muted or not.
     Volume(bool),
     /// The volume's level, grabbed and dragged along as the timeline is (Enzo, 2026-11-16): where the pointer is.
@@ -563,6 +570,21 @@ pub struct WorldVisit {
     pub picture: Option<TextureId>,
     /// Its world's star: in the person's VRChat favorites or not (none without a VRChat account here).
     pub star: VisitStar,
+}
+
+/// One of the person's VRChat world favorite lists, as a star's list shows it (batch 1206).
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct FavoriteList {
+    /// The name the person gave it in VRChat.
+    pub name: String,
+    /// How many worlds it holds, of [`orbiters_core::vrchat_api::WORLD_GROUP_MOST`].
+    pub held: usize,
+}
+
+impl FavoriteList {
+    pub fn full(&self) -> bool {
+        self.held >= orbiters_core::vrchat_api::WORLD_GROUP_MOST
+    }
 }
 
 /// A world's star on the Instances sheet (batch 1129 D), as the VRChat account signed in here has it.
@@ -931,6 +953,10 @@ pub struct Facts {
     pub language_choice: Option<orbiters_i18n::Language>,
     /// What the Instances sheet lists, and what the last invite said.
     pub worlds_visited: Vec<WorldVisit>,
+    /// The person's VRChat world favorite lists, in VRChat's order, for a star's list to choose from.
+    pub favorite_lists: Vec<FavoriteList>,
+    /// The row whose star's list is up.
+    pub favorite_choosing: Option<usize>,
     pub invite_said: Option<String>,
     /// What the caption says with nothing pointed at (a key to hold).
     pub hint: Option<(&'static str, &'static str)>,
@@ -1316,6 +1342,11 @@ pub enum Look {
     Chip { group: usize, visit: usize },
     /// A world's star on the Instances sheet.
     VisitStar(usize),
+    /// The list a star opened: its ground (the page under it dimmed), its card, its lists, the way out of the favorites ([`favorite_items`]).
+    FavoriteVeil,
+    FavoriteCard,
+    FavoriteList(usize),
+    FavoriteRemove,
     /// A tile as VRChat's: its icon over its label, edged.
     Tile { icon: &'static str, label: &'static str, badge: bool },
     /// One of the main features on All tools: large, in its colour, with what it does.
@@ -1618,11 +1649,13 @@ fn corner_pills(facts: &Facts) -> Vec<(Action, Look, f32)> {
     out
 }
 
-/// Whether All tools' status and usage pills float over its top edge ([`Zone::SheetCorner`]) rather than lie in its head: in a headset, where the head says what
-/// the laser points at and the pills hid it (Enzo, batch 1205). Around VRChat's window that is said in the band under the tabs, and above the page is VRChat's.
+/// Whether the status and usage pills float over the page's top edge ([`Zone::SheetCorner`]) rather than lie in its head: on every page, on a screen and in a
+/// headset. In a headset the head says what the laser points at, and the pills hid it (Enzo, batch 1205); then he wanted them on every page, and on the desktop
+/// too, where they were in All tools' head only (batch 1206: "it would be nice to be able to see it in all the other menus").
 pub fn corner_floats(facts: &Facts) -> bool {
-    !facts.desktop && facts.sheet == Some(Sheet::All)
+    facts.sheet.is_some()
 }
+
 
 /// How far over the window's top edge the floating pills lie, in its head's units.
 pub const CORNER_LIFT: f32 = 10.0;
@@ -2220,6 +2253,10 @@ fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
                     out.push(Item { action: Action::Favorite(i), rect: r(left - 8.0 - VISIT_STAR, top + 2.0, VISIT_STAR, 46.0), look: Look::VisitStar(i) });
                 }
             }
+            // A star's list over the rows, last: hit first.
+            if let Some(star) = facts.favorite_choosing.and_then(|i| out.iter().find(|it| it.action == Action::Favorite(i)).map(|it| it.rect)) {
+                out.extend(favorite_items(facts, star));
+            }
             out
         }
         Sheet::Pictures if facts.opened.is_some() => {
@@ -2730,6 +2767,97 @@ fn talk_line_height(text: &str) -> f32 {
 /// The Instances sheet's rows.
 /// What stays over the rows as they scroll: one line on what they offer, and over their columns what those are.
 const VISIT_HEAD: f32 = 40.0;
+/// A star's list (batch 1206): as wide as this, a row this high for each favorite list, a gap between them, its head over them.
+const FAVORITE_W: f32 = 360.0;
+const FAVORITE_ROW: f32 = 48.0;
+const FAVORITE_GAP: f32 = 6.0;
+const FAVORITE_HEAD: f32 = 44.0;
+const FAVORITE_PAD: f32 = 12.0;
+
+/// The list a star at `star` opened (batch 1206): the page under it dimmed and pressed to close it, then its card beside the star, under it or over
+/// it where it fits, with the person's favorite lists (a full one dim, saying so) or, for a world in the favorites, the way out. Never a scroll: the rows
+/// get lower when they are many, as VRChat gives at most a few lists.
+pub fn favorite_items(facts: &Facts, star: Rect) -> Vec<Item> {
+    let Some(visit) = facts.favorite_choosing.and_then(|i| facts.worlds_visited.get(i)) else { return Vec::new() };
+    let rows = match visit.star {
+        VisitStar::On(_) => 1,
+        _ => facts.favorite_lists.len().max(1),
+    };
+    let room = 576.0 - VISIT_HEAD - 16.0 - FAVORITE_HEAD - FAVORITE_PAD * 2.0;
+    let row = ((room + FAVORITE_GAP) / rows as f32 - FAVORITE_GAP).min(FAVORITE_ROW);
+    let high = FAVORITE_HEAD + FAVORITE_PAD * 2.0 + rows as f32 * (row + FAVORITE_GAP) - FAVORITE_GAP;
+    let left = (star.right() - FAVORITE_W).clamp(24.0, 1024.0 - 24.0 - FAVORITE_W);
+    let below = star.bottom() + 8.0;
+    let top = if below + high <= 576.0 - 8.0 { below } else { (star.top() - 8.0 - high).max(VISIT_HEAD + 8.0) };
+    let card = r(left, top, FAVORITE_W, high);
+    let mut out = vec![
+        Item { action: Action::FavoriteAway, rect: r(0.0, VISIT_HEAD, 1024.0, 576.0 - VISIT_HEAD), look: Look::FavoriteVeil },
+        Item { action: Action::Idle, rect: card, look: Look::FavoriteCard },
+    ];
+    let first = top + FAVORITE_PAD + FAVORITE_HEAD;
+    let at = |n: usize| r(left + FAVORITE_PAD, first + n as f32 * (row + FAVORITE_GAP), FAVORITE_W - FAVORITE_PAD * 2.0, row);
+    match visit.star {
+        VisitStar::On(_) => out.push(Item { action: Action::FavoriteRemove, rect: at(0), look: Look::FavoriteRemove }),
+        _ => out.extend((0..facts.favorite_lists.len()).map(|n| Item { action: Action::FavoriteList(n), rect: at(n), look: Look::FavoriteList(n) })),
+    }
+    out
+}
+
+/// A star's list's parts ([`favorite_items`]).
+fn paint_favorite(p: &Painter, look: Look, rect: Rect, facts: &Facts, hovered: bool, pressed: bool) {
+    let visit = facts.favorite_choosing.and_then(|i| facts.worlds_visited.get(i));
+    match look {
+        Look::FavoriteVeil => {
+            p.rect_filled(rect, 0.0, Color32::from_black_alpha(110));
+        }
+        Look::FavoriteCard => {
+            // On the page, of the page's own ground: no frame, a shadow under it.
+            let radius = look::radius(18.0);
+            p.rect_filled(rect.translate(vec2(0.0, 6.0)).expand(2.0), radius, Color32::from_black_alpha(70));
+            p.rect_filled(rect, radius, look::OPAQUE);
+            let font = look::font(16.5, weight::SEMIBOLD);
+            let title = match visit.map(|v| &v.star) {
+                Some(VisitStar::On(list)) => tr!("In your favorites: {list}", list = list),
+                _ => tr("Add to a favorite list").to_string(),
+            };
+            let at = pos2(rect.left() + FAVORITE_PAD + 30.0, rect.top() + FAVORITE_PAD + FAVORITE_HEAD / 2.0 - 2.0);
+            widgets::icon_fill(p, pos2(rect.left() + FAVORITE_PAD + 11.0, at.y), icons::STAR, 20.0, theme::WARN);
+            p.text(at, Align2::LEFT_CENTER, fit(p, &title, &font, rect.width() - FAVORITE_PAD * 2.0 - 30.0), font, look::label());
+            if facts.favorite_lists.is_empty() && !matches!(visit.map(|v| &v.star), Some(VisitStar::On(_))) {
+                let font = look::font(14.0, weight::MEDIUM);
+                let words = tr(crate::controller::world_favorites::NO_GROUP);
+                p.text(pos2(rect.left() + FAVORITE_PAD, rect.top() + FAVORITE_PAD + FAVORITE_HEAD + 24.0), Align2::LEFT_CENTER, fit(p, words, &font, rect.width() - FAVORITE_PAD * 2.0), font, look::muted());
+            }
+        }
+        Look::FavoriteList(n) => {
+            let Some(list) = facts.favorite_lists.get(n) else { return };
+            let full = list.full();
+            let radius = look::radius(rect.height() / 2.0);
+            let fill = if full { theme::alpha(look::TILE, 0.55) } else if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE };
+            p.rect_filled(rect, radius, fill);
+            if hovered && !full {
+                p.rect_stroke(rect, radius, Stroke::new(1.5, look::accent()), egui::StrokeKind::Inside);
+            }
+            let ink = if full { theme::alpha(look::muted(), 0.6) } else { look::label() };
+            let count = if full { tr_ctx("favorite list", "Full").to_string() } else { format!("{} / {}", list.held, orbiters_core::vrchat_api::WORLD_GROUP_MOST) };
+            let small = look::font(14.0, weight::MEDIUM);
+            let count_w = measure(&count, &small);
+            p.text(pos2(rect.right() - 18.0, rect.center().y), Align2::RIGHT_CENTER, &count, small, if full { ink } else { look::muted() });
+            let font = look::font(16.0, weight::SEMIBOLD);
+            p.text(pos2(rect.left() + 18.0, rect.center().y), Align2::LEFT_CENTER, fit(p, &list.name, &font, rect.width() - 54.0 - count_w), font, ink);
+        }
+        Look::FavoriteRemove => {
+            let radius = look::radius(rect.height() / 2.0);
+            p.rect_filled(rect, radius, if pressed { theme::alpha(theme::DANGER, 0.45) } else if hovered { theme::alpha(theme::DANGER, 0.30) } else { look::TILE });
+            let font = look::font(16.0, weight::SEMIBOLD);
+            let list = match visit.map(|v| &v.star) { Some(VisitStar::On(list)) => list.clone(), _ => String::new() };
+            let words = tr!("Remove from {list}", list = list);
+            widgets::icon(p, pos2(rect.left() + 24.0, rect.center().y), icons::X, 18.0, look::label());
+            p.text(pos2(rect.left() + 44.0, rect.center().y), Align2::LEFT_CENTER, fit(p, &words, &font, rect.width() - 60.0), font, look::label());
+        }
+        _ => {}
+    }
+}
 /// A world's star on the Instances sheet: as wide as it is tall, a laser's size.
 const VISIT_STAR: f32 = 50.0;
 /// Connect VRChat at the end of Previous instances' head.
@@ -3381,11 +3509,18 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         }
         Action::Favorite(group) => match facts.worlds_visited.get(group).map(|v| &v.star) {
             Some(VisitStar::On(list)) => (tr!("In your favorites: {list}", list = list), tr("Press to take it out of your VRChat favorites.").into()),
-            Some(VisitStar::Off) => (tr("Add to your VRChat favorites").into(), tr("Puts this world in your first VRChat favorite list with room.").into()),
+            Some(VisitStar::Off) => (tr("Add to your VRChat favorites").into(), tr("Press to choose which of your VRChat favorite lists it goes in.").into()),
             Some(VisitStar::Unknown(Some(why))) => (tr("Favorites").into(), tr!("Your favorites could not be read: {why}", why = why)),
             Some(VisitStar::Busy) => (tr("Favorites").into(), tr("Asking VRChat…").into()),
             _ => (tr("Favorites").into(), tr("Reading your favorites…").into()),
         },
+        Action::FavoriteList(n) => match facts.favorite_lists.get(n) {
+            Some(list) if list.full() => (list.name.clone(), tr("This list is full: make room in it in VRChat first.").into()),
+            Some(list) => (list.name.clone(), tr!("Puts this world in your favorite list {list}.", list = list.name)),
+            None => (tr("Favorites").into(), String::new()),
+        },
+        Action::FavoriteRemove => (tr("Remove from favorites").into(), tr("Takes this world out of your VRChat favorites.").into()),
+        Action::FavoriteAway => (tr("Favorites").into(), tr("Press to close this list.").into()),
         Action::WorldInfo(group) => (
             facts.worlds_visited.get(group).map_or_else(|| tr("A world").to_string(), |v| v.name.clone()),
             tr("Its page: comments, labels, pictures, who made it.").into(),
@@ -4358,6 +4493,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
     let shape = shaped(zone, rect);
     match item.look {
         Look::Blank => {}
+        Look::FavoriteVeil | Look::FavoriteCard | Look::FavoriteList(_) | Look::FavoriteRemove => paint_favorite(p, item.look, rect, facts, hovered, pressed),
         // Drawn above ([`share_sheet::draw`]).
         Look::ShareSlot(_) | Look::ShareDismiss | Look::ShareQuestion | Look::ShareCancel | Look::ShareYes | Look::ShareHere | Look::ShareHereAsk | Look::ShareHereNo | Look::ShareHereYes | Look::ShareHereClose | Look::ChooserBack | Look::ChooserRow(_) | Look::ChooserArrow(_) | Look::ChooserSend => {}
         Look::Cell { icon, label, badge: has_badge } => {
@@ -8113,7 +8249,14 @@ mod tests {
     /// gives the rest to what is pointed at, whose words lie whole before it, in every language and both looks, with a status up or not. On a screen, where that is
     /// said in the band under the tabs, the pills stay in the head and nothing floats.
     #[test]
-    fn all_tools_pills_float_over_the_window_and_leave_its_head_to_what_is_pointed_at() {
+    fn the_status_and_usage_pills_float_over_every_page_and_leave_its_head_to_what_is_pointed_at() {
+        // Every sheet, with a name it opens with.
+        const EVERY_SHEET: &[(Sheet, &str)] = &[
+            (Sheet::All, "All tools"), (Sheet::Pictures, "Pictures"), (Sheet::Menu, "YouTube"), (Sheet::Worlds, "Worlds in 3D"), (Sheet::Instances, "Instances"),
+            (Sheet::Results, "YouTube"), (Sheet::Settings, "Settings"), (Sheet::Tracking, "Smooth tracking"), (Sheet::Mics, "Your microphones"), (Sheet::Booster, "FPS booster"),
+            (Sheet::Translate, "Translation"), (Sheet::VideoHistory, "History"), (Sheet::AvatarGun, "Avatar gun"), (Sheet::PublicAvatars, "Public Avatars"), (Sheet::Social, "Social"),
+            (Sheet::ServiceStatus, "VRChat servers"), (Sheet::Footprint, "Footprint"),
+        ];
         use orbiters_core::settings::MenuLook;
         use orbiters_i18n::Language;
         let mut failures = Vec::new();
@@ -8122,10 +8265,10 @@ mod tests {
             for language in Language::ALL {
                 orbiters_i18n::in_language(language, || {
                     let back = crate::overlay::orbit::vr::sheet_place(Zone::SheetBack);
-                    let size = back.logical();
-                    for (pointed, cpu) in [(Action::Pictures, Some(3.0)), (Action::Page(Target::YouTube), None), (Action::PublicAvatars, Some(41.0))] {
-                        let at = |what: &str| format!("{look:?} {} {pointed:?} {what}", language.tag());
-                        let vr = Facts { desktop: false, sheet: Some(Sheet::All), sheet_title: "All tools".into(), pointed: Some(pointed), corner: Corner { cpu_percent: cpu, gpu_percent: cpu.map(|c| c * 2.0), ..Default::default() }, ..facts() };
+                    for (desktop, pointed, cpu) in [(false, Action::Pictures, Some(3.0)), (false, Action::Page(Target::YouTube), None), (false, Action::PublicAvatars, Some(41.0)), (true, Action::Pictures, Some(3.0)), (true, Action::Settings, None)] {
+                        let size = if desktop { vec2(704.0, 445.5) } else { back.logical() };
+                        let at = |what: &str| format!("{look:?} {} desktop {desktop} {pointed:?} {what}", language.tag());
+                        let vr = Facts { desktop, sheet: Some(Sheet::All), sheet_title: "All tools".into(), pointed: Some(pointed), corner: Corner { cpu_percent: cpu, gpu_percent: cpu.map(|c| c * 2.0), ..Default::default() }, ..facts() };
                         let head_items = items(Zone::SheetBack, size, &vr);
                         if head_items.iter().any(|i| matches!(i.look, Look::ServicePill | Look::MemoryPill)) {
                             failures.push(at("a pill is still in the head"));
@@ -8144,7 +8287,11 @@ mod tests {
                         if pills.len() != 1 + usize::from(cpu.is_some()) || pills.iter().any(|p| !whole.expand(0.01).contains_rect(p.rect)) || pills.windows(2).any(|w| w[0].rect.intersects(w[1].rect)) {
                             failures.push(at(&format!("its pills {:?} in {whole:?}", pills.iter().map(|p| p.rect).collect::<Vec<_>>())));
                         }
-                        // The pointed tile's words lie before every button left in the head (Quit everything, the way to VRChat's menus, close).
+                        // The pointed tile's words lie before every button left in the head (Quit everything, the way to VRChat's menus, close). On a screen
+                        // they are said in the band under the tabs.
+                        if desktop {
+                            continue;
+                        }
                         let caption = caption(pointed, &vr).expect("a tile says what it does");
                         let texts = painted_texts(size, |p| paint(p, Zone::SheetBack, size, &vr, None, None));
                         let buttons: Vec<Rect> = head_items.iter().filter(|i| i.look != Look::HeadBack).map(|i| i.rect).collect();
@@ -8166,15 +8313,21 @@ mod tests {
                             }
                         }
                     }
-                    // On a screen nothing floats; the pills stay in the head.
-                    let desk = Facts { desktop: true, sheet: Some(Sheet::All), sheet_title: "All tools".into(), corner: Corner { cpu_percent: Some(3.0), ..Default::default() }, ..facts() };
-                    if corner_place(&desk, 704.0).is_some() || !items(Zone::SheetBack, vec2(704.0, 445.5), &desk).iter().any(|i| i.look == Look::ServicePill) {
-                        failures.push(format!("{look:?} {} on a screen", language.tag()));
-                    }
-                    // Another page in a headset: none.
-                    let other = Facts { desktop: false, sheet: Some(Sheet::Pictures), sheet_title: "Pictures".into(), ..facts() };
-                    if corner_place(&other, size.x).is_some() {
-                        failures.push(format!("{look:?} {} Pictures has floating pills", language.tag()));
+                    // Batch 1206 (Enzo: "it would be nice to be able to see it in all the other menus", on the desktop): every page, on a screen and in a
+                    // headset, has them over its top edge, ending at its close, and none in its head.
+                    for desktop in [false, true] {
+                        let width = if desktop { 704.0 } else { back.logical().x };
+                        for (sheet, title) in EVERY_SHEET {
+                            let other = Facts { desktop, sheet: Some(*sheet), sheet_title: (*title).into(), corner: Corner { cpu_percent: Some(12.0), gpu_percent: Some(30.0), ..Default::default() }, ..facts() };
+                            let close = head(&other, width).close;
+                            match corner_place(&other, width) {
+                                Some(place) if place.bottom() <= -CORNER_LIFT + 0.01 && (place.right() - close.right()).abs() < 0.01 && place.left() >= 0.0 => {}
+                                place => failures.push(format!("{look:?} {} desktop {desktop} {sheet:?}: floats at {place:?}", language.tag())),
+                            }
+                            if items(Zone::SheetBack, vec2(width, 445.5), &other).iter().any(|i| matches!(i.look, Look::ServicePill | Look::MemoryPill)) {
+                                failures.push(format!("{look:?} {} desktop {desktop} {sheet:?}: a pill in the head", language.tag()));
+                            }
+                        }
                     }
                 });
             }

@@ -2480,9 +2480,11 @@ fn drop_link_without_the_avatar_s_card_says_why_and_does_nothing() {
     }
 }
 
-/// Batch 1129 D: the Instances sheet's worlds have a star with a VRChat account here (none without): opening the sheet reads the account's favorites,
-/// a world not in them is put in (the first list with room: no list to choose from in VR), one in them taken out; pointed at, each says which; what a
-/// press did is said in the sheet's head.
+/// Batch 1129 D: the Instances sheet's worlds have a star with a VRChat account here (none without): opening the sheet reads the account's favorites;
+/// pointed at, each says which. Batch 1206 (Enzo: "Clicking on the favorite button here puts it in a random favourite list. I would like it to let the
+/// choice to the user"): a star pressed changes nothing by itself: it shows the account's lists, with how full each is, a full one doing nothing; the one
+/// chosen gets the world. A filled star shows its list and the way out. Back, or the page around, puts the list away. What a press did is said in the
+/// sheet's head.
 #[test]
 fn a_previous_instance_s_world_is_put_in_the_favorites_and_taken_out() {
     use crate::controller::world_favorites::{Said, Status};
@@ -2495,8 +2497,10 @@ fn a_previous_instance_s_world_is_put_in_the_favorites_and_taken_out() {
         snap.vrchat_login.user = signed_in.then(|| orbiters_core::vrchat_api::User { id: "usr_me".into(), ..Default::default() });
         snap.world_favorites = Status {
             user: Some("usr_me".into()),
-            groups: vec![("worlds1".into(), "Cozy".into())],
-            worlds: vec![WorldFavorite { id: "fvrt_1".into(), world: B.into(), group: "worlds1".into() }],
+            groups: vec![("worlds1".into(), "Cozy".into()), ("worlds2".into(), "Packed".into()), ("worlds3".into(), "Games".into())],
+            worlds: std::iter::once(WorldFavorite { id: "fvrt_1".into(), world: B.into(), group: "worlds1".into() })
+                .chain((0..orbiters_core::vrchat_api::WORLD_GROUP_MOST).map(|n| WorldFavorite { id: format!("fvrt_p{n}"), world: format!("wrld_00000000-0000-4000-8000-{n:012}"), group: "worlds2".into() }))
+                .collect(),
             read: true,
             ..Default::default()
         };
@@ -2525,9 +2529,56 @@ fn a_previous_instance_s_world_is_put_in_the_favorites_and_taken_out() {
         let b = person.panels.facts.worlds_visited.iter().position(|v| v.world_id == B).unwrap();
         let (title, _) = super::panels::caption(Action::Favorite(b), &person.panels.facts).unwrap();
         assert!(title.contains("Cozy"), "{title}");
+        let asked = |heard: &Heard| heard.favorites.lock().unwrap().iter().filter(|f| *f != "read").cloned().collect::<Vec<_>>();
         person.press(Action::Favorite(a));
+        assert!(asked(&heard).is_empty(), "the star alone puts it nowhere");
+        assert_eq!(person.panels.facts.favorite_choosing, Some(a));
+        let lists: Vec<(String, usize, bool)> = person.panels.facts.favorite_lists.iter().map(|l| (l.name.clone(), l.held, l.full())).collect();
+        assert_eq!(lists, [("Cozy".to_string(), 1, false), ("Packed".to_string(), orbiters_core::vrchat_api::WORLD_GROUP_MOST, true), ("Games".to_string(), 0, false)]);
+        for n in 0..3 {
+            assert!(person.find(Action::FavoriteList(n)).is_some(), "list {n} is on the page");
+        }
+        assert!(person.find(Action::FavoriteRemove).is_none(), "nothing to take it out of");
+        // Laid on the page, whole, beside its star, every list apart.
+        let laid = super::panels::sheet_items(Sheet::Instances, &person.panels.facts);
+        let card = laid.iter().find(|i| i.look == super::panels::Look::FavoriteCard).expect("its card").rect;
+        assert!(egui::Rect::from_min_size(egui::pos2(0.0, 40.0), egui::vec2(1024.0, 536.0)).contains_rect(card), "{card:?} inside the page under its head");
+        let rows: Vec<egui::Rect> = laid.iter().filter(|i| matches!(i.action, Action::FavoriteList(_))).map(|i| i.rect).collect();
+        assert!(rows.iter().all(|r| card.contains_rect(*r)) && rows.windows(2).all(|w| w[0].bottom() < w[1].top()), "{rows:?} in {card:?}");
+        let (title, says) = super::panels::caption(Action::FavoriteList(1), &person.panels.facts).unwrap();
+        assert!(title == "Packed" && says.contains("full"), "{title}: {says}");
+        // A full one does nothing, and the list stays.
+        person.press(Action::FavoriteList(1));
+        assert!(asked(&heard).is_empty(), "a full list takes nothing");
+        assert_eq!(person.panels.facts.favorite_choosing, Some(a));
+        // Back puts it away, and the page stays.
+        person.press(Action::Back);
+        assert_eq!((person.panels.facts.sheet, person.panels.facts.favorite_choosing), (Some(Sheet::Instances), None), "Back puts the list away first");
+        person.press(Action::Favorite(a));
+        person.press(Action::FavoriteList(2));
+        assert_eq!(asked(&heard), [format!("add {A} Some(\"worlds3\")")], "in the list chosen");
+        assert_eq!(person.panels.facts.favorite_choosing, None, "and the list goes");
+        // A favorite's star: which list it is in, and the way out.
         person.press(Action::Favorite(b));
-        assert_eq!(heard.favorites.lock().unwrap().iter().filter(|f| *f != "read").cloned().collect::<Vec<_>>(), [format!("add {A} None"), format!("remove {B} None")]);
+        assert!(person.find(Action::FavoriteList(0)).is_none() && person.find(Action::FavoriteRemove).is_some());
+        let (title, _) = super::panels::caption(Action::FavoriteRemove, &person.panels.facts).unwrap();
+        assert!(!title.is_empty());
+        person.press(Action::FavoriteRemove);
+        assert_eq!(asked(&heard), [format!("add {A} Some(\"worlds3\")"), format!("remove {B} None")]);
+        // The page around it puts it away and presses nothing under it.
+        person.press(Action::Favorite(a));
+        let page = person.panels.all().count() - 1;
+        person.panels.hover(Some((page, egui::pos2(40.0, 560.0))));
+        person.turn();
+        person.panels.press(&person.snap.clone());
+        person.turn();
+        person.panels.release();
+        person.turn();
+        person.panels.hover(None);
+        person.turns(2);
+        assert_eq!(person.panels.facts.favorite_choosing, None, "pressed beside it, the list goes");
+        assert_eq!(person.panels.facts.sheet, Some(Sheet::Instances), "and nothing under it is pressed");
+        assert_eq!(asked(&heard).len(), 2);
         // What the press did comes back from the service: said on the sheet.
         Arc::make_mut(&mut person.snap).world_favorites.said = Some(Said { id: 7, world: A.into(), words: "Added to Cozy".into(), failed: false });
         person.turns(3);
@@ -4180,4 +4231,171 @@ fn fast_walk_s_tile_changes_once_per_press_and_shows_what_it_flips() {
     person.panels.fast_walk_pressed = person.panels.fast_walk_pressed.and_then(|t| t.checked_sub(super::FAST_WALK_AGAIN));
     person.panels.act(Action::FastWalk, &on, &mut super::Pressed::default());
     assert_eq!(walk_patches(&heard), [true, false]);
+}
+
+/// Batch 1206, Enzo on the desktop: "when clicking on the back button, a lot of time it just closes the page and doesn't go back to the previous one.
+/// Example: All tools -> resources -> back -> [menu disappears]. And it does that with a bunch of other paths." Every screen of the sheet, reached
+/// from every other by whatever opens it (a tab, a side tile, a card or chip on a page, a link), on the desktop and in a headset: Back shows the screen it
+/// came from, at the scroll it was left at; Back again the one before; and only with none before does the page close. The way back used to count only a
+/// list of openers: the Resources and Servers chips, the FPS booster and Translation left nothing to come back to.
+#[test]
+fn back_returns_to_the_screen_each_route_came_from() {
+    // (name, what opens it, its sheet, whether its scroll is the sheet's own)
+    let screens: &[(&str, Action, Sheet, bool)] = &[
+        ("All tools", Action::All, Sheet::All, false),
+        ("Pictures", Action::Pictures, Sheet::Pictures, false),
+        ("Instances", Action::Page(Target::Instances), Sheet::Instances, false),
+        ("YouTube", Action::Page(Target::YouTube), Sheet::Menu, false),
+        ("Saved looks", Action::Page(Target::States), Sheet::Menu, false),
+        ("Smooth tracking", Action::Page(Target::Tracking), Sheet::Tracking, false),
+        ("Settings", Action::Settings, Sheet::Settings, true),
+        ("FPS booster", Action::Booster, Sheet::Booster, false),
+        ("Translation", Action::Translate, Sheet::Translate, false),
+        ("YouTube's history", Action::VideoHistory, Sheet::VideoHistory, false),
+        ("Avatar gun", Action::AvatarGun, Sheet::AvatarGun, false),
+        ("Public Avatars", Action::PublicAvatars, Sheet::PublicAvatars, false),
+        ("Social", Action::Social, Sheet::Social, false),
+        ("VRChat servers (chip)", Action::ServiceStatus, Sheet::ServiceStatus, false),
+        ("Resources (chip)", Action::Footprint, Sheet::Footprint, false),
+        ("Worlds in 3D", Action::Worlds, Sheet::Worlds, false),
+    ];
+    let go = |person: &mut Person, action: Action| {
+        let snap = person.snap.clone();
+        person.panels.act(action, &snap, &mut super::Pressed::default());
+        person.turn();
+    };
+    let shown = |person: &Person| (person.panels.facts.sheet, person.panels.facts.sheet_title.clone());
+    let mut broken = Vec::new();
+    for desktop in [true, false] {
+        let mut person = Person::new();
+        {
+            let snap = Arc::make_mut(&mut person.snap);
+            snap.n4n0.desktop_mode = desktop;
+            snap.steamvr.running = !desktop;
+        }
+        person.around = Some(Around::QuickMenu);
+        person.turns(3);
+        for (from_name, from, from_sheet, scrolls) in screens {
+            for (to_name, to, to_sheet, _) in screens.iter().filter(|s| s.0 != *from_name) {
+                go(&mut person, *from);
+                assert_eq!(person.panels.facts.sheet, Some(*from_sheet), "{from_name} opens");
+                let left = shown(&person);
+                if *scrolls {
+                    (person.panels.facts.gallery_scroll, person.panels.gallery_to) = (37.0, 37.0);
+                }
+                go(&mut person, *to);
+                assert_eq!(person.panels.facts.sheet, Some(*to_sheet), "{from_name} -> {to_name} opens it");
+                // Its scroll read before a turn: the bench's short page would bring it back within what it allows (as in a_screen_is_as_it_was_left).
+                let snap = person.snap.clone();
+                person.panels.act(Action::Back, &snap, &mut super::Pressed::default());
+                let scroll = person.panels.gallery_to;
+                person.turn();
+                let back = shown(&person);
+                let route = format!("{} {from_name} -> {to_name} -> Back", if desktop { "desktop" } else { "headset" });
+                if back != left {
+                    broken.push(format!("{route}: {:?} \"{}\", not {:?} \"{}\"", back.0, back.1, left.0, left.1));
+                } else if *scrolls && scroll != 37.0 {
+                    broken.push(format!("{route}: at {scroll} rather than where it was left"));
+                }
+                go(&mut person, Action::Back);
+                if person.panels.facts.sheet.is_some() {
+                    broken.push(format!("{route} -> Back: {:?} still up, with nothing before {from_name}", shown(&person)));
+                    go(&mut person, Action::CloseSheet);
+                }
+            }
+        }
+        // Three deep, and back out one by one, through a chip, a card and a link on the page.
+        let chain = [Action::All, Action::Footprint, Action::Settings, Action::Booster, Action::Page(Target::Instances), Action::ServiceStatus];
+        let mut seen = Vec::new();
+        for step in chain {
+            go(&mut person, step);
+            seen.push(shown(&person));
+        }
+        for expected in seen.iter().rev().skip(1) {
+            go(&mut person, Action::Back);
+            assert_eq!(&shown(&person), expected, "desktop {desktop}: back along {chain:?}");
+        }
+        go(&mut person, Action::Back);
+        assert_eq!(person.panels.facts.sheet, None, "desktop {desktop}: the first screen's Back closes the page");
+    }
+    assert!(broken.is_empty(), "{} routes do not come back:\n{}", broken.len(), broken.join("\n"));
+}
+
+/// Batch 1206: a picture chosen for Social's message, or Back from choosing one, is Social again as it was, and the Pictures tab then is the gallery
+/// (choosing had stayed on: a picture pressed there went on the message).
+#[test]
+fn choosing_a_picture_for_social_is_no_step_of_the_way_back() {
+    let mut person = Person::new();
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    let go = |person: &mut Person, action: Action| {
+        let snap = person.snap.clone();
+        person.panels.act(action, &snap, &mut super::Pressed::default());
+        person.turn();
+    };
+    go(&mut person, Action::All);
+    go(&mut person, Action::Social);
+    person.panels.social_picking = true;
+    let snap = person.snap.clone();
+    person.panels.open_sheet(Sheet::Pictures, orbiters_i18n::mark("Choose a picture to send"), &snap);
+    person.panels.trail.push(Action::SocialOpen(person.panels.social.open));
+    go(&mut person, Action::Back);
+    assert_eq!(person.panels.facts.sheet, Some(Sheet::Social));
+    assert!(!person.panels.social_picking, "choosing ends with the picker");
+    go(&mut person, Action::Back);
+    assert_eq!(person.panels.facts.sheet, Some(Sheet::All), "and Social's Back is All tools");
+}
+
+/// Batch 1206 (Enzo, on the desktop: "it would be nice to be able to see it in all the other menus"): the status and usage pills float over every page's
+/// top right, in a headset at every page size from 60 to 130 % beside either hand's side tiles or the strip, and around VRChat's window at every size it
+/// offers in windows from 720p to 4K: above the page's head (never on its tab row), inside its width, on no side tile, caption or strip, and inside VRChat's
+/// window on a screen.
+#[test]
+fn the_status_pills_float_over_every_page_clear_of_the_tabs_and_side_tiles() {
+    use orbiters_core::settings::OrbitSettings;
+    use super::panels::{Corner, Facts};
+    let mut failures = Vec::new();
+    let sheets = [Sheet::All, Sheet::Pictures, Sheet::Instances, Sheet::Settings, Sheet::Social, Sheet::Footprint, Sheet::Worlds, Sheet::Menu];
+    let beside = |z: Zone| Zone::WING.contains(&z) || matches!(z, Zone::QmCaption | Zone::QmStrip | Zone::QmStop | Zone::QmShare | Zone::WingName);
+    let check = |failures: &mut Vec<String>, what: String, corner: egui::Rect, back: egui::Rect, parts: &[Placed]| {
+        if corner.bottom() > back.top() + 0.01 || corner.left() < back.left() - 0.01 || corner.right() > back.right() + 0.01 {
+            failures.push(format!("{what}: {corner:?} not over the head {back:?}"));
+        }
+        for part in parts.iter().filter(|p| beside(p.zone)) {
+            if part.rect.intersects(corner) {
+                failures.push(format!("{what}: on {:?} at {:?}", part.zone, part.rect));
+            }
+        }
+    };
+    for sheet in sheets {
+        for cpu in [None, Some(7.0)] {
+            // In a headset.
+            let facts = Facts { desktop: false, sheet: Some(sheet), sheet_title: "Pictures".into(), corner: Corner { cpu_percent: cpu, gpu_percent: cpu, ..Default::default() }, ..Facts::default() };
+            for size in OrbitSettings::PAGE_SIZES_VR {
+                let back = super::vr::sheet_place_at(Zone::SheetBack, size);
+                let corner = super::corner_placed(&facts, back).expect("floats on every page");
+                let (back, corner) = (super::vr::clear_of_sheet_at(back, true, size), super::vr::clear_of_sheet_at(corner, true, size));
+                for (layout, places) in [("right hand", super::vr::quick_menu_places(0)), ("left hand", super::vr::quick_menu_places(1)), ("strip", super::vr::strip_places())] {
+                    let laid: Vec<Placed> = places.into_iter().map(|p| super::vr::clear_of_sheet_at(p, true, size)).collect();
+                    check(&mut failures, format!("headset {sheet:?} {size} {layout} usage {cpu:?}"), corner.rect, back.rect, &laid);
+                }
+            }
+            // Around VRChat's window.
+            let facts = Facts { desktop: true, ..facts };
+            for client in [egui::vec2(1280.0, 720.0), egui::vec2(1920.0, 1080.0), egui::vec2(2560.0, 1440.0), egui::vec2(3840.0, 2160.0)] {
+                for size in OrbitSettings::PAGE_SIZES_DESKTOP {
+                    let (_, Some(back)) = zones::sheet_places(client, size) else { failures.push(format!("desktop {client:?} {size}: no page")); continue };
+                    let corner = super::corner_placed(&facts, back).expect("floats on every page");
+                    if !egui::Rect::from_min_size(egui::pos2(0.0, 0.0), client).contains_rect(corner.rect) {
+                        failures.push(format!("desktop {sheet:?} {client:?} {size}: {:?} out of VRChat's window", corner.rect));
+                    }
+                    for strip in [false, true] {
+                        let laid = zones::layout_as(Around::QuickMenu, client, strip);
+                        check(&mut failures, format!("desktop {sheet:?} {client:?} {size} strip {strip} usage {cpu:?}"), corner.rect, back.rect, &laid);
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{} misplaced:\n{}", failures.len(), failures.join("\n"));
 }

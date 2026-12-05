@@ -2724,8 +2724,13 @@ impl Controller {
     /// What a change of the settings does to what runs.
     fn settings_changed(self: &Shared, SettingsChange { previous, settings, echo }: SettingsChange) {
         // The camera's Translate tile pressed or stopped (batch 1206): VRChat's camera switched to Stream by Orbiters, and back.
-        let step = self.camera_translate.locked().settings(&previous.translate, &settings.translate);
-        match step {
+        let followed = self.camera_translate.locked().settings(&previous.translate, &settings.translate);
+        if let Some(patch) = followed.patch {
+            // After this change, never inside it: the tile and the page's Translation switch kept one truth (batch 1207).
+            log_info!("camera translation: settings follow the tile: {}", patch); // i18n: not shown (diagnostics)
+            let _ = self.osc_action(move |c| c.patch_settings(&patch));
+        }
+        match followed.step {
             Some(camera_translate::Step::Acquire) => {
                 let ctl = self.clone();
                 std::thread::Builder::new()

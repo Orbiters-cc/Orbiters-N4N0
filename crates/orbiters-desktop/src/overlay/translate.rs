@@ -154,10 +154,63 @@ pub(crate) fn camera_reads(tile: bool, camera_open: Option<bool>, vrchat_running
     tile && camera_open != Some(false) && vrchat_running
 }
 
-/// VRChat's camera panel where our tools last laid it (standing space), while that is fresh.
+/// Why the camera's translations show or not (batch 1207, the flight recorder's words).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CameraWhy {
+    Shown,
+    NotCamera,
+    NoPanel,
+    NoPicture,
+    NoLabels,
+    Moving,
+    Covered,
+}
+
+impl CameraWhy {
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            CameraWhy::Shown => "shown",
+            CameraWhy::NotCamera => "not reading the camera",
+            CameraWhy::NoPanel => "hidden: no fresh camera panel pose",
+            CameraWhy::NoPicture => "hidden: no picture read yet",
+            CameraWhy::NoLabels => "hidden: no translation on the picture",
+            CameraWhy::Moving => "hidden: the camera's picture moves",
+            CameraWhy::Covered => "hidden: a menu covers the view",
+        }
+    }
+}
+
+/// Whether the camera's translations show: reading the camera, a panel pose, a picture with translations on it, still, nothing over it.
+pub(crate) fn camera_why(reading: bool, panel: bool, labels: Option<usize>, moving: bool, covered: bool) -> CameraWhy {
+    match () {
+        _ if !reading => CameraWhy::NotCamera,
+        _ if covered => CameraWhy::Covered,
+        _ if !panel => CameraWhy::NoPanel,
+        _ if labels.is_none() => CameraWhy::NoPicture,
+        _ if moving => CameraWhy::Moving,
+        _ if labels == Some(0) => CameraWhy::NoLabels,
+        _ => CameraWhy::Shown,
+    }
+}
+
+/// VRChat's camera panel as measured on the panel itself (standing space: its middle, x right, y up, z towards the viewer; its picture's
+/// width and height in metres), when something measures it: the avatar-drawn anchor patterns (branch b1206/camera-patterns) register each
+/// measure here with [`register_camera_panel`]. While fresh it is preferred to where our tools laid the panel.
+static CAMERA_PANEL_MEASURED: std::sync::Mutex<Option<(Instant, M34, [f32; 2])>> = std::sync::Mutex::new(None);
+
+/// Registers a measure of VRChat's camera panel's picture (see [`CAMERA_PANEL_MEASURED`]): `at` when the eye picture it came from was shown,
+/// `pose` its middle and axes in standing space, `size` its picture's width and height in metres. The translations over the camera follow
+/// it from the next frame.
+#[allow(dead_code)] // the camera patterns' hook (b1206/camera-patterns)
+pub(crate) fn register_camera_panel(at: Instant, pose: M34, size: [f32; 2]) {
+    *CAMERA_PANEL_MEASURED.locked() = Some((at, pose, size));
+}
+
+/// VRChat's camera panel: as measured on it while that is fresh ([`register_camera_panel`]), else where our tools last laid it (the best
+/// current pose: VRChat's panel found in the eye's picture and followed with the hand), while that is fresh.
 fn camera_panel(now: Instant) -> Option<Pane> {
-    let (at, pose, size) = (*super::orbit::vr::CAMERA_PANEL.locked())?;
-    (now.saturating_duration_since(at) <= CAMERA_FRESH).then_some(Pane { pose, size })
+    let fresh = |p: Option<(Instant, M34, [f32; 2])>| p.filter(|(at, _, _)| now.saturating_duration_since(*at) <= CAMERA_FRESH).map(|(_, pose, size)| Pane { pose, size });
+    fresh(*CAMERA_PANEL_MEASURED.locked()).or_else(|| fresh(*super::orbit::vr::CAMERA_PANEL.locked()))
 }
 
 /// What the overlay's turn and the reading thread share.
@@ -314,6 +367,9 @@ pub struct TranslateHost {
     through: Through,
     steady: Steady,
     camera_overlay: Option<CameraOverlay>,
+    /// Why the camera's translations show or not, as last written to translate.log (batch 1207: in Enzo's headset they never showed and no
+    /// line said why).
+    camera_why: Option<&'static str>,
     screen: super::translate_screen::ScreenHost,
     /// The last flat picture taken from the reading thread, and whether VRChat's camera moves now.
     flat: Option<Arc<Flat>>,
@@ -358,6 +414,7 @@ impl Default for TranslateHost {
             through: Through::World,
             steady: Steady::default(),
             camera_overlay: None,
+            camera_why: None,
             screen: super::translate_screen::ScreenHost::new(),
             flat: None,
             flat_stale: false,
@@ -655,13 +712,28 @@ impl TranslateHost {
             slot.outside = through != Through::World;
         }
         // The camera's translations over its screen, while it is still and nothing covers it.
-        let camera_shown = match (through, camera, self.flat.clone()) {
-            (Through::Camera, Some(panel), Some(flat)) if flat.through == Through::Camera && !self.flat_stale && !covered => self.show_camera(cx.overlay, cx.presenter, &panel, &flat).then_some(flat.labels as u32),
+        let flat_camera = self.flat.clone().filter(|f| f.through == Through::Camera);
+        let why = camera_why(through == Through::Camera, camera.is_some(), flat_camera.as_ref().map(|f| f.labels), self.flat_stale, covered);
+        let camera_shown = match (why, camera, flat_camera) {
+            (CameraWhy::Shown, Some(panel), Some(flat)) => self.show_camera(cx.overlay, cx.presenter, &panel, &flat).then_some(flat.labels as u32),
             _ => {
                 self.hide_camera(cx.overlay);
                 None
             }
         };
+        // The flight recorder's line: every change of why, with what decided it.
+        if through == Through::Camera && self.camera_why != Some(why.word()) {
+            self.camera_why = Some(why.word());
+            let panel = super::orbit::vr::CAMERA_PANEL.locked().map(|(at, _, size)| (now.saturating_duration_since(at).as_millis(), size));
+            note(&format!(
+                "camera labels: {} (panel {panel:?}, picture {:?}, moving {}, covered {covered}, shown {camera_shown:?})", // i18n: not shown (a log's line)
+                why.word(),
+                self.flat.as_ref().map(|f| (f.through, f.labels, f.no)),
+                self.flat_stale
+            ));
+        } else if through != Through::Camera {
+            self.camera_why = None;
+        }
         self.animate(cx.overlay, cx.presenter, dt);
         let shown: Vec<Shown> =
             self.slots.iter().filter(|s| s.visible && s.track.is_some()).map(|s| Shown { pose: s.pose, width: s.width, height: s.picture.as_ref().map_or(0.0, |p| p.quad_height), track: s.track }).collect();

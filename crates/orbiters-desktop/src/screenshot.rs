@@ -383,6 +383,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("b1205") {
         return orbit::b1205_shots(&out);
     }
+    // Batch 1206: the favorite lists' chooser on Instances, the status and usage pills over every page (made-up worlds and people).
+    if only.as_deref() == Some("b1206-nav") {
+        return orbit::b1206_nav_shots(&out);
+    }
     if only.as_deref() == Some("worlds-overlay") {
         return worlds_overlay::shots(&out);
     }

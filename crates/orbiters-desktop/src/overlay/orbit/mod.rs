@@ -66,6 +66,8 @@ use zones::{Around, Group, Placed, Zone};
 
 /// How long a tile pressed once waits for the second press that confirms it (Clean VRChat cache, Quit everything).
 const ARM_FOR: Duration = Duration::from_secs(6);
+/// How many screens the way back keeps: older ones go first.
+const TRAIL_MOST: usize = 64;
 /// A second press of Fast walk's tile this soon after one is the same press counted twice, never a change of mind.
 const FAST_WALK_AGAIN: Duration = Duration::from_millis(600);
 
@@ -1091,9 +1093,10 @@ pub struct Panels {
     kept_pages: HashMap<String, Page>,
     /// The way back: what opened the screens before this one, and what opened this one; where N4N0's page opened, under which its own pages lie.
     trail: Vec<Action>,
-    here: Option<Action>,
     page_root: Option<Page>,
     going_back: bool,
+    /// The press that ran put the way back right itself (Back, a picture picked for Social): [`Panels::note_the_way`] adds nothing for it.
+    navigated: bool,
     worlds_opened: bool,
     /// The stick's up and down on a page that turns by whole pages: when it last did.
     stick_paged: Option<Instant>,
@@ -1104,6 +1107,8 @@ pub struct Panels {
     visit_pictures: HashMap<String, egui::TextureId>,
     /// The last outcome of a world's star already said (batch 1129 D): a newer one is said on the Instances sheet.
     favorite_said: Option<u64>,
+    /// The world whose star's list is up on the Instances sheet (batch 1206), by its id: it stays on that world as the rows come and go.
+    favorite_choice: Option<String>,
     /// The worlds' own pictures, for the gallery's recordings that kept none (round 10's judges: half a screen of empty cards).
     gallery_world_pictures: HashMap<String, egui::TextureId>,
     /// The parts of menus that closed, one for a zone at most ([`Panels::rest`]).
@@ -1293,7 +1298,7 @@ impl Panels {
             kept: HashMap::new(),
             kept_pages: HashMap::new(),
             trail: Vec::new(),
-            here: None,
+            navigated: false,
             page_root: None,
             going_back: false,
             worlds_opened: false,
@@ -1302,6 +1307,7 @@ impl Panels {
             mic_asked: None,
             visit_pictures: HashMap::new(),
             favorite_said: None,
+            favorite_choice: None,
             gallery_world_pictures: HashMap::new(),
             open: None,
             recents: Recents::default(),
@@ -1665,10 +1671,7 @@ impl Panels {
             Placed { zone: Zone::SheetPeek, rect: egui::Rect::from_min_size(back.rect.min + at.min.to_vec2() * back.unit, at.size() * back.unit), center: back.center, unit: back.unit }
         });
         // In a headset All tools' status and usage pills float over its top edge, out of its head (batch 1205): placed from the head, as the way back is.
-        let corner = back.and_then(|back| {
-            let at = panels::corner_place(&self.facts, back.logical().x)?;
-            Some(Placed { zone: Zone::SheetCorner, rect: egui::Rect::from_min_size(back.rect.min + at.min.to_vec2() * back.unit, at.size() * back.unit), center: back.center, unit: back.unit })
-        });
+        let corner = back.and_then(|back| corner_placed(&self.facts, back));
         // On the desktop VRChat lights what lies under the pointer, sheet or no sheet. Where the wing leaves the row under its tabs free.
         let band = self.hint_place.filter(|_| back.is_some() && around == Some(Around::QuickMenu) && self.facts.desktop && !places.iter().any(|p| p.zone == Zone::QmStrip));
         let places: Vec<Placed> = places.into_iter().chain(back).chain(band).chain(corner).chain(peek).collect();
@@ -1772,6 +1775,12 @@ impl Panels {
         let ask_enter = sheet == Sheet::Social && self.social.open == panels::SocialKey::N4n0 && !self.ask_open;
         if self.ask_open && !(sheet == Sheet::Social && self.social.open == panels::SocialKey::N4n0) { self.stop_talking(); }
         self.keep_screen();
+        // Choosing a picture for Social's message ends with any other screen (Back from it included): Pictures opened later is the gallery again.
+        if sheet != Sheet::Pictures {
+            self.social_picking = false;
+        }
+        // A star's list is of the page it was opened on.
+        self.favorite_choice = None;
         self.size_stage(&place);
         if self.worlds_here && self.stage.worlds.is_none() {
             self.stage.worlds = Some(Worlds::alone_with_textures(self.stage.canvas.ctx().clone(), self.stage.canvas.textures.clone()));
@@ -1926,10 +1935,10 @@ impl Panels {
         self.stage.stale = false;
         // What a let-go already earned stays to run once (verify-vr); a hold not let go ends.
         self.drag = None;
+        self.favorite_choice = None;
         self.stop_talking();
         self.keep_screen();
         self.trail.clear();
-        self.here = None;
         if let Some(page) = self.takeover.take() {
             self.rest(page);
         }
@@ -1963,7 +1972,11 @@ impl Panels {
 
     /// The head's Back: to the last screen, or within this one when it went further. Enzo: "a consistent back button on every page that will take us to the last screen".
     fn go_back(&mut self, snap: &Snapshot, out: &mut Pressed) {
-        // Within what shows, first.
+        // Within what shows, first: a star's list over the page.
+        if self.favorite_choice.take().is_some() {
+            self.dirty_takeover();
+            return;
+        }
         if self.facts.opened.is_some() {
             self.act(Action::PictureBack, snap, out);
             return;
@@ -1990,14 +2003,21 @@ impl Panels {
             }
             _ => {}
         }
-        match self.trail.pop() {
-            Some(screen) => {
-                self.going_back = true;
-                self.act(screen, snap, out);
-                self.going_back = false;
+        // The screen before, as it was left; one that cannot show now (Worlds in 3D gone, Ask N4N0 switched off) or is this very one is passed over.
+        // Only with none before does the page close.
+        let here = self.screen();
+        self.going_back = true;
+        while let Some(screen) = self.trail.pop() {
+            self.act(screen, snap, out);
+            if self.screen().is_some_and(|now| Some(&now) != here.as_ref()) {
+                break;
             }
-            None => self.close_sheet(),
         }
+        self.going_back = false;
+        if self.screen() == here {
+            self.close_sheet();
+        }
+        self.navigated = true;
     }
 
     /// A page of N4N0's menu on the sheet, as it was left, or from its Home as the menu starts there.
@@ -2013,20 +2033,7 @@ impl Panels {
     }
 
     fn open_page(&mut self, target: Target, snap: &Snapshot) {
-        let title = match target {
-            Target::YouTube => "YouTube",
-            Target::Music => mark("Now playing"),
-            Target::History => mark("Your captures"),
-            Target::Call => mark("Call"),
-            Target::States => mark("Saved looks"),
-            Target::Light => mark("Light"),
-            Target::Tracking => mark("Smooth tracking"),
-            Target::Microphones => mark("Your microphones"),
-            Target::WorldFeedback => mark("World feedback"),
-            Target::Qr => mark("QR code"),
-            Target::Suggest => mark("Suggest"),
-            _ => "",
-        };
+        let title = page_title(target);
         // Where the person was has a sheet of its own here, on the menu's own list and invites. Smoothing has too: its
         // page on the menu has the avatar screen's fixed choices, and here there is room for sliders in milliseconds.
         if target == Target::Instances {
@@ -2877,6 +2884,11 @@ impl Panels {
         }
         // An invite that needs Orbiters as a friend first goes on the menu's own page.
         if self.facts.sheet == Some(Sheet::Instances) && self.stage.host.menu.page != Page::Instances {
+            // Back from it is Instances again, as it was (batch 1206: it closed the page).
+            if self.trail.last() != Some(&Action::Page(Target::Instances)) {
+                self.trail.push(Action::Page(Target::Instances));
+            }
+            self.page_root = Some(self.stage.host.menu.page);
             self.open_sheet(Sheet::Menu, mark("Add Orbiters as a friend"), snap);
         }
         // What a world's star did, said where invites are said (the sheet's head).
@@ -2949,8 +2961,8 @@ impl Panels {
             }
             None => (None, None),
         };
-        // While All tools shows its usage pill (or the footprint sheet), the service measures the graphics card too.
-        if matches!(self.facts.sheet, Some(Sheet::All)) {
+        // While a page shows its usage pill (every page since batch 1206), the service measures the graphics card too.
+        if self.facts.sheet.is_some() {
             panels::footprint_sheet::watch(&*self.backend);
         }
         Facts {
@@ -3186,6 +3198,12 @@ impl Panels {
             peek: self.peek,
             digits: self.open == Some(Around::Wheel) && self.takeover.is_none() && (snap.n4n0.desktop_mode || !snap.steamvr.running),
             beside_wing: self.open == Some(Around::QuickMenu) && self.list.iter().any(|p| Zone::WING.contains(&p.zone) || p.zone == Zone::QmStrip),
+            favorite_choosing: self.favorite_choice.as_ref().and_then(|id| visited.iter().position(|v| v.world_id == *id && matches!(v.star, panels::VisitStar::On(_) | panels::VisitStar::Off))),
+            favorite_lists: if self.favorite_choice.is_some() {
+                snap.world_favorites.groups.iter().map(|(tag, name)| panels::FavoriteList { name: if name.trim().is_empty() { tag.clone() } else { name.clone() }, held: snap.world_favorites.held(tag) }).collect()
+            } else {
+                Vec::new()
+            },
             worlds_visited: visited,
             // The invite's whole answer while it is the latest (batch 1201 A: what to do was cut off), else the menu's notice.
             invite_said: {
@@ -3755,17 +3773,69 @@ impl Panels {
         }
         // Whatever it sends is for the member the picture pressed showed.
         self.backend.shown(self.action_facts().talk_epoch, orbiters_n4n0::Surface::Overlay);
-        // Going to another screen: the one that was is on the way back.
-        if Self::opens_a_screen(action) {
-            if let Some(here) = self.here.filter(|here| *here != action && self.facts.sheet.is_some() && !self.going_back) {
-                self.trail.push(here);
-                // A long way round is not a longer way back.
-                if let Some(first) = self.trail.iter().position(|screen| *screen == action) {
-                    self.trail.truncate(first);
-                }
-            }
-            self.here = Some(action);
+        // The way back (batch 1206, Enzo: "a lot of time it just closes the page and doesn't go back to the previous one"): whatever this press does, a
+        // tile, a tab, a chip, a link on a page, if another screen shows after it, the one before is on the way back, by the press that shows it again
+        // as it was. Until then only a list of openers counted, and a screen opened by any other press (All tools' Resources and Servers chips, the FPS
+        // booster, Translation, a card's link) left nothing to come back to: Back closed the page.
+        let before = self.screen();
+        let back_to = self.reopens_now();
+        self.act_on(action, snap, out);
+        self.note_the_way(action, before, back_to);
+    }
+
+    /// The screen up: its sheet and name.
+    fn screen(&self) -> Option<(Sheet, String)> {
+        self.facts.sheet.map(|sheet| (sheet, self.facts.sheet_title.clone()))
+    }
+
+    /// The press that shows the screen up now again as it is: on the way back when another screen comes after it ([`Panels::act`]). What it held
+    /// (its scroll, the picture or world open on it, N4N0's page) is kept by [`Panels::keep_screen`] and comes back with it.
+    fn reopens_now(&self) -> Option<Action> {
+        let sheet = self.facts.sheet?;
+        Some(match sheet {
+            Sheet::All => Action::All,
+            Sheet::Pictures if self.social_picking => Action::SocialAttach,
+            Sheet::Pictures => Action::Pictures,
+            Sheet::Menu | Sheet::Results => Action::Page(page_target(&self.facts.sheet_title)?),
+            Sheet::Worlds => Action::Worlds,
+            Sheet::Instances => Action::Page(Target::Instances),
+            Sheet::Settings => Action::Settings,
+            Sheet::Tracking => Action::Page(Target::Tracking),
+            Sheet::Mics => Action::Page(Target::Microphones),
+            Sheet::Booster => Action::Booster,
+            Sheet::Translate => Action::Translate,
+            Sheet::VideoHistory => Action::VideoHistory,
+            Sheet::AvatarGun => Action::AvatarGun,
+            Sheet::PublicAvatars => Action::PublicAvatars,
+            Sheet::Social => Action::SocialOpen(self.social.open),
+            Sheet::ServiceStatus => Action::ServiceStatus,
+            Sheet::Footprint => Action::Footprint,
+        })
+    }
+
+    /// After a press: the screen that was goes on the way back when another one shows now (or the press opened another of the same sheet, as Social's
+    /// conversation from the quick menu). Going back, or a press that put the way right itself, adds nothing; a closed sheet's way is gone with it.
+    fn note_the_way(&mut self, action: Action, before: Option<(Sheet, String)>, back_to: Option<Action>) {
+        if std::mem::take(&mut self.navigated) || self.going_back {
+            return;
         }
+        let after = self.screen();
+        if after.is_none() || before.is_none() {
+            return;
+        }
+        let now = self.reopens_now();
+        let moved = after != before || (Self::opens_a_screen(action) && now != back_to);
+        let Some(back_to) = back_to.filter(|_| moved && now != back_to) else { return };
+        // Only a screen that can be shown again; the same one twice in a row is one step.
+        if self.trail.last() != Some(&back_to) {
+            self.trail.push(back_to);
+        }
+        if self.trail.len() > TRAIL_MOST {
+            self.trail.remove(0);
+        }
+    }
+
+    fn act_on(&mut self, action: Action, snap: &Snapshot, out: &mut Pressed) {
         match action {
             Action::Back => self.go_back(snap, out),
             // By the menu's own press, so it does here what it does on N4N0's page: that says so, and offers Drop once it was copied.
@@ -3828,7 +3898,10 @@ impl Panels {
             }
             Action::StatusPage => self.open_in_browser(crate::controller::vrchat_service::PAGE),
             Action::StatusRetry => self.backend.vrchat_status(true),
-            Action::Pictures => self.open_sheet(Sheet::Pictures, mark("Pictures"), snap),
+            Action::Pictures => {
+                self.social_picking = false;
+                self.open_sheet(Sheet::Pictures, mark("Pictures"), snap);
+            }
             // Picking a picture for Social's message: the picture pressed goes on the message, and Social comes back.
             Action::Capture(n) if self.social_picking && self.recents.set.is_none() => {
                 self.social_picking = false;
@@ -3851,6 +3924,11 @@ impl Panels {
                     }
                 }
                 self.open_sheet(Sheet::Social, panels::social_sheet::TITLE, snap);
+                // Back where the picture was asked for: the picker is not a step on the way back.
+                if matches!(self.trail.last(), Some(Action::SocialOpen(_) | Action::Social)) {
+                    self.trail.pop();
+                }
+                self.navigated = true;
             }
             Action::Capture(n) => {
                 // A tile standing for several captures of one place opens to them; Back shows the whole gallery again.
@@ -4053,17 +4131,41 @@ impl Panels {
                     }
                     worlds.open_world(&visit.world_id, &visit.name);
                 }
-                // The way back from further on is the sheet as it is, whatever world it shows then.
-                self.here = Some(Action::Worlds);
             }
             // A world's star (batch 1129 D): put in the first VRChat favorite list with room, or taken out; what it did is said on the sheet.
+            // Its list of the person's favorite lists to choose from, or, in one already, the way out (batch 1206): the star itself changes nothing.
+            // Pressed again, the list goes.
             Action::Favorite(group) => {
                 let Some(visit) = self.action_facts().worlds_visited.get(group).cloned() else { return };
                 match visit.star {
-                    panels::VisitStar::Off => self.backend.world_favorite(&visit.world_id, None, true),
-                    panels::VisitStar::On(_) => self.backend.world_favorite(&visit.world_id, None, false),
+                    panels::VisitStar::Off | panels::VisitStar::On(_) if self.favorite_choice.as_deref() == Some(visit.world_id.as_str()) => self.favorite_choice = None,
+                    // No list to choose from: what VRChat says of it, as before.
+                    panels::VisitStar::Off if snap.world_favorites.groups.is_empty() => self.backend.world_favorite(&visit.world_id, None, true),
+                    panels::VisitStar::Off | panels::VisitStar::On(_) => self.favorite_choice = Some(visit.world_id.clone()),
                     _ => {}
                 }
+                self.dirty_takeover();
+            }
+            Action::FavoriteList(n) => {
+                let Some(world) = self.favorite_choice.clone() else { return };
+                let Some((tag, _)) = snap.world_favorites.groups.get(n).cloned() else { return };
+                // A full one says so where it is pointed at; pressed, it does nothing and the list stays.
+                if snap.world_favorites.held(&tag) >= orbiters_core::vrchat_api::WORLD_GROUP_MOST {
+                    out.clicked = false;
+                    return;
+                }
+                self.favorite_choice = None;
+                self.backend.world_favorite(&world, Some(&tag), true);
+                self.dirty_takeover();
+            }
+            Action::FavoriteRemove => {
+                let Some(world) = self.favorite_choice.take() else { return };
+                self.backend.world_favorite(&world, None, false);
+                self.dirty_takeover();
+            }
+            Action::FavoriteAway => {
+                self.favorite_choice = None;
+                self.dirty_takeover();
             }
             Action::Invite(group, visit) => {
                 let asked = self.action_facts().worlds_visited.get(group).and_then(|w| {
@@ -4185,7 +4287,6 @@ impl Panels {
                             }
                             worlds.open_world(&id, &name);
                         }
-                        self.here = Some(Action::Worlds);
                     }
                     // An invite to it, as a previous instance's chip sends one.
                     Cited::Instance { location, world } => {
@@ -6333,6 +6434,41 @@ fn day_and_time(at: u64, now: u64) -> String {
 
 /// Where the person was, as the Instances sheet shows it: a row for each world, its last time first. `rows` come the newest first.
 /// A world's star on the Instances sheet, as the VRChat account signed in here has its favorites (none without one).
+/// Where the status and usage pills float over a page whose head is `back` ([`panels::corner_place`]): placed from the head, as the way back is, so they go
+/// wherever it goes, moved or of another size.
+pub(super) fn corner_placed(facts: &Facts, back: Placed) -> Option<Placed> {
+    let at = panels::corner_place(facts, back.logical().x)?;
+    Some(Placed { zone: Zone::SheetCorner, rect: egui::Rect::from_min_size(back.rect.min + at.min.to_vec2() * back.unit, at.size() * back.unit), center: back.center, unit: back.unit })
+}
+
+/// The name a page of N4N0's menu has on the sheet, as [`Panels::open_page`] opens it.
+fn page_title(target: Target) -> &'static str {
+    match target {
+        Target::YouTube => "YouTube",
+        Target::Music => mark("Now playing"),
+        Target::History => mark("Your captures"),
+        Target::Call => mark("Call"),
+        Target::States => mark("Saved looks"),
+        Target::Light => mark("Light"),
+        Target::Tracking => mark("Smooth tracking"),
+        Target::Microphones => mark("Your microphones"),
+        Target::WorldFeedback => mark("World feedback"),
+        Target::Qr => mark("QR code"),
+        Target::Suggest => mark("Suggest"),
+        Target::Instances => mark("Instances"),
+        _ => "",
+    }
+}
+
+/// The page of N4N0's menu a sheet of that name shows, for the way back to it ([`Panels::reopens_now`]).
+fn page_target(title: &str) -> Option<Target> {
+    const PAGES: [Target; 12] = [
+        Target::YouTube, Target::Music, Target::History, Target::Call, Target::States, Target::Light, Target::Tracking, Target::Microphones,
+        Target::WorldFeedback, Target::Qr, Target::Suggest, Target::Instances,
+    ];
+    PAGES.into_iter().find(|t| page_title(*t) == title)
+}
+
 fn visit_star(snap: &Snapshot, world: &str) -> panels::VisitStar {
     use crate::controller::world_favorites::Star;
     let Some(user) = snap.vrchat_login.user.as_ref().map(|u| u.id.as_str()) else { return panels::VisitStar::None };

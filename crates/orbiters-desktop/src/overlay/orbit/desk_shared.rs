@@ -257,6 +257,57 @@ impl Refocus {
     }
 }
 
+/// Left Alt's pointer over VRChat's wheel, turn by turn (batch 1206). Enzo, on the desktop: "when I'm in the wheel menu and I press Alt to control the
+/// overlay, after a few seconds, the cursor disappears like I released the key even though I'm still pressing it." It used to need VRChat's window in front
+/// on every turn; his log of that afternoon has the keyboard leaving VRChat with the wheel up (`desk: keyboard false, ours Live -> Away { menu: Wheel }`,
+/// 13:59:44 and 14:00:07 UTC), and the turn it did, the pointer stopped, Alt held or not. Now it starts as before (Alt held with VRChat in front and its
+/// wheel open), then lasts as long as Left Alt is held and the wheel is ours to follow, whoever is in front meanwhile. It ends with Alt let go, the wheel
+/// gone, or a key that changes windows pressed during the hold (Tab or Esc with Alt, a Windows key): that window is the person's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AltPointer {
+    on: bool,
+    /// A key that changes windows was pressed during this hold: nothing more until Alt is let go.
+    switched: bool,
+}
+
+/// What a turn of [`AltPointer`] knows.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct AltTurn {
+    /// Left Alt is down.
+    pub(crate) alt: bool,
+    /// VRChat (or a window of ours) is in front.
+    pub(crate) keyboard: bool,
+    /// Ours follow VRChat's wheel.
+    pub(crate) wheel: bool,
+    /// A page of ours is up over the wheel: it keeps the pointer with no key held, while VRChat is in front.
+    pub(crate) sheet_on_wheel: bool,
+    /// Tab, Esc or a Windows key is down.
+    pub(crate) switching: bool,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl AltPointer {
+    /// Whether the pointer is wanted this turn.
+    pub(crate) fn turn(&mut self, t: AltTurn) -> bool {
+        if !t.wheel {
+            *self = Self::default();
+            return false;
+        }
+        if !t.alt {
+            self.switched = false;
+        } else if self.on && t.switching {
+            self.switched = true;
+        }
+        self.on = t.alt && !self.switched && (self.on || t.keyboard);
+        self.on || (t.sheet_on_wheel && t.keyboard)
+    }
+
+    /// Alt's hold has the pointer now: the hook keeps the mouse from the game whoever is in front for a moment.
+    pub(crate) fn holds(&self) -> bool {
+        self.on
+    }
+}
+
 #[cfg(test)]
 mod refocus_tests {
     use super::*;
@@ -329,5 +380,42 @@ mod refocus_tests {
         let mut refocus = Refocus::Live;
         assert_eq!(refocus.turn(false, false, Seen::Resting, None, at), (None, false));
         assert_eq!(refocus, Refocus::Live);
+    }
+}
+
+#[cfg(test)]
+mod alt_pointer_tests {
+    use super::{AltPointer, AltTurn};
+
+    /// Batch 1206: Left Alt held over VRChat's wheel keeps the pointer for as long as it is held, a minute of turns at 120 a second, with VRChat's window
+    /// leaving the front now and then as his log has it; let go, it goes that very turn. Alt pressed while another program is in front starts nothing; Alt+Tab
+    /// (or Esc, or a Windows key) during the hold gives the mouse back until Alt is let go; the wheel gone ends it.
+    #[test]
+    fn left_alt_held_keeps_the_pointer_for_any_duration() {
+        let wheel = |alt: bool, keyboard: bool| AltTurn { alt, keyboard, wheel: true, sheet_on_wheel: false, switching: false };
+        let mut pointer = AltPointer::default();
+        assert!(!pointer.turn(wheel(false, true)), "no key, no pointer");
+        assert!(pointer.turn(wheel(true, true)), "Alt held with VRChat in front");
+        for turn in 0..120 * 60 {
+            // Every few seconds another window comes in front for a while (8 s in his log), and goes.
+            let front = (turn / 600) % 2 == 0 || turn % 600 > 480;
+            assert!(pointer.turn(wheel(true, front)), "turn {turn}: Alt still held, VRChat in front {front}");
+        }
+        assert!(!pointer.turn(wheel(false, false)), "let go: gone at once");
+        assert!(!pointer.turn(wheel(true, false)), "Alt pressed with another program in front is that program's");
+        assert!(!pointer.turn(wheel(false, true)));
+        assert!(pointer.turn(wheel(true, true)));
+        assert!(!pointer.turn(AltTurn { switching: true, ..wheel(true, true) }), "Alt+Tab: the mouse is the switcher's");
+        assert!(!pointer.turn(wheel(true, false)), "until Alt is let go");
+        assert!(!pointer.turn(wheel(true, true)), "even with VRChat in front again");
+        assert!(!pointer.turn(wheel(false, true)));
+        assert!(pointer.turn(wheel(true, true)), "a new hold");
+        assert!(!pointer.turn(AltTurn { wheel: false, ..wheel(true, true) }), "the wheel gone ends it");
+        assert!(pointer.turn(wheel(true, true)), "the wheel back with Alt held and VRChat in front: a new start");
+        // A page over the wheel keeps it with no key, only while VRChat is in front.
+        let mut pointer = AltPointer::default();
+        assert!(pointer.turn(AltTurn { sheet_on_wheel: true, ..wheel(false, true) }));
+        assert!(!pointer.turn(AltTurn { sheet_on_wheel: true, ..wheel(false, false) }));
+        assert!(!pointer.holds());
     }
 }

@@ -1126,6 +1126,12 @@ fn qm_scene(name: &str, out: &Path, client: Vec2, facts: &Facts, hover: Option<u
         let page = zones::place(Zone::Takeover, client).expect("it fits");
         let pixels = sheet_picture(sheet, facts, [page.rect.width() as u32, page.rect.height() as u32]);
         blit(&mut image, w, &pixels, [page.rect.width() as u32, page.rect.height() as u32], page.rect.min);
+        // The status and usage pills, floating over the window's top-right edge on every page, as the app places them (batch 1206).
+        if let Some(at) = panels::corner_place(facts, back.logical().x) {
+            let part = zones::Placed { zone: Zone::SheetCorner, rect: egui::Rect::from_min_size(back.rect.min + at.min.to_vec2() * back.unit, at.size() * back.unit), center: back.center, unit: back.unit };
+            let (pixels, px) = picture(&part, facts, None, None);
+            blit(&mut image, w, &pixels, px, part.rect.min);
+        }
     }
     let path = out.join(format!("{name}.png"));
     save_png(&path, &over_ground(&image, w, h))?;
@@ -3292,7 +3298,7 @@ fn standalone_scene(out: &Path, name: &str, facts: &Facts, page: f32, widest: f3
     }
     let at = px(&take);
     let size = [at.rect.width() as u32, at.rect.height() as u32];
-    let pixels = sheet_picture(panels::Sheet::All, facts, size);
+    let pixels = sheet_picture(facts.sheet.unwrap_or(panels::Sheet::All), facts, size);
     blit(&mut image, w, &pixels, size, at.rect.min);
     let path = out.join(format!("{name}.png"));
     save_png(&path, &over_ground(&image, w, h))?;
@@ -3430,5 +3436,65 @@ pub(super) fn b1202_overlay_shots(out: &Path) -> anyhow::Result<()> {
     }
     // Settings, with the FPS booster's way in (where SteamVR is).
     qm_scene("settings-headset", out, hd, &Facts { desktop: false, sheet: Some(Sheet::Settings), sheet_title: "Settings".into(), ..idle.clone() }, None, Some(Sheet::Settings))?;
+    Ok(())
+}
+
+/// `--only b1206-nav` (batch 2026-12-06): the Instances page's star asking which of the person's VRChat favorite lists a world goes in (a full one greyed
+/// and pointed at), and the way out of one for a world already in a list; the status and usage pills floating over pages other than All tools, on a
+/// screen (720p, 1080p) and in a headset (60 %, 100 %, 130 %). Made-up worlds, lists and people.
+pub(super) fn b1206_nav_shots(out: &Path) -> anyhow::Result<()> {
+    use panels::{Action, Corner, Sheet, SocialState};
+    let hd = vec2(1280.0, 720.0);
+    let fhd = vec2(1920.0, 1080.0);
+    let idle = Facts { recent: recent(), timer: 3, n4n0: true, desktop: true, music: Some(("Sample Band - Night Drive".into(), true)), ..Default::default() };
+    let snap = social_snap(&SocialWorld { online: 9, offline: 6, long: false, signed_in: true, room: true, n4n0: true });
+    let base = social_facts(&snap, &SocialState::default(), true, &idle);
+    let corner = Corner { cpu_percent: Some(3.0), gpu_percent: Some(7.0), ..base.corner.clone() };
+    let base = Facts { corner, ..base };
+    let names = ["Sample Plaza", "Night Garden ~ a long world name that goes on and on", "Quiet Library", "Pixel Arcade", "Sunset Pier", "Glass Lab"];
+    let kinds = [panels::VisitStar::On("Cozy spots".into()), panels::VisitStar::Off, panels::VisitStar::Off];
+    let visits: Vec<_> = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| panels::WorldVisit {
+            world_id: format!("wrld_{i}"),
+            name: name.to_string(),
+            line: format!("{} h · eu · Public", i * 3 + 1),
+            location: format!("wrld_{i}:1~region(eu)"),
+            here: i == 0,
+            earlier: Vec::new(),
+            picture: None,
+            star: kinds[i % 3].clone(),
+        })
+        .collect();
+    let most = orbiters_core::vrchat_api::WORLD_GROUP_MOST;
+    let lists = vec![
+        panels::FavoriteList { name: "Cozy spots".into(), held: 37 },
+        panels::FavoriteList { name: "Games".into(), held: most },
+        panels::FavoriteList { name: "To visit".into(), held: 4 },
+        panels::FavoriteList { name: "worlds4".into(), held: 0 },
+    ];
+    let instances = |desktop: bool| Facts { desktop, worlds_visited: visits.clone(), sheet: Some(Sheet::Instances), sheet_title: "Instances".into(), ..base.clone() };
+    let choosing = |desktop: bool, row: usize, pointed: Option<Action>| Facts { favorite_choosing: Some(row), favorite_lists: lists.clone(), pointed, ..instances(desktop) };
+    for (desktop, mode) in [(true, "screen"), (false, "headset")] {
+        qm_scene(&format!("b1206-favorite-star-{mode}"), out, hd, &Facts { pointed: Some(Action::Favorite(1)), ..instances(desktop) }, None, Some(Sheet::Instances))?;
+        qm_scene(&format!("b1206-favorite-choose-{mode}"), out, hd, &choosing(desktop, 1, Some(Action::FavoriteList(2))), None, Some(Sheet::Instances))?;
+        qm_scene(&format!("b1206-favorite-choose-full-{mode}"), out, hd, &choosing(desktop, 1, Some(Action::FavoriteList(1))), None, Some(Sheet::Instances))?;
+        qm_scene(&format!("b1206-favorite-remove-{mode}"), out, hd, &choosing(desktop, 0, Some(Action::FavoriteRemove)), None, Some(Sheet::Instances))?;
+    }
+    // Low on the page: the card opens above its star.
+    qm_scene("b1206-favorite-choose-low-screen", out, hd, &choosing(true, 5, None), None, Some(Sheet::Instances))?;
+    // The pills on every kind of page, not only All tools.
+    let page = |desktop: bool, sheet: Sheet, title: &str| Facts { desktop, sheet: Some(sheet), sheet_title: title.into(), worlds_visited: visits.clone(), ..base.clone() };
+    let pages = [(Sheet::Instances, "Instances", "instances"), (Sheet::Settings, "Settings", "settings"), (Sheet::Social, "Social", "social"), (Sheet::Pictures, "Pictures", "pictures")];
+    for (sheet, title, tag) in pages {
+        qm_scene(&format!("b1206-pills-screen-{tag}"), out, hd, &page(true, sheet, title), None, Some(sheet))?;
+        qm_scene(&format!("b1206-pills-screen-1080-{tag}"), out, fhd, &page(true, sheet, title), None, Some(sheet))?;
+        for size in [0.6f32, 1.0, 1.3] {
+            let mut f = page(false, sheet, title);
+            f.orbit.page_size_vr = size;
+            standalone_scene(out, &format!("b1206-pills-headset-{:03}-{tag}", (size * 100.0).round() as u32), &f, size, 1.3)?;
+        }
+    }
     Ok(())
 }

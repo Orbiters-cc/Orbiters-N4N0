@@ -1217,7 +1217,13 @@ impl Panels {
     pub fn with_page_worker(mut self) -> Self { self.stage.async_pages = true; if let Some(w) = self.stage.worlds.as_mut() { w.snapshot_mode(true); } self }
     pub fn new(backend: Ctl, sharp: f32, worlds_here: bool) -> Self {
         let _ = local_offset(); // Initialize before the controller loop; later reads are atomic.
+        #[cfg(not(test))]
         let media = crate::media::watcher().clone();
+        // In a test, a watcher of its own that reads nothing of this computer and that no other test stands in on. On the process's, the timeline on
+        // All tools showed what the machine played, moving between two pictures of one test, and a song another test stood in at its own place (batch 1206:
+        // a_size_change_paints_every_control_of_the_page failing in every full run). A test that wants music stands it in on `panels.media`.
+        #[cfg(test)]
+        let media = std::sync::Arc::new(crate::media::Watcher::new(|| Box::new(orbiters_n4n0::media::NoMedia)));
         Self {
             backend,
             stage: Stage::new([1, 1], false, &media),

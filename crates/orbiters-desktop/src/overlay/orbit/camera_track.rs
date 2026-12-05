@@ -1520,7 +1520,7 @@ impl Follow {
         // Native age minus overlay age is the remaining error in THAT
         // submission, not in the newer value current when recognition finishes.
         let delay=(applied_delay+native_age-overlay_age).clamp(0.,0.2);
-        if cfg!(debug_assertions) && std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_some() {
+        if crate::steamvr_start::sandbox_test_app() {
             super::super::vr_log::line(&format!("camera relative clock fit: native_age={native_age}, overlay_age={overlay_age}, applied_delay={applied_delay}, target_delay={delay}, residual_px={error}, submission_residual_px={submission_error}")); // i18n: not shown (sandbox diagnostics)
         }
         self.scene_ages[self.scene_age_next]=delay;

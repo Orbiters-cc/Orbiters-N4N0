@@ -78,9 +78,9 @@ pub fn mark_units() -> [[f32; 2]; 4] {
 }
 /// A mark's disc, in the panel's units.
 pub const MARK_INNER_UNITS: f32 = marks::INNER * PICTURE_UNITS[1];
-/// While a press waits for N4N0's marks (the avatar has them): how long before VRChat's outline may do instead. The marks need the OSC value to
-/// reach VRChat and the camera's next frame: about a tenth of a second.
-pub const MARKS_FIRST_FOR: Duration = Duration::from_millis(if cfg!(debug_assertions) { 8_000 } else { 500 });
+/// Whether a press also shows our markers round the copy, to correct the eye's pose with: on unless the sandbox's lab says otherwise (without
+/// them the eye is SteamVR's of the picture's frame, `FrameTiming`, as the keeper's).
+pub static PRESS_MARKERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 /// The marks' fit, at the sharpness the gates were set on: a mark misread by a few pixels is a wrong pose.
 const MARKS_RMS_PX: f32 = 2.0;
 /// Where N4N0's marks say the panel is may be this far from where we believed it, at most: farther, a mark was taken for another.
@@ -660,6 +660,8 @@ pub enum Missed {
     NotFound,
     /// Found, but the hand holding it moved too much to say where it is in the hand.
     Moving,
+    /// The avatar worn has no N4N0 that draws the camera marks (older than Toolkit 0.5.13 at its upload): nothing is measured.
+    NoMarks,
 }
 
 //// What the button and the line under the camera show.
@@ -671,6 +673,8 @@ pub enum Shown {
     /// Put right, by so many millimetres and tenths of a degree, and how VRChat's panel was found.
     Done { by_mm: u32, deg_tenths: u32, by: Method },
     Missed(Missed),
+    /// The avatar worn has no N4N0 camera marks: the button says to update it instead of offering a press that cannot work.
+    NoMarks,
 }
 
 /// One picture's measure as the press keeps it: in the hand that holds the panel (its frame), or in the room when it lies.
@@ -694,8 +698,6 @@ pub enum Outcome {
 pub struct Reposition {
     /// While measuring: when it began, the plane the pattern (and the tools) stand on, and which hand held the copy.
     measuring: Option<(Instant, Matrix34, f32, Option<usize>)>,
-    /// The avatar has N4N0's marks: they are waited for a moment ([`MARKS_FIRST_FOR`]) before VRChat's outline may do instead.
-    marks: bool,
     samples: Vec<Sample>,
     /// Measures left aside because the holding hand moved.
     moving: u32,
@@ -707,18 +709,12 @@ pub struct Reposition {
 }
 
 impl Reposition {
-    /// The button: measuring begins with the copy's plane now (`frame`, `unit`) and its holding hand. `in_view`: whether the pattern there is
-    /// in the eye's view at all (else it says so at once, nothing shown).
+    /// The button: measuring begins with the copy's plane now (`frame`, `unit`) and its holding hand, by N4N0's marks on the panel's screen.
+    /// `in_view`: whether the pattern there is in the eye's view at all (else it says so at once, nothing shown).
     pub fn press(&mut self, now: Instant, frame: Matrix34, unit: f32, held: Option<usize>, in_view: bool) {
-        self.press_with(now, frame, unit, held, in_view, false);
-    }
-
-    /// [`Reposition::press`], `marks`: the avatar worn has N4N0's marks, which are asked for and waited for first.
-    pub fn press_with(&mut self, now: Instant, frame: Matrix34, unit: f32, held: Option<usize>, in_view: bool, marks: bool) {
         self.samples.clear();
         self.moving = 0;
         self.began = Some(now);
-        self.marks = marks;
         if !in_view {
             self.measuring = None;
             self.said = Some((now, Shown::Missed(Missed::NotInView)));
@@ -737,9 +733,16 @@ impl Reposition {
         self.measuring.is_some()
     }
 
-    /// Measuring with N4N0's marks asked for.
+    /// Measuring: N4N0's marks are asked for.
     pub fn wants_marks(&self) -> bool {
-        self.marks && self.measuring.is_some()
+        self.measuring.is_some()
+    }
+
+    /// A press on an avatar without the marks: nothing measured, what to do said for a moment.
+    pub fn no_marks(&mut self, now: Instant) {
+        self.cancel();
+        self.began = Some(now);
+        self.said = Some((now, Shown::Missed(Missed::NoMarks)));
     }
 
     /// The camera closed, or its tools went: nothing goes on.
@@ -805,19 +808,13 @@ impl Reposition {
         Ok(())
     }
 
-    /// Whether the press is over, and how. Over as soon as [`AGREEING`] measures by N4N0's marks agree (by VRChat's outline once the marks
-    /// had their moment, or at once on an avatar without them), or at [`MEASURE_AT_MOST`] with two that do.
+    /// Whether the press is over, and how. Over as soon as [`AGREEING`] measures by N4N0's marks agree, or at [`MEASURE_AT_MOST`] with two that
+    /// do. VRChat's outline alone never puts it: on the owner's computer it took 0.36 s an eye and agreed too rarely (session of 2026-12-05).
     pub fn decide(&mut self, now: Instant) -> Option<Outcome> {
         let (began, _, _, held) = self.measuring?;
-        let waited = now.saturating_duration_since(began);
-        let late = waited >= MEASURE_AT_MOST;
-        let of = |method| agreeing(&self.samples.iter().filter(|s| s.method == method).copied().collect::<Vec<_>>()).map(|a| (a, method));
-        let (marks, outline) = (of(Method::Marks), of(Method::Outline));
-        let outline_may = !self.marks || waited >= MARKS_FIRST_FOR;
-        let enough = |a: Option<((usize, Matrix34, f32), Method)>, n: usize| a.filter(|((k, ..), _)| *k >= n);
-        let chosen = enough(marks, AGREEING)
-            .or(enough(outline, AGREEING).filter(|_| outline_may))
-            .or(if late { enough(marks, 2).or(enough(outline, 2)) } else { None });
+        let late = now.saturating_duration_since(began) >= MEASURE_AT_MOST;
+        let marks: Vec<Sample> = self.samples.iter().filter(|s| s.method == Method::Marks).copied().collect();
+        let chosen = agreeing(&marks).filter(|(k, ..)| *k >= AGREEING || (late && *k >= 2)).map(|a| (a, Method::Marks));
         if let Some(((pictures, panel, unit), by)) = chosen {
             self.measuring = None;
             return Some(Outcome::Put { held, panel, unit, pictures, by });
@@ -981,6 +978,12 @@ pub struct LabAsk {
     pub deg: [f32; 3],
     #[serde(default)]
     pub press: bool,
+    /// Keeping on (as if the camera's Translate tile were on) or off, until said again: the sandbox's own settings are the person's.
+    #[serde(default)]
+    pub keep: Option<bool>,
+    /// Whether a press shows our markers ([`PRESS_MARKERS`]), until said again.
+    #[serde(default)]
+    pub markers: Option<bool>,
 }
 
 pub fn lab_ask(sandbox: bool) -> Option<LabAsk> {
@@ -1028,6 +1031,17 @@ pub struct Aim {
 const READ_SLACK: f32 = 0.18;
 
 /// A reader of both eyes' pictures for a press or the keeper: its own thread reads SteamVR's compositor pictures of both eyes (the same frame's,
+/// Where a look's eye pose came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Eyes {
+    /// Our markers on this very picture (a press).
+    Markers,
+    /// SteamVR's head of the compositor frame read (`FrameTiming`).
+    Frame,
+    /// SteamVR's head now (the frame's was not given).
+    Now,
+}
+
 /// when SteamVR allows), only around what it looks for, and measures each pair. The pictures go no further than the reading of them.
 pub struct Looker {
     aim: std::sync::Arc<std::sync::Mutex<Option<Aim>>>,
@@ -1142,7 +1156,7 @@ pub fn shot_of(picture: &orbiters_openvr::mirror::EyePicture, mirror: Mirror, ey
     let size = [picture.whole[0] as f32, picture.whole[1] as f32];
     let from = [picture.from[0] as f32, picture.from[1] as f32];
     let part = Part { rgba: &picture.rgba, width: picture.width as usize, height: picture.height as usize, from, size };
-    shot_in(part, mirror, eye, markers, believed, || super::camera_frames::found_on(picture))
+    shot_in(part, mirror, eye, markers, believed, || None)
 }
 
 /// A part of an eye's picture: its pixels, where it lies in the whole eye and how large that is.
@@ -1214,6 +1228,7 @@ fn look(
     let mut last_index = None;
     let keep_timing = keep.is_some();
     let mut last_look: Option<Instant> = None;
+    let mut looks = 0u32;
     while !stop.load(Ordering::Relaxed) {
         let began = Instant::now();
         let Some(now) = *aim.locked() else {
@@ -1261,25 +1276,31 @@ fn look(
                 last_index = index;
                 last_look = Some(began);
                 // Without our markers, the eyes SteamVR drew this very frame with, when it says (else the eyes now, the head being still).
-                let eyes = match (now.markers, index, source.frame_timing()) {
-                    (None, Some(i), Some(t)) if t.frame_index == i && t.hmd_pose.pose_is_valid => {
+                let timed = match (index, source.frame_timing()) {
+                    (Some(i), Some(t)) if t.frame_index == i && t.hmd_pose.pose_is_valid => {
                         let head = t.hmd_pose.device_to_absolute;
-                        [then(&head, &now.eye_to_head[0]), then(&head, &now.eye_to_head[1])]
+                        Some([then(&head, &now.eye_to_head[0]), then(&head, &now.eye_to_head[1])])
                     }
-                    _ => now.eyes,
+                    _ => None,
                 };
-                let shots = [
+                // The eye: by our markers when a press shows them and all four are on the left eye; else SteamVR's of this very frame; else now's.
+                let (eyes, by) = match timed {
+                    Some(eyes) => (eyes, Eyes::Frame),
+                    None => (now.eyes, Eyes::Now),
+                };
+                let mut shots = [
                     shot_of(&left, now.mirrors[0], eyes[0], now.markers.as_ref(), now.believed),
                     shot_of(&right, now.mirrors[1], eyes[1], now.markers.as_ref(), now.believed),
                 ];
+                let markers = now.markers.filter(|_| shots[0].markers.iter().all(Option::is_some));
+                let by = if markers.is_some() { Eyes::Markers } else { by };
+                if now.markers.is_some() && markers.is_none() {
+                    // Some of our markers hidden (a hand, VRChat's own buttons): the marks alone, as the keeper reads them.
+                    shots = [shot_of(&left, now.mirrors[0], eyes[0], None, now.believed), shot_of(&right, now.mirrors[1], eyes[1], None, now.believed)];
+                }
                 let found_ms = began.elapsed().as_secs_f32() * 1000.0 - read_ms;
-                let ours_left = now.markers.is_none() || shots[0].markers.iter().all(Option::is_some);
-                let result = if ours_left {
-                    let right_ok = now.markers.is_none() || shots[1].markers.iter().all(Option::is_some);
-                    measure_with(&shots[0], right_ok.then_some(&shots[1]), now.markers.as_ref().map(|m| &m[..]), now.eye_to_head, now.width_m, now.believed)
-                } else {
-                    Err("not every marker found on the left eye") // i18n: not shown (diagnostics)
-                };
+                let right_ok = markers.is_none() || shots[1].markers.iter().all(Option::is_some);
+                let result = measure_with(&shots[0], right_ok.then_some(&shots[1]), markers.as_ref().map(|m| &m[..]), now.eye_to_head, now.width_m, now.believed);
                 let solved_ms = began.elapsed().as_secs_f32() * 1000.0 - read_ms - found_ms;
                 {
                     let mut c = costs.locked();
@@ -1288,8 +1309,12 @@ fn look(
                         c.pop_front();
                     }
                 }
-                if keep_timing {
-                    super::super::vr_log::line(&format!("camera reposition: pair {}x{} + {}x{} px read in {read_ms:.0} ms, found in {found_ms:.0} ms, solved in {solved_ms:.1} ms; markers {:?} / {:?}, marks {:?} / {:?}, panel {} / {}: {}", left.width, left.height, right.width, right.height, shots[0].markers.map(|m| m.is_some()), shots[1].markers.map(|m| m.is_some()), shots[0].marks.map(|m| m.is_some()), shots[1].marks.map(|m| m.is_some()), shots[0].panel.is_some(), shots[1].panel.is_some(), match &result { Ok(m) => format!("{:?}", m.method), Err(e) => e.to_string() })); // i18n: not shown (diagnostics)
+                // The flight recorder: every look of a press, always (a release build's too), and one in ten of the keeper's.
+                looks += 1;
+                if keep_timing || now.every.is_zero() || looks % 10 == 0 {
+                    let off = |eye: Option<Matrix34>| eye.zip(timed).map(|(e, t)| format!("{:.2}° {:.1} mm", turned_deg(&e, &t[0]), apart_m(&e, &t[0]) * 1000.0)).unwrap_or_else(|| "-".into());
+                    let ours = now.markers.as_ref().and_then(|m| corrected_eye(&shots[0], m).ok()).map(|(e, ..)| e);
+                    super::super::vr_log::line(&format!("camera reposition: look {looks} ({}), {}x{} px, read {read_ms:.0} ms, found {found_ms:.1} ms, solved {:.1} ms; eye by {by:?} (the frame's off our markers' by {}); marks {} / {}, markers {} / {}: {}", if now.every.is_zero() { "press" } else { "kept" }, left.width, left.height, began.elapsed().as_secs_f32() * 1000.0 - read_ms - found_ms, off(ours), shots[0].marks.iter().flatten().count(), shots[1].marks.iter().flatten().count(), shots[0].markers.iter().flatten().count(), shots[1].markers.iter().flatten().count(), match &result { Ok(m) => format!("{:?} at {:?} {}, rms {:.2} px", m.method, [m.frame.m[0][3], m.frame.m[1][3], m.frame.m[2][3]], if m.stereo { "stereo" } else { "one eye" }, m.marker_rms_px), Err(e) => e.to_string() })); // i18n: not shown (diagnostics)
                 }
                 if result.is_ok() {
                     if let Some(folder) = keep.take() {

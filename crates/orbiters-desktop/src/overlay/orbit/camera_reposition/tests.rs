@@ -325,7 +325,7 @@ fn plane() -> Matrix34 {
 }
 
 fn measured_at(frame: Matrix34, head: Matrix34) -> Measured {
-    Measured { frame, unit: 0.3 / 410.0, head, stereo: true, marker_rms_px: 0.3, eye_off_deg: 1.0, method: Method::Outline }
+    Measured { frame, unit: 0.3 / 410.0, head, stereo: true, marker_rms_px: 0.3, eye_off_deg: 1.0, method: Method::Marks }
 }
 
 #[test]
@@ -532,7 +532,7 @@ fn n4n0_s_marks_hold_on_degraded_pictures() {
 }
 
 #[test]
-fn without_the_marks_a_press_falls_back_on_the_outline_and_the_keeper_measures_nothing() {
+fn our_markers_are_never_taken_for_n4n0_s_marks_and_without_the_marks_nothing_is_measured() {
     let (name, origins) = PAIRS[0];
     let (truth, unit) = truth(name, origins);
     let copy = believed(&truth);
@@ -586,37 +586,36 @@ fn marked_at(frame: Matrix34, head: Matrix34) -> Measured {
     Measured { method: Method::Marks, ..measured_at(frame, head) }
 }
 
+/// Only N4N0's marks put the tools: VRChat's outline, however well it agrees, never does (0.36 s an eye and too rarely agreeing on the owner's
+/// computer, 2026-12-05); an avatar without the marks says what to do at once.
 #[test]
-fn a_press_waits_a_moment_for_n4n0_s_marks_before_the_outline_does() {
+fn a_press_is_put_by_n4n0_s_marks_only() {
     let t0 = Instant::now();
     let mut r = Reposition::default();
-    r.press_with(t0, plane(), 0.3 / 410.0, None, true, true);
+    r.press(t0, plane(), 0.3 / 410.0, None, true);
     assert!(r.wants_marks());
     let by_outline = then(&plane(), &with_rot(exp([0.0, 0.0, 0.0]), [0.002, 0.0, 0.0]));
-    for _ in 0..3 {
-        r.measured(&measured_at(by_outline, identity())).unwrap();
+    for _ in 0..4 {
+        r.measured(&Measured { method: Method::Outline, ..measured_at(by_outline, identity()) }).unwrap();
     }
-    // The outline agrees, but the marks have their moment first.
-    assert_eq!(r.decide(t0 + MARKS_FIRST_FOR / 2), None);
+    assert_eq!(r.decide(t0 + Duration::from_millis(100)), None);
     let by_marks = then(&plane(), &with_rot(exp([0.0, 0.0, 0.0]), [0.0005, 0.0, 0.0]));
     for _ in 0..3 {
         r.measured(&marked_at(by_marks, identity())).unwrap();
     }
-    let Some(Outcome::Put { panel, by: Method::Marks, .. }) = r.decide(t0 + MARKS_FIRST_FOR / 2) else { panic!("put by the marks") };
+    let Some(Outcome::Put { panel, by: Method::Marks, .. }) = r.decide(t0 + Duration::from_millis(150)) else { panic!("put by the marks") };
     assert!(apart_m(&panel, &by_marks) < 1e-5);
-    // No marks come (an old N4N0, VRChat's OSC late): the outline once the moment is over.
-    r.press_with(t0, plane(), 0.3 / 410.0, None, true, true);
-    for _ in 0..3 {
-        r.measured(&measured_at(by_outline, identity())).unwrap();
+    // The outline alone, to the end: nothing put.
+    r.press(t0, plane(), 0.3 / 410.0, None, true);
+    for _ in 0..4 {
+        r.measured(&Measured { method: Method::Outline, ..measured_at(by_outline, identity()) }).unwrap();
     }
-    let Some(Outcome::Put { by: Method::Outline, .. }) = r.decide(t0 + MARKS_FIRST_FOR) else { panic!("put by the outline") };
-    // An avatar without them: the outline at once.
-    r.press_with(t0, plane(), 0.3 / 410.0, None, true, false);
-    assert!(!r.wants_marks());
-    for _ in 0..3 {
-        r.measured(&measured_at(by_outline, identity())).unwrap();
-    }
-    assert!(matches!(r.decide(t0 + Duration::from_millis(10)), Some(Outcome::Put { by: Method::Outline, .. })));
+    assert_eq!(r.decide(t0 + MEASURE_AT_MOST), Some(Outcome::Missed(Missed::NotFound)));
+    // An avatar without the marks: said at once, nothing measured, nothing asked of the avatar.
+    r.no_marks(t0);
+    assert!(!r.is_measuring() && !r.wants_marks());
+    assert_eq!(r.shown(t0), Shown::Missed(Missed::NoMarks));
+    assert_eq!(r.shown(t0 + SAID_FOR), Shown::Idle);
 }
 
 #[test]
@@ -651,4 +650,43 @@ fn the_keeper_moves_the_copy_only_when_agreeing_measures_say_it_is_off_by_more_t
         keeper.add(t1 + Duration::from_millis(300 + 10 * k), Some(0), Sample { panel, unit: 0.3 / 410.0, method: Method::Marks });
     }
     assert_eq!(keeper.decide(t1 + Duration::from_millis(400), &copy, None), None);
+}
+
+/// What one look costs past the read: finding (markers, marks, outline) and solving, on every pair, in a press and kept. Run in release
+/// (`cargo test --release -- --ignored what_a_look_costs`); a debug build is 10 to 30 times slower.
+#[test]
+#[ignore]
+fn what_a_look_costs() {
+    let mut found_ms = Vec::new();
+    let mut solved_ms = Vec::new();
+    for press in [true, false] {
+        for (name, origins) in PAIRS {
+            let (truth, unit) = truth(name, origins);
+            let copy = if press { believed(&truth) } else { drifted(&truth) };
+            let room = markers_in_room(&copy, unit);
+            let crops: Vec<Crop> = (0..2)
+                .map(|k| {
+                    let mut c = crop(&format!("{name}-{}.png", ["left", "right"][k]), origins[k]);
+                    draw_marks(&mut c, &eyes()[k], &mirrors()[k], &truth, unit);
+                    if press {
+                        draw_markers(&mut c, &eyes()[k], &mirrors()[k], &copy, unit);
+                    }
+                    c
+                })
+                .collect();
+            for _ in 0..5 {
+                let began = Instant::now();
+                let shots: Vec<EyeShot> = (0..2).map(|k| shot_on(&crops[k], k, if press { read_eyes()[k] } else { eyes()[k] }, press.then_some(&room), Some((copy, unit)))).collect();
+                let found = began.elapsed();
+                let _ = measure_with(&shots[0], Some(&shots[1]), press.then_some(&room[..]), eyes(), width_m(unit), Some((copy, unit)));
+                found_ms.push(found.as_secs_f32() * 1000.0);
+                solved_ms.push((began.elapsed() - found).as_secs_f32() * 1000.0);
+            }
+            eprintln!("{name} ({}): {}x{} + {}x{} px", if press { "press" } else { "kept" }, crops[0].width, crops[0].height, crops[1].width, crops[1].height);
+        }
+    }
+    let worst = |v: &[f32]| v.iter().cloned().fold(0.0f32, f32::max);
+    let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
+    eprintln!("a look: found in {:.1} ms on average ({:.1} at worst), solved in {:.2} ms ({:.2})", mean(&found_ms), worst(&found_ms), mean(&solved_ms), worst(&solved_ms));
+    assert!(worst(&found_ms) + worst(&solved_ms) < 100.0);
 }

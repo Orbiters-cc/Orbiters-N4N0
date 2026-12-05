@@ -1107,7 +1107,7 @@ pub fn needed(zone: Zone, facts: &Facts) -> bool {
         // While the timer counts, and while a picture of people flies (hold still); in a headset, where no page lies over the camera's top edge.
         Zone::CameraCount => count_shown(facts) && !facts.desktop && camera.web.is_none() && !camera.share.as_ref().is_some_and(|s| s.chooser.is_some()),
         Zone::CameraLineUp => camera.line_up == LineUp::On && !facts.desktop,
-        Zone::CameraPattern => camera.reposition == Some(super::camera_reposition::Shown::Measuring) && !facts.desktop,
+        Zone::CameraPattern => camera.reposition == Some(super::camera_reposition::Shown::Measuring) && !facts.desktop && super::camera_reposition::PRESS_MARKERS.load(std::sync::atomic::Ordering::Relaxed),
         Zone::CameraWebBar | Zone::CameraWeb => camera.web.is_some(),
         // One of the two places, by where the camera is.
         // Not while the demo avatar's button takes the line under VRChat's buttons (an avatar without the kit: no new
@@ -3554,6 +3554,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::CameraLineUpReset => (tr("Reset").into(), tr("Forgets your lining up for this avatar: the tools go back to where Orbiters measured VRChat's camera.").into()),
         Action::CameraLineUp if facts.camera.reposition.is_some() => (tr("Line up by hand").into(), tr("Move these tools onto VRChat's camera yourself. Kept for this avatar.").into()),
         Action::CameraLineUp => (tr("Line up with VRChat's camera").into(), tr("If these tools sit off VRChat's camera, put them on it once. Kept for this avatar.").into()),
+        Action::CameraReposition if facts.camera.reposition == Some(super::camera_reposition::Shown::NoMarks) => no_marks_words(),
         Action::CameraReposition => (tr("Reposition").into(), tr("Look at the camera and press: a pattern flashes on it, and these tools are put exactly on VRChat's camera.").into()),
         Action::WebOpen => (tr("Open in browser").into(), tr("This page in your computer's browser.").into()),
         Action::WebClose => (tr("Close the page").into(), tr("The camera stays as it is.").into()),
@@ -5084,6 +5085,8 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let (icon, words) = match shown {
                 Shown::Measuring => (icons::CIRCLE_NOTCH, tr("Repositioning…")),
                 Shown::Done { .. } => (icons::CHECK, tr("Repositioned")),
+                // The avatar's N4N0 draws no camera marks: what to do, not a press that cannot work.
+                Shown::NoMarks | Shown::Missed(super::camera_reposition::Missed::NoMarks) => (icons::CLOUD_ARROW_UP, tr("Update N4N0")),
                 Shown::Missed(_) => (icons::EYE, tr("Look at the camera")),
                 Shown::Idle => (icons::CROSSHAIR, tr("Reposition")),
             };
@@ -5997,7 +6000,8 @@ fn wrapped_center(p: &Painter, top: Pos2, words: &str, width: f32) {
 fn reposition_words(shown: super::camera_reposition::Shown) -> Option<(String, String)> {
     use super::camera_reposition::{Method, Missed, Shown};
     Some(match shown {
-        Shown::Idle => return None,
+        Shown::Idle | Shown::NoMarks => return None,
+        Shown::Missed(Missed::NoMarks) => no_marks_words(),
         Shown::Measuring => (tr("Repositioning…").into(), tr("Keep looking at the camera a moment.").into()),
         // Which way the panel was found: by the worn avatar's N4N0 (its camera marks), or by VRChat's own outline.
         Shown::Done { by_mm, by: Method::Marks, .. } if by_mm < 2 => (tr("Repositioned").into(), tr("These tools were already on VRChat's camera, found by your avatar's N4N0.").into()),
@@ -6008,6 +6012,11 @@ fn reposition_words(shown: super::camera_reposition::Shown) -> Option<(String, S
         Shown::Missed(Missed::NotFound) => (tr("Look at the camera and press again").into(), tr("Orbiters could not see VRChat's camera well enough. Closer, or in better light, helps.").into()),
         Shown::Missed(Missed::Moving) => (tr("Hold the camera still and press again").into(), tr("It moved too much while Orbiters looked at it.").into()),
     })
+}
+
+/// An avatar without N4N0's camera marks: what Reposition needs, in one line, and how.
+fn no_marks_words() -> (String, String) {
+    (tr("Update N4N0 on your avatar to reposition").into(), tr("In Orbiters, My Avatar: update N4N0, then upload the avatar again.").into())
 }
 
 pub fn camera_words(facts: &Facts) -> Option<(String, String)> {
@@ -8172,6 +8181,11 @@ mod tests {
         assert_eq!(second(super::super::camera_reposition::Method::Outline), Some(tr!("Moved {mm} mm onto VRChat's camera.", mm = 14)));
         assert_eq!(said(Shown::Missed(Missed::NotInView)), Some(tr("Look at the camera and press again").to_string()));
         assert_eq!(said(Shown::Missed(Missed::Moving)), Some(tr("Hold the camera still and press again").to_string()));
+        // An avatar without N4N0's camera marks: the button says to update it; pointed at or pressed, the line says how. Nothing else meanwhile.
+        assert_eq!(said(Shown::NoMarks), camera_words(&with(None, LineUp::Again, false)).map(|w| w.0));
+        assert_eq!(said(Shown::Missed(Missed::NoMarks)), Some(tr("Update N4N0 on your avatar to reposition").to_string()));
+        let pointed_no_marks = Facts { pointed: Some(Action::CameraReposition), ..with(Some(Shown::NoMarks), LineUp::Again, false) };
+        assert_eq!(camera_words(&pointed_no_marks).map(|w| w.0), Some(tr("Update N4N0 on your avatar to reposition").to_string()));
         assert_eq!(said(Shown::Idle), camera_words(&with(None, LineUp::Again, false)).map(|w| w.0), "idle: nothing of its own");
         let pointed = Facts { pointed: Some(Action::CameraReposition), ..with(Some(Shown::Idle), LineUp::Again, false) };
         assert_eq!(camera_words(&pointed).map(|w| w.0), Some(tr("Reposition").to_string()));

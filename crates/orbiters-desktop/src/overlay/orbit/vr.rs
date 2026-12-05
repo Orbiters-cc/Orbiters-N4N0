@@ -1361,6 +1361,7 @@ impl OrbitVr {
         let (frame, happened) = self.camera_reckon.step(hands, grips, triggers);
         let stepped = frame;
         let frame = if self.camera_lining { frame } else { self.camera_resync_turn(frame, hands, grips, &happened) };
+        let frame = self.camera_reposition_turn(steamvr, head, hands, frame, sandbox);
         if self.camera_session.on() {
             let now = Instant::now();
             let h = &happened;
@@ -1413,6 +1414,132 @@ impl OrbitVr {
         self.camera_measured_width = Some(unit * camera_track::PANEL_SIZE[0]);
         let _ = PANEL_WIDTH_M;
         Some(Plane { frame, unit })
+    }
+
+    /// Reposition (batch 1206, `camera_reposition`): a press freezes the tools where they are, shows the markers there and reads the eyes' pictures
+    /// until enough agree on where VRChat's panel is, then puts the copy there (in the hand that holds it, or lying) and eases the tools onto it.
+    /// Returns where the tools show this turn.
+    fn camera_reposition_turn(&mut self, steamvr: &vr::Client, head: Option<Matrix34>, hands: [Option<Matrix34>; 2], frame: Option<Matrix34>, sandbox: bool) -> Option<Matrix34> {
+        use super::camera_reposition::{self as rp, Outcome};
+        let now = Instant::now();
+        self.camera_reposition.turn(now, head, hands);
+        self.camera_lookers_retired.retain_mut(|looker| if looker.finished() { looker.finish(); false } else { true });
+        let eye_to_head = [steamvr.eye_to_head(vr::compositor::Eye::Left), steamvr.eye_to_head(vr::compositor::Eye::Right)];
+        let mirrors = [camera_track::Mirror::whole_eye(steamvr.projection_raw(vr::compositor::Eye::Left)), camera_track::Mirror::whole_eye(steamvr.projection_raw(vr::compositor::Eye::Right))];
+        // The sandbox's lab: a drift injected into the copy, and/or a press, as if by the button.
+        let lab = rp::lab_ask(sandbox);
+        let frame = match (lab, frame) {
+            (Some(ask), Some(at)) if ask.by_mm != [0.0; 3] || ask.deg != [0.0; 3] => {
+                let held = self.camera_reckon.held_hand();
+                let moved = super::camera_reckon::then(&at, &rp::offset(ask.by_mm.map(|v| v / 1000.0), ask.deg));
+                self.camera_reckon.put(held, moved, held.and_then(|h| hands[h]));
+                super::super::vr_log::line(&format!("camera reposition: the lab moved the copy by {:?} mm and {:?}°", ask.by_mm, ask.deg)); // i18n: not shown (diagnostics)
+                Some(moved)
+            }
+            _ => frame,
+        };
+        let pressed = self.panels.take_reposition() || lab.is_some_and(|ask| ask.press);
+        if pressed && !self.camera_reposition.is_measuring() {
+            if let Some(at) = frame {
+                let unit = self.camera_reckon.unit();
+                let markers = rp::markers_in_room(&at, unit);
+                // The whole pattern well inside the left eye's view (the size only scales the margin).
+                let in_view = head.is_some_and(|h| rp::pattern_in_view(&space::compose(&h, &eye_to_head[0]), &mirrors[0], [1000.0, 1000.0], &markers).is_some());
+                let held = self.camera_reckon.held_hand();
+                self.camera_reposition.press(now, at, unit, held, in_view);
+                let source = steamvr.compositor().ok().map(|c| c.mirror_source());
+                if in_view {
+                    if let Some(source) = source {
+                        // The sandbox's evidence: the first pair read with every marker, beside its eye pictures.
+                        let keep = rp::lab_shots(sandbox);
+                        self.retire_looker();
+                        self.camera_looker = Some(rp::Looker::start(source, steamvr.dxgi_adapter_index(), keep));
+                    }
+                }
+                super::super::vr_log::line(&format!("camera reposition: pressed, {} ({}), the copy at {:?}", if in_view { "measuring" } else { "the camera is not in view" }, match held { Some(0) => "in the left hand", Some(_) => "in the right hand", None => "lying" }, [at.m[0][3], at.m[1][3], at.m[2][3]])); // i18n: not shown (diagnostics)
+            }
+        }
+        if let Some((plane, unit)) = self.camera_reposition.frozen() {
+            let markers = rp::markers_in_room(&plane, unit);
+            if let (Some(looker), Some(h)) = (self.camera_looker.as_ref(), head) {
+                looker.aim(rp::Aim { markers, eyes: [space::compose(&h, &eye_to_head[0]), space::compose(&h, &eye_to_head[1])], eye_to_head, mirrors, width_m: rp::width_m(unit) });
+                for measured in looker.take() {
+                    match measured {
+                        Ok(m) => {
+                            let kept = self.camera_reposition.measured(&m);
+                            if sandbox {
+                                super::super::vr_log::line(&format!("camera reposition: a pair at {:?}, {}, markers {:.2} px, eye off {:.2}°: {kept:?}", [m.frame.m[0][3], m.frame.m[1][3], m.frame.m[2][3]], if m.stereo { "both eyes" } else { "one eye" }, m.marker_rms_px, m.eye_off_deg)); // i18n: not shown (diagnostics)
+                            }
+                        }
+                        Err(why) if sandbox => super::super::vr_log::line(&format!("camera reposition: a pair not measured: {why}")), // i18n: not shown (diagnostics)
+                        Err(_) => {}
+                    }
+                }
+            }
+            match self.camera_reposition.decide(now) {
+                Some(Outcome::Put { held, panel, unit: measured_unit, pictures }) => {
+                    self.retire_looker();
+                    let room = match held {
+                        Some(h) => hands[h].map(|pose| super::camera_reckon::then(&pose, &panel)),
+                        None => Some(panel),
+                    };
+                    if let Some(room) = room {
+                        let (by_m, deg) = (rp::apart_m(&room, &plane), rp::turned_deg(&room, &plane));
+                        // Exactly there, at its measured width. Nothing is kept for the avatar's next openings: what drifted since this
+                        // opening is not where the camera opens (the sandbox, 2026-12-05: kept, an injected drift became the next opening's).
+                        self.camera_reckon.shift([0.0; 3], Some(rp::width_m(measured_unit)));
+                        self.camera_reckon.put(held, room, held.and_then(|h| hands[h]));
+                        self.camera_resync.repositioned();
+                        self.camera_blend = None;
+                        self.camera_measuring.measured = true;
+                        self.camera_reposition_ease = Some((now, super::camera_reckon::then(&super::camera_reckon::undone(&room), &plane)));
+                        self.camera_reposition.done(now, by_m, deg);
+                        let took = self.camera_reposition.took(now);
+                        super::super::vr_log::line(&format!("camera reposition: put on VRChat's panel, {:.1} mm and {:.2}° from where the tools were, {pictures} pictures agreeing, in {} ms, width {:.1} mm", by_m * 1000.0, deg, took.as_millis(), rp::width_m(measured_unit) * 1000.0)); // i18n: not shown (diagnostics)
+                        if sandbox {
+                            let line = serde_json::json!({ "ns": orbiters_core::clock::now_ns(), "by_mm": by_m * 1000.0, "deg": deg, "pictures": pictures, "ms": took.as_millis() as u64, "held": held, "before": plane.m, "after": room.m, "width_m": rp::width_m(measured_unit) });
+                            if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(orbiters_core::paths::logs_dir().join("camera-reposition.jsonl")) {
+                                use std::io::Write;
+                                let _ = writeln!(file, "{line}");
+                            }
+                        }
+                    } else {
+                        self.camera_reposition.done(now, 0.0, 0.0);
+                        super::super::vr_log::line("camera reposition: measured, but the holding hand is not tracked now: nothing moved"); // i18n: not shown (diagnostics)
+                    }
+                }
+                Some(Outcome::Missed(why)) => {
+                    self.retire_looker();
+                    super::super::vr_log::line(&format!("camera reposition: nothing put ({why:?}) after {} ms", self.camera_reposition.took(now).as_millis())); // i18n: not shown (diagnostics)
+                }
+                None => {}
+            }
+            // Still measuring: everything stays where it was frozen.
+            if let Some((plane, _)) = self.camera_reposition.frozen() {
+                return Some(plane);
+            }
+            return self.camera_reckon.where_now(hands).or(frame).map(|f| self.reposition_eased(now, f));
+        }
+        frame.map(|f| self.reposition_eased(now, f))
+    }
+
+    /// The tools eased from where they were onto what Reposition measured, over [`super::camera_reposition::EASE`].
+    fn reposition_eased(&mut self, now: Instant, frame: Matrix34) -> Matrix34 {
+        let Some((at, before)) = self.camera_reposition_ease else { return frame };
+        let left = 1.0 - now.saturating_duration_since(at).as_secs_f32() / super::camera_reposition::EASE.as_secs_f32();
+        if left <= 0.0 {
+            self.camera_reposition_ease = None;
+            return frame;
+        }
+        super::camera_reposition::eased(&frame, &before, left)
+    }
+
+    /// A press's reader stops; it is joined once finished (or at teardown).
+    fn retire_looker(&mut self) {
+        if let Some(looker) = self.camera_looker.take() {
+            looker.stop();
+            self.camera_lookers_retired.push(looker);
+        }
     }
 
     /// After each step of the copy: VRChat's own pose of its panel, whenever one came, puts the copy back on it (`camera_reckon::Resync`).
@@ -2291,6 +2418,12 @@ pub struct OrbitVr {
     camera_session: super::camera_session::Recorder,
     /// A put of the copy being slid in: when it began, and how far it was from where it went (room metres).
     camera_blend: Option<(Instant, [f32; 3])>,
+    /// Reposition (batch 1206): a press measuring, the reader of its pictures (and those stopping), and the ease onto what it measured (when it
+    /// began, and where the tools were in the new place's frame).
+    camera_reposition: super::camera_reposition::Reposition,
+    camera_looker: Option<super::camera_reposition::Looker>,
+    camera_lookers_retired: Vec<super::camera_reposition::Looker>,
+    camera_reposition_ease: Option<(Instant, Matrix34)>,
     /// The newest `vrchat_world_moved_ns` already told to `camera_resync`.
     camera_world_moved_seen_ns: u64,
     /// VRChat's grab on each hand's grip pull, as its binding has it (read when the camera opens), and each grip as it decides it.
@@ -2359,6 +2492,8 @@ impl Drop for OrbitVr {
         // closing only retires readers; shutdown joins before Client::drop cleans its interfaces.
         if let Some(watch) = self.camera_watch.as_mut() { watch.finish(); }
         for watch in &mut self.camera_retired { watch.finish(); }
+        if let Some(looker) = self.camera_looker.as_mut() { looker.finish(); }
+        for looker in &mut self.camera_lookers_retired { looker.finish(); }
     }
 }
 
@@ -2412,6 +2547,10 @@ impl OrbitVr {
             camera_pose_seen_ns: 0,
             camera_session: super::camera_session::Recorder::for_app(),
             camera_blend: None,
+            camera_reposition: Default::default(),
+            camera_looker: None,
+            camera_lookers_retired: Vec::new(),
+            camera_reposition_ease: None,
             camera_world_moved_seen_ns: 0,
             camera_grab_clicks: None,
             camera_grips: Default::default(),
@@ -2706,6 +2845,9 @@ impl OrbitVr {
             self.camera_drag = None;
             self.camera_lining = false;
             self.panels.end_line_up();
+            self.camera_reposition.cancel();
+            self.camera_reposition_ease = None;
+            self.retire_looker();
         }
         // At each opening the picture is read a moment, to measure where VRChat laid its panel (Request 18).
         let camera_measure = camera_wanted && !settings.camera_pattern && self.camera_measuring.looking();
@@ -2911,11 +3053,22 @@ impl OrbitVr {
         let guess = !self.camera_measuring.by_person && !self.camera_measuring.measured;
         self.panels.camera_line_up_state(guess, tools_shown);
         self.camera_lining = self.panels.lining_up() && menu == Some(Around::Camera);
+        // Reposition where the eye's picture can be read (SteamVR's compositor gives it), not while lining up by hand.
+        let reposition_offered = tools_shown && !self.camera_lining && !self.tune.camera_use_window && cx.steamvr.compositor().is_ok();
+        if !reposition_offered && self.camera_reposition.is_measuring() {
+            self.camera_reposition.cancel();
+            self.retire_looker();
+        }
+        self.panels.camera_reposition_state(reposition_offered.then(|| self.camera_reposition.shown(now)));
         if !self.camera_lining {
             self.camera_drag = None;
         }
         if menu == Some(Around::Camera) {
             camera_column_out(&mut places, self.camera_clearance, self.camera_side == camera_track::Side::Right);
+            // While Reposition measures, its markers and the line saying so only: the column would cover a marker.
+            if self.camera_reposition.is_measuring() {
+                places.retain(|p| matches!(p.zone, Zone::CameraPattern | Zone::CameraAct | Zone::CameraCaption));
+            }
             if let Some(row) = self.panels.share_row_up() {
                 zones::caption_under_share(&mut places, row);
             }
@@ -4757,7 +4910,7 @@ mod tests {
                     let row = egui::Rect::from_min_max(egui::pos2(-zones::VRCHAT_CAMERA_ROW[0], zones::CAMERA_HALF[1]), egui::pos2(zones::VRCHAT_CAMERA_ROW[1], zones::VRCHAT_CAMERA_ROW[2]));
                     let mut places: Vec<Placed> = Zone::CAMERA.iter().map(|z| zones::in_units(*z)).map(|p| if right { p.mirrored() } else { p }).collect();
                     camera_column_out(&mut places, 10.0, right);
-                    for placed in places.iter().filter(|p| !matches!(p.zone, Zone::CameraScan | Zone::CameraLineUp | Zone::CameraWeb | Zone::CameraWebBar | Zone::CameraChooser | Zone::CameraShareDesk)) {
+                    for placed in places.iter().filter(|p| !matches!(p.zone, Zone::CameraScan | Zone::CameraLineUp | Zone::CameraPattern | Zone::CameraWeb | Zone::CameraWebBar | Zone::CameraChooser | Zone::CameraShareDesk)) {
                         let quad = plane.camera_quad(placed);
                         assert!((quad.width - placed.rect.width() * unit).abs() < 1e-6 && (quad.height - placed.rect.height() * unit).abs() < 1e-6, "{name}: scales with the panel");
                         let corners: Vec<egui::Pos2> = [(-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)]
@@ -4871,7 +5024,7 @@ mod tests {
             for right in [false, true] {
                 let laid = lay(&reckon, hands, right);
                 assert!(corners_off(&laid) <= 3.0, "{name}, right {right}: the corners {:.1} units off VRChat's picture", corners_off(&laid));
-                for (zone, corners) in laid.iter().filter(|(z, _)| !matches!(z, Zone::CameraScan | Zone::CameraLineUp)) {
+                for (zone, corners) in laid.iter().filter(|(z, _)| !matches!(z, Zone::CameraScan | Zone::CameraLineUp | Zone::CameraPattern)) {
                     let r = egui::Rect::from_points(corners).shrink(0.01);
                     assert!(!r.intersects(picture), "{name}, right {right}: {zone:?} covers VRChat's picture ({r:?})");
                     assert!(!r.intersects(row), "{name}, right {right}: {zone:?} covers VRChat's row of buttons ({r:?})");

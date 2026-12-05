@@ -1,0 +1,3 @@
+# Batch 2026-12-06: Reposition, the camera's tools put on VRChat's camera by a pattern the eye's picture measures (its button and lines live in
+# overlay/orbit/panels.rs, covered by the orbit area).
+crates/orbiters-desktop/src/overlay/orbit/camera_reposition.rs

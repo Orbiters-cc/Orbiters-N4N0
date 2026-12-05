@@ -12,6 +12,7 @@ pub mod block;
 pub mod camera_frames;
 pub mod camera_share;
 pub mod camera_reckon;
+pub mod camera_reposition;
 pub mod camera_session;
 pub mod camera_track;
 pub mod camera_web;
@@ -1172,6 +1173,9 @@ pub struct Panels {
     camera_line_up: panels::LineUp,
     line_up_done: bool,
     line_up_reset: bool,
+    /// Reposition, where it can be done, what it shows ([`super::vr`] says), and whether it was pressed since [`Panels::take_reposition`].
+    camera_reposition: Option<camera_reposition::Shown>,
+    reposition_asked: bool,
     /// The page a code found beside the camera opened over it, and which of the camera's scans found it.
     web: Option<camera_web::CameraWeb>,
     /// The share buttons after a 3D picture: the first time's question, the friends' chooser (REQUEST13).
@@ -1339,6 +1343,8 @@ impl Panels {
             camera_line_up: panels::LineUp::Hidden,
             line_up_done: false,
             line_up_reset: false,
+            camera_reposition: None,
+            reposition_asked: false,
             web: None,
             share: Default::default(),
             share_held: None,
@@ -2445,7 +2451,7 @@ impl Panels {
         };
         let web = self.web.as_ref().map(camera_web::CameraWeb::facts);
         let share = self.share.view(snap);
-        panels::CameraNow { finding: self.camera_finding, kit: snap.worn_kit, demo, qr, web, on_the_right: self.camera_right, share, line_up: self.camera_line_up }
+        panels::CameraNow { finding: self.camera_finding, kit: snap.worn_kit, demo, qr, web, on_the_right: self.camera_right, share, line_up: self.camera_line_up, reposition: self.camera_reposition }
     }
 
     /// A code's page in the computer's own browser, off this thread (the shell may take a moment). Tests count it rather than open anything.
@@ -2515,6 +2521,22 @@ impl Panels {
             self.camera_line_up = next;
             self.camera_dirty();
         }
+    }
+
+    /// Reposition offered (`Some`, with what it shows) or not, as [`super::vr`] has it this turn.
+    pub(super) fn camera_reposition_state(&mut self, shown: Option<camera_reposition::Shown>) {
+        if shown != self.camera_reposition {
+            self.camera_reposition = shown;
+            self.camera_dirty();
+        }
+        if shown.is_none() {
+            self.reposition_asked = false;
+        }
+    }
+
+    /// Reposition was pressed since this was last asked.
+    pub(super) fn take_reposition(&mut self) -> bool {
+        std::mem::take(&mut self.reposition_asked)
     }
 
     /// Lining up is under way.
@@ -4072,6 +4094,14 @@ impl Panels {
                     }
                 } else {
                     out.clicked = false;
+                }
+            }
+            // Measured by `vr.rs` on its next turn; a press while it measures does nothing.
+            Action::CameraReposition => {
+                if self.camera_reposition == Some(camera_reposition::Shown::Measuring) {
+                    out.clicked = false;
+                } else {
+                    self.reposition_asked = true;
                 }
             }
             // Back to what was measured for the avatar worn (`vr.rs`), the person's lining up forgotten; lining up ends.

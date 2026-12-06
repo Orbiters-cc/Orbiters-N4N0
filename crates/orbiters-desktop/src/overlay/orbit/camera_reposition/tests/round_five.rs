@@ -185,7 +185,8 @@ fn corners_need_recent_bounded_motion_even_with_uninterrupted_controller_trackin
     let t = Instant::now();
     let mut r = Reposition::default();
     let hand = Some(identity());
-    let panel = pos(0.0, 0.0, -0.45);
+    let panel = with_rot(exp([0.63, -0.85, 0.42]), [0.0, 0.0, -0.45]);
+    assert!(turned_deg(&panel, &half_turned(&panel)) > 179.99);
     let at = |ms| t + Duration::from_millis(ms);
     let sample = |ms, frame, odd| Measured {
         odd, frame_time_s: Some(1000.0 + ms as f64 / 1000.0), frame_index: Some(ms), ..marked_at(frame, identity())

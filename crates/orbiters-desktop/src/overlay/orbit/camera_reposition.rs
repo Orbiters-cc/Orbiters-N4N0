@@ -186,7 +186,12 @@ fn log(r: M3) -> [f32; 3] {
 }
 /// Degrees between two frames' turns.
 pub fn turned_deg(a: &Matrix34, b: &Matrix34) -> f32 {
-    norm(log(mul3(transpose(rot(a)), rot(b)))).to_degrees()
+    let r = mul3(transpose(rot(a)), rot(b));
+    // The skew part is also nearly zero at a half turn. Keep the cosine's sign:
+    // dividing the skew by sin(angle) to recover an axis is ill-conditioned here.
+    let sin = 0.5 * norm([r[2][1] - r[1][2], r[0][2] - r[2][0], r[1][0] - r[0][1]]);
+    let cos = 0.5 * (r[0][0] + r[1][1] + r[2][2] - 1.0);
+    sin.atan2(cos).to_degrees()
 }
 /// Metres between two frames' places.
 pub fn apart_m(a: &Matrix34, b: &Matrix34) -> f32 {
@@ -2190,10 +2195,11 @@ fn half_turned(frame: &Matrix34) -> Matrix34 {
 fn opposite_edge(
     parts: [Part<'_>; 2], shots: &[EyeShot; 2], markers: Option<&[[f32; 3]; 4]>, belief: (Matrix34, f32),
 ) -> Option<(Matrix34, [EyeShot; 2])> {
-    if shots.iter().any(|s| s.marks[ODD_MARK].is_some()) { return None; }
+    if shots.iter().any(|s| s.marks[ODD_MARK].is_some()) || !shots.iter().any(|s| s.marks[..4].iter().flatten().count() >= 2) {
+        return None;
+    }
     let flipped = half_turned(&belief.0);
     for (s, part) in shots.iter().zip(parts) {
-        if s.marks[..4].iter().flatten().count() < 2 { continue; }
         let eye = markers.and_then(|m| corrected_eye(s, m).ok()).map_or(s.eye, |c| c.0);
         let Some((q, radius, search)) = marks_predicted(&eye, &s.mirror, s.size, &flipped, belief.1) else { continue };
         if find_marker_of(Kind::N4n0, part.rgba, part.width, part.height, part.from, q[ODD_MARK], search, radius).is_some() {

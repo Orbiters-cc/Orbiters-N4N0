@@ -882,6 +882,9 @@ mod tests {
         l.tuning = Tuning::default();
         let mut out = String::new();
         let mut last = (0u64, 0u64);
+        // Every turn between these moments (seconds), the position's state too (batch 1206: the replay's 4.85 m jump).
+        let window = |k: &str| std::env::var(k).ok().and_then(|s| s.parse::<f64>().ok());
+        let (from, to) = (window("ORBITERS_ANCHOR_DUMP_FROM").unwrap_or(f64::MAX), window("ORBITERS_ANCHOR_DUMP_TO").unwrap_or(f64::MIN));
         for r in &records {
             match r {
                 Record::Start { player_height, .. } => l.read_player_height(*player_height),
@@ -889,7 +892,8 @@ mod tests {
                 Record::Turn { t, head, walk, turn, menu, grip } => {
                     l.step(&Input { now: *t, head: *head, walk: *walk, turn: *turn, turn_in_steps: false, menu_up: *menu, grip: *grip });
                     let f = &l.fused;
-                    if (f.updates, f.references) != last || *turn != 0.0 {
+                    let inside = *t >= from && *t <= to;
+                    if (f.updates, f.references) != last || *turn != 0.0 || inside {
                         last = (f.updates, f.references);
                         let y = &f.yaw;
                         out.push_str(&serde_json::to_string(&serde_json::json!({
@@ -898,6 +902,8 @@ mod tests {
                             "est_yaw": crate::fuse::heading_of(&f.est), "shown_yaw": crate::fuse::heading_of(&l.to_tracking),
                             "pivot": l.pivot.offset, "turn_gain": l.turn_gain, "last_at": f.last_at,
                             "line": f.line.len(), "line_from": f.line.front().map(|e| e.0), "line_q": f.line.iter().map(|e| e.2[1]).sum::<f32>(),
+                            "pos": if inside { serde_json::json!(f.pos.iter().map(|d| [d.xx, d.bb, d.xb, d.b, d.strikes as f64]).collect::<Vec<_>>()) } else { serde_json::Value::Null },
+                            "pivot_room": f.pivot_room(), "est_axes": [norm(axis(&f.est, 0)), norm(axis(&f.est, 1)), norm(axis(&f.est, 2))], "head_o": origin(head), "est_o": origin(&f.est), "shown_o": origin(&l.to_tracking), "movers": f.movers, "used": l.anchor.used,
                         })).unwrap());
                         out.push('\n');
                     }

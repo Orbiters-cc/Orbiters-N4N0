@@ -451,11 +451,13 @@ pub struct Real {
     /// How far behind the eyes VRChat turns the world with the stick (world metres; the sandbox measured 0.13 for "M8c a"; 0:
     /// about the eyes, as every run before batch 1206 had it).
     pub pivot: f32,
+    /// The fused estimate's rest noise (position, yaw variances a second), else [`crate::fuse::Q_REST_M`]'s (batch 1206 sweep).
+    pub rest: Option<[f32; 2]>,
 }
 
 impl Real {
     pub fn his() -> Self {
-        Self { vrchat_hz: 72.0, reading_hz: 48.0, overlay_hz: 110.0, lead: 0.035, transport: 0.008, neck: [0.0, 0.10, -0.08], player_height: None, size: 1.0, swap: None, params_after: 0.0, old_service: false, anchor: true, fused: true, scale_said: true, scale_said_off: 1.0, pivot: 0.0, receivers_ahead: crate::motion::RECEIVERS_AHEAD_M }
+        Self { vrchat_hz: 72.0, reading_hz: 48.0, overlay_hz: 110.0, lead: 0.035, transport: 0.008, neck: [0.0, 0.10, -0.08], player_height: None, size: 1.0, swap: None, params_after: 0.0, old_service: false, anchor: true, fused: true, scale_said: true, scale_said_off: 1.0, pivot: 0.0, receivers_ahead: crate::motion::RECEIVERS_AHEAD_M, rest: None }
     }
 
     /// His session as batch 1205's overlay read it: no scale said, the anchor's own estimate.
@@ -537,6 +539,9 @@ pub fn run_real(r: &Real, seconds: f64) -> RealErrors {
     let mut l = Locomotion::default();
     l.tuning = Tuning { anchor: r.anchor, fused: r.fused, ..Tuning::default() };
     l.read_player_height(r.player_height);
+    if let Some(rest) = r.rest {
+        l.fused.rest = rest;
+    }
     let size = r.size;
     let (mut w, mut t_world) = (0.0f32, [0.0f32; 3]);
     let world_of = |w: f32, t: V3, p: V3| add(scale(rotate(&yaw(w), p), size), t);
@@ -936,6 +941,24 @@ mod tests {
             }
         }
         assert!(failed.is_empty(), "{failed:?}");
+    }
+
+    /// Batch 1206, once the rest noise really applied (`Fused::grow_to`): the still world and the p95 at 2 m for each rest
+    /// noise (mm and mrad a root second), across the leads and sizes above.
+    #[test]
+    #[ignore = "a sweep, printed"]
+    fn fused_rest_noise_sweep() {
+        for sd in [1.0f32, 0.5, 0.3, 0.2, 0.1, 0.05, 0.0] {
+            let q = (sd * 0.001).powi(2);
+            let mut line = format!("rest {sd:.2}:");
+            for (lead, size) in [(0.035, 1.0), (0.0, 1.0), (0.06, 1.0), (0.035, 1.3), (0.035, 0.8)] {
+                let e = run_real(&Real { lead, size, rest: Some([q, q]), ..Real::his() }, 25.0);
+                let idle = crate::replay::idle_drift(&e.records, &crate::replay::mapped_track(&e.records));
+                let [all, ..] = real_stats(&e);
+                line.push_str(&format!("  [{lead} {size}] {:.1} mm/s p95 {:.0}", idle.per_second(), all.1));
+            }
+            println!("{line}");
+        }
     }
 
     /// Batch 1206: a right tracking scale in VRChat's log is never doubted by the anchor's distances (the check of a wrong

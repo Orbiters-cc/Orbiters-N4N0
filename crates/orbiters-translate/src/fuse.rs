@@ -32,12 +32,17 @@ use std::collections::VecDeque;
 
 /// One of the four numbers (yaw, x, y, z): the estimate's error `x` (its mean is 0: it is removed at each correction) and the
 /// drop's reference's error `b` (its mean kept), their variances and covariance. A reading says `y = -x - b + noise`.
+///
+/// In f64 (batch 1206, the replay's 4.85 m jump once the process noise applied): `x` and `b` are nearly opposite (`xb` near
+/// `-xx`), and a reading's variance `xx + bb + 2 xb + r` is what is left of large numbers cancelling. In f32 a walk's few
+/// metres of uncertainty already left nothing of `r`: the gains came out of rounding, readings looked 25 sigmas off, each was
+/// taken as a mover and grew `xx` further, up to 1.5e5 m², and single readings threw the world 30 m.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Dof {
-    pub xx: f32,
-    pub bb: f32,
-    pub xb: f32,
-    pub b: f32,
+    pub xx: f64,
+    pub bb: f64,
+    pub xb: f64,
+    pub b: f64,
     /// Readings in a row this far off ([`NIS_MOVED`]).
     pub strikes: u8,
 }
@@ -49,10 +54,14 @@ const NIS_MOVED: f32 = 25.0;
 /// let one noisy reading through whole.)
 pub const MOVER_STRIKES: u8 = 3;
 
+/// The most a move taken ([`MOVER_STRIKES`]) may raise the estimate's variance to (square metres or radians): a move of
+/// metres is a new drop's matter (the service drops anew on a respawn), not a correction's.
+const VARIANCE_MAX: f64 = 4.0;
+
 impl Dof {
     /// A new drop: its reference is read with the estimate's error and the reading's own noise `r`.
     pub fn new_drop(&mut self, r: f32) {
-        self.bb = self.xx + r;
+        self.bb = self.xx + r as f64;
         self.xb = -self.xx;
         self.b = 0.0;
         // (Batch 1206 review: a count left from the last drop let one bad reading of the new one through whole.)
@@ -60,23 +69,29 @@ impl Dof {
     }
 
     pub fn grow(&mut self, q: f32) {
-        self.xx += q.max(0.0);
+        self.xx += q.max(0.0) as f64;
     }
 
     /// A reading said `y` with noise of variance `r`: the estimate's error to remove now, and the reading's normalised square.
     pub fn update(&mut self, y: f32, r: f32) -> (f32, f32) {
+        let (y, r) = (y as f64, r as f64);
+        // A move taken at the last reading ([`MOVER_STRIKES`] in a row): the next ones are counted afresh. (Batch 1206: the
+        // count stayed past it, and every far reading after a move was taken as another, each growing `xx` by its square.)
+        if self.strikes >= MOVER_STRIKES {
+            self.strikes = 0;
+        }
         let res = y + self.b;
         let s = self.xx + self.bb + 2.0 * self.xb + r;
         if !(s > 0.0) || !res.is_finite() {
             return (0.0, 0.0);
         }
         let nis = res * res / s;
-        if nis > NIS_MOVED {
-            self.strikes = self.strikes.saturating_add(1);
+        if nis > NIS_MOVED as f64 {
+            self.strikes += 1;
             if self.strikes < MOVER_STRIKES {
-                return (0.0, nis);
+                return (0.0, nis as f32);
             }
-            self.xx += res * res;
+            self.xx = (self.xx + res * res).min(self.xx.max(VARIANCE_MAX));
         } else {
             self.strikes = 0;
         }
@@ -92,7 +107,7 @@ impl Dof {
         self.bb = (kb * xb + (1.0 + kb) * bb).max(1e-12);
         let most = (self.xx * self.bb).sqrt();
         self.xb = self.xb.clamp(-most, most);
-        (x, nis)
+        (x as f32, nis as f32)
     }
 }
 
@@ -410,7 +425,10 @@ pub struct Fused {
     pub pos: [Dof; 3],
     /// The drop's reference points in anchor space, the drop, the scale it was read with, and A's place in the room then.
     pub reference: Option<([V3; 2], u32, f32)>,
-    pivot_room: Option<V3>,
+    /// The last drop's A in anchor space: the yaw's pivot, in the room where the estimate puts it ([`Fused::pivot_room`]).
+    /// (Batch 1206: kept in the room and moved by each correction, it drifted from the head by 2 % a second at rest, 292 km
+    /// after twelve minutes of the sandbox's recording, and the next drop's lever made the position's variance 2.5e4 m².)
+    pub pivot_anchor: Option<V3>,
     /// The moment of the last reading taken (its process noise counted to it).
     pub last_at: Option<f64>,
     pub range: RangeScale,
@@ -421,19 +439,24 @@ pub struct Fused {
     pub movers: u64,
     pub last_fix: (f32, f32),
     pub most_fix: (f32, f32),
+    /// The estimate's uncertainty growth with nothing moving it (position, yaw variances a second): [`Q_REST_M`],
+    /// [`Q_REST_RAD`] (a field for the simulation's sweep).
+    pub rest: [f32; 2],
 }
 
 impl Default for Fused {
     fn default() -> Self {
-        Self { est: IDENTITY, shown: IDENTITY, eased: IDENTITY, line: VecDeque::new(), yaw: Dof::default(), pos: [Dof::default(); 3], reference: None, pivot_room: None, last_at: None, range: RangeScale::default(), updates: 0, references: 0, movers: 0, last_fix: (0.0, 0.0), most_fix: (0.0, 0.0) }
+        Self { est: IDENTITY, shown: IDENTITY, eased: IDENTITY, line: VecDeque::new(), yaw: Dof::default(), pos: [Dof::default(); 3], reference: None, pivot_anchor: None, last_at: None, range: RangeScale::default(), updates: 0, references: 0, movers: 0, last_fix: (0.0, 0.0), most_fix: (0.0, 0.0), rest: [Q_REST_M, Q_REST_RAD] }
     }
 }
 
 /// Base growth of the estimate's uncertainty with nothing moving it (variance a second): what drifts slowly is still corrected
-/// (and a world that moves by itself is caught by its readings' disagreement, `NIS_MOVED`). 1 mm and 1 mrad a root second:
-/// at 2 mm his simulated looks about passed each reading's noise on at 32 mm a second.
-const Q_REST_M: f32 = 0.001 * 0.001;
-const Q_REST_RAD: f32 = 0.001 * 0.001;
+/// (and a world that moves by itself is caught by its readings' disagreement, `NIS_MOVED`). 0.1 mm and 0.1 mrad a root
+/// second. (Batch 1206: once it really applied, 1 mm let his simulated looks about move the still world 34 to 41 mm a second,
+/// past the limits; 0.05 to 0.2 kept all five leads and sizes at 21 to 28 mm a second. A stick turn's heading error is taken
+/// out by the turn's own noise, [`motion_noise`], whatever this is: `stick_turn_heading_by_rest_noise`.)
+pub const Q_REST_M: f32 = 0.0001 * 0.0001;
+pub const Q_REST_RAD: f32 = 0.0001 * 0.0001;
 /// What the sticks' estimate may be off by (a part of what it moved): VRChat's speeds against the stick model, a turn's speed.
 const Q_STICKS: f32 = 0.15 * 0.15;
 
@@ -453,6 +476,11 @@ pub fn motion_noise(m: &M34, head: V3, pivot: Option<V3>) -> [f32; 2] {
 }
 
 impl Fused {
+    /// The yaw's pivot (the last drop's A) where the estimate puts it in the room.
+    pub fn pivot_room(&self) -> Option<V3> {
+        self.pivot_anchor.map(|p| apply(&self.est, p))
+    }
+
     /// The estimate at `t`: between the turns around it.
     pub fn at(&self, t: f64) -> Option<M34> {
         pose_between(&self.line, t)
@@ -460,10 +488,10 @@ impl Fused {
 
     /// One turn: the estimate moved by `motion` (room space) now, with its process noise.
     pub fn turn(&mut self, now: f64, motion: &M34, head: V3, keep_s: f64) {
-        self.est = compose(motion, &self.est);
-        let pivot = self.pivot_room.map(|p| apply(motion, p));
-        self.pivot_room = pivot;
-        let q = motion_noise(motion, head, pivot);
+        // (Made rigid again each time: batch 1206's recording had the estimate's level axes 1.00014 long after fifteen minutes
+        // of f32 compositions, and `inverse` takes it as rigid.)
+        self.est = between(&compose(motion, &self.est), &IDENTITY, 0.0);
+        let q = motion_noise(motion, head, self.pivot_room());
         self.line.push_back((now, self.est, q));
         while self.line.front().is_some_and(|(t, _, _)| now - t > keep_s) {
             self.line.pop_front();
@@ -491,8 +519,8 @@ impl Fused {
             }
         }
         let dt = (t - from) as f32;
-        q[0] += Q_REST_M * dt;
-        q[1] += Q_REST_RAD * dt;
+        q[0] += self.rest[0] * dt;
+        q[1] += self.rest[1] * dt;
         self.yaw.grow(q[1]);
         for d in self.pos.iter_mut() {
             d.grow(q[0]);
@@ -522,14 +550,14 @@ impl Fused {
         if fresh {
             let back = inverse(&est_t);
             // The pivot moved from the last drop's A to this one's: the estimate's yaw error is a move there.
-            if let Some(old) = self.pivot_room {
+            if let Some(old) = self.pivot_anchor.map(|p| apply(&est_t, p)) {
                 let d = sub(pa, old);
                 let lever2 = d[0] * d[0] + d[2] * d[2];
-                self.pos[0].xx += lever2 * self.yaw.xx;
-                self.pos[2].xx += lever2 * self.yaw.xx;
+                self.pos[0].xx += lever2 as f64 * self.yaw.xx;
+                self.pos[2].xx += lever2 as f64 * self.yaw.xx;
             }
             self.reference = Some(([apply(&back, pa), apply(&back, pb)], drop, k));
-            self.pivot_room = Some(pa);
+            self.pivot_anchor = Some(apply(&back, pa));
             self.yaw.new_drop(r_yaw);
             for d in self.pos.iter_mut() {
                 d.new_drop(r_pos);
@@ -563,10 +591,9 @@ impl Fused {
                 *e = compose(e, &a_c);
             }
         }
-        self.est = compose(&self.est, &a_c);
+        self.est = between(&compose(&self.est, &a_c), &IDENTITY, 0.0);
         // Shown as it was this turn; eased in from here.
         self.eased = compose(&self.eased, &compose(&before, &inverse(&self.est)));
-        self.pivot_room = self.pivot_room.map(|p| apply(&compose(&self.est, &inverse(&before)), p));
         let size = (x_yaw.abs(), norm(x_pos));
         self.last_fix = size;
         self.most_fix = (self.most_fix.0.max(size.0), self.most_fix.1.max(size.1));
@@ -786,10 +813,29 @@ mod tests {
     /// readings left out while it turns, then a second at rest: the heading is pulled back, and nothing moves at rest before it.
     #[test]
     fn a_stick_turn_s_heading_error_is_taken_out_at_rest_within_a_second() {
+        let (right_after, settled) = stick_turn_heading(Fused::default().rest, &[90]);
+        assert!((right_after + 0.5).abs() < 0.05, "the sticks left it 0.5 short: {right_after}");
+        assert!(settled[0].abs() < 0.05, "a second at rest later the heading is still {} degree off", settled[0]);
+    }
+
+    /// Batch 1206's sweep of the rest noise: the heading left after the turn, then after 0.1 to 2 seconds at rest.
+    #[test]
+    #[ignore = "a sweep, printed"]
+    fn stick_turn_heading_by_rest_noise() {
+        for sd in [1.0f32, 0.5, 0.3, 0.2, 0.1, 0.05, 0.0] {
+            let q = (sd * 0.001).powi(2);
+            let (after, settled) = stick_turn_heading([q, q], &[9, 23, 45, 90, 180]);
+            println!("rest {sd:.2}: after the turn {after:+.3} deg; at rest 0.1 s {:+.3}, 0.25 s {:+.3}, 0.5 s {:+.3}, 1 s {:+.3}, 2 s {:+.3}", settled[0], settled[1], settled[2], settled[3], settled[4]);
+        }
+    }
+
+    /// A 30 degree stick turn the sticks make 29.5 after a second at rest, then readings at rest: the heading's error (degrees)
+    /// right after the turn and after each count of readings in `at` (90 a second).
+    fn stick_turn_heading(rest: [f32; 2], at: &[usize]) -> (f32, Vec<f32>) {
         let head = [0.0, 1.6, 0.0];
         let (a0, b0) = ([0.05, 1.6, -0.35], [0.59, 1.6, -0.35]);
         let centre = [0.0, 1.6, 0.13];
-        let mut f = Fused::default();
+        let mut f = Fused { rest, ..Fused::default() };
         let dt = 1.0 / 90.0;
         let mut t = 0.0f64;
         let mut world = IDENTITY; // the true world: anchor space to the room
@@ -811,17 +857,81 @@ mod tests {
             f.turn(t, &turn_about_y(centre, model_step), head, 0.5);
         }
         let off = |f: &Fused, world: &M34| wrap(heading_of(&f.est) - heading_of(world)).to_degrees();
-        assert!((off(&f, &world) + 0.5).abs() < 0.05, "the sticks left it 0.5 short: {}", off(&f, &world));
-        for _ in 0..90 {
+        let right_after = off(&f, &world);
+        let mut settled = Vec::new();
+        for i in 1..=at.iter().copied().max().unwrap_or(0) {
             t += dt;
             f.turn(t, &IDENTITY, head, 0.5);
             read(&mut f, t, &world);
+            if at.contains(&i) {
+                settled.push(off(&f, &world));
+            }
         }
-        assert!(off(&f, &world).abs() < 0.05, "a second at rest later the heading is still {} degree off", off(&f, &world));
+        (right_after, settled)
+    }
+
+    /// Batch 1206: the yaw's pivot stays on the drop's A through thousands of corrections and stick moves (it drifted to
+    /// 292 km in the sandbox's recording when it was kept in the room and moved by each correction).
+    #[test]
+    fn the_pivot_stays_on_the_drop_s_point() {
+        let head = [0.0, 1.6, 0.0];
+        let (a0, b0) = ([0.05, 1.6, -0.35], [0.59, 1.6, -0.35]);
+        let mut f = Fused::default();
+        let dt = 1.0 / 90.0;
+        let mut world = IDENTITY;
+        // (Ending with half a second at rest: the readings have taken out the sticks' error of the last turn.)
+        for i in 0..9450 {
+            let t = i as f64 * dt;
+            // A stick walk and turn now and then, the sticks 2 % off; readings with a few millimetres of noise otherwise.
+            let phase = (i / 450) % 4;
+            let (truth, model) = match phase {
+                1 => (turn_and_move(head, 0.0, [0.0, 0.0, 0.01]), turn_and_move(head, 0.0, [0.0, 0.0, 0.0098])),
+                3 => (turn_about_y([0.0, 1.6, 0.13], 0.006), turn_about_y([0.0, 1.6, 0.13], 0.00588)),
+                _ => (IDENTITY, IDENTITY),
+            };
+            world = compose(&truth, &world);
+            f.turn(t, &model, head, 0.5);
+            if model == IDENTITY {
+                let n = 0.003 * (i as f32 * 0.7).sin();
+                f.reading(t, 1, 1.0, add(apply(&world, a0), [n, 0.0, -n]), add(apply(&world, b0), [-n, 0.0, n]), 0.003 * 0.003, 0.002 * 0.002);
+            }
+        }
+        let pivot = f.pivot_room().expect("a drop");
+        let off = norm(sub(pivot, apply(&world, a0)));
+        assert!(off < 0.05, "the pivot is {off} m from the drop's A");
+        assert!(f.pos.iter().all(|d| d.xx < 1.0), "{:?}", f.pos);
+        assert!((0..3).all(|c| (norm(axis(&f.est, c)) - 1.0).abs() < 1e-5), "the estimate is no longer rigid: {:?}", f.est);
     }
 
     fn turn_about_y(at: V3, radians: f32) -> M34 {
         crate::motion::turn_about(at, radians)
+    }
+
+    /// Batch 1206, the replay's 4.85 m jump: a walk's metres of uncertainty leave a reading weighed by its own noise (no
+    /// rounding of large numbers cancelling), and after a move is taken the next far reading is a first strike again.
+    #[test]
+    fn a_walk_s_large_uncertainty_and_a_move_taken_do_not_run_away() {
+        let mut d = Dof::default();
+        d.grow(9.0);
+        d.new_drop(4e-6);
+        d.grow(1e-6);
+        // 1 cm off against a reading of 2 mm and 1 mm of growth: about 11 of its squared sigmas, not a mover.
+        let (_, nis) = d.update(0.01, 4e-6);
+        assert!((nis - 100.0 / 9.0).abs() < 0.5, "{nis}");
+        assert_eq!(d.strikes, 0);
+        let mut d = Dof { xx: 1e-6, ..Dof::default() };
+        d.new_drop(4e-6);
+        for _ in 0..10 {
+            d.update(0.0, 4e-6);
+        }
+        for _ in 0..MOVER_STRIKES {
+            d.update(0.5, 4e-6);
+        }
+        assert_eq!(d.strikes, MOVER_STRIKES, "the third took the move");
+        let xx = d.xx;
+        let (x, _) = d.update(1.5, 4e-6);
+        assert_eq!((x, d.strikes), (0.0, 1), "one far reading after a move is left out");
+        assert_eq!(d.xx, xx);
     }
 
     /// One reading far off between good ones (a head of the wrong moment, a contact's glitch) moves nothing and is not a mover.

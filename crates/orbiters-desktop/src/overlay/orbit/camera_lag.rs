@@ -822,14 +822,20 @@ impl Lag {
     /// now (`now`, shown at `at`), eased lightly; none while no lag is known or its poses do not reach back.
     pub fn back(&mut self, hand: usize, at: Instant, now: &Matrix34) -> Matrix34 {
         let ms = self.lag_ms();
-        let target = (ms >= 0.5).then(|| shifted(at, ms).and_then(|t| self.poses.at(hand, t))).flatten().map(|was| then(&undone(now), &was));
+        if ms < 0.5 {
+            // An unsupported delay must leave exactly the stored device grip,
+            // even if an earlier supported delay had populated the filter.
+            self.back_was = None;
+            return identity();
+        }
+        let target = shifted(at, ms).and_then(|t| self.poses.at(hand, t)).map(|was| then(&undone(now), &was));
         let prev = self.back_was.filter(|(h, ..)| *h == hand).map(|(_, m, t)| (m, t));
-        // Eased in from none at a take (or a lag just learnt), kept over a short gap of poses, eased out when the lag is no longer known or
-        // the poses stay missing: never a whole step in one turn (Astra, round 4).
+        // Eased in from none at a take (or a lag just learnt), kept over a short gap of poses, eased out when
+        // the poses stay missing. A withdrawn delay has no supported correction.
         let (eased, had) = match (target, prev) {
             (Some(back), Some((prev, _))) => (blend(&prev, &back, BACK_EASE), at),
             (Some(back), None) => (blend(&identity(), &back, BACK_EASE), at),
-            (None, Some((prev, had))) if ms >= 0.5 && at.saturating_duration_since(had) <= BACK_HOLD => (prev, had),
+            (None, Some((prev, had))) if at.saturating_duration_since(had) <= BACK_HOLD => (prev, had),
             (None, Some((prev, had))) => (blend(&prev, &identity(), BACK_EASE), had),
             (None, None) => {
                 self.back_was = None;
@@ -1419,6 +1425,27 @@ mod tests {
             largest = largest.max(error);
         }
         assert!(largest > 0.05, "a supported carry still gets a real correction");
+    }
+
+    #[test]
+    fn camera_follow_losing_the_lag_restores_the_rigid_mount_on_the_same_poll() {
+        let start = Instant::now();
+        let mut lag = Lag::with_marks_ms(45.);
+        for ms in (0..=280).step_by(14) {
+            let at = start + Duration::from_millis(ms);
+            let hand = turned([0.; 3], [0.0007 * ms as f32, 1.2, 0.]);
+            lag.pose(at, [Some(hand), None]);
+            let raw = then(&hand, &grip());
+            if ms == 210 { lag.turn(at); } // No compatible marks or rotation remain.
+            let back = lag.panel_back(0, at, hand, raw, 0.28);
+            if ms == 196 {
+                assert!(apart_m(&identity(), &back) > 0.02);
+            }
+            if ms >= 210 {
+                assert!(lag.current().is_none());
+                assert_eq!(back.m, identity().m);
+            }
+        }
     }
 
 }

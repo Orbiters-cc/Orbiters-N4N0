@@ -73,7 +73,7 @@ impl Dof {
     }
 
     /// A reading said `y` with noise of variance `r`: the estimate's error to remove now, and the reading's normalised square.
-    pub fn update(&mut self, y: f32, r: f32) -> (f32, f32) {
+    pub fn update(&mut self, y: f32, r: f32, max_gain: f32) -> (f32, f32) {
         let (y, r) = (y as f64, r as f64);
         // A move taken at the last reading ([`MOVER_STRIKES`] in a row): the next ones are counted afresh. (Batch 1206: the
         // count stayed past it, and every far reading after a move was taken as another, each growing `xx` by its square.)
@@ -96,6 +96,9 @@ impl Dof {
             self.strikes = 0;
         }
         let s = self.xx + self.bb + 2.0 * self.xb + r;
+        // Increasing measurement noise caps the state gain even just after a mover or long gap.
+        // Use the same innovation variance for the reference and the covariance update.
+        let s = s.max((self.xx + self.xb).abs() / f64::from(max_gain));
         let kx = -(self.xx + self.xb) / s;
         let kb = -(self.xb + self.bb) / s;
         let x = kx * res;
@@ -557,7 +560,8 @@ impl Fused {
     /// review proposed, let the sticks' error of the whole walk into the reference, which no later reading can take out: the
     /// simulation's median at 2 m went from 6 to 165 mm). The walk's speed times the timing error (about 4 cm in the sandbox)
     /// stays in it instead.
-    pub fn reading(&mut self, t: f64, drop: u32, k: f32, pa: V3, pb: V3, r_yaw: f32, r_pos: f32) -> Option<(f32, f32)> {
+    pub fn reading(&mut self, t: f64, drop: u32, k: f32, pa: V3, pb: V3, variances: [f32; 2], max_gain: f32) -> Option<(f32, f32)> {
+        let [r_yaw, r_pos] = variances;
         let est_t = self.at(t)?;
         let fresh = self.needs_reference(drop, k);
         self.grow_to(t);
@@ -587,10 +591,10 @@ impl Fused {
         }
         let y_yaw = wrap(seen[0].atan2(seen[2]) - shown[0].atan2(shown[2]));
         let y_pos = sub(pa, ea);
-        let (x_yaw, _) = self.yaw.update(y_yaw, r_yaw);
+        let (x_yaw, _) = self.yaw.update(y_yaw, r_yaw, max_gain);
         let mut x_pos = [0.0f32; 3];
         for i in 0..3 {
-            x_pos[i] = self.pos[i].update(y_pos[i], r_pos).0;
+            x_pos[i] = self.pos[i].update(y_pos[i], r_pos, max_gain).0;
         }
         let moved = self.yaw.strikes == MOVER_STRIKES || self.pos.iter().any(|d| d.strikes == MOVER_STRIKES);
         self.movers += moved as u64;
@@ -800,7 +804,7 @@ mod tests {
         // The first reading was 2 cm off (its noise): every later one says the reference is 2 cm off.
         let mut moved = 0.0;
         for _ in 0..50 {
-            let (x, _) = d.update(-0.02, 1e-4);
+            let (x, _) = d.update(-0.02, 1e-4, 1.0);
             moved += x;
         }
         assert!(moved.abs() < 1e-4, "{moved}");
@@ -817,7 +821,7 @@ mod tests {
             // The sticks walk the estimate off by 3 mm a turn; their variance grows to match.
             err += 0.003;
             d.grow(0.003 * 0.003 * 4.0);
-            let (x, _) = d.update(-err, 1e-6);
+            let (x, _) = d.update(-err, 1e-6, 1.0);
             err -= x;
         }
         assert!(err.abs() < 0.003, "left {err}");
@@ -830,7 +834,7 @@ mod tests {
         d.new_drop(1e-6);
         let mut err = 0.5f32;
         for _ in 0..20 {
-            let (x, _) = d.update(-err, 1e-6);
+            let (x, _) = d.update(-err, 1e-6, 1.0);
             err -= x;
         }
         assert!(err.abs() < 0.05, "left {err}");
@@ -867,7 +871,7 @@ mod tests {
         let dt = 1.0 / 90.0;
         let mut t = 0.0f64;
         let mut world = IDENTITY; // the true world: anchor space to the room
-        let read = |f: &mut Fused, t: f64, world: &M34| f.reading(t, 1, 1.0, apply(world, a0), apply(world, b0), 0.003 * 0.003, 0.002 * 0.002);
+        let read = |f: &mut Fused, t: f64, world: &M34| f.reading(t, 1, 1.0, apply(world, a0), apply(world, b0), [0.003 * 0.003, 0.002 * 0.002], 1.0);
         // At rest: the drop's reference, then its readings (with a little noise of its own).
         for i in 0..90 {
             t += dt;
@@ -921,7 +925,7 @@ mod tests {
             f.turn(t, &model, head, 0.5);
             if model == IDENTITY {
                 let n = 0.003 * (i as f32 * 0.7).sin();
-                f.reading(t, 1, 1.0, add(apply(&world, a0), [n, 0.0, -n]), add(apply(&world, b0), [-n, 0.0, n]), 0.003 * 0.003, 0.002 * 0.002);
+                f.reading(t, 1, 1.0, add(apply(&world, a0), [n, 0.0, -n]), add(apply(&world, b0), [-n, 0.0, n]), [0.003 * 0.003, 0.002 * 0.002], 1.0);
             }
         }
         let pivot = f.pivot_room().expect("a drop");
@@ -944,20 +948,20 @@ mod tests {
         d.new_drop(4e-6);
         d.grow(1e-6);
         // 1 cm off against a reading of 2 mm and 1 mm of growth: about 11 of its squared sigmas, not a mover.
-        let (_, nis) = d.update(0.01, 4e-6);
+        let (_, nis) = d.update(0.01, 4e-6, 1.0);
         assert!((nis - 100.0 / 9.0).abs() < 0.5, "{nis}");
         assert_eq!(d.strikes, 0);
         let mut d = Dof { xx: 1e-6, ..Dof::default() };
         d.new_drop(4e-6);
         for _ in 0..10 {
-            d.update(0.0, 4e-6);
+            d.update(0.0, 4e-6, 1.0);
         }
         for _ in 0..MOVER_STRIKES {
-            d.update(0.5, 4e-6);
+            d.update(0.5, 4e-6, 1.0);
         }
         assert_eq!(d.strikes, MOVER_STRIKES, "the third took the move");
         let xx = d.xx;
-        let (x, _) = d.update(1.5, 4e-6);
+        let (x, _) = d.update(1.5, 4e-6, 1.0);
         assert_eq!((x, d.strikes), (0.0, 1), "one far reading after a move is left out");
         assert_eq!(d.xx, xx);
     }
@@ -968,13 +972,13 @@ mod tests {
         let mut d = Dof { xx: 1e-6, ..Dof::default() };
         d.new_drop(4e-6);
         for _ in 0..10 {
-            d.update(0.0, 4e-6);
+            d.update(0.0, 4e-6, 1.0);
         }
-        let (x, nis) = d.update(0.3, 4e-6);
+        let (x, nis) = d.update(0.3, 4e-6, 1.0);
         assert!(nis > NIS_MOVED);
         assert_eq!(x, 0.0);
         assert_eq!(d.strikes, 1);
-        d.update(0.0, 4e-6);
+        d.update(0.0, 4e-6, 1.0);
         assert_eq!(d.strikes, 0);
     }
 

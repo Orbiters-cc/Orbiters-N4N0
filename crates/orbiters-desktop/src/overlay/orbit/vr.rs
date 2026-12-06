@@ -1375,6 +1375,7 @@ impl OrbitVr {
         let (frame, happened) = self.camera_reckon.step(hands, grips, triggers);
         let stepped = frame;
         let frame = if self.camera_lining { frame } else { self.camera_resync_turn(frame, hands, grips, &happened) };
+        let frame = if self.camera_lining { frame } else { self.camera_holder_turn(frame, hands, &happened) };
         let frame = self.camera_reposition_turn(steamvr, head, hands, frame, sandbox);
         // Held: the tools ride the holding controller, placed in its frame by the pose this turn placed them by (so nothing of the prediction
         // stays in where they are on it). Not while a Reposition press freezes them where they were in the room.
@@ -1462,6 +1463,63 @@ impl OrbitVr {
         // default reckoning, Enzo's, no translation ever showed on the camera: "camera labels: hidden: no fresh camera panel pose").
         publish_camera_panel(&frame, unit);
         Some(Plane { frame, unit })
+    }
+
+    /// Which hand really holds VRChat's panel (`camera_holder`): a pass, let-go or take decided otherwise than VRChat's frame decided it is
+    /// corrected by the agreement of VRChat's turns with the hands' (no world needed); and on every take, pass and correction, or when VRChat's
+    /// tilt says the grip is wrong, the avatar's marks are asked for a short burst so the keeper measures the grip. Returns where the copy is.
+    fn camera_holder_turn(&mut self, frame: Option<Matrix34>, hands: [Option<Matrix34>; 2], happened: &super::camera_reckon::Happened) -> Option<Matrix34> {
+        use super::camera_holder::{fixed_room, BurstSaid, Fix};
+        let now = Instant::now();
+        let marks = self.camera_worn_marks;
+        self.camera_holder.turn(now, hands, frame, self.camera_reckon.held_hand(), happened);
+        if happened.closed {
+            self.camera_burst.cancel();
+        } else if happened.taken.is_some() {
+            if marks {
+                self.camera_burst.due(now, if happened.passed_from.is_some() { "passed" } else { "taken" }); // i18n: not shown (diagnostics)
+            }
+        } else if happened.let_go.is_some() && self.camera_reckon.held_hand().is_none() {
+            self.camera_burst.cancel();
+        }
+        let mut frame = frame;
+        if let Some(fix) = self.camera_holder.check(now, self.camera_resync.moving_now(now)) {
+            if let Some((held, room, hand)) = fixed_room(&fix, hands) {
+                let before = frame;
+                self.camera_reckon.put(held, room, hand);
+                self.camera_resync.corrected();
+                frame = Some(room);
+                if marks {
+                    self.camera_burst.due(now, "holder corrected"); // i18n: not shown (diagnostics)
+                }
+                let why = match fix { Fix::Held { why, .. } | Fix::Lying { why, .. } => why };
+                let by = before.map(|b| (0..3).map(|i| (b.m[i][3] - room.m[i][3]).powi(2)).sum::<f32>().sqrt());
+                super::super::vr_log::line(&format!("camera holder: VRChat's turns say {} ({why}), the copy moved {:.0} mm ({} corrections)", match held { Some(0) => "the left hand holds it", Some(_) => "the right hand holds it", None => "it lies" }, by.unwrap_or(0.0) * 1000.0, self.camera_holder.fixes)); // i18n: not shown (diagnostics)
+                crate::flight::event("holder_fix", held, by, Some(why.to_string())); // i18n: not shown (a record's field)
+            }
+        }
+        if marks && self.camera_reckon.held_hand().is_some() && self.camera_burst.why().is_none() && self.camera_tilt_burst.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(3)) {
+            if let Some(deg) = self.camera_holder.tilt_off(now) {
+                self.camera_tilt_burst = Some(now);
+                self.camera_burst.due(now, "VRChat's tilt"); // i18n: not shown (diagnostics)
+                super::super::vr_log::line(&format!("camera holder: VRChat's panel is tilted {deg:.1}° otherwise than the copy: the grip is measured again")); // i18n: not shown (diagnostics)
+                crate::flight::event("tilt_off", self.camera_reckon.held_hand(), Some(deg), None); // i18n: not shown (a record's field)
+            }
+        }
+        let rests = self.camera_reckon.held_hand().is_none_or(|h| self.camera_holder.rests(now, h));
+        let (on, said) = self.camera_burst.turn(now, self.camera_keeper.confirmed.map(|(t, _)| t), rests);
+        self.camera_burst_on = on && marks;
+        if let Some(said) = said {
+            let (name, by) = match said {
+                BurstSaid::Started(n) => ("burst_on", Some(n as f32)),
+                BurstSaid::Confirmed(took) => ("burst_confirmed", Some(took.as_secs_f32() * 1000.0)),
+                BurstSaid::TimedOut(n) => ("burst_timed_out", Some(n as f32)),
+                BurstSaid::GaveUp => ("burst_gave_up", None),
+            };
+            super::super::vr_log::line(&format!("camera burst: {said:?} ({:?}), {} bursts, {} confirmed since the camera opened", self.camera_burst.why(), self.camera_burst.bursts, self.camera_burst.confirmed)); // i18n: not shown (diagnostics)
+            crate::flight::event(name, self.camera_reckon.held_hand(), by, None); // i18n: not shown (a record's field)
+        }
+        frame
     }
 
     /// Reposition (batch 1206, `camera_reposition`): a press freezes the tools where they are, shows the markers there and reads the eyes' pictures
@@ -1604,7 +1662,7 @@ impl OrbitVr {
             return self.camera_reckon.where_now(hands).or(frame).map(|f| self.reposition_eased(now, f));
         }
         // Kept on the panel by N4N0's marks while the camera's Translate or QR code page is up.
-        let keeping = (self.camera_keep_wanted || self.camera_keep_lab) && marks && frame.is_some() && eyes_now.is_some();
+        let keeping = (self.camera_keep_wanted || self.camera_keep_lab || self.camera_burst_on) && marks && frame.is_some() && eyes_now.is_some();
         if keeping != self.camera_keeping {
             self.camera_keeping = keeping;
             self.camera_keeper.clear();
@@ -1614,7 +1672,7 @@ impl OrbitVr {
                     self.camera_looker = Some(rp::Looker::start(compositor.mirror_source(), steamvr.dxgi_adapter_index(), rp::lab_shots(sandbox)));
                 }
             }
-            super::super::vr_log::line(&format!("camera reposition: {} by N4N0's marks", if keeping { "kept on VRChat's panel" } else { "no longer kept" })); // i18n: not shown (diagnostics)
+            super::super::vr_log::line(&format!("camera reposition: {} by N4N0's marks{}", if keeping { "kept on VRChat's panel" } else { "no longer kept" }, if self.camera_burst_on { format!(" (a burst: {:?})", self.camera_burst.why()) } else { String::new() })); // i18n: not shown (diagnostics)
         }
         if let (true, Some(at), Some(eyes)) = (keeping, frame, eyes_now) {
             let unit = self.camera_reckon.unit();
@@ -1702,6 +1760,7 @@ impl OrbitVr {
             self.camera_pose_seen_ns = ns;
             let received = now.checked_sub(Duration::from_nanos(orbiters_core::clock::now_ns().saturating_sub(ns))).unwrap_or(now);
             crate::flight::event("vrchat_pose_used", None, Some(now.saturating_duration_since(received).as_secs_f32() * 1000.0), Some(format!("{pose:?} smooth {:?} level {:?}", options.smooth, options.level))); // i18n: not shown (a record's field)
+            self.camera_holder.heard(received, super::camera_reckon::unity_pose(pose), options.level != Some(false));
             done.extend(self.camera_resync.heard(received, pose, options, &mut self.camera_reckon));
         }
         done.extend(self.camera_resync.settle(now, &mut self.camera_reckon));
@@ -2593,6 +2652,14 @@ pub struct OrbitVr {
     /// How many of the resync's unlearnt worlds the log has said.
     camera_resync_unlearnt_said: u32,
     camera_pose_seen_ns: u64,
+    /// Which hand really holds VRChat's panel, by the agreement of its turns with the hands' (batch 1207, round 2: `camera_holder`).
+    camera_holder: super::camera_holder::Holder,
+    /// N4N0's marks asked for a moment on every take, pass and correction, so the keeper measures the panel on the holding hand.
+    camera_burst: super::camera_holder::Burst,
+    /// The burst asks for the marks this turn.
+    camera_burst_on: bool,
+    /// When VRChat's tilt last asked for a burst.
+    camera_tilt_burst: Option<Instant>,
     /// VRChat's world as last written to the flight recorder.
     flight_world: Option<String>,
     /// While a hand holds VRChat's camera (batch 1207): that hand, its controller's device and the pose of it the tools were placed by this
@@ -2747,6 +2814,10 @@ impl OrbitVr {
             camera_resync: Default::default(),
             camera_resync_unlearnt_said: 0,
             camera_pose_seen_ns: 0,
+            camera_holder: Default::default(),
+            camera_burst: Default::default(),
+            camera_burst_on: false,
+            camera_tilt_burst: None,
             flight_world: None,
             camera_rides: None,
             camera_blend: None,
@@ -3100,6 +3171,9 @@ impl OrbitVr {
             self.camera_reckon.clear();
             self.camera_resync = Default::default();
             self.camera_resync_unlearnt_said = 0;
+            self.camera_holder.clear();
+            self.camera_burst = Default::default();
+            self.camera_burst_on = false;
             // A sighting from before this opening says nothing of this panel (camera4/m2 compared against one 2 minutes old).
             self.camera_sighting = None;
         }

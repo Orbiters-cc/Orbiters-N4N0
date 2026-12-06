@@ -155,3 +155,5 @@ crates/orbiters-home
 crates/orbiters-desktop/src/sandbox_reach.rs
 # The flight recorder (batch 1207): JSON lines and file names for replays, never shown.
 crates/orbiters-desktop/src/flight.rs
+# Which hand holds VRChat's camera panel, and the marks' bursts (batch 1207 round 2): log lines and correction reasons, never shown.
+crates/orbiters-desktop/src/overlay/orbit/camera_holder.rs

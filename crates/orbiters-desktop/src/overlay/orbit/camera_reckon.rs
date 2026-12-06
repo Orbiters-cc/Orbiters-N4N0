@@ -1039,6 +1039,10 @@ pub struct Resync {
     /// N4N0's marks put the copy on VRChat's panel since the camera opened (Reposition, the keeper): the copy is right since, and a world
     /// that says it is off is a wrong one.
     measured: bool,
+    /// VRChat confirmed the copy since the last take, let-go or ignored press (a pose agreed with it, or put it, or N4N0's marks measured it).
+    /// Walking with a copy lying where VRChat never said it lies re-anchors nothing: its world is dropped instead (batch 1207, round 1's
+    /// review [10]: a wrong lying copy was made self-consistent by `reanchor` and stayed wrong for minutes).
+    pub confirmed: bool,
     /// Worlds fitted and not learnt (each a fit of too few places).
     pub unlearnt: u32,
     /// The last of them: why, how far it would have moved the copy (m), and at how many places apart the copy was.
@@ -1068,6 +1072,7 @@ impl Resync {
     /// (what was learnt is what let the copy drift), and no offset of the person's is kept against a measure.
     pub fn repositioned(&mut self) {
         self.measured = true;
+        self.confirmed = true;
         self.world = None;
         self.pairs.clear();
         self.kept_offset = [0.0; 3];
@@ -1087,6 +1092,7 @@ impl Resync {
     pub fn turn(&mut self, at: std::time::Instant, panel: Option<Matrix34>, hands: [Option<Matrix34>; 2], grips: [bool; 2], happened: &Happened) {
         if happened.taken.is_some() || happened.let_go.is_some() || happened.ignored.is_some() || happened.closed {
             self.quiet_from = Some(at + RESYNC_QUIET);
+            self.confirmed = false;
         }
         // What VRChat's world is learnt from is one hold's (or one lying's) pairs: the panel's place on the hand is fixed for a hold, so one
         // offset of the copy's in its own frame explains them all, but each take or pass (decided a frame apart from VRChat's: up to 2 cm and
@@ -1108,6 +1114,21 @@ impl Resync {
         self.recent.clear();
         self.bad = 0;
         self.pairs.clear();
+    }
+
+    /// VRChat's world may be moving under the room now (its locomotion, [`Resync::world_moving`]).
+    pub fn moving_now(&self, now: std::time::Instant) -> bool {
+        self.moving_until.is_some_and(|u| now < u)
+    }
+
+    /// The copy was put where something other than VRChat's pose said (the holder check): what was learnt against it no longer holds.
+    pub fn corrected(&mut self) {
+        self.confirmed = false;
+        self.pairs.clear();
+        self.recent.clear();
+        self.bad = 0;
+        self.last_truth = None;
+        self.settled_exactly = false;
     }
 
     /// VRChat said the avatar's eye height (`/avatar/eyeheight`): a change scales its world against the room by as much (sandbox 2026-12-02:
@@ -1257,6 +1278,7 @@ impl Resync {
                     self.note(now, "settled", by);
                     let held = reckon.held_hand().filter(|&h| last.grips[h]);
                     reckon.put(held, truth, held.and_then(|h| last.hands[h]));
+                    self.confirmed = true;
                     return Some(Resynced::Settled { by_m: by });
                 }
             }
@@ -1291,6 +1313,15 @@ impl Resync {
         let quiet = self.quiet_from.is_none_or(|q| when >= q);
         if self.world.is_some() && self.moving_until.is_some_and(|u| when < u) {
             // Walking, turning, falling: VRChat's world moves under the room, the copy does not.
+            if !self.confirmed && reckon.held_hand().is_none() {
+                // A lying copy VRChat never confirmed: re-anchored to it, a wrong one would become the truth. VRChat's world is learnt anew.
+                self.note(when, "unanchored", 0.0);
+                self.world = None;
+                self.pairs.clear();
+                self.last_truth = None;
+                self.last_copy = None;
+                return Some(Resynced::WorldMoved);
+            }
             self.last_copy = Some(copy);
             let done = self.reanchor(&seen, &copy);
             self.last_truth = self.world.map(|w| self.truth_of(&w, &seen, &copy));
@@ -1353,6 +1384,7 @@ impl Resync {
             }
             self.bad = 0;
             self.recent.clear();
+            self.confirmed = true;
             if speed < 0.3 && spin < 40.0 && by > 0.0005 && quiet {
                 // Agreeing, matched in time: the copy takes it, whole when the hands are slow (VRChat's frame time then moves nothing), half
                 // otherwise (what is left is its frame time between two of ours).
@@ -1457,6 +1489,7 @@ impl Resync {
         self.bad = 0;
         self.recent.clear();
         self.puts += 1;
+        self.confirmed = true;
         if let Some(last) = self.turns.back() {
             self.quiet_from = Some(last.at + RESYNC_QUIET);
         }
@@ -2493,6 +2526,49 @@ mod tests {
         assert!(apart(&reckon.where_now([None, hand(0.0)]).unwrap(), &before) < 0.001, "the teleport moved the world, not the copy");
     }
 
+    /// Round 1's review [10]: let go where VRChat did not let go (or a take it ignored), the copy lies at a place VRChat never said; walking
+    /// then re-anchored VRChat's world to it and the wrong place became self-consistent. Now the world is dropped instead, and nothing moves.
+    #[test]
+    fn walking_never_anchors_vrchat_s_world_to_a_lying_copy_it_never_confirmed() {
+        let world = World { yaw: 0.4, scale: 0.925, at: [2.0, 0.1, -1.0] };
+        let panel = facing([0.0, 1.34, -0.35], [0.0, 1.65, 0.0]);
+        let far = |x: f32| Some(Matrix34 { m: [[1.0, 0.0, 0.0, x], [0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 0.4]] });
+        let clock = std::time::Instant::now();
+        let ms = |v: u64| clock + std::time::Duration::from_millis(v);
+        let mut reckon = Reckon::lying_at(panel);
+        let mut resync = Resync::with_world(world);
+        // A press out of reach (ignored by our rules) — VRChat may have decided otherwise.
+        let (f, h) = reckon.step_at(ms(0), [None, far(0.5)], [false, false], [false; 2]);
+        resync.turn(ms(0), f, [None, far(0.5)], [false, false], &h);
+        resync.turn(ms(11), f, [None, far(0.5)], [false, false], &Happened { ignored: Some(1), ..Default::default() });
+        assert!(!resync.confirmed);
+        // Walking: VRChat's pose of a panel 20 cm away from our copy.
+        resync.world_moving(ms(500));
+        let mut elsewhere = panel;
+        elsewhere.m[0][3] += 0.2;
+        let r = resync.heard(ms(60), osc_of(&world, &elsewhere), PLAIN, &mut reckon);
+        assert_eq!(r, Some(Resynced::WorldMoved));
+        assert!(resync.world.is_none(), "not re-anchored to an unconfirmed lying copy");
+        assert!(apart(&reckon.where_now([None, far(0.5)]).unwrap(), &panel) < 1e-6);
+        // Once VRChat agreed with a lying copy, walking re-anchors as before.
+        let mut resync = Resync::with_world(world);
+        let mut reckon = Reckon::lying_at(panel);
+        let mut t = 0;
+        for _ in 0..30 {
+            t += 11;
+            let (f, h) = reckon.step_at(ms(t), [None, far(0.5)], [false, false], [false; 2]);
+            resync.turn(ms(t), f, [None, far(0.5)], [false, false], &h);
+            if t == 33 {
+                resync.heard(ms(t), osc_of(&world, &panel), PLAIN, &mut reckon);
+            }
+        }
+        assert!(resync.confirmed);
+        resync.world_moving(ms(t + 400));
+        let moved = World { at: add(world.at, [0.3, 0.0, 0.1]), ..world };
+        assert_eq!(resync.heard(ms(t + 30), osc_of(&moved, &panel), PLAIN, &mut reckon), Some(Resynced::WorldMoved));
+        assert!(resync.world.is_some());
+    }
+
     /// Auto Level on: VRChat's pose stays level while the hand rolls (its place still on it); the copy keeps the hand's turn.
     #[test]
     fn under_auto_level_only_vrchat_s_place_is_used() {
@@ -2760,6 +2836,12 @@ mod tests {
         let mut out = String::new();
         let mut last_pose: Option<[f32; 6]> = None;
         let (mut turns, mut poses, mut learnt, mut puts) = (0u32, 0u32, 0u32, 0u32);
+        // Round 2: the holder check as the overlay runs it (`ORBITERS_FLIGHT_HOLDER=0`: without it, as round 1 ran).
+        let with_holder = std::env::var("ORBITERS_FLIGHT_HOLDER").map_or(true, |v| v != "0");
+        let mut holder = super::super::camera_holder::Holder::default();
+        let mut fixes: Vec<String> = Vec::new();
+        let mut tilts = 0u32;
+        let mut tilt_said: Option<std::time::Instant> = None;
         let mut gaps = Vec::new();
         for (t, v) in &lines {
             match v.get("k").and_then(|k| k.as_str()) {
@@ -2773,6 +2855,7 @@ mod tests {
                             let pose: [f32; 6] = std::array::from_fn(|i| values[i]);
                             last_pose = Some(pose);
                             poses += 1;
+                            holder.heard(at(*t), unity_pose(pose), options.level != Some(false));
                             if let Some(reckon) = reckon.as_mut() {
                                 match resync.heard(at(*t), pose, options, reckon) {
                                     Some(Resynced::Learnt { offset, .. }) => {
@@ -2806,6 +2889,25 @@ mod tests {
                     };
                     let (f, h) = reckon.step_at(at(*t), hands, g, [false; 2]);
                     resync.turn(at(*t), f, hands, g, &h);
+                    if with_holder {
+                        use super::super::camera_holder::{fixed_room, Fix};
+                        holder.turn(at(*t), hands, f, reckon.held_hand(), &h);
+                        if let Some(fix) = holder.check(at(*t), resync.moving_now(at(*t))) {
+                            if let Some((held, room, hand)) = fixed_room(&fix, hands) {
+                                let by = f.map_or(0.0, |f| apart(&f, &room));
+                                reckon.put(held, room, hand);
+                                resync.corrected();
+                                let why = match fix { Fix::Held { why, .. } | Fix::Lying { why, .. } => why };
+                                fixes.push(format!("{:.1} s: {held:?} ({why}), moved {:.0} mm", (t - t0) as f64 / 1e9, by * 1000.0));
+                            }
+                        }
+                        if reckon.held_hand().is_some() && tilt_said.is_none_or(|s| at(*t).saturating_duration_since(s) >= std::time::Duration::from_secs(3)) {
+                            if holder.tilt_off(at(*t)).is_some() {
+                                tilts += 1;
+                                tilt_said = Some(at(*t));
+                            }
+                        }
+                    }
                     if matches!(resync.settle(at(*t), reckon), Some(Resynced::Put { .. } | Resynced::Settled { .. } | Resynced::Silence)) {
                         puts += 1;
                     }
@@ -2826,5 +2928,9 @@ mod tests {
         gaps.sort_by(f32::total_cmp);
         let q = |f: f32| gaps.get(((gaps.len() as f32 - 1.0) * f) as usize).map_or(0.0, |g| g * 1000.0);
         println!("flight replay: {turns} camera turns, {poses} VRChat poses, world learnt {learnt}x, {puts} puts; the replayed copy from the recorded: median {:.1} mm, 95% {:.1} mm, worst {:.1} mm", q(0.5), q(0.95), q(1.0));
+        println!("holder check {}: {} corrections, {tilts} tilt bursts asked", if with_holder { "on" } else { "off" }, fixes.len());
+        for f in &fixes {
+            println!("  {f}");
+        }
     }
 }

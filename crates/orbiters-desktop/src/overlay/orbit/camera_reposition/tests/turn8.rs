@@ -1,4 +1,4 @@
-﻿//! Last saved look of each missed press. Only distinct recorded frames are replayed.
+//! Last saved look of each missed press. Only distinct recorded frames are replayed.
 //! Consensus uses midpoints of stereo rays through the four corners, averaged by rigid hold.
 //! The recording kept neither a sequence per press nor the controller at each exposure.
 use super::*;
@@ -14,6 +14,8 @@ struct Flight {
     unit: f32,
     marks: [[Option<[f32; 2]>; MARKS]; 2],
     predicted: [[[f32; 2]; MARKS]; 2],
+    stationary_hand: Option<[[f32; 4]; 3]>,
+    generation: u32,
     consensus: Option<[[f32; 4]; 3]>,
 }
 
@@ -41,34 +43,49 @@ impl Flight {
 #[test]
 fn replay_turn8_flight_records() {
     let mut width = None;
-    let mut accepted = Vec::new();
+    let mut grip = None;
+    let mut last_lying = None;
+    let mut measured = Vec::new();
+    let mut oriented = Vec::new();
     for d in flights() {
         let shots = d.shots();
-        let guess = Matrix34 { m: d.believed };
-        let views: Vec<_> = shots.iter().map(|s| (s.eye, s.mirror, s.size, s.marks)).collect();
-        let enough_stereo = (0..MARKS).filter(|&k| shots.iter().all(|s| s.marks[k].is_some())).count() >= 3;
-        let result = if enough_stereo {
-            fit::fit_marks(&views, &guess, d.unit, true).and_then(|f| f.qualified())
+        let hand = d.stationary_hand.map(|m| Matrix34 { m });
+        let carried = grip.and_then(|(generation, at)| {
+            hand.filter(|_| generation == d.generation).map(|h| then(&h, &at))
+        });
+        let guess = carried.or(last_lying.filter(|_| d.press == 5)).unwrap_or(Matrix34 { m: d.believed });
+        let measure = |way_up| measure_known(&shots[0], Some(&shots[1]), None,
+            d.eye_to_head.map(|m| Matrix34 { m }), width.unwrap_or_default(), Some((guess, d.unit)),
+            Known { width: width.is_some(), way_up });
+        let direct = measure(carried.is_some());
+        // Count only orientation actually established by the saved evidence. On 5 and
+        // 15 we can still test the numerical fit conditional on the orientation label.
+        let result = if [5, 15].contains(&d.press) {
+            assert!(direct.is_err(), "press {} has no prior holding orientation on file", d.press);
+            measure(true)
         } else {
-            // The one-eye read uses the metric width measured earlier in the actual replay.
-            measure_known(&shots[0], Some(&shots[1]), None, d.eye_to_head.map(|m| Matrix34 { m }),
-                width.unwrap_or_default(), Some((guess, d.unit)), Known { width: width.is_some(), way_up: false })
-                .map(|m| (m.frame, m.unit, m.marker_rms_px))
+            if direct.is_ok() { oriented.push(d.press); }
+            direct
         };
         if let Some(reference) = d.consensus {
-            let (frame, unit, rms) = result.unwrap_or_else(|e| panic!("press {}: {e}", d.press));
+            let m = result.unwrap_or_else(|e| panic!("press {}: {e}", d.press));
             let reference = Matrix34 { m: reference };
-            let mm = apart_m(&frame, &reference) * 1000.0;
-            let deg = turned_deg(&frame, &reference);
-            eprintln!("press {}: {mm:.3} mm, {deg:.3} deg, {rms:.3} px", d.press);
+            let mm = apart_m(&m.frame, &reference) * 1000.0;
+            let deg = turned_deg(&m.frame, &reference);
+            eprintln!("press {}: {mm:.3} mm, {deg:.3} deg, stereo {}", d.press, m.stereo);
             assert!(mm <= 2.0 && deg <= 0.5, "press {}: {mm} mm, {deg} deg", d.press);
-            if enough_stereo && width.is_none() { width = Some(width_m(unit)); }
-            accepted.push(d.press);
+            if m.stereo && width.is_none() { width = Some(width_m(m.unit)); }
+            if d.press <= 4 { last_lying = Some(m.frame); }
+            if m.odd {
+                if let Some(hand) = hand { grip = Some((d.generation, then(&undone(&hand), &m.frame))); }
+            }
+            measured.push(d.press);
         } else {
-            assert!(result.is_err(), "press {} is underconstrained or the eyes disagree", d.press);
+            assert!(result.is_err(), "press {} lacks sufficient correspondences", d.press);
         }
     }
-    assert_eq!(accepted, [1,2,3,4,5,9,15,17,18,20,21,23,24,25,26]);
+    assert_eq!(measured, [1,2,3,4,5,9,10,15,17,18,20,21,23,24,25,26]);
+    assert_eq!(oriented, [1,2,3,4,9,10,17,18,20,21,23,24,25,26]);
 }
 
 #[test]
@@ -114,4 +131,66 @@ fn turn8_a_carried_copy_out_of_view_still_gets_an_optical_press() {
     r.press(t, pos(2.0, 0.0, -0.3), U4, Some(1), false, false);
     assert!(r.is_measuring());
     assert_eq!(r.shown(t), Shown::Measuring);
+}
+
+#[derive(serde::Deserialize)]
+struct Film {
+    press: usize,
+    frame: u32,
+    clock: f64,
+    head: [[f32; 4]; 3],
+    hand: [[f32; 4]; 3],
+    marks: [[f32; 2]; MARKS],
+}
+
+// The original left-eye films give distinct dated images for these four presses.
+// The half-resolution eye crop was resampled to 960 columns. Undo both transforms
+// after finding the magenta centre inside each green contour in the compressed film.
+#[test]
+fn turn8_distinct_filmed_exposures_place_in_the_room_and_in_the_moving_hand() {
+    let rows: Vec<Film> = include_str!("../../testdata_camera/sandbox/turn8-film.jsonl").lines()
+        .map(|line| serde_json::from_str(line).unwrap()).collect();
+    let first = flights().next().unwrap();
+    let shots = first.shots();
+    let first_pose = measure_known(&shots[0], Some(&shots[1]), None, first.eye_to_head.map(|m| Matrix34 { m }),
+        width_m(first.unit), Some((Matrix34 { m: first.believed }, first.unit)), Known::default()).unwrap();
+    for d in flights().filter(|d| [2,3,4,9].contains(&d.press)) {
+        let series: Vec<_> = rows.iter().filter(|r| r.press == d.press).collect();
+        let held = (d.press == 9).then_some(1);
+        let reference = if held.is_some() {
+            // Consensus of the nine later H02 exposures in controller space. They are withheld below.
+            Matrix34 { m: [[0.92975992, -0.31860994, 0.18448358, -0.04092406], [0.1835558, 0.8355211, 0.51789165, -0.03769782], [-0.31914535, -0.44765187, 0.83531674, 0.01634914]] }
+        } else {
+            Matrix34 { m: d.consensus.unwrap() }
+        };
+        let t = Instant::now();
+        let mut r = Reposition::default();
+        r.width_measured(first_pose.unit);
+        r.press(t, Matrix34 { m: d.believed }, d.unit, held, true, false);
+        let mut put = None;
+        let end = if held.is_some() { series.len()/2 } else { series.len() };
+        for row in &series[..end] {
+            let at = t + Duration::from_secs_f64(row.clock - series[0].clock);
+            let head = Matrix34 { m: row.head };
+            let hand = Matrix34 { m: row.hand };
+            r.turn(at, Some(head), [None, held.map(|_| hand)], held, Some(row.clock), Duration::ZERO);
+            let eye = then(&head, &Matrix34 { m: d.eye_to_head[0] });
+            let shot = EyeShot { size: d.whole, mirror: mirrors()[0], eye, marks: row.marks.map(Some), markers: [None;4], panel: None, frame: Some(row.frame) };
+            if let Ok(m) = measure_known(&shot, None, None, d.eye_to_head.map(|m| Matrix34 { m }), r.width_or(d.unit),
+                Some((Matrix34 { m: d.believed }, d.unit)), r.known()) {
+                r.measured(&Measured { frame_index: Some(row.frame), frame_time_s: Some(row.clock), generation: r.generation(), ..m }).unwrap();
+            }
+            if let Some(Outcome::Put { held: holder, panel, pictures, .. }) = r.decide(at) {
+                assert_eq!(holder, held);
+                assert!(pictures >= 3);
+                put = Some(panel);
+                break;
+            }
+        }
+        let pose = put.unwrap_or_else(|| panic!("no placement on film of press {}", d.press));
+        let mm = apart_m(&pose, &reference) * 1000.0;
+        let deg = turned_deg(&pose, &reference);
+        eprintln!("film press {}: {mm:.3} mm, {deg:.3} deg", d.press);
+        assert!(mm <= 2.0 && deg <= 0.5, "film press {}: {mm} mm, {deg} deg", d.press);
+    }
 }

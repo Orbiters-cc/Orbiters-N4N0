@@ -14,23 +14,17 @@
 //!   controller ([`turn_shift`]: the angle turned between two of VRChat's poses is the same in any world, so its world is not needed).
 //!   That shift is VRChat's lag *plus* OSC's own delivery (VRChat sends after its frame, we read it later): the two are told apart by
 //!   measuring both whenever the marks are there and keeping their difference ([`Lag::offset_ms`]), which is then taken off the
-//!   rotation's shift when they are not. Without any marks measure yet the shift is used whole (no delivery taken off: said in the log).
+//!   rotation's shift when they are not. Without a delivery measurement the shift remains diagnostic.
 //!
-//! Round 5 (Astra's attack on e531a154, batch-1207/ASTRA-CAMERA-FOLLOW-4.md): a lag is *applied* only when it is known well enough.
-//! - The marks' lag carries its uncertainty: the range of lags whose one grip still explains the pictures within the pictures' noise,
-//!   combined with how well the pictures' moments are known (Reposition learns their clock while the head turns; until then a frame).
-//!   A picture dated 20 ms late fits a 65 ms lag as well as a true 45 ms one: no fit can see that, only the picture clock's own
-//!   uncertainty can bound it. Wider than [`TIGHT_MS`]: measured and logged, not applied.
-//! - The rotation's shift is OSC's delivery plus VRChat's lag: it is applied only less a delivery learnt at the same frame rate, never
-//!   whole, and only from poses sent with Smooth Movement and Auto Level known off. Pairs span 40-150 ms whatever VRChat's pose rate.
-//! - Evidence that expires or no longer fits VRChat's frame rate leaves no lag applied (never the last one copied forward).
-//! - A grip is taken from a measure only at the lag applied, or from a hand still enough that any lag within the uncertainty moves the
-//!   panel's corners less than [`STILL_CORNERS_M`] (a straight carry at a steady speed fits any lag with another grip).
+//! A fit carries both its residual uncertainty and the picture clock's error.
+//! A frame-uncertain fit supports only its lower delay bound. Disagreeing
+//! bursts cannot lend one another confidence. OSC shifts require an independent
+//! delivery calibration at the observed rate.
 //!
-//! Applied without anything of ours in between ([`Lag::back`]): the tools still ride the controller, and their place on it is turned back
-//! by the rigid motion that takes the controller's pose now to its pose `lag` ago (the difference of two poses of SteamVR's, lightly
-//! filtered). The compositor still applies its newest pose of the controller each frame; our part only carries the small, smooth
-//! difference, so a turn of ours that comes late costs only a second-order error.
+//! The filter operates on timestamped predicted poses. Its final rigid correction
+//! is checked against the history at each possible lag, including intermediate
+//! turns. Grip calibration uses the same interval plus the picture's own dating
+//! error and the actual panel dimensions.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -62,8 +56,7 @@ pub const NOISE_MM: f32 = 2.0;
 pub const TIGHT_MS: f32 = 12.0;
 /// How far the panel's corners may move over the lag's uncertainty for a measure's grip to be taken from it (m).
 pub const STILL_CORNERS_M: f32 = 0.004;
-/// The lag's range while none is known (ms): VRChat's lag measured 20-70 ms in the sandbox; a grip is taken without a lag only from a
-/// hand that moved its panel's corners less than [`STILL_CORNERS_M`] over this long.
+/// Half of the full search range when no timing evidence is available.
 pub const UNKNOWN_LAG_MS: f32 = 100.0;
 /// The panel's corners in its own frame (m): 280 x 158 mm.
 const CORNERS: [[f32; 3]; 4] = [[-0.14, -0.079, 0.0], [0.14, -0.079, 0.0], [0.14, 0.079, 0.0], [-0.14, 0.079, 0.0]];
@@ -102,6 +95,20 @@ fn off_identity(m: &Matrix34) -> f32 {
 
 fn apart_m(a: &Matrix34, b: &Matrix34) -> f32 {
     (0..3).map(|i| (a.m[i][3] - b.m[i][3]).powi(2)).sum::<f32>().sqrt()
+}
+
+fn corner(frame: &Matrix34, c: [f32; 3], width: f32) -> [f32; 3] {
+    std::array::from_fn(|i| frame.m[i][3] + (frame.m[i][0] * c[0] + frame.m[i][1] * c[1]) * width / 0.28)
+}
+
+fn corner_distance(a: &Matrix34, b: &Matrix34, width: f32) -> f32 {
+    CORNERS
+        .iter()
+        .map(|&c| {
+            let (x, y) = (corner(a, c, width), corner(b, c, width));
+            (0..3).map(|i| (x[i] - y[i]).powi(2)).sum::<f32>().sqrt()
+        })
+        .fold(0.0, f32::max)
 }
 
 fn shifted(t: Instant, ms: f32) -> Option<Instant> {
@@ -234,13 +241,24 @@ impl Poses {
         self.q.back().map(|(t, _)| *t)
     }
 
-    /// How far the corners of a panel held at `grip` moved between `t - span_ms` and `t` (m, the farthest corner); none when the poses
-    /// do not reach.
-    pub fn corners_moved(&self, hand: usize, t: Instant, span_ms: f32, grip: &Matrix34) -> Option<f32> {
-        let (a, b) = (self.at(hand, shifted(t, span_ms)?)?, self.at(hand, t)?);
-        let (pa, pb) = (then(&a, grip), then(&b, grip));
-        let at = |m: &Matrix34, c: [f32; 3]| -> [f32; 3] { std::array::from_fn(|i| m.m[i][0] * c[0] + m.m[i][1] * c[1] + m.m[i][2] * c[2] + m.m[i][3]) };
-        Some(CORNERS.iter().map(|&c| { let (x, y) = (at(&pa, c), at(&pb, c)); ((x[0] - y[0]).powi(2) + (x[1] - y[1]).powi(2) + (x[2] - y[2]).powi(2)).sqrt() }).fold(0.0, f32::max))
+    /// Visit both interpolated ends and every tracked pose between them. An interior
+    /// reversal or tracking hole matters even when the two endpoints coincide.
+    fn interval(&self, hand: usize, from: Instant, to: Instant, mut visit: impl FnMut(Matrix34)) -> Option<()> {
+        visit(self.at(hand, from)?);
+        let mut last = from;
+        let start = self.q.partition_point(|(at, _)| *at <= from);
+        for (at, hands) in self.q.range(start..).take_while(|(at, _)| *at < to) {
+            if at.duration_since(last) > GAP {
+                return None;
+            }
+            visit(hands[hand]?);
+            last = *at;
+        }
+        if to.duration_since(last) > GAP {
+            return None;
+        }
+        visit(self.at(hand, to)?);
+        Some(())
     }
 
     /// How fast the hand moves around `t` (m/s over 40 ms).
@@ -308,8 +326,8 @@ pub fn solve(pictures: &[Picture], poses: &Poses, hand: usize) -> Result<Solved,
     }
     let (coarse, _) = best.ok_or("no lag has the hand's poses for every picture")?; // i18n: not shown (diagnostics)
     let mut fine = best.unwrap();
-    let mut ms = coarse - 2.0;
-    while ms <= coarse + 2.0 {
+    let mut ms = (coarse - 2.0).max(LAG_FROM_MS);
+    while ms <= (coarse + 2.0).min(LAG_TO_MS) {
         if let Some(c) = cost(ms).filter(|c| *c < fine.1) {
             fine = (ms, c);
         }
@@ -336,9 +354,18 @@ pub fn solve(pictures: &[Picture], poses: &Poses, hand: usize) -> Result<Solved,
     while hi < LAG_TO_MS + 50.0 && good(hi + 0.5) {
         hi += 0.5;
     }
-    let fit_ms = (hi - lo) / 2.0 + 0.25;
+    // A second equally good minimum after a reversal belongs to the same
+    // uncertainty interval. Missing history cannot rule out that hypothesis.
+    for ms in (0..=LAG_TO_MS as u32).step_by(2) {
+        let ms = ms as f32;
+        if cost(ms).is_none() || good(ms) {
+            lo = lo.min(ms);
+            hi = hi.max(ms);
+        }
+    }
+    let fit_ms = (hi - lag_ms).max(lag_ms - lo) + 0.25;
     let time_ms = pictures.iter().map(|p| p.time_ms).fold(0.0f32, f32::max);
-    let within_ms = (fit_ms * fit_ms + time_ms * time_ms).sqrt();
+    let within_ms = fit_ms + time_ms;
     Ok(Solved { lag_ms, grip, residual_mm, at_zero_mm, turned_deg: turned, pictures: pictures.len(), fit_ms, within_ms })
 }
 
@@ -435,13 +462,16 @@ pub struct Lag {
     pictures_hand: Option<usize>,
     /// Lags by the marks: when, how much (ms), at what frame rate of VRChat's, within how much (ms).
     marks: VecDeque<(Instant, f32, Option<f32>, f32)>,
-    /// The last measure's pictures and hand, to take its grip at the lag applied.
+    /// The completed pictures retained by the measurement fixtures.
+    #[cfg(test)]
     measured: Option<(usize, Vec<Picture>)>,
     /// VRChat's poses heard: received, turn, the hand holding it (none: unheld or walking, which breaks the pairs).
     heard: VecDeque<(Instant, Option<Matrix34>, Option<usize>)>,
     /// Rotation shifts: when, how much (ms), at what frame rate.
     shifts: VecDeque<(Instant, f32, Option<f32>)>,
     shift_tried: Option<Instant>,
+    shift_observed: Option<Instant>,
+    heard_fps: Option<f32>,
     /// Shift less marks lag, each time both were fresh (when, ms, at what frame rate): OSC's own delivery.
     offsets: VecDeque<(Instant, f32, Option<f32>)>,
     offset_for: Option<Instant>,
@@ -486,7 +516,17 @@ impl Lag {
         self.pictures.push(Picture { at, room, time_ms });
     }
 
-    /// The measure under way ended: what its pictures say of the lag (none when it had no pictures of a held panel).
+    pub fn clear_pictures(&mut self) {
+        self.pictures.clear();
+        self.pictures_hand = None;
+    }
+
+    pub fn ready_to_fit(&self) -> bool {
+        self.pictures.len() >= 3 && self.pictures.last().zip(self.pictures.first())
+            .is_some_and(|(b, a)| b.at.saturating_duration_since(a.at) >= Duration::from_millis(100))
+    }
+
+    /// Finish the segment and retain its fit, with the time and uncertainty of its evidence. What its pictures say of the lag (none when it had no pictures of a held panel).
     pub fn measure_done(&mut self, now: Instant) -> Option<(usize, Result<Solved, &'static str>)> {
         let hand = self.pictures_hand.take()?;
         let pictures = std::mem::take(&mut self.pictures);
@@ -494,19 +534,25 @@ impl Lag {
             return None;
         }
         let solved = solve(&pictures, &self.poses, hand);
-        if let Ok(s) = &solved {
+        if let Some(s) = solved.as_ref().ok().filter(|s| s.fit_ms <= TIGHT_MS) {
             self.marks.push_back((now, s.lag_ms, self.fps(), s.within_ms));
             while self.marks.len() > 9 {
                 self.marks.pop_front();
             }
         }
-        self.measured = Some((hand, pictures));
+        #[cfg(test)]
+        { self.measured = Some((hand, pictures)); }
         Some((hand, solved))
     }
 
     /// One of VRChat's poses of its panel (OSC), received then, while `held` held it and the avatar was `walking` or not (a walk turns
     /// VRChat's world: its panel turns without the controller).
     pub fn heard(&mut self, received: Instant, pose: Matrix34, held: Option<usize>, walking: bool, plain: bool) {
+        let fps = self.fps();
+        if !self.same_rate(self.heard_fps) {
+            self.heard.clear();
+        }
+        self.heard_fps = fps;
         match held {
             // Smooth Movement eases VRChat's poses after the panel and Auto Level turns them: only plain poses say how it turned.
             Some(hand) if !walking && plain => self.heard.push_back((received, Some(pose), Some(hand))),
@@ -535,10 +581,12 @@ impl Lag {
     pub fn turn(&mut self, now: Instant) -> Option<String> {
         if self.shift_tried.is_none_or(|t| now.saturating_duration_since(t) >= SHIFT_EVERY) {
             self.shift_tried = Some(now);
-            if let Some(hand) = self.heard.back().and_then(|h| h.2) {
+            if let Some((end, _, Some(hand))) = self.heard.back().copied().filter(|h|
+                Some(h.0) != self.shift_observed && now.saturating_duration_since(h.0) <= SHIFT_FOR && self.same_rate(self.heard_fps)) {
+                self.shift_observed = Some(end);
                 let heard: Vec<(Instant, Option<Matrix34>)> = self.heard.iter().map(|h| (h.0, h.1.filter(|_| h.2 == Some(hand)))).collect();
                 if let Ok((ms, _, _)) = turn_shift(&heard, &self.poses, hand) {
-                    self.shifts.push_back((now, ms, self.fps()));
+                    self.shifts.push_back((end, ms, self.heard_fps));
                     while self.shifts.len() > 5 {
                         self.shifts.pop_front();
                     }
@@ -549,9 +597,17 @@ impl Lag {
         self.marks.retain(|(t, ..)| now.saturating_duration_since(*t) <= MARKS_FOR);
         self.offsets.retain(|(t, ..)| now.saturating_duration_since(*t) <= MARKS_FOR);
         let shift = median(self.shifts.iter().filter(|s| self.same_rate(s.2)).map(|s| s.1).collect());
+        let marks: Vec<(f32, f32)> = self.marks.iter().filter(|m| self.same_rate(m.2)).map(|m| (m.1, m.3)).collect();
+        // Combine intervals, never separate medians for delay and precision.
+        // Overlapping fits may all share a clock error. Keep their full envelope.
+        let usable: Vec<_> = marks.iter().copied().filter(|(_, width)| *width < super::camera_reposition::PICTURE_TIME_UNLEARNT_MS).collect();
+        let lower = usable.iter().map(|(m,w)| m-w).fold(f32::INFINITY, f32::min);
+        let upper = usable.iter().map(|(m,w)| m+w).fold(f32::NEG_INFINITY, f32::max);
+        let overlap = usable.iter().all(|(m,w)| usable.iter().all(|(n,v)| (m-n).abs() <= w+v));
+        let by_marks = if usable.is_empty() { marks.last().copied() } else { Some(((lower+upper)*0.5, (upper-lower)*0.5)) };
         // Both fresh, at the same rate, the marks' lag known tightly: their difference is OSC's own delivery (once per marks measure).
         if let (Some(s), Some(&(at, m, fps, within))) = (shift, self.marks.back()) {
-            if self.offset_for != Some(at) && now.saturating_duration_since(at) <= SHIFT_FOR && within <= TIGHT_MS && self.same_rate(fps) {
+            if overlap && self.offset_for != Some(at) && now.saturating_duration_since(at) <= SHIFT_FOR && within <= TIGHT_MS && self.same_rate(fps) {
                 self.offset_for = Some(at);
                 self.offsets.push_back((now, s - m, self.fps()));
                 while self.offsets.len() > 9 {
@@ -559,14 +615,16 @@ impl Lag {
                 }
             }
         }
-        let marks: Vec<(f32, f32)> = self.marks.iter().filter(|m| self.same_rate(m.2)).map(|m| (m.1, m.3)).collect();
-        let by_marks = median(marks.iter().map(|m| m.0).collect()).zip(median(marks.iter().map(|m| m.1).collect()));
         let offset = self.offset_ms();
         self.known = (by_marks, shift, offset);
         // Applied: the marks' when known tightly; else the rotation's less the delivery learnt at this rate; else none (Astra, round 4:
         // a stale lag was copied forward after its evidence expired, and the whole shift applied as VRChat's lag).
         self.current = match (by_marks, shift, offset) {
+            (Some((_, _)), ..) if !overlap => None,
             (Some((m, within)), ..) if within <= TIGHT_MS => Some((m, Source::Marks)),
+            // A well-resolved fit with a frame-uncertain clock supports only the
+            // common lower bound on delay. Its midpoint is diagnostic.
+            (Some(_), ..) if !usable.is_empty() && lower > 0.0 => Some((lower, Source::Marks)),
             (_, Some(s), Some(o)) => Some(((s - o).max(0.0), Source::Rotation)),
             _ => None,
         };
@@ -588,9 +646,9 @@ impl Lag {
         self.said = Some((self.current, fps));
         Some(format!(
             "camera lag: {} applied, VRChat {} fps; marks {} ({} measures at this rate), rotation {} ms, OSC delivery {}", // i18n: not shown (diagnostics)
-            match self.current { Some((ms, Source::Marks)) => format!("{ms:.0} ms from marks"), Some((ms, Source::Rotation)) => format!("{ms:.0} ms from rotation"), None => "none".to_string() }, // i18n: not shown (diagnostics)
+            match self.current { Some((ms, Source::Marks)) => format!("{ms:.0} ms from marks"), Some((ms, Source::Rotation)) => format!("{ms:.0} ms from rotation (delivery unverified this picture; corner correction bounded)"), None => "none".to_string() }, // i18n: not shown (diagnostics)
             fps.map_or("?".to_string(), |f| format!("{f:.0}")),
-            by_marks.map_or("-".to_string(), |(m, w)| format!("{m:.0} ± {w:.0} ms{}", if w > TIGHT_MS { " (too wide to apply)" } else { "" })), // i18n: not shown (diagnostics)
+            by_marks.map_or("-".to_string(), |(m, w)| format!("{m:.0} ± {w:.0} ms{}", if !overlap { " (inconsistent fits)" } else if usable.is_empty() { " (too wide to apply)" } else if w > TIGHT_MS { " (using lower bound)" } else { "" })), // i18n: not shown (diagnostics)
             marks.len(),
             shift.map_or("-".to_string(), |s| format!("{s:.0}")),
             offset.map_or("not learnt at this rate (the rotation is not applied)".to_string(), |o| format!("{o:.0} ms")), // i18n: not shown (diagnostics)
@@ -634,41 +692,61 @@ impl Lag {
         }
     }
 
-    /// The grip of the measure that just ended, in `hand`, at the lag applied (all its pictures, not the last): only when the panel's
-    /// corners moved less than [`STILL_CORNERS_M`] over the lag's uncertainty at each picture, so no lag it may have changes it (Astra,
-    /// round 4: a straight carry at 0.7 m/s fitted a 65 mm grip for a true 100 mm one at no lag). Why not, otherwise.
-    pub fn grip_of_measure(&self, hand: usize) -> Result<Matrix34, &'static str> {
-        let Some((h, pictures)) = self.measured.as_ref() else { return Err("no pictures of the held panel") }; // i18n: not shown (diagnostics)
-        if *h != hand {
-            return Err("the pictures were of the other hand"); // i18n: not shown (diagnostics)
+    /// The grip implied by each picture, with a bound on the excursion of every
+    /// corner throughout the possible times of the pose. Use the actual panel width.
+    pub fn picture_grip(&self, hand: usize, picture: Picture, width: f32) -> Result<Matrix34, &'static str> {
+        let missing = "waiting for tracked poses spanning the picture and its timing uncertainty"; // i18n: not shown (diagnostics)
+        let ms = self.lag_ms();
+        let at = shifted(picture.at, ms).ok_or(missing)?;
+        let pose = self.poses.at(hand, at).ok_or(missing)?;
+        let grip = then(&undone(&pose), &picture.room);
+        let (lo, hi) = self.range_ms();
+        let from = shifted(picture.at, hi + picture.time_ms).ok_or(missing)?;
+        let to = shifted(picture.at, lo - picture.time_ms).ok_or(missing)?;
+        let mut most = 0.0f32;
+        self.poses
+            .interval(hand, from, to, |other| {
+                let alternative = then(&undone(&other), &picture.room);
+                most = most.max(corner_distance(&grip, &alternative, width));
+            })
+            .ok_or(missing)?;
+        if most > STILL_CORNERS_M {
+            return Err("waiting for the hand to settle: lag and grip are indistinguishable");
+            // i18n: not shown (diagnostics)
         }
-        self.grip_of(hand, pictures)
+        Ok(grip)
     }
 
-    /// The grip of one picture of the panel in `hand` (the room at `at`, its moment known within `time_ms`), by the same rule.
+    fn range_ms(&self) -> (f32, f32) {
+        match (self.current, self.known.0) {
+            (Some((_, Source::Marks)), Some((center, width))) => {
+                ((center - width).clamp(0.0, LAG_TO_MS), (center + width).clamp(0.0, LAG_TO_MS))
+            }
+            // OSC delivery can change independently of frame rate. A rotation
+            // shift alone cannot exclude a zero visual lag, even with a past
+            // calibration. Keep the corner guard in force for that whole range.
+            (Some((_, Source::Rotation)), _) => (0.0, LAG_TO_MS),
+            (Some((ms, Source::Marks)), _) => ((ms - self.within_ms()).max(0.0), (ms + self.within_ms()).min(LAG_TO_MS)),
+            _ => (0.0, LAG_TO_MS),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn grip_of_measure(&self, hand: usize) -> Result<Matrix34, &'static str> {
+        let (h, pictures) = self.measured.as_ref().unwrap();
+        assert_eq!(*h, hand);
+        let grips: Result<Vec<_>, _> = pictures.iter().map(|p| self.picture_grip(hand, *p, 0.28)).collect();
+        Ok(mean(&grips?))
+    }
+
+    #[cfg(test)]
     pub fn grip_of_picture(&self, hand: usize, at: Instant, room: Matrix34, time_ms: f32) -> Result<Matrix34, &'static str> {
-        self.grip_of(hand, &[Picture { at, room, time_ms }])
+        self.picture_grip(hand, Picture { at, room, time_ms }, 0.28)
     }
 
-    /// The panel in the hand's frame from a picture of it in the room at `at`: the hand as it was the lag before (no stillness asked).
     #[cfg(test)]
     pub fn grip_at(&self, hand: usize, at: Instant, room: &Matrix34) -> Option<Matrix34> {
         Some(then(&undone(&self.poses.at(hand, shifted(at, self.lag_ms())?)?), room))
-    }
-
-    fn grip_of(&self, hand: usize, pictures: &[Picture]) -> Result<Matrix34, &'static str> {
-        let ms = self.lag_ms();
-        let (_, grip) = spread(pictures, &self.poses, hand, ms).ok_or("the hand's poses at the pictures are not kept")?; // i18n: not shown (diagnostics)
-        // The lag's own uncertainty and these pictures' moments', independent.
-        let span = self.within_ms().hypot(pictures.iter().map(|p| p.time_ms).fold(0.0f32, f32::max));
-        for p in pictures {
-            let t = shifted(p.at, ms).ok_or("the hand's poses at the pictures are not kept")?; // i18n: not shown (diagnostics)
-            let moved = self.poses.corners_moved(hand, t, span, &grip).ok_or("the hand's poses at the pictures are not kept")?; // i18n: not shown (diagnostics)
-            if moved > STILL_CORNERS_M {
-                return Err("the hand moved too much for the lag known: the panel could be anywhere along its path"); // i18n: not shown (diagnostics)
-            }
-        }
-        Ok(grip)
     }
 
     /// The controller in `hand` as it was the lag before its newest pose (VRChat draws the panel there); none while no lag is known.
@@ -700,10 +778,8 @@ impl Lag {
         eased
     }
 
-    /// Let go or closed: the pictures and the turn back start afresh (what was learnt stays).
+    /// End the device ride. A frozen measurement can still collect pictures.
     pub fn let_go(&mut self) {
-        self.pictures.clear();
-        self.pictures_hand = None;
         self.back_was = None;
     }
 }
@@ -1064,4 +1140,37 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn camera_follow_grip_checks_the_whole_uncertain_interval_at_measured_width() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        for missing in [false, true] {
+            let mut lag = Lag::with_marks_ms(40.);
+            lag.known.0 = Some((40., 10.));
+            // The excursion is AFTER the best hand time. On a 56 cm panel,
+            // 1.2 degrees at the edge exceeds the grip budget.
+            for ms in 0..=250 {
+                let angle = if (165..170).contains(&ms) { 1.2 } else { 0. };
+                let pose = turned([0., angle, 0.], [0.; 3]);
+                lag.pose(at(ms), [(!(missing && ms == 166)).then_some(pose), None]);
+            }
+            let p = Picture { at: at(200), room: identity(), time_ms: 2. };
+            assert!(lag.picture_grip(0, p, 0.56).is_err());
+            assert_eq!(lag.picture_grip(0, p, 0.28).is_ok(), !missing);
+        }
+    }
+
+    #[test]
+    fn camera_follow_conflicting_bursts_cannot_borrow_each_others_precision() {
+        let t = Instant::now();
+        let mut lag = Lag::default();
+        for (ms, width) in [(20., 3.), (90., 50.), (95., 3.)] {
+            lag.marks.push_back((t, ms, None, width));
+        }
+        let line = lag.turn(t).unwrap();
+        assert_eq!(lag.current(), None, "{line}");
+        assert!(line.contains("inconsistent fits"), "{line}");
+    }
+
 }

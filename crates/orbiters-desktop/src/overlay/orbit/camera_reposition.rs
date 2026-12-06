@@ -969,6 +969,7 @@ pub enum Shown {
 /// lies; that moment, and the hand's pose then.
 #[derive(Clone, Copy, Debug)]
 struct Sample {
+    time_ms: f32,
     panel: Matrix34,
     unit: f32,
     method: Method,
@@ -1135,6 +1136,7 @@ pub struct Reposition {
     samples: Vec<Sample>,
     /// Measures left aside because the holding hand moved (undated pictures only).
     moving: u32,
+    waiting_for_grip: bool,
     /// The heads and hands of the last second, to find the hand at a picture's moment.
     kept: VecDeque<Kept>,
     said: Option<(Instant, Shown)>,
@@ -1145,6 +1147,7 @@ pub struct Reposition {
     clock: Option<(Instant, VecDeque<f64>)>,
     /// The pictures' lag behind their frame's clock time (seconds), learnt while the head turns.
     lag: VecDeque<f32>,
+    pub scene_interval_ms: Option<f32>,
     /// What this press's looks saw.
     pub looks: Looks,
     /// Presses and bursts so far: each one's lines and records carry its number.
@@ -1236,27 +1239,33 @@ impl Reposition {
         self.samples.last().map(|s| s.at)
     }
 
-    /// How well [`Reposition::last_moment`] is known (ms, half the range it may be in): by the frame clock, the spread of the lag the head taught
-    /// (half its middle half, 2 ms at least); before it taught 5, [`PICTURE_TIME_UNLEARNT_MS`]; undated, [`PICTURE_TIME_UNDATED_MS`]. A lag
-    /// timed by these pictures is no better known than their moments (Astra, round 4: a picture dated 20 ms late made a confident 65 ms of 45).
+    pub fn waited_for_grip(&self) -> bool { self.waiting_for_grip }
+
+    /// Half the uncertainty interval of the last accepted picture, in milliseconds.
     pub fn last_time_ms(&self) -> f32 {
         self.last_time_ms
     }
 
-    fn clock_time_ms(&self) -> f32 {
+    fn clock_time_ms(&self, head_dated: bool) -> f32 {
         if self.lag.len() < 5 {
             return PICTURE_TIME_UNLEARNT_MS;
         }
         let mut v: Vec<f32> = self.lag.iter().copied().collect();
         v.sort_by(f32::total_cmp);
         let (lo, hi) = (v[v.len() / 4], v[(3 * v.len()) / 4]);
-        ((hi - lo) * 1000.0 / 2.0).max(2.0)
+        // A small spread of past clock offsets says nothing about a new picture
+        // sampled one scene later. With a still head reserve another frame for
+        // a missed scene and at least the observed 20 ms change in age.
+        let frame = self.scene_interval_ms.unwrap_or(1000.0 / 60.0);
+        let dating = if head_dated { frame } else { (2.0 * frame).max(20.0) };
+        ((hi - lo) * 1000.0 / 2.0) + dating
     }
 
     #[allow(clippy::too_many_arguments)]
     fn start(&mut self, now: Instant, frame: Matrix34, unit: f32, held: Option<usize>, in_view: bool, markers: bool, burst: bool) {
         self.samples.clear();
         self.moving = 0;
+        self.waiting_for_grip = false;
         self.looks = Looks::default();
         self.number += 1;
         if !burst {
@@ -1491,10 +1500,12 @@ impl Reposition {
         }
         let by_clock = m.frame_time_s.and_then(|s| self.instant_of(s));
         let Some(clock) = by_clock else { return self.dated_still(m, held) };
+        let mut head_time = None;
         if let Some((by_head, off, speed)) = self.head_moment(&m.head) {
             if speed >= LAG_LEARN_DEG_S && off <= 0.3 {
                 let lag = if by_head >= clock { by_head.saturating_duration_since(clock).as_secs_f32() } else { -clock.saturating_duration_since(by_head).as_secs_f32() };
                 if lag.abs() < 0.1 {
+                    head_time = Some(by_head);
                     self.lag.push_back(lag);
                     while self.lag.len() > 40 {
                         self.lag.pop_front();
@@ -1502,7 +1513,7 @@ impl Reposition {
                 }
             }
         }
-        let at = shifted(clock, self.lag_s());
+        let at = head_time.unwrap_or_else(|| shifted(clock, self.lag_s()));
         let Some(k) = self.moment(at) else { return Err("the picture's moment is not among the poses kept") }; // i18n: not shown (diagnostics)
         if turned_deg(&k.head, &m.head) > HEAD_MATCH_DEG {
             return Err("the head at the picture's moment is not the picture's head"); // i18n: not shown (diagnostics)
@@ -1520,8 +1531,8 @@ impl Reposition {
             None => None,
         };
         let panel = hand.map_or(m.frame, |hand| then(&undone(&hand), &m.frame));
-        self.last_time_ms = self.clock_time_ms();
-        Ok(Sample { panel, unit: m.unit, method: m.method, stereo: m.stereo, at, hand, room: m.frame, hands: k.hands, frame_index: m.frame_index, odd: m.odd })
+        self.last_time_ms = self.clock_time_ms(head_time.is_some());
+        Ok(Sample { time_ms: self.last_time_ms, panel, unit: m.unit, method: m.method, stereo: m.stereo, at, hand, room: m.frame, hands: k.hands, frame_index: m.frame_index, odd: m.odd })
     }
 
     /// An undated picture (SteamVR said no frame time): put in the holding hand as it was at the kept turn whose head is the picture's, and only
@@ -1530,7 +1541,7 @@ impl Reposition {
         let Some(held) = held else {
             let (at, hands) = self.kept.back().map_or_else(|| (Instant::now(), [None; 2]), |k| (k.at, k.hands));
             self.last_time_ms = PICTURE_TIME_UNDATED_MS;
-            return Ok(Sample { panel: m.frame, unit: m.unit, method: m.method, stereo: m.stereo, at, hand: None, room: m.frame, hands, frame_index: m.frame_index, odd: m.odd });
+            return Ok(Sample { time_ms: self.last_time_ms, panel: m.frame, unit: m.unit, method: m.method, stereo: m.stereo, at, hand: None, room: m.frame, hands, frame_index: m.frame_index, odd: m.odd });
         };
         let newest = self.kept.back().map(|k| k.at);
         let recent = |k: usize| newest.is_some_and(|n| n.saturating_duration_since(self.kept[k].at) <= HEAD_MATCH_WITHIN);
@@ -1549,8 +1560,13 @@ impl Reposition {
             self.moving += 1;
             return Err("the holding hand moved around the picture's moment"); // i18n: not shown (diagnostics)
         }
-        self.last_time_ms = PICTURE_TIME_UNDATED_MS;
-        Ok(Sample { panel: then(&undone(&hand), &m.frame), unit: m.unit, method: m.method, stereo: m.stereo, at, hand: Some(hand), room: m.frame, hands, frame_index: m.frame_index, odd: m.odd })
+        // A still head can match several exposures across the search window.
+        // Include all of them when deciding whether this picture can locate a grip.
+        self.last_time_ms = self.kept.iter().filter(|k| newest.is_some_and(|end|
+            end.saturating_duration_since(k.at) <= HEAD_MATCH_WITHIN) && turned_deg(&k.head, &m.head) <= HEAD_MATCH_DEG)
+            .map(|k| if k.at > at { k.at - at } else { at - k.at })
+            .map(|d| d.as_secs_f32() * 1000.0).fold(PICTURE_TIME_UNDATED_MS, f32::max);
+        Ok(Sample { time_ms: self.last_time_ms, panel: then(&undone(&hand), &m.frame), unit: m.unit, method: m.method, stereo: m.stereo, at, hand: Some(hand), room: m.frame, hands, frame_index: m.frame_index, odd: m.odd })
     }
 
     /// One look of the press under way: what it saw, whatever it measured.
@@ -1590,7 +1606,16 @@ impl Reposition {
     /// Whether the press is over, and how. Over as soon as [`AGREEING`] measures by N4N0's marks agree, or at [`MEASURE_AT_MOST`] (from the press,
     /// or from the camera changing hands) with two that do. VRChat's outline alone never puts it: on the owner's computer it took 0.36 s an eye
     /// and agreed too rarely (session of 2026-12-05).
-    pub fn decide(&mut self, now: Instant) -> Option<Outcome> {
+    #[cfg(test)]
+    fn decide(&mut self, now: Instant) -> Option<Outcome> {
+        self.decide_using(now, |samples, _| agreeing(samples))
+    }
+
+    pub fn decide_grip(&mut self, now: Instant, lag: &super::camera_lag::Lag) -> Option<Outcome> {
+        self.decide_using(now, |samples, held| measured_agreement(samples, held, lag))
+    }
+
+    fn decide_using(&mut self, now: Instant, measure: impl Fn(&[Sample], Option<usize>) -> Option<Agreed>) -> Option<Outcome> {
         let m = self.measuring?;
         let late = now.saturating_duration_since(m.since) >= MEASURE_AT_MOST;
         let marks: Vec<Sample> = self.samples.iter().filter(|s| s.method == Method::Marks).copied().collect();
@@ -1600,7 +1625,8 @@ impl Reposition {
             Some(held) => (held, marks.iter().filter_map(|s| s.in_frame(held)).collect()),
             None => (m.held, marks),
         };
-        if let Some(a) = agreeing(&marks).filter(|a| a.n >= AGREEING || (late && a.n >= 2)) {
+        let enough = |a: &Agreed| a.n >= AGREEING || (late && a.n >= 2);
+        if let Some(a) = measure(&marks, held).filter(enough) {
             self.measuring = None;
             if held != m.held {
                 // The holder believed was wrong: the way up it was told in may be too.
@@ -1608,6 +1634,17 @@ impl Reposition {
             }
             self.told(a.stereo * 2 > a.n, a.odd > 0);
             return Some(Outcome::Put { held, panel: a.panel, unit: a.unit, pictures: a.n, by: Method::Marks, stereo: a.stereo, at: a.at, hand: a.hand, burst: m.burst, rides: said });
+        }
+        if held.is_some() && agreeing(&marks).filter(enough).is_some() {
+            if !self.waiting_for_grip {
+                super::super::vr_log::line("camera reposition: waiting for tracked pictures with the hand settled enough to separate grip from lag"); // i18n: not shown (diagnostics)
+                self.waiting_for_grip = true;
+            }
+            // Keep the request live through a long carry. New still pictures must
+            // be able to outvote an entire earlier moving segment.
+            self.samples.retain(|s| now.saturating_duration_since(s.at) < Duration::from_millis(500));
+            self.measuring.as_mut()?.since = now;
+            return None;
         }
         if late {
             self.measuring = None;
@@ -1682,6 +1719,21 @@ struct Agreed {
     hand: Option<Matrix34>,
 }
 
+/// Agreement on the observed panel first identifies its holder. Only pictures
+/// whose timing also identifies the grip may contribute to a held-panel write.
+fn measured_agreement(samples: &[Sample], held: Option<usize>, lag: &super::camera_lag::Lag) -> Option<Agreed> {
+    let Some(hand) = held else { return agreeing(samples) };
+    let eligible: Vec<_> = samples
+        .iter()
+        .filter_map(|s| {
+            let picture = super::camera_lag::Picture { at: s.at, room: s.room, time_ms: s.time_ms };
+            let panel = lag.picture_grip(hand, picture, width_m(s.unit)).ok()?;
+            Some(Sample { panel, ..*s })
+        })
+        .collect();
+    agreeing(&eligible)
+}
+
 /// The largest set of measures within [`AGREE_M`] and [`AGREE_DEG`] of their median.
 fn agreeing(samples: &[Sample]) -> Option<Agreed> {
     if samples.is_empty() {
@@ -1742,6 +1794,7 @@ pub struct Keeper {
     pub confirmed: Option<(Instant, Method)>,
     /// How many times it moved the copy.
     pub puts: u32,
+    waiting_for_grip: bool,
     /// What its last agreeing measures told (by both eyes, the fifth mark seen): for [`Reposition::told`], taken once.
     pub told: Option<(bool, bool)>,
 }
@@ -1750,6 +1803,7 @@ impl Keeper {
     pub fn clear(&mut self) {
         self.samples.clear();
         self.confirmed = None;
+        self.waiting_for_grip = false;
     }
 
     fn add(&mut self, now: Instant, held: Option<usize>, sample: Sample) {
@@ -1767,12 +1821,31 @@ impl Keeper {
     /// whatever its distance). A copy in the right place but of the wrong size moves too when both eyes measured the size and its side edges
     /// are off by more than a hair (Astra 2026-12-06: a 300 mm copy over a 280 mm panel was confirmed for ever). Count a put with
     /// [`Keeper::applied`].
+    #[cfg(test)]
     pub fn decide(&mut self, now: Instant, copy: &Matrix34, copy_unit: f32, held: Option<usize>) -> Option<(Matrix34, f32, Method, bool, Option<usize>)> {
+        self.decide_using(now, copy, copy_unit, held, |samples, _| agreeing(samples))
+    }
+
+    pub fn decide_grip(&mut self, now: Instant, copy: &Matrix34, unit: f32, held: Option<usize>, lag: &super::camera_lag::Lag) -> Option<(Matrix34, f32, Method, bool, Option<usize>)> {
+        let mut waiting = false;
+        let result = self.decide_using(now, copy, unit, held, |samples, hand| {
+            let agreed = measured_agreement(samples, hand, lag);
+            waiting |= hand.is_some() && samples.len() >= KEEP_AGREEING && agreed.is_none_or(|a| a.n < KEEP_AGREEING);
+            agreed
+        });
+        if waiting && !self.waiting_for_grip {
+            super::super::vr_log::line("camera keeper: waiting for agreeing tracked pictures that separate hand motion from grip"); // i18n: not shown (diagnostics)
+        }
+        self.waiting_for_grip = waiting && result.is_none();
+        result
+    }
+
+    fn decide_using(&mut self, now: Instant, copy: &Matrix34, copy_unit: f32, held: Option<usize>, mut measure: impl FnMut(&[Sample], Option<usize>) -> Option<Agreed>) -> Option<(Matrix34, f32, Method, bool, Option<usize>)> {
         self.samples.retain(|(t, h, _)| now.saturating_duration_since(*t) <= KEEP_WINDOW && *h == held);
         let marks: Vec<Sample> = self.samples.iter().filter(|(.., s)| s.method == Method::Marks).map(|(.., s)| *s).collect();
         if let Some(to) = corrected_holder(rides(&marks), held) {
             let of: Vec<Sample> = marks.iter().filter_map(|s| s.in_frame(to)).collect();
-            if let Some(a) = agreeing(&of).filter(|a| a.n >= KEEP_AGREEING) {
+            if let Some(a) = measure(&of, to).filter(|a| a.n >= KEEP_AGREEING) {
                 self.samples.clear();
                 self.confirmed = Some((now, Method::Marks));
                 let stereo = a.stereo * 2 > a.n;
@@ -1782,7 +1855,7 @@ impl Keeper {
         }
         for method in [Method::Marks, Method::Outline] {
             let of: Vec<Sample> = self.samples.iter().filter(|(.., s)| s.method == method).map(|(.., s)| *s).collect();
-            let Some(a) = agreeing(&of) else { continue };
+            let Some(a) = measure(&of, held) else { continue };
             if a.n < KEEP_AGREEING {
                 continue;
             }

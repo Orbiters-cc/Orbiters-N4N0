@@ -650,7 +650,7 @@ fn the_keeper_moves_the_copy_only_when_agreeing_measures_say_it_is_off_by_more_t
     assert_eq!(keeper.decide(t1 + Duration::from_millis(210), &to, 0.3 / 410.0, None), None);
     // Measures in another hand than the copy's now (it changed hands) never count.
     for k in 0..4 {
-        keeper.add(t1 + Duration::from_millis(300 + 10 * k), Some(0), Sample { panel, unit: 0.3 / 410.0, method: Method::Marks, stereo: true, at: t1, hand: None, room: panel, hands: [None; 2], frame_index: None, odd: true });
+        keeper.add(t1 + Duration::from_millis(300 + 10 * k), Some(0), Sample { time_ms: 0.0, panel, unit: 0.3 / 410.0, method: Method::Marks, stereo: true, at: t1, hand: None, room: panel, hands: [None; 2], frame_index: None, odd: true });
     }
     assert_eq!(keeper.decide(t1 + Duration::from_millis(400), &copy, 0.3 / 410.0, None), None);
 }
@@ -1546,5 +1546,154 @@ fn reposition_and_camera_lag_put_a_picture_in_the_same_hand() {
     assert!(apart_m(&panel, &in_hand) < 0.001 && turned_deg(&panel, &in_hand) < 0.2, "Reposition: {} mm {}°", apart_m(&panel, &in_hand) * 1000.0, turned_deg(&panel, &in_hand));
     for grip in grips {
         assert!(apart_m(&grip, &panel) < 0.001 && turned_deg(&grip, &panel) < 0.2, "camera_lag against Reposition: {} mm {}°", apart_m(&grip, &panel) * 1000.0, turned_deg(&grip, &panel));
+    }
+}
+
+#[test]
+fn camera_follow_three_pictures_after_a_direction_change() {
+    use super::super::camera_lag::Lag;
+    let t = Instant::now();
+    let at = |n: u64| t + Duration::from_millis(n);
+    let pose = |x: f32| with_rot(exp([0.; 3]), [x, 1.1, -0.3]);
+    let dx = |n: f32| 0.0007 * (n - 222.).clamp(0., 20.).min((298. - n).clamp(0., 20.));
+    let g = with_rot(exp([0.; 3]), [0.10, 0., 0.]);
+    let mut lag = Lag::default();
+    for n in 0..=600 {
+        lag.pose(at(n), [Some(pose(dx(n as f32))), None]);
+    }
+    for n in [300, 311, 322] {
+        lag.picture(at(n), then(&pose(dx(n as f32 - 50.)), &g), 0, 3.);
+    }
+    assert!(lag.measure_done(at(400)).unwrap().1.is_err());
+    assert!(lag.grip_of_measure(0).is_err());
+    for n in [540, 551, 562] {
+        lag.picture(at(n), then(&pose(0.), &g), 0, 3.);
+    }
+    lag.measure_done(at(600));
+    assert!(apart_m(&lag.grip_of_measure(0).unwrap(), &g) < 0.001);
+}
+
+#[test]
+fn camera_follow_manual_press_in_a_straight_carry() {
+    let t = Instant::now();
+    let mut r = Reposition::default();
+    let head = with_rot(exp([0.; 3]), [0., 1.6, 0.]);
+    let at = |ms: f32| with_rot(exp([0.; 3]), [0.0007 * ms, 1.1, -0.3]);
+    let grip = with_rot(exp([0.; 3]), [0.10, 0., 0.]);
+    let mut lag = super::super::camera_lag::Lag::default();
+    for ms in 0..=1200 {
+        lag.pose(t + Duration::from_millis(ms), [None, Some(at((ms as f32).min(660.)))]);
+    }
+    r.press(t, then(&at(0.), &grip), 0.28 / 410., Some(1), true, false);
+    turns(&mut r, t, 660., |_| head, |ms| [None, Some(at(ms))], |_| Some(1), 0.);
+    for ms in [300., 333., 366.] {
+        r.measured(&Measured {
+            frame_time_s: Some(sys(ms)),
+            frame_index: Some(ms as u32),
+            ..measured_at(then(&at(ms - 50.), &grip), head)
+        })
+        .unwrap();
+    }
+    assert!(!matches!(r.decide_grip(t + Duration::from_millis(400), &lag), Some(Outcome::Put { .. })));
+
+    let hand = at(660.);
+    for n in (671..=1200).step_by(11) {
+        r.turn(t + Duration::from_millis(n), Some(head), [None, Some(hand)], Some(1), Some(sys(n as f32)), Duration::ZERO);
+    }
+    for n in [980, 1000, 1020] {
+        r.measured(&Measured { frame_time_s: Some(sys(n as f32)), frame_index: Some(n), ..measured_at(then(&hand, &grip), head) }).unwrap();
+    }
+    let Some(Outcome::Put { panel, burst: false, .. }) = r.decide_grip(t + Duration::from_millis(1100), &lag) else {
+        panic!("the same press should finish after settling")
+    };
+    assert!(apart_m(&panel, &grip) < 0.001);
+}
+
+#[test]
+fn camera_follow_trained_clock_after_picture_age_changes() {
+    use super::super::camera_lag::Lag;
+    let t = Instant::now();
+    let at = |ms: f32| t + Duration::from_secs_f32(ms / 1000.);
+    let head_at = |ms: f32| with_rot(exp([0., (0.06 * ms.min(500.)).to_radians(), 0.]), [0., 1.6, 0.]);
+    let hand_at = |ms: f32| with_rot(exp([0., (32. * (0.007 * ms).sin()).to_radians(), 0.]), [0.13 * (0.009 * ms).sin(), 1.1, -0.3]);
+    let mut r = Reposition::default();
+    r.press(t, plane(), 0.28 / 410., None, true, false);
+    turns(&mut r, t, 450., head_at, |_| [None, None], |_| None, 0.);
+    for ms in [200., 250., 300., 350., 400.] {
+        r.measured(&Measured { frame_time_s: Some(sys(ms)), frame_index: Some(ms as u32), ..measured_at(plane(), head_at(ms)) }).unwrap();
+    }
+
+    let mut lag = Lag::default();
+    let g = with_rot(exp([0.; 3]), [0.10, 0., 0.]);
+    r.press(at(500.), then(&hand_at(500.), &g), 0.28 / 410., Some(0), true, false);
+    for n in 451..=1200 {
+        let ms = n as f32;
+        let h = hand_at(ms);
+        r.turn(at(ms), Some(head_at(ms)), [Some(h), None], Some(0), Some(sys(ms)), Duration::ZERO);
+        lag.pose(at(ms), [Some(h), None]);
+    }
+    // Hold the trained head still and age the pictures 20 ms more than during training.
+    for n in [800, 837, 881, 930, 977] {
+        let ms = n as f32;
+        let m = Measured {
+            frame_time_s: Some(sys(ms + 20.)),
+            frame_index: Some(n),
+            generation: r.generation(),
+            ..measured_at(then(&hand_at(ms - 45.), &g), head_at(ms))
+        };
+        r.measured(&m).unwrap();
+        lag.picture(r.last_moment().unwrap(), m.frame, 0, r.last_time_ms());
+    }
+    let solved = lag.measure_done(at(1200.)).unwrap().1.unwrap();
+    lag.turn(at(1200.));
+    println!(
+        "trained clock, mirror age changed by 20 ms, physical 45 ms, applied {:?}, fit within {:.1} ms",
+        lag.current(),
+        solved.within_ms
+    );
+    assert!((solved.lag_ms - 45.).abs() <= solved.within_ms);
+    assert!((0.015..=0.047).contains(&lag.panel_lag_s()));
+}
+
+#[test]
+fn camera_follow_keeper_waits_through_a_carry_then_places_the_real_grip() {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let pose = |ms: u64| with_rot(exp([0.; 3]), [0.0007 * ms.min(600) as f32, 1.1, -0.3]);
+    let grip = with_rot(exp([0.; 3]), [0.10, 0., 0.]);
+    let unit = 0.28 / 410.;
+    let mut lag = super::super::camera_lag::Lag::default();
+    let mut keeper = Keeper::default();
+    for ms in 0..=1100 {
+        lag.pose(at(ms), [None, Some(pose(ms))]);
+    }
+    for ms in [300, 330, 360, 900, 930, 960] {
+        let hand = pose(ms);
+        let room = then(&pose(ms - 50), &grip);
+        keeper.add(
+            at(ms),
+            Some(1),
+            Sample {
+                panel: then(&undone(&hand), &room),
+                unit,
+                method: Method::Marks,
+                stereo: true,
+                at: at(ms),
+                hand: Some(hand),
+                room,
+                hands: [None, Some(hand)],
+                frame_index: Some(ms as u32),
+                odd: true,
+                time_ms: 14.,
+            },
+        );
+        let result = keeper.decide_grip(at(ms + 20), &identity(), unit, Some(1), &lag);
+        if ms < 960 {
+            assert!(result.is_none(), "premature grip at {ms} ms");
+        } else {
+            let (panel, _, _, _, held) = result.expect("three settled pictures");
+            assert_eq!(held, Some(1));
+            assert!(apart_m(&panel, &grip) < 0.001);
+        }
     }
 }

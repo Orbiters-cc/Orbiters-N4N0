@@ -942,6 +942,15 @@ pub(crate) fn camera_picture_size(unit: f32) -> [f32; 2] {
     [width, width * 9.0 / 16.0]
 }
 
+/// Where the camera's plane shows in the room while it rides `hand` turned back by `back` (VRChat draws its panel the lag behind the
+/// controller, `camera_lag::Lag::back`): C × plane with C = hand × back × hand⁻¹. One placement for every part of the camera (Astra,
+/// round 4: the buttons were drawn turned back while the laser's targets, the X exclusion and the translations used the plane as laid,
+/// up to 35 mm apart): the plane `camera_reckon_turn` returns is this one, and a part rides the controller as hand⁻¹ × part.
+pub(crate) fn camera_shown(frame: &Matrix34, hand: &Matrix34, back: &Matrix34) -> Matrix34 {
+    use super::camera_reckon::{then, undone};
+    then(hand, &then(back, &then(&undone(hand), frame)))
+}
+
 /// Where the camera's tools were laid this frame, for its translations ([`CAMERA_PANEL`]): from either placement (the reckoning, the
 /// default, or the eye pictures').
 fn publish_camera_panel(frame: &Matrix34, unit: f32) {
@@ -1178,6 +1187,8 @@ const CAMERA_LOOKS_TO_SHOW: u32 = 1;
 const LAG_ASK_EVERY: Duration = Duration::from_secs(4);
 const LAG_ASKS: u32 = 3;
 const LAG_ASK_TURNING_DEG_S: f32 = 90.0;
+/// Or moving this fast (m/s): a carry that speeds up or slows down shows the lag too (a steady straight one cannot, `camera_lag::solve`).
+const LAG_ASK_SPEED_M_S: f32 = 0.3;
 
 /// What became of the camera panel's looks, said in `vr-test.log` once a second while anything happens: every look that places no tiles says why,
 /// so one read of the log explains a camera without tools (Enzo, 2026-11-13: "I don't see the camera overlay appear at all", with nothing in the log saying why).
@@ -1354,12 +1365,8 @@ impl OrbitVr {
         }) {
             self.camera_lag.frame_interval(interval);
         }
-        if let Some(said) = self.camera_lag.turn(Instant::now()) {
-            super::super::vr_log::line(&said);
-            crate::flight::event("camera_lag", self.camera_reckon.held_hand(), self.camera_lag.current().map(|(ms, _)| ms), Some(said)); // i18n: not shown (a record's field)
-        }
         // One measure of VRChat's lag: Reposition puts a picture in the hand as it was this long before the picture's moment.
-        self.camera_reposition.set_panel_lag(self.camera_lag.panel_lag_s());
+        self.camera_lag_turn(Instant::now());
         if !self.camera_reckon.opened() {
             // A new opening: what the last one's pictures told of the panel (its width, its way up) is not known of this one.
             self.camera_reposition.forget();
@@ -1437,6 +1444,11 @@ impl OrbitVr {
                 None
             }
         };
+        // The plane every part is drawn, hit, kept clear of VRChat's X and translated on: turned back here, once, in the room.
+        let frame = match (rides, self.camera_ride_back) {
+            (Some((_, _, hand)), Some(back)) => frame.map(|f| camera_shown(&f, &hand, &back)),
+            _ => frame,
+        };
         if crate::flight::on() {
             let h = &happened;
             // i18n: not shown (a record's fields)
@@ -1461,10 +1473,8 @@ impl OrbitVr {
                 held: self.camera_reckon.held_hand().map(|h| h as u8),
                 copy: stepped,
                 shown: frame,
-                rides: rides.zip(frame).map(|((h, d, pose), frame)| {
-                    let on = super::camera_reckon::then(&super::camera_reckon::undone(&pose), &frame);
-                    (h as u8, d, self.camera_ride_back.map_or(on, |back| super::camera_reckon::then(&back, &on)))
-                }),
+                // The plane as shown (turned back) and its place on the controller as submitted.
+                rides: rides.zip(frame).map(|((h, d, pose), frame)| (h as u8, d, super::camera_reckon::then(&super::camera_reckon::undone(&pose), &frame))),
                 unit: self.camera_reckon.unit(),
                 right_side: self.camera_side == camera_track::Side::Right,
             })));
@@ -1538,16 +1548,38 @@ impl OrbitVr {
         if let (Some(h), None, Some(room)) = (happened.let_go, self.camera_reckon.held_hand(), frame) {
             if let (Some(hand), Some(was)) = (hands[h], self.camera_lag.was(h)) {
                 let lying = super::camera_reckon::then(&was, &super::camera_reckon::then(&super::camera_reckon::undone(&hand), &room));
-                let by = (0..3).map(|i| (lying.m[i][3] - room.m[i][3]).powi(2)).sum::<f32>().sqrt();
+                // How far its edges moved, not only its middle (Astra, round 4: a turn about an axis 5 mm from the middle moved it 1.3 mm
+                // and turned it 15°, 36 mm at the edge, and the turn was dropped).
+                let by = super::camera_reposition::apart_m(&lying, &room) + 0.14 * super::camera_reposition::turned_deg(&lying, &room).to_radians();
                 if by > 0.002 {
                     self.camera_reckon.put(None, lying, None);
                     frame = Some(lying);
-                    super::super::vr_log::line(&format!("camera lag: let go, the copy laid where VRChat drew the panel the lag before: {:.0} mm back", by * 1000.0)); // i18n: not shown (diagnostics)
+                    super::super::vr_log::line(&format!("camera lag: let go, the copy laid where VRChat drew the panel the lag before: {:.0} mm back at its edge", by * 1000.0)); // i18n: not shown (diagnostics)
                     crate::flight::event("lag_let_go", Some(h), Some(by * 1000.0), None); // i18n: not shown (a record's field)
                 }
             }
         }
-        if let Some(fix) = self.camera_holder.check(now, self.camera_resync.moving_now(now), self.camera_reposition.is_measuring()) {
+        // Passed: VRChat makes the receiver's grip from its own poses of both hands, the lag behind: the panel as it was drawn (on the giver
+        // the lag before) held on the receiver as it was the lag before (Astra, round 4: the receiver's grip came from the panel as laid, then
+        // was turned back by the receiver's own lag, a step at the pass as large as the hands moved apart over the lag).
+        if let (Some(n), Some(o), Some(room)) = (happened.taken, happened.passed_from, frame) {
+            if let (Some(giver), Some(was_giver), Some(was_taker)) = (hands[o], self.camera_lag.was(o), self.camera_lag.was(n)) {
+                let drawn = super::camera_reckon::then(&was_giver, &super::camera_reckon::then(&super::camera_reckon::undone(&giver), &room));
+                self.camera_reckon.put(Some(n), drawn, Some(was_taker));
+                if let Some(taker) = hands[n] {
+                    let grip = super::camera_reckon::then(&super::camera_reckon::undone(&was_taker), &drawn);
+                    frame = Some(super::camera_reckon::then(&taker, &grip));
+                }
+                crate::flight::event("lag_passed", Some(n), None, None); // i18n: not shown (a record's field)
+            }
+        }
+        // One confirmation of the hold for both silence rules (Astra, round 4): resync's for the holder's, the holder's agreement for resync's.
+        let confirmed = self.camera_resync.confirmed;
+        let fix = self.camera_holder.check(now, self.camera_resync.moving_now(now), self.camera_reposition.is_measuring(), confirmed);
+        if fix.is_none() && self.camera_holder.hold_agreed() {
+            self.camera_resync.confirmed = true;
+        }
+        if let Some(fix) = fix {
             if let Some((held, room, hand)) = fixed_room(&fix, hands) {
                 let before = frame;
                 self.camera_reckon.put(held, room, hand);
@@ -1574,11 +1606,12 @@ impl OrbitVr {
         // three times a hold and once every few seconds.
         if let Some(h) = self.camera_reckon.held_hand() {
             let turning = self.camera_lag.poses.newest().and_then(|t| self.camera_lag.poses.turning(h, t)).unwrap_or(0.0);
+            let speed = self.camera_lag.poses.newest().and_then(|t| self.camera_lag.poses.moving(h, t)).unwrap_or(0.0);
             if marks
                 && self.camera_burst.why().is_none()
                 && self.camera_lag.wants_marks()
                 && self.camera_lag_asks < LAG_ASKS
-                && turning >= LAG_ASK_TURNING_DEG_S
+                && (turning >= LAG_ASK_TURNING_DEG_S || speed >= LAG_ASK_SPEED_M_S)
                 && self.camera_lag_asked.is_none_or(|t| now.saturating_duration_since(t) >= LAG_ASK_EVERY)
             {
                 self.camera_lag_asked = Some(now);
@@ -1610,11 +1643,18 @@ impl OrbitVr {
         for measure in self.take_camera_measures() {
             // Its pictures first: the lag they show (a press's too), and the grip they imply at it.
             let solved = self.camera_lag_measured(now);
+            let still = solved.is_ok();
+            let solved = solved.ok().flatten();
             match measure {
                 super::camera_reposition::Measure::Put { number, at, held, hand, panel, room, unit, pictures, stereo, took, burst, rides } => {
                     if !burst {
                         // A press's is applied by Reposition itself: it sets the grip just the same.
                         self.camera_burst_put = Some(now);
+                        continue;
+                    }
+                    if !still && held.is_some() {
+                        super::super::vr_log::line("camera burst: the hand moved too much at the pictures for the lag known: left aside, asked again"); // i18n: not shown (diagnostics)
+                        ask_again = true;
                         continue;
                     }
                     if let Some(f) = frame.and_then(|f| self.burst_put(now, at, held, hand, panel, room, unit, stereo, hands, f, solved, rides)) {
@@ -1631,7 +1671,10 @@ impl OrbitVr {
                 }
             }
         }
-        if ask_again && again {
+        // A retry the throttle held back is kept until it may be asked (Astra, round 4: it was lost, and the burst waited for its timeout).
+        self.camera_burst_retry = on && (self.camera_burst_retry || ask_again);
+        if self.camera_burst_retry && again {
+            self.camera_burst_retry = false;
             self.ask_camera_measure();
             self.camera_burst_asked = Some(now);
         }
@@ -1643,22 +1686,38 @@ impl OrbitVr {
         // The holder's hand, or, while taken for lying, the one hand gripping: whether the pictures ride it says if it holds it after all.
         let gripping = match self.camera_lag_grips { [true, false] => Some(0), [false, true] => Some(1), _ => None };
         let (Some(hand), Some(at)) = (self.camera_reposition.holder().or(gripping), self.camera_reposition.last_moment()) else { return };
-        self.camera_lag.picture(at, m.frame, hand);
+        self.camera_lag.picture(at, m.frame, hand, self.camera_reposition.last_time_ms());
         crate::flight::event("lag_picture", Some(hand), Some(now.saturating_duration_since(at).as_secs_f32() * 1000.0), Some(format!("{:?}", crate::flight::pose(&m.frame)))); // i18n: not shown (a record's field)
     }
 
-    /// A measure ended: the lag its pictures show (logged and recorded), and the grip they imply at it in the hand that held the panel.
-    fn camera_lag_measured(&mut self, now: Instant) -> Option<(usize, Matrix34)> {
-        let (hand, solved) = self.camera_lag.measure_done(now)?;
+    /// The lag's turn: the lag applied kept, and said (logged and recorded) when it changed.
+    fn camera_lag_turn(&mut self, now: Instant) {
+        if let Some(said) = self.camera_lag.turn(now) {
+            super::super::vr_log::line(&said);
+            crate::flight::event("camera_lag", self.camera_reckon.held_hand(), self.camera_lag.current().map(|(ms, _)| ms), Some(said)); // i18n: not shown (a record's field)
+        }
+        self.camera_reposition.set_panel_lag(self.camera_lag.panel_lag_s());
+    }
+
+    /// A measure ended: the lag its pictures show (logged and recorded), then the grip they imply at the lag applied after it, in the hand
+    /// that held the panel: `Ok(None)` when the measure had no pictures of a held panel, `Err` when they cannot give the grip (the hand moved
+    /// too much for the lag known: the measure is left aside).
+    fn camera_lag_measured(&mut self, now: Instant) -> Result<Option<(usize, Matrix34)>, &'static str> {
+        let Some((hand, solved)) = self.camera_lag.measure_done(now) else { return Ok(None) };
         match solved {
             Ok(s) => {
-                super::super::vr_log::line(&format!("camera lag: the marks' {} pictures say {:.1} ms (one grip within {:.1} mm then, {:.1} mm at none; the hand turned {:.0}°), VRChat {:?} fps", s.pictures, s.lag_ms, s.residual_mm, s.at_zero_mm, s.turned_deg, self.camera_lag.fps().map(|f| f.round()))); // i18n: not shown (diagnostics)
-                crate::flight::event("lag_marks", Some(hand), Some(s.lag_ms), Some(format!("{} pictures, {:.1} mm, {:.1} mm at none, {:.0} deg", s.pictures, s.residual_mm, s.at_zero_mm, s.turned_deg))); // i18n: not shown (a record's field)
-                Some((hand, s.grip))
+                super::super::vr_log::line(&format!("camera lag: the marks' {} pictures say {:.1} ms, within {:.1} ms ({:.1} by the fit, the pictures' moments within {:.1}); one grip within {:.1} mm then, {:.1} mm at none; the hand turned {:.0}°, VRChat {:?} fps", s.pictures, s.lag_ms, s.within_ms, s.fit_ms, (s.within_ms * s.within_ms - s.fit_ms * s.fit_ms).max(0.0).sqrt(), s.residual_mm, s.at_zero_mm, s.turned_deg, self.camera_lag.fps().map(|f| f.round()))); // i18n: not shown (diagnostics)
+                crate::flight::event("lag_marks", Some(hand), Some(s.lag_ms), Some(format!("{} pictures, within {:.1} ms (fit {:.1}), {:.1} mm, {:.1} mm at none, {:.0} deg", s.pictures, s.within_ms, s.fit_ms, s.residual_mm, s.at_zero_mm, s.turned_deg))); // i18n: not shown (a record's field)
             }
+            Err(why) => super::super::vr_log::line(&format!("camera lag: a measure's pictures show no lag: {why}")), // i18n: not shown (diagnostics)
+        }
+        // The grip at the lag applied from now on (this measure counted), never the measure's own lag beside another applied.
+        self.camera_lag_turn(now);
+        match self.camera_lag.grip_of_measure(hand) {
+            Ok(grip) => Ok(Some((hand, grip))),
             Err(why) => {
-                super::super::vr_log::line(&format!("camera lag: a measure's pictures show no lag: {why}")); // i18n: not shown (diagnostics)
-                None
+                super::super::vr_log::line(&format!("camera lag: no grip from the measure's pictures: {why}")); // i18n: not shown (diagnostics)
+                Err(why)
             }
         }
     }
@@ -1683,14 +1742,15 @@ impl OrbitVr {
         let panel = match held {
             Some(h) => match solved.filter(|(s, _)| *s == h) {
                 Some((_, grip)) => grip,
-                None => {
-                    let turning = self.camera_lag.poses.turning(h, at).unwrap_or(0.0);
-                    if self.camera_lag.current().is_none() && turning >= super::camera_lag::MOVING_DEG_S {
-                        super::super::vr_log::line(&format!("camera burst: the hand turned {turning:.0}°/s at the picture and VRChat's lag is not known yet: left aside, asked again")); // i18n: not shown (diagnostics)
+                // No pictures of the held panel reached the lag (none kept in that hand): the one measured, by the same rule (Astra, round 4:
+                // the old rule looked at the wrist's turn only, and a straight carry at 0.7 m/s set a 65 mm grip for a true 100 mm one).
+                None => match self.camera_lag.grip_of_picture(h, at, room, self.camera_reposition.last_time_ms()) {
+                    Ok(grip) => grip,
+                    Err(why) => {
+                        super::super::vr_log::line(&format!("camera burst: {why}: left aside, asked again")); // i18n: not shown (diagnostics)
                         return None;
                     }
-                    self.camera_lag.grip_at(h, at, &room).unwrap_or(panel)
-                }
+                },
             },
             None => panel,
         };
@@ -2113,7 +2173,9 @@ impl OrbitVr {
             let received = now.checked_sub(Duration::from_nanos(orbiters_core::clock::now_ns().saturating_sub(ns))).unwrap_or(now);
             crate::flight::event("vrchat_pose_used", None, Some(now.saturating_duration_since(received).as_secs_f32() * 1000.0), Some(format!("{pose:?} smooth {:?} level {:?}", options.smooth, options.level))); // i18n: not shown (a record's field)
             self.camera_holder.heard(received, super::camera_reckon::unity_pose(pose), options.level, options.smooth);
-            self.camera_lag.heard(received, super::camera_reckon::unity_pose(pose), self.camera_reckon.held_hand(), self.camera_resync.moving_now(now));
+            // Plain poses only (Smooth Movement and Auto Level both said off) time VRChat's turn (Astra, round 4: they were not passed).
+            let plain = options.smooth == Some(false) && options.level == Some(false);
+            self.camera_lag.heard(received, super::camera_reckon::unity_pose(pose), self.camera_reckon.held_hand(), self.camera_resync.moving_now(now), plain);
             done.extend(self.camera_resync.heard(received, pose, options, &mut self.camera_reckon));
         }
         done.extend(self.camera_resync.settle(now, &mut self.camera_reckon));
@@ -3013,6 +3075,8 @@ pub struct OrbitVr {
     camera_burst_put: Option<Instant>,
     /// When the holder's burst last asked for a measure.
     camera_burst_asked: Option<Instant>,
+    /// A burst's retry asked while [`super::camera_holder::BURST_ASK_AGAIN`] held it back: asked when it may be.
+    camera_burst_retry: bool,
     /// When VRChat's tilt last asked for a burst.
     camera_tilt_burst: Option<Instant>,
     /// VRChat's world as last written to the flight recorder.
@@ -3191,6 +3255,7 @@ impl OrbitVr {
             camera_burst: Default::default(),
             camera_burst_put: None,
             camera_burst_asked: None,
+            camera_burst_retry: false,
             camera_tilt_burst: None,
             flight_world: None,
             camera_rides: None,
@@ -4275,8 +4340,8 @@ impl OrbitVr {
         // turn by the hand's pose H. As T = H × G × part, R = G × part: the same each turn while nothing on the camera changes, and the compositor
         // shows it at its own pose of the controller for each frame (batch 1207: placed in the room every 11 ms from a 30 ms prediction, the tools
         // trailed and overshot the panel at a normal pace, "drifting like crazy").
-        let back = self.camera_ride_back;
-        let rides = self.camera_rides.map(|(_, device, hand)| (device, back.map_or_else(|| space::inverse(&hand), |back| space::compose(&back, &space::inverse(&hand)))));
+        // The plane laid is already the one shown (turned back by VRChat's lag, [`camera_shown`]): on the controller, hand⁻¹ × part.
+        let rides = self.camera_rides.map(|(_, device, hand)| (device, space::inverse(&hand)));
         let parts = quads.iter().zip(self.panels.all()).zip(placing).map(|(((quad, _), panel), place)| {
             let wanted = if part_shows(panel) {
                 let (transform, device) = match (place, rides) {

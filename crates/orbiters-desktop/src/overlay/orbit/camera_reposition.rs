@@ -1117,6 +1117,10 @@ pub struct Looks {
 /// How fast the head must turn (degrees a second) for a picture's head alone to date it, which teaches the pictures' lag behind their frame's
 /// clock time.
 const LAG_LEARN_DEG_S: f32 = 25.0;
+/// How well a picture's moment is known before the head taught its lag (ms): the lag learnt is up to 100 ms, so half that unknown either way.
+pub const PICTURE_TIME_UNLEARNT_MS: f32 = 50.0;
+/// An undated picture's moment (the head's nearest turn, the hand still around it): not good enough to time anything by (ms).
+pub const PICTURE_TIME_UNDATED_MS: f32 = 100.0;
 
 /// A press of Reposition: pictures' measures gathered until enough agree or the time is up.
 ///
@@ -1152,6 +1156,8 @@ pub struct Reposition {
     /// How far behind the controller VRChat draws its panel (seconds; `camera_lag`'s measure, given by whoever follows the camera): the hand
     /// at a picture is the hand that much before it. Zero until given.
     panel_lag_s: f32,
+    /// How well the moment of the picture just kept is known (ms, half the range; [`Reposition::last_time_ms`]).
+    last_time_ms: f32,
     /// What the pictures told since the camera opened ([`Reposition::known`]): its width by both eyes, and its way up by the fifth mark (in which
     /// holding).
     width_told: bool,
@@ -1228,6 +1234,23 @@ impl Reposition {
     /// from where the pictures saw it then (batch 1207 round 3, read-only for it).
     pub fn last_moment(&self) -> Option<Instant> {
         self.samples.last().map(|s| s.at)
+    }
+
+    /// How well [`Reposition::last_moment`] is known (ms, half the range it may be in): by the frame clock, the spread of the lag the head taught
+    /// (half its middle half, 2 ms at least); before it taught 5, [`PICTURE_TIME_UNLEARNT_MS`]; undated, [`PICTURE_TIME_UNDATED_MS`]. A lag
+    /// timed by these pictures is no better known than their moments (Astra, round 4: a picture dated 20 ms late made a confident 65 ms of 45).
+    pub fn last_time_ms(&self) -> f32 {
+        self.last_time_ms
+    }
+
+    fn clock_time_ms(&self) -> f32 {
+        if self.lag.len() < 5 {
+            return PICTURE_TIME_UNLEARNT_MS;
+        }
+        let mut v: Vec<f32> = self.lag.iter().copied().collect();
+        v.sort_by(f32::total_cmp);
+        let (lo, hi) = (v[v.len() / 4], v[(3 * v.len()) / 4]);
+        ((hi - lo) * 1000.0 / 2.0).max(2.0)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1497,6 +1520,7 @@ impl Reposition {
             None => None,
         };
         let panel = hand.map_or(m.frame, |hand| then(&undone(&hand), &m.frame));
+        self.last_time_ms = self.clock_time_ms();
         Ok(Sample { panel, unit: m.unit, method: m.method, stereo: m.stereo, at, hand, room: m.frame, hands: k.hands, frame_index: m.frame_index, odd: m.odd })
     }
 
@@ -1505,6 +1529,7 @@ impl Reposition {
     fn dated_still(&mut self, m: &Measured, held: Option<usize>) -> Result<Sample, &'static str> {
         let Some(held) = held else {
             let (at, hands) = self.kept.back().map_or_else(|| (Instant::now(), [None; 2]), |k| (k.at, k.hands));
+            self.last_time_ms = PICTURE_TIME_UNDATED_MS;
             return Ok(Sample { panel: m.frame, unit: m.unit, method: m.method, stereo: m.stereo, at, hand: None, room: m.frame, hands, frame_index: m.frame_index, odd: m.odd });
         };
         let newest = self.kept.back().map(|k| k.at);
@@ -1524,6 +1549,7 @@ impl Reposition {
             self.moving += 1;
             return Err("the holding hand moved around the picture's moment"); // i18n: not shown (diagnostics)
         }
+        self.last_time_ms = PICTURE_TIME_UNDATED_MS;
         Ok(Sample { panel: then(&undone(&hand), &m.frame), unit: m.unit, method: m.method, stereo: m.stereo, at, hand: Some(hand), room: m.frame, hands, frame_index: m.frame_index, odd: m.odd })
     }
 

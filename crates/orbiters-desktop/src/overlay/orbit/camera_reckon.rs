@@ -598,20 +598,33 @@ impl Reckon {
         let mut room = match self.held {
             Some(hand) => match hands[hand] {
                 Some(pose) => then(&pose, &at),
-                // Out of tracking for a moment: where it last was, still held.
-                None => return (self.last, happened),
+                // Out of tracking for a moment: where it last was, still held. The grips' edges wait until it is seen again (Astra, round 4: the
+                // other hand's press of a pass made while the holder was hidden was used up here, and never taken).
+                None => {
+                    self.grips = was_grips;
+                    return (self.last, happened);
+                }
             },
             None => at,
         };
         if let Some(hand) = self.held {
             let other = 1 - hand;
             let pressed = grips[other] && !was_grips[other];
-            if !grips[hand] {
+            // Pressed in the very poll the holder let go: the same VRChat frame, judged as a takeover of the held panel as a press a little later
+            // is ([`REPICK_AFTER_LET_GO`]; sandbox 2026-12-02, 11 of 12 in the same frame taken from within its reach). Astra, round 4: the press
+            // was dropped as "nothing", and an ordinary handoff left the copy lying. Out of the takeover's reach (or under the rules before),
+            // it lies there (sandbox 2026-11-16: VRChat left it lying).
+            let receiver = (!grips[hand] && pressed && !self.rules_before()).then(|| hands[other].filter(|pose| vrchat_takes(&HELD_TAKE, &room, pose, other, self.scale()))).flatten();
+            if let Some(pose) = receiver {
+                self.held = Some(other);
+                self.at = Some(then(&undone(&pose), &room));
+                happened.taken = Some(other);
+                happened.passed_from = Some(hand);
+            } else if !grips[hand] {
                 self.held = None;
                 self.at = Some(room);
                 self.let_go_at[hand] = Some(now);
                 happened.let_go = Some(hand);
-                // Pressed in the very frame the holder let go: nothing (sandbox 2026-11-16: VRChat left it lying).
                 if pressed {
                     happened.ignored = Some(other);
                 }
@@ -1044,7 +1057,7 @@ pub struct Resync {
     /// N4N0's marks put the copy on VRChat's panel since the camera opened (Reposition, the keeper): the copy is right since, and a world
     /// that says it is off is a wrong one.
     measured: bool,
-    /// VRChat confirmed the copy since the last take, let-go or ignored press (a pose agreed with it, or put it, or N4N0's marks measured it).
+    /// VRChat confirmed the copy since the last take or let-go (a pose agreed with it, or put it, or N4N0's marks measured it).
     /// Walking with a copy lying where VRChat never said it lies re-anchors nothing: its world is dropped instead (batch 1207, round 1's
     /// review [10]: a wrong lying copy was made self-consistent by `reanchor` and stayed wrong for minutes).
     pub confirmed: bool,
@@ -1097,6 +1110,9 @@ impl Resync {
     pub fn turn(&mut self, at: std::time::Instant, panel: Option<Matrix34>, hands: [Option<Matrix34>; 2], grips: [bool; 2], happened: &Happened) {
         if happened.taken.is_some() || happened.let_go.is_some() || happened.ignored.is_some() || happened.closed {
             self.quiet_from = Some(at + RESYNC_QUIET);
+        }
+        // An ignored press changes nothing of the hold: what confirmed it still does (Astra, round 4).
+        if happened.taken.is_some() || happened.let_go.is_some() || happened.closed {
             self.confirmed = false;
         }
         // What VRChat's world is learnt from is one hold's (or one lying's) pairs: the panel's place on the hand is fixed for a hold, so one
@@ -1647,13 +1663,15 @@ mod tests {
         let (_, h) = reckon.tick([near(-1.0), near(0.0)], [true, true], [false; 2]);
         assert_eq!((h.taken, h.ignored), (None, Some(0)));
         assert_eq!(reckon.held_hand(), Some(1));
-        // Pressed in the very frame the holder lets go: it lies there (as VRChat did in the sandbox).
+        // Pressed in the very poll the holder lets go, within the takeover's reach: passed, as a press one VRChat frame later is (sandbox
+        // 2026-12-02, 11 of 12; the 2026-11-16 "nothing" had the hand where a takeover fails: out of reach it lies there,
+        // `a_press_right_after_a_let_go_follows_vrchat_s_frame`).
         let mut reckon = Reckon::lying_at(panel);
         reckon.tick([near(-0.1), near(0.0)], [false; 2], [false; 2]);
         reckon.tick([near(-0.1), near(0.0)], [false, true], [false; 2]);
         let (_, h) = reckon.tick([near(-0.1), near(0.0)], [true, false], [false; 2]);
-        assert_eq!((h.taken, h.let_go, h.ignored), (None, Some(1), Some(0)));
-        assert_eq!(reckon.held_hand(), None);
+        assert_eq!((h.taken, h.passed_from, h.let_go, h.ignored), (Some(0), Some(1), None, None));
+        assert_eq!(reckon.held_hand(), Some(0));
     }
 
     /// Every two-hand sequence measured on VRChat's real panel in the sandbox (2026-11-16, `testdata_camera/sandbox-2026-11-16/hands.json`):
@@ -2160,7 +2178,9 @@ mod tests {
 
     /// The other hand's press in the same VRChat frame as the holder's let-go is judged as a takeover (round 3: 117 of 119 handovers from
     /// behind the panel were taken, the same frame included); from where a takeover fails but a lying take succeeds, only a later press takes.
-    /// The same hand pressing again 11 to 40 ms after letting go loses it ([`REGRIP_LOST`]).
+    /// The same hand pressing again 11 to 40 ms after letting go loses it ([`REGRIP_LOST`]). Astra, round 4 (2): the let-go and the press
+    /// in one poll of ours are that frame too (a takeover from behind, lying from in front), and a holder out of tracking for the poll of
+    /// the pass does not use up the other hand's press: it is passed when the holder is seen again.
     #[test]
     fn a_press_right_after_a_let_go_follows_vrchat_s_frame() {
         let panel = facing([0.0, 1.34, -0.35], [0.0, 1.65, 0.0]);
@@ -2180,6 +2200,25 @@ mod tests {
             let (_, h) = reckon.step_at(ms(100 + after_ms), [left, right], [true, false], [false; 2]);
             assert_eq!(h.taken == Some(0), taken, "{after_ms} ms after, {place}");
         }
+        for (left, place, taken) in [(behind, "behind", true), (front, "in front", false)] {
+            let clock = std::time::Instant::now();
+            let ms = |v: u64| clock + std::time::Duration::from_millis(v);
+            let mut reckon = Reckon::lying_at(panel);
+            reckon.step_at(ms(0), [left, right], [false; 2], [false; 2]);
+            assert_eq!(reckon.step_at(ms(11), [left, right], [false, true], [false; 2]).1.taken, Some(1));
+            let (_, h) = reckon.step_at(ms(100), [left, right], [true, false], [false; 2]);
+            assert_eq!((h.taken, h.passed_from, reckon.held_hand()), if taken { (Some(0), Some(1), Some(0)) } else { (None, None, None) }, "one poll, {place}");
+            assert_eq!(reckon.step_at(ms(114), [left, right], [true, false], [false; 2]).1.taken, None, "no second take, {place}");
+        }
+        let clock = std::time::Instant::now();
+        let ms = |v: u64| clock + std::time::Duration::from_millis(v);
+        let mut reckon = Reckon::lying_at(panel);
+        reckon.step_at(ms(0), [behind, right], [false; 2], [false; 2]);
+        assert_eq!(reckon.step_at(ms(11), [behind, right], [false, true], [false; 2]).1.taken, Some(1));
+        let (_, h) = reckon.step_at(ms(100), [behind, None], [true, false], [false; 2]);
+        assert_eq!((h.taken, h.let_go, reckon.held_hand()), (None, None, Some(1)), "the holder hidden: still held");
+        let (_, h) = reckon.step_at(ms(114), [behind, right], [true, false], [false; 2]);
+        assert_eq!((h.taken, h.passed_from, reckon.held_hand()), (Some(0), Some(1), Some(0)), "the pass when the holder is seen again");
         // The same hand again: 25 ms after its let-go, lost; 80 ms after, taken again.
         for (after_ms, taken) in [(25u64, false), (80, true)] {
             let clock = std::time::Instant::now();
@@ -2943,7 +2982,7 @@ mod tests {
                     if with_holder {
                         use super::super::camera_holder::{fixed_room, Fix};
                         holder.turn(at(*t), hands, g, f, reckon.held_hand(), &h);
-                        if let Some(fix) = holder.check(at(*t), resync.moving_now(at(*t)), false) {
+                        if let Some(fix) = holder.check(at(*t), resync.moving_now(at(*t)), false, resync.confirmed) {
                             if let Some((held, room, hand)) = fixed_room(&fix, hands) {
                                 let by = f.map_or(0.0, |f| apart(&f, &room));
                                 reckon.put(held, room, hand);

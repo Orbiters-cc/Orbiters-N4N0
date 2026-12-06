@@ -128,6 +128,8 @@ type Press = (Instant, Option<Matrix34>, Option<Matrix34>);
 pub struct Holder {
     turns: VecDeque<Turn>,
     poses: VecDeque<Heard>,
+    /// VRChat's turns agreed with the holding hand's during this hold ([`Holder::check`]).
+    hold_agreed: bool,
     /// The latest press of each hand's grip (whatever our rules decided of it), and the copy and that hand at the turn before it.
     pressed: [Option<Press>; 2],
     /// The latest let-go of each hand: the copy and that hand at the turn before it.
@@ -161,6 +163,9 @@ impl Holder {
             if let Some((copy, hand)) = before.and_then(|b| Some((b.copy?, b.hands[h]?))) {
                 self.let_go[h] = Some((now, copy, hand));
             }
+        }
+        if happened.taken.is_some() || happened.let_go.is_some() {
+            self.hold_agreed = false;
         }
         if happened.taken.is_some() {
             let from = happened.passed_from.filter(|&o| o < 2);
@@ -255,7 +260,8 @@ impl Holder {
     /// Whether the copy is held by the wrong hand (or held while VRChat's panel lies), and what to put instead. At most one in [`AFTER_FIX`].
     /// `moving`: VRChat's world may be moving under the room (the sticks: its turns are then not the hand's); `measuring`: a Reposition press
     /// is measuring (its put decides).
-    pub fn check(&mut self, now: Instant, moving: bool, measuring: bool) -> Option<Fix> {
+    /// `confirmed`: the hold was confirmed otherwise (resync: VRChat's pose agreed, a settle, the marks): a silence never puts it down.
+    pub fn check(&mut self, now: Instant, moving: bool, measuring: bool, confirmed: bool) -> Option<Fix> {
         if moving || measuring || self.last_fix.is_some_and(|t| now.saturating_duration_since(t) < AFTER_FIX) {
             return None;
         }
@@ -296,6 +302,7 @@ impl Holder {
                     // VRChat holds it in a hand only while that hand's grip is down: a hand whose grip is up agreeing is chance (and given the copy,
                     // the next step would let it go again).
                     if held == Some(h) || !last.grips[h] {
+                        self.hold_agreed |= held == Some(h);
                         return None;
                     }
                     let (panel, hand_pose, why) = self.grip_of(now, h)?;
@@ -323,6 +330,19 @@ impl Holder {
         if panel_turned > STILL_PANEL_DEG {
             return None;
         }
+        // A hold VRChat agreed with (its turns, or resync's confirmation) is put down only on poses that show its panel still all along the
+        // span, never on a silence: VRChat sends nothing of a still panel, and nothing either when its poses stop coming (Astra, round 4: they
+        // stopped while the hand turned 300°/s, and a true hold was put back where it lay before the take). An unconfirmed take still is.
+        if confirmed || self.hold_agreed {
+            let inside: Vec<&&Heard> = seen.iter().filter(|p| p.at <= end).collect();
+            let covers = inside.len() >= 3
+                && inside.first().is_some_and(|p| p.at <= start + AGREE_STEP)
+                && inside.last().is_some_and(|p| p.at + AGREE_STEP >= end)
+                && inside.windows(2).all(|w| w[1].at.saturating_duration_since(w[0].at) <= AGREE_STEP);
+            if !covers {
+                return None;
+            }
+        }
         // The other hand still holds it (a pass VRChat did not make) when it passed from it, its grip is still down and it is as still as the panel.
         if let Some(o) = began.passed_from.filter(|&o| o != h) {
             if last.grips[o] && self.hand_turned_along(start, now, o) <= STILL_PANEL_DEG {
@@ -338,7 +358,13 @@ impl Holder {
         Some(Fix::Lying { panel, why: "the take was not VRChat's" })
     }
 
+    /// VRChat's turns agreed with the holding hand's during this hold.
+    pub fn hold_agreed(&self) -> bool {
+        self.hold_agreed
+    }
+
     fn fixed(&mut self, now: Instant) {
+        self.hold_agreed = false;
         self.last_fix = Some(now);
         self.fixes += 1;
         self.hold_began = None;
@@ -547,7 +573,7 @@ mod tests {
                 let (at, pose) = self.pending.pop_front().unwrap();
                 self.holder.heard(at, pose, self.level, OFF);
             }
-            self.holder.check(now, false, false)
+            self.holder.check(now, false, false, false)
         }
     }
 
@@ -575,6 +601,38 @@ mod tests {
             }
         }
         fixes
+    }
+
+    /// Astra, round 4 (5): the hand carries the panel turning 300°/s; VRChat's poses agree for half a second, then stop coming (the panel
+    /// still in the hand). Silence is no sign the panel stayed: a hold its poses agreed with, or resync confirmed, stays in the hand; an
+    /// unconfirmed take the hand carries while VRChat says nothing is still put down (what the rule is for).
+    #[test]
+    fn a_silence_never_puts_down_a_hold_vrchat_agreed_with() {
+        for by in ["its poses", "resync", "nothing"] {
+            let t = Instant::now();
+            let ms = |n: u64| t + Duration::from_millis(n);
+            let mut holder = Holder { heard_held: true, ..Default::default() };
+            let p = rot_y(0.0, [0.0, 1.1, -0.3]);
+            holder.turn(t, [Some(p); 2], [false; 2], Some(p), None, &Happened::default());
+            holder.heard(t, p, OFF, OFF);
+            let mut fell = None;
+            for n in (10..=1250u64).step_by(10) {
+                let moving = rot_y(0.30 * n as f32, [0.0, 1.1, -0.3]);
+                let event = Happened { taken: (n == 10).then_some(0), ..Default::default() };
+                holder.turn(ms(n), [Some(moving), Some(p)], [true, false], Some(moving), Some(0), &event);
+                if by == "its poses" && (30..=500).contains(&n) && n % 30 == 0 {
+                    holder.heard(ms(n), rot_y(0.30 * (n - 30) as f32, [0.0, 1.1, -0.3]), OFF, OFF);
+                }
+                if let Some(f) = holder.check(ms(n), false, false, by == "resync") {
+                    fell = Some((n, f));
+                    break;
+                }
+            }
+            match by {
+                "nothing" => assert!(matches!(fell, Some((_, Fix::Lying { .. }))), "{by}: {fell:?}"),
+                _ => assert!(fell.is_none(), "{by}: {fell:?}"),
+            }
+        }
     }
 
     #[test]
@@ -659,7 +717,7 @@ mod tests {
             let now = start + Duration::from_millis(11 * k);
             let hand = rot_y(300.0 * k as f32 * 0.011, [0.0; 3]);
             holder.turn(now, [None, Some(hand)], [false, true], Some(hand), Some(1), &Happened::default());
-            assert_eq!(holder.check(now, false, false), None);
+            assert_eq!(holder.check(now, false, false, false), None);
         }
     }
 
@@ -677,7 +735,7 @@ mod tests {
                 s.holder.heard(now, then(&rot_y(200.0 * k as f32 * 0.011, [0.0; 3]), &then(&hand, &grip())), OFF, OFF);
             }
             let moving = k < 150 + 36;
-            fixes.extend(s.holder.check(now, moving, false));
+            fixes.extend(s.holder.check(now, moving, false, false));
         }
         assert!(fixes.is_empty(), "{fixes:?}");
     }

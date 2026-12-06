@@ -2689,6 +2689,8 @@ pub struct OrbitVr {
     camera_keeper: super::camera_reposition::Keeper,
     /// A 3D picture or a recording runs or counts down: no press, no marks asked for (the kit draws none into what it records).
     camera_capture_busy: bool,
+    /// What kept every panel of ours off at the last turn, as last logged (batch 1207: a sandbox turn showed nothing and no line said why).
+    gate_said: Option<[bool; 6]>,
     /// `camera-follow` asked for a burst measure ([`OrbitVr::ask_camera_measure`]), taken at the next turn.
     camera_burst_wanted: bool,
     /// Every press's and burst's result since `camera-follow` last took them ([`OrbitVr::take_camera_measures`]); at most the last 16.
@@ -2830,6 +2832,7 @@ impl OrbitVr {
             camera_worn_marks_said: None,
             camera_local_user: None,
             camera_capture_busy: false,
+            gate_said: None,
             camera_burst_wanted: false,
             camera_measures: Vec::new(),
             camera_keeping: false,
@@ -3024,6 +3027,20 @@ impl OrbitVr {
         let wanted = settings.any() && cx.snap.vrchat.running;
         // The parts of menus that closed are kept for a while; with no menu up nothing else comes by to let them go.
         self.panels.let_go(now);
+        let gate = [settings.any(), cx.snap.vrchat.running, cx.snap.vrchat.world.in_world, cx.in_game, cx.dashboard, wanted && cx.in_game && !cx.dashboard];
+        if self.gate_said != Some(gate) {
+            self.gate_said = Some(gate);
+            super::super::vr_log::line(&format!(
+                "panels: {} (menus on in Settings {}, VRChat running {} as {:?}, in a world {}, its scene in front {}, SteamVR's dashboard up {})",
+                if gate[5] { "may show" } else { "all off" },
+                gate[0],
+                gate[1],
+                cx.snap.vrchat.pid,
+                gate[2],
+                gate[3],
+                gate[4]
+            )); // i18n: not shown (a log's line)
+        }
         if !wanted || !cx.in_game || cx.dashboard {
             self.standalone.close();
             self.standalone_ask = None;

@@ -933,7 +933,35 @@ const SORT_ORDER: u32 = 15;
 
 /// VRChat's camera panel as last laid here (its middle, +Z facing the eyes, standing space), its size in metres, and when: the Translate
 /// control by VRChat's camera reads what its viewfinder shows and lays the translations on it (`overlay::translate`, batch 1130 M round 10).
-pub static CAMERA_PANEL: std::sync::Mutex<Option<(Instant, [[f32; 4]; 3], [f32; 2])>> = std::sync::Mutex::new(None);
+pub static CAMERA_PANEL: std::sync::Mutex<Option<CameraPanel>> = std::sync::Mutex::new(None);
+
+#[derive(Clone, Copy)]
+pub struct CameraPanel {
+    pub at: Instant,
+    pub frame: Matrix34,
+    pub size: [f32; 2],
+    pub mount: Option<CameraMount>,
+}
+
+/// The controller frame used to submit every overlay on the camera.
+#[derive(Clone, Copy)]
+pub struct CameraMount {
+    device: u32,
+    inverse: Matrix34,
+}
+
+impl CameraMount {
+    pub(crate) fn new(device: u32, hand: Matrix34) -> Self {
+        Self { device, inverse: space::inverse(&hand) }
+    }
+
+    pub fn placement(mount: Option<Self>, room: Matrix34) -> (Matrix34, Option<u32>) {
+        match mount {
+            Some(m) => (space::compose(&m.inverse, &room), Some(m.device)),
+            None => (room, None),
+        }
+    }
+}
 
 /// The size of VRChat's camera's picture on its panel of `unit` metres per panel unit: 410 units wide (its viewfinder's border,
 /// [`camera_track::PANEL_SIZE`]), 16:9 like its picture (the 220 units tall of the glyph grid squeezed the translations by 4 %).
@@ -953,8 +981,8 @@ pub(crate) fn camera_shown(frame: &Matrix34, hand: &Matrix34, back: &Matrix34) -
 
 /// Where the camera's tools were laid this frame, for its translations ([`CAMERA_PANEL`]): from either placement (the reckoning, the
 /// default, or the eye pictures').
-fn publish_camera_panel(frame: &Matrix34, unit: f32) {
-    *orbiters_core::locks::Locked::locked(&CAMERA_PANEL) = Some((Instant::now(), frame.m, camera_picture_size(unit)));
+fn publish_camera_panel(frame: &Matrix34, unit: f32, mount: Option<CameraMount>) {
+    *orbiters_core::locks::Locked::locked(&CAMERA_PANEL) = Some(CameraPanel { at: Instant::now(), frame: *frame, size: camera_picture_size(unit), mount });
 }
 
 /// A plane the panels sit on, its +Z facing the eyes, and what one unit is there.
@@ -1516,10 +1544,10 @@ impl OrbitVr {
         self.camera_looks = self.camera_looks.max(CAMERA_LOOKS_TO_SHOW);
         self.camera_measured_width = Some(unit * camera_track::PANEL_SIZE[0]);
         let _ = PANEL_WIDTH_M;
-        self.camera_rides = rides;
+        self.camera_rides = rides.map(|(_,device,hand)| CameraMount::new(device,hand));
         // The camera's translations are drawn over the panel placed here too (batch 1207: only the eye-picture path published it, so with the
         // default reckoning, Enzo's, no translation ever showed on the camera: "camera labels: hidden: no fresh camera panel pose").
-        publish_camera_panel(&frame, unit);
+        publish_camera_panel(&frame, unit, self.camera_rides);
         Some(Plane { frame, unit })
     }
 
@@ -2542,7 +2570,7 @@ impl OrbitVr {
         }
         placed.map(|(frame, unit)| {
             self.camera_follow.record_submission(frame,unit,Instant::now());
-            publish_camera_panel(&frame, unit);
+            if !truth { publish_camera_panel(&frame, unit, None); }
             Plane { frame, unit }
         })
     }
@@ -3084,7 +3112,7 @@ pub struct OrbitVr {
     /// While a hand holds VRChat's camera (batch 1207): that hand, its controller's device and the pose of it the tools were placed by this
     /// turn. The tools then ride that controller (`SetOverlayTransformTrackedDeviceRelative`), as VRChat's panel does: SteamVR places them by
     /// its own pose of the controller for each frame it shows, with nothing predicted or late of ours in between.
-    camera_rides: Option<(usize, u32, Matrix34)>,
+    camera_rides: Option<CameraMount>,
     /// What the tools' place on the riding controller is turned back by this turn: VRChat draws its panel that far behind it (round 3).
     camera_ride_back: Option<Matrix34>,
     /// VRChat's lag behind the controller, learnt live (`camera_lag`), and when the holder last asked the marks to learn it (asks this hold).
@@ -4341,13 +4369,12 @@ impl OrbitVr {
         // shows it at its own pose of the controller for each frame (batch 1207: placed in the room every 11 ms from a 30 ms prediction, the tools
         // trailed and overshot the panel at a normal pace, "drifting like crazy").
         // The plane laid is already the one shown (turned back by VRChat's lag, [`camera_shown`]): on the controller, hand⁻¹ × part.
-        let rides = self.camera_rides.map(|(_, device, hand)| (device, space::inverse(&hand)));
+        let mount = self.camera_rides;
         let parts = quads.iter().zip(self.panels.all()).zip(placing).map(|(((quad, _), panel), place)| {
             let wanted = if part_shows(panel) {
-                let (transform, device) = match (place, rides) {
-                    (Placing::At(transform), _) => (*transform, None),
-                    (Placing::Room, Some((device, undone))) => (space::compose(&undone, &quad.transform), Some(device)),
-                    (Placing::Room, None) => (quad.transform, None),
+                let (transform, device) = match place {
+                    Placing::At(transform) => (*transform, None),
+                    Placing::Room => CameraMount::placement(mount, quad.transform),
                 };
                 Wanted::Shown { width: quad.width, transform, alpha: panel.appear.alpha(), device }
             } else {
@@ -4399,9 +4426,9 @@ mod tests {
         let mut frame = super::Matrix34::IDENTITY;
         frame.m[0][3] = 0.37;
         frame.m[1][3] = 1.21;
-        super::publish_camera_panel(&frame, unit);
+        super::publish_camera_panel(&frame, unit, None);
         let got = *orbiters_core::locks::Locked::locked(&super::CAMERA_PANEL);
-        let (at, _, published) = got.expect("published");
+        let super::CameraPanel { at, size: published, .. } = got.expect("published");
         assert!(at.elapsed() < std::time::Duration::from_secs(5), "fresh");
         assert_eq!(published, size);
     }

@@ -208,9 +208,25 @@ pub(crate) fn register_camera_panel(at: Instant, pose: M34, size: [f32; 2]) {
 
 /// VRChat's camera panel: as measured on it while that is fresh ([`register_camera_panel`]), else where our tools last laid it (the best
 /// current pose: VRChat's panel found in the eye's picture and followed with the hand), while that is fresh.
-fn camera_panel(now: Instant) -> Option<Pane> {
-    let fresh = |p: Option<(Instant, M34, [f32; 2])>| p.filter(|(at, _, _)| now.saturating_duration_since(*at) <= CAMERA_FRESH).map(|(_, pose, size)| Pane { pose, size });
-    fresh(*CAMERA_PANEL_MEASURED.locked()).or_else(|| fresh(*super::orbit::vr::CAMERA_PANEL.locked()))
+fn camera_panel(now: Instant) -> Option<(Pane, Option<super::orbit::vr::CameraMount>)> {
+    if let Some(p) = super::orbit::vr::CAMERA_PANEL.locked().filter(|p| now.saturating_duration_since(p.at) <= CAMERA_FRESH) {
+        return Some((Pane { pose: p.frame.m, size: p.size }, p.mount));
+    }
+    CAMERA_PANEL_MEASURED.locked().filter(|(at, ..)| now.saturating_duration_since(*at) <= CAMERA_FRESH)
+        .map(|(_, pose, size)| (Pane { pose, size }, None))
+}
+
+/// Keep the cropped label texture on the same controller as the buttons,
+/// including its intentional lift from the viewfinder.
+fn camera_label_transform(panel: &Pane, mount: Option<super::orbit::vr::CameraMount>, mid: [f32; 2]) -> (Matrix34, Option<u32>) {
+    let mut pose = panel.pose;
+    let lift = orbiters_translate::geometry::scale(orbiters_translate::geometry::axis(&pose, 2), CAMERA_LIFT_M);
+    let right = orbiters_translate::geometry::scale(orbiters_translate::geometry::axis(&pose, 0), mid[0] * panel.size[0]);
+    let up = orbiters_translate::geometry::scale(orbiters_translate::geometry::axis(&pose, 1), mid[1] * panel.size[1]);
+    for (k, row) in pose.iter_mut().enumerate() {
+        row[3] += lift[k] + right[k] + up[k];
+    }
+    super::orbit::vr::CameraMount::placement(mount, matrix(&pose))
 }
 
 /// What the overlay's turn and the reading thread share.
@@ -617,7 +633,7 @@ impl TranslateHost {
         let pane = match through {
             Through::World => None,
             Through::Screen => screen.pane,
-            Through::Camera => camera,
+            Through::Camera => camera.map(|(pane,_)| pane),
         };
         if through != self.through {
             self.steady.clear();
@@ -736,7 +752,7 @@ impl TranslateHost {
         let flat_camera = self.flat.clone().filter(|f| f.through == Through::Camera);
         let why = camera_why(through == Through::Camera, camera.is_some(), flat_camera.as_ref().map(|f| f.labels), self.flat_stale, covered);
         let camera_shown = match (why, camera, flat_camera) {
-            (CameraWhy::Shown, Some(panel), Some(flat)) => self.show_camera(cx.overlay, cx.presenter, &panel, &flat, self.flat_shift).then_some(flat.labels as u32),
+            (CameraWhy::Shown, Some((panel, mount)), Some(flat)) => self.show_camera(cx.overlay, cx.presenter, &panel, mount, &flat, self.flat_shift).then_some(flat.labels as u32),
             _ => {
                 self.hide_camera(cx.overlay);
                 None
@@ -745,7 +761,7 @@ impl TranslateHost {
         // The flight recorder's line: every change of why, with what decided it.
         if through == Through::Camera && self.camera_why != Some(why.word()) {
             self.camera_why = Some(why.word());
-            let panel = super::orbit::vr::CAMERA_PANEL.locked().map(|(at, _, size)| (now.saturating_duration_since(at).as_millis(), size));
+            let panel = super::orbit::vr::CAMERA_PANEL.locked().map(|p| (now.saturating_duration_since(p.at).as_millis(), p.size));
             note(&format!(
                 "camera labels: {} (panel {panel:?}, picture {:?}, lost {}, slid {:?}, covered {covered}, shown {camera_shown:?})", // i18n: not shown (a log's line)
                 why.word(),
@@ -1039,7 +1055,7 @@ impl TranslateHost {
     /// The camera's translations over its screen (`panel`: its outline, standing space): one overlay a few millimetres before it, its picture
     /// shown when it changed, slid as the camera's picture slid since it was read (`shift`, [`super::camera_shift::crop`]: only the part
     /// still over the screen shows). Returns whether it shows.
-    fn show_camera(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, panel: &Pane, flat: &Flat, shift: [f32; 2]) -> bool {
+    fn show_camera(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, panel: &Pane, mount: Option<super::orbit::vr::CameraMount>, flat: &Flat, shift: [f32; 2]) -> bool {
         if self.camera_overlay.is_none() {
             let Ok(handle) = super::slots::create(overlay, &format!("{}.translate.camera", super::KEY), "Orbiters translation on VRChat's camera") else { return false }; // i18n: not shown (a name for SteamVR)
             let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, false);
@@ -1047,17 +1063,14 @@ impl TranslateHost {
             self.camera_overlay = Some(CameraOverlay { handle, drawn: None, visible: false });
         }
         let Some(c) = self.camera_overlay.as_mut() else { return false };
-        let mut pose = panel.pose;
         let (bounds, mid) = super::camera_shift::crop(shift);
-        let lift = orbiters_translate::geometry::scale(orbiters_translate::geometry::axis(&pose, 2), CAMERA_LIFT_M);
-        let right = orbiters_translate::geometry::scale(orbiters_translate::geometry::axis(&pose, 0), mid[0] * panel.size[0]);
-        let up = orbiters_translate::geometry::scale(orbiters_translate::geometry::axis(&pose, 1), mid[1] * panel.size[1]);
-        for (k, row) in pose.iter_mut().enumerate() {
-            row[3] += lift[k] + right[k] + up[k];
-        }
+        let (transform, device) = camera_label_transform(panel, mount, mid);
         let _ = overlay.set_texture_bounds(c.handle, bounds[0], bounds[1], bounds[2], bounds[3]);
         let _ = overlay.set_width_in_meters(c.handle, panel.size[0] * (bounds[2] - bounds[0]));
-        let _ = overlay.set_transform_absolute(c.handle, &matrix(&pose));
+        let _ = match device {
+            Some(device) => overlay.set_transform_device_relative(c.handle, device, &transform),
+            None => overlay.set_transform_absolute(c.handle, &transform),
+        };
         if c.drawn != Some(flat.no) {
             presenter.show(overlay, c.handle, &flat.rgba, flat.size[0], flat.size[1]);
             c.drawn = Some(flat.no);
@@ -2297,6 +2310,31 @@ fn turn_speed(heads: &VecDeque<(Instant, M34)>) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn camera_labels_and_tiles_ride_the_same_controller_between_updates() {
+        use super::super::floating::space::{compose, inverse};
+        use super::super::orbit::vr::CameraMount;
+        let mut hand = super::Matrix34::IDENTITY;
+        hand.m[0][3] = 0.14;
+        let mut panel = hand;
+        panel.m[0][3] += 0.10 - 0.035;
+        let pane = super::Pane { pose: panel.m, size: [0.28, 0.1575] };
+        let mount = Some(CameraMount::new(4, hand));
+        let (label, device) = super::camera_label_transform(&pane, mount, [0.1, -0.2]);
+        assert_eq!(device, Some(4));
+        let (tile, device) = CameraMount::placement(mount, panel);
+        assert_eq!(device, Some(4));
+        let mut later = hand;
+        later.m[0][3] += 0.0098;
+        let offset = compose(&inverse(&compose(&later, &tile)), &compose(&later, &label));
+        for (i, expected) in [0.028, -0.0315, super::CAMERA_LIFT_M].into_iter().enumerate() {
+            assert!((offset.m[i][3] - expected).abs() < 1e-6);
+        }
+        let (lying, device) = super::camera_label_transform(&pane, None, [0., 0.]);
+        assert_eq!(device, None);
+        assert!((lying.m[0][3] - panel.m[0][3]).abs() < 1e-6);
+    }
+
     /// Batch 1206, Enzo: "if the translation was off, it doesn't turn it on" and "after closing the camera it opened the handed translation,
     /// which I never asked for". The tile reads from its press with Translation off and with no panel found yet; once VRChat says its camera
     /// closed (or VRChat is gone) it reads no more, and with Translation off nothing else is read: no held screen opens.

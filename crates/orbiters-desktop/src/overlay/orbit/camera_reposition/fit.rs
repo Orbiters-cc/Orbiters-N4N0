@@ -140,13 +140,27 @@ impl Observation {
 
 pub(super) fn fit_marks(seen: &[View], guess: &Matrix34, unit: f32, free_unit: bool) -> Result<Fit, &'static str> {
     let nominal = fit_layout(seen, guess, unit, free_unit, 1.0);
-    let display = fit_layout(seen, guess, unit, free_unit, (16.0 / 9.0) / DISPLAY_ASPECT);
-    let (nominal, display) = match (nominal, display) {
-        (Ok(a), Ok(b)) => (a, b),
-        (Ok(f), Err(_)) | (Err(_), Ok(f)) => return Ok(f),
+    let display_height = (16.0 / 9.0) / DISPLAY_ASPECT;
+    let display = fit_layout(seen, guess, unit, free_unit, display_height);
+    let (mut best, mut alternate, other_height) = match (nominal, display) {
+        (Ok(a), Ok(b)) if a.cost < b.cost => (a, Some(b), display_height),
+        (Ok(a), Ok(b)) => (b, Some(a), 1.0),
+        (Ok(a), Err(_)) => (a, None, display_height),
+        (Err(_), Ok(b)) => (b, None, 1.0),
         (Err(reason), Err(_)) => return Err(reason),
     };
-    let (mut best, other) = if nominal.cost < display.cost { (nominal, display) } else { (display, nominal) };
+    // Both layouts describe the same plane. From a poor starting angle one fit can
+    // converge to a local minimum while the other recovers the plane. Compare their
+    // likelihoods on that plane as well, including on partial stereo observations.
+    if let Ok(refined) = fit_layout(seen, &best.frame, best.unit, free_unit, other_height) {
+        if alternate.as_ref().is_none_or(|f| refined.cost < f.cost) {
+            alternate = Some(refined);
+        }
+    }
+    let Some(mut other) = alternate else { return Ok(best) };
+    if other.cost < best.cost {
+        std::mem::swap(&mut best, &mut other);
+    }
     // Same parameters and prior weight for both layouts. When they explain the pixels
     // equally well, their difference is a source of uncertainty in the reported pose.
     let likelihood = (-0.5 * (other.cost - best.cost) / best.variance).exp();

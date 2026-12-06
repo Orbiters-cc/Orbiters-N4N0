@@ -353,7 +353,7 @@ def real_watch():
         try:watch[name]=_real_file(name).stat().st_mtime
         except OSError:watch[name]=None
     for key,value in REAL_WATCH_KEYS:watch[f'HKCU\\{key}\\{value or "*"}']=_registry_value(key,value)
-    try:watch['steamvr.supersampleScale']=repr((json.loads(SETTINGS.read_text(encoding='utf-8')).get('steamvr') or {}).get('supersampleScale'))
+    try:watch['steamvr.supersampleScale']=repr((json.loads(SETTINGS.read_text(encoding='utf-8-sig')).get('steamvr') or {}).get('supersampleScale'))
     except (OSError,ValueError):watch['steamvr.supersampleScale']=None
     try:watch['openvrpaths external_drivers']=repr(json.loads((LOCAL/'openvr'/'openvrpaths.vrpath').read_text(encoding='utf-8-sig')).get('external_drivers'))
     except (OSError,ValueError):watch['openvrpaths external_drivers']=None

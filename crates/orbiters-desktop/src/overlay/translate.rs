@@ -1427,10 +1427,12 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool, from: (Option<vr::compositor::
                 let head = shared.locked().heads.back().map(|(_, h)| *h);
                 let Some(head) = head else { continue };
                 let gaze = (orbiters_translate::geometry::origin(&head), orbiters_translate::geometry::scale(orbiters_translate::geometry::axis(&head, 2), -1.0));
+                // The base read under the core's lock: the reader publishes a picture and its base before it lets the core go, so an
+                // answer is never composed over the picture before (batch 1207 review).
+                let mut c = core.locked();
                 let base = flat_base.locked().clone();
                 // A flat picture is read looking along -Z from its middle.
                 let gaze = if base.is_some() { ([0.0; 3], [0.0, 0.0, -1.0]) } else { gaze };
-                let mut c = core.locked();
                 if let Some(scene) = c.poll(started.elapsed().as_secs_f64(), gaze) {
                     match base {
                         Some(base) => {
@@ -2141,7 +2143,11 @@ impl FlatRead {
                 return false;
             }
         };
-        let (scene, first, warm) = {
+        // The core stays locked until this picture and its base are published: an answer the show thread polled meanwhile was composed
+        // over the previous picture's base (or shown as the world's), then overwritten by this one without it, and no answer was left to
+        // bring it (batch 1207 review: the held screen could stay on its untranslated picture). Same order as the show thread: core, then
+        // the base, then the shared state.
+        let (scene, first, warm, _core) = {
             let mut c = cx.core.locked();
             // The held screen is read once where it is let go, and a line shows once seen twice (or placed by both eyes, which a flat
             // picture cannot): its still picture counts as the second sighting, or a line whose translation was already known never
@@ -2152,7 +2158,8 @@ impl FlatRead {
             }
             let scene = c.follow(now + 0.001, &look, lines, timings, ([0.0; 3], [0.0, 0.0, -1.0]));
             take_logs(&mut c);
-            (scene, first_line(&c), c.warm())
+            let (first, warm) = (first_line(&c), c.warm());
+            (scene, first, warm, c)
         };
         drop(look);
         self.cost = began.elapsed();

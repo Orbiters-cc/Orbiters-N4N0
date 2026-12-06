@@ -849,14 +849,18 @@ pub const OWN_OFFSET_MAX_M: f32 = 0.3;
 fn fit_world_at(pairs: &[(Matrix34, Matrix34)], yaw: f32) -> Option<(World, [f32; 3], f32)> {
     // With the yaw known, linear in the scale s, the turned offset f = s·offset and the place t: Rᵀ(w − t) = s·copy + turn(copy, f).
     let world0 = World { yaw, scale: 1.0, at: [0.0; 3] };
+    // The copy's places taken from their middle: the scale's column is then not near the place's (a play space far from its origin made
+    // them nearly alike and tripped solve7's check on a fit the poses tell well; batch 1207 review). Solved, u' = u + s·middle.
+    let count = pairs.len() as f64;
+    let middle: [f64; 3] = std::array::from_fn(|k| pairs.iter().map(|(_, r)| r.m[k][3] as f64).sum::<f64>() / count);
     let mut normal = [[0.0f64; 8]; 7];
     for (w, r) in pairs {
         let wr = world0.unturned(column(w, 3));
         let p = column(r, 3);
         for row in 0..3 {
-            // Unknowns: s, f (3), u = Rᵀ t (3).
+            // Unknowns: s, f (3), u' = Rᵀ t + s·middle (3).
             let mut x = [0.0f64; 7];
-            x[0] = p[row] as f64;
+            x[0] = p[row] as f64 - middle[row];
             for k in 0..3 {
                 x[1 + k] = r.m[row][k] as f64;
             }
@@ -878,7 +882,8 @@ fn fit_world_at(pairs: &[(Matrix34, Matrix34)], yaw: f32) -> Option<(World, [f32
     if dot(offset, offset).sqrt() > OWN_OFFSET_MAX_M {
         return None;
     }
-    let world = World { yaw, scale, at: world0.turned([solved[4] as f32, solved[5] as f32, solved[6] as f32]) };
+    let u: [f32; 3] = std::array::from_fn(|k| (solved[4 + k] - solved[0] * middle[k]) as f32);
+    let world = World { yaw, scale, at: world0.turned(u) };
     let n = pairs.len() as f32;
     let residual = (pairs.iter().map(|(w, r)| { let d = sub(column(&world.to_room(w), 3), add(column(r, 3), turn(r, offset))); dot(d, d) }).sum::<f32>() / n).sqrt();
     Some((world, offset, residual))
@@ -2081,6 +2086,28 @@ mod tests {
             if let Some((_, found, _)) = fit_world(&pairs, places_only) {
                 assert!(dot(found, found).sqrt() <= OWN_OFFSET_MAX_M, "{found:?}");
             }
+        }
+    }
+
+    /// Batch 1207 review: the same hand movements fit the same wherever the play space's origin lies (its poses metres, or tens of metres,
+    /// from it): the solve's check is not tripped by where the room is.
+    #[test]
+    fn a_play_space_far_from_its_origin_fits_as_near_it() {
+        let world = World { yaw: -0.4, scale: 1.0, at: [12.0, 0.5, -30.0] };
+        let offset = [0.01, -0.03, 0.006];
+        for room in [[0.0f32, 0.0, 0.0], [3.5, 0.0, -2.5], [50.0, 0.0, 0.0], [-40.0, 0.0, 35.0]] {
+            let mut pairs = Vec::new();
+            for i in 0..12 {
+                let a = i as f32 * 0.55;
+                let at = [room[0] + 0.06 * a.sin(), 1.2 + 0.04 * a.cos(), room[2] - 0.3 + 0.03 * (2.0 * a).sin()];
+                let axis = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]][i % 3];
+                let copy = then(&facing(at, [room[0], 1.65, room[2]]), &rotation_about(axis, if i % 2 == 0 { 0.6 } else { -0.6 }));
+                let truth = then(&copy, &moved_by(offset));
+                pairs.push((world.to_world(&truth), copy));
+            }
+            let (fit, found, residual) = fit_world(&pairs, false).unwrap_or_else(|| panic!("no fit with the room at {room:?}"));
+            assert!((fit.yaw - world.yaw).abs() < 2e-3 && (fit.scale - world.scale).abs() < 2e-3, "{room:?} {fit:?}");
+            assert!((0..3).all(|k| (found[k] - offset[k]).abs() < 3e-3) && residual < 2e-3, "{room:?} {found:?} {residual}");
         }
     }
 

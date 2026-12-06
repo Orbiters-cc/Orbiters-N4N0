@@ -233,7 +233,7 @@ impl Fits {
     }
 
     /// Written for the next openings, and for the other process: whole, then put in place, so a reader never sees half of it.
-    pub fn save(&self) {
+    pub fn save(&self) -> bool {
         let file = Self::file();
         let written = serde_json::to_string_pretty(&Fits { version: FITS_VERSION, ..self.clone() }).map_err(|e| e.to_string()).and_then(|text| {
             let part = file.with_extension("json.part");
@@ -241,7 +241,9 @@ impl Fits {
         });
         if let Err(e) = written {
             log_warn!("{}: {e}", file.display(), e = e);
+            return false;
         }
+        true
     }
 }
 

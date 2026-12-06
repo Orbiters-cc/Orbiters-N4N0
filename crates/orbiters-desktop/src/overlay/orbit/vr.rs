@@ -2154,24 +2154,28 @@ impl OrbitVr {
     }
 
     /// Where the panel really opened, as corrected, kept for the next openings of the avatar worn (`by_person`: the person lined it up).
-    /// Whether it stands: kept, or for this opening only (no wrist to keep it by); `false` when refused as a misreading.
-    fn keep_camera_fit(&mut self, by_person: bool) -> bool {
-        use super::camera_reckon::Fits;
-        let Some(fit) = self.camera_reckon.fit_now().map(|fit| super::camera_reckon::Fit { by_person, ..fit }) else {
-            super::super::vr_log::line("camera reckon: corrected for this opening only: the controller laid it (VRChat said nothing of its wrist)"); // i18n: not shown (diagnostics)
-            return true;
+    fn keep_camera_fit(&mut self, by_person: bool) -> super::panels::LineUpResult {
+        use super::{camera_reckon::Fits, panels::LineUpResult};
+        let candidate = match self.camera_reckon.line_up_candidate() {
+            Ok(candidate) => candidate,
+            Err(reason) => {
+                super::super::vr_log::line(&format!("camera reckon: {reason:?}, adjustment {:?}", self.camera_reckon.adjustment())); // i18n: not shown (diagnostics)
+                return reason;
+            }
         };
-        // A measure that moves the panel further than VRChat ever opens it is a misreading: kept, it would lay the cluster over the panel at
-        // every opening (batch 1207).
-        if !fit.sound() {
-            super::super::vr_log::line(&format!("camera reckon: not kept, a misreading (nudged {:.1} cm, at most {:.0}): {fit:?}", (fit.nudge_m.iter().map(|v| v * v).sum::<f32>()).sqrt() * 100.0, crate::camera_fits::FIT_MOST_NUDGE_M * 100.0)); // i18n: not shown (diagnostics)
-            return false;
+        let Some(mut fit) = candidate else { return LineUpResult::ThisOpeningOnly };
+        let avatar = self.camera_measuring.avatar.as_deref();
+        if by_person && avatar.is_none() {
+            return LineUpResult::ThisOpeningOnly;
         }
+        fit.by_person = by_person;
         let mut fits = Fits::load();
-        fits.keep(self.camera_measuring.avatar.as_deref(), fit);
-        fits.save();
-        super::super::vr_log::line(&format!("camera reckon: kept for {}: {fit:?}", if self.camera_measuring.avatar.is_some() { "the avatar worn" } else { "no avatar (none said)" })); // i18n: not shown (diagnostics)
-        true
+        fits.keep(avatar, fit);
+        if !fits.save() {
+            return LineUpResult::NotSavedWriteFailed;
+        }
+        super::super::vr_log::line(&format!("camera reckon: kept for {avatar:?}: {fit:?}")); // i18n: not shown (diagnostics)
+        LineUpResult::Saved
     }
 
     /// Where VRChat's camera panel is now, while it is being watched and was seen.
@@ -2903,6 +2907,7 @@ pub struct OrbitVr {
     /// from the middle, y down), and the corner that stays when it took a corner (batch 1129 J).
     camera_drag: Option<(usize, [f32; 2], Option<[f32; 2]>)>,
     camera_lining: bool,
+    before_line_up: Option<([f32; 3], f32)>,
     /// When the fits' file was last read for what the window asked, and how often it is looked at (round 2).
     camera_fits_seen: Option<std::time::SystemTime>,
     camera_fits_looked: super::super::vr_log::Every,
@@ -3033,6 +3038,7 @@ impl OrbitVr {
             camera_measuring: Measuring::default(),
             camera_drag: None,
             camera_lining: false,
+            before_line_up: None,
             camera_fits_seen: None,
             camera_fits_looked: Default::default(),
             camera_epoch: now,
@@ -3546,16 +3552,22 @@ impl OrbitVr {
         // has not lined them up for the avatar worn); Done keeps where they are for that avatar.
         if self.panels.take_line_up_done() {
             self.camera_drag = None;
-            // Done stands only when the lining up was taken (Astra's review of 9671e28c: a refused one was said lined up, silently lost).
-            // A person's lining up is refused only past where VRChat could ever open its panel (Fit::sound): then it is laid as before.
-            if self.keep_camera_fit(true) {
-                self.camera_measuring.by_person = true;
-                self.camera_fits_seen = super::camera_reckon::Fits::changed_since();
-                super::super::vr_log::line("camera reckon: lined up by the person"); // i18n: not shown (diagnostics)
-            } else {
-                self.reset_camera_line_up(false, camera_sandbox);
-                super::super::vr_log::line("camera reckon: the person's lining up refused, past where VRChat ever opens its panel; laid as before"); // i18n: not shown (diagnostics)
+            use super::panels::LineUpResult;
+            let result = self.keep_camera_fit(true);
+            match result {
+                LineUpResult::Saved | LineUpResult::ThisOpeningOnly => {
+                    self.camera_measuring.by_person = true;
+                    self.camera_fits_seen = super::camera_reckon::Fits::changed_since();
+                }
+                _ => {
+                    if let Some(previous) = self.before_line_up {
+                        self.camera_reckon.restore_adjustment(previous);
+                    }
+                }
             }
+            self.panels.line_up_result = Some(result);
+            self.panels.camera_dirty();
+            super::super::vr_log::line(&format!("camera reckon: manual Done {result:?}")); // i18n: not shown (diagnostics)
         }
         if self.panels.take_line_up_reset() {
             self.camera_drag = None;
@@ -3568,7 +3580,13 @@ impl OrbitVr {
         // Round 2: always in reach while the tools show; offered in full while where they are is a guess.
         let guess = !self.camera_measuring.by_person && !self.camera_measuring.measured;
         self.panels.camera_line_up_state(guess, tools_shown);
-        self.camera_lining = self.panels.lining_up() && camera_on;
+        let lining = self.panels.lining_up() && camera_on;
+        if lining && !self.camera_lining {
+            self.before_line_up = Some(self.camera_reckon.adjustment());
+        } else if !lining {
+            self.before_line_up = None;
+        }
+        self.camera_lining = lining;
         // Reposition where the eye's picture can be read (SteamVR's compositor gives it), not while lining up by hand.
         let reposition_offered = tools_shown && !self.camera_lining && !self.tune.camera_use_window && cx.steamvr.compositor().is_ok();
         if !reposition_offered && self.camera_reposition.is_measuring() {

@@ -497,7 +497,29 @@ impl Reckon {
     /// frame (Enzo's two pictures, of two openings, had VRChat's panel at the same place in that frame within 6 mm) and as wide as it is now.
     /// None when the controller laid it (VRChat said nothing of its wrist).
     pub fn fit_now(&self) -> Option<Fit> {
-        self.laid_by.map(|fit| Fit { nudge_m: add(fit.nudge_m, self.shifted), width_m: self.width_m(), by_person: false, ..fit }).filter(Fit::sound)
+        self.laid_by.map(|fit| Fit { nudge_m: add(fit.nudge_m, self.shifted), width_m: self.width_m(), by_person: false, ..fit })
+    }
+
+    pub fn adjustment(&self) -> ([f32; 3], f32) {
+        (self.shifted, self.width_m())
+    }
+
+    pub fn restore_adjustment(&mut self, (shift, width): ([f32; 3], f32)) {
+        self.shift(sub(shift, self.shifted), Some(width));
+        self.shifted = shift;
+    }
+
+    pub fn line_up_candidate(&self) -> Result<Option<Fit>, super::panels::LineUpResult> {
+        use super::panels::LineUpResult;
+        let fit = self.fit_now();
+        let nudge = fit.map_or(self.shifted, |f| f.nudge_m);
+        if dot(nudge, nudge).sqrt() > crate::camera_fits::FIT_MOST_NUDGE_M {
+            return Err(LineUpResult::NotSavedOverLimit);
+        }
+        if fit.is_some_and(|f| !f.sound()) {
+            return Err(LineUpResult::NotSavedInvalid);
+        }
+        Ok(fit)
     }
 
     /// Laid again as if it had opened at `opening` by `fit` (the person reset their lining up): moved, held or lying, by what separates that
@@ -2507,4 +2529,23 @@ mod tests {
             println!("{}", report(&path));
         }
     }
+    #[test]
+    fn camera_layout4_over_limit_is_distinct_from_no_wrist() {
+        let at = moved_by;
+        let wrist = at([0., 1.3, -0.25]);
+        for mm in [99., 101., 110., 150.] {
+            let mut reckon = Reckon::default();
+            reckon.open_fitted(&at([0., 1.65, 0.]), &wrist, Some(&wrist), &Fit::SANDBOX);
+            let previous = reckon.adjustment();
+            reckon.drag_to([0.; 2], [mm / 1000. / reckon.unit(), 0.]);
+            let fit = reckon.fit_now().expect("a tracked wrist gives a candidate to validate on Done");
+            assert_eq!(fit.sound(), mm < 100.);
+            if mm > 100. {
+                assert_eq!(reckon.line_up_candidate(), Err(super::super::panels::LineUpResult::NotSavedOverLimit));
+                reckon.restore_adjustment(previous);
+                assert_eq!(reckon.adjustment(), previous);
+            }
+        }
+    }
+
 }

@@ -1171,6 +1171,7 @@ pub struct Panels {
     pub camera_finding: bool,
     /// Lining the camera's tools up with VRChat's camera by hand, and whether Done was pressed since [`Panels::take_line_up_done`] (batch 1129 J).
     camera_line_up: panels::LineUp,
+    line_up_result: Option<panels::LineUpResult>,
     line_up_done: bool,
     line_up_reset: bool,
     /// The headset's camera cluster (batch 1206): the timer's "…" open; where the tools float, as just chosen here until the settings say it
@@ -1351,6 +1352,7 @@ impl Panels {
             stop_asked: None,
             camera_finding: false,
             camera_line_up: panels::LineUp::Hidden,
+            line_up_result: None,
             line_up_done: false,
             line_up_reset: false,
             camera_more: false,
@@ -2463,7 +2465,7 @@ impl Panels {
         };
         let web = self.web.as_ref().map(camera_web::CameraWeb::facts);
         let share = self.share.view(snap);
-        panels::CameraNow { finding: self.camera_finding, kit: snap.worn_kit, demo, qr, web, on_the_right: self.camera_right, share, line_up: self.camera_line_up, reposition: self.camera_reposition, tools_on: self.camera_tools_on(snap), more: self.camera_more }
+        panels::CameraNow { finding: self.camera_finding, kit: snap.worn_kit, demo, qr, web, on_the_right: self.camera_right, share, line_up: self.camera_line_up, line_up_result: self.line_up_result, reposition: self.camera_reposition, tools_on: self.camera_tools_on(snap), more: self.camera_more }
     }
 
     /// A code's page in the computer's own browser, off this thread (the shell may take a moment). Tests count it rather than open anything.
@@ -2579,6 +2581,7 @@ impl Panels {
     /// The window's Settings asked for a lining up: it begins where the camera's tools show.
     pub(super) fn start_line_up(&mut self) {
         if self.camera_line_up != panels::LineUp::On {
+            self.line_up_result = None;
             self.camera_line_up = panels::LineUp::On;
             self.camera_dirty();
         }
@@ -2586,6 +2589,7 @@ impl Panels {
 
     /// VRChat's camera closed: lining up ends, and nothing of it is kept.
     pub(super) fn end_line_up(&mut self) {
+        self.line_up_result = None;
         self.line_up_done = false;
         self.line_up_reset = false;
         self.camera_line_up_state(false, false);
@@ -4163,6 +4167,7 @@ impl Panels {
             // Back to what was measured for the avatar worn (`vr.rs`), the person's lining up forgotten; lining up ends.
             Action::CameraLineUpReset => {
                 self.camera_line_up = panels::LineUp::Hidden;
+                self.line_up_result = None;
                 self.line_up_reset = true;
                 self.camera_dirty();
             }
@@ -4172,6 +4177,7 @@ impl Panels {
                     self.camera_line_up = panels::LineUp::Hidden;
                     self.line_up_done = true;
                 } else {
+                    self.line_up_result = None;
                     self.camera_line_up = panels::LineUp::On;
                 }
                 self.camera_dirty();

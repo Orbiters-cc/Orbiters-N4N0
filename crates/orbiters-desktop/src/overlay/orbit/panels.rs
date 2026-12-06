@@ -1015,6 +1015,16 @@ pub struct OpenedView {
     pub failed: Option<String>,
 }
 
+/// Result of the last manual Done in this camera session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineUpResult {
+    Saved,
+    ThisOpeningOnly,
+    NotSavedOverLimit,
+    NotSavedInvalid,
+    NotSavedWriteFailed,
+}
+
 /// What the parts beside VRChat's camera show, besides its tiles.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CameraNow {
@@ -1034,6 +1044,8 @@ pub struct CameraNow {
     pub share: Option<ShareView>,
     /// Lining the tools up with VRChat's camera by hand (batch 1129 J).
     pub line_up: LineUp,
+    // TODO(camera-line-up-ui): present the specific Done outcome, including NotSavedOverLimit.
+    pub line_up_result: Option<LineUpResult>,
     /// Where the tools float in a headset (batch 1206): over the camera, or above a hand.
     pub tools_on: orbiters_core::settings::CameraToolsOn,
     /// The timer's "…" is open: Off and Record in its arc.

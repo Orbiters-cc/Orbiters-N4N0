@@ -121,7 +121,7 @@ const NO_PICTURE_AFTER: Duration = Duration::from_millis(4000);
 /// What the camera's translations are drawn at over its screen (its picture is 1920 x 1080).
 const CAMERA_OUT: [u32; 2] = [1280, 720];
 /// The camera's translations stand this far before its screen (metres), towards the eyes.
-const CAMERA_LIFT_M: f32 = 0.003;
+pub(super) const CAMERA_LIFT_M: f32 = 0.003;
 
 /// What translation looks through.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

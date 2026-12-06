@@ -1067,6 +1067,30 @@ pub fn camera_column_out(places: &mut [Placed], clearance: f32, right: bool) {
     }
 }
 
+/// A sphere around the picture centre containing the camera controls on either
+/// side, including the share caption, the extended page and the label lift.
+pub(super) fn camera_tool_radius(unit: f32, clearance: f32) -> f32 {
+    static REACH: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| {
+        let mut reach = 0.0f32;
+        for right in [false, true] {
+            let mut places: Vec<_> = Zone::CAMERA.iter().map(|z| zones::in_units(*z)).collect();
+            if right {
+                for p in &mut places {
+                    *p = p.mirrored();
+                }
+            }
+            camera_column_out(&mut places, 0.0, right);
+            zones::caption_under_share(&mut places, zones::CAMERA_SHARE[1] - zones::CAMERA_SHARE[0]);
+            for p in places {
+                let r = p.rect;
+                reach = reach.max(r.min.x.abs().max(r.max.x.abs()).hypot(r.min.y.abs().max(r.max.y.abs())));
+            }
+        }
+        reach
+    });
+    ((*REACH + clearance.max(0.0)) * unit).hypot(super::super::translate::CAMERA_LIFT_M)
+}
+
 /// A zone over the camera's top edge, in that edge's units ([`camera_top_plane`]).
 pub fn on_camera_top(mut placed: Placed) -> Placed {
     placed.rect = placed.rect.translate(egui::vec2(0.0, zones::CAMERA_HALF[1]));
@@ -1211,9 +1235,9 @@ fn settings_walk_left(snap: &Snapshot) -> bool {
 /// How far within the eye's view the tiles must lie, of its width: its very edge is not seen through the lens.
 const CAMERA_VIEW_MARGIN: f32 = 0.1;
 const CAMERA_LOOKS_TO_SHOW: u32 = 1;
-/// Round 3: the marks asked to learn VRChat's lag at most this often and this many times a hold, while the holding hand turns this fast (°/s).
+/// Initial interval between motion-triggered lag measurements. Double after
+/// unsuccessful opportunities, up to 32 seconds, until new evidence arrives.
 const LAG_ASK_EVERY: Duration = Duration::from_secs(4);
-
 const LAG_ASK_TURNING_DEG_S: f32 = 90.0;
 /// Or moving this fast (m/s): a carry that speeds up or slows down shows the lag too (a steady straight one cannot, `camera_lag::solve`).
 const LAG_ASK_SPEED_M_S: f32 = 0.3;
@@ -1476,8 +1500,8 @@ impl OrbitVr {
         // VRChat draws its panel the lag behind the controller: the tools' place on it is turned back by as much (`camera_lag::Lag::back`).
         let frame = match (rides, frame) {
             (Some((hand, _, pose)), Some(raw)) => {
-                let width = super::camera_reposition::width_m(self.camera_reckon.unit());
-                let back = self.camera_lag.panel_back(hand, shown_at, pose, raw, width);
+                let reach = camera_tool_radius(self.camera_reckon.unit(), self.camera_clearance);
+                let back = self.camera_lag.panel_back(hand, shown_at, pose, raw, reach);
                 Some(camera_shown(&raw, &pose, &back))
             }
             (_, room) => {
@@ -1595,17 +1619,17 @@ impl OrbitVr {
             }
         }
         let mut frame = frame;
-        let width = super::camera_reposition::width_m(self.camera_reckon.unit());
+        let reach = camera_tool_radius(self.camera_reckon.unit(), self.camera_clearance);
         if let (Some(room), Some(at)) = (frame, self.camera_lag.poses.newest()) {
             // Carry forward the giver's evaluated ride, including its filtered
             // correction. A delayed receiving edge starts from the released plane.
             let giver = happened.pending_from.or(happened.passed_from).or(happened.let_go).filter(|_| !happened.from_rest);
             let drawn = giver.and_then(|h| hands[h].map(|pose| {
-                let back = self.camera_lag.panel_back(h, at, pose, room, width);
+                let back = self.camera_lag.panel_back(h, at, pose, room, reach);
                 camera_shown(&room, &pose, &back)
             })).unwrap_or(room);
             if let Some((h, hand)) = happened.taken.and_then(|h| Some((h,hands[h]?))) {
-                let grip = self.camera_lag.take_at(h, hand, drawn, width);
+                let grip = self.camera_lag.take_at(h, hand, drawn, reach);
                 let raw = super::camera_reckon::then(&hand, &grip);
                 self.camera_reckon.put(Some(h), raw, Some(hand));
                 frame = Some(raw);

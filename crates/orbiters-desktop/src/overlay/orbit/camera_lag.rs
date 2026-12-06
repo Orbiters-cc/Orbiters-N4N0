@@ -111,6 +111,40 @@ pub(super) fn corner_distance(a: &Matrix34, b: &Matrix34, width: f32) -> f32 {
         .fold(0.0, f32::max)
 }
 
+/// The difference between two rigid placements. The rotation columns are
+/// scaled by the maximum distance of a tool from the panel centre.
+#[derive(Clone, Copy)]
+struct PanelTravel(Matrix34);
+
+impl PanelTravel {
+    fn between(from: &Matrix34, to: &Matrix34, reach: f32) -> Self {
+        Self(Matrix34 { m: std::array::from_fn(|i| std::array::from_fn(|j| (to.m[i][j] - from.m[i][j]) * if j == 3 { 1.0 } else { reach })) })
+    }
+
+    /// Translation length plus the Frobenius bound on the rotational term.
+    /// This covers every point in the sphere, including the outboard buttons.
+    fn bound(&self) -> f32 {
+        let (mut center, mut rotation) = (0.0, 0.0);
+        for row in self.0.m {
+            center += row[3] * row[3];
+            rotation += row[0] * row[0] + row[1] * row[1] + row[2] * row[2];
+        }
+        center.sqrt() + rotation.sqrt()
+    }
+
+    /// Find a fraction of a possible native movement that explains the applied
+    /// movement. Any remainder bounds the added error beyond that segment.
+    fn unexplained_by(&self, native: &Self) -> f32 {
+        let (mut dot, mut squared) = (0.0, 0.0);
+        for (a, n) in self.0.m.iter().flatten().zip(native.0.m.iter().flatten()) {
+            dot += a * n;
+            squared += n * n;
+        }
+        let share = if squared > 0.0 { (dot / squared).clamp(0.0, 1.0) } else { 0.0 };
+        Self(Matrix34 { m: std::array::from_fn(|i| std::array::from_fn(|j| self.0.m[i][j] - share * native.0.m[i][j])) }).bound()
+    }
+}
+
 fn shifted(t: Instant, ms: f32) -> Option<Instant> {
     let d = Duration::from_secs_f32(ms.abs() / 1000.0);
     if ms >= 0.0 { t.checked_sub(d) } else { t.checked_add(d) }
@@ -715,10 +749,21 @@ impl Lag {
         let from = shifted(picture.at, hi + picture.time_ms).ok_or(missing)?;
         let to = shifted(picture.at, lo - picture.time_ms).ok_or(missing)?;
         let mut most = 0.0f32;
+        let mut previous: Option<(Matrix34, f32)> = None;
         self.poses
             .interval(hand, from, to, |other| {
                 let alternative = then(&undone(&other), &picture.room);
-                most = most.max(corner_distance(&grip, &alternative, width));
+                let distance = corner_distance(&grip, &alternative, width);
+                most = most.max(distance);
+                if let Some((before, previous_distance)) = previous {
+                    // In the hand frame the stationary corners rotate AND the
+                    // origin translates. Bound the bend between the kept poses.
+                    let half = 0.5 * angle_deg(&before, &other).to_radians();
+                    let lever = apart_m(&picture.room, &before).max(apart_m(&picture.room, &other)) + width * 0.58;
+                    let bend = lever * (1.0 - half.cos()) + apart_m(&before, &other) * half.sin();
+                    most = most.max(distance.max(previous_distance) + bend);
+                }
+                previous = Some((other, distance));
             })
             .ok_or(missing)?;
         Ok((grip, most))
@@ -787,11 +832,22 @@ impl Lag {
 
     /// Correction carried by the receiving controller on the first frame. Seed
     /// its own filter at its historical pose before deriving the provisional grip.
-    pub fn take_at(&mut self, hand: usize, now: Matrix34, drawn: Matrix34, width: f32) -> Matrix34 {
+    pub fn take_at(&mut self, hand: usize, now: Matrix34, drawn: Matrix34, reach: f32) -> Matrix34 {
         let Some(at) = self.poses.newest() else { return then(&undone(&now), &drawn) };
-        let target = self.was(hand).map_or_else(identity, |old| then(&undone(&now), &old));
-        let grip = then(&undone(&then(&now, &target)), &drawn);
-        let back = self.limit_back(hand, at, now, grip, width, target);
+        let mut back = self.was(hand).map_or_else(identity, |old| then(&undone(&now), &old));
+        // Limiting a rotation also changes the receiver's provisional lever
+        // arm. Verify the pair actually sent, including at a reversing pass.
+        for _ in 0..4 {
+            let grip = then(&undone(&then(&now, &back)), &drawn);
+            let safe = self.limit_back(hand, at, now, grip, reach, back);
+            if safe.m == back.m {
+                self.back_was = Some((hand, back, at));
+                self.transfer = Some((hand, at, back));
+                return grip;
+            }
+            back = safe;
+        }
+        let back = identity();
         self.back_was = Some((hand, back, at));
         self.transfer = Some((hand, at, back));
         then(&undone(&then(&now, &back)), &drawn)
@@ -800,42 +856,37 @@ impl Lag {
     /// The filter can retain the previous direction across a brake or reversal.
     /// At each corner limit its travel past ANY plausible panel along the applied
     /// direction to two mm, including the arc between adjacent tracked poses.
-    fn limit_back(&self, hand: usize, at: Instant, now: Matrix34, grip: Matrix34, width: f32, back: Matrix34) -> Matrix34 {
-        if corner_distance(&grip, &then(&back, &grip), width) <= NOISE_MM / 1000.0 {
+    fn limit_back(&self, hand: usize, at: Instant, now: Matrix34, grip: Matrix34, reach: f32, back: Matrix34) -> Matrix34 {
+        if back.m == identity().m {
             return back;
         }
         let raw = then(&now, &grip);
+        let tolerance = NOISE_MM / 1000.0;
+        let change = |pose: &Matrix34| PanelTravel::between(&raw, &then(pose, &grip), reach);
+        let requested = change(&then(&now, &back));
+        if requested.bound() <= tolerance {
+            return back;
+        }
         let (lo, hi) = self.range_ms();
+        let mut alternatives: Vec<(PanelTravel, f32)> = Vec::new();
+        let mut previous = None;
+        let radius = apart_m(&identity(), &grip) + reach;
+        let covered = shifted(at, hi).zip(shifted(at, lo)).and_then(|(from, to)| {
+            self.poses.interval(hand, from, to, |pose| {
+                // Translating the controller interpolates linearly. A tool on its
+                // rotating arm can leave the endpoint chord by this much at most.
+                let arc = previous.map_or(0.0, |p| radius * (1.0 - (0.5 * angle_deg(&p, &pose).to_radians()).cos()));
+                if let Some((_, margin)) = alternatives.last_mut() {
+                    *margin = margin.max(arc);
+                }
+                alternatives.push((change(&pose), arc));
+                previous = Some(pose);
+            })
+        });
         let safe = |b: &Matrix34| {
-            let shown = then(&then(&now, b), &grip);
-            let mut ok = true;
-            let mut previous: Option<Matrix34> = None;
-            let covered = shifted(at, hi).zip(shifted(at, lo)).and_then(|(from, to)| {
-                self.poses.interval(hand, from, to, |pose| {
-                    let possible = then(&pose, &grip);
-                    for c in CORNERS {
-                        let (p, q, actual) = (corner(&raw, c, width), corner(&shown, c, width), corner(&possible, c, width));
-                        let length = (0..3).map(|i| (q[i] - p[i]).powi(2)).sum::<f32>().sqrt();
-                        if length <= NOISE_MM / 1000.0 {
-                            continue;
-                        }
-                        let beyond = |point: [f32; 3]| (0..3).map(|i| (q[i] - point[i]) * (q[i] - p[i])).sum::<f32>() / length;
-                        let mut excess = beyond(actual);
-                        if let Some(prev) = previous {
-                            let radius = corner(&grip, c, width).iter().map(|v| v * v).sum::<f32>().sqrt();
-                            let sagitta = radius * (1.0 - (0.5 * angle_deg(&prev, &pose).to_radians()).cos());
-                            excess = excess.max(beyond(corner(&then(&prev, &grip), c, width))) + sagitta;
-                        }
-                        ok &= excess <= NOISE_MM / 1000.0;
-                    }
-                    previous = Some(pose);
-                })
-            });
-            if covered.is_none() {
-                corner_distance(&raw, &shown, width) <= NOISE_MM / 1000.0
-            } else {
-                ok
-            }
+            let applied = change(&then(&now, b));
+            applied.bound() <= tolerance
+                || (covered.is_some() && alternatives.iter().all(|(possible, arc)| applied.unexplained_by(possible) + arc <= tolerance))
         };
         if safe(&back) {
             return back;
@@ -853,14 +904,14 @@ impl Lag {
         blend(&identity(), &back, low)
     }
 
-    pub fn panel_back(&mut self, hand: usize, at: Instant, now: Matrix34, room: Matrix34, width: f32) -> Matrix34 {
+    pub fn panel_back(&mut self, hand: usize, at: Instant, now: Matrix34, room: Matrix34, reach: f32) -> Matrix34 {
         if let Some((h, t, back)) = self.transfer.take() {
             if (h, t) == (hand, at) {
-                return self.limit_back(hand, at, now, then(&undone(&now), &room), width, back);
+                return self.limit_back(hand, at, now, then(&undone(&now), &room), reach, back);
             }
         }
         let eased = self.back(hand, at, &now);
-        let back = self.limit_back(hand, at, now, then(&undone(&now), &room), width, eased);
+        let back = self.limit_back(hand, at, now, then(&undone(&now), &room), reach, eased);
         if let Some((_, stored, _)) = self.back_was.as_mut() {
             *stored = back;
         }
@@ -1312,14 +1363,15 @@ mod tests {
             let hand = trajectory(shown_ms as f32);
             lag.pose(at, [Some(hand), None]);
             let raw = then(&hand, &grip());
-            let back = lag.panel_back(0, at, hand, raw, 0.28);
+            let reach = super::super::vr::camera_tool_radius(0.28 / 410., 10.);
+            let back = lag.panel_back(0, at, hand, raw, reach);
             let shown = super::super::vr::camera_shown(&raw, &hand, &back);
             peak_correction = peak_correction.max(corner_distance(&raw, &shown, 0.28));
             for true_lag in [42., 45., 65., 88.] {
                 // Interpolate the actual predicted poses used by the compositor model.
                 let Some(native) = shifted(at, true_lag).and_then(|t| lag.poses.at(0, t)) else { continue };
                 let panel = then(&native, &grip());
-                for c in CORNERS {
+                for c in CORNERS.into_iter().chain([[reach, 0., 0.], [-reach, 0., 0.], [0., reach, 0.], [0., -reach, 0.]]) {
                     let p = corner(&raw, c, 0.28);
                     let q = corner(&shown, c, 0.28);
                     let n = corner(&panel, c, 0.28);

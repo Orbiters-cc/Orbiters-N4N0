@@ -1746,6 +1746,11 @@ fn camera_follow_unknown_lag_keeps_the_device_mount_through_a_carry() {
         let (relative, device) = vr::CameraMount::placement(mount, shown);
         assert_eq!(device, Some(1), "lost the device mount at {ms} ms");
         assert!(apart_m(&relative, &grip) < 0.000001, "added trail at {ms} ms");
+        for (row, expected) in relative.m.iter().zip(grip.m) {
+            for axis in 0..3 {
+                assert!((row[axis] - expected[axis]).abs() < 0.000001, "relative turn changed at {ms} ms");
+            }
+        }
     }
     assert!(settled, "the burst should accept the later settled pictures");
     assert_eq!(lag.panel_lag_s(), 0.0);
@@ -1788,4 +1793,13 @@ fn camera_follow_marks_can_still_detach_a_truly_stationary_panel() {
     let (panel, _, _, _, holder) = keeper.decide_grip(at(1050), &identity(), unit, held, &lag).expect("stationary panel, separating hand");
     assert_eq!(holder, None);
     assert!(apart_m(&panel, &room) < 0.000001);
+}
+
+#[test]
+fn camera_follow_picture_uncertainty_includes_a_slow_scene_frame() {
+    let mut r = Reposition { scene_interval_ms: Some(80.), ..Default::default() };
+    assert!(r.clock_time_ms(false) >= 80.);
+    r.lag.extend([0.; 5]);
+    assert!(r.clock_time_ms(true) >= 80.);
+    assert!(r.clock_time_ms(false) >= 160.);
 }

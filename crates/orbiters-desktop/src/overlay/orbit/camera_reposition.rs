@@ -1274,8 +1274,9 @@ impl Reposition {
     }
 
     fn clock_time_ms(&self, head_dated: bool) -> f32 {
+        let frame = self.scene_interval_ms.unwrap_or(1000.0 / 60.0);
         if self.lag.len() < 5 {
-            return PICTURE_TIME_UNLEARNT_MS;
+            return PICTURE_TIME_UNLEARNT_MS.max(frame);
         }
         let mut v: Vec<f32> = self.lag.iter().copied().collect();
         v.sort_by(f32::total_cmp);
@@ -1283,7 +1284,6 @@ impl Reposition {
         // A small spread of past clock offsets says nothing about a new picture
         // sampled one scene later. With a still head reserve another frame for
         // a missed scene and at least the observed 20 ms change in age.
-        let frame = self.scene_interval_ms.unwrap_or(1000.0 / 60.0);
         let dating = if head_dated { frame } else { (2.0 * frame).max(20.0) };
         ((hi - lo) * 1000.0 / 2.0) + dating
     }
@@ -1567,7 +1567,7 @@ impl Reposition {
     fn dated_still(&mut self, m: &Measured, held: Option<usize>) -> Result<Sample, &'static str> {
         let Some(held) = held else {
             let (at, hands) = self.kept.back().map_or_else(|| (Instant::now(), [None; 2]), |k| (k.at, k.hands));
-            self.last_time_ms = PICTURE_TIME_UNDATED_MS;
+            self.last_time_ms = PICTURE_TIME_UNDATED_MS.max(self.scene_interval_ms.unwrap_or_default());
             return Ok(Sample { time_ms: self.last_time_ms, panel: m.frame, unit: m.unit, method: m.method, stereo: m.stereo, at, hand: None, room: m.frame, hands, frame_index: m.frame_index, odd: m.odd });
         };
         let newest = self.kept.back().map(|k| k.at);
@@ -1592,7 +1592,7 @@ impl Reposition {
         self.last_time_ms = self.kept.iter().filter(|k| newest.is_some_and(|end|
             end.saturating_duration_since(k.at) <= HEAD_MATCH_WITHIN) && turned_deg(&k.head, &m.head) <= HEAD_MATCH_DEG)
             .map(|k| if k.at > at { k.at - at } else { at - k.at })
-            .map(|d| d.as_secs_f32() * 1000.0).fold(PICTURE_TIME_UNDATED_MS, f32::max);
+            .map(|d| d.as_secs_f32() * 1000.0).fold(PICTURE_TIME_UNDATED_MS.max(self.scene_interval_ms.unwrap_or_default()), f32::max);
         Ok(Sample { time_ms: self.last_time_ms, panel: then(&undone(&hand), &m.frame), unit: m.unit, method: m.method, stereo: m.stereo, at, hand: Some(hand), room: m.frame, hands, frame_index: m.frame_index, odd: m.odd })
     }
 
@@ -1662,7 +1662,8 @@ impl Reposition {
             self.told(a.stereo * 2 > a.n, a.odd > 0);
             return Some(Outcome::Put { held, panel: a.panel, unit: a.unit, pictures: a.n, by: Method::Marks, stereo: a.stereo, at: a.at, hand: a.hand, burst: m.burst, rides: said });
         }
-        if lag.is_some() && held.is_some() && (marks.len() >= AGREEING || (late && marks.len() >= 2)) {
+        let waiting_on_motion = !m.burst && self.moving > 0;
+        if lag.is_some() && held.is_some() && (waiting_on_motion || marks.len() >= AGREEING || (late && marks.len() >= 2)) {
             if !self.waiting_for_grip {
                 super::super::vr_log::line("camera reposition: waiting for tracked pictures with the hand settled enough to separate grip from lag"); // i18n: not shown (diagnostics)
                 self.waiting_for_grip = true;

@@ -1144,7 +1144,15 @@ fn camera_placing(zone: Zone, placed: &Placed, quad: &Quad, springy: bool, unit:
     }
     state.step(&target, soft, character(zone, seconds), dt);
     let held = state.hold(&target, aim.firm);
-    Placing::At(if over_panel { above_the_panel(&held, &quad.transform, placed, unit) } else { held })
+    let pose = if over_panel { above_the_panel(&held, &quad.transform, placed, unit) } else { held };
+    if let Some((panel, eyes)) = picture {
+        let path = PicturePath::new(panel, eyes, quad);
+        if !path.clear(&pose) {
+            // A spring can trail across the picture after the hand changes sides.
+            return if path.clear(&quad.transform) { Placing::At(quad.transform) } else { Placing::Hidden(pose) };
+        }
+    }
+    Placing::At(pose)
 }
 
 /// `held` (a part of the cluster over VRChat's panel, on its spring) never lower than its place by more than what lies between it and the
@@ -1351,7 +1359,8 @@ impl Flight {
         let corners = picture.map(|(path, placed)| flight_corners(self, target, path, placed)).unwrap_or_default();
         let at = along(&[vec![a], corners, vec![b]].concat(), e);
         let axes: [V3; 3] = std::array::from_fn(|i| space::add(space::axis(&self.from, i), space::scale(space::sub(space::axis(target, i), space::axis(&self.from, i)), turn)));
-        Some(space::orthonormal(&space::from_axes(axes[0], axes[1], axes[2], at)).unwrap_or(*target))
+        Some(space::orthonormal(&space::from_axes(axes[0], axes[1], axes[2], at)).unwrap_or_else(||
+            space::from_axes(space::axis(target, 0), space::axis(target, 1), space::axis(target, 2), at)))
     }
 }
 
@@ -3567,10 +3576,18 @@ impl OrbitVr {
             places.extend(camera_places(self.camera_side == camera_track::Side::Right, tools_on));
         }
         // Above a hand (batch 1206): the cluster's plane rides that controller, facing the eyes; until the hand is seen, over the camera.
+        let eye_positions = if self.camera_plane_now.is_none() || (self.camera_flights.is_empty() && tools_on.hand().is_none()) { None } else {
+            Some([vr::compositor::Eye::Left, vr::compositor::Eye::Right].map(|eye| space::position(&space::compose(&head, &cx.steamvr.eye_to_head(eye)))))
+        };
         let hand_plane: Option<Plane> = tools_on.hand().zip(self.camera_plane_now).and_then(|(hand, camera)| {
             let device = devices[hand]?;
-            camera_hand_plane(&poses[device as usize].device_to_absolute, &head, camera.unit)
+            let plane = camera_hand_plane(&poses[device as usize].device_to_absolute, &head, camera.unit)?;
+            flight_path::clear_hand_layout(plane, &camera, eye_positions?, &places)
         });
+        if self.camera_plane_now.is_some() && tools_on.hand().is_some_and(|h| devices[h].is_some()) && hand_plane.is_none() {
+            // No projected side contains the layout (e.g. the hand straddles eye depth).
+            places.retain(|p| !on_the_hand(p.zone));
+        }
         // What the camera's tiles say lines up on their side; they say where the camera is not seen yet; the column stands off by what the fit is unsure of.
         // "Finding" only until a look placed them: a width measured by one eye is enough to stand beside it.
         self.panels.camera_tracking(self.camera_side == camera_track::Side::Right,self.camera_watch.is_some() && self.camera_panel_seen_ns.is_none());
@@ -3736,9 +3753,6 @@ impl OrbitVr {
         });
         let jelly = &mut self.jelly;
         let camera_jelly = &mut self.camera_jelly;
-        let eye_positions = if self.camera_flights.is_empty() { None } else {
-            Some([vr::compositor::Eye::Left, vr::compositor::Eye::Right].map(|eye| space::position(&space::compose(&head, &cx.steamvr.eye_to_head(eye)))))
-        };
         let camera_flights = &mut self.camera_flights;
         let camera_aimed = self.camera_aimed;
         // Over VRChat's panel (not above a hand, where the parts are laid on the hand's plane): kept clear of it ([`above_the_panel`]).

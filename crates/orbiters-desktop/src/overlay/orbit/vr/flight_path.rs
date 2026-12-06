@@ -32,24 +32,24 @@ impl<'a> PicturePath<'a> {
         space::compose(&self.back, pose)
     }
 
-    fn side_clear(&self, pose: &Matrix34, side: usize, eye: V3) -> bool {
+    fn side_gap(&self, pose: &Matrix34, side: usize, eye: V3) -> f32 {
         if eye[2].abs() < 0.001 {
-            return false;
+            return f32::INFINITY;
         }
         let (normal, edge) = self.edge(side, eye);
         let centre = space::position(pose);
         let axes = [space::axis(pose, 0), space::axis(pose, 1)];
         let depth_extent = self.half[0] * axes[0][2].abs() + self.half[1] * axes[1][2].abs();
         if (eye[2] - centre[2]) * eye[2].signum() <= depth_extent {
-            return false;
+            return f32::INFINITY;
         }
         let extent = self.half[0] * space::dot(normal, axes[0]).abs() + self.half[1] * space::dot(normal, axes[1]).abs();
-        space::dot(normal, centre) - extent >= edge
+        edge + extent - space::dot(normal, centre)
     }
 
     pub fn clear(&self, pose: &Matrix34) -> bool {
         let local = self.local(pose);
-        self.eyes.iter().all(|&eye| (0..4).any(|s| self.side_clear(&local, s, eye)))
+        self.eyes.iter().all(|&eye| (0..4).any(|s| self.side_gap(&local, s, eye) <= 0.))
     }
 
     /// Find a common corridor for the two eyes at each end. Adjacent sides
@@ -67,7 +67,7 @@ impl<'a> PicturePath<'a> {
         let flat_clear = |point| (0..4).any(|s| flat_distance(point, s) >= flat_edge(s) - 1e-5);
         let protect_flat = flat_clear(start) && flat_clear(end);
         let clear = |p: &Matrix34, s| {
-            self.eyes.iter().all(|&eye| self.side_clear(p, s, eye)) && (!protect_flat || flat_distance(space::position(p), s) >= flat_edge(s) - 1e-5)
+            self.eyes.iter().all(|&eye| self.side_gap(p, s, eye) <= 0.) && (!protect_flat || flat_distance(space::position(p), s) >= flat_edge(s) - 1e-5)
         };
         let radius = self.half[0].hypot(self.half[1]);
         let corner = |sides: [usize; 2], z: f32| {
@@ -112,4 +112,35 @@ impl<'a> PicturePath<'a> {
         }
         best.map(|(_, points)| points.into_iter().map(|p| space::apply(&self.picture.frame, p)).collect())
     }
+}
+
+/// Keep the hand layout rigid. If any part overlaps, move the whole group the
+/// shortest distance along a panel axis that clears a common edge in both eyes.
+pub(super) fn clear_hand_layout(hand: Plane, picture: &Plane, eyes: [V3; 2], places: &[Placed]) -> Option<Plane> {
+    let mut gaps = [0.0_f32; 4];
+    let mut clear = true;
+    for placed in places.iter().filter(|p| on_the_hand(p.zone)) {
+        let quad = hand.camera_quad(placed);
+        let path = PicturePath::new(picture, eyes, &quad);
+        clear &= path.clear(&quad.transform);
+        let pose = path.local(&quad.transform);
+        for (side, gap) in gaps.iter_mut().enumerate() {
+            for eye in path.eyes {
+                *gap = gap.max(path.side_gap(&pose, side, eye));
+            }
+        }
+    }
+    if clear {
+        return Some(hand);
+    }
+    let (side, gap) = gaps.into_iter().enumerate().min_by(|a, b| a.1.total_cmp(&b.1))?;
+    if !gap.is_finite() {
+        return None;
+    }
+    let shift = space::scale(space::axis(&picture.frame, side % 2), if side < 2 { gap + 1e-5 } else { -gap - 1e-5 });
+    let mut out = hand;
+    for (row, delta) in out.frame.m.iter_mut().zip(shift) {
+        row[3] += delta;
+    }
+    Some(out)
 }

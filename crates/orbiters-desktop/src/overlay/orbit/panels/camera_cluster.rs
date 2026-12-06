@@ -550,6 +550,21 @@ pub fn sticky_hit(zone: Zone, items: &[Item], size: egui::Vec2, p: Pos2, held: O
     }
 }
 
+/// How far, in its own radii, the part shown pointed at in the frame before a trigger goes down takes that press (batch 1207 sandbox: a
+/// laser held on a chip by a hand that follows the carried camera wanders 2.5-3.5 cm between two frames; what the person saw lit is what
+/// they meant, and no one presses something in the frame it first lights).
+pub const PRESS_REACH: f32 = 4.0;
+
+/// The press in the frame its trigger goes down: the part shown pointed at the frame before (`shown`, by its action) while the laser is within
+/// [`PRESS_REACH`] of it, on another part's circle too; else where the laser is ([`sticky_hit`]).
+pub fn press_hit(zone: Zone, items: &[Item], size: egui::Vec2, p: Pos2, shown: Option<Action>) -> Option<(usize, f32)> {
+    let kept = shown.and_then(|action| items.iter().position(|it| it.action == action && action != Action::Idle && target(it).is_some_and(|(c, r)| c.distance(p) <= r * PRESS_REACH)));
+    match kept {
+        Some(i) => Some((i, 0.0)),
+        None => sticky_hit(zone, items, size, p, shown),
+    }
+}
+
 fn draw_orb(p: &Painter, rect: Rect, orb: Orb, facts: &Facts, hovered: bool, pressed: bool) {
     let (c, radius) = orb_circle(rect);
     let small = matches!(orb, Orb::Hand(_) | Orb::Reposition | Orb::Center);
@@ -1240,6 +1255,26 @@ mod tests {
         for pair in chips.windows(2) {
             let ((a, _, _), (b, cb, _)) = (pair[0], pair[1]);
             assert_eq!(sticky_hit(zone, &items, size, cb, Some(items[a].action)).map(|h| h.0), Some(b));
+        }
+    }
+
+    /// The press in the frame its trigger goes down takes the chip shown lit the frame before, while the laser is within PRESS_REACH of it,
+    /// even over a neighbour; beyond that, or with nothing shown, the laser's own place decides.
+    #[test]
+    fn a_press_takes_the_chip_shown_lit_the_frame_before() {
+        let facts = idle();
+        let zone = Zone::CameraTimer;
+        let size = zone.units().size();
+        let items = items(zone, size.x, size.y, &facts).expect("the timer's chips");
+        let chips: Vec<(usize, Pos2, f32)> = items.iter().enumerate().filter(|(_, it)| matches!(it.look, Look::CameraChip(_))).filter_map(|(i, it)| target(it).map(|(c, r)| (i, c, r))).collect();
+        for pair in chips.windows(2) {
+            let ((a, ca, ra), (b, cb, _)) = (pair[0], pair[1]);
+            let towards = (cb - ca).normalized();
+            let within = ca + towards * (ra * PRESS_REACH - 1.0);
+            assert_eq!(press_hit(zone, &items, size, within, Some(items[a].action)).map(|h| h.0), Some(a), "{a}: shown lit, taken within reach");
+            let beyond = ca + towards * (ra * PRESS_REACH + 1.0);
+            assert_eq!(press_hit(zone, &items, size, beyond, Some(items[a].action)).map(|h| h.0), sticky_hit(zone, &items, size, beyond, Some(items[a].action)).map(|h| h.0), "{a}: beyond reach, where the laser is");
+            assert_eq!(press_hit(zone, &items, size, cb, None).map(|h| h.0), Some(b), "nothing shown: where the laser is");
         }
     }
 

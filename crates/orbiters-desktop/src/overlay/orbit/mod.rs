@@ -12,6 +12,7 @@ pub mod block;
 pub mod camera_frames;
 pub mod camera_share;
 pub mod camera_holder;
+pub mod camera_lag;
 pub mod camera_reckon;
 pub mod camera_reposition;
 pub mod camera_track;

@@ -1288,11 +1288,17 @@ impl Resync {
                 }
             }
         }
-        if self.pending.is_some() || reckon.held_hand().is_none() || now.saturating_duration_since(heard) < SILENCE || now.saturating_duration_since(heard) > std::time::Duration::from_secs(5) {
+        // A take VRChat did not follow (it never took its panel): the hand carries the copy and VRChat says nothing. Only until VRChat or
+        // N4N0's marks confirmed this hold, and only by the holding controller's own motion: the copy also moves by our puts (a burst's, a
+        // press's, the patterns lab's), and a hold already confirmed is not dropped for a silence (round 3, patterns-2's turn 3: a lab move
+        // of the copy read as a carry, the camera was taken for lying while held, and later puts moved the tools 242 and 333 mm).
+        let held = reckon.held_hand();
+        if self.confirmed || self.pending.is_some() || held.is_none() || now.saturating_duration_since(heard) < SILENCE || now.saturating_duration_since(heard) > std::time::Duration::from_secs(5) {
             return None;
         }
         let when = now.checked_sub(OSC_POSE_LATE)?;
-        let (a, b) = (self.at(when.checked_sub(SILENCE)?)?.panel?, self.at(when)?.panel?);
+        let h = held?;
+        let (a, b) = (self.at(when.checked_sub(SILENCE)?)?.hands[h]?, self.at(when)?.hands[h]?);
         let moved = sub(column(&a, 3), column(&b, 3));
         if dot(moved, moved).sqrt() <= SILENCE_MOVED_M || self.quiet_from.is_some_and(|q| when < q) {
             return None;
@@ -2395,6 +2401,45 @@ mod tests {
     }
 
     const PLAIN: PoseOptions = PoseOptions { smooth: Some(false), level: Some(false) };
+
+    /// Round 3 (patterns-2's turn 3, 12:08:11): VRChat's silence puts a take down only while the holding controller carries the copy and
+    /// nothing confirmed the hold. Our own move of the copy with the hand still (the lab's, a put's) is no carry, and a hold VRChat or the
+    /// marks confirmed is not dropped; an unconfirmed hold the hand carries while VRChat says nothing still is.
+    #[test]
+    fn a_silence_puts_down_only_an_unconfirmed_hold_the_controller_carried() {
+        let world = World { yaw: 1.2, scale: 0.925, at: [-8.7, -0.22, -6.85] };
+        let panel = facing([0.0, 1.34, -0.35], [0.0, 1.65, 0.0]);
+        let hand_at = |x: f32| moved_by([x, 1.32, -0.31]);
+        let clock = std::time::Instant::now();
+        let at = |ms: u64| clock + std::time::Duration::from_millis(ms);
+        for (ours, carried, confirmed, put_down) in [(true, false, false, false), (false, true, true, false), (false, true, false, true)] {
+            let mut reckon = Reckon::lying_at(panel);
+            let mut resync = Resync::with_world(world);
+            let mut silenced = false;
+            for ms in (11..3000u64).step_by(11) {
+                // VRChat says where its panel lies at 0.1 s; the right hand takes it at 0.3 s, and carries it at 1 m/s from 1 s on, 30 cm.
+                let x = if carried && ms > 1000 { ((ms - 1000) as f32 / 1000.0).min(0.3) } else { 0.0 };
+                let hands = [None, Some(hand_at(x))];
+                let grips = [false, ms >= 300];
+                let (f, h) = reckon.step_at(at(ms), hands, grips, [false; 2]);
+                resync.turn(at(ms), f, hands, grips, &h);
+                if ms == 110 {
+                    resync.heard(at(ms), osc_of(&world, &panel), PLAIN, &mut reckon);
+                }
+                if h.taken.is_some() {
+                    assert_eq!(reckon.held_hand(), Some(1), "taken");
+                    resync.confirmed = confirmed;
+                }
+                if ours && ms == 1001 {
+                    reckon.shift([0.04, 0.0, 0.0], None);
+                }
+                silenced |= matches!(resync.settle(at(ms), &mut reckon), Some(Resynced::Silence));
+            }
+            let case = (ours, carried, confirmed);
+            assert_eq!(silenced, put_down, "{case:?}");
+            assert_eq!(reckon.held_hand().is_none(), put_down, "{case:?}");
+        }
+    }
 
     /// N4N0's marks put the copy on VRChat's panel: a world saying the copy is centimetres off is a fit of too few places, never learnt
     /// (the sandbox, 2026-12-06: the copy moved 25 cm by one, and the next press found no marks); the same poses with no measure are.

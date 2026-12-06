@@ -972,6 +972,12 @@ impl Reposition {
         Some(format!("{:?} {}, the picture's moment {ago:.0} ms ago (lag learnt {:.1} ms), hand then at {:?}, panel at {:?} in it", s.method, if s.stereo { "stereo" } else { "one eye" }, self.lag_s() * 1000.0, s.hand.map(|h| [h.m[0][3], h.m[1][3], h.m[2][3]]), [s.panel.m[0][3], s.panel.m[1][3], s.panel.m[2][3]])) // i18n: not shown (diagnostics)
     }
 
+    /// The moment of the picture just kept (SteamVR's frame clock): `camera_lag` learns how far VRChat draws its panel behind the controller
+    /// from where the pictures saw it then (batch 1207 round 3, read-only for it).
+    pub fn last_moment(&self) -> Option<Instant> {
+        self.samples.last().map(|s| s.at)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn start(&mut self, now: Instant, frame: Matrix34, unit: f32, held: Option<usize>, in_view: bool, markers: bool, burst: bool) {
         self.samples.clear();

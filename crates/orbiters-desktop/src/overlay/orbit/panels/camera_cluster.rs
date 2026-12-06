@@ -452,6 +452,85 @@ pub fn orb_circle(rect: Rect) -> (Pos2, f32) {
     (pos2(rect.center().x, rect.top() + d / 2.0), d / 2.0)
 }
 
+/// Where a pressable item of the cluster is drawn: its middle and radius (a round button's circle, a chip's disc). The flight recorder's
+/// `parts` line and the generous hit both measure from it, so they agree with what is drawn.
+pub fn target(item: &Item) -> Option<(Pos2, f32)> {
+    match item.look {
+        Look::CameraOrb(_) => Some(orb_circle(item.rect)),
+        Look::CameraChip(_) if item.action != Action::Idle => Some((item.rect.center(), item.rect.width().min(item.rect.height()) / 2.0)),
+        _ => None,
+    }
+}
+
+/// How far past its drawn circle a round button takes a laser, where no other part is nearer (batch 1207: a person's laser at human pace
+/// lands a few millimetres off; the look does not change).
+pub const ROUND_REACH: f32 = 1.28;
+/// How far past the band's own edge an arc's cells reach, in the part's units (its chips' radius is 14).
+pub const CELL_MARGIN: f32 = 6.0;
+
+/// Which of one cluster part's items a laser at `p` (in the part's units, anywhere on its plane) is on, generously (batch 1207), and how
+/// near: its distance from the item's middle over the item's drawn radius. Across parts the nearest wins (the smallest number), except
+/// that an arc's chip owns its whole cell.
+/// - Inside a drawn circle or disc: that item, under 1.
+/// - An arc's chip: its whole cell of the band, the cells' borders midway between neighbouring chips and the ends half a step past the
+///   last chips, across the band's full thickness and [`CELL_MARGIN`] more. Such a hit counts 1, so a cell beats a round button's reach
+///   but never its drawn circle.
+/// - A round button: within [`ROUND_REACH`] of its radius, counted as that ratio.
+pub fn generous_hit(zone: Zone, items: &[Item], size: egui::Vec2, p: Pos2) -> Option<(usize, f32)> {
+    fn take(best: &mut Option<(usize, f32)>, i: usize, key: f32) {
+        if best.is_none_or(|(_, b)| key < b) {
+            *best = Some((i, key));
+        }
+    }
+    let mut best: Option<(usize, f32)> = None;
+    for (i, item) in items.iter().enumerate() {
+        if let Some((c, r)) = target(item) {
+            let near = c.distance(p) / r.max(1.0);
+            if near <= 1.0 || (matches!(item.look, Look::CameraOrb(_)) && near <= ROUND_REACH) {
+                take(&mut best, i, near);
+            }
+        }
+    }
+    let arc = match zone {
+        Zone::CameraTimer => Arc::Timer,
+        Zone::CameraLength => Arc::Length,
+        _ => return best,
+    };
+    let chips: Vec<(usize, Pos2, f32)> = items.iter().enumerate().filter(|(_, it)| matches!(it.look, Look::CameraChip(_))).filter_map(|(i, it)| target(it).map(|(c, r)| (i, c, r))).collect();
+    match chips.as_slice() {
+        [] => {}
+        // One alone on its arc (a recording's Stop): its own shape and the margin round it.
+        [(i, _, _)] => {
+            if items[*i].rect.expand(CELL_MARGIN).contains(p) {
+                take(&mut best, *i, 1.0);
+            }
+        }
+        _ => {
+            let line = arc_line(arc, size.x, size.y);
+            let angle = |q: Pos2| (q.x - line.centre.x).atan2(line.centre.y - q.y);
+            let mut by_angle: Vec<(f32, usize, Pos2, f32)> = chips.iter().map(|&(i, c, r)| (angle(c), i, c, r)).collect();
+            by_angle.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let d = detail();
+            let reach = d.chip_r + d.inset + CELL_MARGIN;
+            let radius = line.centre.distance(by_angle[0].2);
+            let (a, along) = (angle(p), line.centre.distance(p));
+            if (along - radius).abs() <= reach {
+                let n = by_angle.len();
+                for k in 0..n {
+                    let lo = if k == 0 { by_angle[0].0 - (by_angle[1].0 - by_angle[0].0) / 2.0 } else { (by_angle[k - 1].0 + by_angle[k].0) / 2.0 };
+                    let hi = if k == n - 1 { by_angle[k].0 + (by_angle[k].0 - by_angle[k - 1].0) / 2.0 } else { (by_angle[k].0 + by_angle[k + 1].0) / 2.0 };
+                    if (lo..hi).contains(&a) {
+                        let (_, i, c, r) = by_angle[k];
+                        // Its own disc keeps its nearness (under 1); the rest of the cell counts 1.
+                        take(&mut best, i, (c.distance(p) / r.max(1.0)).min(1.0));
+                    }
+                }
+            }
+        }
+    }
+    best
+}
+
 fn draw_orb(p: &Painter, rect: Rect, orb: Orb, facts: &Facts, hovered: bool, pressed: bool) {
     let (c, radius) = orb_circle(rect);
     let small = matches!(orb, Orb::Hand(_) | Orb::Reposition | Orb::Center);
@@ -991,6 +1070,65 @@ mod tests {
 
     fn camera_reposition_measures() -> bool {
         super::super::super::camera_reposition::MEASURES
+    }
+
+    /// Batch 1207 (presses at human pace): an arc's chips own their whole cells of the band, borders midway between neighbours, the ends
+    /// half a step past the last chips, across the band and its margin; nothing outside. The look is unchanged: the cells are only hits.
+    #[test]
+    fn each_arc_chip_owns_its_cell_of_the_band() {
+        let d = detail();
+        for zone in [Zone::CameraTimer, Zone::CameraLength] {
+            let size = zone.units().size();
+            let items = items(zone, size.x, size.y, &idle()).unwrap();
+            let chips: Vec<(usize, Pos2)> = items.iter().enumerate().filter(|(_, it)| matches!(it.look, Look::CameraChip(_)) && it.action != Action::Idle).map(|(i, it)| (i, it.rect.center())).collect();
+            assert!(chips.len() >= 3, "{zone:?}: {} chips", chips.len());
+            let line = arc_line(if zone == Zone::CameraTimer { Arc::Timer } else { Arc::Length }, size.x, size.y);
+            let angle = |q: Pos2| (q.x - line.centre.x).atan2(line.centre.y - q.y);
+            let at = |a: f32, along: f32| pos2(line.centre.x + along * a.sin(), line.centre.y - along * a.cos());
+            let radius = line.centre.distance(chips[0].1);
+            let reach = d.chip_r + d.inset + CELL_MARGIN;
+            for (k, &(i, c)) in chips.iter().enumerate() {
+                let a = angle(c);
+                let step = if k + 1 < chips.len() { angle(chips[k + 1].1) - a } else { a - angle(chips[k - 1].1) };
+                assert_eq!(generous_hit(zone, &items, size, c).map(|h| h.0), Some(i), "{zone:?} chip {k} at its middle");
+                // Just inside its cell's borders, at the band's inner and outer edge with the margin: still this chip.
+                for da in [-0.49 * step, 0.49 * step] {
+                    for dr in [-(reach - 0.5), 0.0, reach - 0.5] {
+                        let p = at(a + da, radius + dr);
+                        assert_eq!(generous_hit(zone, &items, size, p).map(|h| h.0), Some(i), "{zone:?} chip {k}: {p:?} (da {da:.3}, dr {dr})");
+                    }
+                }
+                // Past the margin off the band, on this chip's angle: nothing of this part.
+                for dr in [-(reach + 1.0), reach + 1.0] {
+                    assert_eq!(generous_hit(zone, &items, size, at(a, radius + dr)), None, "{zone:?} chip {k} {dr} off the band");
+                }
+            }
+            // Past the ends, beyond half a step: nothing.
+            let (first, last) = (angle(chips[0].1), angle(chips[chips.len() - 1].1));
+            let step = angle(chips[1].1) - first;
+            assert_eq!(generous_hit(zone, &items, size, at(first - 0.6 * step, radius)), None);
+            assert_eq!(generous_hit(zone, &items, size, at(last + 0.6 * step, radius)), None);
+            // A cell's hit counts 1 (it beats a round button's reach, not a round button's own circle); its own disc keeps its nearness.
+            assert!(generous_hit(zone, &items, size, at(first + 0.45 * step, radius)).unwrap().1 == 1.0);
+            assert!(generous_hit(zone, &items, size, chips[0].1).unwrap().1 < 0.01);
+        }
+    }
+
+    /// Batch 1207: a round button takes a laser up to [`ROUND_REACH`] of its radius from its middle, its name included in no way beyond that.
+    #[test]
+    fn round_buttons_reach_past_their_circle() {
+        for zone in [Zone::CameraWorld, Zone::CameraPeople, Zone::CameraQr, Zone::CameraTranslate, Zone::CameraLeftHand, Zone::CameraRightHand, Zone::CameraReposition] {
+            let size = zone.units().size();
+            let items = items(zone, size.x, size.y, &idle()).unwrap();
+            let (i, (c, r)) = items.iter().enumerate().find_map(|(i, it)| matches!(it.look, Look::CameraOrb(_)).then(|| (i, target(it).unwrap()))).unwrap();
+            for dir in [vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, -1.0), vec2(0.0, 1.0), vec2(0.6, 0.8)] {
+                let near = generous_hit(zone, &items, size, c + dir * r * (ROUND_REACH - 0.02));
+                assert_eq!(near.map(|h| h.0), Some(i), "{zone:?} {dir:?} within its reach");
+                assert!(near.unwrap().1 > 1.0, "past the circle counts more than 1");
+                assert_eq!(generous_hit(zone, &items, size, c + dir * r * (ROUND_REACH + 0.03)), None, "{zone:?} {dir:?} past its reach");
+            }
+            assert!(generous_hit(zone, &items, size, c).unwrap().1 < 0.01);
+        }
     }
 
     /// A disabled Reposition reads as one: its circle opaque and dimmer than the working hands' (neither a hole nor a pale disc), its icon

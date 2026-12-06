@@ -826,6 +826,23 @@ impl Jelly {
     }
 }
 
+impl Jelly {
+    /// Where it is, kept `firm` (0 to 1) of the way to `target` this frame, its speed losing as much: at 1 it is on its place, rigid; easing
+    /// in and out of it never jumps, and the spring goes on from where it was held.
+    pub fn hold(&mut self, target: &Matrix34, firm: f32) -> Matrix34 {
+        let firm = firm.clamp(0.0, 1.0);
+        if firm > 0.0 {
+            self.at = space::add(self.at, space::scale(space::sub(space::position(target), self.at), firm));
+            self.speed = space::scale(self.speed, 1.0 - firm);
+            for (i, axis) in self.axes.iter_mut().enumerate() {
+                *axis = space::add(*axis, space::scale(space::sub(space::axis(target, i), *axis), firm));
+            }
+        }
+        let frame = space::from_axes(self.axes[0], self.axes[1], self.axes[2], self.at);
+        space::orthonormal(&frame).unwrap_or(*target)
+    }
+}
+
 /// A tile's character now, from -1 to 1. It keeps changing, slowly, each tile on its own course, so that its springiness is never something to recognise (Enzo).
 fn character(zone: Zone, seconds: f32) -> f32 {
     let order = Zone::WHEEL.iter().position(|z| *z == zone).or_else(|| Zone::QUICK_MENU.iter().position(|z| *z == zone)).or_else(|| Zone::CAMERA.iter().position(|z| *z == zone)).unwrap_or(0) as f32;
@@ -1097,7 +1114,7 @@ pub fn camera_part_quad(placed: &Placed, camera: &Plane, hand: Option<&Plane>, h
 ///
 /// While the tools fly to where they now float ([`Flight`]), a button goes there on its flight, and its spring takes it on from there.
 #[allow(clippy::too_many_arguments)]
-fn camera_placing(zone: Zone, placed: &Placed, quad: &Quad, springy: bool, unit: f32, jelly: &mut HashMap<Zone, Jelly>, flights: &mut HashMap<Zone, Flight>, seconds: f32, dt: f32) -> Placing {
+fn camera_placing(zone: Zone, placed: &Placed, quad: &Quad, springy: bool, unit: f32, jelly: &mut HashMap<Zone, Jelly>, flights: &mut HashMap<Zone, Flight>, seconds: f32, dt: f32, aim: Aimed) -> Placing {
     if let Some(flight) = flights.get(&zone) {
         match flight.pose(&quad.transform, seconds) {
             Some(pose) => return Placing::At(pose),
@@ -1109,7 +1126,8 @@ fn camera_placing(zone: Zone, placed: &Placed, quad: &Quad, springy: bool, unit:
     if !(springy && zone.in_camera_cluster()) {
         return Placing::Room;
     }
-    let target = quad.transform;
+    // The round button pointed at comes up to meet the laser (its side facing the eyes is +Z).
+    let target = if aim.lifted == Some(zone) { space::offset(&quad.transform, [0.0, 0.0, LIFT_M]) } else { quad.transform };
     let c = placed.rect.center();
     let soft = (c.x.hypot(c.y - zones::CAMERA_CLUSTER_FOOT) * unit / 0.25).min(1.0);
     let state = jelly.entry(zone).or_insert_with(|| Jelly::at(&target));
@@ -1117,7 +1135,30 @@ fn camera_placing(zone: Zone, placed: &Placed, quad: &Quad, springy: bool, unit:
     if space::dot(state.axes[2], space::axis(&target, 2)) < 0.0 {
         *state = Jelly::at(&target);
     }
-    Placing::At(state.step(&target, soft, character(zone, seconds), dt))
+    state.step(&target, soft, character(zone, seconds), dt);
+    Placing::At(state.hold(&target, aim.firm))
+}
+
+/// While a laser is on the cluster (batch 1207): how firmly its buttons keep to their places, from 0 (on their springs) to 1 (rigid on the camera,
+/// as VRChat's own buttons are), and which round button is pointed at. A button that swims under the laser is a bad button: aimed at, the
+/// springs let go of their trail within [`FIRM_IN_S`]; [`FIRM_OUT_S`] after the laser left they are springs again.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Aimed {
+    pub firm: f32,
+    pub lifted: Option<Zone>,
+}
+
+pub const FIRM_IN_S: f32 = 0.12;
+pub const FIRM_OUT_S: f32 = 0.4;
+/// How far the pointed round button comes toward the eyes.
+pub const LIFT_M: f32 = 0.008;
+
+impl Aimed {
+    /// `dt` on: firmer while `aimed`, looser after.
+    pub fn step(&mut self, aimed: bool, lifted: Option<Zone>, dt: f32) {
+        self.firm = if aimed { (self.firm + dt / FIRM_IN_S).min(1.0) } else { (self.firm - dt / FIRM_OUT_S).max(0.0) };
+        self.lifted = lifted;
+    }
 }
 
 /// A button of the camera's tools on its way from where it was to where the tools now float (batch 1206 round 2, Enzo: "when switching from
@@ -1142,6 +1183,20 @@ pub const FLIGHTS_WITHIN_S: f32 = 0.4;
 pub const PARTS_LINE_EVERY: Duration = Duration::from_secs(60);
 /// Once a second in a build the VR sandbox started (`steamvr_start::sandbox_test_app`): its press script learns where each part is from it.
 pub const PARTS_LINE_EVERY_SANDBOX: Duration = Duration::from_secs(1);
+
+/// Where a build the VR sandbox started sends each frame's `parts` (batch 1207): the sandbox's press script listens on it. Nothing is sent by any
+/// other build; a datagram nobody listens for is dropped.
+pub const PARTS_FEED_PORT: u16 = 47631;
+
+fn parts_feed() -> Option<&'static std::net::UdpSocket> {
+    static FEED: std::sync::OnceLock<Option<std::net::UdpSocket>> = std::sync::OnceLock::new();
+    FEED.get_or_init(|| {
+        crate::steamvr_start::sandbox_test_app().then(|| std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).ok()).flatten().inspect(|s| {
+            let _ = s.set_nonblocking(true);
+        })
+    })
+    .as_ref()
+}
 
 fn parts_line_every() -> Duration {
     static SANDBOX: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -1269,6 +1324,26 @@ fn laser_on(quads: &[(Quad, Placed)], origin: V3, direction: V3) -> Option<(usiz
         }
     }
     best
+}
+
+/// The camera cluster's generous hit (batch 1207, [`super::panels::camera_cluster::generous_hit`]): over every shown part of the cluster where it
+/// is seen (its spring included), the nearest; the place given is the middle of what it is on, so that the hover and the press take that item.
+fn cluster_pick(quads: &[(Quad, Placed)], panels: &[&super::Panel], origin: V3, direction: V3) -> Option<(usize, [f32; 2], space::Hit)> {
+    use super::panels::camera_cluster::{generous_hit, target};
+    let mut best: Option<(f32, usize, [f32; 2], space::Hit)> = None;
+    for (i, ((quad, placed), panel)) in quads.iter().zip(panels).enumerate() {
+        if !placed.zone.in_camera_cluster() || quad.width <= 0.0 || panel.logical.x <= 0.0 || panel.logical.y <= 0.0 {
+            continue;
+        }
+        let Some(hit) = quad.plane_hit(origin, direction) else { continue };
+        let at = egui::pos2(hit.uv[0] * panel.logical.x, hit.uv[1] * panel.logical.y);
+        let Some((item, near)) = generous_hit(placed.zone, &panel.items, panel.logical, at) else { continue };
+        let Some((c, _)) = target(&panel.items[item]) else { continue };
+        if best.is_none_or(|(b, ..)| near < b) {
+            best = Some((near, i, [c.x / panel.logical.x, c.y / panel.logical.y], hit));
+        }
+    }
+    best.map(|(_, i, uv, hit)| (i, uv, hit))
 }
 
 /// How long the picture reader looks at VRChat's camera panel after it opened, to measure where it lies (Request 18). The tools show once it is measured,
@@ -2583,6 +2658,8 @@ pub struct OrbitVr {
     /// The camera's buttons, each on a spring of its own (batch 1206); the plane of VRChat's camera while its tools are up (alone, or beside the
     /// Quick Menu); where the tools floated last turn (a change starts their springs anew).
     camera_jelly: HashMap<Zone, Jelly>,
+    /// A laser on the cluster: its springs held, the pointed round button lifted (batch 1207).
+    camera_aimed: Aimed,
     camera_plane_now: Option<Plane>,
     camera_tools_were: Option<orbiters_core::settings::CameraToolsOn>,
     /// Where each part floating with the camera's tools was seen last turn, and their flights to where the tools float now ([`Flight`]).
@@ -2734,6 +2811,7 @@ impl OrbitVr {
             aligning: None,
             jelly: HashMap::new(),
             camera_jelly: HashMap::new(),
+            camera_aimed: Aimed::default(),
             camera_plane_now: None,
             camera_tools_were: None,
             camera_parts_seen: HashMap::new(),
@@ -3439,6 +3517,7 @@ impl OrbitVr {
         let jelly = &mut self.jelly;
         let camera_jelly = &mut self.camera_jelly;
         let camera_flights = &mut self.camera_flights;
+        let camera_aimed = self.camera_aimed;
         let camera_unit = camera_now.map_or(super::camera_reckon::PANEL_WIDTH_M / camera_track::PANEL_SIZE[0], |c| c.unit);
         let aligning = self.aligning.is_some();
         let from_wheel = self.takeover_plane.is_some();
@@ -3448,7 +3527,7 @@ impl OrbitVr {
             .zip(&quads)
             .map(|(p, (quad, _))| {
                 if camera_now.is_some() && Zone::CAMERA.contains(&p.zone) {
-                    return camera_placing(p.zone, &p.placed, quad, springy, camera_unit, camera_jelly, camera_flights, seconds, dt);
+                    return camera_placing(p.zone, &p.placed, quad, springy, camera_unit, camera_jelly, camera_flights, seconds, dt, camera_aimed);
                 }
                 let sheet = matches!(p.zone, Zone::Takeover | Zone::SheetBack | Zone::SheetPeek | Zone::SheetCorner);
                 // A sheet from the wheel stays in the room. What is being laid on VRChat's menu goes with the other hand.
@@ -3493,7 +3572,10 @@ impl OrbitVr {
         // place has landed, so a press that missed in a headset can be laid against where the button was (and the sandbox aims from it).
         let landed = self.camera_flying_said && self.camera_flights.is_empty();
         self.camera_flying_said = !self.camera_flights.is_empty();
-        if let Some(camera) = camera_now.filter(|_| !self.camera_parts_seen.is_empty() && (landed || self.camera_parts_said.due(parts_line_every()))) {
+        // In a build the VR sandbox started, the same every frame to its press script (`PARTS_FEED_PORT`): it aims where each part is seen.
+        let feed = parts_feed();
+        let said = camera_now.is_some() && !self.camera_parts_seen.is_empty() && (landed || self.camera_parts_said.due(parts_line_every()));
+        if let Some(camera) = camera_now.filter(|_| !self.camera_parts_seen.is_empty() && (said || feed.is_some())) {
             let mut parts = Vec::new();
             for ((p, (quad, _)), place) in self.panels.all().zip(&quads).zip(&placing) {
                 let Some(pose) = self.camera_parts_seen.get(&p.zone).copied().or_else(|| (Zone::CAMERA.contains(&p.zone) && p.shown).then_some(match place {
@@ -3504,8 +3586,9 @@ impl OrbitVr {
                 };
                 for item in &p.items {
                     let r = item.rect;
-                    // A round button's circle is the top of its part (its name under it); a chip is its rect.
-                    let (cx, cy, radius) = if r.height() > r.width() + 1.0 { (r.center().x, r.top() + r.width() / 2.0, r.width() / 2.0) } else { (r.center().x, r.center().y, r.width().min(r.height()) / 2.0) };
+                    // Where it is drawn (`camera_cluster::target`, what the generous hit measures from); what is not pressable, its rect.
+                    let (c, radius) = super::panels::camera_cluster::target(item).unwrap_or((r.center(), r.width().min(r.height()) / 2.0));
+                    let (cx, cy) = (c.x, c.y);
                     let (u, v) = (cx / p.logical.x.max(1.0), cy / p.logical.y.max(1.0));
                     let at = space::apply(&pose, [(u - 0.5) * quad.width, (0.5 - v) * quad.height, 0.0]);
                     parts.push(format!("{{\"zone\":\"{:?}\",\"action\":\"{:?}\",\"at\":[{:.4},{:.4},{:.4}],\"r\":{:.4}}}", p.zone, item.action, at[0], at[1], at[2], radius / p.logical.x.max(1.0) * quad.width));
@@ -3514,7 +3597,17 @@ impl OrbitVr {
             let m = camera.frame.m;
             let camera = (0..3).flat_map(|i| (0..4).map(move |j| format!("{:.4}", m[i][j]))).collect::<Vec<_>>().join(",");
             let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
-            super::super::vr_log::line(&format!("camera tools: parts {{\"ms\":{ms},\"on\":\"{tools_on:?}\",\"held\":{},\"landed\":{landed},\"camera\":[{camera}],\"parts\":[{}]}}", self.camera_reckon.held_hand().map_or("null".to_owned(), |h| h.to_string()), parts.join(","))); // i18n: not shown (a log's line)
+            let held = self.camera_reckon.held_hand().map_or("null".to_owned(), |h| h.to_string());
+            let body = format!("\"on\":\"{tools_on:?}\",\"held\":{held},\"landed\":{landed},\"camera\":[{camera}],\"parts\":[{}]", parts.join(","));
+            if said {
+                super::super::vr_log::line(&format!("camera tools: parts {{\"ms\":{ms},{body}}}")); // i18n: not shown (a log's line)
+            }
+            if let Some(socket) = feed {
+                let aimed = self.camera_aimed;
+                let lifted = aimed.lifted.map_or("null".to_owned(), |z| format!("\"{z:?}\""));
+                let datagram = format!("{{\"qpc_ns\":{},\"ms\":{ms},\"firm\":{:.3},\"lifted\":{lifted},\"flying\":{},{body}}}", orbiters_core::clock::now_ns(), aimed.firm, !self.camera_flights.is_empty());
+                let _ = socket.send_to(datagram.as_bytes(), (std::net::Ipv4Addr::LOCALHOST, PARTS_FEED_PORT));
+            }
         }
         if hand_now.is_none() {
             self.smooth = None;
@@ -3535,6 +3628,7 @@ impl OrbitVr {
         let camera_panel = self.camera_plane_now;
         let mut by_the_x = [false; 2];
         let sheet_unshown = self.sheet_unshown;
+        let all_panels: Vec<&super::Panel> = self.panels.all().collect();
         let hits: [Option<(usize, [f32; 2], space::Hit)>; 2] = std::array::from_fn(|i| {
             // The hand that holds the menu points at nothing.
             if matches!(open, Open::Wheel(h) | Open::QuickMenu(h) if h == i) {
@@ -3542,7 +3636,13 @@ impl OrbitVr {
             }
             lasers[i].and_then(|tip| {
                 let (o, d) = space::ray(&tip);
-                let hit = laser_on(&where_seen, o, d)?;
+                // A part in front that is not the cluster's keeps the laser; on the cluster or off every part, the cluster's generous hit
+                // decides (batch 1207: an arc's chip owns its cell, a round button reaches past its circle).
+                let exact = laser_on(&where_seen, o, d);
+                let hit = match exact {
+                    Some(h) if !where_seen[h.0].1.zone.in_camera_cluster() => Some(h),
+                    _ => cluster_pick(&where_seen, &all_panels, o, d).or(exact),
+                }?;
                 if !sheet_pressable(where_seen[hit.0].1.zone, sheet_unshown) {
                     return None;
                 }
@@ -3618,6 +3718,10 @@ impl OrbitVr {
             (panel, logical)
         });
         self.panels.hover(pointer);
+        // A laser on the cluster holds its springs; the round button pointed at lifts (the next frame's places, batch 1207).
+        let on_cluster = |h: &Option<(usize, [f32; 2], space::Hit)>| h.and_then(|(i, _, _)| where_seen.get(i)).map(|(_, p)| p.zone).filter(|z| z.in_camera_cluster());
+        let lifted = self.active.and_then(|h| on_cluster(&hits[h])).filter(|z| !matches!(z, Zone::CameraTimer | Zone::CameraLength));
+        self.camera_aimed.step(hits.iter().any(|h| on_cluster(h).is_some()), lifted, dt);
         // Where a laser is on the camera's parts, and what a press there hit: a headset's session says what a press did.
         if let Some((zone, at)) = pointer.and_then(|(panel, at)| self.panels.all().nth(panel).map(|p| (p.zone, at))).filter(|(zone, _)| Zone::CAMERA.contains(zone)) {
             let pressing = self.active.is_some_and(|h| triggers[h] != self.trigger_was[h]);
@@ -5482,22 +5586,22 @@ mod tests {
         // Rigid: the caption, the corners, the count; and every part when springs are off.
         for zone in [Zone::CameraCaption, Zone::CameraScan, Zone::CameraCount, Zone::CameraWeb] {
             let placed = zones::in_units(zone);
-            assert!(matches!(camera_placing(zone, &placed, &camera_part_quad(&placed, &camera, None, &head), true, camera.unit, &mut jelly, &mut HashMap::new(), 0.0, dt), Placing::Room), "{zone:?}");
+            assert!(matches!(camera_placing(zone, &placed, &camera_part_quad(&placed, &camera, None, &head), true, camera.unit, &mut jelly, &mut HashMap::new(), 0.0, dt, Aimed::default()), Placing::Room), "{zone:?}");
         }
         let people = zones::in_units(Zone::CameraPeople);
-        assert!(matches!(camera_placing(Zone::CameraPeople, &people, &camera_part_quad(&people, &camera, None, &head), false, camera.unit, &mut jelly, &mut HashMap::new(), 0.0, dt), Placing::Room));
+        assert!(matches!(camera_placing(Zone::CameraPeople, &people, &camera_part_quad(&people, &camera, None, &head), false, camera.unit, &mut jelly, &mut HashMap::new(), 0.0, dt, Aimed::default()), Placing::Room));
         // Springy: each cluster button starts where it goes, then lags behind a jump of the camera, each by its own amount.
         let mut lags = Vec::new();
         let mut seen = Vec::new();
         for zone in Zone::CAMERA.into_iter().filter(|z| z.in_camera_cluster()) {
             let placed = zones::in_units(zone);
             let still = camera_part_quad(&placed, &camera, None, &head);
-            let Placing::At(first) = camera_placing(zone, &placed, &still, true, camera.unit, &mut jelly, &mut HashMap::new(), 1.0, dt) else { panic!("{zone:?} has no spring") };
+            let Placing::At(first) = camera_placing(zone, &placed, &still, true, camera.unit, &mut jelly, &mut HashMap::new(), 1.0, dt, Aimed::default()) else { panic!("{zone:?} has no spring") };
             assert!(space::length(space::sub(space::position(&first), space::position(&still.transform))) < 1e-4, "{zone:?} starts where it goes");
             let target = camera_part_quad(&placed, &moved, None, &head);
             let mut place = Placing::Room;
             for frame in 1..=3 {
-                place = camera_placing(zone, &placed, &target, true, camera.unit, &mut jelly, &mut HashMap::new(), 1.0 + frame as f32 * dt, dt);
+                place = camera_placing(zone, &placed, &target, true, camera.unit, &mut jelly, &mut HashMap::new(), 1.0 + frame as f32 * dt, dt, Aimed::default());
             }
             let Placing::At(at) = place else { panic!("{zone:?}") };
             let lag = space::length(space::sub(space::position(&target.transform), space::position(&at)));
@@ -5520,8 +5624,61 @@ mod tests {
         let behind = camera_at([-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.2, -0.6]);
         let back_head = space::from_axes([-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.6, -1.2]);
         let target = camera_part_quad(&people, &behind, None, &back_head);
-        let Placing::At(at) = camera_placing(Zone::CameraPeople, &people, &target, true, camera.unit, &mut jelly, &mut HashMap::new(), 2.0, dt) else { panic!() };
+        let Placing::At(at) = camera_placing(Zone::CameraPeople, &people, &target, true, camera.unit, &mut jelly, &mut HashMap::new(), 2.0, dt, Aimed::default()) else { panic!() };
         assert!(space::dot(space::axis(&at, 2), space::axis(&target.transform, 2)) > 0.99);
+    }
+
+    /// Batch 1207: a button that swims under the laser is a bad button. Aimed at, the cluster's springs let go of their trail within
+    /// FIRM_IN_S and the buttons ride the camera rigidly; the laser gone, they are springs again, and neither change jumps.
+    #[test]
+    fn aimed_at_the_cluster_s_buttons_hold_still_on_the_camera() {
+        let dt = 1.0 / 90.0;
+        let at = |x: f32| space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [x, 1.2, -0.4]);
+        let mut aim = Aimed::default();
+        let mut jelly = Jelly::at(&at(0.0));
+        // The camera carried at 1 m/s: on its spring the button trails.
+        let mut x = 0.0;
+        let mut last = space::position(&jelly.hold(&at(x), aim.firm));
+        let mut trail = 0.0_f32;
+        for _ in 0..45 {
+            x += dt;
+            jelly.step(&at(x), 1.0, 0.0, dt);
+            let now = space::position(&jelly.hold(&at(x), aim.firm));
+            trail = trail.max(x - now[0]);
+            last = now;
+        }
+        assert!(trail > 0.01, "on its spring it trails ({trail} m)");
+        // A laser comes onto the cluster: within FIRM_IN_S it is on its place, without a jump on the way.
+        let mut frames = 0;
+        while aim.firm < 1.0 {
+            aim.step(true, Some(Zone::CameraWorld), dt);
+            x += dt;
+            jelly.step(&at(x), 1.0, 0.0, dt);
+            let now = space::position(&jelly.hold(&at(x), aim.firm));
+            assert!(space::length(space::sub(now, last)) < 0.025, "no jump: {:?} -> {:?}", last, now);
+            last = now;
+            frames += 1;
+        }
+        assert!(frames as f32 * dt <= FIRM_IN_S + dt, "held within FIRM_IN_S ({frames} frames)");
+        for _ in 0..30 {
+            x += dt;
+            jelly.step(&at(x), 1.0, 0.0, dt);
+            let now = jelly.hold(&at(x), aim.firm);
+            assert!((space::position(&now)[0] - x).abs() < 1e-5, "rigid on the camera while aimed");
+            last = space::position(&now);
+        }
+        assert_eq!(aim.lifted, Some(Zone::CameraWorld));
+        // The laser leaves: springs again, eased, no jump.
+        for _ in 0..60 {
+            aim.step(false, None, dt);
+            x += dt;
+            jelly.step(&at(x), 1.0, 0.0, dt);
+            let now = space::position(&jelly.hold(&at(x), aim.firm));
+            assert!(space::length(space::sub(now, last)) < 0.025, "no jump letting go");
+            last = now;
+        }
+        assert_eq!(aim.firm, 0.0);
+        assert!(x - last[0] > 0.005, "a spring again: it trails");
     }
 
     /// The flight recorder keeps a session (sandbox 2026-12-06): written once a second, the parts line (~1.8 KB with the cluster's 18 parts)
@@ -5565,7 +5722,7 @@ mod tests {
                 for (zone, target) in &after {
                     let placed = camera_places(false, to).into_iter().find(|p| p.zone == *zone).unwrap();
                     let flying = flights.contains_key(zone);
-                    let place = camera_placing(*zone, &placed, target, true, camera.unit, &mut jelly, &mut flights, now, dt);
+                    let place = camera_placing(*zone, &placed, target, true, camera.unit, &mut jelly, &mut flights, now, dt, Aimed::default());
                     let at = match place {
                         Placing::At(m) => space::position(&m),
                         Placing::Room => space::position(&target.transform),

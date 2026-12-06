@@ -32,6 +32,7 @@ use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
 use super::desktop::{client_in_frame, Gpu, PanelWindow};
 use crate::backend::Ctl;
+pub(crate) use crate::overlay::translate_flat::{screen_rect, view};
 use crate::overlay::translate::{self as vr_translate, LanFound, Nobody};
 use crate::state::{Snapshot, TranslateState, TranslateStatus};
 use egui::{pos2, Pos2, Rect, Vec2};
@@ -41,6 +42,7 @@ use orbiters_translate::desk_follow::{DeskFollower, LookRef, Target, ViewNow};
 use orbiters_translate::follow::Gray;
 use orbiters_translate::geometry::{self, EyeView, V3};
 use orbiters_translate::paint::Painted;
+#[cfg(test)]
 use orbiters_translate::place::Placed;
 use orbiters_translate::view_track::{self, Lens, Pose, FOV_DEFAULT_DEG};
 use std::collections::VecDeque;
@@ -96,28 +98,6 @@ const ZOOM_SIDE: u32 = 960;
 /// before (verify2-r15 S3).
 pub(crate) fn reads_window(settings: &TranslateSettings) -> bool {
     settings.enabled && settings.window_on && orbiters_core::here::HERE.window_text
-}
-
-/// The view a picture of `size` pixels is read through when nothing says where the view looks: an eye at the origin looking along -Z, VRChat's default field
-/// of view (degrees from top to bottom: one picture tells no distance, so it only sets how large letters are in degrees, which the reader's rules measure).
-pub(crate) fn view(size: [u32; 2]) -> EyeView {
-    Lens::new(size, FOV_DEFAULT_DEG).view(Pose::default())
-}
-
-/// Where a translation's quad lies in the picture it was read in, pixels of that picture: the box round its corners seen through [`view`]. `None` when it is
-/// not in front.
-pub(crate) fn screen_rect(quad: &Quad, size: [u32; 2]) -> Option<Rect> {
-    let v = view(size);
-    let corners = Placed { pose: quad.pose, width: quad.width, height: quad.height, measured: false, distance: 0.0 }.corners();
-    let points: Option<Vec<[f32; 2]>> = corners.iter().map(|c| v.project(*c)).collect();
-    let points = points?;
-    let (mut min, mut max) = (pos2(f32::MAX, f32::MAX), pos2(f32::MIN, f32::MIN));
-    for p in points {
-        min = min.min(pos2(p[0], p[1]));
-        max = max.max(pos2(p[0], p[1]));
-    }
-    let r = Rect::from_min_max(min, max);
-    (r.is_finite() && r.width() >= 2.0 && r.height() >= 2.0).then_some(r)
 }
 
 /// `p` (whole picture pixels, x, y, width, height) as percents of `size`.

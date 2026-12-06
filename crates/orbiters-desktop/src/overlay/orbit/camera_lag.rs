@@ -496,8 +496,22 @@ impl Lag {
         self.current
     }
 
+    /// The lag in use as everything applies it (ms): never ahead of the controller, at most 250 ms. The same number Reposition dates a
+    /// picture's hand by ([`Lag::panel_lag_s`]), so the two never disagree.
     fn lag_ms(&self) -> f32 {
-        self.current.map_or(0.0, |(ms, _)| ms)
+        self.current.map_or(0.0, |(ms, _)| ms).clamp(0.0, 250.0)
+    }
+
+    /// VRChat's panel lag for Reposition (`set_panel_lag`): the hand a picture is put in is the hand that long before its moment. One
+    /// measure of VRChat's lag, this one.
+    pub fn panel_lag_s(&self) -> f32 {
+        self.lag_ms() / 1000.0
+    }
+
+    /// A lag known from the marks, for tests elsewhere.
+    #[cfg(test)]
+    pub fn with_marks_ms(ms: f32) -> Self {
+        Self { current: Some((ms, Source::Marks)), ..Self::default() }
     }
 
     /// Whether the marks should be asked for to learn the lag: none at VRChat's present frame rate.

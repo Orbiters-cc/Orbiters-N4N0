@@ -773,7 +773,9 @@ pub fn measure_known(
             return Err("N4N0's corner marks fit the panel upside down as well and the fifth mark was not seen: which way up it is is not told"); // i18n: not shown (diagnostics)
         }
         let unit_at = if stereo { unit } else { width_m / camera_track::PANEL_SIZE[0] };
-        let free = fit_marks(&seen, &guess, unit_at, stereo)?.qualified();
+        let fitted = fit_marks(&seen, &guess, unit_at, stereo)?;
+        let coherent_at_free_scale = fitted.consistent();
+        let free = fitted.qualified();
         let ((frame, unit, rms), stereo) = match free {
             Ok(pose) => (pose, stereo),
             // Weak disparity can leave the size and depth uncertain together. An established
@@ -781,10 +783,16 @@ pub fn measure_known(
             // and require their residuals to be consistent with that previously measured width.
             Err(_) if stereo && known.width => {
                 let fixed = fit_marks(&seen, &guess, width_m / camera_track::PANEL_SIZE[0], false)?;
-                if !fixed.consistent() {
+                let pose = if fixed.consistent() {
+                    fixed.qualified()?
+                } else if !coherent_at_free_scale {
+                    // Incompatible pixels even with free scale, e.g. differing rendered eye
+                    // contents. A coherent stereo pair may instead contradict our old width.
+                    fit::corroborated_eyes(&seen, &guess, width_m / camera_track::PANEL_SIZE[0])?
+                } else {
                     return Err("the marks disagree with the measured width: waiting for better stereo"); // i18n: not shown (diagnostics)
-                }
-                (fixed.qualified()?, false)
+                };
+                (pose, false)
             }
             Err(why) => return Err(why),
         };

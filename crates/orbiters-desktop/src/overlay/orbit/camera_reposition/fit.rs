@@ -11,7 +11,16 @@ type Normal = [[f64; 7]; 7];
 const CENTRE_PX: f64 = 0.15;
 const EYE_BIAS_PX: f64 = 0.17320508075688773;
 
+// Turn 8: triangulating the corner centroids in presses 1-3 gives effective picture
+// aspects 1.7930, 1.7933, 1.7923. The projection independently reproduces all saved
+// predictions. This is the displayed mark spacing, not the capture texture resolution.
+const DISPLAY_ASPECT: f32 = 1.793;
+const MAX_ANGLE: f64 = 2.0;
+const MAX_POSITION: f64 = 0.006;
+
 pub(super) struct Fit {
+    cost: f64,
+    layout_variance: [f64; 2],
     frame: Matrix34,
     unit: f32,
     rms: f32,
@@ -27,10 +36,10 @@ impl Fit {
     }
 
 
-    pub(super) fn qualified(self) -> Result<(Matrix34, f32, f32), &'static str> {
+    fn bounds(&self) -> Result<[f64; 2], &'static str> {
         // Marginalize all fitted parameters, including stereo scale. The trace of each
         // marginal bounds its largest directional variance in any coordinate frame.
-        let mut trace = [0.0; 2];
+        let mut trace = self.layout_variance;
         for i in 0..6 {
             let mut axis = [0.0; 7];
             axis[i] = 1.0;
@@ -41,9 +50,14 @@ impl Fit {
             trace[i / 3] += col[i] * self.variance;
         }
         let [angle, metres] = trace.map(|v| 2.0 * v.sqrt());
-        if !(angle.to_degrees() <= 2.0 && metres <= 0.006) {
+        Ok([angle.to_degrees(), metres])
+    }
+
+    pub(super) fn qualified(self) -> Result<(Matrix34, f32, f32), &'static str> {
+        let [degrees, metres] = self.bounds()?;
+        if !(degrees <= MAX_ANGLE && metres <= MAX_POSITION) {
             #[cfg(test)]
-            eprintln!("mark fit uncertainty: {:.2} deg, {:.2} mm, pixel RMS {:.3}, panel {:?}, width {:.1} mm", angle.to_degrees(), metres * 1000.0, self.rms, self.frame.m, width_m(self.unit) * 1000.0);
+            eprintln!("mark fit uncertainty: {:.2} deg, {:.2} mm, pixel RMS {:.3}, panel {:?}, width {:.1} mm", degrees, metres * 1000.0, self.rms, self.frame.m, width_m(self.unit) * 1000.0);
             return Err("pixel uncertainty exceeds 2 degrees or 6 mm: waiting for more spread or another eye"); // i18n: not shown (diagnostics)
         }
         Ok((self.frame, self.unit, self.rms))
@@ -63,7 +77,7 @@ struct Observation {
 }
 
 impl Observation {
-    fn at(seen: &[View], frame: &Matrix34, unit: f32) -> Option<Self> {
+    fn at(seen: &[View], frame: &Matrix34, unit: f32, height_scale: f32) -> Option<Self> {
         let mut rows = Vec::with_capacity(2 * MARKS * seen.len());
         let mut pixel_squares = 0.0;
         for (eye, mirror, size, marks) in seen {
@@ -71,7 +85,7 @@ impl Observation {
             let start = rows.len();
             for (at, found) in mark_units().into_iter().zip(marks) {
                 let Some(found) = found else { continue };
-                let (x, y) = (at[0] * unit, -at[1] * unit);
+                let (x, y) = (at[0] * unit, -at[1] * unit * height_scale);
                 let v = point(&panel, [x, y, 0.0]);
                 let q = in_eye(v, mirror, *size)?;
                 // Local infinitesimal rotations are axis cross [x,y,0]. Translation
@@ -125,9 +139,50 @@ impl Observation {
 }
 
 pub(super) fn fit_marks(seen: &[View], guess: &Matrix34, unit: f32, free_unit: bool) -> Result<Fit, &'static str> {
+    let nominal = fit_layout(seen, guess, unit, free_unit, 1.0);
+    let display = fit_layout(seen, guess, unit, free_unit, (16.0 / 9.0) / DISPLAY_ASPECT);
+    let (nominal, display) = match (nominal, display) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Ok(f), Err(_)) | (Err(_), Ok(f)) => return Ok(f),
+        (Err(reason), Err(_)) => return Err(reason),
+    };
+    let (mut best, other) = if nominal.cost < display.cost { (nominal, display) } else { (display, nominal) };
+    // Same parameters and prior weight for both layouts. When they explain the pixels
+    // equally well, their difference is a source of uncertainty in the reported pose.
+    let likelihood = (-0.5 * (other.cost - best.cost) / best.variance).exp();
+    let probability = likelihood / (1.0 + likelihood);
+    let angle = f64::from(turned_deg(&best.frame, &other.frame)).to_radians();
+    let distance = f64::from(apart_m(&best.frame, &other.frame));
+    best.layout_variance = [probability * angle * angle, probability * distance * distance];
+    Ok(best)
+}
+
+// A slight disagreement in the eyes can be disastrous for free stereo scale. At an
+// independently measured width each eye can give a complete metric pose of its own.
+// Both fits must explain their pixels. Use the left exposure for dating. Its error budget must cover the other eye,
+// including its local uncertainty, inside the ordinary position and rotation bounds.
+pub(super) fn corroborated_eyes(seen: &[View], guess: &Matrix34, unit: f32) -> Result<(Matrix34, f32, f32), &'static str> {
+    let mismatch = "the marks disagree with the measured width: waiting for better stereo"; // i18n: not shown (diagnostics)
+    let [left, right] = seen else { return Err(mismatch) };
+    let one = |view: &View| {
+        if view.3.iter().flatten().count() < 4 { return Err(mismatch); }
+        let fit = fit_marks(std::slice::from_ref(view), guess, unit, false)?;
+        if !fit.consistent() { return Err(mismatch); }
+        let bound = fit.bounds()?;
+        Ok((fit, bound))
+    };
+    let (a, ea) = one(left)?;
+    let (b, eb) = one(right)?;
+    let angle = f64::from(turned_deg(&a.frame, &b.frame));
+    let distance = f64::from(apart_m(&a.frame, &b.frame));
+    if angle + ea[0].max(eb[0]) > MAX_ANGLE || distance + ea[1].max(eb[1]) > MAX_POSITION { return Err(mismatch); }
+    Ok((a.frame, unit, a.rms.max(b.rms)))
+}
+
+fn fit_layout(seen: &[View], guess: &Matrix34, unit: f32, free_unit: bool, height_scale: f32) -> Result<Fit, &'static str> {
     let n = if free_unit { 7 } else { 6 };
     let (mut frame, mut unit) = (*guess, unit);
-    let mut obs = Observation::at(seen, &frame, unit).ok_or("a mark falls behind the eye")?; // i18n: not shown (diagnostics)
+    let mut obs = Observation::at(seen, &frame, unit, height_scale).ok_or("a mark falls behind the eye")?; // i18n: not shown (diagnostics)
     if obs.rows.len() < n || (0..MARKS).filter(|&i| seen.iter().any(|v| v.3[i].is_some())).count() < 3 {
         return Err("too few of N4N0's marks"); // i18n: not shown (diagnostics)
     }
@@ -139,7 +194,7 @@ pub(super) fn fit_marks(seen: &[View], guess: &Matrix34, unit: f32, free_unit: b
             let d = step.map(|s| (s * 0.5f64.powi(backtrack)) as f32);
             let next = then(&frame, &with_rot(exp([d[0], d[1], d[2]]), [d[3], d[4], d[5]]));
             let u = unit * d[6].exp();
-            if let Some(trial) = Observation::at(seen, &next, u).filter(|o| o.cost() < obs.cost()) {
+            if let Some(trial) = Observation::at(seen, &next, u, height_scale).filter(|o| o.cost() < obs.cost()) {
                 (frame, unit, obs) = (next, u, trial);
                 accepted = true;
                 break;
@@ -149,7 +204,7 @@ pub(super) fn fit_marks(seen: &[View], guess: &Matrix34, unit: f32, free_unit: b
     }
     let dof = obs.rows.len().saturating_sub(n).max(1);
     Ok(Fit {
-        frame, unit, n,
+        frame, unit, n, cost: obs.cost(), layout_variance: [0.0; 2],
         rms: (2.0 * obs.pixel_squares / obs.rows.len() as f64).sqrt() as f32,
         normal: obs.equations(n).0,
         variance: (obs.cost() / dof as f64).max(1.0),

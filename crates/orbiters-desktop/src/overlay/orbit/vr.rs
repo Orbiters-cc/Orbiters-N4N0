@@ -1328,22 +1328,25 @@ fn laser_on(quads: &[(Quad, Placed)], origin: V3, direction: V3) -> Option<(usiz
 
 /// The camera cluster's generous hit (batch 1207, [`super::panels::camera_cluster::generous_hit`]): over every shown part of the cluster where it
 /// is seen (its spring included), the nearest; the place given is the middle of what it is on, so that the hover and the press take that item.
-fn cluster_pick(quads: &[(Quad, Placed)], panels: &[&super::Panel], origin: V3, direction: V3) -> Option<(usize, [f32; 2], space::Hit)> {
-    use super::panels::camera_cluster::{generous_hit, target};
-    let mut best: Option<(f32, usize, [f32; 2], space::Hit)> = None;
+fn cluster_pick(quads: &[(Quad, Placed)], panels: &[&super::Panel], origin: V3, direction: V3, held: Option<(Zone, super::Action)>) -> Option<((usize, [f32; 2], space::Hit), (Zone, super::Action))> {
+    use super::panels::camera_cluster::{sticky_hit, target};
+    let mut best: Option<(f32, usize, usize, space::Hit)> = None;
     for (i, ((quad, placed), panel)) in quads.iter().zip(panels).enumerate() {
         if !placed.zone.in_camera_cluster() || quad.width <= 0.0 || panel.logical.x <= 0.0 || panel.logical.y <= 0.0 {
             continue;
         }
         let Some(hit) = quad.plane_hit(origin, direction) else { continue };
         let at = egui::pos2(hit.uv[0] * panel.logical.x, hit.uv[1] * panel.logical.y);
-        let Some((item, near)) = generous_hit(placed.zone, &panel.items, panel.logical, at) else { continue };
-        let Some((c, _)) = target(&panel.items[item]) else { continue };
+        let held_here = held.filter(|(zone, _)| *zone == placed.zone).map(|(_, action)| action);
+        let Some((item, near)) = sticky_hit(placed.zone, &panel.items, panel.logical, at, held_here) else { continue };
         if best.is_none_or(|(b, ..)| near < b) {
-            best = Some((near, i, [c.x / panel.logical.x, c.y / panel.logical.y], hit));
+            best = Some((near, i, item, hit));
         }
     }
-    best.map(|(_, i, uv, hit)| (i, uv, hit))
+    let (_, i, item, hit) = best?;
+    let panel = panels[i];
+    let (c, _) = target(&panel.items[item])?;
+    Some(((i, [c.x / panel.logical.x, c.y / panel.logical.y], hit), (quads[i].1.zone, panel.items[item].action)))
 }
 
 /// How long the picture reader looks at VRChat's camera panel after it opened, to measure where it lies (Request 18). The tools show once it is measured,
@@ -2660,6 +2663,8 @@ pub struct OrbitVr {
     camera_jelly: HashMap<Zone, Jelly>,
     /// A laser on the cluster: its springs held, the pointed round button lifted (batch 1207).
     camera_aimed: Aimed,
+    /// The cluster's part each hand pointed at last frame: it stays pointed a little past its cell ([`super::panels::camera_cluster::STICK_REACH`]).
+    cluster_held: [Option<(Zone, super::Action)>; 2],
     camera_plane_now: Option<Plane>,
     camera_tools_were: Option<orbiters_core::settings::CameraToolsOn>,
     /// Where each part floating with the camera's tools was seen last turn, and their flights to where the tools float now ([`Flight`]).
@@ -2812,6 +2817,7 @@ impl OrbitVr {
             jelly: HashMap::new(),
             camera_jelly: HashMap::new(),
             camera_aimed: Aimed::default(),
+            cluster_held: [None; 2],
             camera_plane_now: None,
             camera_tools_were: None,
             camera_parts_seen: HashMap::new(),
@@ -3629,6 +3635,8 @@ impl OrbitVr {
         let mut by_the_x = [false; 2];
         let sheet_unshown = self.sheet_unshown;
         let all_panels: Vec<&super::Panel> = self.panels.all().collect();
+        let cluster_was = self.cluster_held;
+        let mut cluster_now: [Option<(Zone, super::Action)>; 2] = [None; 2];
         let hits: [Option<(usize, [f32; 2], space::Hit)>; 2] = std::array::from_fn(|i| {
             // The hand that holds the menu points at nothing.
             if matches!(open, Open::Wheel(h) | Open::QuickMenu(h) if h == i) {
@@ -3641,7 +3649,13 @@ impl OrbitVr {
                 let exact = laser_on(&where_seen, o, d);
                 let hit = match exact {
                     Some(h) if !where_seen[h.0].1.zone.in_camera_cluster() => Some(h),
-                    _ => cluster_pick(&where_seen, &all_panels, o, d).or(exact),
+                    _ => match cluster_pick(&where_seen, &all_panels, o, d, cluster_was[i]) {
+                        Some((hit, held)) => {
+                            cluster_now[i] = Some(held);
+                            Some(hit)
+                        }
+                        None => exact,
+                    },
                 }?;
                 if !sheet_pressable(where_seen[hit.0].1.zone, sheet_unshown) {
                     return None;
@@ -3661,6 +3675,7 @@ impl OrbitVr {
                 Some(hit)
             })
         });
+        self.cluster_held = std::array::from_fn(|i| cluster_now[i].filter(|_| hits[i].is_some()));
         for hand in 0..2 {
             if by_the_x[hand] && triggers[hand] != self.trigger_was[hand] && triggers[hand] {
                 super::super::vr_log::line(&format!("laser: {} pressed by VRChat's camera X, left to VRChat (our camera tools took nothing)", if hand == 0 { "left" } else { "right" })); // i18n: not shown (a log's line)

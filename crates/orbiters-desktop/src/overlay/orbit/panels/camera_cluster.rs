@@ -531,6 +531,25 @@ pub fn generous_hit(zone: Zone, items: &[Item], size: egui::Vec2, p: Pos2) -> Op
     best
 }
 
+/// How far, in its own radii, the part a laser pointed at last frame keeps it once the laser is off that part's circle (batch 1207, the
+/// sandbox at 0.4-0.7 m/s: the aiming hand's laser trails the camera the other hand carries by 2-3 cm, and "…" lost 4 presses of 21
+/// just past its cell).
+pub const STICK_REACH: f32 = 2.4;
+
+/// [`generous_hit`] with the part pointed at last frame (`held`, by its action) kept while the laser stays within [`STICK_REACH`] of it
+/// and on no other part's own circle: a button that swims a little under the laser stays the one pointed at.
+pub fn sticky_hit(zone: Zone, items: &[Item], size: egui::Vec2, p: Pos2, held: Option<Action>) -> Option<(usize, f32)> {
+    let best = generous_hit(zone, items, size, p);
+    if best.is_some_and(|(_, near)| near < 1.0) {
+        return best;
+    }
+    let kept = held.and_then(|action| items.iter().position(|it| it.action == action && action != Action::Idle && target(it).is_some_and(|(c, r)| c.distance(p) <= r * STICK_REACH)));
+    match kept {
+        Some(i) => Some((i, 1.0)),
+        None => best,
+    }
+}
+
 fn draw_orb(p: &Painter, rect: Rect, orb: Orb, facts: &Facts, hovered: bool, pressed: bool) {
     let (c, radius) = orb_circle(rect);
     let small = matches!(orb, Orb::Hand(_) | Orb::Reposition | Orb::Center);
@@ -1194,6 +1213,33 @@ mod tests {
             }
             let ink = Rect::from_min_max(lo, hi);
             assert!(ink.is_positive() && (ink.center() - c).length() < 0.6, "a timer's words at {:?}, its chip at {c:?}", ink.center());
+        }
+    }
+
+    /// A chip pointed at keeps the laser just past its cell, never over another chip's own circle, and a part never pointed at gains nothing.
+    #[test]
+    fn a_pointed_part_keeps_the_laser_a_little_past_its_cell() {
+        let facts = idle();
+        let zone = Zone::CameraTimer;
+        let size = zone.units().size();
+        let items = items(zone, size.x, size.y, &facts).expect("the timer's chips");
+        let chips: Vec<(usize, Pos2, f32)> = items.iter().enumerate().filter(|(_, it)| matches!(it.look, Look::CameraChip(_))).filter_map(|(i, it)| target(it).map(|(c, r)| (i, c, r))).collect();
+        let line = arc_line(Arc::Timer, size.x, size.y);
+        let d = detail();
+        for &(i, c, r) in &chips {
+            // Straight out from the arc's middle, past the cell's reach: no part of its own, the pointed one keeps it.
+            let out = (c - line.centre).normalized();
+            let past = c + out * (d.chip_r + d.inset + CELL_MARGIN + 3.0);
+            assert!(generous_hit(zone, &items, size, past).is_none_or(|(k, _)| k != i), "{i}: past its cell");
+            assert_eq!(sticky_hit(zone, &items, size, past, Some(items[i].action)).map(|h| h.0), Some(i), "{i}: kept past its cell");
+            assert_eq!(sticky_hit(zone, &items, size, past, None).map(|h| h.0), generous_hit(zone, &items, size, past).map(|h| h.0), "nothing held, nothing kept");
+            let far = c + out * (r * STICK_REACH + 2.0);
+            assert!(sticky_hit(zone, &items, size, far, Some(items[i].action)).is_none_or(|(k, _)| k != i), "{i}: let go beyond its reach");
+        }
+        // Over a neighbour's own circle the neighbour takes it, whoever was pointed at.
+        for pair in chips.windows(2) {
+            let ((a, _, _), (b, cb, _)) = (pair[0], pair[1]);
+            assert_eq!(sticky_hit(zone, &items, size, cb, Some(items[a].action)).map(|h| h.0), Some(b));
         }
     }
 

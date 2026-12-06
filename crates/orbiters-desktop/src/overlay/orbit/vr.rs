@@ -1367,16 +1367,15 @@ impl OrbitVr {
         // stays in where they are on it). Not while a Reposition press freezes them where they were in the room.
         // The sandbox's before/after: `<logs>/cf-absolute.on` places them in the room each turn as before batch 1207 (looked at once a second).
         let absolute = sandbox && {
-            static ASKED: std::sync::Mutex<Option<(Instant, bool)>> = std::sync::Mutex::new(None);
-            let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
-            match *asked {
-                Some((at, on)) if at.elapsed() < Duration::from_secs(1) => on,
-                _ => {
-                    let on = orbiters_core::paths::logs_dir().join("cf-absolute.on").exists();
-                    *asked = Some((Instant::now(), on));
-                    on
-                }
+            use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+            static ASKED_NS: AtomicU64 = AtomicU64::new(0);
+            static ON: AtomicBool = AtomicBool::new(false);
+            let now = orbiters_core::clock::now_ns();
+            if now.saturating_sub(ASKED_NS.load(Ordering::Relaxed)) >= 1_000_000_000 {
+                ASKED_NS.store(now, Ordering::Relaxed);
+                ON.store(orbiters_core::paths::logs_dir().join("cf-absolute.on").exists(), Ordering::Relaxed);
             }
+            ON.load(Ordering::Relaxed)
         };
         let rides = self.camera_reckon.held_hand().filter(|_| frame.is_some() && !self.camera_reposition.is_measuring() && !absolute).and_then(|h| Some((h, indices[h]?, hands[h]?)));
         if crate::flight::on() {

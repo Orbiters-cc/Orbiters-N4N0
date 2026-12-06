@@ -649,10 +649,11 @@ impl TranslateHost {
         }
         // The flight recorder (batch 1207): where the labels shown are laid in the room, ten times a second at most.
         if crate::flight::on() {
-            static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
-            let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-            if last.is_none_or(|at| at.elapsed() >= std::time::Duration::from_millis(100)) {
-                *last = Some(std::time::Instant::now());
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static LAST_NS: AtomicU64 = AtomicU64::new(0);
+            let now = crate::flight::now();
+            let last = LAST_NS.load(Ordering::Relaxed);
+            if now.saturating_sub(last) >= 100_000_000 && LAST_NS.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
                 let poses: Vec<Matrix34> = self.slots.iter().filter(|s| s.handle != 0 && s.visible).map(|s| matrix(&self.motion.tracking(&s.pose))).collect();
                 if !poses.is_empty() {
                     crate::flight::push(crate::flight::Rec::Labels { t: crate::flight::now(), poses });

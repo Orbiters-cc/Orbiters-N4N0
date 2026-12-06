@@ -1124,6 +1124,17 @@ pub const FLIGHT_STAGGER_S: f32 = 0.015;
 /// The cluster's flights all end within this.
 pub const FLIGHTS_WITHIN_S: f32 = 0.4;
 
+/// How often `camera tools: parts` is written while VRChat's camera is open (and at each landing). About 1.8 KB a line: once a second
+/// it was 82 % of `vr-test.log`, which then rotated every ~9 minutes and took the session's start with it (sandbox 2026-12-06).
+pub const PARTS_LINE_EVERY: Duration = Duration::from_secs(60);
+/// Once a second in a build the VR sandbox started (`steamvr_start::sandbox_test_app`): its press script learns where each part is from it.
+pub const PARTS_LINE_EVERY_SANDBOX: Duration = Duration::from_secs(1);
+
+fn parts_line_every() -> Duration {
+    static SANDBOX: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *SANDBOX.get_or_init(crate::steamvr_start::sandbox_test_app) { PARTS_LINE_EVERY_SANDBOX } else { PARTS_LINE_EVERY }
+}
+
 impl Flight {
     /// Where it is at `seconds` on its way to `target`, or `None` once there.
     pub fn pose(&self, target: &Matrix34, seconds: f32) -> Option<Matrix34> {
@@ -3466,7 +3477,7 @@ impl OrbitVr {
         // place has landed, so a press that missed in a headset can be laid against where the button was (and the sandbox aims from it).
         let landed = self.camera_flying_said && self.camera_flights.is_empty();
         self.camera_flying_said = !self.camera_flights.is_empty();
-        if let Some(camera) = camera_now.filter(|_| !self.camera_parts_seen.is_empty() && (landed || self.camera_parts_said.due(Duration::from_secs(1)))) {
+        if let Some(camera) = camera_now.filter(|_| !self.camera_parts_seen.is_empty() && (landed || self.camera_parts_said.due(parts_line_every()))) {
             let mut parts = Vec::new();
             for ((p, (quad, _)), place) in self.panels.all().zip(&quads).zip(&placing) {
                 let Some(pose) = self.camera_parts_seen.get(&p.zone).copied().or_else(|| (Zone::CAMERA.contains(&p.zone) && p.shown).then_some(match place {
@@ -5476,6 +5487,17 @@ mod tests {
         let target = camera_part_quad(&people, &behind, None, &back_head);
         let Placing::At(at) = camera_placing(Zone::CameraPeople, &people, &target, true, camera.unit, &mut jelly, &mut HashMap::new(), 2.0, dt) else { panic!() };
         assert!(space::dot(space::axis(&at, 2), space::axis(&target.transform, 2)) > 0.99);
+    }
+
+    /// The flight recorder keeps a session (sandbox 2026-12-06): written once a second, the parts line (~1.8 KB with the cluster's 18 parts)
+    /// was 82 % of `vr-test.log`, which then rotated every ~9 minutes with the camera open, and only one old log is kept. Outside the sandbox an
+    /// hour with the camera open (a landing a minute on top) stays under a quarter of the log.
+    #[test]
+    fn the_parts_line_leaves_the_flight_recorder_its_session() {
+        let line = 1_800u64;
+        let hour = 3_600 / PARTS_LINE_EVERY.as_secs() + 60;
+        assert!(hour * line < crate::overlay::vr_log::ROTATE_AT / 4, "{} KB an hour", hour * line / 1024);
+        assert!(PARTS_LINE_EVERY_SANDBOX <= Duration::from_secs(1), "the sandbox's press script learns the parts from it (press.py learn)");
     }
 
     /// Batch 1206 round 2 (Enzo: "all the buttons actually move from their old placement to the new one individually, rather than

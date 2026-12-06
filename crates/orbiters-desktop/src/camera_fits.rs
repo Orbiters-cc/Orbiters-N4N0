@@ -42,6 +42,10 @@ pub const FIT_AGREE_M: f32 = 0.012;
 pub const FIT_AGREE_WIDTH: f32 = 0.04;
 /// A measure further than this from the sandbox's, or a width outside these, is a misreading, not the panel.
 pub const FIT_MOST_OFF_M: f32 = 0.25;
+/// A nudge further than this (metres) is a misreading too (batch 1207): the sandbox opens VRChat's panel within 10 mm of [`FROM_WRIST`], yet
+/// the picture once kept a nudge of 17.6 cm there, which laid the camera cluster over VRChat's panel; Enzo's measures and linings-up go to
+/// 7.5 cm.
+pub const FIT_MOST_NUDGE_M: f32 = 0.10;
 pub const FIT_WIDTHS_M: [f32; 2] = [0.15, 0.5];
 
 impl Fit {
@@ -54,7 +58,7 @@ impl Fit {
         let off = sub(self.from_wrist, FROM_WRIST);
         self.from_wrist.iter().chain(&self.nudge_m).all(|v| v.is_finite())
             && dot(off, off).sqrt() <= FIT_MOST_OFF_M
-            && dot(self.nudge_m, self.nudge_m).sqrt() <= FIT_MOST_OFF_M
+            && dot(self.nudge_m, self.nudge_m).sqrt() <= FIT_MOST_NUDGE_M
             && (FIT_WIDTHS_M[0]..=FIT_WIDTHS_M[1]).contains(&self.width_m)
     }
 }
@@ -67,8 +71,11 @@ impl Fit {
 /// picture until the person resets it ([`Fits::forget_person`]), which goes back to the picture's measure (or the guess). The window's Settings
 /// asks the overlay for a lining-up through the same file ([`Fits::line_up_asked`]): both processes read and write it, the overlay looks at it
 /// once a second while the camera's tools show ([`Fits::changed_since`]).
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Fits {
+    /// [`FITS_VERSION`] when written by this layout of the camera's tools; a file without it (or older) is from before and dropped once.
+    #[serde(default)]
+    pub version: u32,
     /// Measured by the picture, per avatar.
     #[serde(default)]
     pub avatars: std::collections::BTreeMap<String, Fit>,
@@ -100,6 +107,17 @@ pub const DISAGREE_M: f32 = 0.006;
 /// From this many openings in disagreement, Settings says so (and still changes nothing: the person's lining up wins until reset).
 pub const DISAGREEMENTS_SAID: u32 = 3;
 
+/// The file's version (batch 1207): the camera's tools became one cluster over VRChat's panel, and every measure kept before it is dropped
+/// once, logged ([`Fits::load`]): among them one the sandbox wrote into the person's own file, 17.6 cm off, which laid the cluster over the
+/// panel for any avatar not yet measured.
+pub const FITS_VERSION: u32 = 2;
+
+impl Default for Fits {
+    fn default() -> Fits {
+        Fits { version: FITS_VERSION, avatars: Default::default(), people: Default::default(), latest: None, disagreements: Default::default(), line_up_asked: false }
+    }
+}
+
 /// Where a fit comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FitFrom {
@@ -115,13 +133,23 @@ pub enum FitFrom {
 pub const FITS_KEPT: usize = 64;
 
 impl Fits {
+    /// The file. An app the VR sandbox started keeps its own (batch 1207: the sandbox runs the app with the person's own folders, and its
+    /// measures of the test avatars went into the person's file, the latest of them used for every avatar the person had not measured).
     pub fn file() -> std::path::PathBuf {
-        orbiters_core::paths::local_data_root().join("camera-panel-fit.json")
+        let name = if crate::steamvr_start::sandbox_test_app() { "camera-panel-fit-vr-sandbox.json" } else { "camera-panel-fit.json" };
+        orbiters_core::paths::local_data_root().join(name)
     }
 
-    /// What earlier openings measured. Read at each opening: small, and the person may have asked for it to be forgotten meanwhile.
+    /// What earlier openings measured. Read at each opening: small, and the person may have asked for it to be forgotten meanwhile. A file
+    /// from before [`FITS_VERSION`] is written back without its measures, once, and that is logged.
     pub fn load() -> Fits {
-        std::fs::read_to_string(Self::file()).ok().map(|text| Self::parse(&text)).unwrap_or_default()
+        let Some(text) = std::fs::read_to_string(Self::file()).ok() else { return Fits::default() };
+        let (fits, dropped) = Self::parse_counted(&text);
+        if dropped > 0 {
+            log_info!("{}: {dropped} camera panel measures from before the camera cluster (file version {FITS_VERSION}) dropped once", Self::file().display()); // i18n: not shown (a log's line)
+            fits.save();
+        }
+        fits
     }
 
     /// When the file was last written, to read it again only when it changed.
@@ -132,9 +160,18 @@ impl Fits {
     /// The text of the file, as any of its shapes; what is not sound is left out. A fit of round 1 the person made (in `avatars`, `by_person`)
     /// goes to `people`.
     pub fn parse(text: &str) -> Fits {
+        Self::parse_counted(text).0
+    }
+
+    /// [`Fits::parse`], and how many measures it dropped for being from before [`FITS_VERSION`].
+    pub fn parse_counted(text: &str) -> (Fits, usize) {
         let mut fits = serde_json::from_str::<Fits>(text).unwrap_or_default();
         if fits.avatars.is_empty() && fits.people.is_empty() && fits.latest.is_none() {
             fits.latest = serde_json::from_str::<Fit>(text).ok().filter(|fit| !fit.by_person);
+        }
+        if fits.version < FITS_VERSION {
+            let dropped = fits.avatars.len() + fits.people.len() + usize::from(fits.latest.is_some());
+            return (Fits { line_up_asked: fits.line_up_asked, ..Fits::default() }, dropped);
         }
         let made: Vec<(String, Fit)> = fits.avatars.iter().filter(|(_, fit)| fit.by_person).map(|(id, fit)| (id.clone(), *fit)).collect();
         for (id, fit) in made {
@@ -147,7 +184,7 @@ impl Fits {
             fit.by_person = true;
         }
         fits.latest = fits.latest.filter(|fit| fit.sound() && !fit.by_person);
-        fits
+        (fits, 0)
     }
 
     /// The fit for `avatar`, and where it comes from: the person's lining up, else the picture's measure, else the latest of another avatar.
@@ -199,7 +236,7 @@ impl Fits {
     /// Written for the next openings, and for the other process: whole, then put in place, so a reader never sees half of it.
     pub fn save(&self) {
         let file = Self::file();
-        let written = serde_json::to_string_pretty(self).map_err(|e| e.to_string()).and_then(|text| {
+        let written = serde_json::to_string_pretty(&Fits { version: FITS_VERSION, ..self.clone() }).map_err(|e| e.to_string()).and_then(|text| {
             let part = file.with_extension("json.part");
             std::fs::write(&part, text).and_then(|_| std::fs::rename(&part, &file)).map_err(|e| e.to_string())
         });

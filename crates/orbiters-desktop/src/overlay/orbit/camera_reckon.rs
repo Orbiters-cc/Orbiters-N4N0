@@ -1791,8 +1791,7 @@ mod tests {
     #[test]
     fn fits_are_kept_per_avatar() {
         let older = r#"{ "from_wrist": [0.05, -0.15, -0.09], "width_m": 0.29 }"#;
-        let fits = Fits::parse(older);
-        assert_eq!(fits.for_avatar(Some("avtr_a")).map(|(f, from)| (f.width_m, from)), Some((0.29, FitFrom::Latest)));
+        assert_eq!(Fits::parse_counted(older), (Fits::default(), 1), "a file of one fit is from before the cluster: dropped");
         let mut fits = Fits::default();
         assert_eq!(fits.for_avatar(Some("avtr_a")), None);
         let a = Fit { width_m: 0.27, by_person: true, ..Fit::SANDBOX };
@@ -1836,13 +1835,38 @@ mod tests {
         assert_eq!(fits.for_avatar(Some("avtr_a")), Some((later, FitFrom::Picture)), "back to the picture's measure");
         assert!(fits.disagreements.is_empty());
         // Round 1 kept the person's fit among the picture's, marked.
-        let round1 = r#"{ "avatars": { "avtr_a": { "from_wrist": [0.0424, -0.1735, -0.0884], "width_m": 0.28, "nudge_m": [0.0, 0.04, 0.0], "by_person": true } }, "latest": null }"#;
+        let round1 = r#"{ "version": 2, "avatars": { "avtr_a": { "from_wrist": [0.0424, -0.1735, -0.0884], "width_m": 0.28, "nudge_m": [0.0, 0.04, 0.0], "by_person": true } }, "latest": null }"#;
         let read = Fits::parse(round1);
         assert_eq!(read.for_avatar(Some("avtr_a")).map(|(_, from)| from), Some(FitFrom::Person));
         assert!(read.avatars.is_empty());
         // The window's ask for a lining up goes through the file.
         let asked = Fits { line_up_asked: true, ..read };
         assert!(Fits::parse(&serde_json::to_string(&asked).unwrap()).line_up_asked);
+    }
+
+    /// Batch 1207: every measure kept before the camera cluster is dropped once (Enzo's file held the sandbox's misreading as its latest), and a
+    /// measure that nudges the panel further than VRChat opens it is no fit.
+    #[test]
+    fn measures_from_before_the_cluster_are_dropped_once_and_misreadings_are_none() {
+        let sandbox_misreading = Fit { width_m: 0.281, nudge_m: [0.155, -0.069, 0.043], ..Fit::SANDBOX };
+        let lined_up = Fit { width_m: 0.303, nudge_m: [0.029, 0.051, 0.046], by_person: true, ..Fit::SANDBOX };
+        assert!(!sandbox_misreading.sound() && lined_up.sound() && Fit::HEADSET.sound());
+        let mut before = Fits::default();
+        before.keep(Some("avtr_a"), Fit { width_m: 0.29, ..Fit::SANDBOX });
+        before.keep(Some("avtr_b"), lined_up);
+        let mut text: serde_json::Value = serde_json::to_value(&before).unwrap();
+        text.as_object_mut().unwrap().remove("version");
+        let (read, dropped) = Fits::parse_counted(&text.to_string());
+        assert_eq!((read.for_avatar(Some("avtr_a")), read.for_avatar(Some("avtr_b")), dropped), (None, None, 3), "the picture's, the person's and the latest");
+        assert_eq!(read.version, FITS_VERSION);
+        // Written back at this version, it is read as it is.
+        assert_eq!(Fits::parse_counted(&serde_json::to_string(&before).unwrap()), (before.clone(), 0));
+        // The misreading, written at this version, is left out when read.
+        let mut now = before.clone();
+        now.keep(Some("local:sdk_M3 edge marks"), sandbox_misreading);
+        let read = Fits::parse(&serde_json::to_string(&now).unwrap());
+        assert_eq!(read.for_avatar(Some("local:sdk_M3 edge marks")).map(|(_, from)| from), Some(FitFrom::Latest).filter(|_| read.latest.is_some()));
+        assert!(read.latest.is_none_or(|fit| fit.sound()) && !read.avatars.contains_key("local:sdk_M3 edge marks"));
     }
 
     /// Round 2: over the person's lining up the picture is only observed: however far and however often it disagrees, nothing moves.

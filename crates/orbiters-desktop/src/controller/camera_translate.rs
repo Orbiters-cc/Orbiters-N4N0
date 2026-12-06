@@ -11,15 +11,22 @@
 //!   Nothing else is asked of the person; only when VRChat's OSC itself is off does the tile say which switch (`translate_words`).
 //! - **One truth with the page** (batch 1207, Enzo: "it doesn't turn it on in the settings"): pressing the tile turns Translation on
 //!   (the page's switch shows On while the camera translates); Stop, or the camera closing, puts it back as it was before the press.
-//!   Turning Translation off on the page while the tile is on stops the tile too.
+//!   Turning Translation off on the page while the tile is on stops the tile too. These follow **inside the same change of the
+//!   settings** ([`CameraTranslate::settle`], called where the settings change): a follow-up change made afterwards left a moment with
+//!   the tile off and Translation on (the held screen opened for it), and a quick Stop lost the follow-up for good (batch 1207's
+//!   adversarial pass, findings 1, 2 and 7).
 //! - **Stopped** (the tile again): the camera's mode and Spout Stream go back as they were, and Translation as it was.
-//! - **The camera closed** (or VRChat closed, or the app started with the tile left on): the tile is off, and Translation is put back
-//!   as it was when the tile was pressed (off if it was off). Closing the camera never opens another placement.
+//! - **The camera closed** (or VRChat closed, the app quits, or the app started with the tile left on): the tile is off, and
+//!   Translation is put back as it was when the tile was pressed (off if it was off). Closing the camera never opens another placement.
 
 use orbiters_core::settings::TranslateSettings;
 
 /// The owner index of the camera translator among the camera stream's owners (0: a recording, 1: the code scan).
 pub(crate) const STREAM_OWNER: usize = 2;
+
+/// The camera's mode put back when VRChat did not say its mode at the press (OSCQuery not answered yet): Photo, the mode an open camera
+/// has unless the person changed it. Never 0, which closes the camera (batch 1207's adversarial pass, finding 4).
+pub(crate) const MODE_IF_UNKNOWN: i32 = 1;
 
 /// What the tile's session remembers: Translation's switch when the tile was pressed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -27,8 +34,8 @@ pub(crate) struct CameraTranslate {
     enabled_before: Option<bool>,
 }
 
-/// What the controller does about it.
-#[derive(Clone, Debug, PartialEq)]
+/// What the controller does about it, after the change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Step {
     /// Switch VRChat's camera to Stream with Spout Stream on (remembering how it was).
     Acquire,
@@ -36,51 +43,36 @@ pub(crate) enum Step {
     Release,
 }
 
-/// What a change of the settings asks for: the camera switched or put back, and a patch of the settings that keeps the tile and the page's
-/// switch one truth (applied after this change, never inside it).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Followed {
-    pub step: Option<Step>,
-    pub patch: Option<serde_json::Value>,
-}
-
 impl CameraTranslate {
-    /// The settings changed from `previous` to `now`: the tile pressed on or off (by the person, or by [`Self::camera_closed`]), or the
-    /// page's switch turned while the tile is on.
-    pub fn settings(&mut self, previous: &TranslateSettings, now: &TranslateSettings) -> Followed {
-        match (previous.camera, now.camera) {
+    /// The settings change from `previous` to `next` (not yet published): `next` made to keep the tile and the page's switch one truth,
+    /// and what to do with VRChat's camera once it is published. The tile pressed on or off (by the person, or by the camera closing),
+    /// or the page's switch turned off while the tile is on.
+    pub fn settle(&mut self, previous: &TranslateSettings, next: &mut TranslateSettings) -> Option<Step> {
+        match (previous.camera, next.camera) {
             (false, true) => {
                 self.enabled_before = Some(previous.enabled);
                 // Translation on with the tile: the page shows what runs.
-                let patch = (!now.enabled).then(|| serde_json::json!({ "translate": { "enabled": true } }));
-                Followed { step: Some(Step::Acquire), patch }
+                next.enabled = true;
+                Some(Step::Acquire)
             }
             (true, false) => {
-                // Translation back as it was before the press (when the page did not change it meanwhile to off).
-                let patch = self.enabled_before.take().filter(|before| *before != now.enabled && now.enabled).map(|before| serde_json::json!({ "translate": { "enabled": before } }));
-                Followed { step: Some(Step::Release), patch }
+                let before = self.enabled_before.take();
+                // Translation back as it was before the press, unless this very change set it (the page's switch).
+                if next.enabled == previous.enabled {
+                    if let Some(before) = before {
+                        next.enabled = before;
+                    }
+                }
+                Some(Step::Release)
             }
-            (true, true) if previous.enabled && !now.enabled => {
-                // The page's switch off while the camera translates: the tile stops too (Translation stays off).
+            (true, true) if previous.enabled && !next.enabled => {
+                // The page's switch off while the camera translates: the tile stops too, and Translation stays off.
                 self.enabled_before = None;
-                Followed { step: None, patch: Some(serde_json::json!({ "translate": { "camera": false } })) }
+                next.camera = false;
+                Some(Step::Release)
             }
-            _ => Followed::default(),
+            _ => None,
         }
-    }
-
-    /// VRChat's camera closed (or VRChat did, or the app starts): the settings' patch that ends the camera's translation and puts
-    /// Translation back as it was when the tile was pressed. None when the tile is not on.
-    pub fn camera_closed(&mut self, now: &TranslateSettings) -> Option<serde_json::Value> {
-        if !now.camera {
-            self.enabled_before = None;
-            return None;
-        }
-        let mut patch = serde_json::json!({ "translate": { "camera": false } });
-        if let Some(enabled) = self.enabled_before.take().filter(|b| *b != now.enabled) {
-            patch["translate"]["enabled"] = enabled.into();
-        }
-        Some(patch)
     }
 }
 
@@ -92,87 +84,90 @@ mod tests {
         TranslateSettings { enabled, camera, ..Default::default() }
     }
 
-    fn apply(s: &TranslateSettings, patch: &serde_json::Value) -> TranslateSettings {
-        let mut s = s.clone();
-        if let Some(c) = patch["translate"]["camera"].as_bool() {
-            s.camera = c;
-        }
-        if let Some(e) = patch["translate"]["enabled"].as_bool() {
-            s.enabled = e;
-        }
-        s
+    /// One change as the controller makes it: `change` applied, then settled.
+    fn change(m: &mut CameraTranslate, from: &TranslateSettings, change: impl FnOnce(&mut TranslateSettings)) -> (TranslateSettings, Option<Step>) {
+        let mut next = from.clone();
+        change(&mut next);
+        let step = m.settle(from, &mut next);
+        (next, step)
     }
 
-    /// Batch 1206/1207, Enzo: the tile pressed with Translation off switches the camera by itself and turns Translation on (the page shows
-    /// On); closing the camera leaves Translation off again, with no other placement opened.
+    /// Batch 1206/1207, Enzo: the tile pressed with Translation off switches the camera by itself and turns Translation on in the same
+    /// change (the page shows On); closing the camera leaves Translation off again in the same change, so no held screen opens.
     #[test]
     fn closing_the_camera_puts_translation_back_as_it_was() {
         let mut m = CameraTranslate::default();
         let off = settings(false, false);
-        let pressed = settings(false, true);
-        let f = m.settings(&off, &pressed);
-        assert_eq!(f.step, Some(Step::Acquire), "pressed: the camera is switched by Orbiters");
-        let on = apply(&pressed, f.patch.as_ref().expect("Translation turned on with the tile"));
-        assert_eq!(on, settings(true, true), "the page's switch shows On");
-        assert_eq!(m.settings(&pressed, &on), Followed::default(), "its own patch changes nothing more");
-        let patch = m.camera_closed(&on).expect("the tile was on");
-        let after = apply(&on, &patch);
-        assert_eq!(after, off, "{patch}: back to off, so no held screen opens");
-        assert_eq!(m.settings(&on, &after), Followed { step: Some(Step::Release), patch: None }, "the camera's mode goes back, nothing more");
-        assert_eq!(m.camera_closed(&after), None, "closed again: nothing to do");
+        let (on, step) = change(&mut m, &off, |s| s.camera = true);
+        assert_eq!(step, Some(Step::Acquire), "pressed: the camera is switched by Orbiters");
+        assert_eq!(on, settings(true, true), "the page's switch shows On with the tile, never a moment later");
+        let (after, step) = change(&mut m, &on, |s| s.camera = false);
+        assert_eq!(after, off, "back to off with the tile, so no held screen opens");
+        assert_eq!(step, Some(Step::Release), "the camera's mode goes back");
+        assert_eq!(change(&mut m, &after, |_| {}), (off, None), "nothing more");
     }
 
     /// Stop on the tile: the camera goes back and Translation too (off, as before the press).
     #[test]
     fn stop_puts_translation_back_off() {
         let mut m = CameraTranslate::default();
-        let off = settings(false, false);
-        let pressed = settings(false, true);
-        let on = apply(&pressed, &m.settings(&off, &pressed).patch.unwrap());
-        let stopped = settings(true, false);
-        let f = m.settings(&on, &stopped);
-        assert_eq!(f.step, Some(Step::Release));
-        assert_eq!(apply(&stopped, &f.patch.expect("Translation back off")), off);
+        let (on, _) = change(&mut m, &settings(false, false), |s| s.camera = true);
+        assert_eq!(change(&mut m, &on, |s| s.camera = false), (settings(false, false), Some(Step::Release)));
     }
 
-    /// The page's Translation switch turned off while the camera translates: the tile stops too, and stays stopped.
+    /// The adversarial pass's finding 2: Stop pressed at once after the press (the follow-up once queued behind other work) left
+    /// Translation On for good. Settled inside each change, a press and a Stop in a row leave everything as it was.
+    #[test]
+    fn a_quick_stop_leaves_nothing_on() {
+        let mut m = CameraTranslate::default();
+        let off = settings(false, false);
+        let (on, _) = change(&mut m, &off, |s| s.camera = true);
+        let (stopped, _) = change(&mut m, &on, |s| s.camera = false);
+        let (on2, _) = change(&mut m, &stopped, |s| s.camera = true);
+        let (stopped2, _) = change(&mut m, &on2, |s| s.camera = false);
+        assert_eq!(stopped2, off);
+    }
+
+    /// The page's Translation switch turned off while the camera translates: the tile stops too, in that change, and stays stopped.
     #[test]
     fn the_page_switch_off_stops_the_tile() {
         let mut m = CameraTranslate::default();
-        let off = settings(false, false);
-        let pressed = settings(false, true);
-        let on = apply(&pressed, &m.settings(&off, &pressed).patch.unwrap());
-        let page_off = settings(false, true);
-        let f = m.settings(&on, &page_off);
-        assert_eq!(f.step, None);
-        let after = apply(&page_off, &f.patch.expect("the tile goes off"));
-        assert_eq!(after, off);
-        assert_eq!(m.settings(&page_off, &after), Followed { step: Some(Step::Release), patch: None }, "the camera goes back; Translation stays off");
+        let (on, _) = change(&mut m, &settings(false, false), |s| s.camera = true);
+        let (after, step) = change(&mut m, &on, |s| s.enabled = false);
+        assert_eq!((after, step), (settings(false, false), Some(Step::Release)), "the camera goes back; Translation stays off");
     }
 
-    /// Translation on before the tile: the camera's close leaves it on (as before the tile), and the tile's Stop alone puts the camera back.
+    /// The page's switch turned off by the same change as the tile (a window's patch of both): it stays off.
+    #[test]
+    fn a_change_of_both_keeps_the_page_switch() {
+        let mut m = CameraTranslate::default();
+        let (on, _) = change(&mut m, &settings(true, false), |s| s.camera = true);
+        let (after, step) = change(&mut m, &on, |s| {
+            s.camera = false;
+            s.enabled = false;
+        });
+        assert_eq!((after, step), (settings(false, false), Some(Step::Release)));
+    }
+
+    /// Translation on before the tile: Stop or the camera's close leaves it on (as before the tile); only the camera goes back.
     #[test]
     fn translation_on_before_the_tile_stays_on() {
         let mut m = CameraTranslate::default();
         let on = settings(true, false);
-        let pressed = settings(true, true);
-        assert_eq!(m.settings(&on, &pressed), Followed { step: Some(Step::Acquire), patch: None });
-        let patch = m.camera_closed(&pressed).unwrap();
-        assert_eq!(apply(&pressed, &patch), on, "{patch}");
-        // Stopped with the tile instead: the camera goes back, Translation untouched.
-        let mut m = CameraTranslate::default();
-        m.settings(&on, &pressed);
-        assert_eq!(m.settings(&pressed, &on), Followed { step: Some(Step::Release), patch: None });
-        assert_eq!(m.camera_closed(&on), None);
+        let (pressed, step) = change(&mut m, &on, |s| s.camera = true);
+        assert_eq!((pressed.clone(), step), (settings(true, true), Some(Step::Acquire)));
+        assert_eq!(change(&mut m, &pressed, |s| s.camera = false), (on, Some(Step::Release)));
     }
 
-    /// The tile left on from before a restart (no session remembered): the camera is not open at the start, so it goes off, and
-    /// Translation is left as the person has it.
+    /// The tile left on by a run that ended without putting things back (killed): at the start the controller turns both off in one change
+    /// (it cannot know how Translation was; the tile had turned it on), and nothing opens.
     #[test]
     fn a_tile_left_on_goes_off_at_the_start() {
         let mut m = CameraTranslate::default();
-        let left = settings(true, true);
-        let patch = m.camera_closed(&left).unwrap();
-        assert_eq!(apply(&left, &patch), settings(true, false));
+        let start = |s: &mut TranslateSettings| {
+            s.camera = false;
+            s.enabled = false;
+        };
+        assert_eq!(change(&mut m, &settings(true, true), start), (settings(false, false), Some(Step::Release)));
     }
 }

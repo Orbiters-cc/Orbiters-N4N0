@@ -174,7 +174,7 @@ impl CameraWhy {
             CameraWhy::NoPanel => "hidden: no fresh camera panel pose",
             CameraWhy::NoPicture => "hidden: no picture read yet",
             CameraWhy::NoLabels => "hidden: no translation on the picture",
-            CameraWhy::Moving => "hidden: the camera's picture moves",
+            CameraWhy::Moving => "hidden: the camera's picture was lost (it moved too far or changed)",
             CameraWhy::Covered => "hidden: a menu covers the view",
         }
     }
@@ -246,10 +246,13 @@ struct Shared {
     status: TranslateStatus,
     /// The built-in translator's model, when it is the one translating (batch 1203).
     model: ModelTrack,
-    /// A flat picture translated (VRChat's camera's, the held screen's), ready to show; and VRChat's camera moving now (its translations
-    /// no longer lie on their lines: hidden until it is still and read again).
+    /// A flat picture translated (VRChat's camera's, the held screen's), ready to show; and VRChat's camera's picture lost (moved too far or
+    /// changed: its translations no longer lie on their lines, hidden until it is steady and read again).
     flat: Option<Arc<Flat>>,
     flat_stale: bool,
+    /// How far VRChat's camera's picture slid since it was read (parts of its width and height, right and down): its translations follow
+    /// ([`super::camera_shift`], batch 1207).
+    flat_shift: [f32; 2],
     /// The held screen shows a picture read through it (not read again until it moves: what the reader said stays said).
     screen_shows: bool,
 }
@@ -374,6 +377,7 @@ pub struct TranslateHost {
     /// The last flat picture taken from the reading thread, and whether VRChat's camera moves now.
     flat: Option<Arc<Flat>>,
     flat_stale: bool,
+    flat_shift: [f32; 2],
     /// What the turn last took from the reading thread, kept here so that a turn never waits on it (batch 1205: Off pressed
     /// while a starved reading thread held [`Shared`] left the loop silent with the trigger taken, and the watch ended the
     /// overlay, `orbit::block::Stuck`): its status, its built-in model and what that last said, VRChat's frame load.
@@ -418,6 +422,7 @@ impl Default for TranslateHost {
             screen: super::translate_screen::ScreenHost::new(),
             flat: None,
             flat_stale: false,
+            flat_shift: [0.0; 2],
             status: TranslateStatus::default(),
             model: ModelTrack::default(),
             model_seen: None,
@@ -517,7 +522,9 @@ impl TranslateHost {
         // VRChat's camera with its Translate tile on: read from the press, the reader stopping with the tile (batch 1206).
         let by_camera = camera_reads(settings.camera, cx.snap.camera_open_said, cx.snap.vrchat.running);
         let camera = if by_camera { camera_panel(now) } else { None };
-        let everywhere = settings.enabled || forced;
+        // While the tile is set, Translation's own placement never opens (the tile turns Translation on with it): not in the moment the
+        // camera is said closed before the service turns the tile off, nor while VRChat is gone (batch 1207's adversarial pass, finding 1).
+        let everywhere = (settings.enabled && !settings.camera) || forced;
         let on = (everywhere || by_camera) && orbiters_core::here::HERE.eye_picture;
         self.watch_frames(cx.frames, on, on || measuring);
         if !on {
@@ -678,14 +685,15 @@ impl TranslateHost {
             s.paused = covered;
             s.settings = Some((settings.clone(), target(&cx.snap.settings)));
             s.load = self.load;
-            (s.scene.take(), s.status.clone(), s.model.clone(), s.flat.clone(), s.flat_stale)
+            (s.scene.take(), s.status.clone(), s.model.clone(), s.flat.clone(), s.flat_stale, s.flat_shift)
         });
         let scene = match exchanged {
-            Some((scene, status, model, flat, stale)) => {
+            Some((scene, status, model, flat, stale, shift)) => {
                 self.status = status;
                 self.model = model;
                 self.flat = flat;
                 self.flat_stale = stale;
+                self.flat_shift = shift;
                 scene
             }
             None => None,
@@ -715,7 +723,7 @@ impl TranslateHost {
         let flat_camera = self.flat.clone().filter(|f| f.through == Through::Camera);
         let why = camera_why(through == Through::Camera, camera.is_some(), flat_camera.as_ref().map(|f| f.labels), self.flat_stale, covered);
         let camera_shown = match (why, camera, flat_camera) {
-            (CameraWhy::Shown, Some(panel), Some(flat)) => self.show_camera(cx.overlay, cx.presenter, &panel, &flat).then_some(flat.labels as u32),
+            (CameraWhy::Shown, Some(panel), Some(flat)) => self.show_camera(cx.overlay, cx.presenter, &panel, &flat, self.flat_shift).then_some(flat.labels as u32),
             _ => {
                 self.hide_camera(cx.overlay);
                 None
@@ -726,10 +734,11 @@ impl TranslateHost {
             self.camera_why = Some(why.word());
             let panel = super::orbit::vr::CAMERA_PANEL.locked().map(|(at, _, size)| (now.saturating_duration_since(at).as_millis(), size));
             note(&format!(
-                "camera labels: {} (panel {panel:?}, picture {:?}, moving {}, covered {covered}, shown {camera_shown:?})", // i18n: not shown (a log's line)
+                "camera labels: {} (panel {panel:?}, picture {:?}, lost {}, slid {:?}, covered {covered}, shown {camera_shown:?})", // i18n: not shown (a log's line)
                 why.word(),
                 self.flat.as_ref().map(|f| (f.through, f.labels, f.no)),
-                self.flat_stale
+                self.flat_stale,
+                self.flat_shift
             ));
         } else if through != Through::Camera {
             self.camera_why = None;
@@ -1014,9 +1023,10 @@ impl TranslateHost {
         }
     }
 
-    /// The camera's translations over its screen (`panel`: its outline, standing space): one overlay a few millimetres before it, as wide,
-    /// its picture shown when it changed. Returns whether it shows.
-    fn show_camera(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, panel: &Pane, flat: &Flat) -> bool {
+    /// The camera's translations over its screen (`panel`: its outline, standing space): one overlay a few millimetres before it, its picture
+    /// shown when it changed, slid as the camera's picture slid since it was read (`shift`, [`super::camera_shift::crop`]: only the part
+    /// still over the screen shows). Returns whether it shows.
+    fn show_camera(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, panel: &Pane, flat: &Flat, shift: [f32; 2]) -> bool {
         if self.camera_overlay.is_none() {
             let Ok(handle) = super::slots::create(overlay, &format!("{}.translate.camera", super::KEY), "Orbiters translation on VRChat's camera") else { return false }; // i18n: not shown (a name for SteamVR)
             let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, false);
@@ -1025,11 +1035,15 @@ impl TranslateHost {
         }
         let Some(c) = self.camera_overlay.as_mut() else { return false };
         let mut pose = panel.pose;
+        let (bounds, mid) = super::camera_shift::crop(shift);
         let lift = orbiters_translate::geometry::scale(orbiters_translate::geometry::axis(&pose, 2), CAMERA_LIFT_M);
-        for (row, by) in pose.iter_mut().zip(lift) {
-            row[3] += by;
+        let right = orbiters_translate::geometry::scale(orbiters_translate::geometry::axis(&pose, 0), mid[0] * panel.size[0]);
+        let up = orbiters_translate::geometry::scale(orbiters_translate::geometry::axis(&pose, 1), mid[1] * panel.size[1]);
+        for (k, row) in pose.iter_mut().enumerate() {
+            row[3] += lift[k] + right[k] + up[k];
         }
-        let _ = overlay.set_width_in_meters(c.handle, panel.size[0]);
+        let _ = overlay.set_texture_bounds(c.handle, bounds[0], bounds[1], bounds[2], bounds[3]);
+        let _ = overlay.set_width_in_meters(c.handle, panel.size[0] * (bounds[2] - bounds[0]));
         let _ = overlay.set_transform_absolute(c.handle, &matrix(&pose));
         if c.drawn != Some(flat.no) {
             presenter.show(overlay, c.handle, &flat.rgba, flat.size[0], flat.size[1]);
@@ -1845,11 +1859,17 @@ struct FlatRead {
     since: Option<Instant>,
     last_frame: Option<Instant>,
     motion: super::orbit::desk_translate::Motion,
+    /// VRChat's camera's picture followed from the one read (batch 1207: held in a hand it is never still, and its translations hid).
+    follow: super::camera_shift::Tracker,
+    /// When a lost picture was last looked for widely.
+    searched: Option<Instant>,
     last_look: Option<Instant>,
     looks: u64,
     cost: Duration,
     /// The held screen's last text found by both eyes: how far behind the screen ([`super::translate_glass::Glass::scale`]).
     depth: Option<f32>,
+    /// VRChat's camera's picture was steady at its last frame ([`super::camera_shift::Followed::steady`]).
+    steady: bool,
 }
 
 /// What a flat look needs of its reading thread.
@@ -1874,16 +1894,10 @@ fn waiting(shared: &Mutex<Shared>, state: TranslateState) {
     }
 }
 
-/// The grey of a few patches of a flat picture (`stride` bytes a row), for whether its view moves ([`super::orbit::desk_translate::Signature`]).
-#[cfg(windows)]
-fn flat_signature(data: &[u8], stride: usize, size: [u32; 2]) -> super::orbit::desk_translate::Signature {
-    let patches: Vec<(&[u8], u32)> = super::orbit::desk_translate::patch_rects(size).into_iter().filter_map(|[x, y, _, _]| Some((data.get(y as usize * stride + x as usize * 4..)?, stride as u32))).collect();
-    super::orbit::desk_translate::Signature::of(&patches)
-}
-
 #[cfg(windows)]
 impl FlatRead {
-    /// VRChat's camera: its picture as it sends it; looked at once it is still, its translations hidden while it moves.
+    /// VRChat's camera: its picture as it sends it, read once it is steady; its translations follow its picture as it slides (held in a hand,
+    /// batch 1207), hidden only when it is lost ([`super::camera_shift`]).
     fn camera(&mut self, cx: &FlatCx) {
         use orbiters_spout::{ChannelOrder, Receiver, SpoutError};
         let since = *self.since.get_or_insert_with(Instant::now);
@@ -1923,13 +1937,14 @@ impl FlatRead {
             return;
         }
         let pace = pace_for(self.cost, cx.busy, false);
-        let due = self.motion.needs_look() || self.last_look.is_none_or(|t| t.elapsed() >= pace);
+        // A read is due at the reader's pace, at once when nothing was read yet or the picture was lost; and only while it is steady.
+        let due = self.steady && (self.last_look.is_none() || self.follow.lost() || self.last_look.is_some_and(|t| t.elapsed() >= pace));
         let read = rx.receive(Duration::from_millis(100), |f| {
             let size = [f.width, f.height];
-            let signature = flat_signature(f.data, f.stride, size);
-            (signature, size, due.then(|| super::translate_flat::rgba_of(f.data, f.stride, size, f.order == ChannelOrder::Bgra)))
+            let bgra = f.order == ChannelOrder::Bgra;
+            (super::camera_shift::Thumb::of(f.data, f.stride, size, bgra), size, due.then(|| super::translate_flat::rgba_of(f.data, f.stride, size, bgra)))
         });
-        let (signature, size, picture) = match read {
+        let (thumb, size, picture) = match read {
             Ok(Some(r)) => r,
             Ok(None) => {
                 if self.last_frame.unwrap_or(since).elapsed() >= NO_PICTURE_AFTER {
@@ -1948,20 +1963,40 @@ impl FlatRead {
                 return;
             }
         };
-        self.last_frame = Some(Instant::now());
-        self.motion.sample(Some(signature.clone()));
-        if self.motion.moving() {
-            cx.shared.locked().flat_stale = true;
-            waiting(cx.shared, TranslateState::Aim { camera: true });
-            std::thread::sleep(Duration::from_millis(40));
-            return;
+        let now = Instant::now();
+        self.last_frame = Some(now);
+        let Some(thumb) = thumb else { return };
+        let followed = self.follow.frame(now, thumb);
+        if self.follow.lost() && self.searched.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(250)) {
+            // A fast turn away and back: the picture read may be found again further off.
+            self.searched = Some(now);
+            self.follow.search_again();
         }
-        let Some(rgba) = picture else {
-            cx.shared.locked().flat_stale = false;
-            std::thread::sleep(Duration::from_millis(40));
+        let lost = self.follow.lost();
+        self.steady = followed.steady;
+        {
+            let mut s = cx.shared.locked();
+            s.flat_stale = lost;
+            s.flat_shift = if lost { [0.0; 2] } else { followed.shift.unwrap_or([0.0; 2]) };
+        }
+        if lost && !followed.steady {
+            waiting(cx.shared, TranslateState::Aim { camera: true });
+        } else if !lost {
+            // Found again: what the reader says is no longer "aim".
+            let mut s = cx.shared.locked();
+            if matches!(s.status.state, TranslateState::Aim { camera: true }) {
+                s.status.state = TranslateState::Looking;
+            }
+        }
+        let Some(rgba) = picture.filter(|_| followed.steady) else {
+            // At most about 30 pictures a second are followed: the matching is cheap, not free.
+            std::thread::sleep(Duration::from_millis(25));
             return;
         };
-        self.look(cx, Through::Camera, rgba, size, None, CAMERA_OUT, Some(signature), None);
+        // Slides are measured from this frame once its read is the one shown (a read that failed leaves the last one shown, and its slide).
+        if self.look(cx, Through::Camera, rgba, size, None, CAMERA_OUT, None, None) {
+            self.follow.read_now();
+        }
     }
 
     /// The held screen: what each eye sees through it, while it is glass and still (`pane`, standing space, as `heads`), laid flat. The left
@@ -2065,7 +2100,8 @@ impl FlatRead {
 
     /// One look at a flat picture: read, followed, its translations composed over it (the screen's) or alone (the camera's), and the status.
     #[allow(clippy::too_many_arguments)]
-    fn look(&mut self, cx: &FlatCx, through: Through, rgba: Vec<u8>, size: [u32; 2], pane: Option<Pane>, out: [u32; 2], signature: Option<super::orbit::desk_translate::Signature>, glass: Option<super::translate_glass::Glass>) {
+    /// Whether a read was made and is shown now.
+    fn look(&mut self, cx: &FlatCx, through: Through, rgba: Vec<u8>, size: [u32; 2], pane: Option<Pane>, out: [u32; 2], signature: Option<super::orbit::desk_translate::Signature>, glass: Option<super::translate_glass::Glass>) -> bool {
         let began = Instant::now();
         self.looks += 1;
         self.last_look = Some(began);
@@ -2081,7 +2117,7 @@ impl FlatRead {
         };
         // Turned off during the read: what it found is never asked for (verify-r15 B7).
         if cx.stop.load(Ordering::Relaxed) {
-            return;
+            return false;
         }
         self.motion.looked(signature);
         let now = cx.started.elapsed().as_secs_f64() - began.elapsed().as_secs_f64();
@@ -2089,7 +2125,7 @@ impl FlatRead {
             Ok(r) => r,
             Err(e) => {
                 set_status(cx.shared, TranslateState::Problem { key: orbiters_i18n::mark("The text reader could not start.").into(), detail: Some(e.to_string()) });
-                return;
+                return false;
             }
         };
         let (scene, first, warm) = {
@@ -2108,6 +2144,8 @@ impl FlatRead {
         let mut s = cx.shared.locked();
         s.flat = flat;
         s.flat_stale = false;
+        // The translations shown are this picture's: not slid yet (in the same change, never a turn with one and not the other).
+        s.flat_shift = [0.0; 2];
         s.status.looks += 1;
         if s.status.first_line.is_none() {
             s.status.first_line = first;
@@ -2119,6 +2157,7 @@ impl FlatRead {
         s.status.models = cx.lan.found.as_ref().map(|f| f.1.clone()).unwrap_or_default();
         s.status.waited_s = scene.waiting_s.map(|w| w as u32);
         s.status.small_model = cx.lan.model.clone().filter(|m| provider::too_small(m));
+        true
     }
 }
 

@@ -53,11 +53,10 @@ pub fn sandbox_runs() -> bool {
     sandbox_in_vrpath(&text, |dir| std::fs::read_to_string(dir.join("driver.vrdrivermanifest")).ok())
 }
 
-/// A debug build the sandbox itself started for a test (its `app` action sets `ORBITERS_VR_SANDBOX_ROOT`): the sandbox's
-/// SteamVR is the one it is there to test, so it is taken as SteamVR. Since the agent's VR sessions (0e8b23ff) every app left
-/// it alone, test builds included, and no overlay ever started in the sandbox (N-friend-lag, 2026-11-16). A release build the
-/// sandbox started too (batch 1206): the proof is the release profile in the sandbox (`batch-1207/STANDARD.md`), and only the
-/// sandbox's `app` action sets the variable. Its other test hooks stay in debug builds: the release build behaves as shipped.
+/// A build the sandbox itself started for a test (its `app` action sets `ORBITERS_VR_SANDBOX_ROOT`): the sandbox's SteamVR is
+/// the one it is there to test, so it is taken as SteamVR. Since the agent's VR sessions (0e8b23ff) every app left it alone,
+/// test builds included, and no overlay ever started in the sandbox (N-friend-lag, 2026-11-16). Any build profile (batch 1207:
+/// what ships, the release profile, is what is proven there); the installed app never has the variable.
 pub fn sandbox_test_app() -> bool {
     std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_some()
 }

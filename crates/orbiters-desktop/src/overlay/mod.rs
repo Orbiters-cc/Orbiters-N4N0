@@ -30,6 +30,7 @@ pub mod offer_card;
 pub mod orbit;
 pub mod tab;
 pub mod translate;
+pub(crate) mod camera_shift;
 pub(crate) mod translate_flat;
 pub(crate) mod translate_glass;
 pub(crate) mod translate_screen;

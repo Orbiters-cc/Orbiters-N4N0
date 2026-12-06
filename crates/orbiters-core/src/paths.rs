@@ -252,8 +252,8 @@ pub fn settings_file() -> PathBuf {
 
 /// `%LOCALAPPDATA%/Orbiters/logs`: what the processes of the app note when they panic ([`crate::panic_log`]).
 pub fn logs_dir() -> PathBuf {
-    // A build started by the VR sandbox logs into the sandbox: a test build never writes the person's own logs. A release build too (batch
-    // 1206): the proof comes from the release profile in the sandbox (`batch-1207/STANDARD.md`), and only the sandbox's `app` sets this.
+    // A build started by the VR sandbox logs into the sandbox: a test build never writes the person's own logs. Any build (batch 1207:
+    // the release profile is what is tested there now); the variable is set only by the sandbox's `app` action.
     if let Some(dir) = std::env::var_os("ORBITERS_SANDBOX_LOGS").filter(|d| !d.is_empty()) {
         return PathBuf::from(dir);
     }

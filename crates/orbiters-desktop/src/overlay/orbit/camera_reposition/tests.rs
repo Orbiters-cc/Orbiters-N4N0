@@ -1504,11 +1504,11 @@ fn a_frame_votes_once() {
 fn the_way_up_told_lasts_while_the_camera_stays_in_one_hand() {
     let t0 = Instant::now();
     let mut r = Reposition::default();
-    r.turn(t0, Some(identity()), [None; 2], Some(1), None, Duration::ZERO);
+    r.turn(t0, Some(identity()), [None, Some(identity())], Some(1), None, Duration::ZERO);
     assert_eq!(r.known(), Known::default());
-    r.told(false, true);
+    r.oriented_sample(&marked_at(plane(), identity()), Some(1)).unwrap();
     assert_eq!(r.known(), Known { width: false, way_up: true });
-    r.told(true, false);
+    r.width_measured(U4);
     assert_eq!(r.known(), Known { width: true, way_up: true });
     r.turn(t0 + Duration::from_millis(10), Some(identity()), [None; 2], Some(0), None, Duration::ZERO);
     assert_eq!(r.known(), Known { width: true, way_up: false }, "passed to the other hand");

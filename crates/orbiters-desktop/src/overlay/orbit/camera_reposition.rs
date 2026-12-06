@@ -66,7 +66,9 @@ const IN_VIEW_MARGIN: f32 = 0.02;
 /// The markers' fit, at the sharpness the gates were set on (1620 px eyes, 731 px per tangent), and the largest turn the eye may be off by.
 const MARKER_RMS_PX: f32 = 1.6;
 const EYE_OFF_AT_MOST_DEG: f32 = 6.0;
-/// The holding hand at the picture's moment: within this of its place around it, else the hand was moving.
+/// A quarter turn at 720 degrees/s. Beyond this interval identical corners cannot certify continuity.
+const ORIENTATION_GAP: Duration = Duration::from_millis(125);
+/// Maximum variation in a controller pose matched to an undated picture.
 const HAND_STILL_M: f32 = 0.005;
 const HAND_STILL_DEG: f32 = 2.0;
 /// How far the head of a picture may be from the nearest head we kept (its time is found by its head).
@@ -110,6 +112,8 @@ const MARKS_OFF_AT_MOST_DEG: f32 = 30.0;
 const MARKS_FEW_OFF_AT_MOST_M: f32 = 0.05;
 const MARKS_FEW_OFF_AT_MOST_DEG: f32 = 10.0;
 /// Which hand a measure's pictures say the panel rides ([`Rides`]): the panel moved this much in the room over them (or the hand this much)…
+pub const HANDS_UNRESOLVED: &str = "waiting for persistent motion that distinguishes the holding hand"; // i18n: not shown (diagnostics)
+/// Minimum travel before the pictures can contradict a stationary panel.
 pub const RIDE_MOVED_M: f32 = 0.015;
 pub const RIDE_MOVED_DEG: f32 = 5.0;
 /// …and stayed within this of one pose in the hand's frame (or in the room's)…
@@ -567,10 +571,10 @@ pub struct EyeShot {
 /// What a reader knows besides the pictures (round 4, Astra's review of round 3).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Known {
-    /// The panel's width was measured by both eyes since the camera opened: one eye may then measure its place at that width (at a width 5 %
+    /// An actual metric width is available from a joint fit since the camera opened: one eye may then measure its place at that width (at a width 5 %
     /// off, one eye puts the panel 22 mm too far at arm's length).
     pub width: bool,
-    /// Which way up the copy is was told by the fifth mark since the camera last changed hands: the corners alone may then correct it a little.
+    /// The copy's orientation was confirmed by the fifth mark in continuous recent tracking: the dated corner pose must also agree with that observation.
     pub way_up: bool,
 }
 
@@ -940,6 +944,8 @@ pub enum Rides {
     /// The pictures cannot tell: nothing moved enough over them, or what moved fits neither a hand nor the room.
     #[default]
     Unknown,
+    /// The panel moved with a controller but overlapping samples cannot distinguish the hands.
+    Unresolved,
     /// The panel moved in the room over the pictures and stayed put in this hand's frame: that hand carries it.
     Hand(usize),
     /// The panel stayed put in the room while the hands marked moved: it rides neither of them (lying, unless held by a hand that kept still).
@@ -969,14 +975,35 @@ fn rides(samples: &[Sample]) -> Rides {
         // Moved: the hand in whose frame it stood still, when the other hand (if tracked) clearly did not carry it. Both hands moving together
         // both explain it, and the stiller of the two by a millimetre of tracking is no evidence (Astra 2026-12-06: the tools went to the empty
         // hand): the pictures then cannot tell, and the holder believed stands.
-        let in_hand = |h: usize| tracked(h).then(|| spread(&samples.iter().filter_map(|s| s.in_frame(Some(h)).map(|s| s.panel)).collect::<Vec<_>>()));
-        let rigid = |s: Option<(f32, f32)>| s.is_some_and(|(m, deg)| m <= RIDE_RIGID_M && deg <= RIDE_RIGID_DEG);
-        let loose = |s: Option<(f32, f32)>| s.is_none_or(|(m, deg)| m >= RIDE_LOOSE_M || deg >= RIDE_LOOSE_DEG);
-        let spreads = [in_hand(0), in_hand(1)];
-        return match (0..2).find(|&h| rigid(spreads[h]) && loose(spreads[1 - h])) {
-            Some(h) => Rides::Hand(h),
-            None => Rides::Unknown,
-        };
+        let mut may_be_carried = false;
+        for h in 0..2 {
+            let tracked: Vec<_> = samples.iter().filter_map(|s| s.in_frame(Some(h))).collect();
+            let (d, a) = spread(&tracked.iter().map(|s| s.panel).collect::<Vec<_>>());
+            let (travel, turn) = spread(&tracked.iter().map(|s| s.room).collect::<Vec<_>>());
+            may_be_carried |= d <= RIDE_RIGID_M && a <= RIDE_RIGID_DEG && (travel > RIDE_MOVED_M || turn > RIDE_MOVED_DEG);
+            let other = 1 - h;
+            let other_seen = samples.iter().any(|s| s.hands[other].is_some());
+            let mut paired: Vec<_> = samples.iter().filter(|s| s.hands[h].is_some() && (!other_seen || s.hands[other].is_some())).collect();
+            // Require three separate pose moments. When both controllers are present compare
+            // exactly the same observations. A hole in either stream casts no vote.
+            paired.sort_unstable_by_key(|s| s.at);
+            paired.dedup_by_key(|s| s.at);
+            let Some(first) = paired.first().filter(|_| paired.len() >= 3) else { continue };
+            let relative: Vec<_> = paired.iter().filter_map(|s| s.in_frame(Some(h)).map(|s| s.panel)).collect();
+            let (drift, turn) = spread(&relative);
+            if drift > RIDE_RIGID_M || turn > RIDE_RIGID_DEG { continue; }
+            let reference = |s: &Sample| if other_seen { s.in_frame(Some(other)).map(|v| v.panel) } else { Some(s.room) };
+            let Some(start) = reference(first) else { continue };
+            let mut departed = 0;
+            let mut clear = false;
+            for pose in paired.iter().skip(1).filter_map(|s| reference(s)) {
+                let (d, a) = (apart_m(&start, &pose), turned_deg(&start, &pose));
+                if d > RIDE_RIGID_M || a > RIDE_RIGID_DEG { departed += 1; }
+                clear |= d >= RIDE_LOOSE_M || a >= RIDE_LOOSE_DEG;
+            }
+            if clear && departed >= 2 { return Rides::Hand(h); }
+        }
+        return if may_be_carried { Rides::Unresolved } else { Rides::Unknown };
     }
     if m <= RIDE_RIGID_M && deg <= RIDE_RIGID_DEG {
         let moved: [bool; 2] = std::array::from_fn(|h| {
@@ -1036,6 +1063,7 @@ struct Kept {
     head: Matrix34,
     hands: [Option<Matrix34>; 2],
     holder: Option<usize>,
+    generation: u32,
 }
 
 /// What a press's looks saw (for what the line says when nothing agreed, and the flight record).
@@ -1083,17 +1111,22 @@ pub struct Reposition {
     pub looks: Looks,
     /// Presses and bursts so far: each one's lines and records carry its number.
     pub number: u32,
-    /// The camera's holding: counts up each time the hand holding it (or none) changes. A look carries the one it was asked in
+    /// Pose-history generation: changes with the holder or a tracking discontinuity. A look carries the one it was asked in
     /// ([`Measured::generation`]); an undated picture from before a change is never taken after it.
     generation: u32,
     holder_now: Option<Option<usize>>,
+    /// Last compositor frame already present when the current hand took the panel.
+    pass_frame: Option<u32>,
+    continuity_since: Option<Instant>,
+    tracking_lost: bool,
     /// How far behind the controller VRChat draws its panel (seconds; `camera_lag`'s measure, given by whoever follows the camera): the hand
     /// at a picture is the hand that much before it. Zero until given.
     panel_lag_s: f32,
     /// What the pictures told since the camera opened ([`Reposition::known`]): its width by both eyes, and its way up by the fifth mark (in which
     /// holding).
-    width_told: bool,
-    way_up_told: Option<u32>,
+    measured_width: Option<f32>,
+    // Most recent optically oriented pose in its holder's coordinates and its exposure moment.
+    direction: Option<(Instant, Matrix34)>,
 }
 
 /// Between two poses: `s` of the way from `a` to `b` (place straight, turn along the shortest arc).
@@ -1159,7 +1192,8 @@ impl Reposition {
     pub fn last_sample(&self, now: Instant) -> Option<String> {
         let s = self.samples.last()?;
         let ago = now.saturating_duration_since(s.at).as_secs_f32() * 1000.0;
-        Some(format!("{:?} {}, the picture's moment {ago:.0} ms ago (lag learnt {:.1} ms), hand then at {:?}, panel at {:?} in it", s.method, if s.stereo { "stereo" } else { "one eye" }, self.lag_s() * 1000.0, s.hand.map(|h| [h.m[0][3], h.m[1][3], h.m[2][3]]), [s.panel.m[0][3], s.panel.m[1][3], s.panel.m[2][3]])) // i18n: not shown (diagnostics)
+        let waiting = if self.holder().is_none() && rides(&self.samples) == Rides::Unresolved { HANDS_UNRESOLVED } else { "" };
+        Some(format!("{:?} {}, the picture's moment {ago:.0} ms ago (lag learnt {:.1} ms), hand then at {:?}, panel at {:?} in it {waiting}", s.method, if s.stereo { "stereo" } else { "fixed width" }, self.lag_s() * 1000.0, s.hand.map(|h| [h.m[0][3], h.m[1][3], h.m[2][3]]), [s.panel.m[0][3], s.panel.m[1][3], s.panel.m[2][3]])) // i18n: not shown (diagnostics)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1257,18 +1291,27 @@ impl Reposition {
     /// dated at the polling put a hand carried at 0.7 m/s 28 mm off its grip). With the hand holding the camera by our reckoning, and SteamVR's
     /// clock time of its newest compositor frame (`FrameTiming::system_time_s`, when it says). A measure under way follows the camera into
     /// another hand: it starts again there (Astra 2026-12-06: the hand saved at the press was written back after a pass).
-    pub fn turn(&mut self, now: Instant, head: Option<Matrix34>, hands: [Option<Matrix34>; 2], holder: Option<usize>, frame_clock: Option<f64>, ahead: Duration) {
-        if self.holder_now != Some(holder) {
+    pub fn turn(&mut self, now: Instant, head: Option<Matrix34>, hands: [Option<Matrix34>; 2], holder: Option<usize>, frame_clock: Option<f64>, ahead: Duration) -> bool {
+        let pose_time = now + ahead.min(Duration::from_millis(100));
+        let lost = head.is_none() || holder.is_some_and(|h| hands[h].is_none());
+        let interrupted = self.tracking_lost != lost || self.holder_now.is_some_and(|old| old != holder)
+            || (!lost && self.kept.back().is_some_and(|k| pose_time.saturating_duration_since(k.at) > ORIENTATION_GAP));
+        if interrupted {
+            self.direction = None;
+            self.continuity_since = Some(pose_time);
+            self.samples.clear();
+            self.pass_frame = None;
             if self.holder_now.is_some() {
                 self.generation = self.generation.wrapping_add(1);
             }
-            self.holder_now = Some(holder);
         }
+        self.tracking_lost = lost;
+        self.holder_now = Some(holder);
         if let Some(head) = head {
-            let at = now + ahead.min(Duration::from_millis(100));
+            let at = pose_time;
             // Kept in order of their moments: a shorter prediction than the last turn's never dates a pose before one kept.
             if self.kept.back().is_none_or(|k| at > k.at) {
-                self.kept.push_back(Kept { at, head, hands, holder });
+                self.kept.push_back(Kept { at, head, hands, holder, generation: self.generation });
             }
         }
         while self.kept.front().is_some_and(|k| now.saturating_duration_since(k.at) > HEADS_KEPT_FOR) {
@@ -1288,29 +1331,36 @@ impl Reposition {
                 self.samples.clear();
             }
         }
+        interrupted
     }
 
     /// What is known of the panel besides a picture ([`Known`]): its width, measured by both eyes since the camera opened, and its way up, told by
     /// the fifth mark since the camera last changed hands. A one-eyed measure needs the first, one without the fifth mark the second.
     pub fn known(&self) -> Known {
-        Known { width: self.width_told, way_up: self.way_up_told == Some(self.generation) }
+        let way_up = self.direction.is_some_and(|(at, _)| self.kept.back().is_some_and(|k| k.at.saturating_duration_since(at) <= ORIENTATION_GAP));
+        Known { width: self.measured_width.is_some(), way_up }
     }
 
-    /// A measure was taken (a press's put or the keeper's): what its agreeing pictures told is known from now on.
-    pub fn told(&mut self, stereo: bool, odd: bool) {
-        self.width_told |= stereo;
-        if odd {
-            self.way_up_told = Some(self.generation);
+    pub fn width_or(&self, unit: f32) -> f32 {
+        self.measured_width.unwrap_or_else(|| width_m(unit))
+    }
+
+    pub fn observe_frame(&mut self, frame: Option<u32>) {
+        if self.pass_frame.is_none() && self.generation != 0 && !self.tracking_lost {
+            self.pass_frame = frame;
         }
     }
 
-    /// The camera opened (or closed): nothing it told is known any more.
-    pub fn forget(&mut self) {
-        self.width_told = false;
-        self.way_up_told = None;
+    pub fn width_measured(&mut self, unit: f32) {
+        self.measured_width = Some(width_m(unit));
     }
 
-    /// The camera's holding now (it counts up at each change of the hand holding it): what a look asked now carries in
+    pub fn forget(&mut self) {
+        self.measured_width = None;
+        self.direction = None;
+    }
+
+    /// The current holding and tracking epoch, carried by a new look in
     /// [`Measured::generation`].
     pub fn generation(&self) -> u32 {
         self.generation
@@ -1353,17 +1403,19 @@ impl Reposition {
     fn moment(&self, t: Instant) -> Option<Kept> {
         let last = *self.kept.back()?;
         if t >= last.at {
-            return (t.saturating_duration_since(last.at) <= Duration::from_millis(25)).then_some(Kept { at: t, ..last });
+            return (t == last.at).then_some(last);
         }
         let i = self.kept.iter().rposition(|k| k.at <= t)?;
         let (a, b) = (self.kept[i], self.kept[i + 1]);
+        if t == a.at { return Some(a); }
+        if a.generation != b.generation { return None; }
         let span = b.at.saturating_duration_since(a.at).as_secs_f32();
         let s = if span > 0.0 { t.saturating_duration_since(a.at).as_secs_f32() / span } else { 0.0 };
         let hands = std::array::from_fn(|h| match (a.hands[h], b.hands[h]) {
             (Some(x), Some(y)) => Some(between(&x, &y, s)),
-            (x, y) => if s < 0.5 { x } else { y },
+            _ => None,
         });
-        Some(Kept { at: t, head: between(&a.head, &b.head, s), hands, holder: if s < 0.5 { a.holder } else { b.holder } })
+        Some(Kept { at: t, head: between(&a.head, &b.head, s), hands, holder: a.holder, generation: a.generation })
     }
 
     /// When the head stood as `head` within the last turns, between two of them: that moment, how far from it the nearest is (degrees) and how
@@ -1373,7 +1425,7 @@ impl Reposition {
         let mut best: Option<(Instant, f32, f32)> = None;
         for i in 0..self.kept.len().saturating_sub(1) {
             let (a, b) = (self.kept[i], self.kept[i + 1]);
-            if newest.saturating_duration_since(a.at) > HEAD_MATCH_WITHIN {
+            if a.generation != self.generation || b.generation != self.generation || newest.saturating_duration_since(a.at) > HEAD_MATCH_WITHIN {
                 continue;
             }
             let ra = rot(&a.head);
@@ -1419,10 +1471,10 @@ impl Reposition {
         }
         // The hands as they were when VRChat placed the panel it drew: its drawing lag before the picture (none known: the picture's moment).
         let k = match self.panel_lag_s {
-            lag if lag > 0.0 => self.moment(shifted(at, -lag)).map_or(k, |h| Kept { head: k.head, ..h }),
+            lag if lag > 0.0 => self.moment(shifted(at, -lag)).ok_or("no controller pose at the panel drawing time")?, // i18n: not shown (diagnostics)
             _ => k,
         };
-        if k.holder != held {
+        if k.generation != self.generation || k.holder != held {
             return Err("the camera was in another hand at the picture's moment"); // i18n: not shown (diagnostics)
         }
         let hand = match held {
@@ -1437,27 +1489,73 @@ impl Reposition {
     /// if the hand was still around then.
     fn dated_still(&mut self, m: &Measured, held: Option<usize>) -> Result<Sample, &'static str> {
         let Some(held) = held else {
-            let (at, hands) = self.kept.back().map_or_else(|| (Instant::now(), [None; 2]), |k| (k.at, k.hands));
+            let at = self.kept.back().map_or_else(Instant::now, |k| k.at);
+            // Without a clock, the room pose is usable. A moving controller has no known
+            // pose at this exposure and cannot establish a grip in the ride classifier.
+            let hands = std::array::from_fn(|h| {
+                let latest = self.kept.back()?.hands[h]?;
+                self.kept.iter().rev().take_while(|k| k.generation == self.generation && at.duration_since(k.at) <= HEAD_MATCH_WITHIN)
+                    .all(|k| k.hands[h].is_some_and(|p| apart_m(&p, &latest) <= HAND_STILL_M && turned_deg(&p, &latest) <= HAND_STILL_DEG)).then_some(latest)
+            });
             return Ok(Sample { panel: m.frame, unit: m.unit, method: m.method, stereo: m.stereo, at, hand: None, room: m.frame, hands, frame_index: m.frame_index, odd: m.odd });
         };
+        if self.generation != 0 && !m.frame_index.zip(self.pass_frame).is_some_and(|(id, fence)| (id.wrapping_sub(fence) as i32) > 0) {
+            return Err("waiting for an exposure dated after the hand-off"); // i18n: not shown (diagnostics)
+        }
         let newest = self.kept.back().map(|k| k.at);
-        let recent = |k: usize| newest.is_some_and(|n| n.saturating_duration_since(self.kept[k].at) <= HEAD_MATCH_WITHIN);
-        let Some(i) = (0..self.kept.len()).filter(|&k| recent(k)).min_by(|&a, &b| turned_deg(&self.kept[a].head, &m.head).total_cmp(&turned_deg(&self.kept[b].head, &m.head))) else {
+        let recent = |k: usize| self.kept[k].generation == self.generation && newest.is_some_and(|n| n.saturating_duration_since(self.kept[k].at) <= HEAD_MATCH_WITHIN);
+        let Some(i) = (0..self.kept.len()).rev().filter(|&k| recent(k)).min_by(|&a, &b| turned_deg(&self.kept[a].head, &m.head).total_cmp(&turned_deg(&self.kept[b].head, &m.head))) else {
             return Err("no head kept"); // i18n: not shown (diagnostics)
         };
         let Kept { at, head, hands, .. } = self.kept[i];
         if turned_deg(&head, &m.head) > HEAD_MATCH_DEG {
             return Err("the picture's head matches none of the last half second's"); // i18n: not shown (diagnostics)
         }
-        let Some(hand) = hands[held] else { return Err("the holding hand was not tracked") }; // i18n: not shown (diagnostics)
-        let still = self.kept.iter().filter(|k| (if k.at > at { k.at - at } else { at - k.at }) <= Duration::from_millis(60)).all(|k| {
-            k.hands[held].is_some_and(|h| apart_m(&h, &hand) <= HAND_STILL_M && turned_deg(&h, &hand) <= HAND_STILL_DEG)
-        });
-        if !still {
-            self.moving += 1;
-            return Err("the holding hand moved around the picture's moment"); // i18n: not shown (diagnostics)
+        if hands[held].is_none() {
+            return Err("the holding hand was not tracked"); // i18n: not shown (diagnostics)
         }
+        // Every plausible exposure must imply the same grip. Also withhold the other
+        // controller from the holder vote if its pose differs between those moments.
+        let plausible = self.kept.iter().enumerate().filter(|(i, k)| recent(*i) && (
+            (if k.at > at { k.at - at } else { at - k.at }) <= Duration::from_millis(60)
+            || turned_deg(&k.head, &m.head) <= HEAD_MATCH_DEG
+        ));
+        let drawing_pose = |t| self.moment(shifted(t, -self.panel_lag_s)).filter(|k| k.generation == self.generation);
+        let hands = std::array::from_fn(|h| {
+            let hand = drawing_pose(at)?.hands[h]?;
+            plausible.clone().all(|(_, k)| drawing_pose(k.at).and_then(|k| k.hands[h])
+                .is_some_and(|p| apart_m(&p, &hand) <= HAND_STILL_M && turned_deg(&p, &hand) <= HAND_STILL_DEG)).then_some(hand)
+        });
+        let Some(hand) = hands[held] else {
+            self.moving += 1;
+            return Err("the picture has several possible hand poses: waiting for a dated frame or a still hand"); // i18n: not shown (diagnostics)
+        };
         Ok(Sample { panel: then(&undone(&hand), &m.frame), unit: m.unit, method: m.method, stereo: m.stereo, at, hand: Some(hand), room: m.frame, hands, frame_index: m.frame_index, odd: m.odd })
+    }
+
+    fn oriented_sample(&mut self, m: &Measured, held: Option<usize>) -> Result<Sample, &'static str> {
+        let s = self.dated(m, held)?;
+        if m.method == Method::Marks {
+            if self.tracking_lost {
+                return Err("waiting for headset and holding controller tracking"); // i18n: not shown (diagnostics)
+            }
+            if self.continuity_since.is_some_and(|t| s.at < t) {
+                return Err("the picture predates a tracking gap or hand-off"); // i18n: not shown (diagnostics)
+            }
+            if !s.odd {
+                let continuous = self.direction.is_some_and(|(at, pose)| {
+                    s.at.checked_duration_since(at).is_some_and(|dt| dt <= ORIENTATION_GAP)
+                        && turned_deg(&s.panel, &pose) <= 35.0 && apart_m(&s.panel, &pose) <= 0.10
+                });
+                if !continuous {
+                    return Err("four corners without a recent matching pose: waiting for the fifth mark"); // i18n: not shown (diagnostics)
+                }
+            }
+            if self.direction.is_none_or(|(at, _)| s.at >= at) {
+                self.direction = Some((s.at, s.panel));
+            }
+        }
+        Ok(s)
     }
 
     /// One look of the press under way: what it saw, whatever it measured.
@@ -1479,7 +1577,7 @@ impl Reposition {
         if m.frame_index.is_some() && self.samples.iter().any(|s| s.frame_index == m.frame_index) {
             return Err("a compositor frame already measured: one frame is one vote"); // i18n: not shown (diagnostics)
         }
-        let sample = self.dated(m, measuring.held)?;
+        let sample = self.oriented_sample(m, measuring.held)?;
         self.samples.push(sample);
         Ok(())
     }
@@ -1489,7 +1587,8 @@ impl Reposition {
         if m.frame_index.is_some() && keeper.samples.iter().any(|(.., s)| s.frame_index == m.frame_index) {
             return Err("a compositor frame already measured: one frame is one vote"); // i18n: not shown (diagnostics)
         }
-        let sample = self.dated(m, held)?;
+        let sample = self.oriented_sample(m, held)?;
+        keeper.samples.retain(|(.., s)| self.continuity_since.is_none_or(|t| s.at >= t));
         keeper.add(now, held, sample);
         Ok(())
     }
@@ -1507,13 +1606,13 @@ impl Reposition {
             Some(held) => (held, marks.iter().filter_map(|s| s.in_frame(held)).collect()),
             None => (m.held, marks),
         };
-        if let Some(a) = agreeing(&marks).filter(|a| a.n >= AGREEING || (late && a.n >= 2)) {
+        if let Some(a) = agreeing(&marks).filter(|a| (held.is_some() || said != Rides::Unresolved) && (a.n >= AGREEING || (late && a.n >= 2))) {
             self.measuring = None;
             if held != m.held {
                 // The holder believed was wrong: the way up it was told in may be too.
-                self.way_up_told = None;
+                self.direction = None;
             }
-            self.told(a.stereo * 2 > a.n, a.odd > 0);
+            if a.stereo * 2 > a.n { self.width_measured(a.unit); }
             return Some(Outcome::Put { held, panel: a.panel, unit: a.unit, pictures: a.n, by: Method::Marks, stereo: a.stereo, at: a.at, hand: a.hand, burst: m.burst, rides: said });
         }
         if late {
@@ -1583,8 +1682,6 @@ struct Agreed {
     panel: Matrix34,
     unit: f32,
     stereo: usize,
-    /// How many were told their way up by the fifth mark.
-    odd: usize,
     at: Instant,
     hand: Option<Matrix34>,
 }
@@ -1613,7 +1710,7 @@ fn agreeing(samples: &[Sample]) -> Option<Agreed> {
     let w: [f32; 3] = close.iter().map(|s| log(mul3(transpose(base), rot(&s.panel)))).fold([0.0; 3], |a, b| std::array::from_fn(|i| a[i] + b[i] / n));
     let unit = close.iter().map(|s| s.unit).sum::<f32>() / n;
     let newest = close.iter().max_by_key(|s| s.at)?;
-    Some(Agreed { n: close.len(), panel: with_rot(mul3(base, exp(w)), at), unit, stereo: close.iter().filter(|s| s.stereo).count(), odd: close.iter().filter(|s| s.odd).count(), at: newest.at, hand: newest.hand })
+    Some(Agreed { n: close.len(), panel: with_rot(mul3(base, exp(w)), at), unit, stereo: close.iter().filter(|s| s.stereo).count(), at: newest.at, hand: newest.hand })
 }
 
 // ---- keeping the tools on the panel while Translate or the QR code mode is on --------------------------------------------------------------
@@ -1649,14 +1746,17 @@ pub struct Keeper {
     pub confirmed: Option<(Instant, Method)>,
     /// How many times it moved the copy.
     pub puts: u32,
-    /// What its last agreeing measures told (by both eyes, the fifth mark seen): for [`Reposition::told`], taken once.
-    pub told: Option<(bool, bool)>,
+    /// Scale actually measured by stereo consensus, independent of whether the copy can be moved.
+    pub measured_unit: Option<f32>,
+    pub waiting_for_hand: bool,
 }
 
 impl Keeper {
     pub fn clear(&mut self) {
         self.samples.clear();
         self.confirmed = None;
+        self.waiting_for_hand = false;
+        self.measured_unit = None;
     }
 
     fn add(&mut self, now: Instant, held: Option<usize>, sample: Sample) {
@@ -1677,13 +1777,16 @@ impl Keeper {
     pub fn decide(&mut self, now: Instant, copy: &Matrix34, copy_unit: f32, held: Option<usize>) -> Option<(Matrix34, f32, Method, bool, Option<usize>)> {
         self.samples.retain(|(t, h, _)| now.saturating_duration_since(*t) <= KEEP_WINDOW && *h == held);
         let marks: Vec<Sample> = self.samples.iter().filter(|(.., s)| s.method == Method::Marks).map(|(.., s)| *s).collect();
-        if let Some(to) = corrected_holder(rides(&marks), held) {
+        let said = rides(&marks);
+        self.waiting_for_hand = said == Rides::Unresolved && held.is_none();
+        if self.waiting_for_hand { return None; }
+        if let Some(to) = corrected_holder(said, held) {
             let of: Vec<Sample> = marks.iter().filter_map(|s| s.in_frame(to)).collect();
             if let Some(a) = agreeing(&of).filter(|a| a.n >= KEEP_AGREEING) {
                 self.samples.clear();
                 self.confirmed = Some((now, Method::Marks));
                 let stereo = a.stereo * 2 > a.n;
-                self.told = Some((stereo, a.odd > 0));
+                self.measured_unit = stereo.then_some(a.unit);
                 return Some((a.panel, if stereo { a.unit } else { copy_unit }, Method::Marks, stereo, to));
             }
         }
@@ -1696,7 +1799,7 @@ impl Keeper {
             self.confirmed = Some((now, method));
             let stereo = a.stereo * 2 > a.n;
             if method == Method::Marks {
-                self.told = Some((stereo, a.odd > 0));
+                self.measured_unit = stereo.then_some(a.unit);
             }
             // How far the copy's side edges are off the panel's by its size alone (a size both eyes measured only).
             let edges_m = if stereo { (a.unit - copy_unit).abs() * PICTURE_UNITS[0] / 2.0 } else { 0.0 };

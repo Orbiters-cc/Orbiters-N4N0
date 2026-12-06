@@ -9,7 +9,8 @@ fn four_corners_after_a_tracking_gap_cannot_place_upside_down() {
     let guess = pos(0.0, 0.0, -0.45);
     let grip = Some(identity());
     r.turn(now, grip, [None, grip], Some(1), None, Duration::ZERO);
-    r.told(true, true);
+    r.width_measured(U4);
+    r.oriented_sample(&marked_at(guess, identity()), Some(1)).unwrap();
     r.turn(now + Duration::from_millis(14), grip, [None; 2], Some(1), None, Duration::ZERO);
     r.turn(now + Duration::from_millis(400), grip, [None, grip], Some(1), None, Duration::ZERO);
     let real = then(&guess, &with_rot(exp([0.0, 0.0, std::f32::consts::PI]), [0.0; 3]));
@@ -67,6 +68,9 @@ fn fresh_pictures_after_a_pass_use_the_receiving_grip() {
         let hand = pos(((ms as f32 - 70.0) * 0.0007).clamp(0.0, 0.06), 0.0, -0.33);
         r.turn(t + Duration::from_millis(ms), Some(identity()), [Some(identity()), Some(hand)], Some(usize::from(ms >= 160)), None, Duration::ZERO);
     }
+    let undated = Measured { frame_index: Some(129), generation: r.generation(), ..marked_at(pos(0.06, 0.0, -0.45), identity()) };
+    assert!(r.measured(&undated).is_err(), "no exposure fence at the pass");
+    r.observe_frame(Some(128));
     for i in 0..3 {
         let m = Measured { frame_index: Some(130 + i), generation: r.generation(), ..marked_at(pos(0.06, 0.0, -0.45), identity()) };
         r.measured(&m).expect("receiving hand stationary throughout its holding");
@@ -94,4 +98,111 @@ fn a_missing_sample_does_not_elect_the_empty_hand() {
     }
     let Some(Outcome::Put { held: Some(1), panel, .. }) = r.decide(t + Duration::from_millis(270)) else { panic!("the right hand kept carrying after the left stopped") };
     assert!(apart_m(&panel, &pos(0.0, 0.0, -0.12)) < 0.001);
+}
+
+#[test]
+fn the_fifth_disc_on_the_opposite_edge_recovers_a_half_turn_from_pixels() {
+    let (name, origins) = PAIRS[0];
+    let (guess, unit) = truth(name, origins);
+    let real = half_turned(&guess);
+    let crops = [0, 1].map(|k| {
+        let mut c = crop(&format!("{name}-{}.png", ["left", "right"][k]), origins[k]);
+        draw_marks(&mut c, &eyes()[k], &mirrors()[k], &real, unit);
+        c
+    });
+    let parts = crops.each_ref().map(|c| Part { rgba: &c.rgba, width: c.width, height: c.height, from: c.from, size: WHOLE });
+    let near = [0, 1].map(|k| shot_in(parts[k], mirrors()[k], eyes()[k], None, Some((guess, unit)), || None));
+    assert!(near.iter().all(|s| s.marks[..4].iter().all(Option::is_some) && s.marks[ODD_MARK].is_none()));
+    let (seed, mut shots) = opposite_edge(parts, &near, None, (guess, unit)).expect("other edge contains the fifth disc");
+    for s in &mut shots { s.frame = Some(8); }
+    let measured = measure_known(&shots[0], Some(&shots[1]), None, eyes(), width_m(unit), Some((seed, unit)), Known::default()).unwrap();
+    assert!(measured.odd && turned_deg(&measured.frame, &real) < 2.0 && apart_m(&measured.frame, &real) < 0.006);
+}
+
+#[test]
+fn common_disparity_bias_is_not_five_independent_depth_observations() {
+    let real = pos(0.0, 0.0, -0.8);
+    let mut shots = pair().map(|eye| shot5(eye, real, &ALL, false, Some(18)));
+    for (s, shift) in shots.iter_mut().zip([-0.3, 0.3]) {
+        for p in s.marks.iter_mut().flatten() { p[0] += shift; }
+    }
+    assert!(measure_known(&shots[0], Some(&shots[1]), None, pair(), width_m(U4), Some((real, U4)), Known::default()).is_err());
+    let known = Known { width: true, way_up: false };
+    let fixed = measure_known(&shots[0], Some(&shots[1]), None, pair(), width_m(U4), Some((real, U4)), known).expect("known width still places using both eyes");
+    assert!(!fixed.stereo && apart_m(&fixed.frame, &real) < 0.006 && turned_deg(&fixed.frame, &real) < 2.0);
+
+}
+
+#[test]
+fn a_new_frame_with_the_same_gaze_cannot_choose_between_two_grips() {
+    let t = Instant::now();
+    let mut r = Reposition::default();
+    let hand = |ms: u64| pos(((ms as f32 - 200.0) * 0.0007).clamp(0.0, 0.06), 0.0, -0.33);
+    r.press(t, plane(), U4, Some(1), true, false);
+    for ms in (0..=420).step_by(10) {
+        r.turn(t + Duration::from_millis(ms), Some(identity()), [None, Some(hand(ms))], Some(1), Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
+    }
+    assert!(r.measured(&marked_at(pos(0.06, 0.0, -0.45), identity())).is_err());
+    for ms in [350u32, 370, 390] {
+        r.measured(&Measured { frame_index: Some(ms), frame_time_s: Some(1000.0 + ms as f64 / 1000.0), ..marked_at(pos(0.06, 0.0, -0.45), identity()) }).unwrap();
+    }
+    let Some(Outcome::Put { held: Some(1), panel, .. }) = r.decide(t + Duration::from_millis(430)) else { panic!("fresh dated grip") };
+    assert!(apart_m(&panel, &pos(0.0, 0.0, -0.12)) < 0.001);
+}
+
+#[test]
+fn the_right_eye_alone_at_the_view_edge_places_during_a_carry() {
+    let t = Instant::now();
+    let mut r = Reposition::default();
+    let grip = pos(0.0, 0.0, -0.12);
+    r.press(t, pos(0.49, 0.0, -0.45), U4, Some(1), true, false);
+    r.width_measured(U4);
+    for ms in [0u32, 40, 80] {
+        let hand = pos(0.49 + 0.0007 * ms as f32, 0.0, -0.33);
+        let real = then(&hand, &grip);
+        let sys = 1000.0 + ms as f64 / 1000.0;
+        r.turn(t + Duration::from_millis(ms as u64), Some(identity()), [None, Some(hand)], Some(1), Some(sys), Duration::ZERO);
+        let mut shots = [0, 1].map(|i| {
+            let mut s = shot5(pair()[i], real, &[], false, Some(ms));
+            s.mirror = mirrors()[i];
+            s
+        });
+        assert!(!marks_in_view(&shots[0].eye, &shots[0].mirror, WHOLE, &real, U4));
+        assert!(marks_in_view(&shots[1].eye, &shots[1].mirror, WHOLE, &real, U4));
+        let right = &mut shots[1];
+        right.marks = std::array::from_fn(|i| (i != 3).then(|| project(&right.eye, &right.mirror, WHOLE, on_panel(&real, U4, mark_units()[i])).unwrap()));
+        let guess = then(&real, &pos(0.004, 0.0, 0.0));
+        let m = measure_known(&shots[0], Some(&shots[1]), None, pair(), r.width_or(U4 * 1.05), Some((guess, U4)), r.known()).unwrap();
+        assert!(!m.stereo && m.odd);
+        r.measured(&Measured { frame_time_s: Some(sys), frame_index: Some(ms), ..m }).unwrap();
+    }
+    let Some(Outcome::Put { held: Some(1), panel, .. }) = r.decide(t + Duration::from_millis(90)) else { panic!("no right-eye placement") };
+    assert!(apart_m(&panel, &grip) < 0.001 && turned_deg(&panel, &grip) < 1.0);
+}
+
+#[test]
+fn corners_need_recent_bounded_motion_even_with_uninterrupted_controller_tracking() {
+    let t = Instant::now();
+    let mut r = Reposition::default();
+    let hand = Some(identity());
+    let panel = pos(0.0, 0.0, -0.45);
+    let at = |ms| t + Duration::from_millis(ms);
+    let sample = |ms, frame, odd| Measured {
+        odd, frame_time_s: Some(1000.0 + ms as f64 / 1000.0), frame_index: Some(ms), ..marked_at(frame, identity())
+    };
+    for ms in (0..=210).step_by(14) {
+        r.turn(at(ms), hand, [None, hand], Some(1), Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
+        match ms {
+            0 => { r.oriented_sample(&sample(0, panel, true), Some(1)).unwrap(); }
+            14 => { r.oriented_sample(&sample(14, panel, false), Some(1)).expect("continuous four corners"); }
+            28 => { assert!(r.oriented_sample(&sample(28, half_turned(&panel), false), Some(1)).is_err()); }
+            210 => {
+                assert!(!r.known().way_up);
+                assert!(r.oriented_sample(&sample(210, panel, false), Some(1)).is_err());
+                r.oriented_sample(&sample(210, panel, true), Some(1)).unwrap();
+                assert!(r.known().way_up);
+            }
+            _ => {}
+        }
+    }
 }

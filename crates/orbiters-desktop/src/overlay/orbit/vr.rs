@@ -1453,10 +1453,14 @@ impl OrbitVr {
         // SteamVR's clock at its newest frame (the last of the timings it keeps), to date the eyes' pictures by.
         let frame_clock = steamvr.compositor().ok().and_then(|c| {
             let mut timings = [orbiters_openvr::compositor::FrameTiming::default(); 1];
-            (c.frame_timings(&mut timings) == 1).then(|| timings[0].system_time_s)
+            (c.frame_timings(&mut timings) == 1).then(|| (timings[0].system_time_s, timings[0].frame_index))
         });
         // The head and hands are SteamVR's for when this frame lights the displays (`prediction` ahead): kept dated so, as `camera_lag` dates them.
-        self.camera_reposition.turn(now, head, hands, self.camera_reckon.held_hand(), frame_clock, Duration::from_secs_f32(prediction.clamp(0.0, 0.1)));
+        let interrupted = self.camera_reposition.turn(now, head, hands, self.camera_reckon.held_hand(), frame_clock.map(|v| v.0), Duration::from_secs_f32(prediction.clamp(0.0, 0.1)));
+        self.camera_reposition.observe_frame(frame_clock.map(|v| v.1));
+        if interrupted {
+            self.camera_keeper.clear();
+        }
         self.camera_lookers_retired.retain_mut(|looker| if looker.finished() { looker.finish(); false } else { true });
         let eye_to_head = [steamvr.eye_to_head(vr::compositor::Eye::Left), steamvr.eye_to_head(vr::compositor::Eye::Right)];
         let mirrors = [camera_track::Mirror::whole_eye(steamvr.projection_raw(vr::compositor::Eye::Left)), camera_track::Mirror::whole_eye(steamvr.projection_raw(vr::compositor::Eye::Right))];
@@ -1579,7 +1583,7 @@ impl OrbitVr {
                 if let Some(aim_at) = aim_at {
                     // Nothing measured the panel since the camera opened (the copy is the opening's guess): the whole eyes at once.
                     let wide = !self.camera_measuring.measured && self.camera_reposition.latest_marks().is_none();
-                    looker.aim(rp::Aim { markers: frozen.map(|(p, u)| rp::markers_in_room(&p, u)), believed: Some(aim_at), eyes, eye_to_head, mirrors, width_m: rp::width_m(aim_at.1), every: Duration::ZERO, hold: false, wide, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
+                    looker.aim(rp::Aim { markers: frozen.map(|(p, u)| rp::markers_in_room(&p, u)), believed: Some(aim_at), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(aim_at.1), every: Duration::ZERO, hold: false, wide, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
                 }
                 let number = self.camera_reposition.number();
                 for look in looker.take() {
@@ -1721,7 +1725,7 @@ impl OrbitVr {
             // Without our markers the eye is SteamVR's for the picture's frame: only while the head turns slowly.
             let hold = self.camera_reposition.head_turning().is_none_or(|deg_s| deg_s > rp::KEEP_STILL_DEG_S);
             if let Some(looker) = self.camera_looker.as_ref() {
-                looker.aim(rp::Aim { markers: None, believed: Some((at, unit)), eyes, eye_to_head, mirrors, width_m: rp::width_m(unit), every: rp::KEEP_EVERY, hold, wide: false, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
+                looker.aim(rp::Aim { markers: None, believed: Some((at, unit)), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(unit), every: rp::KEEP_EVERY, hold, wide: false, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
                 for look in looker.take() {
                     let kept = look.result.and_then(|m| self.camera_reposition.kept_measure(&mut self.camera_keeper, now, &m, held));
                     let tally = &mut self.camera_keep_tally;
@@ -1737,6 +1741,7 @@ impl OrbitVr {
                 if self.camera_keep_logged.due(Duration::from_secs(2)) {
                     let (cost, n) = looker.cost();
                     let (ok, not, why) = std::mem::take(&mut self.camera_keep_tally);
+                    let why = why.or(self.camera_keeper.waiting_for_hand.then_some(rp::HANDS_UNRESOLVED));
                     super::super::vr_log::line(&format!("camera keeper: {ok} measures kept, {not} not ({why:?}), held {held:?}, head turning {:?}°/s, looks read in {:.0} ms and found in {:.1} ms ({n})", self.camera_reposition.head_turning(), cost[0], cost[1])); // i18n: not shown (diagnostics)
                 }
             }
@@ -1747,8 +1752,8 @@ impl OrbitVr {
                 (None, _) => Some(at),
             };
             let decided = copy.map(|copy| self.camera_keeper.decide(now, &copy, unit, held));
-            if let Some((stereo, odd)) = self.camera_keeper.told.take() {
-                self.camera_reposition.told(stereo, odd);
+            if let Some(unit) = self.camera_keeper.measured_unit.take() {
+                self.camera_reposition.width_measured(unit);
             }
             if let Some(Some((panel, kept_unit, by, stereo, to))) = decided {
                 let believed = held;

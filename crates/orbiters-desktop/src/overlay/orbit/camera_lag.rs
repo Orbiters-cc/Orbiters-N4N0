@@ -117,42 +117,48 @@ pub(super) fn corner_distance(a: &Matrix34, b: &Matrix34, width: f32) -> f32 {
 /// The difference between two rigid placements. The rotation columns are
 /// scaled by the maximum distance of a tool from the panel centre.
 #[derive(Clone, Copy)]
-struct PanelTravel(Matrix34);
+struct PanelTravel([[f32; 3]; 4]);
 
 impl PanelTravel {
     fn between(from: &Matrix34, to: &Matrix34, reach: f32) -> Self {
-        Self(Matrix34 { m: std::array::from_fn(|i| std::array::from_fn(|j| (to.m[i][j] - from.m[i][j]) * if j == 3 { 1.0 } else { reach })) })
+        Self(std::array::from_fn(|j| std::array::from_fn(|i|
+            (to.m[i][j] - from.m[i][j]) * if j == 3 { 1.0 } else { reach }
+        )))
     }
 
-    /// Translation length plus the Frobenius bound on the rotational term.
-    /// This covers every point in the sphere, including the outboard buttons.
-    fn bound(&self) -> f32 {
-        let (mut center, mut rotation) = (0.0, 0.0);
-        for row in self.0.m {
-            center += row[3] * row[3];
-            rotation += row[0] * row[0] + row[1] * row[1] + row[2] * row[2];
+    /// The centre translation plus a bound on the rotation of any tool in
+    /// the sphere. The Frobenius norm works for any matrix. For the difference
+    /// of two rotations its two nonzero singular values are equal.
+    fn bound(&self, rotation_factor: f32) -> f32 {
+        use super::super::floating::space::{dot, length};
+        let rotation = self.0[..3].iter().map(|&v| dot(v, v)).sum::<f32>().sqrt();
+        length(self.0[3]) + rotation * rotation_factor
+    }
+
+    /// An upper bound on overshoot along each tool's applied displacement d.
+    /// Write d = share * native + axis x d + residual. The cross product is
+    /// perpendicular to d at EVERY point (also between the tested corners).
+    /// Since share is in [0,1], only residual can add overshoot. This matters
+    /// on a turn: two displacements along an arc need not be parallel.
+    fn ahead_of(&self, native: &Self) -> f32 {
+        use super::super::floating::space::{add, cross, dot, scale, sub, unit};
+        let along: f32 = self.0.iter().zip(native.0).map(|(&d, n)| dot(d, n)).sum();
+        if along <= 0.0 { return self.bound(1.0) }
+        let travel: f32 = self.0.iter().map(|&d| dot(d, d)).sum();
+        let share = (travel / along).min(1.0);
+        let mut residual = Self(std::array::from_fn(|j| sub(self.0[j], scale(native.0[j], share))));
+        let turn = self.0.iter().zip(residual.0).fold([0.; 3], |sum, (&d, e)| add(sum, cross(d, e)));
+        if let Some(axis) = unit(turn) {
+            let sideways = self.0.map(|d| cross(axis, d));
+            let amount: f32 = sideways.iter().zip(residual.0).map(|(&v, e)| dot(v, e)).sum();
+            let squared: f32 = sideways.iter().map(|&v| dot(v, v)).sum();
+            if squared > 0.0 {
+                for (e, v) in residual.0.iter_mut().zip(sideways) {
+                    *e = sub(*e, scale(v, amount / squared));
+                }
+            }
         }
-        center.sqrt() + rotation.sqrt()
-    }
-
-    /// For the difference of two rotations the nonzero singular values
-    /// are equal. Their Frobenius norm divided by sqrt(2) is the arm bound.
-    fn rigid_bound(&self) -> f32 {
-        let center = self.0.m.iter().map(|row| row[3] * row[3]).sum::<f32>().sqrt();
-        let rotation = self.0.m.iter().flat_map(|row| &row[..3]).map(|v| v * v).sum::<f32>().sqrt();
-        center + rotation * std::f32::consts::FRAC_1_SQRT_2
-    }
-
-    /// Find a fraction of a possible native movement that explains the applied
-    /// movement. Any remainder bounds the added error beyond that segment.
-    fn unexplained_by(&self, native: &Self) -> f32 {
-        let (mut dot, mut squared) = (0.0, 0.0);
-        for (a, n) in self.0.m.iter().flatten().zip(native.0.m.iter().flatten()) {
-            dot += a * n;
-            squared += n * n;
-        }
-        let share = if squared > 0.0 { (dot / squared).clamp(0.0, 1.0) } else { 0.0 };
-        Self(Matrix34 { m: std::array::from_fn(|i| std::array::from_fn(|j| self.0.m[i][j] - share * native.0.m[i][j])) }).bound()
+        residual.bound(1.0)
     }
 }
 
@@ -880,7 +886,7 @@ impl Lag {
         let tolerance = NOISE_MM / 1000.0;
         let change = |pose: &Matrix34| PanelTravel::between(&raw, &then(pose, &grip), reach);
         let requested = change(&then(&now, &back));
-        if requested.bound() <= tolerance {
+        if requested.bound(1.0) <= tolerance {
             return back;
         }
         let (lo, hi) = self.range_ms();
@@ -901,10 +907,10 @@ impl Lag {
         });
         let safe = |b: &Matrix34| {
             let applied = change(&then(&now, b));
-            applied.bound() <= tolerance
-                || (applied.rigid_bound() <= MAX_TOOL_TRAVEL_M
+            applied.bound(1.0) <= tolerance
+                || (applied.bound(std::f32::consts::FRAC_1_SQRT_2) <= MAX_TOOL_TRAVEL_M
                     && covered.is_some()
-                    && alternatives.iter().all(|(possible, arc)| applied.unexplained_by(possible) + arc <= tolerance))
+                    && alternatives.iter().all(|(possible, arc)| applied.ahead_of(possible) + arc <= tolerance))
         };
         if safe(&back) {
             return back;
@@ -1402,7 +1408,7 @@ mod tests {
                 }
             }
         }
-        assert!(peak_correction > 0.025, "normal carry must receive meaningful compensation");
+        assert!(peak_correction > 0.025, "normal carry must receive meaningful compensation, peak {peak_correction} m");
     }
     #[test]
     fn camera_follow_even_a_false_precise_lag_cannot_move_a_tool_past_the_travel_ceiling() {

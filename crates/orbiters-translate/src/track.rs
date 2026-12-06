@@ -115,9 +115,11 @@ pub struct Track {
     pub misses: u32,
     /// First read while the sticks moved the player ([`Tracker::moving`]): its place was as unsure as the world's then.
     pub born_moving: bool,
-    /// Back on screen after it was off it ([`Seen::Away`]): not drawn until its words are read again there, so a label never
-    /// comes back over words that changed or went, or over something now in front of them (batch 1207 review). Its translation
-    /// is kept warm meanwhile; the first read confirms it.
+    /// Back on screen after it was off it ([`Seen::Away`]), not yet read again there. Drawn at once (on its words from the first
+    /// frame back, the look-away gain of batch 1206), but unconfirmed: the reader looks under its label ([`Seen::Open`]: the
+    /// overlay hides it for that look) and a read of its words confirms it; not found in [`MISSES`] looks, it goes, so a label
+    /// shows over words that changed or went, or through something now in front, that long at most (batch 1207 review: kept
+    /// alive 90 s by an unchanged border; orchestrator 2026-12-06: drawn at once, confirmed within a short budget).
     pub returned: bool,
 }
 
@@ -127,7 +129,7 @@ impl Track {
     /// again by: batch 1206's near board kept such twins of "Chairs" and "Pickups" beside the board for minutes), nor for a
     /// single letter (the board's sliders read once as "三", shown as "3" for minutes): read twice, they are drawn.
     pub fn settled(&self) -> bool {
-        !self.returned && (self.sightings >= 2 || (self.placed.measured && !self.born_moving && self.key.chars().filter(|c| !c.is_whitespace()).count() > 1))
+        self.sightings >= 2 || (self.placed.measured && !self.born_moving && self.key.chars().filter(|c| !c.is_whitespace()).count() > 1)
     }
 }
 
@@ -830,33 +832,41 @@ mod tests {
         Sighting { text: text.into(), confidence: 0.9, placed: Placed { pose, width: 0.5, height: 0.08, measured: true, distance }, colours: Colours { background: [255; 3], text: [0; 3] }, context: vec![], in_eye: p }
     }
 
-    /// Batch 1207 review: a line kept a minute off screen ("Gate open") comes back not drawn; an unchanged border round it is
-    /// no sighting of its words, and a read that does not find it there takes it away (the board said "Gate closed" meanwhile,
-    /// or something stands in front). Read again there, it is drawn at once.
+    /// Batch 1207 review and the orchestrator's rule: a line kept off screen ("Gate open") is drawn at once on its return,
+    /// unconfirmed; the look under its label that does not find its words (the board says "Gate closed" now, or something
+    /// stands in front) takes it away within two looks, and an unchanged border round it is no sighting of its words.
+    /// Found there, it is confirmed. Under its own label at rest, unchanged surroundings keep it but never renew its sighting.
     #[test]
-    fn a_line_back_from_away_is_drawn_only_once_its_words_are_read_again() {
+    fn a_line_back_from_away_is_drawn_at_once_and_goes_unless_its_words_are_read() {
         let gate = [0.0, 0.0, -2.0];
         let mut t = Tracker { away_s: Some(60.0), ..Tracker::default() };
         t.update(0.0, vec![seen_at("Gate open", gate)], &|_| Seen::Open);
         t.update(0.5, vec![seen_at("Gate open", gate)], &|_| Seen::Open);
-        assert!(t.tracks[0].settled());
         for k in 1..16 {
             t.update(k as f64, vec![], &|_| Seen::Away);
         }
-        assert!(t.tracks.len() == 1 && !t.tracks[0].settled(), "kept warm, not drawn");
-        // An unchanged surround (stale cover) keeps nothing alive: the words are not read there.
+        assert!(t.tracks.len() == 1 && t.tracks[0].settled() && t.tracks[0].returned, "drawn at once, unconfirmed");
+        // The changed sign, looked under: another text read there, not its own.
+        t.update(16.0, vec![seen_at("Gate closed", gate)], &|_| Seen::Open);
+        t.update(16.4, vec![seen_at("Gate closed", gate)], &|_| Seen::Open);
+        assert!(!t.tracks.iter().any(|t| t.text == "Gate open"), "the stale label goes: {:?}", t.tracks.iter().map(|t| &t.text).collect::<Vec<_>>());
+        assert!(t.tracks.iter().any(|t| t.text == "Gate closed"));
+        // A stale cover (an unchanged border, its label still drawn) is no sighting either.
+        let mut t = Tracker { away_s: Some(60.0), ..Tracker::default() };
+        t.update(0.0, vec![seen_at("Gate open", gate)], &|_| Seen::Open);
+        t.update(0.5, vec![seen_at("Gate open", gate)], &|_| Seen::Open);
+        t.update(10.0, vec![], &|_| Seen::Away);
         for k in 16..20 {
             t.update(k as f64, vec![], &|_| Seen::Covered { changed: false });
         }
-        assert!(t.tracks.is_empty(), "gone after its misses: {:?}", t.tracks.iter().map(|t| t.last_seen).collect::<Vec<_>>());
-        // The same line read again on its return: drawn at that read.
+        assert!(t.tracks.is_empty());
+        // The same words read under it on its return: confirmed, and kept under its label at rest without renewing its sighting.
         let mut t = Tracker { away_s: Some(60.0), ..Tracker::default() };
         t.update(0.0, vec![seen_at("Gate open", gate)], &|_| Seen::Open);
         t.update(0.5, vec![seen_at("Gate open", gate)], &|_| Seen::Open);
         t.update(10.0, vec![], &|_| Seen::Away);
         t.update(10.4, vec![seen_at("Gate open", gate)], &|_| Seen::Open);
         assert!(t.tracks.len() == 1 && t.tracks[0].settled() && !t.tracks[0].returned);
-        // Under its own translation, unchanged surroundings keep it but are no sighting.
         for k in 11..40 {
             t.update(k as f64, vec![], &|_| Seen::Covered { changed: false });
         }

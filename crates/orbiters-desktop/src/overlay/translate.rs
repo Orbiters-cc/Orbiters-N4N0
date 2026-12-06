@@ -46,6 +46,9 @@ use std::time::{Duration, Instant};
 const SORT_ORDER: u32 = 6;
 /// How long a translation takes to appear and to go.
 const FADE: Duration = Duration::from_millis(180);
+/// How long the thread waits for the overlays it asked out of the picture ([`Shared::peek`]) to be out of SteamVR's mirror: the
+/// overlay's next turn and two compositor frames at 72 Hz, with the mirror's own age.
+const PEEK_WAIT: Duration = Duration::from_millis(60);
 /// How old the compositor's mirror picture is when read, against the head poses recorded (the camera tiles' measure).
 const EYE_AGE: Duration = Duration::from_millis(15);
 /// A look's area wider than this (pixels) is read again, in part, at its own scale.
@@ -261,6 +264,9 @@ struct Shared {
     /// thread has cleared its lines for: until it has, its scenes are of the lines placed before, and none is shown.
     registration: u32,
     registration_cleared: u32,
+    /// Lines back on screen, drawn at once but not yet confirmed ([`orbiters_translate::track::Track::returned`]): their
+    /// overlays are hidden while the thread reads the words under them, a few frames, once (orchestrator 2026-12-06).
+    peek: Vec<u64>,
     status: TranslateStatus,
     /// The built-in translator's model, when it is the one translating (batch 1203).
     model: ModelTrack,
@@ -331,6 +337,8 @@ struct Slot {
     visible: bool,
     /// Not seen through the pane translation looks through: faded out, kept for when it is again.
     outside: bool,
+    /// Hidden for the reading thread's look at the words under it ([`Shared::peek`]).
+    peeked: bool,
 }
 
 /// The translations over VRChat's camera's screen: one overlay, its picture the camera's translations alone (clear elsewhere).
@@ -801,6 +809,15 @@ impl TranslateHost {
             self.camera_why = None;
         }
         self.animate(cx.overlay, cx.presenter, dt);
+        // The thread looking under lines back on screen: their overlays out of the picture until it has read.
+        let peek = self.shared.locked().peek.clone();
+        for slot in self.slots.iter_mut().filter(|s| s.handle != 0) {
+            let hide = slot.visible && slot.track.is_some_and(|t| peek.contains(&t));
+            if hide != slot.peeked {
+                let _ = cx.overlay.set_alpha(slot.handle, if hide { 0.0 } else { slot.alpha });
+                slot.peeked = hide;
+            }
+        }
         let shown: Vec<Shown> =
             self.slots.iter().filter(|s| s.visible && s.track.is_some()).map(|s| Shown { pose: s.pose, width: s.width, height: s.picture.as_ref().map_or(0.0, |p| p.quad_height), track: s.track }).collect();
         let shown_now = match through {
@@ -924,7 +941,7 @@ impl TranslateHost {
                     // Straight alpha (paint.rs says why): the flag stays off.
                     let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, false);
                     let _ = overlay.set_sort_order(handle, SORT_ORDER);
-                    self.slots.push(Slot { handle, track: None, picture: None, pose: q.pose, width: q.width, alpha: 0.0, to: 0.0, visible: false, outside: false });
+                    self.slots.push(Slot { handle, track: None, picture: None, pose: q.pose, width: q.width, alpha: 0.0, to: 0.0, visible: false, outside: false, peeked: false });
                     Some(i)
                 })
             });
@@ -935,7 +952,7 @@ impl TranslateHost {
                 let Ok(handle) = super::slots::create(overlay, &format!("{}.translate.{i}", super::KEY), "Orbiters translation") else { continue }; // i18n: not shown (a name for SteamVR)
                 let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, false);
                 let _ = overlay.set_sort_order(handle, SORT_ORDER);
-                *slot = Slot { handle, track: None, picture: None, pose: q.pose, width: q.width, alpha: 0.0, to: 0.0, visible: false, outside: false };
+                *slot = Slot { handle, track: None, picture: None, pose: q.pose, width: q.width, alpha: 0.0, to: 0.0, visible: false, outside: false, peeked: false };
             }
             let new_line = slot.track != Some(q.track);
             if new_line || !slot.picture.as_ref().is_some_and(|p| Arc::ptr_eq(p, &q.picture)) {
@@ -1112,7 +1129,7 @@ impl TranslateHost {
         for slot in &mut self.slots {
             // Outside the pane: faded out, its line kept.
             let to = if slot.outside { 0.0 } else { slot.to };
-            if slot.alpha == to && slot.visible == (to > 0.0) {
+            if slot.peeked || slot.alpha == to && slot.visible == (to > 0.0) {
                 continue;
             }
             slot.alpha = if to > slot.alpha { (slot.alpha + step).min(to) } else { (slot.alpha - step).max(to) };
@@ -1879,8 +1896,24 @@ fn reading(
         looks += 1;
         // The middle of each eye, where things are looked at: 70 % of it each way, in the left eye that is read; the
         // right eye's part is wider, as what is near shows further to the left there.
+        // Lines back on screen are drawn at once, unconfirmed: their words are under their own labels, which the reader blanks.
+        // For one look their overlays leave the picture (a few frames), and the words under them are read: found, the line is
+        // confirmed; not found in two looks (`track::MISSES`), it goes (orchestrator 2026-12-06: a changed sign's old label shows
+        // that long at most, an unchanged one stays on its words from the first frame back).
+        let peek: Vec<u64> = {
+            let c = lock();
+            c.tracker.tracks.iter().filter(|t| t.returned && shown.iter().any(|s| s.track == Some(t.id))).map(|t| t.id).collect()
+        };
+        if !peek.is_empty() {
+            shared.locked().peek = peek.clone();
+            std::thread::sleep(PEEK_WAIT);
+        }
+        let shown: Vec<Shown> = shown.into_iter().filter(|s| !s.track.is_some_and(|t| peek.contains(&t))).collect();
         let began = Instant::now();
         let read = reader.read_pair_into(source, [Some(areas[0]), Some(areas[1])], &mut pictures);
+        if !peek.is_empty() {
+            shared.locked().peek.clear();
+        }
         if let Err(e) = read {
             set_status(shared, TranslateState::Problem { key: orbiters_i18n::mark("SteamVR does not show the headset's view.").into(), detail: Some(e) });
             std::thread::sleep(Duration::from_secs(1));

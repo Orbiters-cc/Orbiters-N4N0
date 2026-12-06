@@ -89,6 +89,28 @@ fn picture(placed: &Placed, facts: &Facts, hover: Option<usize>, pressed: Option
     (out, px)
 }
 
+/// Premultiplied RGBA of `size` scaled to `to` (bilinear: premultiplied pixels mix linearly).
+fn scaled_premultiplied(rgba: &[u8], size: [u32; 2], to: [u32; 2]) -> Vec<u8> {
+    let (w, h) = (size[0] as usize, size[1] as usize);
+    let mut out = vec![0u8; (to[0] * to[1] * 4) as usize];
+    for y in 0..to[1] as usize {
+        let fy = ((y as f32 + 0.5) * h as f32 / to[1] as f32 - 0.5).clamp(0.0, (h - 1) as f32);
+        let (y0, ty) = (fy.floor() as usize, fy - fy.floor());
+        let y1 = (y0 + 1).min(h - 1);
+        for x in 0..to[0] as usize {
+            let fx = ((x as f32 + 0.5) * w as f32 / to[0] as f32 - 0.5).clamp(0.0, (w - 1) as f32);
+            let (x0, tx) = (fx.floor() as usize, fx - fx.floor());
+            let x1 = (x0 + 1).min(w - 1);
+            for k in 0..4 {
+                let p = |x: usize, y: usize| rgba[(y * w + x) * 4 + k] as f32;
+                let v = (p(x0, y0) * (1.0 - tx) + p(x1, y0) * tx) * (1.0 - ty) + (p(x0, y1) * (1.0 - tx) + p(x1, y1) * tx) * ty;
+                out[(y * to[0] as usize + x) * 4 + k] = v.round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    out
+}
+
 fn blit(onto: &mut [u8], width: u32, pixels: &[u8], px: [u32; 2], at: egui::Pos2) {
     for y in 0..px[1] {
         for x in 0..px[0] {
@@ -1318,10 +1340,12 @@ pub(super) fn camera_shots(out: &Path) -> anyhow::Result<()> {
 /// Batch 1206: the camera's tools in a headset as Enzo drew them (round buttons over the camera's top edge), each button pointed at, the
 /// timer's "…" open, every language, and above either hand. `orbit-camera-b1206-<state>.png`; `--only orbit-camera-b1206` makes these alone.
 pub(super) fn b1206_camera_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::overlay::orbit::camera_reposition::Shown;
     use orbiters_core::settings::{CameraToolsOn, Photo3dLength};
     use orbiters_n4n0_core::menu::PhotoMode;
     use panels::{Action, CameraNow};
-    let idle = Facts { recent: recent(), timer: 3, n4n0: true, desktop: false, vr_close: true, camera: CameraNow { kit: Some(true), ..Default::default() }, ..Default::default() };
+    // Reposition can measure (a headset's compositor gives the eye's picture), as it can in a headset.
+    let idle = Facts { recent: recent(), timer: 3, n4n0: true, desktop: false, vr_close: true, camera: CameraNow { kit: Some(true), reposition: Some(Shown::Idle), ..Default::default() }, ..Default::default() };
     let more = Facts { camera: CameraNow { more: true, ..idle.camera.clone() }, ..idle.clone() };
     let pointed = |action: Action, facts: &Facts| Facts { pointed: Some(action), ..facts.clone() };
     let states: Vec<(String, Facts)> = vec![
@@ -1344,6 +1368,11 @@ pub(super) fn b1206_camera_shots(out: &Path) -> anyhow::Result<()> {
         ("recording".into(), Facts { recording: true, recording_seconds: Some(42), capture_busy: true, ..idle.clone() }),
         ("no-kit".into(), Facts { no_kit: true, camera: CameraNow { kit: Some(false), demo: Some(panels::DemoSwitch::Offered), ..Default::default() }, ..idle.clone() }),
         ("qr-looking".into(), Facts { camera: CameraNow { qr: panels::CameraQr::Looking, ..idle.camera.clone() }, ..idle.clone() }),
+        ("reposition".into(), Facts { camera: CameraNow { reposition: Some(Shown::Idle), ..idle.camera.clone() }, ..idle.clone() }),
+        ("reposition-point".into(), Facts { pointed: Some(Action::CameraReposition), camera: CameraNow { reposition: Some(Shown::Idle), ..idle.camera.clone() }, ..idle.clone() }),
+        ("reposition-measuring".into(), Facts { camera: CameraNow { reposition: Some(Shown::Measuring), ..idle.camera.clone() }, ..idle.clone() }),
+        ("repositioned".into(), Facts { camera: CameraNow { reposition: Some(Shown::Done { by_mm: 14, deg_tenths: 21 }), ..idle.camera.clone() }, ..idle.clone() }),
+        ("reposition-missed".into(), Facts { camera: CameraNow { reposition: Some(Shown::Missed(crate::overlay::orbit::camera_reposition::Missed::NotFound)), line_up: panels::LineUp::Again, ..idle.camera.clone() }, ..idle.clone() }),
         ("translate-reading".into(), {
             let mut f = idle.clone();
             f.translate.camera = true;
@@ -1369,6 +1398,14 @@ pub(super) fn b1206_camera_shots(out: &Path) -> anyhow::Result<()> {
         camera_hand_state(&format!("orbit-camera-b1206-{name}"), out, &facts, hand)?;
         camera_hand_state(&format!("orbit-camera-b1206-{name}-point-center"), out, &Facts { pointed: Some(Action::CameraToolsOn(CameraToolsOn::Camera)), ..facts.clone() }, hand)?;
     }
+    // The detailing's variants side by side (batch 1206 round 2: Enzo asked for prototypes compared); the chosen one is drawn everywhere else.
+    use crate::overlay::orbit::panels::camera_cluster;
+    for (k, tag) in ["a", "b", "c"].into_iter().enumerate() {
+        camera_cluster::draw_variant(k);
+        camera_state(&format!("orbit-camera-b1206-variant-{tag}"), out, &idle, false)?;
+        camera_state(&format!("orbit-camera-b1206-variant-{tag}-more"), out, &more, false)?;
+    }
+    camera_cluster::draw_variant(camera_cluster::CHOSEN);
     Ok(())
 }
 
@@ -1498,8 +1535,13 @@ fn camera_state_at(name: &str, out: &Path, facts: &Facts, right: bool, off: egui
         }
     });
     let mut image = ground.pixels().to_vec();
+    let measuring = facts.camera.reposition == Some(crate::overlay::orbit::camera_reposition::Shown::Measuring);
     for zone in Zone::CAMERA {
         if zone.only_while_needed() && !panels::needed(zone, facts) {
+            continue;
+        }
+        // While Reposition measures, its markers and the caption only, as a headset lays them (`vr.rs`).
+        if measuring && !matches!(zone, Zone::CameraPattern | Zone::CameraCaption) {
             continue;
         }
         // The cluster over the camera's top edge (batch 1206) is the same on either side; what is under VRChat's row is mirrored.
@@ -1848,12 +1890,14 @@ fn vr_sheet(facts: &Facts, sheet: panels::Sheet, plane: &crate::overlay::orbit::
 
 /// Translation's sheet: reading with translations shown, Orbiters waiting for its notice to be accepted, the text
 /// reader downloading, and no AI app on the computer.
-/// Batch 1205: the held translation screen as its two overlays draw it, the screen with its strip under it. Aimed (glass over the room), its
+/// Batch 1205: the held translation screen as its overlays draw it, the screen with its strip under it. Aimed (glass over the room), its
 /// picture with the translations laid over the text (never over each other, also where the lines crowd), held, and when it found nothing.
+/// Batch 1206: in its frame (the bezel, the handle saying how to take it the first times, lit when a hand is near), and blurred while a
+/// hand carries it. Seen from the eye that read it, where the picture behind the screen lies exactly in the frame.
 /// The room behind and the text on it are a stand-in; the translations' words are samples, painted by the reader's own painter.
 fn held_screen_shots(out: &Path) -> anyhow::Result<()> {
     use crate::overlay::translate_flat::{compose, lay_out, Label};
-    use crate::overlay::translate_screen::{glass, paint_strip, round_corners, CORNER, SCREEN_PX, STRIP_PX};
+    use crate::overlay::translate_screen::{frame_rects, glass, paint_frame, paint_strip, round_corners, CORNER, FRAME_M, FRAME_PX, SCREEN_M, SCREEN_PX, STRIP_GAP_SHOWN_M, STRIP_PX};
     use crate::state::{TranslateState, TranslateStatus};
     use orbiters_translate::paint::Painter;
     use orbiters_translate::track::Colours;
@@ -1921,34 +1965,54 @@ fn held_screen_shots(out: &Path) -> anyhow::Result<()> {
         rgba
     };
     let status = |state: TranslateState, shown: u32, lines: u32| TranslateStatus { state, shown, lines, looks: 6, ..Default::default() };
-    let both = |name: &str, screen: &[u8], straight: bool, status: TranslateStatus, shown: Option<u32>, hold: bool| -> anyhow::Result<()> {
-        let (words, tone) = crate::translate_words::screen_words(&status, shown, hold);
+    let both = |name: &str, screen: &[u8], straight: bool, status: TranslateStatus, shown: Option<u32>, hold: bool, (lit, hint, moving): (bool, bool, bool)| -> anyhow::Result<()> {
+        let (words, tone) = crate::translate_words::screen_words(&status, shown, hold, moving);
         let mut strip = Canvas::new(STRIP_PX[0], STRIP_PX[1]);
         for _ in 0..2 {
             strip.paint(0.0, |p| paint_strip(p, &words, tone, "English", hold, None));
         }
-        // The screen, its strip under it (the overlays' gap, 8 mm, in the screen's pixels: 27).
-        let (width, gap) = (w + 80, 27u32);
-        let height = h + gap + STRIP_PX[1] + 80;
+        // Its frame, at the screen's own scale (pixels a metre), premultiplied.
+        let mut frame = Canvas::new(FRAME_PX[0], FRAME_PX[1]);
+        for _ in 0..2 {
+            frame.paint(0.0, |p| paint_frame(p, lit, hint));
+        }
+        let per_m = w as f32 / SCREEN_M[0];
+        let frame_px = [(FRAME_M[0] * per_m).round() as u32, (FRAME_M[1] * per_m).round() as u32];
+        let frame_pixels = scaled_premultiplied(frame.pixels(), FRAME_PX, frame_px);
+        let (_, inner, _) = frame_rects(None);
+        let inner_at = pos2(inner.left() * frame_px[0] as f32 / FRAME_PX[0] as f32, inner.top() * frame_px[1] as f32 / FRAME_PX[1] as f32);
+        // The frame, the screen in it, its strip under it (the overlays' gap in the screen's pixels).
+        let gap = (STRIP_GAP_SHOWN_M * per_m).round() as u32;
+        let (width, height) = (frame_px[0] + 80, inner_at.y as u32 + h + gap + STRIP_PX[1] + 80);
         let mut image = vec![0u8; (width * height * 4) as usize];
         let premultiplied: Vec<u8> = if straight {
             screen.chunks_exact(4).flat_map(|p| { let a = p[3] as u32; [(p[0] as u32 * a / 255) as u8, (p[1] as u32 * a / 255) as u8, (p[2] as u32 * a / 255) as u8, p[3]] }).collect()
         } else {
             screen.to_vec()
         };
-        blit(&mut image, width, &premultiplied, SCREEN_PX, pos2(40.0, 40.0));
-        blit(&mut image, width, strip.pixels(), STRIP_PX, pos2(40.0 + (w - STRIP_PX[0]) as f32 / 2.0, (40 + h + gap) as f32));
+        let screen_at = pos2(40.0 + inner_at.x.round(), 40.0 + inner_at.y.round());
+        blit(&mut image, width, &premultiplied, SCREEN_PX, screen_at);
+        blit(&mut image, width, &frame_pixels, frame_px, pos2(40.0, 40.0));
+        blit(&mut image, width, strip.pixels(), STRIP_PX, pos2(screen_at.x + (w - STRIP_PX[0]) as f32 / 2.0, screen_at.y + (h + gap) as f32));
         let path = out.join(format!("{name}.png"));
         save_png(&path, &over_ground(&image, width, height))?;
         println!("{}", path.display());
         Ok(())
     };
-    both("translate-held-aimed", &aimed, true, status(TranslateState::Aim { camera: false }, 0, 0), None, false)?;
-    both("translate-held-reading", &aimed, true, TranslateStatus { looks: 0, ..status(TranslateState::Looking, 0, 0) }, None, false)?;
-    both("translate-held-picture", &picture(&labels), true, status(TranslateState::Translating(0), labels.len() as u32, labels.len() as u32), Some(labels.len() as u32), false)?;
-    both("translate-held-crowded", &picture(&crowded), true, status(TranslateState::Translating(0), crowded.len() as u32, crowded.len() as u32), Some(crowded.len() as u32), false)?;
-    both("translate-held-hold", &picture(&labels), true, status(TranslateState::Translating(0), labels.len() as u32, labels.len() as u32), Some(labels.len() as u32), true)?;
-    both("translate-held-no-text", &aimed, true, status(TranslateState::Looking, 0, 0), None, false)?;
+    // The picture carried by a hand: blurred (an eighth of its size, magnified as the compositor does), its glass's tint over the room.
+    let carried = {
+        let (soft, small) = crate::overlay::translate_glass::blurred(&picture(&labels), SCREEN_PX);
+        crate::overlay::translate_flat::scaled(&soft, small, SCREEN_PX)
+    };
+    let plain = (false, false, false);
+    both("translate-held-aimed", &aimed, true, status(TranslateState::Aim { camera: false }, 0, 0), None, false, (false, true, false))?;
+    both("translate-held-near", &aimed, true, status(TranslateState::Aim { camera: false }, 0, 0), None, false, (true, false, false))?;
+    both("translate-held-reading", &aimed, true, TranslateStatus { looks: 0, ..status(TranslateState::Looking, 0, 0) }, None, false, plain)?;
+    both("translate-held-picture", &picture(&labels), true, status(TranslateState::Translating(0), labels.len() as u32, labels.len() as u32), Some(labels.len() as u32), false, plain)?;
+    both("translate-held-crowded", &picture(&crowded), true, status(TranslateState::Translating(0), crowded.len() as u32, crowded.len() as u32), Some(crowded.len() as u32), false, plain)?;
+    both("translate-held-carried", &carried, true, status(TranslateState::Translating(0), labels.len() as u32, labels.len() as u32), None, false, (true, false, true))?;
+    both("translate-held-hold", &picture(&labels), true, status(TranslateState::Translating(0), labels.len() as u32, labels.len() as u32), Some(labels.len() as u32), true, plain)?;
+    both("translate-held-no-text", &aimed, true, status(TranslateState::Looking, 0, 0), None, false, plain)?;
     Ok(())
 }
 

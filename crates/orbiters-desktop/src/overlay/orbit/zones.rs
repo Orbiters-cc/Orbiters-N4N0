@@ -191,6 +191,9 @@ pub enum Zone {
     CameraCount,
     /// While the person lines our tools up with VRChat's camera (batch 1129 J): the corners round where we have its picture, which a laser drags.
     CameraLineUp,
+    /// A press of Reposition (`camera_reposition`): four markers just off VRChat's panel's corners, on the plane where the tools have it, for under
+    /// a second. The eye's picture of them against VRChat's panel says where the panel really is. Nothing here is pressed.
+    CameraPattern,
     CameraWebBar,
     CameraWeb,
     /// Right after a 3D picture, under what the tiles say (REQUEST13): "Share to …" and "Share publicly", then how each share
@@ -279,7 +282,7 @@ impl Zone {
         [Zone::WingName, Zone::WingWorlds, Zone::WingYouTube, Zone::WingInstances, Zone::WingPictures, Zone::WingTalk, Zone::WingAll, Zone::WingSocial, Zone::WingPlaying, Zone::QmCaption, Zone::QmStop, Zone::QmShare];
 
     /// The zones around a menu.
-    pub const CAMERA: [Zone; 20] = [
+    pub const CAMERA: [Zone; 21] = [
         Zone::CameraScan,
         Zone::CameraTimer,
         Zone::CameraLength,
@@ -288,6 +291,7 @@ impl Zone {
         Zone::CameraRightHand,
         Zone::CameraCount,
         Zone::CameraLineUp,
+        Zone::CameraPattern,
         Zone::CameraPeople,
         Zone::CameraWorld,
         Zone::CameraRecord,
@@ -364,13 +368,13 @@ impl Zone {
 
     /// Nothing is pressed here: the pointer and a click pass through to what is under it.
     pub fn passes_clicks(self) -> bool {
-        matches!(self, Zone::WheelCaption | Zone::QmCaption | Zone::CameraCaption | Zone::CameraScan | Zone::CameraCount | Zone::WheelVeil | Zone::SheetHint)
+        matches!(self, Zone::WheelCaption | Zone::QmCaption | Zone::CameraCaption | Zone::CameraScan | Zone::CameraCount | Zone::CameraPattern | Zone::WheelVeil | Zone::SheetHint)
     }
 
     /// A part that shows only while it has something to do (a recording to stop, a code being looked for, a page opened, a button to offer): it joins the menu's
     /// parts and leaves them as that changes ([`super::Panels::set_open`]).
     pub fn only_while_needed(self) -> bool {
-        matches!(self, Zone::WheelStop | Zone::QmStop | Zone::QmShare | Zone::CameraTranslate | Zone::CameraAct | Zone::CameraScan | Zone::CameraTimer | Zone::CameraCount | Zone::CameraLineUp | Zone::CameraWebBar | Zone::CameraWeb | Zone::CameraShare | Zone::CameraShareDesk | Zone::CameraChooser)
+        matches!(self, Zone::WheelStop | Zone::QmStop | Zone::QmShare | Zone::CameraTranslate | Zone::CameraAct | Zone::CameraScan | Zone::CameraTimer | Zone::CameraCount | Zone::CameraLineUp | Zone::CameraPattern | Zone::CameraWebBar | Zone::CameraWeb | Zone::CameraShare | Zone::CameraShareDesk | Zone::CameraChooser)
             // The headset's cluster over the camera (batch 1206): each part steps away while a page stands where it is, and Record is the desktop's.
             || self.in_camera_cluster()
             || self == Zone::CameraRecord
@@ -439,12 +443,15 @@ impl Zone {
             // [`camera_on_screen`]'s ([`camera_tile`]); Record is only there (in a headset it is behind the timer's "…").
             Zone::CameraWorld => cluster(-274.0, -262.0, -134.0, -136.0),
             Zone::CameraPeople => cluster(134.0, -262.0, 274.0, -136.0),
-            Zone::CameraTimer => cluster(-128.0, -298.0, 128.0, -204.0),
-            Zone::CameraLength => cluster(-72.0, -200.0, 72.0, -98.0),
+            Zone::CameraTimer => cluster(-128.0, -298.0, 128.0, -206.0),
+            Zone::CameraLength => cluster(-72.0, -204.0, 72.0, -96.0),
+            // The second row by its circles' feet (batch 1206 round 2, Enzo: names "at three different heights"): the QR code, the hands and
+            // Translation on one baseline, Reposition 14 higher, the keystone of the middle three's arch; mirrored. (Hands 6 higher read as
+            // a near miss to both critics.)
             Zone::CameraQr => cluster(-222.0, -102.0, -112.0, 0.0),
             Zone::CameraTranslate => cluster(112.0, -102.0, 222.0, 0.0),
             Zone::CameraLeftHand => cluster(-108.0, -66.0, -40.0, 0.0),
-            Zone::CameraReposition => cluster(-36.0, -78.0, 36.0, -12.0),
+            Zone::CameraReposition => cluster(-36.0, -80.0, 36.0, -14.0),
             Zone::CameraRightHand => cluster(40.0, -66.0, 108.0, 0.0),
             Zone::CameraRecord => camera_tile(2),
             // Under VRChat's row of buttons, from the column's outer edge: what the tiles have to say, and a button for it at its end.
@@ -455,9 +462,11 @@ impl Zone {
             // Over the camera's middle, above its top edge (never on its picture): as tall as a hand, for the person posing a few steps off. With the
             // cluster over the camera it takes the two arcs' place between the 3D pictures, which step away while it counts ([`super::panels::needed`]);
             // with the cluster above a hand, [`camera_count_alone`].
-            Zone::CameraCount => cluster(-128.0, -298.0, 128.0, -98.0),
+            Zone::CameraCount => cluster(-128.0, -298.0, 128.0, -96.0),
             // The same corners, while they are lined up by hand: the person matches them to VRChat's picture.
             Zone::CameraLineUp => r(-CAMERA_HALF[0] - CAMERA_SCAN_OUT, -CAMERA_HALF[1] - CAMERA_SCAN_OUT, CAMERA_HALF[0] + CAMERA_SCAN_OUT, CAMERA_HALF[1] + CAMERA_SCAN_OUT),
+            // Reposition's markers, just off the picture's corners ([`super::camera_reposition::PATTERN_HALF`]).
+            Zone::CameraPattern => r(-super::camera_reposition::PATTERN_HALF[0], -super::camera_reposition::PATTERN_HALF[1], super::camera_reposition::PATTERN_HALF[0], super::camera_reposition::PATTERN_HALF[1]),
             // Over the camera's top edge, never in front of it: its bar nearest the camera, the page above. Stood up on that edge in a headset ([`super::vr`]).
             Zone::CameraWebBar => r(-CAMERA_HALF[0], CAMERA_WEB_BAR[0], CAMERA_HALF[0], CAMERA_WEB_BAR[1]),
             Zone::CameraWeb => r(-CAMERA_HALF[0], CAMERA_WEB_BAR[0] - 6.0 - CAMERA_WEB_TALL, CAMERA_HALF[0], CAMERA_WEB_BAR[0] - 6.0),
@@ -605,6 +614,8 @@ pub fn camera_on_screen(panel: Rect, client: Vec2) -> Vec<Placed> {
         (Zone::CameraWorld, tile(1)),
         (Zone::CameraRecord, tile(2)),
         (Zone::CameraQr, tile(3)),
+        // Translate beside the QR code, outward, as in a headset (batch 1206).
+        (Zone::CameraTranslate, tile(3).translate(vec2(-(CAMERA_TILE[0] + 6.0) * unit, 0.0))),
         (Zone::CameraCaption, caption),
         (Zone::CameraAct, act),
         (Zone::CameraScan, scan),
@@ -1064,6 +1075,16 @@ mod tests {
             let at = |zone: Zone| if right { in_units(zone).mirrored().rect } else { in_units(zone).rect };
             for zone in Zone::CAMERA {
                 let r = at(zone);
+                if zone == Zone::CameraPattern {
+                    // Round the picture; its markers, all that is drawn, are off the picture, clear of VRChat's buttons.
+                    assert!(r.contains_rect(picture), "{r:?}");
+                    for m in super::super::camera_reposition::MARKERS {
+                        let reach = super::super::camera_reposition::RING_UNITS;
+                        let marker = Rect::from_center_size(pos2(m[0], m[1]), vec2(2.0 * reach, 2.0 * reach));
+                        assert!(!marker.intersects(picture) && !marker.intersects(buttons), "{marker:?}");
+                    }
+                    continue;
+                }
                 if matches!(zone, Zone::CameraScan | Zone::CameraLineUp) {
                     // Round the picture, just off it: corners only are drawn.
                     assert!(r.contains_rect(picture) && r.width() - picture.width() <= 20.0, "{r:?}");
@@ -1160,7 +1181,7 @@ mod tests {
                 assert!(!p.rect.intersects(buttons), "{client:?}: {:?} on VRChat's buttons", p.zone);
                 // The desktop keeps its column's tiles (batch 1206 changed the headset's alone).
                 let own = match p.zone {
-                    Zone::CameraPeople | Zone::CameraWorld | Zone::CameraRecord | Zone::CameraQr => vec2(CAMERA_TILE[0], CAMERA_TILE[1]),
+                    Zone::CameraPeople | Zone::CameraWorld | Zone::CameraRecord | Zone::CameraQr | Zone::CameraTranslate => vec2(CAMERA_TILE[0], CAMERA_TILE[1]),
                     Zone::CameraTimer => vec2(CAMERA_TILE[0], CAMERA_TIMER[1]),
                     _ => p.zone.units().size(),
                 };

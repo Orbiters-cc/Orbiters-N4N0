@@ -174,7 +174,10 @@ pub struct Controller {
     reconstruct_queue: Mutex<VecDeque<PathBuf>>,
     /// VRChat's camera as it was before a recording opened it in Stream mode (put back when recording ends).
     camera_before: Mutex<Option<CameraState>>,
-    camera_stream_owners: Mutex<[bool; 2]>,
+    /// Who needs VRChat's camera streaming now: a recording, the code scan, the camera's Translate tile ([`camera_translate::STREAM_OWNER`]).
+    camera_stream_owners: Mutex<[bool; 3]>,
+    /// The camera's Translate tile's session (batch 1206).
+    camera_translate: Mutex<camera_translate::CameraTranslate>,
     camera_scan: Mutex<Option<Box<dyn orbiters_n4n0::QrScan>>>,
     stop_generation: AtomicU64,
     osc_generation: AtomicU64,
@@ -714,6 +717,7 @@ pub mod travel;
 pub mod vrchat_data;
 pub mod vrchat_login;
 mod camera_loan;
+mod camera_translate;
 mod vrchat_devices;
 mod vrchat_kept;
 mod vrchat_scope;
@@ -779,7 +783,8 @@ impl Controller {
             headset_off_since: Mutex::new(None),
             reconstruct_queue: Mutex::new(VecDeque::new()),
             camera_before: Mutex::new(None),
-            camera_stream_owners: Mutex::new([false; 2]),
+            camera_stream_owners: Mutex::new([false; 3]),
+            camera_translate: Mutex::new(Default::default()),
             camera_scan: Mutex::new(None),
             stop_generation: AtomicU64::new(0),
             osc_generation: AtomicU64::new(0),
@@ -903,6 +908,8 @@ impl Controller {
 
     /// Starts OSC, the worker and the watchers.
     pub fn start(self: &Shared) {
+        // The camera's Translate tile never outlives a run: VRChat's camera is not open at the start.
+        self.camera_translate_ends();
         self.start_osc();
         self.start_lan();
         {
@@ -2375,13 +2382,13 @@ impl Controller {
 
     /// Keeps what VRChat said (and passes it to a session recording it). An avatar change forgets the last avatar's
     /// parameters: a session started now lists the avatar worn, not every avatar worn before.
-    fn on_osc(&self, messages: Vec<(String, Vec<OscValue>)>, at_ns: u64) {
+    fn on_osc(self: &Shared, messages: Vec<(String, Vec<OscValue>)>, at_ns: u64) {
         self.on_osc_after(messages, at_ns, None);
     }
 
     /// [`Controller::on_osc`], for a batch whose events already invalidated the kit for the avatar `invalidated`
     /// ([`Controller::on_osc_events`]): one invalidation (an epoch, a publish) per avatar change, not two (CTL-11 c).
-    fn on_osc_after(&self, messages: Vec<(String, Vec<OscValue>)>, at_ns: u64, invalidated: Option<String>) {
+    fn on_osc_after(self: &Shared, messages: Vec<(String, Vec<OscValue>)>, at_ns: u64, invalidated: Option<String>) {
         let avatar_changed = messages.iter().any(|(p,_)| p == AVATAR_CHANGE);
         if avatar_changed {
             let avatar=messages.iter().rev().find(|(p,_)| p==AVATAR_CHANGE).and_then(|(_,v)| match v.first() { Some(OscValue::Text(id))=>Some(id.clone()), _=>None });
@@ -2434,7 +2441,18 @@ impl Controller {
                 }
                 changed
             });
-            if !open { self.camera_scan.locked().take(); self.release_camera_stream(1); }
+            if !open { self.camera_scan.locked().take(); self.release_camera_stream(1); self.camera_translate_ends(); }
+        }
+    }
+
+    /// VRChat's camera closed, VRChat did, or the app starts: the camera's Translate tile goes off and Translation is put back as it was
+    /// when the tile was pressed ([`camera_translate::CameraTranslate::camera_closed`]).
+    fn camera_translate_ends(self: &Shared) {
+        let now = self.with_settings(|s| s.translate.clone());
+        let patch = self.camera_translate.locked().camera_closed(&now);
+        if let Some(patch) = patch {
+            log_info!("camera translation ends with VRChat's camera: {}", patch); // i18n: not shown (diagnostics)
+            self.patch_settings(&patch);
         }
     }
 
@@ -2705,6 +2723,23 @@ impl Controller {
 
     /// What a change of the settings does to what runs.
     fn settings_changed(self: &Shared, SettingsChange { previous, settings, echo }: SettingsChange) {
+        // The camera's Translate tile pressed or stopped (batch 1206): VRChat's camera switched to Stream by Orbiters, and back.
+        let step = self.camera_translate.locked().settings(&previous.translate, &settings.translate);
+        match step {
+            Some(camera_translate::Step::Acquire) => {
+                let ctl = self.clone();
+                std::thread::Builder::new()
+                    .name("camera-translate".into()) // i18n: not shown (a thread's name)
+                    .spawn(move || {
+                        let values = ctl.camera_values();
+                        let switched = ctl.acquire_camera_stream(camera_translate::STREAM_OWNER, &values);
+                        log_info!("camera translation: VRChat's camera {} (it was {:?})", if switched { "switched to Stream with Spout Stream on" } else { "said closed: not switched" }, values.iter().filter(|(p, _)| p == CAMERA_MODE || p == CAMERA_STREAMING).collect::<Vec<_>>()); // i18n: not shown (diagnostics)
+                    })
+                    .or_log("a thread could not be started");
+            }
+            Some(camera_translate::Step::Release) => self.release_camera_stream(camera_translate::STREAM_OWNER),
+            None => {}
+        }
         if echo && previous.walk_boost.strength != settings.walk_boost.strength {
             self.n4n0.send_parameter(orbiters_contracts::n4n0::params::WALK_BOOST, rosc::OscType::Float(settings.walk_boost.strength));
         }
@@ -3939,6 +3974,7 @@ fn spawn_watchers(ctl: Shared) {
                         orbiters_core::diagnostics::event(if running { "VRChat: started" } else { "VRChat: closed" }, &[]); // i18n: not shown (a diagnostics event)
                         ctl.vrchat_changed(running);
                         if !running {
+                            ctl.camera_translate_ends();
                             history_flush = true;
                             videos.flush();
                         }

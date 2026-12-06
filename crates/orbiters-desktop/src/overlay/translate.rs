@@ -111,15 +111,13 @@ fn follow_name(f: WorldFollow) -> &'static str {
 
 /// VRChat's camera panel as our tools last laid it counts this long ([`super::orbit::vr::CAMERA_PANEL`]).
 const CAMERA_FRESH: Duration = Duration::from_millis(300);
-/// Translating by VRChat's camera alone (Translation itself off): the reader stays loaded this long after the camera went,
-/// so that the camera closed and opened again does not load it again.
-const CAMERA_KEEP: Duration = Duration::from_secs(30);
 /// A translation shows through a pane when the line to it crosses the pane this close to its outline (metres).
 const PANE_MARGIN: f32 = 0.02;
 /// VRChat's camera's picture, as VRChat sends it to other programs (Spout, its "Stream" mode with Spout Stream on: `crate::qr`), and how
 /// long without one is "no picture".
 const VRCHAT_SENDER: &str = "VRCSender1";
-const NO_PICTURE_AFTER: Duration = Duration::from_millis(2500);
+/// Long enough for the service to switch VRChat's camera to Stream and Spout Stream on after the tile's press (batch 1206).
+const NO_PICTURE_AFTER: Duration = Duration::from_millis(4000);
 /// What the camera's translations are drawn at over its screen (its picture is 1920 x 1080).
 const CAMERA_OUT: [u32; 2] = [1280, 720];
 /// The camera's translations stand this far before its screen (metres), towards the eyes.
@@ -137,15 +135,23 @@ pub(crate) enum Through {
     Camera,
 }
 
-/// What translation looks through this turn: VRChat's camera while it is seen with its Translate tile on, else the setting's
-/// choice while Translation is on, else (by the camera alone) the camera, gone for now.
-fn through(camera_seen: bool, everywhere: bool, show: TranslateShow) -> Through {
-    match (camera_seen, everywhere, show) {
+/// What translation looks through this turn: VRChat's camera while its Translate tile is on ([`camera_reads`]), else the setting's
+/// choice while Translation is on. With neither nothing is read (the caller turns it off): never another placement (batch 1206).
+fn through(camera: bool, everywhere: bool, show: TranslateShow) -> Through {
+    match (camera, everywhere, show) {
         (true, _, _) => Through::Camera,
         (false, true, TranslateShow::Hand) => Through::Screen,
         (false, true, TranslateShow::World) => Through::World,
         (false, false, _) => Through::Camera,
     }
+}
+
+/// Whether the camera's Translate tile reads now (batch 1206, Enzo: "if the translation was off, it doesn't turn it on"): from the tile's
+/// press, whatever Translation's own switch says and whether or not our tools found the camera's panel yet (its picture comes through
+/// Spout; the panel only says where its translations are drawn), until VRChat says its camera closed or VRChat itself is gone (the service
+/// then turns the tile off: `controller::camera_translate`).
+pub(crate) fn camera_reads(tile: bool, camera_open: Option<bool>, vrchat_running: bool) -> bool {
+    tile && camera_open != Some(false) && vrchat_running
 }
 
 /// VRChat's camera panel where our tools last laid it (standing space), while that is fresh.
@@ -159,6 +165,9 @@ fn camera_panel(now: Instant) -> Option<Pane> {
 struct Shared {
     /// Head poses (anchor space: [`Locomotion::anchor`]) by time, the last two seconds.
     heads: VecDeque<(Instant, M34)>,
+    /// The same in standing space, for the held screen (batch 1206): it and the eyes reading through it are where SteamVR has them, and
+    /// no estimate of the world's motion moves the one against the other.
+    heads_standing: VecDeque<(Instant, M34)>,
     /// What the sticks moved the player so far (metres walked, radians turned), for re-anchoring's reach, and when
     /// they last moved it.
     moved: [f32; 2],
@@ -170,7 +179,7 @@ struct Shared {
     /// A menu or the dashboard covers the view.
     paused: bool,
     /// What translation looks through, the pane's places then (anchor space, the last two seconds; none while it is not in
-    /// hand or in view), and whether it is held steadily now.
+    /// hand or in view; the held screen's in standing space), and whether it is held steadily now.
     through: Through,
     panes: VecDeque<(Instant, Pane)>,
     steady: bool,
@@ -194,7 +203,7 @@ struct Shared {
 
 /// A flat picture translated, composed for its overlay by a reading thread ([`super::translate_flat`]): straight RGBA of `size`, which look
 /// it is of (and `no`, anew whenever its pixels change: a translation arrived), how many translations are on it, and for the held screen
-/// where the screen was (anchor space) when it was read.
+/// where the screen was (standing space) when it was read and where its text is ([`super::translate_glass`], batch 1206).
 #[derive(Clone, Debug)]
 pub(crate) struct Flat {
     pub(crate) through: Through,
@@ -204,6 +213,7 @@ pub(crate) struct Flat {
     pub(crate) size: [u32; 2],
     pub(crate) labels: usize,
     pub(crate) pane: Option<Pane>,
+    pub(crate) glass: Option<super::translate_glass::Glass>,
 }
 
 /// What a flat picture's translations are composed over, kept by the reading thread for those that arrive after its look.
@@ -216,6 +226,7 @@ struct FlatBase {
     out: [u32; 2],
     look: u64,
     pane: Option<Pane>,
+    glass: Option<super::translate_glass::Glass>,
 }
 
 /// The scene's translations over `base`, ready to show.
@@ -223,7 +234,7 @@ fn compose_flat(scene: &Scene, base: &FlatBase) -> Flat {
     static NO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let labels = super::translate_flat::labels(scene, base.size);
     let rgba = super::translate_flat::compose(base.base.as_deref().map(Vec::as_slice), base.size, &labels, base.out);
-    Flat { through: base.through, no: NO.fetch_add(1, Ordering::Relaxed), look: base.look, rgba: Arc::new(rgba), size: base.out, labels: labels.len(), pane: base.pane }
+    Flat { through: base.through, no: NO.fetch_add(1, Ordering::Relaxed), look: base.look, rgba: Arc::new(rgba), size: base.out, labels: labels.len(), pane: base.pane, glass: base.glass }
 }
 
 fn m34(m: &Matrix34) -> M34 {
@@ -302,7 +313,6 @@ pub struct TranslateHost {
     /// Translate tile on, the translations over its screen, and the held translation screen.
     through: Through,
     steady: Steady,
-    camera_seen: Option<Instant>,
     camera_overlay: Option<CameraOverlay>,
     screen: super::translate_screen::ScreenHost,
     /// The last flat picture taken from the reading thread, and whether VRChat's camera moves now.
@@ -347,7 +357,6 @@ impl Default for TranslateHost {
             record_checked: None,
             through: Through::World,
             steady: Steady::default(),
-            camera_seen: None,
             camera_overlay: None,
             screen: super::translate_screen::ScreenHost::new(),
             flat: None,
@@ -448,12 +457,9 @@ impl TranslateHost {
         let forced = cfg!(debug_assertions)
             && (std::env::var_os("ORBITERS_TRANSLATE_ON").is_some() || std::env::var_os("ORBITERS_TRANSLATE_ON_FILE").is_some_and(|f| std::path::Path::new(&f).exists()));
         let now = Instant::now();
-        // VRChat's camera with its Translate tile on, seen now; translating by it alone keeps the reader a while after it went.
-        let camera = if settings.camera { camera_panel(now) } else { None };
-        if camera.is_some() {
-            self.camera_seen = Some(now);
-        }
-        let by_camera = settings.camera && self.camera_seen.is_some_and(|t| now.duration_since(t) < CAMERA_KEEP);
+        // VRChat's camera with its Translate tile on: read from the press, the reader stopping with the tile (batch 1206).
+        let by_camera = camera_reads(settings.camera, cx.snap.camera_open_said, cx.snap.vrchat.running);
+        let camera = if by_camera { camera_panel(now) } else { None };
         let everywhere = settings.enabled || forced;
         let on = (everywhere || by_camera) && orbiters_core::here::HERE.eye_picture;
         self.watch_frames(cx.frames, on, on || measuring);
@@ -521,12 +527,10 @@ impl TranslateHost {
         }
         self.record_turn(now, &poses, &cx, follow);
         // What translation looks through, and that pane now (standing space).
-        let through = through(camera.is_some(), everywhere, settings.show);
+        let through = through(by_camera, everywhere, settings.show);
         // The held screen: placed, held, pressed; what it shows is the last picture read through it.
         let covered_now = if through == Through::Camera { cx.covered_but_camera } else { cx.covered };
         let screen = {
-            let motion = &self.motion;
-            let anchor = |m: &M34| motion.anchor(m);
             let target = target(&cx.snap.settings);
             let flat = self.flat.as_deref().filter(|f| f.through == Through::Screen);
             self.screen.update(super::translate_screen::ScreenCx {
@@ -537,7 +541,7 @@ impl TranslateHost {
                 input_read: cx.input_read,
                 poses: &poses,
                 open: through == Through::Screen && !covered_now,
-                anchor: &anchor,
+                walked: self.motion.total,
                 flat,
                 status: &self.status,
                 target: &target,
@@ -556,8 +560,11 @@ impl TranslateHost {
             self.through = through;
         }
         let since = now.saturating_duration_since(self.clock).as_secs_f64();
-        match &pane {
-            Some(p) => self.steady.push(since, self.motion.anchor(&p.pose)),
+        // The held screen is still or not where it is in the room (batch 1206: the world's estimated motion moved it, and its picture went
+        // as the head moved); VRChat's camera panel, in the world.
+        let pane_kept = pane.map(|p| if through == Through::Screen { p } else { Pane { pose: self.motion.anchor(&p.pose), size: p.size } });
+        match &pane_kept {
+            Some(p) => self.steady.push(since, p.pose),
             None => self.steady.clear(),
         }
         // The screen is read only while it is glass (a picture on it would be read back).
@@ -569,8 +576,8 @@ impl TranslateHost {
             s.through = through;
             s.steady = steady;
             s.screen_shows = screen.shown.is_some();
-            match &pane {
-                Some(p) => s.panes.push_back((now, Pane { pose: self.motion.anchor(&p.pose), size: p.size })),
+            match pane_kept {
+                Some(p) => s.panes.push_back((now, p)),
                 None => s.panes.clear(),
             }
             while s.panes.front().is_some_and(|(t, _)| now.duration_since(*t) > Duration::from_secs(2)) {
@@ -580,6 +587,10 @@ impl TranslateHost {
                 s.heads.push_back((now, self.motion.anchor(&m34(&poses[0].device_to_absolute))));
                 while s.heads.front().is_some_and(|(t, _)| now.duration_since(*t) > Duration::from_secs(2)) {
                     s.heads.pop_front();
+                }
+                s.heads_standing.push_back((now, m34(&poses[0].device_to_absolute)));
+                while s.heads_standing.front().is_some_and(|(t, _)| now.duration_since(*t) > Duration::from_secs(2)) {
+                    s.heads_standing.pop_front();
                 }
             }
             if s.moved != self.motion.total {
@@ -666,7 +677,8 @@ impl TranslateHost {
         }
         self.record_placed(now);
         let recording_s = self.record.as_ref().map(|r| RECORD_FOR.saturating_sub(now.saturating_duration_since(r.began)).as_secs() as u32);
-        let status = TranslateStatus { shown: shown_now, world: follow, recording_s, ..status };
+        let mut status = TranslateStatus { shown: shown_now, world: follow, recording_s, ..status };
+        crate::translate_words::camera_problem_said(&mut status, cx.snap.camera_open_said);
         self.report(cx.backend, status);
     }
 
@@ -1555,9 +1567,9 @@ fn reading(
         }
         // VRChat's camera's own picture, or the held screen's: flat pictures, read their own way (batch 1205). The lines followed in the room
         // and in a flat picture have nothing to do with each other: forgotten when what is read changes kind.
-        let (through_now, steady_now, pane_now) = {
+        let (through_now, steady_now, pane_now, heads_standing) = {
             let s = shared.locked();
-            (s.through, s.steady, s.panes.back().map(|(_, p)| *p))
+            (s.through, s.steady, s.panes.back().map(|(_, p)| *p), if s.through == Through::Screen { s.heads_standing.clone() } else { VecDeque::new() })
         };
         if through_now != Through::World {
             if flat.kind != Some(through_now) {
@@ -1583,7 +1595,7 @@ fn reading(
             let cx = FlatCx { shared, core, base: flat_base, stop, started, translator_state: &translator_state, lan, busy: game_busy };
             match through_now {
                 Through::Camera => flat.camera(&cx),
-                Through::Screen => flat.screen(&cx, reader, source, eyes, &heads, pane_now.filter(|_| steady_now), &mut whole_size),
+                Through::Screen => flat.screen(&cx, reader, source, eyes, &heads_standing, pane_now.filter(|_| steady_now), &mut whole_size),
                 Through::World => {}
             }
             continue;
@@ -1764,6 +1776,8 @@ struct FlatRead {
     last_look: Option<Instant>,
     looks: u64,
     cost: Duration,
+    /// The held screen's last text found by both eyes: how far behind the screen ([`super::translate_glass::Glass::scale`]).
+    depth: Option<f32>,
 }
 
 /// What a flat look needs of its reading thread.
@@ -1875,10 +1889,13 @@ impl FlatRead {
             std::thread::sleep(Duration::from_millis(40));
             return;
         };
-        self.look(cx, Through::Camera, rgba, size, None, CAMERA_OUT, Some(signature));
+        self.look(cx, Through::Camera, rgba, size, None, CAMERA_OUT, Some(signature), None);
     }
 
-    /// The held screen: the part of the left eye behind it, while it is glass and held still (`pane`, anchor space), laid flat.
+    /// The held screen: what each eye sees through it, while it is glass and still (`pane`, standing space, as `heads`), laid flat. The left
+    /// eye's is read; the shift between the two says where its text is ([`super::translate_glass::depth`]), and the picture is shown there.
+    /// Each read starts from no line followed (batch 1206: lines kept from the last picture, read where the screen was before, were drawn on
+    /// this one at their old places: "Ambition" over "Colliders" in Enzo's video).
     #[allow(clippy::too_many_arguments)]
     fn screen(
         &mut self,
@@ -1890,8 +1907,9 @@ impl FlatRead {
         pane: Option<Pane>,
         whole: &mut [u32; 2],
     ) {
-        use orbiters_translate::geometry::{compose, EyeView, Mirror};
-        use super::translate_screen::{SCREEN_PX, SCREEN_TINT};
+        use super::translate_glass::{depth, glass_at, grey_of, Grey};
+        use super::translate_screen::{SCREEN_M, SCREEN_PX, SCREEN_TINT};
+        use orbiters_translate::geometry::{compose, norm, origin, sub, EyeView, Mirror};
         let (Some(pane), Some((eye_to_head, raw)), Some((_, head))) = (pane, eyes, heads.back()) else {
             // Showing what it read: its translations stand, and what was said of them too.
             if !cx.shared.locked().screen_shows {
@@ -1916,30 +1934,29 @@ impl FlatRead {
             }
         }
         let size = [whole[0] as f32, whole[1] as f32];
-        let view = |head: &M34| EyeView { eye: compose(head, &eye_to_head[0]), mirror: Mirror::whole_eye(raw[0]), size };
-        let corners = |head: &M34| -> Option<[[f32; 2]; 4]> {
-            let v = view(head);
+        let view = |head: &M34, eye: usize| EyeView { eye: compose(head, &eye_to_head[eye]), mirror: Mirror::whole_eye(raw[eye]), size };
+        let corners = |head: &M34, eye: usize| -> Option<[[f32; 2]; 4]> {
+            let v = view(head, eye);
             let c = pane.corners();
             Some([v.project(c[0])?, v.project(c[1])?, v.project(c[2])?, v.project(c[3])?])
         };
-        let Some(quad) = corners(head) else {
+        // Its outline in an eye and a little round it (the head moves a little while it is read).
+        let area = |quad: &[[f32; 2]; 4]| -> Option<[u32; 4]> {
+            let more = size[0] * 0.03;
+            let (x0, y0) = (quad.iter().map(|p| p[0]).fold(f32::MAX, f32::min) - more, quad.iter().map(|p| p[1]).fold(f32::MAX, f32::min) - more);
+            let (x1, y1) = (quad.iter().map(|p| p[0]).fold(f32::MIN, f32::max) + more, quad.iter().map(|p| p[1]).fold(f32::MIN, f32::max) + more);
+            let (x0, y0) = (x0.clamp(0.0, size[0] - 1.0) as u32, y0.clamp(0.0, size[1] - 1.0) as u32);
+            let (x1, y1) = (x1.clamp(0.0, size[0]) as u32, y1.clamp(0.0, size[1]) as u32);
+            (x1 >= x0 + 48 && y1 >= y0 + 32).then_some([x0, y0, x1 - x0, y1 - y0])
+        };
+        let Some(left_area) = corners(head, 0).as_ref().and_then(area) else {
             waiting(cx.shared, TranslateState::Aim { camera: false });
             std::thread::sleep(Duration::from_millis(30));
             return;
         };
-        // Its outline in the eye and a little round it (the head moves a little while it is read).
-        let more = size[0] * 0.03;
-        let (x0, y0) = (quad.iter().map(|p| p[0]).fold(f32::MAX, f32::min) - more, quad.iter().map(|p| p[1]).fold(f32::MAX, f32::min) - more);
-        let (x1, y1) = (quad.iter().map(|p| p[0]).fold(f32::MIN, f32::max) + more, quad.iter().map(|p| p[1]).fold(f32::MIN, f32::max) + more);
-        let (x0, y0) = (x0.clamp(0.0, size[0] - 1.0) as u32, y0.clamp(0.0, size[1] - 1.0) as u32);
-        let (x1, y1) = (x1.clamp(0.0, size[0]) as u32, y1.clamp(0.0, size[1]) as u32);
-        if x1 < x0 + 48 || y1 < y0 + 32 {
-            waiting(cx.shared, TranslateState::Aim { camera: false });
-            std::thread::sleep(Duration::from_millis(30));
-            return;
-        }
         let began = Instant::now();
-        let picture = match reader.read_part(source, vr::compositor::Eye::Left, Some([x0, y0, x1 - x0, y1 - y0])) {
+        let read = |eye: vr::compositor::Eye, part: [u32; 4]| reader.read_part(source, eye, Some(part));
+        let picture = match read(vr::compositor::Eye::Left, left_area) {
             Ok(p) => p,
             Err(e) => {
                 set_status(cx.shared, TranslateState::Problem { key: orbiters_i18n::mark("SteamVR does not show the headset's view.").into(), detail: Some(e) });
@@ -1947,16 +1964,36 @@ impl FlatRead {
                 return;
             }
         };
-        // Where the screen was in the eye when the picture was taken.
+        // The right eye's view through it, for where its text is (none: the picture lies where the last text was, or on the screen).
+        let right_picture = corners(head, 1).as_ref().and_then(area).and_then(|part| read(vr::compositor::Eye::Right, part).ok());
+        // Where the screen was in each eye when the pictures were taken.
         let taken = began.checked_sub(EYE_AGE).unwrap_or(began);
-        let quad = head_at(heads, taken).and_then(|h| corners(&h)).unwrap_or(quad);
+        let head_then = head_at(heads, taken).unwrap_or(*head);
+        let Some(quad) = corners(&head_then, 0) else { return };
         let Some(rgba) = super::translate_flat::warp(&picture.rgba, picture.width, picture.height, picture.from, quad, SCREEN_PX, SCREEN_TINT) else { return };
-        self.look(cx, Through::Screen, rgba, SCREEN_PX, Some(pane), SCREEN_PX, None);
+        let eye_at = |eye: usize| origin(&compose(&head_then, &eye_to_head[eye]));
+        let small = [SCREEN_PX[0] / 4, SCREEN_PX[1] / 4];
+        let found = right_picture.zip(corners(&head_then, 1)).and_then(|(right, quad)| {
+            let right = super::translate_flat::warp(&right.rgba, right.width, right.height, right.from, quad, small, SCREEN_TINT)?;
+            let (l, r) = (grey_of(&rgba, SCREEN_PX, small), grey_of(&right, small, small));
+            depth(&Grey { pixels: &l, size: small }, &Grey { pixels: &r, size: small }, [eye_at(0), eye_at(1)], &pane.pose, SCREEN_M)
+        });
+        // Text found at no depth (too plain to tell): where the last text was, else on the screen itself.
+        if found.is_some() {
+            self.depth = found;
+        }
+        let k = found.or(self.depth).unwrap_or(1.0);
+        let glass = glass_at(eye_at(0), &pane.pose, SCREEN_M, k);
+        let metres = k * norm(sub(origin(&pane.pose), eye_at(0)));
+        note(&format!("held screen: read through it, its text {} ({metres:.2} m from the eye, {:.0} ms)", if found.is_some() { "placed by both eyes" } else { "at no depth found" }, began.elapsed().as_secs_f32() * 1000.0)); // i18n: not shown (a log's line)
+        // A new picture: no line of the last one is followed into it.
+        cx.core.locked().forget_lines(true);
+        self.look(cx, Through::Screen, rgba, SCREEN_PX, Some(pane), SCREEN_PX, None, Some(glass));
     }
 
     /// One look at a flat picture: read, followed, its translations composed over it (the screen's) or alone (the camera's), and the status.
     #[allow(clippy::too_many_arguments)]
-    fn look(&mut self, cx: &FlatCx, through: Through, rgba: Vec<u8>, size: [u32; 2], pane: Option<Pane>, out: [u32; 2], signature: Option<super::orbit::desk_translate::Signature>) {
+    fn look(&mut self, cx: &FlatCx, through: Through, rgba: Vec<u8>, size: [u32; 2], pane: Option<Pane>, out: [u32; 2], signature: Option<super::orbit::desk_translate::Signature>, glass: Option<super::translate_glass::Glass>) {
         let began = Instant::now();
         self.looks += 1;
         self.last_look = Some(began);
@@ -1993,7 +2030,7 @@ impl FlatRead {
         self.cost = began.elapsed();
         // The screen shows a picture only when there is text on it to translate: else it stays glass, and is read again.
         let keep = through == Through::Camera || scene.lines > 0;
-        let base = FlatBase { through, base: (through == Through::Screen).then(|| Arc::new(rgba)), size, out, look: self.looks, pane };
+        let base = FlatBase { through, base: (through == Through::Screen).then(|| Arc::new(rgba)), size, out, look: self.looks, pane, glass };
         let flat = keep.then(|| Arc::new(compose_flat(&scene, &base)));
         *cx.base.locked() = keep.then_some(base);
         let mut s = cx.shared.locked();
@@ -2096,6 +2133,27 @@ fn turn_speed(heads: &VecDeque<(Instant, M34)>) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    /// Batch 1206, Enzo: "if the translation was off, it doesn't turn it on" and "after closing the camera it opened the handed translation,
+    /// which I never asked for". The tile reads from its press with Translation off and with no panel found yet; once VRChat says its camera
+    /// closed (or VRChat is gone) it reads no more, and with Translation off nothing else is read: no held screen opens.
+    #[test]
+    fn the_camera_tile_reads_by_itself_and_its_close_opens_nothing_else() {
+        use super::{camera_reads, through, Through};
+        use orbiters_core::settings::TranslateShow;
+        assert!(camera_reads(true, Some(true), true), "pressed with the camera open");
+        assert!(camera_reads(true, None, true), "VRChat's OSC silent: its Spout picture is read all the same");
+        assert!(!camera_reads(true, Some(false), true), "the camera closed");
+        assert!(!camera_reads(true, Some(true), false), "VRChat gone");
+        assert!(!camera_reads(false, Some(true), true));
+        // Translation off, the hand's placement chosen: the tile reads the camera; closed, nothing is read (the caller turns it off).
+        assert_eq!(through(true, false, TranslateShow::Hand), Through::Camera);
+        let on = |tile: bool, everywhere: bool| tile || everywhere;
+        assert!(!on(camera_reads(true, Some(false), true), false), "closing the camera turns the reader off");
+        // Translation on with the hand's placement: the camera wins while it reads, the screen comes back after (as before the tile).
+        assert_eq!(through(true, true, TranslateShow::Hand), Through::Camera);
+        assert_eq!(through(false, true, TranslateShow::Hand), Through::Screen);
+    }
+
     /// OVERLAY-13: a reading thread turned off while still in a look is kept, not detached, and teardown waits for it.
     #[test]
     fn retired_readers_are_joined_at_teardown() {

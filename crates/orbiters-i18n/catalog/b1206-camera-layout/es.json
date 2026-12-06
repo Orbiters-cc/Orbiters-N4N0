@@ -2,7 +2,6 @@
   "World picture": "Foto del mundo",
   "People picture": "Foto de personas",
   "duration": "duración",
-  "Reposition": "Recolocar",
   "Center": "Centrar",
   "Timer of {seconds} s": "Temporizador de {seconds} s",
   "3D pictures start as soon as you press.": "Las fotos 3D empiezan en cuanto pulsas.",
@@ -13,5 +12,5 @@
   "These tools float above your left hand.": "Estas herramientas flotan sobre tu mano izquierda.",
   "These tools float above your right hand.": "Estas herramientas flotan sobre tu mano derecha.",
   "These tools go back over VRChat's camera.": "Estas herramientas vuelven sobre la cámara de VRChat.",
-  "Puts these tools back on VRChat's camera if they sit off it.": "Devuelve estas herramientas a la cámara de VRChat si se han desplazado."
+  "Reposition needs the next N4N0 update on your avatar.": "Reposicionar necesita la próxima actualización de N4N0 en tu avatar."
 }

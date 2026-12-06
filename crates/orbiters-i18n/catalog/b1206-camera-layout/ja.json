@@ -2,7 +2,6 @@
   "World picture": "ワールド写真",
   "People picture": "人物写真",
   "duration": "長さ",
-  "Reposition": "位置を戻す",
   "Center": "中央へ",
   "Timer of {seconds} s": "{seconds}秒タイマー",
   "3D pictures start as soon as you press.": "押すとすぐに3D写真が始まります。",
@@ -13,5 +12,5 @@
   "These tools float above your left hand.": "これらのツールが左手の上に浮かびます。",
   "These tools float above your right hand.": "これらのツールが右手の上に浮かびます。",
   "These tools go back over VRChat's camera.": "これらのツールをVRChatのカメラの上に戻します。",
-  "Puts these tools back on VRChat's camera if they sit off it.": "ずれている場合、これらのツールをVRChatのカメラに戻します。"
+  "Reposition needs the next N4N0 update on your avatar.": "位置を補正するには、アバターの N4N0 を次のバージョンに更新する必要があります。"
 }

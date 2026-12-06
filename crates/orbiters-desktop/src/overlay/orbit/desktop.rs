@@ -98,6 +98,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let mut was_menu = false;
     // When VRChat's camera panel was last seen, as said to the service (it is part of what proves a live camera before a recording), at most twice a second.
     let mut panel_seen_ns: Option<u64> = None;
+    // VRChat's camera panel as ours showed round it last turn: its picture is what translation reads while the camera's Translate tile is on (batch 1206).
+    let mut camera_shown: Option<egui::Rect> = None;
     let mut frames_seen = FrameRate::default();
     let mut clicks = Clicks::start();
     let mut corner = Corner::default();
@@ -201,9 +203,10 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 corner.raise();
             }
         }
-        // Over a menu of VRChat's or of ours nothing is read and no translation shows (the menus cover the view): as last turn found them.
-        let covered = was_menu || !panels.is_empty();
-        translations.update(&snap, &backend, shown_on.map(|w| super::desk_translate::OnScreen { window: w, origin: client_origin(w), client: client_size(w), pid: snap.vrchat.pid.unwrap_or(0) }), covered);
+        // Over a menu of VRChat's or of ours nothing is read and no translation shows (the menus cover the view): as last turn found them. Our camera tools lie
+        // round VRChat's camera panel, never over its picture, which is read while its Translate tile is on.
+        let covered = was_menu || (!panels.is_empty() && camera_shown.is_none());
+        translations.update(&snap, &backend, shown_on.map(|w| super::desk_translate::OnScreen { window: w, origin: client_origin(w), client: client_size(w), pid: snap.vrchat.pid.unwrap_or(0) }), covered, camera_shown);
         let Some(window) = shown_on else {
             corner.show(false, pos2(0.0, 0.0), vec2(0.0, 0.0), turn);
             notice.hide();
@@ -214,6 +217,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             pill.show(None, pos2(0.0, 0.0), vec2(0.0, 0.0));
             camera.reset();
             panel_seen_ns = None;
+            camera_shown = None;
             looker.ask(None);
             let _ = looker.answers();
             camera_log.turn(turn.elapsed(), false, None, camera.take_went(), snap.camera_open_said, vec2(0.0, 0.0), false);
@@ -361,6 +365,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             pointer.stop();
             super::super::vr_log::line(&format!("desk mismatch: {kind:?} pressed, ours now follow {open:?}")); // i18n: not shown (a log's line)
         }
+        camera_shown = panel.filter(|_| open == Some(Around::Camera));
         let places = match (open, panel) {
             (Some(Around::Camera), Some(panel)) => zones::camera_on_screen(panel, size),
             (Some(menu), _) => zones::layout_as(menu, size, snap.settings.orbit.layout == orbiters_core::settings::OrbitLayout::Strip),
@@ -432,7 +437,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             pill.show(panels.away_words(&snap), origin, size);
             beat(&mut meter, &backend, turn);
             camera_log.turn(turn.elapsed(), false, panel, camera.take_went(), snap.camera_open_said, size, camera_frames);
-            std::thread::sleep(if watcher.wants_frames() || camera_frames { TURN } else { REST });
+            // A translation showing moves with its text: at the screen's pace then (batch 1206: at 30 turns a second they lagged a turn behind it).
+            std::thread::sleep(if watcher.wants_frames() || camera_frames || translations.showing() { TURN } else { REST });
             continue;
         }
         pill.show(None, origin, size);
@@ -3087,7 +3093,7 @@ mod tests {
                 }
                 let (panels, windows, stand_in, origin) = put_up_as(Around::Camera, client, false, zones::camera_on_screen(panel, client), snap);
                 hit_testing_reads_the_pixels(origin, &stand_in);
-                let column = [Zone::CameraPeople, Zone::CameraWorld, Zone::CameraRecord, Zone::CameraQr];
+                let column = [Zone::CameraPeople, Zone::CameraWorld, Zone::CameraRecord, Zone::CameraQr, Zone::CameraTranslate];
                 for zone in column {
                     let part = panels.all().find(|p| p.zone == zone && p.shown).unwrap_or_else(|| panic!("{client:?}: no {zone:?}"));
                     let middle = part.placed.rect.center();

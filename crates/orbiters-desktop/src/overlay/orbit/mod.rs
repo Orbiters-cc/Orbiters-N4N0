@@ -12,6 +12,7 @@ pub mod block;
 pub mod camera_frames;
 pub mod camera_share;
 pub mod camera_reckon;
+pub mod camera_reposition;
 pub mod camera_session;
 pub mod camera_track;
 pub mod camera_web;
@@ -1173,9 +1174,11 @@ pub struct Panels {
     line_up_done: bool,
     line_up_reset: bool,
     /// The headset's camera cluster (batch 1206): the timer's "…" open; where the tools float, as just chosen here until the settings say it
-    /// back; Reposition pressed since [`Panels::take_reposition`].
+    /// back.
     camera_more: bool,
     camera_tools_held: Option<(orbiters_core::settings::CameraToolsOn, Instant)>,
+    /// Reposition, where it can be done, what it shows ([`super::vr`] says), and whether it was pressed since [`Panels::take_reposition`].
+    camera_reposition: Option<camera_reposition::Shown>,
     reposition_asked: bool,
     /// The page a code found beside the camera opened over it, and which of the camera's scans found it.
     web: Option<camera_web::CameraWeb>,
@@ -1218,7 +1221,13 @@ impl Panels {
     pub fn with_page_worker(mut self) -> Self { self.stage.async_pages = true; if let Some(w) = self.stage.worlds.as_mut() { w.snapshot_mode(true); } self }
     pub fn new(backend: Ctl, sharp: f32, worlds_here: bool) -> Self {
         let _ = local_offset(); // Initialize before the controller loop; later reads are atomic.
+        #[cfg(not(test))]
         let media = crate::media::watcher().clone();
+        // In a test, a watcher of its own that reads nothing of this computer and that no other test stands in on. On the process's, the timeline on
+        // All tools showed what the machine played, moving between two pictures of one test, and a song another test stood in at its own place (batch 1206:
+        // a_size_change_paints_every_control_of_the_page failing in every full run). A test that wants music stands it in on `panels.media`.
+        #[cfg(test)]
+        let media = std::sync::Arc::new(crate::media::Watcher::new(|| Box::new(orbiters_n4n0::media::NoMedia)));
         Self {
             backend,
             stage: Stage::new([1, 1], false, &media),
@@ -1346,6 +1355,7 @@ impl Panels {
             line_up_reset: false,
             camera_more: false,
             camera_tools_held: None,
+            camera_reposition: None,
             reposition_asked: false,
             web: None,
             share: Default::default(),
@@ -2453,7 +2463,7 @@ impl Panels {
         };
         let web = self.web.as_ref().map(camera_web::CameraWeb::facts);
         let share = self.share.view(snap);
-        panels::CameraNow { finding: self.camera_finding, kit: snap.worn_kit, demo, qr, web, on_the_right: self.camera_right, share, line_up: self.camera_line_up, tools_on: self.camera_tools_on(snap), more: self.camera_more }
+        panels::CameraNow { finding: self.camera_finding, kit: snap.worn_kit, demo, qr, web, on_the_right: self.camera_right, share, line_up: self.camera_line_up, reposition: self.camera_reposition, tools_on: self.camera_tools_on(snap), more: self.camera_more }
     }
 
     /// A code's page in the computer's own browser, off this thread (the shell may take a moment). Tests count it rather than open anything.
@@ -2525,6 +2535,22 @@ impl Panels {
         }
     }
 
+    /// Reposition offered (`Some`, with what it shows) or not, as [`super::vr`] has it this turn.
+    pub(super) fn camera_reposition_state(&mut self, shown: Option<camera_reposition::Shown>) {
+        if shown != self.camera_reposition {
+            self.camera_reposition = shown;
+            self.camera_dirty();
+        }
+        if shown.is_none() {
+            self.reposition_asked = false;
+        }
+    }
+
+    /// Reposition was pressed since this was last asked.
+    pub(super) fn take_reposition(&mut self) -> bool {
+        std::mem::take(&mut self.reposition_asked)
+    }
+
     /// Lining up is under way.
     pub(super) fn lining_up(&self) -> bool {
         self.camera_line_up == panels::LineUp::On
@@ -2534,11 +2560,6 @@ impl Panels {
     /// Where the camera's tools float in a headset: as just chosen with their buttons, until the settings say it back (batch 1206).
     pub(super) fn camera_tools_on(&self, snap: &Snapshot) -> orbiters_core::settings::CameraToolsOn {
         self.camera_tools_held.filter(|(_, at)| at.elapsed() < LENGTH_HELD_FOR).map_or(snap.settings.orbit.camera_tools_on, |(on, _)| on)
-    }
-
-    /// Reposition was pressed since this was last asked (batch 1206): the hook `b1206/camera-reposition` builds on.
-    pub(super) fn take_reposition(&mut self) -> bool {
-        std::mem::take(&mut self.reposition_asked)
     }
 
     /// Whether the camera's tools are among the parts up: around VRChat's camera alone, or beside its Quick Menu (batch 1206).
@@ -4096,15 +4117,6 @@ impl Panels {
                 self.backend.save_changes(&snap.settings, &settings);
                 self.camera_dirty();
             }
-            // The hook for putting the tools back on VRChat's camera (b1206/camera-reposition makes it the N4N0 avatar's pattern): today the
-            // lining up by hand it already offered under VRChat's buttons.
-            Action::CameraReposition => {
-                self.reposition_asked = true;
-                if self.camera_line_up != panels::LineUp::On {
-                    self.camera_line_up = panels::LineUp::On;
-                }
-                self.camera_dirty();
-            }
             // 1, 4, 8 s, then 1 s again: the Capture page's setting, shown on both 3D tiles.
             Action::PictureLength => {
                 let length = panels::next_length(self.facts.length);
@@ -4137,6 +4149,15 @@ impl Panels {
                     }
                 } else {
                     out.clicked = false;
+                }
+            }
+            // Measured by `vr.rs` on its next turn; a press while it measures does nothing.
+            Action::CameraReposition => {
+                // Greyed until the avatar's pattern lands ([`camera_reposition::MEASURES`]): a press does nothing; pointed, it says why.
+                if !camera_reposition::MEASURES || self.camera_reposition == Some(camera_reposition::Shown::Measuring) {
+                    out.clicked = false;
+                } else {
+                    self.reposition_asked = true;
                 }
             }
             // Back to what was measured for the avatar worn (`vr.rs`), the person's lining up forgotten; lining up ends.

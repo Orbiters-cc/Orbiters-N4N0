@@ -166,6 +166,26 @@ pub fn on_button(f: &TranslateFacts) -> OnButton {
 /// The problem VRChat's camera has when it sends no picture to read (its Spout stream off): the reader's [`TranslateState::Problem`] key.
 pub const NO_CAMERA_PICTURE: &str = mark("VRChat's camera sends no picture to read");
 
+/// What the tile says to do when VRChat's camera sends no picture (batch 1206, Enzo: "it seems to get stuck asking me to change the camera
+/// mode, even if it could do it itself"): Orbiters switches the camera to Stream with Spout Stream on over OSC by itself, so only what
+/// cannot be set from outside is asked: VRChat's OSC switch when VRChat has said nothing over OSC (`camera_open`: what VRChat said of its
+/// camera, none when it never spoke), else the camera's own two settings, should the switch not have taken.
+pub fn no_camera_picture_detail(camera_open: Option<bool>) -> &'static str {
+    match camera_open {
+        None => mark("Orbiters switches the camera to Stream by itself, over OSC, and VRChat's OSC is off: turn it on in VRChat's Action Menu, Options, OSC, Enabled."),
+        Some(_) => mark("Orbiters switched the camera to Stream with Spout Stream on, and still no picture came: in the camera's settings, check that Stream is chosen and Spout Stream is on."),
+    }
+}
+
+/// A status saying VRChat's camera sends no picture gets [`no_camera_picture_detail`] as what to do.
+pub fn camera_problem_said(status: &mut TranslateStatus, camera_open: Option<bool>) {
+    if let TranslateState::Problem { key, detail } = &mut status.state {
+        if key == NO_CAMERA_PICTURE {
+            *detail = Some(no_camera_picture_detail(camera_open).to_string());
+        }
+    }
+}
+
 /// The Translate tile by VRChat's camera (batch 1205, Enzo: it turned to Stop, the card under the camera said "Hold VRChat's camera still
 /// on the text", and nothing was ever translated): what it does as it happens. A word on the tile, the On button's stages in full on the
 /// card under the camera, and a real problem when it cannot work.
@@ -234,8 +254,9 @@ pub fn camera_tile(f: &TranslateFacts) -> CameraTile {
 }
 
 /// What the held translation screen's strip says (batch 1205): what it does now, in the On button's stages, and what to do. `shown`: the
-/// translations on the picture it shows (none: it is glass, aimed); `hold`: its picture is held.
-pub fn screen_words(s: &TranslateStatus, shown: Option<u32>, hold: bool) -> (String, OnTone) {
+/// translations on the picture it shows (none: it is glass, aimed); `hold`: its picture is held; `moving`: a hand carries it (batch 1206:
+/// what it showed is blurred, and read again where it is let go).
+pub fn screen_words(s: &TranslateStatus, shown: Option<u32>, hold: bool, moving: bool) -> (String, OnTone) {
     let f = TranslateFacts { enabled: true, status: s.clone(), ..Default::default() };
     let b = on_button(&f);
     match (&s.state, shown) {
@@ -244,10 +265,11 @@ pub fn screen_words(s: &TranslateStatus, shown: Option<u32>, hold: bool) -> (Str
             (b.detail.map_or(b.title.clone(), |d| format!("{} · {d}", b.title)), OnTone::Problem)
         }
         (TranslateState::Paused, _) => (tr("Paused while a menu is open.").to_string(), OnTone::On),
+        _ if moving => (tr("Let go of it on some text: it reads there").to_string(), OnTone::Busy),
         (TranslateState::Translating(n), Some(0)) => (orbiters_i18n::tr_n("Translating {count} line…", "Translating {count} lines…", (*n).max(1) as u64), OnTone::Busy),
         (_, Some(0)) => (tr("Translating…").to_string(), OnTone::Busy),
         (_, Some(n)) if hold => (orbiters_i18n::tr_n("Held · {count} translation", "Held · {count} translations", n as u64), OnTone::On),
-        (_, Some(n)) => (orbiters_i18n::tr_n("{count} translation · move the screen to read again", "{count} translations · move the screen to read again", n as u64), OnTone::On),
+        (_, Some(n)) => (orbiters_i18n::tr_n("{count} translation · press the screen to read again", "{count} translations · press the screen to read again", n as u64), OnTone::On),
         (TranslateState::Aim { .. }, None) => (tr("Hold the screen still on some text").to_string(), OnTone::Busy),
         (TranslateState::Looking | TranslateState::Translating(_), None) if s.looks > 0 && s.lines == 0 => (tr("No text here: aim it at a sign or the chat").to_string(), OnTone::On),
         (TranslateState::Looking | TranslateState::Translating(_), None) => (tr("Reading…").to_string(), OnTone::Busy),
@@ -429,11 +451,38 @@ mod tests {
     #[test]
     fn the_screen_says_what_it_does() {
         let status = |state: TranslateState, looks: u32, lines: u32| TranslateStatus { state, looks, lines, ..Default::default() };
-        assert_eq!(screen_words(&status(TranslateState::Aim { camera: false }, 0, 0), None, false).1, OnTone::Busy);
-        assert_eq!(screen_words(&status(TranslateState::Looking, 2, 0), None, false), (tr("No text here: aim it at a sign or the chat").to_string(), OnTone::On));
-        assert_eq!(screen_words(&status(TranslateState::Translating(3), 1, 3), Some(0), false).1, OnTone::Busy);
-        assert_eq!(screen_words(&status(TranslateState::Looking, 1, 3), Some(3), false).1, OnTone::On);
-        assert!(screen_words(&status(TranslateState::Looking, 1, 3), Some(3), true).0.contains('3'));
-        assert_eq!(screen_words(&status(TranslateState::NoLocalTranslator, 0, 0), None, false).1, OnTone::Problem);
+        assert_eq!(screen_words(&status(TranslateState::Aim { camera: false }, 0, 0), None, false, false).1, OnTone::Busy);
+        assert_eq!(screen_words(&status(TranslateState::Looking, 2, 0), None, false, false), (tr("No text here: aim it at a sign or the chat").to_string(), OnTone::On));
+        assert_eq!(screen_words(&status(TranslateState::Translating(3), 1, 3), Some(0), false, false).1, OnTone::Busy);
+        assert_eq!(screen_words(&status(TranslateState::Looking, 1, 3), Some(3), false, false).1, OnTone::On);
+        assert!(screen_words(&status(TranslateState::Looking, 1, 3), Some(3), true, false).0.contains('3'));
+        assert_eq!(screen_words(&status(TranslateState::NoLocalTranslator, 0, 0), None, false, false).1, OnTone::Problem);
+        // Batch 1206: carried, it says what happens when it is let go.
+        assert_eq!(screen_words(&status(TranslateState::Looking, 1, 3), None, false, true).0, tr("Let go of it on some text: it reads there"));
+    }
+
+    /// Batch 1206, Enzo: "it seems to get stuck asking me to change the camera mode, even if it could do it itself". The camera's "No picture"
+    /// never asks to choose Stream first: Orbiters switches it over OSC, so it asks for VRChat's OSC switch when VRChat never spoke over OSC,
+    /// and only otherwise for the camera's own two settings. Another problem keeps its words.
+    #[test]
+    fn no_picture_asks_only_what_orbiters_cannot_set() {
+        let problem = |key: &str| TranslateStatus { state: TranslateState::Problem { key: key.into(), detail: Some("Choose Stream".into()) }, ..Default::default() };
+        let detail = |s: &TranslateStatus| match &s.state {
+            TranslateState::Problem { detail, .. } => detail.clone().unwrap_or_default(),
+            _ => String::new(),
+        };
+        let mut silent = problem(NO_CAMERA_PICTURE);
+        camera_problem_said(&mut silent, None);
+        assert!(detail(&silent).contains("OSC") && detail(&silent).contains("Enabled"), "{}", detail(&silent));
+        let mut heard = problem(NO_CAMERA_PICTURE);
+        camera_problem_said(&mut heard, Some(true));
+        assert_eq!(detail(&heard), no_camera_picture_detail(Some(true)));
+        assert!(detail(&heard).starts_with("Orbiters switched"), "it says what it did itself");
+        let mut other = problem("The text reader could not start.");
+        camera_problem_said(&mut other, None);
+        assert_eq!(detail(&other), "Choose Stream");
+        // The tile's card says it in the person's words.
+        let tile = camera_tile(&TranslateFacts { camera: true, status: heard, ..Default::default() });
+        assert_eq!(tile.card.map(|c| c.1), Some(tr(no_camera_picture_detail(Some(true))).to_string()));
     }
 }

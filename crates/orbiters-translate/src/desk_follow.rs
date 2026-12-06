@@ -1,0 +1,490 @@
+//! Translations kept on their text in VRChat's desktop view, frame by frame (batch 1206; [`crate::follow`] alone before).
+//!
+//! Each frame of VRChat's window: the view's turn is measured on the whole picture ([`ViewTracker`]); each line shown has a
+//! direction in the world (its text's, from the look that read it), which the turn carries to where the line is now; its
+//! picture (cut from that look) is then looked for in a small part about there ([`follow::locate`]) and, found, its
+//! direction is set from where it was found (walking moves near text more than far, which no turn tells). So:
+//!
+//! - a line is where its text is at any speed of the mouse: the turn moves it, its picture only corrects by a few pixels;
+//! - a line not found for a moment (a flick, someone walking past) stays where the turn puts it; only once it has not been
+//!   found for [`MISS_HIDE_S`] while in view does its translation fade (its text went, changed or is hidden);
+//! - a line out of view keeps its direction: turning back, it is where it was, and is looked for there.
+
+use crate::follow::{self, Gray};
+use crate::geometry::V3;
+use crate::view_track::{Lens, Pose, Step, ViewTracker};
+use std::sync::Arc;
+
+/// In view and not found for this long (seconds), a line's translation fades: its text went, changed or is covered.
+pub const MISS_HIDE_S: f64 = 0.3;
+/// In view and not found for this long, its picture is let go until a look reads the line again.
+pub const GIVE_UP_S: f64 = 2.0;
+/// About a line, the part of the look its picture is cut from (pixels a side): some of what surrounds it, for texture.
+pub const MARGIN: f32 = 6.0;
+/// Found less alike than this, a line's picture is cut again from the next look that reads it (walking up to text, it grows).
+const RECUT_BELOW: f32 = 0.85;
+
+/// A look, as the follower needs it: its number, its picture in grey, the lines (tracks) read in it, and the view it was
+/// taken with.
+#[derive(Clone, Debug)]
+pub struct LookRef {
+    pub no: u64,
+    pub gray: Gray,
+    pub read: Vec<u64>,
+    pub pose: Pose,
+    pub lens: Lens,
+}
+
+/// A line to follow: its track, its middle's direction in the world, its size in the pictures (pixels).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Target {
+    pub track: u64,
+    pub dir: V3,
+    pub size: [f32; 2],
+}
+
+/// Where a line followed is now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineNow {
+    pub track: u64,
+    /// Its middle's direction in the world.
+    pub dir: V3,
+    /// When it was last found (seconds, the frames' clock).
+    pub seen_at: Option<f64>,
+    /// Its middle is in the picture, and all of its picture too (`!clipped`: else it cannot be looked for).
+    pub in_view: bool,
+    pub clipped: bool,
+    pub score: f32,
+}
+
+impl LineNow {
+    /// Whether its translation shows at `t` (the frame's time): in view, and found lately; partly out of the picture (where
+    /// it cannot be looked for), found within a second.
+    pub fn shows(&self, t: f64) -> bool {
+        let since = self.seen_at.map_or(f64::MAX, |s| t - s);
+        self.in_view && if self.clipped { since < 1.0 } else { since < MISS_HIDE_S }
+    }
+}
+
+/// The view at a frame and each line followed.
+#[derive(Clone, Debug, Default)]
+pub struct ViewNow {
+    /// The frame's time (seconds).
+    pub t: f64,
+    pub pose: Pose,
+    /// Radians a second.
+    pub rate: [f32; 2],
+    pub lens: Option<Lens>,
+    pub step: Step,
+    pub lines: Vec<LineNow>,
+}
+
+impl ViewNow {
+    pub fn line(&self, track: u64) -> Option<&LineNow> {
+        self.lines.iter().find(|l| l.track == track)
+    }
+
+    /// The view at `t` (a presentation's time), moved on at its speed from the frame, at most `most` seconds.
+    pub fn pose_at(&self, t: f64, most: f64) -> Pose {
+        self.pose.ahead(self.rate, (t - self.t).clamp(0.0, most) as f32)
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Line {
+    track: u64,
+    /// The look its picture is taken from, its middle's direction and its size there.
+    from: Arc<LookRef>,
+    from_dir: V3,
+    size: [f32; 2],
+    dir: V3,
+    seen_at: Option<f64>,
+    /// Its first frame.
+    since: f64,
+    /// How far its middle moved on its own (not by the turn: walking), pixels a second.
+    drift: [f32; 2],
+    score: f32,
+    in_view: bool,
+    clipped: bool,
+}
+
+/// The follower: the view's turn and each line, frame by frame.
+#[derive(Clone, Debug)]
+pub struct DeskFollower {
+    pub view: ViewTracker,
+    lines: Vec<Line>,
+    last_t: Option<f64>,
+}
+
+/// A line's picture as the view turned to `rows` sees it: the look's pixels carried through the turn between the two (exact
+/// for a turn: a wide view stretches text by a third towards its sides, which a picture cut once no longer matches), about
+/// where the turn alone puts the line's middle as the look read it. The picture, its corner (whole pixels of the frame) and
+/// that middle. `None` when it is not wholly in the look's picture, or behind the view.
+fn warp(from: &LookRef, from_dir: V3, size: [f32; 2], lens: &Lens, rows: &[[f32; 3]; 3]) -> Option<(Gray, [f32; 2], [f32; 2])> {
+    let (w, h) = ((size[0] + 2.0 * MARGIN).round() as u32, (size[1] + 2.0 * MARGIN).round() as u32);
+    if w < 8 || h < 8 || w > 2000 || h > 600 {
+        return None;
+    }
+    let centre = lens.project(rows, from_dir)?;
+    let corner = [(centre[0] - w as f32 / 2.0).round(), (centre[1] - h as f32 / 2.0).round()];
+    let from_rows = from.pose.rows();
+    // Whether the turn is so small that the look's own pixels serve (the picture as cut, no resampling's blur).
+    let same = from.lens == *lens && rows.iter().flatten().zip(from_rows.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-6);
+    if same {
+        if corner[0] < 0.0 || corner[1] < 0.0 || corner[0] + w as f32 > from.gray.w as f32 || corner[1] + h as f32 > from.gray.h as f32 {
+            return None;
+        }
+        return Some((from.gray.cut([corner[0] as u32, corner[1] as u32, w, h]), corner, centre));
+    }
+    let mut px = Vec::with_capacity((w * h) as usize);
+    let (fw, fh) = (from.gray.w as f32, from.gray.h as f32);
+    for y in 0..h {
+        for x in 0..w {
+            let d = lens.direction(rows, [corner[0] + x as f32 + 0.5, corner[1] + y as f32 + 0.5]);
+            let q = from.lens.project(&from_rows, d)?;
+            if q[0] < 0.5 || q[1] < 0.5 || q[0] > fw - 0.5 || q[1] > fh - 0.5 {
+                return None;
+            }
+            px.push(from.gray.sample(q[0] - 0.5, q[1] - 0.5).round() as u8);
+        }
+    }
+    Some((Gray { w, h, px }, corner, centre))
+}
+
+impl DeskFollower {
+    /// For a window of `size` pixels, its turns measured on pictures `scale` times smaller.
+    pub fn new(size: [u32; 2], scale: f32) -> Self {
+        Self { view: ViewTracker::new(size, scale), lines: Vec::new(), last_t: None }
+    }
+
+    /// No line followed any more (a menu up); the view is still followed.
+    pub fn forget_lines(&mut self) {
+        self.lines.clear();
+    }
+
+    /// A frame taken at `t`: `small`, the window's picture `scale` times smaller in grey; `targets` the lines to follow, with the
+    /// latest `look` (lines it read get their picture from it); `read` gives the parts of the frame asked for, whole size.
+    pub fn frame(&mut self, small: &Gray, t: f64, look: Option<&Arc<LookRef>>, targets: &[Target], read: &mut dyn FnMut(&[[u32; 4]]) -> Vec<Option<Gray>>) -> ViewNow {
+        let step = self.view.step(small, t);
+        let dt = self.last_t.map_or(0.0, |l| (t - l).clamp(0.0, 0.25)) as f32;
+        self.last_t = Some(t);
+        let (_, pose) = self.view.now().unwrap_or((t, Pose::default()));
+        let lens = self.view.lens();
+        let rows = pose.rows();
+        let size = self.view.size();
+        // The lines wanted: kept, taken from the look that read them, or from a newer one when they were found less alike
+        // (grown as the view walked up to them) or lost.
+        let mut kept = std::mem::take(&mut self.lines);
+        for target in targets {
+            let had = kept.iter().position(|l| l.track == target.track).map(|i| kept.swap_remove(i));
+            let readable = look.filter(|l| l.read.contains(&target.track));
+            let line = match (had, readable) {
+                (Some(l), Some(look)) if look.no > l.from.no && (l.score < RECUT_BELOW || l.seen_at.is_none_or(|s| t - s > MISS_HIDE_S)) => {
+                    Some(Line { from: look.clone(), from_dir: target.dir, size: target.size, dir: target.dir, seen_at: None, score: 1.0, drift: [0.0; 2], ..l })
+                }
+                (Some(l), _) => Some(l),
+                (None, Some(look)) => Some(Line {
+                    track: target.track,
+                    from: look.clone(),
+                    from_dir: target.dir,
+                    size: target.size,
+                    dir: target.dir,
+                    seen_at: None,
+                    since: t,
+                    drift: [0.0; 2],
+                    score: 1.0,
+                    in_view: false,
+                    clipped: false,
+                }),
+                (None, None) => None,
+            };
+            if let Some(l) = line {
+                self.lines.push(l);
+            }
+        }
+        // Where each is now: carried by the turn (and its own drift), then looked for about there.
+        let mut asks: Vec<(usize, [u32; 4], Gray, [f32; 2], [f32; 2])> = Vec::new();
+        for (i, l) in self.lines.iter_mut().enumerate() {
+            let Some(p) = lens.project(&rows, l.dir) else {
+                l.in_view = false;
+                continue;
+            };
+            let p = [p[0] + l.drift[0] * dt, p[1] + l.drift[1] * dt];
+            l.in_view = p[0] >= 0.0 && p[1] >= 0.0 && p[0] < size[0] as f32 && p[1] < size[1] as f32;
+            if !l.in_view {
+                continue;
+            }
+            let (tw, th) = (l.size[0] + 2.0 * MARGIN, l.size[1] + 2.0 * MARGIN);
+            let corner = [p[0] - tw / 2.0, p[1] - th / 2.0];
+            l.clipped = corner[0] < 0.0 || corner[1] < 0.0 || corner[0] + tw > size[0] as f32 || corner[1] + th > size[1] as f32;
+            let template = if l.clipped { None } else { warp(&l.from, l.from_dir, l.size, &lens, &rows) };
+            let Some((template, at, middle)) = template else {
+                l.dir = lens.direction(&rows, p);
+                continue;
+            };
+            // The picture shows the line's middle at `middle`; it is expected where the line is now (`p`: walking moved it on).
+            let corner = [at[0] + p[0] - middle[0], at[1] + p[1] - middle[1]];
+            // As far as the turn's own error at this speed, the line's drift, and how long it was not found allow.
+            let lost = l.seen_at.map_or(1.0, |s| (t - s) as f32);
+            let reach = if lost > 0.05 { (32.0 + 600.0 * lost).min(160.0) } else { (12.0 + 0.2 * step.moved_px + 0.5 * l.drift[0].hypot(l.drift[1]) * dt).min(96.0) };
+            let (tw, th) = (template.w as f32, template.h as f32);
+            let x0 = (corner[0] - reach).round().max(0.0);
+            let y0 = (corner[1] - reach).round().max(0.0);
+            let x1 = (corner[0] + reach).round().min(size[0] as f32 - tw);
+            let y1 = (corner[1] + reach).round().min(size[1] as f32 - th);
+            if x1 < x0 || y1 < y0 {
+                continue;
+            }
+            asks.push((i, [x0 as u32, y0 as u32, (x1 - x0) as u32 + tw as u32, (y1 - y0) as u32 + th as u32], template, [at[0] - middle[0], at[1] - middle[1]], p));
+        }
+        let parts: Vec<[u32; 4]> = asks.iter().map(|a| a.1).collect();
+        let regions = if parts.is_empty() { Vec::new() } else { read(&parts) };
+        for ((i, part, template, to_corner, predicted), region) in asks.into_iter().zip(regions) {
+            let l = &mut self.lines[i];
+            let hit = region.as_ref().and_then(|r| follow::locate(&template, r));
+            match hit {
+                Some((at, score)) if score >= follow::TRUSTED => {
+                    // Its picture's corner found there: its middle is as far from it as in the picture.
+                    let centre = [part[0] as f32 + at[0] - to_corner[0], part[1] as f32 + at[1] - to_corner[1]];
+                    // What the turn did not carry: the line's own drift (near text while walking).
+                    if dt > 1e-3 && l.seen_at.is_some_and(|s| t - s < 0.1) {
+                        let d = [(centre[0] - predicted[0]) / dt, (centre[1] - predicted[1]) / dt];
+                        l.drift = [l.drift[0] + 0.5 * d[0], l.drift[1] + 0.5 * d[1]];
+                        let most = 2000.0f32;
+                        let n = l.drift[0].hypot(l.drift[1]);
+                        if n > most {
+                            l.drift = [l.drift[0] * most / n, l.drift[1] * most / n];
+                        }
+                    } else {
+                        l.drift = [0.0; 2];
+                    }
+                    l.dir = lens.direction(&rows, centre);
+                    l.seen_at = Some(t);
+                    l.score = score;
+                }
+                _ => {
+                    // Not found: where the turn and its own drift put it (walking goes on), the drift dying away once it is
+                    // no longer worth showing.
+                    l.dir = lens.direction(&rows, predicted);
+                    if l.seen_at.is_none_or(|s| t - s > MISS_HIDE_S) {
+                        l.drift = [l.drift[0] * 0.5, l.drift[1] * 0.5];
+                    }
+                }
+            }
+        }
+        // Not found for long while in view: let go until a look reads it again.
+        self.lines.retain(|l| !(l.in_view && !l.clipped && t - l.seen_at.unwrap_or(l.since) > GIVE_UP_S));
+        ViewNow {
+            t,
+            pose,
+            rate: self.view.rate(),
+            lens: Some(lens),
+            step,
+            lines: self.lines.iter().map(|l| LineNow { track: l.track, dir: l.dir, seen_at: l.seen_at, in_view: l.in_view, clipped: l.clipped, score: l.score }).collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene_sim::{Room, Shot};
+
+    /// The room's lines followed through a moving view: each frame's error (pixels, the line's middle against where it truly
+    /// is) for lines whose translation shows, and the frames a line in view did not show, after it first showed.
+    pub(crate) fn run(path: &dyn Fn(f32) -> (Pose, V3), seconds: f32, size: [u32; 2], look_every: f32) -> (Vec<f32>, u32, u32) {
+        let trace = std::env::var_os("ORBITERS_FOLLOW_TRACE").is_some();
+        let room = Room::panels(3);
+        let fov = 60.0;
+        let scale = 4u32;
+        let mut f = DeskFollower::new(size, scale as f32);
+        let mut look: Option<Arc<LookRef>> = None;
+        let mut targets: Vec<(usize, usize, Target)> = Vec::new();
+        let (mut errors, mut hidden, mut in_view) = (Vec::new(), 0u32, 0u32);
+        let mut shown_once = std::collections::HashSet::new();
+        let frames = (seconds * 60.0) as usize;
+        let mut next_look = 0.0f32;
+        for i in 0..frames {
+            let t = i as f32 / 60.0;
+            let (pose, eye) = path(t);
+            let shot = Shot { size, fov_v_deg: fov, pose, eye };
+            let full = room.render(&shot);
+            let small = full.half().half();
+            let ts: Vec<Target> = targets.iter().map(|x| x.2).collect();
+            let now = f.frame(&small, t as f64, look.as_ref(), &ts, &mut |parts| parts.iter().map(|p| Some(full.cut(*p))).collect());
+            // A look at this frame: the lines' true places stand for what the text reader finds, its directions through the
+            // view as the follower has it at this frame (the look's result is used from the next frame on).
+            if t >= next_look {
+                next_look += look_every;
+                let (lens, pose_seen) = (f.view.lens(), now.pose);
+                let mut read = Vec::new();
+                for (p, panel) in room.panels.iter().enumerate() {
+                    for k in 0..panel.lines.len() {
+                        let Some(b) = room.line_box(&shot, p, k) else { continue };
+                        if b[0] < 0.0 || b[1] < 0.0 || b[2] > size[0] as f32 || b[3] > size[1] as f32 {
+                            continue;
+                        }
+                        let track = (p * 10 + k) as u64 + 1;
+                        let Some(c) = room.line_centre(&shot, p, k) else { continue };
+                        let dir = lens.direction(&pose_seen.rows(), c);
+                        read.push(track);
+                        let target = Target { track, dir, size: [b[2] - b[0], b[3] - b[1]] };
+                        match targets.iter_mut().find(|x| x.2.track == track) {
+                            Some(x) => x.2 = target,
+                            None => targets.push((p, k, target)),
+                        }
+                    }
+                }
+                look = Some(Arc::new(LookRef { no: i as u64 + 1, gray: full.clone(), read, pose: pose_seen, lens }));
+            }
+            let lens = now.lens.unwrap();
+            for (p, k, target) in &targets {
+                let Some(truth) = room.line_centre(&shot, *p, *k) else { continue };
+                let visible = truth[0] > 0.0 && truth[1] > 0.0 && truth[0] < size[0] as f32 && truth[1] < size[1] as f32;
+                match now.line(target.track) {
+                    Some(l) if l.shows(now.t) => {
+                        shown_once.insert(target.track);
+                        let at = lens.project(&now.pose.rows(), l.dir).unwrap();
+                        errors.push((at[0] - truth[0]).hypot(at[1] - truth[1]));
+                        if trace {
+                            eprintln!("{i} line {} at {:.1},{:.1} truth {:.1},{:.1} score {:.2} seen {:?} step {:?}", target.track, at[0], at[1], truth[0], truth[1], l.score, l.seen_at.map(|s| now.t - s), now.step);
+                        }
+                    }
+                    _ if visible && shown_once.contains(&target.track) => hidden += 1,
+                    _ => {}
+                }
+                if visible && shown_once.contains(&target.track) {
+                    in_view += 1;
+                }
+            }
+        }
+        errors.sort_by(f32::total_cmp);
+        (errors, hidden, in_view)
+    }
+
+    /// What following costs a frame of a 1920 x 1080 window turning at 60 degrees a second, each line of the room in view
+    /// followed: the view's turn alone, then the whole frame (turn and lines). A measure, not a check:
+    /// `cargo test -p orbiters-translate --lib -- --ignored what_a_frame_costs --nocapture` (opt-level 2, as the app's builds).
+    #[test]
+    #[ignore]
+    fn what_a_frame_costs() {
+        let size = [1920u32, 1080];
+        let room = Room::panels(3);
+        let mut f = DeskFollower::new(size, 4.0);
+        let lens = Lens::new(size, 60.0);
+        let (mut turn, mut whole, mut frames, mut lines) = (std::time::Duration::ZERO, std::time::Duration::ZERO, 0u32, 0usize);
+        let mut look: Option<Arc<LookRef>> = None;
+        let mut targets = Vec::new();
+        for i in 0..150 {
+            let t = i as f32 / 60.0;
+            let pose = Pose { yaw: -1.05 * (t - 0.5).max(0.0), pitch: 0.05 * (t * 2.0).sin() };
+            let shot = Shot { size, fov_v_deg: 60.0, pose, eye: [0.0; 3] };
+            let full = room.render(&shot);
+            let small = full.half().half();
+            if i == 2 {
+                let mut read = Vec::new();
+                for (p, panel) in room.panels.iter().enumerate() {
+                    for k in 0..panel.lines.len() {
+                        let (Some(b), Some(c)) = (room.line_box(&shot, p, k), room.line_centre(&shot, p, k)) else { continue };
+                        if b[0] < 0.0 || b[1] < 0.0 || b[2] > size[0] as f32 || b[3] > size[1] as f32 {
+                            continue;
+                        }
+                        let track = (p * 10 + k) as u64 + 1;
+                        read.push(track);
+                        targets.push(Target { track, dir: lens.direction(&pose.rows(), c), size: [b[2] - b[0], b[3] - b[1]] });
+                    }
+                }
+                look = Some(Arc::new(LookRef { no: 1, gray: full.clone(), read, pose, lens }));
+            }
+            let mut probe = f.view.clone();
+            let began = std::time::Instant::now();
+            probe.step(&small, t as f64);
+            let turned = began.elapsed();
+            let began = std::time::Instant::now();
+            let now = f.frame(&small, t as f64, look.as_ref(), &targets, &mut |parts| parts.iter().map(|p| Some(full.cut(*p))).collect());
+            if i >= 10 {
+                turn += turned;
+                whole += began.elapsed();
+                frames += 1;
+                lines += now.lines.iter().filter(|l| l.in_view).count();
+            }
+        }
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0 / frames as f64;
+        eprintln!("a frame: the turn {:.2} ms, turn and lines {:.2} ms, {:.1} lines in view on average", ms(turn), ms(whole), lines as f32 / frames as f32);
+    }
+
+    fn pct(v: &[f32], p: f32) -> f32 {
+        v.get(((v.len() as f32 - 1.0) * p) as usize).copied().unwrap_or(0.0)
+    }
+
+    #[test]
+    fn lines_stay_on_their_text_while_the_view_turns_at_any_speed() {
+        // Turning right slowly, fast, a flick, a stop, back left: the lines read at the start, followed by the turn alone.
+        let path = |t: f32| {
+            let yaw = if t < 0.5 { -0.5 * t } else if t < 1.0 { -0.25 - 3.0 * (t - 0.5) } else if t < 1.3 { -1.75 } else { -1.75 + 2.5 * (t - 1.3).min(0.7) };
+            (Pose { yaw, pitch: 0.1 * (t * 3.0).sin() }, [0.0; 3])
+        };
+        let (errors, hidden, in_view) = run(&path, 2.0, [960, 540], 0.4);
+        assert!(!errors.is_empty());
+        let (median, p95) = (pct(&errors, 0.5), pct(&errors, 0.95));
+        assert!(median < 1.0 && p95 < 3.0, "median {median:.2} p95 {p95:.2} px of 960");
+        assert!(hidden * 20 <= in_view, "hidden {hidden} of {in_view} frames in view");
+    }
+
+    #[test]
+    fn a_line_turned_away_from_and_back_to_is_where_it_was() {
+        // Read at the start only, then the view turns away 120 degrees and comes back: no look meanwhile.
+        let path = |t: f32| {
+            let yaw = if t < 0.2 { 0.0 } else if t < 1.0 { -2.1 * (t - 0.2) / 0.8 } else if t < 1.8 { -2.1 + 2.1 * (t - 1.0) / 0.8 } else { 0.0 };
+            (Pose { yaw, pitch: 0.0 }, [0.0; 3])
+        };
+        let (errors, _, _) = run(&path, 2.2, [960, 540], 100.0);
+        assert!(pct(&errors, 0.95) < 3.0, "p95 {}", pct(&errors, 0.95));
+    }
+
+    #[test]
+    fn walking_sideways_near_text_is_followed_by_its_own_picture() {
+        let path = |t: f32| (Pose { yaw: 0.0, pitch: 0.0 }, [0.6 * t, 0.0, 0.0]);
+        let (errors, hidden, in_view) = run(&path, 1.5, [960, 540], 0.4);
+        assert!(pct(&errors, 0.95) < 3.0, "p95 {}", pct(&errors, 0.95));
+        assert!(hidden * 10 <= in_view, "hidden {hidden} of {in_view}");
+    }
+
+    /// Batch 1130 M round 12 (Enzo's first recording, frames 127 to 180), kept in batch 1206: VRChat's menu read, then closed;
+    /// the next look did not read its lines. A line whose text went is lost, its translation fades, and its picture is never
+    /// taken again from a look that did not read it (where the menu was, the world now): it is never followed there.
+    #[test]
+    fn a_line_whose_text_went_is_never_followed_on_what_lies_there_now() {
+        let size = [960u32, 540];
+        let (menu, lines) = crate::scene_sim::plate(size[0], size[1], 4, 11);
+        let (world, _) = crate::scene_sim::plate(size[0], size[1], 4, 12);
+        let lens = Lens::new(size, 60.0);
+        let l = lines[1];
+        let dir = lens.direction(&Pose::default().rows(), [l[0] + l[2] / 2.0, l[1] + l[3] / 2.0]);
+        let target = Target { track: 7, dir, size: [l[2], l[3]] };
+        let look1 = Arc::new(LookRef { no: 1, gray: menu.clone(), read: vec![7], pose: Pose::default(), lens });
+        let look2 = Arc::new(LookRef { no: 2, gray: world.clone(), read: vec![], ..(*look1).clone() });
+        let mut f = DeskFollower::new(size, 4.0);
+        let mut t = 0.0;
+        for _ in 0..3 {
+            let now = f.frame(&menu.half().half(), t, Some(&look1), &[target], &mut |p| p.iter().map(|p| Some(menu.cut(*p))).collect());
+            assert!(now.line(7).is_some_and(|l| l.shows(now.t)), "read and found where it is");
+            t += 1.0 / 60.0;
+        }
+        // The menu closed: the world there now, then a look that reads nothing there.
+        for k in 0..40 {
+            let look = if k < 10 { &look1 } else { &look2 };
+            let now = f.frame(&world.half().half(), t, Some(look), &[target], &mut |p| p.iter().map(|p| Some(world.cut(*p))).collect());
+            let line = now.line(7);
+            assert!(line.is_none_or(|l| l.seen_at.is_some_and(|s| s < 3.0 / 60.0)), "frame {k}: never found on the world: {line:?}");
+            if t > 2.0 / 60.0 + desk_follow_hide() {
+                assert!(line.is_none_or(|l| !l.shows(now.t)), "frame {k}: its translation went");
+            }
+            t += 1.0 / 60.0;
+        }
+    }
+
+    fn desk_follow_hide() -> f64 {
+        MISS_HIDE_S + 1e-3
+    }
+}

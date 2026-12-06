@@ -3825,7 +3825,8 @@ fn a_size_change_paints_every_control_of_the_page() {
     const SIZES: [f32; 3] = [1.0, 1.15, 1.3];
     const CHANGES: [f32; 6] = [1.15, 1.3, 1.0, 1.3, 1.15, 1.0];
     fn person_at(size: f32) -> Person {
-        let mut person = Person::new();
+        // The same song at the same place in every picture, whatever this computer plays: All tools' timeline is one of the controls compared.
+        let mut person = Person::with_a_song();
         person.panels.stage.async_pages = true;
         person.around = Some(Around::QuickMenu);
         person.sheet_size = size;
@@ -3895,6 +3896,7 @@ fn a_size_change_paints_every_control_of_the_page() {
             let (px, pixels, controls) = shown(&person).unwrap();
             let (_, like) = expected.iter().find(|(p, _)| *p == px).unwrap();
             assert!(!controls.is_empty(), "{sheet:?} at {size}: its page has controls");
+            assert!(sheet != Sheet::All || controls.iter().any(|(a, _)| *a == Action::Timeline), "All at {size}: what plays has its timeline");
             for (action, area) in controls {
                 let (n, all) = unlike(&pixels, like, px[0], area);
                 assert!(n * 33 < all.max(1), "{sheet:?} at {size}: {action:?} is not painted as on the sheet opened at that size ({n} of its {all} pixels unlike)");
@@ -4409,4 +4411,16 @@ fn the_status_pills_float_over_every_page_clear_of_the_tabs_and_side_tiles() {
         }
     }
     assert!(failures.is_empty(), "{} misplaced:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// Batch 1206: a test's menus read no music of this computer and none another test stands in. On the process's watcher, All tools' timeline showed what
+/// the machine played, its place moving between two pictures of one test (a_size_change_paints_every_control_of_the_page failed in every full run, and
+/// alone whenever something played).
+#[test]
+fn a_test_s_menus_hear_nothing_of_this_computer() {
+    let person = Person::new();
+    assert!(!Arc::ptr_eq(&person.panels.media, crate::media::watcher()), "a watcher of its own");
+    let other = Panels::new(Arc::new(crate::screenshot::Still), 2.0, false);
+    assert!(!Arc::ptr_eq(&person.panels.media, &other.media), "and one no other test stands in on");
+    assert!(person.panels.media.reading().1.media.is_none(), "nothing plays");
 }

@@ -58,12 +58,14 @@ class Refusals(unittest.TestCase):
     def test_launches_today_are_counted_from_the_eac_log(self):
         with tempfile.TemporaryDirectory() as d:
             log = Path(d) / 'eac.jsonl'
-            today = sandbox.time.strftime('%Y-%m-%d')
-            log.write_text(f'{{"at": "{today} 01:00:00", "event": "vrchat_launch"}}\n'
-                           f'{{"at": "{today} 02:00:00", "event": "vrchat_started"}}\n'
-                           '{"at": "2001-01-01 01:00:00", "event": "vrchat_launch"}\n'
-                           f'{{"at": "{today} 03:00:00", "event": "vrchat_launch"}}\n', encoding='utf-8')
+            now = sandbox.time.time()
+            log.write_text(f'{{"t": {now - 60}, "event": "vrchat_launch"}}\n'
+                           f'{{"t": {now - 50}, "event": "vrchat_started"}}\n'
+                           '{"t": 978310861, "event": "vrchat_launch"}\n'
+                           f'{{"t": {now - 10}, "event": "vrchat_launch"}}\n', encoding='utf-8')
             self.assertEqual(sandbox.sandbox_launches_today(log), 2)
+            # a reboot (Windows started 30 s ago) clears the count: what it protects against is gone
+            self.assertEqual(sandbox.sandbox_launches_today(log, since=now - 30), 1)
 
 
 class SessionGuards(unittest.TestCase):

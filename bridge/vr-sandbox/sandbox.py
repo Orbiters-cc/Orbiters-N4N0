@@ -163,12 +163,19 @@ def eac_installs_since_boot():
     if result.returncode:return None
     return result.stdout.count('EasyAntiCheat_EOSSys')
 
-def sandbox_launches_today(path=None):
-    day=time.strftime('%Y-%m-%d');n=0
+def sandbox_launches_today(path=None,since=None):
+    """This sandbox's VRChat launches today since Windows started (a reboot clears what the count protects against)."""
+    now=time.localtime()
+    since=max(since if since is not None else (0 if BASE else psutil.boot_time()),
+              time.mktime((now.tm_year,now.tm_mon,now.tm_mday,0,0,0,0,0,-1)))
+    n=0
     try:
         with open(path or EAC_LOG,encoding='utf-8',errors='replace') as f:
             for line in f:
-                if '"vrchat_launch"' in line and f'"at": "{day}' in line:n+=1
+                if '"vrchat_launch"' not in line:continue
+                try:t=json.loads(line).get('t',0)
+                except ValueError:continue
+                if t>=since:n+=1
     except OSError:pass
     return n
 

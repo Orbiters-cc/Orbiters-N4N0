@@ -205,7 +205,11 @@ def launch_refusal(launches=1):
 # the sign-in copied fresh at every start.
 ACCOUNTS=ROOT/'accounts'
 ACCOUNT_FOLDERS={'USERPROFILE':'Home','HOME':'Home','APPDATA':'Roaming','LOCALAPPDATA':'Local','TEMP':'Temp','TMP':'Temp'}
-ACCOUNT_LINKS=(('Local/openvr',LOCAL/'openvr'),('LocalLow/VRChat',HOME/'AppData/LocalLow/VRChat'),('Home/.orbiters-build',HOME/'.orbiters-build'))
+# openvr_api finds its paths file under %USERPROFILE%\AppData\Local (live 19:21: "Unable to read VR Path Registry from
+# ...\Home\AppData\Local\openvr", SteamVR error 110), so the links are under Home\AppData too.
+ACCOUNT_LINKS=(('Local/openvr',LOCAL/'openvr'),('Home/AppData/Local/openvr',LOCAL/'openvr'),
+               ('LocalLow/VRChat',HOME/'AppData/LocalLow/VRChat'),('Home/AppData/LocalLow/VRChat',HOME/'AppData/LocalLow/VRChat'),
+               ('Home/.orbiters-build',HOME/'.orbiters-build'))
 SEED_SKIP_LOCAL={'models','unitycache','logs','logger','vpm','vpmlistings','menu-reports','package-icons','project-pictures',
                  'avatar-thumbnails','world-thumbnails','mixer','painterlink'}
 

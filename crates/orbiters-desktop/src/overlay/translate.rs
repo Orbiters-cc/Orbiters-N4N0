@@ -1923,6 +1923,7 @@ fn reading(
             }
         }
         let (head, taken, shown) = if let Some(f) = verified {
+            note(&format!("peek of line {last_peek}: hide acknowledged at frame {}, uncovered stereo copy at {}, render head in anchor space {:?}", f.hidden_at, f.index, f.head)); // i18n: not shown (a log line)
             (f.head, f.at, f.shown)
         } else {
             // An ordinary look can still read other signs. Include every label in the mask even if

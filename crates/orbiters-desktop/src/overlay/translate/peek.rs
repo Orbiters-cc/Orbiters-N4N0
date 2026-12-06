@@ -15,6 +15,7 @@ pub(super) struct Peek {
 
 #[derive(Clone)]
 pub(super) struct Frame {
+    pub hidden_at: u32,
     pub index: u32,
     pub at: Instant,
     pub head: M34,
@@ -60,6 +61,7 @@ impl Peek {
         let Some(face) = shown.iter().find(|s| s.track == Some(id)) else { return };
         let Some(picture) = &slot.picture else { return };
         self.frame = Some(Frame {
+            hidden_at: first,
             index: timing.frame_index,
             at: Instant::now(),
             head: motion.anchor(&m34(&timing.hmd_pose.device_to_absolute)),

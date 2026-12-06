@@ -877,6 +877,8 @@ impl Smooth {
 /// How a part is told where it is.
 #[derive(Clone, Copy)]
 enum Placing {
+    /// A flight pose whose painted extent cannot clear both eye views this frame.
+    Hidden(Matrix34),
     /// In the room, where the quad says.
     Room,
     /// In the room, somewhere else than the quad: smoothed, or on its spring.
@@ -1107,6 +1109,9 @@ pub fn camera_part_quad(placed: &Placed, camera: &Plane, hand: Option<&Plane>, h
     }
 }
 
+mod flight_path;
+use flight_path::PicturePath;
+
 /// How each of the camera's parts follows where it goes (batch 1206, Enzo: "the buttons all have independent spring effects like the quick menu
 /// tiles by default, so it feels less attached to the vrchat camera UI"): the cluster's buttons on the Quick Menu's tiles' own spring ([`Jelly`]),
 /// each with its own character, looser the farther from the cluster's foot; what marks VRChat's picture (its corners, the page on its edge, the
@@ -1114,9 +1119,11 @@ pub fn camera_part_quad(placed: &Placed, camera: &Plane, hand: Option<&Plane>, h
 ///
 /// While the tools fly to where they now float ([`Flight`]), a button goes there on its flight, and its spring takes it on from there.
 #[allow(clippy::too_many_arguments)]
-fn camera_placing(zone: Zone, placed: &Placed, quad: &Quad, springy: bool, unit: f32, jelly: &mut HashMap<Zone, Jelly>, flights: &mut HashMap<Zone, Flight>, seconds: f32, dt: f32, aim: Aimed, over_panel: bool, picture: Option<&Plane>) -> Placing {
+fn camera_placing(zone: Zone, placed: &Placed, quad: &Quad, springy: bool, unit: f32, jelly: &mut HashMap<Zone, Jelly>, flights: &mut HashMap<Zone, Flight>, seconds: f32, dt: f32, aim: Aimed, over_panel: bool, picture: Option<(&Plane, [V3; 2])>) -> Placing {
     if let Some(flight) = flights.get(&zone) {
-        match flight.pose_around(&quad.transform, seconds, picture.map(|picture| (picture, placed))) {
+        let path = picture.map(|(p, eyes)| PicturePath::new(p, eyes, quad));
+        match flight.pose_around(&quad.transform, seconds, path.as_ref().map(|p| (p, placed))) {
+            Some(pose) if path.as_ref().is_some_and(|p| !p.clear(&pose)) => return Placing::Hidden(pose),
             Some(pose) => return Placing::At(pose),
             None => {
                 flights.remove(&zone);
@@ -1317,6 +1324,12 @@ fn along(points: &[V3], e: f32) -> V3 {
     points[0]
 }
 
+fn flight_corners(flight: &Flight, target: &Matrix34, path: &PicturePath, placed: &Placed) -> Vec<V3> {
+    let a = space::position(&flight.from);
+    let b = space::position(target);
+    path.route(&flight.from, target).unwrap_or_else(|| around_the_picture(a, b, path.picture, placed).unwrap_or_default())
+}
+
 impl Flight {
     /// Where it is at `seconds` on its way to `target`, or `None` once there.
     pub fn pose(&self, target: &Matrix34, seconds: f32) -> Option<Matrix34> {
@@ -1324,7 +1337,7 @@ impl Flight {
     }
 
     /// [`Flight::pose`], going round VRChat's picture when there is one ([`around_the_picture`]).
-    fn pose_around(&self, target: &Matrix34, seconds: f32, picture: Option<(&Plane, &Placed)>) -> Option<Matrix34> {
+    fn pose_around(&self, target: &Matrix34, seconds: f32, picture: Option<(&PicturePath, &Placed)>) -> Option<Matrix34> {
         let t = (seconds - self.start) / FLIGHT_S;
         if t >= 1.0 {
             return None;
@@ -1335,7 +1348,7 @@ impl Flight {
         let e = 6.0 * t * t - 8.0 * t * t * t + 3.0 * t * t * t * t + 1.5 * t * t * t * (1.0 - t) * (1.0 - t);
         let turn = 3.0 * t * t - 2.0 * t * t * t;
         let (a, b) = (space::position(&self.from), space::position(target));
-        let corners = picture.and_then(|(picture, placed)| around_the_picture(a, b, picture, placed)).unwrap_or_default();
+        let corners = picture.map(|(path, placed)| flight_corners(self, target, path, placed)).unwrap_or_default();
         let at = along(&[vec![a], corners, vec![b]].concat(), e);
         let axes: [V3; 3] = std::array::from_fn(|i| space::add(space::axis(&self.from, i), space::scale(space::sub(space::axis(target, i), space::axis(&self.from, i)), turn)));
         Some(space::orthonormal(&space::from_axes(axes[0], axes[1], axes[2], at)).unwrap_or(*target))
@@ -1422,9 +1435,9 @@ pub fn sheet_plane(head: &Matrix34, size: f32) -> Plane {
 fn seen_at(quad: Quad, place: &Placing, shown: bool) -> Quad {
     let transform = match place {
         Placing::Room => quad.transform,
-        Placing::At(at) => *at,
+        Placing::At(at) | Placing::Hidden(at) => *at,
     };
-    if shown {
+    if shown && !matches!(place, Placing::Hidden(_)) {
         Quad { transform, ..quad }
     } else {
         Quad { transform, width: 0.0, height: 0.0 }
@@ -2514,6 +2527,7 @@ fn sheet_pressable(zone: Zone, sheet_unshown: bool) -> bool {
 fn placed_at<'a>(quads: &'a [(Quad, Placed)], placing: &[Placing], i: usize) -> Option<(Matrix34, &'a Quad)> {
     let quad = &quads.get(i)?.0;
     let frame = match placing.get(i)? {
+        Placing::Hidden(_) => return None,
         Placing::At(m) => *m,
         Placing::Room => quad.transform,
     };
@@ -3710,6 +3724,9 @@ impl OrbitVr {
         });
         let jelly = &mut self.jelly;
         let camera_jelly = &mut self.camera_jelly;
+        let eye_positions = if self.camera_flights.is_empty() { None } else {
+            Some([vr::compositor::Eye::Left, vr::compositor::Eye::Right].map(|eye| space::position(&space::compose(&head, &cx.steamvr.eye_to_head(eye)))))
+        };
         let camera_flights = &mut self.camera_flights;
         let camera_aimed = self.camera_aimed;
         // Over VRChat's panel (not above a hand, where the parts are laid on the hand's plane): kept clear of it ([`above_the_panel`]).
@@ -3723,7 +3740,7 @@ impl OrbitVr {
             .zip(&quads)
             .map(|(p, (quad, _))| {
                 if camera_now.is_some() && Zone::CAMERA.contains(&p.zone) {
-                    return camera_placing(p.zone, &p.placed, quad, springy, camera_unit, camera_jelly, camera_flights, seconds, dt, camera_aimed, over_panel, camera_now.as_ref());
+                    return camera_placing(p.zone, &p.placed, quad, springy, camera_unit, camera_jelly, camera_flights, seconds, dt, camera_aimed, over_panel, camera_now.as_ref().zip(eye_positions));
                 }
                 let sheet = matches!(p.zone, Zone::Takeover | Zone::SheetBack | Zone::SheetPeek | Zone::SheetCorner);
                 // A sheet from the wheel stays in the room. What is being laid on VRChat's menu goes with the other hand.
@@ -3756,6 +3773,7 @@ impl OrbitVr {
             for ((p, (quad, _)), place) in self.panels.all().zip(&quads).zip(&placing) {
                 if on_the_hand(p.zone) && p.shown && has_overlay(&self.handles, p.zone) {
                     self.camera_parts_seen.insert(p.zone, match place {
+                        Placing::Hidden(_) => continue,
                         Placing::At(m) => *m,
                         Placing::Room => quad.transform,
                     });
@@ -3774,8 +3792,9 @@ impl OrbitVr {
         if let Some(camera) = camera_now.filter(|_| !self.camera_parts_seen.is_empty() && (said || feed.is_some())) {
             let mut parts = Vec::new();
             for ((p, (quad, _)), place) in self.panels.all().zip(&quads).zip(&placing) {
+                if matches!(place, Placing::Hidden(_)) { continue; }
                 let Some(pose) = self.camera_parts_seen.get(&p.zone).copied().or_else(|| (Zone::CAMERA.contains(&p.zone) && p.shown).then_some(match place {
-                    Placing::At(m) => *m,
+                    Placing::At(m) | Placing::Hidden(m) => *m,
                     Placing::Room => quad.transform,
                 })) else {
                     continue;
@@ -4219,9 +4238,9 @@ impl OrbitVr {
         // Width, place, alpha and whether it shows told only when they differ from what this overlay was last told (SteamVR keeps
         // them, hidden or not: LIGHT-VR-5, DOV-27).
         let parts = quads.iter().zip(self.panels.all()).zip(placing).map(|(((quad, _), panel), place)| {
-            let wanted = if part_shows(panel) {
+            let wanted = if part_shows(panel) && !matches!(place, Placing::Hidden(_)) {
                 let transform = match place {
-                    Placing::At(transform) => *transform,
+                    Placing::At(transform) | Placing::Hidden(transform) => *transform,
                     Placing::Room => quad.transform,
                 };
                 Wanted::Shown { width: quad.width, transform, alpha: panel.appear.alpha() }
@@ -6046,6 +6065,7 @@ mod tests {
             let mut last: HashMap<Zone, V3> = HashMap::new();
             let mut arrived: HashMap<Zone, f32> = HashMap::new();
             let mut leaving = Vec::new();
+            let eyes = [[-0.032, 1.6, 0.], [0.032, 1.6, 0.]];
             let mut crossed_checked = 0;
             let mut routed = 0;
             for frame in 0..=60 {
@@ -6053,9 +6073,9 @@ mod tests {
                 for (zone, target) in &after {
                     let placed = camera_places(false, to).into_iter().find(|p| p.zone == *zone).unwrap();
                     let flying = flights.contains_key(zone);
-                    let place = camera_placing(*zone, &placed, target, true, camera.unit, &mut jelly, &mut flights, now, dt, Aimed::default(), true, Some(&camera));
+                    let place = camera_placing(*zone, &placed, target, true, camera.unit, &mut jelly, &mut flights, now, dt, Aimed::default(), true, Some((&camera, eyes)));
                     let at = match place {
-                        Placing::At(m) => space::position(&m),
+                        Placing::At(m) | Placing::Hidden(m) => space::position(&m),
                         Placing::Room => space::position(&target.transform),
                     };
                     // Astra's review: no part in flight is over VRChat's picture (its outline, and the gap over its top edge), measured
@@ -6084,7 +6104,8 @@ mod tests {
                         let was = seen.get(zone).or(seen.get(&Zone::CameraReposition)).unwrap();
                         // The way is the flight's own, round the picture where the straight one would cross it.
                         let (a, b) = (space::position(was), space::position(&target.transform));
-                        let points = [vec![a], around_the_picture(a, b, &camera, &placed).unwrap_or_default(), vec![b]].concat();
+                        let path = PicturePath::new(&camera, eyes, target);
+                        let points = [vec![a], flight_corners(&Flight { from: *was, start }, &target.transform, &path, &placed), vec![b]].concat();
                         let way = points.windows(2).map(|w| space::length(space::sub(w[1], w[0]))).sum::<f32>().max(0.01);
                         assert!(space::length(space::sub(at, *prev)) < way * 0.1, "{zone:?} jumps {} m of {way} in a frame at {now}", space::length(space::sub(at, *prev)));
                     }

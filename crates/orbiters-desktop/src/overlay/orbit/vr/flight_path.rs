@@ -1,0 +1,115 @@
+//! A panel edge and an eye define a plane in the room. Beyond the same edge
+//! for both eyes, a whole quad can fly without covering the picture.
+
+use super::*;
+
+pub(super) struct PicturePath<'a> {
+    pub(super) picture: &'a Plane,
+    back: Matrix34,
+    eyes: [V3; 2],
+    half: [f32; 2],
+}
+
+impl<'a> PicturePath<'a> {
+    pub fn new(picture: &'a Plane, eyes: [V3; 2], quad: &Quad) -> Self {
+        let back = space::inverse(&picture.frame);
+        Self { picture, back, eyes: eyes.map(|e| space::apply(&back, e)), half: [quad.width / 2., quad.height / 2.] }
+    }
+
+    // Right, top, left, bottom. The boundary at depth z is the line from
+    // the eye through that edge of the picture, with 2 mm of room on the picture.
+    fn edge(&self, side: usize, eye: V3) -> (V3, f32) {
+        let axis = side % 2;
+        let sign = if side < 2 { 1. } else { -1. };
+        let edge = zones::CAMERA_HALF[axis] * self.picture.unit + 0.002;
+        let mut normal = [0.; 3];
+        normal[axis] = sign;
+        normal[2] = (edge - sign * eye[axis]) / eye[2];
+        (normal, edge)
+    }
+
+    fn local(&self, pose: &Matrix34) -> Matrix34 {
+        space::compose(&self.back, pose)
+    }
+
+    fn side_clear(&self, pose: &Matrix34, side: usize, eye: V3) -> bool {
+        if eye[2].abs() < 0.001 {
+            return false;
+        }
+        let (normal, edge) = self.edge(side, eye);
+        let centre = space::position(pose);
+        let axes = [space::axis(pose, 0), space::axis(pose, 1)];
+        let depth_extent = self.half[0] * axes[0][2].abs() + self.half[1] * axes[1][2].abs();
+        if (eye[2] - centre[2]) * eye[2].signum() <= depth_extent {
+            return false;
+        }
+        let extent = self.half[0] * space::dot(normal, axes[0]).abs() + self.half[1] * space::dot(normal, axes[1]).abs();
+        space::dot(normal, centre) - extent >= edge
+    }
+
+    pub fn clear(&self, pose: &Matrix34) -> bool {
+        let local = self.local(pose);
+        self.eyes.iter().all(|&eye| (0..4).any(|s| self.side_clear(&local, s, eye)))
+    }
+
+    /// Find a common corridor for the two eyes at each end. Adjacent sides
+    /// meet at a corner. Opposite sides can go around either end of the picture.
+    /// The corners clear a sphere enclosing the rotating quad at either depth.
+    pub fn route(&self, from: &Matrix34, to: &Matrix34) -> Option<Vec<V3>> {
+        let (a, b) = (self.local(from), self.local(to));
+        let (start, end) = (space::position(&a), space::position(&b));
+        let flat_edge = |side: usize| {
+            let axis = side % 2;
+            let gap = if side == 1 { zones::CAMERA_CLUSTER_GAP } else { 0. };
+            (zones::CAMERA_HALF[axis] + gap) * self.picture.unit + self.half[axis]
+        };
+        let flat_distance = |point: V3, side| point[side % 2] * if side < 2 { 1. } else { -1. };
+        let flat_clear = |point| (0..4).any(|s| flat_distance(point, s) >= flat_edge(s) - 1e-5);
+        let protect_flat = flat_clear(start) && flat_clear(end);
+        let clear = |p: &Matrix34, s| {
+            self.eyes.iter().all(|&eye| self.side_clear(p, s, eye)) && (!protect_flat || flat_distance(space::position(p), s) >= flat_edge(s) - 1e-5)
+        };
+        let radius = self.half[0].hypot(self.half[1]);
+        let corner = |sides: [usize; 2], z: f32| {
+            let mut at = [0., 0., z];
+            for side in sides {
+                let sign = if side < 2 { 1. } else { -1. };
+                let limit = self
+                    .eyes
+                    .iter()
+                    .map(|&eye| {
+                        let (normal, edge) = self.edge(side, eye);
+                        edge - normal[2] * z + radius * space::length(normal)
+                    })
+                    .fold(f32::NEG_INFINITY, f32::max);
+                at[side % 2] = sign * if protect_flat { limit.max(flat_edge(side)) } else { limit };
+            }
+            at
+        };
+        let mut best = None;
+        for s in (0..4).filter(|&s| clear(&a, s)) {
+            for e in (0..4).filter(|&e| clear(&b, e)) {
+                if s == e {
+                    return Some(vec![]);
+                }
+                for around in [(s + 1) % 4, (s + 3) % 4] {
+                    let mids = if s % 2 != e % 2 {
+                        vec![corner([s, e], (start[2] + end[2]) / 2.)]
+                    } else {
+                        vec![corner([s, around], start[2]), corner([around, e], end[2])]
+                    };
+                    let mut length = 0.;
+                    let mut last = start;
+                    for p in mids.iter().chain([&end]) {
+                        length += space::length(space::sub(*p, last));
+                        last = *p;
+                    }
+                    if best.as_ref().is_none_or(|(d, _)| length < *d) {
+                        best = Some((length, mids));
+                    }
+                }
+            }
+        }
+        best.map(|(_, points)| points.into_iter().map(|p| space::apply(&self.picture.frame, p)).collect())
+    }
+}

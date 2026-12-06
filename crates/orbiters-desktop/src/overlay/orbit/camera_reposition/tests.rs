@@ -223,7 +223,7 @@ fn run(degrade: impl Fn(&Crop) -> Crop) -> Scores {
             let read = read_eyes()[k];
             let markers = markers_on(&c, &read, &mirrors()[k], &room);
             assert!(markers.iter().all(Option::is_some), "{name} {side}: every marker found: {markers:?}");
-            shots.push(EyeShot { size: WHOLE, mirror: mirrors()[k], eye: read, markers, panel: found(&c), marks: [None; 4] });
+            shots.push(EyeShot { size: WHOLE, mirror: mirrors()[k], eye: read, markers, panel: found(&c), marks: [None; MARKS], frame: Some(0) });
         }
         let m = match measure(&shots[0], Some(&shots[1]), &room, eyes(), width_m(unit)) {
             Ok(m) => m,
@@ -281,14 +281,14 @@ fn the_markers_put_the_eye_back_where_the_picture_was_made() {
     // A head that only turned since the picture: the eye comes back exactly.
     let turned = then(&with_rot(exp([0.6f32.to_radians(), 1.3f32.to_radians(), -0.4f32.to_radians()]), [0.0; 3]), &eyes()[0]);
     let markers = markers_on(&c, &turned, &mirrors()[0], &room);
-    let shot = EyeShot { size: WHOLE, mirror: mirrors()[0], eye: turned, markers, panel: None, marks: [None; 4] };
+    let shot = EyeShot { size: WHOLE, mirror: mirrors()[0], eye: turned, markers, panel: None, marks: [None; MARKS], frame: Some(0) };
     let (eye, rms, off) = corrected_eye(&shot, &room).unwrap();
     assert!(turned_deg(&eye, &eyes()[0]) < 0.05, "turned {}° from the picture's eye", turned_deg(&eye, &eyes()[0]));
     assert!(rms < 0.5 && (1.0..2.0).contains(&off), "rms {rms} px, off {off}°");
     // One that also moved 3 mm: a turn alone stands in for the move (3 mm at half a metre is ~0.35°), the markers land where they were seen.
     let read = read_eyes()[0];
     let markers = markers_on(&c, &read, &mirrors()[0], &room);
-    let shot = EyeShot { size: WHOLE, mirror: mirrors()[0], eye: read, markers, panel: None, marks: [None; 4] };
+    let shot = EyeShot { size: WHOLE, mirror: mirrors()[0], eye: read, markers, panel: None, marks: [None; MARKS], frame: Some(0) };
     let (eye, rms, _) = corrected_eye(&shot, &room).unwrap();
     assert!(turned_deg(&eye, &eyes()[0]) < 0.45, "turned {}° from the picture's eye", turned_deg(&eye, &eyes()[0]));
     assert!(rms < 1.5, "rms {rms} px");
@@ -325,7 +325,7 @@ fn plane() -> Matrix34 {
 }
 
 fn measured_at(frame: Matrix34, head: Matrix34) -> Measured {
-    Measured { frame, unit: 0.3 / 410.0, head, stereo: true, marker_rms_px: 0.3, eye_off_deg: 1.0, method: Method::Marks, frame_time_s: None, frame_index: None }
+    Measured { frame, unit: 0.3 / 410.0, head, stereo: true, marker_rms_px: 0.3, eye_off_deg: 1.0, method: Method::Marks, frame_time_s: None, frame_index: None, generation: 0, odd: true }
 }
 
 #[test]
@@ -385,7 +385,7 @@ fn a_held_camera_is_measured_in_the_hand_at_the_picture_s_moment_and_never_while
     // The head turns 1° every 10 ms; the hand is still: a picture of 40 ms ago is dated by its head and measured in the hand then.
     for k in 0..30 {
         let head = with_rot(exp([0.0, (k as f32).to_radians(), 0.0]), [0.0, 1.6, 0.0]);
-        r.turn(t0 + Duration::from_millis(10 * k), Some(head), [None, Some(hand)], Some(1), None);
+        r.turn(t0 + Duration::from_millis(10 * k), Some(head), [None, Some(hand)], Some(1), None, Duration::ZERO);
     }
     let picture_head = with_rot(exp([0.0, 25f32.to_radians(), 0.0]), [0.0, 1.6, 0.0]);
     for _ in 0..3 {
@@ -399,7 +399,7 @@ fn a_held_camera_is_measured_in_the_hand_at_the_picture_s_moment_and_never_while
     for k in 0..30 {
         let mut moving = hand;
         moving.m[0][3] += 0.01 * k as f32;
-        r.turn(t0 + Duration::from_millis(10 * k), Some(identity()), [Some(moving), None], Some(0), None);
+        r.turn(t0 + Duration::from_millis(10 * k), Some(identity()), [Some(moving), None], Some(0), None, Duration::ZERO);
     }
     assert!(r.measured(&measured_at(hand, identity())).is_err());
     assert_eq!(r.decide(t0 + MEASURE_AT_MOST), Some(Outcome::Missed(Missed::Moving)));
@@ -453,7 +453,8 @@ fn untouched(c: &Crop) -> Crop {
 /// [`shot_in`] on a crop, `k` its eye.
 fn shot_on(c: &Crop, k: usize, eye: Matrix34, markers: Option<&[[f32; 3]; 4]>, believed: Option<(Matrix34, f32)>) -> EyeShot {
     let part = Part { rgba: &c.rgba, width: c.width, height: c.height, from: c.from, size: WHOLE };
-    shot_in(part, mirrors()[k], eye, markers, believed, || found(c))
+    // Both eyes of one compositor frame, as the reader's pairs are when it says so.
+    EyeShot { frame: Some(0), ..shot_in(part, mirrors()[k], eye, markers, believed, || found(c)) }
 }
 
 /// Every pair with N4N0's marks on the panel's screen, `degrade`d. `press`: our markers also drawn at the believed place and the eyes SteamVR says
@@ -630,7 +631,7 @@ fn the_keeper_moves_the_copy_only_when_agreeing_measures_say_it_is_off_by_more_t
         f.m[1][3] += jitter;
         let at = t0 + Duration::from_millis(100 * k as u64);
         r.kept_measure(&mut keeper, at, &marked_at(f, identity()), None).unwrap();
-        assert_eq!(keeper.decide(at, &copy, None), None);
+        assert_eq!(keeper.decide(at, &copy, 0.3 / 410.0, None), None);
     }
     assert!(matches!(keeper.confirmed, Some((_, Method::Marks))));
     // The copy drifted 4 mm from the panel: two measures say so, not yet; three do, it moves, once.
@@ -639,17 +640,19 @@ fn the_keeper_moves_the_copy_only_when_agreeing_measures_say_it_is_off_by_more_t
     for k in 0..2 {
         r.kept_measure(&mut keeper, t1 + Duration::from_millis(100 * k), &marked_at(panel, identity()), None).unwrap();
     }
-    assert_eq!(keeper.decide(t1 + Duration::from_millis(150), &copy, None), None);
+    assert_eq!(keeper.decide(t1 + Duration::from_millis(150), &copy, 0.3 / 410.0, None), None);
     r.kept_measure(&mut keeper, t1 + Duration::from_millis(200), &marked_at(panel, identity()), None).unwrap();
-    let Some((to, _, Method::Marks, true, None)) = keeper.decide(t1 + Duration::from_millis(200), &copy, None) else { panic!("moved") };
+    let Some((to, _, Method::Marks, true, None)) = keeper.decide(t1 + Duration::from_millis(200), &copy, 0.3 / 410.0, None) else { panic!("moved") };
     assert!(apart_m(&to, &panel) < 1e-5);
+    assert_eq!(keeper.puts, 0, "counted once put, not when asked");
+    keeper.applied();
     assert_eq!(keeper.puts, 1);
-    assert_eq!(keeper.decide(t1 + Duration::from_millis(210), &to, None), None);
+    assert_eq!(keeper.decide(t1 + Duration::from_millis(210), &to, 0.3 / 410.0, None), None);
     // Measures in another hand than the copy's now (it changed hands) never count.
     for k in 0..4 {
-        keeper.add(t1 + Duration::from_millis(300 + 10 * k), Some(0), Sample { panel, unit: 0.3 / 410.0, method: Method::Marks, stereo: true, at: t1, hand: None, room: panel, hands: [None; 2] });
+        keeper.add(t1 + Duration::from_millis(300 + 10 * k), Some(0), Sample { panel, unit: 0.3 / 410.0, method: Method::Marks, stereo: true, at: t1, hand: None, room: panel, hands: [None; 2], frame_index: None, odd: true });
     }
-    assert_eq!(keeper.decide(t1 + Duration::from_millis(400), &copy, None), None);
+    assert_eq!(keeper.decide(t1 + Duration::from_millis(400), &copy, 0.3 / 410.0, None), None);
 }
 
 /// What one look costs past the read: finding (markers, marks, outline) and solving, on every pair, in a press and kept. Run in release
@@ -702,7 +705,7 @@ fn a_picture_is_dated_by_a_recent_head_never_by_an_older_one_pointing_the_same_w
     // Early on the head looks 5° aside while the hand moves; then it turns away, and comes back to 5° with the hand still.
     let mut k = 0u64;
     let mut step = |r: &mut Reposition, deg: f32, hand: Matrix34| {
-        r.turn(t0 + Duration::from_millis(20 * k), Some(at(deg)), [None, Some(hand)], Some(1), None);
+        r.turn(t0 + Duration::from_millis(20 * k), Some(at(deg)), [None, Some(hand)], Some(1), None, Duration::ZERO);
         k += 1;
     };
     for j in 0..10 {
@@ -833,7 +836,7 @@ fn sys(ms: f32) -> f64 {
 fn turns(r: &mut Reposition, t0: Instant, until_ms: f32, head: impl Fn(f32) -> Matrix34, hands: impl Fn(f32) -> [Option<Matrix34>; 2], holder: impl Fn(f32) -> Option<usize>, stale_ms: f32) {
     let mut ms = 0.0f32;
     while ms <= until_ms {
-        r.turn(t0 + Duration::from_micros((ms * 1000.0) as u64), Some(head(ms)), hands(ms), holder(ms), Some(sys(ms - stale_ms)));
+        r.turn(t0 + Duration::from_micros((ms * 1000.0) as u64), Some(head(ms)), hands(ms), holder(ms), Some(sys(ms - stale_ms)), Duration::ZERO);
         ms += 11.0;
     }
 }
@@ -882,11 +885,11 @@ fn the_pictures_lag_is_learnt_while_the_head_turns() {
     r2.press(t1, then(&hand_at(500.0), &in_hand), 0.3 / 410.0, Some(0), true, false);
     let mut ms = 506.0f32;
     while ms <= 900.0 {
-        r2.turn(t0 + Duration::from_micros((ms * 1000.0) as u64), Some(head_at(ms)), [Some(hand_at(ms)), None], Some(0), Some(sys(ms - 6.0)));
+        r2.turn(t0 + Duration::from_micros((ms * 1000.0) as u64), Some(head_at(ms)), [Some(hand_at(ms)), None], Some(0), Some(sys(ms - 6.0)), Duration::ZERO);
         ms += 11.0;
     }
     for ms in [700.0f32, 733.0, 766.0] {
-        r2.measured(&Measured { frame_time_s: Some(sys(ms)), ..measured_at(then(&hand_at(ms), &in_hand), head_at(ms)) }).unwrap();
+        r2.measured(&Measured { frame_time_s: Some(sys(ms)), generation: r2.generation(), ..measured_at(then(&hand_at(ms), &in_hand), head_at(ms)) }).unwrap();
     }
     let Some(Outcome::Put { held: Some(0), panel, .. }) = r2.decide(t0 + Duration::from_millis(800)) else { panic!("put") };
     assert!(apart_m(&panel, &in_hand) < 0.001, "{} mm", apart_m(&panel, &in_hand) * 1000.0);
@@ -910,14 +913,15 @@ fn a_measure_follows_the_camera_into_the_hand_that_takes_it() {
     // Taken by the left hand at 154 ms, carried off from 200 ms (10 cm by 300 ms).
     let mut ms = 154.0f32;
     while ms <= 420.0 {
-        r.turn(t0 + Duration::from_micros((ms * 1000.0) as u64), Some(head), [Some(hand_at(ms)), None], Some(0), Some(sys(ms)));
+        r.turn(t0 + Duration::from_micros((ms * 1000.0) as u64), Some(head), [Some(hand_at(ms)), None], Some(0), Some(sys(ms)), Duration::ZERO);
         ms += 11.0;
     }
     assert_eq!(r.holder(), Some(0));
     assert!(r.measured(&Measured { frame_time_s: Some(sys(120.0)), ..measured_at(lying, head) }).is_err(), "a picture from before the take");
     assert_eq!(r.decide(t0 + Duration::from_millis(420)), None, "what was measured lying does not count");
     for ms in [260.0f32, 300.0, 340.0] {
-        r.measured(&Measured { frame_time_s: Some(sys(ms)), ..measured_at(then(&hand_at(ms), &in_hand), head) }).unwrap();
+        // Asked after the take: they carry its holding.
+        r.measured(&Measured { frame_time_s: Some(sys(ms)), generation: r.generation(), ..measured_at(then(&hand_at(ms), &in_hand), head) }).unwrap();
     }
     let Some(Outcome::Put { held: Some(0), panel, .. }) = r.decide(t0 + Duration::from_millis(420)) else { panic!("put in the hand that took it") };
     assert!(apart_m(&panel, &in_hand) < 0.001);
@@ -995,27 +999,32 @@ fn shots_hiding(name: &str, origins: [[f32; 2]; 2], truth: &Matrix34, unit: f32,
         .collect()
 }
 
-/// Round 3: a hand holding the camera covers a mark, and a hand or a laser crossing it one or two more. Three marks on one eye, or marks
-/// split between the eyes (3 + 3, 3 + 1, 2 + 2 different ones), measure the panel to millimetres from a drift; two different marks never do.
+/// Round 3, five marks since round 4: a hand holding the camera covers a mark, and a hand or a laser crossing it one or two more. Four on one
+/// eye (at a width both eyes measured before), or three each seen by both eyes, measure the panel to millimetres from a drift; three on one
+/// eye, 3 + 1 and 2 + 2 fit two poses (Astra 2026-12-06) and never measure; the corners alone only once the fifth told the way up.
 #[test]
-fn three_marks_on_one_eye_or_split_between_the_eyes_measure_the_panel() {
-    let cases: [(&str, [&[usize]; 2], bool); 7] = [
-        ("all four, both eyes", [&[], &[]], true),
-        ("bottom left hidden on both (the holding hand)", [&[3], &[3]], true),
-        ("3 + 1", [&[3], &[0, 1, 3]], true),
-        ("3 on the left alone", [&[2], &[0, 1, 2, 3]], true),
-        ("3 on the right alone", [&[0, 1, 2, 3], &[0]], true),
-        ("2 + 2, different marks", [&[2, 3], &[0, 1]], true),
-        ("2 + 2, the same two", [&[2, 3], &[2, 3]], false),
+fn four_marks_on_an_eye_or_three_on_both_measure_the_panel_and_fewer_never() {
+    let told = Known { width: true, way_up: true };
+    let cases: [(&str, [&[usize]; 2], Known, bool); 10] = [
+        ("all five, both eyes", [&[], &[]], Known::default(), true),
+        ("bottom left hidden on both (the holding hand)", [&[3], &[3]], Known::default(), true),
+        ("the fifth hidden on both, the way up not told", [&[4], &[4]], Known::default(), false),
+        ("the fifth hidden on both, the way up told", [&[4], &[4]], told, true),
+        ("bottom left and the fifth hidden on both, the way up told", [&[3, 4], &[3, 4]], told, true),
+        ("four on the left alone, no width measured", [&[3], &[0, 1, 2, 3, 4]], Known::default(), false),
+        ("four on the left alone, the width measured", [&[3], &[0, 1, 2, 3, 4]], told, true),
+        ("three on the left alone", [&[3, 4], &[0, 1, 2, 3, 4]], told, false),
+        ("3 + 1", [&[3, 4], &[1, 2, 3, 4]], told, false),
+        ("2 + 2, different marks", [&[2, 3, 4], &[0, 1, 4]], told, false),
     ];
     let mut worst = (0f32, 0f32);
     for (name, origins) in &PAIRS[..3] {
         let (truth, unit) = truth(name, *origins);
-        for (what, hidden, measures) in cases {
+        for (what, hidden, known, measures) in cases {
             let believed = drifted(&truth);
             let shots = shots_hiding(name, *origins, &truth, unit, hidden, believed);
             let seen = [shots[0].marks, shots[1].marks].map(|m| m.iter().flatten().count());
-            let result = measure_with(&shots[0], Some(&shots[1]), None, eyes(), width_m(unit), Some((believed, unit)));
+            let result = measure_known(&shots[0], Some(&shots[1]), None, eyes(), width_m(unit), Some((believed, unit)), known);
             match (measures, result) {
                 (true, Ok(m)) => {
                     let (mm, deg) = (apart_m(&m.frame, &truth) * 1000.0, turned_deg(&m.frame, &truth));
@@ -1023,7 +1032,7 @@ fn three_marks_on_one_eye_or_split_between_the_eyes_measure_the_panel() {
                     worst = (worst.0.max(mm), worst.1.max(deg));
                 }
                 (true, Err(e)) => panic!("{name}, {what}: marks {seen:?}, not measured: {e}"),
-                (false, Ok(m)) => panic!("{name}, {what}: marks {seen:?}, measured from two marks ({:.1} mm off)", apart_m(&m.frame, &truth) * 1000.0),
+                (false, Ok(m)) => panic!("{name}, {what}: marks {seen:?}, measured ({:.1} mm off)", apart_m(&m.frame, &truth) * 1000.0),
                 (false, Err(e)) => eprintln!("{name}, {what}: marks {seen:?}, nothing: {e}"),
             }
         }
@@ -1031,10 +1040,10 @@ fn three_marks_on_one_eye_or_split_between_the_eyes_measure_the_panel() {
     assert!(worst.0 < 6.0 && worst.1 < 2.0, "worst {worst:?} (mm, °)");
 }
 
-/// Three marks leave nothing to check a misread one or which of the poses three points allow is the panel's: a pose farther than a few
-/// centimetres from the one believed is refused on three, taken on four.
+/// Without the fifth mark the corners fit the panel upside down as well: they are taken only near the way up believed (and only once the fifth
+/// told it); with the fifth, farther. On the left eye alone, at a width measured before.
 #[test]
-fn three_marks_refuse_a_far_jump_that_four_accept() {
+fn corners_without_the_fifth_refuse_a_far_jump_that_all_five_accept() {
     let (name, origins) = PAIRS[0];
     let (truth, unit) = truth(name, origins);
     let near = drifted(&truth);
@@ -1042,17 +1051,20 @@ fn three_marks_refuse_a_far_jump_that_four_accept() {
     let far = then(&truth, &with_rot(exp([0.0, 12f32.to_radians(), 0.0]), [0.08, 0.0, 0.0]));
     let only_left = |hidden: &[usize]| {
         let mut shots = shots_hiding(name, origins, &truth, unit, [hidden, &[]], near);
-        shots[1].marks = [None; 4];
+        shots[1].marks = [None; MARKS];
         shots
     };
-    let four = only_left(&[]);
-    let m = measure_with(&four[0], Some(&four[1]), None, eyes(), width_m(unit), Some((far, unit))).expect("four marks from 8 cm off");
+    let told = Known { width: true, way_up: true };
+    let five = only_left(&[]);
+    let m = measure_known(&five[0], Some(&five[1]), None, eyes(), width_m(unit), Some((far, unit)), told).expect("five marks from 8 cm off");
     assert!(apart_m(&m.frame, &truth) < 0.005);
-    let three = only_left(&[1]);
-    assert_eq!(three[0].marks.iter().flatten().count(), 3);
-    assert!(measure_with(&three[0], Some(&three[1]), None, eyes(), width_m(unit), Some((far, unit))).is_err(), "three marks from 8 cm off");
-    let m = measure_with(&three[0], Some(&three[1]), None, eyes(), width_m(unit), Some((near, unit))).expect("three marks from a drift");
+    let corners = only_left(&[ODD_MARK]);
+    assert_eq!(corners[0].marks.iter().flatten().count(), 4);
+    assert!(measure_known(&corners[0], Some(&corners[1]), None, eyes(), width_m(unit), Some((far, unit)), told).is_err(), "corners from 8 cm off");
+    let m = measure_known(&corners[0], Some(&corners[1]), None, eyes(), width_m(unit), Some((near, unit)), told).expect("corners from a drift");
     assert!(apart_m(&m.frame, &truth) < 0.006, "{:.1} mm", apart_m(&m.frame, &truth) * 1000.0);
+    // The way up not told by the fifth since the camera changed hands: nothing, even from a drift.
+    assert!(measure_known(&corners[0], Some(&corners[1]), None, eyes(), width_m(unit), Some((near, unit)), Known { width: true, way_up: false }).is_err());
 }
 
 /// The whole-picture search by three marks (the holding hand covers the fourth) is only rough: the corners three marks are is ambiguous on the
@@ -1164,6 +1176,342 @@ fn the_keeper_follows_the_hand_the_marks_ride() {
     for ms in [200.0f32, 300.0, 400.0] {
         r.kept_measure(&mut keeper, t0 + Duration::from_millis(ms as u64 + 20), &Measured { frame_time_s: Some(sys(ms)), ..marked_at(then(&hand_at(ms), &in_hand), head) }, None).unwrap();
     }
-    let Some((panel, _, Method::Marks, _, Some(1))) = keeper.decide(t0 + Duration::from_millis(430), &copy, None) else { panic!("kept in the right hand") };
+    let Some((panel, _, Method::Marks, _, Some(1))) = keeper.decide(t0 + Duration::from_millis(430), &copy, 0.3 / 410.0, None) else { panic!("kept in the right hand") };
     assert!(apart_m(&panel, &in_hand) < 0.001);
+}
+
+// ---- round 4: Astra's attack on cfadad7d (2026-12-06), each of its scratch tests here, and the fifth mark ---------------------------------------
+
+/// Astra's panel: 280 mm wide, its marks seen by eyes 64 mm apart, the left one at the origin.
+const U4: f32 = 0.28 / 410.0;
+fn pos(x: f32, y: f32, z: f32) -> Matrix34 {
+    with_rot(exp([0.0; 3]), [x, y, z])
+}
+fn pair() -> [Matrix34; 2] {
+    [pos(0.0, 0.0, 0.0), pos(0.064, 0.0, 0.0)]
+}
+
+/// An eye's shot of the panel `real` (at [`U4`]) showing the marks `ids` where they are, of the compositor frame `frame`. `half_turn`: the panel
+/// is upside down and the marks are labelled by where they were looked for (each corner where the opposite one was expected; the fifth, on the
+/// other edge, where none was).
+fn shot5(eye: Matrix34, real: Matrix34, ids: &[usize], half_turn: bool, frame: Option<u32>) -> EyeShot {
+    let mirror = mirrors()[0];
+    let marks = std::array::from_fn(|i| {
+        let k = if half_turn { (i < 4).then_some((i + 2) % 4) } else { Some(i) };
+        k.filter(|_| ids.contains(&i)).and_then(|k| project(&eye, &mirror, WHOLE, on_panel(&real, U4, mark_units()[k])))
+    });
+    EyeShot { size: WHOLE, mirror, eye, marks, markers: [None; 4], panel: None, frame }
+}
+
+/// Astra's `check_put`: a press believing `guess` (at `unit`), three dated pictures of this measure, decided. Whether it put; a put must be the
+/// panel's pose (within 6 mm and 2°).
+fn check_put(left: &EyeShot, right: &EyeShot, guess: Matrix34, unit: f32, truth: Matrix34, known: Known) -> bool {
+    let Ok(m) = measure_known(left, Some(right), None, pair(), width_m(unit), Some((guess, unit)), known) else { return false };
+    let t = Instant::now();
+    let mut r = Reposition::default();
+    r.press(t, guess, unit, None, true, false);
+    for ms in [50u64, 90, 130] {
+        let sys = 1000.0 + ms as f64 / 1000.0;
+        r.turn(t + Duration::from_millis(ms), Some(m.head), [None; 2], None, Some(sys), Duration::ZERO);
+        r.measured(&Measured { frame_index: Some(ms as u32), frame_time_s: Some(sys), ..m }).unwrap();
+    }
+    match r.decide(t + Duration::from_millis(140)) {
+        Some(Outcome::Put { panel, .. }) => {
+            let (mm, deg) = (apart_m(&panel, &truth) * 1000.0, turned_deg(&panel, &truth));
+            assert!(mm < 6.0 && deg < 2.0, "put a wrong panel: {mm:.2} mm, {deg:.2}°");
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Astra's finding 1: the panel 450 mm ahead with its bottom-right mark on the left eye's centre line, and the pose turned about the line
+/// through the two upper marks until that mark meets its own sightline again.
+fn alias() -> (Matrix34, Matrix34) {
+    let b = -mark_units()[0][1] * U4;
+    let x = -mark_units()[2][0] * U4;
+    let real = pos(x, 0.0, -0.45);
+    let theta = -2.0 * (b / 0.45).atan();
+    let alt = then(&pos(x, b, -0.45), &then(&with_rot(exp([theta, 0.0, 0.0]), [0.0; 3]), &pos(0.0, -b, 0.0)));
+    (real, alt)
+}
+
+/// Astra 1 (`one_eye_three_correct_centres_with_two_valid_poses`, `three_plus_one_correct_centres_with_two_valid_poses`): three marks on one
+/// eye, and one more on the other, fit two poses 21 mm and 17.5° apart to the pixel. Nothing is put from them, whatever is known.
+#[test]
+fn three_marks_fit_two_poses_and_never_put_the_panel() {
+    let (real, alt) = alias();
+    let eyes = pair();
+    for (eye, ids) in [(eyes[0], &[0usize, 1, 2][..]), (eyes[1], &[0usize][..])] {
+        let (a, b) = (shot5(eye, real, ids, false, Some(1)), shot5(eye, alt, ids, false, Some(1)));
+        for &k in ids {
+            let (p, q) = (a.marks[k].unwrap(), b.marks[k].unwrap());
+            assert!((p[0] - q[0]).hypot(p[1] - q[1]) < 0.5, "mark {k}: the alias is not one ({p:?} against {q:?})");
+        }
+    }
+    eprintln!("the alias: {:.1} mm, {:.1}° from the panel", apart_m(&real, &alt) * 1000.0, turned_deg(&real, &alt));
+    assert!(apart_m(&real, &alt) > 0.015 && turned_deg(&real, &alt) > 15.0);
+    let left = shot5(eyes[0], real, &[0, 1, 2], false, Some(1));
+    for right_ids in [&[][..], &[0usize][..]] {
+        let right = shot5(eyes[1], real, right_ids, false, Some(1));
+        for known in [Known::default(), Known { width: true, way_up: true }] {
+            assert!(!check_put(&left, &right, alt, U4, real, known), "put from 3 + {} marks ({known:?})", right_ids.len());
+        }
+    }
+}
+
+/// The fifth mark removes that: four of the five on one eye, whichever one is hidden, fit one pose only. Solved from Astra's alias and from 48
+/// guesses up to 30° and 5 cm round the panel, every solve that fits the pixels is the panel; three corners, from the alias, fit it as well.
+#[test]
+fn four_of_the_five_marks_on_one_eye_fit_one_pose_only() {
+    let (real, alt) = alias();
+    let (eye, mirror) = (pair()[0], mirrors()[0]);
+    let three = shot5(eye, real, &[0, 1, 2], false, Some(1));
+    let (f, _, rms) = solve_marks(&[(eye, mirror, WHOLE, three.marks)], &alt, U4, false).expect("solved");
+    assert!(rms < 0.1 && apart_m(&f, &real) > 0.015, "three corners: the second pose fits ({rms:.3} px, {:.1} mm from the panel)", apart_m(&f, &real) * 1000.0);
+    let mut guesses = vec![alt];
+    for i in 0..48 {
+        let a = i as f32;
+        let axis = [(a * 1.7).sin(), (a * 2.3).cos(), (a * 0.9).sin() + 0.1];
+        let n = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+        let angle = 30f32.to_radians() * ((i % 6) + 1) as f32 / 6.0;
+        let by = [(a * 1.1).sin() * 0.05, (a * 1.9).cos() * 0.05, (a * 2.9).sin() * 0.05];
+        guesses.push(then(&real, &with_rot(exp(axis.map(|v| v / n * angle)), by)));
+    }
+    for hidden in 0..MARKS {
+        let ids: Vec<usize> = (0..MARKS).filter(|&k| k != hidden).collect();
+        let shot = shot5(eye, real, &ids, false, Some(1));
+        let mut fits = 0;
+        for g in &guesses {
+            if let Ok((f, _, rms)) = solve_marks(&[(eye, mirror, WHOLE, shot.marks)], g, U4, false) {
+                if rms < 0.5 {
+                    fits += 1;
+                    assert!(apart_m(&f, &real) < 0.001 && turned_deg(&f, &real) < 0.1, "mark {hidden} hidden: a second pose fits, {:.1} mm {:.1}° off at {rms:.2} px", apart_m(&f, &real) * 1000.0, turned_deg(&f, &real));
+                }
+            }
+        }
+        eprintln!("mark {hidden} hidden: {fits} of {} guesses fit, all the panel", guesses.len());
+        assert!(fits > guesses.len() / 2, "mark {hidden} hidden: too few solves reached the pixels ({fits})");
+    }
+}
+
+/// Astra 7 (`three_plus_three_after_a_half_roll`, `two_plus_two_after_a_half_roll`): the panel upside down while believed upright, each
+/// corner where the opposite one was looked for. The fifth mark is then on the other edge, not where it is looked for: without it the way up is
+/// not told, and nothing is put, even at a width measured.
+#[test]
+fn a_half_turned_panel_is_never_taken_for_the_right_way_up() {
+    let eyes = pair();
+    let guess = pos(0.0, 0.0, -0.45);
+    let real = then(&guess, &with_rot(exp([0.0, 0.0, std::f32::consts::PI]), [0.0; 3]));
+    let all = [0usize, 1, 2, 3, 4];
+    for (l, r) in [(&[0usize, 1, 2][..], &[0usize, 1, 2][..]), (&[0, 1][..], &[2, 3][..]), (&all[..], &all[..])] {
+        let (left, right) = (shot5(eyes[0], real, l, true, Some(1)), shot5(eyes[1], real, r, true, Some(1)));
+        assert!(!check_put(&left, &right, guess, U4, real, Known { width: true, way_up: false }), "{l:?} + {r:?}");
+    }
+}
+
+/// Astra 1 (`mono_width_five_percent_high`): one eye's measure at a width believed 5 % high put the panel 22.5 mm too far. One eye measures only
+/// at a width both eyes measured; then it is exact.
+#[test]
+fn one_eye_measures_only_at_a_width_both_eyes_measured() {
+    let eyes = pair();
+    let real = pos(0.0, 0.0, -0.45);
+    let (left, right) = (shot5(eyes[0], real, &[0, 1, 2, 4], false, Some(1)), shot5(eyes[1], real, &[], false, Some(1)));
+    assert!(!check_put(&left, &right, pos(0.0, 0.0, -0.4725), U4 * 1.05, real, Known::default()));
+    assert!(check_put(&left, &right, pos(0.004, 0.0, -0.45), U4, real, Known { width: true, way_up: false }));
+}
+
+/// Astra's `moving`: the right hand carries the panel at 0.7 m/s; `both`: the left hand moves with it, 25 cm aside (and the right one's
+/// tracking 1 mm off once). The poses SteamVR gives are for `lead_ms` ahead; Reposition is told they are `ahead`.
+fn carried(lead_ms: f32, both: bool, ahead: Duration) -> (Option<usize>, Matrix34) {
+    let mut r = Reposition::default();
+    let t = Instant::now();
+    let real_local = pos(0.0, 0.0, -0.12);
+    r.press(t, pos(0.0, 0.0, -0.45), U4, Some(1), true, false);
+    let hand = |ms: f32| pos(ms * 0.0007, 0.0, -0.33);
+    for ms in (0..400).step_by(10) {
+        let right = hand(ms as f32 + lead_ms);
+        let left = both.then(|| then(&right, &pos(-0.25, 0.0, 0.0)));
+        let noisy = if both && ms == 200 { then(&right, &pos(0.001, 0.0, 0.0)) } else { right };
+        r.turn(t + Duration::from_millis(ms), Some(pos(0.0, 0.0, 0.0)), [left, Some(noisy)], Some(1), Some(1000.0 + ms as f64 / 1000.0), ahead);
+    }
+    for ms in [160u32, 200, 240] {
+        let frame = then(&hand(ms as f32), &real_local);
+        let m = Measured { frame, head: pos(0.0, 0.0, 0.0), method: Method::Marks, unit: U4, stereo: true, marker_rms_px: 0.0, eye_off_deg: 0.0, frame_index: Some(ms), frame_time_s: Some(1000.0 + ms as f64 / 1000.0), generation: 0, odd: true };
+        r.measured(&m).unwrap();
+    }
+    let Some(Outcome::Put { held, panel, .. }) = r.decide(t + Duration::from_millis(400)) else { panic!("no put") };
+    (held, panel)
+}
+
+/// Astra 2 (`both_hands_moving_should_keep_the_known_right_holder`): both hands carrying together both explain the motion; the left was the
+/// stiller by 1 mm of tracking and took the tools. Now neither is told apart, and the holder believed stands.
+#[test]
+fn both_hands_carrying_together_leave_the_holder_believed() {
+    assert_eq!(carried(0.0, true, Duration::ZERO).0, Some(1));
+}
+
+/// Astra 3 (`predicted_history_must_be_dated_for_its_physical_moment`): poses predicted 40 ms ahead, kept as if of the turn's moment, put the
+/// panel 28 mm off its grip at 0.7 m/s. Kept dated at their moment, it is exact.
+#[test]
+fn poses_predicted_ahead_are_kept_at_their_moment() {
+    let (held, panel) = carried(40.0, false, Duration::from_millis(40));
+    assert_eq!(held, Some(1));
+    let mm = apart_m(&panel, &pos(0.0, 0.0, -0.12)) * 1000.0;
+    assert!(mm < 1.0, "{mm:.1} mm off its grip");
+    // Astra's failure, kept dated at the polling: reproduced.
+    let (_, wrong) = carried(40.0, false, Duration::ZERO);
+    assert!(apart_m(&wrong, &pos(0.0, 0.0, -0.12)) > 0.02);
+}
+
+/// Astra 4 (`unbracketed_stereo_pair_while_head_translates`): the right eye read a frame later, the head 4 mm on, gave a depth 30 mm off. Eyes
+/// not of one compositor frame are never measured together: with no width measured nothing is measured, with one the left eye alone is exact.
+/// The same skewed pictures said to be of one frame are 10+ mm off (the hazard is real).
+#[test]
+fn eyes_read_at_two_moments_never_measure_a_depth() {
+    let real = pos(0.0, 0.0, -0.45);
+    let ids = [0usize, 1, 2, 3, 4];
+    let skewed = |i: usize, right_frame: Option<u32>| {
+        let head = pos(-(i as f32) * 0.014, 0.0, 0.0);
+        let left = then(&head, &pair()[0]);
+        let right_later = then(&then(&head, &pair()[1]), &pos(-0.004, 0.0, 0.0));
+        (head, shot5(left, real, &ids, false, Some(i as u32)), shot5(right_later, real, &ids, false, right_frame))
+    };
+    let (_, l, r) = skewed(0, Some(0));
+    let m = measure_known(&l, Some(&r), None, pair(), width_m(U4), Some((real, U4)), Known::default()).expect("said of one frame");
+    eprintln!("the skewed pair said of one frame: {:.1} mm off", apart_m(&m.frame, &real) * 1000.0);
+    assert!(apart_m(&m.frame, &real) > 0.01);
+    for known in [Known::default(), Known { width: true, way_up: true }] {
+        let t = Instant::now();
+        let mut r = Reposition::default();
+        r.press(t, real, U4, None, true, false);
+        let mut measured = 0;
+        for (i, ms) in [20u64, 40, 60].into_iter().enumerate() {
+            let (head, left, right) = skewed(i, None);
+            r.turn(t + Duration::from_millis(ms), Some(head), [None; 2], None, None, Duration::ZERO);
+            if let Ok(m) = measure_known(&left, Some(&right), None, pair(), width_m(U4), Some((real, U4)), known) {
+                assert!(!m.stereo);
+                r.measured(&m).unwrap();
+                measured += 1;
+            }
+        }
+        assert_eq!(measured, if known.width { 3 } else { 0 }, "{known:?}");
+        if let Some(Outcome::Put { panel, .. }) = r.decide(t + Duration::from_millis(100)) {
+            assert!(apart_m(&panel, &real) < 0.001, "{:.1} mm off", apart_m(&panel, &real) * 1000.0);
+        }
+    }
+}
+
+/// Astra 6 (`queued_undated_picture_before_release_must_not_vote_for_room`): three undated pictures asked while the right hand held the camera,
+/// come after it let go 6 cm on, put the old place back in the room. A picture asked before the camera changed hands is never taken after;
+/// those asked after are.
+#[test]
+fn a_picture_asked_before_a_release_never_votes_after_it() {
+    let t = Instant::now();
+    let mut r = Reposition::default();
+    let (old, new) = (pos(0.0, 0.0, -0.45), pos(0.06, 0.0, -0.45));
+    r.press(t, old, U4, Some(1), true, false);
+    r.turn(t, Some(pos(0.0, 0.0, 0.0)), [None, Some(old)], Some(1), None, Duration::ZERO);
+    let asked = r.generation();
+    let release = t + Duration::from_millis(200);
+    r.turn(release, Some(pos(0.0, 0.0, 0.0)), [None, Some(new)], None, None, Duration::ZERO);
+    let at = |frame: Matrix34, generation: u32| Measured { frame, head: pos(0.0, 0.0, 0.0), method: Method::Marks, unit: U4, stereo: true, marker_rms_px: 0.0, eye_off_deg: 0.0, frame_index: None, frame_time_s: None, generation, odd: true };
+    for _ in 0..3 {
+        assert!(r.measured(&at(old, asked)).is_err());
+    }
+    assert!(r.decide(release).is_none(), "put the stale pre-release panel in the room");
+    for _ in 0..3 {
+        r.measured(&at(new, r.generation())).unwrap();
+    }
+    let Some(Outcome::Put { held: None, panel, .. }) = r.decide(release) else { panic!("put where it lies") };
+    assert!(apart_m(&panel, &new) < 1e-4);
+}
+
+/// Astra 8 (`stereo_keeper_must_apply_width_only_correction`): a 300 mm copy in the right place over a 280 mm panel was confirmed for ever. Its
+/// edges 10 mm off by size alone: put at the width both eyes measured. One eye's measures say nothing of the width: nothing moves.
+#[test]
+fn the_keeper_puts_the_width_both_eyes_measure() {
+    let t = Instant::now();
+    let real = pos(0.0, 0.0, -0.45);
+    for stereo in [true, false] {
+        let mut k = Keeper::default();
+        for ms in [0, 100, 200] {
+            let at = t + Duration::from_millis(ms);
+            k.add(at, None, Sample { panel: real, room: real, unit: U4, stereo, method: Method::Marks, at, hand: None, hands: [None; 2], frame_index: None, odd: true });
+        }
+        match (stereo, k.decide(t + Duration::from_millis(210), &real, 0.3 / 410.0, None)) {
+            (true, Some((_, unit, _, true, _))) => assert!((unit - U4).abs() < 1e-9),
+            (false, None) => {}
+            (_, other) => panic!("stereo {stereo}: {other:?}"),
+        }
+    }
+}
+
+/// Astra's control (`known_width_synchronized_stereo_control`), with the fifth mark: both eyes of one frame measure the panel from a belief 5 mm
+/// off, its width too.
+#[test]
+fn both_eyes_of_one_frame_measure_the_panel_and_its_width() {
+    let eyes = pair();
+    let real = pos(0.0, 0.0, -0.45);
+    let ids = [0usize, 1, 2, 4];
+    let m = measure_with(&shot5(eyes[0], real, &ids, false, Some(3)), Some(&shot5(eyes[1], real, &ids, false, Some(3))), None, eyes, width_m(U4), Some((pos(0.005, 0.0, -0.45), U4))).unwrap();
+    assert!(m.stereo && m.odd && apart_m(&m.frame, &real) < 0.001 && turned_deg(&m.frame, &real) < 1.0);
+}
+
+/// Astra 5: the QR code mode kept the copy only once a decoded page opened. It keeps it from its turning on, while it looks for a code.
+#[test]
+fn the_qr_code_mode_keeps_the_copy_while_it_looks_for_a_code() {
+    assert!(keep_wanted(true, false, false, true), "looking for a code, Translate off");
+    assert!(keep_wanted(true, false, true, false), "its page open");
+    assert!(keep_wanted(true, true, false, false), "Translate");
+    assert!(!keep_wanted(true, false, false, false));
+    assert!(!keep_wanted(false, true, true, true), "Reposition not offered");
+}
+
+/// A press 850 ms into a burst had 50 ms left (Astra): it gets the whole time, what the burst measured still counting. A refused burst takes a
+/// number of its own.
+#[test]
+fn a_press_during_a_burst_gets_the_whole_time_and_a_refused_burst_its_own_number() {
+    let t0 = Instant::now();
+    let mut r = Reposition::default();
+    r.burst(t0, plane(), 0.3 / 410.0, None, true).unwrap();
+    let pressed = t0 + Duration::from_millis(850);
+    r.promote(pressed);
+    assert_eq!(r.decide(t0 + MEASURE_AT_MOST + Duration::from_millis(10)), None, "the burst's deadline");
+    assert_eq!(r.decide(pressed + MEASURE_AT_MOST), Some(Outcome::Missed(Missed::NotFound)));
+    let refused = r.refused_number();
+    r.burst(t0, plane(), 0.3 / 410.0, None, true).unwrap();
+    assert!(r.number() > refused);
+}
+
+/// One compositor frame is one vote, however often it is read (Astra 4: the missing index let a frame vote twice).
+#[test]
+fn a_frame_votes_once() {
+    let t0 = Instant::now();
+    let mut r = Reposition::default();
+    r.press(t0, plane(), 0.3 / 410.0, None, true, false);
+    let m = Measured { frame_index: Some(7), ..marked_at(plane(), identity()) };
+    r.measured(&m).unwrap();
+    assert!(r.measured(&m).is_err());
+    let mut keeper = Keeper::default();
+    r.kept_measure(&mut keeper, t0, &m, None).unwrap();
+    assert!(r.kept_measure(&mut keeper, t0, &m, None).is_err());
+}
+
+/// What is known besides the pictures: the width from both eyes' measure until the camera closes or opens again; the way up from the fifth mark
+/// until the camera changes hands.
+#[test]
+fn the_way_up_told_lasts_while_the_camera_stays_in_one_hand() {
+    let t0 = Instant::now();
+    let mut r = Reposition::default();
+    r.turn(t0, Some(identity()), [None; 2], Some(1), None, Duration::ZERO);
+    assert_eq!(r.known(), Known::default());
+    r.told(false, true);
+    assert_eq!(r.known(), Known { width: false, way_up: true });
+    r.told(true, false);
+    assert_eq!(r.known(), Known { width: true, way_up: true });
+    r.turn(t0 + Duration::from_millis(10), Some(identity()), [None; 2], Some(0), None, Duration::ZERO);
+    assert_eq!(r.known(), Known { width: true, way_up: false }, "passed to the other hand");
+    r.forget();
+    assert_eq!(r.known(), Known::default());
 }

@@ -2086,11 +2086,17 @@ impl Controller {
     /// Reads again whether the avatar worn has the capture kit, for what offers 3D pictures. Published only when it changed.
     pub fn follow_worn_kit(self: &Shared) {
         let epoch=self.kit_epoch.locked().clone();
-        let (kit, marks) = if self.view().vrchat.running {
+        let running = self.view().vrchat.running;
+        let (kit, marks) = if running {
             let tree = self.vrchat_avatar_values().1;
             (orbiters_core::osc::capture_kit_in(&tree), orbiters_core::osc::capture_marks_in(&tree))
         } else { (None, None) };
-        self.apply_kit_observation(&epoch,kit,marks);
+        self.apply_kit_observation_kept(&epoch,kit,marks,running);
+        // The camera's Local User mask, for Reposition: off, the camera does not show the avatar's marks.
+        let local = if running { self.local_user() } else { None };
+        self.update_if(|s| { let changed = s.camera_local_user != local; s.camera_local_user = local; changed });
+        // The marks are asked for again now and then while wanted: one lost packet, or VRChat's OSC turned off and on, must not leave them off.
+        if self.camera_marks.load(Ordering::Acquire) && running { self.send_camera_marks(true); }
         if self.view().camera_open_said.is_none() {
             let route = self.camera_route.load(Ordering::Acquire);
             let camera = self.camera_values().into_iter().find_map(|(p,v)| match v {
@@ -2124,6 +2130,12 @@ impl Controller {
     }
 
     fn apply_kit_observation(&self, observed: &(u64,Option<String>), kit: Option<bool>, marks: Option<bool>) -> bool {
+        self.apply_kit_observation_kept(observed, kit, marks, false)
+    }
+
+    /// [`Controller::apply_kit_observation`]; with `kept`, a tree that says nothing of the marks (VRChat's OSCQuery slow or out for a moment)
+    /// keeps what was known of this avatar's: only another avatar ([`Controller::invalidate_kit`]) or a VRChat gone forgets it.
+    fn apply_kit_observation_kept(&self, observed: &(u64,Option<String>), kit: Option<bool>, marks: Option<bool>, kept: bool) -> bool {
         let epoch=self.kit_epoch.locked();
         if *epoch != *observed { return false; }
         if let Some(expected)=&epoch.1 {
@@ -2131,6 +2143,7 @@ impl Controller {
         }
         let mut marks_came = false;
         self.update_if(|s| {
+            let marks = if kept { marks.or(s.worn_marks) } else { marks };
             let changed=s.worn_kit!=kit || s.worn_marks!=marks;
             marks_came = marks == Some(true) && s.worn_marks != marks;
             s.worn_kit=kit;
@@ -4978,6 +4991,24 @@ mod tests {
         let second=ctl.kit_epoch.lock().unwrap().clone();
         assert!(ctl.apply_kit_observation(&second,Some(true),None));
         assert_eq!(ctl.view().worn_kit,Some(true));
+    }
+
+    #[test]
+    fn the_marks_known_of_an_avatar_outlive_a_tree_that_says_nothing_but_not_another_avatar() {
+        let ctl=Controller::new(Settings::default());
+        ctl.on_osc(vec![(AVATAR_CHANGE.into(),vec![OscValue::Text("avtr_marks".into())])],clock::now_ns());
+        let first=ctl.kit_epoch.lock().unwrap().clone();
+        assert!(ctl.apply_kit_observation_kept(&first,Some(true),Some(true),true));
+        assert_eq!(ctl.view().worn_marks,Some(true));
+        // OSCQuery timed out: the tree says nothing, the marks stay known.
+        ctl.apply_kit_observation_kept(&first,None,None,true);
+        assert_eq!(ctl.view().worn_marks,Some(true));
+        // VRChat gone: forgotten.
+        ctl.apply_kit_observation_kept(&first,None,None,false);
+        assert_eq!(ctl.view().worn_marks,None);
+        ctl.apply_kit_observation_kept(&first,Some(true),Some(true),true);
+        ctl.on_osc(vec![(AVATAR_CHANGE.into(),vec![OscValue::Text("avtr_other".into())])],clock::now_ns());
+        assert_eq!(ctl.view().worn_marks,None, "another avatar starts unknown");
     }
 
     #[test]

@@ -1,7 +1,9 @@
 {
   "Moved {mm} mm onto VRChat's camera, found by your avatar's N4N0.": "Movidas {mm} mm sobre la cámara de VRChat, encontrada gracias al N4N0 de tu avatar.",
   "These tools were already on VRChat's camera, found by your avatar's N4N0.": "Estas herramientas ya estaban sobre la cámara de VRChat, encontrada gracias al N4N0 de tu avatar.",
-  "Update N4N0": "Actualizar N4N0",
   "Update N4N0 on your avatar to reposition": "Actualiza el N4N0 de tu avatar para recolocar",
-  "In Orbiters, My Avatar: update N4N0, then upload the avatar again.": "En Orbiters, My Avatar: actualiza N4N0 y vuelve a subir el avatar."
+  "In Orbiters, My Avatar: update N4N0, then upload the avatar again.": "En Orbiters, My Avatar: actualiza N4N0 y vuelve a subir el avatar.",
+  "Turn on Local User": "Activa Local User",
+  "Turn on Local User in VRChat's camera to reposition": "Activa Local User en la cámara de VRChat para reposicionar",
+  "Your avatar's N4N0 draws the marks Reposition finds, and VRChat's camera leaves your avatar out while Local User is off.": "El N4N0 de tu avatar dibuja las marcas que busca Reposicionar, y la cámara de VRChat deja fuera tu avatar mientras Local User está desactivado."
 }

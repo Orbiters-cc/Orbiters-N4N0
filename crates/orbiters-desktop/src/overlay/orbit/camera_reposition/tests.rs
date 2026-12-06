@@ -690,3 +690,33 @@ fn what_a_look_costs() {
     eprintln!("a look: found in {:.1} ms on average ({:.1} at worst), solved in {:.2} ms ({:.2})", mean(&found_ms), worst(&found_ms), mean(&solved_ms), worst(&solved_ms));
     assert!(worst(&found_ms) + worst(&solved_ms) < 100.0);
 }
+
+#[test]
+fn a_picture_is_dated_by_a_recent_head_never_by_an_older_one_pointing_the_same_way() {
+    let t0 = Instant::now();
+    let mut r = Reposition::default();
+    let hand = with_rot(exp([0.2, -0.1, 0.0]), [0.2, 1.1, -0.3]);
+    let in_hand = with_rot(exp([0.0, 0.1, 0.0]), [0.0, 0.05, -0.12]);
+    r.press(t0, then(&hand, &in_hand), 0.3 / 410.0, Some(1), true);
+    let at = |deg: f32| with_rot(exp([0.0, deg.to_radians(), 0.0]), [0.0, 1.6, 0.0]);
+    // Early on the head looks 5° aside while the hand moves; then it turns away, and comes back to 5° with the hand still.
+    let mut k = 0u64;
+    let mut step = |r: &mut Reposition, deg: f32, hand: Matrix34| {
+        r.turn(t0 + Duration::from_millis(20 * k), Some(at(deg)), [None, Some(hand)]);
+        k += 1;
+    };
+    for j in 0..10 {
+        let mut moving = hand;
+        moving.m[0][3] += 0.01 * j as f32;
+        step(&mut r, 5.0, moving);
+    }
+    let away = (HEAD_MATCH_WITHIN.as_millis() as usize / 20) + 20;
+    for _ in 0..away {
+        step(&mut r, 30.0, hand);
+    }
+    for _ in 0..5 {
+        step(&mut r, 5.0, hand);
+    }
+    // The picture's head is the recent 5°: measured in the still hand, not left aside by the old moving one.
+    assert!(r.measured(&measured_at(then(&hand, &in_hand), at(5.0))).is_ok());
+}

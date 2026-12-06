@@ -67,6 +67,11 @@ const HAND_STILL_M: f32 = 0.005;
 const HAND_STILL_DEG: f32 = 2.0;
 /// How far the head of a picture may be from the nearest head we kept (its time is found by its head).
 const HEAD_MATCH_DEG: f32 = 2.5;
+/// How far back from the newest head kept a picture's head is looked for: a pair is read within a few frames of being drawn, so an older
+/// head that happens to point the same way (a head turning back) is not taken for it.
+const HEAD_MATCH_WITHIN: Duration = Duration::from_millis(if cfg!(debug_assertions) { 2_000 } else { 250 });
+/// How far round each mark's expected place it is looked for, in units of VRChat's panel (the marks stand about 156 apart).
+const MARK_SEARCH_UNITS: f32 = 75.0;
 
 /// The camera's picture on VRChat's panel, in the panel's units: as wide as the panel's picture ([`camera_track::PANEL_SIZE`]) and the camera's
 /// shape, 16:9 (VRChat's camera renders 16:9; its screen shows all of it across). Where N4N0's marks are on the panel follows.
@@ -662,6 +667,8 @@ pub enum Missed {
     Moving,
     /// The avatar worn has no N4N0 that draws the camera marks (older than Toolkit 0.5.13 at its upload): nothing is measured.
     NoMarks,
+    /// VRChat's camera mask "Local User" is off: the camera leaves the wearer's avatar out, and N4N0's marks with it.
+    LocalHidden,
 }
 
 //// What the button and the line under the camera show.
@@ -740,9 +747,14 @@ impl Reposition {
 
     /// A press on an avatar without the marks: nothing measured, what to do said for a moment.
     pub fn no_marks(&mut self, now: Instant) {
+        self.refuse(now, Missed::NoMarks);
+    }
+
+    /// A press that cannot find the marks for a known reason (`why`): nothing measured, what to do said for a moment.
+    pub fn refuse(&mut self, now: Instant, why: Missed) {
         self.cancel();
         self.began = Some(now);
-        self.said = Some((now, Shown::Missed(Missed::NoMarks)));
+        self.said = Some((now, Shown::Missed(why)));
     }
 
     /// The camera closed, or its tools went: nothing goes on.
@@ -775,7 +787,9 @@ impl Reposition {
         let Some(held) = held else {
             return Ok(Sample { panel: m.frame, unit: m.unit, method: m.method });
         };
-        let Some(i) = (0..self.kept.len()).min_by(|&a, &b| turned_deg(&self.kept[a].1, &m.head).total_cmp(&turned_deg(&self.kept[b].1, &m.head))) else {
+        let newest = self.kept.back().map(|k| k.0);
+        let recent = |k: usize| newest.is_some_and(|n| n.saturating_duration_since(self.kept[k].0) <= HEAD_MATCH_WITHIN);
+        let Some(i) = (0..self.kept.len()).filter(|&k| recent(k)).min_by(|&a, &b| turned_deg(&self.kept[a].1, &m.head).total_cmp(&turned_deg(&self.kept[b].1, &m.head))) else {
             return Err("no head kept"); // i18n: not shown (diagnostics)
         };
         let (at, head, hands) = self.kept[i];
@@ -882,8 +896,8 @@ pub const KEEP_EVERY: Duration = Duration::from_millis(100);
 pub const KEEP_WINDOW: Duration = Duration::from_millis(1500);
 /// Measures that must agree before the tools move, and how far off the tools must be for it: less is noise, and moving for it is jitter.
 pub const KEEP_AGREEING: usize = 3;
-pub const KEEP_MOVE_M: f32 = 0.0015;
-pub const KEEP_MOVE_DEG: f32 = 0.3;
+pub const KEEP_MOVE_M: f32 = 0.002;
+pub const KEEP_MOVE_DEG: f32 = 0.6;
 /// How long the tools ease onto a kept measure: slow enough not to be seen as a jump.
 pub const KEEP_EASE: Duration = Duration::from_millis(300);
 /// Without our markers the eye is SteamVR's for the picture's frame: read only while the head turns slower than this (degrees a second), where
@@ -1121,7 +1135,9 @@ pub fn marks_predicted(eye: &Matrix34, mirror: &Mirror, size: [f32; 2], frame: &
     let across = (q[1][0] - q[0][0]).hypot(q[1][1] - q[0][1]);
     let per_unit = across / (on[1][0] - on[0][0]);
     // A drift of a few centimetres (60 units, ~4.4 cm at VRChat's usual size), never as far as the next mark (about 156 units away).
-    Some((q, MARK_INNER_UNITS * per_unit, (60.0 * per_unit).max(24.0)))
+    // Room for a drift of up to about 5.5 cm on a panel at arm's length: half the marks' spacing less a little, so a search never reaches the
+    // neighbouring mark.
+    Some((q, MARK_INNER_UNITS * per_unit, (MARK_SEARCH_UNITS * per_unit).max(24.0)))
 }
 
 /// The similarity (turn, scale, shift) that takes the predicted places of the marks found to where they were found, least squares.
@@ -1276,8 +1292,8 @@ fn look(
                 last_index = index;
                 last_look = Some(began);
                 // Without our markers, the eyes SteamVR drew this very frame with, when it says (else the eyes now, the head being still).
-                let timed = match (index, source.frame_timing()) {
-                    (Some(i), Some(t)) if t.frame_index == i && t.hmd_pose.pose_is_valid => {
+                let timed = match index.and_then(|i| source.frame_timing_of(i)) {
+                    Some(t) if t.hmd_pose.pose_is_valid => {
                         let head = t.hmd_pose.device_to_absolute;
                         Some([then(&head, &now.eye_to_head[0]), then(&head, &now.eye_to_head[1])])
                     }
@@ -1312,7 +1328,7 @@ fn look(
                 // The flight recorder: every look of a press, always (a release build's too), and one in ten of the keeper's.
                 looks += 1;
                 if keep_timing || now.every.is_zero() || looks % 10 == 0 {
-                    let off = |eye: Option<Matrix34>| eye.zip(timed).map(|(e, t)| format!("{:.2}° {:.1} mm", turned_deg(&e, &t[0]), apart_m(&e, &t[0]) * 1000.0)).unwrap_or_else(|| "-".into());
+                    let off = |eye: Option<Matrix34>| eye.zip(timed).map(|(e, t)| format!("{:.2}° {:.1} mm", turned_deg(&e, &t[0]), apart_m(&e, &t[0]) * 1000.0)).unwrap_or_else(|| "-".into()); // i18n: not shown (diagnostics)
                     let ours = now.markers.as_ref().and_then(|m| corrected_eye(&shots[0], m).ok()).map(|(e, ..)| e);
                     super::super::vr_log::line(&format!("camera reposition: look {looks} ({}), {}x{} px, read {read_ms:.0} ms, found {found_ms:.1} ms, solved {:.1} ms; eye by {by:?} (the frame's off our markers' by {}); marks {} / {}, markers {} / {}: {}", if now.every.is_zero() { "press" } else { "kept" }, left.width, left.height, began.elapsed().as_secs_f32() * 1000.0 - read_ms - found_ms, off(ours), shots[0].marks.iter().flatten().count(), shots[1].marks.iter().flatten().count(), shots[0].markers.iter().flatten().count(), shots[1].markers.iter().flatten().count(), match &result { Ok(m) => format!("{:?} at {:?} {}, rms {:.2} px", m.method, [m.frame.m[0][3], m.frame.m[1][3], m.frame.m[2][3]], if m.stereo { "stereo" } else { "one eye" }, m.marker_rms_px), Err(e) => e.to_string() })); // i18n: not shown (diagnostics)
                 }

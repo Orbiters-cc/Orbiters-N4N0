@@ -5087,6 +5087,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 Shown::Done { .. } => (icons::CHECK, tr("Repositioned")),
                 // The avatar's N4N0 draws no camera marks: what to do, not a press that cannot work.
                 Shown::NoMarks | Shown::Missed(super::camera_reposition::Missed::NoMarks) => (icons::CLOUD_ARROW_UP, tr("Update N4N0")),
+                Shown::Missed(super::camera_reposition::Missed::LocalHidden) => (icons::USER, tr("Turn on Local User")),
                 Shown::Missed(_) => (icons::EYE, tr("Look at the camera")),
                 Shown::Idle => (icons::CROSSHAIR, tr("Reposition")),
             };
@@ -6002,6 +6003,10 @@ fn reposition_words(shown: super::camera_reposition::Shown) -> Option<(String, S
     Some(match shown {
         Shown::Idle | Shown::NoMarks => return None,
         Shown::Missed(Missed::NoMarks) => no_marks_words(),
+        Shown::Missed(Missed::LocalHidden) => (
+            tr("Turn on Local User in VRChat's camera to reposition").into(),
+            tr("Your avatar's N4N0 draws the marks Reposition finds, and VRChat's camera leaves your avatar out while Local User is off.").into(),
+        ),
         Shown::Measuring => (tr("Repositioning…").into(), tr("Keep looking at the camera a moment.").into()),
         // Which way the panel was found: by the worn avatar's N4N0 (its camera marks), or by VRChat's own outline.
         Shown::Done { by_mm, by: Method::Marks, .. } if by_mm < 2 => (tr("Repositioned").into(), tr("These tools were already on VRChat's camera, found by your avatar's N4N0.").into()),
@@ -8186,6 +8191,7 @@ mod tests {
         assert_eq!(said(Shown::Missed(Missed::NoMarks)), Some(tr("Update N4N0 on your avatar to reposition").to_string()));
         let pointed_no_marks = Facts { pointed: Some(Action::CameraReposition), ..with(Some(Shown::NoMarks), LineUp::Again, false) };
         assert_eq!(camera_words(&pointed_no_marks).map(|w| w.0), Some(tr("Update N4N0 on your avatar to reposition").to_string()));
+        assert_eq!(said(Shown::Missed(Missed::LocalHidden)), Some(tr("Turn on Local User in VRChat's camera to reposition").to_string()));
         assert_eq!(said(Shown::Idle), camera_words(&with(None, LineUp::Again, false)).map(|w| w.0), "idle: nothing of its own");
         let pointed = Facts { pointed: Some(Action::CameraReposition), ..with(Some(Shown::Idle), LineUp::Again, false) };
         assert_eq!(camera_words(&pointed).map(|w| w.0), Some(tr("Reposition").to_string()));

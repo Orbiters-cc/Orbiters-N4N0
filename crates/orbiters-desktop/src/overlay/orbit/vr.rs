@@ -1431,6 +1431,9 @@ impl OrbitVr {
         let eye_to_head = [steamvr.eye_to_head(vr::compositor::Eye::Left), steamvr.eye_to_head(vr::compositor::Eye::Right)];
         let mirrors = [camera_track::Mirror::whole_eye(steamvr.projection_raw(vr::compositor::Eye::Left)), camera_track::Mirror::whole_eye(steamvr.projection_raw(vr::compositor::Eye::Right))];
         let eyes_now = head.map(|h| [space::compose(&h, &eye_to_head[0]), space::compose(&h, &eye_to_head[1])]);
+        // A press is refused only when VRChat says the avatar has no marks; while it has not said (OSCQuery slow, just after an avatar change)
+        // the press looks for them, and says what it found.
+        let no_marks = self.camera_worn_marks_said == Some(false);
         let marks = self.camera_worn_marks;
         // The sandbox's lab: a drift injected into the copy, and/or a press, as if by the button.
         let lab = rp::lab_ask(sandbox);
@@ -1453,7 +1456,10 @@ impl OrbitVr {
             rp::PRESS_MARKERS.store(show, std::sync::atomic::Ordering::Relaxed);
             super::super::vr_log::line(&format!("camera reposition: the lab says a press shows our markers: {show}")); // i18n: not shown (diagnostics)
         }
-        if pressed && !marks && !self.camera_reposition.is_measuring() {
+        if pressed && !no_marks && self.camera_local_user == Some(false) && !self.camera_reposition.is_measuring() {
+            self.camera_reposition.refuse(now, rp::Missed::LocalHidden);
+            super::super::vr_log::line("camera reposition: pressed with VRChat's camera mask Local User off: told to turn it on"); // i18n: not shown (diagnostics)
+        } else if pressed && no_marks && !self.camera_reposition.is_measuring() {
             self.camera_reposition.no_marks(now);
             super::super::vr_log::line(&format!("camera reposition: pressed on an avatar without N4N0's camera marks (VRChat says {:?}): told to update N4N0", self.camera_worn_marks_said)); // i18n: not shown (diagnostics)
         } else if pressed && !self.camera_reposition.is_measuring() {
@@ -2520,6 +2526,8 @@ pub struct OrbitVr {
     camera_keep_tally: (u32, u32, Option<&'static str>),
     /// What VRChat's tree said of the marks (`Snapshot::worn_marks`), for the log.
     camera_worn_marks_said: Option<bool>,
+    /// VRChat's camera mask Local User (`Snapshot::camera_local_user`): off, a press says to turn it on.
+    camera_local_user: Option<bool>,
     /// Keeping now: its reader is `camera_looker`, its measures `camera_keeper`.
     camera_keeping: bool,
     camera_keeper: super::camera_reposition::Keeper,
@@ -2657,6 +2665,7 @@ impl OrbitVr {
             camera_keep_lab: false,
             camera_keep_tally: (0, 0, None),
             camera_worn_marks_said: None,
+            camera_local_user: None,
             camera_keeping: false,
             camera_keeper: Default::default(),
             camera_keep_logged: Default::default(),
@@ -3172,6 +3181,7 @@ impl OrbitVr {
         }
         // Kept on the panel by the avatar's marks while what stands on the copy must stay on the panel: the camera's translations, a code's page.
         self.camera_worn_marks = cx.snap.worn_marks == Some(true);
+        self.camera_local_user = cx.snap.camera_local_user;
         if self.camera_worn_marks_said != cx.snap.worn_marks {
             super::super::vr_log::line(&format!("camera reposition: VRChat says the avatar worn has N4N0's camera marks: {:?}", cx.snap.worn_marks)); // i18n: not shown (diagnostics)
             self.camera_worn_marks_said = cx.snap.worn_marks;
@@ -3179,7 +3189,7 @@ impl OrbitVr {
         // Without N4N0's camera marks on the avatar worn the button says to update it (VRChat's outline alone failed every press on the owner's
         // computer, 2026-12-05): never a press that cannot work.
         let shown = self.camera_reposition.shown(now);
-        let shown = if !self.camera_worn_marks && shown == super::camera_reposition::Shown::Idle { super::camera_reposition::Shown::NoMarks } else { shown };
+        let shown = if cx.snap.worn_marks == Some(false) && shown == super::camera_reposition::Shown::Idle { super::camera_reposition::Shown::NoMarks } else { shown };
         self.panels.camera_reposition_state(reposition_offered.then_some(shown));
         self.camera_keep_wanted = reposition_offered && (cx.snap.settings.translate.camera || self.panels.camera_page_up());
         if !self.camera_lining {

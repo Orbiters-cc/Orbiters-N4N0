@@ -261,7 +261,7 @@ impl super::Controller {
     }
 
     /// The mask as VRChat last said it: what it sent since, else what its tree said at the start.
-    fn local_user(&self) -> Option<bool> {
+    pub(super) fn local_user(&self) -> Option<bool> {
         let heard = self.osc_values.locked().latest.get(LOCAL_PLAYER).and_then(|(v, _)| v.first().map(OscValue::truthy));
         heard.or(self.hide.locked().mask)
     }

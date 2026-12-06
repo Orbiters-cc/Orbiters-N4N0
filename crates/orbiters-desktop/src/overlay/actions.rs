@@ -499,6 +499,8 @@ pub struct Actions {
     /// The held translation screen's (batch 1205): the triggers and grips it takes from VRChat, by the panels' own rules.
     screen_blocked: [bool; 2],
     screen_grips: [bool; 2],
+    input_snapshot: std::cell::Cell<Option<std::time::Instant>>,
+    blocked_since: std::cell::Cell<[Option<std::time::Instant>; 2]>,
     blocked_active: std::cell::Cell<[bool; 2]>,
     /// The set that takes a stick from VRChat, and each hand's stick in it.
     small_view: Option<(ActionSetHandle, [ActionHandle; 2])>,
@@ -621,7 +623,7 @@ impl Actions {
                 pane_blocked: [false; 2],
                 screen_blocked: [false; 2],
                 screen_grips: [false; 2],
-                blocked_active: Default::default(),
+                input_snapshot: Default::default(), blocked_since: Default::default(), blocked_active: Default::default(),
                 small_view: Some(small_view),
                 sticks_taken: [false; 2],
                 hold: Some(hold),
@@ -634,7 +636,7 @@ impl Actions {
             },
             Err(e) => {
                 log_warn!("SteamVR actions unavailable: {e}", e = e);
-                Self { walk: None, menu: None, taps: Taps::default(), presses: None, press_down: [false; 2], trigger_known: Default::default(), pads: None, panel: None, orbit: None, grip: None, blocked: [false; 2], pane_blocked: [false; 2], screen_blocked: [false; 2], screen_grips: [false; 2], blocked_active: Default::default(), small_view: None, sticks_taken: [false; 2], hold: None, grips_taken: [false; 2], grip_known: Default::default(), sets: Vec::new(), failed: Some(e), menu_down: false, laser_kinds: Default::default() }
+                Self { walk: None, menu: None, taps: Taps::default(), presses: None, press_down: [false; 2], trigger_known: Default::default(), pads: None, panel: None, orbit: None, grip: None, blocked: [false; 2], pane_blocked: [false; 2], screen_blocked: [false; 2], screen_grips: [false; 2], input_snapshot: Default::default(), blocked_since: Default::default(), blocked_active: Default::default(), small_view: None, sticks_taken: [false; 2], hold: None, grips_taken: [false; 2], grip_known: Default::default(), sets: Vec::new(), failed: Some(e), menu_down: false, laser_kinds: Default::default() }
             }
         }
     }
@@ -646,10 +648,14 @@ impl Actions {
 
     /// Reads every set for this frame (before reading any action).
     pub fn update(&self, steamvr: &vr::Client) -> bool {
-        if self.sets.is_empty() {
-            return false;
-        }
-        let Ok(input) = steamvr.input() else { return false };
+        let input = match steamvr.input() {
+            Ok(input) if !self.sets.is_empty() => input,
+            _ => {
+                self.blocked_active.set([false; 2]);
+                self.blocked_since.set([None; 2]);
+                return false;
+            }
+        };
         // Every turn of the overlay's loop (some ninety a second): on the stack, as SteamVR's own copy of them is.
         let mut active = [ActiveSet::default(); MOST_SETS];
         let mut count = 0;
@@ -663,9 +669,31 @@ impl Actions {
             *slot = set;
             count += 1;
         }
+        // The snapshot is frozen at UpdateActionState. Anchor an edge at the earliest
+        // possible snapshot instant so wall time spent processing the frame cannot age it forward.
+        self.input_snapshot.set(Some(std::time::Instant::now()));
         let ok = input.update_active(&active[..count]).is_ok();
-        self.blocked_active.set(if ok && self.orbit.is_some() { taken } else { [false; 2] });
+        let active = if ok && self.orbit.is_some() { taken } else { [false; 2] };
+        let since = self.blocked_since.get();
+        let now = std::time::Instant::now();
+        self.blocked_since.set(std::array::from_fn(|h| active[h].then(|| since[h].unwrap_or(now))));
+        self.blocked_active.set(active);
         ok
+    }
+
+    /// Fresh level and the instant the current continuous override was acknowledged.
+    /// A reported change after that instant can prove a down on the first blocking update.
+    pub fn camera_trigger_samples(&self, steamvr: &vr::Client) -> [Option<super::orbit::block::TriggerSample>; 2] {
+        use super::orbit::block::TriggerSample;
+        let (Some(orbit), Some(free), Ok(input)) = (self.orbit, self.presses, steamvr.input()) else { return [None; 2] };
+        let since = self.blocked_since.get();
+        std::array::from_fn(|h| {
+            let since = since[h];
+            let data = input.digital(if since.is_some() { orbit.triggers[h] } else { free[h] }).ok().filter(|d| d.active)?;
+            let changed_after_block = since.is_some_and(|start| data.changed && data.update_time.is_finite() && data.update_time < 0.
+                && self.input_snapshot.get().is_some_and(|snapshot| -(data.update_time as f64) < snapshot.saturating_duration_since(start).as_secs_f64()));
+            Some(TriggerSample { down: data.state, since, changed_after_block })
+        })
     }
 
     /// Which hands' triggers VRChat does not get from the next read on (`overlay::orbit::block`). Said anew at each read: it ends by not being said.

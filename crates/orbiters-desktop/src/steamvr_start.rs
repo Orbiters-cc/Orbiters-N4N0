@@ -55,8 +55,8 @@ pub fn sandbox_runs() -> bool {
 
 /// A build the sandbox itself started for a test (its `app` action sets `ORBITERS_VR_SANDBOX_ROOT`): the sandbox's SteamVR is
 /// the one it is there to test, so it is taken as SteamVR. Since the agent's VR sessions (0e8b23ff) every app left it alone,
-/// test builds included, and no overlay ever started in the sandbox (N-friend-lag, 2026-11-16). A release build too (batch
-/// 1207: the shipped profile is the one proven there); the installed app never has the variable.
+/// test builds included, and no overlay ever started in the sandbox (N-friend-lag, 2026-11-16). Any build profile (batch 1207:
+/// what ships, the release profile, is what is proven there); the installed app never has the variable.
 pub fn sandbox_test_app() -> bool {
     std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_some()
 }

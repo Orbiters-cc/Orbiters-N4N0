@@ -651,11 +651,13 @@ pub struct Locomotion {
     pub fused: crate::fuse::Fused,
     /// Where VRChat turns the world with the stick, learnt from the eyes anchor ([`crate::fuse::TurnPivot`], batch 1206).
     pub pivot: crate::fuse::TurnPivot,
+    /// VRChat's logged scale checked against the eyes anchor's distances ([`crate::fuse::ScaleCheck`], batch 1206).
+    pub scale_check: crate::fuse::ScaleCheck,
 }
 
 impl Default for Locomotion {
     fn default() -> Self {
-        Self { to_tracking: IDENTITY, tuning: Tuning::default(), osc: Osc::default(), player_height: None, gain: 1.0, turn_gain: 1.0, turned_by: 0.0, turn: TurnStick::default(), last: None, walked: 0.0, turned: 0.0, walked_by: [0.0; 3], total: [0.0; 2], cam: CameraFix::default(), anchor: AnchorFix::default(), world_speed: 1.0, walk_last: None, walk_held: None, walk_steady_since: None, said_last: None, said_level_since: None, walk_since: None, desktop: false, vrchat_scale: None, fused: crate::fuse::Fused::default(), pivot: crate::fuse::TurnPivot::default() }
+        Self { to_tracking: IDENTITY, tuning: Tuning::default(), osc: Osc::default(), player_height: None, gain: 1.0, turn_gain: 1.0, turned_by: 0.0, turn: TurnStick::default(), last: None, walked: 0.0, turned: 0.0, walked_by: [0.0; 3], total: [0.0; 2], cam: CameraFix::default(), anchor: AnchorFix::default(), world_speed: 1.0, walk_last: None, walk_held: None, walk_steady_since: None, said_last: None, said_level_since: None, walk_since: None, desktop: false, vrchat_scale: None, fused: crate::fuse::Fused::default(), pivot: crate::fuse::TurnPivot::default(), scale_check: crate::fuse::ScaleCheck::default() }
     }
 }
 
@@ -739,10 +741,10 @@ impl Locomotion {
     /// eye height against the Player Height (batch 1205: the owner's VRChat measures by arm span and keeps no Player Height, so
     /// the sticks walked at 1.0 whatever the avatar, and the anchor's gaps between drops went by as much off).
     pub fn world_scale(&self) -> f32 {
-        // Batch 1206: VRChat's own figure, when its log said it (exact: the sandbox's anchor readings agreed to 0.3 %); else the
-        // eyes anchor's distances alone ([`crate::fuse::RangeScale`]).
+        // Batch 1206: VRChat's own figure, when its log said it (exact: the sandbox's anchor readings agreed to 0.3 %) and the
+        // anchor's distances do not keep disagreeing with it; else the eyes anchor's distances alone ([`crate::fuse::RangeScale`]).
         if self.tuning.fused {
-            if let Some(s) = self.vrchat_scale {
+            if let Some(s) = self.logged_scale() {
                 return s;
             }
             if let Some(k) = self.fused.range.k {
@@ -968,6 +970,11 @@ impl Locomotion {
         motion
     }
 
+    /// VRChat's logged tracking scale, unless the eyes anchor's distances keep disagreeing with it ([`crate::fuse::ScaleCheck`]).
+    pub fn logged_scale(&self) -> Option<f32> {
+        self.vrchat_scale.filter(|_| !self.scale_check.doubted)
+    }
+
     /// [`Tuning::fused`]: the eyes anchor's readings whose head has come, each placed in the room with the head of its moment
     /// (`read_at + lead`) and the scale, and given to the filter ([`crate::fuse`]) with its noise: how fast the head turned and
     /// moved then times how unsure that moment is, and its distance from A times how unsure the scale is.
@@ -976,7 +983,7 @@ impl Locomotion {
         // Room metres a world metre: VRChat's own (its log), else the distances' ([`crate::fuse::RangeScale`]), else an avatar's
         // known one, VRChat's eye height against the Player Height, or 1.
         let prior = (self.osc.eye_height.is_some() && self.player_height.is_some()).then(|| 1.0 / self.world_scale());
-        let (k, sure) = match (self.vrchat_scale, self.fused.range.k) {
+        let (k, sure) = match (self.logged_scale(), self.fused.range.k) {
             (Some(s), _) => (1.0 / s, 0.003),
             (None, Some(k)) => (k, 0.02),
             (None, None) => (self.anchor.scale.or(prior).unwrap_or(1.0), 0.1),
@@ -1044,6 +1051,13 @@ impl Locomotion {
             let sigma_t = if fix.lead_turned >= LEAD_TURNED_RAD { 0.025 } else { 0.040 };
             if quiet && still && settled_long && turning < SCALE_TURN_MAX {
                 self.fused.range.add(t, drop, eyes, geometry::norm(a), geometry::norm(b), pa, pb);
+                // Each new solve checks VRChat's figure (batch 1206: logged, not trusted blindly).
+                if self.fused.range.solves != self.scale_check.seen {
+                    self.scale_check.seen = self.fused.range.solves;
+                    if let (Some(v), Some(kr), Some(last)) = (self.vrchat_scale, self.fused.range.k, self.fused.range.last) {
+                        self.scale_check.check(v, kr, last.2, self.fused.range.added_total);
+                    }
+                }
             }
             // The stick turning the world and nothing else (no walk, the head nearly still): VRChat's turning centre.
             let world_turning = fix.timeline.iter().any(|(tt, _, m)| *tt >= t - 0.15 && *tt <= t + 0.15 && heading(m).abs() > 1e-5);
@@ -1225,6 +1239,9 @@ impl Locomotion {
             "/usercamera/Mode" | "/usercamera/Flying" => self.camera_state(name, value),
             TRACKING_SCALE => {
                 if value.is_finite() && (0.05..20.0).contains(&value) {
+                    if self.vrchat_scale != Some(value) {
+                        self.scale_check.restart();
+                    }
                     self.vrchat_scale = Some(value);
                 }
             }
@@ -1245,6 +1262,8 @@ impl Locomotion {
                 self.osc.eye_height = None;
                 self.fused.new_drop();
                 self.fused.range.forget();
+                self.scale_check.restart();
+                self.scale_check.seen = 0;
                 self.pivot.forget();
             }
             ANCHOR_HOLD => {

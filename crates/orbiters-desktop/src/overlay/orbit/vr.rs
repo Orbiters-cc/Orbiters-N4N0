@@ -2837,7 +2837,7 @@ impl OrbitVr {
         let camera_wanted = settings.camera_tiles && camera == Some(true);
         // The picture is read only when the person turned that on; in the sandbox it is read anyway, as the ground truth the reckoning is
         // measured against (camera-truth.jsonl), and the reckoning still places the tools.
-        let camera_sandbox = cfg!(debug_assertions) && std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_some();
+        let camera_sandbox = std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_some();
         if !camera_wanted || camera_just_opened {
             self.camera_measuring = Measuring::default();
             self.camera_stereo_sighting = None;

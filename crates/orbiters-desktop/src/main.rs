@@ -118,9 +118,10 @@ mod test_crash;
 
 /// A development build reads switches from `<its name>.env` beside it, `ORBITERS_…=value` a line: the VR sandbox's
 /// shared session starts every agent's program with the session controller's own environment, so a test build cannot
-/// be given its switches (`ORBITERS_TRANSLATE_ON`, …) any other way. Release builds never read it.
+/// be given its switches (`ORBITERS_TRANSLATE_ON`, …) any other way. A release build reads it only when the sandbox
+/// started it (`ORBITERS_VR_SANDBOX_ROOT`, batch 1206: the release-profile proofs); otherwise never.
 fn sandbox_switches() {
-    if !cfg!(debug_assertions) {
+    if !cfg!(debug_assertions) && std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_none() {
         return;
     }
     let Some(file) = std::env::current_exe().ok().map(|e| e.with_extension("env")) else { return };

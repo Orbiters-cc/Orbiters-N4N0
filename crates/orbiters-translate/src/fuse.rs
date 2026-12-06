@@ -106,6 +106,13 @@ pub struct RangeScale {
     samples: VecDeque<(u32, V3, f32, f32, V3, V3)>,
     pub k: Option<f32>,
     pub rms: f32,
+    /// How many solves were taken (each one a new `k`).
+    pub solves: u32,
+    /// How many samples were ever added (a strike of [`ScaleCheck`] needs the window mostly renewed).
+    pub added_total: u64,
+    /// The last solve tried: its `k`, its fit (room metres, root mean square), `k`'s standard error against `k`, the head's
+    /// spread (room metres) and the samples.
+    pub last: Option<(f32, f32, f32, f32, usize)>,
     solved_at: f64,
     added: usize,
 }
@@ -117,6 +124,11 @@ const RANGE_SPREAD: f32 = 0.03 * 0.03;
 const RANGE_LEAST: usize = 60;
 /// A solve whose distances miss by more than this (room metres, root mean square) is not taken.
 const RANGE_RMS: f32 = 0.006;
+/// A solve whose `k` is less sure than this (standard error against `k`) is not taken. Batch 1206's prototype on the sandbox's
+/// recording (`anchor/tools/range_proto.py`): with the head moved 8 to 17 cm, `k` came within 0.1 to 0.6 % of VRChat's, its
+/// standard error 0.1 to 0.2 %; with the head only turning (under 3 cm) nothing was pinned, and a fit could be small and wrong.
+const RANGE_SE: f64 = 0.01;
+const RANGE_ITERATIONS: usize = 20;
 
 impl RangeScale {
     pub fn add(&mut self, now: f64, drop: u32, head: V3, da: f32, db: f32, pa: V3, pb: V3) {
@@ -134,6 +146,7 @@ impl RangeScale {
             self.samples.retain(|s| s.0 >= keep);
         }
         self.added += 1;
+        self.added_total += 1;
         if now - self.solved_at >= 0.5 && self.added >= 20 {
             self.solved_at = now;
             self.added = 0;
@@ -165,7 +178,15 @@ impl RangeScale {
         // Unknowns: k, then each drop's A and B.
         let m = 1 + 6 * drops.len();
         let mut x = vec![0.0f64; m];
-        x[0] = self.k.unwrap_or(1.0) as f64;
+        // From the last solve, else from the scale the first sample was placed with (its point's distance in the room against
+        // the world's): a start consistent with the points' starts.
+        x[0] = self.k.map_or_else(
+            || {
+                let s = &self.samples[0];
+                (geometry::norm(sub(s.4, s.1)) / s.2.max(1e-3)) as f64
+            },
+            |k| k as f64,
+        );
         for (j, d) in drops.iter().enumerate() {
             let first = self.samples.iter().find(|s| s.0 == *d).expect("a sample of it");
             for c in 0..3 {
@@ -174,7 +195,9 @@ impl RangeScale {
             }
         }
         let mut rms = f64::MAX;
-        for _ in 0..8 {
+        let mut sigma = f64::MAX;
+        let mut normal = Vec::new();
+        for _ in 0..RANGE_ITERATIONS {
             let mut ata = vec![vec![0.0f64; m]; m];
             let mut atb = vec![0.0f64; m];
             let mut sum = 0.0;
@@ -199,6 +222,10 @@ impl RangeScale {
                 }
             }
             rms = (sum / (2 * n) as f64).sqrt();
+            sigma = (sum / (2 * n).saturating_sub(m).max(1) as f64).sqrt();
+            // k's error is read from the normal matrix before its damping (batch 1206 review: with it, an unpinned k's error
+            // came out about 0.3 %).
+            normal = ata.clone();
             for (i, row) in ata.iter_mut().enumerate() {
                 row[i] += 1e-6 + 1e-3 * row[i];
             }
@@ -206,12 +233,96 @@ impl RangeScale {
             for i in 0..m {
                 x[i] += step[i];
             }
+            if step.iter().fold(0.0f64, |a, s| a.max(s.abs())) < 1e-7 {
+                break;
+            }
         }
         let k = x[0] as f32;
         self.rms = rms as f32;
-        if k.is_finite() && (0.05..20.0).contains(&k) && self.rms < RANGE_RMS {
+        // How well the head's moves pinned k: its standard error, from the normal matrix.
+        let mut unit = vec![0.0f64; m];
+        unit[0] = 1.0;
+        let se = solve_linear(normal, unit).map_or(f64::INFINITY, |z| z[0].max(0.0).sqrt() * sigma) / x[0].abs().max(1e-6);
+        self.last = Some((k, self.rms, se as f32, spread.sqrt(), n));
+        if k.is_finite() && (0.05..20.0).contains(&k) && self.rms < RANGE_RMS && se < RANGE_SE {
             self.k = Some(k);
+            self.solves += 1;
         }
+    }
+}
+
+/// How far VRChat's logged scale and the distances' may differ before it counts as a disagreement (batch 1206's prototype
+/// on the sandbox's recording: the distances' k within -0.4 to +0.6 % of VRChat's once the head had moved 8 cm or more)...
+pub const SCALE_DOUBT: f32 = 0.04;
+/// ... and how close they must come again before VRChat's figure is trusted again (apart from the first: no flapping on a
+/// steady bias near the first).
+pub const SCALE_AGREE: f32 = 0.02;
+/// Disagreeing (or, once doubted, agreeing) solves in a row that change the verdict...
+const SCALE_STRIKES: u8 = 3;
+/// ... each on a window mostly renewed since the last one counted (half of [`RANGE_SAMPLES`]: about ten seconds of still
+/// readings), so three are three measures, not one window solved three times (batch 1206 review).
+const SCALE_RENEWED: u64 = RANGE_SAMPLES as u64 / 2;
+
+/// VRChat's logged tracking scale checked against the eyes anchor's distances ([`RangeScale`]), not trusted blindly (batch 1206:
+/// a log line can be stale, from another avatar, or not his VRChat's). Each new solve of the distances is compared; three in a
+/// row more than [`SCALE_DOUBT`] off and the distances are followed, three in a row within it and VRChat's figure is again.
+#[derive(Clone, Debug, Default)]
+pub struct ScaleCheck {
+    /// The distances' solve last compared ([`RangeScale::solves`]).
+    pub seen: u32,
+    strikes: u8,
+    agreed: u8,
+    /// The distances are followed instead of VRChat's figure.
+    pub doubted: bool,
+    /// How often the verdict changed (for the log).
+    pub changes: u32,
+    /// The last comparison: VRChat's scale, the distances' (world metres a room metre).
+    pub last: Option<(f32, f32)>,
+    /// [`RangeScale::added_total`] at the last comparison counted.
+    counted_at: Option<u64>,
+}
+
+impl ScaleCheck {
+    /// One new solve of the distances (`range_k`: room metres a world metre; `se`: its standard error against it; `added`:
+    /// [`RangeScale::added_total`]) against VRChat's figure (world metres a room metre). Counted only on a window mostly
+    /// renewed since the last counted. Returns whether the verdict changed.
+    pub fn check(&mut self, vrchat: f32, range_k: f32, se: f32, added: u64) -> bool {
+        let theirs = 1.0 / range_k;
+        self.last = Some((vrchat, theirs));
+        if self.counted_at.is_some_and(|c| added.saturating_sub(c) < SCALE_RENEWED) {
+            return false;
+        }
+        self.counted_at = Some(added);
+        let off = (theirs / vrchat - 1.0).abs();
+        if off > SCALE_DOUBT.max(4.0 * se) {
+            self.strikes = (self.strikes + 1).min(SCALE_STRIKES);
+            self.agreed = 0;
+        } else if off < if self.doubted { SCALE_AGREE } else { SCALE_DOUBT } {
+            self.agreed = (self.agreed + 1).min(SCALE_STRIKES);
+            self.strikes = 0;
+        } else {
+            // Between the two (or not beyond its own error): neither.
+            self.strikes = 0;
+            self.agreed = 0;
+        }
+        let was = self.doubted;
+        if !self.doubted && self.strikes >= SCALE_STRIKES {
+            self.doubted = true;
+        } else if self.doubted && self.agreed >= SCALE_STRIKES {
+            self.doubted = false;
+        }
+        if was != self.doubted {
+            self.changes += 1;
+        }
+        was != self.doubted
+    }
+
+    /// VRChat said a new figure, or another avatar is worn: judged afresh (VRChat's figure first).
+    pub fn restart(&mut self) {
+        if self.doubted {
+            self.changes += 1;
+        }
+        *self = Self { seen: self.seen, changes: self.changes, last: self.last, ..Self::default() };
     }
 }
 
@@ -705,6 +816,52 @@ mod tests {
             q.add(t, 1, &h, apply(&turned, a0), apply(&turned, b0));
         }
         assert_eq!(q.pairs, 0);
+    }
+
+    #[test]
+    fn vrchat_s_scale_is_doubted_only_when_the_distances_keep_disagreeing() {
+        // Each solve on a renewed window.
+        fn step(c: &mut ScaleCheck, added: &mut u64, theirs: f32, se: f32) -> bool {
+            *added += SCALE_RENEWED;
+            c.check(1.063, 1.0 / theirs, se, *added)
+        }
+        let mut c = ScaleCheck::default();
+        let mut added = 0u64;
+        // Agreeing, then one wild solve: still VRChat's.
+        assert!(!step(&mut c, &mut added, 1.060, 0.002));
+        assert!(!step(&mut c, &mut added, 1.20, 0.002));
+        assert!(!step(&mut c, &mut added, 1.065, 0.002));
+        assert!(!c.doubted);
+        // Off, but not beyond four of its own errors: not a strike.
+        for _ in 0..4 {
+            assert!(!step(&mut c, &mut added, 0.95, 0.03));
+        }
+        assert!(!c.doubted);
+        // Three off in a row on renewed windows: the distances are followed, once.
+        assert!(!step(&mut c, &mut added, 0.95, 0.002));
+        assert!(!c.check(1.063, 1.0 / 0.95, 0.002, added + 1), "the same window again is not a second strike");
+        assert!(!c.check(1.063, 1.0 / 0.95, 0.002, added + 2));
+        assert!(!c.doubted);
+        assert!(!step(&mut c, &mut added, 0.95, 0.002));
+        assert!(step(&mut c, &mut added, 0.95, 0.002));
+        assert!(c.doubted && c.changes == 1);
+        // 3 % off is not agreeing once doubted (2 %): no flapping on a bias near 4 %.
+        for _ in 0..4 {
+            assert!(!step(&mut c, &mut added, 1.031, 0.002));
+        }
+        assert!(c.doubted);
+        // Three agreeing within 2 %: VRChat's again.
+        assert!(!step(&mut c, &mut added, 1.06, 0.002));
+        assert!(!step(&mut c, &mut added, 1.06, 0.002));
+        assert!(step(&mut c, &mut added, 1.06, 0.002));
+        assert!(!c.doubted && c.changes == 2);
+        // A new figure said while doubted: judged afresh, the change counted, the last comparison kept for the log.
+        for _ in 0..3 {
+            step(&mut c, &mut added, 0.9, 0.002);
+        }
+        assert!(c.doubted);
+        c.restart();
+        assert!(!c.doubted && c.changes == 4 && c.last.is_some());
     }
 
     #[test]

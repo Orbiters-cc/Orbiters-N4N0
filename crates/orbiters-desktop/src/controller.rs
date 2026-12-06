@@ -2260,7 +2260,7 @@ impl Controller {
         let mut locomotion: Vec<(String, f32)> = Vec::new();
         let translating = self.view().settings.translate.enabled
             || self.world_motion.load(Ordering::Relaxed)
-            || (cfg!(debug_assertions) && (std::env::var_os("ORBITERS_TRANSLATE_ON").is_some() || std::env::var_os("ORBITERS_TRANSLATE_ON_FILE").is_some()));
+            || ((cfg!(debug_assertions) || std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_some()) && (std::env::var_os("ORBITERS_TRANSLATE_ON").is_some() || std::env::var_os("ORBITERS_TRANSLATE_ON_FILE").is_some()));
         for event in events.drain(..) {
             if translating {
                 match &event {

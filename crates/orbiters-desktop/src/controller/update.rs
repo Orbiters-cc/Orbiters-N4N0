@@ -169,7 +169,8 @@ fn tidy(keep: Option<&str>) {
 /// person's downloaded update ready, marked it started and ran that real setup over the copy, which pointed the person's
 /// installed-apps entry and shortcuts at the copy.
 fn sandboxed() -> bool {
-    crate::children::sandboxed_service().is_some()
+    // Or a build the VR sandbox started for a test (batch 1207: release builds are run there too): never the person's updates.
+    crate::children::sandboxed_service().is_some() || std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_some()
 }
 
 /// The setup to install before the app starts: one that was ready, newer than this app and never started; it is

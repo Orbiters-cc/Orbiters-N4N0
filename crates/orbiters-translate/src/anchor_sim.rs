@@ -437,6 +437,8 @@ pub struct Real {
     pub fused: bool,
     /// VRChat's tracking scale told at the start (batch 1206: the service reads it from VRChat's log).
     pub scale_said: bool,
+    /// The scale said, against the true one (1: right; batch 1206's check of a wrong log line).
+    pub scale_said_off: f32,
     /// How far before the headset's origin the eyes receivers sit (room metres; the sandbox measured
     /// [`crate::motion::RECEIVERS_AHEAD_M`]; batch 1205's pinned runs keep 0, as they were simulated).
     pub receivers_ahead: f32,
@@ -447,7 +449,7 @@ pub struct Real {
 
 impl Real {
     pub fn his() -> Self {
-        Self { vrchat_hz: 72.0, reading_hz: 48.0, overlay_hz: 110.0, lead: 0.035, transport: 0.008, neck: [0.0, 0.10, -0.08], player_height: None, size: 1.0, swap: None, params_after: 0.0, old_service: false, anchor: true, fused: true, scale_said: true, pivot: 0.0, receivers_ahead: crate::motion::RECEIVERS_AHEAD_M }
+        Self { vrchat_hz: 72.0, reading_hz: 48.0, overlay_hz: 110.0, lead: 0.035, transport: 0.008, neck: [0.0, 0.10, -0.08], player_height: None, size: 1.0, swap: None, params_after: 0.0, old_service: false, anchor: true, fused: true, scale_said: true, scale_said_off: 1.0, pivot: 0.0, receivers_ahead: crate::motion::RECEIVERS_AHEAD_M }
     }
 
     /// His session as batch 1205's overlay read it: no scale said, the anchor's own estimate.
@@ -476,6 +478,12 @@ pub struct RealErrors {
     pub records: Vec<crate::replay::Record>,
     /// VRChat's turning centre as learnt (room metres right and back of the eyes).
     pub pivot: Option<[f32; 2]>,
+    /// VRChat's scale was doubted at the end (the distances followed instead).
+    pub scale_doubted: bool,
+    /// The distances' last solve tried ([`crate::fuse::RangeScale::last`]) and how many were taken.
+    pub range: (Option<(f32, f32, f32, f32, usize)>, u32),
+    /// The check of VRChat's logged scale at the end, and the samples the distances were given.
+    pub scale_check: (crate::fuse::ScaleCheck, u64),
     /// Each turn: the time, what the sticks moved, what the anchor corrected (world translation in tracking space, metres), the
     /// drop count and whether it was held (to look into a run).
     pub parts: Vec<(f64, V3, V3, u32, bool)>,
@@ -542,7 +550,7 @@ pub fn run_real(r: &Real, seconds: f64) -> RealErrors {
     let (mut dropping, mut awaiting): (bool, Option<f64>) = (false, None);
     let mut queue: Vec<(f64, String, f32)> = vec![(0.0, EYE_HEIGHT.into(), 1.6 * size)];
     if r.scale_said {
-        queue.push((0.0, crate::motion::TRACKING_SCALE.into(), size));
+        queue.push((0.0, crate::motion::TRACKING_SCALE.into(), size * r.scale_said_off));
     }
     // The service holds it as translation starts: sent to VRChat, told to the overlay.
     pending_hold.push((0.0, true));
@@ -738,6 +746,9 @@ pub fn run_real(r: &Real, seconds: f64) -> RealErrors {
     out.used = l.anchor.used;
     out.lead = l.anchor.lead;
     out.pivot = l.pivot.offset;
+    out.scale_doubted = l.scale_check.doubted;
+    out.range = (l.fused.range.last, l.fused.range.solves);
+    out.scale_check = (l.scale_check.clone(), l.fused.range.added_total);
     out
 }
 
@@ -919,6 +930,26 @@ mod tests {
             }
         }
         assert!(failed.is_empty(), "{failed:?}");
+    }
+
+    /// Batch 1206: a right tracking scale in VRChat's log is never doubted by the anchor's distances (the check of a wrong
+    /// one is on the real recording, see below).
+    #[test]
+    fn fused_a_right_logged_scale_is_never_doubted() {
+        // (An avatar 1.25 times his: the truth is not where the distances' solve would start without data; a minute and a
+        // half, as each strike needs a renewed window of still readings.)
+        let right = run_real(&Real { size: 1.25, ..Real::his() }, 90.0);
+        let wrong = run_real(&Real { size: 1.25, scale_said_off: 1.1, ..Real::his() }, 90.0);
+        let [r, ..] = real_stats(&right);
+        let [w, ..] = real_stats(&wrong);
+        println!("scale said right: median {:.0} p95 {:.0}; said 10 % off: median {:.0} p95 {:.0}, doubted {}, scale {:?} (truth {})", r.0, r.1, w.0, w.1, wrong.scale_doubted, wrong.scale, wrong.truth);
+        println!("scale distances' solves (k, rms, k's error, head spread, samples; taken): right {:?}, wrong {:?}", right.range, wrong.range);
+        // A right figure is never doubted. (Whether a wrong one is found is checked on the sandbox's real recording, replayed
+        // with a figure 10 % off: `replay::tests::sandbox_anchor_recordings_are_measured` with ORBITERS_ANCHOR_TRACKING_SCALE.
+        // This simulation's distances solve about 9 % off its truth, an artefact of its anchor not yet understood, where the
+        // real recording's came 0.4 % from VRChat's figure.)
+        println!("scale check: right {:?}, wrong {:?}", right.scale_check, wrong.scale_check);
+        assert!(!right.scale_doubted, "{:?}", right.range);
     }
 
     /// Batch 1206: the fused anchor through his avatar swap: the anchor taken again at once, nothing of the last wear compared.

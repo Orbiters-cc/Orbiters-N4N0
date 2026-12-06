@@ -300,6 +300,8 @@ pub struct TranslateHost {
     /// The fused anchor's references and movers, and its last correction, as last written to translate.log (batch 1206: each
     /// decision of the anchor is a line, so a failed try can be told from the log).
     fused_logged: (u64, u64, (f32, f32)),
+    /// The scale check's verdicts already logged ([`orbiters_translate::fuse::ScaleCheck::changes`]).
+    scale_logged: u32,
     motion_logged: Option<Instant>,
     /// Development builds: `ORBITERS_TRANSLATE_NO_MOTION` leaves translations in tracking space as before 0.3.5-dev.49
     /// (sticks not followed, lines found again elsewhere measured and logged but not moved), to measure the difference.
@@ -354,6 +356,7 @@ impl Default for TranslateHost {
             osc_count: 0,
             tracking_scale: None,
             fused_logged: (0, 0, (0.0, 0.0)),
+            scale_logged: 0,
             motion_logged: None,
             no_motion: cfg!(debug_assertions) && std::env::var_os("ORBITERS_TRANSLATE_NO_MOTION").is_some(),
             log_osc: cfg!(debug_assertions) && std::env::var_os("ORBITERS_TRANSLATE_LOG_TEXT").is_some(),
@@ -460,8 +463,10 @@ impl TranslateHost {
         // A development build in the VR sandbox may be told to translate by the environment, its settings untouched (the
         // sandbox restores the person's own afterwards): `ORBITERS_TRANSLATE_ON=1`, or `ORBITERS_TRANSLATE_ON_FILE` naming
         // a file whose presence turns it on (to measure the same scene with it on and off).
-        let measuring = cfg!(debug_assertions) && std::env::var_os("ORBITERS_TRANSLATE_ON_FILE").is_some();
-        let forced = cfg!(debug_assertions)
+        // (A release build too, when the VR sandbox started it: batch 1206's release-profile proofs.)
+        let sandboxed = cfg!(debug_assertions) || std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_some();
+        let measuring = sandboxed && std::env::var_os("ORBITERS_TRANSLATE_ON_FILE").is_some();
+        let forced = sandboxed
             && (std::env::var_os("ORBITERS_TRANSLATE_ON").is_some() || std::env::var_os("ORBITERS_TRANSLATE_ON_FILE").is_some_and(|f| std::path::Path::new(&f).exists()));
         let now = Instant::now();
         // VRChat's camera with its Translate tile on: read from the press, the reader stopping with the tile (batch 1206).
@@ -482,6 +487,7 @@ impl TranslateHost {
             self.start(cx.steamvr);
             self.motion = Locomotion::default();
             self.fused_logged = (0, 0, (0.0, 0.0));
+            self.scale_logged = 0;
             if let Some(tuning) = super::world_motion::sandbox_tuning() {
                 note("world following: the VR sandbox asked for batch 1205's anchor estimate (anchor-batch-1205.on)"); // i18n: not shown (a log's line)
                 self.motion.tuning = tuning;
@@ -905,6 +911,17 @@ impl TranslateHost {
     /// Each decision of the fused anchor as it is taken: a new reference (the anchor dropped anew), a world that moved by itself,
     /// a correction too large to ease (shown at once), with what it was decided on.
     fn log_anchor_decisions(&mut self) {
+        let check = &self.motion.scale_check;
+        if check.changes != self.scale_logged {
+            self.scale_logged = check.changes;
+            let (vrchat, theirs) = check.last.unzip();
+            let verdict = if check.doubted {
+                "the anchor's distances keep disagreeing with VRChat's log: following the distances" // i18n: not shown (a log's line)
+            } else {
+                "VRChat's logged scale followed again" // i18n: not shown (a log's line)
+            };
+            note(&format!("world scale: {verdict}; VRChat's log {vrchat:?}, the distances' {theirs:?}, now {:.3}", self.motion.world_scale())); // i18n: not shown (a log's line)
+        }
         let f = &self.motion.fused;
         let (references, movers, fix) = self.fused_logged;
         let snapped = f.last_fix != fix && (f.last_fix.0.abs() > orbiters_translate::fuse::SNAP_RAD || f.last_fix.1 > orbiters_translate::fuse::SNAP_M);

@@ -1450,7 +1450,7 @@ fn laser_on(quads: &[(Quad, Placed)], origin: V3, direction: V3) -> Option<(usiz
 /// The camera cluster's pick (batch 1207). Every shown part is read where it is drawn: on its own face, at its spring's pose, which is what the
 /// eye sees under the beam's end. [`super::panels::camera_cluster::cluster_choice`] then decides. The place given is the middle of the item
 /// picked, so the hover and the press take that item, and the beam ends on that part's face.
-fn cluster_pick(quads: &[(Quad, Placed)], panels: &[&super::Panel], origin: V3, direction: V3, held: Option<(Zone, super::Action)>, pressing: bool) -> Option<((usize, [f32; 2], space::Hit), (Zone, super::Action))> {
+fn cluster_pick(quads: &[(Quad, Placed)], panels: &[&super::Panel], origin: V3, direction: V3, held: Option<(Zone, super::Action)>, settled: Option<(Zone, super::Action)>, pressing: bool) -> Option<((usize, [f32; 2], space::Hit), (Zone, super::Action), super::panels::camera_cluster::Kept)> {
     use super::panels::camera_cluster::{cluster_choice, target, Met};
     let pickable = |(quad, placed): &(Quad, Placed), panel: &super::Panel| placed.zone.in_camera_cluster() && quad.width > 0.0 && panel.logical.x > 0.0 && panel.logical.y > 0.0;
     let flat = cluster_flat(quads.iter().zip(panels).filter(|(q, p)| pickable(q, p)).map(|(q, _)| q.0.transform));
@@ -1467,11 +1467,11 @@ fn cluster_pick(quads: &[(Quad, Placed)], panels: &[&super::Panel], origin: V3, 
         parts.push(Met { zone: placed.zone, items: &panel.items, size: panel.logical, at: units(&own), flat: flat_at, along: own.distance });
         met.push((i, own));
     }
-    let (p, item) = cluster_choice(&parts, held, pressing)?;
+    let (p, item, how) = cluster_choice(&parts, held, settled, pressing)?;
     let (i, hit) = met[p];
     let panel = panels[i];
     let (c, _) = target(&panel.items[item])?;
-    Some(((i, [c.x / panel.logical.x, c.y / panel.logical.y], hit), (quads[i].1.zone, panel.items[item].action)))
+    Some(((i, [c.x / panel.logical.x, c.y / panel.logical.y], hit), (quads[i].1.zone, panel.items[item].action), how))
 }
 
 /// The cluster's one plane (batch 1207 sandbox): its parts' facing (the first's) and their mean depth along it. Each part rides its own spring,
@@ -2829,6 +2829,10 @@ pub struct OrbitVr {
     camera_aimed: Aimed,
     /// The cluster's part each hand pointed at last frame: it stays pointed a little past its cell ([`super::panels::camera_cluster::STICK_REACH`]).
     cluster_held: [Option<(Zone, super::Action)>; 2],
+    /// Each hand's part lit now and since when, and the part last lit [`super::panels::camera_cluster::SETTLE_MS`] or more with when it was
+    /// last held firmly ([`super::panels::camera_cluster::cluster_choice`]).
+    cluster_lit: [Option<((Zone, super::Action), Instant)>; 2],
+    cluster_settled: [Option<((Zone, super::Action), Instant)>; 2],
     camera_plane_now: Option<Plane>,
     camera_tools_were: Option<orbiters_core::settings::CameraToolsOn>,
     /// Where each part floating with the camera's tools was seen last turn, and their flights to where the tools float now ([`Flight`]).
@@ -2982,6 +2986,8 @@ impl OrbitVr {
             camera_jelly: HashMap::new(),
             camera_aimed: Aimed::default(),
             cluster_held: [None; 2],
+            cluster_lit: [None; 2],
+            cluster_settled: [None; 2],
             camera_plane_now: None,
             camera_tools_were: None,
             camera_parts_seen: HashMap::new(),
@@ -3808,6 +3814,9 @@ impl OrbitVr {
         let sheet_unshown = self.sheet_unshown;
         let all_panels: Vec<&super::Panel> = self.panels.all().collect();
         let cluster_was = self.cluster_held;
+        let memory = Duration::from_millis(super::panels::camera_cluster::PRESS_MEMORY_MS);
+        let settled_now: [Option<(Zone, super::Action)>; 2] = std::array::from_fn(|i| self.cluster_settled[i].filter(|(_, at)| now.saturating_duration_since(*at) <= memory).map(|(key, _)| key));
+        let mut kept_how: [Option<super::panels::camera_cluster::Kept>; 2] = [None; 2];
         let trigger_was = self.trigger_was;
         let mut cluster_now: [Option<(Zone, super::Action)>; 2] = [None; 2];
         let hits: [Option<(usize, [f32; 2], space::Hit)>; 2] = std::array::from_fn(|i| {
@@ -3822,9 +3831,10 @@ impl OrbitVr {
                 let exact = laser_on(&where_seen, o, d);
                 let hit = match exact {
                     Some(h) if !where_seen[h.0].1.zone.in_camera_cluster() => Some(h),
-                    _ => match cluster_pick(&where_seen, &all_panels, o, d, cluster_was[i], triggers[i] && !trigger_was[i]) {
-                        Some((hit, held)) => {
+                    _ => match cluster_pick(&where_seen, &all_panels, o, d, cluster_was[i], settled_now[i], triggers[i] && !trigger_was[i]) {
+                        Some((hit, held, how)) => {
                             cluster_now[i] = Some(held);
+                            kept_how[i] = Some(how);
                             Some(hit)
                         }
                         // Off every reach of the cluster: a round button's name under it still takes it. An arc's empty background (Idle)
@@ -3854,6 +3864,22 @@ impl OrbitVr {
             })
         });
         self.cluster_held = std::array::from_fn(|i| cluster_now[i].filter(|_| hits[i].is_some()));
+        // What each hand settled on: lit SETTLE_MS without a break, and renewed only while held firmly (a graced frame keeps, never renews).
+        let settle = Duration::from_millis(super::panels::camera_cluster::SETTLE_MS);
+        for i in 0..2 {
+            let Some(key) = self.cluster_held[i] else {
+                self.cluster_lit[i] = None;
+                continue;
+            };
+            let since = match self.cluster_lit[i] {
+                Some((was, since)) if was == key => since,
+                _ => now,
+            };
+            self.cluster_lit[i] = Some((key, since));
+            if kept_how[i] == Some(super::panels::camera_cluster::Kept::Firm) && now.saturating_duration_since(since) >= settle {
+                self.cluster_settled[i] = Some((key, now));
+            }
+        }
         // Each trigger edge near the camera's tools, with what the laser was then: where a press went and why (batch 1207).
         for hand in 0..2 {
             if triggers[hand] == trigger_was[hand] || (hits[hand].is_none() && cluster_was[hand].is_none()) {
@@ -3862,13 +3888,15 @@ impl OrbitVr {
             let ray = lasers[hand].map(|tip| space::ray(&tip));
             let on = hits[hand].and_then(|(panel, _, _)| where_seen.get(panel)).map(|(_, p)| p.zone);
             super::super::vr_log::line(&format!(
-                "laser edge: {} {}, laser {}, ray {:?}, shown before {:?}, now {:?} on {:?}, trigger taken from VRChat before {}", // i18n: not shown (a log's line)
+                "laser edge: {} {}, laser {}, ray {:?}, shown before {:?}, settled {:?}, now {:?} ({:?}) on {:?}, trigger taken from VRChat before {}", // i18n: not shown (a log's line)
                 if hand == 0 { "left" } else { "right" },
                 if triggers[hand] { "down" } else { "up" },
                 laser_ages[hand].map_or("none".to_owned(), |(_, age)| format!("{} ms old", age.as_millis())), // i18n: not shown (a log's line)
                 ray.map(|(o, d)| (o.map(|v| (v * 1000.0).round() / 1000.0), d.map(|v| (v * 1000.0).round() / 1000.0))),
                 cluster_was[hand],
+                settled_now[hand],
                 cluster_now[hand],
+                kept_how[hand],
                 on,
                 self.block.blocked()[hand],
             )); // i18n: not shown (a log's line)

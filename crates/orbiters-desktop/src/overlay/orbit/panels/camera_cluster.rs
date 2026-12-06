@@ -555,31 +555,49 @@ pub struct Met<'a> {
     pub along: f32,
 }
 
-/// Which item of which part a laser picks, as (part, item). `lit` is the part shown lit the frame before, and `pressing` is true in the frame
-/// its trigger goes down. The checks run in this order:
-/// 1. **A press** takes the part shown lit while the laser is within [`PRESS_REACH`] of it, even over another part's circle.
+/// How a laser can stay on an item it settled on (sandbox 1207e). A person pulls on what they saw lit, a reaction time later. A part that
+/// stayed lit [`SETTLE_MS`] and was last held there within [`PRESS_MEMORY_MS`] keeps the laser within [`PRESS_REACH`] and takes the press
+/// over one that only just lit. In 84 presses, the 6 lost all had the laser swing off the lit chip in the 30-90 ms between "lit" and the pull.
+pub const SETTLE_MS: u64 = 80;
+pub const PRESS_MEMORY_MS: u64 = 200;
+
+/// How [`cluster_choice`] came to its item: `Graced` alone does not renew a settled item's memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    Firm,
+    Graced,
+}
+
+/// Which item of which part a laser picks, as (part, item, how). `lit` is the part shown lit the frame before. `settled` is the part last lit
+/// [`SETTLE_MS`] or more, while its memory lasts. `pressing` is true in the frame its trigger goes down. The checks run in this order:
+/// 1. **A press** takes the settled part within [`PRESS_REACH`], else the part shown lit within it, even over another part's circle.
 /// 2. **A painted circle or disc** the laser passes through, read on that part's own face. If several, the one nearest along the laser,
 ///    the one in front. A ray through a chip's drawn middle is that chip at any angle (Astra: on the shared plane it landed 18.6 mm away,
 ///    more than a chip's radius).
 /// 3. **The lit part** keeps the laser within [`STICK_REACH`] of it, on its own face or on the one plane. A part that swims under the
 ///    laser, or that its spring moves in depth under a grazing laser, stays the one pointed at.
-/// 4. **The generous reach:** an arc's cell, a round button's reach. The nearest wins; an equal score goes to the lit part's zone, then
+/// 4. **A settled part** keeps the laser within [`PRESS_REACH`] while its memory lasts (`Graced`).
+/// 5. **The generous reach:** an arc's cell, a round button's reach. The nearest wins; an equal score goes to the lit part's zone, then
 ///    to the part nearer along the laser.
 ///
 /// An empty background (Idle) is never picked.
-pub fn cluster_choice(parts: &[Met], lit: Option<(Zone, Action)>, pressing: bool) -> Option<(usize, usize)> {
-    let lit_item = lit.filter(|(_, action)| *action != Action::Idle).and_then(|(zone, action)| {
-        parts.iter().enumerate().find(|(_, m)| m.zone == zone).and_then(|(p, m)| m.items.iter().position(|it| it.action == action).map(|k| (p, k)))
-    });
-    let lit_within = |reach: f32| {
-        lit_item.filter(|&(p, k)| {
+pub fn cluster_choice(parts: &[Met], lit: Option<(Zone, Action)>, settled: Option<(Zone, Action)>, pressing: bool) -> Option<(usize, usize, Kept)> {
+    let find = |key: Option<(Zone, Action)>| {
+        key.filter(|(_, action)| *action != Action::Idle).and_then(|(zone, action)| {
+            parts.iter().enumerate().find(|(_, m)| m.zone == zone).and_then(|(p, m)| m.items.iter().position(|it| it.action == action).map(|k| (p, k)))
+        })
+    };
+    let within = |item: Option<(usize, usize)>, reach: f32| {
+        item.filter(|&(p, k)| {
             let m = &parts[p];
             target(&m.items[k]).is_some_and(|(c, r)| c.distance(m.at) <= r * reach || m.flat.is_some_and(|f| c.distance(f) <= r * reach))
         })
     };
+    let (lit_item, settled_item) = (find(lit), find(settled));
+    let firm = |(p, k): (usize, usize)| (p, k, Kept::Firm);
     if pressing {
-        if let Some(kept) = lit_within(PRESS_REACH) {
-            return Some(kept);
+        if let Some(kept) = within(settled_item, PRESS_REACH).or_else(|| within(lit_item, PRESS_REACH)) {
+            return Some(firm(kept));
         }
     }
     let mut drawn: Option<(f32, usize, usize)> = None;
@@ -591,10 +609,13 @@ pub fn cluster_choice(parts: &[Met], lit: Option<(Zone, Action)>, pressing: bool
         }
     }
     if let Some((_, p, k)) = drawn {
-        return Some((p, k));
+        return Some((p, k, Kept::Firm));
     }
-    if let Some(kept) = lit_within(STICK_REACH) {
-        return Some(kept);
+    if let Some(kept) = within(lit_item, STICK_REACH) {
+        return Some(firm(kept));
+    }
+    if let Some((p, k)) = within(settled_item, PRESS_REACH) {
+        return Some((p, k, Kept::Graced));
     }
     let mut best: Option<((f32, bool, f32), usize, usize)> = None;
     for (p, m) in parts.iter().enumerate() {
@@ -604,7 +625,7 @@ pub fn cluster_choice(parts: &[Met], lit: Option<(Zone, Action)>, pressing: bool
             best = Some((key, p, k));
         }
     }
-    best.map(|(_, p, k)| (p, k))
+    best.map(|(_, p, k)| (p, k, Kept::Firm))
 }
 
 fn draw_orb(p: &Painter, rect: Rect, orb: Orb, facts: &Facts, hovered: bool, pressed: bool) {
@@ -1288,7 +1309,7 @@ mod tests {
             let out = (c - line.centre).normalized();
             let past = c + out * (d.chip_r + d.inset + CELL_MARGIN + 3.0);
             assert!(generous_hit(zone, &items, size, past).is_none_or(|(k, _)| k != i), "{i}: past its cell");
-            let pick = |p: Pos2, lit: Option<Action>| cluster_choice(&[one(zone, &items, size, p)], lit.map(|a| (zone, a)), false).map(|h| h.1);
+            let pick = |p: Pos2, lit: Option<Action>| choose(&[one(zone, &items, size, p)], lit.map(|a| (zone, a)), false).map(|h| h.1);
             assert_eq!(pick(past, Some(items[i].action)), Some(i), "{i}: kept past its cell");
             assert_eq!(pick(past, None), generous_hit(zone, &items, size, past).map(|h| h.0), "nothing held, nothing kept");
             let far = c + out * (r * STICK_REACH + 2.0);
@@ -1297,7 +1318,42 @@ mod tests {
         // Over a neighbour's own circle the neighbour takes it, whoever was pointed at.
         for pair in chips.windows(2) {
             let ((a, _, _), (b, cb, _)) = (pair[0], pair[1]);
-            assert_eq!(cluster_choice(&[one(zone, &items, size, cb)], Some((zone, items[a].action)), false).map(|h| h.1), Some(b));
+            assert_eq!(choose(&[one(zone, &items, size, cb)], Some((zone, items[a].action)), false).map(|h| h.1), Some(b));
+        }
+    }
+
+    /// [`cluster_choice`] with nothing settled, as (part, item).
+    fn choose(parts: &[Met], lit: Option<(Zone, Action)>, pressing: bool) -> Option<(usize, usize)> {
+        cluster_choice(parts, lit, None, pressing).map(|(p, k, _)| (p, k))
+    }
+
+    /// Sandbox 1207e: the laser swung off the chip it had settled on in the 30-90 ms between "lit" and the pull. Within PRESS_REACH the
+    /// settled chip keeps the laser (graced, so the trigger stays ours) and takes the press, also over an item that only just lit; past
+    /// PRESS_REACH, or with no settled chip, nothing is kept.
+    #[test]
+    fn a_settled_chip_keeps_the_laser_and_the_press_through_a_swing() {
+        let facts = idle();
+        let zone = Zone::CameraTimer;
+        let size = zone.units().size();
+        let items = items(zone, size.x, size.y, &facts).expect("the timer's chips");
+        let chips: Vec<(usize, Pos2, f32)> = items.iter().enumerate().filter(|(_, it)| matches!(it.look, Look::CameraChip(_))).filter_map(|(i, it)| target(it).map(|(c, r)| (i, c, r))).collect();
+        let line = arc_line(Arc::Timer, size.x, size.y);
+        let (a, ca, ra) = chips[0];
+        let out = (ca - line.centre).normalized();
+        let swung = ca + out * ra * (PRESS_REACH - 0.5);
+        let settled = Some((zone, items[a].action));
+        let at = |p: Pos2| [one(zone, &items, size, p)];
+        assert!(generous_hit(zone, &items, size, swung).is_none() && choose(&at(swung), None, false).is_none(), "off every item");
+        assert_eq!(cluster_choice(&at(swung), None, settled, false), Some((0, a, Kept::Graced)), "kept, graced");
+        assert_eq!(cluster_choice(&at(swung), None, settled, true), Some((0, a, Kept::Firm)), "and pressed");
+        let far = ca + out * ra * (PRESS_REACH + 0.5);
+        assert_eq!(cluster_choice(&at(far), None, settled, false), None, "let go past its reach");
+        // A neighbour lit for a frame on the swing: the press still takes the settled one.
+        let (b, cb, _) = chips[1];
+        let near_b = cb + (ca - cb).normalized() * 0.5;
+        if ca.distance(near_b) <= ra * PRESS_REACH {
+            assert_eq!(cluster_choice(&at(near_b), Some((zone, items[b].action)), settled, true).map(|h| h.1), Some(a));
+            assert_eq!(cluster_choice(&at(near_b), Some((zone, items[b].action)), settled, false).map(|h| h.1), Some(b), "lit, not pressed");
         }
     }
 
@@ -1324,27 +1380,27 @@ mod tests {
         let far_off = tc + egui::vec2(0.0, tr * (STICK_REACH + 3.0));
         // Depth: its own face reads the laser far off the lit chip; the one plane still on it.
         let deep = Met { zone: timer, items: &ti, size: ts, at: far_off, flat: Some(tc), along: 0.4 };
-        assert_eq!(cluster_choice(&[deep], Some((timer, ti[ta].action)), false), Some((0, ta)), "kept through a spring's depth");
-        assert_ne!(cluster_choice(&[Met { flat: None, ..deep }], Some((timer, ti[ta].action)), false), Some((0, ta)), "with no one-plane reading it lets go");
+        assert_eq!(choose(&[deep], Some((timer, ti[ta].action)), false), Some((0, ta)), "kept through a spring's depth");
+        assert_ne!(choose(&[Met { flat: None, ..deep }], Some((timer, ti[ta].action)), false), Some((0, ta)), "with no one-plane reading it lets go");
         // A press: the lit chip within PRESS_REACH even over another part's disc.
         let near_lit = tc + egui::vec2(0.0, tr * (PRESS_REACH - 0.5));
         let parts = [Met { zone: timer, items: &ti, size: ts, at: near_lit, flat: None, along: 0.4 }, Met { zone: length, items: &li, size: ls, at: lc, flat: None, along: 0.39 }];
-        assert_eq!(cluster_choice(&parts, Some((timer, ti[ta].action)), true), Some((0, ta)), "the press takes what was lit");
-        assert_eq!(cluster_choice(&parts, Some((timer, ti[ta].action)), false), Some((1, la)), "without a press, the painted disc under the laser");
+        assert_eq!(choose(&parts, Some((timer, ti[ta].action)), true), Some((0, ta)), "the press takes what was lit");
+        assert_eq!(choose(&parts, Some((timer, ti[ta].action)), false), Some((1, la)), "without a press, the painted disc under the laser");
         // Two painted discs: the one in front.
         let both = [Met { zone: timer, items: &ti, size: ts, at: tc, flat: None, along: 0.40 }, Met { zone: length, items: &li, size: ls, at: lc, flat: None, along: 0.38 }];
-        assert_eq!(cluster_choice(&both, None, false), Some((1, la)));
+        assert_eq!(choose(&both, None, false), Some((1, la)));
         // Equal cells: the lit zone first, whichever part is listed first.
         let cell = |items: &[Item], zone: Zone, size: egui::Vec2, c: Pos2, r: f32| {
             (1..40).map(|n| c + egui::vec2(0.0, -r * (1.0 + n as f32 * 0.1))).find(|p| generous_hit(zone, items, size, *p).is_some_and(|(_, near)| near == 1.0)).expect("a cell past the disc")
         };
         let (tcell, lcell) = (cell(&ti, timer, ts, tc, tr), cell(&li, length, ls, lc, chip(&li).unwrap().1 .1));
         let cells = [Met { zone: timer, items: &ti, size: ts, at: tcell, flat: None, along: 0.4 }, Met { zone: length, items: &li, size: ls, at: lcell, flat: None, along: 0.4 }];
-        assert_eq!(cluster_choice(&cells, Some((length, Action::Idle)), false).map(|h| h.0), Some(1), "the lit zone wins a tie");
-        assert_eq!(cluster_choice(&cells, Some((timer, Action::Idle)), false).map(|h| h.0), Some(0));
+        assert_eq!(choose(&cells, Some((length, Action::Idle)), false).map(|h| h.0), Some(1), "the lit zone wins a tie");
+        assert_eq!(choose(&cells, Some((timer, Action::Idle)), false).map(|h| h.0), Some(0));
         // An empty corner, with the lit item Idle: nothing.
         let corner = Met { zone: timer, items: &ti, size: ts, at: pos2(0.5, 0.5), flat: None, along: 0.4 };
-        assert_eq!(cluster_choice(&[corner], Some((timer, Action::Idle)), true), None);
+        assert_eq!(choose(&[corner], Some((timer, Action::Idle)), true), None);
     }
 
     /// The press in the frame its trigger goes down takes the chip shown lit the frame before, while the laser is within PRESS_REACH of it,
@@ -1360,7 +1416,7 @@ mod tests {
             let ((a, ca, ra), (b, cb, _)) = (pair[0], pair[1]);
             let towards = (cb - ca).normalized();
             let within = ca + towards * (ra * PRESS_REACH - 1.0);
-            let pick = |p: Pos2, lit: Option<Action>, pressing: bool| cluster_choice(&[one(zone, &items, size, p)], lit.map(|a| (zone, a)), pressing).map(|h| h.1);
+            let pick = |p: Pos2, lit: Option<Action>, pressing: bool| choose(&[one(zone, &items, size, p)], lit.map(|a| (zone, a)), pressing).map(|h| h.1);
             assert_eq!(pick(within, Some(items[a].action), true), Some(a), "{a}: shown lit, taken within reach");
             let beyond = ca + towards * (ra * PRESS_REACH + 1.0);
             assert_eq!(pick(beyond, Some(items[a].action), true), pick(beyond, Some(items[a].action), false), "{a}: beyond reach, where the laser is");

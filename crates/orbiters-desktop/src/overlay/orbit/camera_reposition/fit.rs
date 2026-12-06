@@ -1,6 +1,6 @@
 use super::*;
 
-type View = (Matrix34, Mirror, [f32; 2], [Option<[f32; 2]>; MARKS]);
+pub(super) type View = (Matrix34, Mirror, [f32; 2], [Option<[f32; 2]>; MARKS]);
 type Normal = [[f64; 7]; 7];
 
 // Pixel standard deviations, before inflation by the observed residuals. A shift shared by
@@ -163,9 +163,12 @@ fn eliminate(mut a: Normal, mut b: [f64; 7], n: usize) -> Option<[f64; 7]> {
         if !a[p][k].is_finite() || a[p][k].abs() < 1e-10 { return None; }
         a.swap(k, p);
         b.swap(k, p);
+        let pivot = a[k];
         for i in k + 1..n {
-            let factor = a[i][k] / a[k][k];
-            for j in k + 1..n { a[i][j] -= factor * a[k][j]; }
+            let factor = a[i][k] / pivot[k];
+            for (value, coefficient) in a[i][k + 1..n].iter_mut().zip(&pivot[k + 1..n]) {
+                *value -= factor * coefficient;
+            }
             b[i] -= factor * b[k];
         }
     }

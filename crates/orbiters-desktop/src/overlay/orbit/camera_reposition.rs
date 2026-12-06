@@ -748,7 +748,7 @@ pub fn measure_known(
     let right_seen = right.map(|r| (right_eye, r));
     // N4N0's marks, whichever each eye shows: a hand holding the camera, and a hand or a laser crossing its screen, hide one or two of them in
     // the nominal case (round 3).
-    let seen: Vec<(Matrix34, Mirror, [f32; 2], [Option<[f32; 2]>; MARKS])> =
+    let seen: Vec<fit::View> =
         [Some((left_eye, left)), right_seen].into_iter().flatten().filter(|(_, s)| count(s) > 0).map(|(eye, s)| (eye, s.mirror, s.size, s.marks)).collect();
     let distinct = (0..MARKS).filter(|&k| seen.iter().any(|s| s.3[k].is_some())).count();
     if let (Some((guess, unit)), true) = (believed, distinct >= 3) {

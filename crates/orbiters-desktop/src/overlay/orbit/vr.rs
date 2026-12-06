@@ -1515,19 +1515,20 @@ impl OrbitVr {
                 let in_view = if markers {
                     head.is_some_and(|h| rp::pattern_in_view(&space::compose(&h, &eye_to_head[0]), &mirrors[0], [1000.0, 1000.0], &rp::markers_in_room(&at, unit_now)).is_some())
                 } else {
-                    marks_in_view(&at)
+                    eyes_now.is_some()
                 };
                 self.camera_reposition.press(now, at, unit_now, holder, in_view, markers);
                 self.retire_looker();
                 // The keeper (if it kept) starts again once the press is over.
                 self.camera_keeping = false;
-                if in_view {
+                let measuring = self.camera_reposition.is_measuring();
+                if measuring {
                     if let Ok(compositor) = steamvr.compositor() {
                         // The sandbox's evidence: the first pair read with every marker, beside its eye pictures.
                         self.camera_looker = Some(rp::Looker::start(compositor.mirror_source(), steamvr.dxgi_adapter_index(), rp::lab_shots(sandbox)));
                     }
                 }
-                super::super::vr_log::line(&format!("camera reposition: press {} {} ({}), N4N0's marks asked for, our markers {}, the copy at {:?} (unit {:.6}), head turning {:?}°/s, Local User said {:?}", self.camera_reposition.number(), if in_view { "measuring" } else { "the camera is not in view" }, match holder { Some(0) => "in the left hand", Some(_) => "in the right hand", None => "lying" }, if markers { "shown" } else { "not shown" }, [at.m[0][3], at.m[1][3], at.m[2][3]], unit_now, self.camera_reposition.head_turning(), self.camera_local_user)); // i18n: not shown (diagnostics)
+                super::super::vr_log::line(&format!("camera reposition: press {} {} ({}), N4N0's marks asked for, our markers {}, the copy at {:?} (unit {:.6}), head turning {:?}°/s, Local User said {:?}", self.camera_reposition.number(), if measuring { "measuring" } else { "the camera is not in view" }, match holder { Some(0) => "in the left hand", Some(_) => "in the right hand", None => "lying" }, if markers { "shown" } else { "not shown" }, [at.m[0][3], at.m[1][3], at.m[2][3]], unit_now, self.camera_reposition.head_turning(), self.camera_local_user)); // i18n: not shown (diagnostics)
             }
         }
         // `camera-follow`'s bursts ([`Self::ask_camera_measure`]): a press without the button, nothing shown, the result given back.
@@ -1578,11 +1579,11 @@ impl OrbitVr {
                 let aim_at = match self.camera_reposition.latest_marks() {
                     Some((panel, u, None)) => Some((panel, u)),
                     Some((panel, u, Some(h))) => hands[h].map(|hand| (super::camera_reckon::then(&hand, &panel), u)).or(copy),
-                    None => copy,
+                    None => self.camera_reposition.carried_aim(hands).or(copy),
                 };
                 if let Some(aim_at) = aim_at {
                     // Nothing measured the panel since the camera opened (the copy is the opening's guess): the whole eyes at once.
-                    let wide = !self.camera_measuring.measured && self.camera_reposition.latest_marks().is_none();
+                    let wide = (!self.camera_measuring.measured || !marks_in_view(&aim_at.0)) && self.camera_reposition.latest_marks().is_none();
                     looker.aim(rp::Aim { markers: frozen.map(|(p, u)| rp::markers_in_room(&p, u)), believed: Some(aim_at), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(aim_at.1), every: Duration::ZERO, hold: false, wide, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
                 }
                 let number = self.camera_reposition.number();

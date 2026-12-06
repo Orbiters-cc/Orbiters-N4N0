@@ -1163,7 +1163,8 @@ impl Reposition {
     /// `in_view`: whether the camera is in the eye's view at all (else it says so at once, nothing shown). `markers`: our markers shown round the
     /// copy too, the copy frozen in the room while they are.
     pub fn press(&mut self, now: Instant, frame: Matrix34, unit: f32, held: Option<usize>, in_view: bool, markers: bool) {
-        self.start(now, frame, unit, held, in_view, markers, false);
+        // The carried copy can leave the view before the real panel comes into it.
+        self.start(now, frame, unit, held, in_view || (held.is_some() && !markers), markers, false);
     }
 
     /// A burst (`camera-follow`'s, at a take, a pass or a re-take): a press without the button, our markers or anything said, its result given
@@ -1350,8 +1351,16 @@ impl Reposition {
     /// What is known of the panel besides a picture ([`Known`]): its width, measured by both eyes since the camera opened, and its way up, told by
     /// the fifth mark since the camera last changed hands. A one-eyed measure needs the first, one without the fifth mark the second.
     pub fn known(&self) -> Known {
-        let way_up = self.direction.is_some_and(|(at, _)| self.kept.back().is_some_and(|k| k.at.saturating_duration_since(at) <= ORIENTATION_GAP));
+        let way_up = self.direction.is_some_and(|(at, _)| self.kept.back().is_some_and(|k| k.holder.is_some() || k.at.saturating_duration_since(at) <= ORIENTATION_GAP));
         Known { width: self.measured_width.is_some(), way_up }
+    }
+
+    /// Reproject the last optically oriented grip with the controller that still holds
+    /// it. A pass or interrupted tracking clears direction before the next look.
+    pub fn carried_aim(&self, hands: [Option<Matrix34>; 2]) -> Option<(Matrix34, f32)> {
+        let holder = self.holder_now.flatten()?;
+        let (_, grip) = self.direction?;
+        Some((then(&hands[holder]?, &grip), self.measured_width? / camera_track::PANEL_SIZE[0]))
     }
 
     pub fn width_or(&self, unit: f32) -> f32 {
@@ -1556,15 +1565,16 @@ impl Reposition {
                 return Err("the picture predates a tracking gap or hand-off"); // i18n: not shown (diagnostics)
             }
             if !s.odd {
-                let continuous = self.direction.is_some_and(|(at, pose)| {
-                    s.at.checked_duration_since(at).is_some_and(|dt| dt <= ORIENTATION_GAP)
-                        && turned_deg(&s.panel, &pose) <= 35.0 && apart_m(&s.panel, &pose) <= 0.10
-                });
-                if !continuous {
+                if let Some((at, pose)) = self.direction {
+                    if s.at >= at && (turned_deg(&s.panel, &pose) > 35.0 || apart_m(&s.panel, &pose) > 0.10) {
+                        self.direction = None;
+                    }
+                }
+                if !self.direction.is_some_and(|(at, _)| s.at.checked_duration_since(at).is_some_and(|dt| held.is_some() || dt <= ORIENTATION_GAP)) {
                     return Err("four corners without a recent matching pose: waiting for the fifth mark"); // i18n: not shown (diagnostics)
                 }
             }
-            if self.direction.is_none_or(|(at, _)| s.at >= at) {
+            if (s.odd || held.is_some()) && self.direction.is_none_or(|(at, _)| s.at >= at) {
                 self.direction = Some((s.at, s.panel));
             }
         }
@@ -2443,6 +2453,8 @@ fn look(
                         "marks": [shots[0].marks, shots[1].marks], "markers": [shots[0].markers, shots[1].markers], "predicted": predicted,
                         "believed": pose(&frame), "unit": unit, "eyes": [pose(&eyes[0]), pose(&eyes[1])], "eyes_now": [pose(&now.eyes[0]), pose(&now.eyes[1])],
                         "eye_to_head": [pose(&now.eye_to_head[0]), pose(&now.eye_to_head[1])], "markers_room": now.markers,
+                        "projection": now.mirrors.map(|m| serde_json::json!({"from": m.from, "spans": m.spans})),
+                        "eye_frames": shots.each_ref().map(|s| s.frame),
                     }); // i18n: not shown (a record's fields)
                     *failed.locked() = Some(FailedLook { crops, info });
                 }

@@ -720,3 +720,106 @@ fn a_picture_is_dated_by_a_recent_head_never_by_an_older_one_pointing_the_same_w
     // The picture's head is the recent 5°: measured in the still hand, not left aside by the old moving one.
     assert!(r.measured(&measured_at(then(&hand, &in_hand), at(5.0))).is_ok());
 }
+
+/// A mark half outside its search is none (its middle would be off by the half cut away); whole, it is found where it is.
+#[test]
+fn a_mark_cut_by_the_search_s_edge_is_not_taken() {
+    let (w, h) = (200usize, 200usize);
+    let mut rgba: Vec<u8> = std::iter::repeat([38u8, 40, 46, 255]).take(w * h).flatten().collect();
+    for y in 0..h {
+        for x in 0..w {
+            let d = (x as f32 + 0.5 - 100.0).hypot(y as f32 + 0.5 - 100.0);
+            let c = if d <= 8.0 { Some(marks::INNER_SRGB) } else if d <= 15.0 { Some(marks::RING_SRGB) } else { None };
+            if let Some(c) = c {
+                rgba[(y * w + x) * 4..(y * w + x) * 4 + 3].copy_from_slice(&c);
+            }
+        }
+    }
+    let whole = find_marker_of(Kind::N4n0, &rgba, w, h, [0.0, 0.0], [104.0, 97.0], 40.0, 8.0).expect("found whole");
+    assert!((whole.at[0] - 100.0).abs() < 0.3 && (whole.at[1] - 100.0).abs() < 0.3, "{:?}", whole.at);
+    // The search reaches 3 px into the disc: what it would see is a sliver, its middle 6 px off.
+    assert!(find_marker_of(Kind::N4n0, &rgba, w, h, [0.0, 0.0], [135.0, 100.0], 40.0, 8.0).is_none());
+    // The picture's own edge cuts it the same: the part read starts 4 px into the disc.
+    let (from_x, part_w) = (96usize, w - 96);
+    let part: Vec<u8> = (0..h).flat_map(|y| rgba[(y * w + from_x) * 4..(y * w + w) * 4].to_vec()).collect();
+    assert!(find_marker_of(Kind::N4n0, &part, part_w, h, [from_x as f32, 0.0], [110.0, 100.0], 40.0, 8.0).is_none());
+}
+
+/// Where the panel was believed changes nothing of where its marks put it: drifts like the sandbox's (to about 5 cm and 6 degrees, the
+/// search's reach) give the pose a drift of millimetres gives, or nothing; never one turned by the part of a mark the search cut away
+/// (2026-12-06: 1 to 2.5 degrees off in the sandbox).
+#[test]
+fn where_the_panel_was_believed_never_turns_what_the_marks_say() {
+    let drifts: [([f32; 3], [f32; 3]); 5] = [
+        ([0.040, 0.0, 0.0], [0.0, 0.0, 6.0]),
+        ([0.005, 0.035, 0.005], [5.0, 2.0, 1.0]),
+        ([-0.020, -0.025, 0.015], [3.0, -5.0, 2.0]),
+        ([0.030, -0.020, 0.012], [2.0, -4.0, 3.0]),
+        ([-0.035, 0.005, 0.010], [2.0, 6.0, -3.0]),
+    ];
+    let mut worst = (0f32, 0f32);
+    let mut measured = 0;
+    for (name, origins) in &PAIRS[..3] {
+        let (truth, unit) = truth(name, *origins);
+        let crops: Vec<Crop> = (0..2)
+            .map(|k| {
+                let mut c = crop(&format!("{name}-{}.png", ["left", "right"][k]), origins[k]);
+                draw_marks(&mut c, &eyes()[k], &mirrors()[k], &truth, unit);
+                c
+            })
+            .collect();
+        let at = |believed: Matrix34| {
+            let shots: Vec<EyeShot> = (0..2).map(|k| shot_on(&crops[k], k, eyes()[k], None, Some((believed, unit)))).collect();
+            measure_with(&shots[0], Some(&shots[1]), None, eyes(), width_m(unit), Some((believed, unit)))
+        };
+        let near = at(drifted(&truth)).expect("a drift of millimetres is measured").frame;
+        for (by, deg) in drifts {
+            let far = then(&truth, &with_rot(exp(deg.map(f32::to_radians)), by));
+            if let Ok(m) = at(far) {
+                measured += 1;
+                let (mm, turned) = (apart_m(&m.frame, &near) * 1000.0, turned_deg(&m.frame, &near));
+                eprintln!("{name}, believed {by:?} m {deg:?}°: {mm:.2} mm, {turned:.2}° from the near measure");
+                worst = (worst.0.max(mm), worst.1.max(turned));
+            } else {
+                eprintln!("{name}, believed {by:?} m {deg:?}°: nothing");
+            }
+        }
+    }
+    assert!(worst.0 < 1.0 && worst.1 < 0.3, "worst {worst:?}");
+    // Every one of them is within the search's reach: all are measured.
+    assert_eq!(measured, 15);
+}
+
+/// The panel believed far from its marks (an opening's error, a take VRChat decided otherwise: 25 cm and 20°, or 22 cm and 30°): the whole
+/// picture's marks say roughly where it is, and from there it is measured as from a drift of millimetres.
+#[test]
+fn marks_far_from_where_the_panel_was_believed_are_found_on_the_whole_picture() {
+    let mut worst = (0f32, 0f32);
+    for (name, origins) in &PAIRS[..3] {
+        let (truth, unit) = truth(name, *origins);
+        let crops: Vec<Crop> = (0..2)
+            .map(|k| {
+                let mut c = crop(&format!("{name}-{}.png", ["left", "right"][k]), origins[k]);
+                draw_marks(&mut c, &eyes()[k], &mirrors()[k], &truth, unit);
+                c
+            })
+            .collect();
+        let measure = |believed: Matrix34| {
+            let shots: Vec<EyeShot> = (0..2).map(|k| shot_on(&crops[k], k, eyes()[k], None, Some((believed, unit)))).collect();
+            measure_with(&shots[0], Some(&shots[1]), None, eyes(), width_m(unit), Some((believed, unit)))
+        };
+        let near = measure(drifted(&truth)).expect("a drift of millimetres is measured").frame;
+        for (by, deg) in [([0.25f32, 0.0, 0.0], [0.0f32, 20.0, 0.0]), ([-0.12, 0.18, 0.05], [10.0, -15.0, 25.0])] {
+            let far = then(&truth, &with_rot(exp(deg.map(f32::to_radians)), by));
+            assert!(measure(far).is_err(), "{name}: not found round where it was believed");
+            let part = Part { rgba: &crops[0].rgba, width: crops[0].width, height: crops[0].height, from: crops[0].from, size: WHOLE };
+            let blobs = markers_within(Kind::N4n0, part.rgba, part.width, part.height, part.from, [part.from[0] + part.width as f32 / 2.0, part.from[1] + part.height as f32 / 2.0], part.width.max(part.height) as f32, marks_predicted(&eyes()[0], &mirrors()[0], WHOLE, &truth, unit).unwrap().1);
+            let coarse = coarse_by_marks(part, &mirrors()[0], &eyes()[0], (far, unit)).unwrap_or_else(|| panic!("{name}, believed {by:?} m {deg:?}° off: the marks not found on the whole picture ({} found: {:?})", blobs.len(), blobs.iter().map(|m| m.at).collect::<Vec<_>>()));
+            let m = measure(coarse).expect("measured from where the marks roughly are");
+            let (mm, turned) = (apart_m(&m.frame, &near) * 1000.0, turned_deg(&m.frame, &near));
+            eprintln!("{name}, believed {by:?} m {deg:?}° off: coarse {:.0} mm off, then {mm:.2} mm, {turned:.2}° from the near measure", apart_m(&coarse, &truth) * 1000.0);
+            worst = (worst.0.max(mm), worst.1.max(turned));
+        }
+    }
+    assert!(worst.0 < 1.0 && worst.1 < 0.3, "worst {worst:?}");
+}

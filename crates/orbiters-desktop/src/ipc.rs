@@ -1553,6 +1553,7 @@ pub(crate) mod tests {
         s.orbit.note = Some("in the way".into());
         s.worn_kit = Some(true);
         s.worn_marks = Some(true);
+        s.camera_local_user = Some(false);
         s.n4n0.avatar_read = true;
         s.world_favorites.read = true;
         s.public_avatars.equip = Some(crate::controller::public_avatars::Equip { id: "avtr_x".into(), name: "Paper Fox".into(), state: crate::controller::public_avatars::EquipState::Busy, serial: 2 });

@@ -275,13 +275,21 @@ pub fn find_marker(rgba: &[u8], width: usize, height: usize, from: [f32; 2], pre
 /// ring) is none.
 #[allow(clippy::too_many_arguments)]
 pub fn find_marker_of(kind: Kind, rgba: &[u8], width: usize, height: usize, from: [f32; 2], predicted: [f32; 2], search: f32, radius_px: f32) -> Option<Marker> {
+    let off = |m: &Marker| (m.at[0] - predicted[0]).hypot(m.at[1] - predicted[1]);
+    markers_within(kind, rgba, width, height, from, predicted, search, radius_px).into_iter().min_by(|a, b| off(a).total_cmp(&off(b)))
+}
+
+/// Every whole marker of `kind` within `search` pixels (each way) of `predicted`, on a picture part, its disc about `radius_px` across (from a
+/// third to three times as large).
+#[allow(clippy::too_many_arguments)]
+fn markers_within(kind: Kind, rgba: &[u8], width: usize, height: usize, from: [f32; 2], predicted: [f32; 2], search: f32, radius_px: f32) -> Vec<Marker> {
     let (cx, cy) = (predicted[0] - from[0], predicted[1] - from[1]);
     let x0 = (cx - search).floor().max(0.0) as usize;
     let y0 = (cy - search).floor().max(0.0) as usize;
     let x1 = ((cx + search).ceil().max(0.0) as usize).min(width);
     let y1 = ((cy + search).ceil().max(0.0) as usize).min(height);
     if x1 <= x0 + 2 || y1 <= y0 + 2 {
-        return None;
+        return Vec::new();
     }
     let (w, h) = (x1 - x0, y1 - y0);
     let px = |x: usize, y: usize| &rgba[(y * width + x) * 4..(y * width + x) * 4 + 4];
@@ -292,7 +300,7 @@ pub fn find_marker_of(kind: Kind, rgba: &[u8], width: usize, height: usize, from
         }
     }
     let mut seen = vec![false; w * h];
-    let mut best: Option<(f32, Marker)> = None;
+    let mut found = Vec::new();
     let expected_area = std::f32::consts::PI * radius_px.max(1.5).powi(2);
     let mut stack = Vec::new();
     for start in 0..w * h {
@@ -300,7 +308,7 @@ pub fn find_marker_of(kind: Kind, rgba: &[u8], width: usize, height: usize, from
             continue;
         }
         // One blob of the inner colour.
-        let (mut sum, mut sx, mut sy, mut area) = (0f32, 0f32, 0f32, 0usize);
+        let (mut sum, mut sx, mut sy, mut area, mut cut) = (0f32, 0f32, 0f32, 0usize, false);
         stack.clear();
         stack.push(start);
         seen[start] = true;
@@ -311,6 +319,7 @@ pub fn find_marker_of(kind: Kind, rgba: &[u8], width: usize, height: usize, from
             sx += k * (x as f32 + 0.5);
             sy += k * (y as f32 + 0.5);
             area += 1;
+            cut |= x == 0 || y == 0 || x + 1 == w || y + 1 == h;
             let mut visit = |j: usize| {
                 if !seen[j] && weight[j] > 0.0 {
                     seen[j] = true;
@@ -324,6 +333,12 @@ pub fn find_marker_of(kind: Kind, rgba: &[u8], width: usize, height: usize, from
         }
         let a = area as f32;
         if a < (expected_area * 0.08).max(3.0) || a > expected_area * 9.0 {
+            continue;
+        }
+        // Cut by the search's edge (or the picture's): its middle is off the mark's by the part cut away, and a panel measured by it is
+        // turned by degrees (the sandbox, 2026-12-06: drifts of 4 to 5 cm put the tools 1 to 2.5 degrees off). None here: the others found
+        // say where it is, and it is looked for again round there.
+        if cut {
             continue;
         }
         let middle = [sx / sum, sy / sum];
@@ -358,12 +373,102 @@ pub fn find_marker_of(kind: Kind, rgba: &[u8], width: usize, height: usize, from
             continue;
         }
         let at = [x0 as f32 + middle[0] + from[0], y0 as f32 + middle[1] + from[1]];
-        let off = (at[0] - predicted[0]).hypot(at[1] - predicted[1]);
-        if best.as_ref().is_none_or(|(d, _)| off < *d) {
-            best = Some((off, Marker { at, radius_px: r }));
+        found.push(Marker { at, radius_px: r });
+    }
+    found
+}
+
+/// Where the panel roughly is when N4N0's marks are nowhere near where it was believed (the copy far off: an opening's error, a take VRChat
+/// decided otherwise): every mark on the picture part, the four that make a parallelogram lying as the believed panel's marks do (top and side
+/// within 60° on the picture, never mirrored, a fifth to five times as large, foreshortened up to threefold), and the panel at their middle, as
+/// far as their spread says, turned on the picture as they are. The marks are then looked for round there and measured as usual.
+pub fn coarse_by_marks(part: Part, mirror: &Mirror, eye: &Matrix34, believed: (Matrix34, f32)) -> Option<Matrix34> {
+    let (frame, unit) = believed;
+    let Part { rgba, width, height, from, size } = part;
+    let (q, radius, _) = marks_predicted(eye, mirror, size, &frame, unit)?;
+    let centre = [from[0] + width as f32 / 2.0, from[1] + height as f32 / 2.0];
+    let all = markers_within(Kind::N4n0, rgba, width, height, from, centre, width.max(height) as f32, radius);
+    if all.len() < 4 || all.len() > 24 {
+        return None;
+    }
+    // The believed top (mark 0 to 1) and side (mark 0 to 3) on the picture.
+    let (top, side) = ([q[1][0] - q[0][0], q[1][1] - q[0][1]], [q[3][0] - q[0][0], q[3][1] - q[0][1]]);
+    let (top_len, side_len) = (top[0].hypot(top[1]), side[0].hypot(side[1]));
+    if top_len < 1.0 || side_len < 1.0 {
+        return None;
+    }
+    let cross = |u: [f32; 2], v: [f32; 2]| u[0] * v[1] - u[1] * v[0];
+    let cos = |u: [f32; 2], v: [f32; 2]| (u[0] * v[0] + u[1] * v[1]) / (u[0].hypot(u[1]) * v[0].hypot(v[1])).max(1e-6);
+    let mut best: Option<(f32, [[f32; 2]; 4])> = None;
+    for (i, a) in all.iter().enumerate() {
+        for (j, b) in all.iter().enumerate() {
+            if i == j {
+                continue;
+            }
+            // A top within 60 degrees of the believed one, a fifth to five times as long.
+            let ab = [b.at[0] - a.at[0], b.at[1] - a.at[1]];
+            let ab_len = ab[0].hypot(ab[1]);
+            if cos(ab, top) < 0.5 || ab_len < 0.2 * top_len || ab_len > 5.0 * top_len {
+                continue;
+            }
+            for (k, d) in all.iter().enumerate() {
+                if k == i || k == j {
+                    continue;
+                }
+                // A side within 60 degrees of the believed one, as long against the top as believed up to threefold either way (a panel
+                // seen from aside is foreshortened), never mirrored.
+                let ad = [d.at[0] - a.at[0], d.at[1] - a.at[1]];
+                let ad_len = ad[0].hypot(ad[1]);
+                let ratio = (ad_len / ab_len) / (side_len / top_len);
+                if cos(ad, side) < 0.5 || !(0.33..=3.0).contains(&ratio) || cross(ab, ad) * cross(top, side) <= 0.0 {
+                    continue;
+                }
+                // The fourth closes the parallelogram: a panel at arm's length is nearly one on the picture.
+                let want = [b.at[0] + ad[0], b.at[1] + ad[1]];
+                let near = all.iter().enumerate().filter(|(n, _)| *n != i && *n != j && *n != k).map(|(_, m)| (m.at, (m.at[0] - want[0]).hypot(m.at[1] - want[1]))).min_by(|x, y| x.1.total_cmp(&y.1));
+                let Some((c_at, off)) = near else { continue };
+                let short = ab_len.min(ad_len);
+                if off > 0.25 * short {
+                    continue;
+                }
+                let error = off / short;
+                if best.as_ref().is_none_or(|(e, _)| error < *e) {
+                    best = Some((error, [a.at, b.at, c_at, d.at]));
+                }
+            }
         }
     }
-    best.map(|(_, m)| m)
+    let (_, quad) = best?;
+    // At the marks' middle, as far as makes the believed panel's marks spread there as much as these.
+    let middle = [quad.iter().map(|p| p[0]).sum::<f32>() / 4.0, quad.iter().map(|p| p[1]).sum::<f32>() / 4.0];
+    let spread = |p: &[[f32; 2]; 4]| (0..4).map(|k| (p[(k + 1) % 4][0] - p[k][0]).hypot(p[(k + 1) % 4][1] - p[k][1])).sum::<f32>();
+    let t = mirror.tangent(middle[0] / size[0], middle[1] / size[1]);
+    let ray = [t[0], -t[1], -1.0].map(|v| v / norm([t[0], -t[1], -1.0]));
+    let eye_at = col(eye, 3);
+    let dir: [f32; 3] = std::array::from_fn(|i| dot(rot(eye)[i], ray));
+    let far = norm(sub(col(&frame, 3), eye_at)).max(0.1);
+    // Turned on the picture as the marks are against the believed panel's (top and bottom edges): about the ray through their middle (a
+    // turn on the picture, its y down, is a turn about the eye's forward).
+    let edge_turn = |a: [[f32; 2]; 2], b: [[f32; 2]; 2]| {
+        let (u, v) = ([a[1][0] - a[0][0], a[1][1] - a[0][1]], [b[1][0] - b[0][0], b[1][1] - b[0][1]]);
+        [u[0] * v[0] + u[1] * v[1], u[0] * v[1] - u[1] * v[0]]
+    };
+    let (top, bottom) = (edge_turn([q[0], q[1]], [quad[0], quad[1]]), edge_turn([q[3], q[2]], [quad[3], quad[2]]));
+    let turn = (top[1] + bottom[1]).atan2(top[0] + bottom[0]);
+    let frame = with_rot(mul3(exp(dir.map(|v| v * turn)), rot(&frame)), col(&frame, 3));
+    let at_far = |d: f32| {
+        let mut f = frame;
+        for i in 0..3 {
+            f.m[i][3] = eye_at[i] + dir[i] * d;
+        }
+        f
+    };
+    let seen = spread(&marks_predicted(eye, mirror, size, &at_far(far), unit)?.0);
+    let found = spread(&quad);
+    if found < 1.0 {
+        return None;
+    }
+    Some(at_far(far * seen / found))
 }
 
 // ---- one picture's eye, measured by the markers ----------------------------------------------------------------------------------------------
@@ -738,6 +843,13 @@ impl Reposition {
 
     pub fn is_measuring(&self) -> bool {
         self.measuring.is_some()
+    }
+
+    /// Where the press's latest measure by N4N0's marks put the panel (in the holding hand's frame when held), its unit, and the holding hand:
+    /// the next looks search round there, not round where the copy was (a drift as far as the search reaches is then in its middle).
+    pub fn latest_marks(&self) -> Option<(Matrix34, f32, Option<usize>)> {
+        let (_, _, _, held) = self.measuring?;
+        self.samples.iter().rev().find(|s| s.method == Method::Marks).map(|s| (s.panel, s.unit, held))
     }
 
     /// Measuring: N4N0's marks are asked for.
@@ -1245,6 +1357,8 @@ fn look(
     let keep_timing = keep.is_some();
     let mut last_look: Option<Instant> = None;
     let mut looks = 0u32;
+    // The last look of a press found fewer than two of N4N0's marks round where the panel was believed: this one reads the whole eyes.
+    let mut wide = false;
     while !stop.load(Ordering::Relaxed) {
         let began = Instant::now();
         let Some(now) = *aim.locked() else {
@@ -1256,7 +1370,10 @@ fn look(
             continue;
         }
         // The parts of each eye around what is looked for, as it would show now (the whole eye once, to learn its size).
-        let areas = whole.map(|size| {
+        let areas = whole.map(|size| -> [Option<[u32; 4]>; 2] {
+            if wide {
+                return [Some([0, 0, size[0] as u32, size[1] as u32]); 2];
+            }
             std::array::from_fn(|k| {
                 let mut q: Vec<[f32; 2]> = Vec::with_capacity(8);
                 if let Some(markers) = now.markers {
@@ -1314,9 +1431,23 @@ fn look(
                     // Some of our markers hidden (a hand, VRChat's own buttons): the marks alone, as the keeper reads them.
                     shots = [shot_of(&left, now.mirrors[0], eyes[0], None, now.believed), shot_of(&right, now.mirrors[1], eyes[1], None, now.believed)];
                 }
+                // N4N0's marks far from where the panel was believed: found on the whole picture, then looked for round there.
+                let mut believed = now.believed;
+                let near = shots[0].marks.iter().flatten().count();
+                if let (true, Some(b)) = (wide, now.believed) {
+                    if near < 2 {
+                        let part = Part { rgba: &left.rgba, width: left.width as usize, height: left.height as usize, from: [left.from[0] as f32, left.from[1] as f32], size: [left.whole[0] as f32, left.whole[1] as f32] };
+                        if let Some(coarse) = coarse_by_marks(part, &now.mirrors[0], &eyes[0], b) {
+                            believed = Some((coarse, b.1));
+                            shots = [shot_of(&left, now.mirrors[0], eyes[0], markers.as_ref(), believed), shot_of(&right, now.mirrors[1], eyes[1], markers.as_ref(), believed)];
+                        }
+                    }
+                }
+                // Kept wide while the marks are not where the press believes the panel (each look finds them anew on the whole picture).
+                wide = now.believed.is_some() && now.every.is_zero() && near < 2;
                 let found_ms = began.elapsed().as_secs_f32() * 1000.0 - read_ms;
                 let right_ok = markers.is_none() || shots[1].markers.iter().all(Option::is_some);
-                let result = measure_with(&shots[0], right_ok.then_some(&shots[1]), markers.as_ref().map(|m| &m[..]), now.eye_to_head, now.width_m, now.believed);
+                let result = measure_with(&shots[0], right_ok.then_some(&shots[1]), markers.as_ref().map(|m| &m[..]), now.eye_to_head, now.width_m, believed);
                 let solved_ms = began.elapsed().as_secs_f32() * 1000.0 - read_ms - found_ms;
                 {
                     let mut c = costs.locked();

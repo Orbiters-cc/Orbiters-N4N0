@@ -1488,7 +1488,13 @@ impl OrbitVr {
             let markers = rp::markers_in_room(&plane, unit);
             if let (Some(looker), Some(eyes)) = (self.camera_looker.as_ref(), eyes_now) {
                 let shown = rp::PRESS_MARKERS.load(std::sync::atomic::Ordering::Relaxed);
-                looker.aim(rp::Aim { markers: shown.then_some(markers), believed: Some((plane, unit)), eyes, eye_to_head, mirrors, width_m: rp::width_m(unit), every: Duration::ZERO, hold: false });
+                // The marks looked for where the latest measure by them put the panel, else where the copy was; our markers stay where they are drawn.
+                let aim_at = match self.camera_reposition.latest_marks() {
+                    Some((panel, u, None)) => (panel, u),
+                    Some((panel, u, Some(h))) => hands[h].map_or((plane, unit), |hand| (super::camera_reckon::then(&hand, &panel), u)),
+                    None => (plane, unit),
+                };
+                looker.aim(rp::Aim { markers: shown.then_some(markers), believed: Some(aim_at), eyes, eye_to_head, mirrors, width_m: rp::width_m(unit), every: Duration::ZERO, hold: false });
                 for measured in looker.take() {
                     // Each look's line is the reader's own (the flight recorder); here, whether the press kept it.
                     if let Ok(m) = measured {
@@ -1518,7 +1524,7 @@ impl OrbitVr {
                         self.camera_reposition.done(now, by_m, deg, by);
                         let took = self.camera_reposition.took(now);
                         let cost = self.camera_reposition_cost.take();
-                        super::super::vr_log::line(&format!("camera reposition: put on VRChat's panel by {by:?}, {:.1} mm and {:.2}° from where the tools were, {pictures} pictures agreeing, in {} ms, width {:.1} mm", by_m * 1000.0, deg, took.as_millis(), rp::width_m(measured_unit) * 1000.0)); // i18n: not shown (diagnostics)
+                        super::super::vr_log::line(&format!("camera reposition: put on VRChat's panel by {by:?}, {:.1} mm and {:.2}° from where the tools were, {pictures} pictures agreeing, in {} ms, width {:.1} mm; put at {:?}, x {:?}, z {:?}", by_m * 1000.0, deg, took.as_millis(), rp::width_m(measured_unit) * 1000.0, [room.m[0][3], room.m[1][3], room.m[2][3]], [room.m[0][0], room.m[1][0], room.m[2][0]], [room.m[0][2], room.m[1][2], room.m[2][2]])); // i18n: not shown (diagnostics)
                         if sandbox {
                             let line = serde_json::json!({ "ns": orbiters_core::clock::now_ns(), "by_mm": by_m * 1000.0, "deg": deg, "pictures": pictures, "ms": took.as_millis() as u64, "held": held, "before": plane.m, "after": room.m, "width_m": rp::width_m(measured_unit), "method": format!("{by:?}"), "look_ms": cost });
                             if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(orbiters_core::paths::logs_dir().join("camera-reposition.jsonl")) {
@@ -1660,6 +1666,14 @@ impl OrbitVr {
             self.camera_session.event(now, name, by, hand);
         }
         self.camera_session.world(now, self.camera_resync.world.as_ref());
+        // The flight record: the first refused world, then each time as many again have been (a held camera refuses one per pose).
+        let (refused, said) = (self.camera_resync.unlearnt, self.camera_resync_unlearnt_said);
+        if refused > said && (said == 0 || refused >= said * 2) {
+            self.camera_resync_unlearnt_said = refused;
+            if let Some((why, by_m, places)) = self.camera_resync.unlearnt_last {
+                super::super::vr_log::line(&format!("camera resync: VRChat's world not learnt ({why}): it would have moved the copy {:.0} mm; the copy at {places} place(s) {:.0} cm apart; {refused} refused so far", by_m * 1000.0, super::camera_reckon::PLACE_APART_M * 100.0)); // i18n: not shown (diagnostics)
+            }
+        }
         let mut moved = false;
         for what in done {
             match what {
@@ -2503,6 +2517,8 @@ pub struct OrbitVr {
     camera_reckon: super::camera_reckon::Reckon,
     /// Keeps `camera_reckon` on VRChat's own pose of its panel (batch 1201 G), and the newest pose of it already used (the shared clock's ns).
     camera_resync: super::camera_reckon::Resync,
+    /// How many of the resync's unlearnt worlds the log has said.
+    camera_resync_unlearnt_said: u32,
     camera_pose_seen_ns: u64,
     /// A real session's record of the camera's copy (dev builds: `camera_session`).
     camera_session: super::camera_session::Recorder,
@@ -2652,6 +2668,7 @@ impl OrbitVr {
             camera_reopen: Default::default(),
             camera_reckon: Default::default(),
             camera_resync: Default::default(),
+            camera_resync_unlearnt_said: 0,
             camera_pose_seen_ns: 0,
             camera_session: super::camera_session::Recorder::for_app(),
             camera_blend: None,
@@ -2999,6 +3016,7 @@ impl OrbitVr {
         if !camera_wanted || camera_just_opened {
             self.camera_reckon.clear();
             self.camera_resync = Default::default();
+            self.camera_resync_unlearnt_said = 0;
             // A sighting from before this opening says nothing of this panel (camera4/m2 compared against one 2 minutes old).
             self.camera_sighting = None;
         }

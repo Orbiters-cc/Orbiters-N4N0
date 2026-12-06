@@ -713,6 +713,19 @@ pub fn measure_known(
         }
         Ok((eye, rms, off))
     };
+    // Correcting the headset pose cannot undo the panel's travel between exposures.
+    if let Some(other) = right.filter(|r| r.frame.is_none() || r.frame != left.frame) {
+        let eyes = [(left, eye_to_head), (other, [eye_to_head[1], eye_to_head[0]])];
+        let mut reason = "the eyes have no common exposure for a stereo width"; // i18n: not shown (diagnostics)
+        for (shot, transforms) in eyes {
+            match measure_known(shot, None, markers, transforms, width_m, believed, known) {
+                Ok(m) => return Ok(m),
+                Err(why) if known.width => reason = why,
+                Err(_) => {}
+            }
+        }
+        return Err(reason);
+    }
     let (left_eye, left_rms, left_off) = corrected(left)?;
     let head = then(&left_eye, &undone(&eye_to_head[0]));
     // The right eye from the left one: both are fixed on the head, so the right picture is used whenever it shows the marks, whether or not
@@ -720,10 +733,7 @@ pub fn measure_known(
     // presses).
     let right_eye = then(&head, &eye_to_head[1]);
     let count = |s: &EyeShot| s.marks.iter().filter(|m| m.is_some()).count();
-    // The two eyes' pictures of one compositor frame only (Astra 2026-12-06, round 3: the right eye read a frame later with the head 4 mm on
-    // gave a depth 30 mm off that three pictures agreed on): else the right eye counts only where our markers on it say where it stood.
-    let synced = right.is_some_and(|r| r.frame.is_some() && r.frame == left.frame);
-    let right_seen = right.and_then(|r| if synced { Some((right_eye, r)) } else if markers.is_some() { corrected(r).ok().map(|(eye, ..)| (eye, r)) } else { None });
+    let right_seen = right.map(|r| (right_eye, r));
     // N4N0's marks, whichever each eye shows: a hand holding the camera, and a hand or a laser crossing its screen, hide one or two of them in
     // the nominal case (round 3).
     let seen: Vec<(Matrix34, Mirror, [f32; 2], [Option<[f32; 2]>; MARKS])> =
@@ -751,7 +761,7 @@ pub fn measure_known(
             return Err("N4N0's corner marks fit the panel upside down as well and the fifth mark was not seen: which way up it is is not told"); // i18n: not shown (diagnostics)
         }
         let unit_at = if stereo { unit } else { width_m / camera_track::PANEL_SIZE[0] };
-        match solve_marks(&seen, &guess, unit_at, stereo) {
+        match fit_marks(&seen, &guess, unit_at, stereo).and_then(Fit::qualified) {
             Ok((frame, unit, rms)) => {
                 let k = (sharpness(&left.mirror, left.size) / GATES_AT_PX_PER_TANGENT).max(1.0);
                 if rms > MARKS_RMS_PX * k {
@@ -769,8 +779,7 @@ pub fn measure_known(
                 }
                 return Ok(Measured { frame, unit, head, stereo, marker_rms_px: left_rms, eye_off_deg: left_off, method: Method::Marks, frame_time_s: None, frame_index: None, generation: 0, odd });
             }
-            Err(why) if markers.is_none() => return Err(why),
-            Err(_) => {}
+            Err(why) => return Err(why),
         }
     }
     // Without the avatar's help: VRChat's outline, which only our markers' correction makes exact.
@@ -789,8 +798,7 @@ pub fn measure_known(
         // The eye from the left one only when both pictures are of one frame (else the head may have moved between them).
         let eye = match corrected(r) {
             Ok((eye, ..)) => eye,
-            Err(_) if synced => right_eye,
-            Err(_) => return None,
+            Err(_) => right_eye,
         };
         Some((eye, r, p))
     });
@@ -805,93 +813,10 @@ pub fn measure_known(
     Ok(Measured { frame, unit, head, stereo: false, marker_rms_px: left_rms, eye_off_deg: left_off, method: Method::Outline, frame_time_s: None, frame_index: None, generation: 0, odd: false })
 }
 
-/// The panel from N4N0's marks seen by one or two eyes (each: its pose, how its picture covers its view, its size, the marks found): the pose (and,
-/// with two eyes, the unit) that lays [`mark_units`] where the pictures have them, from `guess` at `unit`. With the fit's error (pixels, rms).
-pub fn solve_marks(seen: &[(Matrix34, Mirror, [f32; 2], [Option<[f32; 2]>; MARKS])], guess: &Matrix34, unit: f32, free_unit: bool) -> Result<(Matrix34, f32, f32), &'static str> {
-    let on = mark_units();
-    let count: usize = seen.iter().map(|s| s.3.iter().filter(|m| m.is_some()).count()).sum();
-    let unknowns = if free_unit { 7 } else { 6 };
-    // Three different marks at least (two only fix a line), and as many sightings as unknowns: three for a pose at a known width.
-    let distinct = (0..MARKS).filter(|&k| seen.iter().any(|s| s.3[k].is_some())).count();
-    if distinct < 3 || count * 2 < unknowns {
-        return Err("too few of N4N0's marks"); // i18n: not shown (diagnostics)
-    }
-    // x: turn (3), move (3, metres), log of the unit's scale (1): the panel is guess then (turn, move), at unit · e^s.
-    let pose = |x: &[f32; 7]| (then(guess, &with_rot(exp([x[0], x[1], x[2]]), [x[3], x[4], x[5]])), unit * x[6].exp());
-    let residual = |x: &[f32; 7]| -> Option<Vec<f32>> {
-        let (frame, u) = pose(x);
-        let mut out = Vec::with_capacity(count * 2);
-        for (eye, mirror, size, found) in seen {
-            for (k, m) in found.iter().enumerate() {
-                let Some(m) = m else { continue };
-                let q = project(eye, mirror, *size, on_panel(&frame, u, on[k]))?;
-                out.push(q[0] - m[0]);
-                out.push(q[1] - m[1]);
-            }
-        }
-        Some(out)
-    };
-    let mut x = [0f32; 7];
-    for _ in 0..12 {
-        let r0 = residual(&x).ok_or("a mark falls behind the eye")?; // i18n: not shown (diagnostics)
-        let mut columns: Vec<Vec<f32>> = Vec::with_capacity(unknowns);
-        for k in 0..unknowns {
-            let step = 1e-4;
-            let mut d = x;
-            d[k] += step;
-            columns.push(residual(&d).ok_or("a mark falls behind the eye")?.iter().zip(&r0).map(|(a, b)| (a - b) / step).collect()); // i18n: not shown (diagnostics)
-        }
-        let n = unknowns;
-        let mut a = vec![0f32; n * n];
-        let mut b = vec![0f32; n];
-        for i in 0..n {
-            for j in 0..n {
-                a[i * n + j] = columns[i].iter().zip(&columns[j]).map(|(p, q)| p * q).sum();
-            }
-            b[i] = -columns[i].iter().zip(&r0).map(|(p, q)| p * q).sum::<f32>();
-        }
-        let step = solve_n(&mut a, &mut b, n).ok_or("the marks do not fix the panel")?; // i18n: not shown (diagnostics)
-        for k in 0..n {
-            x[k] += step[k];
-        }
-        if step.iter().map(|v| v * v).sum::<f32>().sqrt() < 1e-7 {
-            break;
-        }
-    }
-    let r = residual(&x).ok_or("a mark falls behind the eye")?; // i18n: not shown (diagnostics)
-    let rms = (r.iter().map(|v| v * v).sum::<f32>() / count as f32).sqrt();
-    let (frame, u) = pose(&x);
-    Ok((frame, u, rms))
-}
-
-/// `a x = b` for a small square `a` (row by row), by elimination with partial pivoting.
-fn solve_n(a: &mut [f32], b: &mut [f32], n: usize) -> Option<Vec<f32>> {
-    for c in 0..n {
-        let p = (c..n).max_by(|&i, &j| a[i * n + c].abs().total_cmp(&a[j * n + c].abs()))?;
-        if a[p * n + c].abs() < 1e-12 {
-            return None;
-        }
-        if p != c {
-            for k in 0..n {
-                a.swap(p * n + k, c * n + k);
-            }
-            b.swap(p, c);
-        }
-        for i in c + 1..n {
-            let f = a[i * n + c] / a[c * n + c];
-            for k in c..n {
-                a[i * n + k] -= f * a[c * n + k];
-            }
-            b[i] -= f * b[c];
-        }
-    }
-    let mut x = vec![0f32; n];
-    for c in (0..n).rev() {
-        let s: f32 = (c + 1..n).map(|k| a[c * n + k] * x[k]).sum();
-        x[c] = (b[c] - s) / a[c * n + c];
-    }
-    Some(x)
-}
+mod fit;
+use fit::{fit_marks, Fit};
+#[cfg(test)]
+use fit::solve_marks;
 
 /// Where the pattern's markers would show on an eye's picture now, and whether all four are well inside it: if not, the camera is not in view.
 pub fn pattern_in_view(eye: &Matrix34, mirror: &Mirror, size: [f32; 2], markers: &[[f32; 3]; 4]) -> Option<[[f32; 2]; 4]> {

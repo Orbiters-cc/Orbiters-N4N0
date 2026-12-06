@@ -129,11 +129,33 @@ def process_names():
                 return result
     finally:kernel.CloseHandle(handle)
 
+_THREADS=[0.0,{}]
+
+def thread_counts(max_age=.5):
+    """{pid: thread count} from one Toolhelp snapshot (~50 ms for ~600 processes), reused for max_age seconds. psutil's
+    status() and num_threads() each query the whole system's process table: process_dead() asked both for every journal
+    process, ~120 ms each, 1.4-1.7 s per record() every 2 s on the single request thread (2026-12-06: a `menu` call
+    waited 3.5-15 s, so two calls could never make a double tap)."""
+    now=time.monotonic()
+    if now-_THREADS[0]>max_age:
+        handle=kernel.CreateToolhelp32Snapshot(2,0)
+        if handle in (None,C.c_void_p(-1).value):raise C.WinError(C.get_last_error())
+        try:
+            entry=ProcessEntry();entry.size=C.sizeof(entry);counts={}
+            if kernel.Process32FirstW(handle,C.byref(entry)):
+                while True:
+                    counts[entry.pid]=entry.threads
+                    if not kernel.Process32NextW(handle,C.byref(entry)):break
+        finally:kernel.CloseHandle(handle)
+        _THREADS[0],_THREADS[1]=now,counts
+    return _THREADS[1]
+
+def pid_dead(pid):
+    """Gone, exited, or a shell without threads (a zombie). From the shared snapshot, not per-process system queries."""
+    return not thread_counts().get(pid) or process_exited(pid)
+
 def process_dead(p):
-    try:
-        return p.status() == psutil.STATUS_ZOMBIE or p.num_threads() == 0 or p.num_handles() == 0 or process_exited(p.pid)
-    except psutil.NoSuchProcess:
-        return True
+    return pid_dead(p.pid)
 
 def processes():
     result=[]
@@ -147,7 +169,7 @@ def processes():
                 # A desktop VRChat of Orbiters' bridge in another profile is neither the owner's VR nor ours (vrchat_life).
                 if name.lower()=='vrchat.exe' and vrchat_life.bridge_session(pid,p):continue
                 info={'pid':pid,'name':name,'create_time':p.create_time()}
-                if not process_dead(p) and not any(d['pid']==pid and d['create_time']==info['create_time'] for d in dead):result.append(info)
+                if not pid_dead(pid) and not any(d['pid']==pid and d['create_time']==info['create_time'] for d in dead):result.append(info)
             except psutil.NoSuchProcess:pass
     return result
 
@@ -1051,8 +1073,15 @@ class Session:
                     menu=args['menu']
                     if menu=='wheel':inputs({button:1});self.stop.wait(.8)
                     elif menu=='quick':inputs({button:1});self.stop.wait(.12);inputs({button:0})
+                    elif menu=='double':
+                        # VRChat's main menu: press, release, gap, press, release on the controller's own clock (two
+                        # `quick` calls cannot be timed from outside: each waits for the serve loop).
+                        gap=float(args.get('gap_ms',150))/1000
+                        if not 0<=gap<=1:raise ValueError('gap_ms must be 0..1000')
+                        inputs({button:1});self.stop.wait(.1);inputs({button:0});self.stop.wait(gap)
+                        inputs({button:1});self.stop.wait(.1);inputs({button:0})
                     elif menu=='close':inputs({button:0,2:0,3:0})
-                    else:raise ValueError('menu must be quick, wheel or close')
+                    else:raise ValueError('menu must be quick, double, wheel or close')
             return {'commanded':action,'device':hand,'verify':'Inspect a composited eye capture before the next selection.'}
         if action in ('camera_fly','camera_mode'):
             if action=='camera_fly':

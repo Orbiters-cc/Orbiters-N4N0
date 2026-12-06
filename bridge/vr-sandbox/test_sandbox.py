@@ -48,16 +48,29 @@ class RotationTests(unittest.TestCase):
 class ProcessTests(unittest.TestCase):
     def test_dead_processes_do_not_refuse_new_sessions(self):
         from unittest.mock import Mock
-        for threads,handles in [(0,4),(2,0)]:
-            p=Mock();p.num_threads.return_value=threads;p.num_handles.return_value=handles
+        p=Mock();p.pid=123
+        # no threads in the snapshot, or gone from it: dead
+        for counts in ({123:0},{}):
+            with patch.object(sandbox,'thread_counts',return_value=counts),patch.object(sandbox,'process_exited',return_value=False):
+                self.assertTrue(sandbox.process_dead(p))
+                with patch.object(sandbox,'process_names',return_value=[(123,'vrwebhelper.exe')]),patch.object(sandbox.psutil,'Process',return_value=p):
+                    self.assertEqual(sandbox.processes(),[])
+        with patch.object(sandbox,'thread_counts',return_value={123:5}),patch.object(sandbox,'process_exited',return_value=True):
             self.assertTrue(sandbox.process_dead(p))
-            with patch.object(sandbox,'process_names',return_value=[(123,'vrwebhelper.exe')]),patch.object(sandbox.psutil,'Process',return_value=p):
-                self.assertEqual(sandbox.processes(),[])
-        p=Mock();p.status.side_effect=sandbox.psutil.NoSuchProcess(123)
-        self.assertTrue(sandbox.process_dead(p))
+        with patch.object(sandbox,'thread_counts',return_value={123:5}),patch.object(sandbox,'process_exited',return_value=False):
+            self.assertFalse(sandbox.process_dead(p))
+        # the dead check never asks psutil's per-process system queries (1.4-1.7 s per record() on 2026-12-06)
+        p.status.assert_not_called();p.num_threads.assert_not_called();p.num_handles.assert_not_called()
+
+    def test_thread_counts_come_from_one_snapshot(self):
+        sandbox._THREADS[0]=0.0
+        counts=sandbox.thread_counts()
+        import os
+        self.assertGreater(counts.get(os.getpid(),0),0)
+        self.assertIs(sandbox.thread_counts(),counts)   # reused within max_age
 
     def test_only_runtime_names_are_queried_for_creation_identity(self):
-        with patch.object(sandbox,'process_exited',return_value=False),patch.object(sandbox,'process_names',return_value=[(1,'unrelated.exe'),(2,'VRChat.exe'),(3,'vrserver.exe')]),patch.object(sandbox.psutil,'Process') as process:
+        with patch.object(sandbox,'process_exited',return_value=False),patch.object(sandbox,'thread_counts',return_value={1:3,2:40,3:20}),patch.object(sandbox,'process_names',return_value=[(1,'unrelated.exe'),(2,'VRChat.exe'),(3,'vrserver.exe')]),patch.object(sandbox.psutil,'Process') as process:
             process.return_value.create_time.return_value=123.5
             self.assertEqual(sandbox.processes(),[{'pid':2,'name':'VRChat.exe','create_time':123.5},{'pid':3,'name':'vrserver.exe','create_time':123.5}])
             self.assertEqual([call.args[0] for call in process.call_args_list],[2,3])
@@ -191,6 +204,7 @@ class BridgeSessionsBeside(unittest.TestCase):
 
     def test_a_bridge_session_neither_refuses_the_sandbox_nor_is_recorded_as_its_own(self):
         with patch.object(sandbox, 'process_exited', return_value=False), \
+                patch.object(sandbox, 'thread_counts', return_value={2: 30, 3: 20}), \
                 patch.object(sandbox, 'process_names', return_value=[(2, 'VRChat.exe'), (3, 'vrserver.exe')]), \
                 patch.object(sandbox.vrchat_life, 'bridge_session', side_effect=lambda pid, *_: pid == 2), \
                 patch.object(sandbox.psutil, 'Process') as process:

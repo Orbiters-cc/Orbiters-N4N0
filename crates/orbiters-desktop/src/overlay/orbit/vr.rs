@@ -1532,10 +1532,15 @@ impl OrbitVr {
             };
             if matches!(said, BurstSaid::Started(_)) && marks {
                 self.ask_camera_measure();
+                self.camera_burst_asked = Some(now);
             }
             super::super::vr_log::line(&format!("camera burst: {said:?} ({:?}), {} bursts, {} confirmed since the camera opened", self.camera_burst.why(), self.camera_burst.bursts, self.camera_burst.confirmed)); // i18n: not shown (diagnostics)
             crate::flight::event(name, self.camera_reckon.held_hand(), by, None); // i18n: not shown (a record's field)
         }
+        // Asked again after a miss or a measure left aside, at most every [`super::camera_holder::BURST_ASK_AGAIN`] (the sandbox, 2026-12-06: a burst refused at
+        // once, the copy having no pose that turn, was asked again every turn).
+        let again = on && marks && self.camera_burst_asked.is_none_or(|t| now.saturating_duration_since(t) >= super::camera_holder::BURST_ASK_AGAIN);
+        let mut ask_again = false;
         for measure in self.take_camera_measures() {
             match measure {
                 super::camera_reposition::Measure::Put { number, at, held, hand, panel, room, unit, pictures, stereo, took, burst } => {
@@ -1548,15 +1553,19 @@ impl OrbitVr {
                         frame = Some(f);
                         self.camera_burst_put = Some(now);
                         crate::flight::event("burst_put", self.camera_reckon.held_hand(), None, Some(format!("burst {number}, {pictures} pictures ({stereo} stereo), {} ms", took.as_millis()))); // i18n: not shown (a record's field)
+                    } else {
+                        ask_again = true;
                     }
                 }
                 super::camera_reposition::Measure::Missed { number, why, burst } => {
                     crate::flight::event("burst_missed", self.camera_reckon.held_hand(), None, Some(format!("{number} {why:?} burst {burst}"))); // i18n: not shown (a record's field)
-                    if burst && on && marks {
-                        self.ask_camera_measure();
-                    }
+                    ask_again |= burst;
                 }
             }
+        }
+        if ask_again && again {
+            self.ask_camera_measure();
+            self.camera_burst_asked = Some(now);
         }
         frame
     }
@@ -1568,18 +1577,10 @@ impl OrbitVr {
     fn burst_put(&mut self, now: Instant, at: Instant, held: Option<usize>, hand: Option<Matrix34>, panel: Matrix34, room: Matrix34, unit: f32, stereo: usize, hands: [Option<Matrix34>; 2], frame: Matrix34) -> Option<Matrix34> {
         use super::camera_reposition as rp;
         let ours = self.camera_reckon.held_hand();
-        if self.camera_reckon.changed_at().is_some_and(|c| c > at) {
-            super::super::vr_log::line(&format!("camera burst: a measure from before the copy last changed hands or place, left aside (measured {held:?}, ours {ours:?})")); // i18n: not shown (diagnostics)
-            return None;
-        }
-        let (put_held, room_now, hand_now) = match (ours, held, hand) {
-            (Some(h), Some(seen), Some(_)) if h == seen => {
-                let now_pose = hands[h]?;
-                (Some(h), super::camera_reckon::then(&now_pose, &panel), Some(now_pose))
-            }
-            (None, None, _) => (None, room, None),
-            _ => {
-                super::super::vr_log::line(&format!("camera burst: measured {held:?} while ours is {ours:?}: left aside, asked again")); // i18n: not shown (diagnostics)
+        let (put_held, room_now, hand_now) = match super::camera_holder::burst_grip(ours, self.camera_reckon.changed_at(), at, held, hand, panel, room, hands) {
+            Ok(put) => put,
+            Err(why) => {
+                super::super::vr_log::line(&format!("camera burst: {why} (measured {held:?}, ours {ours:?}): left aside, asked again")); // i18n: not shown (diagnostics)
                 return None;
             }
         };
@@ -2846,6 +2847,8 @@ pub struct OrbitVr {
     camera_burst: super::camera_holder::Burst,
     /// When a measure of VRChat's panel (a burst's or a press's) last set the grip.
     camera_burst_put: Option<Instant>,
+    /// When the holder's burst last asked for a measure.
+    camera_burst_asked: Option<Instant>,
     /// When VRChat's tilt last asked for a burst.
     camera_tilt_burst: Option<Instant>,
     /// VRChat's world as last written to the flight recorder.
@@ -3013,6 +3016,7 @@ impl OrbitVr {
             camera_holder: Default::default(),
             camera_burst: Default::default(),
             camera_burst_put: None,
+            camera_burst_asked: None,
             camera_tilt_burst: None,
             flight_world: None,
             camera_rides: None,
@@ -3390,6 +3394,7 @@ impl OrbitVr {
             self.camera_holder.clear();
             self.camera_burst = Default::default();
             self.camera_burst_put = None;
+            self.camera_burst_asked = None;
             // A sighting from before this opening says nothing of this panel (camera4/m2 compared against one 2 minutes old).
             self.camera_sighting = None;
         }

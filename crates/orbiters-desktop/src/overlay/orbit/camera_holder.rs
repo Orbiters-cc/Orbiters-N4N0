@@ -51,6 +51,8 @@ pub const TILT_OFF_DEG: f32 = 6.0;
 pub const BURST_FIRST: Duration = Duration::from_millis(2000);
 /// How long a burst asked again waits.
 pub const BURST_AGAIN: Duration = Duration::from_millis(1500);
+/// A burst whose measure missed (or was left aside) asks again at most this often.
+pub const BURST_ASK_AGAIN: Duration = Duration::from_millis(250);
 /// At least this long between two bursts.
 pub const BURST_GAP: Duration = Duration::from_millis(1500);
 /// Bursts at most for one reason to measure (a take, a pass, a correction).
@@ -118,13 +120,16 @@ struct Began {
     from_hand: Option<Matrix34>,
 }
 
+/// A grip press: when, and the copy and that hand at the turn before it.
+type Press = (Instant, Option<Matrix34>, Option<Matrix34>);
+
 /// Who holds VRChat's panel, by the agreement of its turns with the hands' ([`Holder::check`]), and whether its tilt says the grip is wrong.
 #[derive(Clone, Debug, Default)]
 pub struct Holder {
     turns: VecDeque<Turn>,
     poses: VecDeque<Heard>,
     /// The latest press of each hand's grip (whatever our rules decided of it), and the copy and that hand at the turn before it.
-    pressed: [Option<(Instant, Option<Matrix34>, Option<Matrix34>)>; 2],
+    pressed: [Option<Press>; 2],
     /// The latest let-go of each hand: the copy and that hand at the turn before it.
     let_go: [Option<(Instant, Matrix34, Matrix34)>; 2],
     hold_began: Option<Began>,
@@ -374,6 +379,24 @@ pub fn fixed_room(fix: &Fix, hands: [Option<Matrix34>; 2]) -> Option<(Option<usi
             Some((Some(hand), then(&now, &then(&undone(&hand_pose), &panel)), Some(now)))
         }
         Fix::Lying { panel, .. } => Some((None, panel, None)),
+    }
+}
+
+/// Where a burst's measure puts the copy now, or why it is left aside: `ours` is our live holder, `changed` when the copy last changed
+/// hands or place, and the measure saw the panel at `at` held by `held` (`panel` in that hand) or lying (`room`). Held: the panel rides
+/// the hand as measured, so it goes where that hand is now (`hands`), whatever it did since the picture.
+#[allow(clippy::too_many_arguments)]
+pub fn burst_grip(ours: Option<usize>, changed: Option<Instant>, at: Instant, held: Option<usize>, hand: Option<Matrix34>, panel: Matrix34, room: Matrix34, hands: [Option<Matrix34>; 2]) -> Result<(Option<usize>, Matrix34, Option<Matrix34>), &'static str> {
+    if changed.is_some_and(|c| c > at) {
+        return Err("a measure from before the copy last changed hands or place");
+    }
+    match (ours, held, hand) {
+        (Some(h), Some(seen), Some(_)) if h == seen => {
+            let now = hands[h].ok_or("the holding hand is not tracked now")?;
+            Ok((Some(h), then(&now, &panel), Some(now)))
+        }
+        (None, None, _) => Ok((None, room, None)),
+        _ => Err("measured in another hand than ours"),
     }
 }
 
@@ -735,5 +758,29 @@ mod tests {
         }
         assert_eq!(started, BURST_TRIES);
         assert_eq!(burst.why(), None);
+    }
+
+    #[test]
+    fn a_burst_s_grip_rides_the_hand_that_held_it_at_the_picture() {
+        let t0 = Instant::now();
+        let at = t0 + Duration::from_millis(100);
+        let grip = rot_x(20.0, [0.05, 0.02, -0.08]);
+        let hand_then = rot_y(30.0, [0.1, 1.2, -0.3]);
+        let hand_now = rot_y(75.0, [0.4, 1.3, -0.2]);
+        let room = then(&hand_then, &grip);
+        let hands = [None, Some(hand_now)];
+        // Held by our holder: where that hand is now, by the grip measured.
+        let (held, put, hand) = burst_grip(Some(1), Some(t0), at, Some(1), Some(hand_then), grip, room, hands).unwrap();
+        assert_eq!((held, hand.map(|h| h.m)), (Some(1), Some(hand_now.m)));
+        let want = then(&hand_now, &grip);
+        assert!((0..3).all(|i| (0..4).all(|j| (put.m[i][j] - want.m[i][j]).abs() < 1e-5)));
+        // Another hand, a stale measure, an untracked hand: left aside.
+        assert!(burst_grip(Some(0), Some(t0), at, Some(1), Some(hand_then), grip, room, hands).is_err());
+        assert!(burst_grip(Some(1), Some(at + Duration::from_millis(1)), at, Some(1), Some(hand_then), grip, room, hands).is_err());
+        assert!(burst_grip(Some(1), Some(t0), at, Some(1), Some(hand_then), grip, room, [None, None]).is_err());
+        assert!(burst_grip(Some(1), Some(t0), at, None, None, room, room, hands).is_err());
+        // Lying for both: where it lay.
+        let (held, put, hand) = burst_grip(None, None, at, None, None, room, room, hands).unwrap();
+        assert_eq!((held, put.m, hand.map(|h| h.m)), (None, room.m, None));
     }
 }

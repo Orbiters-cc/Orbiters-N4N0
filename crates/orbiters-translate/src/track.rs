@@ -37,6 +37,10 @@ pub const MOVED_MISS_S: f64 = 3.0;
 pub const OUT_OF_VIEW_S: f64 = 6.0;
 /// Seconds a line on screen but outside the part read stays unconfirmed.
 pub const UNCONFIRMED_S: f64 = 20.0;
+/// Off screen longer than this (seconds), a line is drawn at once on its return but looked at again under its label
+/// ([`Track::returned`]); back sooner (a glance aside), it is drawn confirmed as it was, with no dip: signs do not change in a
+/// glance (orchestrator 2026-12-06: a whole board dipping on every glance back is visible).
+pub const RECHECK_AWAY_S: f64 = 10.0;
 /// How much of a new measurement a known line takes.
 const FOLLOW: f32 = 0.35;
 /// Seconds a text found to move with the head (VRChat's notices, another app's overlay) is left alone.
@@ -115,7 +119,7 @@ pub struct Track {
     pub misses: u32,
     /// First read while the sticks moved the player ([`Tracker::moving`]): its place was as unsure as the world's then.
     pub born_moving: bool,
-    /// Back on screen after it was off it ([`Seen::Away`]), not yet read again there. Drawn at once (on its words from the first
+    /// Back on screen after it was off it ([`Seen::Away`]) longer than [`RECHECK_AWAY_S`], not yet read again there. Drawn at once (on its words from the first
     /// frame back, the look-away gain of batch 1206), but unconfirmed: the reader looks under its label ([`Seen::Open`]: the
     /// overlay hides it for that look) and a read of its words confirms it; not found in [`MISSES`] looks, it goes, so a label
     /// shows over words that changed or went, or through something now in front, that long at most (batch 1207 review: kept
@@ -397,7 +401,8 @@ impl Tracker {
                     now - t.last_seen < UNCONFIRMED_S
                 }
                 Seen::Away => {
-                    t.returned = true;
+                    // Off screen long enough for its words to have changed: looked at again on its return.
+                    t.returned |= now - t.in_view > RECHECK_AWAY_S;
                     now - t.in_view < self.away_s.unwrap_or(OUT_OF_VIEW_S)
                 }
             };
@@ -832,6 +837,31 @@ mod tests {
         Sighting { text: text.into(), confidence: 0.9, placed: Placed { pose, width: 0.5, height: 0.08, measured: true, distance }, colours: Colours { background: [255; 3], text: [0; 3] }, context: vec![], in_eye: p }
     }
 
+    /// A glance aside (3 s) brings a line back confirmed as it was: nothing to look at again, no dip; away 15 s, it comes back
+    /// drawn but to be looked at again.
+    #[test]
+    fn only_a_line_away_longer_than_the_recheck_is_looked_at_again() {
+        let gate = [0.0, 0.0, -2.0];
+        let away = |s: f64| {
+            let mut t = Tracker { away_s: Some(60.0), ..Tracker::default() };
+            t.update(0.0, vec![seen_at("Gate open", gate)], &|_| Seen::Open);
+            t.update(0.5, vec![seen_at("Gate open", gate)], &|_| Seen::Open);
+            let mut now = 0.5;
+            while now < 0.5 + s {
+                now += 0.5;
+                t.update(now, vec![], &|_| Seen::Away);
+            }
+            t.update(now + 0.1, vec![], &|_| Seen::Covered { changed: false });
+            t
+        };
+        let glance = away(3.0);
+        assert!(glance.tracks.len() == 1 && glance.tracks[0].settled() && !glance.tracks[0].returned);
+        let long = away(RECHECK_AWAY_S - 1.0);
+        assert!(!long.tracks[0].returned);
+        let long = away(15.0);
+        assert!(long.tracks[0].settled() && long.tracks[0].returned, "to be looked at again");
+    }
+
     /// Batch 1207 review and the orchestrator's rule: a line kept off screen ("Gate open") is drawn at once on its return,
     /// unconfirmed; the look under its label that does not find its words (the board says "Gate closed" now, or something
     /// stands in front) takes it away within two looks, and an unchanged border round it is no sighting of its words.
@@ -855,8 +885,8 @@ mod tests {
         let mut t = Tracker { away_s: Some(60.0), ..Tracker::default() };
         t.update(0.0, vec![seen_at("Gate open", gate)], &|_| Seen::Open);
         t.update(0.5, vec![seen_at("Gate open", gate)], &|_| Seen::Open);
-        t.update(10.0, vec![], &|_| Seen::Away);
-        for k in 16..20 {
+        t.update(16.0, vec![], &|_| Seen::Away);
+        for k in 17..21 {
             t.update(k as f64, vec![], &|_| Seen::Covered { changed: false });
         }
         assert!(t.tracks.is_empty());
@@ -864,13 +894,14 @@ mod tests {
         let mut t = Tracker { away_s: Some(60.0), ..Tracker::default() };
         t.update(0.0, vec![seen_at("Gate open", gate)], &|_| Seen::Open);
         t.update(0.5, vec![seen_at("Gate open", gate)], &|_| Seen::Open);
-        t.update(10.0, vec![], &|_| Seen::Away);
-        t.update(10.4, vec![seen_at("Gate open", gate)], &|_| Seen::Open);
+        t.update(16.0, vec![], &|_| Seen::Away);
+        assert!(t.tracks[0].returned);
+        t.update(16.4, vec![seen_at("Gate open", gate)], &|_| Seen::Open);
         assert!(t.tracks.len() == 1 && t.tracks[0].settled() && !t.tracks[0].returned);
-        for k in 11..40 {
+        for k in 17..40 {
             t.update(k as f64, vec![], &|_| Seen::Covered { changed: false });
         }
-        assert!(t.tracks.len() == 1 && t.tracks[0].last_seen == 10.4);
+        assert!(t.tracks.len() == 1 && t.tracks[0].last_seen == 16.4);
     }
 
     /// Enzo's 2026-11-14 log: "found lines again 65 cm from their anchors after walking 4.49 m and turning 131 degrees".

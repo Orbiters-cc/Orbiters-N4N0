@@ -633,7 +633,9 @@ pub fn measure_with(
             Ok((frame, unit, rms)) => {
                 let k = (sharpness(&left.mirror, left.size) / GATES_AT_PX_PER_TANGENT).max(1.0);
                 if rms > MARKS_RMS_PX * k {
-                    return Err("N4N0's marks do not fit one rectangle (a misread mark)"); // i18n: not shown (diagnostics)
+                    // Only the edge layout exists (contracts' Docs/camera-marks.md): an avatar built before it (only ever a test build, nothing
+                    // published drew the older marks) shows four marks that fit no rectangle of this layout, like a misread one.
+                    return Err("N4N0's marks do not fit the current layout: a misread mark, or an avatar built with a kit older than the edge marks (rebuild it with Toolkit 0.5.13)"); // i18n: not shown (diagnostics)
                 }
                 if apart_m(&frame, &guess) > MARKS_OFF_AT_MOST_M || turned_deg(&frame, &guess) > MARKS_OFF_AT_MOST_DEG {
                     return Err("N4N0's marks say the panel is too far from where it was"); // i18n: not shown (diagnostics)

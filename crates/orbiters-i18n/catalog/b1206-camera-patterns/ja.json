@@ -5,5 +5,11 @@
   "In Orbiters, My Avatar: update N4N0, then upload the avatar again.": "Orbitersの My Avatar で N4N0 を更新し、アバターをもう一度アップロードしてください。",
   "Turn on Local User": "Local User をオン",
   "Turn on Local User in VRChat's camera to reposition": "位置を補正するには VRChat のカメラで Local User をオンにしてください",
-  "Your avatar's N4N0 draws the marks Reposition finds, and VRChat's camera leaves your avatar out while Local User is off.": "位置の補正はアバターの N4N0 が描くマークを探します。Local User がオフの間、VRChat のカメラはアバターを映しません。"
+  "Your avatar's N4N0 draws the marks Reposition finds, and VRChat's camera leaves your avatar out while Local User is off.": "位置の補正はアバターの N4N0 が描くマークを探します。Local User がオフの間、VRChat のカメラはアバターを映しません。",
+  "After the recording": "録画のあとで",
+  "Reposition after the 3D picture or recording": "3D写真や録画が終わってから位置を合わせてください",
+  "Your avatar's marks never go into a 3D picture or a recording, so Reposition waits for its end.": "アバターのマークは3D写真や録画には写りません。そのため、終わるまで位置合わせは待ちます。",
+  "Upload your avatar again": "アバターを再アップロード",
+  "Upload your avatar again to reposition": "位置を合わせるには、アバターをもう一度アップロードしてください",
+  "Its N4N0 does not draw the camera marks. In Orbiters, My Avatar: update N4N0 (Toolkit 0.5.13 or later), then upload the avatar again.": "このアバターのN4N0はカメラのマークを描きません。Orbitersの My Avatar で N4N0 を更新し（Toolkit 0.5.13 以降）、アバターをもう一度アップロードしてください。"
 }

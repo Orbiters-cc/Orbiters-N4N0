@@ -480,10 +480,12 @@ const CAMERA_COUNT: [f32; 2] = [240.0, 160.0];
 /// The column's outer edge.
 pub const CAMERA_COLUMN_OUT: f32 = -CAMERA_HALF[0] - CAMERA_GAP - CAMERA_TILE[0];
 /// VRChat's row of buttons under its picture, in the panel's units, measured on Enzo's headset pictures of 2026-11-20 (Request 18; within about 10
-/// units): how far it reaches left of the middle, how far its arrow reaches right of it, and its lower edge.
-pub const VRCHAT_CAMERA_ROW: [f32; 3] = [180.0, 225.0, 160.0];
-/// The line under VRChat's row of buttons (from, to).
-const CAMERA_UNDER: [f32; 2] = [166.0, 226.0];
+/// units): how far it reaches left of the middle, how far its arrow reaches right of it, and its lower edge. That edge measured again on the
+/// sandbox's pictures of 2026-12-06 with the tools on the panel (o11, H1100): the labels of Anchor and Behavior reach about 185, where the
+/// Reposition pill and the caption covered them.
+pub const VRCHAT_CAMERA_ROW: [f32; 3] = [180.0, 225.0, 188.0];
+/// The line under VRChat's row of buttons (from, to): clear of the row's labels.
+const CAMERA_UNDER: [f32; 2] = [196.0, 256.0];
 /// The share row's line (from, to): right under VRChat's row of buttons, where the caption is the rest of the time
 /// (Enzo: "right under the camera UI"). While the row is up the caption goes under it ([`caption_under_share`]).
 pub const CAMERA_SHARE: [f32; 2] = [CAMERA_UNDER[0], CAMERA_UNDER[0] + 104.0];
@@ -1005,8 +1007,9 @@ mod tests {
     #[test]
     fn the_camera_s_parts_keep_clear_of_the_camera() {
         let picture = Rect::from_min_max(pos2(-CAMERA_HALF[0], -CAMERA_HALF[1]), pos2(CAMERA_HALF[0], CAMERA_HALF[1]));
-        // VRChat's buttons under its picture (Take Photo to its arrow), measured on `testdata_camera/camera-panel-752x417.jpg`, with a margin.
-        let buttons = Rect::from_min_max(pos2(-172.0, 110.0), pos2(158.0, 160.0));
+        // VRChat's buttons under its picture (Take Photo to its arrow), measured on `testdata_camera/camera-panel-752x417.jpg`, with a margin; their
+        // labels reach lower (the sandbox's pictures of 2026-12-06, [`VRCHAT_CAMERA_ROW`]).
+        let buttons = Rect::from_min_max(pos2(-172.0, 110.0), pos2(158.0, VRCHAT_CAMERA_ROW[2]));
         for right in [false, true] {
             let at = |zone: Zone| if right { in_units(zone).mirrored().rect } else { in_units(zone).rect };
             for zone in Zone::CAMERA {
@@ -1134,7 +1137,8 @@ mod tests {
         let caption = Zone::CameraCaption.units();
         assert_eq!(share.top(), caption.top(), "where the caption is otherwise");
         let picture = Rect::from_min_max(pos2(-CAMERA_HALF[0], -CAMERA_HALF[1]), pos2(CAMERA_HALF[0], CAMERA_HALF[1]));
-        let buttons = Rect::from_min_max(pos2(-165.0, 113.0), pos2(150.0, 158.0));
+        // VRChat's buttons and the labels under them (Anchor, Behavior: batch 1207's sandbox pictures, [`VRCHAT_CAMERA_ROW`]).
+        let buttons = Rect::from_min_max(pos2(-165.0, 113.0), pos2(150.0, VRCHAT_CAMERA_ROW[2]));
         assert!(!share.intersects(picture) && !share.intersects(buttons) && share.top() - buttons.bottom() <= 10.0, "{share:?}");
         let mut places = vec![in_units(Zone::CameraCaption), in_units(Zone::CameraShare)];
         caption_under_share(&mut places, CAMERA_SHARE[1] - CAMERA_SHARE[0]);

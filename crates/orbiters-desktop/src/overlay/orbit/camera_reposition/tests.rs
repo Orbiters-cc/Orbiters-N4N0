@@ -325,14 +325,14 @@ fn plane() -> Matrix34 {
 }
 
 fn measured_at(frame: Matrix34, head: Matrix34) -> Measured {
-    Measured { frame, unit: 0.3 / 410.0, head, stereo: true, marker_rms_px: 0.3, eye_off_deg: 1.0, method: Method::Marks }
+    Measured { frame, unit: 0.3 / 410.0, head, stereo: true, marker_rms_px: 0.3, eye_off_deg: 1.0, method: Method::Marks, frame_time_s: None, frame_index: None }
 }
 
 #[test]
 fn a_press_on_a_lying_camera_puts_it_where_three_pictures_agree() {
     let t0 = Instant::now();
     let mut r = Reposition::default();
-    r.press(t0, plane(), 0.3 / 410.0, None, true);
+    r.press(t0, plane(), 0.3 / 410.0, None, true, true);
     assert_eq!(r.shown(t0), Shown::Measuring);
     assert!(r.frozen().is_some());
     let truth = then(&plane(), &with_rot(exp([0.0, 0.02, 0.0]), [0.02, 0.01, 0.0]));
@@ -346,7 +346,7 @@ fn a_press_on_a_lying_camera_puts_it_where_three_pictures_agree() {
     assert!(apart_m(&panel, &truth) < 0.001 && turned_deg(&panel, &truth) < 0.05);
     assert!(!r.is_measuring());
     r.done(t0 + Duration::from_millis(131), 0.022, 1.1, Method::Outline);
-    assert_eq!(r.shown(t0 + Duration::from_millis(200)), Shown::Done { by_mm: 22, deg_tenths: 11, by: Method::Outline });
+    assert_eq!(r.shown(t0 + Duration::from_millis(200)), Shown::Done { by_mm: 22, deg_tenths: 11, by: Method::Outline, fade: 0 });
     assert_eq!(r.shown(t0 + Duration::from_millis(131) + SAID_FOR), Shown::Idle);
 }
 
@@ -354,7 +354,7 @@ fn a_press_on_a_lying_camera_puts_it_where_three_pictures_agree() {
 fn a_misread_picture_is_outvoted_and_too_few_say_look_at_the_camera() {
     let t0 = Instant::now();
     let mut r = Reposition::default();
-    r.press(t0, plane(), 0.3 / 410.0, None, true);
+    r.press(t0, plane(), 0.3 / 410.0, None, true, false);
     let truth = plane();
     let mut wrong = truth;
     wrong.m[1][3] += 0.05;
@@ -364,13 +364,13 @@ fn a_misread_picture_is_outvoted_and_too_few_say_look_at_the_camera() {
     let Some(Outcome::Put { panel, pictures: 3, .. }) = r.decide(t0 + Duration::from_millis(150)) else { panic!("put") };
     assert!(apart_m(&panel, &truth) < 1e-4);
     // Only one picture measured it before the time was up: nothing moves, and the line says why.
-    r.press(t0, plane(), 0.3 / 410.0, None, true);
+    r.press(t0, plane(), 0.3 / 410.0, None, true, false);
     r.measured(&measured_at(truth, identity())).unwrap();
     assert_eq!(r.decide(t0 + Duration::from_millis(500)), None);
     assert_eq!(r.decide(t0 + MEASURE_AT_MOST), Some(Outcome::Missed(Missed::NotFound)));
     assert_eq!(r.shown(t0 + MEASURE_AT_MOST), Shown::Missed(Missed::NotFound));
     // Out of view: said at once, nothing measured.
-    r.press(t0, plane(), 0.3 / 410.0, None, false);
+    r.press(t0, plane(), 0.3 / 410.0, None, false, false);
     assert!(!r.is_measuring());
     assert_eq!(r.shown(t0), Shown::Missed(Missed::NotInView));
 }
@@ -381,11 +381,11 @@ fn a_held_camera_is_measured_in_the_hand_at_the_picture_s_moment_and_never_while
     let mut r = Reposition::default();
     let hand = with_rot(exp([0.2, -0.1, 0.0]), [0.2, 1.1, -0.3]);
     let in_hand = with_rot(exp([0.0, 0.1, 0.0]), [0.0, 0.05, -0.12]);
-    r.press(t0, then(&hand, &in_hand), 0.3 / 410.0, Some(1), true);
+    r.press(t0, then(&hand, &in_hand), 0.3 / 410.0, Some(1), true, false);
     // The head turns 1° every 10 ms; the hand is still: a picture of 40 ms ago is dated by its head and measured in the hand then.
     for k in 0..30 {
         let head = with_rot(exp([0.0, (k as f32).to_radians(), 0.0]), [0.0, 1.6, 0.0]);
-        r.turn(t0 + Duration::from_millis(10 * k), Some(head), [None, Some(hand)]);
+        r.turn(t0 + Duration::from_millis(10 * k), Some(head), [None, Some(hand)], Some(1), None);
     }
     let picture_head = with_rot(exp([0.0, 25f32.to_radians(), 0.0]), [0.0, 1.6, 0.0]);
     for _ in 0..3 {
@@ -395,11 +395,11 @@ fn a_held_camera_is_measured_in_the_hand_at_the_picture_s_moment_and_never_while
     assert!(apart_m(&panel, &in_hand) < 1e-4 && turned_deg(&panel, &in_hand) < 0.01);
     // The hand moving 1 cm a turn: every picture is left aside, and the line says to hold it still.
     let mut r = Reposition::default();
-    r.press(t0, then(&hand, &in_hand), 0.3 / 410.0, Some(0), true);
+    r.press(t0, then(&hand, &in_hand), 0.3 / 410.0, Some(0), true, false);
     for k in 0..30 {
         let mut moving = hand;
         moving.m[0][3] += 0.01 * k as f32;
-        r.turn(t0 + Duration::from_millis(10 * k), Some(identity()), [Some(moving), None]);
+        r.turn(t0 + Duration::from_millis(10 * k), Some(identity()), [Some(moving), None], Some(0), None);
     }
     assert!(r.measured(&measured_at(hand, identity())).is_err());
     assert_eq!(r.decide(t0 + MEASURE_AT_MOST), Some(Outcome::Missed(Missed::Moving)));
@@ -592,7 +592,7 @@ fn marked_at(frame: Matrix34, head: Matrix34) -> Measured {
 fn a_press_is_put_by_n4n0_s_marks_only() {
     let t0 = Instant::now();
     let mut r = Reposition::default();
-    r.press(t0, plane(), 0.3 / 410.0, None, true);
+    r.press(t0, plane(), 0.3 / 410.0, None, true, false);
     assert!(r.wants_marks());
     let by_outline = then(&plane(), &with_rot(exp([0.0, 0.0, 0.0]), [0.002, 0.0, 0.0]));
     for _ in 0..4 {
@@ -606,7 +606,7 @@ fn a_press_is_put_by_n4n0_s_marks_only() {
     let Some(Outcome::Put { panel, by: Method::Marks, .. }) = r.decide(t0 + Duration::from_millis(150)) else { panic!("put by the marks") };
     assert!(apart_m(&panel, &by_marks) < 1e-5);
     // The outline alone, to the end: nothing put.
-    r.press(t0, plane(), 0.3 / 410.0, None, true);
+    r.press(t0, plane(), 0.3 / 410.0, None, true, false);
     for _ in 0..4 {
         r.measured(&Measured { method: Method::Outline, ..measured_at(by_outline, identity()) }).unwrap();
     }
@@ -641,13 +641,13 @@ fn the_keeper_moves_the_copy_only_when_agreeing_measures_say_it_is_off_by_more_t
     }
     assert_eq!(keeper.decide(t1 + Duration::from_millis(150), &copy, None), None);
     r.kept_measure(&mut keeper, t1 + Duration::from_millis(200), &marked_at(panel, identity()), None).unwrap();
-    let Some((to, _, Method::Marks)) = keeper.decide(t1 + Duration::from_millis(200), &copy, None) else { panic!("moved") };
+    let Some((to, _, Method::Marks, true)) = keeper.decide(t1 + Duration::from_millis(200), &copy, None) else { panic!("moved") };
     assert!(apart_m(&to, &panel) < 1e-5);
     assert_eq!(keeper.puts, 1);
     assert_eq!(keeper.decide(t1 + Duration::from_millis(210), &to, None), None);
     // Measures in another hand than the copy's now (it changed hands) never count.
     for k in 0..4 {
-        keeper.add(t1 + Duration::from_millis(300 + 10 * k), Some(0), Sample { panel, unit: 0.3 / 410.0, method: Method::Marks });
+        keeper.add(t1 + Duration::from_millis(300 + 10 * k), Some(0), Sample { panel, unit: 0.3 / 410.0, method: Method::Marks, stereo: true, at: t1, hand: None });
     }
     assert_eq!(keeper.decide(t1 + Duration::from_millis(400), &copy, None), None);
 }
@@ -697,12 +697,12 @@ fn a_picture_is_dated_by_a_recent_head_never_by_an_older_one_pointing_the_same_w
     let mut r = Reposition::default();
     let hand = with_rot(exp([0.2, -0.1, 0.0]), [0.2, 1.1, -0.3]);
     let in_hand = with_rot(exp([0.0, 0.1, 0.0]), [0.0, 0.05, -0.12]);
-    r.press(t0, then(&hand, &in_hand), 0.3 / 410.0, Some(1), true);
+    r.press(t0, then(&hand, &in_hand), 0.3 / 410.0, Some(1), true, false);
     let at = |deg: f32| with_rot(exp([0.0, deg.to_radians(), 0.0]), [0.0, 1.6, 0.0]);
     // Early on the head looks 5° aside while the hand moves; then it turns away, and comes back to 5° with the hand still.
     let mut k = 0u64;
     let mut step = |r: &mut Reposition, deg: f32, hand: Matrix34| {
-        r.turn(t0 + Duration::from_millis(20 * k), Some(at(deg)), [None, Some(hand)]);
+        r.turn(t0 + Duration::from_millis(20 * k), Some(at(deg)), [None, Some(hand)], Some(1), None);
         k += 1;
     };
     for j in 0..10 {
@@ -822,4 +822,154 @@ fn marks_far_from_where_the_panel_was_believed_are_found_on_the_whole_picture() 
         }
     }
     assert!(worst.0 < 1.0 && worst.1 < 0.3, "worst {worst:?}");
+}
+
+/// SteamVR's clock time of a frame (`FrameTiming::system_time_s`) for our moment `ms` after `t0`: 1000 s behind ours.
+fn sys(ms: f32) -> f64 {
+    1000.0 + ms as f64 / 1000.0
+}
+
+/// Overlay turns every 11 ms up to `until_ms`, the head and hands as given, the holder, and SteamVR's newest frame `stale_ms` old at each.
+fn turns(r: &mut Reposition, t0: Instant, until_ms: f32, head: impl Fn(f32) -> Matrix34, hands: impl Fn(f32) -> [Option<Matrix34>; 2], holder: impl Fn(f32) -> Option<usize>, stale_ms: f32) {
+    let mut ms = 0.0f32;
+    while ms <= until_ms {
+        r.turn(t0 + Duration::from_micros((ms * 1000.0) as u64), Some(head(ms)), hands(ms), holder(ms), Some(sys(ms - stale_ms)));
+        ms += 11.0;
+    }
+}
+
+/// Astra 2026-12-06: no carrying hand is still. A camera carried at 1 m/s, the wrist turning 300°/s, is measured in the hand as it was at each
+/// picture's frame time, between the overlay's turns: the panel in the hand to a millimetre.
+#[test]
+fn a_carried_camera_is_measured_in_the_hand_at_its_picture_s_frame_time() {
+    let t0 = Instant::now();
+    let mut r = Reposition::default();
+    let in_hand = with_rot(exp([0.0, 0.1, 0.0]), [0.0, 0.05, -0.12]);
+    let hand_at = |ms: f32| with_rot(exp([0.0, (300.0 * ms / 1000.0f32).to_radians(), 0.1]), [0.2 + ms / 1000.0, 1.1, -0.3 + 0.2 * ms / 1000.0]);
+    let head = with_rot(exp([0.0, 0.0, 0.0]), [0.0, 1.6, 0.0]);
+    r.press(t0, then(&hand_at(0.0), &in_hand), 0.3 / 410.0, Some(1), true, false);
+    turns(&mut r, t0, 660.0, |_| head, |ms| [None, Some(hand_at(ms))], |_| Some(1), 0.0);
+    for ms in [300.0f32, 333.0, 366.0] {
+        let m = Measured { frame_time_s: Some(sys(ms)), frame_index: Some(ms as u32), ..measured_at(then(&hand_at(ms), &in_hand), head) };
+        r.measured(&m).unwrap();
+    }
+    let Some(Outcome::Put { held: Some(1), panel, pictures: 3, stereo: 3, hand: Some(then_hand), burst: false, .. }) = r.decide(t0 + Duration::from_millis(400)) else { panic!("put") };
+    assert!(apart_m(&panel, &in_hand) < 0.001 && turned_deg(&panel, &in_hand) < 0.2, "{} mm {}°", apart_m(&panel, &in_hand) * 1000.0, turned_deg(&panel, &in_hand));
+    // The newest picture's hand, given to the ride with the measure.
+    assert!(apart_m(&then_hand, &hand_at(366.0)) < 0.001);
+}
+
+/// The pictures' lag behind their frame's clock time (here 6 ms: the newest frame's time is read late) is learnt while the head turns, and
+/// then dates the pictures of a still head while the hand moves.
+#[test]
+fn the_pictures_lag_is_learnt_while_the_head_turns() {
+    let t0 = Instant::now();
+    let mut r = Reposition::default();
+    let head_at = |ms: f32| with_rot(exp([0.0, (60.0 * ms.min(500.0) / 1000.0f32).to_radians(), 0.0]), [0.0, 1.6, 0.0]);
+    let lying = plane();
+    // Lying, the head turning 60°/s for half a second: each picture's head dates it.
+    r.press(t0, lying, 0.3 / 410.0, None, true, false);
+    turns(&mut r, t0, 450.0, head_at, |_| [None, None], |_| None, 6.0);
+    for ms in [200.0f32, 250.0, 300.0, 350.0, 400.0] {
+        r.measured(&Measured { frame_time_s: Some(sys(ms)), ..measured_at(lying, head_at(ms)) }).unwrap();
+    }
+    assert!((r.lag_s() * 1000.0 + 6.0).abs() < 0.5, "lag {} ms", r.lag_s() * 1000.0);
+    // Then held, the head still, the hand moving at 1 m/s: dated by the clock and the lag.
+    let in_hand = with_rot(exp([0.0, 0.1, 0.0]), [0.0, 0.05, -0.12]);
+    let hand_at = |ms: f32| with_rot(exp([0.0, 0.0, 0.0]), [0.2 + ms / 1000.0, 1.1, -0.3]);
+    let mut r2 = r.clone();
+    let t1 = t0 + Duration::from_millis(500);
+    r2.press(t1, then(&hand_at(500.0), &in_hand), 0.3 / 410.0, Some(0), true, false);
+    let mut ms = 506.0f32;
+    while ms <= 900.0 {
+        r2.turn(t0 + Duration::from_micros((ms * 1000.0) as u64), Some(head_at(ms)), [Some(hand_at(ms)), None], Some(0), Some(sys(ms - 6.0)));
+        ms += 11.0;
+    }
+    for ms in [700.0f32, 733.0, 766.0] {
+        r2.measured(&Measured { frame_time_s: Some(sys(ms)), ..measured_at(then(&hand_at(ms), &in_hand), head_at(ms)) }).unwrap();
+    }
+    let Some(Outcome::Put { held: Some(0), panel, .. }) = r2.decide(t0 + Duration::from_millis(800)) else { panic!("put") };
+    assert!(apart_m(&panel, &in_hand) < 0.001, "{} mm", apart_m(&panel, &in_hand) * 1000.0);
+}
+
+/// Astra 2026-12-06: a press begun lying, the camera taken before it ends, was written back to the room. The measure follows the camera into
+/// the hand that takes it: what was measured lying is dropped, a picture from before the take is refused, and it is put in that hand.
+#[test]
+fn a_measure_follows_the_camera_into_the_hand_that_takes_it() {
+    let t0 = Instant::now();
+    let mut r = Reposition::default();
+    let head = with_rot(exp([0.0, 0.0, 0.0]), [0.0, 1.6, 0.0]);
+    let lying = plane();
+    let in_hand = then(&undone(&with_rot(exp([0.1, 0.0, 0.0]), [0.1, 1.2, -0.4])), &lying);
+    let hand_at = |ms: f32| if ms < 200.0 { with_rot(exp([0.1, 0.0, 0.0]), [0.1, 1.2, -0.4]) } else { with_rot(exp([0.1, 0.0, 0.0]), [0.1 + (ms - 200.0) / 1000.0, 1.2, -0.4]) };
+    r.press(t0, lying, 0.3 / 410.0, None, true, false);
+    turns(&mut r, t0, 150.0, |_| head, |ms| [Some(hand_at(ms)), None], |_| None, 0.0);
+    for ms in [60.0f32, 100.0] {
+        r.measured(&Measured { frame_time_s: Some(sys(ms)), ..measured_at(lying, head) }).unwrap();
+    }
+    // Taken by the left hand at 154 ms, carried off from 200 ms (10 cm by 300 ms).
+    let mut ms = 154.0f32;
+    while ms <= 420.0 {
+        r.turn(t0 + Duration::from_micros((ms * 1000.0) as u64), Some(head), [Some(hand_at(ms)), None], Some(0), Some(sys(ms)));
+        ms += 11.0;
+    }
+    assert_eq!(r.holder(), Some(0));
+    assert!(r.measured(&Measured { frame_time_s: Some(sys(120.0)), ..measured_at(lying, head) }).is_err(), "a picture from before the take");
+    assert_eq!(r.decide(t0 + Duration::from_millis(420)), None, "what was measured lying does not count");
+    for ms in [260.0f32, 300.0, 340.0] {
+        r.measured(&Measured { frame_time_s: Some(sys(ms)), ..measured_at(then(&hand_at(ms), &in_hand), head) }).unwrap();
+    }
+    let Some(Outcome::Put { held: Some(0), panel, .. }) = r.decide(t0 + Duration::from_millis(420)) else { panic!("put in the hand that took it") };
+    assert!(apart_m(&panel, &in_hand) < 0.001);
+}
+
+/// `camera-follow`'s bursts: refused out of view, silent (the pill stays as it was), one at a time, their result marked as a burst's; a press
+/// during one makes it the press.
+#[test]
+fn a_burst_measures_silently_once_at_a_time() {
+    let t0 = Instant::now();
+    let mut r = Reposition::default();
+    assert_eq!(r.burst(t0, plane(), 0.3 / 410.0, None, false), Err(Missed::NotInView));
+    assert_eq!(r.shown(t0), Shown::Idle);
+    r.burst(t0, plane(), 0.3 / 410.0, None, true).unwrap();
+    let n = r.number();
+    assert!(r.is_burst() && r.wants_marks() && r.frozen().is_none());
+    assert_eq!(r.shown(t0), Shown::Idle, "nothing said");
+    r.burst(t0 + Duration::from_millis(30), plane(), 0.3 / 410.0, None, true).unwrap();
+    assert_eq!(r.number(), n, "the one under way answers");
+    for _ in 0..3 {
+        r.measured(&marked_at(plane(), identity())).unwrap();
+    }
+    assert!(matches!(r.decide(t0 + Duration::from_millis(100)), Some(Outcome::Put { burst: true, .. })));
+    assert_eq!(r.shown(t0 + Duration::from_millis(100)), Shown::Idle);
+    // A burst that misses says nothing either.
+    r.burst(t0, plane(), 0.3 / 410.0, None, true).unwrap();
+    assert_eq!(r.decide(t0 + MEASURE_AT_MOST), Some(Outcome::Missed(Missed::NotFound)));
+    assert_eq!(r.shown(t0 + MEASURE_AT_MOST), Shown::Idle);
+    // Pressed during a burst: it is the press now.
+    r.burst(t0, plane(), 0.3 / 410.0, None, true).unwrap();
+    r.promote(t0 + Duration::from_millis(10));
+    assert!(!r.is_burst());
+    assert_eq!(r.shown(t0 + Duration::from_millis(10)), Shown::Measuring);
+}
+
+/// "Repositioned" stays about two seconds, its end fading, then the quiet pill.
+#[test]
+fn repositioned_fades_after_about_two_seconds() {
+    let t0 = Instant::now();
+    let mut r = Reposition::default();
+    r.done(t0, 0.03, 1.0, Method::Marks);
+    assert!(matches!(r.shown(t0 + Duration::from_millis(1000)), Shown::Done { fade: 0, .. }));
+    assert!(matches!(r.shown(t0 + DONE_FOR - FADE_FOR / 4), Shown::Done { fade, .. } if fade > 0 && fade < FADE_STEPS));
+    assert_eq!(r.shown(t0 + DONE_FOR), Shown::Idle);
+}
+
+/// A press waits for no still hand on an undated picture's either: the old rule stays only for pictures SteamVR gives no time for.
+#[test]
+fn between_two_poses_is_on_the_way() {
+    let a = with_rot(exp([0.0, 0.0, 0.0]), [0.0, 0.0, 0.0]);
+    let b = with_rot(exp([0.0, 1.0, 0.0]), [1.0, 0.0, 0.0]);
+    let m = between(&a, &b, 0.25);
+    assert!((m.m[0][3] - 0.25).abs() < 1e-6);
+    assert!((turned_deg(&a, &m) - 0.25f32.to_degrees()).abs() < 0.01);
 }

@@ -170,12 +170,12 @@ impl CameraWhy {
     pub(crate) fn word(self) -> &'static str {
         match self {
             CameraWhy::Shown => "shown",
-            CameraWhy::NotCamera => "not reading the camera", // i18n: not shown (the camera labels' log line)
-            CameraWhy::NoPanel => "hidden: no fresh camera panel pose", // i18n: not shown (the camera labels' log line)
-            CameraWhy::NoPicture => "hidden: no picture read yet", // i18n: not shown (the camera labels' log line)
-            CameraWhy::NoLabels => "hidden: no translation on the picture", // i18n: not shown (the camera labels' log line)
-            CameraWhy::Moving => "hidden: the camera's picture was lost (it moved too far or changed)", // i18n: not shown (the camera labels' log line)
-            CameraWhy::Covered => "hidden: a menu covers the view", // i18n: not shown (the camera labels' log line)
+            CameraWhy::NotCamera => "not reading the camera", // i18n: not shown (a log's reason)
+            CameraWhy::NoPanel => "hidden: no fresh camera panel pose", // i18n: not shown (a log's reason)
+            CameraWhy::NoPicture => "hidden: no picture read yet", // i18n: not shown (a log's reason)
+            CameraWhy::NoLabels => "hidden: no translation on the picture", // i18n: not shown (a log's reason)
+            CameraWhy::Moving => "hidden: the camera's picture was lost (it moved too far or changed)", // i18n: not shown (a log's reason)
+            CameraWhy::Covered => "hidden: a menu covers the view", // i18n: not shown (a log's reason)
         }
     }
 }
@@ -1895,6 +1895,9 @@ struct FlatRead {
     depth: Option<f32>,
     /// VRChat's camera's picture was steady at its last frame ([`super::camera_shift::Followed::steady`]).
     steady: bool,
+    /// How many of the worn avatar's camera marks the last read picture showed (they are in VRChat's Spout stream while the tools are kept
+    /// on the panel): logged when it changes, the proof of what a stream's viewers see (batch 1207).
+    marks_in_stream: usize,
 }
 
 /// What a flat look needs of its reading thread.
@@ -1966,16 +1969,21 @@ impl FlatRead {
         // Lost and steady again: read at once, but a read that fails is not retried at every frame (the adversarial pass's finding 4).
         let again = if self.follow.lost() { pace.min(Duration::from_millis(250)) } else { pace };
         let due = self.steady && self.last_look.is_none_or(|t| t.elapsed() >= again);
+        let marked = std::cell::Cell::new(None);
         let read = rx.receive(Duration::from_millis(100), |f| {
             let size = [f.width, f.height];
             let bgra = f.order == ChannelOrder::Bgra;
             // The worn avatar's camera marks (contracts' `marks`, on while the tools are kept on the panel): left out of what is read.
             (super::camera_shift::Thumb::of(f.data, f.stride, size, bgra), size, due.then(|| {
                 let mut rgba = super::translate_flat::rgba_of(f.data, f.stride, size, bgra);
-                orbiters_core::contracts::marks::mask_shown(&mut rgba, size[0], size[1]);
+                marked.set(Some(orbiters_core::contracts::marks::mask_shown(&mut rgba, size[0], size[1])));
                 rgba
             }))
         });
+        if let Some(n) = marked.get().filter(|&n| n != self.marks_in_stream) {
+            note(&format!("camera: {n} of the avatar's camera marks in VRChat's stream picture (left out of the read)")); // i18n: not shown (a log's line)
+            self.marks_in_stream = n;
+        }
         let (thumb, size, picture) = match read {
             Ok(Some(r)) => r,
             Ok(None) => {

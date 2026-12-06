@@ -9,10 +9,10 @@
 //!   H₁⁻¹H₂. So the hand whose turns agree with VRChat's is the one holding it, and a hand that turned while VRChat's panel did not is not
 //!   holding it. The tilt of the panel against the vertical is the same with any yaw of VRChat's world: a tilt of VRChat's pose unlike the
 //!   copy's says the grip is wrong ([`Holder::tilt_off`]).
-//! - **[`Burst`]: N4N0's marks for a moment.** On every take, pass or correction the avatar is asked for its camera marks for a short burst, the
-//!   keeper (`camera_reposition::Keeper`) measures the panel on the holding hand from them, and the copy's grip is set from that measure. The
-//!   marks go off as soon as a measure confirmed the copy, or when the burst's time is over; while the copy stays unconfirmed they come back
-//!   for another burst each time the holding hand rests, a few times at most.
+//! - **[`Burst`]: N4N0's marks for a moment.** On every take, pass, correction or tilt the overlay asks Reposition for a silent measure
+//!   (`OrbitVr::ask_camera_measure`: the avatar's marks flash for 0.1-0.9 s, nothing of ours shows), whose pictures are dated by SteamVR's
+//!   frame clock with the hands' poses at that moment, so a moving hand is measured too. The panel in the holding hand at that moment is the
+//!   grip, set on the copy at once. A miss asks again at once; a burst not applied within its time comes back after a gap, a few times.
 //!
 //! Nothing here moves the copy: the overlay does, from what [`Holder::check`] returns.
 
@@ -47,18 +47,14 @@ pub const GRIP_AT_MOST_M: f32 = GRAB_REACH_M + 0.17 + 0.085;
 /// Tilt of VRChat's pose against the copy's above which the grip is taken to be wrong (the median of the last poses, the hands slow).
 pub const TILT_OFF_DEG: f32 = 6.0;
 
-/// How long the marks stay asked for after a take (or until a measure confirms the copy).
-pub const BURST_FIRST: Duration = Duration::from_millis(3000);
-/// How long they come back for when the holding hand rests and the copy is still not confirmed.
-pub const BURST_AGAIN: Duration = Duration::from_millis(2000);
+/// How long a burst waits for a measure to be applied after a take (re-asking after each miss); a measure takes 0.9 s at most.
+pub const BURST_FIRST: Duration = Duration::from_millis(2000);
+/// How long a burst asked again waits.
+pub const BURST_AGAIN: Duration = Duration::from_millis(1500);
 /// At least this long between two bursts.
 pub const BURST_GAP: Duration = Duration::from_millis(1500);
 /// Bursts at most for one reason to measure (a take, a pass, a correction).
 pub const BURST_TRIES: u32 = 5;
-/// The holding hand rests: within this long it moved at most [`REST_M`] and [`REST_DEG`].
-pub const REST_FOR: Duration = Duration::from_millis(150);
-pub const REST_M: f32 = 0.008;
-pub const REST_DEG: f32 = 3.0;
 
 fn angle_deg(a: &Matrix34, b: &Matrix34) -> f32 {
     let tr: f32 = (0..3).map(|c| (0..3).map(|i| a.m[i][c] * b.m[i][c]).sum::<f32>()).sum();
@@ -220,14 +216,6 @@ impl Holder {
             sum += angle_deg(&pose, &end);
         }
         sum
-    }
-
-    /// The holding hand rests: over [`REST_FOR`] it moved at most [`REST_M`] and [`REST_DEG`].
-    pub fn rests(&self, now: Instant, h: usize) -> bool {
-        let Some(end) = self.turns.back().and_then(|t| t.hands[h]) else { return false };
-        let within: Vec<_> = self.turns.iter().filter(|t| now.saturating_duration_since(t.at) <= REST_FOR).collect();
-        let spans = within.first().is_some_and(|t| now.saturating_duration_since(t.at) + Duration::from_millis(25) >= REST_FOR);
-        spans && within.iter().all(|t| t.hands[h].is_some_and(|p| apart_m(&p, &end) <= REST_M && angle_deg(&p, &end) <= REST_DEG))
     }
 
     /// The grip a correction to `hand` gives: as VRChat made it, at that hand's latest let-go or press if recent, else as the copy and hand are now.
@@ -431,9 +419,8 @@ impl Burst {
         self.due.map(|(_, why)| why)
     }
 
-    /// Whether the marks are asked for this turn. `confirmed`: when the keeper last found the copy on VRChat's panel; `rests`: the holding
-    /// hand rests now.
-    pub fn turn(&mut self, now: Instant, confirmed: Option<Instant>, rests: bool) -> (bool, Option<BurstSaid>) {
+    /// Whether a burst runs this turn (its `Started` says to ask for a measure). `confirmed`: when a measure last set the grip.
+    pub fn turn(&mut self, now: Instant, confirmed: Option<Instant>) -> (bool, Option<BurstSaid>) {
         let Some((since, _)) = self.due else { return (false, None) };
         if confirmed.is_some_and(|c| c > since) {
             self.due = None;
@@ -455,7 +442,7 @@ impl Burst {
         }
         let first = self.tries == 0;
         let gap_over = self.off_since.is_none_or(|t| now.saturating_duration_since(t) >= BURST_GAP);
-        if first || (gap_over && rests) {
+        if first || gap_over {
             self.tries += 1;
             self.bursts += 1;
             self.on = Some((now, now + if first { BURST_FIRST } else { BURST_AGAIN }));
@@ -716,22 +703,22 @@ mod tests {
     }
 
     #[test]
-    fn a_burst_ends_at_the_first_confirmation_and_comes_back_only_at_rest() {
+    fn a_burst_ends_at_the_first_confirmation_and_comes_back_after_a_gap() {
         let mut burst = Burst::default();
         let t0 = Instant::now();
         burst.due(t0, "taken");
-        assert_eq!(burst.turn(t0, None, false), (true, Some(BurstSaid::Started(1))));
-        assert_eq!(burst.turn(t0 + Duration::from_millis(500), None, false), (true, None));
-        // Over without a measure: off, then not again while the hand moves.
-        assert_eq!(burst.turn(t0 + BURST_FIRST, None, false).1, Some(BurstSaid::TimedOut(1)));
+        assert_eq!(burst.turn(t0, None), (true, Some(BurstSaid::Started(1))));
+        assert_eq!(burst.turn(t0 + Duration::from_millis(500), None), (true, None));
+        // Over without a measure applied: off, then not again before the gap.
+        assert_eq!(burst.turn(t0 + BURST_FIRST, None).1, Some(BurstSaid::TimedOut(1)));
+        assert_eq!(burst.turn(t0 + BURST_FIRST + BURST_GAP - Duration::from_millis(10), None), (false, None));
         let later = t0 + BURST_FIRST + BURST_GAP + Duration::from_millis(100);
-        assert_eq!(burst.turn(later, None, false), (false, None));
-        assert_eq!(burst.turn(later, None, true), (true, Some(BurstSaid::Started(2))));
+        assert_eq!(burst.turn(later, None), (true, Some(BurstSaid::Started(2))));
         // A confirmation from before the take does not count; one after it ends the burst.
-        assert_eq!(burst.turn(later + Duration::from_millis(10), Some(t0 - Duration::from_millis(1)), true), (true, None));
-        let (on, said) = burst.turn(later + Duration::from_millis(20), Some(later), true);
+        assert_eq!(burst.turn(later + Duration::from_millis(10), Some(t0 - Duration::from_millis(1))), (true, None));
+        let (on, said) = burst.turn(later + Duration::from_millis(20), Some(later));
         assert!(!on && matches!(said, Some(BurstSaid::Confirmed(_))));
-        assert_eq!(burst.turn(later + Duration::from_secs(5), None, true), (false, None));
+        assert_eq!(burst.turn(later + Duration::from_secs(5), None), (false, None));
     }
 
     #[test]
@@ -742,24 +729,11 @@ mod tests {
         let mut started = 0;
         for _ in 0..2000 {
             now += Duration::from_millis(11);
-            if let (_, Some(BurstSaid::Started(_))) = burst.turn(now, None, true) {
+            if let (_, Some(BurstSaid::Started(_))) = burst.turn(now, None) {
                 started += 1;
             }
         }
         assert_eq!(started, BURST_TRIES);
         assert_eq!(burst.why(), None);
-    }
-
-    #[test]
-    fn rest_needs_the_whole_span_still() {
-        let mut holder = Holder::default();
-        let t0 = Instant::now();
-        for k in 0..30u64 {
-            let x = if k < 10 { k as f32 * 0.01 } else { 0.1 };
-            holder.turn(t0 + Duration::from_millis(11 * k), [None, Some(rot_y(0.0, [x, 1.0, 0.0]))], [false, true], None, Some(1), &Happened::default());
-            let now = t0 + Duration::from_millis(11 * k);
-            let rests = holder.rests(now, 1);
-            assert_eq!(rests, k >= 9 + 14, "k {k}");
-        }
     }
 }

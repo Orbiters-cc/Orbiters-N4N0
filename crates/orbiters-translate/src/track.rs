@@ -102,7 +102,8 @@ pub struct Track {
     pub colours: Colours,
     pub context: Vec<f32>,
     pub first: f64,
-    /// Last confirmed: read again, or covered with its surroundings unchanged.
+    /// Last read: its words themselves (covered by its translation, unchanged surroundings keep it but are no sighting of the
+    /// words: batch 1207 review, a board's letters changed under an unchanged border were kept for good).
     pub last_seen: f64,
     /// Last on screen.
     pub in_view: f64,
@@ -112,12 +113,21 @@ pub struct Track {
     pub in_eye: V3,
     pub sightings: u32,
     pub misses: u32,
+    /// First read while the sticks moved the player ([`Tracker::moving`]): its place was as unsure as the world's then.
+    pub born_moving: bool,
+    /// Back on screen after it was off it ([`Seen::Away`]): not drawn until its words are read again there, so a label never
+    /// comes back over words that changed or went, or over something now in front of them (batch 1207 review). Its translation
+    /// is kept warm meanwhile; the first read confirms it.
+    pub returned: bool,
 }
 
 impl Track {
-    /// Seen enough to be drawn: twice, or once with its distance measured by both eyes.
+    /// Seen enough to be drawn: twice, or once with its distance measured by both eyes. Once is not enough for a line first
+    /// read while the sticks moved (its place may be half a metre off, and a label drawn there covers nothing it could be read
+    /// again by: batch 1206's near board kept such twins of "Chairs" and "Pickups" beside the board for minutes), nor for a
+    /// single letter (the board's sliders read once as "三", shown as "3" for minutes): read twice, they are drawn.
     pub fn settled(&self) -> bool {
-        self.sightings >= 2 || self.placed.measured
+        !self.returned && (self.sightings >= 2 || (self.placed.measured && !self.born_moving && self.key.chars().filter(|c| !c.is_whitespace()).count() > 1))
     }
 }
 
@@ -275,12 +285,46 @@ impl Tracker {
                     let same: Vec<usize> = self.tracks.iter().enumerate().filter(|(i, t)| !matched[*i] && t.key == k).map(|(i, _)| i).collect();
                     (alone && same.len() == 1 && self.tracks.iter().filter(|t| t.key == k).count() == 1).then(|| (same[0], 0.0))
                 });
+            // The same text further off than a read's own noise, but within what the sticks' motion since that line was
+            // confirmed can have misjudged: the line found again, never a second one beside it (batch 1206 near board: reads
+            // during stick turns left twins of "Chairs" and "Pickups" half a metre to a metre off, kept for minutes). Read while
+            // the sticks move, such a read places nothing (the world's place then is as unsure); standing still, the line goes
+            // where it was read. With nothing moved since, the reach is the read's own and two signs of one text stay two
+            // (a column of "ON" switches).
+            let twin = if best.is_none() && !self.snap {
+                let moved = self.moved;
+                self.tracks
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, t)| !matched[*i] && t.key == k)
+                    .filter_map(|(i, t)| {
+                        let since = [(moved[0] - t.moved_at[0]).max(0.0), (moved[1] - t.moved_at[1]).max(0.0)];
+                        let reach = tolerance(&t.placed, &s.placed) + 0.5 * (since[0] + since[1] * s.placed.distance.max(t.placed.distance));
+                        let d = geometry::norm(sub(t.placed.centre(), s.placed.centre()));
+                        (d < reach).then_some((i, d))
+                    })
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+            } else {
+                None
+            };
+            if twin.is_some() && self.moving {
+                continue;
+            }
+            let found_again = twin.is_some();
+            let best = best.or(twin);
             match best {
                 Some((i, _)) => {
                     matched[i] = true;
                     let t = &mut self.tracks[i];
-                    // A first measurement from both eyes replaces a guess outright.
-                    let follow = if self.snap || (s.placed.measured && !t.placed.measured) { 1.0 } else if !s.placed.measured && t.placed.measured { 0.1 } else { FOLLOW };
+                    // A first measurement from both eyes replaces a guess outright; so does a line found again where the
+                    // sticks' motion had misjudged it.
+                    let follow = if self.snap || found_again || (s.placed.measured && !t.placed.measured) {
+                        1.0
+                    } else if !s.placed.measured && t.placed.measured {
+                        0.1
+                    } else {
+                        FOLLOW
+                    };
                     t.placed = blend(&t.placed, &s.placed, follow);
                     if s.confidence > t.confidence && t.key != k {
                         // A clearer read of the same line: its translation is asked for anew.
@@ -296,6 +340,7 @@ impl Tracker {
                     t.moved_at = self.moved;
                     t.sightings += 1;
                     t.misses = 0;
+                    t.returned = false;
                 }
                 None => fresh.push(Track {
                     id: {
@@ -315,6 +360,8 @@ impl Tracker {
                     in_eye: s.in_eye,
                     sightings: 1,
                     misses: 0,
+                    born_moving: self.moving,
+                    returned: false,
                 }),
             }
         }
@@ -333,11 +380,13 @@ impl Tracker {
                 t.misses < MISSES || now - t.last_seen < if moved_since { MOVED_MISS_S } else { MISS_S }
             };
             let stays = match seen(&t) {
+                // (A line back from away is not drawn: nothing of ours covers it, so any cover is another's, or stale.)
                 Seen::Open | Seen::Covered { changed: true } => missed(&mut t),
+                Seen::Covered { changed: false } if t.returned => missed(&mut t),
+                // Under its own translation with its surroundings unchanged: kept (a noisy compare before it is not counted
+                // twice), but no sighting of its words.
                 Seen::Covered { changed: false } => {
-                    t.last_seen = now;
                     t.in_view = now;
-                    t.moved_at = moved;
                     t.misses = 0;
                     true
                 }
@@ -345,7 +394,10 @@ impl Tracker {
                     t.in_view = now;
                     now - t.last_seen < UNCONFIRMED_S
                 }
-                Seen::Away => now - t.in_view < self.away_s.unwrap_or(OUT_OF_VIEW_S),
+                Seen::Away => {
+                    t.returned = true;
+                    now - t.in_view < self.away_s.unwrap_or(OUT_OF_VIEW_S)
+                }
             };
             if stays {
                 keep.push(t);
@@ -620,6 +672,56 @@ mod tests {
     }
 
     #[test]
+    fn after_a_stick_turn_the_same_text_off_its_place_is_the_line_found_again_not_a_twin() {
+        // Batch 1206 near board: "Chairs" read again 0.7 m off during and after stick turns made a second "Chaise" label.
+        let mut t = Tracker::default();
+        t.update(0.0, vec![seen("Chairs", 0.0)], &|_| Seen::Open);
+        let id = t.tracks[0].id;
+        t.moved = [0.0, 0.6];
+        // Read while the sticks move: nothing is placed from it, no twin.
+        // (Its own place told nothing that look: under another label.)
+        t.moving = true;
+        t.update(0.5, vec![seen("Chairs", 0.7)], &|_| Seen::Edge);
+        assert_eq!(t.tracks.len(), 1, "no twin from a read while moving");
+        assert!(t.tracks[0].placed.centre()[0].abs() < 1e-6, "nor moved by it");
+        // Standing still: the line goes where it is read (one label, not two). (Confirmed in place since the turn, by its
+        // surroundings under its label, the same text that far would be another sign: the next step.)
+        t.moving = false;
+        t.update(1.0, vec![seen("Chairs", 0.7)], &|_| Seen::Open);
+        assert_eq!(t.tracks.len(), 1);
+        assert_eq!(t.tracks[0].id, id);
+        assert!((t.tracks[0].placed.centre()[0] - 0.7).abs() < 1e-4, "{:?}", t.tracks[0].placed.centre());
+        // With nothing moved since, the same text 0.7 m away is another sign (a column of switches).
+        t.update(1.5, vec![seen("Chairs", 0.7), seen("Chairs", 0.0)], &|_| Seen::Open);
+        assert_eq!(t.tracks.len(), 2);
+    }
+
+    #[test]
+    fn a_line_first_read_while_moving_or_a_single_letter_is_drawn_once_read_again() {
+        let mut t = Tracker { moving: true, ..Tracker::default() };
+        t.update(0.0, vec![seen("Pickups", 0.0)], &|_| Seen::Open);
+        assert!(t.tracks[0].born_moving && !t.tracks[0].settled(), "measured, but read while moving");
+        t.moving = false;
+        t.update(0.5, vec![seen("Pickups", 0.01)], &|_| Seen::Open);
+        assert!(t.tracks[0].settled());
+        // One letter (the board's sliders once read as 三): drawn only when read twice; read once, it goes as any line missed.
+        let mut t = Tracker::default();
+        t.update(0.0, vec![seen("三", 0.0)], &|_| Seen::Open);
+        assert!(!t.tracks[0].settled());
+        t.update(0.5, vec![], &|_| Seen::Open);
+        t.update(1.5, vec![], &|_| Seen::Open);
+        assert!(t.tracks.is_empty(), "never confirmed, gone");
+        let mut t = Tracker::default();
+        t.update(0.0, vec![seen("出", 0.0)], &|_| Seen::Open);
+        t.update(0.5, vec![seen("出", 0.0)], &|_| Seen::Open);
+        assert!(t.tracks[0].settled(), "a real one-letter sign read twice is drawn");
+        // Two letters measured once are drawn at once, as before.
+        let mut t = Tracker::default();
+        t.update(0.0, vec![seen("出口", 0.0)], &|_| Seen::Open);
+        assert!(t.tracks[0].settled());
+    }
+
+    #[test]
     fn no_re_anchoring_from_a_look_taken_while_moving() {
         let mut t = Tracker::default();
         t.update(0.0, vec![seen("出口", 0.0), seen("入口", 1.0)], &|_| Seen::Open);
@@ -726,6 +828,39 @@ mod tests {
         }
         let distance = geometry::norm(p);
         Sighting { text: text.into(), confidence: 0.9, placed: Placed { pose, width: 0.5, height: 0.08, measured: true, distance }, colours: Colours { background: [255; 3], text: [0; 3] }, context: vec![], in_eye: p }
+    }
+
+    /// Batch 1207 review: a line kept a minute off screen ("Gate open") comes back not drawn; an unchanged border round it is
+    /// no sighting of its words, and a read that does not find it there takes it away (the board said "Gate closed" meanwhile,
+    /// or something stands in front). Read again there, it is drawn at once.
+    #[test]
+    fn a_line_back_from_away_is_drawn_only_once_its_words_are_read_again() {
+        let gate = [0.0, 0.0, -2.0];
+        let mut t = Tracker { away_s: Some(60.0), ..Tracker::default() };
+        t.update(0.0, vec![seen_at("Gate open", gate)], &|_| Seen::Open);
+        t.update(0.5, vec![seen_at("Gate open", gate)], &|_| Seen::Open);
+        assert!(t.tracks[0].settled());
+        for k in 1..16 {
+            t.update(k as f64, vec![], &|_| Seen::Away);
+        }
+        assert!(t.tracks.len() == 1 && !t.tracks[0].settled(), "kept warm, not drawn");
+        // An unchanged surround (stale cover) keeps nothing alive: the words are not read there.
+        for k in 16..20 {
+            t.update(k as f64, vec![], &|_| Seen::Covered { changed: false });
+        }
+        assert!(t.tracks.is_empty(), "gone after its misses: {:?}", t.tracks.iter().map(|t| t.last_seen).collect::<Vec<_>>());
+        // The same line read again on its return: drawn at that read.
+        let mut t = Tracker { away_s: Some(60.0), ..Tracker::default() };
+        t.update(0.0, vec![seen_at("Gate open", gate)], &|_| Seen::Open);
+        t.update(0.5, vec![seen_at("Gate open", gate)], &|_| Seen::Open);
+        t.update(10.0, vec![], &|_| Seen::Away);
+        t.update(10.4, vec![seen_at("Gate open", gate)], &|_| Seen::Open);
+        assert!(t.tracks.len() == 1 && t.tracks[0].settled() && !t.tracks[0].returned);
+        // Under its own translation, unchanged surroundings keep it but are no sighting.
+        for k in 11..40 {
+            t.update(k as f64, vec![], &|_| Seen::Covered { changed: false });
+        }
+        assert!(t.tracks.len() == 1 && t.tracks[0].last_seen == 10.4);
     }
 
     /// Enzo's 2026-11-14 log: "found lines again 65 cm from their anchors after walking 4.49 m and turning 131 degrees".

@@ -257,6 +257,10 @@ struct Shared {
     load: FrameLoad,
     /// What the thread found: the latest scene, and what it is doing.
     scene: Option<Scene>,
+    /// The world's registration as the overlay's estimate has it ([`motion::Locomotion::registration`]), and the last one the
+    /// thread has cleared its lines for: until it has, its scenes are of the lines placed before, and none is shown.
+    registration: u32,
+    registration_cleared: u32,
     status: TranslateStatus,
     /// The built-in translator's model, when it is the one translating (batch 1203).
     model: ModelTrack,
@@ -363,6 +367,8 @@ pub struct TranslateHost {
     turn_in_steps: bool,
     /// The anchor-to-tracking transform the overlays were last placed with.
     placed_with: M34,
+    /// The world's registration the shown lines were placed in ([`motion::Locomotion::registration`]).
+    registration_seen: u32,
     /// OSC speeds taken since the last line in translate.log.
     osc_count: u32,
     /// VRChat's tracking scale as last said (batch 1206), for a fresh estimate.
@@ -427,6 +433,7 @@ impl Default for TranslateHost {
             clock: Instant::now(),
             turn_in_steps: false,
             placed_with: orbiters_translate::geometry::IDENTITY,
+            registration_seen: 0,
             osc_count: 0,
             tracking_scale: None,
             fused_logged: (0, 0, (0.0, 0.0)),
@@ -607,6 +614,16 @@ impl TranslateHost {
             });
         }
         self.log_motion();
+        // The world's registration lost (a teleport, a respawn, another scale: batch 1207 review): what is shown was placed in a
+        // frame nothing carries over. It goes at once, and the lines are placed again from what is seen (their translations kept).
+        if self.motion.registration != self.registration_seen {
+            self.registration_seen = self.motion.registration;
+            for slot in &mut self.slots {
+                slot.to = 0.0;
+                slot.alpha = slot.alpha.min(f32::MIN_POSITIVE);
+            }
+            note("the world's registration was lost (a let-go of the anchor within its reach, or another scale): the lines shown are hidden and read again"); // i18n: not shown (a log's line)
+        }
         // How the world is followed: N4N0's anchor asked for (held, as the service says as it tells the avatar, or another avatar
         // worn since it was), readings come or not. A drop anew (a moment let go) changes nothing of it; another avatar starts it
         // again from nothing read (batch 1205: the last avatar's anchor was still said after an avatar without one was put on).
@@ -723,7 +740,9 @@ impl TranslateHost {
             s.paused = covered;
             s.settings = Some((settings.clone(), target(&cx.snap.settings)));
             s.load = self.load;
-            (s.scene.take(), s.status.clone(), s.model.clone(), s.flat.clone(), s.flat_stale, s.flat_shift)
+            s.registration = self.motion.registration;
+            let cleared = s.registration_cleared == self.motion.registration;
+            (s.scene.take().filter(|_| cleared), s.status.clone(), s.model.clone(), s.flat.clone(), s.flat_stale, s.flat_shift)
         });
         let scene = match exchanged {
             Some((scene, status, model, flat, stale, shift)) => {
@@ -1668,13 +1687,27 @@ fn reading(
     let mut held_back = false;
     // The last look found no new line, and the head then (anchor space).
     let mut quiet: Option<M34> = None;
+    // The world's registration the thread's lines were placed in ([`Shared::registration`]).
+    let mut registration_done = 0u32;
     // VRChat's camera's picture and the held screen's, read flat (batch 1205).
     let mut flat = FlatRead::default();
     while !stop.load(Ordering::Relaxed) {
-        let (heads, eyes, paused, shown, now_settings, moved, moved_at, world) = {
+        let (heads, eyes, paused, shown, now_settings, moved, moved_at, world, registration) = {
             let s = shared.locked();
-            (s.heads.clone(), s.eyes, s.paused, s.shown.clone(), s.settings.clone(), s.moved, s.moved_at, s.world)
+            (s.heads.clone(), s.eyes, s.paused, s.shown.clone(), s.settings.clone(), s.moved, s.moved_at, s.world, s.registration)
         };
+        // The world's registration lost: no line placed before is kept (its translation is, in the cache).
+        if registration != registration_done {
+            registration_done = registration;
+            {
+                let mut c = lock();
+                let snap = c.tracker.snap;
+                c.forget_lines(snap);
+            }
+            let mut s = shared.locked();
+            s.scene = None;
+            s.registration_cleared = registration;
+        }
         {
             let mut c = lock();
             c.tracker.away_s = away_for(world);

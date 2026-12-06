@@ -1911,6 +1911,8 @@ mod tests {
             in_eye: [0.0; 3],
             sightings: 2,
             misses: 3,
+            born_moving: false,
+            returned: false,
         });
         let now = Rect::from_min_size(pos2(150.0, 340.0), egui::vec2(200.0, 40.0));
         // As a line of that size read there would be placed.

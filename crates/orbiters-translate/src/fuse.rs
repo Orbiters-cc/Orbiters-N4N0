@@ -442,11 +442,13 @@ pub struct Fused {
     /// The estimate's uncertainty growth with nothing moving it (position, yaw variances a second): [`Q_REST_M`],
     /// [`Q_REST_RAD`] (a field for the simulation's sweep).
     pub rest: [f32; 2],
+    /// The process noise of turns no longer in `line` and newer than the last reading.
+    carried: [f32; 2],
 }
 
 impl Default for Fused {
     fn default() -> Self {
-        Self { est: IDENTITY, shown: IDENTITY, eased: IDENTITY, line: VecDeque::new(), yaw: Dof::default(), pos: [Dof::default(); 3], reference: None, pivot_anchor: None, last_at: None, range: RangeScale::default(), updates: 0, references: 0, movers: 0, last_fix: (0.0, 0.0), most_fix: (0.0, 0.0), rest: [Q_REST_M, Q_REST_RAD] }
+        Self { est: IDENTITY, shown: IDENTITY, eased: IDENTITY, line: VecDeque::new(), yaw: Dof::default(), pos: [Dof::default(); 3], reference: None, pivot_anchor: None, last_at: None, range: RangeScale::default(), updates: 0, references: 0, movers: 0, last_fix: (0.0, 0.0), most_fix: (0.0, 0.0), rest: [Q_REST_M, Q_REST_RAD], carried: [0.0; 2] }
     }
 }
 
@@ -476,6 +478,11 @@ pub fn motion_noise(m: &M34, head: V3, pivot: Option<V3>) -> [f32; 2] {
 }
 
 impl Fused {
+    /// The reference's two points where the estimate puts them in the room now.
+    pub fn reference_room(&self) -> Option<[V3; 2]> {
+        self.reference.map(|([a, b], _, _)| [apply(&self.est, a), apply(&self.est, b)])
+    }
+
     /// The yaw's pivot (the last drop's A) where the estimate puts it in the room.
     pub fn pivot_room(&self) -> Option<V3> {
         self.pivot_anchor.map(|p| apply(&self.est, p))
@@ -494,7 +501,14 @@ impl Fused {
         let q = motion_noise(motion, head, self.pivot_room());
         self.line.push_back((now, self.est, q));
         while self.line.front().is_some_and(|(t, _, _)| now - t > keep_s) {
-            self.line.pop_front();
+            // Its noise is still owed when no reading has come since (batch 1207 review: a gap longer than the line kept only
+            // its last half second of motion).
+            if let Some((at, _, n)) = self.line.pop_front() {
+                if self.last_at.is_some_and(|from| at > from) {
+                    self.carried[0] += n[0];
+                    self.carried[1] += n[1];
+                }
+            }
         }
     }
 
@@ -511,7 +525,7 @@ impl Fused {
         if t <= from {
             return;
         }
-        let mut q = [0.0f32; 2];
+        let mut q = std::mem::take(&mut self.carried);
         for (at, _, n) in self.line.iter() {
             if *at > from && *at <= t {
                 q[0] += n[0];
@@ -650,26 +664,38 @@ pub struct TurnPivot {
 
 /// Pairs before the learnt centre is used.
 pub const PIVOT_PAIRS: u32 = 6;
-/// The furthest a centre may be from the eyes (room metres): past it a pair was misread.
-const PIVOT_MAX_M: f32 = 0.4;
+/// Where a learnt centre may be (room metres from the eyes, in the head's level frame): to the side at most, behind at least
+/// and at most. VRChat turns about the avatar's root under the view: 13 cm behind the eyes in the VR sandbox. Past these a
+/// pair was misread, and nothing is learnt (until then, and when nothing is learnt, the turn is about the eyes).
+const PIVOT_SIDE_M: f32 = 0.08;
+const PIVOT_BACK_M: [f32; 2] = [-0.03, 0.25];
+/// The oldest first reading of a pair (seconds): a slow turn (40 degrees a second) takes a quarter of a second to turn
+/// [`PIVOT_TURN_RAD`]; the first reading is kept until the turn is that far (batch 1207 review: replaced every 60 ms, a turn
+/// that slow never made a pair).
+const PIVOT_PAIR_S: f64 = 1.0;
+/// The least turn of a pair (radians).
+const PIVOT_TURN_RAD: f32 = 0.1;
 
 impl TurnPivot {
     pub fn forget(&mut self) {
         *self = Self::default();
     }
 
-    /// A reading's two points in the room, placed with `head` of its moment, while the stick turned the world and only it
-    /// (the caller says).
-    pub fn add(&mut self, t: f64, drop: u32, head: &M34, pa: V3, pb: V3) {
+    /// A reading's two points in the room, placed with `head` of its moment, while the stick turned the world (the caller
+    /// says); `walked_at`: when the player last went through the world otherwise. A pair is two readings of one drop at most
+    /// [`PIVOT_PAIR_S`] apart and at least [`PIVOT_TURN_RAD`] turned, with no walk between them (from 0.15 s before the first:
+    /// VRChat's frames come late) and the head nearly still; the first is kept while the turn is too small.
+    pub fn add(&mut self, t: f64, drop: u32, head: &M34, pa: V3, pb: V3, walked_at: Option<f64>) {
+        let now = Some((t, drop, *head, pa, pb));
         let Some((t1, d1, h1, a1, b1)) = self.last else {
-            self.last = Some((t, drop, *head, pa, pb));
+            self.last = now;
             return;
         };
-        if t - t1 < 0.06 {
+        if d1 != drop || t - t1 > PIVOT_PAIR_S || t < t1 || walked_at.is_some_and(|w| w >= t1 - 0.15) {
+            self.last = now;
             return;
         }
-        self.last = Some((t, drop, *head, pa, pb));
-        if d1 != drop || t - t1 > 0.4 {
+        if t - t1 < 0.06 {
             return;
         }
         let (o1, o2) = (origin(&h1), origin(head));
@@ -678,13 +704,15 @@ impl TurnPivot {
         let (r2, k2) = level_axes(head);
         let head_turn = wrap(k2[0].atan2(k2[2]) - k1[0].atan2(k1[2]));
         if moved[0].hypot(moved[2]) > 0.03 || head_turn.abs() > 0.09 {
+            self.last = now;
             return;
         }
         let (s1, s2) = (sub(b1, a1), sub(pb, pa));
         let phi = wrap(s2[0].atan2(s2[2]) - s1[0].atan2(s1[2]));
-        if phi.abs() < 0.1 {
+        if phi.abs() < PIVOT_TURN_RAD {
             return;
         }
+        self.last = now;
         // The turn by phi about +y (headings, atan2(x, z), add phi): P2 - C = R (P1 - C), so (I - R) C = P2 - R P1, with
         // C = h + o_right r + o_back b: two equations a point, in x and z.
         let (c, s) = (phi.cos(), phi.sin());
@@ -716,7 +744,7 @@ impl TurnPivot {
                 ((self.atb[0] * self.ata[1][1] - self.atb[1] * self.ata[0][1]) / det) as f32,
                 ((self.ata[0][0] * self.atb[1] - self.ata[1][0] * self.atb[0]) / det) as f32,
             ];
-            self.offset = (o[0].hypot(o[1]) <= PIVOT_MAX_M).then_some(o);
+            self.offset = (o[0].abs() <= PIVOT_SIDE_M && (PIVOT_BACK_M[0]..=PIVOT_BACK_M[1]).contains(&o[1])).then_some(o);
         }
     }
 
@@ -965,7 +993,7 @@ mod tests {
             let turned = turn_and_move(centre, -3.3 * t as f32, [0.0; 3]);
             // Each reading's points off by up to 4 mm.
             let n = [0.004 * (i as f32 * 1.7).sin(), 0.0, 0.004 * (i as f32 * 2.3).cos()];
-            p.add(t, 1, &head, add(apply(&turned, a0), n), add(apply(&turned, b0), scale(n, -1.0)));
+            p.add(t, 1, &head, add(apply(&turned, a0), n), add(apply(&turned, b0), scale(n, -1.0)), None);
         }
         let o = p.offset.expect("learnt");
         assert!((o[0] - 0.01).abs() < 0.015 && (o[1] - 0.12).abs() < 0.015, "{o:?} from {} pairs", p.pairs);
@@ -977,9 +1005,32 @@ mod tests {
             let t = i as f64 * 0.021;
             let h = geometry::rotation([0.0, 1.0, 0.0], head_yaw + 0.5 * i as f32, [0.1, 1.6, 0.2]);
             let turned = turn_and_move(centre, -3.3 * t as f32, [0.0; 3]);
-            q.add(t, 1, &h, apply(&turned, a0), apply(&turned, b0));
+            q.add(t, 1, &h, apply(&turned, a0), apply(&turned, b0), None);
         }
         assert_eq!(q.pairs, 0);
+    }
+
+    /// Batch 1207 review: a slow turn (40 degrees a second, 48 readings a second) makes pairs (the first reading is kept until
+    /// the turn is far enough); the same turn with a walk in it makes none; a centre past where VRChat's can be is not used.
+    #[test]
+    fn a_slow_turn_teaches_the_centre_and_a_walk_in_it_nothing() {
+        let (a0, b0) = ([0.2f32, 0.0, -0.5], [0.8f32, 0.0, -0.5]);
+        let run = |centre: V3, walked: bool| {
+            let mut p = TurnPivot::default();
+            for n in 0..240 {
+                let t = n as f64 / 48.0;
+                let w = turn_and_move(centre, 40f32.to_radians() * t as f32, [0.0; 3]);
+                p.add(t, 5, &IDENTITY, apply(&w, a0), apply(&w, b0), walked.then_some(t));
+            }
+            p
+        };
+        let p = run([0.0, 0.0, 0.13], false);
+        let o = p.offset.expect("learnt from a slow turn");
+        assert!(p.pairs >= PIVOT_PAIRS && o[0].abs() < 0.01 && (o[1] - 0.13).abs() < 0.01, "{o:?} {}", p.pairs);
+        let q = run([0.0, 0.0, 0.13], true);
+        assert_eq!((q.pairs, q.offset), (0, None), "a walk in the turn");
+        let far = run([0.0, 0.0, 0.32], false);
+        assert!(far.pairs >= PIVOT_PAIRS && far.offset.is_none(), "32 cm behind the eyes is no avatar's root: {:?}", far.offset);
     }
 
     #[test]

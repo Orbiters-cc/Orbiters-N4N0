@@ -189,6 +189,8 @@ fn our_own_translations_are_masked_and_known_as_covered() {
         in_eye: [0.0; 3],
         sightings: 2,
         misses: 0,
+        born_moving: false,
+        returned: false,
     };
     assert_eq!(pipeline::seen(&look, &track), Seen::Covered { changed: false });
     track.id = 2;
@@ -756,4 +758,128 @@ fn what_vrchat_s_camera_shows_is_read_and_laid_on_it() {
         assert!(off < 0.03, "{} lies on the panel: {off:.3} m off it", s.text);
         assert!(pane.sees(eye, at, 0.02), "{} shows through it", s.text);
     }
+}
+
+/// A PNG of `tests/data` as RGBA.
+fn recorded(name: &str) -> (u32, u32, Vec<u8>) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(name);
+    let decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&path).expect("the recorded picture")));
+    let mut reader = decoder.read_info().unwrap();
+    let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut buf).unwrap();
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => buf[..info.buffer_size()].to_vec(),
+        png::ColorType::Rgb => buf[..info.buffer_size()].chunks(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        other => panic!("{other:?}"),
+    };
+    (info.width, info.height, rgba)
+}
+
+/// A recorded half-size eye picture of `tests/data` read as the app reads the whole eye (twice the size), with our labels
+/// (`labels`, rectangles of the half-size picture) masked as the app masks them (a little larger than they are), and with
+/// nothing masked: the texts read each way.
+fn read_recorded(engine: &mut pipeline::Engine, name: &str, labels: &[(u32, u32, u32, u32)]) -> (Vec<String>, Vec<String>) {
+    let (w0, h0, half) = recorded(name);
+    // The sandbox filmed the eye at half its size (1584 x 1728 of 3168 x 3456); the app reads it whole: back to that.
+    let small = orbiters_translate::ocr::Rgba { width: w0, height: h0, pixels: &half };
+    let (w, h) = (2 * w0, 2 * h0);
+    let pixels: Vec<u8> = (0..h)
+        .flat_map(|y| (0..w).map(move |x| (x, y)))
+        .flat_map(|(x, y)| {
+            let c = small.sample(x as f32 / 2.0 + 0.25, y as f32 / 2.0 + 0.25);
+            [c[0].round() as u8, c[1].round() as u8, c[2].round() as u8, 255]
+        })
+        .collect();
+    let picture = orbiters_translate::ocr::Rgba { width: w, height: h, pixels: &pixels };
+    let hidden: Vec<orbiters_translate::ocr::Polygon> = labels
+        .iter()
+        .map(|&(x0, y0, x1, y1)| {
+            let (x0, y0, x1, y1) = (2.0 * x0 as f32 - 6.0, 2.0 * y0 as f32 - 6.0, 2.0 * x1 as f32 + 6.0, 2.0 * y1 as f32 + 6.0);
+            orbiters_translate::ocr::Polygon(vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]])
+        })
+        .collect();
+    let texts = |lines: Vec<orbiters_translate::ocr::Line>| lines.into_iter().map(|l| l.text).collect::<Vec<_>>();
+    let masked = texts(engine.read_masked(picture, [0, 0], [0, 0, w, h], None, &hidden).unwrap().0);
+    let plain = texts(engine.read_masked(picture, [0, 0], [0, 0, w, h], None, &[]).unwrap().0);
+    println!("{name}: read with our labels masked {masked:?}; with nothing masked {plain:?}");
+    (masked, plain)
+}
+
+/// Batch 1206's near board in VRChat, the VR sandbox's fused runs (the left eye as the sandbox filmed it, our labels
+/// drawn). r0: our "Les lois" lies over the last letter of "Colliders". Read with only the detector's input masked, the
+/// recogniser read our letters with the line's, "ColliderSLes lois", drawn as "Collider avec la loi". r1, a minute later at
+/// rest: that stray, a twin "Chaise", a "3" (the sliders once read as 三) and "Bien" beside the board, with no word under
+/// them. Our labels must never be read; the board's words still are.
+#[test]
+#[ignore]
+fn on_the_recorded_board_our_own_labels_are_never_read() {
+    let mut engine = engine();
+    // r0's labels: Les lois, Icups, NN, Pickupes, Le WILLI, Prise de vitesse, NFU, discours, par patreon.com/sumeru,
+    // Twitter.com/Souris de la Résidence.
+    let r0 = [
+        (183, 121, 227, 139),
+        (79, 181, 122, 197),
+        (158, 207, 181, 221),
+        (237, 212, 298, 230),
+        (79, 233, 148, 251),
+        (75, 290, 161, 307),
+        (511, 92, 535, 107),
+        (513, 139, 553, 151),
+        (512, 157, 599, 172),
+        (508, 179, 600, 193),
+    ];
+    let (masked, plain) = read_recorded(&mut engine, "near-board-fused-r0.png", &r0);
+    for ours in ["Les", "lois", "Icups", "WILLI", "vitesse", "Pickupes", "NN", "NFU", "patreon", "Souris"] {
+        assert!(!masked.iter().any(|t| t.contains(ours)), "our own {ours:?} read: {masked:?}");
+    }
+    assert!(masked.iter().any(|t| t.starts_with("Collider") && !t.contains("Les")), "the line our label lay over is read alone: {masked:?}");
+    for word in ["Pens", "Chairs", "Rain", "Ambience"] {
+        assert!(masked.iter().any(|t| t.contains(word)), "{word} read: {masked:?}");
+    }
+    // Unmasked, our labels are read: the picture does hold our letters (the test would pass on an empty one).
+    assert!(plain.iter().any(|t| t.contains("WILLI") || t.contains("vitesse")), "{plain:?}");
+    // r1's labels: Collision, Chaise, Pickup, Réspons, Pickup (on Respawn Pickups), Collider avec la loi, Chaise (twin), NFU,
+    // discours, Twitter.cc, 3, …a de la Résidence, Bien.
+    let r1 = [
+        (86, 100, 125, 111),
+        (83, 121, 114, 131),
+        (83, 141, 115, 150),
+        (80, 160, 122, 171),
+        (172, 148, 203, 157),
+        (278, 102, 330, 111),
+        (286, 120, 306, 127),
+        (348, 85, 364, 93),
+        (350, 121, 366, 126),
+        (345, 154, 372, 160),
+        (387, 102, 403, 145),
+        (403, 148, 433, 155),
+        (300, 211, 309, 216),
+    ];
+    let (masked, plain) = read_recorded(&mut engine, "near-board-fused-r1.png", &r1);
+    for ours in ["Collision", "Chaise", "Réspons", "avec", "NFU", "Résidence", "Bien", "3"] {
+        assert!(!masked.iter().any(|t| t.contains(ours)), "our own {ours:?} read: {masked:?}");
+    }
+    for word in ["Rain", "Ambience"] {
+        assert!(masked.iter().any(|t| t.contains(word)), "{word} read: {masked:?}");
+    }
+    assert!(plain.iter().any(|t| t.contains("Chaise") || t.contains("Collision")), "{plain:?}");
+}
+
+#[test]
+fn our_labels_are_blanked_with_what_surrounds_them_for_the_reader() {
+    // A dark sign with one of our white labels on it: blanked, the label's place is the sign's colour, the rest untouched.
+    let (w, h) = (40u32, 20u32);
+    let (sign, ours) = ([20u8, 30, 60], [250u8, 250, 250]);
+    let mut pixels = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            let c = if (10..30).contains(&x) && (5..15).contains(&y) { ours } else { sign };
+            pixels.extend([c[0], c[1], c[2], 255]);
+        }
+    }
+    let picture = orbiters_translate::ocr::Rgba { width: w, height: h, pixels: &pixels };
+    let outline = orbiters_translate::ocr::Polygon(vec![[9.0, 4.0], [31.0, 4.0], [31.0, 16.0], [9.0, 16.0]]);
+    let out = pipeline::blank(picture, &[outline]);
+    assert!(out.chunks(4).all(|p| p[..3] == sign), "nothing of our label is left");
+    assert_eq!(pipeline::blank(picture, &[]), pixels, "nothing hidden, nothing changed");
 }

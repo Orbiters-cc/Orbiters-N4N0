@@ -82,25 +82,39 @@ impl Engine {
 
     /// The lines of text in the look's part of the left eye, our overlays left out.
     pub fn read(&mut self, look: &Look) -> anyhow::Result<(Vec<Line>, Timings)> {
-        let mut timings = Timings::default();
-        let left = look.pair.pictures[0];
         let from = look.pair.from[0];
         // In the picture's own pixels (it may be a part of the eye).
-        let area = [look.area[0].saturating_sub(from[0]), look.area[1].saturating_sub(from[1]), look.area[2].min(left.width), look.area[3].min(left.height)];
         let hidden: Vec<Polygon> = look
             .shown
             .iter()
             .filter_map(|s| s.outline(&look.pair.views[0]))
             .map(|p| Polygon(p.0.iter().map(|q| [q[0] - from[0] as f32, q[1] - from[1] as f32]).collect()))
             .collect();
+        self.read_masked(look.pair.pictures[0], from, look.area, look.zoom, &hidden)
+    }
+
+    /// [`Engine::read`] with our overlays' outlines given in the picture's own pixels (`hidden`); `area` and `zoom` in the
+    /// whole eye's, the picture taken at `from` in it.
+    pub fn read_masked(&mut self, left: Rgba, from: [u32; 2], area: [u32; 4], zoom: Option<[u32; 4]>, hidden: &[Polygon]) -> anyhow::Result<(Vec<Line>, Timings)> {
+        let mut timings = Timings::default();
+        let area = [area[0].saturating_sub(from[0]), area[1].saturating_sub(from[1]), area[2].min(left.width), area[3].min(left.height)];
+        let hidden = hidden.to_vec();
+        // What the detector and the recogniser read: the picture with our overlays filled with what surrounds them. With only
+        // the detector's input greyed, a box's own margin reached into one beside its line, and the recogniser read our letters
+        // with the line's (batch 1206 near board: "Colliders" with our "Les lois" drawn over its last letter read
+        // "ColliderSLes lois", translated and drawn as "Collider avec la loi", which no read could ever confirm or remove).
+        // Grey blocks on a dark board also read as shapes to the detector: "Pens", "Chairs" and "Ambience" beside them were
+        // lost or cut (the recorded board, `tests/still.rs`); filled with their surroundings they are not there at all.
+        let blanked = (!hidden.is_empty()).then(|| blank(left, &hidden));
+        let reading = blanked.as_deref().map_or(left, |pixels| Rgba { width: left.width, height: left.height, pixels });
         let t = Instant::now();
-        let boxes = self.detector.detect(&DetInput { picture: left, area, size: det_size(area, self.detail), hidden: &hidden })?;
+        let boxes = self.detector.detect(&DetInput { picture: reading, area, size: det_size(area, self.detail), hidden: &[] })?;
         // A line partly under one of our overlays is not read: it would read our own letters.
         let mut boxes = boxes;
-        if let Some(z) = look.zoom {
+        if let Some(z) = zoom {
             let z = [z[0].saturating_sub(from[0]), z[1].saturating_sub(from[1]), z[2], z[3]];
             if z[0] + z[2] <= left.width && z[1] + z[3] <= left.height {
-                let near = self.detector.detect(&DetInput { picture: left, area: z, size: det_size(z, self.detail), hidden: &hidden })?;
+                let near = self.detector.detect(&DetInput { picture: reading, area: z, size: det_size(z, self.detail), hidden: &[] })?;
                 // Lines the main pass found already are kept from it; what only the closer look found is added.
                 let known: Vec<[f32; 4]> = boxes.iter().map(|b| b.bounds()).collect();
                 boxes.extend(near.into_iter().filter(|b| {
@@ -110,16 +124,19 @@ impl Engine {
                 timings.zoomed = true;
             }
         }
-        let boxes: Vec<_> = boxes.into_iter().filter(|b| !b.corners.iter().chain([&b.centre()]).any(|c| hidden.iter().any(|h| h.contains(*c)))).collect();
+        // A line whose middle is under one of our overlays is its own (or ours): not read. Its corners may reach into one (the
+        // detector's boxes are grown round the letters): blanked, our letters are not in it (batch 1206: dropped by a corner,
+        // "Rain" between two of our labels on the near board was never read).
+        let boxes: Vec<_> = boxes.into_iter().filter(|b| !hidden.iter().any(|h| h.contains(b.centre()))).collect();
         timings.detect = t.elapsed().as_secs_f32() * 1000.0;
         let t = Instant::now();
-        let mut lines = self.main.read(left, &boxes)?;
+        let mut lines = self.main.read(reading, &boxes)?;
         let unsure: Vec<usize> = (0..lines.len()).filter(|&i| asks_others(&lines[i])).collect();
         if !unsure.is_empty() {
             let unsure_boxes: Vec<_> = unsure.iter().map(|&i| lines[i].boxed.clone()).collect();
             for other in [self.korean.as_mut(), self.cyrillic.as_mut()].into_iter().flatten() {
                 let reader = other.reader;
-                for (k, l) in other.read(left, &unsure_boxes)?.into_iter().enumerate() {
+                for (k, l) in other.read(reading, &unsure_boxes)?.into_iter().enumerate() {
                     let i = unsure[k];
                     // A reader for one script reads any other as look-alike letters of its own ("o6po noxanoBaTb" for
                     // "Добро пожаловать", and sure of it): its read counts only in its own script.
@@ -142,6 +159,63 @@ impl Engine {
         }
         Ok((lines, timings))
     }
+}
+
+/// `picture`'s pixels with each of `hidden` (its own pixels) filled with the median colour of a ring just outside it: what
+/// the surface around our overlay is, so that a box reaching into one reads nothing there (a flat grey patch on a dark
+/// sign can read as a letter).
+pub fn blank(picture: Rgba, hidden: &[Polygon]) -> Vec<u8> {
+    let mut out = picture.pixels.to_vec();
+    let (w, h) = (picture.width as i32, picture.height as i32);
+    let at = |x: i32, y: i32| {
+        let i = ((y * w + x) * 4) as usize;
+        [picture.pixels[i], picture.pixels[i + 1], picture.pixels[i + 2]]
+    };
+    for poly in hidden {
+        let b = poly.bounds();
+        if !b.iter().all(|v| v.is_finite()) {
+            continue;
+        }
+        let (x0, y0, x1, y1) = ((b[0].floor() as i32).max(0), (b[1].floor() as i32).max(0), (b[2].ceil() as i32).min(w - 1), (b[3].ceil() as i32).min(h - 1));
+        if x0 > x1 || y0 > y1 {
+            continue;
+        }
+        let mut ring: Vec<[u8; 3]> = Vec::new();
+        let (rx0, ry0, rx1, ry1) = (x0 - 3, y0 - 3, x1 + 3, y1 + 3);
+        let inside = |x: i32, y: i32| x >= 0 && y >= 0 && x < w && y < h;
+        for x in (rx0..=rx1).step_by(2) {
+            for y in [ry0, ry1] {
+                if inside(x, y) {
+                    ring.push(at(x, y));
+                }
+            }
+        }
+        for y in (ry0..=ry1).step_by(2) {
+            for x in [rx0, rx1] {
+                if inside(x, y) {
+                    ring.push(at(x, y));
+                }
+            }
+        }
+        let fill: [u8; 3] = if ring.is_empty() {
+            [128; 3]
+        } else {
+            std::array::from_fn(|c| {
+                let mut v: Vec<u8> = ring.iter().map(|p| p[c]).collect();
+                v.sort_unstable();
+                v[v.len() / 2]
+            })
+        };
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                if poly.contains([x as f32 + 0.5, y as f32 + 0.5]) {
+                    let i = ((y * w + x) * 4) as usize;
+                    out[i..i + 3].copy_from_slice(&fill);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Whether the main reader's `line` is given to the other readers: not when it is sure, nor (N4N-14) when no read of theirs would

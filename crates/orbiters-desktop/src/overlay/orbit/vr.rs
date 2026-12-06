@@ -1109,6 +1109,7 @@ pub fn camera_part_quad(placed: &Placed, camera: &Plane, hand: Option<&Plane>, h
     }
 }
 
+mod chip_squeeze;
 mod flight_path;
 use flight_path::PicturePath;
 
@@ -1222,37 +1223,33 @@ pub const PARTS_LINE_EVERY_SANDBOX: Duration = Duration::from_secs(1);
 /// other build; a datagram nobody listens for is dropped.
 pub const PARTS_FEED_PORT: u16 = 47631;
 
-/// How long a hand's laser outlives a reading that gave it none (its pose read inactive or untracked for a frame): a press in that frame is
-/// still pressed where the laser was, not handed to VRChat for want of a laser (batch 1207). A read that failed as a whole keeps the lasers
-/// as they were, however long.
-pub const LASER_HOLD: Duration = Duration::from_millis(60);
+/// At 72 Hz this covers one missed frame. Only reuse a tip with the same tracked
+/// controller, within 3 mm and half a degree of its observed pose. Apply even
+/// that small motion to the tip before hit-testing the current part poses.
+pub const LASER_HOLD: Duration = Duration::from_millis(15);
 
-/// Each hand's last good laser and when it was read ([`LASER_HOLD`]).
 #[derive(Clone, Copy, Debug, Default)]
 struct LaserHold {
-    last: [Option<(vr::Matrix34, Instant)>; 2],
+    last: [Option<(Matrix34, Option<(u32, Matrix34)>, Instant)>; 2],
 }
 
 impl LaserHold {
-    /// This frame's read (`None`: the read failed) to each hand's laser and its age.
-    fn step(&mut self, read: Option<[Option<vr::Matrix34>; 2]>, now: Instant) -> [Option<(vr::Matrix34, Duration)>; 2] {
+    fn step(&mut self, read: Option<[Option<Matrix34>; 2]>, hands: [Option<(u32, Matrix34)>; 2], now: Instant) -> [Option<(Matrix34, Duration)>; 2] {
         std::array::from_fn(|hand| {
-            match read {
-                None => return self.last[hand].map(|(m, at)| (m, now.saturating_duration_since(at))),
-                Some(read) => {
-                    if let Some(m) = read[hand] {
-                        self.last[hand] = Some((m, now));
-                    }
-                }
+            if let Some(tip) = read.and_then(|r| r[hand]) {
+                self.last[hand] = Some((tip, hands[hand], now));
+                return Some((tip, Duration::ZERO));
             }
-            let (m, at) = self.last[hand]?;
+            let (tip, previous, at) = self.last[hand].take()?;
             let age = now.saturating_duration_since(at);
-            if age <= LASER_HOLD {
-                Some((m, age))
-            } else {
-                self.last[hand] = None;
-                None
-            }
+            let (id, then) = previous?;
+            let (current_id, current) = hands[hand]?;
+            let delta = space::compose(&space::inverse(&then), &current);
+            let trace = delta.m[0][0] + delta.m[1][1] + delta.m[2][2];
+            if !(id == current_id && age <= LASER_HOLD && space::length(space::position(&delta)) <= 0.003
+                && trace >= 1. + 2. * 0.5f32.to_radians().cos()) { return None; }
+            self.last[hand] = Some((tip, previous, at));
+            Some((space::compose(&current, &space::compose(&space::inverse(&then), &tip)), age))
         })
     }
 }
@@ -1826,8 +1823,8 @@ impl OrbitVr {
         // Pulled as far as VRChat's own grab needs (`vrchat_grip`); our click where SteamVR gives no pull or VRChat's grab is not one.
         let pulls = if input_read { actions.grip_pulls(steamvr) } else { [None; 2] };
         let grips = self.camera_grips.step(pulls, self.camera_grab_clicks.unwrap_or([None; 2]), clicked);
-        // As the tiles read them (`orbit_triggers`): `Actions::triggers` is only refreshed by the floating panel's input (sandbox m4: no press seen).
-        let triggers = if input_read { actions.orbit_triggers(steamvr, self.block.blocked()) } else { [false; 2] };
+        let samples = if input_read { actions.camera_trigger_samples(steamvr) } else { [None; 2] };
+        let triggers = std::array::from_fn(|h| self.camera_triggers[h].scene_press(samples[h]));
         self.camera_measure();
         let (frame, happened) = self.camera_reckon.step(hands, grips, triggers);
         let stepped = frame;
@@ -2518,6 +2515,11 @@ fn hidden_parts(handles: &mut HashMap<Zone, vr::OverlayHandle>, up: &[Zone], vis
 /// one delivered (OVL2-1: it was blocked from VRChat and given to nobody). `blocked`: the hands blocked before this turn, as a
 /// press must have begun blocked. A hand mid-press is never left.
 fn pointer_hand(active: Option<usize>, on: [bool; 2], triggers: [bool; 2], was: [bool; 2], blocked: [bool; 2]) -> (Option<usize>, Option<usize>) {
+    if active.is_none() {
+        if let Some(hand) = [1, 0].into_iter().find(|&h| on[h] && triggers[h] && !was[h] && blocked[h]) {
+            return (Some(hand), None);
+        }
+    }
     if let Some(a) = active.filter(|&a| !triggers[a]) {
         let b = 1 - a;
         if on[b] && triggers[b] && !was[b] && blocked[b] {
@@ -2641,6 +2643,19 @@ impl Sent {
     /// `handle` was let go: whatever overlay is made next (whatever handle SteamVR gives it) is told everything.
     fn forget(&mut self, handle: vr::OverlayHandle) {
         self.0.retain(|_, told| told.handle != handle);
+    }
+}
+
+/// Keep the submitted pose and physical width through the down frame. The laser
+/// is fresh and may select any chip at this pose. Sampling the next spring step
+/// before SteamVR has shown it magnifies a 2 mm depth change at grazing angles.
+fn submitted_on_edge(quad: &mut Quad, place: &mut Placing, sent: Option<&Sent1>) {
+    let Some(sent) = sent.filter(|s| s.shown.0 == Some(true) && s.alpha.0.is_some_and(|a| a > 0.)) else { return };
+    let (Some(at), Some(width)) = (sent.transform.0, sent.width.0) else { return };
+    if quad.width > 0. && width > 0. {
+        quad.height *= width / quad.width;
+        quad.width = width;
+        *place = Placing::At(at);
     }
 }
 
@@ -2982,6 +2997,8 @@ pub struct OrbitVr {
     told: Option<OrbitStatus>,
     /// Where the hands last pointed.
     pointers: LaserHold,
+    camera_triggers: [super::block::CameraTrigger; 2],
+    camera_squeezes: [chip_squeeze::Squeeze; 2],
     overrides_asked: bool,
     /// The hand whose laser moves the pointer.
     active: Option<usize>,
@@ -3053,6 +3070,8 @@ impl OrbitVr {
             camera_exclusion: Vec::new(),
             camera_stereo_at: None,
             pointers: LaserHold::default(),
+            camera_triggers: Default::default(),
+            camera_squeezes: Default::default(),
             camera_follow: Default::default(),
             camera_reopen: Default::default(),
             camera_reckon: Default::default(),
@@ -3254,6 +3273,9 @@ impl OrbitVr {
 
     fn update_inner(&mut self, mut cx: Cx<'_, '_>) -> Turn {
         let now = Instant::now();
+        if !self.last_shown && self.camera_triggers.iter().any(|t| t.held()) {
+            self.release_closed_triggers(&mut cx);
+        }
         // A let-go that earned an action runs it at this turn, whatever became of the menus since (verify-vr).
         self.panels.run_pending(cx.snap);
         let dt = now.duration_since(self.last_turn).as_secs_f32();
@@ -3707,7 +3729,7 @@ impl OrbitVr {
         }
         let sheet_up = self.panels.takeover.is_some();
         let camera_now = self.camera_plane_now;
-        let quads: Vec<(Quad, Placed)> = self
+        let mut quads: Vec<(Quad, Placed)> = self
             .panels
             .all()
             .map(|p| {
@@ -3760,7 +3782,7 @@ impl OrbitVr {
         let camera_unit = camera_now.map_or(super::camera_reckon::PANEL_WIDTH_M / camera_track::PANEL_SIZE[0], |c| c.unit);
         let aligning = self.aligning.is_some();
         let from_wheel = self.takeover_plane.is_some();
-        let placing: Vec<Placing> = self
+        let mut placing: Vec<Placing> = self
             .panels
             .all()
             .zip(&quads)
@@ -3787,6 +3809,25 @@ impl OrbitVr {
                 Placing::At(space::compose(&smooth, &on_hand))
             })
             .collect();
+        // A hand's own button disappears on arrival. It still finishes its clock
+        // even when there was no destination panel to call camera_placing for it.
+        self.camera_flights.retain(|_, flight| seconds - flight.start < FLIGHT_S);
+        let trigger_samples = if cx.input_read && (camera_now.is_some() || self.camera_triggers.iter().any(|t| t.held())) {
+            cx.actions.camera_trigger_samples(cx.steamvr)
+        } else { [None; 2] };
+        let trigger_edge = (0..2).any(|h| !self.trigger_was[h] && trigger_samples[h].is_some_and(|s| s.down));
+        if trigger_edge {
+            for ((q, placed), place) in quads.iter_mut().zip(&mut placing) {
+                if !placed.zone.in_camera_cluster() || self.camera_flights.contains_key(&placed.zone) || matches!(place, Placing::Hidden(_)) { continue; }
+                let (mut frozen, mut pose) = (*q, *place);
+                submitted_on_edge(&mut frozen, &mut pose, self.sent.0.get(&placed.zone));
+                if let Placing::At(at) = pose {
+                    if camera_now.as_ref().zip(eye_positions).is_none_or(|(pic, eyes)| PicturePath::new(pic, eyes, &frozen).clear(&at)) {
+                        (*q, *place) = (frozen, pose);
+                    }
+                }
+            }
+        }
         if hand_now.is_none() || !springy {
             self.jelly.clear();
         }
@@ -3858,13 +3899,19 @@ impl OrbitVr {
 
         // Who points at what.
         // A read that failed is not a hand gone: dropping the hover for it paints twice and shows it late; nor is one frame's pose read inactive.
-        let laser_ages = self.pointers.step(cx.input_read.then(|| cx.actions.lasers(cx.steamvr, cx.prediction)), now);
+        let hand_poses = devices.map(|d| d.map(|id| (id, poses[id as usize].device_to_absolute)));
+        let laser_sampled = Instant::now();
+        let laser_ages = self.pointers.step(cx.input_read.then(|| cx.actions.lasers(cx.steamvr, cx.prediction)), hand_poses, laser_sampled);
         let lasers = laser_ages.map(|l| l.map(|(m, _)| m));
-        let triggers = cx.actions.orbit_triggers(cx.steamvr, self.block.blocked());
         // Where each part is seen, smoothed or on its spring, and not where it is going: a pointer on what it sees is on it.
         // A button in flight takes no press: it is pressed where it lands ([`Flight`]).
         let flying = &self.camera_flights;
-        let where_seen: Vec<(Quad, Placed)> = quads.iter().zip(self.panels.all()).zip(&placing).map(|((q, p), place)| (seen_at(q.0, place, p.shown && has_overlay(&self.handles, p.zone) && !flying.contains_key(&p.zone)), q.1)).collect();
+        let where_seen: Vec<(Quad, Placed)> = quads.iter().zip(self.panels.all()).zip(&placing).map(|((q, p), place)| {
+            let shown = p.shown && has_overlay(&self.handles, p.zone) && !flying.contains_key(&p.zone);
+            let submitted = !p.zone.in_camera_cluster() || self.sent.0.get(&p.zone).is_some_and(|s|
+                p.painted && s.shown.0 == Some(true) && s.transform.0.is_some() && s.width.0.is_some() && s.alpha.0.is_some_and(|a| a > 0.));
+            (seen_at(q.0, place, shown && submitted), q.1)
+        }).collect();
         // VRChat's camera panel, while our tools stand around it: a laser by its X is VRChat's alone (`camera_reckon::by_the_close`).
         let camera_panel = self.camera_plane_now;
         let mut by_the_x = [false; 2];
@@ -3873,7 +3920,7 @@ impl OrbitVr {
         let cluster_was = self.cluster_held;
         let trigger_was = self.trigger_was;
         let mut cluster_now: [Option<(Zone, super::Action)>; 2] = [None; 2];
-        let hits: [Option<(usize, [f32; 2], space::Hit)>; 2] = std::array::from_fn(|i| {
+        let mut hits: [Option<(usize, [f32; 2], space::Hit)>; 2] = std::array::from_fn(|i| {
             // The hand that holds the menu points at nothing.
             if matches!(open, Open::Wheel(h) | Open::QuickMenu(h) if h == i) {
                 return None;
@@ -3908,16 +3955,80 @@ impl OrbitVr {
                 Some(hit)
             })
         });
+        let geometric = cluster_now;
+        let mut waiting_for_squeeze = [false; 2];
+        let pulls = if cx.input_read && camera_now.is_some() { cx.actions.camera_trigger_pulls(cx.steamvr) } else { [None; 2] };
+        for h in 0..2 {
+            let chip = cluster_now[h].filter(|(z, _)| hits[h].is_some() && matches!(z, Zone::CameraTimer | Zone::CameraLength));
+            let selectable = lasers[h].is_some_and(|tip| {
+                let (o, d) = space::ray(&tip);
+                !camera_panel.is_some_and(|c| super::camera_reckon::by_the_close(&c.frame, c.unit, o, d))
+            }) && !(hand_plane.is_some() && tools_on.hand() == Some(h))
+               && !matches!(open, Open::Wheel(hand) | Open::QuickMenu(hand) if hand == h);
+            if !selectable || (hits[h].is_some() && chip.is_none()) {
+                self.camera_squeezes[h] = Default::default();
+                continue;
+            }
+            let squeeze = &mut self.camera_squeezes[h];
+            let captured = squeeze.step(laser_sampled, chip, pulls[h]);
+            if let Some(held) = captured.or_else(|| squeeze.waiting(laser_sampled)).filter(|_| hits[h].is_none()) {
+                let continuation = lasers[h].and_then(|tip| chip_squeeze::continuation(held, &where_seen, &all_panels, &tip));
+                match continuation {
+                    Some(hit) if captured.is_some() => {
+                        hits[h] = Some(hit);
+                        cluster_now[h] = Some(held);
+                    }
+                    Some(_) => waiting_for_squeeze[h] = true,
+                    None => *squeeze = Default::default(),
+                }
+            }
+        }
         self.cluster_held = std::array::from_fn(|i| cluster_now[i].filter(|_| hits[i].is_some()));
+        let active_block = cx.actions.blocked_active();
+        let mut triggers = cx.actions.orbit_triggers(cx.steamvr, active_block);
+        let mut press_allowed = self.block.blocked();
+        let on = hits.map(|h| h.is_some());
+        let camera_input: [bool; 2] = std::array::from_fn(|h| {
+            hits[h].is_some_and(|(i, _, _)| Zone::CAMERA.contains(&where_seen[i].1.zone)) || cluster_was[h].is_some()
+                || waiting_for_squeeze[h] || self.camera_triggers[h].held() || self.camera_triggers[h].reserved()
+        });
+        let mut blocked = self.block.step(std::array::from_fn(|h| HandNow { on_panel: on[h], trigger: triggers[h] }), true);
+        if camera_input.contains(&true) {
+            let overrides = if trigger_edge {
+                cx.steamvr.setting_bool(vr::STEAMVR_SECTION, vr::GLOBAL_PRIORITY_KEY) == Some(true)
+            } else {
+                self.told.as_ref().is_some_and(|s| s.steamvr_overrides == Some(true))
+            };
+            let samples = |ok: bool, actions: &Actions| if ok { actions.camera_trigger_samples(cx.steamvr) } else { [None; 2] };
+            let readings = trigger_samples;
+            let edges = super::block::route_camera_triggers(
+                &mut self.camera_triggers, camera_input, |h| {
+                    let fresh = overrides && laser_ages[h].is_some_and(|(_, age)| age + laser_sampled.elapsed() <= LASER_HOLD);
+                    (on[h] && fresh, waiting_for_squeeze[h] && fresh)
+                }, active_block,
+                &mut blocked, readings, |wanted| {
+                    cx.actions.set_block(wanted);
+                    let ok = cx.input_read && cx.actions.update(cx.steamvr);
+                    samples(ok, cx.actions)
+                },
+            );
+            for h in 0..2 {
+                if camera_input[h] {
+                    (triggers[h], press_allowed[h]) = edges[h];
+                    self.block.set(h, blocked[h]);
+                }
+            }
+        }
+        cx.actions.set_block(blocked);
         // Each trigger edge near the camera's tools, with what the laser was then: where a press went and why (batch 1207).
         for hand in 0..2 {
-            if triggers[hand] == trigger_was[hand] || (hits[hand].is_none() && cluster_was[hand].is_none()) {
+            if triggers[hand] == trigger_was[hand] || (camera_panel.is_none() && hits[hand].is_none() && cluster_was[hand].is_none()) {
                 continue;
             }
             let ray = lasers[hand].map(|tip| space::ray(&tip));
             let on = hits[hand].and_then(|(panel, _, _)| where_seen.get(panel)).map(|(_, p)| p.zone);
             super::super::vr_log::line(&format!(
-                "laser edge: {} {}, laser {}, ray {:?}, shown before {:?}, now {:?} on {:?}, trigger taken from VRChat before {}", // i18n: not shown (a log's line)
+                "laser edge: {} {}, laser {}, ray {:?}, shown before {:?}, now {:?} on {:?}, geometric {:?}, pull {:?}, override active at initial sample {}, tool captured {}", // i18n: not shown (a log's line)
                 if hand == 0 { "left" } else { "right" },
                 if triggers[hand] { "down" } else { "up" },
                 laser_ages[hand].map_or("none".to_owned(), |(_, age)| format!("{} ms old", age.as_millis())), // i18n: not shown (a log's line)
@@ -3925,20 +4036,16 @@ impl OrbitVr {
                 cluster_was[hand],
                 cluster_now[hand],
                 on,
-                self.block.blocked()[hand],
+                geometric[hand], pulls[hand], active_block[hand], self.camera_triggers[hand].captured(),
             )); // i18n: not shown (a log's line)
         }
         for hand in 0..2 {
-            if by_the_x[hand] && triggers[hand] != self.trigger_was[hand] && triggers[hand] {
+            if by_the_x[hand] && triggers[hand] != self.trigger_was[hand] && triggers[hand] && !active_block[hand] && !self.camera_triggers[hand].captured() {
                 super::super::vr_log::line(&format!("laser: {} pressed by VRChat's camera X, left to VRChat (our camera tools took nothing)", if hand == 0 { "left" } else { "right" })); // i18n: not shown (a log's line)
             }
         }
         // What each hand's stick does where its laser is: moves in the 3D capture lying in the page's hole, or flips the captures on its side panel (K-small-stick, K-carousel).
         let stick_spots: [Option<super::super::worlds::panel::StickSpot>; 2] = std::array::from_fn(|i| hits[i].and_then(|(panel, uv, _)| self.panels.stick_spot(panel, uv)));
-        let hands: [HandNow; 2] = std::array::from_fn(|i| HandNow { on_panel: hits[i].is_some(), trigger: triggers[i] });
-        let blocked_before = self.block.blocked();
-        let blocked = self.block.step(hands, true);
-        cx.actions.set_block(blocked);
         // The standalone menu taken by a grip (batch 1202 round 4): that hand's grip is taken from VRChat while its laser is on the menu and while it
         // holds it, by the trigger's rules (one held when the laser came stays VRChat's; one begun on it stays ours until let go); a grip pulled on it
         // with the grip already taken takes it.
@@ -3975,7 +4082,11 @@ impl OrbitVr {
         }
         // The pointer: the hand that pressed stays; else the right, else the left. A hand that lets go off every part is
         // the pointer until its up is delivered, where it last was (OVERLAY-25: a slider stayed held).
-        let (active, let_go) = pointer_hand(self.active, hits.map(|h| h.is_some()), triggers, self.trigger_was, blocked_before);
+        // A release and a new protected down can both be observed during a
+        // handover. Use the classified edge even if last turn ended held.
+        let was = std::array::from_fn(|h| self.trigger_was[h] && !(camera_input[h] && press_allowed[h]));
+        let pointing = std::array::from_fn(|h| triggers[h] && !(self.camera_triggers[h].held() && !self.camera_triggers[h].captured()));
+        let (active, let_go) = pointer_hand(self.active, on, pointing, was, press_allowed);
         if let_go.is_some() {
             self.panels.release();
         }
@@ -4021,10 +4132,10 @@ impl OrbitVr {
             }
         }
         if let Some(h) = self.active {
-            let (down, was) = (triggers[h], self.trigger_was[h]);
+            let (down, was) = (triggers[h], was[h]);
             let on_line_up = hits[h].is_some_and(|(panel, _, _)| where_seen.get(panel).is_some_and(|(_, p)| p.zone == Zone::CameraLineUp));
             // Only a press that began blocked is the panels'.
-            if down && !was && blocked_before[h] && on_line_up && self.camera_lining {
+            if down && !was && press_allowed[h] && on_line_up && self.camera_lining {
                 // On the corners while lining up: a drag, of all of them or, near one, of that corner (the opposite one stays).
                 let spot = camera_panel.zip(lasers[h]).and_then(|(panel, tip)| {
                     let (o, d) = space::ray(&tip);
@@ -4034,7 +4145,7 @@ impl OrbitVr {
                     self.camera_drag = Some((h, spot, line_up_corner(spot)));
                     turn.clicked = true;
                 }
-            } else if down && !was && blocked_before[h] {
+            } else if down && !was && press_allowed[h] {
                 let zone = hits[h].and_then(|(panel, _, _)| where_seen.get(panel).map(|(_, p)| p.zone));
                 let action = hits[h].and_then(|(panel, uv, _)| self.panels.all().nth(panel).and_then(|p| super::panels::hit(&p.items, p.to_logical(uv)).map(|i| p.items[i].action)));
                 let pressed = self.panels.press(cx.snap);
@@ -4276,11 +4387,20 @@ impl OrbitVr {
         self.give_back_camera_parts(cx, &up);
     }
 
+    fn release_closed_triggers(&mut self, cx: &mut Cx<'_, '_>) {
+        let read = if cx.input_read { cx.actions.camera_trigger_samples(cx.steamvr) } else { [None; 2] };
+        for (h, trigger) in self.camera_triggers.iter_mut().enumerate() {
+            if trigger.held() { trigger.read(false, read[h]); } else { trigger.leave(); }
+            self.block.set(h, trigger.captured());
+        }
+        cx.actions.set_block(self.block.blocked());
+    }
+
     /// Everything down and the trigger free, at once.
     fn close(&mut self, cx: &mut Cx<'_, '_>) {
         self.sheet.leave();
-        self.block.release();
-        cx.actions.set_block([false; 2]);
+        self.camera_squeezes = Default::default();
+        self.release_closed_triggers(cx);
         self.grip_block.release();
         cx.actions.set_grip_block([false; 2]);
         self.grip_was = [false; 2];
@@ -5973,23 +6093,24 @@ mod tests {
     fn a_frame_without_a_laser_keeps_the_last_good_one_a_moment() {
         let t0 = Instant::now();
         let at = |x: f32| space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [x, 1.3, -0.2]);
+        let hands = [Some((1, at(0.))), Some((2, at(0.)))];
         let mut hold = LaserHold::default();
-        let first = hold.step(Some([None, Some(at(0.1))]), t0);
+        let first = hold.step(Some([None, Some(at(0.1))]), hands, t0);
         assert_eq!(first[1].map(|(m, age)| (m, age)), Some((at(0.1), Duration::ZERO)));
         assert!(first[0].is_none(), "a hand never read has none");
         // The trigger's edge falls in a frame whose pose read is inactive: the last good laser, 11 ms old.
-        let edge = hold.step(Some([None, None]), t0 + Duration::from_millis(11));
+        let edge = hold.step(Some([None, None]), hands, t0 + Duration::from_millis(11));
         assert_eq!(edge[1], Some((at(0.1), Duration::from_millis(11))));
         // A good read takes over at once.
-        let back = hold.step(Some([None, Some(at(0.2))]), t0 + Duration::from_millis(22));
+        let back = hold.step(Some([None, Some(at(0.2))]), hands, t0 + Duration::from_millis(22));
         assert_eq!(back[1], Some((at(0.2), Duration::ZERO)));
         // Gone longer than LASER_HOLD: no laser.
-        let gone = hold.step(Some([None, None]), t0 + Duration::from_millis(22) + LASER_HOLD + Duration::from_millis(1));
+        let gone = hold.step(Some([None, None]), hands, t0 + Duration::from_millis(22) + LASER_HOLD + Duration::from_millis(1));
         assert!(gone[1].is_none());
-        // A failed read keeps what there is, however long.
+        // A failed read of the entire action set expires too.
         let mut kept = LaserHold::default();
-        kept.step(Some([Some(at(0.0)), None]), t0);
-        assert_eq!(kept.step(None, t0 + Duration::from_secs(1))[0].map(|(m, _)| m), Some(at(0.0)));
+        kept.step(Some([Some(at(0.0)), None]), hands, t0);
+        assert_eq!(kept.step(None, hands, t0 + Duration::from_secs(1))[0].map(|(m, _)| m), None);
     }
 
     #[test]
@@ -6272,3 +6393,6 @@ mod tests {
         assert_eq!(back, vec![Zone::CameraPeople, Zone::CameraTimer]);
     }
 }
+
+#[cfg(test)]
+mod camera_layout4;

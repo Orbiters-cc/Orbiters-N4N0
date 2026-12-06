@@ -2547,6 +2547,20 @@ mod tests {
         }
     }
     #[test]
+    fn camera_layout4_rejection_restores_a_previous_adjustment_without_a_wrist() {
+        let wrist = moved_by([0., 1.3, -0.25]);
+        let mut reckon = Reckon::default();
+        reckon.open_fitted(&moved_by([0., 1.65, 0.]), &wrist, None, &Fit::SANDBOX);
+        reckon.shift([0.025, 0., 0.], Some(PANEL_WIDTH_M * 1.1));
+        assert_eq!(reckon.line_up_candidate(), Ok(None));
+        let previous = reckon.adjustment();
+        reckon.shift([0.11, 0., 0.], Some(PANEL_WIDTH_M * 1.2));
+        assert_eq!(reckon.line_up_candidate(), Err(super::super::panels::LineUpResult::NotSavedOverLimit));
+        reckon.restore_adjustment(previous);
+        assert_eq!(reckon.adjustment(), previous);
+    }
+
+    #[test]
     fn camera_layout4_over_limit_is_distinct_from_no_wrist() {
         let at = moved_by;
         let wrist = at([0., 1.3, -0.25]);

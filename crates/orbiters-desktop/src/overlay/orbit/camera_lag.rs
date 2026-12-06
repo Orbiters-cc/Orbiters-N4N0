@@ -732,8 +732,7 @@ impl Lag {
     pub fn picture_grip(&self, hand: usize, picture: Picture, width: f32) -> Result<Matrix34, &'static str> {
         let (grip, most) = self.grip_region(hand, picture, width)?;
         if most > STILL_CORNERS_M {
-            return Err("waiting for the hand to settle: lag and grip are indistinguishable");
-            // i18n: not shown (diagnostics)
+            return Err("waiting for the hand to settle: lag and grip are indistinguishable"); // i18n: not shown (diagnostics)
         }
         Ok(grip)
     }

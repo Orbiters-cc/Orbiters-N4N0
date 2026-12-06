@@ -1491,7 +1491,13 @@ impl OrbitVr {
         self.camera_measure();
         let (frame, mut happened) = self.camera_reckon.step_grips(queried_at, hands, grips);
         let stepped = frame;
-        let frame = if self.camera_lining || self.camera_reckon.waiting_on_receiver() { frame } else { self.camera_resync_turn(frame, hands, grips, &happened) };
+        let frame = if self.camera_lining {
+            frame
+        } else if self.camera_reckon.waiting_on_receiver() {
+            self.resync_eased(queried_at, frame)
+        } else {
+            self.camera_resync_turn(frame, hands, grips, &happened)
+        };
         let frame = if self.camera_lining {
             // Lining up by hand: no marks asked for meanwhile (the keeper would put the copy against the person's own drag).
             self.camera_burst.cancel();
@@ -1635,7 +1641,13 @@ impl OrbitVr {
         }
         let mut frame = frame;
         let reach = camera_tool_radius(self.camera_reckon.unit(), self.camera_clearance);
-        if let (Some(room), Some(at)) = (frame, self.camera_lag.poses.newest()) {
+        let changing = happened.taken.is_some() || happened.let_go.is_some() || happened.pending_from.is_some();
+        if let (Some(room), Some(at)) = (frame.filter(|_| changing), self.camera_lag.poses.newest()) {
+            // A transfer can interrupt a measured-grip ease. Include the
+            // displayed offset exactly once, including while a receiver is hidden.
+            let room = self.reposition_eased(now, room);
+            self.camera_reposition_ease = None;
+            self.camera_blend = None;
             // Carry forward the giver's evaluated ride, including its filtered
             // correction. A delayed receiving edge starts from the released plane.
             let giver = happened.pending_from.or(happened.passed_from).or(happened.let_go).filter(|_| !happened.from_rest);
@@ -2313,8 +2325,12 @@ impl OrbitVr {
                 }
             }
         }
+        self.resync_eased(now, now_frame)
+    }
+
+    fn resync_eased(&mut self, now: Instant, frame: Option<Matrix34>) -> Option<Matrix34> {
         let left = self.camera_blend.map(|(at, by)| (1.0 - now.saturating_duration_since(at).as_secs_f32() / CAMERA_BLEND.as_secs_f32(), by));
-        match (now_frame, left) {
+        match (frame, left) {
             (Some(mut f), Some((share, by))) if share > 0.0 => {
                 for i in 0..3 {
                     f.m[i][3] += by[i] * share;
@@ -2323,7 +2339,7 @@ impl OrbitVr {
             }
             _ => {
                 self.camera_blend = None;
-                now_frame
+                frame
             }
         }
     }

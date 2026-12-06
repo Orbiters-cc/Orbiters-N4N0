@@ -82,22 +82,55 @@ pub enum Fix {
 struct Turn {
     at: Instant,
     hands: [Option<Matrix34>; 2],
+    /// VRChat's grips as `vrchat_grip` reads them: VRChat holds the panel in a hand only while its grip is down.
+    grips: [bool; 2],
     copy: Option<Matrix34>,
     held: Option<usize>,
+}
+
+/// A pose of VRChat's, dated when its frame was (received less [`OSC_POSE_LATE`]), with its camera's Auto Level and Smooth Movement as
+/// last said (none: not known).
+#[derive(Clone, Copy, Debug)]
+struct Heard {
+    at: Instant,
+    pose: Matrix34,
+    level: Option<bool>,
+    smooth: Option<bool>,
+}
+
+impl Heard {
+    /// Its turn is the panel's: Auto Level off (it levels the pose's turn, never the panel's) and known off.
+    fn turns_true(&self) -> bool {
+        self.level == Some(false)
+    }
+
+    /// Its turn is the panel's now, not eased behind it (Smooth Movement known off too).
+    fn exact(&self) -> bool {
+        self.level == Some(false) && self.smooth == Some(false)
+    }
+}
+
+/// The current hold: when it began, the copy just before, the hand it passed from and that hand then (if it did).
+#[derive(Clone, Copy, Debug)]
+struct Began {
+    at: Instant,
+    copy_before: Option<Matrix34>,
+    passed_from: Option<usize>,
+    from_hand: Option<Matrix34>,
 }
 
 /// Who holds VRChat's panel, by the agreement of its turns with the hands' ([`Holder::check`]), and whether its tilt says the grip is wrong.
 #[derive(Clone, Debug, Default)]
 pub struct Holder {
     turns: VecDeque<Turn>,
-    /// VRChat's poses, dated when its frame was (received less [`OSC_POSE_LATE`]); `level`: VRChat's Auto Level was on or not known.
-    poses: VecDeque<(Instant, Matrix34, bool)>,
-    /// The latest press of each hand that took the copy or was ignored, and the copy and that hand then.
+    poses: VecDeque<Heard>,
+    /// The latest press of each hand's grip (whatever our rules decided of it), and the copy and that hand at the turn before it.
     pressed: [Option<(Instant, Option<Matrix34>, Option<Matrix34>)>; 2],
-    /// The latest let-go of each hand: the copy and that hand then.
+    /// The latest let-go of each hand: the copy and that hand at the turn before it.
     let_go: [Option<(Instant, Matrix34, Matrix34)>; 2],
-    /// Where the copy was just before the current hold began, and the hand it passed from (if it did).
-    hold_began: Option<(Instant, Option<Matrix34>, Option<usize>)>,
+    hold_began: Option<Began>,
+    /// The switches of VRChat's camera as last heard with a pose.
+    last_switches: (Option<bool>, Option<bool>),
     /// VRChat's turns agreed with a hand's at least once since the camera opened: its poses come while the panel moves.
     pub heard_held: bool,
     last_fix: Option<Instant>,
@@ -111,23 +144,23 @@ impl Holder {
         *self = Self::default();
     }
 
-    /// One overlay turn after the copy's step: the hands, the copy, who holds it, and what the step did.
-    pub fn turn(&mut self, now: Instant, hands: [Option<Matrix34>; 2], copy: Option<Matrix34>, held: Option<usize>, happened: &Happened) {
+    /// One overlay turn after the copy's step: the hands, VRChat's grips, the copy, who holds it, and what the step did.
+    pub fn turn(&mut self, now: Instant, hands: [Option<Matrix34>; 2], grips: [bool; 2], copy: Option<Matrix34>, held: Option<usize>, happened: &Happened) {
         let before = self.turns.back().copied();
-        for h in [happened.taken, happened.ignored].into_iter().flatten() {
-            if h < 2 {
-                self.pressed[h] = Some((now, before.and_then(|b| b.copy), hands[h]));
+        for h in 0..2 {
+            // Every press, taken by our rules or not (VRChat may have taken it): the copy and the hand at one instant, the turn before.
+            if grips[h] && !before.is_some_and(|b| b.grips[h]) {
+                self.pressed[h] = Some((now, before.and_then(|b| b.copy), before.and_then(|b| b.hands[h]).or(hands[h])));
             }
         }
         if let Some(h) = happened.let_go.filter(|&h| h < 2) {
-            if let (Some(b), Some(hand)) = (before, before.and_then(|b| b.hands[h])) {
-                if let Some(copy) = b.copy {
-                    self.let_go[h] = Some((now, copy, hand));
-                }
+            if let Some((copy, hand)) = before.and_then(|b| Some((b.copy?, b.hands[h]?))) {
+                self.let_go[h] = Some((now, copy, hand));
             }
         }
         if happened.taken.is_some() {
-            self.hold_began = Some((now, before.and_then(|b| b.copy), happened.passed_from));
+            let from = happened.passed_from.filter(|&o| o < 2);
+            self.hold_began = Some(Began { at: now, copy_before: before.and_then(|b| b.copy), passed_from: from, from_hand: from.and_then(|o| before.and_then(|b| b.hands[o])) });
         }
         if happened.let_go.is_some() && held.is_none() {
             self.hold_began = None;
@@ -136,24 +169,26 @@ impl Holder {
             self.clear();
             return;
         }
-        self.turns.push_back(Turn { at: now, hands, copy, held });
+        self.turns.push_back(Turn { at: now, hands, grips, copy, held });
         while self.turns.front().is_some_and(|t| now.saturating_duration_since(t.at) > Duration::from_millis(1500)) {
             self.turns.pop_front();
         }
     }
 
-    /// A pose VRChat sent of its panel, `received` when it came.
-    pub fn heard(&mut self, received: Instant, pose: Matrix34, level: bool) {
+    /// A pose VRChat sent of its panel, `received` when it came, with its camera's Auto Level and Smooth Movement (none: not known).
+    pub fn heard(&mut self, received: Instant, pose: Matrix34, level: Option<bool>, smooth: Option<bool>) {
         let at = received.checked_sub(OSC_POSE_LATE).unwrap_or(received);
-        self.poses.push_back((at, pose, level));
-        while self.poses.front().is_some_and(|(t, ..)| at.saturating_duration_since(*t) > Duration::from_millis(1500)) {
+        self.poses.push_back(Heard { at, pose, level, smooth });
+        self.last_switches = (level, smooth);
+        while self.poses.front().is_some_and(|p| at.saturating_duration_since(p.at) > Duration::from_millis(1500)) {
             self.poses.pop_front();
         }
     }
 
     /// Our turn nearest `at`.
     fn turn_at(&self, at: Instant) -> Option<&Turn> {
-        self.turns.iter().min_by_key(|t| if t.at > at { t.at - at } else { at - t.at }).filter(|t| (if t.at > at { t.at - at } else { at - t.at }) <= Duration::from_millis(25))
+        let gap = |t: &Turn| if t.at > at { t.at - at } else { at - t.at };
+        self.turns.iter().min_by_key(|t| gap(t)).filter(|t| gap(t) <= Duration::from_millis(25))
     }
 
     /// How far each hand turned between two instants (none: not tracked then).
@@ -161,12 +196,14 @@ impl Holder {
         Some(angle_deg(&self.turn_at(a)?.hands[h]?, &self.turn_at(b)?.hands[h]?))
     }
 
-    /// How much hand `h` turned along the last `over` (summed over 50 ms pieces, so a turn there and back counts).
-    fn hand_turned_along(&self, now: Instant, over: Duration, h: usize) -> f32 {
+    /// How much hand `h` turned from `from` to `to` (summed over 50 ms pieces, so a turn there and back counts).
+    fn hand_turned_along(&self, from: Instant, to: Instant, h: usize) -> f32 {
         let mut sum = 0.0;
         let mut last: Option<(Instant, Matrix34)> = None;
-        for t in self.turns.iter().filter(|t| now.saturating_duration_since(t.at) <= over) {
+        let mut end: Option<Matrix34> = None;
+        for t in self.turns.iter().filter(|t| t.at >= from && t.at <= to) {
             let Some(hand) = t.hands[h] else { continue };
+            end = Some(hand);
             match last {
                 Some((at, pose)) if t.at.saturating_duration_since(at) >= Duration::from_millis(50) => {
                     sum += angle_deg(&pose, &hand);
@@ -176,7 +213,7 @@ impl Holder {
                 _ => {}
             }
         }
-        if let (Some((_, pose)), Some(end)) = (last, self.turns.back().and_then(|t| t.hands[h])) {
+        if let (Some((_, pose)), Some(end)) = (last, end) {
             sum += angle_deg(&pose, &end);
         }
         sum
@@ -206,27 +243,33 @@ impl Holder {
     }
 
     /// Whether the copy is held by the wrong hand (or held while VRChat's panel lies), and what to put instead. At most one in [`AFTER_FIX`].
-    /// `moving`: VRChat's world may be moving under the room (the sticks: its turns are then not the hand's).
-    pub fn check(&mut self, now: Instant, moving: bool) -> Option<Fix> {
-        if moving || self.last_fix.is_some_and(|t| now.saturating_duration_since(t) < AFTER_FIX) {
+    /// `moving`: VRChat's world may be moving under the room (the sticks: its turns are then not the hand's); `measuring`: a Reposition press
+    /// is measuring (its put decides).
+    pub fn check(&mut self, now: Instant, moving: bool, measuring: bool) -> Option<Fix> {
+        if moving || measuring || self.last_fix.is_some_and(|t| now.saturating_duration_since(t) < AFTER_FIX) {
             return None;
         }
-        let held = self.turns.back()?.held;
+        let last = *self.turns.back()?;
+        let held = last.held;
         let since = self.last_fix.map_or(now.checked_sub(AGREE_WINDOW)?, |f| f.max(now.checked_sub(AGREE_WINDOW).unwrap_or(f)));
-        let poses: Vec<_> = self.poses.iter().filter(|(t, ..)| *t >= since).copied().collect();
-        // VRChat's turns against each hand's.
+        let poses: Vec<Heard> = self.poses.iter().filter(|p| p.at >= since).copied().collect();
+        // Under Auto Level (or not knowing it) VRChat's pose does not turn as its panel does: nothing is decided from its turns.
+        if poses.iter().any(|p| !p.turns_true()) {
+            return None;
+        }
+        // VRChat's turns against each hand's, pose to pose (each hand's angle over the same instants: no tail of either is left out).
         let mut turned = 0.0;
         let mut off = [0.0f32; 2];
         let mut tracked = [true; 2];
         let mut pairs = 0;
         let mut i = 0;
         while i < poses.len() {
-            let Some(j) = (i + 1..poses.len()).find(|&j| poses[j].0.saturating_duration_since(poses[i].0) >= AGREE_STEP) else { break };
-            let v = angle_deg(&poses[i].1, &poses[j].1);
+            let Some(j) = (i + 1..poses.len()).find(|&j| poses[j].at.saturating_duration_since(poses[i].at) >= AGREE_STEP) else { break };
+            let v = angle_deg(&poses[i].pose, &poses[j].pose);
             turned += v;
             pairs += 1;
             for h in 0..2 {
-                match self.hand_turned(poses[i].0, poses[j].0, h) {
+                match self.hand_turned(poses[i].at, poses[j].at, h) {
                     Some(a) => off[h] += (a - v).abs(),
                     None => tracked[h] = false,
                 }
@@ -240,7 +283,9 @@ impl Holder {
             for h in 0..2 {
                 if agrees(h) && disagrees(1 - h) {
                     self.heard_held = true;
-                    if held == Some(h) {
+                    // VRChat holds it in a hand only while that hand's grip is down: a hand whose grip is up agreeing is chance (and given the copy,
+                    // the next step would let it go again).
+                    if held == Some(h) || !last.grips[h] {
                         return None;
                     }
                     let (panel, hand_pose, why) = self.grip_of(now, h)?;
@@ -250,26 +295,35 @@ impl Holder {
             }
             return None;
         }
-        // Held by a hand that turned while VRChat's panel stayed (nothing heard, or not turning): it is not in that hand.
+        // Held by a hand that turned while VRChat's panel stayed: it is not in that hand. Judged over a span that ends far enough back for
+        // every pose of it to have come (VRChat's frame, then OSC_POSE_LATE, then a pair's step), and only when VRChat's poses are exact.
         let h = held?;
-        if !self.heard_held {
+        if !self.heard_held || !(self.last_switches.0 == Some(false) && self.last_switches.1 == Some(false)) || poses.iter().any(|p| !p.exact()) {
             return None;
         }
-        let (began, copy_before, passed_from) = self.hold_began?;
-        if now.saturating_duration_since(began) < AGREE_WINDOW || self.hand_turned_along(now, AGREE_WINDOW, h) < HAND_TURNED_DEG || turned > STILL_PANEL_DEG {
+        let began = self.hold_began?;
+        let end = now.checked_sub(OSC_POSE_LATE + AGREE_STEP)?;
+        let start = end.checked_sub(AGREE_WINDOW)?;
+        if began.at > start || self.hand_turned_along(start, end, h) < HAND_TURNED_DEG {
             return None;
         }
-        // The other hand still holds it (a pass VRChat did not make) when it passed from it and that hand is as still as the panel.
-        if let Some(o) = passed_from.filter(|&o| o != h && o < 2) {
-            if self.hand_turned_along(now, AGREE_WINDOW, o) <= STILL_PANEL_DEG {
-                if let (Some(copy), Some(pose)) = (copy_before, self.turn_at(began).and_then(|t| t.hands[o])) {
+        // VRChat's panel over the same span and after it, up to now.
+        let seen: Vec<&Heard> = self.poses.iter().filter(|p| p.at >= start).collect();
+        let panel_turned: f32 = seen.windows(2).map(|w| angle_deg(&w[0].pose, &w[1].pose)).sum();
+        if panel_turned > STILL_PANEL_DEG {
+            return None;
+        }
+        // The other hand still holds it (a pass VRChat did not make) when it passed from it, its grip is still down and it is as still as the panel.
+        if let Some(o) = began.passed_from.filter(|&o| o != h) {
+            if last.grips[o] && self.hand_turned_along(start, now, o) <= STILL_PANEL_DEG {
+                if let (Some(copy), Some(pose)) = (began.copy_before, began.from_hand) {
                     self.fixed(now);
                     return Some(Fix::Held { hand: o, panel: copy, hand_pose: pose, why: "the pass was not VRChat's" });
                 }
             }
             return None;
         }
-        let panel = copy_before?;
+        let panel = began.copy_before?;
         self.fixed(now);
         Some(Fix::Lying { panel, why: "the take was not VRChat's" })
     }
@@ -277,24 +331,25 @@ impl Holder {
     fn fixed(&mut self, now: Instant) {
         self.last_fix = Some(now);
         self.fixes += 1;
-        self.poses.retain(|(t, ..)| *t >= now);
+        self.hold_began = None;
+        self.poses.retain(|p| p.at >= now);
     }
 
-    /// VRChat's panel is tilted otherwise than the copy (the median over its last five unlevelled poses, the hands slow then): the grip is wrong.
-    /// The angle, when it is over [`TILT_OFF_DEG`].
-    pub fn tilt_off(&self, now: Instant) -> Option<f32> {
+    /// VRChat's panel is tilted otherwise than the copy: the median over its last five exact poses dated after the copy last moved (`since`:
+    /// a put, take or let-go), the hands slow then. The angle, when it is over [`TILT_OFF_DEG`].
+    pub fn tilt_off(&self, now: Instant, since: Option<Instant>) -> Option<f32> {
         let mut offs: Vec<f32> = Vec::new();
-        for (at, pose, level) in self.poses.iter().rev().take(5) {
-            if *level || now.saturating_duration_since(*at) > Duration::from_secs(1) {
+        for p in self.poses.iter().rev().take(5) {
+            if !p.exact() || now.saturating_duration_since(p.at) > Duration::from_secs(1) || since.is_some_and(|s| p.at <= s) {
                 return None;
             }
-            let turn = self.turn_at(*at)?;
+            let turn = self.turn_at(p.at)?;
             let copy = turn.copy?;
-            let slow = turn.held.and_then(|h| Some((self.hand_turned(at.checked_sub(Duration::from_millis(50))?, *at, h)?, h))).is_none_or(|(deg, _)| deg <= 4.5);
+            let slow = turn.held.and_then(|h| self.hand_turned(p.at.checked_sub(Duration::from_millis(50))?, p.at, h)).is_none_or(|deg| deg <= 4.5);
             if !slow {
                 return None;
             }
-            let (a, b) = (up_in(pose), up_in(&copy));
+            let (a, b) = (up_in(&p.pose), up_in(&copy));
             let cos = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]).clamp(-1.0, 1.0);
             offs.push(cos.acos().to_degrees());
         }
@@ -397,6 +452,8 @@ impl Burst {
 mod tests {
     use super::*;
 
+    const OFF: Option<bool> = Some(false);
+
     fn rot_y(deg: f32, at: [f32; 3]) -> Matrix34 {
         let (s, c) = deg.to_radians().sin_cos();
         Matrix34 { m: [[c, 0.0, s, at[0]], [0.0, 1.0, 0.0, at[1]], [-s, 0.0, c, at[2]]] }
@@ -416,33 +473,58 @@ mod tests {
         rot_y(70.0, [3.0, 0.2, -5.0])
     }
 
-    /// Hands at a person's pace: the right one turning 300°/s about a tilted axis and moving, the left one still; VRChat's panel in the right
-    /// hand. `copy_held`: who holds our copy. Returns the corrections asked for.
-    fn run(vrchat_in: Option<usize>, mut copy_held: Option<usize>, seconds: f32, poses: bool) -> Vec<Fix> {
-        let mut holder = Holder { heard_held: true, ..Default::default() };
-        let start = Instant::now();
+    /// One scripted session: our turns every 11 ms, VRChat's poses of every other frame delivered OSC_POSE_LATE after their frame (when they
+    /// would really come), the corrections applied to who holds the copy as the overlay applies them.
+    struct Session {
+        holder: Holder,
+        start: Instant,
+        pending: VecDeque<(Instant, Matrix34)>,
+        level: Option<bool>,
+    }
+
+    impl Session {
+        fn new() -> Self {
+            Self { holder: Holder { heard_held: true, ..Default::default() }, start: Instant::now(), pending: VecDeque::new(), level: OFF }
+        }
+
+        fn at(&self, k: usize) -> Instant {
+            self.start + Duration::from_millis(11 * k as u64)
+        }
+
+        /// Turn `k`: VRChat's panel `vrchat` (none: it sends nothing), the copy held by `held` (its grip on the hand), grips as VRChat reads them.
+        fn turn(&mut self, k: usize, hands: [Option<Matrix34>; 2], grips: [bool; 2], copy: Matrix34, held: Option<usize>, happened: &Happened, vrchat: Option<Matrix34>) -> Option<Fix> {
+            let now = self.at(k);
+            self.holder.turn(now, hands, grips, Some(copy), held, happened);
+            if let Some(panel) = vrchat.filter(|_| k % 2 == 0) {
+                self.pending.push_back((now + OSC_POSE_LATE, then(&world(), &panel)));
+            }
+            while self.pending.front().is_some_and(|(at, _)| *at <= now) {
+                let (at, pose) = self.pending.pop_front().unwrap();
+                self.holder.heard(at, pose, self.level, OFF);
+            }
+            self.holder.check(now, false, false)
+        }
+    }
+
+    /// The right hand turning 300°/s about a tilted axis and moving (`rest_s` still first), the left one still; VRChat's panel in `vrchat_in`
+    /// (none: lying where it lay). `copy_held`: who holds our copy. Returns the corrections asked for.
+    fn run(vrchat_in: Option<usize>, mut copy_held: Option<usize>, seconds: f32, rest_s: f32, spin: f32) -> Vec<Fix> {
+        let mut s = Session::new();
         let left = rot_y(10.0, [-0.3, 1.1, -0.3]);
         let lying = rot_y(30.0, [0.0, 1.0, -0.5]);
-        // Our copy was put down where it lay when the hold began.
-        holder.turn(start, [Some(left), Some(rot_y(0.0, [0.3, 1.1, -0.3]))], Some(lying), None, &Happened::default());
+        let grips = [vrchat_in == Some(0) || copy_held == Some(0), vrchat_in == Some(1) || copy_held == Some(1)];
+        // The panel lay here when the hold began; VRChat said so once (its switches with it).
+        s.turn(0, [Some(left), Some(rot_y(0.0, [0.3, 1.1, -0.3]))], [false; 2], lying, None, &Happened::default(), Some(lying));
         let taken = Happened { taken: copy_held, ..Default::default() };
         let none = Happened::default();
         let mut fixes = Vec::new();
-        let frames = (seconds / 0.011) as usize;
-        for k in 1..frames {
-            let now = start + Duration::from_millis(11 * k as u64);
-            let t = k as f32 * 0.011;
-            let right = then(&rot_y(300.0 * t, [0.3 + 0.2 * (3.0 * t).sin(), 1.1, -0.3]), &rot_x(40.0 * (2.0 * t).sin(), [0.0; 3]));
+        for k in 1..(seconds / 0.011) as usize {
+            let t = (k as f32 * 0.011 - rest_s).max(0.0);
+            let right = then(&rot_y(spin * t, [0.3 + 0.2 * (3.0 * t).sin(), 1.1, -0.3]), &rot_x(40.0 * (2.0 * t).sin(), [0.0; 3]));
             let hands = [Some(left), Some(right)];
             let copy = match copy_held { Some(h) => then(&hands[h].unwrap(), &grip()), None => lying };
-            holder.turn(now, hands, Some(copy), copy_held, if k == 1 { &taken } else { &none });
-            // VRChat's frame of this turn arrives OSC_POSE_LATE later; one in two of its frames (as our turns read the latest only).
-            if poses && k % 2 == 0 {
-                let panel = match vrchat_in { Some(h) => then(&hands[h].unwrap(), &grip()), None => lying };
-                holder.heard(now + OSC_POSE_LATE, then(&world(), &panel), false);
-            }
-            if let Some(fix) = holder.check(now, false) {
-                // As the overlay does: the copy put where the correction says.
+            let vrchat = match vrchat_in { Some(h) => Some(then(&hands[h].unwrap(), &grip())), None => None };
+            if let Some(fix) = s.turn(k, hands, grips, copy, copy_held, if k == 1 { &taken } else { &none }, vrchat) {
                 copy_held = match fix { Fix::Held { hand, .. } => Some(hand), Fix::Lying { .. } => None };
                 fixes.push(fix);
             }
@@ -452,29 +534,72 @@ mod tests {
 
     #[test]
     fn the_hand_that_holds_it_agrees_and_nothing_is_corrected() {
-        assert!(run(Some(1), Some(1), 2.0, true).is_empty());
+        assert!(run(Some(1), Some(1), 2.0, 0.0, 300.0).is_empty());
+    }
+
+    /// Review r2 [1]: a flick from rest at 600°/s once left the last 30-110 ms of VRChat's panel unseen while the hand's turn was counted to
+    /// now, and the copy was dropped out of the hand.
+    #[test]
+    fn a_flick_from_rest_of_the_hand_that_holds_it_is_not_a_let_go() {
+        for rest in [0.6, 0.8, 1.0] {
+            let fixes = run(Some(1), Some(1), 2.5, rest, 600.0);
+            assert!(fixes.is_empty(), "rest {rest}: {fixes:?}");
+        }
     }
 
     #[test]
     fn a_pass_vrchat_made_and_we_missed_is_corrected_to_the_turning_hand() {
-        let fixes = run(Some(1), Some(0), 2.0, true);
+        let fixes = run(Some(1), Some(0), 2.0, 0.0, 300.0);
         assert!(matches!(fixes.first(), Some(Fix::Held { hand: 1, .. })), "{fixes:?}");
         assert_eq!(fixes.len(), 1, "one correction, then the copy agrees: {fixes:?}");
     }
 
     #[test]
     fn a_let_go_vrchat_did_not_make_is_corrected_back_to_the_hand() {
-        let fixes = run(Some(1), None, 2.0, true);
+        let fixes = run(Some(1), None, 2.0, 0.0, 300.0);
         assert!(matches!(fixes.first(), Some(Fix::Held { hand: 1, .. })), "{fixes:?}");
+        assert_eq!(fixes.len(), 1, "{fixes:?}");
+    }
+
+    /// Review r2 [3]: given to a hand whose grip is up, the copy was let go at the next step and given back every 600 ms.
+    #[test]
+    fn a_hand_whose_grip_is_up_is_never_given_the_copy() {
+        let mut s = Session::new();
+        let lying = rot_y(30.0, [0.0, 1.0, -0.5]);
+        s.turn(0, [None, Some(rot_y(0.0, [0.3, 1.1, -0.3]))], [false; 2], lying, None, &Happened::default(), Some(lying));
+        for k in 1..200 {
+            let t = k as f32 * 0.011;
+            let right = rot_y(300.0 * t, [0.3, 1.1, -0.3]);
+            // VRChat's panel turning as the right hand does (chance, or a grip read otherwise): our grip reading says it is up.
+            assert_eq!(s.turn(k, [None, Some(right)], [false; 2], lying, None, &Happened::default(), Some(then(&right, &grip()))), None, "k {k}");
+        }
     }
 
     #[test]
     fn a_take_vrchat_ignored_puts_it_back_where_it_lay() {
         // VRChat's panel lies (it sends nothing new), our copy turns with the right hand.
-        let fixes = run(None, Some(1), 2.0, false);
+        let fixes = run(None, Some(1), 2.0, 0.0, 300.0);
         match fixes.first() {
             Some(Fix::Lying { panel, .. }) => assert!(apart_m(panel, &rot_y(30.0, [0.0, 1.0, -0.5])) < 1e-4),
             other => panic!("{other:?}"),
+        }
+        assert_eq!(fixes.len(), 1, "{fixes:?}");
+    }
+
+    /// Review r2 [2]: under Auto Level VRChat's pose does not turn as the panel: nothing is decided from its turns.
+    #[test]
+    fn under_auto_level_nothing_is_decided() {
+        let mut s = Session::new();
+        s.level = Some(true);
+        let left = rot_y(10.0, [-0.3, 1.1, -0.3]);
+        let lying = rot_y(30.0, [0.0, 1.0, -0.5]);
+        s.turn(0, [Some(left), Some(rot_y(0.0, [0.3, 1.1, -0.3]))], [false; 2], lying, None, &Happened::default(), Some(lying));
+        for k in 1..200 {
+            let t = k as f32 * 0.011;
+            let right = rot_y(300.0 * t, [0.3, 1.1, -0.3]);
+            // Our copy in the left hand, VRChat's (levelled) pose turning with the right one: under Auto Level, no correction.
+            let fix = s.turn(k, [Some(left), Some(right)], [true; 2], then(&left, &grip()), Some(0), if k == 1 { &Happened { taken: Some(0), ..Default::default() } } else { &Happened::default() }, Some(then(&right, &grip())));
+            assert_eq!(fix, None, "k {k}");
         }
     }
 
@@ -482,28 +607,33 @@ mod tests {
     fn without_osc_ever_heard_a_silent_panel_proves_nothing() {
         let mut holder = Holder::default();
         let start = Instant::now();
-        holder.turn(start, [None, Some(rot_y(0.0, [0.0; 3]))], Some(rot_y(0.0, [0.0; 3])), None, &Happened::default());
-        holder.turn(start + Duration::from_millis(11), [None, Some(rot_y(0.0, [0.0; 3]))], Some(rot_y(0.0, [0.0; 3])), Some(1), &Happened { taken: Some(1), ..Default::default() });
+        holder.turn(start, [None, Some(rot_y(0.0, [0.0; 3]))], [false; 2], Some(rot_y(0.0, [0.0; 3])), None, &Happened::default());
+        holder.turn(start + Duration::from_millis(11), [None, Some(rot_y(0.0, [0.0; 3]))], [false, true], Some(rot_y(0.0, [0.0; 3])), Some(1), &Happened { taken: Some(1), ..Default::default() });
         for k in 2..200u64 {
             let now = start + Duration::from_millis(11 * k);
             let hand = rot_y(300.0 * k as f32 * 0.011, [0.0; 3]);
-            holder.turn(now, [None, Some(hand)], Some(hand), Some(1), &Happened::default());
-            assert_eq!(holder.check(now, false), None);
+            holder.turn(now, [None, Some(hand)], [false, true], Some(hand), Some(1), &Happened::default());
+            assert_eq!(holder.check(now, false, false), None);
         }
     }
 
     #[test]
     fn the_sticks_turning_vrchats_world_decide_nothing() {
-        let mut holder = Holder { heard_held: true, ..Default::default() };
-        let start = Instant::now();
-        for k in 0..200u64 {
-            let now = start + Duration::from_millis(11 * k);
-            let hand = rot_y(0.0, [0.3, 1.1, -0.3]);
-            holder.turn(now, [None, Some(hand)], Some(then(&hand, &grip())), Some(1), &Happened::default());
-            // The world turns 200°/s under a still hand.
-            holder.heard(now + OSC_POSE_LATE, then(&rot_y(200.0 * k as f32 * 0.011, [0.0; 3]), &then(&hand, &grip())), false);
-            assert_eq!(holder.check(now, true), None);
+        // While VRChat's world moves the check stands aside; after it, the poses of then have run out of its window.
+        let mut s = Session::new();
+        let hand = rot_y(0.0, [0.3, 1.1, -0.3]);
+        let mut fixes = Vec::new();
+        for k in 0..300usize {
+            let now = s.at(k);
+            s.holder.turn(now, [Some(rot_y(0.0, [-0.3, 1.1, -0.3])), Some(hand)], [false, true], Some(then(&hand, &grip())), Some(1), &Happened::default());
+            if k < 150 {
+                // The world turns 200°/s under a still hand.
+                s.holder.heard(now, then(&rot_y(200.0 * k as f32 * 0.011, [0.0; 3]), &then(&hand, &grip())), OFF, OFF);
+            }
+            let moving = k < 150 + 36;
+            fixes.extend(s.holder.check(now, moving, false));
         }
+        assert!(fixes.is_empty(), "{fixes:?}");
     }
 
     #[test]
@@ -512,9 +642,11 @@ mod tests {
         let start = Instant::now();
         let hand_then = rot_y(20.0, [0.1, 1.0, -0.2]);
         let panel_then = rot_y(5.0, [0.12, 1.05, -0.3]);
-        holder.turn(start, [None, Some(hand_then)], Some(panel_then), None, &Happened::default());
-        holder.turn(start + Duration::from_millis(11), [None, Some(hand_then)], Some(panel_then), None, &Happened { ignored: Some(1), ..Default::default() });
-        let (panel, pose, _) = holder.grip_of(start + Duration::from_millis(20), 1).unwrap();
+        holder.turn(start, [None, Some(hand_then)], [false; 2], Some(panel_then), None, &Happened::default());
+        // A press our reach rule did not take (VRChat may have): recorded all the same, at the turn before it.
+        holder.turn(start + Duration::from_millis(11), [None, Some(rot_y(25.0, [0.11, 1.0, -0.2]))], [false, true], Some(panel_then), None, &Happened::default());
+        let (panel, pose, why) = holder.grip_of(start + Duration::from_millis(20), 1).unwrap();
+        assert_eq!(why, "its press took it in VRChat");
         let hand_now = rot_y(80.0, [0.5, 1.2, -0.1]);
         let fix = Fix::Held { hand: 1, panel, hand_pose: pose, why: "" };
         let (held, room, _) = fixed_room(&fix, [None, Some(hand_now)]).unwrap();
@@ -530,20 +662,23 @@ mod tests {
         let hand = rot_y(0.0, [0.3, 1.1, -0.3]);
         for k in 0..20u64 {
             let now = start + Duration::from_millis(11 * k);
-            holder.turn(now, [None, Some(hand)], Some(then(&hand, &grip())), Some(1), &Happened::default());
+            holder.turn(now, [None, Some(hand)], [false, true], Some(then(&hand, &grip())), Some(1), &Happened::default());
             // VRChat's panel: the same grip, its world turned 70°: no tilt between them.
-            holder.heard(now + OSC_POSE_LATE, then(&world(), &then(&hand, &grip())), false);
+            holder.heard(now + OSC_POSE_LATE, then(&world(), &then(&hand, &grip())), OFF, OFF);
         }
         let now = start + Duration::from_millis(220);
-        assert_eq!(holder.tilt_off(now), None);
+        assert_eq!(holder.tilt_off(now, None), None);
         let tilted = then(&grip(), &rot_x(12.0, [0.0; 3]));
         for k in 20..40u64 {
             let now = start + Duration::from_millis(11 * k);
-            holder.turn(now, [None, Some(hand)], Some(then(&hand, &grip())), Some(1), &Happened::default());
-            holder.heard(now + OSC_POSE_LATE, then(&world(), &then(&hand, &tilted)), false);
+            holder.turn(now, [None, Some(hand)], [false, true], Some(then(&hand, &grip())), Some(1), &Happened::default());
+            holder.heard(now + OSC_POSE_LATE, then(&world(), &then(&hand, &tilted)), OFF, OFF);
         }
-        let off = holder.tilt_off(start + Duration::from_millis(440)).expect("tilt seen");
+        let later = start + Duration::from_millis(440);
+        let off = holder.tilt_off(later, None).expect("tilt seen");
         assert!((off - 12.0).abs() < 3.0, "{off}");
+        // Poses from before the copy last moved say nothing of where it is now (review r2 [7]).
+        assert_eq!(holder.tilt_off(later, Some(later)), None);
     }
 
     #[test]
@@ -587,7 +722,7 @@ mod tests {
         let t0 = Instant::now();
         for k in 0..30u64 {
             let x = if k < 10 { k as f32 * 0.01 } else { 0.1 };
-            holder.turn(t0 + Duration::from_millis(11 * k), [None, Some(rot_y(0.0, [x, 1.0, 0.0]))], None, Some(1), &Happened::default());
+            holder.turn(t0 + Duration::from_millis(11 * k), [None, Some(rot_y(0.0, [x, 1.0, 0.0]))], [false, true], None, Some(1), &Happened::default());
             let now = t0 + Duration::from_millis(11 * k);
             let rests = holder.rests(now, 1);
             assert_eq!(rests, k >= 9 + 14, "k {k}");

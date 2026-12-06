@@ -550,6 +550,11 @@ impl Reckon {
         self.at.filter(|_| self.held.is_none())
     }
 
+    /// When it was last put, taken or let go (the holder's tilt check reads only VRChat's poses after it).
+    pub fn changed_at(&self) -> Option<std::time::Instant> {
+        self.changed
+    }
+
     /// Whether a hand took it since it opened.
     pub fn taken_since_open(&self) -> bool {
         self.taken_since_open
@@ -2855,7 +2860,8 @@ mod tests {
                             let pose: [f32; 6] = std::array::from_fn(|i| values[i]);
                             last_pose = Some(pose);
                             poses += 1;
-                            holder.heard(at(*t), unity_pose(pose), options.level != Some(false));
+                            // The sandbox's VRChat camera at its defaults (Auto Level and Smooth Movement off): the flight records only poses.
+                            holder.heard(at(*t), unity_pose(pose), options.level.or(Some(false)), options.smooth.or(Some(false)));
                             if let Some(reckon) = reckon.as_mut() {
                                 match resync.heard(at(*t), pose, options, reckon) {
                                     Some(Resynced::Learnt { offset, .. }) => {
@@ -2891,8 +2897,8 @@ mod tests {
                     resync.turn(at(*t), f, hands, g, &h);
                     if with_holder {
                         use super::super::camera_holder::{fixed_room, Fix};
-                        holder.turn(at(*t), hands, f, reckon.held_hand(), &h);
-                        if let Some(fix) = holder.check(at(*t), resync.moving_now(at(*t))) {
+                        holder.turn(at(*t), hands, g, f, reckon.held_hand(), &h);
+                        if let Some(fix) = holder.check(at(*t), resync.moving_now(at(*t)), false) {
                             if let Some((held, room, hand)) = fixed_room(&fix, hands) {
                                 let by = f.map_or(0.0, |f| apart(&f, &room));
                                 reckon.put(held, room, hand);
@@ -2902,7 +2908,7 @@ mod tests {
                             }
                         }
                         if reckon.held_hand().is_some() && tilt_said.is_none_or(|s| at(*t).saturating_duration_since(s) >= std::time::Duration::from_secs(3)) {
-                            if holder.tilt_off(at(*t)).is_some() {
+                            if holder.tilt_off(at(*t), None).is_some() {
                                 tilts += 1;
                                 tilt_said = Some(at(*t));
                             }

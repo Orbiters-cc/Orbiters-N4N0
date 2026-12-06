@@ -716,10 +716,10 @@ mod tests {
     #[test]
     fn found_again_elsewhere_all_lines_move_with_it() {
         let mut t = Tracker::default();
-        t.update(0.0, vec![seen("出口", 0.0), seen("入口", 1.0)], &|_| Seen::Open);
+        t.update(0.0, vec![seen("出口", 0.0), seen("入口", 1.0), seen("Train", 2.0)], &|_| Seen::Open);
         // Walked 3 m with the stick and the estimate fell 60 cm short: the next look finds 出口 0.6 m further along X.
         t.moved = [3.0, 0.0];
-        let f = t.update(1.5, vec![seen("出口", 0.6)], &|_| Seen::Away);
+        let f = t.update(1.5, vec![seen("出口", 0.6), seen("Train", 2.6)], &|_| Seen::Away);
         let by = f.moved.expect("re-anchored");
         assert!((by[0] - 0.6).abs() < 1e-4, "{by:?}");
         assert_eq!(t.tracks.len(), 3, "one line, not a new one beside the old");

@@ -579,7 +579,7 @@ pub struct Known {
     /// An actual metric width is available from a joint fit since the camera opened: one eye may then measure its place at that width (at a width 5 %
     /// off, one eye puts the panel 22 mm too far at arm's length).
     pub width: bool,
-    /// The copy's orientation was confirmed by the fifth mark in continuous recent tracking: the dated corner pose must also agree with that observation.
+    /// The fifth mark oriented this continuously tracked grip or recently oriented this lying panel. The dated corner pose must agree.
     pub way_up: bool,
 }
 
@@ -1161,8 +1161,8 @@ fn shifted(t: Instant, by_s: f32) -> Instant {
 
 impl Reposition {
     /// The button: measuring begins with the copy's plane now (`frame`, `unit`) and its holding hand, by N4N0's marks on the panel's screen.
-    /// `in_view`: whether the camera is in the eye's view at all (else it says so at once, nothing shown). `markers`: our markers shown round the
-    /// copy too, the copy frozen in the room while they are.
+    /// A marker-assisted press needs the overlay pattern in view. An avatar-only press looks directly in the eyes.
+    /// a carried copy outside the predicted view can still be located during that press.
     pub fn press(&mut self, now: Instant, frame: Matrix34, unit: f32, held: Option<usize>, in_view: bool, markers: bool) {
         // The carried copy can leave the view before the real panel comes into it.
         self.start(now, frame, unit, held, in_view || (held.is_some() && !markers), markers, false);
@@ -1929,8 +1929,7 @@ pub struct Aim {
     pub every: Duration,
     /// The head turns fast: a look SteamVR gives no frame time for, without our markers, is not read (its eye would be the head's now).
     pub hold: bool,
-    /// Where the panel is believed is a guess (nothing measured it since the camera opened): the first look reads the whole eyes at once
-    /// instead of first round the guess (round 2: the first press after an opening took 763 ms from a copy 20 cm off).
+    /// Start with the whole eyes when the panel has no measured seed or the seed lies outside the view.
     pub wide: bool,
     /// What is known besides the pictures ([`Reposition::known`]).
     pub known: Known,

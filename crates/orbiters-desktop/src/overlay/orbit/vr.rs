@@ -1492,7 +1492,7 @@ impl OrbitVr {
         }
         let holder = self.camera_reckon.held_hand();
         let unit_now = self.camera_reckon.unit();
-        // In view: the marks where the copy is believed, on either eye (an avatar not known to have them: our markers' corners on the left one).
+        // The predicted avatar marks guide burst scheduling and the manual reader's choice of crop.
         let marks_in_view = |at: &Matrix34| {
             eyes_now.is_some_and(|eyes| (0..2).any(|k| rp::marks_in_view(&eyes[k], &mirrors[k], [1000.0, 1000.0], at, unit_now)))
         };
@@ -1590,7 +1590,7 @@ impl OrbitVr {
                     None => self.camera_reposition.carried_aim(hands).or(copy),
                 };
                 if let Some(aim_at) = aim_at {
-                    // Nothing measured the panel since the camera opened (the copy is the opening's guess): the whole eyes at once.
+                    // Search the whole eyes first if there is no optical seed or its predicted crop misses the view.
                     let wide = (!self.camera_measuring.measured || !marks_in_view(&aim_at.0)) && self.camera_reposition.latest_marks().is_none();
                     looker.aim(rp::Aim { trace_press: sandbox.then(|| self.camera_reposition.number()), markers: frozen.map(|(p, u)| rp::markers_in_room(&p, u)), believed: Some(aim_at), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(aim_at.1), every: Duration::ZERO, hold: false, wide, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
                 }

@@ -129,6 +129,27 @@ def process_names():
                 return result
     finally:kernel.CloseHandle(handle)
 
+ABANDONED_PROBES=[]
+
+def run_probe(command,timeout=30):
+    """probe.exe with a HARD bound. subprocess.run(timeout=) is not one: after its kill it waits for the child and its pipes
+    without a limit, and on 2026-12-06 17:23:51-17:26:26 a capture probe stuck on SteamVR's compositor (which hit its watchdog
+    and aborted at 17:24:38) held the single-threaded controller for 2.5 min, so every client timed out. Here the output goes to
+    files, the probe is killed at `timeout` and abandoned (pid kept in ABANDONED_PROBES) if it is still there 3 s later."""
+    import subprocess,tempfile
+    with tempfile.TemporaryFile() as out,tempfile.TemporaryFile() as err:
+        child=subprocess.Popen(command,stdout=out,stderr=err,creationflags=subprocess.CREATE_NO_WINDOW)
+        try:code=child.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            try:child.wait(timeout=3)
+            except subprocess.TimeoutExpired:ABANDONED_PROBES.append(child.pid)
+            raise RuntimeError(f'{Path(command[0]).name} {command[1]} did not finish in {timeout} s (killed'
+                               f'{"" if child.returncode is not None else ", still exiting: abandoned"}); SteamVR\'s compositor may have '
+                               'hung: look for "Failed Watchdog" in Steam\\logs\\vrcompositor.txt')
+        out.seek(0);err.seek(0)
+        return subprocess.CompletedProcess(command,code,out.read().decode('utf-8','replace'),err.read().decode('utf-8','replace'))
+
 _THREADS=[0.0,{}]
 
 def thread_counts(max_age=.5):
@@ -940,7 +961,7 @@ class Session:
     def panel(self,name):
         """Share of VRChat-menu panel pixels (its dark navy) where the Quick Menu shows with the start poses."""
         prefix=ROOT/'neutral'/name;prefix.parent.mkdir(exist_ok=True)
-        result=subprocess.run([str(ROOT/'probe.exe'),'capture',str(prefix)],capture_output=True,text=True,timeout=30,creationflags=subprocess.CREATE_NO_WINDOW)
+        result=run_probe([str(ROOT/'probe.exe'),'capture',str(prefix)])
         if result.returncode:raise RuntimeError(result.stderr)
         return menu_panel_share(str(prefix)+'-left.png')
 
@@ -1145,7 +1166,7 @@ class Session:
                     and 0<=pixel[0]<=size[0] and 0<=pixel[1]<=size[1] and min(size)>0):raise ValueError('pixel [x,y] inside size [w,h] required')
             laser=float(args.get('laser_deg',64.5))
             if not 30<=laser<=80:raise ValueError('laser_deg 30..80')
-            result=subprocess.run([str(ROOT/'probe.exe'),'view'],capture_output=True,text=True,timeout=30,creationflags=subprocess.CREATE_NO_WINDOW)
+            result=run_probe([str(ROOT/'probe.exe'),'view'])
             if result.returncode:raise RuntimeError(result.stderr)
             # From where the hand is (or `from`), aiming at `depth` metres along the eye's ray (batch 1130 L: from the eye the laser missed).
             slot=1 if hand=='left' else 2
@@ -1200,7 +1221,7 @@ class Session:
                     enum=source.split('pub enum Zone {',1)[1].split('\n}',1)[0]
                     keys=['cc.orbiters.desktop.orbit.'+name for name in re.findall(r'^\s+([A-Z]\w*),',enum,re.M)]
                 command.extend(keys)
-            result=subprocess.run(command,capture_output=True,text=True,timeout=30,creationflags=subprocess.CREATE_NO_WINDOW)
+            result=run_probe(command)
             if result.returncode:raise RuntimeError(result.stderr)
             data=json.loads(result.stdout)
             if action=='capture':return {'eyes':data,'paths':[str(prefix)+'-left.png',str(prefix)+'-right.png'],'timestamp':time.time()}

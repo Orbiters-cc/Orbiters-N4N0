@@ -400,6 +400,13 @@ pub fn burst_grip(ours: Option<usize>, changed: Option<Instant>, at: Instant, he
     }
 }
 
+/// Who holds the panel for a burst's measure: the holder `believed`, unless the measure's pictures contradict it (`held` differs and the
+/// marks say what the panel rode, [`Rides`]): then theirs (patterns-2's turn 3: a hold taken for lying stayed so for minutes, and the next
+/// pass was never seen).
+pub fn burst_holder(believed: Option<usize>, held: Option<usize>, rides: super::camera_reposition::Rides) -> Option<usize> {
+    if held != believed && rides != super::camera_reposition::Rides::Unknown { held } else { believed }
+}
+
 /// When the avatar's camera marks are asked for so the keeper measures the panel on the holding hand ([`Burst::turn`]).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Burst {
@@ -477,6 +484,17 @@ impl Burst {
 
 #[cfg(test)]
 mod tests {
+    /// The marks' word corrects the holder only when they could tell: a burst of a hold believed lying whose panel rode the right hand
+    /// is in the right hand; pictures that could not tell leave the belief.
+    #[test]
+    fn a_burst_s_pictures_correct_the_holder_only_when_they_can_tell() {
+        use super::super::camera_reposition::Rides;
+        assert_eq!(burst_holder(None, Some(1), Rides::Hand(1)), Some(1));
+        assert_eq!(burst_holder(Some(1), None, Rides::Still { moved: [false, true] }), None);
+        assert_eq!(burst_holder(None, Some(1), Rides::Unknown), None);
+        assert_eq!(burst_holder(Some(0), Some(0), Rides::Hand(0)), Some(0));
+    }
+
     use super::*;
 
     const OFF: Option<bool> = Some(false);

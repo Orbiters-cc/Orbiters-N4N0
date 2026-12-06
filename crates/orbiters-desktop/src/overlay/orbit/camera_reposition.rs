@@ -98,6 +98,17 @@ const MARKS_RMS_PX: f32 = 2.0;
 /// Where N4N0's marks say the panel is may be this far from where we believed it, at most: farther, a mark was taken for another.
 const MARKS_OFF_AT_MOST_M: f32 = 0.15;
 const MARKS_OFF_AT_MOST_DEG: f32 = 30.0;
+/// The same with no mark to spare (three sightings for the six unknowns of a pose): nothing checks a misread mark or the other poses three
+/// points allow, so only a pose near the one believed is taken (round 3: a hand on the camera and one crossing its screen hide one mark or two
+/// in the nominal case, and the believed pose then follows the hand closely).
+const MARKS_FEW_OFF_AT_MOST_M: f32 = 0.05;
+const MARKS_FEW_OFF_AT_MOST_DEG: f32 = 10.0;
+/// Which hand a measure's pictures say the panel rides ([`Rides`]): the panel moved this much in the room over them (or the hand this much)…
+pub const RIDE_MOVED_M: f32 = 0.015;
+pub const RIDE_MOVED_DEG: f32 = 5.0;
+/// …and stayed within this of one pose in the hand's frame (or in the room's).
+pub const RIDE_RIGID_M: f32 = 0.008;
+pub const RIDE_RIGID_DEG: f32 = 2.0;
 
 // ---- small geometry --------------------------------------------------------------------------------------------------------------------------
 
@@ -390,62 +401,102 @@ fn markers_within(kind: Kind, rgba: &[u8], width: usize, height: usize, from: [f
 /// within 60° on the picture, never mirrored, a fifth to five times as large, foreshortened up to threefold), and the panel at their middle, as
 /// far as their spread says, turned on the picture as they are. The marks are then looked for round there and measured as usual.
 pub fn coarse_by_marks(part: Part, mirror: &Mirror, eye: &Matrix34, believed: (Matrix34, f32)) -> Option<Matrix34> {
+    coarse_search(part, mirror, eye, believed).frame
+}
+
+/// What [`coarse_by_marks`] found: the panel roughly, how many mark-like discs the picture part showed, and whether one of the four marks was
+/// missing (put where the other three close the parallelogram).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Coarse {
+    pub frame: Option<Matrix34>,
+    pub candidates: usize,
+    pub three: bool,
+}
+
+/// Mark-like discs kept for the whole-picture search at most: the likeliest by their size against the believed marks' (a busy world shows more).
+const COARSE_CANDIDATES_AT_MOST: usize = 24;
+
+/// [`coarse_by_marks`], with what it saw. Four marks closing a parallelogram first; else three of them (a hand holding the camera covers one in
+/// the nominal case, round 3), the fourth where they say it is: `three` then, and only roughly (12-14 cm off on the sandbox's pictures, the
+/// corners they are ambiguous), so the reader does not measure from it.
+pub fn coarse_search(part: Part, mirror: &Mirror, eye: &Matrix34, believed: (Matrix34, f32)) -> Coarse {
     let (frame, unit) = believed;
     let Part { rgba, width, height, from, size } = part;
-    let (q, radius, _) = marks_predicted(eye, mirror, size, &frame, unit)?;
+    let Some((q, radius, _)) = marks_predicted(eye, mirror, size, &frame, unit) else { return Coarse::default() };
     let centre = [from[0] + width as f32 / 2.0, from[1] + height as f32 / 2.0];
-    let all = markers_within(Kind::N4n0, rgba, width, height, from, centre, width.max(height) as f32, radius);
-    if all.len() < 4 || all.len() > 24 {
-        return None;
+    let mut all = markers_within(Kind::N4n0, rgba, width, height, from, centre, width.max(height) as f32, radius);
+    let candidates = all.len();
+    if all.len() < 3 {
+        return Coarse { candidates, ..Default::default() };
+    }
+    if all.len() > COARSE_CANDIDATES_AT_MOST {
+        all.sort_by(|a, b| (a.radius_px / radius).ln().abs().total_cmp(&(b.radius_px / radius).ln().abs()));
+        all.truncate(COARSE_CANDIDATES_AT_MOST);
     }
     // The believed top (mark 0 to 1) and side (mark 0 to 3) on the picture.
     let (top, side) = ([q[1][0] - q[0][0], q[1][1] - q[0][1]], [q[3][0] - q[0][0], q[3][1] - q[0][1]]);
     let (top_len, side_len) = (top[0].hypot(top[1]), side[0].hypot(side[1]));
     if top_len < 1.0 || side_len < 1.0 {
-        return None;
+        return Coarse { candidates, ..Default::default() };
     }
     let cross = |u: [f32; 2], v: [f32; 2]| u[0] * v[1] - u[1] * v[0];
     let cos = |u: [f32; 2], v: [f32; 2]| (u[0] * v[0] + u[1] * v[1]) / (u[0].hypot(u[1]) * v[0].hypot(v[1])).max(1e-6);
-    let mut best: Option<(f32, [[f32; 2]; 4])> = None;
-    for (i, a) in all.iter().enumerate() {
-        for (j, b) in all.iter().enumerate() {
-            if i == j {
-                continue;
-            }
-            // A top within 60 degrees of the believed one, a fifth to five times as long.
-            let ab = [b.at[0] - a.at[0], b.at[1] - a.at[1]];
-            let ab_len = ab[0].hypot(ab[1]);
-            if cos(ab, top) < 0.5 || ab_len < 0.2 * top_len || ab_len > 5.0 * top_len {
-                continue;
-            }
-            for (k, d) in all.iter().enumerate() {
-                if k == i || k == j {
+    // A quadrilateral missing a mark is taken only when no four close one, the likeliest of them first (as shaped as the believed one).
+    const MISSING: f32 = 0.3;
+    let mut best: Option<(f32, [[f32; 2]; 4], bool)> = None;
+    let n = all.len();
+    for i in 0..n {
+        for j in 0..n {
+            for k in 0..n {
+                if i == j || j == k || i == k {
                     continue;
                 }
-                // A side within 60 degrees of the believed one, as long against the top as believed up to threefold either way (a panel
-                // seen from aside is foreshortened), never mirrored.
-                let ad = [d.at[0] - a.at[0], d.at[1] - a.at[1]];
-                let ad_len = ad[0].hypot(ad[1]);
-                let ratio = (ad_len / ab_len) / (side_len / top_len);
-                if cos(ad, side) < 0.5 || !(0.33..=3.0).contains(&ratio) || cross(ab, ad) * cross(top, side) <= 0.0 {
-                    continue;
-                }
-                // The fourth closes the parallelogram: a panel at arm's length is nearly one on the picture.
-                let want = [b.at[0] + ad[0], b.at[1] + ad[1]];
-                let near = all.iter().enumerate().filter(|(n, _)| *n != i && *n != j && *n != k).map(|(_, m)| (m.at, (m.at[0] - want[0]).hypot(m.at[1] - want[1]))).min_by(|x, y| x.1.total_cmp(&y.1));
-                let Some((c_at, off)) = near else { continue };
-                let short = ab_len.min(ad_len);
-                if off > 0.25 * short {
-                    continue;
-                }
-                let error = off / short;
-                if best.as_ref().is_none_or(|(e, _)| error < *e) {
-                    best = Some((error, [a.at, b.at, c_at, d.at]));
+                // Three marks in turn round the panel (corners 0 to 3: top left, top right, bottom right, bottom left), the one before them
+                // missing: it closes the parallelogram (corners opposite each other add up to the same).
+                for missing in 0..4 {
+                    let p = [(missing + 1) % 4, (missing + 2) % 4, (missing + 3) % 4];
+                    let mut c = [[0f32; 2]; 4];
+                    (c[p[0]], c[p[1]], c[p[2]]) = (all[i].at, all[j].at, all[k].at);
+                    c[missing] = [c[p[0]][0] + c[p[2]][0] - c[p[1]][0], c[p[0]][1] + c[p[2]][1] - c[p[1]][1]];
+                    // A top within 60 degrees of the believed one, a fifth to five times as long.
+                    let ab = [c[1][0] - c[0][0], c[1][1] - c[0][1]];
+                    let ab_len = ab[0].hypot(ab[1]);
+                    if cos(ab, top) < 0.5 || ab_len < 0.2 * top_len || ab_len > 5.0 * top_len {
+                        continue;
+                    }
+                    // A side within 60 degrees of the believed one, as long against the top as believed up to threefold either way (a panel
+                    // seen from aside is foreshortened), never mirrored.
+                    let ad = [c[3][0] - c[0][0], c[3][1] - c[0][1]];
+                    let ad_len = ad[0].hypot(ad[1]);
+                    let ratio = (ad_len / ab_len) / (side_len / top_len);
+                    if cos(ad, side) < 0.5 || !(0.33..=3.0).contains(&ratio) || cross(ab, ad) * cross(top, side) <= 0.0 {
+                        continue;
+                    }
+                    // The fourth found where they close the parallelogram (a panel at arm's length is nearly one on the picture), or missing.
+                    let want = c[missing];
+                    let near = (0..n).filter(|m| ![i, j, k].contains(m)).map(|m| (all[m].at, (all[m].at[0] - want[0]).hypot(all[m].at[1] - want[1]))).min_by(|x, y| x.1.total_cmp(&y.1));
+                    let short = ab_len.min(ad_len);
+                    let (error, three) = match near {
+                        Some((at, off)) if off <= 0.25 * short => {
+                            c[missing] = at;
+                            (off / short, false)
+                        }
+                        _ => (MISSING + 0.1 * ratio.ln().abs() + 0.1 * (2.0 - cos(ab, top) - cos(ad, side)), true),
+                    };
+                    if best.as_ref().is_none_or(|(e, ..)| error < *e) {
+                        best = Some((error, c, three));
+                    }
                 }
             }
         }
     }
-    let (_, quad) = best?;
+    let Some((_, quad, three)) = best else { return Coarse { candidates, ..Default::default() } };
+    Coarse { frame: coarse_from_quad(quad, q, size, mirror, eye, frame, unit), candidates, three }
+}
+
+/// The panel where the marks' quadrilateral `quad` (corners in the marks' order) says it is, from the believed panel `frame` whose marks would
+/// show at `q`.
+fn coarse_from_quad(quad: [[f32; 2]; 4], q: [[f32; 2]; 4], size: [f32; 2], mirror: &Mirror, eye: &Matrix34, frame: Matrix34, unit: f32) -> Option<Matrix34> {
     // At the marks' middle, as far as makes the believed panel's marks spread there as much as these.
     let middle = [quad.iter().map(|p| p[0]).sum::<f32>() / 4.0, quad.iter().map(|p| p[1]).sum::<f32>() / 4.0];
     let spread = |p: &[[f32; 2]; 4]| (0..4).map(|k| (p[(k + 1) % 4][0] - p[k][0]).hypot(p[(k + 1) % 4][1] - p[k][1])).sum::<f32>();
@@ -620,15 +671,20 @@ pub fn measure_with(
     // presses).
     let right_eye = then(&head, &eye_to_head[1]);
     let count = |s: &EyeShot| s.marks.iter().filter(|m| m.is_some()).count();
-    // N4N0's marks, every one on one eye's picture (the left's first), the other eye's too when it shows three or more.
-    let primary = if count(left) == 4 { Some((left_eye, left, right.map(|r| (right_eye, r)))) } else { right.filter(|r| count(*r) == 4).map(|r| (right_eye, r, Some((left_eye, left)))) };
-    if let (Some((guess, unit)), Some((first_eye, first, other))) = (believed, primary) {
-        let mut seen = vec![(first_eye, first.mirror, first.size, first.marks)];
-        if let Some((eye, shot)) = other.filter(|(_, s)| count(*s) >= 3) {
-            seen.push((eye, shot.mirror, shot.size, shot.marks));
-        }
-        let stereo = seen.len() == 2;
+    // N4N0's marks, whichever each eye shows: a hand holding the camera, and a hand or a laser crossing its screen, hide one or two of them in
+    // the nominal case (round 3). Any three different marks fix the panel (no three of the four lie on one line), seen by one eye or split
+    // between the two (2 + 2, 3 + 1). Its width is measured too when both eyes show three or more; else it is the one believed.
+    let seen: Vec<(Matrix34, Mirror, [f32; 2], [Option<[f32; 2]>; 4])> =
+        [Some((left_eye, left)), right.map(|r| (right_eye, r))].into_iter().flatten().filter(|(_, s)| count(s) > 0).map(|(eye, s)| (eye, s.mirror, s.size, s.marks)).collect();
+    let distinct = (0..4).filter(|&k| seen.iter().any(|s| s.3[k].is_some())).count();
+    if let (Some((guess, unit)), true) = (believed, distinct >= 3) {
+        let stereo = seen.len() == 2 && seen.iter().all(|s| s.3.iter().flatten().count() >= 3);
         let unit_at = if stereo { unit } else { width_m / camera_track::PANEL_SIZE[0] };
+        // Fewer than four different marks: nothing checks that each is the mark it was taken for (looked for round a belief far off, three marks
+        // take one another's places and both eyes agree on the wrong pose: 24 mm and 21° on the sandbox's pictures, under the rms gate), nor,
+        // with no sighting to spare, a misread one; so only a pose near the one believed is taken.
+        let sightings: usize = seen.iter().map(|s| s.3.iter().flatten().count()).sum();
+        let few = distinct < 4 || sightings * 2 < if stereo { 7 } else { 6 } + 2;
         match solve_marks(&seen, &guess, unit_at, stereo) {
             Ok((frame, unit, rms)) => {
                 let k = (sharpness(&left.mirror, left.size) / GATES_AT_PX_PER_TANGENT).max(1.0);
@@ -637,8 +693,13 @@ pub fn measure_with(
                     // published drew the older marks) shows four marks that fit no rectangle of this layout, like a misread one.
                     return Err("N4N0's marks do not fit the current layout: a misread mark, or an avatar built with a kit older than the edge marks (rebuild it with Toolkit 0.5.13)"); // i18n: not shown (diagnostics)
                 }
-                if apart_m(&frame, &guess) > MARKS_OFF_AT_MOST_M || turned_deg(&frame, &guess) > MARKS_OFF_AT_MOST_DEG {
-                    return Err("N4N0's marks say the panel is too far from where it was"); // i18n: not shown (diagnostics)
+                let (far_m, far_deg) = if few { (MARKS_FEW_OFF_AT_MOST_M, MARKS_FEW_OFF_AT_MOST_DEG) } else { (MARKS_OFF_AT_MOST_M, MARKS_OFF_AT_MOST_DEG) };
+                if apart_m(&frame, &guess) > far_m || turned_deg(&frame, &guess) > far_deg {
+                    return Err(if few {
+                        "fewer than four of N4N0's marks say the panel is farther from where it was than they can be trusted for" // i18n: not shown (diagnostics)
+                    } else {
+                        "N4N0's marks say the panel is too far from where it was" // i18n: not shown (diagnostics)
+                    });
                 }
                 return Ok(Measured { frame, unit, head, stereo, marker_rms_px: left_rms, eye_off_deg: left_off, method: Method::Marks, frame_time_s: None, frame_index: None });
             }
@@ -648,7 +709,11 @@ pub fn measure_with(
     }
     // Without the avatar's help: VRChat's outline, which only our markers' correction makes exact.
     if markers.is_none() {
-        return Err("N4N0's marks are not all on either eye's picture"); // i18n: not shown (diagnostics)
+        return Err(if distinct > 0 {
+            "fewer than three of N4N0's marks on the eyes' pictures" // i18n: not shown (diagnostics)
+        } else {
+            "none of N4N0's marks on either eye's picture" // i18n: not shown (diagnostics)
+        });
     }
     let found = left.panel.ok_or("VRChat's panel is not found on the left eye's picture")?; // i18n: not shown (diagnostics)
     // The outline's stereo fit takes the right eye as its own markers correct it when they can (its outline is less exact than the marks, the
@@ -671,7 +736,9 @@ pub fn solve_marks(seen: &[(Matrix34, Mirror, [f32; 2], [Option<[f32; 2]>; 4])],
     let on = mark_units();
     let count: usize = seen.iter().map(|s| s.3.iter().filter(|m| m.is_some()).count()).sum();
     let unknowns = if free_unit { 7 } else { 6 };
-    if count * 2 < unknowns + 2 {
+    // Three different marks at least (two only fix a line), and as many sightings as unknowns: three for a pose at a known width.
+    let distinct = (0..4).filter(|&k| seen.iter().any(|s| s.3[k].is_some())).count();
+    if distinct < 3 || count * 2 < unknowns {
         return Err("too few of N4N0's marks"); // i18n: not shown (diagnostics)
     }
     // x: turn (3), move (3, metres), log of the unit's scale (1): the panel is guess then (turn, move), at unit · e^s.
@@ -758,11 +825,11 @@ pub fn pattern_in_view(eye: &Matrix34, mirror: &Mirror, size: [f32; 2], markers:
     q.iter().all(|p| p[0] >= mx && p[1] >= my && p[0] <= size[0] - mx && p[1] <= size[1] - my).then_some(q)
 }
 
-/// Whether N4N0's marks on the panel believed at `frame` (`unit`) would all lie well inside an eye's picture now: the camera in view for a
-/// press by the marks alone (our markers' corners, outside the panel, need not be: Astra 2026-12-06).
+/// Whether three or more of N4N0's marks on the panel believed at `frame` (`unit`) would lie well inside an eye's picture now: the camera in
+/// view for a press by the marks alone (our markers' corners, outside the panel, need not be: Astra 2026-12-06; three marks measure it, round 3).
 pub fn marks_in_view(eye: &Matrix34, mirror: &Mirror, size: [f32; 2], frame: &Matrix34, unit: f32) -> bool {
     let (mx, my) = (size[0] * IN_VIEW_MARGIN, size[1] * IN_VIEW_MARGIN);
-    marks_predicted(eye, mirror, size, frame, unit).is_some_and(|(q, ..)| q.iter().all(|p| p[0] >= mx && p[1] >= my && p[0] <= size[0] - mx && p[1] <= size[1] - my))
+    marks_predicted(eye, mirror, size, frame, unit).is_some_and(|(q, ..)| q.iter().filter(|p| p[0] >= mx && p[1] >= my && p[0] <= size[0] - mx && p[1] <= size[1] - my).count() >= 3)
 }
 
 /// The part of an eye's picture to read for the pattern and the panel inside it, with room for the picture's age (`slack` of its size).
@@ -832,6 +899,86 @@ struct Sample {
     stereo: bool,
     at: Instant,
     hand: Option<Matrix34>,
+    /// The panel in the room at that moment, and both hands then: which one (if any) the panel rides is told by the pictures themselves
+    /// ([`Rides`]), not by who we believe holds it.
+    room: Matrix34,
+    hands: [Option<Matrix34>; 2],
+}
+
+impl Sample {
+    /// The same measure in the frame of hand `held` (none: the room's), when that hand was tracked at its moment.
+    fn in_frame(&self, held: Option<usize>) -> Option<Sample> {
+        match held {
+            Some(h) => self.hands[h].map(|hand| Sample { panel: then(&undone(&hand), &self.room), hand: Some(hand), ..*self }),
+            None => Some(Sample { panel: self.room, hand: None, ..*self }),
+        }
+    }
+}
+
+/// What a measure's pictures say about the panel's holder, whoever we believe holds it (round 3: VRChat may stop saying the camera is held while
+/// it still is, and the copy then lies where it was last said while the panel moves on).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Rides {
+    /// The pictures cannot tell: nothing moved enough over them, or what moved fits neither a hand nor the room.
+    #[default]
+    Unknown,
+    /// The panel moved in the room over the pictures and stayed put in this hand's frame: that hand carries it.
+    Hand(usize),
+    /// The panel stayed put in the room while the hands marked moved: it rides neither of them (lying, unless held by a hand that kept still).
+    Still { moved: [bool; 2] },
+}
+
+/// The farthest apart two of `poses` are: metres and degrees.
+fn spread(poses: &[Matrix34]) -> (f32, f32) {
+    let mut most = (0f32, 0f32);
+    for (i, a) in poses.iter().enumerate() {
+        for b in &poses[i + 1..] {
+            most = (most.0.max(apart_m(a, b)), most.1.max(turned_deg(a, b)));
+        }
+    }
+    most
+}
+
+/// [`Rides`] from a measure's samples (by N4N0's marks).
+fn rides(samples: &[Sample]) -> Rides {
+    if samples.len() < 2 {
+        return Rides::Unknown;
+    }
+    let room: Vec<Matrix34> = samples.iter().map(|s| s.room).collect();
+    let (m, deg) = spread(&room);
+    let tracked = |h: usize| samples.iter().all(|s| s.hands[h].is_some());
+    if m > RIDE_MOVED_M || deg > RIDE_MOVED_DEG {
+        // Moved: the hand in whose frame it stood still, the stiller one if both did.
+        let in_hand = |h: usize| spread(&samples.iter().filter_map(|s| s.in_frame(Some(h)).map(|s| s.panel)).collect::<Vec<_>>());
+        return (0..2)
+            .filter(|&h| tracked(h))
+            .map(|h| (h, in_hand(h)))
+            .filter(|(_, (m, deg))| *m <= RIDE_RIGID_M && *deg <= RIDE_RIGID_DEG)
+            .min_by(|a, b| a.1 .0.total_cmp(&b.1 .0))
+            .map_or(Rides::Unknown, |(h, _)| Rides::Hand(h));
+    }
+    if m <= RIDE_RIGID_M && deg <= RIDE_RIGID_DEG {
+        let moved: [bool; 2] = std::array::from_fn(|h| {
+            tracked(h) && {
+                let (m, deg) = spread(&samples.iter().filter_map(|s| s.hands[h]).collect::<Vec<_>>());
+                m > RIDE_MOVED_M || deg > RIDE_MOVED_DEG
+            }
+        });
+        if moved.iter().any(|&b| b) {
+            return Rides::Still { moved };
+        }
+    }
+    Rides::Unknown
+}
+
+/// The frame a measure is to be taken in when its pictures contradict the holder believed (`held`): the hand that carries the panel, or the
+/// room when the believed holder moved and the panel did not. None: the believed one stands.
+fn corrected_holder(rides: Rides, held: Option<usize>) -> Option<Option<usize>> {
+    match rides {
+        Rides::Hand(h) if held != Some(h) => Some(Some(h)),
+        Rides::Still { moved } if held.is_some_and(|h| moved[h]) => Some(None),
+        _ => None,
+    }
 }
 
 /// The decision a press (or a burst) ends with.
@@ -839,7 +986,8 @@ struct Sample {
 pub enum Outcome {
     /// Put the copy at `panel` (in the holding hand's frame when `held`, else in the room), `unit` metres a unit; `pictures` agreed, `stereo` of
     /// them by both eyes; the newest one's moment and the holding hand's pose then. `burst`: asked by [`Reposition::burst`], not the button.
-    Put { held: Option<usize>, panel: Matrix34, unit: f32, pictures: usize, by: Method, stereo: usize, at: Instant, hand: Option<Matrix34>, burst: bool },
+    /// `rides`: what the pictures said of the holder; when it contradicted the one believed at the press, `held` is the one they said.
+    Put { held: Option<usize>, panel: Matrix34, unit: f32, pictures: usize, by: Method, stereo: usize, at: Instant, hand: Option<Matrix34>, burst: bool, rides: Rides },
     Missed(Missed),
 }
 
@@ -1032,7 +1180,10 @@ impl Reposition {
     /// looks search round there, not round where the copy was (a drift as far as the search reaches is then in its middle).
     pub fn latest_marks(&self) -> Option<(Matrix34, f32, Option<usize>)> {
         let m = self.measuring?;
-        self.samples.iter().rev().find(|s| s.method == Method::Marks).map(|s| (s.panel, s.unit, m.held))
+        let marks: Vec<Sample> = self.samples.iter().filter(|s| s.method == Method::Marks).copied().collect();
+        // In the hand the pictures say carries it, when they contradict the one believed (else the search is left behind as it moves).
+        let held = corrected_holder(rides(&marks), m.held).unwrap_or(m.held);
+        marks.last().and_then(|s| s.in_frame(held)).map(|s| (s.panel, s.unit, held))
     }
 
     /// Measuring: N4N0's marks are asked for.
@@ -1186,15 +1337,15 @@ impl Reposition {
             None => None,
         };
         let panel = hand.map_or(m.frame, |hand| then(&undone(&hand), &m.frame));
-        Ok(Sample { panel, unit: m.unit, method: m.method, stereo: m.stereo, at, hand })
+        Ok(Sample { panel, unit: m.unit, method: m.method, stereo: m.stereo, at, hand, room: m.frame, hands: k.hands })
     }
 
     /// An undated picture (SteamVR said no frame time): put in the holding hand as it was at the kept turn whose head is the picture's, and only
     /// if the hand was still around then.
     fn dated_still(&mut self, m: &Measured, held: Option<usize>) -> Result<Sample, &'static str> {
         let Some(held) = held else {
-            let at = self.kept.back().map_or_else(Instant::now, |k| k.at);
-            return Ok(Sample { panel: m.frame, unit: m.unit, method: m.method, stereo: m.stereo, at, hand: None });
+            let (at, hands) = self.kept.back().map_or_else(|| (Instant::now(), [None; 2]), |k| (k.at, k.hands));
+            return Ok(Sample { panel: m.frame, unit: m.unit, method: m.method, stereo: m.stereo, at, hand: None, room: m.frame, hands });
         };
         let newest = self.kept.back().map(|k| k.at);
         let recent = |k: usize| newest.is_some_and(|n| n.saturating_duration_since(self.kept[k].at) <= HEAD_MATCH_WITHIN);
@@ -1213,7 +1364,7 @@ impl Reposition {
             self.moving += 1;
             return Err("the holding hand moved around the picture's moment"); // i18n: not shown (diagnostics)
         }
-        Ok(Sample { panel: then(&undone(&hand), &m.frame), unit: m.unit, method: m.method, stereo: m.stereo, at, hand: Some(hand) })
+        Ok(Sample { panel: then(&undone(&hand), &m.frame), unit: m.unit, method: m.method, stereo: m.stereo, at, hand: Some(hand), room: m.frame, hands })
     }
 
     /// One look of the press under way: what it saw, whatever it measured.
@@ -1250,9 +1401,15 @@ impl Reposition {
         let m = self.measuring?;
         let late = now.saturating_duration_since(m.since) >= MEASURE_AT_MOST;
         let marks: Vec<Sample> = self.samples.iter().filter(|s| s.method == Method::Marks).copied().collect();
+        // Taken in the frame the pictures say the panel rides when that is not the holder believed (round 3: a stale "lying" while carried).
+        let said = rides(&marks);
+        let (held, marks) = match corrected_holder(said, m.held) {
+            Some(held) => (held, marks.iter().filter_map(|s| s.in_frame(held)).collect()),
+            None => (m.held, marks),
+        };
         if let Some(a) = agreeing(&marks).filter(|a| a.n >= AGREEING || (late && a.n >= 2)) {
             self.measuring = None;
-            return Some(Outcome::Put { held: m.held, panel: a.panel, unit: a.unit, pictures: a.n, by: Method::Marks, stereo: a.stereo, at: a.at, hand: a.hand, burst: m.burst });
+            return Some(Outcome::Put { held, panel: a.panel, unit: a.unit, pictures: a.n, by: Method::Marks, stereo: a.stereo, at: a.at, hand: a.hand, burst: m.burst, rides: said });
         }
         if late {
             self.measuring = None;
@@ -1306,7 +1463,10 @@ pub enum Measure {
     /// Where VRChat's panel was: `panel` in the hand `held` held it with at the newest agreeing picture's moment `at` (that hand's pose then:
     /// `hand`), or in the room when lying (`hand` none); `room` is the panel in the room at that moment, `unit` its metres a unit, `pictures`
     /// agreed (`stereo` of them by both eyes), `took` from the ask, `burst` when asked by a burst (a press's is applied by Reposition itself).
-    Put { number: u32, at: Instant, held: Option<usize>, hand: Option<Matrix34>, panel: Matrix34, room: Matrix34, unit: f32, pictures: usize, stereo: usize, took: Duration, burst: bool },
+    /// `rides`: which hand the pictures themselves say carries the panel (rigid to it while it moved in the room), or that it stayed put while
+    /// the hands marked moved; when that contradicted the holder believed at the ask, `held` (and `panel`, `hand`) are the pictures' one, so a
+    /// ride that believed "lying" while it was carried can take the camera back into the hand.
+    Put { number: u32, at: Instant, held: Option<usize>, hand: Option<Matrix34>, panel: Matrix34, room: Matrix34, unit: f32, pictures: usize, stereo: usize, took: Duration, burst: bool, rides: Rides },
     /// Nothing measured, and why (a burst asked while one runs is that one: no result of its own).
     Missed { number: u32, why: Missed, burst: bool },
 }
@@ -1389,9 +1549,20 @@ impl Keeper {
     }
 
     /// Whether the copy (`copy`, in the hand `held` or the room) is to move, and where to: the agreeing measures' mean, by N4N0's marks first;
-    /// with whether most of them were by both eyes (their unit is then measured, else the one believed).
-    pub fn decide(&mut self, now: Instant, copy: &Matrix34, held: Option<usize>) -> Option<(Matrix34, f32, Method, bool)> {
+    /// with whether most of them were by both eyes (their unit is then measured, else the one believed), and the holder it is in: `held`, or the
+    /// one the marks say carries the panel when they contradict it ([`Rides`]: the copy is then put there whatever its distance).
+    pub fn decide(&mut self, now: Instant, copy: &Matrix34, held: Option<usize>) -> Option<(Matrix34, f32, Method, bool, Option<usize>)> {
         self.samples.retain(|(t, h, _)| now.saturating_duration_since(*t) <= KEEP_WINDOW && *h == held);
+        let marks: Vec<Sample> = self.samples.iter().filter(|(.., s)| s.method == Method::Marks).map(|(.., s)| *s).collect();
+        if let Some(to) = corrected_holder(rides(&marks), held) {
+            let of: Vec<Sample> = marks.iter().filter_map(|s| s.in_frame(to)).collect();
+            if let Some(a) = agreeing(&of).filter(|a| a.n >= KEEP_AGREEING) {
+                self.samples.clear();
+                self.puts += 1;
+                self.confirmed = Some((now, Method::Marks));
+                return Some((a.panel, a.unit, Method::Marks, a.stereo * 2 > a.n, to));
+            }
+        }
         for method in [Method::Marks, Method::Outline] {
             let of: Vec<Sample> = self.samples.iter().filter(|(.., s)| s.method == method).map(|(.., s)| *s).collect();
             let Some(a) = agreeing(&of) else { continue };
@@ -1402,7 +1573,7 @@ impl Keeper {
             if apart_m(&a.panel, copy) > KEEP_MOVE_M || turned_deg(&a.panel, copy) > KEEP_MOVE_DEG {
                 self.samples.clear();
                 self.puts += 1;
-                return Some((a.panel, a.unit, method, a.stereo * 2 > a.n));
+                return Some((a.panel, a.unit, method, a.stereo * 2 > a.n, held));
             }
             return None;
         }
@@ -1500,6 +1671,9 @@ pub struct Aim {
     pub every: Duration,
     /// The head turns fast: a look SteamVR gives no frame time for, without our markers, is not read (its eye would be the head's now).
     pub hold: bool,
+    /// Where the panel is believed is a guess (nothing measured it since the camera opened): the first look reads the whole eyes at once
+    /// instead of first round the guess (round 2: the first press after an opening took 763 ms from a copy 20 cm off).
+    pub wide: bool,
 }
 
 /// One look of the reader: what it measured (or why not), how many of N4N0's marks each eye showed, how many of our markers, and the compositor
@@ -1799,6 +1973,9 @@ fn look(
             std::thread::sleep(Duration::from_millis(5));
             continue;
         }
+        if looks == 0 && last_look.is_none() && now.wide && now.believed.is_some() {
+            wide = true;
+        }
         // The parts of each eye around what is looked for, as it would show now (the whole eye once, to learn its size).
         let areas = whole.map(|size| -> [Option<[u32; 4]>; 2] {
             if wide {
@@ -1870,12 +2047,17 @@ fn look(
                 }
                 // N4N0's marks far from where the panel was believed: found on the whole picture, then looked for round there.
                 let mut believed = now.believed;
-                let near = shots[0].marks.iter().flatten().count();
+                let near = shots[0].marks.iter().flatten().count().max(shots[1].marks.iter().flatten().count());
+                let mut coarse_seen = None;
                 if let (true, Some(b)) = (wide, now.believed) {
                     if near < 2 {
                         let part = Part { rgba: &left.rgba, width: left.width as usize, height: left.height as usize, from: [left.from[0] as f32, left.from[1] as f32], size: [left.whole[0] as f32, left.whole[1] as f32] };
-                        if let Some(coarse) = coarse_by_marks(part, &now.mirrors[0], &eyes[0], b) {
-                            believed = Some((coarse, b.1));
+                        let coarse = coarse_search(part, &now.mirrors[0], &eyes[0], b);
+                        coarse_seen = Some(coarse);
+                        // By four marks only: three put it 12-14 cm off on the sandbox's pictures, and the marks then found round there gave a wrong
+                        // pose (24 mm, 21°: which three of a near-square's corners they are is ambiguous). Three are logged, not used.
+                        if let (Some(at), false) = (coarse.frame, coarse.three) {
+                            believed = Some((at, b.1));
                             shots = [shot_of(&left, now.mirrors[0], eyes[0], markers.as_ref(), believed), shot_of(&right, now.mirrors[1], eyes[1], markers.as_ref(), believed)];
                         }
                     }
@@ -1897,7 +2079,10 @@ fn look(
                 if keep_timing || now.every.is_zero() || looks % 10 == 0 {
                     let off = |eye: Option<Matrix34>| eye.zip(timed).map(|(e, t)| format!("{:.2}° {:.1} mm", turned_deg(&e, &t[0]), apart_m(&e, &t[0]) * 1000.0)).unwrap_or_else(|| "-".into()); // i18n: not shown (diagnostics)
                     let ours = now.markers.as_ref().and_then(|m| corrected_eye(&shots[0], m).ok()).map(|(e, ..)| e);
-                    super::super::vr_log::line(&format!("camera reposition: look {looks} ({}), {}x{} px, read {read_ms:.0} ms, found {found_ms:.1} ms, solved {:.1} ms; eye by {by:?} (the frame's off our markers' by {}); marks {} / {}, markers {} / {}: {}", if now.every.is_zero() { "press" } else { "kept" }, left.width, left.height, began.elapsed().as_secs_f32() * 1000.0 - read_ms - found_ms, off(ours), shots[0].marks.iter().flatten().count(), shots[1].marks.iter().flatten().count(), shots[0].markers.iter().flatten().count(), shots[1].markers.iter().flatten().count(), match &result { Ok(m) => format!("{:?} at {:?} {}, rms {:.2} px", m.method, [m.frame.m[0][3], m.frame.m[1][3], m.frame.m[2][3]], if m.stereo { "stereo" } else { "one eye" }, m.marker_rms_px), Err(e) => e.to_string() })); // i18n: not shown (diagnostics)
+                    // A whole-picture search says how many mark-like discs it saw and whether it found the panel by them (none at all: the marks
+                    // were not drawn yet, or not in view; some: they closed no parallelogram like the believed panel's).
+                    let coarse_said = coarse_seen.map(|c| format!(" (whole-picture search: {} discs, {})", c.candidates, match (c.frame.is_some(), c.three) { (false, _) => "no panel", (true, false) => "the panel by four", (true, true) => "the panel by three" })).unwrap_or_default(); // i18n: not shown (diagnostics)
+                    super::super::vr_log::line(&format!("camera reposition: look {looks} ({}{coarse_said}), {}x{} px, read {read_ms:.0} ms, found {found_ms:.1} ms, solved {:.1} ms; eye by {by:?} (the frame's off our markers' by {}); marks {} / {}, markers {} / {}: {}", if now.every.is_zero() { "press" } else { "kept" }, left.width, left.height, began.elapsed().as_secs_f32() * 1000.0 - read_ms - found_ms, off(ours), shots[0].marks.iter().flatten().count(), shots[1].marks.iter().flatten().count(), shots[0].markers.iter().flatten().count(), shots[1].markers.iter().flatten().count(), match &result { Ok(m) => format!("{:?} at {:?} {}, rms {:.2} px", m.method, [m.frame.m[0][3], m.frame.m[1][3], m.frame.m[2][3]], if m.stereo { "stereo" } else { "one eye" }, m.marker_rms_px), Err(e) => e.to_string() })); // i18n: not shown (diagnostics)
                 }
                 if result.is_ok() {
                     if let Some(folder) = keep.take() {

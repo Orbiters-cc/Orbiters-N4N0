@@ -1606,31 +1606,14 @@ impl OrbitVr {
         for measure in self.take_camera_measures() {
             // Its pictures first: the lag they show (a press's too), and the grip they imply at it.
             let solved = self.camera_lag_measured(now);
-            // Taken for lying while one controller grips it, and the measure's pictures ride that controller (one grip within millimetres
-            // while the hand turned or moved): it holds it (patterns-2's turn 3: a hold taken for lying stayed so for minutes, puts laid
-            // the carried copy lying, and the pass to the other hand was never seen).
-            if let (None, Some((h, grip)), Some(pose)) = (self.camera_reckon.held_hand(), solved, solved.and_then(|(h, _)| hands[h])) {
-                if grips[h] && !grips[1 - h] {
-                    let room = super::camera_reckon::then(&pose, &grip);
-                    let by = frame.map(|b| (0..3).map(|i| (b.m[i][3] - room.m[i][3]).powi(2)).sum::<f32>().sqrt());
-                    self.camera_reckon.put(Some(h), room, Some(pose));
-                    self.camera_resync.repositioned();
-                    self.camera_blend = None;
-                    frame = Some(room);
-                    self.camera_burst_put = Some(now);
-                    super::super::vr_log::line(&format!("camera holder: taken for lying, but the marks' pictures ride the {} controller: it holds it again, the copy moved {:.0} mm", if h == 0 { "left" } else { "right" }, by.unwrap_or(0.0) * 1000.0)); // i18n: not shown (diagnostics)
-                    crate::flight::event("holder_from_marks", Some(h), by.map(|b| b * 1000.0), None); // i18n: not shown (a record's field)
-                    continue;
-                }
-            }
             match measure {
-                super::camera_reposition::Measure::Put { number, at, held, hand, panel, room, unit, pictures, stereo, took, burst } => {
+                super::camera_reposition::Measure::Put { number, at, held, hand, panel, room, unit, pictures, stereo, took, burst, rides } => {
                     if !burst {
                         // A press's is applied by Reposition itself: it sets the grip just the same.
                         self.camera_burst_put = Some(now);
                         continue;
                     }
-                    if let Some(f) = frame.and_then(|f| self.burst_put(now, at, held, hand, panel, room, unit, stereo, hands, f, solved)) {
+                    if let Some(f) = frame.and_then(|f| self.burst_put(now, at, held, hand, panel, room, unit, stereo, hands, f, solved, rides)) {
                         frame = Some(f);
                         self.camera_burst_put = Some(now);
                         crate::flight::event("burst_put", self.camera_reckon.held_hand(), None, Some(format!("burst {number}, {pictures} pictures ({stereo} stereo), {} ms", took.as_millis()))); // i18n: not shown (a record's field)
@@ -1682,9 +1665,17 @@ impl OrbitVr {
     /// when our live holder is the hand the measure saw it in (or both say it lies) and nothing was taken, passed or put since the picture;
     /// otherwise the burst stays due and asks again. Returns the copy now.
     #[allow(clippy::too_many_arguments)]
-    fn burst_put(&mut self, now: Instant, at: Instant, held: Option<usize>, hand: Option<Matrix34>, panel: Matrix34, room: Matrix34, unit: f32, stereo: usize, hands: [Option<Matrix34>; 2], frame: Matrix34, solved: Option<(usize, Matrix34)>) -> Option<Matrix34> {
+    fn burst_put(&mut self, now: Instant, at: Instant, held: Option<usize>, hand: Option<Matrix34>, panel: Matrix34, room: Matrix34, unit: f32, stereo: usize, hands: [Option<Matrix34>; 2], frame: Matrix34, solved: Option<(usize, Matrix34)>, rides: super::camera_reposition::Rides) -> Option<Matrix34> {
         use super::camera_reposition as rp;
-        let ours = self.camera_reckon.held_hand();
+        let believed = self.camera_reckon.held_hand();
+        // The marks' own word on the holder (`Rides`): a measure whose pictures contradict the holder believed comes with theirs (the panel
+        // moved rigidly with a hand believed not to hold it, or stayed put while the believed holder moved). The holder is corrected to it
+        // (patterns-2's turn 3: a hold taken for lying stayed so for minutes and the next pass was never seen).
+        let ours = super::camera_holder::burst_holder(believed, held, rides);
+        if ours != believed {
+            super::super::vr_log::line(&format!("camera holder: the marks say {rides:?} while the camera was believed {believed:?}: the holder is now {held:?}")); // i18n: not shown (diagnostics)
+            crate::flight::event("holder_from_marks", held, None, Some(format!("{rides:?}, believed {believed:?}"))); // i18n: not shown (a record's field)
+        }
         let panel = match held {
             Some(h) => match solved.filter(|(s, _)| *s == h) {
                 Some((_, grip)) => grip,
@@ -1853,7 +1844,9 @@ impl OrbitVr {
                     None => copy,
                 };
                 if let Some(aim_at) = aim_at {
-                    looker.aim(rp::Aim { markers: frozen.map(|(p, u)| rp::markers_in_room(&p, u)), believed: Some(aim_at), eyes, eye_to_head, mirrors, width_m: rp::width_m(aim_at.1), every: Duration::ZERO, hold: false });
+                    // Nothing measured the panel since the camera opened (the copy is the opening's guess): the whole eyes at once.
+                    let wide = !self.camera_measuring.measured && self.camera_reposition.latest_marks().is_none();
+                    looker.aim(rp::Aim { markers: frozen.map(|(p, u)| rp::markers_in_room(&p, u)), believed: Some(aim_at), eyes, eye_to_head, mirrors, width_m: rp::width_m(aim_at.1), every: Duration::ZERO, hold: false, wide });
                 }
                 let number = self.camera_reposition.number();
                 for look in looker.take() {
@@ -1874,11 +1867,16 @@ impl OrbitVr {
             let was_burst = self.camera_reposition.is_burst();
             let decided = self.camera_reposition.decide(now);
             match decided {
-                Some(Outcome::Put { held, panel, unit: measured_unit, pictures, by, stereo, at: moment, hand: hand_then, burst }) => {
+                Some(Outcome::Put { held, panel, unit: measured_unit, pictures, by, stereo, at: moment, hand: hand_then, burst, rides }) => {
                     self.retire_looker();
                     let took = self.camera_reposition.took(now);
                     let room_then = hand_then.map_or(panel, |h| super::camera_reckon::then(&h, &panel));
-                    self.camera_measures.push(rp::Measure::Put { number, at: moment, held, hand: hand_then, panel, room: room_then, unit: measured_unit, pictures, stereo, took, burst });
+                    self.camera_measures.push(rp::Measure::Put { number, at: moment, held, hand: hand_then, panel, room: room_then, unit: measured_unit, pictures, stereo, took, burst, rides });
+                    if held != holder {
+                        // The pictures contradict the holder believed: the panel moved with a hand we believed did not hold it, or stayed put while
+                        // the hand we believed held it moved (round 3: VRChat may stop saying the camera is held while it still is).
+                        super::super::vr_log::line(&format!("camera reposition: {number}: the marks say {rides:?} while the camera was believed {}: measured {}", match holder { Some(0) => "in the left hand", Some(_) => "in the right hand", None => "lying" }, match held { Some(0) => "in the left hand", Some(_) => "in the right hand", None => "lying" })); // i18n: not shown (diagnostics)
+                    }
                     // Where it is now: in the hand holding it now (the measure followed the camera into it), or where it lies.
                     let room = match held {
                         Some(h) => hands[h].map(|pose| super::camera_reckon::then(&pose, &panel)),
@@ -1974,7 +1972,7 @@ impl OrbitVr {
             // Without our markers the eye is SteamVR's for the picture's frame: only while the head turns slowly.
             let hold = self.camera_reposition.head_turning().is_none_or(|deg_s| deg_s > rp::KEEP_STILL_DEG_S);
             if let Some(looker) = self.camera_looker.as_ref() {
-                looker.aim(rp::Aim { markers: None, believed: Some((at, unit)), eyes, eye_to_head, mirrors, width_m: rp::width_m(unit), every: rp::KEEP_EVERY, hold });
+                looker.aim(rp::Aim { markers: None, believed: Some((at, unit)), eyes, eye_to_head, mirrors, width_m: rp::width_m(unit), every: rp::KEEP_EVERY, hold, wide: false });
                 for look in looker.take() {
                     let kept = look.result.and_then(|m| self.camera_reposition.kept_measure(&mut self.camera_keeper, now, &m, held));
                     let tally = &mut self.camera_keep_tally;
@@ -1999,7 +1997,14 @@ impl OrbitVr {
                 (Some(_), None) => None,
                 (None, _) => Some(at),
             };
-            if let Some(Some((panel, kept_unit, by, stereo))) = copy.map(|copy| self.camera_keeper.decide(now, &copy, held)) {
+            if let Some(Some((panel, kept_unit, by, stereo, to))) = copy.map(|copy| self.camera_keeper.decide(now, &copy, held)) {
+                if to != held {
+                    super::super::vr_log::line(&format!("camera keeper: the marks say the panel is {} while it was believed {}: kept there", match to { Some(0) => "in the left hand", Some(_) => "in the right hand", None => "lying" }, match held { Some(0) => "in the left hand", Some(_) => "in the right hand", None => "lying" })); // i18n: not shown (diagnostics)
+                }
+                let (held, hand) = (to, to.and_then(|h| hands[h]));
+                if held.is_some() && hand.is_none() {
+                    return frame.map(|f| self.reposition_eased(now, f));
+                }
                 let room = hand.map_or(panel, |hand| super::camera_reckon::then(&hand, &panel));
                 let (by_m, deg) = (rp::apart_m(&room, &at), rp::turned_deg(&room, &at));
                 // Most measures by both eyes: their width too (one eye's is the width believed; Astra 2026-12-06: the kept unit was dropped).

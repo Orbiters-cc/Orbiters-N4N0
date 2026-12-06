@@ -641,13 +641,13 @@ fn the_keeper_moves_the_copy_only_when_agreeing_measures_say_it_is_off_by_more_t
     }
     assert_eq!(keeper.decide(t1 + Duration::from_millis(150), &copy, None), None);
     r.kept_measure(&mut keeper, t1 + Duration::from_millis(200), &marked_at(panel, identity()), None).unwrap();
-    let Some((to, _, Method::Marks, true)) = keeper.decide(t1 + Duration::from_millis(200), &copy, None) else { panic!("moved") };
+    let Some((to, _, Method::Marks, true, None)) = keeper.decide(t1 + Duration::from_millis(200), &copy, None) else { panic!("moved") };
     assert!(apart_m(&to, &panel) < 1e-5);
     assert_eq!(keeper.puts, 1);
     assert_eq!(keeper.decide(t1 + Duration::from_millis(210), &to, None), None);
     // Measures in another hand than the copy's now (it changed hands) never count.
     for k in 0..4 {
-        keeper.add(t1 + Duration::from_millis(300 + 10 * k), Some(0), Sample { panel, unit: 0.3 / 410.0, method: Method::Marks, stereo: true, at: t1, hand: None });
+        keeper.add(t1 + Duration::from_millis(300 + 10 * k), Some(0), Sample { panel, unit: 0.3 / 410.0, method: Method::Marks, stereo: true, at: t1, hand: None, room: panel, hands: [None; 2] });
     }
     assert_eq!(keeper.decide(t1 + Duration::from_millis(400), &copy, None), None);
 }
@@ -972,4 +972,198 @@ fn between_two_poses_is_on_the_way() {
     let m = between(&a, &b, 0.25);
     assert!((m.m[0][3] - 0.25).abs() < 1e-6);
     assert!((turned_deg(&a, &m) - 0.25f32.to_degrees()).abs() < 0.01);
+}
+
+// ---- round 3: occlusion is the nominal case, and the marks say who carries the panel --------------------------------------------------------
+
+/// A hand (skin, larger than a mark) over the marks `hidden` on the panel's screen, as the holding hand or one crossing the screen covers them.
+fn hide_marks(c: &mut Crop, eye: &Matrix34, mirror: &Mirror, frame: &Matrix34, unit: f32, hidden: &[usize]) {
+    let on = mark_units();
+    let centres: Vec<[f32; 2]> = hidden.iter().map(|&k| on[k]).collect();
+    draw_on_panel(c, eye, mirror, frame, unit, &centres, |d| (d <= 16.0).then_some([196, 150, 120]));
+}
+
+/// Both eyes' shots of a pair with N4N0's marks, those in `hidden[k]` covered on eye `k`, looked for round `believed`.
+fn shots_hiding(name: &str, origins: [[f32; 2]; 2], truth: &Matrix34, unit: f32, hidden: [&[usize]; 2], believed: Matrix34) -> Vec<EyeShot> {
+    (0..2)
+        .map(|k| {
+            let mut c = crop(&format!("{name}-{}.png", ["left", "right"][k]), origins[k]);
+            draw_marks(&mut c, &eyes()[k], &mirrors()[k], truth, unit);
+            hide_marks(&mut c, &eyes()[k], &mirrors()[k], truth, unit, hidden[k]);
+            shot_on(&c, k, eyes()[k], None, Some((believed, unit)))
+        })
+        .collect()
+}
+
+/// Round 3: a hand holding the camera covers a mark, and a hand or a laser crossing it one or two more. Three marks on one eye, or marks
+/// split between the eyes (3 + 3, 3 + 1, 2 + 2 different ones), measure the panel to millimetres from a drift; two different marks never do.
+#[test]
+fn three_marks_on_one_eye_or_split_between_the_eyes_measure_the_panel() {
+    let cases: [(&str, [&[usize]; 2], bool); 7] = [
+        ("all four, both eyes", [&[], &[]], true),
+        ("bottom left hidden on both (the holding hand)", [&[3], &[3]], true),
+        ("3 + 1", [&[3], &[0, 1, 3]], true),
+        ("3 on the left alone", [&[2], &[0, 1, 2, 3]], true),
+        ("3 on the right alone", [&[0, 1, 2, 3], &[0]], true),
+        ("2 + 2, different marks", [&[2, 3], &[0, 1]], true),
+        ("2 + 2, the same two", [&[2, 3], &[2, 3]], false),
+    ];
+    let mut worst = (0f32, 0f32);
+    for (name, origins) in &PAIRS[..3] {
+        let (truth, unit) = truth(name, *origins);
+        for (what, hidden, measures) in cases {
+            let believed = drifted(&truth);
+            let shots = shots_hiding(name, *origins, &truth, unit, hidden, believed);
+            let seen = [shots[0].marks, shots[1].marks].map(|m| m.iter().flatten().count());
+            let result = measure_with(&shots[0], Some(&shots[1]), None, eyes(), width_m(unit), Some((believed, unit)));
+            match (measures, result) {
+                (true, Ok(m)) => {
+                    let (mm, deg) = (apart_m(&m.frame, &truth) * 1000.0, turned_deg(&m.frame, &truth));
+                    eprintln!("{name}, {what}: marks {seen:?}, {mm:.2} mm, {deg:.2}°, stereo {}", m.stereo);
+                    worst = (worst.0.max(mm), worst.1.max(deg));
+                }
+                (true, Err(e)) => panic!("{name}, {what}: marks {seen:?}, not measured: {e}"),
+                (false, Ok(m)) => panic!("{name}, {what}: marks {seen:?}, measured from two marks ({:.1} mm off)", apart_m(&m.frame, &truth) * 1000.0),
+                (false, Err(e)) => eprintln!("{name}, {what}: marks {seen:?}, nothing: {e}"),
+            }
+        }
+    }
+    assert!(worst.0 < 6.0 && worst.1 < 2.0, "worst {worst:?} (mm, °)");
+}
+
+/// Three marks leave nothing to check a misread one or which of the poses three points allow is the panel's: a pose farther than a few
+/// centimetres from the one believed is refused on three, taken on four.
+#[test]
+fn three_marks_refuse_a_far_jump_that_four_accept() {
+    let (name, origins) = PAIRS[0];
+    let (truth, unit) = truth(name, origins);
+    let near = drifted(&truth);
+    // The marks found round a near belief, then solved from a belief 8 cm and 12° away.
+    let far = then(&truth, &with_rot(exp([0.0, 12f32.to_radians(), 0.0]), [0.08, 0.0, 0.0]));
+    let only_left = |hidden: &[usize]| {
+        let mut shots = shots_hiding(name, origins, &truth, unit, [hidden, &[]], near);
+        shots[1].marks = [None; 4];
+        shots
+    };
+    let four = only_left(&[]);
+    let m = measure_with(&four[0], Some(&four[1]), None, eyes(), width_m(unit), Some((far, unit))).expect("four marks from 8 cm off");
+    assert!(apart_m(&m.frame, &truth) < 0.005);
+    let three = only_left(&[1]);
+    assert_eq!(three[0].marks.iter().flatten().count(), 3);
+    assert!(measure_with(&three[0], Some(&three[1]), None, eyes(), width_m(unit), Some((far, unit))).is_err(), "three marks from 8 cm off");
+    let m = measure_with(&three[0], Some(&three[1]), None, eyes(), width_m(unit), Some((near, unit))).expect("three marks from a drift");
+    assert!(apart_m(&m.frame, &truth) < 0.006, "{:.1} mm", apart_m(&m.frame, &truth) * 1000.0);
+}
+
+/// The whole-picture search by three marks (the holding hand covers the fourth) is only rough: the corners three marks are is ambiguous on the
+/// near-square layout (12-14 cm off, then a wrong 24 mm / 21° pose when measured from there with a loose gate). Measured from it with the
+/// three-mark gate: nothing, or the truth, never a wrong pose; the reader does not use it (four marks found are preferred and used).
+#[test]
+fn the_whole_picture_search_by_three_marks_never_gives_a_wrong_pose() {
+    for (name, origins) in &PAIRS[..3] {
+        let (truth, unit) = truth(name, *origins);
+        let far = then(&truth, &with_rot(exp([0.0, 20f32.to_radians(), 0.0]), [0.25, 0.0, 0.0]));
+        for hidden in [3usize, 0, 2] {
+            let crops: Vec<Crop> = (0..2)
+                .map(|k| {
+                    let mut c = crop(&format!("{name}-{}.png", ["left", "right"][k]), origins[k]);
+                    draw_marks(&mut c, &eyes()[k], &mirrors()[k], &truth, unit);
+                    hide_marks(&mut c, &eyes()[k], &mirrors()[k], &truth, unit, &[hidden]);
+                    c
+                })
+                .collect();
+            let part = Part { rgba: &crops[0].rgba, width: crops[0].width, height: crops[0].height, from: crops[0].from, size: WHOLE };
+            let coarse = coarse_search(part, &mirrors()[0], &eyes()[0], (far, unit));
+            let Some(at) = coarse.frame else {
+                eprintln!("{name}, mark {hidden} hidden: no panel ({} discs)", coarse.candidates);
+                continue;
+            };
+            assert!(coarse.three, "{name}: the fourth is hidden");
+            let shots: Vec<EyeShot> = (0..2).map(|k| shot_on(&crops[k], k, eyes()[k], None, Some((at, unit)))).collect();
+            match measure_with(&shots[0], Some(&shots[1]), None, eyes(), width_m(unit), Some((at, unit))) {
+                Ok(m) => {
+                    let (mm, deg) = (apart_m(&m.frame, &truth) * 1000.0, turned_deg(&m.frame, &truth));
+                    eprintln!("{name}, mark {hidden} hidden: coarse {:.0} mm off, then {mm:.2} mm, {deg:.2}°", apart_m(&at, &truth) * 1000.0);
+                    assert!(mm < 6.0 && deg < 2.0, "{name}, mark {hidden} hidden: a wrong pose, {mm:.1} mm {deg:.1}°");
+                }
+                Err(e) => eprintln!("{name}, mark {hidden} hidden: coarse {:.0} mm off, then nothing: {e}", apart_m(&at, &truth) * 1000.0),
+            }
+        }
+        // All four drawn: found by four.
+        let mut c = crop(&format!("{name}-left.png"), origins[0]);
+        draw_marks(&mut c, &eyes()[0], &mirrors()[0], &truth, unit);
+        let part = Part { rgba: &c.rgba, width: c.width, height: c.height, from: c.from, size: WHOLE };
+        let coarse = coarse_search(part, &mirrors()[0], &eyes()[0], (far, unit));
+        assert!(coarse.frame.is_some() && !coarse.three, "{name}: four marks: {coarse:?}");
+    }
+}
+
+/// Round 3 (camera-follow's "carried, and VRChat said nothing: lying"): the press believes the camera lies, but the marks move with the right
+/// hand across the pictures. The pictures say so, and it is put in that hand, not where it lay at one picture.
+#[test]
+fn a_camera_believed_lying_but_carried_is_put_in_the_hand_the_marks_ride() {
+    let t0 = Instant::now();
+    let mut r = Reposition::default();
+    let in_hand = with_rot(exp([0.0, 0.1, 0.0]), [0.0, 0.05, -0.12]);
+    let hand_at = |ms: f32| with_rot(exp([0.0, (60.0 * ms / 1000.0f32).to_radians(), 0.0]), [0.2 + 0.5 * ms / 1000.0, 1.1, -0.3]);
+    let still = with_rot(exp([0.0, 0.0, 0.0]), [-0.2, 1.0, -0.3]);
+    let head = with_rot(exp([0.0, 0.0, 0.0]), [0.0, 1.6, 0.0]);
+    r.press(t0, then(&hand_at(0.0), &in_hand), 0.3 / 410.0, None, true, false);
+    turns(&mut r, t0, 400.0, |_| head, |ms| [Some(still), Some(hand_at(ms))], |_| None, 0.0);
+    for ms in [200.0f32, 240.0, 280.0] {
+        r.measured(&Measured { frame_time_s: Some(sys(ms)), ..marked_at(then(&hand_at(ms), &in_hand), head) }).unwrap();
+    }
+    let Some(Outcome::Put { held: Some(1), panel, rides: Rides::Hand(1), pictures: 3, .. }) = r.decide(t0 + Duration::from_millis(300)) else { panic!("put in the right hand") };
+    assert!(apart_m(&panel, &in_hand) < 0.001, "{} mm", apart_m(&panel, &in_hand) * 1000.0);
+}
+
+/// The other way round: believed in the left hand, which moves, while the panel stays put in the room: it lies.
+#[test]
+fn a_camera_believed_held_but_lying_is_put_in_the_room() {
+    let t0 = Instant::now();
+    let mut r = Reposition::default();
+    let lying = plane();
+    let hand_at = |ms: f32| with_rot(exp([0.0, 0.0, 0.0]), [0.2 + 0.5 * ms / 1000.0, 1.1, -0.3]);
+    let head = with_rot(exp([0.0, 0.0, 0.0]), [0.0, 1.6, 0.0]);
+    r.press(t0, lying, 0.3 / 410.0, Some(0), true, false);
+    turns(&mut r, t0, 400.0, |_| head, |ms| [Some(hand_at(ms)), None], |_| Some(0), 0.0);
+    for ms in [200.0f32, 240.0, 280.0] {
+        r.measured(&Measured { frame_time_s: Some(sys(ms)), ..marked_at(lying, head) }).unwrap();
+    }
+    let Some(Outcome::Put { held: None, panel, rides: Rides::Still { moved: [true, false] }, .. }) = r.decide(t0 + Duration::from_millis(300)) else { panic!("put lying") };
+    assert!(apart_m(&panel, &lying) < 1e-4);
+}
+
+/// Nothing moving (a still hand, a still panel): the pictures cannot tell, and the holder believed stands.
+#[test]
+fn still_pictures_leave_the_holder_believed() {
+    let t0 = Instant::now();
+    let mut r = Reposition::default();
+    let hand = with_rot(exp([0.0, 0.0, 0.0]), [0.2, 1.1, -0.3]);
+    let in_hand = with_rot(exp([0.0, 0.1, 0.0]), [0.0, 0.05, -0.12]);
+    let head = with_rot(exp([0.0, 0.0, 0.0]), [0.0, 1.6, 0.0]);
+    r.press(t0, then(&hand, &in_hand), 0.3 / 410.0, None, true, false);
+    turns(&mut r, t0, 400.0, |_| head, |_| [None, Some(hand)], |_| None, 0.0);
+    for ms in [200.0f32, 240.0, 280.0] {
+        r.measured(&Measured { frame_time_s: Some(sys(ms)), ..marked_at(then(&hand, &in_hand), head) }).unwrap();
+    }
+    let Some(Outcome::Put { held: None, rides: Rides::Unknown, .. }) = r.decide(t0 + Duration::from_millis(300)) else { panic!("put as believed") };
+}
+
+/// The keeper (Translate, QR code) on a camera believed lying while carried: its measures ride the right hand, and it keeps the copy there.
+#[test]
+fn the_keeper_follows_the_hand_the_marks_ride() {
+    let t0 = Instant::now();
+    let mut r = Reposition::default();
+    let mut keeper = Keeper::default();
+    let in_hand = with_rot(exp([0.0, 0.1, 0.0]), [0.0, 0.05, -0.12]);
+    let hand_at = |ms: f32| with_rot(exp([0.0, 0.0, 0.0]), [0.2 + 0.3 * ms / 1000.0, 1.1, -0.3]);
+    let head = with_rot(exp([0.0, 0.0, 0.0]), [0.0, 1.6, 0.0]);
+    turns(&mut r, t0, 500.0, |_| head, |ms| [None, Some(hand_at(ms))], |_| None, 0.0);
+    let copy = then(&hand_at(0.0), &in_hand);
+    for ms in [200.0f32, 300.0, 400.0] {
+        r.kept_measure(&mut keeper, t0 + Duration::from_millis(ms as u64 + 20), &Measured { frame_time_s: Some(sys(ms)), ..marked_at(then(&hand_at(ms), &in_hand), head) }, None).unwrap();
+    }
+    let Some((panel, _, Method::Marks, _, Some(1))) = keeper.decide(t0 + Duration::from_millis(430), &copy, None) else { panic!("kept in the right hand") };
+    assert!(apart_m(&panel, &in_hand) < 0.001);
 }

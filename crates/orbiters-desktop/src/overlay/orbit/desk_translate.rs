@@ -1548,6 +1548,7 @@ mod tests {
     use orbiters_translate::ocr::{Line, TextBox};
     use orbiters_translate::picture::{draw_text, Text};
     use orbiters_translate::pipeline::{Look, Timings};
+    use orbiters_translate::place::Placed;
     use orbiters_translate::provider::{Batch, Failure, Translator};
 
     struct Echo;

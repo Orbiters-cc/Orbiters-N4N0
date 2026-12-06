@@ -713,6 +713,23 @@ fn head_at(timeline: &std::collections::VecDeque<(f64, M34, M34)>, t: f64) -> Op
     Some(m)
 }
 
+/// The fastest the head turned (radians a second, over 30 ms) anywhere within `span` seconds either side of `t`: a reading's
+/// moment is only known to the lead's jitter, so a look that starts or ends just after it is as much its head as the one before.
+/// (Batch 1206 near sign, the live runs of 16:18 and 14:32: the turn back to the board after a look away, 90 degrees in 0.2 s,
+/// let three readings of its first instant through the gate, measured over the 30 ms before their moment only; they read the
+/// world 11 and 17.5 degrees off, were taken as the world moving by itself, and the next readings turned it back.)
+fn fastest_turn(timeline: &std::collections::VecDeque<(f64, M34, M34)>, t: f64, span: f64) -> f32 {
+    let mut most = 0.0f32;
+    let mut s = t - span;
+    while s <= t + span - 0.03 + 1e-9 {
+        if let (Some(a), Some(b)) = (head_at(timeline, s), head_at(timeline, s + 0.03)) {
+            most = most.max(turned_between(&a, &b) / 0.03);
+        }
+        s += 0.01;
+    }
+    most
+}
+
 /// The angle between two poses' turns (radians).
 fn turned_between(a: &M34, b: &M34) -> f32 {
     let trace: f32 = (0..3).map(|i| geometry::dot(axis(a, i), axis(b, i))).sum();
@@ -991,9 +1008,17 @@ impl Locomotion {
             (None, Some(k)) => (k, 0.02),
             (None, None) => (self.anchor.scale.or(prior).unwrap_or(1.0), 0.1),
         };
+        // How unsure a reading's moment is: the lead, once learnt, to about its jitter (the sandbox: p10 to p90 of VRChat's
+        // delay 25 to 44 ms).
+        // (Batch 1206 review: 10 ms made a headset whose lead is 50 ms from the learnt one a world moving by itself at each
+        // look; the sandbox's own jitter is p10 to p90 25 to 44 ms.)
+        let sigma_t: f32 = if self.anchor.lead_turned >= LEAD_TURNED_RAD { 0.025 } else { 0.040 };
+        // A reading waits until the head of two of those after its moment has come (`fastest_turn`): 50 to 80 ms more, under
+        // the corrections' own easing.
+        let span = 2.0 * sigma_t as f64;
         while let Some(&(values, at)) = self.anchor.waiting.front() {
             let lead = self.anchor.lead as f64;
-            if at + lead > now && now - at < ANCHOR_TIMELINE_S - 0.05 {
+            if at + lead + span > now && now - at < ANCHOR_TIMELINE_S - 0.05 {
                 break;
             }
             self.anchor.waiting.pop_front();
@@ -1047,11 +1072,6 @@ impl Locomotion {
                     fix.lead_queue.pop_front();
                 }
             }
-            // How unsure the reading's moment is: the lead, once learnt, to about its jitter (the sandbox: p10 to p90 of VRChat's
-            // delay 25 to 44 ms).
-            // (Batch 1206 review: 10 ms made a headset whose lead is 50 ms from the learnt one a world moving by itself at each
-            // look; the sandbox's own jitter is p10 to p90 25 to 44 ms.)
-            let sigma_t = if fix.lead_turned >= LEAD_TURNED_RAD { 0.025 } else { 0.040 };
             if quiet && still && settled_long && turning < SCALE_TURN_MAX {
                 self.fused.range.add(t, drop, eyes, geometry::norm(a), geometry::norm(b), pa, pb);
                 // Each new solve checks VRChat's figure (batch 1206: logged, not trusted blindly).
@@ -1071,7 +1091,9 @@ impl Locomotion {
             // lead, and VRChat's world and the overlay's head may be late by different amounts. The sticks carry the world
             // through them; the next readings correct it.
             // (A new drop's first reading is still taken as its reference: see `Fused::reading`.)
-            if (turning > HEAD_TURN_GATE || world_turning) && !self.fused.needs_reference(drop, k) {
+            // The head's turn anywhere the reading's moment may be, not only the 30 ms before it (`fastest_turn`).
+            let swing = fastest_turn(&fix.timeline, t, span);
+            if (turning.max(swing) > HEAD_TURN_GATE || world_turning) && !self.fused.needs_reference(drop, k) {
                 continue;
             }
             let far = k * geometry::norm(a);
@@ -1691,6 +1713,28 @@ mod tests {
         m[1][3] = 1.6;
         m[2][3] = z;
         m
+    }
+
+    #[test]
+    fn a_reading_just_before_a_fast_look_is_left_out() {
+        // The turn back to a sign after a look away (batch 1206 near sign: 90 degrees in 0.2 s), from 1.0 s; turns every 11 ms.
+        let mut timeline = std::collections::VecDeque::new();
+        let mut t = 0.0;
+        while t < 1.4 {
+            let yaw = if t > 1.0 { ((t - 1.0) as f32 * 7.85).min(1.57) } else { 0.0 };
+            timeline.push_back((t, standing(0.0, 0.0, yaw), IDENTITY));
+            t += 0.011;
+        }
+        // A reading's moment 20 ms before the look: the 30 ms before it were still, the gate of old let it through...
+        let at = 0.98;
+        let (before, head) = (head_at(&timeline, at - 0.03).unwrap(), head_at(&timeline, at).unwrap());
+        assert!(turned_between(&before, &head) / 0.03 < HEAD_TURN_GATE);
+        // ...though its head may be 40 ms later, 18 degrees on. Within two of its moment's sigmas the look is seen.
+        assert!(fastest_turn(&timeline, at, 0.05) > HEAD_TURN_GATE);
+        assert!(fastest_turn(&timeline, at, 0.08) > HEAD_TURN_GATE);
+        // Readings well before the look, and once the head is still again, are kept.
+        assert!(fastest_turn(&timeline, 0.8, 0.08) < HEAD_TURN_GATE);
+        assert!(fastest_turn(&timeline, 1.35, 0.08) < HEAD_TURN_GATE);
     }
 
     #[test]

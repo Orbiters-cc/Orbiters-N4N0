@@ -184,7 +184,7 @@ pub fn run(records: &[Record], tuning: Tuning, camera: bool) -> Track {
         }
     }
     track.anchor = format!(
-        "anchor readings used {}, scale {:?} (VRChat's {:?}, the distances' {:?}, VRChat's doubted {}, last solve tried {:?} of {} taken), lead {:.0} ms; fused: {} corrections on {} references, {} movers",
+        "anchor readings used {}, scale {:?} (VRChat's {:?}, the distances' {:?}, VRChat's doubted {}, last solve tried {:?} of {} taken), lead {:.0} ms; fused: {} corrections on {} references, {} movers, the largest {:.2} deg {:.0} mm",
         l.anchor.used,
         l.anchor.scale,
         l.vrchat_scale,
@@ -195,7 +195,9 @@ pub fn run(records: &[Record], tuning: Tuning, camera: bool) -> Track {
         1000.0 * l.anchor.lead,
         l.fused.updates,
         l.fused.references,
-        l.fused.movers
+        l.fused.movers,
+        l.fused.most_fix.0.to_degrees(),
+        1000.0 * l.fused.most_fix.1
     );
     track
 }

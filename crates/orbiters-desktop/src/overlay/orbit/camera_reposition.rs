@@ -2190,10 +2190,19 @@ pub fn shot_in(part: Part, mirror: Mirror, eye: Matrix34, markers: Option<&[[f32
             // close to there.
             let found_n = marks.iter().filter(|m| m.is_some()).count();
             if (2..MARKS).contains(&found_n) {
-                if let Some(again) = similar(&q, &marks) {
-                    for k in 0..MARKS {
-                        if marks[k].is_none() {
-                            marks[k] = find_marker_of(Kind::N4n0, rgba, w, h, from, again(q[k]), search * 0.4, radius).map(|m| m.at);
+                // Four measured marks determine the image of the entire plane. A
+                // similarity through the copy's crop is only an approximation on a tilt.
+                let on = mark_units();
+                let homography = if found_n == 4 {
+                    let points: Vec<_> = on.into_iter().zip(marks).filter_map(|(p, q)| q.map(|q| (p, q))).collect();
+                    camera_track::fit(&points)
+                } else { None };
+                let similarity = similar(&q, &marks);
+                for k in 0..MARKS {
+                    if marks[k].is_none() {
+                        let expected = homography.map(|h| camera_track::project(h, on[k])).or_else(|| similarity.as_ref().map(|f| f(q[k])));
+                        if let Some(at) = expected {
+                            marks[k] = find_marker_of(Kind::N4n0, rgba, w, h, from, at, search * 0.4, radius).map(|m| m.at);
                         }
                     }
                 }
@@ -2356,10 +2365,13 @@ fn look(
                 // N4N0's marks far from where the panel was believed: found on the whole picture, then looked for round there.
                 let mut believed = now.believed;
                 let mut known = now.known;
-                let near = shots[0].marks.iter().flatten().count().max(shots[1].marks.iter().flatten().count());
+                // Two discs in each crop can still be only two distinct points. Read the
+                // whole eyes on inadequate coverage, including during a carry into view.
+                let partial = shots.iter().all(|s| s.marks.iter().flatten().count() < 4)
+                    && (0..MARKS).filter(|&i| shots.iter().all(|s| s.marks[i].is_some())).count() < 3;
                 let mut coarse_seen = None;
                 if let (true, Some(b)) = (wide, now.believed) {
-                    if near < 2 {
+                    if partial {
                         // Either eye's whole picture (Astra 2026-12-06: the left eye's alone, a hand over it, never found marks the right one showed).
                         for (k, picture) in [(0, &left), (1, &right)] {
                             let part = Part { rgba: &picture.rgba, width: picture.width as usize, height: picture.height as usize, from: [picture.from[0] as f32, picture.from[1] as f32], size: [picture.whole[0] as f32, picture.whole[1] as f32] };
@@ -2387,7 +2399,7 @@ fn look(
                 }
                 // Kept wide while the marks are not where the press believes the panel (each look finds them anew on the whole picture).
                 let was_wide = wide;
-                wide = now.believed.is_some() && near < 2 && (now.every.is_zero() || last_wide.is_none_or(|t| began.saturating_duration_since(t) >= Duration::from_secs(1)));
+                wide = now.believed.is_some() && (partial || (!known.way_up && shots.iter().all(|s| s.marks[ODD_MARK].is_none()))) && (now.every.is_zero() || last_wide.is_none_or(|t| began.saturating_duration_since(t) >= Duration::from_secs(1)));
                 let found_ms = began.elapsed().as_secs_f32() * 1000.0 - read_ms;
                 // Both eyes of one compositor frame, when the reader says so.
                 shots[0].frame = index;

@@ -631,7 +631,7 @@ fn outline_search(light: &Light, f: &Found, general:bool,gradient:bool) -> Optio
 }
 
 /// The panel in a picture of 4-byte pixels, whichever way round its colours are, or `None`.
-fn project(h: [[f32; 3]; 3], p: [f32; 2]) -> [f32; 2] {
+pub(super) fn project(h: [[f32; 3]; 3], p: [f32; 2]) -> [f32; 2] {
     let q = h.map(|r| r[0] * p[0] + r[1] * p[1] + r[2]);
     [q[0] / q[2], q[1] / q[2]]
 }

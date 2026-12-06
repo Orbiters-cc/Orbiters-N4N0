@@ -608,19 +608,42 @@ def current_render():
     except (OSError,ValueError):pass
     return list(DEFAULT_RENDER)
 
+def menu_panels(image):
+    """VRChat menu panels seen in a left-eye picture: [(x, y, w, h)] in a 1584x1728 frame. A panel is VRChat's
+    neutral dark grey (not the world's navy), a mostly filled box at least 250 px wide, clear of the sides and top (a dark
+    sky, wall or floor reaches them); one cut by the bottom edge (the Quick Menu by the left hand with the head level)
+    counts with less of its height. Checked 2026-12-06 on batch-1207 sandbox-preflight/regress (16 labelled pictures,
+    Quick Menu, main menu and none, head 35 deg down) and this session's neutral/ captures (head level)."""
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        import cv2
+        import numpy as np
+    f=cv2.resize(image,(1584,1728),interpolation=cv2.INTER_AREA).astype(int)
+    mx,mn=f.max(2),f.min(2)
+    mask=((mx-mn)<16)&(mx<55)&(mx>8)
+    m=cv2.morphologyEx(mask.astype(np.uint8),cv2.MORPH_CLOSE,np.ones((15,15),np.uint8))
+    n,_,stats,_=cv2.connectedComponentsWithStats(m)
+    found=[]
+    for x,y,w,h,a in stats[1:]:
+        if w<250 or a/(w*h)<.42 or h>1.3*w:continue
+        if x<=3 or y<=3 or x+w>=1581:continue
+        if h<(.25 if y+h>=1725 else .4)*w:continue
+        found.append((int(x),int(y),int(w),int(h)))
+    return found
+
 def menu_panel_share(path):
-    """Share of dark-navy VRChat menu pixels in the lower middle of a left-eye capture (where the Quick Menu sits
-    with the start poses)."""
+    """1.0 when a VRChat menu panel is seen in the left-eye capture, else 0.0 (menu_panels). Until 2026-12-06 this
+    counted navy pixels low in the view: on the navy indoor floor of After The Rain it read 1.00 with NO menu and 0.49
+    with the Quick Menu, so close_menus' "was open, closed" opened the Quick Menu (the day's 'Quick Menu left open'
+    traps)."""
     import warnings
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         import cv2
     image=cv2.imread(path)
     if image is None:raise RuntimeError('unreadable capture '+path)
-    h,w=image.shape[:2]
-    r=image[int(h*.62):,int(w*.3):int(w*.85)].astype(int)
-    B,G,R=r[...,0],r[...,1],r[...,2]
-    return float(((B>R+12)&(B<120)&(R<70)).mean())
+    return 1.0 if menu_panels(image) else 0.0
 
 def disable_autolaunch(folder):
     changed=[]

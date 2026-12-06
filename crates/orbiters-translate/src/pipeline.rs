@@ -344,6 +344,9 @@ pub fn seen(look: &Look, track: &Track) -> Seen {
         if let Some(outline) = s.outline(view) {
             if outline.contains(c) {
                 return if s.track == Some(track.id) {
+                    if track.returned {
+                        return Seen::Masked;
+                    }
                     let changed = context(&look.pair, &track.placed).is_some_and(|now| context_changed(&track.context, &now));
                     Seen::Covered { changed }
                 } else {

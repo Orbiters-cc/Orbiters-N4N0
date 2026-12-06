@@ -72,6 +72,8 @@ pub enum Seen {
     Open,
     /// Under its own translation: only its surroundings could be compared.
     Covered { changed: bool },
+    /// A returned line still behind its own mask. Only a verified peek may count a miss.
+    Masked,
     /// On screen, but outside the part read (or under another of our overlays): nothing to tell.
     Edge,
     /// Off the screen: behind or beside the eye.
@@ -125,6 +127,8 @@ pub struct Track {
     /// shows over words that changed or went, or through something now in front, that long at most (batch 1207 review: kept
     /// alive 90 s by an unchanged border; orchestrator 2026-12-06: drawn at once, confirmed within a short budget).
     pub returned: bool,
+    /// A differing source read once at this position. A second clean read must agree.
+    pub pending_source: Option<String>,
 }
 
 impl Track {
@@ -166,10 +170,11 @@ fn one_line(a: &str, b: &str) -> bool {
     a == b || alike(a, b) >= 0.75
 }
 
-/// How far two placed lines may be and still be one line: half the line's width, and more further away (a distance
-/// guessed from one eye is less sure).
-fn tolerance(a: &Placed, b: &Placed) -> f32 {
-    (0.5 * a.width.max(b.width)).max(0.06 + 0.06 * a.distance.max(b.distance))
+/// Stereo depth and anchor error limit position matching. Beyond a quarter metre one line alone
+/// cannot identify the sign, even when the world estimate is very uncertain.
+fn tolerance(a: &Placed, b: &Placed, error: [f32; 2]) -> f32 {
+    let distance = a.distance.max(b.distance);
+    (0.06 + 0.06 * distance + error[0].hypot(error[1] * distance)).min(0.25)
 }
 
 /// A blend of two placements: `t` of the way from `a` to `b`.
@@ -199,11 +204,13 @@ pub struct Tracker {
     /// Re-anchoring is measured but not done (a development switch, to measure how far lines slide without it).
     pub hold_anchors: bool,
     /// Texts found to move with the head, and until when they are left alone.
-    pub head_locked: Vec<(String, f64)>,
+    pub head_locked: Vec<(String, V3, f64)>,
     /// The sticks moved the player during this look's picture or just before: VRChat shows its motion a little after
     /// the sticks are read, so where lines are found then says nothing reliable of where the world is (in the sandbox a
     /// look during a turn moved every line 24 cm one way, and the next look 57 cm back). No re-anchoring then.
     pub moving: bool,
+    /// Estimated translation and angular standard deviations, metres and radians.
+    pub anchor_error: [f32; 2],
     /// The head at this look (anchor space), set by the caller: a turn misjudged is undone about it.
     pub head: Option<V3>,
     /// One picture, places exact (the desktop: VRChat's window read as both eyes, nothing measured): a line read again is where it was read, not
@@ -230,7 +237,7 @@ impl Tracker {
         // its translation, anchored to the world, stayed after the notice went, covering it so that nothing ever told it
         // was gone (the sandbox, 2026-11-13: "You have joined an Invite instance" shown in French for minutes). Read again
         // at the same place before the eye after the head moved, while its anchor is elsewhere, it is left alone.
-        self.head_locked.retain(|(_, until)| *until > now);
+        self.head_locked.retain(|(_, _, until)| *until > now);
         //
         // Only a move across the view counts: a far sign's distance from both eyes varies by centimetres a pixel, so
         // standing still it is read again deeper or nearer at the same place before the eye. Before 0.3.5-dev.54 that
@@ -249,24 +256,46 @@ impl Tracker {
         let mut sightings = sightings;
         for s in &sightings {
             let k = key(&s.text);
-            let locked = self.tracks.iter().any(|t| {
-                t.key == k && geometry::norm(sub(t.in_eye, s.in_eye)) < 0.03 + 0.02 * s.placed.distance && across(t.placed.centre(), s.placed.centre()) > 0.04 + 0.03 * s.placed.distance
-            });
-            if locked && !self.head_locked.iter().any(|(h, _)| *h == k) {
-                self.head_locked.push((k, now + HEAD_LOCKED_S));
+            let radius = 0.03 + 0.02 * s.placed.distance;
+            // A second sign can be centred in the eye just like the first. A matching world position is
+            // positive evidence for that sign. Diagnose a HUD only across three distinct world positions.
+            let same_eye = |t: &&Track| t.key == k && geometry::norm(sub(t.in_eye, s.in_eye)) < radius;
+            let world_hit = self.tracks.iter().any(|t| t.key == k && geometry::norm(sub(t.placed.centre(), s.placed.centre())) < tolerance(&t.placed, &s.placed, self.anchor_error));
+            if !world_hit {
+                let apart = 0.04 + 0.03 * s.placed.distance;
+                let mut previous = self.tracks.iter().filter(same_eye).filter(|t| across(t.placed.centre(), s.placed.centre()) > apart);
+                if let Some(first) = previous.next() {
+                    if previous.any(|t| across(t.placed.centre(), first.placed.centre()) > apart)
+                        && !self.head_locked.iter().any(|(h, eye, _)| *h == k && geometry::norm(sub(*eye, s.in_eye)) < radius) {
+                        self.head_locked.push((k, s.in_eye, now + HEAD_LOCKED_S));
+                    }
+                }
             }
         }
-        let locked: Vec<String> = self.head_locked.iter().map(|(k, _)| k.clone()).collect();
-        sightings.retain(|s| !locked.contains(&key(&s.text)));
-        self.tracks.retain(|t| !locked.contains(&t.key));
+        let locked = &self.head_locked;
+        let suppressed = |k: &str, at: V3, distance: f32| locked.iter().any(|(h, eye, _)| h == k && geometry::norm(sub(*eye, at)) < 0.03 + 0.02 * distance);
+        sightings.retain(|s| !suppressed(&key(&s.text), s.in_eye, s.placed.distance));
+        self.tracks.retain(|t| !suppressed(&t.key, t.in_eye, t.placed.distance));
         let mut followed = if self.moving { Followed::default() } else { self.reanchor(&sightings) };
         followed.held = self.hold_anchors && (followed.moved.is_some() || followed.turned.is_some());
         if !followed.held {
             let turn = followed.turned.map_or(geometry::IDENTITY, |a| crate::motion::turn_about(followed.about, a));
             let by = followed.moved.unwrap_or([0.0; 3]);
             if followed.moved.is_some() || followed.turned.is_some() {
+                let correction = geometry::compose(&crate::motion::moved_by(by), &turn);
+                // A moving read may already have provisionally placed a copy at the corrected location.
+                // Coalesce only when both the independently corrected track and today's measurement agree.
+                let resolved: Vec<_> = sightings.iter().filter_map(|s| {
+                    let key = key(&s.text);
+                    self.tracks.iter().any(|t| t.settled() && t.key == key &&
+                        geometry::norm(sub(geometry::apply(&correction, t.placed.centre()), s.placed.centre())) < tolerance(&t.placed, &s.placed, self.anchor_error))
+                        .then_some((key, s.placed))
+                }).collect();
+                self.tracks.retain(|t| !t.born_moving || t.settled() || !resolved.iter().any(|(k, p)| {
+                    *k == t.key && geometry::norm(sub(t.placed.centre(), p.centre())) < tolerance(&t.placed, p, self.anchor_error)
+                }));
                 for t in &mut self.tracks {
-                    t.placed.pose = geometry::compose(&crate::motion::moved_by(by), &geometry::compose(&turn, &t.placed.pose));
+                    t.placed.pose = geometry::compose(&correction, &t.placed.pose);
                 }
             }
         }
@@ -284,47 +313,39 @@ impl Tracker {
                 .filter_map(|(i, t)| {
                     // (How alike they read is worked out only for lines as near.)
                     let d = geometry::norm(sub(t.placed.centre(), s.placed.centre()));
-                    (d < tolerance(&t.placed, &s.placed) && one_line(&t.key, &k)).then_some((i, d))
+                    let same_spot = t.returned && d <= 0.5 * t.placed.height.max(s.placed.height) && seen(t) == Seen::Open;
+                    (d < tolerance(&t.placed, &s.placed, self.anchor_error) && (same_spot || one_line(&t.key, &k))).then_some((i, d))
                 })
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .or_else(|| {
                     let same: Vec<usize> = self.tracks.iter().enumerate().filter(|(i, t)| !matched[*i] && t.key == k).map(|(i, _)| i).collect();
                     (alone && same.len() == 1 && self.tracks.iter().filter(|t| t.key == k).count() == 1).then(|| (same[0], 0.0))
                 });
-            // The same text further off than a read's own noise, but within what the sticks' motion since that line was
-            // confirmed can have misjudged: the line found again, never a second one beside it (batch 1206 near board: reads
-            // during stick turns left twins of "Chairs" and "Pickups" half a metre to a metre off, kept for minutes). Read while
-            // the sticks move, such a read places nothing (the world's place then is as unsure); standing still, the line goes
-            // where it was read. With nothing moved since, the reach is the read's own and two signs of one text stay two
-            // (a column of "ON" switches).
-            let twin = if best.is_none() && !self.snap {
-                let moved = self.moved;
-                self.tracks
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, t)| !matched[*i] && t.key == k)
-                    .filter_map(|(i, t)| {
-                        let since = [(moved[0] - t.moved_at[0]).max(0.0), (moved[1] - t.moved_at[1]).max(0.0)];
-                        let reach = tolerance(&t.placed, &s.placed) + 0.5 * (since[0] + since[1] * s.placed.distance.max(t.placed.distance));
-                        let d = geometry::norm(sub(t.placed.centre(), s.placed.centre()));
-                        (d < reach).then_some((i, d))
-                    })
-                    .min_by(|a, b| a.1.total_cmp(&b.1))
-            } else {
-                None
-            };
-            if twin.is_some() && self.moving {
-                continue;
-            }
-            let found_again = twin.is_some();
-            let best = best.or(twin);
             match best {
                 Some((i, _)) => {
                     matched[i] = true;
                     let t = &mut self.tracks[i];
-                    // A first measurement from both eyes replaces a guess outright; so does a line found again where the
-                    // sticks' motion had misjudged it.
-                    let follow = if self.snap || found_again || (s.placed.measured && !t.placed.measured) {
+                    // Similar spelling helps locate a line. Only its actual source can confirm a returned label.
+                    if t.returned && seen(t) != Seen::Open {
+                        t.in_view = now;
+                        continue;
+                    }
+                    if t.returned && k != t.key {
+                        if t.pending_source.as_ref() != Some(&k) {
+                            t.pending_source = Some(k);
+                            t.in_view = now;
+                            continue;
+                        }
+                        // A new identity also discards its old painted translation while the new words are translated.
+                        self.next += 1;
+                        t.id = self.next;
+                        t.key = k.clone();
+                        t.text = s.text.clone();
+                        t.confidence = s.confidence;
+                    }
+                    t.pending_source = None;
+                    // A measured stereo depth replaces a guess outright.
+                    let follow = if self.snap || (s.placed.measured && !t.placed.measured) {
                         1.0
                     } else if !s.placed.measured && t.placed.measured {
                         0.1
@@ -368,6 +389,7 @@ impl Tracker {
                     misses: 0,
                     born_moving: self.moving,
                     returned: false,
+                    pending_source: None,
                 }),
             }
         }
@@ -380,6 +402,7 @@ impl Tracker {
             }
             let mut t = t;
             let missed = |t: &mut Track| {
+                t.pending_source = None;
                 t.misses += 1;
                 t.in_view = now;
                 let moved_since = (moved[0] - t.moved_at[0]) + (moved[1] - t.moved_at[1]) > 0.05;
@@ -396,11 +419,16 @@ impl Tracker {
                     t.misses = 0;
                     true
                 }
+                Seen::Masked => {
+                    t.in_view = now;
+                    true
+                }
                 Seen::Edge => {
                     t.in_view = now;
                     now - t.last_seen < UNCONFIRMED_S
                 }
                 Seen::Away => {
+                    t.pending_source = None;
                     // Off screen long enough for its words to have changed: looked at again on its return.
                     t.returned |= now - t.in_view > RECHECK_AWAY_S;
                     now - t.in_view < self.away_s.unwrap_or(OUT_OF_VIEW_S)
@@ -435,12 +463,15 @@ impl Tracker {
             // As far as the sticks' motion since a line was confirmed can have been misjudged: half of what was walked,
             // and half of what was turned at that distance.
             let reach = |t: &Track| 0.25 + 0.5 * (since(t)[0] + since(t)[1] * s.placed.distance);
-            let near: Vec<&Track> = self.tracks.iter().filter(|t| t.placed.measured && geometry::norm(sub(t.placed.centre(), s.placed.centre())) < reach(t) && one_line(&t.key, k)).collect();
+            let near: Vec<&Track> = self.tracks.iter().filter(|t| t.placed.measured && geometry::norm(sub(t.placed.centre(), s.placed.centre())) < reach(t) && t.key == *k && t.settled()).collect();
             // Alone of its text in the look.
             let alone = || !keys.iter().enumerate().any(|(m, o)| m != n && one_line(o, k));
             if let Some(t) = near.first().filter(|_| near.len() == 1 && alone()) {
                 pairs.push((t.placed.centre(), s.placed.centre(), since(t)));
             }
+        }
+        if pairs.len() < 2 {
+            return Followed::default();
         }
         let by: Vec<V3> = pairs.iter().map(|(p, q, _)| sub(*q, *p)).collect();
         let Some(m) = crate::motion::median(&by) else { return Followed::default() };
@@ -464,11 +495,10 @@ impl Tracker {
         };
         let agreeing = pairs.iter().filter(|(p, q, _)| geometry::norm(sub(*q, corrected(*p))) < 0.15).count();
         let size = crate::motion::median(&pairs.iter().map(|(p, _, _)| [geometry::norm(sub(corrected(*p), *p)), 0.0, 0.0]).collect::<Vec<_>>()).map_or(0.0, |v| v[0]);
-        // One line alone may be a misplacement: it must be well off to count. Several must mostly agree.
+        // Two independent readings and a majority must support a common correction above stereo noise.
         let distance = sightings.iter().filter(|s| s.placed.measured).map(|s| s.placed.distance).fold(0.0f32, f32::max);
         let noise = 0.08f32.max(0.04 * distance);
-        let still = pairs.iter().all(|(_, _, d)| d[0] < 0.05 && d[1] < 0.02);
-        let enough = if by.len() == 1 { !still && size > 2.0 * noise } else { agreeing * 2 > by.len() && agreeing >= 2 - (!still) as usize && size > noise };
+        let enough = agreeing >= 2 && agreeing * 2 > by.len() && size > noise;
         match (enough, turned) {
             (false, _) => Followed { agreeing, ..Followed::default() },
             (true, Some((a, rest, _))) => Followed { moved: Some(rest), turned: Some(a), about: self.head.unwrap_or_default(), agreeing, held: false },
@@ -506,6 +536,55 @@ mod tests {
     }
 
     #[test]
+    fn two_clean_reads_replace_changed_source_and_one_noisy_read_does_not() {
+        for (old, changed) in [("Access allowed", "Access not allowed"), ("Gate 12", "Gate 13"), ("Turn left", "Turn right"), ("on", "off")] {
+            let mut t = Tracker { away_s: Some(60.0), ..Tracker::default() };
+            for at in [0.0, 0.3] {
+                t.update(at, vec![seen(old, 0.0)], &|_| Seen::Open);
+            }
+            t.update(16.0, vec![], &|_| Seen::Away);
+            let mut noisy = seen(&format!("{old}i"), 0.0);
+            noisy.confidence = 0.99;
+            t.update(16.3, vec![noisy], &|_| Seen::Open);
+            assert_eq!(t.tracks[0].key, old);
+            assert!(t.tracks[0].returned, "a different reading cannot confirm the source");
+            t.update(16.6, vec![seen(old, 0.0)], &|_| Seen::Open);
+            assert!(!t.tracks[0].returned);
+            t.update(32.0, vec![], &|_| Seen::Away);
+            for at in [32.3, 32.6] {
+                let mut line = seen(changed, 0.01);
+                line.confidence = 0.82;
+                t.update(at, vec![line], &|_| Seen::Open);
+            }
+            assert_eq!(t.tracks.len(), 1);
+            assert_eq!(t.tracks[0].key, changed);
+            assert_eq!(t.tracks[0].text, changed);
+            assert!(!t.tracks[0].returned);
+        }
+    }
+
+    #[test]
+    fn two_exits_half_a_metre_apart_keep_their_own_places() {
+        let mut t = Tracker::default();
+        for at in [0.0, 0.3] {
+            t.update(at, vec![seen("Exit", 0.0), seen("Taxi", 1.3)], &|_| Seen::Open);
+        }
+        let first = t.tracks[0].id;
+        t.moved = [0.6, 0.3];
+        t.moving = true;
+        let mut second_exit = seen("Exit", 0.5);
+        second_exit.in_eye = t.get(first).unwrap().in_eye;
+        t.update(0.9, vec![second_exit.clone()], &|_| Seen::Covered { changed: false });
+        t.moving = false;
+        let follow = t.update(1.6, vec![second_exit], &|_| Seen::Covered { changed: false });
+        assert_eq!((follow.turned, follow.moved), (None, None));
+        assert_eq!(t.tracks.len(), 3);
+        assert_eq!(t.get(first).unwrap().placed.centre()[0], 0.0);
+        assert_eq!(t.tracks.iter().find(|t| t.key == "Taxi").unwrap().placed.centre()[0], 1.3);
+        assert!(t.tracks.iter().any(|t| t.key == "Exit" && t.id != first && t.settled() && t.placed.centre()[0] == 0.5));
+    }
+
+    #[test]
     fn text_that_moves_with_the_head_is_left_alone() {
         let mut t = Tracker::default();
         t.update(0.0, vec![seen("Vous avez rejoint", 0.0), seen("出口", 1.0)], &|_| Seen::Open);
@@ -513,6 +592,10 @@ mod tests {
         let mut notice = seen("Vous avez rejoint", 0.5);
         notice.in_eye = [0.0, 0.0, -2.0];
         t.update(1.0, vec![notice.clone()], &|_| Seen::Covered { changed: false });
+        // A second world sign could give those two reads. The notice follows the eye again.
+        let mut third = seen("Vous avez rejoint", 1.0);
+        third.in_eye = notice.in_eye;
+        t.update(1.5, vec![third], &|_| Seen::Covered { changed: false });
         assert!(!t.tracks.iter().any(|x| x.text == "Vous avez rejoint"), "its translation goes");
         assert!(t.tracks.iter().any(|x| x.text == "出口"), "the sign stays");
         // And is not followed again while it shows.
@@ -639,7 +722,7 @@ mod tests {
         let f = t.update(1.5, vec![seen("出口", 0.6)], &|_| Seen::Away);
         let by = f.moved.expect("re-anchored");
         assert!((by[0] - 0.6).abs() < 1e-4, "{by:?}");
-        assert_eq!(t.tracks.len(), 2, "one line, not a new one beside the old");
+        assert_eq!(t.tracks.len(), 3, "one line, not a new one beside the old");
         let other = t.tracks.iter().find(|x| x.text == "入口").unwrap();
         assert!((other.placed.centre()[0] - 1.6).abs() < 1e-4, "the line not looked at moved too");
         let exit = t.tracks.iter().find(|x| x.text == "出口").unwrap();
@@ -675,30 +758,25 @@ mod tests {
         // Turned a quarter turn with the stick: at 2 m a sign may be up to 0.25 + 0.5 x 1.57 x 2 m off.
         t.moved = [0.0, std::f32::consts::FRAC_PI_2];
         let f = t.update(1.0, vec![seen("出口", 2.0)], &|_| Seen::Away);
-        assert!(f.moved.is_some());
+        assert_eq!(f.moved, None, "distance travelled does not identify a sign");
+        assert_eq!(t.tracks.len(), 3);
     }
 
     #[test]
-    fn after_a_stick_turn_the_same_text_off_its_place_is_the_line_found_again_not_a_twin() {
-        // Batch 1206 near board: "Chairs" read again 0.7 m off during and after stick turns made a second "Chaise" label.
+    fn after_a_stick_turn_an_isolated_read_needs_its_own_confirmation() {
         let mut t = Tracker::default();
         t.update(0.0, vec![seen("Chairs", 0.0)], &|_| Seen::Open);
         let id = t.tracks[0].id;
         t.moved = [0.0, 0.6];
-        // Read while the sticks move: nothing is placed from it, no twin.
-        // (Its own place told nothing that look: under another label.)
         t.moving = true;
         t.update(0.5, vec![seen("Chairs", 0.7)], &|_| Seen::Edge);
-        assert_eq!(t.tracks.len(), 1, "no twin from a read while moving");
-        assert!(t.tracks[0].placed.centre()[0].abs() < 1e-6, "nor moved by it");
-        // Standing still: the line goes where it is read (one label, not two). (Confirmed in place since the turn, by its
-        // surroundings under its label, the same text that far would be another sign: the next step.)
+        assert_eq!(t.tracks.iter().filter(|t| t.settled()).count(), 1, "no visible twin from a moving read");
+        assert_eq!(t.get(id).unwrap().placed.centre()[0], 0.0);
         t.moving = false;
         t.update(1.0, vec![seen("Chairs", 0.7)], &|_| Seen::Open);
-        assert_eq!(t.tracks.len(), 1);
-        assert_eq!(t.tracks[0].id, id);
-        assert!((t.tracks[0].placed.centre()[0] - 0.7).abs() < 1e-4, "{:?}", t.tracks[0].placed.centre());
-        // With nothing moved since, the same text 0.7 m away is another sign (a column of switches).
+        assert_eq!(t.get(id).unwrap().placed.centre()[0], 0.0);
+        let second = t.tracks.iter().find(|t| t.id != id).unwrap();
+        assert!(second.settled() && (second.placed.centre()[0] - 0.7).abs() < 1e-4);
         t.update(1.5, vec![seen("Chairs", 0.7), seen("Chairs", 0.0)], &|_| Seen::Open);
         assert_eq!(t.tracks.len(), 2);
     }
@@ -741,6 +819,8 @@ mod tests {
         t.moving = false;
         let f = t.update(3.0, vec![seen("出口", 0.6), seen("入口", 1.6)], &|_| Seen::Open);
         assert!(f.moved.is_some());
+        assert_eq!(t.tracks.len(), 2, "independent readings resolve the provisional copy");
+        assert!((t.tracks[0].placed.centre()[0] - 0.6).abs() < 1e-4);
     }
 
     #[test]

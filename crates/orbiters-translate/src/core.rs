@@ -701,6 +701,31 @@ mod tests {
         assert!(scene.quads.iter().any(|q| q.track == id), "no gap while the new translation is on its way");
     }
 
+    #[test]
+    fn a_changed_gate_never_uses_its_previous_translation_while_waiting() {
+        let (mut core, go, asked, _) = stepped();
+        core.tracker.away_s = Some(60.0);
+        let mut now = 0.0;
+        core.tracker.update(now, vec![line("Gate 12", 0.0)], &|_| Seen::Open);
+        go.send(()).unwrap();
+        until("first label painted", &mut now, |t| !core.after_look(t, gaze(0.0), Default::default()).quads.is_empty());
+        let old_id = core.tracker.tracks[0].id;
+        now += 16.0;
+        core.tracker.update(now, vec![], &|_| Seen::Away);
+        for _ in 0..2 {
+            now += 0.3;
+            core.tracker.update(now, vec![line("Gate 13", 0.0)], &|_| Seen::Open);
+        }
+        let changed = core.after_look(now, gaze(0.0), Default::default());
+        assert!(changed.quads.is_empty());
+        until("new source requested", &mut now, |t| {
+            core.after_look(t, gaze(0.0), Default::default());
+            asked.lock().unwrap().iter().flatten().any(|text| text == "Gate 13")
+        });
+        go.send(()).unwrap();
+        until("replacement painted", &mut now, |t| core.after_look(t, gaze(0.0), Default::default()).quads.iter().any(|q| q.track != old_id));
+    }
+
     /// A translator that hands out a line each time the test lets it (`go`), and says which lines it was asked for, in order.
     /// Once `go` is dropped it runs freely. What it measures is in lines translated, not in time: with 150 ms a line by the wall
     /// clock, "shown within 600 ms" failed on a loaded machine (VR1115 flaky) and said nothing about the order.

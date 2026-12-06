@@ -1905,15 +1905,18 @@ fn reading(
         // that long at most, an unchanged one stays on its words from the first frame back).
         let target = heads.back().and_then(|(_, h)| {
             let view = EyeView { eye: compose(h, &eye_to_head[0]), mirror: Mirror::whole_eye(raw[0]), size: whole_size.map(|v| v as f32) };
-            lock().tracker.tracks.iter().filter(|t| t.returned && shown.iter().any(|s| s.track == Some(t.id) && peek::readable(s, &view, areas[0])))
-                .map(|t| t.id).min_by_key(|&id| (id <= last_peek, id))
+            let c = lock();
+            shown.iter().filter_map(|s| {
+                let id = s.track?;
+                (c.tracker.get(id)?.returned && peek::readable(s, &view, areas[0])).then(|| (id, peek::bounds(s, &view)))
+            }).min_by_key(|(id, _)| (*id <= last_peek, *id))
         });
         let began = Instant::now();
         let crops = [Some(areas[0]), Some(areas[1])];
         let mut verified = None;
-        if let Some(id) = target {
+        if let Some((id, bounds)) = target {
             last_peek = id;
-            verified = peek::capture(id, registration, shared, stop, source, reader, crops, &mut pictures, eye_to_head, raw);
+            verified = peek::capture(id, bounds, registration, shared, stop, source, reader, crops, &mut pictures, eye_to_head, raw);
             if verified.is_none() && peek_retry_logged.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(5)) {
                 note(&format!("peek of line {id} had no verified uncovered stereo frame; keeping it masked and retrying")); // i18n: not shown (a log line)
                 peek_retry_logged = Some(Instant::now());

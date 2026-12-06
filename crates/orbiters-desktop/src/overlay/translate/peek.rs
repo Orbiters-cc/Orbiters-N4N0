@@ -76,6 +76,7 @@ impl Peek {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn capture(
     id: u64,
+    bounds: [u32; 4],
     registration: u32,
     shared: &std::sync::Mutex<super::Shared>,
     stop: &std::sync::atomic::AtomicBool,
@@ -89,6 +90,10 @@ pub(super) fn capture(
     use super::{Duration, Ordering, Through, PEEK_BUDGET};
     use orbiters_core::locks::*;
     use orbiters_translate::geometry::{compose, Mirror};
+    // A mirror can keep returning identical pixels even as the public frame counter advances.
+    // Sample the label's eye rectangle before hiding, then require a local change independently
+    // of where the later head pose projects the label.
+    let before = reader.read_part(source, vr::compositor::Eye::Left, Some(bounds)).ok()?;
     let began = Instant::now();
     let mut verified = None;
     shared.locked().peek.request(Some(id));
@@ -103,11 +108,17 @@ pub(super) fn capture(
         };
         if let Some(f) = frame.filter(|f| attempted != Some(f.index)) {
             attempted = Some(f.index);
-            let copied = reader.read_peek_into(source, crops, pictures);
+            let copied = reader.read_peek_into(source, crops, pictures, &mut |index| {
+                let mut s = shared.locked();
+                if s.peek.wanted != Some(id) || s.registration != registration || s.paused || s.through != Through::World || f.index != index {
+                    return false;
+                }
+                s.peek.request(None);
+                true
+            });
             if let Ok(index) = copied {
-                let still_hidden = shared.locked().peek.wanted == Some(id);
-                if still_hidden
-                    && captured_head(f.index, index, f.head).is_some()
+                if captured_head(f.index, index, f.head).is_some()
+                    && changed_since_hide(&before, &pictures[0])
                     && (0..2).all(|k| {
                         let p = &pictures[k];
                         let view = EyeView { eye: compose(&f.head, &eye_to_head[k]), mirror: Mirror::whole_eye(raw[k]), size: p.whole.map(|v| v as f32) };
@@ -138,6 +149,42 @@ pub(super) fn readable(face: &Shown, view: &EyeView, area: [u32; 4]) -> bool {
     face.corners().into_iter().all(|p| {
         view.project(p).is_some_and(|[x, y]| x >= area[0] as f32 && y >= area[1] as f32 && x < (area[0] + area[2]) as f32 && y < (area[1] + area[3]) as f32)
     })
+}
+
+/// Called for a face wholly inside the crop (`readable`).
+pub(super) fn bounds(face: &Shown, view: &EyeView) -> [u32; 4] {
+    let points = face.corners().map(|p| view.project(p).unwrap());
+    let extent = |axis: usize| {
+        let start = points.iter().map(|p| p[axis]).fold(f32::INFINITY, f32::min).floor() as u32;
+        let end = points.iter().map(|p| p[axis]).fold(0.0, f32::max).ceil() as u32;
+        (start, (end - start).max(1))
+    };
+    let (x, w) = extent(0);
+    let (y, h) = extent(1);
+    [x, y, w, h]
+}
+
+fn changed_since_hide(before: &vr::mirror::EyePicture, after: &vr::mirror::EyePicture) -> bool {
+    let Some(x0) = before.from[0].checked_sub(after.from[0]) else { return false };
+    let Some(y0) = before.from[1].checked_sub(after.from[1]) else { return false };
+    if before.whole != after.whole || x0 + before.width > after.width || y0 + before.height > after.height {
+        return false;
+    }
+    let mut changed_rows = 0;
+    for y in (0..before.height).step_by((before.height / 32).max(1) as usize) {
+        let changed = (0..before.width).step_by((before.width / 96).max(1) as usize).any(|x| {
+            let i = ((y * before.width + x) * 4) as usize;
+            let j = (((y0 + y) * after.width + x0 + x) * 4) as usize;
+            (0..3).any(|c| before.rgba[i + c].abs_diff(after.rgba[j + c]) > 24)
+        });
+        if changed {
+            changed_rows += 1;
+            if changed_rows >= 3 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// The mirror has no embedded overlay visibility bit. Look for actual contradictions with the
@@ -224,6 +271,20 @@ mod tests {
         assert_eq!(captured_head(92, None, at_capture), None);
         assert_eq!(captured_head(92, Some(90), at_capture), None);
         assert_eq!(captured_head(92, Some(92), at_capture), Some(at_capture));
+    }
+
+    #[test]
+    fn a_frozen_mirror_cannot_pass_by_projecting_onto_a_different_rectangle() {
+        use vr::mirror::EyePicture;
+        let mut after = EyePicture { rgba: vec![240; 32 * 16 * 4], width: 32, height: 16, whole: [40, 20], from: [2, 2] };
+        let before = EyePicture { rgba: vec![10; 8 * 8 * 4], width: 8, height: 8, whole: after.whole, from: [5, 4] };
+        for y in 2..10 {
+            after.rgba[(32 * y + 3) * 4..(32 * y + 11) * 4].fill(10);
+        }
+        // The new pose puts the face elsewhere in this image. The original ink is still there.
+        assert!(!changed_since_hide(&before, &after));
+        after.rgba.fill(240);
+        assert!(changed_since_hide(&before, &after));
     }
 
     #[test]

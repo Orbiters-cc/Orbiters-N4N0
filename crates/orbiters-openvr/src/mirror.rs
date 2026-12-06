@@ -136,19 +136,19 @@ impl EyeReader {
     /// again, so a reader looking several times a second at a whole eye (live translation: 44 MB an eye on a Quest Pro)
     /// allocates nothing after its first look.
     pub fn read_pair_into(&self,source:MirrorSource,areas:[Option<[u32;4]>;2],out:&mut [EyePicture;2]) -> Result<Option<u32>,String> {
-        self.copy_pair_into(source, areas, out, false)
+        self.copy_pair_into(source, areas, out, None)
     }
 
     /// Also bracket completion on the GPU. A peek needs the frame that supplied both copies.
-    pub fn read_peek_into(&self, source: MirrorSource, areas: [Option<[u32; 4]>; 2], out: &mut [EyePicture; 2]) -> Result<Option<u32>, String> {
-        self.copy_pair_into(source, areas, out, true)
+    pub fn read_peek_into(&self, source: MirrorSource, areas: [Option<[u32; 4]>; 2], out: &mut [EyePicture; 2], copied: &mut dyn FnMut(u32) -> bool) -> Result<Option<u32>, String> {
+        self.copy_pair_into(source, areas, out, Some(copied))
     }
 
-    fn copy_pair_into(&self, source: MirrorSource, areas: [Option<[u32; 4]>; 2], out: &mut [EyePicture; 2], wait_for_gpu: bool) -> Result<Option<u32>, String> {
+    fn copy_pair_into(&self, source: MirrorSource, areas: [Option<[u32; 4]>; 2], out: &mut [EyePicture; 2], copied: Option<&mut dyn FnMut(u32) -> bool>) -> Result<Option<u32>, String> {
         let before = source.frame_index();
         let left = self.stage_kept(&self.mirror(source, Eye::Left)?, areas[0], 0)?;
         let right = self.stage_kept(&self.mirror(source, Eye::Right)?, areas[1], 1)?;
-        if wait_for_gpu {
+        if copied.is_some() {
             // Both copies are on one immediate context. Mapping the second waits for both,
             // without counting the later CPU row copies against the frame interval.
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
@@ -157,8 +157,12 @@ impl EyeReader {
             unsafe { self.context.Unmap(&right.staging, 0) };
         }
         let frame = before.filter(|id| Some(*id) == source.frame_index());
-        if wait_for_gpu && frame.is_none() {
-            return Ok(None);
+        if let Some(accept) = copied {
+            // The caller can restore its overlay as soon as the GPU copy is sealed. CPU row
+            // conversion and inspection must not extend the dip on a slower machine.
+            if !frame.is_some_and(accept) {
+                return Ok(None);
+            }
         }
         let [a, b] = out;
         self.finish_into(left, a)?;

@@ -594,11 +594,12 @@ mod tests {
         let left = rot_y(10.0, [-0.3, 1.1, -0.3]);
         let lying = rot_y(30.0, [0.0, 1.0, -0.5]);
         s.turn(0, [Some(left), Some(rot_y(0.0, [0.3, 1.1, -0.3]))], [false; 2], lying, None, &Happened::default(), Some(lying));
+        let (taken, none) = (Happened { taken: Some(0), ..Default::default() }, Happened::default());
         for k in 1..200 {
             let t = k as f32 * 0.011;
             let right = rot_y(300.0 * t, [0.3, 1.1, -0.3]);
             // Our copy in the left hand, VRChat's (levelled) pose turning with the right one: under Auto Level, no correction.
-            let fix = s.turn(k, [Some(left), Some(right)], [true; 2], then(&left, &grip()), Some(0), if k == 1 { &Happened { taken: Some(0), ..Default::default() } } else { &Happened::default() }, Some(then(&right, &grip())));
+            let fix = s.turn(k, [Some(left), Some(right)], [true; 2], then(&left, &grip()), Some(0), if k == 1 { &taken } else { &none }, Some(then(&right, &grip())));
             assert_eq!(fix, None, "k {k}");
         }
     }

@@ -194,3 +194,26 @@ fn turn8_distinct_filmed_exposures_place_in_the_room_and_in_the_moving_hand() {
         assert!(mm <= 2.0 && deg <= 0.5, "film press {}: {mm} mm, {deg} deg", d.press);
     }
 }
+
+#[test]
+fn turn8_a_thumb_over_each_corner_still_places_from_the_other_four_recorded_marks() {
+    let d = flights().find(|f| f.press == 17).unwrap();
+    let reference = Matrix34 { m: d.consensus.unwrap() };
+    for missing in 0..ODD_MARK {
+        let mut shots = d.shots();
+        for shot in &mut shots { shot.marks[missing] = None; }
+        let m = measure_known(&shots[0], Some(&shots[1]), None, d.eye_to_head.map(|m| Matrix34 { m }), width_m(d.unit),
+            Some((Matrix34 { m: d.believed }, d.unit)), Known::default()).expect("four marks include the orientation disc");
+        assert!(m.odd && m.stereo);
+        assert!(apart_m(&m.frame, &reference) <= 0.002 && turned_deg(&m.frame, &reference) <= 0.5);
+    }
+}
+
+#[test]
+fn turn8_disagreeing_individually_sharp_views_cannot_certify_a_grip() {
+    let d = flights().find(|f| f.press == 10).unwrap();
+    let mut shots = d.shots();
+    for p in shots[1].marks.iter_mut().flatten() { p[1] += 60.0; }
+    assert!(measure_known(&shots[0], Some(&shots[1]), None, d.eye_to_head.map(|m| Matrix34 { m }), 0.28185,
+        Some((Matrix34 { m: d.believed }, d.unit)), Known { width: true, way_up: false }).is_err());
+}

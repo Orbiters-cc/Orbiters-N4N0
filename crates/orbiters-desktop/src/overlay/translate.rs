@@ -1439,10 +1439,10 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool, from: (Option<vr::compositor::
                             let mut s = shared.locked();
                             s.flat = Some(flat);
                             // A flat picture is read once (the held screen until it is let go again): the status a look left
-                            // ("Loading the translator…") moves on here when the translator gets ready meanwhile (batch 1207, the
-                            // held screen said Loading for good after its lines were translated). Only from LoadingTranslator,
-                            // which a look leaves only when the translator's own state was fine.
-                            if s.status.state == TranslateState::LoadingTranslator {
+                            // ("Loading the translator…", "Translating 2 lines…") moves on here as the translator answers (batch 1207,
+                            // the held screen said either for good after its lines were translated). Only from the states a look
+                            // leaves when the translator's own state was fine (never over a problem, a pause or an aim).
+                            if matches!(s.status.state, TranslateState::LoadingTranslator | TranslateState::Translating(_) | TranslateState::Waking | TranslateState::Looking) {
                                 let state = look_state(&None, &s.model, warm, &scene.activity);
                                 s.status.state = state;
                             }
@@ -2143,7 +2143,14 @@ impl FlatRead {
         };
         let (scene, first, warm) = {
             let mut c = cx.core.locked();
-            let scene = c.follow(now, &look, lines, timings, ([0.0; 3], [0.0, 0.0, -1.0]));
+            // The held screen is read once where it is let go, and a line shows once seen twice (or placed by both eyes, which a flat
+            // picture cannot): its still picture counts as the second sighting, or a line whose translation was already known never
+            // showed on it (batch 1207, sandbox: "Pens", "Colliders"... read and translated, nothing shown after each let-go). VRChat's
+            // camera reads again on its own and keeps the rule.
+            if through == Through::Screen {
+                let _ = c.follow(now, &look, lines.clone(), timings, ([0.0; 3], [0.0, 0.0, -1.0]));
+            }
+            let scene = c.follow(now + 0.001, &look, lines, timings, ([0.0; 3], [0.0, 0.0, -1.0]));
             take_logs(&mut c);
             (scene, first_line(&c), c.warm())
         };

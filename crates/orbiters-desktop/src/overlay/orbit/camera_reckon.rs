@@ -840,6 +840,11 @@ pub fn fit_world(pairs: &[(Matrix34, Matrix34)], places_only: bool) -> Option<(W
     best(&mut (-20..=20).map(|i| around + (i as f32 * 0.1).to_radians())).or(Some(coarse))
 }
 
+/// The copy's own offset from VRChat's panel a fit may find: where we laid it at the opening is off by centimetres, never this (batch 1207,
+/// sandbox: a copy turned about one axis only left the offset along that axis unknown, and a near-singular solve "learnt" 337 m with a 0 mm
+/// residual, which sent the camera's tools and translations hundreds of metres away for the rest of the session).
+pub const OWN_OFFSET_MAX_M: f32 = 0.3;
+
 /// [`fit_world`] with the yaw given: linear in the rest.
 fn fit_world_at(pairs: &[(Matrix34, Matrix34)], yaw: f32) -> Option<(World, [f32; 3], f32)> {
     // With the yaw known, linear in the scale s, the turned offset f = s·offset and the place t: Rᵀ(w − t) = s·copy + turn(copy, f).
@@ -870,6 +875,9 @@ fn fit_world_at(pairs: &[(Matrix34, Matrix34)], yaw: f32) -> Option<(World, [f32
         return None;
     }
     let offset = [solved[1] as f32 / scale, solved[2] as f32 / scale, solved[3] as f32 / scale];
+    if dot(offset, offset).sqrt() > OWN_OFFSET_MAX_M {
+        return None;
+    }
     let world = World { yaw, scale, at: world0.turned([solved[4] as f32, solved[5] as f32, solved[6] as f32]) };
     let n = pairs.len() as f32;
     let residual = (pairs.iter().map(|(w, r)| { let d = sub(column(&world.to_room(w), 3), add(column(r, 3), turn(r, offset))); dot(d, d) }).sum::<f32>() / n).sqrt();
@@ -877,10 +885,13 @@ fn fit_world_at(pairs: &[(Matrix34, Matrix34)], yaw: f32) -> Option<(World, [f32
 }
 
 /// Gauss-Jordan on a 7×7 system (its last column the right side).
+/// A direction the pairs cannot tell (a pivot this small against the largest entry) has no solution, rather than an enormous one (batch 1207:
+/// the poses are f32, so an unknowable direction leaves a pivot of rounding noise, not of zero).
 fn solve7(mut a: [[f64; 8]; 7]) -> Option<[f64; 7]> {
+    let big = a.iter().flat_map(|r| r[..7].iter()).fold(0.0f64, |m, v| m.max(v.abs()));
     for c in 0..7 {
         let p = (c..7).max_by(|&i, &j| a[i][c].abs().total_cmp(&a[j][c].abs()))?;
-        if a[p][c].abs() < 1e-12 {
+        if a[p][c].abs() < 1e-12 || a[p][c].abs() < 1e-7 * big {
             return None;
         }
         a.swap(c, p);
@@ -2046,6 +2057,31 @@ mod tests {
         // Not before the copy turned: no world.
         let still: Vec<_> = pairs.iter().map(|(w, c)| { let mut c = *c; let mut w = *w; for i in 0..3 { for j in 0..3 { c.m[i][j] = pairs[0].1.m[i][j]; w.m[i][j] = pairs[0].0.m[i][j]; } } (w, c) }).collect();
         assert!(fit_world(&still, false).is_none() && fit_world(&still, true).is_none());
+    }
+
+    /// Batch 1207 (sandbox): the camera taken and turned about one axis only (a grab pitching it up) while it moved. The copy's offset along
+    /// that axis cannot be told from such poses; the fit learnt 337 m with a 0 mm residual and the tools flew off. Now no world is learnt from
+    /// them, or one whose offset stays where the copy can be.
+    #[test]
+    fn a_turn_about_one_axis_learns_no_wild_offset() {
+        let world = World { yaw: 1.2, scale: 1.0, at: [-8.7, -0.22, -6.85] };
+        let offset = [0.012, -0.045, 0.004];
+        let base = facing([0.0, 1.2, -0.3], [0.0, 1.65, 0.0]);
+        let mut pairs = Vec::new();
+        for i in 0..20 {
+            let t = i as f32 / 19.0;
+            let mut copy = then(&base, &rotation_about([1.0, 0.0, 0.0], 0.6 * t));
+            for (k, v) in [-0.17 + 0.22 * t, 1.17 + 0.28 * t, -0.18 - 0.2 * t].into_iter().enumerate() {
+                copy.m[k][3] = v;
+            }
+            let truth = then(&copy, &moved_by(offset));
+            pairs.push((world.to_world(&truth), copy));
+        }
+        for places_only in [false, true] {
+            if let Some((_, found, _)) = fit_world(&pairs, places_only) {
+                assert!(dot(found, found).sqrt() <= OWN_OFFSET_MAX_M, "{found:?}");
+            }
+        }
     }
 
     fn rotation_about(axis: [f32; 3], angle: f32) -> Matrix34 {

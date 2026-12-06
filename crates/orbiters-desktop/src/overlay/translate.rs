@@ -99,6 +99,18 @@ fn world_follow(held_for: Option<Duration>, heard: bool, frame: motion::AnchorFr
     }
 }
 
+/// Turned away from, a line is kept this long while N4N0's eyes anchor holds the world (seconds), as on the desktop: looking back
+/// finds it where it was, translated, on the first frame its words are in view again.
+const ANCHORED_AWAY_S: f64 = 60.0;
+
+/// How long the reader keeps a line out of view (`None`: [`orbiters_translate::track::OUT_OF_VIEW_S`]). Batch 1206, the near sign:
+/// looking away 9 s and back (a person's most common gesture) lost every label, and each came back only when read anew, 4.5 to 7 s
+/// later, at the same place within 3 to 8 cm; the eyes anchor had kept their places. Without it (no anchor, the first one at the
+/// head, nothing read yet) the sticks alone may have slid the world, and a line kept long would be off its words: 6 s, as before.
+fn away_for(follow: WorldFollow) -> Option<f64> {
+    (follow == WorldFollow::Eyes).then_some(ANCHORED_AWAY_S)
+}
+
 fn follow_name(f: WorldFollow) -> &'static str {
     match f {
         WorldFollow::Unknown => "unknown",
@@ -238,6 +250,8 @@ struct Shared {
     steady: bool,
     /// The translations shown now, to mask them out of what is read.
     shown: Vec<Shown>,
+    /// How the turn follows VRChat's world now: how long the reader keeps a line turned away from ([`away_for`]).
+    world: WorldFollow,
     settings: Option<(TranslateSettings, String)>,
     /// VRChat's frames over the last two seconds.
     load: FrameLoad,
@@ -779,6 +793,7 @@ impl TranslateHost {
         if let Some(mut s) = self.shared.try_locked() {
             s.shown = shown;
             s.status.shown = shown_now;
+            s.world = follow;
         }
         self.record_placed(now);
         let recording_s = self.record.as_ref().map(|r| RECORD_FOR.saturating_sub(now.saturating_duration_since(r.began)).as_secs() as u32);
@@ -1656,12 +1671,13 @@ fn reading(
     // VRChat's camera's picture and the held screen's, read flat (batch 1205).
     let mut flat = FlatRead::default();
     while !stop.load(Ordering::Relaxed) {
-        let (heads, eyes, paused, shown, now_settings, moved, moved_at) = {
+        let (heads, eyes, paused, shown, now_settings, moved, moved_at, world) = {
             let s = shared.locked();
-            (s.heads.clone(), s.eyes, s.paused, s.shown.clone(), s.settings.clone(), s.moved, s.moved_at)
+            (s.heads.clone(), s.eyes, s.paused, s.shown.clone(), s.settings.clone(), s.moved, s.moved_at, s.world)
         };
         {
             let mut c = lock();
+            c.tracker.away_s = away_for(world);
             c.tracker.moved = moved;
             // VRChat shows the sticks' motion a little later than they are read: a look up to 0.4 s after they moved
             // the player does not re-anchor.
@@ -2555,6 +2571,17 @@ mod tests {
         assert_eq!(world_follow(Some(s(5)), false, AnchorFrame::Body), WorldFollow::NoAnchor, "held, nothing ever read");
         assert_eq!(world_follow(Some(s(5)), true, AnchorFrame::Eyes), WorldFollow::Eyes);
         assert_eq!(world_follow(Some(s(0)), true, AnchorFrame::Body), WorldFollow::Head);
+    }
+
+    /// Batch 1206, the near sign: a line turned away from is kept a minute while the eyes anchor holds the world (looking back finds
+    /// it on its words at once), and only the old 6 s otherwise (the sticks alone may have slid the world meanwhile). What the
+    /// tracker does with it: `orbiters_translate::track`'s `a_line_out_of_view_is_kept_as_long_as_asked`.
+    #[test]
+    fn a_line_turned_away_from_is_kept_a_minute_only_while_the_eyes_anchor_holds() {
+        assert_eq!(away_for(WorldFollow::Eyes), Some(ANCHORED_AWAY_S));
+        for other in [WorldFollow::Unknown, WorldFollow::Waiting, WorldFollow::Head, WorldFollow::NoAnchor] {
+            assert_eq!(away_for(other), None, "{other:?}");
+        }
     }
 
     /// Batch 1205: after an avatar change the path said is the new avatar's, from nothing: waiting, then "no anchor" when it reads

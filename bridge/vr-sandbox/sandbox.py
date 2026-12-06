@@ -129,6 +129,62 @@ def process_names():
                 return result
     finally:kernel.CloseHandle(handle)
 
+# ---- EAC launch guard (2026-12-06) ----------------------------------------------------------------------------------
+# EAC deletes and reinstalls its driver service (event 7045) at every VRChat launch; after enough of them Windows keeps
+# the service marked for deletion (DeleteFlag 1) and every launch fails 30005 until a reboot. 2026-12-06: set right after
+# the 34th install since the 12-03 boot (a cold restart at 18:24 closed VRChat; 14 sandbox launches that day). 11-15: after
+# ~40 bridge launches in a morning. The only lever is the number of launches, so they are budgeted per boot and per day.
+LAUNCH_BUDGET_BOOT=20   # EAC driver installs since Windows started (all launches: the sandbox's, the bridge's, the owner's)
+LAUNCH_BUDGET_DAY=8     # this sandbox's own VRChat launches per calendar day (eac-log.jsonl)
+
+class EacBlocked(RuntimeError):
+    """No VRChat can start (EAC marked for deletion, or the launch budget spent): nothing is started."""
+
+def eac_marked_for_deletion():
+    """EAC's driver service is marked for deletion (HKLM ... EasyAntiCheat_EOSSys DeleteFlag 1, read only). Tests (a test
+    base) never read the machine's: False unless patched."""
+    if BASE:return False
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,r'SYSTEM\CurrentControlSet\Services\EasyAntiCheat_EOSSys') as key:
+            return winreg.QueryValueEx(key,'DeleteFlag')[0]==1
+    except OSError:return False
+
+def eac_installs_since_boot():
+    """EAC driver-service installs (System event 7045) since Windows started, or None when the log cannot be read (tests: 0)."""
+    if BASE:return 0
+    import subprocess
+    boot=time.strftime('%Y-%m-%dT%H:%M:%S',time.gmtime(psutil.boot_time()))
+    query=f"*[System[(EventID=7045) and TimeCreated[@SystemTime>='{boot}.000Z']]]"
+    try:
+        result=subprocess.run(['wevtutil','qe','System','/q:'+query,'/f:text','/c:500'],capture_output=True,text=True,timeout=20,
+                              creationflags=subprocess.CREATE_NO_WINDOW)
+    except (OSError,subprocess.TimeoutExpired):return None
+    if result.returncode:return None
+    return result.stdout.count('EasyAntiCheat_EOSSys')
+
+def sandbox_launches_today(path=None):
+    day=time.strftime('%Y-%m-%d');n=0
+    try:
+        with open(path or EAC_LOG,encoding='utf-8',errors='replace') as f:
+            for line in f:
+                if '"vrchat_launch"' in line and f'"at": "{day}' in line:n+=1
+    except OSError:pass
+    return n
+
+def launch_refusal(launches=1):
+    """Why `launches` more VRChat launches must not happen now, or None."""
+    if eac_marked_for_deletion():
+        return 'EAC marked for deletion (DeleteFlag 1): reboot needed; every VRChat launch would fail 30005. Nothing was started.'
+    since_boot=eac_installs_since_boot()
+    if since_boot is not None and since_boot+launches>LAUNCH_BUDGET_BOOT:
+        return (f'launch budget spent: {since_boot} EAC driver installs since Windows started (budget {LAUNCH_BUDGET_BOOT}; '
+                'the flag set after 34 on 2026-12-06). Use the running VRChat; a reboot resets the count.')
+    today=sandbox_launches_today()
+    if today+launches>LAUNCH_BUDGET_DAY:
+        return f'launch budget spent: {today} sandbox VRChat launches today (budget {LAUNCH_BUDGET_DAY}). Use the running VRChat.'
+    return None
+
 ABANDONED_PROBES=[]
 
 def run_probe(command,timeout=30):
@@ -1009,7 +1065,9 @@ class Session:
             return self.end_session('yield: '+wants)
         if lease.stale(self.lease['holder'],now):
             self.end_turn('expired')
-        if lease.idle_expired(self.lease,now):
+        if lease.idle_expired(self.lease,now) and not self.vrchat():
+            # A running VRChat keeps the session (2026-12-06): an idle shutdown closed it and the next turn paid a launch.
+            # The owner taking SteamVR back (above) still ends it.
             return self.end_session('idle %d min'%(lease.IDLE_S//60))
         v=self.vrchat()
         if self.vrchat_seen and not v:
@@ -1052,6 +1110,9 @@ class Session:
         if action=='shutdown':
             if h and not args.get('force') and not mine:
                 raise lease.LeaseError(f"{h['owner']} holds the sandbox; only the holder (or --force for recovery) shuts it down")
+            if self.vrchat() and not str(args.get('approved') or '').strip():
+                raise EacBlocked('a shutdown closes the running VRChat, and the next launch costs an EAC driver install (2026-12-06: '
+                                 'DeleteFlag after one too many): it needs --approved "<who told you, why>"; else release your turn')
             self.end_session(args.get('reason') or ('shutdown by '+(owner or 'force')));return {'stopping':True}
         if action=='yield':
             self.j['yielded']='yield command';self.end_session('yield command');return {'stopping':True,'yielded':True}
@@ -1149,6 +1210,8 @@ class Session:
                                    'its world page (it does not travel), so another world or a fresh spawn needs '
                                    '`sandbox.py acquire --owner <you> --cold`.')
             if any(p['name'].lower()=='vrchat.exe' for p in processes()):raise RuntimeError('A VRChat this session did not start is running')
+            refusal=launch_refusal(2)   # a launch may retry once
+            if refusal:raise EacBlocked(refusal)
             # osc_default: a profile's account (never the owner's) on VRChat's own OSC ports 9000/9001, for a test app that talks to
             # those (batch 1130 L: the menus' campaign on the Orbiters test account, profile 1).
             return self.launch(url,profile,osc_default=args.get('osc_default') is True)
@@ -1506,10 +1569,20 @@ def write_render(size):
     if size==DEFAULT_RENDER:RENDER.unlink(missing_ok=True)
     else:RENDER.write_text(f'{size[0]} {size[1]}\n')
 
-def acquire_turn(owner,wait_s=3600,render=None,cold=False,app=None,logs=None,say=print,keep_app=False):
+def acquire_turn(owner,wait_s=3600,render=None,cold=False,app=None,logs=None,say=print,keep_app=False,cold_approved=None):
     """Takes a turn on the shared session, starting the session if none runs. Waits (polling) for its turn and for
     the owner's own VR use to end. A different render size or cold=True restarts SteamVR and VRChat: the driver
-    reads the render size once, when SteamVR loads it."""
+    reads the render size once, when SteamVR loads it.
+    EAC first (2026-12-06): with its driver service marked for deletion nothing starts (EacBlocked). A cold restart (or a
+    render change, which is one) closes VRChat: it needs `cold_approved` (who told you, and why) and the launch budget."""
+    if eac_marked_for_deletion():
+        raise EacBlocked('EAC marked for deletion: reboot needed (DeleteFlag 1; every VRChat launch fails 30005). Nothing was started.')
+    if cold:
+        if not (cold_approved or '').strip():
+            raise EacBlocked('a cold restart closes VRChat and costs an EAC launch: it needs --cold-approved "<who told you, why>" '
+                             '(the orchestrator decides; nobody cold-restarts on their own)')
+        refusal=launch_refusal()
+        if refusal:raise EacBlocked(refusal)
     deadline=time.monotonic()+wait_s
     last_reason=None
     while True:
@@ -1538,9 +1611,18 @@ def acquire_turn(owner,wait_s=3600,render=None,cold=False,app=None,logs=None,say
             except (OSError,urllib.error.URLError) as error:answer={'granted':False,'reason':'controller busy: '+str(error)}
             except RuntimeError as error:answer={'granted':False,'reason':str(error)}
             if answer.get('granted'):
+                if not cold and render and answer['render']!=render:
+                    # another render restarts SteamVR and closes VRChat: the same rule as a cold restart
+                    refusal=None if (cold_approved or '').strip() else ('a render change restarts the session and closes VRChat: '
+                                                                         'it needs --cold-approved "<who told you, why>"')
+                    refusal=refusal or launch_refusal()
+                    if refusal:
+                        try:remote({'action':'release'},journal=j,owner=owner)
+                        except Exception:pass
+                        raise EacBlocked(f"render {answer['render']} -> {render} refused: {refusal}")
                 if cold or (render and answer['render']!=render):
                     say(json.dumps({'restarting':'cold start requested' if cold else f"render {answer['render']} -> {render}"}),flush=True)
-                    remote({'action':'shutdown','reason':'cold restart for '+owner},journal=j,owner=owner)
+                    remote({'action':'shutdown','reason':'cold restart for '+owner,'approved':cold_approved or 'render change'},journal=j,owner=owner)
                     wait_gone(j)
                     cold=False
                     continue
@@ -1578,6 +1660,8 @@ def main(argv):
     parser.add_argument('--wait',type=float,default=3600)
     parser.add_argument('--render')
     parser.add_argument('--cold',action='store_true')
+    parser.add_argument('--cold-approved',help='who told you to cold-restart (closes VRChat; costs an EAC launch), and why')
+    parser.add_argument('--approved',help='shutdown with VRChat running: who told you, and why')
     parser.add_argument('--app')
     parser.add_argument('--logs')
     parser.add_argument('--force',action='store_true')
@@ -1590,7 +1674,9 @@ def main(argv):
     if cmd=='start':serve(owner=a.owner,stream=a.owner or 'shared',keep_app=a.keep_app);return
     if cmd=='acquire':
         if not a.owner:raise SystemExit('acquire needs --owner <stream>')
-        print(json.dumps(acquire_turn(a.owner,a.wait,parse_render(a.render),a.cold,a.app,a.logs,keep_app=a.keep_app)));return
+        try:print(json.dumps(acquire_turn(a.owner,a.wait,parse_render(a.render),a.cold,a.app,a.logs,keep_app=a.keep_app,cold_approved=a.cold_approved)))
+        except EacBlocked as error:raise SystemExit('NOT READY: '+str(error))
+        return
     if cmd=='yield':
         YIELD.parent.mkdir(parents=True,exist_ok=True);YIELD.write_text(time.strftime('%Y-%m-%d %H:%M:%S'))
         j=controller_alive()
@@ -1631,6 +1717,7 @@ def main(argv):
     if cmd in ('renew','shutdown','neutral','app_stop'):
         args={'action':cmd}
         if a.force:args['force']=True
+        if cmd=='shutdown' and a.approved:args['approved']=a.approved
         print(json.dumps(remote(args,owner=a.owner)));return
     if cmd=='call':print(json.dumps(remote(json.loads(a.json),owner=a.owner)));return
     if cmd=='request':

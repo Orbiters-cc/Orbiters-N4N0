@@ -406,6 +406,10 @@ pub struct Happened {
     pub ignored: Option<usize>,
     /// It passed from this hand to the other, which pressed its grip within reach while this one held it (`taken` is the other).
     pub passed_from: Option<usize>,
+    /// The giver let go, but the receiving edge still awaits a tracked pose.
+    pub pending_from: Option<usize>,
+    /// This resolution uses the room plane already frozen at the release edge.
+    pub from_rest: bool,
     /// A trigger was pressed on its X: VRChat closes its camera panel (in stream mode its camera may stay on, and OSC then says nothing).
     pub closed: bool,
     /// A trigger pressed (hand), and where the laser this assumes for VRChat landed on the panel then, in its units (the X is at [`PANEL_X`]).
@@ -436,6 +440,8 @@ pub struct Reckon {
     laid_by: Option<Fit>,
     /// When each hand last let go of it ([`REPICK_AFTER_LET_GO`]).
     let_go_at: [Option<std::time::Instant>; 2],
+    /// Receiving edge retained across a tracking gap. A released camera stays in the room.
+    pending_receiver: Option<(usize, std::time::Instant)>,
     /// The rules before batch 1201 G (a takeover from [`GRAB_REACH_M`], no same-frame repick), for replays measuring the change.
     #[cfg(test)]
     rules_before: bool,
@@ -574,6 +580,10 @@ impl Reckon {
     pub fn clear(&mut self) {
         *self = Self { grips: self.grips, triggers: self.triggers, ..Self::default() };
     }
+    pub fn waiting_on_receiver(&self) -> bool {
+        self.held.is_none() && self.pending_receiver.is_some()
+    }
+
     pub fn held_hand(&self) -> Option<usize> {
         self.held
     }
@@ -598,7 +608,23 @@ impl Reckon {
 
     pub fn step_grips(&mut self, now: std::time::Instant, hands: [Option<Matrix34>; 2], grips: [bool; 2]) -> (Option<Matrix34>, Happened) {
         let mut happened = Happened::default();
-        let was_grips = std::mem::replace(&mut self.grips, grips);
+        let mut was_grips = self.grips;
+        let mut receiving = None;
+        if let Some((hand, since)) = self.pending_receiver {
+            if !grips[hand] || now.saturating_duration_since(since) > std::time::Duration::from_millis(300) {
+                self.pending_receiver = None;
+                if self.held.is_none() {
+                    happened.let_go = Some(1 - hand);
+                    happened.from_rest = true;
+                }
+                super::super::vr_log::line("camera pass: receiving edge expired or released while tracking was missing"); // i18n: not shown (diagnostics)
+            } else if hands[hand].is_some() {
+                receiving = Some(hand);
+                was_grips[hand] = false;
+                self.pending_receiver = None;
+            }
+        }
+        self.grips = grips;
         let Some(at) = self.at else { return (None, happened) };
         let mut room = match self.held {
             Some(hand) => match hands[hand] {
@@ -615,6 +641,10 @@ impl Reckon {
         if let Some(hand) = self.held {
             let other = 1 - hand;
             let pressed = grips[other] && !was_grips[other];
+            if pressed && hands[other].is_none() && !self.rules_before() {
+                self.pending_receiver = Some((other, now));
+                super::super::vr_log::line("camera pass: waiting for the receiving controller pose to check reach"); // i18n: not shown (diagnostics)
+            }
             // Pressed in the very poll the holder let go: the same VRChat frame, judged as a takeover of the held panel as a press a little later
             // is ([`REPICK_AFTER_LET_GO`]; sandbox 2026-12-02, 11 of 12 in the same frame taken from within its reach). Astra, round 4: the press
             // was dropped as "nothing", and an ordinary handoff left the copy lying. Out of the takeover's reach (or under the rules before),
@@ -629,11 +659,15 @@ impl Reckon {
                 self.held = None;
                 self.at = Some(room);
                 self.let_go_at[hand] = Some(now);
-                happened.let_go = Some(hand);
-                if pressed {
+                if self.pending_receiver.is_some() {
+                    happened.pending_from = Some(hand);
+                } else {
+                    happened.let_go = Some(hand);
+                }
+                if pressed && self.pending_receiver.is_none() {
                     happened.ignored = Some(other);
                 }
-            } else if pressed {
+            } else if pressed && self.pending_receiver.is_none() {
                 // The other hand takes it over while this one still holds it (Enzo, 2026-11-16, in his headset), from nearer than a lying panel is
                 // taken ([`HELD_TAKE`], measured 2026-12-02). This hand's grip, still held, is no new press: it gets it back only by letting go and
                 // pressing again. Out of that reach, the press does nothing.
@@ -659,7 +693,7 @@ impl Reckon {
                         continue;
                     }
                     // The other hand let go of it just now, in the same VRChat frame as this press: judged as a takeover of a held panel.
-                    let same_frame = self.let_go_at[1 - hand].is_some_and(|at| now.saturating_duration_since(at) < self.repick());
+                    let same_frame = receiving == Some(hand) || self.let_go_at[1 - hand].is_some_and(|at| now.saturating_duration_since(at) < self.repick());
                     if same_frame && self.rules_before() {
                         happened.ignored = Some(hand);
                         continue;
@@ -670,7 +704,15 @@ impl Reckon {
                         self.held = Some(hand);
                         self.at = Some(then(&undone(&pose), &room));
                         happened.taken = Some(hand);
+                        if receiving == Some(hand) {
+                            happened.passed_from = Some(1 - hand);
+                            happened.from_rest = true;
+                        }
                         break;
+                    } else if receiving == Some(hand) {
+                        happened.let_go = Some(1 - hand);
+                        happened.ignored = Some(hand);
+                        happened.from_rest = true;
                     }
                 }
             }
@@ -686,6 +728,7 @@ impl Reckon {
         self.last = Some(room);
         (Some(room), happened)
     }
+
     /// Consume trigger edges only after every correction and ease has produced
     /// the very plane whose quads will be submitted this turn.
     pub fn press_on(&mut self, shown: Option<Matrix34>, hands: [Option<Matrix34>; 2], triggers: [bool; 2], happened: &mut Happened) {
@@ -3034,6 +3077,33 @@ mod tests {
             println!("  {f}");
         }
     }
+
+    #[test]
+    fn camera_follow_handoff_either_way_and_hidden_receiver() {
+        let t = std::time::Instant::now();
+        let p = facing([0., 0., 0.], [0., 0., 1.]);
+        let dt = std::time::Duration::from_millis(14);
+        for h in 0..2 {
+            let o = 1 - h;
+            let mut r = Reckon::lying_at(p);
+            let left = std::array::from_fn(|i| i == h);
+            let right = std::array::from_fn(|i| i == o);
+            assert_eq!(r.step_at(t, [Some(p); 2], left, [false; 2]).1.taken, Some(h));
+            for hide in [None, Some(h), Some(o)] {
+                let mut k = r;
+                let hands = std::array::from_fn(|i| (hide != Some(i)).then_some(p));
+                let (f, ev) = k.step_at(t + dt, hands, right, [false; 2]);
+                assert!(f.is_some());
+                if hide == Some(o) {
+                    assert!(k.waiting_on_receiver());
+                    assert_eq!(ev.let_go, None);
+                }
+                k.step_at(t + dt + dt, [Some(p); 2], right, [false; 2]);
+                assert_eq!(k.held_hand(), Some(o));
+            }
+        }
+    }
+
     #[test]
     fn camera_follow_room_x_can_close_the_wrong_place() {
         let data = recorded();

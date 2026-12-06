@@ -483,6 +483,7 @@ pub struct Lag {
     said: Option<(Option<(f32, Source)>, Option<f32>)>,
     /// The turn back last shown: its hand, itself, when it last had the poses it needs.
     back_was: Option<(usize, Matrix34, Instant)>,
+    transfer: Option<(usize, Instant, Matrix34)>,
 }
 
 impl Lag {
@@ -778,9 +779,92 @@ impl Lag {
         eased
     }
 
+    /// Correction carried by the receiving controller on the first frame. Seed
+    /// its own filter at its historical pose before deriving the provisional grip.
+    pub fn take_at(&mut self, hand: usize, now: Matrix34, drawn: Matrix34, width: f32) -> Matrix34 {
+        let Some(at) = self.poses.newest() else { return then(&undone(&now), &drawn) };
+        let target = self.was(hand).map_or_else(identity, |old| then(&undone(&now), &old));
+        let grip = then(&undone(&then(&now, &target)), &drawn);
+        let back = self.limit_back(hand, at, now, grip, width, target);
+        self.back_was = Some((hand, back, at));
+        self.transfer = Some((hand, at, back));
+        then(&undone(&then(&now, &back)), &drawn)
+    }
+
+    /// The filter can retain the previous direction across a brake or reversal.
+    /// At each corner limit its travel past ANY plausible panel along the applied
+    /// direction to two mm, including the arc between adjacent tracked poses.
+    fn limit_back(&self, hand: usize, at: Instant, now: Matrix34, grip: Matrix34, width: f32, back: Matrix34) -> Matrix34 {
+        if corner_distance(&grip, &then(&back, &grip), width) <= NOISE_MM / 1000.0 {
+            return back;
+        }
+        let raw = then(&now, &grip);
+        let (lo, hi) = self.range_ms();
+        let safe = |b: &Matrix34| {
+            let shown = then(&then(&now, b), &grip);
+            let mut ok = true;
+            let mut previous: Option<Matrix34> = None;
+            let covered = shifted(at, hi).zip(shifted(at, lo)).and_then(|(from, to)| {
+                self.poses.interval(hand, from, to, |pose| {
+                    let possible = then(&pose, &grip);
+                    for c in CORNERS {
+                        let (p, q, actual) = (corner(&raw, c, width), corner(&shown, c, width), corner(&possible, c, width));
+                        let length = (0..3).map(|i| (q[i] - p[i]).powi(2)).sum::<f32>().sqrt();
+                        if length <= NOISE_MM / 1000.0 {
+                            continue;
+                        }
+                        let beyond = |point: [f32; 3]| (0..3).map(|i| (q[i] - point[i]) * (q[i] - p[i])).sum::<f32>() / length;
+                        let mut excess = beyond(actual);
+                        if let Some(prev) = previous {
+                            let radius = corner(&grip, c, width).iter().map(|v| v * v).sum::<f32>().sqrt();
+                            let sagitta = radius * (1.0 - (0.5 * angle_deg(&prev, &pose).to_radians()).cos());
+                            excess = excess.max(beyond(corner(&then(&prev, &grip), c, width))) + sagitta;
+                        }
+                        ok &= excess <= NOISE_MM / 1000.0;
+                    }
+                    previous = Some(pose);
+                })
+            });
+            if covered.is_none() {
+                corner_distance(&raw, &shown, width) <= NOISE_MM / 1000.0
+            } else {
+                ok
+            }
+        };
+        if safe(&back) {
+            return back;
+        }
+        let mut low = 0.0;
+        let mut high = 1.0;
+        for _ in 0..8 {
+            let fraction = (low + high) * 0.5;
+            if safe(&blend(&identity(), &back, fraction)) {
+                low = fraction;
+            } else {
+                high = fraction;
+            }
+        }
+        blend(&identity(), &back, low)
+    }
+
+    pub fn panel_back(&mut self, hand: usize, at: Instant, now: Matrix34, room: Matrix34, width: f32) -> Matrix34 {
+        if let Some((h, t, back)) = self.transfer.take() {
+            if (h, t) == (hand, at) {
+                return self.limit_back(hand, at, now, then(&undone(&now), &room), width, back);
+            }
+        }
+        let eased = self.back(hand, at, &now);
+        let back = self.limit_back(hand, at, now, then(&undone(&now), &room), width, eased);
+        if let Some((_, stored, _)) = self.back_was.as_mut() {
+            *stored = back;
+        }
+        back
+    }
+
     /// End the device ride. A frozen measurement can still collect pictures.
     pub fn let_go(&mut self) {
         self.back_was = None;
+        self.transfer = None;
     }
 }
 
@@ -1173,4 +1257,74 @@ mod tests {
         assert!(line.contains("inconsistent fits"), "{line}");
     }
 
+    #[test]
+    fn camera_follow_pass_receiver_ease() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let tx = |x| turned([0.; 3], [x, 0., 0.]);
+        let mut lag = Lag::with_marks_ms(50.);
+        lag.known.0 = Some((50., 1.));
+        for n in 0..=200 {
+            lag.pose(at(n), [Some(tx(0.)), Some(tx(0.0007 * (n as f32 - 200.)))]);
+        }
+        let drawn = tx(0.10);
+        let hand = tx(0.);
+        let receiver_grip = lag.take_at(1, hand, drawn, 0.28);
+        let room = then(&hand, &receiver_grip);
+        let back = lag.panel_back(1, at(200), hand, room, 0.28);
+        let shown = super::super::vr::camera_shown(&room, &hand, &back);
+        assert!(apart_m(&drawn, &shown) <= NOISE_MM / 1000.);
+        for n in (214..=620).step_by(14) {
+            let hand = tx(0.0007 * (n.min(270) as f32 - 200.));
+            lag.pose(at(n), [Some(tx(0.)), Some(hand)]);
+            let room = then(&hand, &receiver_grip);
+            let back = lag.panel_back(1, at(n), hand, room, 0.28);
+            if n > 400 {
+                let shown = super::super::vr::camera_shown(&room, &hand, &back);
+                assert!(apart_m(&shown, &then(&hand, &tx(0.135))) < 0.002);
+            }
+        }
+    }
+
+    #[test]
+    fn camera_follow_predicted_turn_and_brake_bound_every_corner() {
+        let start = Instant::now();
+        let mut lag = Lag::default();
+        lag.marks.push_back((start, 65., Some(72.), 23.));
+        lag.frame_interval(1000. / 72.);
+        lag.turn(start);
+        assert!((lag.panel_lag_s() - 0.042).abs() < 0.001);
+        let trajectory = |ms: f32| {
+            let elapsed = (ms - 180.).clamp(0., 160.) - (ms - 360.).clamp(0., 110.);
+            turned([0., elapsed * 0.3, 0.], [elapsed * 0.0007, 1.2, 0.])
+        };
+        let mut peak_correction = 0.0f32;
+        for poll in (0..700).step_by(14) {
+            // A velocity-reporting driver's 24 ms prediction moves this sample.
+            let shown_ms = poll + 24;
+            let at = start + Duration::from_millis(shown_ms);
+            let hand = trajectory(shown_ms as f32);
+            lag.pose(at, [Some(hand), None]);
+            let raw = then(&hand, &grip());
+            let back = lag.panel_back(0, at, hand, raw, 0.28);
+            let shown = super::super::vr::camera_shown(&raw, &hand, &back);
+            peak_correction = peak_correction.max(corner_distance(&raw, &shown, 0.28));
+            for true_lag in [42., 45., 65., 88.] {
+                // Interpolate the actual predicted poses used by the compositor model.
+                let Some(native) = shifted(at, true_lag).and_then(|t| lag.poses.at(0, t)) else { continue };
+                let panel = then(&native, &grip());
+                for c in CORNERS {
+                    let p = corner(&raw, c, 0.28);
+                    let q = corner(&shown, c, 0.28);
+                    let n = corner(&panel, c, 0.28);
+                    let length = (0..3).map(|i| (q[i] - p[i]).powi(2)).sum::<f32>().sqrt();
+                    if length > 0. {
+                        let needed = (0..3).map(|i| (n[i] - p[i]) * (q[i] - p[i])).sum::<f32>() / length;
+                        assert!(length - needed.max(0.) <= 0.002001, "poll {poll}, lag {true_lag}, travel {length}, needed {needed}");
+                    }
+                }
+            }
+        }
+        assert!(peak_correction > 0.025, "normal carry must receive meaningful compensation");
+    }
 }

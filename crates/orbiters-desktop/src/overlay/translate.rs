@@ -25,6 +25,8 @@
 
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
+mod peek;
+
 use super::Presenter;
 use crate::backend::Ctl;
 use crate::state::{Snapshot, TranslateState, TranslateStatus, WorldFollow};
@@ -46,9 +48,8 @@ use std::time::{Duration, Instant};
 const SORT_ORDER: u32 = 6;
 /// How long a translation takes to appear and to go.
 const FADE: Duration = Duration::from_millis(180);
-/// How long the thread waits for the overlays it asked out of the picture ([`Shared::peek`]) to be out of SteamVR's mirror: the
-/// overlay's next turn and two compositor frames at 72 Hz, with the mirror's own age.
-const PEEK_WAIT: Duration = Duration::from_millis(60);
+/// Maximum time spent waiting for proof of a hide before restoring the overlay and trying another look.
+const PEEK_BUDGET: Duration = Duration::from_millis(125);
 /// How old the compositor's mirror picture is when read, against the head poses recorded (the camera tiles' measure).
 const EYE_AGE: Duration = Duration::from_millis(15);
 /// A look's area wider than this (pixels) is read again, in part, at its own scale.
@@ -240,6 +241,7 @@ struct Shared {
     /// they last moved it.
     moved: [f32; 2],
     moved_at: Option<Instant>,
+    anchor_error: [f32; 2],
     /// Lines found again elsewhere than the anchors had them: by how much (anchor space), for the walking speed to learn.
     corrections: Vec<(orbiters_translate::geometry::V3, Option<f32>)>,
     /// SteamVR's eye-to-head transforms and projection tangents (left, right).
@@ -265,8 +267,8 @@ struct Shared {
     registration: u32,
     registration_cleared: u32,
     /// Lines back on screen, drawn at once but not yet confirmed ([`orbiters_translate::track::Track::returned`]): their
-    /// overlays are hidden while the thread reads the words under them, a few frames, once (orchestrator 2026-12-06).
-    peek: Vec<u64>,
+    /// frame and overlay state for the one readable label currently being checked.
+    peek: peek::Peek,
     status: TranslateStatus,
     /// The built-in translator's model, when it is the one translating (batch 1203).
     model: ModelTrack,
@@ -724,6 +726,8 @@ impl TranslateHost {
                 s.moved_at = Some(now);
             }
             s.moved = self.motion.total;
+            let position = self.motion.fused.pos.iter().map(|p| p.xx).fold(0.0f64, f64::max);
+            s.anchor_error = [position.sqrt() as f32, self.motion.fused.yaw.xx.sqrt() as f32];
             // Lines found again elsewhere: how far the walk was misjudged, in tracking space, to learn the speed from.
             for (by, turned) in std::mem::take(&mut s.corrections) {
                 let by = orbiters_translate::geometry::rotate(&self.motion.to_tracking, by);
@@ -809,15 +813,6 @@ impl TranslateHost {
             self.camera_why = None;
         }
         self.animate(cx.overlay, cx.presenter, dt);
-        // The thread looking under lines back on screen: their overlays out of the picture until it has read.
-        let peek = self.shared.locked().peek.clone();
-        for slot in self.slots.iter_mut().filter(|s| s.handle != 0) {
-            let hide = slot.visible && slot.track.is_some_and(|t| peek.contains(&t));
-            if hide != slot.peeked {
-                let _ = cx.overlay.set_alpha(slot.handle, if hide { 0.0 } else { slot.alpha });
-                slot.peeked = hide;
-            }
-        }
         let shown: Vec<Shown> =
             self.slots.iter().filter(|s| s.visible && s.track.is_some()).map(|s| Shown { pose: s.pose, width: s.width, height: s.picture.as_ref().map_or(0.0, |p| p.quad_height), track: s.track }).collect();
         let shown_now = match through {
@@ -827,6 +822,10 @@ impl TranslateHost {
         };
         // What the turn shows, masked out of what is read, and for the reading thread's log line too (never waited for either).
         if let Some(mut s) = self.shared.try_locked() {
+            if through != Through::World || covered || s.registration != self.motion.registration {
+                s.peek.request(None);
+            }
+            s.peek.apply(cx.overlay, cx.steamvr, &mut self.slots, &self.motion, &shown);
             s.shown = shown;
             s.status.shown = shown_now;
             s.world = follow;
@@ -1193,6 +1192,7 @@ impl TranslateHost {
 
     fn fade_all(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, dt: f32) {
         for slot in &mut self.slots {
+            slot.peeked = false;
             slot.to = 0.0;
         }
         self.animate(overlay, presenter, dt.max(FADE.as_secs_f32()));
@@ -1706,12 +1706,14 @@ fn reading(
     let mut quiet: Option<M34> = None;
     // The world's registration the thread's lines were placed in ([`Shared::registration`]).
     let mut registration_done = 0u32;
+    let mut last_peek = 0;
+    let mut peek_retry_logged = None;
     // VRChat's camera's picture and the held screen's, read flat (batch 1205).
     let mut flat = FlatRead::default();
     while !stop.load(Ordering::Relaxed) {
-        let (heads, eyes, paused, shown, now_settings, moved, moved_at, world, registration) = {
+        let (heads, eyes, paused, shown, now_settings, moved, moved_at, world, registration, anchor_error) = {
             let s = shared.locked();
-            (s.heads.clone(), s.eyes, s.paused, s.shown.clone(), s.settings.clone(), s.moved, s.moved_at, s.world, s.registration)
+            (s.heads.clone(), s.eyes, s.paused, s.shown.clone(), s.settings.clone(), s.moved, s.moved_at, s.world, s.registration, s.anchor_error)
         };
         // The world's registration lost: no line placed before is kept (its translation is, in the cache).
         if registration != registration_done {
@@ -1729,6 +1731,7 @@ fn reading(
             let mut c = lock();
             c.tracker.away_s = away_for(world);
             c.tracker.moved = moved;
+            c.tracker.anchor_error = anchor_error;
             // VRChat shows the sticks' motion a little later than they are read: a look up to 0.4 s after they moved
             // the player does not re-anchor.
             c.tracker.moving = moved_at.is_some_and(|t| t.elapsed() < Duration::from_millis(400));
@@ -1900,29 +1903,44 @@ fn reading(
         // For one look their overlays leave the picture (a few frames), and the words under them are read: found, the line is
         // confirmed; not found in two looks (`track::MISSES`), it goes (orchestrator 2026-12-06: a changed sign's old label shows
         // that long at most, an unchanged one stays on its words from the first frame back).
-        let peek: Vec<u64> = {
-            let c = lock();
-            c.tracker.tracks.iter().filter(|t| t.returned && shown.iter().any(|s| s.track == Some(t.id))).map(|t| t.id).collect()
-        };
-        if !peek.is_empty() {
-            shared.locked().peek = peek.clone();
-            std::thread::sleep(PEEK_WAIT);
-        }
-        let shown: Vec<Shown> = shown.into_iter().filter(|s| !s.track.is_some_and(|t| peek.contains(&t))).collect();
+        let target = heads.back().and_then(|(_, h)| {
+            let view = EyeView { eye: compose(h, &eye_to_head[0]), mirror: Mirror::whole_eye(raw[0]), size: whole_size.map(|v| v as f32) };
+            lock().tracker.tracks.iter().filter(|t| t.returned && shown.iter().any(|s| s.track == Some(t.id) && peek::readable(s, &view, areas[0])))
+                .map(|t| t.id).min_by_key(|&id| (id <= last_peek, id))
+        });
         let began = Instant::now();
-        let read = reader.read_pair_into(source, [Some(areas[0]), Some(areas[1])], &mut pictures);
-        if !peek.is_empty() {
-            shared.locked().peek.clear();
+        let crops = [Some(areas[0]), Some(areas[1])];
+        let mut verified = None;
+        if let Some(id) = target {
+            last_peek = id;
+            verified = peek::capture(id, registration, shared, stop, source, reader, crops, &mut pictures, eye_to_head, raw);
+            if verified.is_none() && peek_retry_logged.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(5)) {
+                note(&format!("peek of line {id} had no verified uncovered stereo frame; keeping it masked and retrying")); // i18n: not shown (a log line)
+                peek_retry_logged = Some(Instant::now());
+            }
         }
-        if let Err(e) = read {
-            set_status(shared, TranslateState::Problem { key: orbiters_i18n::mark("SteamVR does not show the headset's view.").into(), detail: Some(e) });
-            std::thread::sleep(Duration::from_secs(1));
-            continue;
+        let (head, taken, shown) = if let Some(f) = verified {
+            (f.head, f.at, f.shown)
+        } else {
+            // An ordinary look can still read other signs. Include every label in the mask even if
+            // the compositor has yet to put it back after an inconclusive peek.
+            let at = Instant::now();
+            if let Err(e) = reader.read_pair_into(source, crops, &mut pictures) {
+                set_status(shared, TranslateState::Problem { key: orbiters_i18n::mark("SteamVR does not show the headset's view.").into(), detail: Some(e) });
+                std::thread::sleep(Duration::from_secs(1));
+                continue;
+            }
+            let taken = at.checked_sub(EYE_AGE).unwrap_or(at);
+            let s = shared.locked();
+            let Some(head) = head_at(&s.heads, taken) else { continue };
+            (head, taken, s.shown.clone())
+        };
+        {
+            let s = shared.locked();
+            if s.registration != registration || s.through != Through::World || s.paused { continue; }
         }
         let pictures_ms = began.elapsed().as_secs_f32() * 1000.0;
-        let taken = began.checked_sub(EYE_AGE).unwrap_or(began);
-        let Some(head) = head_at(&heads, taken) else { continue };
-        let whole = [pictures[0].whole[0] as f32, pictures[0].whole[1] as f32];
+        let whole = pictures[0].whole.map(|v| v as f32);
         let views = [0, 1].map(|k| EyeView { eye: compose(&head, &eye_to_head[k]), mirror: Mirror::whole_eye(raw[k]), size: whole });
         let known = whole_size[0] < u32::MAX / 4;
         whole_size = pictures[0].whole;
@@ -1965,7 +1983,7 @@ fn reading(
         if stop.load(Ordering::Relaxed) {
             break;
         }
-        let now = started.elapsed().as_secs_f64() - began.elapsed().as_secs_f64() - EYE_AGE.as_secs_f64();
+        let now = taken.saturating_duration_since(started).as_secs_f64();
         let step = step.map(|(lines, timings)| {
             let mut c = lock();
             let before = c.tracker.tracks.iter().map(|t| t.id).max().unwrap_or(0);

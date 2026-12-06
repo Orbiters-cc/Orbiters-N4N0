@@ -74,10 +74,15 @@ impl MirrorSource {
 
     /// Latest compositor frame, for rejecting eye reads that straddle a frame boundary.
     pub fn frame_index(&self) -> Option<u32> {
+        self.frame_timing().map(|t| t.frame_index)
+    }
+
+    /// The frame index and the pose used to render that frame, from one OpenVR query.
+    pub fn frame_timing(&self) -> Option<FrameTiming> {
         type F = unsafe extern "system" fn(*mut FrameTiming, u32) -> bool;
         let mut timing=FrameTiming { size:std::mem::size_of::<FrameTiming>() as u32,..Default::default() };
         // SAFETY: IVRCompositor_029 entry 10 is GetFrameTiming. The caller retains the live Client.
-        unsafe { entry::<F>(self.table,10)(&mut timing,0) }.then_some(timing.frame_index)
+        unsafe { entry::<F>(self.table,10)(&mut timing,0) }.then_some(timing)
     }
     /// See [`Compositor::mirror_d3d11`].
     ///

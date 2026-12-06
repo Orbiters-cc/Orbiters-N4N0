@@ -610,8 +610,8 @@ def current_render():
 
 def menu_panels(image):
     """VRChat menu panels seen in a left-eye picture: [(x, y, w, h)] in a 1584x1728 frame. A panel is VRChat's
-    neutral dark grey (not the world's navy), a mostly filled box at least 250 px wide, clear of the sides and top (a dark
-    sky, wall or floor reaches them); one cut by the bottom edge (the Quick Menu by the left hand with the head level)
+    neutral dark grey (not the world's navy), a mostly filled box at least 250 px wide, clear of the top and not spanning
+    the frame from side to side (a dark sky, wall or floor does); one cut by the bottom edge (the Quick Menu by the left hand with the head level)
     counts with less of its height. Checked 2026-12-06 on batch-1207 sandbox-preflight/regress (16 labelled pictures,
     Quick Menu, main menu and none, head 35 deg down) and this session's neutral/ captures (head level)."""
     import warnings
@@ -627,7 +627,7 @@ def menu_panels(image):
     found=[]
     for x,y,w,h,a in stats[1:]:
         if w<250 or a/(w*h)<.42 or h>1.3*w:continue
-        if x<=3 or y<=3 or x+w>=1581:continue
+        if y<=3 or (x<=3 and x+w>=1581):continue
         if h<(.25 if y+h>=1725 else .4)*w:continue
         found.append((int(x),int(y),int(w),int(h)))
     return found

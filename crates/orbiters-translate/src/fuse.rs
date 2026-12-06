@@ -55,6 +55,8 @@ impl Dof {
         self.bb = self.xx + r;
         self.xb = -self.xx;
         self.b = 0.0;
+        // (Batch 1206 review: a count left from the last drop let one bad reading of the new one through whole.)
+        self.strikes = 0;
     }
 
     pub fn grow(&mut self, q: f32) {
@@ -376,15 +378,25 @@ impl Fused {
         self.last_at = Some(t);
     }
 
-    /// A reading of the moment `t`: the drop's two points placed in the room (`pa`, `pb`), read with scale `k` (room metres a
-    /// world metre), and the variances of its yaw and of A's place. Returns the correction taken (radians, metres).
-    pub fn reading(&mut self, t: f64, drop: u32, k: f32, pa: V3, pb: V3, r_yaw: f32, r_pos: f32) -> Option<(f32, f32)> {
-        let est_t = self.at(t)?;
-        self.grow_to(t);
-        let fresh = match self.reference {
+    /// Whether a reading of `drop` read with scale `k` would be a new reference (the drop's first, or the scale changed).
+    pub fn needs_reference(&self, drop: u32, k: f32) -> bool {
+        match self.reference {
             Some((_, d, k0)) => d != drop || (k - k0).abs() > 0.01 * k0,
             None => true,
-        };
+        }
+    }
+
+    /// A reading of the moment `t`: the drop's two points placed in the room (`pa`, `pb`), read with scale `k` (room metres a
+    /// world metre), and the variances of its yaw and of A's place. Returns the correction taken (radians, metres).
+    ///
+    /// A new drop's first reading is its reference at once, whatever moved then (batch 1206: waiting for a quiet one, as the
+    /// review proposed, let the sticks' error of the whole walk into the reference, which no later reading can take out: the
+    /// simulation's median at 2 m went from 6 to 165 mm). The walk's speed times the timing error (about 4 cm in the sandbox)
+    /// stays in it instead.
+    pub fn reading(&mut self, t: f64, drop: u32, k: f32, pa: V3, pb: V3, r_yaw: f32, r_pos: f32) -> Option<(f32, f32)> {
+        let est_t = self.at(t)?;
+        let fresh = self.needs_reference(drop, k);
+        self.grow_to(t);
         if fresh {
             let back = inverse(&est_t);
             // The pivot moved from the last drop's A to this one's: the estimate's yaw error is a move there.
@@ -462,6 +474,110 @@ impl Fused {
 
 fn wrap(a: f32) -> f32 {
     (a + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
+}
+
+/// The head's level axes in the room: right, back (SteamVR's z), without its pitch and roll.
+pub fn level_axes(head: &M34) -> (V3, V3) {
+    let (x, z) = (axis(head, 0), axis(head, 2));
+    (geometry::normalized([x[0], 0.0, x[2]]), geometry::normalized([z[0], 0.0, z[2]]))
+}
+
+/// Where VRChat turns the world with the smooth-turning stick, learnt from the eyes anchor (batch 1206). It is not the eyes: in
+/// the VR sandbox (real VRChat, avatar "M8c a", 2026-12-05) the anchor's two points went round a centre 13 cm (world metres) behind
+/// the eyes' receivers, both points (radii 0.33 and 0.91 m, circles to 10 and 27 mm rms) and both directions: the player's root,
+/// where the avatar stands, not its view. Turning the estimate about the eyes put the world 2 x 13 cm x sin(turn / 2) off by the
+/// end of each turn (16 cm after 85 degrees), which the anchor then had to take back. Learnt per avatar (its view's offset from its
+/// root is the avatar's): from pairs of readings 0.06 to 0.4 s apart while only the stick turned the world, the head nearly
+/// still, the centre that turns the first pair of points into the second, in the head's level frame.
+#[derive(Clone, Debug, Default)]
+pub struct TurnPivot {
+    ata: [[f64; 2]; 2],
+    atb: [f64; 2],
+    pub pairs: u32,
+    last: Option<(f64, u32, M34, V3, V3)>,
+    /// The centre from the eyes in the head's level frame (room metres: to the right, to the back), once learnt.
+    pub offset: Option<[f32; 2]>,
+}
+
+/// Pairs before the learnt centre is used.
+pub const PIVOT_PAIRS: u32 = 6;
+/// The furthest a centre may be from the eyes (room metres): past it a pair was misread.
+const PIVOT_MAX_M: f32 = 0.4;
+
+impl TurnPivot {
+    pub fn forget(&mut self) {
+        *self = Self::default();
+    }
+
+    /// A reading's two points in the room, placed with `head` of its moment, while the stick turned the world and only it
+    /// (the caller says).
+    pub fn add(&mut self, t: f64, drop: u32, head: &M34, pa: V3, pb: V3) {
+        let Some((t1, d1, h1, a1, b1)) = self.last else {
+            self.last = Some((t, drop, *head, pa, pb));
+            return;
+        };
+        if t - t1 < 0.06 {
+            return;
+        }
+        self.last = Some((t, drop, *head, pa, pb));
+        if d1 != drop || t - t1 > 0.4 {
+            return;
+        }
+        let (o1, o2) = (origin(&h1), origin(head));
+        let moved = sub(o2, o1);
+        let (r1, k1) = level_axes(&h1);
+        let (r2, k2) = level_axes(head);
+        let head_turn = wrap(k2[0].atan2(k2[2]) - k1[0].atan2(k1[2]));
+        if moved[0].hypot(moved[2]) > 0.03 || head_turn.abs() > 0.09 {
+            return;
+        }
+        let (s1, s2) = (sub(b1, a1), sub(pb, pa));
+        let phi = wrap(s2[0].atan2(s2[2]) - s1[0].atan2(s1[2]));
+        if phi.abs() < 0.1 {
+            return;
+        }
+        // The turn by phi about +y (headings, atan2(x, z), add phi): P2 - C = R (P1 - C), so (I - R) C = P2 - R P1, with
+        // C = h + o_right r + o_back b: two equations a point, in x and z.
+        let (c, s) = (phi.cos(), phi.sin());
+        let rot = |p: V3| [p[0] * c + p[2] * s, -p[0] * s + p[2] * c];
+        let less = |p: V3| {
+            let q = rot(p);
+            [p[0] - q[0], p[2] - q[1]]
+        };
+        let h = scale(add(o1, o2), 0.5);
+        let (r, b) = (geometry::normalized(add(r1, r2)), geometry::normalized(add(k1, k2)));
+        let (cr, cb, ch) = (less(r), less(b), less(h));
+        for (p1, p2) in [(a1, pa), (b1, pb)] {
+            let q = rot(p1);
+            let rhs = [p2[0] - q[0] - ch[0], p2[2] - q[1] - ch[1]];
+            for row in 0..2 {
+                let g = [cr[row] as f64, cb[row] as f64];
+                for i in 0..2 {
+                    for j in 0..2 {
+                        self.ata[i][j] += g[i] * g[j];
+                    }
+                    self.atb[i] += g[i] * rhs[row] as f64;
+                }
+            }
+        }
+        self.pairs += 1;
+        let det = self.ata[0][0] * self.ata[1][1] - self.ata[0][1] * self.ata[1][0];
+        if self.pairs >= PIVOT_PAIRS && det.abs() > 1e-9 {
+            let o = [
+                ((self.atb[0] * self.ata[1][1] - self.atb[1] * self.ata[0][1]) / det) as f32,
+                ((self.ata[0][0] * self.atb[1] - self.ata[1][0] * self.atb[0]) / det) as f32,
+            ];
+            self.offset = (o[0].hypot(o[1]) <= PIVOT_MAX_M).then_some(o);
+        }
+    }
+
+    /// Where the stick turns the world about, for this head (room): the learnt centre, else the eyes.
+    pub fn centre(&self, head: &M34) -> V3 {
+        let eyes = origin(head);
+        let Some(o) = self.offset else { return eyes };
+        let (r, b) = level_axes(head);
+        add(eyes, add(scale(r, o[0]), scale(b, o[1])))
+    }
 }
 
 /// A pose between the two entries around `t` (the oldest or newest beyond them): its move in proportion, its turn about the
@@ -557,6 +673,38 @@ mod tests {
         assert_eq!(d.strikes, 1);
         d.update(0.0, 4e-6);
         assert_eq!(d.strikes, 0);
+    }
+
+    /// The stick turns the world about a centre 12 cm behind the eyes; the head looks a little aside and sways: the pairs of
+    /// readings find the centre, in the head's level frame, to a centimetre.
+    #[test]
+    fn vrchat_s_turn_centre_is_found_behind_the_eyes() {
+        let head_yaw = 0.4f32;
+        let head = geometry::rotation([0.0, 1.0, 0.0], head_yaw, [0.1, 1.6, 0.2]);
+        let (r, b) = level_axes(&head);
+        let centre = add(origin(&head), add(scale(r, 0.01), scale(b, 0.12)));
+        let (a0, b0) = ([0.3f32, 1.5, -0.6], [0.8f32, 1.5, -1.2]);
+        let mut p = TurnPivot::default();
+        for i in 0..40 {
+            let t = i as f64 * 0.021;
+            let turned = turn_and_move(centre, -3.3 * t as f32, [0.0; 3]);
+            // Each reading's points off by up to 4 mm.
+            let n = [0.004 * (i as f32 * 1.7).sin(), 0.0, 0.004 * (i as f32 * 2.3).cos()];
+            p.add(t, 1, &head, add(apply(&turned, a0), n), add(apply(&turned, b0), scale(n, -1.0)));
+        }
+        let o = p.offset.expect("learnt");
+        assert!((o[0] - 0.01).abs() < 0.015 && (o[1] - 0.12).abs() < 0.015, "{o:?} from {} pairs", p.pairs);
+        let c = p.centre(&head);
+        assert!(norm(sub(c, centre)) < 0.02);
+        // The head moving between two readings: nothing is learnt from them.
+        let mut q = TurnPivot::default();
+        for i in 0..40 {
+            let t = i as f64 * 0.021;
+            let h = geometry::rotation([0.0, 1.0, 0.0], head_yaw + 0.5 * i as f32, [0.1, 1.6, 0.2]);
+            let turned = turn_and_move(centre, -3.3 * t as f32, [0.0; 3]);
+            q.add(t, 1, &h, apply(&turned, a0), apply(&turned, b0));
+        }
+        assert_eq!(q.pairs, 0);
     }
 
     #[test]

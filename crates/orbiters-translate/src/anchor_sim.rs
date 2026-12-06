@@ -243,7 +243,8 @@ pub fn run_late(s: &Scenario, frame: Option<AnchorFrame>, body: Body, tuning: Tu
         // The anchor in VRChat this frame.
         if let Some(frame) = frame {
             let head_world = compose(&to_world, &head_room);
-            let eyes_w = origin(&head_world);
+            // The eyes receivers sit 2.8 cm before the headset's origin (measured in the sandbox, batch 1206).
+            let eyes_w = apply(&head_world, [0.0, 0.0, -crate::motion::RECEIVERS_AHEAD_M]);
             let (centre, turn) = match frame {
                 AnchorFrame::Body => (apply(&head_world, scale(bone_from_eyes, 1.0)), yaw(w + body_yaw)),
                 AnchorFrame::Eyes => (eyes_w, {
@@ -436,16 +437,22 @@ pub struct Real {
     pub fused: bool,
     /// VRChat's tracking scale told at the start (batch 1206: the service reads it from VRChat's log).
     pub scale_said: bool,
+    /// How far before the headset's origin the eyes receivers sit (room metres; the sandbox measured
+    /// [`crate::motion::RECEIVERS_AHEAD_M`]; batch 1205's pinned runs keep 0, as they were simulated).
+    pub receivers_ahead: f32,
+    /// How far behind the eyes VRChat turns the world with the stick (world metres; the sandbox measured 0.13 for "M8c a"; 0:
+    /// about the eyes, as every run before batch 1206 had it).
+    pub pivot: f32,
 }
 
 impl Real {
     pub fn his() -> Self {
-        Self { vrchat_hz: 72.0, reading_hz: 48.0, overlay_hz: 110.0, lead: 0.035, transport: 0.008, neck: [0.0, 0.10, -0.08], player_height: None, size: 1.0, swap: None, params_after: 0.0, old_service: false, anchor: true, fused: true, scale_said: true }
+        Self { vrchat_hz: 72.0, reading_hz: 48.0, overlay_hz: 110.0, lead: 0.035, transport: 0.008, neck: [0.0, 0.10, -0.08], player_height: None, size: 1.0, swap: None, params_after: 0.0, old_service: false, anchor: true, fused: true, scale_said: true, pivot: 0.0, receivers_ahead: crate::motion::RECEIVERS_AHEAD_M }
     }
 
     /// His session as batch 1205's overlay read it: no scale said, the anchor's own estimate.
     pub fn batch_1205() -> Self {
-        Self { fused: false, scale_said: false, ..Self::his() }
+        Self { fused: false, scale_said: false, receivers_ahead: 0.0, ..Self::his() }
     }
 }
 
@@ -467,6 +474,8 @@ pub struct RealErrors {
     pub lead: f32,
     /// The run as the overlay's "Record two minutes" writes it (`replay::Record`).
     pub records: Vec<crate::replay::Record>,
+    /// VRChat's turning centre as learnt (room metres right and back of the eyes).
+    pub pivot: Option<[f32; 2]>,
     /// Each turn: the time, what the sticks moved, what the anchor corrected (world translation in tracking space, metres), the
     /// drop count and whether it was held (to look into a run).
     pub parts: Vec<(f64, V3, V3, u32, bool)>,
@@ -596,9 +605,11 @@ pub fn run_real(r: &Real, seconds: f64) -> RealErrors {
                 t_world = add(t_world, scale(d, vr_dt as f32));
             }
             if act.turn.abs() >= 0.7 {
-                let before = world_of(w, t_world, eyes_room);
+                // About VRChat's turning centre, `pivot` world metres behind the eyes.
+                let centre = add(eyes_room, scale(crate::fuse::level_axes(&head_now).1, r.pivot / size));
+                let before = world_of(w, t_world, centre);
                 w += -act.turn.signum() * TURN_RATE * vr_dt as f32;
-                let after = world_of(w, t_world, eyes_room);
+                let after = world_of(w, t_world, centre);
                 t_world = add(t_world, sub(before, after));
             }
             // VRChat's speeds: how the playspace carried the avatar through the world, the avatar's own axes (its body faces where
@@ -621,7 +632,7 @@ pub fn run_real(r: &Real, seconds: f64) -> RealErrors {
             let exists = worn_since.is_some_and(|s| now - s >= r.params_after);
             let head_vr = his_head(now + r.lead, r.neck);
             let head_world = compose(&to_world, &head_vr);
-            let centre = origin(&head_world);
+            let centre = apply(&head_world, [0.0, 0.0, -r.receivers_ahead]);
             let turn = {
                 let mut m = head_world;
                 for k in 0..3 {
@@ -726,6 +737,7 @@ pub fn run_real(r: &Real, seconds: f64) -> RealErrors {
     out.scale = l.anchor.scale;
     out.used = l.anchor.used;
     out.lead = l.anchor.lead;
+    out.pivot = l.pivot.offset;
     out
 }
 
@@ -862,6 +874,28 @@ mod tests {
             let idle = crate::replay::idle_drift(&e.records, &crate::replay::mapped_track(&e.records));
             assert!(idle.per_second() < 30.0, "params after {params_after} s: a still world moved {} mm a second", idle.per_second());
         }
+    }
+
+    /// Batch 1206: VRChat turns the world about the player's root, 13 cm behind the eyes (measured in the sandbox). The fused
+    /// estimate learns that centre from the anchor during his turns and keeps the world as well as when VRChat turned it about
+    /// the eyes.
+    #[test]
+    fn fused_vrchat_s_turning_centre_behind_the_eyes_is_learnt() {
+        let p95 = |r: &Real| {
+            let e = run_real(r, 25.0);
+            let all: Vec<f32> = e.at_2m.iter().map(|(m, _)| *m).collect();
+            (stats(&all), e.pivot)
+        };
+        let (eyes, _) = p95(&Real::his());
+        let (behind, learnt) = p95(&Real { pivot: 0.13, ..Real::his() });
+        println!("fused, VRChat turning about the eyes: 2 m before the head median {:.0} p95 {:.0} max {:.0} mm", eyes.0, eyes.1, eyes.2);
+        println!("fused, VRChat turning 13 cm behind: median {:.0} p95 {:.0} max {:.0} mm, centre learnt {learnt:?}", behind.0, behind.1, behind.2);
+        // (His one half-second turn may not give enough quiet pairs: `fuse::tests::vrchat_s_turn_centre_is_found_behind_the_eyes`
+        // holds the learning itself.)
+        if let Some(o) = learnt {
+            assert!(o[0].abs() < 0.04 && (o[1] - 0.13).abs() < 0.04, "{o:?}");
+        }
+        assert!(behind.1 < eyes.1 + 30.0, "p95 {} against {}", behind.1, eyes.1);
     }
 
     /// Batch 1206, the fused anchor with VRChat's scale said (what the service now tells): his looks about, at VRChat's leads and

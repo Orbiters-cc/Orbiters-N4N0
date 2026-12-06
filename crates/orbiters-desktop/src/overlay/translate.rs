@@ -913,11 +913,11 @@ impl TranslateHost {
             return;
         }
         let what = if f.movers != movers {
-            "the world moved by itself (readings far beyond their noise three times running), the estimate follows the anchor"
+            "the world moved by itself (readings far beyond their noise three times running), the estimate follows the anchor" // i18n: not shown (a log's line)
         } else if f.references != references {
-            "the anchor was dropped anew, its first reading is its own reference"
+            "the anchor was dropped anew, its first reading is its own reference" // i18n: not shown (a log's line)
         } else {
-            "a correction too large to ease is shown at once"
+            "a correction too large to ease is shown at once" // i18n: not shown (a log's line)
         };
         note(&format!(
             "world following: {what}; correction {:.2} deg {:.0} mm, references {}, movers {}, readings used {}, scale {:.3} (VRChat's {:?}, from distances {:?}), readings' head {:.0} ms after they came, head turned {:.1} rad", // i18n: not shown (a log's line)

@@ -204,6 +204,12 @@ pub const ANCHOR_SETTLE_S: f64 = 0.025;
 pub const ANCHOR_REACH: f32 = 3.0;
 pub const ANCHOR_SPACING: f32 = 0.15;
 pub const ANCHOR_BASELINE: f32 = 0.6;
+/// The eyes receivers' origin before the headset's (room metres, the head's forward): the VR sandbox's fit of all head moves.
+pub const RECEIVERS_AHEAD_M: f32 = 0.028;
+/// A reading whose moment has no overlay turn this near on either side (seconds) fell in a stall.
+const READING_GAP_S: f64 = 0.025;
+/// Readings while the head turns faster than this (radians a second) are left out of the fused estimate (batch 1206 review).
+pub const HEAD_TURN_GATE: f32 = 1.0;
 /// Its senders' radius, N4N0's units: a proximity reads from the sender's surface (the VRChat SDK's contact simulation,
 /// 2026-11-30: `1 - (distance - radius) / reach`, to 0.03 mm).
 pub const ANCHOR_SENDER: f32 = 0.001;
@@ -643,11 +649,13 @@ pub struct Locomotion {
     pub vrchat_scale: Option<f32>,
     /// The eyes anchor fused with the sticks ([`Tuning::fused`]).
     pub fused: crate::fuse::Fused,
+    /// Where VRChat turns the world with the stick, learnt from the eyes anchor ([`crate::fuse::TurnPivot`], batch 1206).
+    pub pivot: crate::fuse::TurnPivot,
 }
 
 impl Default for Locomotion {
     fn default() -> Self {
-        Self { to_tracking: IDENTITY, tuning: Tuning::default(), osc: Osc::default(), player_height: None, gain: 1.0, turn_gain: 1.0, turned_by: 0.0, turn: TurnStick::default(), last: None, walked: 0.0, turned: 0.0, walked_by: [0.0; 3], total: [0.0; 2], cam: CameraFix::default(), anchor: AnchorFix::default(), world_speed: 1.0, walk_last: None, walk_held: None, walk_steady_since: None, said_last: None, said_level_since: None, walk_since: None, desktop: false, vrchat_scale: None, fused: crate::fuse::Fused::default() }
+        Self { to_tracking: IDENTITY, tuning: Tuning::default(), osc: Osc::default(), player_height: None, gain: 1.0, turn_gain: 1.0, turned_by: 0.0, turn: TurnStick::default(), last: None, walked: 0.0, turned: 0.0, walked_by: [0.0; 3], total: [0.0; 2], cam: CameraFix::default(), anchor: AnchorFix::default(), world_speed: 1.0, walk_last: None, walk_held: None, walk_steady_since: None, said_last: None, said_level_since: None, walk_since: None, desktop: false, vrchat_scale: None, fused: crate::fuse::Fused::default(), pivot: crate::fuse::TurnPivot::default() }
     }
 }
 
@@ -867,7 +875,9 @@ impl Locomotion {
             self.turned_by += turned;
         }
         if turned != 0.0 {
-            motion = compose(&turn_about(head, turned), &motion);
+            // About VRChat's centre once the eyes anchor taught it (batch 1206: 13 cm behind the eyes in the sandbox), else the eyes.
+            let centre = if self.tuning.fused && !self.desktop { self.pivot.centre(&input.head) } else { head };
+            motion = compose(&turn_about(centre, turned), &motion);
             self.turned += turned.abs();
             self.total[1] += turned.abs();
         }
@@ -984,6 +994,14 @@ impl Locomotion {
             if !known {
                 continue;
             }
+            // A reading whose moment fell in an overlay stall (a menu, his overlay-stalls.log: 150 to 540 ms) would get a head
+            // interpolated across it: left out (batch 1206 review).
+            let i = fix.timeline.partition_point(|(tt, _, _)| *tt <= t);
+            let before_near = i > 0 && t - fix.timeline[i - 1].0 <= READING_GAP_S;
+            let after_near = i == fix.timeline.len() || fix.timeline[i].0 - t <= READING_GAP_S;
+            if !(before_near && after_near) {
+                continue;
+            }
             let mut quiet = !sticks_now;
             for (tt, _, m) in fix.timeline.iter() {
                 if *tt >= at - 0.15 && *m != IDENTITY {
@@ -1007,7 +1025,9 @@ impl Locomotion {
             let (Some(a), Some(b)) = (read(0), read(1)) else { continue };
             // Unity's axes to SteamVR's (Z back).
             let (a, b) = ([a[0], a[1], -a[2]], [b[0], b[1], -b[2]]);
-            let eyes = origin(&head);
+            // The receivers sit before the headset's origin (the sandbox's fit of all head moves: 2.8 cm; unapplied, the placed
+            // point was off by up to 5.6 cm as the head turned: batch 1206 review).
+            let eyes = geometry::apply(&head, [0.0, 0.0, -RECEIVERS_AHEAD_M]);
             let pa = geometry::add(eyes, scale(geometry::rotate(&head, a), k));
             let pb = geometry::add(eyes, scale(geometry::rotate(&head, b), k));
             let drop = fix.drop;
@@ -1019,9 +1039,23 @@ impl Locomotion {
             }
             // How unsure the reading's moment is: the lead, once learnt, to about its jitter (the sandbox: p10 to p90 of VRChat's
             // delay 25 to 44 ms).
-            let sigma_t = if fix.lead_turned >= LEAD_TURNED_RAD { 0.010 } else { 0.030 };
+            // (Batch 1206 review: 10 ms made a headset whose lead is 50 ms from the learnt one a world moving by itself at each
+            // look; the sandbox's own jitter is p10 to p90 25 to 44 ms.)
+            let sigma_t = if fix.lead_turned >= LEAD_TURNED_RAD { 0.025 } else { 0.040 };
             if quiet && still && settled_long && turning < SCALE_TURN_MAX {
                 self.fused.range.add(t, drop, eyes, geometry::norm(a), geometry::norm(b), pa, pb);
+            }
+            // The stick turning the world and nothing else (no walk, the head nearly still): VRChat's turning centre.
+            let world_turning = fix.timeline.iter().any(|(tt, _, m)| *tt >= t - 0.15 && *tt <= t + 0.15 && heading(m).abs() > 1e-5);
+            if world_turning && turning < 0.8 && speed < 0.2 {
+                self.pivot.add(t, drop, &head, pa, pb);
+            }
+            // Readings of a fast look or of a stick turn are left out (batch 1206 review): their moment is only as sure as the
+            // lead, and VRChat's world and the overlay's head may be late by different amounts. The sticks carry the world
+            // through them; the next readings correct it.
+            // (A new drop's first reading is still taken as its reference: see `Fused::reading`.)
+            if (turning > HEAD_TURN_GATE || world_turning) && !self.fused.needs_reference(drop, k) {
+                continue;
             }
             let far = k * geometry::norm(a);
             // Readings while the sticks move the world are trusted as at rest: a new drop is often taken while walking, and a
@@ -1211,6 +1245,7 @@ impl Locomotion {
                 self.osc.eye_height = None;
                 self.fused.new_drop();
                 self.fused.range.forget();
+                self.pivot.forget();
             }
             ANCHOR_HOLD => {
                 // Held (dropped anew) or let go to follow the head (the service says, as it tells the avatar): nothing is compared

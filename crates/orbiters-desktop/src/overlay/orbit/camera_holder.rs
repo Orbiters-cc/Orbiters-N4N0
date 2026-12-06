@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use orbiters_openvr::Matrix34;
 
-use super::camera_reckon::{then, undone, Happened, OSC_POSE_LATE};
+use super::camera_reckon::{then, undone, Happened, GRAB_POINT, GRAB_REACH_M, OSC_POSE_LATE};
 
 /// The span over which VRChat's turns and the hands' are compared.
 pub const AGREE_WINDOW: Duration = Duration::from_millis(400);
@@ -41,6 +41,9 @@ pub const STILL_PANEL_DEG: f32 = 3.0;
 pub const AFTER_FIX: Duration = Duration::from_millis(600);
 /// A press (taken or ignored) or a let-go of a hand this recent says where VRChat's grab of it was made.
 pub const PRESS_RECENT: Duration = Duration::from_secs(3);
+/// The farthest VRChat's panel can be from the hand that took it: its grab reach, beyond its pickup box's half diagonal (`GRAB_BOX`,
+/// 0.17 m), from the grab point (0.085 m from the controller).
+pub const GRIP_AT_MOST_M: f32 = GRAB_REACH_M + 0.17 + 0.085;
 /// Tilt of VRChat's pose against the copy's above which the grip is taken to be wrong (the median of the last poses, the hands slow).
 pub const TILT_OFF_DEG: f32 = 6.0;
 
@@ -228,18 +231,32 @@ impl Holder {
     }
 
     /// The grip a correction to `hand` gives: as VRChat made it, at that hand's latest let-go or press if recent, else as the copy and hand are now.
+    /// A grip farther from the hand than VRChat can take is not one (round 1's flight replayed: grips of 0.5-2 m, taken from a copy that was
+    /// itself wrong at the press), and the panel goes where the hand's grab point is instead, turned as the copy is now.
     fn grip_of(&self, now: Instant, hand: usize) -> Option<(Matrix34, Matrix34, &'static str)> {
         let recent = |t: Instant| now.saturating_duration_since(t) <= PRESS_RECENT;
         let let_go = self.let_go[hand].filter(|(t, ..)| recent(*t));
         let pressed = self.pressed[hand].filter(|(t, ..)| recent(*t));
-        match (let_go, pressed) {
+        let reachable = |copy: &Matrix34, pose: &Matrix34| apart_m(copy, pose) <= GRIP_AT_MOST_M;
+        let found = match (let_go, pressed) {
             (Some((tl, copy, pose)), p) if p.is_none_or(|(tp, ..)| tl >= tp) => Some((copy, pose, "its let-go was not VRChat's")),
             (_, Some((_, Some(copy), Some(pose)))) => Some((copy, pose, "its press took it in VRChat")),
             _ => {
                 let now_turn = self.turns.back()?;
                 Some((now_turn.copy?, now_turn.hands[hand]?, "no press seen: the grip as it is now"))
             }
+        };
+        if let Some(found) = found.filter(|(copy, pose, _)| reachable(copy, pose)) {
+            return Some(found);
         }
+        let now_turn = self.turns.back()?;
+        let (copy, pose) = (now_turn.copy?, now_turn.hands[hand]?);
+        let mut on_hand = then(&undone(&pose), &copy);
+        let point = if hand == 0 { [-GRAB_POINT[0], GRAB_POINT[1], GRAB_POINT[2]] } else { GRAB_POINT };
+        for (i, v) in point.iter().enumerate() {
+            on_hand.m[i][3] = *v;
+        }
+        Some((then(&pose, &on_hand), pose, "no grip in VRChat's reach known: at the hand's grab point"))
     }
 
     /// Whether the copy is held by the wrong hand (or held while VRChat's panel lies), and what to put instead. At most one in [`AFTER_FIX`].
@@ -654,6 +671,22 @@ mod tests {
         assert_eq!(held, Some(1));
         let expected = then(&hand_now, &then(&undone(&hand_then), &panel_then));
         assert!(apart_m(&room, &expected) < 1e-5 && angle_deg(&room, &expected) < 0.01);
+    }
+
+    #[test]
+    fn a_grip_out_of_vrchat_s_reach_is_replaced_by_the_grab_point() {
+        let mut holder = Holder::default();
+        let start = Instant::now();
+        let hand_then = rot_y(20.0, [0.1, 1.0, -0.2]);
+        // Our copy was 1.5 m away when the right grip was pressed (it was itself wrong then).
+        let far = rot_y(5.0, [1.6, 1.0, -0.3]);
+        holder.turn(start, [None, Some(hand_then)], [false; 2], Some(far), None, &Happened::default());
+        holder.turn(start + Duration::from_millis(11), [None, Some(hand_then)], [false, true], Some(far), None, &Happened::default());
+        let (panel, pose, why) = holder.grip_of(start + Duration::from_millis(20), 1).unwrap();
+        assert_eq!(why, "no grip in VRChat's reach known: at the hand's grab point");
+        assert!(apart_m(&panel, &pose) <= GRIP_AT_MOST_M, "{}", apart_m(&panel, &pose));
+        let on_hand = then(&undone(&pose), &panel);
+        assert!((0..3).all(|i| (on_hand.m[i][3] - GRAB_POINT[i]).abs() < 1e-5));
     }
 
     #[test]

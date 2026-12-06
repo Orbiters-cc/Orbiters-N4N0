@@ -583,17 +583,22 @@ impl Reckon {
         self.closed
     }
 
-    /// One frame: each controller's pose (left, right), its grip and its trigger held. Where the panel is now, in the room.
+    #[cfg(test)]
     pub fn step(&mut self, hands: [Option<Matrix34>; 2], grips: [bool; 2], triggers: [bool; 2]) -> (Option<Matrix34>, Happened) {
         self.step_at(std::time::Instant::now(), hands, grips, triggers)
     }
 
-    /// [`Reckon::step`] at `now` (a replay's own clock).
+    /// Replay without a ride correction: its shown plane is the room frame.
+    #[cfg(test)]
     pub fn step_at(&mut self, now: std::time::Instant, hands: [Option<Matrix34>; 2], grips: [bool; 2], triggers: [bool; 2]) -> (Option<Matrix34>, Happened) {
+        let (room, mut event) = self.step_grips(now, hands, grips);
+        self.press_on(room, hands, triggers, &mut event);
+        (room.filter(|_| !event.closed), event)
+    }
+
+    pub fn step_grips(&mut self, now: std::time::Instant, hands: [Option<Matrix34>; 2], grips: [bool; 2]) -> (Option<Matrix34>, Happened) {
         let mut happened = Happened::default();
-        let (was_grips, was_triggers) = (self.grips, self.triggers);
-        self.grips = grips;
-        self.triggers = triggers;
+        let was_grips = std::mem::replace(&mut self.grips, grips);
         let Some(at) = self.at else { return (None, happened) };
         let mut room = match self.held {
             Some(hand) => match hands[hand] {
@@ -675,6 +680,17 @@ impl Reckon {
             (_, Some(at)) => at,
             _ => room,
         };
+        if happened.taken.is_some() || happened.let_go.is_some() {
+            self.changed = Some(now);
+        }
+        self.last = Some(room);
+        (Some(room), happened)
+    }
+    /// Consume trigger edges only after every correction and ease has produced
+    /// the very plane whose quads will be submitted this turn.
+    pub fn press_on(&mut self, shown: Option<Matrix34>, hands: [Option<Matrix34>; 2], triggers: [bool; 2], happened: &mut Happened) {
+        let was_triggers = std::mem::replace(&mut self.triggers, triggers);
+        let Some(room) = shown else { return };
         let unit = self.unit();
         for hand in 0..2 {
             if triggers[hand] && !was_triggers[hand] && self.held != Some(hand) {
@@ -686,15 +702,10 @@ impl Reckon {
             }
         }
         if happened.closed {
-            *self = Self { grips, triggers, closed: true, ..Self::default() };
-            return (None, happened);
+            *self = Self { grips: self.grips, triggers, closed: true, ..Self::default() };
         }
-        if happened.taken.is_some() || happened.let_go.is_some() {
-            self.changed = Some(now);
-        }
-        self.last = Some(room);
-        (Some(room), happened)
     }
+
 }
 
 impl Reckon {
@@ -3022,5 +3033,27 @@ mod tests {
         for f in &fixes {
             println!("  {f}");
         }
+    }
+    #[test]
+    fn camera_follow_room_x_can_close_the_wrong_place() {
+        let data = recorded();
+        let aim = data["aims"].as_array().unwrap().iter().find(|r| r["name"] == "cxc60").unwrap();
+        let (panel, laser_hand) = (m(&aim["panel"]), m(&aim["hand"]));
+        let mut back = undone(&panel);
+        back = then(&panel, &back);
+        back.m[0][3] = -0.035;
+        let shown = then(&panel, &back);
+        let mut r = Reckon::lying_at(panel);
+        let now = std::time::Instant::now();
+        r.put(Some(0), panel, Some(panel));
+        assert!(on_close(&panel, r.unit(), &laser_hand));
+        assert!(!on_close(&shown, r.unit(), &laser_hand));
+        let mut event = r.step_grips(now, [Some(panel), Some(laser_hand)], [true, false]).1;
+        r.press_on(Some(shown), [Some(panel), Some(laser_hand)], [false, true], &mut event);
+        assert!(!event.closed && !r.closed());
+        let aim_on_shown = then(&then(&shown, &undone(&panel)), &laser_hand);
+        r.press_on(Some(shown), [Some(panel), Some(aim_on_shown)], [false, false], &mut event);
+        r.press_on(Some(shown), [Some(panel), Some(aim_on_shown)], [false, true], &mut event);
+        assert!(event.closed && r.closed());
     }
 }

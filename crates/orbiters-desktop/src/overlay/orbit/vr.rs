@@ -1441,7 +1441,7 @@ impl OrbitVr {
         // As the tiles read them (`orbit_triggers`): `Actions::triggers` is only refreshed by the floating panel's input (sandbox m4: no press seen).
         let triggers = if input_read { actions.orbit_triggers(steamvr, self.block.blocked()) } else { [false; 2] };
         self.camera_measure();
-        let (frame, happened) = self.camera_reckon.step(hands, grips, triggers);
+        let (frame, mut happened) = self.camera_reckon.step_grips(queried_at, hands, grips);
         let stepped = frame;
         let frame = if self.camera_lining { frame } else { self.camera_resync_turn(frame, hands, grips, &happened) };
         let frame = if self.camera_lining {
@@ -1482,6 +1482,17 @@ impl OrbitVr {
             (Some((_, _, hand)), Some(back)) => frame.map(|f| camera_shown(&f, &hand, &back)),
             _ => frame,
         };
+        self.camera_reckon.press_on(frame, hands, triggers, &mut happened);
+        let frame = frame.filter(|_| !happened.closed);
+        if happened.closed {
+            self.camera_burst.cancel();
+            self.camera_lag.clear_pictures();
+            self.camera_keeping = false;
+            self.camera_keeper.clear();
+            self.camera_reposition.cancel();
+            self.retire_looker();
+            *orbiters_core::locks::Locked::locked(&CAMERA_PANEL) = None;
+        }
         if crate::flight::on() {
             let h = &happened;
             // i18n: not shown (a record's fields)

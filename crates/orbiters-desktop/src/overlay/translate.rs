@@ -1435,7 +1435,17 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool, from: (Option<vr::compositor::
                     match base {
                         Some(base) => {
                             let flat = Arc::new(compose_flat(&scene, &base));
-                            shared.locked().flat = Some(flat);
+                            let warm = c.warm();
+                            let mut s = shared.locked();
+                            s.flat = Some(flat);
+                            // A flat picture is read once (the held screen until it is let go again): the status a look left
+                            // ("Loading the translator…") moves on here when the translator gets ready meanwhile (batch 1207, the
+                            // held screen said Loading for good after its lines were translated). Only from LoadingTranslator,
+                            // which a look leaves only when the translator's own state was fine.
+                            if s.status.state == TranslateState::LoadingTranslator {
+                                let state = look_state(&None, &s.model, warm, &scene.activity);
+                                s.status.state = state;
+                            }
                         }
                         None => shared.locked().scene = Some(scene),
                     }
@@ -1938,7 +1948,9 @@ impl FlatRead {
         }
         let pace = pace_for(self.cost, cx.busy, false);
         // A read is due at the reader's pace, at once when nothing was read yet or the picture was lost; and only while it is steady.
-        let due = self.steady && (self.last_look.is_none() || self.follow.lost() || self.last_look.is_some_and(|t| t.elapsed() >= pace));
+        // Lost and steady again: read at once, but a read that fails is not retried at every frame (the adversarial pass's finding 4).
+        let again = if self.follow.lost() { pace.min(Duration::from_millis(250)) } else { pace };
+        let due = self.steady && self.last_look.is_none_or(|t| t.elapsed() >= again);
         let read = rx.receive(Duration::from_millis(100), |f| {
             let size = [f.width, f.height];
             let bgra = f.order == ChannelOrder::Bgra;
@@ -1967,17 +1979,18 @@ impl FlatRead {
         self.last_frame = Some(now);
         let Some(thumb) = thumb else { return };
         let followed = self.follow.frame(now, thumb);
+        let mut shift = followed.shift;
         if self.follow.lost() && self.searched.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(250)) {
-            // A fast turn away and back: the picture read may be found again further off.
+            // A fast turn away and back: the picture read may be found again further off (and shown there in this frame).
             self.searched = Some(now);
-            self.follow.search_again();
+            shift = self.follow.search_again();
         }
         let lost = self.follow.lost();
         self.steady = followed.steady;
         {
             let mut s = cx.shared.locked();
             s.flat_stale = lost;
-            s.flat_shift = if lost { [0.0; 2] } else { followed.shift.unwrap_or([0.0; 2]) };
+            s.flat_shift = if lost { [0.0; 2] } else { shift.unwrap_or([0.0; 2]) };
         }
         if lost && !followed.steady {
             waiting(cx.shared, TranslateState::Aim { camera: true });

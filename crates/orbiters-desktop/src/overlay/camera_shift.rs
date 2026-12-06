@@ -173,6 +173,20 @@ fn slide(a: &Thumb, b: &Thumb, around: [f32; 2], radius: i32) -> Option<[f32; 2]
     Some([dx as f32 + sx, dy as f32 + sy])
 }
 
+/// The mean grey difference of coarse cells under which a picture with too little detail to measure a slide counts as unchanged (a plain
+/// wall with a small sign held still: the adversarial pass found such a picture never steady, so never read).
+const SAME_MAD: f32 = 1.5;
+
+/// `b` is `a` unchanged where `a` slid by `around` (thumb pixels), for a picture too plain for [`slide`]: its coarse cells differ by under
+/// [`SAME_MAD`] on average, the two means' difference taken off.
+fn unchanged(a: &Thumb, b: &Thumb, around: [f32; 2]) -> bool {
+    if a.w != b.w || a.h != b.h {
+        return false;
+    }
+    let d = ((around[0] / COARSE as f32).round() as i32, (around[1] / COARSE as f32).round() as i32);
+    mad(&a.coarse, &b.coarse, a.cw, a.ch, d, 1, b.mean - a.mean).is_some_and(|m| m <= SAME_MAD)
+}
+
 /// The camera's picture followed from the one last read: where its translations are now, and whether it is steady enough to read again.
 #[derive(Debug, Default)]
 pub(crate) struct Tracker {
@@ -202,11 +216,12 @@ impl Tracker {
         // The step since the last frame: from the slide from the picture read while it is followed (one match a frame, not two).
         let was = self.from_read;
         if let (Some(read), Some(from)) = (&self.read, was) {
-            self.from_read = slide(read, &thumb, from, NEAR);
+            // Too plain to measure but unchanged: where it was.
+            self.from_read = slide(read, &thumb, from, NEAR).or_else(|| unchanged(read, &thumb, from).then_some(from));
         }
         let step = match (was, self.from_read) {
             (Some(a), Some(b)) => Some([b[0] - a[0], b[1] - a[1]]),
-            _ => self.last.as_ref().and_then(|last| slide(last, &thumb, [0.0, 0.0], NEAR)),
+            _ => self.last.as_ref().and_then(|last| slide(last, &thumb, [0.0, 0.0], NEAR).or_else(|| unchanged(last, &thumb, [0.0, 0.0]).then_some([0.0, 0.0]))),
         };
         let still = step.is_some_and(|s| s[0].hypot(s[1]) < STEADY_STEP * thumb.w as f32);
         if still {
@@ -236,11 +251,14 @@ impl Tracker {
         self.read.is_some() && self.from_read.is_none()
     }
 
-    /// A frame lost after a read is looked for widely once (a fast turn and back).
-    pub(crate) fn search_again(&mut self) {
-        if let (Some(read), Some(last)) = (&self.read, &self.last) {
-            self.from_read = slide(read, last, self.found, NEAR).or_else(|| slide(read, last, [0.0, 0.0], WIDE));
-        }
+    /// A frame lost after a read is looked for widely once (a fast turn and back): the slide found, as [`Followed::shift`] (the
+    /// translations show there at once, not at the read's place for a frame: the adversarial pass's finding 1).
+    pub(crate) fn search_again(&mut self) -> Option<[f32; 2]> {
+        let (read, last) = (self.read.as_ref()?, self.last.as_ref()?);
+        self.from_read = slide(read, last, self.found, NEAR).or_else(|| slide(read, last, [0.0, 0.0], WIDE));
+        let f = self.from_read?;
+        self.found = f;
+        Some([f[0] / last.w as f32, f[1] / last.h as f32])
     }
 }
 
@@ -361,8 +379,27 @@ mod tests {
         assert_eq!(t.frame(t0 + Duration::from_millis(16), other).shift, None);
         assert!(t.lost());
         t.frame(t0 + Duration::from_millis(32), scene(480, 270, [90, 10]));
-        t.search_again();
+        let shift = t.search_again().expect("found again");
         assert!(!t.lost(), "back on the text read, a third of the picture over");
+        assert!((shift[0] - 90.0 / 480.0).abs() < 2.0 / 480.0 && (shift[1] - 10.0 / 270.0).abs() < 2.0 / 270.0, "{shift:?}: shown where found");
+    }
+
+    /// The adversarial pass's finding 2: a plain picture (a small sign on a bare wall) has no slide to measure, yet held still it is steady
+    /// and read, and its translations stay; moved off to another picture it is lost.
+    #[test]
+    fn a_plain_picture_held_still_is_read() {
+        let plain = |v: u8| Thumb::from_grey(480, 270, vec![v; 480 * 270]);
+        let mut t = Tracker::default();
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        t.frame(ms(0), plain(90));
+        assert!(t.frame(ms(250), plain(92)).steady, "unchanged (a little brighter) for 250 ms: steady");
+        t.read_now();
+        let f = t.frame(ms(300), plain(91));
+        assert_eq!(f.shift, Some([0.0, 0.0]), "its translations stay");
+        assert!(!t.lost());
+        let away = t.frame(ms(316), scene(480, 270, [0, 0]));
+        assert_eq!(away.shift, None, "another picture: lost");
     }
 
     /// The crop keeps the translations over the screen: slid right by a quarter, the texture's left three quarters show, their middle an

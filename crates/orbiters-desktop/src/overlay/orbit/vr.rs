@@ -1354,7 +1354,9 @@ impl Flight {
         let turn = 3.0 * t * t - 2.0 * t * t * t;
         let (a, b) = (space::position(&self.from), space::position(target));
         let corners = picture.map(|(path, placed)| flight_corners(self, target, path, placed)).unwrap_or_default();
-        let at = along(&[vec![a], corners, vec![b]].concat(), e);
+        // The last waypoint certifies clearance up to the destination. Extending
+        // its tangent past the target can take the part back over the picture.
+        let at = along(&[vec![a], corners, vec![b]].concat(), if picture.is_some() { e.min(1.0) } else { e });
         let axes: [V3; 3] = std::array::from_fn(|i| space::add(space::axis(&self.from, i), space::scale(space::sub(space::axis(target, i), space::axis(&self.from, i)), turn)));
         Some(space::orthonormal(&space::from_axes(axes[0], axes[1], axes[2], at)).unwrap_or_else(||
             space::from_axes(space::axis(target, 0), space::axis(target, 1), space::axis(target, 2), at)))

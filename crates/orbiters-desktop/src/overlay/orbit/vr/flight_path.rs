@@ -117,6 +117,35 @@ impl<'a> PicturePath<'a> {
 /// Keep the hand layout rigid. If any part overlaps, move the whole group the
 /// shortest distance along a panel axis that clears a common edge in both eyes.
 pub(super) fn clear_hand_layout(hand: Plane, picture: &Plane, eyes: [V3; 2], places: &[Placed]) -> Option<Plane> {
+    // A tilted panel can put one corner of the hand layout across the
+    // eye-parallel plane through the projection centre. Move only far enough
+    // in panel depth for every corner to project forward from both eyes.
+    let mut hand = hand;
+    let mut depth = [f32::NEG_INFINITY, f32::INFINITY];
+    for placed in places.iter().filter(|p| on_the_hand(p.zone)) {
+        let q = hand.camera_quad(placed);
+        let path = PicturePath::new(picture, eyes, &q);
+        let pose = path.local(&q.transform);
+        let extent = path.half[0] * pose.m[2][0].abs() + path.half[1] * pose.m[2][1].abs();
+        for eye in path.eyes {
+            if eye[2].abs() < 0.001 {
+                return None;
+            }
+            let limit = eye[2] - pose.m[2][3];
+            if eye[2] > 0. {
+                depth[1] = depth[1].min(limit - extent - 0.002);
+            } else {
+                depth[0] = depth[0].max(limit + extent + 0.002);
+            }
+        }
+    }
+    if depth[0] > depth[1] {
+        return None;
+    }
+    let displacement = space::scale(space::axis(&picture.frame, 2), 0.0_f32.clamp(depth[0], depth[1]));
+    for (row, delta) in hand.frame.m.iter_mut().zip(displacement) {
+        row[3] += delta;
+    }
     let mut gaps = [0.0_f32; 4];
     let mut clear = true;
     for placed in places.iter().filter(|p| on_the_hand(p.zone)) {

@@ -715,16 +715,19 @@ pub fn measure_known(
     };
     // Correcting the headset pose cannot undo the panel's travel between exposures.
     if let Some(other) = right.filter(|r| r.frame.is_none() || r.frame != left.frame) {
-        let eyes = [(left, eye_to_head), (other, [eye_to_head[1], eye_to_head[0]])];
+        let mut eyes = [(left, eye_to_head), (other, [eye_to_head[1], eye_to_head[0]])];
+        eyes.sort_by_key(|(s, _)| std::cmp::Reverse((s.marks.iter().flatten().count(), s.marks[ODD_MARK].is_some())));
         let mut reason = "the eyes have no common exposure for a stereo width"; // i18n: not shown (diagnostics)
+        let mut outline = None;
         for (shot, transforms) in eyes {
             match measure_known(shot, None, markers, transforms, width_m, believed, known) {
-                Ok(m) => return Ok(m),
-                Err(why) if known.width => reason = why,
+                Ok(m) if m.method == Method::Marks => return Ok(m),
+                Ok(m) => outline = Some(m),
+                Err(why) if known.width && shot.marks.iter().flatten().count() >= 4 => reason = why,
                 Err(_) => {}
             }
         }
-        return Err(reason);
+        return outline.ok_or(reason);
     }
     let (left_eye, left_rms, left_off) = corrected(left)?;
     let head = then(&left_eye, &undone(&eye_to_head[0]));
@@ -761,26 +764,36 @@ pub fn measure_known(
             return Err("N4N0's corner marks fit the panel upside down as well and the fifth mark was not seen: which way up it is is not told"); // i18n: not shown (diagnostics)
         }
         let unit_at = if stereo { unit } else { width_m / camera_track::PANEL_SIZE[0] };
-        match fit_marks(&seen, &guess, unit_at, stereo).and_then(Fit::qualified) {
-            Ok((frame, unit, rms)) => {
-                let k = (sharpness(&left.mirror, left.size) / GATES_AT_PX_PER_TANGENT).max(1.0);
-                if rms > MARKS_RMS_PX * k {
-                    // Only the five-mark layout exists (contracts' Docs/camera-marks.md): an avatar built before it shows marks that fit no
-                    // rectangle of this layout, like a misread one.
-                    return Err("N4N0's marks do not fit the current layout: a misread mark, or an avatar built with an older kit (rebuild it with the current Toolkit)"); // i18n: not shown (diagnostics)
+        let free = fit_marks(&seen, &guess, unit_at, stereo)?.qualified();
+        let ((frame, unit, rms), stereo) = match free {
+            Ok(pose) => (pose, stereo),
+            // Weak disparity can leave the size and depth uncertain together. An established
+            // metric width removes that degree of freedom. Keep all synchronized observations
+            // and require their residuals to be consistent with that previously measured width.
+            Err(_) if stereo && known.width => {
+                let fixed = fit_marks(&seen, &guess, width_m / camera_track::PANEL_SIZE[0], false)?;
+                if !fixed.consistent() {
+                    return Err("the marks disagree with the measured width: waiting for better stereo"); // i18n: not shown (diagnostics)
                 }
-                let (far_m, far_deg) = if odd { (MARKS_OFF_AT_MOST_M, MARKS_OFF_AT_MOST_DEG) } else { (MARKS_FEW_OFF_AT_MOST_M, MARKS_FEW_OFF_AT_MOST_DEG) };
-                if apart_m(&frame, &guess) > far_m || turned_deg(&frame, &guess) > far_deg {
-                    return Err(if odd {
-                        "N4N0's marks say the panel is too far from where it was" // i18n: not shown (diagnostics)
-                    } else {
-                        "N4N0's corner marks say the panel is farther from where it was than the way up believed can be trusted for" // i18n: not shown (diagnostics)
-                    });
-                }
-                return Ok(Measured { frame, unit, head, stereo, marker_rms_px: left_rms, eye_off_deg: left_off, method: Method::Marks, frame_time_s: None, frame_index: None, generation: 0, odd });
+                (fixed.qualified()?, false)
             }
             Err(why) => return Err(why),
+        };
+        let k = (sharpness(&left.mirror, left.size) / GATES_AT_PX_PER_TANGENT).max(1.0);
+        if rms > MARKS_RMS_PX * k {
+            // Only the five-mark layout exists (contracts' Docs/camera-marks.md): an avatar built before it shows marks that fit no
+            // rectangle of this layout, like a misread one.
+            return Err("N4N0's marks do not fit the current layout: a misread mark, or an avatar built with an older kit (rebuild it with the current Toolkit)"); // i18n: not shown (diagnostics)
         }
+        let (far_m, far_deg) = if odd { (MARKS_OFF_AT_MOST_M, MARKS_OFF_AT_MOST_DEG) } else { (MARKS_FEW_OFF_AT_MOST_M, MARKS_FEW_OFF_AT_MOST_DEG) };
+        if apart_m(&frame, &guess) > far_m || turned_deg(&frame, &guess) > far_deg {
+            return Err(if odd {
+                "N4N0's marks say the panel is too far from where it was" // i18n: not shown (diagnostics)
+            } else {
+                "N4N0's corner marks say the panel is farther from where it was than the way up believed can be trusted for" // i18n: not shown (diagnostics)
+            });
+        }
+        return Ok(Measured { frame, unit, head, stereo, marker_rms_px: left_rms, eye_off_deg: left_off, method: Method::Marks, frame_time_s: None, frame_index: None, generation: 0, odd });
     }
     // Without the avatar's help: VRChat's outline, which only our markers' correction makes exact.
     if markers.is_none() {
@@ -814,7 +827,7 @@ pub fn measure_known(
 }
 
 mod fit;
-use fit::{fit_marks, Fit};
+use fit::fit_marks;
 #[cfg(test)]
 use fit::solve_marks;
 
@@ -2065,6 +2078,29 @@ pub fn shot_in(part: Part, mirror: Mirror, eye: Matrix34, markers: Option<&[[f32
     EyeShot { size, mirror, eye, markers: found, panel, marks, frame: None }
 }
 
+fn half_turned(frame: &Matrix34) -> Matrix34 {
+    then(frame, &with_rot([[-1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]], [0.0; 3]))
+}
+
+// A half turn interchanges the corner labels. Test the other edge for the fifth disc
+// before trusting the corner labels or waiting. Reread both eyes in the same assignment.
+fn opposite_edge(
+    parts: [Part<'_>; 2], shots: &[EyeShot; 2], markers: Option<&[[f32; 3]; 4]>, belief: (Matrix34, f32),
+) -> Option<(Matrix34, [EyeShot; 2])> {
+    if shots.iter().any(|s| s.marks[ODD_MARK].is_some()) { return None; }
+    let flipped = half_turned(&belief.0);
+    for (s, part) in shots.iter().zip(parts) {
+        if s.marks[..4].iter().flatten().count() < 2 { continue; }
+        let eye = markers.and_then(|m| corrected_eye(s, m).ok()).map_or(s.eye, |c| c.0);
+        let Some((q, radius, search)) = marks_predicted(&eye, &s.mirror, s.size, &flipped, belief.1) else { continue };
+        if find_marker_of(Kind::N4n0, part.rgba, part.width, part.height, part.from, q[ODD_MARK], search, radius).is_some() {
+            let reread = std::array::from_fn(|k| shot_in(parts[k], shots[k].mirror, shots[k].eye, markers, Some((flipped, belief.1)), || shots[k].panel));
+            return Some((flipped, reread));
+        }
+    }
+    None
+}
+
 fn look(
     source: orbiters_openvr::compositor::MirrorSource,
     adapter: Option<u32>,
@@ -2096,6 +2132,7 @@ fn look(
     let mut wide = false;
     let mut last_wide: Option<Instant> = None;
     let mut unsynced = 0u32;
+    let mut last_wait = None;
     while !stop.load(Ordering::Relaxed) {
         let began = Instant::now();
         let Some(now) = *aim.locked() else {
@@ -2122,6 +2159,9 @@ fn look(
                 if let Some((frame, unit)) = now.believed {
                     if let Some((m, _, search)) = marks_predicted(&now.eyes[k], &now.mirrors[k], size, &frame, unit) {
                         // The marks lie inside the panel: room for the search round each.
+                        if let Some(other) = project(&now.eyes[k], &now.mirrors[k], size, on_panel(&half_turned(&frame), unit, mark_units()[ODD_MARK])) {
+                            q.extend([[other[0] - search, other[1] - search], [other[0] + search, other[1] + search]]);
+                        }
                         q.extend(m.iter().flat_map(|p| [[p[0] - search, p[1] - search], [p[0] + search, p[1] + search]]));
                     }
                 }
@@ -2210,6 +2250,14 @@ fn look(
                         }
                     }
                 }
+                if let Some(b) = believed {
+                    let parts = [&left, &right].map(|p| Part { rgba: &p.rgba, width: p.width as usize, height: p.height as usize, from: p.from.map(|v| v as f32), size: p.whole.map(|v| v as f32) });
+                    if let Some((flipped, reread)) = opposite_edge(parts, &shots, markers.as_ref(), b) {
+                        believed = Some((flipped, b.1));
+                        shots = reread;
+                        known.way_up = false;
+                    }
+                }
                 // Kept wide while the marks are not where the press believes the panel (each look finds them anew on the whole picture).
                 let was_wide = wide;
                 wide = now.believed.is_some() && near < 2 && (now.every.is_zero() || last_wide.is_none_or(|t| began.saturating_duration_since(t) >= Duration::from_secs(1)));
@@ -2229,13 +2277,16 @@ fn look(
                 }
                 // The flight recorder: every look of a press, always (a release build's too), and one in ten of the keeper's.
                 looks += 1;
-                if keep_timing || now.every.is_zero() || looks % 10 == 0 {
+                let wait = result.as_ref().err().copied();
+                let changed = wait != last_wait;
+                last_wait = wait;
+                if keep_timing || now.every.is_zero() || looks % 10 == 0 || changed {
                     let off = |eye: Option<Matrix34>| eye.zip(timed).map(|(e, t)| format!("{:.2}° {:.1} mm", turned_deg(&e, &t[0]), apart_m(&e, &t[0]) * 1000.0)).unwrap_or_else(|| "-".into()); // i18n: not shown (diagnostics)
                     let ours = now.markers.as_ref().and_then(|m| corrected_eye(&shots[0], m).ok()).map(|(e, ..)| e);
                     // A whole-picture search says how many mark-like discs it saw and whether it found the panel by them (none at all: the marks
                     // were not drawn yet, or not in view; some: they closed no parallelogram like the believed panel's).
                     let coarse_said = coarse_seen.map(|c| format!(" (whole-picture search: {} discs, {})", c.candidates, match (c.frame.is_some(), c.three) { (false, _) => "no panel", (true, false) => "the panel by four", (true, true) => "the panel by three" })).unwrap_or_default(); // i18n: not shown (diagnostics)
-                    super::super::vr_log::line(&format!("camera reposition: look {looks} ({}{coarse_said}), {}x{} px, read {read_ms:.0} ms, found {found_ms:.1} ms, solved {:.1} ms; eye by {by:?} (the frame's off our markers' by {}); marks {} / {}, markers {} / {}: {}", if now.every.is_zero() { "press" } else { "kept" }, left.width, left.height, began.elapsed().as_secs_f32() * 1000.0 - read_ms - found_ms, off(ours), shots[0].marks.iter().flatten().count(), shots[1].marks.iter().flatten().count(), shots[0].markers.iter().flatten().count(), shots[1].markers.iter().flatten().count(), match &result { Ok(m) => format!("{:?} at {:?} {}, rms {:.2} px", m.method, [m.frame.m[0][3], m.frame.m[1][3], m.frame.m[2][3]], if m.stereo { "stereo" } else { "one eye" }, m.marker_rms_px), Err(e) => e.to_string() })); // i18n: not shown (diagnostics)
+                    super::super::vr_log::line(&format!("camera reposition: look {looks} ({}{coarse_said}), {}x{} px, read {read_ms:.0} ms, found {found_ms:.1} ms, solved {:.1} ms; eye by {by:?} (the frame's off our markers' by {}); marks {} / {}, markers {} / {}: {}", if now.every.is_zero() { "press" } else { "kept" }, left.width, left.height, began.elapsed().as_secs_f32() * 1000.0 - read_ms - found_ms, off(ours), shots[0].marks.iter().flatten().count(), shots[1].marks.iter().flatten().count(), shots[0].markers.iter().flatten().count(), shots[1].markers.iter().flatten().count(), match &result { Ok(m) => format!("{:?} at {:?} {}, rms {:.2} px", m.method, [m.frame.m[0][3], m.frame.m[1][3], m.frame.m[2][3]], if m.stereo { "stereo" } else { "fixed width" }, m.marker_rms_px), Err(e) => e.to_string() })); // i18n: not shown (diagnostics)
                 }
                 if result.is_ok() {
                     if let Some(folder) = keep.take() {
@@ -2270,7 +2321,7 @@ fn look(
                     let pose = |m: &Matrix34| m.m;
                     let info = serde_json::json!({
                         "ns": orbiters_core::clock::now_ns(), "look": looks, "frame_index": index, "frame_time_s": frame_time_s, "eye_by": format!("{by:?}"), "wide": was_wide, "generation": now.generation, "known": [known.width, known.way_up],
-                        "result": match &result { Ok(m) => format!("{:?} {}", m.method, if m.stereo { "stereo" } else { "one eye" }), Err(e) => e.to_string() },
+                        "result": match &result { Ok(m) => format!("{:?} {}", m.method, if m.stereo { "stereo" } else { "fixed width" }), Err(e) => e.to_string() },
                         "from": [left.from, right.from], "size": [[left.width, left.height], [right.width, right.height]], "whole": left.whole,
                         "marks": [shots[0].marks, shots[1].marks], "markers": [shots[0].markers, shots[1].markers], "predicted": predicted,
                         "believed": pose(&frame), "unit": unit, "eyes": [pose(&eyes[0]), pose(&eyes[1])], "eyes_now": [pose(&now.eyes[0]), pose(&now.eyes[1])],

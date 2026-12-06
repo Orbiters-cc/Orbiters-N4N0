@@ -5,8 +5,11 @@ type Normal = [[f64; 7]; 7];
 
 // Pixel standard deviations, before inflation by the observed residuals. A shift shared by
 // every centre in one eye is one observation of disparity, even if all five discs are visible.
-const CENTRE_PX: f64 = 0.25;
-const EYE_BIAS_PX: f64 = 0.25;
+// A centre displaced within a 0.30 px disc has marginal sigma = radius/2.
+// A common coordinate offset uniform over +/-0.30 px has sigma = radius/sqrt(3).
+// These are model floors, not uncertainty inferred from three identical frames.
+const CENTRE_PX: f64 = 0.15;
+const EYE_BIAS_PX: f64 = 0.17320508075688773;
 
 pub(super) struct Fit {
     frame: Matrix34,
@@ -18,6 +21,12 @@ pub(super) struct Fit {
 }
 
 impl Fit {
+    // Whitened RMS no more than twice the declared pixel noise.
+    pub(super) fn consistent(&self) -> bool {
+        self.variance <= 4.0
+    }
+
+
     pub(super) fn qualified(self) -> Result<(Matrix34, f32, f32), &'static str> {
         // Marginalize all fitted parameters, including stereo scale. The trace of each
         // marginal bounds its largest directional variance in any coordinate frame.
@@ -26,10 +35,15 @@ impl Fit {
             let mut axis = [0.0; 7];
             axis[i] = 1.0;
             let col = eliminate(self.normal, axis, self.n).ok_or("the mark geometry does not constrain the panel pose")?; // i18n: not shown (diagnostics)
+            if !col[i].is_finite() || col[i] <= 0.0 {
+                return Err("the mark geometry has no finite pose covariance"); // i18n: not shown (diagnostics)
+            }
             trace[i / 3] += col[i] * self.variance;
         }
         let [angle, metres] = trace.map(|v| 2.0 * v.sqrt());
         if !(angle.to_degrees() <= 2.0 && metres <= 0.006) {
+            #[cfg(test)]
+            eprintln!("mark fit uncertainty: {:.2} deg, {:.2} mm, pixel RMS {:.3}, panel {:?}, width {:.1} mm", angle.to_degrees(), metres * 1000.0, self.rms, self.frame.m, width_m(self.unit) * 1000.0);
             return Err("pixel uncertainty exceeds 2 degrees or 6 mm: waiting for more spread or another eye"); // i18n: not shown (diagnostics)
         }
         Ok((self.frame, self.unit, self.rms))

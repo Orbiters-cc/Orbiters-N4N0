@@ -101,7 +101,7 @@ fn corner(frame: &Matrix34, c: [f32; 3], width: f32) -> [f32; 3] {
     std::array::from_fn(|i| frame.m[i][3] + (frame.m[i][0] * c[0] + frame.m[i][1] * c[1]) * width / 0.28)
 }
 
-fn corner_distance(a: &Matrix34, b: &Matrix34, width: f32) -> f32 {
+pub(super) fn corner_distance(a: &Matrix34, b: &Matrix34, width: f32) -> f32 {
     CORNERS
         .iter()
         .map(|&c| {
@@ -696,6 +696,16 @@ impl Lag {
     /// The grip implied by each picture, with a bound on the excursion of every
     /// corner throughout the possible times of the pose. Use the actual panel width.
     pub fn picture_grip(&self, hand: usize, picture: Picture, width: f32) -> Result<Matrix34, &'static str> {
+        let (grip, most) = self.grip_region(hand, picture, width)?;
+        if most > STILL_CORNERS_M {
+            return Err("waiting for the hand to settle: lag and grip are indistinguishable");
+            // i18n: not shown (diagnostics)
+        }
+        Ok(grip)
+    }
+
+    /// A ball enclosing all possible hand-relative corner positions in this picture.
+    pub(super) fn grip_region(&self, hand: usize, picture: Picture, width: f32) -> Result<(Matrix34, f32), &'static str> {
         let missing = "waiting for tracked poses spanning the picture and its timing uncertainty"; // i18n: not shown (diagnostics)
         let ms = self.lag_ms();
         let at = shifted(picture.at, ms).ok_or(missing)?;
@@ -711,11 +721,7 @@ impl Lag {
                 most = most.max(corner_distance(&grip, &alternative, width));
             })
             .ok_or(missing)?;
-        if most > STILL_CORNERS_M {
-            return Err("waiting for the hand to settle: lag and grip are indistinguishable");
-            // i18n: not shown (diagnostics)
-        }
-        Ok(grip)
+        Ok((grip, most))
     }
 
     fn range_ms(&self) -> (f32, f32) {

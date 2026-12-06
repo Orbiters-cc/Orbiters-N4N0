@@ -1055,6 +1055,33 @@ fn rides(samples: &[Sample]) -> Rides {
     Rides::Unknown
 }
 
+/// A stationary picture near the start of a carry can predate the hand's
+/// movement. Detach a held panel only if two timed pictures actually exclude
+/// every common grip, with room for tracking noise in both pictures.
+fn measured_rides(samples: &[Sample], held: Option<usize>, lag: Option<&super::camera_lag::Lag>) -> Rides {
+    let said = rides(samples);
+    let (Some(hand), Some(lag), Rides::Still { moved }) = (held, lag, said) else { return said };
+    if !moved[hand] {
+        return said;
+    }
+    let width = samples.iter().map(|s| width_m(s.unit)).fold(0.0, f32::max);
+    let regions: Vec<_> = samples
+        .iter()
+        .filter_map(|s| {
+            let picture = super::camera_lag::Picture { at: s.at, room: s.room, time_ms: s.time_ms };
+            lag.grip_region(hand, picture, width).ok()
+        })
+        .collect();
+    for (i, (a, ar)) in regions.iter().enumerate() {
+        for (b, br) in &regions[i + 1..] {
+            if super::camera_lag::corner_distance(a, b, width) > ar + br + RIDE_RIGID_M {
+                return said;
+            }
+        }
+    }
+    Rides::Unknown
+}
+
 /// The frame a measure is to be taken in when its pictures contradict the holder believed (`held`): the hand that carries the panel, or the
 /// room when the believed holder moved and the panel did not. None: the believed one stands.
 fn corrected_holder(rides: Rides, held: Option<usize>) -> Option<Option<usize>> {
@@ -1314,11 +1341,11 @@ impl Reposition {
 
     /// Where the latest measure by N4N0's marks put the panel (in the holding hand's frame when held), its unit, and the holding hand: the next
     /// looks search round there, not round where the copy was (a drift as far as the search reaches is then in its middle).
-    pub fn latest_marks(&self) -> Option<(Matrix34, f32, Option<usize>)> {
+    pub fn latest_marks(&self, lag: &super::camera_lag::Lag) -> Option<(Matrix34, f32, Option<usize>)> {
         let m = self.measuring?;
         let marks: Vec<Sample> = self.samples.iter().filter(|s| s.method == Method::Marks).copied().collect();
         // In the hand the pictures say carries it, when they contradict the one believed (else the search is left behind as it moves).
-        let held = corrected_holder(rides(&marks), m.held).unwrap_or(m.held);
+        let held = corrected_holder(measured_rides(&marks, m.held, Some(lag)), m.held).unwrap_or(m.held);
         marks.last().and_then(|s| s.in_frame(held)).map(|s| (s.panel, s.unit, held))
     }
 
@@ -1608,19 +1635,19 @@ impl Reposition {
     /// and agreed too rarely (session of 2026-12-05).
     #[cfg(test)]
     fn decide(&mut self, now: Instant) -> Option<Outcome> {
-        self.decide_using(now, |samples, _| agreeing(samples))
+        self.decide_using(now, None, |samples, _| agreeing(samples))
     }
 
     pub fn decide_grip(&mut self, now: Instant, lag: &super::camera_lag::Lag) -> Option<Outcome> {
-        self.decide_using(now, |samples, held| measured_agreement(samples, held, lag))
+        self.decide_using(now, Some(lag), |samples, held| measured_agreement(samples, held, lag))
     }
 
-    fn decide_using(&mut self, now: Instant, measure: impl Fn(&[Sample], Option<usize>) -> Option<Agreed>) -> Option<Outcome> {
+    fn decide_using(&mut self, now: Instant, lag: Option<&super::camera_lag::Lag>, measure: impl Fn(&[Sample], Option<usize>) -> Option<Agreed>) -> Option<Outcome> {
         let m = self.measuring?;
         let late = now.saturating_duration_since(m.since) >= MEASURE_AT_MOST;
         let marks: Vec<Sample> = self.samples.iter().filter(|s| s.method == Method::Marks).copied().collect();
         // Taken in the frame the pictures say the panel rides when that is not the holder believed (round 3: a stale "lying" while carried).
-        let said = rides(&marks);
+        let said = measured_rides(&marks, m.held, lag);
         let (held, marks) = match corrected_holder(said, m.held) {
             Some(held) => (held, marks.iter().filter_map(|s| s.in_frame(held)).collect()),
             None => (m.held, marks),
@@ -1635,7 +1662,7 @@ impl Reposition {
             self.told(a.stereo * 2 > a.n, a.odd > 0);
             return Some(Outcome::Put { held, panel: a.panel, unit: a.unit, pictures: a.n, by: Method::Marks, stereo: a.stereo, at: a.at, hand: a.hand, burst: m.burst, rides: said });
         }
-        if held.is_some() && agreeing(&marks).filter(enough).is_some() {
+        if lag.is_some() && held.is_some() && (marks.len() >= AGREEING || (late && marks.len() >= 2)) {
             if !self.waiting_for_grip {
                 super::super::vr_log::line("camera reposition: waiting for tracked pictures with the hand settled enough to separate grip from lag"); // i18n: not shown (diagnostics)
                 self.waiting_for_grip = true;
@@ -1643,7 +1670,11 @@ impl Reposition {
             // Keep the request live through a long carry. New still pictures must
             // be able to outvote an entire earlier moving segment.
             self.samples.retain(|s| now.saturating_duration_since(s.at) < Duration::from_millis(500));
-            self.measuring.as_mut()?.since = now;
+            let measuring = self.measuring.as_mut()?;
+            measuring.since = now;
+            // We have real marks. Release the diagnostic freeze while waiting
+            // for a measurable grip, so the existing tools travel with the hand.
+            measuring.markers = false;
             return None;
         }
         if late {
@@ -1823,12 +1854,12 @@ impl Keeper {
     /// [`Keeper::applied`].
     #[cfg(test)]
     pub fn decide(&mut self, now: Instant, copy: &Matrix34, copy_unit: f32, held: Option<usize>) -> Option<(Matrix34, f32, Method, bool, Option<usize>)> {
-        self.decide_using(now, copy, copy_unit, held, |samples, _| agreeing(samples))
+        self.decide_using(now, copy, copy_unit, held, None, |samples, _| agreeing(samples))
     }
 
     pub fn decide_grip(&mut self, now: Instant, copy: &Matrix34, unit: f32, held: Option<usize>, lag: &super::camera_lag::Lag) -> Option<(Matrix34, f32, Method, bool, Option<usize>)> {
         let mut waiting = false;
-        let result = self.decide_using(now, copy, unit, held, |samples, hand| {
+        let result = self.decide_using(now, copy, unit, held, Some(lag), |samples, hand| {
             let agreed = measured_agreement(samples, hand, lag);
             waiting |= hand.is_some() && samples.len() >= KEEP_AGREEING && agreed.is_none_or(|a| a.n < KEEP_AGREEING);
             agreed
@@ -1840,10 +1871,10 @@ impl Keeper {
         result
     }
 
-    fn decide_using(&mut self, now: Instant, copy: &Matrix34, copy_unit: f32, held: Option<usize>, mut measure: impl FnMut(&[Sample], Option<usize>) -> Option<Agreed>) -> Option<(Matrix34, f32, Method, bool, Option<usize>)> {
+    fn decide_using(&mut self, now: Instant, copy: &Matrix34, copy_unit: f32, held: Option<usize>, lag: Option<&super::camera_lag::Lag>, mut measure: impl FnMut(&[Sample], Option<usize>) -> Option<Agreed>) -> Option<(Matrix34, f32, Method, bool, Option<usize>)> {
         self.samples.retain(|(t, h, _)| now.saturating_duration_since(*t) <= KEEP_WINDOW && *h == held);
         let marks: Vec<Sample> = self.samples.iter().filter(|(.., s)| s.method == Method::Marks).map(|(.., s)| *s).collect();
-        if let Some(to) = corrected_holder(rides(&marks), held) {
+        if let Some(to) = corrected_holder(measured_rides(&marks, held, lag), held) {
             let of: Vec<Sample> = marks.iter().filter_map(|s| s.in_frame(to)).collect();
             if let Some(a) = measure(&of, to).filter(|a| a.n >= KEEP_AGREEING) {
                 self.samples.clear();

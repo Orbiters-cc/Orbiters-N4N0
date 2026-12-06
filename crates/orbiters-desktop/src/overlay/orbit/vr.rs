@@ -1213,7 +1213,7 @@ const CAMERA_VIEW_MARGIN: f32 = 0.1;
 const CAMERA_LOOKS_TO_SHOW: u32 = 1;
 /// Round 3: the marks asked to learn VRChat's lag at most this often and this many times a hold, while the holding hand turns this fast (°/s).
 const LAG_ASK_EVERY: Duration = Duration::from_secs(4);
-const LAG_ASKS: u32 = 3;
+
 const LAG_ASK_TURNING_DEG_S: f32 = 90.0;
 /// Or moving this fast (m/s): a carry that speeds up or slows down shows the lag too (a steady straight one cannot, `camera_lag::solve`).
 const LAG_ASK_SPEED_M_S: f32 = 0.3;
@@ -1582,6 +1582,7 @@ impl OrbitVr {
         if happened.taken.is_some() {
             self.camera_lag.clear_pictures();
             self.camera_lag_asks = 0;
+            self.camera_lag_asked = None;
             if marks {
                 self.camera_burst.due(now, if happened.passed_from.is_some() { "passed" } else { "taken" }); // i18n: not shown (diagnostics)
             }
@@ -1646,19 +1647,18 @@ impl OrbitVr {
             }
         }
         // VRChat's lag not known at its present frame rate: the marks asked while the hand turns (their pictures then show the lag), at most
-        // three times a hold and once every few seconds.
+        // once every few seconds, backing off during long uninformative carries.
         if let Some(h) = self.camera_reckon.held_hand() {
             let turning = self.camera_lag.poses.newest().and_then(|t| self.camera_lag.poses.turning(h, t)).unwrap_or(0.0);
             let speed = self.camera_lag.poses.newest().and_then(|t| self.camera_lag.poses.moving(h, t)).unwrap_or(0.0);
             if marks
                 && self.camera_burst.why().is_none()
                 && self.camera_lag.wants_marks()
-                && self.camera_lag_asks < LAG_ASKS
                 && (turning >= LAG_ASK_TURNING_DEG_S || speed >= LAG_ASK_SPEED_M_S)
-                && self.camera_lag_asked.is_none_or(|t| now.saturating_duration_since(t) >= LAG_ASK_EVERY)
+                && self.camera_lag_asked.is_none_or(|t| now.saturating_duration_since(t) >= LAG_ASK_EVERY * (1 << self.camera_lag_asks.saturating_sub(1).min(3)))
             {
                 self.camera_lag_asked = Some(now);
-                self.camera_lag_asks += 1;
+                self.camera_lag_asks = self.camera_lag_asks.saturating_add(1);
                 self.camera_burst.due(now, "VRChat's lag"); // i18n: not shown (diagnostics)
             }
         }
@@ -1917,15 +1917,16 @@ impl OrbitVr {
             if let (Some(looker), Some(eyes)) = (self.camera_looker.as_ref(), eyes_now) {
                 // The marks looked for where the latest measure by them put the panel, else where the copy is; our markers stay where they are drawn.
                 let copy = frozen.or(frame.map(|f| (f, unit_now)));
-                let aim_at = match self.camera_reposition.latest_marks() {
+                let latest = self.camera_reposition.latest_marks(&self.camera_lag);
+                let aim_at = match latest {
                     Some((panel, u, None)) => Some((panel, u)),
                     Some((panel, u, Some(h))) => hands[h].map(|hand| (super::camera_reckon::then(&hand, &panel), u)).or(copy),
                     None => copy,
                 };
                 if let Some(aim_at) = aim_at {
                     // Nothing measured the panel since the camera opened (the copy is the opening's guess): the whole eyes at once.
-                    let wide = !self.camera_measuring.measured && self.camera_reposition.latest_marks().is_none();
-                    looker.aim(rp::Aim { markers: frozen.map(|(p, u)| rp::markers_in_room(&p, u)), believed: Some(aim_at), eyes, eye_to_head, mirrors, width_m: rp::width_m(aim_at.1), every: Duration::ZERO, hold: false, wide, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
+                    let wide = !self.camera_measuring.measured && latest.is_none();
+                    looker.aim(rp::Aim { markers: frozen.map(|(p, u)| rp::markers_in_room(&p, u)), believed: Some(aim_at), eyes, eye_to_head, mirrors, width_m: rp::width_m(aim_at.1), every: if self.camera_reposition.waited_for_grip() { rp::KEEP_EVERY } else { Duration::ZERO }, hold: false, wide, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
                 }
                 let number = self.camera_reposition.number();
                 for look in looker.take() {

@@ -1697,3 +1697,95 @@ fn camera_follow_keeper_waits_through_a_carry_then_places_the_real_grip() {
         }
     }
 }
+
+#[test]
+fn camera_follow_unknown_lag_keeps_the_device_mount_through_a_carry() {
+    use super::super::{camera_lag::Lag, camera_reckon::Reckon, vr};
+    let t = Instant::now();
+    let at = |ms| t + Duration::from_millis(ms);
+    let hand_at = |ms: u64| with_rot(exp([0.; 3]), [0.0007 * ms.saturating_sub(500).min(350) as f32, 1.1, -0.3]);
+    let grip = with_rot(exp([0.; 3]), [0.1, 0., 0.]);
+    let head = identity();
+    let unit = 0.28 / 410.;
+    let mut r = Reposition::default();
+    let mut lag = Lag::default();
+    let mut copy = Reckon::default();
+    copy.open(&head, &hand_at(0), None);
+    copy.put(Some(0), then(&hand_at(0), &grip), Some(hand_at(0)));
+    let mut settled = false;
+    for ms in (0..=1400).step_by(7) {
+        let hand = hand_at(ms);
+        let hands = [Some(hand), None];
+        lag.pose(at(ms), hands);
+        r.turn(at(ms), Some(head), hands, Some(0), Some(sys(ms as f32)), Duration::ZERO);
+        if ms == 490 {
+            r.burst(at(ms), then(&hand, &grip), unit, Some(0), true).unwrap();
+        }
+        // At motion onset all three images still show the pre-motion panel.
+        // On the plateau the delayed image advances 35 mm behind the hand.
+        if [504, 525, 546, 665, 700, 735, 1169, 1190, 1211].contains(&ms.saturating_sub(63)) {
+            let when = ms - 63;
+            let image = Measured {
+                frame_time_s: Some(sys(when as f32)),
+                frame_index: Some(when as u32),
+                generation: r.generation(),
+                ..measured_at(then(&hand_at(when - 50), &grip), head)
+            };
+            r.measured(&image).unwrap();
+        }
+        if let Some(Outcome::Put { held, panel, hand, .. }) = r.decide_grip(at(ms), &lag) {
+            let room = hand.map_or(panel, |pose| then(&pose, &panel));
+            copy.put(held, room, hand);
+            settled = true;
+        }
+        let room = copy.where_now(hands).unwrap();
+        let held = copy.held_hand();
+        let back = lag.panel_back(0, at(ms), hand, room, 0.28);
+        let shown = vr::camera_shown(&room, &hand, &back);
+        let mount = held.map(|_| vr::CameraMount::new(1, hand));
+        let (relative, device) = vr::CameraMount::placement(mount, shown);
+        assert_eq!(device, Some(1), "lost the device mount at {ms} ms");
+        assert!(apart_m(&relative, &grip) < 0.000001, "added trail at {ms} ms");
+    }
+    assert!(settled, "the burst should accept the later settled pictures");
+    assert_eq!(lag.panel_lag_s(), 0.0);
+}
+
+#[test]
+fn camera_follow_marks_can_still_detach_a_truly_stationary_panel() {
+    use super::super::camera_lag::Lag;
+    let t = Instant::now();
+    let at = |ms| t + Duration::from_millis(ms);
+    let pose = |n: u64| with_rot(exp([0.; 3]), [0.0007 * n.saturating_sub(400).min(350) as f32, 1.1, -0.3]);
+    let unit = 0.28 / 410.;
+    let held = Some(0);
+    let room = then(&pose(0), &with_rot(exp([0.; 3]), [0.1, 0., 0.]));
+    let mut lag = Lag::default();
+    let mut keeper = Keeper::default();
+    for ms in (0..=1250).step_by(7) {
+        lag.pose(at(ms), [Some(pose(ms)), None]);
+    }
+    for ms in [350, 770, 980] {
+        let hand = pose(ms);
+        keeper.add(
+            at(ms),
+            held,
+            Sample {
+                panel: then(&undone(&hand), &room),
+                unit,
+                method: Method::Marks,
+                stereo: true,
+                at: at(ms),
+                hand: Some(hand),
+                room,
+                hands: [Some(hand), None],
+                frame_index: Some(ms as u32),
+                odd: true,
+                time_ms: 50.,
+            },
+        );
+    }
+    let (panel, _, _, _, holder) = keeper.decide_grip(at(1050), &identity(), unit, held, &lag).expect("stationary panel, separating hand");
+    assert_eq!(holder, None);
+    assert!(apart_m(&panel, &room) < 0.000001);
+}

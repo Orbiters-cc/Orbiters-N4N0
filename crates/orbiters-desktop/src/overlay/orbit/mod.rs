@@ -13,7 +13,6 @@ pub mod camera_frames;
 pub mod camera_share;
 pub mod camera_reckon;
 pub mod camera_reposition;
-pub mod camera_session;
 pub mod camera_track;
 pub mod camera_web;
 pub mod vrchat_grip;

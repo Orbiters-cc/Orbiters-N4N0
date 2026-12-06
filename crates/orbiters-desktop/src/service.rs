@@ -1291,6 +1291,9 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
         crate::children::require_idle_host()?;
         std::env::set_var("ORBITERS_NO_NETWORK_LISTENING", "1");
     }
+    // The flight recorder (batch 1207): VRChat's camera and tracking messages, kept while SteamVR runs.
+    crate::flight::start("service", String::new());
+    let _ = orbiters_core::osc::SENT.set(crate::flight::osc_sent);
     // A second launch shows the window instead (or quits the app with `--quit`); a hidden one (Windows or SteamVR
     // starting the app while it runs) changes nothing.
     let slot: Arc<Mutex<Option<Arc<Service>>>> = Arc::default();

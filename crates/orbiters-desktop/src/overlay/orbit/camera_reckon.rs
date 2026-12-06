@@ -721,7 +721,7 @@ impl Reckon {
     }
 
     /// `share` of the way to `panel` (its middle; its turn kept): an agreeing measurement, closer than [`RESYNC_M`].
-    fn nudge(&mut self, panel: &Matrix34, hand: Option<Matrix34>, share: f32) {
+    fn nudge(&mut self, panel: &Matrix34, hand: Option<Matrix34>, share: f32, turn_too: bool) {
         let Some(at) = self.at else { return };
         let target = match (self.held, hand) {
             (Some(_), Some(pose)) => then(&undone(&pose), panel),
@@ -731,6 +731,13 @@ impl Reckon {
         let mut moved = at;
         for i in 0..3 {
             moved.m[i][3] += share * (target.m[i][3] - at.m[i][3]);
+            // Its turn too when VRChat's pose carries it (no Auto Level) and the hand is slow enough for the whole of it (batch 1207: a take a
+            // frame apart leaves the copy up to 4° turned on the hand, which the places alone never corrected).
+            if turn_too && share >= 1.0 {
+                for j in 0..3 {
+                    moved.m[i][j] = target.m[i][j];
+                }
+            }
         }
         self.at = Some(moved);
     }
@@ -765,6 +772,10 @@ pub const MATCH_SPREAD: std::time::Duration = std::time::Duration::from_millis(2
 /// panel. Round 3: at 0.1 m, jumps of 0.12-0.34 m between two poses of ordinary handling and walking were taken for teleports and spoilt the
 /// world (a 10-minute run: 636 mm median instead of 2 mm); teleports and respawns move metres.
 pub const TELEPORT_M: f32 = 0.5;
+/// Held, VRChat's world is learnt from poses with the hands under this pace (batch 1207): its frame time against ours (±7 ms) then leaves under
+/// 3 mm and 1°, and a person handling the camera passes under it many times a second (each turn of the hand's path).
+pub const HOLD_LEARN_M_S: f32 = 0.35;
+pub const HOLD_LEARN_DEG_S: f32 = 90.0;
 /// Hands slower than this (m/s): an agreeing pose of VRChat's, matched in time, is taken whole (at 0.15 m/s its frame time leaves under 1 mm).
 pub const SLOW_M_S: f32 = 0.15;
 
@@ -831,14 +842,49 @@ pub fn fit_world(pairs: &[(Matrix34, Matrix34)], places_only: bool) -> Option<(W
             s += yaw.sin();
             c += yaw.cos();
         }
-        return fit_world_at(pairs, f32::atan2(s, c));
+        // The copy's turn on the hand may itself be off (a take a frame apart from VRChat's: up to 4°, batch 1207), which tilts the yaw read
+        // from the turns by as much; its places are not (one offset in the copy's frame explains them whatever its turn). The places then
+        // decide: the turns' yaw is kept only where it fits them as well as the best the places find (sandbox data: exactly).
+        let by_turns = fit_world_at(pairs, f32::atan2(s, c));
+        if by_turns.is_some_and(|(_, _, residual)| residual < 0.0002) {
+            return by_turns;
+        }
+        let by_places = fit_world_by_places(pairs);
+        return match (by_turns, by_places) {
+            (Some(t), Some(p)) => Some(if t.2 <= p.2 { t } else { p }),
+            (t, p) => t.or(p),
+        };
     }
-    // Every 2°, then to a tenth of a degree about the best: each a linear fit of the places.
+    fit_world_by_places(pairs)
+}
+
+/// The yaw whose fit of the places is closest: every 2°, then to a hundredth of a degree about the best (each a linear fit of the places).
+fn fit_world_by_places(pairs: &[(Matrix34, Matrix34)]) -> Option<(World, [f32; 3], f32)> {
     let best = |yaws: &mut dyn Iterator<Item = f32>| yaws.filter_map(|yaw| fit_world_at(pairs, yaw)).min_by(|a, b| a.2.total_cmp(&b.2));
     let coarse = best(&mut (0..180).map(|i| (i as f32 * 2.0).to_radians()))?;
-    let around = coarse.0.yaw;
-    best(&mut (-20..=20).map(|i| around + (i as f32 * 0.1).to_radians())).or(Some(coarse))
+    let fine = best(&mut (-20..=20).map(|i| coarse.0.yaw + (i as f32 * 0.1).to_radians())).unwrap_or(coarse);
+    best(&mut (-10..=10).map(|i| fine.0.yaw + (i as f32 * 0.01).to_radians())).or(Some(fine))
 }
+
+/// [`fit_world`] of a hold's pairs, kept only when the world and offset fitted to their first half place the second half within
+/// [`FORETOLD_M`] (RMS), and there are at least [`FORETOLD_PAIRS`].
+pub fn fit_world_foretold(pairs: &[(Matrix34, Matrix34)], places_only: bool) -> Option<(World, [f32; 3], f32)> {
+    if pairs.len() < FORETOLD_PAIRS {
+        return None;
+    }
+    let half = pairs.len() / 2;
+    let (first, first_offset, _) = fit_world(&pairs[..half], places_only)?;
+    let later = &pairs[half..];
+    let missed = (later.iter().map(|(w, r)| { let d = sub(column(&first.to_room(w), 3), add(column(r, 3), turn(r, first_offset))); dot(d, d) }).sum::<f32>() / later.len() as f32).sqrt();
+    if missed >= FORETOLD_M {
+        return None;
+    }
+    fit_world(pairs, places_only)
+}
+
+/// [`fit_world_foretold`]'s test: at least this many pairs, and the first half's world placing the second's within this.
+pub const FORETOLD_PAIRS: usize = 24;
+pub const FORETOLD_M: f32 = 0.004;
 
 /// [`fit_world`] with the yaw given: linear in the rest.
 fn fit_world_at(pairs: &[(Matrix34, Matrix34)], yaw: f32) -> Option<(World, [f32; 3], f32)> {
@@ -999,6 +1045,13 @@ impl Resync {
     pub fn turn(&mut self, at: std::time::Instant, panel: Option<Matrix34>, hands: [Option<Matrix34>; 2], grips: [bool; 2], happened: &Happened) {
         if happened.taken.is_some() || happened.let_go.is_some() || happened.ignored.is_some() || happened.closed {
             self.quiet_from = Some(at + RESYNC_QUIET);
+        }
+        // What VRChat's world is learnt from is one hold's (or one lying's) pairs: the panel's place on the hand is fixed for a hold, so one
+        // offset of the copy's in its own frame explains them all, but each take or pass (decided a frame apart from VRChat's: up to 2 cm and
+        // 4° at a normal pace) gives a hold an offset of its own. Pairs of several holds never fitted under 4 mm together, and the world was
+        // never learnt (batch 1207: Enzo's session of 2026-12-05 has no "camera resync" line at all).
+        if happened.taken.is_some() || happened.let_go.is_some() || happened.closed {
+            self.pairs.clear();
         }
         self.turns.push_back(Turn { at, panel, hands, grips });
         while self.turns.front().is_some_and(|t| at.saturating_duration_since(t.at) > std::time::Duration::from_secs(2)) {
@@ -1261,13 +1314,22 @@ impl Resync {
             if speed < 0.3 && spin < 40.0 && by > 0.0005 && quiet {
                 // Agreeing, matched in time: the copy takes it, whole when the hands are slow (VRChat's frame time then moves nothing), half
                 // otherwise (what is left is its frame time between two of ours).
-                reckon.nudge(&truth, reckon.held_hand().and_then(|h| turn.hands[h]), if speed < SLOW_M_S && spin < 20.0 { 1.0 } else { 0.5 });
+                reckon.nudge(&truth, reckon.held_hand().and_then(|h| turn.hands[h]), if speed < SLOW_M_S && spin < 20.0 { 1.0 } else { 0.5 }, !self.level);
             }
             if !(quiet && speed < 0.1 && spin < 15.0) {
                 return Some(Resynced::Agreed);
             }
-        } else if !(quiet && speed < 0.1 && spin < 15.0) {
-            return None;
+        } else {
+            // Held, a person's hands never stop: the pairs are taken while they move at an ordinary pace, the copy matched to VRChat's frame by
+            // its measured lateness and interpolated between our turns (what is left is its frame time: ±7 ms, under 3 mm and 1° at this pace).
+            let held = reckon.held_hand().filter(|&h| turn.grips[h]);
+            let pace = if held.is_some() && still_at.is_none() { speed < HOLD_LEARN_M_S && spin < HOLD_LEARN_DEG_S } else { speed < 0.1 && spin < 15.0 };
+            if !(quiet && pace) {
+                return None;
+            }
+            if held.is_some() && still_at.is_none() {
+                copy = self.copy_at(when).map_or(copy, |(c, _, _)| c);
+            }
         }
         // Learning VRChat's world: from moments the copy is surely right. Levelled poses (Auto Level, or its switch never heard) by their places
         // alone (round 5: a person who never touched the camera's switches never had a world learnt, so nothing was ever put right).
@@ -1284,7 +1346,11 @@ impl Resync {
         if self.world.is_some() {
             return Some(Resynced::Agreed);
         }
-        let (world, offset, residual) = fit_world(&pairs, self.level)?;
+        // From a hold, the world is taken only when what its first half says foretells its second half: a hand that has not gone far or turned
+        // much fits any of a family of worlds to a fraction of a millimetre and then puts the copy centimetres off as it moves on (batch 1207:
+        // learnt at 0.25 mm after 0.9 s of a person's handling, 21 mm off 5 s later).
+        let held = reckon.held_hand().is_some();
+        let (world, offset, residual) = if held { fit_world_foretold(&pairs, self.level)? } else { fit_world(&pairs, self.level)? };
         if residual >= 0.004 {
             return None;
         }
@@ -2048,6 +2114,71 @@ mod tests {
         assert!(fit_world(&still, false).is_none() && fit_world(&still, true).is_none());
     }
 
+    /// Batch 1207: VRChat's world is learnt from a hold at a person's pace (the hand never still: 0.1-0.3 m/s, turning up to 80°/s), and the copy
+    /// then sits on VRChat's panel to the millimetre; pairs of another hold (another offset) are not mixed in.
+    #[test]
+    fn a_hold_at_a_human_pace_learns_vrchat_s_world_and_puts_the_copy_on_its_panel() {
+        let world = World { yaw: 2.1, scale: 0.925, at: [5.0, -0.3, 2.0] };
+        let panel = facing([0.0, 1.34, -0.35], [0.0, 1.65, 0.0]);
+        // VRChat laid its panel 3 cm and 4° from where the copy did (an opening's error, or a take a frame apart).
+        let truth_lying = then(&then(&panel, &moved_by([0.02, -0.018, 0.012])), &rotation_about([0.2, 1.0, 0.1], 4f32.to_radians()));
+        let hand = |t: f32| {
+            let mut m = then(&rotation_about([0.3, 1.0, 0.2], 0.5 * (1.3 * t).sin()), &rotation_about([1.0, 0.0, 0.3], 0.4 * (1.7 * t).sin()));
+            let at = [0.12 * (1.6 * t).sin(), 1.32 + 0.06 * (2.3 * t).sin(), -0.31 + 0.05 * ((1.9 * t).cos() - 1.0)];
+            for i in 0..3 {
+                m.m[i][3] = at[i];
+            }
+            m
+        };
+        let clock = std::time::Instant::now();
+        let at = |ms: u64| clock + std::time::Duration::from_millis(ms);
+        let mut reckon = Reckon::lying_at(panel);
+        let mut resync = Resync::default();
+        let on_hand_true = then(&undone(&hand(0.011)), &truth_lying);
+        let mut frames = std::collections::VecDeque::new();
+        let mut learnt = None;
+        let mut fastest = 0.0f32;
+        for ms in 0..6000u64 {
+            let t = ms as f32 / 1000.0;
+            if ms % 14 == 0 && ms >= 11 {
+                // VRChat's frame: its panel on the hand, said 30 ms later.
+                frames.push_back((ms + 30, osc_of(&world, &then(&hand(t), &on_hand_true))));
+            }
+            if ms % 11 == 0 {
+                let hands = [None, Some(hand(t))];
+                let grips = [false, ms >= 11];
+                let (f, h) = reckon.step_at(at(ms), hands, grips, [false; 2]);
+                resync.turn(at(ms), f, hands, grips, &h);
+                if ms > 0 {
+                    let d = sub(column(&hand(t), 3), column(&hand(t - 0.011), 3));
+                    fastest = fastest.max(dot(d, d).sqrt() / 0.011);
+                }
+            }
+            while frames.front().is_some_and(|(due, _)| *due <= ms) {
+                let (_, pose) = frames.pop_front().unwrap();
+                if let Some(Resynced::Learnt { offset, residual_m }) = resync.heard(at(ms), pose, PLAIN, &mut reckon) {
+                    reckon.shift(offset, None);
+                    resync.shifted();
+                    learnt.get_or_insert((ms, residual_m));
+                }
+            }
+        }
+        assert_eq!(reckon.held_hand(), Some(1));
+        let (when, residual) = learnt.expect("VRChat's world learnt from the hold");
+        println!("learnt at {when} ms, residual {:.2} mm; the hand's fastest {fastest:.2} m/s", residual * 1000.0);
+        assert!(fastest > 0.2, "{fastest} m/s: not a person's pace");
+        let now = reckon.where_now([None, Some(hand(6.0))]).unwrap();
+        let truth = then(&hand(6.0), &on_hand_true);
+        let tr: f32 = (0..3).map(|k| dot(column(&truth, k), column(&now, k))).sum();
+        let deg = ((tr - 1.0) / 2.0).clamp(-1.0, 1.0).acos().to_degrees();
+        assert!(apart(&now, &truth) < 0.003, "{:.1} mm from VRChat's panel", apart(&now, &truth) * 1000.0);
+        println!("the copy {:.2} mm and {deg:.2}° from VRChat's panel", apart(&now, &truth) * 1000.0);
+        // Let go: the hold's pairs are not kept for the next.
+        let (f, h) = reckon.step_at(at(6011), [None, Some(hand(6.011))], [false, false], [false; 2]);
+        resync.turn(at(6011), f, [None, Some(hand(6.011))], [false, false], &h);
+        assert!(resync.pairs.is_empty());
+    }
+
     fn rotation_about(axis: [f32; 3], angle: f32) -> Matrix34 {
         let a = unit(axis).unwrap();
         let (s, c) = angle.sin_cos();
@@ -2407,5 +2538,109 @@ mod tests {
             let path = entry.unwrap().path();
             println!("{}", report(&path));
         }
+    }
+
+    /// Batch 1207: a flight recording replayed through the copy and its re-sync (`flight.rs`; FLIGHT-RECORDER.md says how):
+    /// `ORBITERS_FLIGHT=<a flight folder> cargo test -p orbiters-desktop flight_replay -- --ignored --nocapture`. Reads every `*.jsonl` of
+    /// the folder (the overlay's camera turns, the service's OSC), feeds the hands, grips and VRChat's camera poses through [`Reckon`] and
+    /// [`Resync`] on the recording's own clock, and writes `<folder>/replay.jsonl`: each camera turn's hands, the copy and where the tools
+    /// were shown as recorded, the replayed copy, and VRChat's panel in the room by the world learnt (what `cf-tools/render_replay.py` draws).
+    #[test]
+    #[ignore]
+    fn flight_replay() {
+        let Some(dir) = std::env::var_os("ORBITERS_FLIGHT").map(std::path::PathBuf::from) else { return };
+        let mut lines: Vec<(u64, serde_json::Value)> = Vec::new();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "jsonl") || path.file_name().is_some_and(|n| n == "replay.jsonl") {
+                continue;
+            }
+            for line in std::fs::read_to_string(&path).unwrap_or_default().lines() {
+                let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+                if let Some(t) = v.get("t").and_then(|t| t.as_u64()) {
+                    lines.push((t, v));
+                }
+            }
+        }
+        lines.sort_by_key(|(t, _)| *t);
+        let pose_of = |v: &serde_json::Value, key: &str| -> Option<Matrix34> {
+            let a: Vec<i32> = v.get(key)?.as_array()?.iter().filter_map(|x| x.as_i64().map(|x| x as i32)).collect();
+            crate::flight::unpose(&a)
+        };
+        let Some(t0) = lines.first().map(|(t, _)| *t) else { return };
+        let clock = std::time::Instant::now();
+        let at = |t: u64| clock + std::time::Duration::from_nanos(t.saturating_sub(t0));
+        let mut reckon: Option<Reckon> = None;
+        let mut resync = Resync::default();
+        let mut options = PoseOptions::default();
+        let mut out = String::new();
+        let mut last_pose: Option<[f32; 6]> = None;
+        let (mut turns, mut poses, mut learnt, mut puts) = (0u32, 0u32, 0u32, 0u32);
+        let mut gaps = Vec::new();
+        for (t, v) in &lines {
+            match v.get("k").and_then(|k| k.as_str()) {
+                Some("osc") if v.get("o").and_then(|o| o.as_u64()) == Some(0) => {
+                    let address = v.get("a").and_then(|a| a.as_str()).unwrap_or("");
+                    let values: Vec<f32> = v.get("v").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_f64().map(|x| x as f32)).collect()).unwrap_or_default();
+                    match address {
+                        "/usercamera/SmoothMovement" => options.smooth = values.first().map(|v| *v != 0.0),
+                        "/usercamera/AutoLevelRoll" | "/usercamera/AutoLevelPitch" => options.level = Some(options.level.unwrap_or(false) || values.first().is_some_and(|v| *v != 0.0)),
+                        "/usercamera/Pose" if values.len() == 6 => {
+                            let pose: [f32; 6] = std::array::from_fn(|i| values[i]);
+                            last_pose = Some(pose);
+                            poses += 1;
+                            if let Some(reckon) = reckon.as_mut() {
+                                match resync.heard(at(*t), pose, options, reckon) {
+                                    Some(Resynced::Learnt { offset, .. }) => {
+                                        reckon.shift(offset, None);
+                                        resync.shifted();
+                                        learnt += 1;
+                                    }
+                                    Some(Resynced::Put { .. } | Resynced::Settled { .. } | Resynced::Silence) => puts += 1,
+                                    _ => {}
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Some("cam") => {
+                    let hands = [pose_of(v, "cl"), pose_of(v, "cr")];
+                    let g = v.get("g").and_then(|g| g.as_array()).map(|g| [g[0].as_u64() == Some(1), g.get(1).and_then(|x| x.as_u64()) == Some(1)]).unwrap_or([false; 2]);
+                    let (copy, shown) = (pose_of(v, "c"), pose_of(v, "s"));
+                    let reckon = match reckon.as_mut() {
+                        Some(r) => r,
+                        None => {
+                            // Opened where the recording's copy was, held as it was held.
+                            let Some(copy) = copy else { continue };
+                            let mut r = Reckon::lying_at(copy);
+                            if let Some(h) = v.get("held").and_then(|h| h.as_u64()).map(|h| h as usize) {
+                                r.put(Some(h), copy, hands[h]);
+                            }
+                            reckon.insert(r)
+                        }
+                    };
+                    let (f, h) = reckon.step_at(at(*t), hands, g, [false; 2]);
+                    resync.turn(at(*t), f, hands, g, &h);
+                    if matches!(resync.settle(at(*t), reckon), Some(Resynced::Put { .. } | Resynced::Settled { .. } | Resynced::Silence)) {
+                        puts += 1;
+                    }
+                    let replayed = reckon.where_now(hands);
+                    let vrchat = resync.world.zip(last_pose).map(|(w, p)| w.to_room(&unity_pose(p)));
+                    if let (Some(a), Some(b)) = (replayed, copy) {
+                        gaps.push(apart(&a, &b));
+                    }
+                    turns += 1;
+                    let p = |m: Option<Matrix34>| m.map_or(serde_json::Value::Null, |m| serde_json::json!(m.m));
+                    out.push_str(&serde_json::json!({ "t": t, "held": reckon.held_hand(), "rec_held": v.get("held"), "g": g, "l": p(hands[0]), "r": p(hands[1]), "copy": p(copy), "shown": p(shown), "replayed": p(replayed), "vrchat": p(vrchat), "ride": v.get("ride"), "u": v.get("u") }).to_string());
+                    out.push('\n');
+                }
+                _ => {}
+            }
+        }
+        std::fs::write(dir.join("replay.jsonl"), out).unwrap();
+        gaps.sort_by(f32::total_cmp);
+        let q = |f: f32| gaps.get(((gaps.len() as f32 - 1.0) * f) as usize).map_or(0.0, |g| g * 1000.0);
+        println!("flight replay: {turns} camera turns, {poses} VRChat poses, world learnt {learnt}x, {puts} puts; the replayed copy from the recorded: median {:.1} mm, 95% {:.1} mm, worst {:.1} mm", q(0.5), q(0.95), q(1.0));
     }
 }

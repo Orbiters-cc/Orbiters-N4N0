@@ -1318,6 +1318,7 @@ impl OrbitVr {
         steamvr.predicted_poses(Universe::Standing, prediction, &mut poses);
         let device = |role| steamvr.controller_index(role).filter(|&d| (d as usize) < MAX_DEVICES && poses[d as usize].pose_is_valid).map(|d| poses[d as usize].device_to_absolute);
         let hands = [device(ControllerRole::LeftHand), device(ControllerRole::RightHand)];
+        let indices = [ControllerRole::LeftHand, ControllerRole::RightHand].map(|role| steamvr.controller_index(role).filter(|&d| (d as usize) < MAX_DEVICES && poses[d as usize].pose_is_valid));
         let head = poses[0].pose_is_valid.then_some(poses[0].device_to_absolute);
         if !self.camera_reckon.opened() {
             // VRChat's grab as the binding VRChat uses clicks it, read anew at each opening (a binding changed in SteamVR's settings counts).
@@ -1346,7 +1347,7 @@ impl OrbitVr {
                     None => "by the guess, to be measured by the picture", // i18n: not shown (diagnostics)
                 };
                 super::super::vr_log::line(&format!("camera reckon: opened by the left hand ({}), {how} {fit:?}, panel {panel:?}", if wrist.is_some() { "VRChat's wrist" } else { "controller" })); // i18n: not shown (diagnostics)
-                self.camera_session.event(Instant::now(), if by_person { "opened_lined_up" } else if wrist.is_some() { "opened_wrist" } else { "opened_controller" }, None, None); // i18n: not shown (a record's field)
+                crate::flight::event(if by_person { "opened_lined_up" } else if wrist.is_some() { "opened_wrist" } else { "opened_controller" }, None, None, None); // i18n: not shown (a record's field)
             }
         }
         let held = self.camera_reckon.held_hand();
@@ -1362,19 +1363,50 @@ impl OrbitVr {
         let stepped = frame;
         let frame = if self.camera_lining { frame } else { self.camera_resync_turn(frame, hands, grips, &happened) };
         let frame = self.camera_reposition_turn(steamvr, head, hands, frame, sandbox);
-        if self.camera_session.on() {
-            let now = Instant::now();
+        // Held: the tools ride the holding controller, placed in its frame by the pose this turn placed them by (so nothing of the prediction
+        // stays in where they are on it). Not while a Reposition press freezes them where they were in the room.
+        // The sandbox's before/after: `<logs>/cf-absolute.on` places them in the room each turn as before batch 1207 (looked at once a second).
+        let absolute = sandbox && {
+            static ASKED: std::sync::Mutex<Option<(Instant, bool)>> = std::sync::Mutex::new(None);
+            let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+            match *asked {
+                Some((at, on)) if at.elapsed() < Duration::from_secs(1) => on,
+                _ => {
+                    let on = orbiters_core::paths::logs_dir().join("cf-absolute.on").exists();
+                    *asked = Some((Instant::now(), on));
+                    on
+                }
+            }
+        };
+        let rides = self.camera_reckon.held_hand().filter(|_| frame.is_some() && !self.camera_reposition.is_measuring() && !absolute).and_then(|h| Some((h, indices[h]?, hands[h]?)));
+        if crate::flight::on() {
             let h = &happened;
             // i18n: not shown (a record's fields)
             for (what, hand) in [("taken", h.taken), ("let_go", h.let_go), ("ignored", h.ignored), ("passed_from", h.passed_from), ("pressed", h.pressed.map(|p| p.0))] {
                 if hand.is_some() {
-                    self.camera_session.event(now, what, None, hand);
+                    crate::flight::event(what, hand, None, None);
                 }
             }
             if h.closed {
-                self.camera_session.event(now, "closed", None, None); // i18n: not shown (a record's field)
+                crate::flight::event("closed", None, None, None); // i18n: not shown (a record's field)
             }
-            self.camera_session.turn(now, head, hands, grips, pulls, triggers, stepped, frame, prediction);
+            if h.taken.is_some() || h.let_go.is_some() {
+                if let Ok(compositor) = steamvr.compositor() {
+                    crate::flight::pictures(compositor.mirror_source(), steamvr.dxgi_adapter_index(), if h.passed_from.is_some() { "passed" } else if h.taken.is_some() { "taken" } else { "let_go" }); // i18n: not shown (a file's name)
+                }
+            }
+            let _ = (head, pulls, triggers);
+            crate::flight::push(crate::flight::Rec::Camera(Box::new(crate::flight::Camera {
+                t: crate::flight::now(),
+                hands,
+                grips,
+                held: self.camera_reckon.held_hand().map(|h| h as u8),
+                copy: stepped,
+                shown: frame,
+                rides: rides.zip(frame).map(|((h, d, pose), frame)| (h as u8, d, super::camera_reckon::then(&super::camera_reckon::undone(&pose), &frame))),
+                unit: self.camera_reckon.unit(),
+                right_side: self.camera_side == camera_track::Side::Right,
+            })));
         }
         if happened != Default::default() {
             super::super::vr_log::line(&format!("camera reckon: {happened:?}, grips {grips:?}, pulls {pulls:?}, triggers {triggers:?}, predicted {:.1} ms", prediction * 1000.0)); // i18n: not shown (diagnostics)
@@ -1413,6 +1445,7 @@ impl OrbitVr {
         self.camera_looks = self.camera_looks.max(CAMERA_LOOKS_TO_SHOW);
         self.camera_measured_width = Some(unit * camera_track::PANEL_SIZE[0]);
         let _ = PANEL_WIDTH_M;
+        self.camera_rides = rides;
         Some(Plane { frame, unit })
     }
 
@@ -1456,6 +1489,10 @@ impl OrbitVr {
                         self.camera_looker = Some(rp::Looker::start(source, steamvr.dxgi_adapter_index(), keep));
                     }
                 }
+                crate::flight::event("reposition_pressed", held, None, Some(format!("in view {in_view}"))); // i18n: not shown (a record's field)
+                if let Some(source) = source {
+                    crate::flight::pictures(source, steamvr.dxgi_adapter_index(), "reposition"); // i18n: not shown (a file's name)
+                }
                 super::super::vr_log::line(&format!("camera reposition: pressed, {} ({}), the copy at {:?}", if in_view { "measuring" } else { "the camera is not in view" }, match held { Some(0) => "in the left hand", Some(_) => "in the right hand", None => "lying" }, [at.m[0][3], at.m[1][3], at.m[2][3]])); // i18n: not shown (diagnostics)
             }
         }
@@ -1495,6 +1532,7 @@ impl OrbitVr {
                         self.camera_reposition_ease = Some((now, super::camera_reckon::then(&super::camera_reckon::undone(&room), &plane)));
                         self.camera_reposition.done(now, by_m, deg);
                         let took = self.camera_reposition.took(now);
+                        crate::flight::event("reposition_put", held, Some(by_m), Some(format!("{deg:.2} deg, {pictures} pictures, {} ms", took.as_millis()))); // i18n: not shown (a record's field)
                         super::super::vr_log::line(&format!("camera reposition: put on VRChat's panel, {:.1} mm and {:.2}° from where the tools were, {pictures} pictures agreeing, in {} ms, width {:.1} mm", by_m * 1000.0, deg, took.as_millis(), rp::width_m(measured_unit) * 1000.0)); // i18n: not shown (diagnostics)
                         if sandbox {
                             let line = serde_json::json!({ "ns": orbiters_core::clock::now_ns(), "by_mm": by_m * 1000.0, "deg": deg, "pictures": pictures, "ms": took.as_millis() as u64, "held": held, "before": plane.m, "after": room.m, "width_m": rp::width_m(measured_unit) });
@@ -1510,6 +1548,7 @@ impl OrbitVr {
                 }
                 Some(Outcome::Missed(why)) => {
                     self.retire_looker();
+                    crate::flight::event("reposition_missed", None, None, Some(format!("{why:?} after {} ms", self.camera_reposition.took(now).as_millis()))); // i18n: not shown (a record's field)
                     super::super::vr_log::line(&format!("camera reposition: nothing put ({why:?}) after {} ms", self.camera_reposition.took(now).as_millis())); // i18n: not shown (diagnostics)
                 }
                 None => {}
@@ -1553,7 +1592,7 @@ impl OrbitVr {
         if let Some((ns, pose, options)) = camera_pose_since(self.camera_pose_seen_ns) {
             self.camera_pose_seen_ns = ns;
             let received = now.checked_sub(Duration::from_nanos(orbiters_core::clock::now_ns().saturating_sub(ns))).unwrap_or(now);
-            self.camera_session.vrchat(now, received, pose, options.smooth, options.level);
+            crate::flight::event("vrchat_pose_used", None, Some(now.saturating_duration_since(received).as_secs_f32() * 1000.0), Some(format!("{pose:?} smooth {:?} level {:?}", options.smooth, options.level))); // i18n: not shown (a record's field)
             done.extend(self.camera_resync.heard(received, pose, options, &mut self.camera_reckon));
         }
         done.extend(self.camera_resync.settle(now, &mut self.camera_reckon));
@@ -1567,9 +1606,13 @@ impl OrbitVr {
                 Resynced::WorldMoved => ("world_moved", None, None),
                 Resynced::Silence => ("silence", None, None),
             };
-            self.camera_session.event(now, name, by, hand);
+            crate::flight::event(name, hand, by, None);
         }
-        self.camera_session.world(now, self.camera_resync.world.as_ref());
+        let world = self.camera_resync.world.as_ref().map(|w| format!("yaw {:.2}° scale {:.4} at {:?}", w.yaw.to_degrees(), w.scale, w.at)); // i18n: not shown (a record's field)
+        if world != self.flight_world {
+            crate::flight::event("world", None, None, world.clone()); // i18n: not shown (a record's field)
+            self.flight_world = world;
+        }
         let mut moved = false;
         for what in done {
             match what {
@@ -2130,7 +2173,7 @@ struct Sent1 {
     handle: vr::OverlayHandle,
     width: Told<f32>,
     alpha: Told<f32>,
-    transform: Told<Matrix34>,
+    transform: Told<Placement>,
     shown: Told<bool>,
 }
 
@@ -2158,7 +2201,21 @@ impl Sent {
 #[derive(Clone, Copy, Debug)]
 enum Wanted {
     Hidden,
-    Shown { width: f32, transform: Matrix34, alpha: f32 },
+    /// `device`: placed in that tracked device's frame (it rides it), else in the room.
+    Shown { width: f32, transform: Matrix34, alpha: f32, device: Option<u32> },
+}
+
+/// Where an overlay was told to be: in the room, or on a tracked device.
+#[derive(Clone, Copy, Debug)]
+struct Placement {
+    device: Option<u32>,
+    m: Matrix34,
+}
+
+impl Same for Placement {
+    fn same(&self, other: &Self) -> bool {
+        self.device == other.device && self.m.same(&other.m)
+    }
 }
 
 /// What [`tell_part`] says to SteamVR: [`vr::Overlay`], or a recorder in tests.
@@ -2166,7 +2223,7 @@ trait Tell {
     fn show(&self, handle: vr::OverlayHandle) -> Result<(), i32>;
     fn hide(&self, handle: vr::OverlayHandle) -> Result<(), i32>;
     fn width(&self, handle: vr::OverlayHandle, width: f32) -> Result<(), i32>;
-    fn transform(&self, handle: vr::OverlayHandle, transform: &Matrix34) -> Result<(), i32>;
+    fn transform(&self, handle: vr::OverlayHandle, device: Option<u32>, transform: &Matrix34) -> Result<(), i32>;
     fn alpha(&self, handle: vr::OverlayHandle, alpha: f32) -> Result<(), i32>;
 }
 
@@ -2180,8 +2237,11 @@ impl Tell for vr::Overlay<'_> {
     fn width(&self, handle: vr::OverlayHandle, width: f32) -> Result<(), i32> {
         self.set_width_in_meters(handle, width)
     }
-    fn transform(&self, handle: vr::OverlayHandle, transform: &Matrix34) -> Result<(), i32> {
-        self.set_transform_absolute(handle, transform)
+    fn transform(&self, handle: vr::OverlayHandle, device: Option<u32>, transform: &Matrix34) -> Result<(), i32> {
+        match device {
+            Some(device) => self.set_transform_device_relative(handle, device, transform),
+            None => self.set_transform_absolute(handle, transform),
+        }
     }
     fn alpha(&self, handle: vr::OverlayHandle, alpha: f32) -> Result<(), i32> {
         self.set_alpha(handle, alpha)
@@ -2218,9 +2278,9 @@ fn tell_part(tell: &dyn Tell, sent: &mut Sent, zone: Zone, handle: vr::OverlayHa
             told.shown.send(false, |_| tell.hide(handle));
             false
         }
-        Wanted::Shown { width, transform, alpha } => {
+        Wanted::Shown { width, transform, alpha, device } => {
             told.width.send(width, |w| tell.width(handle, w));
-            told.transform.send(transform, |t| tell.transform(handle, &t));
+            told.transform.send(Placement { device, m: transform }, |t| tell.transform(handle, t.device, &t.m));
             told.alpha.send(alpha, |a| tell.alpha(handle, a));
             told.shown.send(true, |_| tell.show(handle))
         }
@@ -2414,8 +2474,12 @@ pub struct OrbitVr {
     /// Keeps `camera_reckon` on VRChat's own pose of its panel (batch 1201 G), and the newest pose of it already used (the shared clock's ns).
     camera_resync: super::camera_reckon::Resync,
     camera_pose_seen_ns: u64,
-    /// A real session's record of the camera's copy (dev builds: `camera_session`).
-    camera_session: super::camera_session::Recorder,
+    /// VRChat's world as last written to the flight recorder.
+    flight_world: Option<String>,
+    /// While a hand holds VRChat's camera (batch 1207): that hand, its controller's device and the pose of it the tools were placed by this
+    /// turn. The tools then ride that controller (`SetOverlayTransformTrackedDeviceRelative`), as VRChat's panel does: SteamVR places them by
+    /// its own pose of the controller for each frame it shows, with nothing predicted or late of ours in between.
+    camera_rides: Option<(usize, u32, Matrix34)>,
     /// A put of the copy being slid in: when it began, and how far it was from where it went (room metres).
     camera_blend: Option<(Instant, [f32; 3])>,
     /// Reposition (batch 1206): a press measuring, the reader of its pictures (and those stopping), and the ease onto what it measured (when it
@@ -2545,7 +2609,8 @@ impl OrbitVr {
             camera_reckon: Default::default(),
             camera_resync: Default::default(),
             camera_pose_seen_ns: 0,
-            camera_session: super::camera_session::Recorder::for_app(),
+            flight_world: None,
+            camera_rides: None,
             camera_blend: None,
             camera_reposition: Default::default(),
             camera_looker: None,
@@ -2712,6 +2777,11 @@ impl OrbitVr {
     }
 
     /// The page painter panicked too often: the session is to end (verify2).
+    /// Whether the camera's own QR code scan is on (the flight recorder notes when it starts).
+    pub fn qr_scanning(&self) -> bool {
+        self.panels.facts.camera.qr != super::panels::CameraQr::Off
+    }
+
     pub fn painter_failed(&self) -> bool {
         self.panels.stage.painter.fatal()
     }
@@ -2837,7 +2907,8 @@ impl OrbitVr {
         let camera_wanted = settings.camera_tiles && camera == Some(true);
         // The picture is read only when the person turned that on; in the sandbox it is read anyway, as the ground truth the reckoning is
         // measured against (camera-truth.jsonl), and the reckoning still places the tools.
-        let camera_sandbox = cfg!(debug_assertions) && std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_some();
+        // A release build too when the sandbox started it (batch 1207: the shipped profile is the one proven there).
+        let camera_sandbox = std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_some();
         if !camera_wanted || camera_just_opened {
             self.camera_measuring = Measuring::default();
             self.camera_stereo_sighting = None;
@@ -2871,7 +2942,7 @@ impl OrbitVr {
             self.camera_world_moved_seen_ns = self.camera_world_moved_seen_ns.max(cx.snap.vrchat_world_moved_ns);
             if pushed || said {
                 self.camera_resync.world_moving(Instant::now() + Duration::from_millis(400));
-                self.camera_session.event(Instant::now(), if said { "vrchat_moves" } else { "stick" }, None, None); // i18n: not shown (a record's field)
+                crate::flight::event(if said { "vrchat_moves" } else { "stick" }, None, None, None); // i18n: not shown (a record's field)
             }
             if let Some(height) = cx.snap.vrchat_eye_height {
                 self.camera_resync.eye_height(height, Instant::now());
@@ -2902,6 +2973,7 @@ impl OrbitVr {
             self.camera_panel_seen_ns = None;
             self.camera_stereo_at = None;
         }
+        self.camera_rides = None;
         let camera_plane = if settings.camera_pattern {
             self.camera_turn(cx.steamvr, &*cx.actions, cx.input_read, cx.prediction, now, dt, false)
         } else {
@@ -3411,6 +3483,10 @@ impl OrbitVr {
             super::super::vr_log::line(&format!("panel: {} small place {:?} world panel status small {} docked {} shown {} stage {:?}", self.panels.hole_report(), turn.small_place.map(|(at, r)| ([at.m[0][3], at.m[1][3], at.m[2][3]], r)), cx.world_status.small, cx.world_status.small_docked, cx.world_status.shown, cx.world_status.stage)); // i18n: not shown (a log's line)
         }
         // Pictures, then each overlay where it goes.
+        // Only the camera's tools ride its hand (`show`).
+        if menu != Some(Around::Camera) {
+            self.camera_rides = None;
+        }
         self.show(&mut cx, &quads, &placing);
         self.last_shown = true;
         let facts = &self.panels.facts;
@@ -3551,13 +3627,19 @@ impl OrbitVr {
         }
         // Width, place, alpha and whether it shows told only when they differ from what this overlay was last told (SteamVR keeps
         // them, hidden or not: LIGHT-VR-5, DOV-27).
+        // Around a held camera every part rides the holding controller: in its frame, R = H⁻¹ × T, where T is where it was laid in the room this
+        // turn by the hand's pose H. As T = H × G × part, R = G × part: the same each turn while nothing on the camera changes, and the compositor
+        // shows it at its own pose of the controller for each frame (batch 1207: placed in the room every 11 ms from a 30 ms prediction, the tools
+        // trailed and overshot the panel at a normal pace, "drifting like crazy").
+        let rides = self.camera_rides.map(|(_, device, hand)| (device, space::inverse(&hand)));
         let parts = quads.iter().zip(self.panels.all()).zip(placing).map(|(((quad, _), panel), place)| {
             let wanted = if part_shows(panel) {
-                let transform = match place {
-                    Placing::At(transform) => *transform,
-                    Placing::Room => quad.transform,
+                let (transform, device) = match (place, rides) {
+                    (Placing::At(transform), _) => (*transform, None),
+                    (Placing::Room, Some((device, undone))) => (space::compose(&undone, &quad.transform), Some(device)),
+                    (Placing::Room, None) => (quad.transform, None),
                 };
-                Wanted::Shown { width: quad.width, transform, alpha: panel.appear.alpha() }
+                Wanted::Shown { width: quad.width, transform, alpha: panel.appear.alpha(), device }
             } else {
                 Wanted::Hidden
             };
@@ -3802,7 +3884,7 @@ mod tests {
                 self.calls.borrow_mut().push(("width", h));
                 Ok(())
             }
-            fn transform(&self, h: u64, _: &super::Matrix34) -> Result<(), i32> {
+            fn transform(&self, h: u64, _: Option<u32>, _: &super::Matrix34) -> Result<(), i32> {
                 self.calls.borrow_mut().push(("transform", h));
                 Ok(())
             }
@@ -3820,7 +3902,7 @@ mod tests {
         // Parts up, and three overlays of parts that were up once (the wheel's, the camera's) and are not now.
         let mut handles: HashMap<Zone, u64> = up.iter().copied().zip(1..).collect();
         handles.extend([(Zone::WheelWorlds, 5), (Zone::WheelAll, 6), (Zone::CameraQr, 7)]);
-        let wanted = |i: usize, x: f32| Wanted::Shown { width: 0.1 + i as f32 / 100.0, transform: at(x + i as f32), alpha: 1.0 };
+        let wanted = |i: usize, x: f32| Wanted::Shown { width: 0.1 + i as f32 / 100.0, transform: at(x + i as f32), alpha: 1.0, device: None };
         fn told(tell: &Recorder, sent: &mut Sent, handles: &HashMap<Zone, u64>, parts: Vec<(Zone, Wanted)>) -> (Vec<(&'static str, u64)>, Vec<Zone>) {
             let shown = tell_parts(tell, sent, handles, parts.into_iter());
             (std::mem::take(&mut *tell.calls.borrow_mut()), shown)
@@ -3878,6 +3960,69 @@ mod tests {
         assert_eq!(turn!(one.clone()).0.len(), 4);
         handles.insert(Zone::WingWorlds, 9);
         assert_eq!(turn!(one).0, [("width", 9), ("transform", 9), ("alpha", 9), ("show", 9)]);
+    }
+
+    /// Batch 1207: around a held camera a part rides the holding controller. What SteamVR is told is its place on that controller, which
+    /// stays the part's place on the panel's hand-frame (G × part) however fast the hand goes or turns, so the compositor alone moves it,
+    /// by its own pose of the controller at each frame; a pass tells it on the other controller, a let-go back in the room.
+    #[test]
+    fn camera_tools_ride_the_holding_controller() {
+        use super::{space, tell_parts, Sent, Tell, Wanted, Zone};
+        use std::cell::RefCell;
+        #[derive(Default)]
+        struct Recorder(RefCell<Vec<(u64, Option<u32>, super::Matrix34)>>);
+        impl Tell for Recorder {
+            fn show(&self, _: u64) -> Result<(), i32> { Ok(()) }
+            fn hide(&self, _: u64) -> Result<(), i32> { Ok(()) }
+            fn width(&self, _: u64, _: f32) -> Result<(), i32> { Ok(()) }
+            fn alpha(&self, _: u64, _: f32) -> Result<(), i32> { Ok(()) }
+            fn transform(&self, h: u64, device: Option<u32>, m: &super::Matrix34) -> Result<(), i32> {
+                self.0.borrow_mut().push((h, device, *m));
+                Ok(())
+            }
+        }
+        let turned = |deg: [f32; 3], at: [f32; 3]| {
+            let (a, b, c) = (deg[0].to_radians(), deg[1].to_radians(), deg[2].to_radians());
+            let x = super::Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, a.cos(), -a.sin(), 0.0], [0.0, a.sin(), a.cos(), 0.0]] };
+            let y = super::Matrix34 { m: [[b.cos(), 0.0, b.sin(), 0.0], [0.0, 1.0, 0.0, 0.0], [-b.sin(), 0.0, b.cos(), 0.0]] };
+            let z = super::Matrix34 { m: [[c.cos(), -c.sin(), 0.0, 0.0], [c.sin(), c.cos(), 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]] };
+            let mut m = space::compose(&space::compose(&x, &y), &z);
+            for i in 0..3 {
+                m.m[i][3] = at[i];
+            }
+            m
+        };
+        // The panel in the left hand's frame and a tool beside it on the panel (G × part), and a hand at 1.5 m/s turning 350°/s.
+        let on_hand = turned([-20.0, 10.0, 5.0], [0.02, 0.08, -0.06]);
+        let hand = |t: f32| turned([350.0 * t, 120.0 * (t * 9.0).sin(), 40.0 * (t * 7.0).cos()], [-0.2 + 1.5 * t, 1.2 + 0.1 * (t * 8.0).sin(), -0.3]);
+        let handles: HashMap<Zone, u64> = [(Zone::CameraQr, 7)].into_iter().collect();
+        let (tell, mut sent) = (Recorder::default(), Sent::default());
+        let mut turn = |h: &super::Matrix34, device: Option<u32>| {
+            let room = space::compose(h, &on_hand); // where the layout lays it this turn (T = H × G × part)
+            let transform = match device {
+                Some(_) => space::compose(&space::inverse(h), &room),
+                None => room,
+            };
+            tell_parts(&tell, &mut sent, &handles, std::iter::once((Zone::CameraQr, Wanted::Shown { width: 0.05, transform, alpha: 1.0, device })));
+        };
+        for k in 0..60 {
+            turn(&hand(k as f32 * 0.011), Some(3));
+        }
+        let near = |a: &super::Matrix34, b: &super::Matrix34| a.m.iter().flatten().zip(b.m.iter().flatten()).all(|(x, y)| (x - y).abs() < 1e-4);
+        let told = std::mem::take(&mut *tell.0.borrow_mut());
+        assert!(!told.is_empty());
+        for (h, device, m) in &told {
+            assert_eq!((*h, *device), (7, Some(3)));
+            assert!(near(m, &on_hand), "told {m:?}, on the hand {on_hand:?}");
+        }
+        // Passed to the right controller (device 4): told there at once. Let go: back in the room where it was.
+        turn(&hand(0.7), Some(4));
+        assert_eq!(tell.0.borrow().last().map(|t| t.1), Some(Some(4)));
+        let last = hand(0.71);
+        turn(&last, None);
+        let (_, device, m) = *tell.0.borrow().last().unwrap();
+        assert_eq!(device, None);
+        assert!(near(&m, &space::compose(&last, &on_hand)));
     }
 
     #[test]

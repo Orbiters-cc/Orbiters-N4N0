@@ -647,6 +647,18 @@ impl TranslateHost {
                 let _ = cx.overlay.set_transform_absolute(slot.handle, &matrix(&self.motion.tracking(&slot.pose)));
             }
         }
+        // The flight recorder (batch 1207): where the labels shown are laid in the room, ten times a second at most.
+        if crate::flight::on() {
+            static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+            let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+            if last.is_none_or(|at| at.elapsed() >= std::time::Duration::from_millis(100)) {
+                *last = Some(std::time::Instant::now());
+                let poses: Vec<Matrix34> = self.slots.iter().filter(|s| s.handle != 0 && s.visible).map(|s| matrix(&self.motion.tracking(&s.pose))).collect();
+                if !poses.is_empty() {
+                    crate::flight::push(crate::flight::Rec::Labels { t: crate::flight::now(), poses });
+                }
+            }
+        }
         // Through a pane: only what is seen through it shows.
         let eye = poses[0].pose_is_valid.then(|| orbiters_translate::geometry::origin(&m34(&poses[0].device_to_absolute)));
         // VRChat's camera and the held screen show their own pictures: the room's translations wait, faded out.

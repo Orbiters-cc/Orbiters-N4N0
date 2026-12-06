@@ -151,3 +151,5 @@ crates/build_resources.rs
 crates/orbiters-home
 # A test of where a sandbox reaches.
 crates/orbiters-desktop/src/sandbox_reach.rs
+# The flight recorder (batch 1207): JSON lines and file names for replays, never shown.
+crates/orbiters-desktop/src/flight.rs

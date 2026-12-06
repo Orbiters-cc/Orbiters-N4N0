@@ -252,8 +252,9 @@ pub fn settings_file() -> PathBuf {
 
 /// `%LOCALAPPDATA%/Orbiters/logs`: what the processes of the app note when they panic ([`crate::panic_log`]).
 pub fn logs_dir() -> PathBuf {
-    // A debug build started by the VR sandbox logs into the sandbox: a test build never writes the person's own logs.
-    if cfg!(debug_assertions) {
+    // A build started by the VR sandbox logs into the sandbox: a test build never writes the person's own logs. A release build
+    // too when the sandbox started it (`ORBITERS_VR_SANDBOX_ROOT`, batch 1207: the shipped profile is the one proven there).
+    if cfg!(debug_assertions) || std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_some() {
         if let Some(dir) = std::env::var_os("ORBITERS_SANDBOX_LOGS").filter(|d| !d.is_empty()) {
             return PathBuf::from(dir);
         }

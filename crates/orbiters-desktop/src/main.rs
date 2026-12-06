@@ -14,6 +14,7 @@ mod addon_ask;
 mod app;
 mod appearance;
 mod footprint_view;
+mod flight;
 mod status_view;
 mod wallpaper_picture;
 mod chat_bar;

@@ -908,6 +908,10 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let refresh_hz = steamvr.float_property(0, vr::prop::DISPLAY_FREQUENCY).filter(|hz| *hz > 1.0);
     let mut meter = crate::perf::TurnMeter::new("overlay", Instant::now());
     meter.headset(steamvr.string_property(0, vr::prop::MODEL_NUMBER));
+    // The flight recorder (batch 1207): on for the whole VR session, nothing to switch on.
+    let controller_kind = [vr::ControllerRole::RightHand, vr::ControllerRole::LeftHand].into_iter().find_map(|role| steamvr.controller_index(role).and_then(|d| steamvr.string_property(d, vr::prop::CONTROLLER_TYPE)));
+    let mut flight_modes = (false, false);
+    crate::flight::start("overlay", format!("headset {:?} at {:?} Hz, controllers {controller_kind:?}", steamvr.string_property(0, vr::prop::MODEL_NUMBER), refresh_hz)); // i18n: not shown (a record's field)
     loop {
         let turn = Instant::now();
         let mut part = turn;
@@ -1249,6 +1253,41 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 pane_seen = true;
                 t.menu.worlds.small_tools(lasers, triggers);
             }
+        }
+        // The flight recorder's turn: the headset and both controllers unpredicted, with their speeds, and the buttons as read (batch 1207).
+        if crate::flight::on() {
+            // Translate and the QR scan going on or off, with what the eye saw then.
+            let modes = (t.translate.running(), t.orbit.as_ref().is_some_and(|o| o.qr_scanning()));
+            if modes != flight_modes {
+                for (now_on, was, on, off) in [(modes.0, flight_modes.0, "translate_on", "translate_off"), (modes.1, flight_modes.1, "qr_on", "qr_off")] {
+                    if now_on != was {
+                        crate::flight::event(if now_on { on } else { off }, None, None, None);
+                        if let (true, Ok(compositor)) = (now_on, steamvr.compositor()) {
+                            crate::flight::pictures(compositor.mirror_source(), steamvr.dxgi_adapter_index(), on);
+                        }
+                    }
+                }
+                flight_modes = modes;
+            }
+            let mut raw = [Pose::default(); MAX_DEVICES];
+            steamvr.poses(vr::Universe::Standing, &mut raw);
+            let device = |i: Option<u32>| i.filter(|&d| (d as usize) < MAX_DEVICES && raw[d as usize].pose_is_valid).map(|d| {
+                let p = &raw[d as usize];
+                crate::flight::Device { pose: p.device_to_absolute, velocity: p.velocity, angular: p.angular_velocity }
+            });
+            let devices = [steamvr.controller_index(vr::ControllerRole::LeftHand), steamvr.controller_index(vr::ControllerRole::RightHand)];
+            let pads = if input_read { *pads_now.get_or_insert_with(|| actions.pads(&steamvr)) } else { None };
+            crate::flight::push(crate::flight::Rec::Turn(crate::flight::Turn {
+                t: crate::flight::now(),
+                prediction_s: frame_ms as f32 / 1000.0 - steamvr.time_since_vsync().unwrap_or(0.0),
+                head: device(Some(0)),
+                hands: [device(devices[0]), device(devices[1])],
+                devices,
+                grips: if input_read { actions.grab_states(&steamvr) } else { [None; 2] },
+                pulls: if input_read { actions.grip_pulls(&steamvr) } else { [None; 2] },
+                triggers: if input_read { actions.orbit_triggers(&steamvr, [false; 2]) } else { [false; 2] },
+                sticks: pads.map_or([[0.0; 2]; 2], |p| p.sticks.map(|s| [s.x, s.y])),
+            }));
         }
         // Nothing small showing (or no panels around VRChat's): nothing of the pane's is taken, at once.
         if !pane_seen {

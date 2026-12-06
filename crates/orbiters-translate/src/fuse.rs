@@ -472,7 +472,14 @@ impl Fused {
 
     /// The process noise from the last reading's moment to `t`.
     fn grow_to(&mut self, t: f64) {
-        let from = self.last_at.unwrap_or(t);
+        // (Batch 1206, the heading a stick turn left for good in the live run: the first reading returned here before setting
+        // `last_at`, so it stayed unset and no process noise was ever added, a turn's included. A heading 0.5 degree off, 3 of
+        // a reading's sigmas, then went into the drop's reference and was never corrected; only "the world moved by itself"
+        // (25 sigmas) moved the estimate.)
+        let Some(from) = self.last_at else {
+            self.last_at = Some(t);
+            return;
+        };
         if t <= from {
             return;
         }
@@ -772,6 +779,49 @@ mod tests {
             err -= x;
         }
         assert!(err.abs() < 0.05, "left {err}");
+    }
+
+    /// Batch 1206's live run: after each stick turn the heading stayed 0.4 to 0.7 degree off until the next turn (no process
+    /// noise was ever added: `grow_to` never set its start). Through `Fused` itself: a turn the sticks make 0.5 degree short,
+    /// readings left out while it turns, then a second at rest: the heading is pulled back, and nothing moves at rest before it.
+    #[test]
+    fn a_stick_turn_s_heading_error_is_taken_out_at_rest_within_a_second() {
+        let head = [0.0, 1.6, 0.0];
+        let (a0, b0) = ([0.05, 1.6, -0.35], [0.59, 1.6, -0.35]);
+        let centre = [0.0, 1.6, 0.13];
+        let mut f = Fused::default();
+        let dt = 1.0 / 90.0;
+        let mut t = 0.0f64;
+        let mut world = IDENTITY; // the true world: anchor space to the room
+        let read = |f: &mut Fused, t: f64, world: &M34| f.reading(t, 1, 1.0, apply(world, a0), apply(world, b0), 0.003 * 0.003, 0.002 * 0.002);
+        // At rest: the drop's reference, then its readings (with a little noise of its own).
+        for i in 0..90 {
+            t += dt;
+            f.turn(t, &IDENTITY, head, 0.5);
+            let wobble = turn_and_move(head, 0.0005 * (i as f32 * 1.3).sin(), [0.0; 3]);
+            read(&mut f, t, &compose(&wobble, &world));
+        }
+        let still = heading_of(&f.est);
+        assert!(still.abs() < 0.002, "nothing turned at rest: {still}");
+        // A 30 degree turn over a second, which the sticks make 29.5: no reading taken while it turns.
+        let (true_step, model_step) = (30f32.to_radians() / 90.0, 29.5f32.to_radians() / 90.0);
+        for _ in 0..90 {
+            t += dt;
+            world = compose(&turn_about_y(centre, true_step), &world);
+            f.turn(t, &turn_about_y(centre, model_step), head, 0.5);
+        }
+        let off = |f: &Fused, world: &M34| wrap(heading_of(&f.est) - heading_of(world)).to_degrees();
+        assert!((off(&f, &world) + 0.5).abs() < 0.05, "the sticks left it 0.5 short: {}", off(&f, &world));
+        for _ in 0..90 {
+            t += dt;
+            f.turn(t, &IDENTITY, head, 0.5);
+            read(&mut f, t, &world);
+        }
+        assert!(off(&f, &world).abs() < 0.05, "a second at rest later the heading is still {} degree off", off(&f, &world));
+    }
+
+    fn turn_about_y(at: V3, radians: f32) -> M34 {
+        crate::motion::turn_about(at, radians)
     }
 
     /// One reading far off between good ones (a head of the wrong moment, a contact's glitch) moves nothing and is not a mover.

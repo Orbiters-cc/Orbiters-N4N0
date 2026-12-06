@@ -866,6 +866,48 @@ mod tests {
         }
     }
 
+    /// Batch 1206, the heading left after a stick turn: the fused filter's yaw state turn by turn, replayed from a live recording
+    /// (`ORBITERS_ANCHOR_YAW_DUMP` = recording, `ORBITERS_ANCHOR_TRACKING_SCALE`), to `<recording>.yaw.jsonl`.
+    #[test]
+    #[ignore = "needs a recording"]
+    fn sandbox_anchor_yaw_dump() {
+        let Ok(path) = std::env::var("ORBITERS_ANCHOR_YAW_DUMP") else { return };
+        let scale = std::env::var("ORBITERS_ANCHOR_TRACKING_SCALE").ok().and_then(|s| s.parse::<f32>().ok());
+        let mut records = parse(&std::fs::read_to_string(&path).expect("the recording"));
+        if let Some(s) = scale {
+            let at = records.first().map_or(0.0, Record::t);
+            records.insert(1.min(records.len()), Record::Osc { t: at, n: crate::motion::TRACKING_SCALE.into(), v: s });
+        }
+        let mut l = Locomotion::default();
+        l.tuning = Tuning::default();
+        let mut out = String::new();
+        let mut last = (0u64, 0u64);
+        for r in &records {
+            match r {
+                Record::Start { player_height, .. } => l.read_player_height(*player_height),
+                Record::Osc { t, n, v } => l.osc_value(*t, n, *v),
+                Record::Turn { t, head, walk, turn, menu, grip } => {
+                    l.step(&Input { now: *t, head: *head, walk: *walk, turn: *turn, turn_in_steps: false, menu_up: *menu, grip: *grip });
+                    let f = &l.fused;
+                    if (f.updates, f.references) != last || *turn != 0.0 {
+                        last = (f.updates, f.references);
+                        let y = &f.yaw;
+                        out.push_str(&serde_json::to_string(&serde_json::json!({
+                            "t": t, "turn": turn, "walk": walk, "drop": l.anchor.drop, "updates": f.updates, "refs": f.references,
+                            "xx": y.xx, "bb": y.bb, "xb": y.xb, "b": y.b, "strikes": y.strikes, "fix_yaw": f.last_fix.0, "fix_m": f.last_fix.1,
+                            "est_yaw": crate::fuse::heading_of(&f.est), "shown_yaw": crate::fuse::heading_of(&l.to_tracking),
+                            "pivot": l.pivot.offset, "turn_gain": l.turn_gain, "last_at": f.last_at,
+                            "line": f.line.len(), "line_from": f.line.front().map(|e| e.0), "line_q": f.line.iter().map(|e| e.2[1]).sum::<f32>(),
+                        })).unwrap());
+                        out.push('\n');
+                    }
+                }
+                _ => {}
+            }
+        }
+        std::fs::write(format!("{path}.yaw.jsonl"), out).unwrap();
+    }
+
     /// For each part that moved only the head: how far a point of the world 2 m before the eyes moved in the room (it must not),
     /// median / p95 / largest in mm, the world's yaw (degrees, largest), and how much the world turned for each degree the head
     /// turned (0: not at all; the owner's video showed his labels turn 0.45 more than the world).

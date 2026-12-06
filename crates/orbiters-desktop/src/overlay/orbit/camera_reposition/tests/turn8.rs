@@ -217,3 +217,14 @@ fn turn8_disagreeing_individually_sharp_views_cannot_certify_a_grip() {
     assert!(measure_known(&shots[0], Some(&shots[1]), None, d.eye_to_head.map(|m| Matrix34 { m }), 0.28185,
         Some((Matrix34 { m: d.believed }, d.unit)), Known { width: true, way_up: false }).is_err());
 }
+
+#[test]
+fn turn8_a_coherent_stereo_pair_cannot_be_overruled_by_an_incorrect_old_width() {
+    let real = pos(0.0, 0.0, -0.8);
+    let shots = pair().map(|eye| shot5(eye, real, &[0, 1, 2, 3, 4], false, Some(40)));
+    let m = measure_known(&shots[0], Some(&shots[1]), None, pair(), width_m(U4) * 1.05,
+        Some((real, U4)), Known { width: true, way_up: true });
+    if let Ok(pose) = m {
+        assert!(apart_m(&pose.frame, &real) < 0.006, "old width overruled the true binocular depth");
+    }
+}

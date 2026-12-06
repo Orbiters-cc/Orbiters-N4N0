@@ -55,9 +55,11 @@ pub fn sandbox_runs() -> bool {
 
 /// A debug build the sandbox itself started for a test (its `app` action sets `ORBITERS_VR_SANDBOX_ROOT`): the sandbox's
 /// SteamVR is the one it is there to test, so it is taken as SteamVR. Since the agent's VR sessions (0e8b23ff) every app left
-/// it alone, test builds included, and no overlay ever started in the sandbox (N-friend-lag, 2026-11-16).
+/// it alone, test builds included, and no overlay ever started in the sandbox (N-friend-lag, 2026-11-16). A release build the
+/// sandbox started too (batch 1206): the proof is the release profile in the sandbox (`batch-1207/STANDARD.md`), and only the
+/// sandbox's `app` action sets the variable. Its other test hooks stay in debug builds: the release build behaves as shipped.
 pub fn sandbox_test_app() -> bool {
-    cfg!(debug_assertions) && std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_some()
+    std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_some()
 }
 
 /// [`sandbox_runs`] on the file's text: an external driver whose manifest names `orbiters_sandbox`.

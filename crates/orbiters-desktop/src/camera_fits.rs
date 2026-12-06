@@ -42,9 +42,9 @@ pub const FIT_AGREE_M: f32 = 0.012;
 pub const FIT_AGREE_WIDTH: f32 = 0.04;
 /// A measure further than this from the sandbox's, or a width outside these, is a misreading, not the panel.
 pub const FIT_MOST_OFF_M: f32 = 0.25;
-/// A nudge further than this (metres) is a misreading too (batch 1207): the sandbox opens VRChat's panel within 10 mm of [`FROM_WRIST`], yet
-/// the picture once kept a nudge of 17.6 cm there, which laid the camera cluster over VRChat's panel; Enzo's measures and linings-up go to
-/// 7.5 cm.
+/// A nudge the picture measured further than this (metres) is a misreading too (batch 1207). The sandbox opens VRChat's panel within 10 mm
+/// of [`FROM_WRIST`], yet the picture once kept a nudge of 17.6 cm there, which laid the camera cluster over VRChat's panel. Enzo's
+/// measures go to 7.5 cm. A lining up by the person is theirs, made on purpose, and is kept however far (Astra's review of 9671e28c).
 pub const FIT_MOST_NUDGE_M: f32 = 0.10;
 pub const FIT_WIDTHS_M: [f32; 2] = [0.15, 0.5];
 
@@ -58,7 +58,7 @@ impl Fit {
         let off = sub(self.from_wrist, FROM_WRIST);
         self.from_wrist.iter().chain(&self.nudge_m).all(|v| v.is_finite())
             && dot(off, off).sqrt() <= FIT_MOST_OFF_M
-            && dot(self.nudge_m, self.nudge_m).sqrt() <= FIT_MOST_NUDGE_M
+            && (self.by_person || dot(self.nudge_m, self.nudge_m).sqrt() <= FIT_MOST_NUDGE_M)
             && (FIT_WIDTHS_M[0]..=FIT_WIDTHS_M[1]).contains(&self.width_m)
     }
 }
@@ -82,7 +82,8 @@ pub struct Fits {
     /// Lined up by the person, per avatar.
     #[serde(default)]
     pub people: std::collections::BTreeMap<String, Fit>,
-    /// The latest the picture measured, of any avatar.
+    /// The latest the picture measured, of any avatar. Never used to lay another avatar's panel (batch 1207: a measure for one avatar
+    /// laid the tools of every avatar not yet measured, 17.6 cm off once); only what Settings says of the file.
     #[serde(default)]
     pub latest: Option<Fit>,
     /// Openings at which the picture saw VRChat's panel away from what the person lined up, per avatar: said in Settings, never acted on.
@@ -125,7 +126,7 @@ pub enum FitFrom {
     Person,
     /// The picture measured the avatar worn.
     Picture,
-    /// The picture measured another avatar last.
+    /// The picture measured another avatar last (no longer used to lay the panel, see [`Fits::for_avatar`]).
     Latest,
 }
 
@@ -187,16 +188,14 @@ impl Fits {
         (fits, 0)
     }
 
-    /// The fit for `avatar`, and where it comes from: the person's lining up, else the picture's measure, else the latest of another avatar.
+    /// The fit for `avatar`, and where it comes from: the person's lining up, else the picture's measure of that avatar. Another avatar's
+    /// measure is never used: an avatar not measured gets the built-in guess (batch 1207, Astra's review of 9671e28c).
     pub fn for_avatar(&self, avatar: Option<&str>) -> Option<(Fit, FitFrom)> {
         let own = |map: &std::collections::BTreeMap<String, Fit>| avatar.and_then(|id| map.get(id)).copied();
-        own(&self.people)
-            .map(|fit| (fit, FitFrom::Person))
-            .or_else(|| own(&self.avatars).map(|fit| (fit, FitFrom::Picture)))
-            .or_else(|| self.latest.map(|fit| (fit, FitFrom::Latest)))
+        own(&self.people).map(|fit| (fit, FitFrom::Person)).or_else(|| own(&self.avatars).map(|fit| (fit, FitFrom::Picture)))
     }
 
-    /// What `avatar` goes back to when the person resets: the picture's measure, or the latest, or none (the guess).
+    /// What `avatar` goes back to when the person resets: the picture's measure of it, or none (the guess).
     pub fn measured_for(&self, avatar: Option<&str>) -> Option<(Fit, FitFrom)> {
         Fits { people: Default::default(), ..self.clone() }.for_avatar(avatar)
     }

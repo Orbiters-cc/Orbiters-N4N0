@@ -1787,7 +1787,8 @@ mod tests {
         assert!(apart(&reckon.lying().unwrap(), &a) < 1e-5 && (reckon.width_m() / (PANEL_WIDTH_M * 1.03) - 1.0).abs() < 1e-4);
     }
 
-    /// What the picture or the person measured is kept per avatar; an avatar with none gets the latest; a file from before is read; a broken one is not.
+    /// What the picture or the person measured is kept per avatar. An avatar with none gets nothing, so the built-in guess: never another
+    /// avatar's measure (Astra's review of 9671e28c). A file from before is dropped; a broken one is not read.
     #[test]
     fn fits_are_kept_per_avatar() {
         let older = r#"{ "from_wrist": [0.05, -0.15, -0.09], "width_m": 0.29 }"#;
@@ -1800,8 +1801,9 @@ mod tests {
         fits.keep(Some("avtr_b"), b);
         assert_eq!(fits.for_avatar(Some("avtr_a")), Some((a, FitFrom::Person)));
         assert_eq!(fits.for_avatar(Some("avtr_b")), Some((b, FitFrom::Picture)));
-        assert_eq!(fits.for_avatar(Some("avtr_c")), Some((b, FitFrom::Latest)), "the latest measure, for an avatar not measured");
-        assert_eq!(fits.for_avatar(None), Some((b, FitFrom::Latest)));
+        assert_eq!(fits.for_avatar(Some("avtr_c")), None, "another avatar's measure never lays an avatar not measured");
+        assert_eq!(fits.for_avatar(None), None);
+        assert_eq!(fits.measured_for(Some("avtr_c")), None, "nor is it what a reset goes back to");
         let again = Fits::parse(&serde_json::to_string(&fits).unwrap());
         assert_eq!(again, fits);
         assert_eq!(Fits::parse(r#"{ "from_wrist": [9.0, 0.0, 0.0], "width_m": 0.29 }"#), Fits::default(), "9 m from the wrist is no fit");
@@ -1865,8 +1867,17 @@ mod tests {
         let mut now = before.clone();
         now.keep(Some("local:sdk_M3 edge marks"), sandbox_misreading);
         let read = Fits::parse(&serde_json::to_string(&now).unwrap());
-        assert_eq!(read.for_avatar(Some("local:sdk_M3 edge marks")).map(|(_, from)| from), Some(FitFrom::Latest).filter(|_| read.latest.is_some()));
+        assert_eq!(read.for_avatar(Some("local:sdk_M3 edge marks")), None);
         assert!(read.latest.is_none_or(|fit| fit.sound()) && !read.avatars.contains_key("local:sdk_M3 edge marks"));
+        // A person's lining up is theirs, made on purpose: kept past the picture's 10 cm (Astra: an 11 cm one was refused and Done said
+        // nothing), read back, and it lays that avatar; past where VRChat ever opens its panel it is still no fit.
+        let eleven = Fit { nudge_m: [0.0, 0.11, 0.0], by_person: true, ..Fit::SANDBOX };
+        assert!(eleven.sound() && !Fit { by_person: false, ..eleven }.sound());
+        let mut mine = Fits::default();
+        mine.keep(Some("avtr_a"), eleven);
+        let read = Fits::parse(&serde_json::to_string(&mine).unwrap());
+        assert_eq!(read.for_avatar(Some("avtr_a")), Some((eleven, FitFrom::Person)), "Done, closed, opened again: still lined up");
+        assert!(!Fit { from_wrist: [0.5, 0.0, 0.0], ..eleven }.sound(), "half a metre from the wrist is no panel");
     }
 
     /// Round 2: over the person's lining up the picture is only observed: however far and however often it disagrees, nothing moves.

@@ -1583,3 +1583,6 @@ fn every_three_or_four_of_the_five_marks_fit_one_pose_or_are_named_ambiguous() {
     // Astra's own case (marks 0, 1, 2) is among them: the search does find second poses.
     assert!(ambiguous_on_one_eye.contains(&vec![0, 1, 2]));
 }
+
+#[path = "tests/round_five.rs"]
+mod round_five;

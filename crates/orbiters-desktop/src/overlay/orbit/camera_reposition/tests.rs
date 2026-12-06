@@ -1733,17 +1733,17 @@ fn camera_follow_unknown_lag_keeps_the_device_mount_through_a_carry() {
             };
             r.measured(&image).unwrap();
         }
-        if let Some(Outcome::Put { held, panel, hand, .. }) = r.decide_grip(at(ms), &lag) {
-            let room = hand.map_or(panel, |pose| then(&pose, &panel));
-            copy.put(held, room, hand);
+        if let Some(Outcome::Put { held, panel, hand, at: moment, rides, .. }) = r.decide_grip(at(ms), &lag) {
+            let pictured = hand.map_or(panel, |pose| then(&pose, &panel));
+            let holder = super::super::camera_holder::burst_holder(copy.held_hand(), held, rides);
+            let (held, room, now) = super::super::camera_holder::burst_grip(holder, copy.changed_at(), moment, held, hand, panel, pictured, hands).unwrap();
+            copy.put(held, room, now);
             settled = true;
         }
-        let room = copy.where_now(hands).unwrap();
-        let held = copy.held_hand();
-        let back = lag.panel_back(0, at(ms), hand, room, 0.28);
-        let shown = vr::camera_shown(&room, &hand, &back);
-        let mount = held.map(|_| vr::CameraMount::new(1, hand));
-        let (relative, device) = vr::CameraMount::placement(mount, shown);
+        let (shown, ride) = vr::camera_ride(&mut lag, at(ms), copy.where_now(hands), copy.held_hand(), [Some((1, hand)), None],
+            r.frozen().is_some(), vr::camera_tool_radius(unit, 0.));
+        let mount = ride.map(|(_, device, hand)| vr::CameraMount::new(device, hand));
+        let (relative, device) = vr::CameraMount::placement(mount, shown.unwrap());
         assert_eq!(device, Some(1), "lost the device mount at {ms} ms");
         assert!(apart_m(&relative, &grip) < 0.000001, "added trail at {ms} ms");
         for (row, expected) in relative.m.iter().zip(grip.m) {

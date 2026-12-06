@@ -979,6 +979,30 @@ pub(crate) fn camera_shown(frame: &Matrix34, hand: &Matrix34, back: &Matrix34) -
     then(hand, &then(back, &then(&undone(hand), frame)))
 }
 
+/// Evaluate the submitted plane and controller from the holder after this poll's
+/// measurements. An unknown delay still has a controller-relative submission.
+pub(super) fn camera_ride(
+    lag: &mut super::camera_lag::Lag,
+    at: Instant,
+    frame: Option<Matrix34>,
+    holder: Option<usize>,
+    devices: [Option<(u32, Matrix34)>; 2],
+    room_fixed: bool,
+    reach: f32,
+) -> (Option<Matrix34>, Option<(usize, u32, Matrix34)>) {
+    let ride = holder.filter(|_| !room_fixed).and_then(|h| devices[h].map(|(d, pose)| (h, d, pose)));
+    match (frame, ride) {
+        (Some(raw), Some((h, device, pose))) => {
+            let back = lag.panel_back(h, at, pose, raw, reach);
+            (Some(camera_shown(&raw, &pose, &back)), Some((h, device, pose)))
+        }
+        (room, _) => {
+            lag.let_go();
+            (room, None)
+        }
+    }
+}
+
 /// Where the camera's tools were laid this frame, for its translations ([`CAMERA_PANEL`]): from either placement (the reckoning, the
 /// default, or the eye pictures').
 fn publish_camera_panel(frame: &Matrix34, unit: f32, mount: Option<CameraMount>) {
@@ -1496,19 +1520,10 @@ impl OrbitVr {
         };
         // Not only while Reposition shows its markers (the copy frozen in the room for them): a silent burst leaves the tools riding (round 2
         // placed them in the room every turn of every burst, 0.2-2 s after each take and pass).
-        let rides = self.camera_reckon.held_hand().filter(|_| frame.is_some() && self.camera_reposition.frozen().is_none() && !absolute).and_then(|h| Some((h, indices[h]?, hands[h]?)));
-        // VRChat draws its panel the lag behind the controller: the tools' place on it is turned back by as much (`camera_lag::Lag::back`).
-        let frame = match (rides, frame) {
-            (Some((hand, _, pose)), Some(raw)) => {
-                let reach = camera_tool_radius(self.camera_reckon.unit(), self.camera_clearance);
-                let back = self.camera_lag.panel_back(hand, shown_at, pose, raw, reach);
-                Some(camera_shown(&raw, &pose, &back))
-            }
-            (_, room) => {
-                self.camera_lag.let_go();
-                room
-            }
-        };
+        let devices = std::array::from_fn(|h| indices[h].zip(hands[h]));
+        let room_fixed = self.camera_reposition.frozen().is_some() || absolute;
+        let reach = camera_tool_radius(self.camera_reckon.unit(), self.camera_clearance);
+        let (frame, rides) = camera_ride(&mut self.camera_lag, shown_at, frame, self.camera_reckon.held_hand(), devices, room_fixed, reach);
         self.camera_reckon.press_on(frame, hands, triggers, &mut happened);
         let frame = frame.filter(|_| !happened.closed);
         if happened.closed {

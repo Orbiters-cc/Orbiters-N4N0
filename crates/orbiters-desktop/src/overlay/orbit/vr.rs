@@ -1349,12 +1349,15 @@ fn laser_on(quads: &[(Quad, Placed)], origin: V3, direction: V3) -> Option<(usiz
 /// is seen (its spring included), the nearest; the place given is the middle of what it is on, so that the hover and the press take that item.
 fn cluster_pick(quads: &[(Quad, Placed)], panels: &[&super::Panel], origin: V3, direction: V3, held: Option<(Zone, super::Action)>) -> Option<((usize, [f32; 2], space::Hit), (Zone, super::Action))> {
     use super::panels::camera_cluster::{sticky_hit, target};
+    let pickable = |(quad, placed): &(Quad, Placed), panel: &super::Panel| placed.zone.in_camera_cluster() && quad.width > 0.0 && panel.logical.x > 0.0 && panel.logical.y > 0.0;
+    let flat = cluster_flat(quads.iter().zip(panels).filter(|(q, p)| pickable(q, p)).map(|(q, _)| q.0.transform));
     let mut best: Option<(f32, usize, usize, space::Hit)> = None;
-    for (i, ((quad, placed), panel)) in quads.iter().zip(panels).enumerate() {
-        if !placed.zone.in_camera_cluster() || quad.width <= 0.0 || panel.logical.x <= 0.0 || panel.logical.y <= 0.0 {
+    for (i, (part, panel)) in quads.iter().zip(panels).enumerate() {
+        if !pickable(part, panel) {
             continue;
         }
-        let Some(hit) = quad.plane_hit(origin, direction) else { continue };
+        let (quad, placed) = part;
+        let Some(hit) = flat_hit(quad, flat, origin, direction) else { continue };
         let at = egui::pos2(hit.uv[0] * panel.logical.x, hit.uv[1] * panel.logical.y);
         let held_here = held.filter(|(zone, _)| *zone == placed.zone).map(|(_, action)| action);
         let Some((item, near)) = sticky_hit(placed.zone, &panel.items, panel.logical, at, held_here) else { continue };
@@ -1366,6 +1369,37 @@ fn cluster_pick(quads: &[(Quad, Placed)], panels: &[&super::Panel], origin: V3, 
     let panel = panels[i];
     let (c, _) = target(&panel.items[item])?;
     Some(((i, [c.x / panel.logical.x, c.y / panel.logical.y], hit), (quads[i].1.zone, panel.items[item].action)))
+}
+
+/// The cluster's one plane, as a laser reads it (batch 1207 sandbox): its parts' facing (the first's) and their mean depth along it. Each part
+/// rides its own spring, also toward and away from the eyes; a laser from below the cluster (a hand at the hip, 67 degrees off its facing) met
+/// each part's own plane, so a spring's centimetre in depth slid the hit 2.4 cm along the band: the laser fell off the chip it was held on
+/// (its springs then let go and moved it further), and the press went to VRChat. Read on one plane, depth moves no hit.
+fn cluster_flat(parts: impl Iterator<Item = Matrix34>) -> Option<(V3, f32)> {
+    let mut facing: Option<V3> = None;
+    let (mut sum, mut n) = (0.0f32, 0usize);
+    for at in parts {
+        let f = *facing.get_or_insert_with(|| space::axis(&at, 2));
+        sum += space::dot(space::position(&at), f);
+        n += 1;
+    }
+    let facing = space::unit(facing?)?;
+    Some((facing, sum / n as f32))
+}
+
+/// Where a laser meets a cluster part read on the cluster's one plane ([`cluster_flat`]): the point on that plane, taken square onto the part (its
+/// spring's depth left out), and the beam's end back on the part's own face. A part turned away from the plane (over 18 degrees) is read on its own.
+fn flat_hit(quad: &Quad, flat: Option<(V3, f32)>, origin: V3, direction: V3) -> Option<space::Hit> {
+    let Some((facing, depth)) = flat.filter(|(facing, _)| space::dot(space::unit(space::axis(&quad.transform, 2)).unwrap_or(*facing), *facing) > 0.95) else {
+        return quad.plane_hit(origin, direction);
+    };
+    let shift = depth - space::dot(space::position(&quad.transform), facing);
+    let mut laid = *quad;
+    for (row, v) in space::scale(facing, shift).iter().enumerate() {
+        laid.transform.m[row][3] += v;
+    }
+    let hit = laid.plane_hit(origin, direction)?;
+    Some(space::Hit { point: space::sub(hit.point, space::scale(facing, shift)), ..hit })
 }
 
 /// How long the picture reader looks at VRChat's camera panel after it opened, to measure where it lies (Request 18). The tools show once it is measured,
@@ -5701,6 +5735,30 @@ mod tests {
             let high = space::offset(&at(1.2), [0.0, 0.03, 0.0]);
             assert_eq!(above_the_panel(&high, &at(1.2), &placed, unit), high);
         }
+    }
+
+    /// Batch 1207 sandbox: a hand at the hip points up at the cluster, 67 degrees off its facing; one part rides its spring 1.5 cm toward the
+    /// eyes. Read on its own plane the laser held on that part's middle lands 1.8 cm below it, off a chip; read on the cluster's one plane, on it,
+    /// and the beam still ends on the part's own face.
+    #[test]
+    fn a_laser_from_below_reads_the_cluster_on_one_plane() {
+        let at = |p: V3| space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], p);
+        let still = Quad { transform: at([0.0, 1.7, -0.4]), width: 0.05, height: 0.05 };
+        let forward = Quad { transform: at([0.1, 1.7, -0.385]), width: 0.05, height: 0.05 };
+        let flat = cluster_flat([still.transform, forward.transform].into_iter());
+        let (facing, depth) = flat.expect("a plane");
+        assert!((depth + 0.3925).abs() < 1e-6 && (facing[2] - 1.0).abs() < 1e-6);
+        let hip = [0.1, 1.29, -0.22];
+        let toward = space::unit(space::sub([0.1, 1.7, depth], hip)).unwrap();
+        assert!(space::dot(toward, facing).abs() < 0.4, "a grazing laser");
+        let own = forward.plane_hit(hip, toward).unwrap();
+        assert!((own.uv[1] - 0.5).abs() * forward.height > 0.015, "on its own plane the hit slides: {:?}", own.uv);
+        let read = flat_hit(&forward, flat, hip, toward).unwrap();
+        assert!((read.uv[0] - 0.5).abs() < 1e-4 && (read.uv[1] - 0.5).abs() < 1e-4, "on the one plane it is the middle: {:?}", read.uv);
+        assert!((read.point[2] + 0.385).abs() < 1e-5, "the beam ends on the part's face: {:?}", read.point);
+        // A part turned away from the others is read on its own plane.
+        let turned = Quad { transform: space::from_axes([1.0, 0.0, 0.0], [0.0, 0.6, -0.8], [0.0, 0.8, 0.6], [0.0, 1.7, -0.4]), width: 0.05, height: 0.05 };
+        assert_eq!(flat_hit(&turned, flat, hip, toward), turned.plane_hit(hip, toward));
     }
 
     #[test]

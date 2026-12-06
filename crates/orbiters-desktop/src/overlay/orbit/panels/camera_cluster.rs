@@ -687,12 +687,21 @@ fn draw_arc(p: &Painter, rect: Rect, arc_of: Arc, facts: &Facts) {
     let band_top = rect.top() + line.centre.y - line.radius - half;
     let mut base = band_top - TITLE_GAP;
     let title = label_font(p);
+    let name_of = fit(p, name_of, &title, w - 8.0);
     if arc_of == Arc::Length {
         let small = look::font(8.0, weight::MEDIUM);
-        on_baseline(p, rect.center().x, base, &fit(p, tr(DURATION), &small, w - 8.0), small, look::muted(), true);
-        base -= 10.0;
+        let under = fit(p, tr(DURATION), &small, w - 8.0);
+        on_baseline(p, rect.center().x, base, &under, small.clone(), look::muted(), true);
+        // The title's baseline over it by at least the two lines' ink with a little air (batch 1207, 400 % zoom: Japanese glyphs reach
+        // further over and under their baseline, and 品質 touched 長さ at a fixed 10).
+        let reach = |words: &str, font: &egui::FontId| {
+            let galley = p.layout_no_wrap(words.to_owned(), font.clone(), Color32::WHITE);
+            let (ink, line) = (ink(&galley), baseline(&galley));
+            (line - ink.top(), ink.bottom() - line)
+        };
+        base -= title_step(reach(&under, &small).0, reach(&name_of, &title).1);
     }
-    on_baseline(p, rect.center().x, base, &fit(p, name_of, &title, w - 8.0), title, look::muted(), true);
+    on_baseline(p, rect.center().x, base, &name_of, title, look::muted(), true);
     if arc_of == Arc::Length {
         // Each chip's seconds 4 units under the band right under it: they follow the arc as the chips do (one straight line left the middle
         // one twice as far off the band as the ends, the critics).
@@ -708,6 +717,15 @@ fn draw_arc(p: &Painter, rect: Rect, arc_of: Arc, facts: &Facts) {
         }
     }
 }
+
+/// How far the Quality title's baseline sits over "duration"'s: 10 units, or more when the small line's ink over its baseline and the
+/// title's under its own leave less than [`TITLE_AIR`] between them.
+fn title_step(small_over: f32, title_under: f32) -> f32 {
+    10.0f32.max(small_over + title_under.max(0.0) + TITLE_AIR)
+}
+
+/// The least clear space between the Quality title's ink and "duration"'s.
+const TITLE_AIR: f32 = 2.0;
 
 /// The ring between a band's outline and one `outer` wide round the same line: the band's hairline edge.
 fn band_ring(line: &ArcLine, inner: f32, outer: f32, feather: f32, color: Color32) -> egui::Mesh {
@@ -1176,6 +1194,36 @@ mod tests {
             }
             let ink = Rect::from_min_max(lo, hi);
             assert!(ink.is_positive() && (ink.center() - c).length() < 0.6, "a timer's words at {:?}, its chip at {c:?}", ink.center());
+        }
+    }
+
+    /// Quality over "duration" in every language with clear air between their ink (batch 1207, 400 % zoom: 品質 touched 長さ): between the
+    /// title's top and "duration"'s baseline a run of rows with no light pixel at least [`TITLE_AIR`] less a unit of edge softness high.
+    #[test]
+    fn the_quality_title_clears_its_duration_in_every_language() {
+        assert_eq!(title_step(6.0, 2.0), 10.0, "a short Latin pair keeps its 10 units");
+        let zone = Zone::CameraLength;
+        let size = zone.units().size();
+        let line = arc_line(Arc::Length, size.x, size.y);
+        let duration_base = line.centre.y - line.radius - detail().chip_r - detail().inset - TITLE_GAP;
+        for language in orbiters_i18n::Language::ALL {
+            orbiters_i18n::in_language(language, || {
+                let (w, _, px) = rendered(zone, &idle(), None);
+                let lit = |y: usize| (0..w).any(|x| {
+                    let q = px[y * w + x];
+                    q[3] > 100 && q[0].max(q[1]).max(q[2]) > 90
+                });
+                let bottom = ((duration_base - 3.0) * ZOOM) as usize;
+                let top = (0..bottom).find(|&y| lit(y)).expect("a title over the band");
+                // Past the title's first unit (an i's dot or an accent stands clear of its letters).
+                let (mut run, mut best) = (0, 0);
+                for y in top + ZOOM as usize..bottom {
+                    run = if lit(y) { 0 } else { run + 1 };
+                    best = best.max(run);
+                }
+                let air = best as f32 / ZOOM;
+                assert!(air >= TITLE_AIR - 1.0, "{language:?}: {air} units clear between Quality and its duration");
+            });
         }
     }
 }

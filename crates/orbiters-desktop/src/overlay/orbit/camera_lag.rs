@@ -52,6 +52,9 @@ pub const SHARP_MS: f32 = 15.0;
 pub const SHARP: f32 = 2.0;
 /// The pictures' own noise at the panel (mm): lags whose grip explains them within the best fit plus this are as good as the best.
 pub const NOISE_MM: f32 = 2.0;
+/// An independent ceiling even if the driver or game leaves the timing model.
+/// Sixty mm allows a full 50 ms correction on a straight 1.2 m/s carry.
+const MAX_TOOL_TRAVEL_M: f32 = 0.060;
 /// A lag is applied only when known within this (ms, half the range it may be in): 12 ms is 8 mm at 0.7 m/s, 3.6° at 300°/s.
 pub const TIGHT_MS: f32 = 12.0;
 /// How far the panel's corners may move over the lag's uncertainty for a measure's grip to be taken from it (m).
@@ -130,6 +133,14 @@ impl PanelTravel {
             rotation += row[0] * row[0] + row[1] * row[1] + row[2] * row[2];
         }
         center.sqrt() + rotation.sqrt()
+    }
+
+    /// For the difference of two rotations the nonzero singular values
+    /// are equal. Their Frobenius norm divided by sqrt(2) is the arm bound.
+    fn rigid_bound(&self) -> f32 {
+        let center = self.0.m.iter().map(|row| row[3] * row[3]).sum::<f32>().sqrt();
+        let rotation = self.0.m.iter().flat_map(|row| &row[..3]).map(|v| v * v).sum::<f32>().sqrt();
+        center + rotation * std::f32::consts::FRAC_1_SQRT_2
     }
 
     /// Find a fraction of a possible native movement that explains the applied
@@ -885,7 +896,9 @@ impl Lag {
         let safe = |b: &Matrix34| {
             let applied = change(&then(&now, b));
             applied.bound() <= tolerance
-                || (covered.is_some() && alternatives.iter().all(|(possible, arc)| applied.unexplained_by(possible) + arc <= tolerance))
+                || (applied.rigid_bound() <= MAX_TOOL_TRAVEL_M
+                    && covered.is_some()
+                    && alternatives.iter().all(|(possible, arc)| applied.unexplained_by(possible) + arc <= tolerance))
         };
         if safe(&back) {
             return back;
@@ -1375,6 +1388,7 @@ mod tests {
                     let q = corner(&shown, c, 0.28);
                     let n = corner(&panel, c, 0.28);
                     let length = (0..3).map(|i| (q[i] - p[i]).powi(2)).sum::<f32>().sqrt();
+                    assert!(length <= MAX_TOOL_TRAVEL_M + 0.000001, "travel {length} at {poll} ms");
                     if length > 0. {
                         let needed = (0..3).map(|i| (n[i] - p[i]) * (q[i] - p[i])).sum::<f32>() / length;
                         assert!(length - needed.max(0.) <= 0.002001, "poll {poll}, lag {true_lag}, travel {length}, needed {needed}");
@@ -1384,4 +1398,27 @@ mod tests {
         }
         assert!(peak_correction > 0.025, "normal carry must receive meaningful compensation");
     }
+    #[test]
+    fn camera_follow_even_a_false_precise_lag_cannot_move_a_tool_past_the_travel_ceiling() {
+        let start = Instant::now();
+        let mut lag = Lag::with_marks_ms(150.);
+        lag.known.0 = Some((150., 1.));
+        let reach = super::super::vr::camera_tool_radius(0.28 / 410., 0.);
+        let mut largest = 0.0f32;
+        for ms in (0..700).step_by(14) {
+            let at = start + Duration::from_millis(ms);
+            let hand = turned([0.; 3], [0.002 * ms as f32, 1.2, 0.]);
+            lag.pose(at, [Some(hand), None]);
+            let raw = then(&hand, &grip());
+            let back = lag.panel_back(0, at, hand, raw, reach);
+            let shown = super::super::vr::camera_shown(&raw, &hand, &back);
+            // The true panel could already be at raw. The fit falsely asks
+            // for a 300 mm correction. Compare the actual submitted points.
+            let error = corner_distance(&raw, &shown, 0.28);
+            assert!(error <= MAX_TOOL_TRAVEL_M + 0.000001, "{error} m");
+            largest = largest.max(error);
+        }
+        assert!(largest > 0.05, "a supported carry still gets a real correction");
+    }
+
 }

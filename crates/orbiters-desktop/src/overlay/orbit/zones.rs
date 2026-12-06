@@ -550,6 +550,8 @@ pub fn camera_on_screen(panel: Rect, client: Vec2) -> Vec<Placed> {
         (Zone::CameraWorld, tile(1)),
         (Zone::CameraRecord, tile(2)),
         (Zone::CameraQr, tile(3)),
+        // Translate beside the QR code, outward, as in a headset (batch 1206).
+        (Zone::CameraTranslate, tile(3).translate(vec2(-(CAMERA_TILE[0] + 6.0) * unit, 0.0))),
         (Zone::CameraCaption, caption),
         (Zone::CameraAct, act),
         (Zone::CameraScan, scan),

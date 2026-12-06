@@ -174,7 +174,13 @@ pub struct Controller {
     reconstruct_queue: Mutex<VecDeque<PathBuf>>,
     /// VRChat's camera as it was before a recording opened it in Stream mode (put back when recording ends).
     camera_before: Mutex<Option<CameraState>>,
-    camera_stream_owners: Mutex<[bool; 2]>,
+    /// Who needs VRChat's camera streaming now: a recording, the code scan, the camera's Translate tile ([`camera_translate::STREAM_OWNER`]).
+    camera_stream_owners: Mutex<[bool; 3]>,
+    /// The camera's Translate tile's session (batch 1206).
+    camera_translate: Mutex<camera_translate::CameraTranslate>,
+    /// Held while the tile switches VRChat's camera or puts it back: a Stop during the press's question to VRChat (up to half a second)
+    /// waits for it, then puts the camera back, instead of finding nothing to put back (batch 1207's adversarial pass, finding 3).
+    camera_translate_turn: Mutex<()>,
     camera_scan: Mutex<Option<Box<dyn orbiters_n4n0::QrScan>>>,
     stop_generation: AtomicU64,
     osc_generation: AtomicU64,
@@ -445,6 +451,8 @@ struct SettingsChange {
     previous: orbiters_core::slice::Slice<Settings>,
     settings: orbiters_core::slice::Slice<Settings>,
     echo: bool,
+    /// What the camera's Translate tile does with VRChat's camera after this change ([`camera_translate::CameraTranslate::settle`]).
+    camera_step: Option<camera_translate::Step>,
 }
 
 /// The changes of the settings waiting to be acted on, in the order they were made, by one thread at a time.
@@ -716,6 +724,7 @@ pub mod travel;
 pub mod vrchat_data;
 pub mod vrchat_login;
 mod camera_loan;
+mod camera_translate;
 mod vrchat_devices;
 mod vrchat_kept;
 mod vrchat_scope;
@@ -781,7 +790,9 @@ impl Controller {
             headset_off_since: Mutex::new(None),
             reconstruct_queue: Mutex::new(VecDeque::new()),
             camera_before: Mutex::new(None),
-            camera_stream_owners: Mutex::new([false; 2]),
+            camera_stream_owners: Mutex::new([false; 3]),
+            camera_translate: Mutex::new(Default::default()),
+            camera_translate_turn: Mutex::new(()),
             camera_scan: Mutex::new(None),
             stop_generation: AtomicU64::new(0),
             osc_generation: AtomicU64::new(0),
@@ -906,6 +917,9 @@ impl Controller {
 
     /// Starts OSC, the worker and the watchers.
     pub fn start(self: &Shared) {
+        // The camera's Translate tile never outlives a run: VRChat's camera is not open at the start. Left on, the run ended without
+        // putting things back (killed): Translation goes off with it, the side the tile turned it to (batch 1207's adversarial pass).
+        self.camera_translate_ends(true);
         self.start_osc();
         self.start_lan();
         {
@@ -1911,6 +1925,8 @@ impl Controller {
         let value = |path: &str| vrchat.iter().find(|(p, _)| p == path).map(|(_, v)| v.clone());
         let mode = match value(CAMERA_MODE) {
             Some(OscValue::Int(m)) => m,
+            // The tile lives on the open camera: an unknown mode is never put back as 0, which closes it.
+            _ if owner == camera_translate::STREAM_OWNER => camera_translate::MODE_IF_UNKNOWN,
             _ => 0,
         };
         let streaming = value(CAMERA_STREAMING).is_some_and(|v| v.truthy());
@@ -2414,13 +2430,13 @@ impl Controller {
 
     /// Keeps what VRChat said (and passes it to a session recording it). An avatar change forgets the last avatar's
     /// parameters: a session started now lists the avatar worn, not every avatar worn before.
-    fn on_osc(&self, messages: Vec<(String, Vec<OscValue>)>, at_ns: u64) {
+    fn on_osc(self: &Shared, messages: Vec<(String, Vec<OscValue>)>, at_ns: u64) {
         self.on_osc_after(messages, at_ns, None);
     }
 
     /// [`Controller::on_osc`], for a batch whose events already invalidated the kit for the avatar `invalidated`
     /// ([`Controller::on_osc_events`]): one invalidation (an epoch, a publish) per avatar change, not two (CTL-11 c).
-    fn on_osc_after(&self, messages: Vec<(String, Vec<OscValue>)>, at_ns: u64, invalidated: Option<String>) {
+    fn on_osc_after(self: &Shared, messages: Vec<(String, Vec<OscValue>)>, at_ns: u64, invalidated: Option<String>) {
         let avatar_changed = messages.iter().any(|(p,_)| p == AVATAR_CHANGE);
         if avatar_changed {
             let avatar=messages.iter().rev().find(|(p,_)| p==AVATAR_CHANGE).and_then(|(_,v)| match v.first() { Some(OscValue::Text(id))=>Some(id.clone()), _=>None });
@@ -2473,7 +2489,26 @@ impl Controller {
                 }
                 changed
             });
-            if !open { self.camera_scan.locked().take(); self.release_camera_stream(1); }
+            if !open {
+                self.camera_scan.locked().take();
+                self.release_camera_stream(1);
+                // Not on the OSC receiving thread: putting the camera back may wait for a press's question to VRChat (half a second).
+                if !self.osc_action(|c| c.camera_translate_ends(false)) {
+                    self.camera_translate_ends(false);
+                }
+            }
+        }
+    }
+
+    /// VRChat's camera closed, VRChat did, or the app starts: the camera's Translate tile goes off and Translation is put back as it was
+    /// when the tile was pressed ([`camera_translate::CameraTranslate::settle`]).
+    fn camera_translate_ends(self: &Shared, at_start: bool) {
+        if self.with_settings(|s| s.translate.camera) {
+            log_info!("camera translation ends with VRChat's camera (or VRChat, or this run; at the start {})", at_start); // i18n: not shown (diagnostics)
+            // Translation goes back as it was in the same change ([`camera_translate::CameraTranslate::settle`]); at the start nothing
+            // remembers how it was, and the tile had turned it on.
+            let patch = if at_start { serde_json::json!({ "translate": { "camera": false, "enabled": false } }) } else { serde_json::json!({ "translate": { "camera": false } }) };
+            self.patch_settings(&patch);
         }
     }
 
@@ -2684,6 +2719,8 @@ impl Controller {
             // A copy: whole or not at all, should `f` panic halfway.
             let mut next = previous.clone();
             f(&mut next);
+            // The camera's Translate tile and the page's Translation switch: one truth, in this same change (batch 1207).
+            let camera_step = self.camera_translate.locked().settle(&previous.translate, &mut next.translate);
             if next == previous {
                 return;
             }
@@ -2704,7 +2741,7 @@ impl Controller {
             if previous.development != s.settings.development {
                 use_environment(s.settings.development);
             }
-            self.settings_changes.locked().waiting.push_back(SettingsChange { previous, settings: s.settings.clone(), echo });
+            self.settings_changes.locked().waiting.push_back(SettingsChange { previous, settings: s.settings.clone(), echo, camera_step });
             (revision, s.settings.clone())
         };
         self.publish();
@@ -2743,7 +2780,42 @@ impl Controller {
     }
 
     /// What a change of the settings does to what runs.
-    fn settings_changed(self: &Shared, SettingsChange { previous, settings, echo }: SettingsChange) {
+    fn settings_changed(self: &Shared, SettingsChange { previous, settings, echo, camera_step }: SettingsChange) {
+        // The camera's Translate tile pressed or stopped (batch 1206): VRChat's camera switched to Stream by Orbiters, and back.
+        if camera_step.is_some() {
+            log_info!("camera translation: tile {} -> {}, Translation {} -> {}, camera {:?}", previous.translate.camera, settings.translate.camera, previous.translate.enabled, settings.translate.enabled, camera_step); // i18n: not shown (diagnostics)
+        }
+        match camera_step {
+            Some(camera_translate::Step::Acquire) => {
+                let ctl = self.clone();
+                std::thread::Builder::new()
+                    .name("camera-translate".into()) // i18n: not shown (a thread's name)
+                    .spawn(move || {
+                        let switched = {
+                            let _turn = ctl.camera_translate_turn.locked();
+                            let values = ctl.camera_values();
+                            // Stopped while VRChat was asked: nothing to switch (the Stop found nothing to put back).
+                            if !ctl.with_settings(|s| s.translate.camera) {
+                                log_info!("camera translation: stopped before VRChat's camera was switched"); // i18n: not shown (diagnostics)
+                                return;
+                            }
+                            let switched = ctl.acquire_camera_stream(camera_translate::STREAM_OWNER, &values);
+                            log_info!("camera translation: VRChat's camera {} (it was {:?})", if switched { "switched to Stream with Spout Stream on" } else { "said closed: not switched" }, values.iter().filter(|(p, _)| p == CAMERA_MODE || p == CAMERA_STREAMING).collect::<Vec<_>>()); // i18n: not shown (diagnostics)
+                            switched
+                        };
+                        // Refused (VRChat says its camera is closed): the tile goes off rather than stay on with nothing to read (finding D).
+                        if !switched {
+                            ctl.patch_settings(&serde_json::json!({ "translate": { "camera": false } }));
+                        }
+                    })
+                    .or_log("a thread could not be started");
+            }
+            Some(camera_translate::Step::Release) => {
+                let _turn = self.camera_translate_turn.locked();
+                self.release_camera_stream(camera_translate::STREAM_OWNER);
+            }
+            None => {}
+        }
         if echo && previous.walk_boost.strength != settings.walk_boost.strength {
             self.n4n0.send_parameter(orbiters_contracts::n4n0::params::WALK_BOOST, rosc::OscType::Float(settings.walk_boost.strength));
         }
@@ -3035,6 +3107,8 @@ impl Controller {
         self.calls_stop();
         self.stop_avatar_gun();
         self.stop_devices();
+        // The camera's Translate tile never outlives a run: VRChat's camera back as it was and Translation too, saved so (finding 5).
+        self.camera_translate_ends(false);
         self.put_vrchat_back();
         // Stopped outside the lock: stopping waits for the receiving thread.
         let osc = self.osc.locked().take();
@@ -3978,6 +4052,7 @@ fn spawn_watchers(ctl: Shared) {
                         orbiters_core::diagnostics::event(if running { "VRChat: started" } else { "VRChat: closed" }, &[]); // i18n: not shown (a diagnostics event)
                         ctl.vrchat_changed(running);
                         if !running {
+                            ctl.camera_translate_ends(false);
                             history_flush = true;
                             videos.flush();
                         }

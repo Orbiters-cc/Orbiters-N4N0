@@ -7,14 +7,26 @@
 //!   on its ray and its quad, seen through the same view, falls back on the line's own pixels ([`screen_rect`]);
 //! - a translation is a window of ours ([`super::desktop::PanelWindow`], letting every click through) over the line, right where it is in VRChat's window.
 //!
-//! On a screen the view moves with the mouse and the keys, not with a head that is tracked, and nothing outside VRChat says where it looks. But a translation's
-//! world point is the very text it translates, and that text is in every frame of VRChat's window: the follower ([`follow_run`], on a capture of its own) finds
-//! each line shown again in every new frame ([`orbiters_translate::follow`]) and its translation moves with it, whatever moved the view (a turn, a look up or
-//! down, a step, a jump, a crouch) and whatever avatar is worn. A line it cannot find (out of view, behind something, its frame too changed) goes at once: a
-//! translation never stays where its text is not (batch 1130 M round 9; before, every translation stayed where it was read and only went once the patches below
-//! said the view had moved). The reading thread still looks at a few small patches of the window ten times a second ([`Signature`]): while the view moves it
-//! does not read, and a translation the follower has nothing of goes, as before; once the view is still it reads again. While one of VRChat's menus or ours is
-//! up they go too, and reading waits (VR does the same), as the menus cover the view.
+//! On a screen the view moves with the mouse and the keys, not with a head that is tracked, and nothing outside VRChat says where it looks (OSC gives no view;
+//! the N4N0 avatar's eyes anchor gives yaw and pitch only, a frame or more late). The frames themselves say it (batch 1206): the follower ([`follow_run`], on
+//! a capture of its own, every new frame of VRChat's window up to [`MOST_FRAMES`] a second) measures the view's turn on a quarter-size picture the graphics
+//! card makes ([`orbiters_translate::view_track`], its field of view learnt from the turns), and finds each line shown about where the turn puts it
+//! ([`orbiters_translate::desk_follow`]: its picture from the look that read it, carried through the turn, corrects for a step or a jump). So:
+//!
+//! - every line lies in the world, on its text's direction: the reader gets the view each look's picture was taken with, so a look read mid-turn places its
+//!   lines right, and a line turned away from is kept a minute ([`AWAY_S`]): turning back finds it where it was, translated;
+//! - each translation is put where its line will be when the screen next shows it ([`timing::shows_at`]: the follower's frame is a refresh or two old by
+//!   then, the view moved on at its speed), every turn of the desktop's loop, which turns at the screen's pace while one shows;
+//! - a translation fades only once its line is not found for a while in view ([`orbiters_translate::desk_follow::MISS_HIDE_S`]: its text went, changed or is
+//!   hidden); found again far from where it showed, it fades in there, never leaps across;
+//! - reading goes on while the view turns, and once a fast turn slows down a look is read at once.
+//!
+//! Before (batch 1130 M round 9 to batch 1205), the follower looked for each line's picture alone, a full search from where it last was, with the loop moving
+//! translations 30 times a second and reading stopped while the view moved: at any speed past a slow turn translations stayed behind, went, and came back
+//! where the text had been. Without the follower (its capture cannot start), the patches ([`Signature`]) still tell a view that moved: nothing is read
+//! then and translations go, as before. While one of VRChat's menus or ours is up they go too, and reading waits (VR does the same), as the menus cover the
+//! view. With VRChat's camera panel open and its Translate tile on, the camera's picture inside the panel is read and translated in the same way, Translation
+//! itself on or not (batch 1206, as in a headset).
 
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
@@ -25,10 +37,13 @@ use crate::state::{Snapshot, TranslateState, TranslateStatus};
 use egui::{pos2, Pos2, Rect, Vec2};
 use orbiters_core::settings::{TranslateProvider, TranslateSettings};
 use orbiters_translate::core::{Activity, Core, Quad, Reader, MOST_SHOWN};
-use orbiters_translate::follow::{self, Gray, Track};
-use orbiters_translate::geometry::{EyeView, Mirror, IDENTITY};
+use orbiters_translate::desk_follow::{DeskFollower, LookRef, Target, ViewNow};
+use orbiters_translate::follow::Gray;
+use orbiters_translate::geometry::{self, EyeView, V3};
 use orbiters_translate::paint::Painted;
 use orbiters_translate::place::Placed;
+use orbiters_translate::view_track::{self, Lens, Pose, FOV_DEFAULT_DEG};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -36,7 +51,10 @@ use windows::core::Interface;
 use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Win32::Foundation::{HWND, POINT};
-use windows::Win32::Graphics::Direct3D11::{ID3D11Texture2D, D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING};
+use windows::Win32::Graphics::Direct3D11::{
+    ID3D11ShaderResourceView, ID3D11Texture2D, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_RESOURCE_MISC_GENERATE_MIPS,
+    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
+};
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess;
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
@@ -50,13 +68,24 @@ const LEAP_PX: f32 = 100.0;
 pub(crate) const ROLE: &str = "orbit-desktop"; // i18n: not shown (a process's role)
 /// What the follower found counts this long; older, it no longer follows (it stopped, or VRChat's frames stopped coming).
 const FOLLOW_FRESH: Duration = Duration::from_millis(200);
-/// Around a line, the part of the look its picture is cut from (pixels a side): some of what surrounds it, for texture.
-const FOLLOW_MARGIN: f32 = 6.0;
+/// The follower measures the view's turn on frames this many times smaller (the graphics card makes them).
+const SMALL: u32 = 4;
+/// The follower's frames at most this many a second (VRChat may show more; the screen shows translations at its own pace).
+const MOST_FRAMES: f64 = 144.0;
+/// A translation is put where the view will be at most this far ahead of the follower's latest frame (seconds): past that the view's speed says too little.
+const MOST_AHEAD_S: f64 = 0.06;
+/// The capture's staging textures: the reading thread's (its look, its patches) come first, the follower's parts of a frame after.
+const FOLLOW_SLOTS: usize = 16;
+/// Translating by VRChat's camera alone (Translation itself off): the reader stays loaded this long after its panel closed, so that the camera closed and opened
+/// again does not load it again (as in a headset).
+const CAMERA_KEEP: Duration = Duration::from_secs(30);
+/// Turned away from, a line is kept this long (seconds): turning back finds it, translated.
+const AWAY_S: f64 = 60.0;
+/// The view turning faster than this (radians a second) is a turn; slower than [`STILL`] after one, a look is read at once.
+const TURNING: f32 = 0.5;
+const STILL: f32 = 0.08;
 /// How often the patches are looked at for a view that moved.
 const SIGNATURE_EVERY: Duration = Duration::from_millis(100);
-/// VRChat's field of view on a screen (its default, degrees from top to bottom): what the view a picture is read through has. Every line lies at the
-/// fallback distance whatever it is (one picture tells no distance), so it only sets how large letters are in degrees, which the reader's rules measure.
-const VERTICAL_FOV_DEG: f32 = 60.0;
 /// The part of the window read (left, top, width, height, percent): VRChat's own figures along its top edge (frames a second, its hints) left out.
 const AREA_PCT: [u32; 4] = [2, 7, 96, 89];
 /// A part this large or larger is read again about its middle at its own scale, every other look, for small text (as VR does about where the head looks).
@@ -69,11 +98,10 @@ pub(crate) fn reads_window(settings: &TranslateSettings) -> bool {
     settings.enabled && settings.window_on && orbiters_core::here::HERE.window_text
 }
 
-/// The view a picture of `size` pixels is read through: an eye at the origin looking along -Z, VRChat's field of view, square pixels.
+/// The view a picture of `size` pixels is read through when nothing says where the view looks: an eye at the origin looking along -Z, VRChat's default field
+/// of view (degrees from top to bottom: one picture tells no distance, so it only sets how large letters are in degrees, which the reader's rules measure).
 pub(crate) fn view(size: [u32; 2]) -> EyeView {
-    let ty = (VERTICAL_FOV_DEG.to_radians() / 2.0).tan();
-    let tx = ty * size[0] as f32 / size[1].max(1) as f32;
-    EyeView { eye: IDENTITY, mirror: Mirror { from: [-tx, -ty], spans: [2.0 * tx, 2.0 * ty] }, size: [size[0] as f32, size[1] as f32] }
+    Lens::new(size, FOV_DEFAULT_DEG).view(Pose::default())
 }
 
 /// Where a translation's quad lies in the picture it was read in, pixels of that picture: the box round its corners seen through [`view`]. `None` when it is
@@ -255,7 +283,16 @@ struct Grab {
     frame: Option<ID3D11Texture2D>,
     /// The last [`Grab::newest`] took a new frame.
     fresh: bool,
+    /// When the kept frame was taken: seconds of the performance counter ([`timing::seconds`]).
+    time: f64,
+    /// Where the part read lies in the client area (VRChat's camera panel's picture, batch 1206; the client area's corner otherwise): every part asked for is
+    /// in that part's pixels.
+    offset: [u32; 2],
     staging: Vec<Option<(ID3D11Texture2D, u32, u32)>>,
+    /// The client area made [`SMALL`] times smaller on the graphics card ([`Grab::small`]): a texture with its mipmaps and its view, for a client area of the
+    /// size kept; `None` until asked, or when the card cannot make mipmaps of it (the client area is then read whole and made smaller here).
+    mips: Option<(ID3D11Texture2D, ID3D11ShaderResourceView, [u32; 2])>,
+    mips_failed: bool,
 }
 
 impl Grab {
@@ -271,7 +308,7 @@ impl Grab {
         let _ = session.SetIsCursorCaptureEnabled(false);
         let _ = session.SetIsBorderRequired(false);
         session.StartCapture().map_err(|e| text("start", e))?;
-        Ok(Self { gpu: gpu.clone(), pool, session, _item: item, size: (size.Width, size.Height), window: window.0 as isize, frame: None, fresh: false, staging: Vec::new() })
+        Ok(Self { gpu: gpu.clone(), pool, session, _item: item, size: (size.Width, size.Height), window: window.0 as isize, frame: None, fresh: false, time: 0.0, offset: [0, 0], staging: Vec::new(), mips: None, mips_failed: false })
     }
 
     /// The newest frame since the last call, kept; `false` when the window changed size (frames of its new size come next).
@@ -296,8 +333,16 @@ impl Grab {
         if texture.is_some() {
             self.frame = texture;
             self.fresh = true;
+            // The frame's time, on the performance counter's clock in 100 ns steps.
+            self.time = frame.SystemRelativeTime().map_or_else(|_| timing::seconds(), |t| t.Duration as f64 / 1e7);
         }
         true
+    }
+
+    /// Where the part read lies in the frame: the client area's place in it, and the part's in that.
+    fn origin(&self) -> (u32, u32) {
+        let (dx, dy) = client_in_frame(HWND(self.window as *mut _));
+        (dx + self.offset[0], dy + self.offset[1])
     }
 
     fn staging_for(&mut self, i: usize, width: u32, height: u32) -> Option<ID3D11Texture2D> {
@@ -337,8 +382,7 @@ impl Grab {
         // SAFETY: a plain read of the texture's description into a local.
         unsafe { texture.GetDesc(&mut desc) };
         let frame = (desc.Width.min(self.size.0.max(0) as u32), desc.Height.min(self.size.1.max(0) as u32));
-        let (dx, dy) = client_in_frame(HWND(self.window as *mut _));
-        let [left, top, right, bottom] = super::desktop::source_box(part, (dx, dy), frame)?;
+        let [left, top, right, bottom] = super::desktop::source_box(part, self.origin(), frame)?;
         let staging = self.staging_for(slot, part[2], part[3])?;
         let region = D3D11_BOX { left, top, front: 0, right, bottom, back: 1 };
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
@@ -354,6 +398,114 @@ impl Grab {
             self.gpu.context.Unmap(&staging, 0);
             Some(pitch)
         }
+    }
+
+    /// Parts of the client area of the kept frame (`[x, y, w, h]`), in grey: all copied first, then each read, so the graphics card does them together. A part
+    /// not wholly in the frame is `None`.
+    fn read_many(&mut self, parts: &[[u32; 4]]) -> Vec<Option<Gray>> {
+        let Some(texture) = self.frame.clone() else { return vec![None; parts.len()] };
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        // SAFETY: a plain read of the texture's description into a local.
+        unsafe { texture.GetDesc(&mut desc) };
+        let frame = (desc.Width.min(self.size.0.max(0) as u32), desc.Height.min(self.size.1.max(0) as u32));
+        let offset = self.origin();
+        let copied: Vec<Option<ID3D11Texture2D>> = parts
+            .iter()
+            .enumerate()
+            .map(|(i, part)| {
+                let [left, top, right, bottom] = super::desktop::source_box(*part, offset, frame)?;
+                let staging = self.staging_for(FOLLOW_SLOTS + i, part[2], part[3])?;
+                let region = D3D11_BOX { left, top, front: 0, right, bottom, back: 1 };
+                // SAFETY: both textures are this device's, of one format; the box lies inside the frame (`source_box`).
+                unsafe { self.gpu.context.CopySubresourceRegion(&staging, 0, 0, 0, 0, &texture, 0, Some(&region)) };
+                Some(staging)
+            })
+            .collect();
+        parts.iter().zip(copied).map(|(part, staging)| self.mapped(&staging?, [part[2], part[3]])).collect()
+    }
+
+    /// A staging texture's `size` pixels, in grey.
+    fn mapped(&self, staging: &ID3D11Texture2D, size: [u32; 2]) -> Option<Gray> {
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        // SAFETY: the texture is a staging one of at least `size`; the mapping is read within its pitch and height and unmapped at once.
+        unsafe {
+            self.gpu.context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).ok()?;
+            let pitch = mapped.RowPitch;
+            let bytes = std::slice::from_raw_parts(mapped.pData as *const u8, (pitch * size[1]) as usize);
+            let gray = Gray::from_bgra(bytes, pitch, size[0], size[1]);
+            self.gpu.context.Unmap(staging, 0);
+            Some(gray)
+        }
+    }
+
+    /// The client area of the kept frame ([`SMALL`] times smaller, in grey): what the view's turn is measured on. The graphics card makes it (mipmaps: each
+    /// pixel the mean of the ones it covers), so a sixteenth of the frame comes back.
+    fn small(&mut self, client: [u32; 2]) -> Option<Gray> {
+        let texture = self.frame.clone()?;
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        // SAFETY: a plain read of the texture's description into a local.
+        unsafe { texture.GetDesc(&mut desc) };
+        let frame = (desc.Width.min(self.size.0.max(0) as u32), desc.Height.min(self.size.1.max(0) as u32));
+        let [left, top, right, bottom] = super::desktop::source_box([0, 0, client[0], client[1]], self.origin(), frame)?;
+        let small = [client[0] / SMALL, client[1] / SMALL];
+        if small[0] < 16 || small[1] < 16 {
+            return None;
+        }
+        if self.mips.as_ref().is_none_or(|m| m.2 != client) && !self.mips_failed {
+            self.mips = self.made_mips(client);
+            self.mips_failed = self.mips.is_none();
+            if self.mips_failed {
+                log_warn!("desk translate follow: no mipmaps here, the frame is made smaller by the processor"); // i18n: not shown (a log's line)
+            }
+        }
+        let Some((mips, view, _)) = self.mips.clone() else {
+            // Read whole and made smaller here.
+            let mut bgra = Vec::new();
+            let stride = self.read(0, [0, 0, client[0], client[1]], &mut bgra)?;
+            let mut g = Gray::from_bgra(&bgra, stride, client[0], client[1]);
+            let mut k = 1;
+            while k < SMALL {
+                g = g.half();
+                k *= 2;
+            }
+            return Some(g);
+        };
+        let level = SMALL.trailing_zeros();
+        let staging = self.staging_for(FOLLOW_SLOTS - 1, small[0], small[1])?;
+        let region = D3D11_BOX { left, top, front: 0, right, bottom, back: 1 };
+        let small_box = D3D11_BOX { left: 0, top: 0, front: 0, right: small[0], bottom: small[1], back: 1 };
+        // SAFETY: the textures are this device's, of one format; the box lies inside the frame (`source_box`) and the mipmaps' first level is the client
+        // area's size; the level copied out is at least `small` (mipmap sizes are rounded down).
+        unsafe {
+            self.gpu.context.CopySubresourceRegion(&mips, 0, 0, 0, 0, &texture, 0, Some(&region));
+            self.gpu.context.GenerateMips(&view);
+            self.gpu.context.CopySubresourceRegion(&staging, 0, 0, 0, 0, &mips, level, Some(&small_box));
+        }
+        self.mapped(&staging, small)
+    }
+
+    /// A texture of `client` pixels with its mipmaps down to [`SMALL`] times smaller, and the view the card makes them through.
+    fn made_mips(&self, client: [u32; 2]) -> Option<(ID3D11Texture2D, ID3D11ShaderResourceView, [u32; 2])> {
+        let description = D3D11_TEXTURE2D_DESC {
+            Width: client[0],
+            Height: client[1],
+            MipLevels: SMALL.trailing_zeros() + 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32,
+        };
+        let mut texture: Option<ID3D11Texture2D> = None;
+        // SAFETY: the description and the output are valid.
+        unsafe { self.gpu.device.CreateTexture2D(&description, None, Some(&mut texture)) }.ok()?;
+        let texture = texture?;
+        let mut view: Option<ID3D11ShaderResourceView> = None;
+        // SAFETY: a view of all of the texture's levels (no description), into a local.
+        unsafe { self.gpu.device.CreateShaderResourceView(&texture, None, Some(&mut view)) }.ok()?;
+        Some((texture, view?, client))
     }
 
     /// The patches' signature of the kept frame in a client area of `client` pixels.
@@ -417,21 +569,27 @@ impl Drop for Grab {
 /// What the loop and the reading thread share.
 #[derive(Default)]
 struct Shared {
-    /// VRChat's window and its client area's size, while it is on the screen; `None` otherwise. With VRChat's process, asked again before a capture starts.
-    window: Option<(isize, [u32; 2])>,
+    /// VRChat's window and the part of its client area read (its size, and its corner in the client area), while it is on the screen; `None` otherwise. With
+    /// VRChat's process, asked again before a capture starts.
+    window: Option<(isize, [u32; 2], [u32; 2])>,
+    /// The part read is VRChat's camera panel's picture (its Translate tile on, batch 1206): all of it is read, not the window's part clear of VRChat's figures.
+    camera: bool,
     pid: u32,
     /// A menu (VRChat's or ours) covers the view: no reading, nothing shown.
     paused: bool,
     settings: Option<(TranslateSettings, String)>,
-    /// The latest scene, with the size of the picture it was read in and that look's number.
-    scene: Option<(orbiters_translate::core::Scene, [u32; 2], u64)>,
-    /// The last look read: its number, its picture in grey (from which the follower cuts each line's picture) and the lines it read.
-    look: Option<Arc<LookRead>>,
-    /// The lines shown and where they lay in the look they were read in (its number): what the follower follows.
-    targets: (u64, Vec<(u64, Rect)>),
-    /// Where the follower last found them (where the place each was read at is now, client pixels; `None`: lost), for that look, and when.
-    followed: (u64, Vec<(u64, Option<Rect>)>, Option<Instant>),
-    /// The view moved since the last look: what was read is stale.
+    /// The latest scene, the view of the look it was laid out in (its translations' sizes are that look's pixels), and that look's number.
+    scene: Option<(orbiters_translate::core::Scene, EyeView, u64)>,
+    /// The last look read, as the follower needs it: its number, its picture in grey (from which the follower takes each line's picture), the lines it read
+    /// and the view it was taken with.
+    look: Option<Arc<LookRef>>,
+    /// The lines shown, as the follower follows them, and the look the translations shown come from.
+    targets: (u64, Vec<Target>),
+    /// The view and each line at the follower's latest frame, and when it was handed over.
+    seen: Option<(Arc<ViewNow>, Instant)>,
+    /// The view's turns by the frames' time, the last few seconds (the follower's): where it looked when a look's picture was taken.
+    poses: VecDeque<(f64, Pose)>,
+    /// The view moved since the last look (the patches: [`Motion`]), for when the follower does not follow the view.
     moving: bool,
     status: TranslateStatus,
     /// The built-in translator's model, when it is the one translating (batch 1203).
@@ -469,32 +627,22 @@ impl Surface for PanelWindow {
     }
 }
 
-/// A look read, as the follower needs it: its number, its picture in grey, and the lines (tracks) read in it. A line not read in it is cut from no look
-/// later than the last that read it (batch 1130 M round 12: cut again where it had been read, a line gone from there was followed on whatever lay there now,
-/// VRChat's menu's translations left over the world after it closed).
-pub(crate) struct LookRead {
-    pub no: u64,
-    pub gray: Gray,
-    pub read: Vec<u64>,
-}
-
 /// A translation on the screen: its window, the line it shows, where.
 struct Shown<W> {
     window: W,
     track: u64,
     picture: Arc<Painted>,
-    /// Client pixels of the picture it was read in; the same unscaled (the look's pixels: where the follower cuts its picture).
-    rect: Rect,
-    read_at: Rect,
-    /// How far the follower found it moved since (client pixels).
-    shift: Vec2,
-    /// Found by the follower in a frame since it was first placed: until then it does not show while the follower is following.
-    confirmed: bool,
+    /// Its middle's direction in the world as its look placed it (the follower's, once it follows the line, wins), and its size in that look's pixels.
+    dir: V3,
+    px: [u32; 2],
+    /// The direction it last showed at: found again far from there, it fades in there rather than leaping across.
+    shown_dir: Option<V3>,
     alpha: f32,
     to: f32,
 }
 
-/// The translations showing, each on its surface: placed from each scene, moved where the follower finds their lines, faded in and out.
+/// The translations showing, each on its surface: placed from each scene, put where the follower has their lines in the world and the view will look when
+/// the screen next shows them, faded in and out.
 pub(crate) struct Labels<W> {
     shown: Vec<Shown<W>>,
 }
@@ -505,7 +653,7 @@ impl<W> Default for Labels<W> {
     }
 }
 
-/// The desktop's translations: the reading thread while Translation is on, and a window for each translation shown.
+/// The desktop's translations: the reading thread and the follower while Translation is on, and a window for each translation shown.
 #[derive(Default)]
 pub struct Host {
     shared: Arc<Mutex<Shared>>,
@@ -519,12 +667,16 @@ pub struct Host {
     /// How long the state reported has lasted.
     stage: vr_translate::StageClock,
     remote_set: bool,
-    /// VRChat's window and its size the translations shown were placed in.
-    placed_in: Option<(isize, [u32; 2])>,
-    /// The look the translations shown come from, and its picture's size.
+    /// VRChat's window, and the part read (size, corner), the translations shown were placed in.
+    placed_in: Option<(isize, [u32; 2], [u32; 2])>,
+    /// When VRChat's camera panel was last read with its Translate tile on: the reader stays loaded a while after it closed, as in a headset.
+    camera_seen: Option<Instant>,
+    /// The look the translations shown come from, and the view it was taken with.
     placed_look: u64,
-    placed_size: [u32; 2],
+    placed_view: Option<EyeView>,
     follower: Option<std::thread::JoinHandle<()>>,
+    /// How far ahead translations were put, and how far behind the follower's frames were, for the log.
+    timing: PresentTally,
 }
 
 /// Where VRChat's window is this turn, for [`Host::update`].
@@ -540,10 +692,17 @@ pub struct OnScreen {
 
 impl Host {
     /// A turn of the desktop's loop: on or off as the setting says, VRChat's window where it is (`None`: not on the screen), `covered` while a menu of VRChat's or
-    /// ours is up. Never waits.
-    pub fn update(&mut self, snap: &Snapshot, backend: &Ctl, on: Option<OnScreen>, covered: bool) {
+    /// ours is up, `camera` VRChat's camera panel while ours show round it (its rim's outside, client pixels). With the camera's Translate tile on, its picture is
+    /// read and translated, Translation itself on or not (batch 1206, as in a headset). Never waits.
+    pub fn update(&mut self, snap: &Snapshot, backend: &Ctl, on: Option<OnScreen>, covered: bool, camera: Option<Rect>) {
         self.retired.retain(|t| !t.is_finished());
-        let wanted = reads_window(&snap.settings.translate);
+        let whole = reads_window(&snap.settings.translate);
+        let camera_on = snap.settings.translate.camera && orbiters_core::here::HERE.window_text;
+        let picture = camera.filter(|_| camera_on).zip(on).and_then(|(panel, o)| camera_area(panel, o.client));
+        if picture.is_some() {
+            self.camera_seen = Some(Instant::now());
+        }
+        let wanted = whole || (camera_on && self.camera_seen.is_some_and(|at| at.elapsed() < CAMERA_KEEP));
         if !wanted {
             if self.thread.is_some() {
                 self.stop_thread();
@@ -566,27 +725,34 @@ impl Host {
         let now = Instant::now();
         let dt = self.last_turn.map_or(0.0, |t| (now - t).as_secs_f32());
         self.last_turn = Some(now);
-        let (scene, moving, status) = {
+        // The part read: the camera's picture, else the whole window; neither (the camera closed a moment ago, Translation itself off): nothing read or shown.
+        let area = on.map(|o| match picture {
+            Some(a) => a,
+            None => [0, 0, o.client.x.max(0.0) as u32, o.client.y.max(0.0) as u32],
+        });
+        let (scene, moving, status, seen) = {
             let mut s = self.shared.locked();
-            s.window = on.map(|o| (o.window.0 as isize, [o.client.x.max(0.0) as u32, o.client.y.max(0.0) as u32]));
+            s.window = on.zip(area).map(|(o, a)| (o.window.0 as isize, [a[2], a[3]], [a[0], a[1]]));
+            s.camera = picture.is_some();
             s.pid = on.map_or(0, |o| o.pid);
-            s.paused = covered;
+            s.paused = covered || (picture.is_none() && !whole);
             s.settings = Some((snap.settings.translate.clone(), vr_translate::target(&snap.settings)));
-            (s.scene.take(), s.moving, TranslateStatus { model: s.model.now(ROLE), ..s.status.clone() })
+            (s.scene.take(), s.moving, TranslateStatus { model: s.model.now(ROLE), ..s.status.clone() }, s.seen.clone())
         };
-        let followed = self.shared.locked().followed.clone();
-        // A menu over the view, another window or another size: what showed was for a view that may not be there when it comes back (verify-r15).
-        let now_in = on.map(|o| (o.window.0 as isize, [o.client.x.max(0.0) as u32, o.client.y.max(0.0) as u32]));
-        if covered || now_in != self.placed_in {
+        // A menu over the view, another window, another size, the camera's picture or the window: what showed was for a view that may not be there when it comes
+        // back (verify-r15).
+        let now_in = on.zip(area).map(|(o, a)| (o.window.0 as isize, [a[2], a[3]], [a[0], a[1]]));
+        let hide = covered || on.is_none() || (picture.is_none() && !whole);
+        if hide || now_in != self.placed_in {
             self.labels.clear();
             self.placed_in = now_in;
         }
-        if let Some((scene, size, look)) = scene.filter(|_| !covered) {
-            self.labels.place(&scene.quads, size, on.map(|o| o.client));
+        if let Some((scene, view, look)) = scene.filter(|_| !hide) {
+            self.labels.place(&scene.quads, &view);
             self.placed_look = look;
-            self.placed_size = size;
+            self.placed_view = Some(view);
         }
-        // What the follower follows: the lines showing, where they lay in their look.
+        // What the follower follows: the lines showing, where they are in the world.
         let targets = self.labels.targets();
         {
             let mut s = self.shared.locked();
@@ -594,14 +760,24 @@ impl Host {
                 s.targets = (self.placed_look, targets);
             }
         }
-        // Nothing over a menu, nothing where VRChat's window is not; over a view that moved, only what the follower found.
-        let hide = covered || on.is_none();
-        let follows = on.is_some_and(|o| [o.client.x.max(0.0) as u32, o.client.y.max(0.0) as u32] == self.placed_size)
-            && followed.0 == self.placed_look
-            && followed.2.is_some_and(|t| t.elapsed() < FOLLOW_FRESH);
-        let shown_now = self.labels.animate(dt, hide, moving, follows.then_some(&followed.1), on.map(|o| o.origin));
+        // Nothing over a menu, nothing where VRChat's window is not. The follower's latest frame while it comes, of this part's size.
+        let client = now_in.map(|(_, c, _)| [c[0] as f32, c[1] as f32]);
+        let origin = on.zip(now_in).map(|(o, (_, _, at))| pos2(o.origin.x + at[0] as f32, o.origin.y + at[1] as f32));
+        let fresh = seen.filter(|(v, at)| at.elapsed() < FOLLOW_FRESH && v.lens.is_some_and(|l| Some(l.size) == client)).map(|(v, _)| v);
+        // Each translation goes where the view will look when the screen next shows it (the follower's frame is a refresh or two old by then).
+        let shows_at = timing::shows_at();
+        if let Some(v) = &fresh {
+            self.timing.turn(shows_at - v.t, v.rate);
+            self.timing.note_every(Duration::from_secs(10));
+        }
+        let shown_now = self.labels.animate(dt, hide, moving, fresh.as_deref().map(|v| (v, shows_at)), self.placed_view.as_ref(), origin);
         self.shared.locked().status.shown = shown_now;
         self.report(backend, TranslateStatus { shown: shown_now, ..status });
+    }
+
+    /// Whether a translation shows or fades: the desktop's loop then turns at the screen's pace, so that each moves as its text does.
+    pub fn showing(&self) -> bool {
+        self.labels.shown.iter().any(|s| s.alpha > 0.0 || s.to > 0.0)
     }
 
     /// Each translation showing laid again, in order: where ours lie changed ([`super::desktop::stack`]).
@@ -647,93 +823,105 @@ impl Host {
     }
 }
 
+/// The part of the client area of `client` pixels that VRChat's camera panel shows its picture in, its rim's outside at `panel` ([`super::detect::CAMERA_PANEL`]):
+/// inside the rim (8 pixels of its 616 wide, as [`super::detect`] measured it) and a pixel more. `None` when it is not wholly in the window, or too small to read.
+fn camera_area(panel: Rect, client: Vec2) -> Option<[u32; 4]> {
+    let rim = (panel.width() * 8.0 / super::detect::CAMERA_PANEL[0]).round().max(3.0) + 1.0;
+    let inner = panel.shrink(rim);
+    let (x0, y0) = (inner.min.x.ceil(), inner.min.y.ceil());
+    let (x1, y1) = (inner.max.x.floor(), inner.max.y.floor());
+    (x0 >= 0.0 && y0 >= 0.0 && x1 <= client.x && y1 <= client.y && x1 - x0 >= 160.0 && y1 - y0 >= 90.0).then(|| [x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32])
+}
+
+/// The middle's direction of a quad seen from the eye at the origin, and its size in pixels of a view of `f` pixels a unit tangent.
+fn quad_on_screen(q: &Quad, f: f32) -> Option<(V3, [u32; 2])> {
+    let c = geometry::origin(&q.pose);
+    let d = geometry::norm(c);
+    (d > 1e-4).then(|| (geometry::scale(c, 1.0 / d), [(q.width / d * f).round().max(1.0) as u32, (q.height / d * f).round().max(1.0) as u32]))
+}
+
 impl<W: Surface> Labels<W> {
-    /// The scene's quads onto the windows: a line keeps its window while it shows; lines no longer wanted fade out.
-    fn place(&mut self, quads: &[Quad], size: [u32; 2], client: Option<Vec2>) {
-        let wanted: Vec<(&Quad, Rect)> = quads.iter().take(MOST_SHOWN).filter_map(|q| screen_rect(q, size).map(|r| (q, r))).collect();
+    /// The scene's quads onto the windows (`view`: the look they were laid out in): a line keeps its window while it shows; lines no longer wanted fade out.
+    fn place(&mut self, quads: &[Quad], view: &EyeView) {
+        let f = view.pixels_per_radian();
+        let wanted: Vec<(&Quad, V3, [u32; 2])> = quads.iter().take(MOST_SHOWN).filter_map(|q| quad_on_screen(q, f).map(|(d, px)| (q, d, px))).collect();
         for s in &mut self.shown {
-            if !wanted.iter().any(|(q, _)| q.track == s.track) {
+            if !wanted.iter().any(|(q, _, _)| q.track == s.track) {
                 s.to = 0.0;
             }
         }
-        // The picture read may be of another size than the window now (it is being resized): what it says is placed in proportion.
-        let scale = client.map_or(egui::vec2(1.0, 1.0), |c| egui::vec2(c.x / size[0].max(1) as f32, c.y / size[1].max(1) as f32));
-        for (q, r) in wanted {
-            let rect = Rect::from_min_max(pos2(r.min.x * scale.x, r.min.y * scale.y), pos2(r.max.x * scale.x, r.max.y * scale.y));
-            let rect = Rect::from_min_max(rect.min.round(), rect.max.round());
-            let px = [rect.width().max(1.0) as u32, rect.height().max(1.0) as u32];
+        for (q, dir, px) in wanted {
             let at = self.shown.iter().position(|s| s.track == q.track);
-            let fresh = |q: &Quad| -> Option<Shown<W>> {
+            let fresh = |q: &Quad| -> Option<W> {
                 let mut window = W::made(px)?;
                 window.show(&scaled_premultiplied(&q.picture.rgba, q.picture.width, q.picture.height, px));
-                Some(Shown { window, track: q.track, picture: q.picture.clone(), rect, read_at: r, shift: Vec2::ZERO, confirmed: false, alpha: 0.0, to: 1.0 })
+                Some(window)
             };
             match at {
-                Some(i) if self.shown[i].window.px() == px => {
+                // About its size (a look reads a line a pixel taller or shorter): the window it has.
+                Some(i) if self.shown[i].window.px().iter().zip(px).all(|(a, b)| (*a as f32 - b as f32).abs() <= (0.04 * b as f32).max(2.0)) => {
                     let s = &mut self.shown[i];
                     if !Arc::ptr_eq(&s.picture, &q.picture) {
-                        s.window.show(&scaled_premultiplied(&q.picture.rgba, q.picture.width, q.picture.height, px));
+                        let have = s.window.px();
+                        s.window.show(&scaled_premultiplied(&q.picture.rgba, q.picture.width, q.picture.height, have));
                         s.picture = q.picture.clone();
                     }
-                    // Where it shows stays until the follower says where its line is now: the look was read from a frame a third of a second old, and
-                    // put back there a translation followed through a turn jumped back to where its line was then (batch 1130 M round 12).
-                    let showing = s.rect.min + s.shift;
-                    s.rect = rect;
-                    s.read_at = r;
-                    s.shift = if s.confirmed { showing - rect.min } else { Vec2::ZERO };
+                    s.dir = dir;
                     s.to = 1.0;
                 }
                 Some(i) => {
-                    // Another size: a window of its size, shown at once where it showed (it was showing).
-                    if let Some(mut made) = fresh(q) {
-                        let was = &self.shown[i];
-                        made.alpha = was.alpha;
-                        made.confirmed = was.confirmed;
-                        if was.confirmed {
-                            made.shift = was.rect.min + was.shift - rect.min;
-                        }
-                        self.shown[i] = made;
+                    // Another size: a window of its size, shown at once where it showed.
+                    if let Some(window) = fresh(q) {
+                        let was = &mut self.shown[i];
+                        was.window.take_down();
+                        *was = Shown { window, track: q.track, picture: q.picture.clone(), dir, px, shown_dir: was.shown_dir, alpha: was.alpha, to: 1.0 };
                     }
                 }
                 None => {
-                    if let Some(made) = fresh(q) {
-                        self.shown.push(made);
+                    if let Some(window) = fresh(q) {
+                        self.shown.push(Shown { window, track: q.track, picture: q.picture.clone(), dir, px, shown_dir: None, alpha: 0.0, to: 1.0 });
                     }
                 }
             }
         }
     }
 
-    /// Fades each toward where it goes, puts it on the screen over VRChat's window where the follower found its line (`followed`, while it follows), and lets
-    /// go of those gone. `hide`: all go at once (a menu, no window). A line the follower lost (out of view, behind something, its text gone) fades out, and back
-    /// in if found again meanwhile: never a blink. With nothing from the follower for it: one shown stays while the view is still (`moving`: it goes), one not
-    /// yet found again waits for it while the follower follows (`followed`). Says how many show.
-    fn animate(&mut self, dt: f32, hide: bool, moving: bool, followed: Option<&Vec<(u64, Option<Rect>)>>, origin: Option<Pos2>) -> u32 {
+    /// Fades each toward where it goes and puts it on the screen over VRChat's window (its corner at `origin`). With the follower's latest frame (`seen`, and when
+    /// the screen next shows what is placed now): where its line is in the world, through the view as it will be then (moved on at its speed), shown while the
+    /// follower finds it ([`orbiters_translate::desk_follow::LineNow::shows`]); one the follower does not have yet (a look read it a moment ago) waits for it. Without the follower: where the
+    /// last look saw it (`fallback`), while the view is still (`moving`: it goes). `hide`: all go at once (a menu, no window). Found again far from where it
+    /// showed, it fades in there, never leaps across. Says how many show.
+    fn animate(&mut self, dt: f32, hide: bool, moving: bool, seen: Option<(&ViewNow, f64)>, fallback: Option<&EyeView>, origin: Option<Pos2>) -> u32 {
         for s in &mut self.shown {
-            let found = followed.and_then(|f| f.iter().find(|(t, _)| *t == s.track)).map(|(_, at)| *at);
-            let lost = match found {
-                Some(Some(now)) => {
-                    let shift = now.min - s.read_at.min;
-                    // Found again far from where it shows (lost in a fast turn, read again there): it fades in there, it never leaps across.
-                    if s.confirmed && (shift - s.shift).length() > LEAP_PX {
-                        s.alpha = 0.0;
-                    }
-                    s.shift = shift;
-                    s.confirmed = true;
-                    false
+            let (visible, at) = match seen {
+                Some((v, when)) => {
+                    let line = v.line(s.track);
+                    let dir = line.map_or(s.dir, |l| l.dir);
+                    let at = v.lens.and_then(|lens| lens.project(&v.pose_at(when, MOST_AHEAD_S).rows(), dir).map(|c| (c, dir, lens.f())));
+                    (line.is_some_and(|l| l.shows(v.t)), at)
                 }
-                Some(None) => true,
-                None => moving || (!s.confirmed && followed.is_some()),
+                None => (!moving, fallback.and_then(|view| view.project(s.dir).map(|c| (c, s.dir, view.pixels_per_radian())))),
             };
-            let step = if hide { 1.0 } else { dt / FADE.as_secs_f32() };
-            let to = if hide || lost { 0.0 } else { s.to };
-            s.alpha = if to > s.alpha { (s.alpha + step).min(to) } else { (s.alpha - step).max(to) };
-            match origin {
-                Some(o) if s.alpha > 0.0 => {
-                    let at = POINT { x: (o.x + s.rect.min.x + s.shift.x).round() as i32, y: (o.y + s.rect.min.y + s.shift.y).round() as i32 };
-                    s.window.put(at, (s.alpha * 255.0).round() as u8);
+            if let (Some((_, dir, f)), Some(was)) = (at, s.shown_dir) {
+                if s.alpha > 0.0 && geometry::dot(dir, was).clamp(-1.0, 1.0).acos() * f > LEAP_PX {
+                    s.alpha = 0.0;
                 }
-                _ => s.window.take_down(),
+            }
+            let step = if hide { 1.0 } else { dt / FADE.as_secs_f32() };
+            let to = if hide || !visible || at.is_none() { 0.0 } else { s.to };
+            s.alpha = if to > s.alpha { (s.alpha + step).min(to) } else { (s.alpha - step).max(to) };
+            match (origin, at) {
+                (Some(o), Some((c, dir, _))) if s.alpha > 0.0 => {
+                    let at = POINT { x: (o.x + c[0] - s.px[0] as f32 / 2.0).round() as i32, y: (o.y + c[1] - s.px[1] as f32 / 2.0).round() as i32 };
+                    s.window.put(at, (s.alpha * 255.0).round() as u8);
+                    s.shown_dir = Some(dir);
+                }
+                _ => {
+                    s.window.take_down();
+                    if s.alpha == 0.0 {
+                        s.shown_dir = None;
+                    }
+                }
             }
         }
         self.shown.retain(|s| s.to > 0.0 || s.alpha > 0.0);
@@ -747,9 +935,9 @@ impl<W: Surface> Labels<W> {
         self.shown.clear();
     }
 
-    /// What the follower follows: the lines showing, where they lay in their look.
-    fn targets(&self) -> Vec<(u64, Rect)> {
-        self.shown.iter().filter(|s| s.to > 0.0).map(|s| (s.track, s.read_at)).collect()
+    /// What the follower follows: the lines wanted, their direction as placed and their size.
+    fn targets(&self) -> Vec<Target> {
+        self.shown.iter().filter(|s| s.to > 0.0).map(|s| Target { track: s.track, dir: s.dir, size: [s.px[0] as f32, s.px[1] as f32] }).collect()
     }
 }
 
@@ -777,154 +965,97 @@ fn follow_unless_stopped(
     Some(core.follow(now, look, lines, timings, gaze))
 }
 
-/// Where the follower cuts a line's picture from: its place in the look, widened by [`FOLLOW_MARGIN`] (its top left corner).
-fn follow_corner(read_at: Rect) -> Pos2 {
-    pos2((read_at.min.x - FOLLOW_MARGIN).max(0.0).round(), (read_at.min.y - FOLLOW_MARGIN).max(0.0).round())
-}
-
-/// A line the follower follows: its translation's track, its picture (cut from a look that read it, about `cut`, where it was read there), and how it is
-/// followed (`None`: given up until a look reads it again).
-struct Following {
-    track: u64,
-    template: Gray,
-    cut: Rect,
-    found: Option<Track>,
-}
-
-impl Following {
-    /// Cut from `gray` (a look that read it) about `rect`, where it was read, at `now`.
-    fn cut(track: u64, gray: &Gray, rect: Rect, now: f64) -> Self {
-        let corner = follow_corner(rect);
-        let template = gray.cut([corner.x as u32, corner.y as u32, (rect.width() + 2.0 * FOLLOW_MARGIN).round() as u32, (rect.height() + 2.0 * FOLLOW_MARGIN).round() as u32]);
-        Self { track, template, cut: rect, found: Some(Track::new([corner.x, corner.y], now)) }
-    }
-
-    /// Where the place it was cut about is now, when found in the latest frame.
-    fn now(&self) -> Option<Rect> {
-        let corner = follow_corner(self.cut);
-        self.found.and_then(|f| f.shown()).map(|at| self.cut.translate(Vec2::new(at[0] - corner.x, at[1] - corner.y)))
-    }
-}
-
-/// The follower's lines: each line shown, its picture cut from the look it was read in, found again in each newer frame.
-#[derive(Default)]
-pub(crate) struct Follower {
-    lines: Vec<Following>,
-    /// The targets the lines were made for.
-    following: (u64, Vec<(u64, Rect)>),
-}
-
-impl Follower {
-    /// Nothing followed any more (a menu up, another window, another size).
-    pub(crate) fn forget(&mut self) {
-        self.lines.clear();
-        self.following = (0, Vec::new());
-    }
-
-    /// A new frame of `client` pixels at `now` (seconds): the lines of `targets` looked for in it, `read` giving the part of the frame asked for (the line's
-    /// number, and x, y, width, height). A line still found keeps its picture whatever look placed it since (cut again from each look, it crept off its text,
-    /// round 9); one read in `look` and not found is cut from it; one neither found nor read in it is lost: a line is never followed where it is not read.
-    /// Where each was found (where the place it was read at is now), `None`: lost.
-    pub(crate) fn frame(&mut self, look: &LookRead, targets: &(u64, Vec<(u64, Rect)>), client: [u32; 2], now: f64, read: &mut dyn FnMut(usize, [u32; 4]) -> Option<Gray>) -> Vec<(u64, Option<Rect>)> {
-        if self.following != *targets {
-            let mut kept = std::mem::take(&mut self.lines);
-            self.lines = targets
-                .1
-                .iter()
-                .map(|(track, rect)| {
-                    let had = kept.iter().position(|l| l.track == *track).map(|i| kept.swap_remove(i));
-                    let read_now = targets.0 == look.no && look.read.contains(track);
-                    match had {
-                        Some(l) if l.found.is_some_and(|f| f.seen) => l,
-                        _ if read_now => Following::cut(*track, &look.gray, *rect, now),
-                        Some(l) => l,
-                        None => Following { track: *track, template: Gray::default(), cut: *rect, found: None },
-                    }
-                })
-                .collect();
-            self.following = targets.clone();
-        }
-        for (i, line) in self.lines.iter_mut().enumerate() {
-            let Some(track) = line.found.as_mut() else { continue };
-            let found = track.region(now, client, [line.template.w, line.template.h]).and_then(|r| Some((r, follow::locate(&line.template, &read(i, r)?))));
-            match found {
-                Some((r, hit)) => track.found(r, hit, now),
-                None => track.found([0; 4], None, now),
-            }
-            if track.given_up(now) {
-                line.found = None;
-            }
-        }
-        self.lines.iter().map(|l| (l.track, l.now())).collect()
-    }
-}
-
-/// The follower: each line shown found again in every new frame of VRChat's window ([`orbiters_translate::follow::locate`]), on a capture of its own, so a look
-/// being read meanwhile (a third of a second) never holds it up. Each line is looked for about where its speed puts it; what it finds goes to the host
-/// ([`Shared::followed`]). Nothing while a menu is up, VRChat's window is not on the screen, or nothing shows.
+/// The follower: the view's turn and each line shown, in every new frame of VRChat's window ([`DeskFollower`]), on a capture of its own, so a look being read
+/// meanwhile (a third of a second) never holds it up. The turn is measured on a quarter-size picture the graphics card makes; each line is looked for in a
+/// small part of the whole-size frame about where the turn puts it. What it finds goes to the host ([`Shared::seen`]) and the turns by time to the reading
+/// thread ([`Shared::poses`]). Nothing while a menu is up or VRChat's window is not on the screen.
 fn follow_run(shared: &Mutex<Shared>, stop: &AtomicBool) {
     let Some(gpu) = Gpu::new().map_err(|e| log_warn!("desk translate follow: {e}", e = e)).ok() else { return }; // i18n: not shown (a log's line)
-    let started = Instant::now();
     let mut grab: Option<Grab> = None;
-    let mut follower = Follower::default();
+    let mut follower: Option<DeskFollower> = None;
     let mut tally = FollowTally::default();
-    let mut buffer = Vec::new();
+    let mut last_t = f64::MIN;
     while !stop.load(Ordering::Relaxed) {
         let (window, paused, pid, targets, look) = {
             let s = shared.locked();
             (s.window, s.paused, s.pid, s.targets.clone(), s.look.clone())
         };
-        let (Some((hwnd, client)), false, Some(look)) = (window, paused, look) else {
-            follower.forget();
+        let Some((hwnd, client, offset)) = window else {
+            follower = None;
             std::thread::sleep(Duration::from_millis(30));
             continue;
         };
-        if targets.0 != look.no || targets.1.is_empty() || look.gray.w != client[0] || look.gray.h != client[1] {
-            follower.forget();
-            std::thread::sleep(Duration::from_millis(15));
-            continue;
-        }
         if grab.as_ref().is_none_or(|g| g.window != hwnd) {
             grab = Some(&gpu).filter(|_| super::desktop::is_vrchat_window(HWND(hwnd as *mut _), pid)).and_then(|g| Grab::new(HWND(hwnd as *mut _), g).map_err(|e| log_warn!("desk translate follow: {e}", e = e)).ok()); // i18n: not shown (a log's line)
+            follower = None;
             if grab.is_none() {
                 std::thread::sleep(Duration::from_millis(500));
                 continue;
             }
         }
         let Some(g) = grab.as_mut() else { continue };
+        if g.offset != offset {
+            // The camera's picture and the window are not one view.
+            g.offset = offset;
+            follower = None;
+        }
         if !g.newest() {
             // Another size: what was read no longer lies where it was.
-            follower.forget();
+            follower = None;
             continue;
         }
-        if !g.fresh {
-            std::thread::sleep(Duration::from_millis(3));
+        if paused {
+            // A menu covers the view (and the mouse is VRChat's pointer then, not its view): the turn is taken up again from the next frame after it.
+            if let Some(f) = follower.as_mut() {
+                f.view.pause();
+                f.forget_lines();
+            }
+            std::thread::sleep(Duration::from_millis(30));
             continue;
         }
-        let now = started.elapsed().as_secs_f64();
-        let found = follower.frame(&look, &targets, client, now, &mut |i, r| {
-            let stride = g.read(i, r, &mut buffer)?;
-            Some(Gray::from_bgra(&buffer, stride, r[2], r[3]))
-        });
-        tally.frame(&found);
+        if !g.fresh || g.time - last_t < 1.0 / MOST_FRAMES {
+            std::thread::sleep(Duration::from_millis(2));
+            continue;
+        }
+        last_t = g.time;
+        let began = Instant::now();
+        let Some(small) = g.small(client) else {
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        };
+        if follower.as_ref().is_none_or(|f| f.view.size() != client) {
+            // A new view: its turns start again from straight ahead, none of the last one's kept.
+            follower = Some(DeskFollower::new(client, SMALL as f32));
+            let mut s = shared.locked();
+            s.poses.clear();
+            s.seen = None;
+        }
+        let Some(f) = follower.as_mut() else { continue };
+        // A line's picture is taken only from the look its targets were placed from (a newer look's scene comes within a turn of the host's).
+        let look = look.filter(|l| l.no == targets.0 && l.gray.w == client[0] && l.gray.h == client[1]);
+        let now = f.frame(&small, g.time, look.as_ref(), &targets.1, &mut |parts| g.read_many(parts));
+        tally.frame(&now, began.elapsed(), timing::seconds() - now.t);
         tally.note_every(Duration::from_secs(10));
-        shared.locked().followed = (look.no, found, Some(Instant::now()));
+        let mut s = shared.locked();
+        s.poses.push_back((now.t, now.pose));
+        while s.poses.front().is_some_and(|(t, _)| now.t - t > 4.0) {
+            s.poses.pop_front();
+        }
+        s.seen = Some((Arc::new(now), Instant::now()));
     }
 }
 
-/// The lines the follower holds moved, in the tracker, to where it found them as a look's picture was taken (`held`: each line's place as read, where it is
-/// now; client pixels of `view`'s picture): read again, a line is then the same line where it is, not a new one where it was, which waited two more looks
-/// before it showed while the old one stayed where its text had been (batch 1130 M round 12, Enzo's recordings of 2026-12-04).
-fn held_where_followed(core: &mut Core, view: &EyeView, held: &[(u64, Rect)]) {
-    use orbiters_translate::geometry::{add, norm, normalized, scale, sub};
+/// The lines the follower finds, in the tracker, where it finds them as a look's picture is taken (`held`: each line's middle's direction): read again, a line is
+/// then the same line where it is, not a new one where it was (batch 1130 M round 12); and one found in the frames is confirmed, as if read just before, so that a
+/// look that misses it (taken mid-turn, the text partly hidden) does not let it go.
+fn held_where_followed(core: &mut Core, held: &[(u64, V3)], now: f64) {
+    use orbiters_translate::geometry::{norm, normalized, scale};
     for t in &mut core.tracker.tracks {
-        let Some((_, at)) = held.iter().find(|(id, _)| *id == t.id) else { continue };
+        let Some((_, dir)) = held.iter().find(|(id, _)| *id == t.id) else { continue };
         let centre = t.placed.centre();
-        let (eye, towards) = view.ray([at.center().x, at.center().y]);
-        let from = normalized(sub(centre, eye));
-        // Turned about the eye from its ray to the new one, as the view turned: it faces the eye as it did, as large as it showed.
-        let turn = turn_between(from, towards);
-        let to = add(eye, scale(towards, norm(sub(centre, eye))));
+        // Turned about the eye from its direction to the one found, as the view turned: it faces the eye as it did, as large as it showed.
+        let turn = turn_between(normalized(centre), *dir);
+        let to = scale(*dir, norm(centre));
         let mut pose = t.placed.pose;
         for k in 0..3 {
             for c in 0..3 {
@@ -933,6 +1064,9 @@ fn held_where_followed(core: &mut Core, view: &EyeView, held: &[(u64, Rect)]) {
             pose[k][3] = to[k];
         }
         t.placed.pose = pose;
+        // Just before this look: a look's own lines are those it read ([`LookRef::read`], `last_seen == now`).
+        t.last_seen = t.last_seen.max(now - 1e-3);
+        t.misses = 0;
     }
 }
 
@@ -952,11 +1086,12 @@ fn turn_between(a: [f32; 3], b: [f32; 3]) -> [[f32; 3]; 3] {
     r
 }
 
-/// The reading thread's pace, told to the translation log every few seconds while it reads: how many looks and how long each took, and how often it waited
-/// for the view to be still or for a menu to go. Desktop sessions had no such line (batch 1130 M round 12).
+/// The reading thread's pace, told to the translation log every few seconds while it reads: how many looks and how long each took, how many were read while
+/// the view turned (the follower placing them), and how often it waited for the view to be still (no follower) or for a menu to go.
 struct LookRate {
     since: Instant,
     looks: u32,
+    turning: u32,
     took: Duration,
     moving: u32,
     paused: u32,
@@ -964,13 +1099,14 @@ struct LookRate {
 
 impl Default for LookRate {
     fn default() -> Self {
-        Self { since: Instant::now(), looks: 0, took: Duration::ZERO, moving: 0, paused: 0 }
+        Self { since: Instant::now(), looks: 0, turning: 0, took: Duration::ZERO, moving: 0, paused: 0 }
     }
 }
 
 impl LookRate {
-    fn look(&mut self, took: Duration) {
+    fn look(&mut self, took: Duration, turning: bool) {
         self.looks += 1;
+        self.turning += u32::from(turning);
         self.took += took;
     }
 
@@ -981,31 +1117,43 @@ impl LookRate {
         }
         if self.looks > 0 || self.moving > 0 {
             let each = self.took.as_millis() as u32 / self.looks.max(1);
-            vr_translate::note(&format!("desktop: {} looks in {:.0} s ({each} ms each), {} waits for a still view, {} for a menu", self.looks, s.as_secs_f32(), self.moving, self.paused)); // i18n: not shown (a log's line)
+            vr_translate::note(&format!("desktop: {} looks in {:.0} s ({each} ms each, {} while the view turned), {} waits for a still view, {} for a menu", self.looks, s.as_secs_f32(), self.turning, self.moving, self.paused)); // i18n: not shown (a log's line)
         }
         *self = Self::default();
     }
 }
 
-/// The follower's work, told to the translation log every few seconds while it follows: frames, lines followed in them, and lines lost.
+/// The follower's work, told to the translation log every few seconds while it follows: frames and their cost, how sure the view's turn was, lines followed and
+/// lost, the field of view learnt, and how old the frames were when followed.
 struct FollowTally {
     since: Instant,
     frames: u32,
+    sure: u32,
     lines: u32,
     lost: u32,
+    took: Duration,
+    worst: Duration,
+    late: f64,
+    fov: f32,
 }
 
 impl Default for FollowTally {
     fn default() -> Self {
-        Self { since: Instant::now(), frames: 0, lines: 0, lost: 0 }
+        Self { since: Instant::now(), frames: 0, sure: 0, lines: 0, lost: 0, took: Duration::ZERO, worst: Duration::ZERO, late: 0.0, fov: 0.0 }
     }
 }
 
 impl FollowTally {
-    fn frame(&mut self, found: &[(u64, Option<Rect>)]) {
+    fn frame(&mut self, now: &ViewNow, took: Duration, late: f64) {
         self.frames += 1;
-        self.lines += found.len() as u32;
-        self.lost += found.iter().filter(|(_, at)| at.is_none()).count() as u32;
+        self.sure += u32::from(now.step.sure);
+        let in_view = now.lines.iter().filter(|l| l.in_view);
+        self.lines += in_view.clone().count() as u32;
+        self.lost += in_view.filter(|l| !l.shows(now.t)).count() as u32;
+        self.took += took;
+        self.worst = self.worst.max(took);
+        self.late += late;
+        self.fov = now.lens.map_or(0.0, |l| l.fov_v.to_degrees());
     }
 
     fn note_every(&mut self, every: Duration) {
@@ -1014,7 +1162,51 @@ impl FollowTally {
             return;
         }
         if self.frames > 0 {
-            vr_translate::note(&format!("desktop follower: {} frames in {:.0} s, {:.1} lines a frame, {:.0}% of them lost", self.frames, s.as_secs_f32(), self.lines as f32 / self.frames as f32, 100.0 * self.lost as f32 / self.lines.max(1) as f32)); // i18n: not shown (a log's line)
+            let n = self.frames as f32;
+            vr_translate::note(&format!(
+                "desktop follower: {} frames in {:.0} s ({:.1} ms each, {:.1} at worst), view's turn sure in {:.0}%, {:.1} lines in view a frame, {:.0}% of them not found, field of view {:.1} degrees, frames {:.0} ms old when followed", // i18n: not shown (a log's line)
+                self.frames,
+                s.as_secs_f32(),
+                self.took.as_secs_f32() * 1000.0 / n,
+                self.worst.as_secs_f32() * 1000.0,
+                100.0 * self.sure as f32 / n,
+                self.lines as f32 / n,
+                100.0 * self.lost as f32 / self.lines.max(1) as f32,
+                self.fov,
+                self.late * 1000.0 / n as f64,
+            ));
+        }
+        *self = Self::default();
+    }
+}
+
+/// How far ahead of the follower's frame translations were put (seconds), and how fast the view turned then, told to the translation log every few seconds.
+struct PresentTally {
+    since: Instant,
+    turns: u32,
+    ahead: f64,
+    fastest: f32,
+}
+
+impl Default for PresentTally {
+    fn default() -> Self {
+        Self { since: Instant::now(), turns: 0, ahead: 0.0, fastest: 0.0 }
+    }
+}
+
+impl PresentTally {
+    fn turn(&mut self, ahead: f64, rate: [f32; 2]) {
+        self.turns += 1;
+        self.ahead += ahead;
+        self.fastest = self.fastest.max(rate[0].hypot(rate[1]));
+    }
+
+    fn note_every(&mut self, every: Duration) {
+        if self.since.elapsed() < every {
+            return;
+        }
+        if self.turns > 0 {
+            vr_translate::note(&format!("desktop translations: put {:.0} ms ahead of the frame they were found in, view turning at most {:.0} degrees a second", self.ahead * 1000.0 / self.turns as f64, self.fastest.to_degrees())); // i18n: not shown (a log's line)
         }
         *self = Self::default();
     }
@@ -1030,6 +1222,16 @@ fn reset_motion(motion: &mut Motion, shared: &Mutex<Shared>) {
 
 fn set_state(shared: &Mutex<Shared>, state: TranslateState) {
     shared.locked().status.state = state;
+}
+
+/// Where the view looked when a look's picture was taken (`t`, the frames' clock), from the follower's turns; the field of view it learnt; and whether it follows
+/// the view now (its latest frame fresh and sure, for a window of `client`), with the view's speed (radians a second).
+fn view_for_look(shared: &Mutex<Shared>, t: f64, client: [u32; 2]) -> (Option<Pose>, Option<f32>, Option<f32>) {
+    let s = shared.locked();
+    let size = [client[0] as f32, client[1] as f32];
+    let fresh = s.seen.as_ref().filter(|(v, at)| at.elapsed() < FOLLOW_FRESH && v.step.sure && v.lens.is_some_and(|l| l.size == size)).map(|(v, _)| v.clone());
+    let pose = fresh.as_ref().and_then(|v| view_track::pose_in(&s.poses, v.rate, t));
+    (pose, fresh.as_ref().and_then(|v| v.lens).map(|l| l.fov_v.to_degrees()), fresh.map(|v| v.rate[0].hypot(v.rate[1])))
 }
 
 /// The reading thread: the text reader (downloaded the first time), the translator the settings ask for, then looks at VRChat's window as long as it is on.
@@ -1072,6 +1274,8 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
     };
     // One picture, places exact: a line read again is where it is read, and found by its text after a fast turn.
     core.tracker.snap = true;
+    // Turned away from, a line is kept a minute: turning back finds it where it was, translated, with no new look.
+    core.tracker.away_s = Some(AWAY_S);
     {
         let mut s = shared.locked();
         s.model.watch = lan.builtin.clone();
@@ -1092,16 +1296,23 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
     let mut cost = Duration::from_millis(300);
     let mut last_look: Option<Instant> = None;
     let mut last_signature: Option<Instant> = None;
-    // Whether the view moved since the last look ([`Motion`]).
+    // Whether the view moved since the last look ([`Motion`]), for when the follower does not follow it.
     let mut motion = Motion::default();
+    // The view turned fast since the last look: once it slows down, a look at once.
+    let mut turned = false;
+    // The last look's view, and where it looked (scenes between looks are laid out in it).
+    let mut last_view: Option<EyeView> = None;
+    let mut last_pose = Pose::default();
     // Nothing new last time: a slower pace until something changes.
     let mut quiet = false;
     let mut rate = LookRate::default();
+    // The size of the part read (the window's client area, or VRChat's camera panel's picture).
+    let mut read_part: Option<[u32; 2]> = None;
     vr_translate::note("desktop reading started"); // i18n: not shown (a log's line)
     while !stop.load(Ordering::Relaxed) {
-        let (window, paused, now_settings, pid) = {
+        let (window, paused, now_settings, pid, camera) = {
             let s = shared.locked();
-            (s.window, s.paused, s.settings.clone(), s.pid)
+            (s.window, s.paused, s.settings.clone(), s.pid, s.camera)
         };
         core.save_cache(false);
         // Settings changed: another translator, another language.
@@ -1146,15 +1357,18 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
             }
             (settings, target) = (s, t);
         }
-        // Translations that came meanwhile show at once; none from before a look is due again (they would lie where the view no longer has them).
-        if let Some(scene) = core.poll(started.elapsed().as_secs_f64(), ([0.0; 3], [0.0, 0.0, -1.0])).filter(|_| !motion.needs_look()) {
-            let mut s = shared.locked();
-            let size = s.window.map(|(_, c)| c).unwrap_or([1, 1]);
-            let look = s.look.as_ref().map_or(0, |l| l.no);
-            s.scene = Some((scene, size, look));
+        // Translations that came meanwhile show at once. Their lines lie in the world: wherever the view turned since, they show where their text is. (Without
+        // the follower, none from before a look is due again: they would lie where the view no longer has them.)
+        let follows = shared.locked().seen.as_ref().is_some_and(|(v, at)| at.elapsed() < FOLLOW_FRESH && v.step.sure);
+        if let Some(scene) = core.poll(started.elapsed().as_secs_f64(), ([0.0; 3], last_pose.forward())).filter(|_| follows || !motion.needs_look()) {
+            if let Some(view) = last_view {
+                let mut s = shared.locked();
+                let look = s.look.as_ref().map_or(0, |l| l.no);
+                s.scene = Some((scene, view, look));
+            }
         }
         vr_translate::take_logs(&mut core);
-        let Some((hwnd, client)) = window.filter(|_| gpu.is_some()) else {
+        let Some((hwnd, client, offset)) = window.filter(|_| gpu.is_some()) else {
             set_state(
                 shared,
                 if gpu.is_none() { TranslateState::Problem { key: orbiters_i18n::mark("VRChat's window cannot be read here.").into(), detail: None } } else { TranslateState::NoVrchat },
@@ -1193,40 +1407,63 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
             }
         }
         let Some(g) = grab.as_mut() else { continue };
+        if g.offset != offset || read_part != Some(client) {
+            // The camera's picture instead of the window, or back: another view, whose lines are not the last one's.
+            g.offset = offset;
+            read_part = Some(client);
+            reset_motion(&mut motion, shared);
+            core.tracker.tracks.clear();
+            last_view = None;
+        }
         if !g.newest() {
             // Its size changed: what was read no longer lies where it was.
             reset_motion(&mut motion, shared);
         }
-        // Did the view move? Ten times a second, a few small patches.
+        // Did the view move? Ten times a second, a few small patches (for when the follower does not follow the view).
         if last_signature.is_none_or(|t| t.elapsed() >= SIGNATURE_EVERY) {
             last_signature = Some(Instant::now());
             motion.sample(g.signature(client));
             shared.locked().moving = motion.moving();
         }
+        // Where the view looked for this frame, as the follower measured it. While it follows, a look is read even as the view turns (its lines are placed in
+        // the world through the view of their own frame), and once a fast turn slows down, at once; without it, only while the view is still.
+        let (pose, fov, speed) = view_for_look(shared, g.time, client);
+        let tracked = pose.is_some() && speed.is_some();
+        if speed.is_some_and(|v| v > TURNING) {
+            turned = true;
+        }
+        let settled = turned && speed.is_some_and(|v| v < STILL);
         let pace = vr_translate::pace_for(cost, false, quiet);
-        let due = motion.needs_look() || last_look.is_none_or(|t| t.elapsed() >= pace);
-        if motion.moving() || !due {
-            rate.moving += u32::from(motion.moving());
+        let due = settled || motion.needs_look() || last_look.is_none_or(|t| t.elapsed() >= pace);
+        let blocked = !tracked && motion.moving();
+        if blocked || !due {
+            rate.moving += u32::from(blocked);
             std::thread::sleep(Duration::from_millis(30));
             continue;
+        }
+        if settled {
+            turned = false;
         }
         let began = Instant::now();
         let Some(rgba) = g.picture(client) else {
             std::thread::sleep(Duration::from_millis(30));
             continue;
         };
-        // Where the follower has each line as this picture is taken: the tracker moved there, so that a line read again is the same line.
-        let held: Vec<(u64, Rect)> = {
+        // Where the follower has each line it finds as this picture is taken: the tracker holds them there, so that a line read again is the same line.
+        let held: Vec<(u64, V3)> = {
             let s = shared.locked();
-            s.followed.1.iter().filter_map(|(t, at)| at.map(|r| (*t, r))).filter(|_| s.followed.2.is_some_and(|at| at.elapsed() < FOLLOW_FRESH)).collect()
+            s.seen.as_ref().filter(|(_, at)| at.elapsed() < FOLLOW_FRESH).map(|(v, _)| v.lines.iter().filter(|l| l.shows(v.t)).map(|l| (l.track, l.dir)).collect()).unwrap_or_default()
         };
         motion.looked(motion.last_sample().or_else(|| g.signature(client)));
         last_look = Some(began);
         looks += 1;
-        let view = view(client);
+        let pose = pose.unwrap_or_else(|| shared.locked().poses.back().map_or(Pose::default(), |p| p.1));
+        let lens = Lens::new(client, fov.unwrap_or(FOV_DEFAULT_DEG));
+        let view = lens.view(pose);
         let picture = orbiters_translate::ocr::Rgba { width: client[0], height: client[1], pixels: &rgba };
         let pair = orbiters_translate::place::Pair { pictures: [picture, picture], from: [[0, 0]; 2], views: [view, view] };
-        let area = pct(client, AREA_PCT);
+        // The camera's picture is all its own; the window's top edge has VRChat's figures.
+        let area = if camera { [0, 0, client[0], client[1]] } else { pct(client, AREA_PCT) };
         let zoom = (area[2] > ZOOM_FROM && looks % 2 == 0).then(|| {
             let side = ZOOM_SIDE.min(area[2]).min(area[3]);
             [client[0] / 2 - side / 2, client[1] / 2 - side / 2, side, side]
@@ -1236,15 +1473,15 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
             Some(engine) => engine.read(&look),
             None => Err(anyhow::anyhow!("the text reader is not loaded")), // i18n: not shown (log detail)
         };
-        let gaze = ([0.0; 3], [0.0, 0.0, -1.0]);
+        let gaze = ([0.0; 3], pose.forward());
         let now = started.elapsed().as_secs_f64() - began.elapsed().as_secs_f64();
         cost = began.elapsed();
-        rate.look(cost);
+        rate.look(cost, speed.is_some_and(|v| v > STILL));
         rate.note_every(Duration::from_secs(10));
         let mut s = shared.locked();
         match read {
             Ok((lines, timings)) => {
-                held_where_followed(&mut core, &view, &held);
+                held_where_followed(&mut core, &held, now);
                 let before = core.tracker.tracks.iter().map(|t| t.id).max().unwrap_or(0);
                 // Turned off during the read: what it found is never followed, nor asked for (verify-r15 B7).
                 let Some(scene) = follow_unless_stopped(&mut core, stop, now, &look, lines, timings, gaze) else { break };
@@ -1271,11 +1508,13 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
                 s.status.models = lan.found.as_ref().map(|f| f.1.clone()).unwrap_or_default();
                 s.status.waited_s = scene.waiting_s.map(|w| w as u32);
                 s.status.small_model = lan.model.clone().filter(|m| orbiters_translate::provider::too_small(m));
-                // The look's picture, in grey, for the follower: each line shown is cut from it and found again in newer frames.
+                // The look's picture, in grey, for the follower: each line shown is taken from it and found again in newer frames.
                 looked += 1;
                 let read = core.tracker.tracks.iter().filter(|t| t.last_seen == now).map(|t| t.id).collect();
-                s.look = Some(Arc::new(LookRead { no: looked, gray: Gray::from_rgba(&rgba, client[0] * 4, client[0], client[1]), read }));
-                s.scene = Some((scene, client, looked));
+                s.look = Some(Arc::new(LookRef { no: looked, gray: Gray::from_rgba(&rgba, client[0] * 4, client[0], client[1]), read, pose, lens }));
+                s.scene = Some((scene, view, looked));
+                last_view = Some(view);
+                last_pose = pose;
             }
             Err(e) => s.status.state = TranslateState::Problem { key: orbiters_i18n::mark("The text reader could not start.").into(), detail: Some(e.to_string()) },
         }
@@ -1283,9 +1522,51 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
     core.save_cache(true);
 }
 
+/// The screen's clock: the performance counter, in seconds (Windows Graphics Capture's frames are stamped on it), and when what is given to Windows now shows.
+pub(crate) mod timing {
+    use windows::Win32::Graphics::Dwm::{DwmGetCompositionTimingInfo, DWM_TIMING_INFO};
+    use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+
+    fn frequency() -> f64 {
+        let mut f = 0i64;
+        // SAFETY: a plain query into a local.
+        let _ = unsafe { QueryPerformanceFrequency(&mut f) };
+        f.max(1) as f64
+    }
+
+    /// Now, seconds of the performance counter.
+    pub(crate) fn seconds() -> f64 {
+        let mut c = 0i64;
+        // SAFETY: a plain query into a local.
+        let _ = unsafe { QueryPerformanceCounter(&mut c) };
+        c as f64 / frequency()
+    }
+
+    /// The next refresh of the screen far enough from now for a window moved now to be in it (Windows composes the desktop at each), seconds of the counter;
+    /// 8 ms from now when Windows does not say.
+    pub(crate) fn shows_at() -> f64 {
+        let now = seconds();
+        let mut info = DWM_TIMING_INFO { cbSize: std::mem::size_of::<DWM_TIMING_INFO>() as u32, ..Default::default() };
+        // SAFETY: the structure is ours, of its size; no window is named (the whole desktop's timing).
+        let known = unsafe { DwmGetCompositionTimingInfo(windows::Win32::Foundation::HWND::default(), &mut info) }.is_ok();
+        if !known || info.qpcRefreshPeriod == 0 {
+            return now + 0.008;
+        }
+        let f = frequency();
+        let (vblank, period) = (info.qpcVBlank as f64 / f, info.qpcRefreshPeriod as f64 / f);
+        if !(0.002..0.1).contains(&period) {
+            return now + 0.008;
+        }
+        // Moved within the next 2 ms (the rest of this turn), it shows at the first refresh after that.
+        let k = ((now + 0.002 - vblank) / period).ceil().max(0.0);
+        vblank + k * period
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use orbiters_translate::desk_follow::LineNow;
     use orbiters_translate::ocr::{Line, TextBox};
     use orbiters_translate::picture::{draw_text, Text};
     use orbiters_translate::pipeline::{Look, Timings};
@@ -1466,79 +1747,6 @@ mod tests {
         }
     }
 
-    /// A grey picture of `size` with texture everywhere (no two places alike) and, when given, a dark line of text on a light plate at `at`.
-    fn textured(size: [u32; 2], seed: u32, text: Option<(&str, [f32; 2])>) -> Gray {
-        let mut x = seed.wrapping_mul(2654435761).wrapping_add(7);
-        let mut rgba = Vec::with_capacity((size[0] * size[1] * 4) as usize);
-        for _ in 0..size[0] * size[1] {
-            x ^= x << 13;
-            x ^= x >> 17;
-            x ^= x << 5;
-            let v = (x % 200) as u8 + 20;
-            rgba.extend_from_slice(&[v, v, v, 255]);
-        }
-        if let Some((t, at)) = text {
-            let plate = draw_text(size[0], size[1], [235, 228, 210], &[Text { text: t.into(), at, size: 40.0, colour: [20, 20, 20] }]);
-            let b = ink(&plate.rgba, size[0]).expand(10.0);
-            for y in b.min.y.max(0.0) as u32..(b.max.y as u32).min(size[1]) {
-                for x in b.min.x.max(0.0) as u32..(b.max.x as u32).min(size[0]) {
-                    let i = ((y * size[0] + x) * 4) as usize;
-                    rgba[i..i + 4].copy_from_slice(&plate.rgba[i..i + 4]);
-                }
-            }
-        }
-        Gray::from_rgba(&rgba, size[0] * 4, size[0], size[1])
-    }
-
-    /// Batch 1130 M round 12 (Enzo's first recording, frames 127 to 180): VRChat's menu read, then closed; the next look did not read its lines but the
-    /// tracker still had them there, and the follower cut their pictures again from that look, where the menu had been: their translations stayed on the
-    /// world. A line not read again and no longer found is lost, never cut again where it was.
-    #[test]
-    fn a_line_gone_from_where_it_was_read_is_not_followed_there() {
-        let size = [640u32, 360];
-        let menu = textured(size, 1, Some(("Launch Pad", [200.0, 150.0])));
-        let rect = { let r = ink(&draw_text(size[0], size[1], [235, 228, 210], &[Text { text: "Launch Pad".into(), at: [200.0, 150.0], size: 40.0, colour: [20, 20, 20] }]).rgba, size[0]); r.expand(4.0) };
-        let mut follower = Follower::default();
-        let read = |no: u64, gray: &Gray, read: Vec<u64>| LookRead { no, gray: gray.clone(), read };
-        let look1 = read(1, &menu, vec![7]);
-        let targets = (1, vec![(7u64, rect)]);
-        let found = follower.frame(&look1, &targets, size, 0.0, &mut |_, r| Some(menu.cut(r)));
-        assert!(found[0].1.is_some_and(|at| (at.min - rect.min).length() < 1.5), "read and found where it is: {found:?}");
-        // The menu closed: the world there now, nothing read there.
-        let world = textured(size, 2, None);
-        let found = follower.frame(&look1, &targets, size, 0.03, &mut |_, r| Some(world.cut(r)));
-        assert_eq!(found[0].1, None, "its text gone: lost");
-        let look2 = read(2, &world, vec![]);
-        let targets = (2, vec![(7u64, rect)]);
-        for k in 0..10 {
-            let found = follower.frame(&look2, &targets, size, 0.1 + k as f64 * 0.03, &mut |_, r| Some(world.cut(r)));
-            assert_eq!(found[0].1, None, "never followed on what lies there now (frame {k})");
-        }
-    }
-
-    /// A line still found keeps the picture it was read with across looks, and is followed through a turn even when a look reads it no more.
-    #[test]
-    fn a_line_found_keeps_its_picture_through_looks_that_missed_it() {
-        let size = [640u32, 360];
-        let at = |dx: f32| textured(size, 3, Some(("Flight Tool", [150.0 + dx, 120.0])));
-        let rect = ink(&draw_text(size[0], size[1], [235, 228, 210], &[Text { text: "Flight Tool".into(), at: [150.0, 120.0], size: 40.0, colour: [20, 20, 20] }]).rgba, size[0]).expand(4.0);
-        let mut follower = Follower::default();
-        let first = at(0.0);
-        let look1 = LookRead { no: 1, gray: first.clone(), read: vec![3] };
-        follower.frame(&look1, &(1, vec![(3, rect)]), size, 0.0, &mut |_, r| Some(first.cut(r)));
-        let mut last = None;
-        for k in 1..=8 {
-            let frame = at(10.0 * k as f32);
-            // A look in the middle of the turn that did not read it (the tracker keeps it where it was).
-            let look = if k == 4 { LookRead { no: 2, gray: frame.clone(), read: vec![] } } else { LookRead { no: 1, gray: first.clone(), read: vec![3] } };
-            let targets = (look.no, vec![(3u64, rect)]);
-            let found = follower.frame(&look, &targets, size, k as f64 / 30.0, &mut |_, r| Some(frame.cut(r)));
-            last = found[0].1;
-            assert!(last.is_some_and(|r| (r.min.x - rect.min.x - 10.0 * k as f32).abs() < 1.5), "frame {k}: followed 10 px a frame: {last:?}");
-        }
-        assert!(last.is_some());
-    }
-
     /// A quad of `track` that shows over `rect` in a picture of `size` (through [`view`]).
     fn quad_over(track: u64, rect: Rect, size: [u32; 2]) -> Quad {
         let v = view(size);
@@ -1556,62 +1764,135 @@ mod tests {
         [[r[0][0], r[0][1], r[0][2], c[0]], [r[1][0], r[1][1], r[1][2], c[1]], [r[2][0], r[2][1], r[2][2], c[2]]]
     }
 
-    /// Batch 1130 M round 12 (his second recording, frames 105 and 120): a look read a third of a second before it is placed: placed back where it read its
-    /// line, a translation followed through a turn jumped back there. It stays where it shows until the follower says otherwise; and a line lost fades out
-    /// (back in if found again), never a blink, while a menu takes all at once.
+    /// The follower's frame at `t`: the view turned to `pose` at `rate`, each of `lines` (track, its direction, when last found).
+    fn seen_at(size: [u32; 2], t: f64, pose: Pose, rate: [f32; 2], lines: &[(u64, V3, Option<f64>)]) -> ViewNow {
+        ViewNow {
+            t,
+            pose,
+            rate,
+            lens: Some(Lens::new(size, FOV_DEFAULT_DEG)),
+            step: Default::default(),
+            lines: lines.iter().map(|(track, dir, seen_at)| LineNow { track: *track, dir: *dir, seen_at: *seen_at, in_view: true, clipped: false, score: 0.9 }).collect(),
+        }
+    }
+
+    /// Where a translation's window's middle is on the screen (its corner is put, as whole pixels).
+    fn middle(l: &Labels<Canvas>, track: u64) -> Option<Pos2> {
+        let s = l.shown.iter().find(|s| s.track == track)?;
+        s.window.at.map(|(x, y, _)| pos2(x as f32 + s.px[0] as f32 / 2.0, y as f32 + s.px[1] as f32 / 2.0))
+    }
+
+    /// Batch 1206 (Enzo's recording: translations stayed put while the view turned, faded before the view stopped, and came back where the text had been): a
+    /// translation lies on its line's direction in the world, where the follower found it, seen through the view as it will be when the screen shows it; a
+    /// look read before a turn does not take it back; lost it fades (back in if found again), found far away it fades in there, and a menu takes all at once.
     #[test]
-    fn a_followed_translation_stays_where_it_shows_and_fades_when_lost() {
+    fn a_translation_shows_where_its_line_is_in_the_world_at_the_next_refresh() {
         let size = [1280u32, 720];
-        let client = Some(egui::vec2(1280.0, 720.0));
+        let lens = Lens::new(size, FOV_DEFAULT_DEG);
         let mut labels: Labels<Canvas> = Labels::default();
         let rect = Rect::from_min_size(pos2(400.0, 300.0), egui::vec2(200.0, 40.0));
-        labels.place(&[quad_over(5, rect, size)], size, client);
-        let read_at = labels.shown[0].read_at;
+        let look_view = lens.view(Pose::default());
+        labels.place(&[quad_over(5, rect, size)], &look_view);
+        let dir = lens.direction(&Pose::default().rows(), [rect.center().x, rect.center().y]);
+        let origin = Some(Pos2::ZERO);
         // The follower has not found it yet: nothing shows.
-        labels.animate(0.016, false, false, Some(&vec![]), Some(Pos2::ZERO));
-        assert_eq!(labels.shown[0].alpha, 0.0, "not before it is found again");
-        // Found 200 px to the left, in frames since.
-        for _ in 0..12 {
-            labels.animate(0.016, false, false, Some(&vec![(5, Some(read_at.translate(egui::vec2(-200.0, 0.0))))]), Some(Pos2::ZERO));
+        let none = seen_at(size, 1.0, Pose::default(), [0.0; 2], &[]);
+        labels.animate(0.016, false, false, Some((&none, 1.0)), Some(&look_view), origin);
+        assert_eq!(labels.shown[0].alpha, 0.0, "not before the follower has it");
+        // The view turned 0.2 radians left: the text went right. Found there in each frame.
+        let turned = Pose { yaw: 0.2, pitch: 0.0 };
+        let expect = |pose: Pose| lens.project(&pose.rows(), dir).map(|c| pos2(c[0], c[1])).unwrap();
+        for k in 0..12 {
+            let t = 1.0 + k as f64 * 0.016;
+            let v = seen_at(size, t, turned, [0.0; 2], &[(5, dir, Some(t))]);
+            labels.animate(0.016, false, false, Some((&v, t)), Some(&look_view), origin);
         }
-        let shows = |l: &Labels<Canvas>| l.shown[0].window.at.map(|(x, y, _)| pos2(x as f32, y as f32));
-        let before = shows(&labels).unwrap();
-        assert!((before.x - (read_at.min.x - 200.0)).abs() < 1.5, "where it was found: {before:?}");
-        // A look read before the turn places it again where its line was then: it stays where it shows.
-        labels.place(&[quad_over(5, rect, size)], size, client);
-        labels.animate(0.016, false, false, None, Some(Pos2::ZERO));
-        assert!((shows(&labels).unwrap() - before).length() < 1.5, "no jump back to {read_at:?}");
+        let at = middle(&labels, 5).unwrap();
+        assert!((at - expect(turned)).length() < 1.0, "on its text after the turn: {at:?} for {:?}", expect(turned));
+        // 0.2 radians at 624 pixels a radian (60 degrees over 720): about 126 pixels.
+        assert!(at.x > rect.center().x + 110.0, "moved with the turn: {at:?}");
+        // Turning at 1 radian a second, shown 30 ms after the frame: where the view will be then.
+        let t = 1.3;
+        let v = seen_at(size, t, turned, [1.0, 0.0], &[(5, dir, Some(t))]);
+        labels.animate(0.016, false, false, Some((&v, t + 0.03)), Some(&look_view), origin);
+        let ahead = turned.ahead([1.0, 0.0], 0.03);
+        assert!((middle(&labels, 5).unwrap() - expect(ahead)).length() < 1.0, "a refresh ahead: {:?} for {:?}", middle(&labels, 5), expect(ahead));
+        // A look read before the turn, placed now: it stays where its line is.
+        labels.place(&[quad_over(5, rect, size)], &look_view);
+        let v = seen_at(size, 1.32, turned, [0.0; 2], &[(5, dir, Some(1.32))]);
+        labels.animate(0.016, false, false, Some((&v, 1.32)), Some(&look_view), origin);
+        assert!((middle(&labels, 5).unwrap() - expect(turned)).length() < 1.0, "no jump back to where it was read");
         // Lost: it fades, not at once; found again, it comes back.
         let alpha = labels.shown[0].alpha;
-        labels.animate(0.016, false, false, Some(&vec![(5, None)]), Some(Pos2::ZERO));
+        let lost = seen_at(size, 1.8, turned, [0.0; 2], &[(5, dir, Some(1.32))]);
+        labels.animate(0.016, false, false, Some((&lost, 1.8)), Some(&look_view), origin);
         assert!(labels.shown[0].alpha < alpha && labels.shown[0].alpha > 0.5, "fading: {}", labels.shown[0].alpha);
-        labels.animate(0.016, false, false, Some(&vec![(5, Some(read_at.translate(egui::vec2(-200.0, 0.0))))]), Some(Pos2::ZERO));
+        let v = seen_at(size, 1.82, turned, [0.0; 2], &[(5, dir, Some(1.82))]);
+        labels.animate(0.016, false, false, Some((&v, 1.82)), Some(&look_view), origin);
         assert!(labels.shown[0].alpha > 0.85, "back");
-        // Found again 300 px further (lost in a fast turn, read there): it fades in there, no leap across the screen.
-        labels.animate(0.016, false, false, Some(&vec![(5, Some(read_at.translate(egui::vec2(-500.0, 0.0))))]), Some(Pos2::ZERO));
+        // Found again far away (lost in a fast turn and read there): it fades in there, no leap across the screen.
+        let far = lens.direction(&turned.rows(), [expect(turned).x - 400.0, expect(turned).y]);
+        let v = seen_at(size, 1.84, turned, [0.0; 2], &[(5, far, Some(1.84))]);
+        labels.animate(0.016, false, false, Some((&v, 1.84)), Some(&look_view), origin);
         assert!(labels.shown[0].alpha < 0.15, "anew: {}", labels.shown[0].alpha);
-        assert!((shows(&labels).unwrap().x - (read_at.min.x - 500.0)).abs() < 1.5, "there");
-        for _ in 0..12 {
-            labels.animate(0.016, false, false, Some(&vec![(5, None)]), Some(Pos2::ZERO));
-        }
-        assert!(labels.shown.is_empty() || labels.shown[0].alpha == 0.0, "gone after the fade");
-        // A menu: at once.
-        labels.place(&[quad_over(6, rect, size)], size, client);
-        let six = labels.shown.iter().find(|s| s.track == 6).unwrap().read_at;
-        for _ in 0..12 {
-            labels.animate(0.016, false, false, Some(&vec![(6, Some(six))]), Some(Pos2::ZERO));
-        }
-        labels.animate(0.016, true, false, None, Some(Pos2::ZERO));
+        assert!((middle(&labels, 5).unwrap().x - (expect(turned).x - 400.0)).abs() < 1.0, "there");
+        // A menu: all at once.
+        labels.animate(0.016, true, false, Some((&v, 1.86)), Some(&look_view), origin);
         assert!(labels.shown.iter().all(|s| s.alpha == 0.0 && s.window.at.is_none()), "a menu takes them at once");
     }
 
-    /// Batch 1130 M round 12: a line the follower holds is where the tracker looks for it when read again (else read again after a turn it was a new line,
-    /// shown two looks later, while the old one stayed where its text had been).
+    /// Without the follower (no capture of its own, or its frames stopped), a translation shows where its look read it while the view is still, and goes while
+    /// it moves, as before batch 1206.
+    #[test]
+    fn without_the_follower_a_translation_shows_where_it_was_read_while_the_view_is_still() {
+        let size = [1280u32, 720];
+        let mut labels: Labels<Canvas> = Labels::default();
+        let rect = Rect::from_min_size(pos2(400.0, 300.0), egui::vec2(200.0, 40.0));
+        let look_view = view(size);
+        labels.place(&[quad_over(5, rect, size)], &look_view);
+        for _ in 0..12 {
+            labels.animate(0.016, false, false, None, Some(&look_view), Some(Pos2::ZERO));
+        }
+        assert!((middle(&labels, 5).unwrap() - rect.center()).length() < 1.5, "over its line: {:?}", middle(&labels, 5));
+        for _ in 0..12 {
+            labels.animate(0.016, false, true, None, Some(&look_view), Some(Pos2::ZERO));
+        }
+        assert!(labels.shown.is_empty() || labels.shown[0].alpha == 0.0, "the view moved: gone");
+    }
+
+    /// Batch 1206: VRChat's camera panel on the desktop, its Translate tile on: its picture inside the rim is what is read, and the tile lies beside the QR code's,
+    /// outward, whole in the window, at Enzo's screen size and at 720 tall.
+    #[test]
+    fn the_camera_s_picture_is_read_inside_its_rim_and_its_translate_tile_shows_beside_the_qr_code() {
+        let panel = Rect::from_min_max(pos2(332.0, 185.0), pos2(948.0, 535.0));
+        assert_eq!(camera_area(panel, egui::vec2(1280.0, 720.0)), Some([341, 194, 598, 332]));
+        assert_eq!(camera_area(panel.translate(egui::vec2(400.0, 0.0)), egui::vec2(1280.0, 720.0)), None, "not wholly in the window");
+        for client in [egui::vec2(1280.0, 720.0), egui::vec2(2560.0, 1440.0)] {
+            let panel = Rect::from_center_size(pos2(client.x / 2.0, client.y / 2.0), egui::vec2(616.0, 350.0) * client.y / 720.0);
+            let places = super::super::zones::camera_on_screen(panel, client);
+            let at = |zone| places.iter().find(|p| p.zone == zone).map(|p| p.rect);
+            let (qr, translate) = (at(super::super::zones::Zone::CameraQr).unwrap(), at(super::super::zones::Zone::CameraTranslate).expect("the Translate tile"));
+            assert!(translate.right() < qr.left() && (translate.top() - qr.top()).abs() < 1.0 && (translate.size() - qr.size()).length() < 1.5, "{client:?}: {translate:?} beside {qr:?}");
+            assert!(!translate.intersects(panel) && translate.left() >= 0.0, "{client:?}: off the panel, in the window");
+        }
+    }
+
+    /// The next refresh of the screen is ahead of now, within a refresh.
+    #[test]
+    fn the_next_refresh_is_just_ahead() {
+        let now = timing::seconds();
+        let at = timing::shows_at();
+        assert!(at > now && at < now + 0.11, "{now} {at}");
+    }
+
+    /// Batch 1130 M round 12, in the world since batch 1206: a line the follower holds is where the tracker looks for it when read again (else read again after
+    /// a turn it was a new line, shown two looks later, while the old one stayed where its text had been).
     #[test]
     fn the_tracker_holds_a_followed_line_where_the_follower_found_it() {
         use orbiters_translate::track::{Colours, Track as Followed};
         let size = [1280u32, 720];
         let v = view(size);
+        let lens = Lens::new(size, FOV_DEFAULT_DEG);
         let quad = quad_over(9, Rect::from_min_size(pos2(400.0, 300.0), egui::vec2(200.0, 40.0)), size);
         let mut core = Core::new(None, Box::new(Echo), Reader { target: "en".into(), reads: vec![] });
         let placed = Placed { pose: quad.pose, width: quad.width, height: quad.height, measured: false, distance: 2.0 };
@@ -1629,14 +1910,14 @@ mod tests {
             moved_at: [0.0; 2],
             in_eye: [0.0; 3],
             sightings: 2,
-            misses: 0,
+            misses: 3,
         });
         let now = Rect::from_min_size(pos2(150.0, 340.0), egui::vec2(200.0, 40.0));
         // As a line of that size read there would be placed.
         let (eye, towards) = v.ray([now.center().x, now.center().y]);
         let there = Quad { pose: facing(orbiters_translate::geometry::add(eye, orbiters_translate::geometry::scale(towards, 2.0)), towards), ..quad.clone() };
         let was = screen_rect(&there, size).unwrap();
-        held_where_followed(&mut core, &v, &[(9, now)]);
+        held_where_followed(&mut core, &[(9, lens.direction(&Pose::default().rows(), [now.center().x, now.center().y]))], 5.0);
         let c = v.project(core.tracker.tracks[0].placed.centre()).unwrap();
         assert!((pos2(c[0], c[1]) - now.center()).length() < 1.0, "{c:?} for {:?}", now.center());
         let r = screen_rect(&Quad { pose: core.tracker.tracks[0].placed.pose, ..quad }, size).unwrap();
@@ -1644,6 +1925,8 @@ mod tests {
         // keeps its own slant about its ray, which the shortest turn to a fresh one does not: a pixel or two.)
         assert!((r.center() - was.center()).length() < 3.0, "its translation where a line read there shows: {r:?} for {was:?}");
         assert!((r.width() / was.width() - 1.0).abs() < 0.03 && (r.height() / was.height() - 1.0).abs() < 0.03, "as a line read there: {r:?} for {was:?}");
+        let t = &core.tracker.tracks[0];
+        assert!(t.misses == 0 && t.last_seen < 5.0 && t.last_seen > 4.99, "confirmed just before the look, not as read in it: {} {}", t.misses, t.last_seen);
     }
 
     /// A translation drawn over a recorded frame, where the window would be ([`replay_a_recording`]).
@@ -1689,12 +1972,20 @@ mod tests {
         Signature::of(&parts.iter().map(|p| (p.as_slice(), PATCH * 4)).collect::<Vec<_>>())
     }
 
-    /// Batch 1130 M round 12: a recording of VRChat's window replayed through the desktop's translation, frame by frame on a clock of its own: the reading
-    /// thread's pace and motion test ([`run`]), the text reader, the tracker, the follower ([`Follower`]) and the translations' places and fades ([`Labels`]),
-    /// each translation drawn over its frame where its window would be. Not a test of the suite: run by hand on frames (JPEG or PNG, in name order):
-    /// `ORBITERS_REPLAY_FRAMES=<folder> ORBITERS_REPLAY_OUT=<folder> [ORBITERS_REPLAY_FPS=30] [ORBITERS_REPLAY_COVERED=0-54,456-499]
-    /// cargo test -p orbiters-desktop --bin orbiters-desktop replay_a_recording -- --ignored --nocapture`. The covered frames are those a menu is up in (the
-    /// desktop's watcher assumed right). The translator marks each line ("FR text": a translation equal to its line is not drawn) instead of translating it: what is followed is what shows.
+    /// Batch 1130 M round 12, batch 1206: a recording of VRChat's window replayed through the desktop's translation, frame by frame on a clock of its own: the
+    /// follower ([`DeskFollower`]: the view's turn and each line, every frame), the reading thread's pace ([`run`]: reading while the view turns once the
+    /// follower follows it, at once when a turn slows down), the text reader, the tracker (lines in the world, kept a minute out of view), and the translations'
+    /// places and fades ([`Labels`]), each drawn over its frame where its window would be. Not a test of the suite: run by hand on frames (JPEG or PNG, in name
+    /// order): `ORBITERS_REPLAY_FRAMES=<folder> ORBITERS_REPLAY_OUT=<folder> [ORBITERS_REPLAY_FPS=30] [ORBITERS_REPLAY_COVERED=0-54,456-499]
+    /// [ORBITERS_REPLAY_LATE_MS=20] [ORBITERS_REPLAY_PREDICT=0] cargo test -p orbiters-desktop --bin orbiters-desktop replay_a_recording -- --ignored --nocapture`.
+    /// The covered frames are those a menu is up in (the desktop's watcher assumed right). The translator marks each line ("FR text") instead of translating
+    /// it: what is followed is what shows.
+    ///
+    /// A translation over frame i is put as the screen would show it while frame i is on it: the follower's latest frame is `LATE_MS` older than that (VRChat's
+    /// frame reaching the capture, the follower's work, the wait for the screen's refresh), so the view it is seen through is the follower's at that time, moved
+    /// on at its speed to frame i's (`PREDICT=0`: not moved on, to measure what the prediction gains). The lines' directions are the follower's at frame i: lines
+    /// lie still in the world as the view turns, so the few milliseconds change nothing. Writes each frame (`fNNNN.jpg`), `replay.tsv` (each frame: the view, the
+    /// follower, each translation's middle and size) and `core.log`.
     #[test]
     #[ignore]
     fn replay_a_recording() {
@@ -1708,7 +1999,10 @@ mod tests {
             eprintln!("ORBITERS_REPLAY_FRAMES and ORBITERS_REPLAY_OUT not set: nothing replayed");
             return;
         };
-        let fps: f64 = std::env::var("ORBITERS_REPLAY_FPS").ok().and_then(|f| f.parse().ok()).unwrap_or(30.0);
+        let number = |name: &str, or: f64| std::env::var(name).ok().and_then(|f| f.parse().ok()).unwrap_or(or);
+        let fps = number("ORBITERS_REPLAY_FPS", 30.0);
+        let late = number("ORBITERS_REPLAY_LATE_MS", 20.0) / 1000.0;
+        let predict = number("ORBITERS_REPLAY_PREDICT", 1.0) != 0.0;
         let covered: Vec<(usize, usize)> = std::env::var("ORBITERS_REPLAY_COVERED")
             .unwrap_or_default()
             .split(',')
@@ -1723,22 +2017,25 @@ mod tests {
         let mut core = Core::new(Some(engine), Box::new(Mark), Reader { target: "fr".into(), reads: vec![] });
         core.log_text = true;
         core.tracker.snap = true;
+        core.tracker.away_s = Some(AWAY_S);
         let mut told = String::new();
-        let gaze = ([0.0; 3], [0.0, 0.0, -1.0]);
         let mut motion = Motion::default();
         let mut labels: Labels<Canvas> = Labels::default();
-        let mut follower = Follower::default();
-        // The reading thread's: the look published (its number and picture), one being read (ready at, its scene, number, picture), its scene waiting.
-        let mut look: Option<Arc<LookRead>> = None;
-        let mut reading: Option<(f64, orbiters_translate::core::Scene, Arc<LookRead>)> = None;
-        let mut scene: Option<(orbiters_translate::core::Scene, [u32; 2], u64)> = None;
-        let (mut looked, mut looks, mut cost, mut quiet) = (0u64, 0u32, Duration::from_millis(300), false);
+        let mut follower: Option<DeskFollower> = None;
+        let mut poses: VecDeque<(f64, Pose)> = VecDeque::new();
+        // The reading thread's: the look published, one being read (ready at, its scene, its view, its look), its scene waiting, the last look's view.
+        let mut look: Option<Arc<LookRef>> = None;
+        let mut reading: Option<(f64, orbiters_translate::core::Scene, EyeView, Arc<LookRef>)> = None;
+        let mut scene: Option<(orbiters_translate::core::Scene, EyeView, u64)> = None;
+        let mut last_view: Option<EyeView> = None;
+        let (mut looked, mut looks, mut cost, mut quiet, mut turned) = (0u64, 0u32, Duration::from_millis(300), false, false);
         let (mut last_look, mut last_signature): (Option<f64>, Option<f64>) = (None, None);
         // The host's.
-        let (mut placed_look, mut placed_size) = (0u64, [0u32; 2]);
-        let mut targets: (u64, Vec<(u64, Rect)>) = (0, Vec::new());
-        let mut followed: (u64, Vec<(u64, Option<Rect>)>, Option<f64>) = (0, Vec::new(), None);
-        let mut log = String::from("frame\tcovered\tmoving\tlooks\tlabels (track x y alpha)\n");
+        let mut placed_look = 0u64;
+        let mut placed_view: Option<EyeView> = None;
+        let mut targets: (u64, Vec<Target>) = (0, Vec::new());
+        let mut log = String::from("frame\tcovered\tmoving\tlooks\tyaw\tpitch\tfov\tsure\tmoved_px\tlabels (track cx cy w h alpha text)\n");
+        let mut took = Duration::ZERO;
         for (i, path) in paths.iter().enumerate() {
             let t = i as f64 / fps;
             let picture = image::open(path).unwrap().to_rgba8();
@@ -1746,19 +2043,44 @@ mod tests {
             let mut rgba = picture.into_raw();
             let gray = Gray::from_rgba(&rgba, client[0] * 4, client[0], client[1]);
             let up = covered.iter().any(|(a, b)| (*a..=*b).contains(&i));
+            // The follower, on this frame (its own thread, on VRChat's frames).
+            let f = follower.get_or_insert_with(|| DeskFollower::new(client, SMALL as f32));
+            let seen: Option<ViewNow> = if up {
+                f.view.pause();
+                f.forget_lines();
+                None
+            } else {
+                let began = Instant::now();
+                let mut small = gray.clone();
+                for _ in 0..SMALL.trailing_zeros() {
+                    small = small.half();
+                }
+                let for_targets = look.clone().filter(|l| l.no == targets.0);
+                let now = f.frame(&small, t, for_targets.as_ref(), &targets.1, &mut |parts| parts.iter().map(|p| Some(gray.cut(*p))).collect());
+                took += began.elapsed();
+                poses.push_back((now.t, now.pose));
+                while poses.front().is_some_and(|(at, _)| now.t - at > 4.0) {
+                    poses.pop_front();
+                }
+                Some(now)
+            };
             // The reading thread.
             if up {
                 motion.reset();
                 reading = None;
                 scene = None;
             } else {
-                if let Some(s) = core.poll(t, gaze).filter(|_| !motion.needs_look()) {
-                    scene = Some((s, client, look.as_ref().map_or(0, |l| l.no)));
+                let follows = seen.as_ref().is_some_and(|v| v.step.sure);
+                if let Some(s) = core.poll(t, ([0.0; 3], [0.0, 0.0, -1.0])).filter(|_| follows || !motion.needs_look()) {
+                    if let Some(v) = last_view {
+                        scene = Some((s, v, look.as_ref().map_or(0, |l| l.no)));
+                    }
                 }
                 match reading.take() {
                     Some(r) if t < r.0 => reading = Some(r),
-                    Some((_, s, l)) => {
-                        scene = Some((s, client, l.no));
+                    Some((_, s, v, l)) => {
+                        scene = Some((s, v, l.no));
+                        last_view = Some(v);
                         look = Some(l);
                     }
                     None => {
@@ -1766,14 +2088,28 @@ mod tests {
                             last_signature = Some(t);
                             motion.sample(Some(signature_of(&rgba, client)));
                         }
+                        let fresh = seen.as_ref().filter(|v| v.step.sure);
+                        let pose = fresh.and_then(|v| view_track::pose_in(&poses, v.rate, t));
+                        let speed = fresh.map(|v| v.rate[0].hypot(v.rate[1]));
+                        if speed.is_some_and(|v| v > TURNING) {
+                            turned = true;
+                        }
+                        let settled = turned && speed.is_some_and(|v| v < STILL);
                         let pace = vr_translate::pace_for(cost, false, quiet).as_secs_f64();
-                        let due = motion.needs_look() || last_look.is_none_or(|at| t - at >= pace);
-                        if !motion.moving() && due {
+                        let due = settled || motion.needs_look() || last_look.is_none_or(|at| t - at >= pace);
+                        let blocked = pose.is_none() && motion.moving();
+                        if !blocked && due {
+                            if settled {
+                                turned = false;
+                            }
                             let began = Instant::now();
                             motion.looked(motion.last_sample().or_else(|| Some(signature_of(&rgba, client))));
                             last_look = Some(t);
                             looks += 1;
-                            let v = view(client);
+                            let fov = fresh.and_then(|v| v.lens).map_or(FOV_DEFAULT_DEG, |l| l.fov_v.to_degrees());
+                            let pose = pose.unwrap_or_else(|| poses.back().map_or(Pose::default(), |p| p.1));
+                            let lens = Lens::new(client, fov);
+                            let v = lens.view(pose);
                             let p = orbiters_translate::ocr::Rgba { width: client[0], height: client[1], pixels: &rgba };
                             let area = pct(client, AREA_PCT);
                             let zoom = (area[2] > ZOOM_FROM && looks % 2 == 0).then(|| {
@@ -1781,20 +2117,20 @@ mod tests {
                                 [client[0] / 2 - side / 2, client[1] / 2 - side / 2, side, side]
                             });
                             let l = Look { pair: orbiters_translate::place::Pair { pictures: [p, p], from: [[0, 0]; 2], views: [v, v] }, area, shown: &[], zoom };
-                            let held: Vec<(u64, Rect)> = followed.1.iter().filter_map(|(id, at)| at.map(|r| (*id, r))).filter(|_| followed.2.is_some_and(|at| t - at < FOLLOW_FRESH.as_secs_f64())).collect();
+                            let held: Vec<(u64, V3)> = seen.as_ref().map(|s| s.lines.iter().filter(|l| l.shows(s.t)).map(|l| (l.track, l.dir)).collect()).unwrap_or_default();
                             let read = core.engine.as_mut().unwrap().read(&l);
                             cost = began.elapsed();
                             if let Err(e) = &read {
                                 told.push_str(&format!("{i}: read failed: {e}\n"));
                             }
                             if let Ok((lines, timings)) = read {
-                                held_where_followed(&mut core, &v, &held);
+                                held_where_followed(&mut core, &held, t);
                                 let before = core.tracker.tracks.iter().map(|t| t.id).max().unwrap_or(0);
-                                let s = core.follow(t, &l, lines, timings, gaze);
+                                let s = core.follow(t, &l, lines, timings, ([0.0; 3], pose.forward()));
                                 quiet = !core.tracker.tracks.iter().any(|t| t.id > before);
                                 looked += 1;
                                 let read = core.tracker.tracks.iter().filter(|tr| tr.last_seen == t).map(|tr| tr.id).collect();
-                                reading = Some((t + cost.as_secs_f64(), s, Arc::new(LookRead { no: looked, gray: gray.clone(), read })));
+                                reading = Some((t + cost.as_secs_f64(), s, v, Arc::new(LookRef { no: looked, gray: gray.clone(), read, pose, lens })));
                             }
                         }
                     }
@@ -1806,36 +2142,34 @@ mod tests {
             if let Some((s, _, _)) = &scene {
                 told.push_str(&format!("{i}: scene of {} quads, {} lines followed\n", s.quads.len(), core.tracker.tracks.len()));
             }
-            // The host, then the follower on this frame (its own thread, on VRChat's frames).
+            // The host.
             if up {
                 labels.clear();
             }
-            if let Some((s, size, no)) = scene.take().filter(|_| !up) {
-                labels.place(&s.quads, size, Some(egui::vec2(client[0] as f32, client[1] as f32)));
+            if let Some((s, v, no)) = scene.take().filter(|_| !up) {
+                labels.place(&s.quads, &v);
                 placed_look = no;
-                placed_size = size;
+                placed_view = Some(v);
             }
             let now_targets = labels.targets();
             if targets.0 != placed_look || targets.1 != now_targets {
                 targets = (placed_look, now_targets);
             }
-            match &look {
-                Some(l) if !up && targets.0 == l.no && !targets.1.is_empty() && l.gray.w == client[0] && l.gray.h == client[1] => {
-                    let found = follower.frame(l, &targets, client, t, &mut |_, r| Some(gray.cut(r)));
-                    followed = (l.no, found, Some(t));
-                }
-                _ => follower.forget(),
-            }
-            let follows = client == placed_size && followed.0 == placed_look && followed.2.is_some_and(|at| t - at < FOLLOW_FRESH.as_secs_f64());
-            labels.animate((1.0 / fps) as f32, up, motion.moving(), follows.then_some(&followed.1), Some(pos2(0.0, 0.0)));
-            // Each translation over the frame.
-            let lost = followed.1.iter().filter(|(_, at)| at.is_none()).count();
-            told.push_str(&format!("{i}: {} labels placed, follower {} of {} lost, follows {follows}\n", labels.shown.len(), lost, followed.1.len()));
-            log.push_str(&format!("{i}\t{up}\t{}\t{looks}\t", motion.moving()));
+            // As the screen shows it while frame i is on it: the follower's view `late` before, moved on to now (or not).
+            let shown = seen.as_ref().map(|v| {
+                let then = view_track::pose_in(&poses, v.rate, t - late).unwrap_or(v.pose);
+                (ViewNow { t: t - late, pose: then, ..v.clone() }, if predict { t } else { t - late })
+            });
+            labels.animate((1.0 / fps) as f32, up, motion.moving(), shown.as_ref().map(|(v, at)| (v, *at)), placed_view.as_ref(), Some(pos2(0.0, 0.0)));
+            let (pose, step, fov) = seen.as_ref().map_or((Pose::default(), Default::default(), 0.0), |v| (v.pose, v.step, v.lens.map_or(0.0, |l| l.fov_v.to_degrees())));
+            let lost = seen.as_ref().map_or(0, |v| v.lines.iter().filter(|l| l.in_view && !l.shows(v.t)).count());
+            told.push_str(&format!("{i}: {} labels placed, follower {} of {} lost, sure {}\n", labels.shown.len(), lost, seen.as_ref().map_or(0, |v| v.lines.len()), step.sure));
+            log.push_str(&format!("{i}\t{up}\t{}\t{looks}\t{:.5}\t{:.5}\t{fov:.1}\t{}\t{:.1}\t", motion.moving(), pose.yaw, pose.pitch, step.sure, step.moved_px));
             for s in &labels.shown {
                 let Some((x, y, a)) = s.window.at else { continue };
-                log.push_str(&format!("{} {x} {y} {a} ", s.track));
+                let text = core.tracker.tracks.iter().find(|t| t.id == s.track).map_or(String::new(), |t| t.text.replace(['\t', '\n'], " "));
                 let [w, h] = s.window.px;
+                log.push_str(&format!("{} {:.1} {:.1} {w} {h} {a} {text}\t", s.track, x as f32 + w as f32 / 2.0, y as f32 + h as f32 / 2.0));
                 for py in 0..h {
                     for px in 0..w {
                         let (sx, sy) = (x + px as i32, y + py as i32);
@@ -1859,6 +2193,6 @@ mod tests {
         }
         std::fs::write(out.join("replay.tsv"), log).unwrap();
         std::fs::write(out.join("core.log"), told).unwrap();
-        eprintln!("{} frames replayed, {looks} looks", paths.len());
+        eprintln!("{} frames replayed, {looks} looks, follower {:.1} ms a frame (debug build)", paths.len(), took.as_secs_f64() * 1000.0 / paths.len().max(1) as f64);
     }
 }

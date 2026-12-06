@@ -200,6 +200,12 @@ pub fn opening(head: &Matrix34, left: &Matrix34) -> Matrix34 {
 
 /// A correction smaller than this (metres) is left alone: two sightings that agree on so little are the picture's own noise.
 pub const CORRECTION_DEADBAND_M: f32 = 0.004;
+/// How far from VRChat's panel a world learnt after N4N0's marks measured the copy may say the copy is: the marks' own error and a little.
+pub const MEASURED_OFFSET_AT_MOST_M: f32 = 0.02;
+/// VRChat's world is learnt only from poses of the copy at this many places, each [`PLACE_APART_M`] from the others: at two still places
+/// the fit has two places for seven unknowns and any offset fits them (the sandbox, 2026-12-06: 1.3 mm residual with the copy 25 cm off).
+pub const PLACES_AT_LEAST: usize = 3;
+pub const PLACE_APART_M: f32 = 0.04;
 /// A sighting this soon after a hand took the panel or let it go says nothing of the offset (VRChat's own grab, and the picture's age, are in it).
 pub const SETTLE: std::time::Duration = std::time::Duration::from_millis(200);
 /// While held, the hand must have moved less than this over the [`STILL_OVER`] before a sighting (metres, degrees): the picture is older than the
@@ -891,6 +897,18 @@ pub const FORETOLD_M: f32 = 0.004;
 /// residual, which sent the camera's tools and translations hundreds of metres away for the rest of the session).
 pub const OWN_OFFSET_MAX_M: f32 = 0.3;
 
+/// At how many places the copy was in `pairs`, each [`PLACE_APART_M`] from every other one counted.
+pub fn places_apart(pairs: &[(Matrix34, Matrix34)]) -> usize {
+    let mut kept: Vec<[f32; 3]> = Vec::new();
+    for (_, r) in pairs {
+        let p = column(r, 3);
+        if kept.iter().all(|k| dot(sub(p, *k), sub(p, *k)).sqrt() >= PLACE_APART_M) {
+            kept.push(p);
+        }
+    }
+    kept.len()
+}
+
 /// [`fit_world`] with the yaw given: linear in the rest.
 fn fit_world_at(pairs: &[(Matrix34, Matrix34)], yaw: f32) -> Option<(World, [f32; 3], f32)> {
     // With the yaw known, linear in the scale s, the turned offset f = s·offset and the place t: Rᵀ(w − t) = s·copy + turn(copy, f).
@@ -1018,6 +1036,13 @@ pub struct Resync {
     eye: Option<f32>,
     /// The hands when the last pose was matched (a teleport moves VRChat's pose with them still).
     last_hands: Option<(std::time::Instant, [Option<Matrix34>; 2])>,
+    /// N4N0's marks put the copy on VRChat's panel since the camera opened (Reposition, the keeper): the copy is right since, and a world
+    /// that says it is off is a wrong one.
+    measured: bool,
+    /// Worlds fitted and not learnt (each a fit of too few places).
+    pub unlearnt: u32,
+    /// The last of them: why, how far it would have moved the copy (m), and at how many places apart the copy was.
+    pub unlearnt_last: Option<(&'static str, f32, usize)>,
     /// Replays: the teleport rule off (to measure what it does).
     #[cfg(test)]
     pub no_jump: bool,
@@ -1042,6 +1067,7 @@ impl Resync {
     /// Reposition measured VRChat's panel and put the copy on it (batch 1206): how VRChat's world lies over the room is learnt anew from here
     /// (what was learnt is what let the copy drift), and no offset of the person's is kept against a measure.
     pub fn repositioned(&mut self) {
+        self.measured = true;
         self.world = None;
         self.pairs.clear();
         self.kept_offset = [0.0; 3];
@@ -1368,6 +1394,24 @@ impl Resync {
         let held = reckon.held_hand().is_some();
         let (world, offset, residual) = if held { fit_world_foretold(&pairs, self.level)? } else { fit_world(&pairs, self.level)? };
         if residual >= 0.004 {
+            return None;
+        }
+        // A low residual says nothing at fewer than three places apart (two places, seven unknowns: any offset fits): not learnt, for
+        // everyone, marks or not; more places will learn it.
+        let places = places_apart(&pairs);
+        if places < PLACES_AT_LEAST {
+            self.note(received, "unlearnt", dot(offset, offset).sqrt());
+            self.unlearnt += 1;
+            self.unlearnt_last = Some(("the copy at fewer than three places apart", dot(offset, offset).sqrt(), places)); // i18n: not shown (diagnostics)
+            return None;
+        }
+        // N4N0's marks put the copy on VRChat's panel: it is right, so a world that says it is centimetres off is a fit of too few places
+        // (the sandbox, 2026-12-06: a held camera at two still places fit to 1.3 mm with the copy 25 cm off; moved by it, the copy hid the
+        // marks from the next press). Not learnt; more places may learn it.
+        if self.measured && dot(offset, offset).sqrt() > MEASURED_OFFSET_AT_MOST_M {
+            self.note(received, "unlearnt", dot(offset, offset).sqrt());
+            self.unlearnt += 1;
+            self.unlearnt_last = Some(("N4N0's marks measured the copy", dot(offset, offset).sqrt(), places)); // i18n: not shown (diagnostics)
             return None;
         }
         self.world = Some(world);
@@ -2313,6 +2357,83 @@ mod tests {
     }
 
     const PLAIN: PoseOptions = PoseOptions { smooth: Some(false), level: Some(false) };
+
+    /// N4N0's marks put the copy on VRChat's panel: a world saying the copy is centimetres off is a fit of too few places, never learnt
+    /// (the sandbox, 2026-12-06: the copy moved 25 cm by one, and the next press found no marks); the same poses with no measure are.
+    #[test]
+    fn after_the_marks_measured_the_copy_a_world_that_moves_it_is_not_learnt() {
+        let world = World { yaw: 1.2, scale: 0.925, at: [-8.7, -0.22, -6.85] };
+        let offset = [0.06, 0.04, 0.24];
+        let clock = std::time::Instant::now();
+        let ms = |v: u64| clock + std::time::Duration::from_millis(v);
+        let run = |measured: bool| {
+            let mut reckon = Reckon::lying_at(facing([0.0, 1.2, -0.3], [0.0, 1.65, 0.0]));
+            let mut resync = Resync::default();
+            if measured {
+                resync.repositioned();
+            }
+            let mut learnt = None;
+            for i in 0..20u64 {
+                let a = i as f32 * 0.3;
+                let copy = then(&facing([0.2 * a.sin(), 1.2 + 0.1 * a.cos(), -0.3 + 0.05 * (2.0 * a).sin()], [0.0, 1.65, 0.0]), &rotation_about([0.3, 1.0, 0.2], 0.4 * a.sin()));
+                let t = 1000 + 50 * i;
+                resync.turn(ms(t), Some(copy), [None, None], [false, false], &Happened::default());
+                if let Some(r @ Resynced::Learnt { .. }) = resync.sample(ms(t) + OSC_POSE_LATE, osc_of(&world, &then(&copy, &moved_by(offset))), false, None, &mut reckon) {
+                    if learnt.is_none() {
+                        learnt = Some(r);
+                    }
+                }
+            }
+            (learnt, resync.world.is_some(), resync.unlearnt)
+        };
+        let (learnt, world_kept, _) = run(false);
+        assert!(matches!(learnt, Some(Resynced::Learnt { .. })) && world_kept, "{learnt:?}");
+        let (learnt, world_kept, unlearnt) = run(true);
+        assert!(learnt.is_none() && !world_kept && unlearnt > 0, "{learnt:?}");
+    }
+
+    /// A held camera still at two places (the sandbox, 2026-12-06: stopped twice after carries): VRChat's poses, a millimetre off the copy's
+    /// as its frame time makes them, fit a world to a millimetre with any offset, as two places leave the fit one unknown short (it put the
+    /// copy 25 cm off at 1.3 mm). Never learnt at fewer than three places apart, marks or not; learnt, and right, at the third.
+    #[test]
+    fn a_world_is_never_learnt_from_fewer_than_three_places_apart() {
+        let world = World { yaw: 1.2, scale: 0.925, at: [-8.7, -0.22, -6.85] };
+        let eye = [0.0, 1.65, 0.0];
+        let places = [
+            facing([0.20, 1.30, -0.30], eye),
+            then(&facing([0.05, 1.40, -0.35], eye), &rotation_about([0.3, 1.0, 0.2], 0.45)),
+            then(&facing([-0.10, 1.22, -0.28], eye), &rotation_about([1.0, 0.2, 0.0], -0.35)),
+        ];
+        let clock = std::time::Instant::now();
+        let ms = |v: u64| clock + std::time::Duration::from_millis(v);
+        let mut reckon = Reckon::lying_at(places[0]);
+        let mut resync = Resync { log_from: Some(clock), ..Resync::default() };
+        let mut learnt = None;
+        for i in 0..60u64 {
+            let (place, k) = ((i / 20) as usize, i as f32);
+            // The hand's tremor: half a millimetre and a tenth of a degree.
+            let copy = then(&places[place], &then(&moved_by([0.0005 * (1.3 * k).sin(), 0.0005 * (0.7 * k).cos(), 0.0]), &rotation_about([0.0, 1.0, 0.0], 0.0017 * (0.9 * k).sin())));
+            // VRChat's pose of it: a millimetre and a tenth of a degree off (its frame time against ours).
+            let mut osc = osc_of(&world, &copy);
+            for (n, by) in [0.001 * (2.1 * k).sin(), 0.001 * (1.7 * k).cos(), 0.0008 * (3.1 * k).sin(), 0.1 * (1.1 * k).sin(), 0.1 * (0.6 * k).cos(), 0.1 * (2.3 * k).sin()].into_iter().enumerate() {
+                osc[n] += by;
+            }
+            let t = 1000 + 50 * i;
+            resync.turn(ms(t), Some(copy), [None, None], [false, false], &Happened::default());
+            if let Some(Resynced::Learnt { offset, residual_m }) = resync.sample(ms(t) + OSC_POSE_LATE, osc, false, None, &mut reckon) {
+                if learnt.is_none() {
+                    learnt = Some((i, offset, residual_m));
+                }
+            }
+            assert!(place == 2 || resync.world.is_none(), "learnt at pose {i}, the copy at {} place(s)", place + 1);
+        }
+        let refused: Vec<f32> = resync.log.iter().filter(|(_, what, _)| *what == "unlearnt").map(|(_, _, by)| *by * 1000.0).collect();
+        eprintln!("two places: {} worlds refused, moving the copy {:.0}-{:.0} mm; then learnt {learnt:?}", refused.len(), refused.iter().copied().fold(f32::MAX, f32::min), refused.iter().copied().fold(0.0, f32::max));
+        assert!(!refused.is_empty() && resync.unlearnt as usize == refused.len(), "the two places' fits were met, and refused");
+        let (at, offset, _) = learnt.expect("learnt at the third place");
+        assert!(at >= 40, "learnt at pose {at}");
+        assert!(dot(offset, offset).sqrt() < 0.02, "the copy is right: offset {offset:?}");
+    }
 
     /// Held still after a move: VRChat's last pose is exact, and the copy is put on it to the millimetre (it was 6 mm off, VRChat's frame time
     /// against ours); while VRChat's world moves (walking, turning) its poses move the world, not the copy; a teleport's jump too.

@@ -1969,7 +1969,12 @@ impl FlatRead {
         let read = rx.receive(Duration::from_millis(100), |f| {
             let size = [f.width, f.height];
             let bgra = f.order == ChannelOrder::Bgra;
-            (super::camera_shift::Thumb::of(f.data, f.stride, size, bgra), size, due.then(|| super::translate_flat::rgba_of(f.data, f.stride, size, bgra)))
+            // The worn avatar's camera marks (contracts' `marks`, on while the tools are kept on the panel): left out of what is read.
+            (super::camera_shift::Thumb::of(f.data, f.stride, size, bgra), size, due.then(|| {
+                let mut rgba = super::translate_flat::rgba_of(f.data, f.stride, size, bgra);
+                orbiters_core::contracts::marks::mask_shown(&mut rgba, size[0], size[1]);
+                rgba
+            }))
         });
         let (thumb, size, picture) = match read {
             Ok(Some(r)) => r,

@@ -16,9 +16,16 @@
 //! Several pictures (about 30 ms apart) must agree before anything moves; then the tools ease onto the panel. Nothing reads VRChat's memory or
 //! touches the game: SteamVR's compositor picture only.
 //!
-//! The same solver takes markers of any known room pose: an avatar-borne pattern (the N4N0 accessory, see the batch's report) adds its own.
+//! **N4N0's marks, the primary way** (batch 1206, Enzo: "the installed N4N0 asset on the avatar that will show those patterns to the camera ... so
+//! then they display on the vrchat camera UI screen ... and we can use that as anchors"). An avatar whose N4N0 was uploaded with a Toolkit that
+//! builds them has `N4N0/Capture/Marks`: set, its capture kit draws four round marks at known places of the camera's own picture (contracts'
+//! `Docs/camera-marks.md`), which VRChat's panel shows on its screen. Found in the eye's picture, they are four points of a known rectangle on the
+//! very surface whose pose is wanted: no outline or glyph of VRChat's to recognise ([`Method::Marks`]). Our markers still say how the eye stood
+//! during a press; while the camera's Translate or QR code mode is on ([`Keeper`]) the marks stay up alone and the eye is the one SteamVR drew
+//! that frame with, read only while the head is nearly still. An avatar without them: our markers and VRChat's outline ([`Method::Outline`]).
 
 use super::camera_reckon::{then, undone};
+use orbiters_core::contracts::marks;
 use super::camera_track::{self, Found, Mirror, PANEL_SIZE};
 use orbiters_openvr::Matrix34;
 use std::collections::VecDeque;
@@ -60,6 +67,30 @@ const HAND_STILL_M: f32 = 0.005;
 const HAND_STILL_DEG: f32 = 2.0;
 /// How far the head of a picture may be from the nearest head we kept (its time is found by its head).
 const HEAD_MATCH_DEG: f32 = 2.5;
+/// How far back from the newest head kept a picture's head is looked for: a pair is read within a few frames of being drawn, so an older
+/// head that happens to point the same way (a head turning back) is not taken for it.
+const HEAD_MATCH_WITHIN: Duration = Duration::from_millis(if cfg!(debug_assertions) { 2_000 } else { 250 });
+/// How far round each mark's expected place it is looked for, in units of VRChat's panel (the marks stand about 156 apart).
+const MARK_SEARCH_UNITS: f32 = 75.0;
+
+/// The camera's picture on VRChat's panel, in the panel's units: as wide as the panel's picture ([`camera_track::PANEL_SIZE`]) and the camera's
+/// shape, 16:9 (VRChat's camera renders 16:9; its screen shows all of it across). Where N4N0's marks are on the panel follows.
+pub const PICTURE_UNITS: [f32; 2] = [410.0, 410.0 * 9.0 / 16.0];
+
+/// N4N0's marks' middles on the panel, in its units (from its middle, y down).
+pub fn mark_units() -> [[f32; 2]; 4] {
+    marks::CENTRES.map(|[u, v]| [(u - 0.5) * PICTURE_UNITS[0], (v - 0.5) * PICTURE_UNITS[1]])
+}
+/// A mark's disc, in the panel's units.
+pub const MARK_INNER_UNITS: f32 = marks::INNER * PICTURE_UNITS[1];
+/// Whether a press also shows our markers round the copy, to correct the eye's pose with: on unless the sandbox's lab says otherwise (without
+/// them the eye is SteamVR's of the picture's frame, `FrameTiming`, as the keeper's).
+pub static PRESS_MARKERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// The marks' fit, at the sharpness the gates were set on: a mark misread by a few pixels is a wrong pose.
+const MARKS_RMS_PX: f32 = 2.0;
+/// Where N4N0's marks say the panel is may be this far from where we believed it, at most: farther, a mark was taken for another.
+const MARKS_OFF_AT_MOST_M: f32 = 0.15;
+const MARKS_OFF_AT_MOST_DEG: f32 = 30.0;
 
 // ---- small geometry --------------------------------------------------------------------------------------------------------------------------
 
@@ -188,6 +219,45 @@ fn ring_like(p: &[u8]) -> bool {
     r >= 130 && b >= 100 && r - g >= 80 && b - g >= 55
 }
 
+/// N4N0's marks: a magenta disc in a green ring (contracts' `marks`), seen through VRChat's camera, its screen and the world's post-processing
+/// twice: looser than for our own markers, which the compositor lays as they are.
+fn magenta_weight(p: &[u8]) -> f32 {
+    let (r, g, b) = (p[0] as i32, p[1] as i32, p[2] as i32);
+    if r >= 100 && b >= 80 && r - g >= 55 && b - g >= 35 {
+        ((r.min(b) - g - 20) as f32 / 90.0).clamp(0.25, 1.0)
+    } else {
+        0.0
+    }
+}
+
+fn green_like(p: &[u8]) -> bool {
+    let (r, g, b) = (p[0] as i32, p[1] as i32, p[2] as i32);
+    g >= 100 && g - r >= 55 && g - b >= 25
+}
+
+/// Which marks a search is for: ours (a green disc in a magenta ring, laid by the compositor beside the panel) or N4N0's (the inverse, in the
+/// camera's picture on the panel's screen).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Ours,
+    N4n0,
+}
+
+impl Kind {
+    fn inner(self, p: &[u8]) -> f32 {
+        match self {
+            Kind::Ours => inner_weight(p),
+            Kind::N4n0 => magenta_weight(p),
+        }
+    }
+    fn ring(self, p: &[u8]) -> bool {
+        match self {
+            Kind::Ours => ring_like(p),
+            Kind::N4n0 => green_like(p),
+        }
+    }
+}
+
 /// One marker found: its middle (sub-pixel, in the whole eye's pixels) and its inner disc's radius.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Marker {
@@ -198,24 +268,39 @@ pub struct Marker {
 /// The marker nearest `predicted` within `search` pixels of it, on a picture part (`rgba`, `width` x `height`, at `from` in the whole eye).
 /// `radius_px`: how large its inner disc should be there (it may be from a third to three times that: a turned panel, a guessed distance).
 pub fn find_marker(rgba: &[u8], width: usize, height: usize, from: [f32; 2], predicted: [f32; 2], search: f32, radius_px: f32) -> Option<Marker> {
+    find_marker_of(Kind::Ours, rgba, width, height, from, predicted, search, radius_px)
+}
+
+/// [`find_marker`] for either kind of mark. A blob whose middle is not in it (a ring of the disc's colour round something else: the other kind's
+/// ring) is none.
+#[allow(clippy::too_many_arguments)]
+pub fn find_marker_of(kind: Kind, rgba: &[u8], width: usize, height: usize, from: [f32; 2], predicted: [f32; 2], search: f32, radius_px: f32) -> Option<Marker> {
+    let off = |m: &Marker| (m.at[0] - predicted[0]).hypot(m.at[1] - predicted[1]);
+    markers_within(kind, rgba, width, height, from, predicted, search, radius_px).into_iter().min_by(|a, b| off(a).total_cmp(&off(b)))
+}
+
+/// Every whole marker of `kind` within `search` pixels (each way) of `predicted`, on a picture part, its disc about `radius_px` across (from a
+/// third to three times as large).
+#[allow(clippy::too_many_arguments)]
+fn markers_within(kind: Kind, rgba: &[u8], width: usize, height: usize, from: [f32; 2], predicted: [f32; 2], search: f32, radius_px: f32) -> Vec<Marker> {
     let (cx, cy) = (predicted[0] - from[0], predicted[1] - from[1]);
     let x0 = (cx - search).floor().max(0.0) as usize;
     let y0 = (cy - search).floor().max(0.0) as usize;
     let x1 = ((cx + search).ceil().max(0.0) as usize).min(width);
     let y1 = ((cy + search).ceil().max(0.0) as usize).min(height);
     if x1 <= x0 + 2 || y1 <= y0 + 2 {
-        return None;
+        return Vec::new();
     }
     let (w, h) = (x1 - x0, y1 - y0);
     let px = |x: usize, y: usize| &rgba[(y * width + x) * 4..(y * width + x) * 4 + 4];
     let mut weight = vec![0f32; w * h];
     for y in 0..h {
         for x in 0..w {
-            weight[y * w + x] = inner_weight(px(x0 + x, y0 + y));
+            weight[y * w + x] = kind.inner(px(x0 + x, y0 + y));
         }
     }
     let mut seen = vec![false; w * h];
-    let mut best: Option<(f32, Marker)> = None;
+    let mut found = Vec::new();
     let expected_area = std::f32::consts::PI * radius_px.max(1.5).powi(2);
     let mut stack = Vec::new();
     for start in 0..w * h {
@@ -223,7 +308,7 @@ pub fn find_marker(rgba: &[u8], width: usize, height: usize, from: [f32; 2], pre
             continue;
         }
         // One blob of the inner colour.
-        let (mut sum, mut sx, mut sy, mut area) = (0f32, 0f32, 0f32, 0usize);
+        let (mut sum, mut sx, mut sy, mut area, mut cut) = (0f32, 0f32, 0f32, 0usize, false);
         stack.clear();
         stack.push(start);
         seen[start] = true;
@@ -234,6 +319,7 @@ pub fn find_marker(rgba: &[u8], width: usize, height: usize, from: [f32; 2], pre
             sx += k * (x as f32 + 0.5);
             sy += k * (y as f32 + 0.5);
             area += 1;
+            cut |= x == 0 || y == 0 || x + 1 == w || y + 1 == h;
             let mut visit = |j: usize| {
                 if !seen[j] && weight[j] > 0.0 {
                     seen[j] = true;
@@ -249,7 +335,16 @@ pub fn find_marker(rgba: &[u8], width: usize, height: usize, from: [f32; 2], pre
         if a < (expected_area * 0.08).max(3.0) || a > expected_area * 9.0 {
             continue;
         }
+        // Cut by the search's edge (or the picture's): its middle is off the mark's by the part cut away, and a panel measured by it is
+        // turned by degrees (the sandbox, 2026-12-06: drifts of 4 to 5 cm put the tools 1 to 2.5 degrees off). None here: the others found
+        // say where it is, and it is looked for again round there.
+        if cut {
+            continue;
+        }
         let middle = [sx / sum, sy / sum];
+        if weight[(middle[1] as usize).min(h - 1) * w + (middle[0] as usize).min(w - 1)] == 0.0 {
+            continue;
+        }
         let r = (a / std::f32::consts::PI).sqrt();
         // Its ring: walking out of the disc each of 16 ways, the ring's colour must come within about the ring's width.
         let mut ringed = 0;
@@ -267,7 +362,7 @@ pub fn find_marker(rgba: &[u8], width: usize, height: usize, from: [f32; 2], pre
             let mut u = t;
             while u <= t + reach {
                 let (x, y) = (x0 as f32 + middle[0] + c * u, y0 as f32 + middle[1] + s * u);
-                if x >= 0.0 && y >= 0.0 && (x as usize) < width && (y as usize) < height && ring_like(px(x as usize, y as usize)) {
+                if x >= 0.0 && y >= 0.0 && (x as usize) < width && (y as usize) < height && kind.ring(px(x as usize, y as usize)) {
                     ringed += 1;
                     break;
                 }
@@ -278,12 +373,102 @@ pub fn find_marker(rgba: &[u8], width: usize, height: usize, from: [f32; 2], pre
             continue;
         }
         let at = [x0 as f32 + middle[0] + from[0], y0 as f32 + middle[1] + from[1]];
-        let off = (at[0] - predicted[0]).hypot(at[1] - predicted[1]);
-        if best.as_ref().is_none_or(|(d, _)| off < *d) {
-            best = Some((off, Marker { at, radius_px: r }));
+        found.push(Marker { at, radius_px: r });
+    }
+    found
+}
+
+/// Where the panel roughly is when N4N0's marks are nowhere near where it was believed (the copy far off: an opening's error, a take VRChat
+/// decided otherwise): every mark on the picture part, the four that make a parallelogram lying as the believed panel's marks do (top and side
+/// within 60° on the picture, never mirrored, a fifth to five times as large, foreshortened up to threefold), and the panel at their middle, as
+/// far as their spread says, turned on the picture as they are. The marks are then looked for round there and measured as usual.
+pub fn coarse_by_marks(part: Part, mirror: &Mirror, eye: &Matrix34, believed: (Matrix34, f32)) -> Option<Matrix34> {
+    let (frame, unit) = believed;
+    let Part { rgba, width, height, from, size } = part;
+    let (q, radius, _) = marks_predicted(eye, mirror, size, &frame, unit)?;
+    let centre = [from[0] + width as f32 / 2.0, from[1] + height as f32 / 2.0];
+    let all = markers_within(Kind::N4n0, rgba, width, height, from, centre, width.max(height) as f32, radius);
+    if all.len() < 4 || all.len() > 24 {
+        return None;
+    }
+    // The believed top (mark 0 to 1) and side (mark 0 to 3) on the picture.
+    let (top, side) = ([q[1][0] - q[0][0], q[1][1] - q[0][1]], [q[3][0] - q[0][0], q[3][1] - q[0][1]]);
+    let (top_len, side_len) = (top[0].hypot(top[1]), side[0].hypot(side[1]));
+    if top_len < 1.0 || side_len < 1.0 {
+        return None;
+    }
+    let cross = |u: [f32; 2], v: [f32; 2]| u[0] * v[1] - u[1] * v[0];
+    let cos = |u: [f32; 2], v: [f32; 2]| (u[0] * v[0] + u[1] * v[1]) / (u[0].hypot(u[1]) * v[0].hypot(v[1])).max(1e-6);
+    let mut best: Option<(f32, [[f32; 2]; 4])> = None;
+    for (i, a) in all.iter().enumerate() {
+        for (j, b) in all.iter().enumerate() {
+            if i == j {
+                continue;
+            }
+            // A top within 60 degrees of the believed one, a fifth to five times as long.
+            let ab = [b.at[0] - a.at[0], b.at[1] - a.at[1]];
+            let ab_len = ab[0].hypot(ab[1]);
+            if cos(ab, top) < 0.5 || ab_len < 0.2 * top_len || ab_len > 5.0 * top_len {
+                continue;
+            }
+            for (k, d) in all.iter().enumerate() {
+                if k == i || k == j {
+                    continue;
+                }
+                // A side within 60 degrees of the believed one, as long against the top as believed up to threefold either way (a panel
+                // seen from aside is foreshortened), never mirrored.
+                let ad = [d.at[0] - a.at[0], d.at[1] - a.at[1]];
+                let ad_len = ad[0].hypot(ad[1]);
+                let ratio = (ad_len / ab_len) / (side_len / top_len);
+                if cos(ad, side) < 0.5 || !(0.33..=3.0).contains(&ratio) || cross(ab, ad) * cross(top, side) <= 0.0 {
+                    continue;
+                }
+                // The fourth closes the parallelogram: a panel at arm's length is nearly one on the picture.
+                let want = [b.at[0] + ad[0], b.at[1] + ad[1]];
+                let near = all.iter().enumerate().filter(|(n, _)| *n != i && *n != j && *n != k).map(|(_, m)| (m.at, (m.at[0] - want[0]).hypot(m.at[1] - want[1]))).min_by(|x, y| x.1.total_cmp(&y.1));
+                let Some((c_at, off)) = near else { continue };
+                let short = ab_len.min(ad_len);
+                if off > 0.25 * short {
+                    continue;
+                }
+                let error = off / short;
+                if best.as_ref().is_none_or(|(e, _)| error < *e) {
+                    best = Some((error, [a.at, b.at, c_at, d.at]));
+                }
+            }
         }
     }
-    best.map(|(_, m)| m)
+    let (_, quad) = best?;
+    // At the marks' middle, as far as makes the believed panel's marks spread there as much as these.
+    let middle = [quad.iter().map(|p| p[0]).sum::<f32>() / 4.0, quad.iter().map(|p| p[1]).sum::<f32>() / 4.0];
+    let spread = |p: &[[f32; 2]; 4]| (0..4).map(|k| (p[(k + 1) % 4][0] - p[k][0]).hypot(p[(k + 1) % 4][1] - p[k][1])).sum::<f32>();
+    let t = mirror.tangent(middle[0] / size[0], middle[1] / size[1]);
+    let ray = [t[0], -t[1], -1.0].map(|v| v / norm([t[0], -t[1], -1.0]));
+    let eye_at = col(eye, 3);
+    let dir: [f32; 3] = std::array::from_fn(|i| dot(rot(eye)[i], ray));
+    let far = norm(sub(col(&frame, 3), eye_at)).max(0.1);
+    // Turned on the picture as the marks are against the believed panel's (top and bottom edges): about the ray through their middle (a
+    // turn on the picture, its y down, is a turn about the eye's forward).
+    let edge_turn = |a: [[f32; 2]; 2], b: [[f32; 2]; 2]| {
+        let (u, v) = ([a[1][0] - a[0][0], a[1][1] - a[0][1]], [b[1][0] - b[0][0], b[1][1] - b[0][1]]);
+        [u[0] * v[0] + u[1] * v[1], u[0] * v[1] - u[1] * v[0]]
+    };
+    let (top, bottom) = (edge_turn([q[0], q[1]], [quad[0], quad[1]]), edge_turn([q[3], q[2]], [quad[3], quad[2]]));
+    let turn = (top[1] + bottom[1]).atan2(top[0] + bottom[0]);
+    let frame = with_rot(mul3(exp(dir.map(|v| v * turn)), rot(&frame)), col(&frame, 3));
+    let at_far = |d: f32| {
+        let mut f = frame;
+        for i in 0..3 {
+            f.m[i][3] = eye_at[i] + dir[i] * d;
+        }
+        f
+    };
+    let seen = spread(&marks_predicted(eye, mirror, size, &at_far(far), unit)?.0);
+    let found = spread(&quad);
+    if found < 1.0 {
+        return None;
+    }
+    Some(at_far(far * seen / found))
 }
 
 // ---- one picture's eye, measured by the markers ----------------------------------------------------------------------------------------------
@@ -297,6 +482,18 @@ pub struct EyeShot {
     pub eye: Matrix34,
     pub markers: [Option<[f32; 2]>; 4],
     pub panel: Option<Found>,
+    /// N4N0's marks on the panel's screen, in [`marks::CENTRES`]' order, when they were looked for.
+    pub marks: [Option<[f32; 2]>; 4],
+}
+
+/// How a measure found VRChat's panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Method {
+    /// N4N0's marks on its screen (the avatar's).
+    Marks,
+    /// Its outline and glyphs (`camera_track`), with no help from the avatar.
+    #[default]
+    Outline,
 }
 
 /// The eye as it stood when its picture was made: the turn of `eye` that lays the known markers (room) where the picture has them. A turn
@@ -374,34 +571,164 @@ pub struct Measured {
     pub stereo: bool,
     pub marker_rms_px: f32,
     pub eye_off_deg: f32,
+    pub method: Method,
 }
 
 /// VRChat's panel from one picture pair: each eye corrected by our markers, then the panel solved with both eyes (its width too) or with the
 /// left alone at `width_m`. `eye_to_head`: SteamVR's for each eye.
 pub fn measure(left: &EyeShot, right: Option<&EyeShot>, markers: &[[f32; 3]], eye_to_head: [Matrix34; 2], width_m: f32) -> Result<Measured, &'static str> {
+    measure_with(left, right, Some(markers), eye_to_head, width_m, None)
+}
+
+/// [`measure`], with N4N0's marks first where they were looked for (`believed`: where we believe the panel is and its unit), and our markers
+/// optional: without them (the marks kept up alone) each eye is taken as the shot has it, the one SteamVR drew that frame with.
+pub fn measure_with(
+    left: &EyeShot,
+    right: Option<&EyeShot>,
+    markers: Option<&[[f32; 3]]>,
+    eye_to_head: [Matrix34; 2],
+    width_m: f32,
+    believed: Option<(Matrix34, f32)>,
+) -> Result<Measured, &'static str> {
     let gate = |shot: &EyeShot| MARKER_RMS_PX * (sharpness(&shot.mirror, shot.size) / GATES_AT_PX_PER_TANGENT).max(1.0);
-    let (left_eye, left_rms, left_off) = corrected_eye(left, markers)?;
-    if left_rms > gate(left) {
-        return Err("our markers do not fit one turn of the eye (a misread marker)"); // i18n: not shown (diagnostics)
+    let corrected = |shot: &EyeShot| -> Result<(Matrix34, f32, f32), &'static str> {
+        let Some(markers) = markers else { return Ok((shot.eye, 0.0, 0.0)) };
+        let (eye, rms, off) = corrected_eye(shot, markers)?;
+        if rms > gate(shot) {
+            return Err("our markers do not fit one turn of the eye (a misread marker)"); // i18n: not shown (diagnostics)
+        }
+        if off > EYE_OFF_AT_MOST_DEG {
+            return Err("the eye's picture is from too far from where the head is now"); // i18n: not shown (diagnostics)
+        }
+        Ok((eye, rms, off))
+    };
+    let (left_eye, left_rms, left_off) = corrected(left)?;
+    let head = then(&left_eye, &undone(&eye_to_head[0]));
+    // N4N0's marks, every one on the left eye's picture.
+    if let (Some((guess, unit)), true) = (believed, left.marks.iter().all(Option::is_some)) {
+        let right_eye = right.filter(|r| r.marks.iter().filter(|m| m.is_some()).count() >= 3).and_then(|r| corrected(r).ok().map(|(eye, ..)| (eye, r)));
+        let mut seen = vec![(left_eye, left.mirror, left.size, left.marks)];
+        if let Some((eye, shot)) = right_eye {
+            seen.push((eye, shot.mirror, shot.size, shot.marks));
+        }
+        let stereo = seen.len() == 2;
+        let unit_at = if stereo { unit } else { width_m / camera_track::PANEL_SIZE[0] };
+        match solve_marks(&seen, &guess, unit_at, stereo) {
+            Ok((frame, unit, rms)) => {
+                let k = (sharpness(&left.mirror, left.size) / GATES_AT_PX_PER_TANGENT).max(1.0);
+                if rms > MARKS_RMS_PX * k {
+                    return Err("N4N0's marks do not fit one rectangle (a misread mark)"); // i18n: not shown (diagnostics)
+                }
+                if apart_m(&frame, &guess) > MARKS_OFF_AT_MOST_M || turned_deg(&frame, &guess) > MARKS_OFF_AT_MOST_DEG {
+                    return Err("N4N0's marks say the panel is too far from where it was"); // i18n: not shown (diagnostics)
+                }
+                return Ok(Measured { frame, unit, head, stereo, marker_rms_px: left_rms, eye_off_deg: left_off, method: Method::Marks });
+            }
+            Err(why) if markers.is_none() => return Err(why),
+            Err(_) => {}
+        }
     }
-    if left_off > EYE_OFF_AT_MOST_DEG {
-        return Err("the eye's picture is from too far from where the head is now"); // i18n: not shown (diagnostics)
+    // Without the avatar's help: VRChat's outline, which only our markers' correction makes exact.
+    if markers.is_none() {
+        return Err("N4N0's marks are not on the left eye's picture"); // i18n: not shown (diagnostics)
     }
     let found = left.panel.ok_or("VRChat's panel is not found on the left eye's picture")?; // i18n: not shown (diagnostics)
-    let head = then(&left_eye, &undone(&eye_to_head[0]));
-    let right_eye = right.and_then(|r| r.panel.map(|p| (r, p))).and_then(|(r, p)| {
-        let (eye, rms, off) = corrected_eye(r, markers).ok()?;
-        (rms <= gate(r) && off <= EYE_OFF_AT_MOST_DEG).then_some((eye, r, p))
-    });
+    let right_eye = right.and_then(|r| r.panel.map(|p| (r, p))).and_then(|(r, p)| corrected(r).ok().map(|(eye, ..)| (eye, r, p)));
     if let Some((eye, shot, found_right)) = right_eye {
         let inverse = undone(&left_eye);
         let eyes = [Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]] }, then(&inverse, &eye)];
         if let Ok((frame, unit, _)) = camera_track::stereo_fit(&found, &found_right, [left.size, shot.size], [left.mirror, shot.mirror], eyes, &left_eye) {
-            return Ok(Measured { frame, unit, head, stereo: true, marker_rms_px: left_rms, eye_off_deg: left_off });
+            return Ok(Measured { frame, unit, head, stereo: true, marker_rms_px: left_rms, eye_off_deg: left_off, method: Method::Outline });
         }
     }
     let (frame, unit) = camera_track::perspective_fit(&found, left.size, &left.mirror, &left_eye, width_m)?;
-    Ok(Measured { frame, unit, head, stereo: false, marker_rms_px: left_rms, eye_off_deg: left_off })
+    Ok(Measured { frame, unit, head, stereo: false, marker_rms_px: left_rms, eye_off_deg: left_off, method: Method::Outline })
+}
+
+/// The panel from N4N0's marks seen by one or two eyes (each: its pose, how its picture covers its view, its size, the marks found): the pose (and,
+/// with two eyes, the unit) that lays [`mark_units`] where the pictures have them, from `guess` at `unit`. With the fit's error (pixels, rms).
+pub fn solve_marks(seen: &[(Matrix34, Mirror, [f32; 2], [Option<[f32; 2]>; 4])], guess: &Matrix34, unit: f32, free_unit: bool) -> Result<(Matrix34, f32, f32), &'static str> {
+    let on = mark_units();
+    let count: usize = seen.iter().map(|s| s.3.iter().filter(|m| m.is_some()).count()).sum();
+    let unknowns = if free_unit { 7 } else { 6 };
+    if count * 2 < unknowns + 2 {
+        return Err("too few of N4N0's marks"); // i18n: not shown (diagnostics)
+    }
+    // x: turn (3), move (3, metres), log of the unit's scale (1): the panel is guess then (turn, move), at unit · e^s.
+    let pose = |x: &[f32; 7]| (then(guess, &with_rot(exp([x[0], x[1], x[2]]), [x[3], x[4], x[5]])), unit * x[6].exp());
+    let residual = |x: &[f32; 7]| -> Option<Vec<f32>> {
+        let (frame, u) = pose(x);
+        let mut out = Vec::with_capacity(count * 2);
+        for (eye, mirror, size, found) in seen {
+            for (k, m) in found.iter().enumerate() {
+                let Some(m) = m else { continue };
+                let q = project(eye, mirror, *size, on_panel(&frame, u, on[k]))?;
+                out.push(q[0] - m[0]);
+                out.push(q[1] - m[1]);
+            }
+        }
+        Some(out)
+    };
+    let mut x = [0f32; 7];
+    for _ in 0..12 {
+        let r0 = residual(&x).ok_or("a mark falls behind the eye")?; // i18n: not shown (diagnostics)
+        let mut columns: Vec<Vec<f32>> = Vec::with_capacity(unknowns);
+        for k in 0..unknowns {
+            let step = 1e-4;
+            let mut d = x;
+            d[k] += step;
+            columns.push(residual(&d).ok_or("a mark falls behind the eye")?.iter().zip(&r0).map(|(a, b)| (a - b) / step).collect()); // i18n: not shown (diagnostics)
+        }
+        let n = unknowns;
+        let mut a = vec![0f32; n * n];
+        let mut b = vec![0f32; n];
+        for i in 0..n {
+            for j in 0..n {
+                a[i * n + j] = columns[i].iter().zip(&columns[j]).map(|(p, q)| p * q).sum();
+            }
+            b[i] = -columns[i].iter().zip(&r0).map(|(p, q)| p * q).sum::<f32>();
+        }
+        let step = solve_n(&mut a, &mut b, n).ok_or("the marks do not fix the panel")?; // i18n: not shown (diagnostics)
+        for k in 0..n {
+            x[k] += step[k];
+        }
+        if step.iter().map(|v| v * v).sum::<f32>().sqrt() < 1e-7 {
+            break;
+        }
+    }
+    let r = residual(&x).ok_or("a mark falls behind the eye")?; // i18n: not shown (diagnostics)
+    let rms = (r.iter().map(|v| v * v).sum::<f32>() / count as f32).sqrt();
+    let (frame, u) = pose(&x);
+    Ok((frame, u, rms))
+}
+
+/// `a x = b` for a small square `a` (row by row), by elimination with partial pivoting.
+fn solve_n(a: &mut [f32], b: &mut [f32], n: usize) -> Option<Vec<f32>> {
+    for c in 0..n {
+        let p = (c..n).max_by(|&i, &j| a[i * n + c].abs().total_cmp(&a[j * n + c].abs()))?;
+        if a[p * n + c].abs() < 1e-12 {
+            return None;
+        }
+        if p != c {
+            for k in 0..n {
+                a.swap(p * n + k, c * n + k);
+            }
+            b.swap(p, c);
+        }
+        for i in c + 1..n {
+            let f = a[i * n + c] / a[c * n + c];
+            for k in c..n {
+                a[i * n + k] -= f * a[c * n + k];
+            }
+            b[i] -= f * b[c];
+        }
+    }
+    let mut x = vec![0f32; n];
+    for c in (0..n).rev() {
+        let s: f32 = (c + 1..n).map(|k| a[c * n + k] * x[k]).sum();
+        x[c] = (b[c] - s) / a[c * n + c];
+    }
+    Some(x)
 }
 
 /// Where the pattern's markers would show on an eye's picture now, and whether all four are well inside it: if not, the camera is not in view.
@@ -412,7 +739,7 @@ pub fn pattern_in_view(eye: &Matrix34, mirror: &Mirror, size: [f32; 2], markers:
 }
 
 /// The part of an eye's picture to read for the pattern and the panel inside it, with room for the picture's age (`slack` of its size).
-pub fn area_for(predicted: &[[f32; 2]; 4], size: [f32; 2], slack: f32) -> [u32; 4] {
+pub fn area_for(predicted: &[[f32; 2]], size: [f32; 2], slack: f32) -> [u32; 4] {
     let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
     for p in predicted {
         (x0, y0, x1, y1) = (x0.min(p[0]), y0.min(p[1]), x1.max(p[0]), y1.max(p[1]));
@@ -443,17 +770,23 @@ pub enum Missed {
     NotFound,
     /// Found, but the hand holding it moved too much to say where it is in the hand.
     Moving,
+    /// The avatar worn has no N4N0 that draws the camera marks (older than Toolkit 0.5.13 at its upload): nothing is measured.
+    NoMarks,
+    /// VRChat's camera mask "Local User" is off: the camera leaves the wearer's avatar out, and N4N0's marks with it.
+    LocalHidden,
 }
 
-/// What the button and the line under the camera show.
+//// What the button and the line under the camera show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Shown {
     #[default]
     Idle,
     Measuring,
-    /// Put right, by so many millimetres and tenths of a degree.
-    Done { by_mm: u32, deg_tenths: u32 },
+    /// Put right, by so many millimetres and tenths of a degree, and how VRChat's panel was found.
+    Done { by_mm: u32, deg_tenths: u32, by: Method },
     Missed(Missed),
+    /// The avatar worn has no N4N0 camera marks: the button says to update it instead of offering a press that cannot work.
+    NoMarks,
 }
 
 /// One picture's measure as the press keeps it: in the hand that holds the panel (its frame), or in the room when it lies.
@@ -461,13 +794,14 @@ pub enum Shown {
 struct Sample {
     panel: Matrix34,
     unit: f32,
+    method: Method,
 }
 
 /// The decision a press ends with.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Outcome {
     /// Put the copy at `panel` (in the holding hand's frame when `held`, else in the room), `unit` metres a unit.
-    Put { held: Option<usize>, panel: Matrix34, unit: f32, pictures: usize },
+    Put { held: Option<usize>, panel: Matrix34, unit: f32, pictures: usize, by: Method },
     Missed(Missed),
 }
 
@@ -487,8 +821,8 @@ pub struct Reposition {
 }
 
 impl Reposition {
-    /// The button: measuring begins with the copy's plane now (`frame`, `unit`) and its holding hand. `in_view`: whether the pattern there is
-    /// in the eye's view at all (else it says so at once, nothing shown).
+    /// The button: measuring begins with the copy's plane now (`frame`, `unit`) and its holding hand, by N4N0's marks on the panel's screen.
+    /// `in_view`: whether the pattern there is in the eye's view at all (else it says so at once, nothing shown).
     pub fn press(&mut self, now: Instant, frame: Matrix34, unit: f32, held: Option<usize>, in_view: bool) {
         self.samples.clear();
         self.moving = 0;
@@ -511,6 +845,30 @@ impl Reposition {
         self.measuring.is_some()
     }
 
+    /// Where the press's latest measure by N4N0's marks put the panel (in the holding hand's frame when held), its unit, and the holding hand:
+    /// the next looks search round there, not round where the copy was (a drift as far as the search reaches is then in its middle).
+    pub fn latest_marks(&self) -> Option<(Matrix34, f32, Option<usize>)> {
+        let (_, _, _, held) = self.measuring?;
+        self.samples.iter().rev().find(|s| s.method == Method::Marks).map(|s| (s.panel, s.unit, held))
+    }
+
+    /// Measuring: N4N0's marks are asked for.
+    pub fn wants_marks(&self) -> bool {
+        self.measuring.is_some()
+    }
+
+    /// A press on an avatar without the marks: nothing measured, what to do said for a moment.
+    pub fn no_marks(&mut self, now: Instant) {
+        self.refuse(now, Missed::NoMarks);
+    }
+
+    /// A press that cannot find the marks for a known reason (`why`): nothing measured, what to do said for a moment.
+    pub fn refuse(&mut self, now: Instant, why: Missed) {
+        self.cancel();
+        self.began = Some(now);
+        self.said = Some((now, Shown::Missed(why)));
+    }
+
     /// The camera closed, or its tools went: nothing goes on.
     pub fn cancel(&mut self) {
         self.measuring = None;
@@ -528,15 +886,22 @@ impl Reposition {
         }
     }
 
-    /// One picture pair's measure. Held: put in the holding hand as it was when that picture was made (found by the head the picture's markers
-    /// say), and only if the hand was still around then.
-    pub fn measured(&mut self, m: &Measured) -> Result<(), &'static str> {
-        let Some((_, _, _, held)) = self.measuring else { return Err("not measuring") }; // i18n: not shown (diagnostics)
+    /// How fast the head turned over the last tenth of a second, degrees a second (none: not enough kept).
+    pub fn head_turning(&self) -> Option<f32> {
+        let (t1, h1, _) = self.kept.back()?;
+        let (t0, h0, _) = self.kept.iter().rev().find(|(t, ..)| t1.saturating_duration_since(*t) >= Duration::from_millis(100))?;
+        Some(turned_deg(h0, h1) / t1.saturating_duration_since(*t0).as_secs_f32().max(1e-3))
+    }
+
+    /// One picture pair's measure, dated. Held: put in the holding hand as it was when that picture was made (found by the head the picture's
+    /// markers say), and only if the hand was still around then.
+    fn dated(&mut self, m: &Measured, held: Option<usize>) -> Result<Sample, &'static str> {
         let Some(held) = held else {
-            self.samples.push(Sample { panel: m.frame, unit: m.unit });
-            return Ok(());
+            return Ok(Sample { panel: m.frame, unit: m.unit, method: m.method });
         };
-        let Some(i) = (0..self.kept.len()).min_by(|&a, &b| turned_deg(&self.kept[a].1, &m.head).total_cmp(&turned_deg(&self.kept[b].1, &m.head))) else {
+        let newest = self.kept.back().map(|k| k.0);
+        let recent = |k: usize| newest.is_some_and(|n| n.saturating_duration_since(self.kept[k].0) <= HEAD_MATCH_WITHIN);
+        let Some(i) = (0..self.kept.len()).filter(|&k| recent(k)).min_by(|&a, &b| turned_deg(&self.kept[a].1, &m.head).total_cmp(&turned_deg(&self.kept[b].1, &m.head))) else {
             return Err("no head kept"); // i18n: not shown (diagnostics)
         };
         let (at, head, hands) = self.kept[i];
@@ -551,20 +916,34 @@ impl Reposition {
             self.moving += 1;
             return Err("the holding hand moved around the picture's moment"); // i18n: not shown (diagnostics)
         }
-        self.samples.push(Sample { panel: then(&undone(&hand), &m.frame), unit: m.unit });
+        Ok(Sample { panel: then(&undone(&hand), &m.frame), unit: m.unit, method: m.method })
+    }
+
+    /// One picture pair's measure for the press.
+    pub fn measured(&mut self, m: &Measured) -> Result<(), &'static str> {
+        let Some((_, _, _, held)) = self.measuring else { return Err("not measuring") }; // i18n: not shown (diagnostics)
+        let sample = self.dated(m, held)?;
+        self.samples.push(sample);
         Ok(())
     }
 
-    /// Whether the press is over, and how. Over as soon as [`AGREEING`] measures agree, or at [`MEASURE_AT_MOST`] with two that do.
+    /// One picture pair's measure for the [`Keeper`] (the copy held by `held`, or lying), dated as a press's.
+    pub fn kept_measure(&mut self, keeper: &mut Keeper, now: Instant, m: &Measured, held: Option<usize>) -> Result<(), &'static str> {
+        let sample = self.dated(m, held)?;
+        keeper.add(now, held, sample);
+        Ok(())
+    }
+
+    /// Whether the press is over, and how. Over as soon as [`AGREEING`] measures by N4N0's marks agree, or at [`MEASURE_AT_MOST`] with two that
+    /// do. VRChat's outline alone never puts it: on the owner's computer it took 0.36 s an eye and agreed too rarely (session of 2026-12-05).
     pub fn decide(&mut self, now: Instant) -> Option<Outcome> {
         let (began, _, _, held) = self.measuring?;
         let late = now.saturating_duration_since(began) >= MEASURE_AT_MOST;
-        let agreed = agreeing(&self.samples);
-        let enough = agreed.as_ref().is_some_and(|(n, ..)| *n >= AGREEING) || (late && agreed.as_ref().is_some_and(|(n, ..)| *n >= 2));
-        if enough {
-            let (pictures, panel, unit) = agreed?;
+        let marks: Vec<Sample> = self.samples.iter().filter(|s| s.method == Method::Marks).copied().collect();
+        let chosen = agreeing(&marks).filter(|(k, ..)| *k >= AGREEING || (late && *k >= 2)).map(|a| (a, Method::Marks));
+        if let Some(((pictures, panel, unit), by)) = chosen {
             self.measuring = None;
-            return Some(Outcome::Put { held, panel, unit, pictures });
+            return Some(Outcome::Put { held, panel, unit, pictures, by });
         }
         if late {
             self.measuring = None;
@@ -580,9 +959,9 @@ impl Reposition {
         self.began.map_or(Duration::ZERO, |at| now.saturating_duration_since(at))
     }
 
-    /// The result, said once applied: by how far the tools moved.
-    pub fn done(&mut self, now: Instant, by_m: f32, deg: f32) {
-        self.said = Some((now, Shown::Done { by_mm: (by_m * 1000.0).round() as u32, deg_tenths: (deg * 10.0).round() as u32 }));
+    /// The result, said once applied: by how far the tools moved, and how the panel was found.
+    pub fn done(&mut self, now: Instant, by_m: f32, deg: f32, by: Method) {
+        self.said = Some((now, Shown::Done { by_mm: (by_m * 1000.0).round() as u32, deg_tenths: (deg * 10.0).round() as u32, by }));
     }
 
     /// What shows now.
@@ -619,6 +998,66 @@ fn agreeing(samples: &[Sample]) -> Option<(usize, Matrix34, f32)> {
     let w: [f32; 3] = close.iter().map(|s| log(mul3(transpose(base), rot(&s.panel)))).fold([0.0; 3], |a, b| std::array::from_fn(|i| a[i] + b[i] / n));
     let unit = close.iter().map(|s| s.unit).sum::<f32>() / n;
     Some((close.len(), with_rot(mul3(base, exp(w)), at), unit))
+}
+
+// ---- keeping the tools on the panel while Translate or the QR code mode is on --------------------------------------------------------------
+
+/// How often the [`Keeper`]'s reader looks: ten times a second at most.
+pub const KEEP_EVERY: Duration = Duration::from_millis(100);
+/// The measures it weighs: those of the last second and a half (a held camera's from the same hand only).
+pub const KEEP_WINDOW: Duration = Duration::from_millis(1500);
+/// Measures that must agree before the tools move, and how far off the tools must be for it: less is noise, and moving for it is jitter.
+pub const KEEP_AGREEING: usize = 3;
+pub const KEEP_MOVE_M: f32 = 0.002;
+pub const KEEP_MOVE_DEG: f32 = 0.6;
+/// How long the tools ease onto a kept measure: slow enough not to be seen as a jump.
+pub const KEEP_EASE: Duration = Duration::from_millis(300);
+/// Without our markers the eye is SteamVR's for the picture's frame: read only while the head turns slower than this (degrees a second), where
+/// any eye pose of the last frames is the same to a fraction of a millimetre at the panel.
+pub const KEEP_STILL_DEG_S: f32 = 12.0;
+
+/// While VRChat's camera shows its Translate or QR code mode's page: the panel measured again and again, and the copy put back on it whenever
+/// enough measures agree that it is off by more than a hair ([`KEEP_MOVE_M`], [`KEEP_MOVE_DEG`]), eased in. The translations over the camera and
+/// the opened page stand on the copy, so they stay registered with the panel for minutes, without jitter.
+#[derive(Clone, Debug, Default)]
+pub struct Keeper {
+    /// The measures, when each came, and the holding hand they are in (none: the room's).
+    samples: VecDeque<(Instant, Option<usize>, Sample)>,
+    /// When the copy was last found on the panel, and how.
+    pub confirmed: Option<(Instant, Method)>,
+    /// How many times it moved the copy.
+    pub puts: u32,
+}
+
+impl Keeper {
+    pub fn clear(&mut self) {
+        self.samples.clear();
+        self.confirmed = None;
+    }
+
+    fn add(&mut self, now: Instant, held: Option<usize>, sample: Sample) {
+        self.samples.push_back((now, held, sample));
+    }
+
+    /// Whether the copy (`copy`, in the hand `held` or the room) is to move, and where to: the agreeing measures' mean, by N4N0's marks first.
+    pub fn decide(&mut self, now: Instant, copy: &Matrix34, held: Option<usize>) -> Option<(Matrix34, f32, Method)> {
+        self.samples.retain(|(t, h, _)| now.saturating_duration_since(*t) <= KEEP_WINDOW && *h == held);
+        for method in [Method::Marks, Method::Outline] {
+            let of: Vec<Sample> = self.samples.iter().filter(|(.., s)| s.method == method).map(|(.., s)| *s).collect();
+            let Some((n, panel, unit)) = agreeing(&of) else { continue };
+            if n < KEEP_AGREEING {
+                continue;
+            }
+            self.confirmed = Some((now, method));
+            if apart_m(&panel, copy) > KEEP_MOVE_M || turned_deg(&panel, copy) > KEEP_MOVE_DEG {
+                self.samples.clear();
+                self.puts += 1;
+                return Some((panel, unit, method));
+            }
+            return None;
+        }
+        None
+    }
 }
 
 /// The pattern's place: on the panel's plane, the same size as the panel ([`PATTERN_HALF`]); its markers where [`MARKERS`] says, painted by
@@ -665,6 +1104,12 @@ pub struct LabAsk {
     pub deg: [f32; 3],
     #[serde(default)]
     pub press: bool,
+    /// Keeping on (as if the camera's Translate tile were on) or off, until said again: the sandbox's own settings are the person's.
+    #[serde(default)]
+    pub keep: Option<bool>,
+    /// Whether a press shows our markers ([`PRESS_MARKERS`]), until said again.
+    #[serde(default)]
+    pub markers: Option<bool>,
 }
 
 pub fn lab_ask(sandbox: bool) -> Option<LabAsk> {
@@ -690,28 +1135,47 @@ pub fn width_m(unit: f32) -> f32 {
 
 // ---- the reader: both eyes' pictures while a press measures ----------------------------------------------------------------------------------
 
-/// What the overlay's turn tells the reader for its next pictures: where the markers are in the room, the eyes as SteamVR says them now, how
-/// each eye's picture covers its view, and the panel's width as believed (for a one-eyed solve).
+/// What the overlay's turn tells the reader for its next pictures: where our markers are in the room (a press; none while N4N0's marks are kept
+/// up alone), where the panel is believed to be (N4N0's marks are looked for there; none: not looked for), the eyes as SteamVR says them now,
+/// how each eye's picture covers its view, the panel's width as believed (for a one-eyed solve), how often to look, and whether to hold off.
 #[derive(Clone, Copy, Debug)]
 pub struct Aim {
-    pub markers: [[f32; 3]; 4],
+    pub markers: Option<[[f32; 3]; 4]>,
+    pub believed: Option<(Matrix34, f32)>,
     pub eyes: [Matrix34; 2],
     pub eye_to_head: [Matrix34; 2],
     pub mirrors: [Mirror; 2],
     pub width_m: f32,
+    /// At most one look this often (the keeper's pace); zero: as often as new pictures come.
+    pub every: Duration,
+    /// No look now (the head turns fast, while the marks are read without our markers).
+    pub hold: bool,
 }
 
 /// The part of the picture read around the predicted markers, as a share of the pattern's size: a late picture of a turning head is a few percent
 /// off; a quick turn more.
 const READ_SLACK: f32 = 0.18;
 
-/// One press's reader: its own thread reads SteamVR's compositor pictures of both eyes (the same frame's, when SteamVR allows), only around the
-/// pattern, and measures each pair. Started at the press, stopped at its end; the pictures go no further than the reading of them.
+/// A reader of both eyes' pictures for a press or the keeper: its own thread reads SteamVR's compositor pictures of both eyes (the same frame's,
+/// Where a look's eye pose came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Eyes {
+    /// Our markers on this very picture (a press).
+    Markers,
+    /// SteamVR's head of the compositor frame read (`FrameTiming`).
+    Frame,
+    /// SteamVR's head now (the frame's was not given).
+    Now,
+}
+
+/// when SteamVR allows), only around what it looks for, and measures each pair. The pictures go no further than the reading of them.
 pub struct Looker {
     aim: std::sync::Arc<std::sync::Mutex<Option<Aim>>>,
     out: std::sync::Arc<std::sync::Mutex<Vec<Result<Measured, &'static str>>>>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// What a look costs, the last ones (milliseconds: reading, finding, solving), for the release's measure.
+    pub costs: std::sync::Arc<std::sync::Mutex<VecDeque<[f32; 3]>>>,
 }
 
 impl Looker {
@@ -719,12 +1183,13 @@ impl Looker {
     pub fn start(source: orbiters_openvr::compositor::MirrorSource, adapter: Option<u32>, keep: Option<std::path::PathBuf>) -> Self {
         use std::sync::{atomic::AtomicBool, Arc, Mutex};
         let (aim, out, stop) = (Arc::new(Mutex::new(None)), Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicBool::new(false)));
-        let (a, o, st) = (aim.clone(), out.clone(), stop.clone());
+        let costs = Arc::new(Mutex::new(VecDeque::new()));
+        let (a, o, st, c) = (aim.clone(), out.clone(), stop.clone(), costs.clone());
         let thread = std::thread::Builder::new()
             .name("camera reposition".into()) // i18n: not shown (thread name)
-            .spawn(move || look(source, adapter, &a, &o, &st, keep))
+            .spawn(move || look(source, adapter, &a, &o, &st, keep, &c))
             .ok();
-        Self { aim, out, stop, thread }
+        Self { aim, out, stop, thread, costs }
     }
 
     pub fn aim(&self, aim: Aim) {
@@ -736,6 +1201,14 @@ impl Looker {
     pub fn take(&self) -> Vec<Result<Measured, &'static str>> {
         use orbiters_core::locks::*;
         std::mem::take(&mut *self.out.locked())
+    }
+
+    /// The mean cost of the last looks, milliseconds (reading, finding, solving), and how many.
+    pub fn cost(&self) -> ([f32; 3], usize) {
+        use orbiters_core::locks::*;
+        let costs = self.costs.locked();
+        let n = costs.len().max(1) as f32;
+        (costs.iter().fold([0.0; 3], |a, c| std::array::from_fn(|i| a[i] + c[i] / n)), costs.len())
     }
 
     pub fn stop(&self) {
@@ -761,18 +1234,103 @@ impl Drop for Looker {
     }
 }
 
-/// Every marker and VRChat's panel on one eye's picture, read with the eye as SteamVR says it now.
-pub fn shot_of(picture: &orbiters_openvr::mirror::EyePicture, mirror: Mirror, eye: Matrix34, markers: &[[f32; 3]; 4]) -> EyeShot {
-    let size = [picture.whole[0] as f32, picture.whole[1] as f32];
-    let predicted = markers.map(|p| project(&eye, &mirror, size, p));
-    let mut found = [None; 4];
-    if let [Some(a), Some(b), Some(c), Some(d)] = predicted {
-        let all = [a, b, c, d];
-        let (radius, search) = marker_sizes(&all, 0.0, &eye, [0.0; 3]);
-        let from = [picture.from[0] as f32, picture.from[1] as f32];
-        found = all.map(|q| find_marker(&picture.rgba, picture.width as usize, picture.height as usize, from, q, search, radius).map(|m| m.at));
+/// Where N4N0's marks would show on an eye's picture for the panel believed at `frame` (`unit`): their middles, how large their discs and how far
+/// to look round each.
+pub fn marks_predicted(eye: &Matrix34, mirror: &Mirror, size: [f32; 2], frame: &Matrix34, unit: f32) -> Option<([[f32; 2]; 4], f32, f32)> {
+    let on = mark_units();
+    let q = [
+        project(eye, mirror, size, on_panel(frame, unit, on[0]))?,
+        project(eye, mirror, size, on_panel(frame, unit, on[1]))?,
+        project(eye, mirror, size, on_panel(frame, unit, on[2]))?,
+        project(eye, mirror, size, on_panel(frame, unit, on[3]))?,
+    ];
+    let across = (q[1][0] - q[0][0]).hypot(q[1][1] - q[0][1]);
+    let per_unit = across / (on[1][0] - on[0][0]);
+    // A drift of a few centimetres (60 units, ~4.4 cm at VRChat's usual size), never as far as the next mark (about 156 units away).
+    // Room for a drift of up to about 5.5 cm on a panel at arm's length: half the marks' spacing less a little, so a search never reaches the
+    // neighbouring mark.
+    Some((q, MARK_INNER_UNITS * per_unit, (MARK_SEARCH_UNITS * per_unit).max(24.0)))
+}
+
+/// The similarity (turn, scale, shift) that takes the predicted places of the marks found to where they were found, least squares.
+fn similar(predicted: &[[f32; 2]; 4], found: &[Option<[f32; 2]>; 4]) -> Option<impl Fn([f32; 2]) -> [f32; 2]> {
+    let pairs: Vec<([f32; 2], [f32; 2])> = predicted.iter().zip(found).filter_map(|(p, f)| f.map(|f| (*p, f))).collect();
+    if pairs.len() < 2 {
+        return None;
     }
-    EyeShot { size, mirror, eye, markers: found, panel: super::camera_frames::found_on(picture) }
+    let n = pairs.len() as f32;
+    let mp = [pairs.iter().map(|(p, _)| p[0]).sum::<f32>() / n, pairs.iter().map(|(p, _)| p[1]).sum::<f32>() / n];
+    let mf = [pairs.iter().map(|(_, f)| f[0]).sum::<f32>() / n, pairs.iter().map(|(_, f)| f[1]).sum::<f32>() / n];
+    let (mut a, mut b, mut d) = (0f32, 0f32, 0f32);
+    for (p, f) in &pairs {
+        let (px, py, fx, fy) = (p[0] - mp[0], p[1] - mp[1], f[0] - mf[0], f[1] - mf[1]);
+        a += px * fx + py * fy;
+        b += px * fy - py * fx;
+        d += px * px + py * py;
+    }
+    if d < 1.0 {
+        return None;
+    }
+    let (a, b) = (a / d, b / d);
+    Some(move |q: [f32; 2]| {
+        let (x, y) = (q[0] - mp[0], q[1] - mp[1]);
+        [mf[0] + a * x - b * y, mf[1] + b * x + a * y]
+    })
+}
+
+/// Our markers (when `markers`), N4N0's marks (when `believed`) and, when our markers show, VRChat's panel by its outline (unless N4N0's marks
+/// were all found: then it is not needed) on one eye's picture, read with the eye `eye`.
+pub fn shot_of(picture: &orbiters_openvr::mirror::EyePicture, mirror: Mirror, eye: Matrix34, markers: Option<&[[f32; 3]; 4]>, believed: Option<(Matrix34, f32)>) -> EyeShot {
+    let size = [picture.whole[0] as f32, picture.whole[1] as f32];
+    let from = [picture.from[0] as f32, picture.from[1] as f32];
+    let part = Part { rgba: &picture.rgba, width: picture.width as usize, height: picture.height as usize, from, size };
+    shot_in(part, mirror, eye, markers, believed, || None)
+}
+
+/// A part of an eye's picture: its pixels, where it lies in the whole eye and how large that is.
+#[derive(Clone, Copy)]
+pub struct Part<'a> {
+    pub rgba: &'a [u8],
+    pub width: usize,
+    pub height: usize,
+    pub from: [f32; 2],
+    pub size: [f32; 2],
+}
+
+/// [`shot_of`] on any part of a picture, VRChat's panel found by `panel_on` when it is wanted.
+pub fn shot_in(part: Part, mirror: Mirror, eye: Matrix34, markers: Option<&[[f32; 3]; 4]>, believed: Option<(Matrix34, f32)>, panel_on: impl FnOnce() -> Option<Found>) -> EyeShot {
+    let Part { rgba, width: w, height: h, from, size } = part;
+    let mut found = [None; 4];
+    if let Some(markers) = markers {
+        if let [Some(a), Some(b), Some(c), Some(d)] = markers.map(|p| project(&eye, &mirror, size, p)) {
+            let all = [a, b, c, d];
+            let (radius, search) = marker_sizes(&all, 0.0, &eye, [0.0; 3]);
+            found = all.map(|q| find_marker(rgba, w, h, from, q, search, radius).map(|m| m.at));
+        }
+    }
+    let mut marks = [None; 4];
+    if let Some((frame, unit)) = believed {
+        // Our markers found: the marks are looked for from the eye as it stood (the picture's age taken out of the prediction).
+        let shot = EyeShot { size, mirror, eye, markers: found, panel: None, marks };
+        let looking = markers.and_then(|m| corrected_eye(&shot, m).ok()).map_or(eye, |(e, ..)| e);
+        if let Some((q, radius, search)) = marks_predicted(&looking, &mirror, size, &frame, unit) {
+            marks = q.map(|q| find_marker_of(Kind::N4n0, rgba, w, h, from, q, search, radius).map(|m| m.at));
+            // Two or three found: where they are says where the others are (the panel drifted farther than the search), looked for again
+            // close to there.
+            let found_n = marks.iter().filter(|m| m.is_some()).count();
+            if (2..4).contains(&found_n) {
+                if let Some(again) = similar(&q, &marks) {
+                    for k in 0..4 {
+                        if marks[k].is_none() {
+                            marks[k] = find_marker_of(Kind::N4n0, rgba, w, h, from, again(q[k]), search * 0.4, radius).map(|m| m.at);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let panel = if markers.is_some() && !marks.iter().all(Option::is_some) { panel_on() } else { None };
+    EyeShot { size, mirror, eye, markers: found, panel, marks }
 }
 
 fn look(
@@ -782,6 +1340,7 @@ fn look(
     out: &std::sync::Mutex<Vec<Result<Measured, &'static str>>>,
     stop: &std::sync::atomic::AtomicBool,
     mut keep: Option<std::path::PathBuf>,
+    costs: &std::sync::Mutex<VecDeque<[f32; 3]>>,
 ) {
     use orbiters_core::locks::*;
     use std::sync::atomic::Ordering;
@@ -796,17 +1355,40 @@ fn look(
     let mut whole: Option<[f32; 2]> = None;
     let mut last_index = None;
     let keep_timing = keep.is_some();
+    let mut last_look: Option<Instant> = None;
+    let mut looks = 0u32;
+    // The last look of a press found fewer than two of N4N0's marks round where the panel was believed: this one reads the whole eyes.
+    let mut wide = false;
     while !stop.load(Ordering::Relaxed) {
         let began = Instant::now();
         let Some(now) = *aim.locked() else {
             std::thread::sleep(Duration::from_millis(4));
             continue;
         };
-        // The parts of each eye around the markers as they would show now (the whole eye once, to learn its size).
-        let areas = whole.map(|size| {
+        if now.hold || last_look.is_some_and(|t| began.saturating_duration_since(t) < now.every) {
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+        // The parts of each eye around what is looked for, as it would show now (the whole eye once, to learn its size).
+        let areas = whole.map(|size| -> [Option<[u32; 4]>; 2] {
+            if wide {
+                return [Some([0, 0, size[0] as u32, size[1] as u32]); 2];
+            }
             std::array::from_fn(|k| {
-                let q = now.markers.map(|p| project(&now.eyes[k], &now.mirrors[k], size, p).unwrap_or([size[0] / 2.0, size[1] / 2.0]));
-                Some(area_for(&q, size, READ_SLACK))
+                let mut q: Vec<[f32; 2]> = Vec::with_capacity(8);
+                if let Some(markers) = now.markers {
+                    q.extend(markers.map(|p| project(&now.eyes[k], &now.mirrors[k], size, p).unwrap_or([size[0] / 2.0, size[1] / 2.0])));
+                }
+                if let Some((frame, unit)) = now.believed {
+                    if let Some((m, _, search)) = marks_predicted(&now.eyes[k], &now.mirrors[k], size, &frame, unit) {
+                        // The marks lie inside the panel: room for the search round each.
+                        q.extend(m.iter().flat_map(|p| [[p[0] - search, p[1] - search], [p[0] + search, p[1] + search]]));
+                    }
+                }
+                if q.is_empty() {
+                    q.push([size[0] / 2.0, size[1] / 2.0]);
+                }
+                Some(area_for(&q, size, if now.markers.is_some() { READ_SLACK } else { 0.05 }))
             })
         });
         // The first read only learns the eyes' size: a whole eye is millions of pixels.
@@ -825,15 +1407,61 @@ fn look(
                     continue;
                 }
                 last_index = index;
-                let shots = [shot_of(&left, now.mirrors[0], now.eyes[0], &now.markers), shot_of(&right, now.mirrors[1], now.eyes[1], &now.markers)];
-                let found_ms = began.elapsed().as_secs_f32() * 1000.0 - read_ms;
-                let result = if shots[0].markers.iter().all(Option::is_some) {
-                    measure(&shots[0], shots[1].markers.iter().all(Option::is_some).then_some(&shots[1]), &now.markers, now.eye_to_head, now.width_m)
-                } else {
-                    Err("not every marker found on the left eye")  // i18n: not shown (diagnostics)
+                last_look = Some(began);
+                // Without our markers, the eyes SteamVR drew this very frame with, when it says (else the eyes now, the head being still).
+                let timed = match index.and_then(|i| source.frame_timing_of(i)) {
+                    Some(t) if t.hmd_pose.pose_is_valid => {
+                        let head = t.hmd_pose.device_to_absolute;
+                        Some([then(&head, &now.eye_to_head[0]), then(&head, &now.eye_to_head[1])])
+                    }
+                    _ => None,
                 };
-                if keep_timing {
-                    super::super::vr_log::line(&format!("camera reposition: pair {}x{} + {}x{} px read in {read_ms:.0} ms, found in {found_ms:.0} ms, solved in {:.0} ms; markers {:?} / {:?}, panel {} / {}", left.width, left.height, right.width, right.height, began.elapsed().as_secs_f32() * 1000.0 - read_ms - found_ms, shots[0].markers.map(|m| m.is_some()), shots[1].markers.map(|m| m.is_some()), shots[0].panel.is_some(), shots[1].panel.is_some())); // i18n: not shown (diagnostics)
+                // The eye: by our markers when a press shows them and all four are on the left eye; else SteamVR's of this very frame; else now's.
+                let (eyes, by) = match timed {
+                    Some(eyes) => (eyes, Eyes::Frame),
+                    None => (now.eyes, Eyes::Now),
+                };
+                let mut shots = [
+                    shot_of(&left, now.mirrors[0], eyes[0], now.markers.as_ref(), now.believed),
+                    shot_of(&right, now.mirrors[1], eyes[1], now.markers.as_ref(), now.believed),
+                ];
+                let markers = now.markers.filter(|_| shots[0].markers.iter().all(Option::is_some));
+                let by = if markers.is_some() { Eyes::Markers } else { by };
+                if now.markers.is_some() && markers.is_none() {
+                    // Some of our markers hidden (a hand, VRChat's own buttons): the marks alone, as the keeper reads them.
+                    shots = [shot_of(&left, now.mirrors[0], eyes[0], None, now.believed), shot_of(&right, now.mirrors[1], eyes[1], None, now.believed)];
+                }
+                // N4N0's marks far from where the panel was believed: found on the whole picture, then looked for round there.
+                let mut believed = now.believed;
+                let near = shots[0].marks.iter().flatten().count();
+                if let (true, Some(b)) = (wide, now.believed) {
+                    if near < 2 {
+                        let part = Part { rgba: &left.rgba, width: left.width as usize, height: left.height as usize, from: [left.from[0] as f32, left.from[1] as f32], size: [left.whole[0] as f32, left.whole[1] as f32] };
+                        if let Some(coarse) = coarse_by_marks(part, &now.mirrors[0], &eyes[0], b) {
+                            believed = Some((coarse, b.1));
+                            shots = [shot_of(&left, now.mirrors[0], eyes[0], markers.as_ref(), believed), shot_of(&right, now.mirrors[1], eyes[1], markers.as_ref(), believed)];
+                        }
+                    }
+                }
+                // Kept wide while the marks are not where the press believes the panel (each look finds them anew on the whole picture).
+                wide = now.believed.is_some() && now.every.is_zero() && near < 2;
+                let found_ms = began.elapsed().as_secs_f32() * 1000.0 - read_ms;
+                let right_ok = markers.is_none() || shots[1].markers.iter().all(Option::is_some);
+                let result = measure_with(&shots[0], right_ok.then_some(&shots[1]), markers.as_ref().map(|m| &m[..]), now.eye_to_head, now.width_m, believed);
+                let solved_ms = began.elapsed().as_secs_f32() * 1000.0 - read_ms - found_ms;
+                {
+                    let mut c = costs.locked();
+                    c.push_back([read_ms, found_ms, solved_ms]);
+                    while c.len() > 50 {
+                        c.pop_front();
+                    }
+                }
+                // The flight recorder: every look of a press, always (a release build's too), and one in ten of the keeper's.
+                looks += 1;
+                if keep_timing || now.every.is_zero() || looks % 10 == 0 {
+                    let off = |eye: Option<Matrix34>| eye.zip(timed).map(|(e, t)| format!("{:.2}° {:.1} mm", turned_deg(&e, &t[0]), apart_m(&e, &t[0]) * 1000.0)).unwrap_or_else(|| "-".into()); // i18n: not shown (diagnostics)
+                    let ours = now.markers.as_ref().and_then(|m| corrected_eye(&shots[0], m).ok()).map(|(e, ..)| e);
+                    super::super::vr_log::line(&format!("camera reposition: look {looks} ({}), {}x{} px, read {read_ms:.0} ms, found {found_ms:.1} ms, solved {:.1} ms; eye by {by:?} (the frame's off our markers' by {}); marks {} / {}, markers {} / {}: {}", if now.every.is_zero() { "press" } else { "kept" }, left.width, left.height, began.elapsed().as_secs_f32() * 1000.0 - read_ms - found_ms, off(ours), shots[0].marks.iter().flatten().count(), shots[1].marks.iter().flatten().count(), shots[0].markers.iter().flatten().count(), shots[1].markers.iter().flatten().count(), match &result { Ok(m) => format!("{:?} at {:?} {}, rms {:.2} px", m.method, [m.frame.m[0][3], m.frame.m[1][3], m.frame.m[2][3]], if m.stereo { "stereo" } else { "one eye" }, m.marker_rms_px), Err(e) => e.to_string() })); // i18n: not shown (diagnostics)
                 }
                 if result.is_ok() {
                     if let Some(folder) = keep.take() {
@@ -844,7 +1472,7 @@ fn look(
                                 let _ = image.save(folder.join(format!("reposition-read-{side}.png")));
                             }
                         }
-                        let info = serde_json::json!({ "from": [left.from, right.from], "whole": left.whole, "markers": [shots[0].markers, shots[1].markers], "panel_found": [shots[0].panel.is_some(), shots[1].panel.is_some()] });
+                        let info = serde_json::json!({ "from": [left.from, right.from], "whole": left.whole, "markers": [shots[0].markers, shots[1].markers], "marks": [shots[0].marks, shots[1].marks], "panel_found": [shots[0].panel.is_some(), shots[1].panel.is_some()] });
                         let _ = std::fs::write(folder.join("reposition-read.json"), info.to_string());
                     }
                 }

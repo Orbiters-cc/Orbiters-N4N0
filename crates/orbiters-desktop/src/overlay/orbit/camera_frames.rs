@@ -321,7 +321,7 @@ fn run(seen:&Mutex<Looks>,stop:&AtomicBool,health:&Mutex<Health>,hints:&Mutex<Op
                             if from.keep_frames {keep(&picture.rgba,picture.width as usize,picture.height as usize,picture.width as usize*4,Source::Eye,&mut kept);}
                             // Sandbox-only source evidence, encoded on this CPU
                             // worker so PNG writing cannot stall glyph sampling.
-                            if !debug_kept && job.record_hint.is_some() && cfg!(debug_assertions) && std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_some() {
+                            if !debug_kept && job.record_hint.is_some() && crate::steamvr_start::sandbox_test_app() {
                                 if let Some(home)=std::env::var_os("USERPROFILE") {
                                     let root=std::path::PathBuf::from(home).join(".orbiters-build/vr-sandbox");
                                     let mut rgba=picture.rgba.clone();rgba.chunks_exact_mut(4).for_each(|p|p[3]=255);

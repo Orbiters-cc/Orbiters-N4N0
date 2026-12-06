@@ -46,11 +46,29 @@ fn crop(name: &str, from: [f32; 2]) -> Crop {
 /// Our markers drawn on `c` as the compositor lays an overlay on the plane `frame` (at `unit`), seen by `eye`: each pixel's ray meets the plane,
 /// 4 x 4 samples a pixel.
 fn draw_markers(c: &mut Crop, eye: &Matrix34, mirror: &Mirror, frame: &Matrix34, unit: f32) {
+    draw_on_panel(c, eye, mirror, frame, unit, &MARKERS, marker_colour);
+}
+
+/// N4N0's marks as the avatar's kit draws them into VRChat's camera picture, shown on the panel's screen (`frame`, `unit`): where
+/// [`mark_units`] says, the contracts' colours.
+fn draw_marks(c: &mut Crop, eye: &Matrix34, mirror: &Mirror, frame: &Matrix34, unit: f32) {
+    let ring = marks::RING * PICTURE_UNITS[1];
+    draw_on_panel(c, eye, mirror, frame, unit, &mark_units(), |d| {
+        if d <= MARK_INNER_UNITS {
+            Some(marks::INNER_SRGB)
+        } else if d <= ring {
+            Some(marks::RING_SRGB)
+        } else {
+            None
+        }
+    });
+}
+
+fn draw_on_panel(c: &mut Crop, eye: &Matrix34, mirror: &Mirror, frame: &Matrix34, unit: f32, centres: &[[f32; 2]], colour_at: impl Fn(f32) -> Option<[u8; 3]>) {
     let back = undone(frame);
-    for (k, m) in MARKERS.iter().enumerate() {
+    for m in centres {
         let Some(q) = project(eye, mirror, WHOLE, on_panel(frame, unit, *m)) else { continue };
-        let reach = 40.0;
-        let _ = k;
+        let reach = 60.0;
         for y in ((q[1] - reach - c.from[1]).max(0.0) as usize)..((q[1] + reach - c.from[1]).max(0.0) as usize).min(c.height) {
             for x in ((q[0] - reach - c.from[0]).max(0.0) as usize)..((q[0] + reach - c.from[0]).max(0.0) as usize).min(c.width) {
                 let mut sum = [0f32; 3];
@@ -67,7 +85,7 @@ fn draw_markers(c: &mut Crop, eye: &Matrix34, mirror: &Mirror, frame: &Matrix34,
                         let hit: [f32; 3] = std::array::from_fn(|i| o[i] + dir[i] * s);
                         let local = point(&back, hit);
                         let u = [local[0] / unit, -local[1] / unit];
-                        if let Some(colour) = marker_colour((u[0] - m[0]).hypot(u[1] - m[1])) {
+                        if let Some(colour) = colour_at((u[0] - m[0]).hypot(u[1] - m[1])) {
                             for i in 0..3 {
                                 sum[i] += colour[i] as f32;
                             }
@@ -205,7 +223,7 @@ fn run(degrade: impl Fn(&Crop) -> Crop) -> Scores {
             let read = read_eyes()[k];
             let markers = markers_on(&c, &read, &mirrors()[k], &room);
             assert!(markers.iter().all(Option::is_some), "{name} {side}: every marker found: {markers:?}");
-            shots.push(EyeShot { size: WHOLE, mirror: mirrors()[k], eye: read, markers, panel: found(&c) });
+            shots.push(EyeShot { size: WHOLE, mirror: mirrors()[k], eye: read, markers, panel: found(&c), marks: [None; 4] });
         }
         let m = match measure(&shots[0], Some(&shots[1]), &room, eyes(), width_m(unit)) {
             Ok(m) => m,
@@ -263,14 +281,14 @@ fn the_markers_put_the_eye_back_where_the_picture_was_made() {
     // A head that only turned since the picture: the eye comes back exactly.
     let turned = then(&with_rot(exp([0.6f32.to_radians(), 1.3f32.to_radians(), -0.4f32.to_radians()]), [0.0; 3]), &eyes()[0]);
     let markers = markers_on(&c, &turned, &mirrors()[0], &room);
-    let shot = EyeShot { size: WHOLE, mirror: mirrors()[0], eye: turned, markers, panel: None };
+    let shot = EyeShot { size: WHOLE, mirror: mirrors()[0], eye: turned, markers, panel: None, marks: [None; 4] };
     let (eye, rms, off) = corrected_eye(&shot, &room).unwrap();
     assert!(turned_deg(&eye, &eyes()[0]) < 0.05, "turned {}° from the picture's eye", turned_deg(&eye, &eyes()[0]));
     assert!(rms < 0.5 && (1.0..2.0).contains(&off), "rms {rms} px, off {off}°");
     // One that also moved 3 mm: a turn alone stands in for the move (3 mm at half a metre is ~0.35°), the markers land where they were seen.
     let read = read_eyes()[0];
     let markers = markers_on(&c, &read, &mirrors()[0], &room);
-    let shot = EyeShot { size: WHOLE, mirror: mirrors()[0], eye: read, markers, panel: None };
+    let shot = EyeShot { size: WHOLE, mirror: mirrors()[0], eye: read, markers, panel: None, marks: [None; 4] };
     let (eye, rms, _) = corrected_eye(&shot, &room).unwrap();
     assert!(turned_deg(&eye, &eyes()[0]) < 0.45, "turned {}° from the picture's eye", turned_deg(&eye, &eyes()[0]));
     assert!(rms < 1.5, "rms {rms} px");
@@ -307,7 +325,7 @@ fn plane() -> Matrix34 {
 }
 
 fn measured_at(frame: Matrix34, head: Matrix34) -> Measured {
-    Measured { frame, unit: 0.3 / 410.0, head, stereo: true, marker_rms_px: 0.3, eye_off_deg: 1.0 }
+    Measured { frame, unit: 0.3 / 410.0, head, stereo: true, marker_rms_px: 0.3, eye_off_deg: 1.0, method: Method::Marks }
 }
 
 #[test]
@@ -327,8 +345,8 @@ fn a_press_on_a_lying_camera_puts_it_where_three_pictures_agree() {
     let Some(Outcome::Put { held: None, panel, pictures: 3, .. }) = r.decide(t0 + Duration::from_millis(130)) else { panic!("put") };
     assert!(apart_m(&panel, &truth) < 0.001 && turned_deg(&panel, &truth) < 0.05);
     assert!(!r.is_measuring());
-    r.done(t0 + Duration::from_millis(131), 0.022, 1.1);
-    assert_eq!(r.shown(t0 + Duration::from_millis(200)), Shown::Done { by_mm: 22, deg_tenths: 11 });
+    r.done(t0 + Duration::from_millis(131), 0.022, 1.1, Method::Outline);
+    assert_eq!(r.shown(t0 + Duration::from_millis(200)), Shown::Done { by_mm: 22, deg_tenths: 11, by: Method::Outline });
     assert_eq!(r.shown(t0 + Duration::from_millis(131) + SAID_FOR), Shown::Idle);
 }
 
@@ -408,4 +426,400 @@ fn the_pattern_is_in_view_only_with_room_round_it() {
     assert!(pattern_in_view(&eyes()[0], &mirror, WHOLE, &markers_in_room(&aside, unit)).is_none());
     let behind = with_rot(exp([0.0, 0.0, 0.0]), [0.0, 0.0, 0.4]);
     assert!(pattern_in_view(&eyes()[0], &mirror, WHOLE, &markers_in_room(&behind, unit)).is_none());
+}
+
+// ---- N4N0's marks: the avatar's pattern on the camera's own picture ------------------------------------------------------------------------
+
+/// The screen dimmer and warmer than the picture the kit drew: VRChat's panel and the world's post-processing between the two.
+fn dimmed(c: &Crop) -> Crop {
+    let mut rgba = c.rgba.clone();
+    for p in rgba.chunks_exact_mut(4) {
+        p[0] = (p[0] as f32 * 0.82 + 6.0).min(255.0) as u8;
+        p[1] = (p[1] as f32 * 0.74 + 6.0).min(255.0) as u8;
+        p[2] = (p[2] as f32 * 0.70 + 6.0).min(255.0) as u8;
+    }
+    Crop { rgba, width: c.width, height: c.height, from: c.from }
+}
+
+/// A drift the keeper takes out: millimetres and a degree.
+fn drifted(truth: &Matrix34) -> Matrix34 {
+    then(truth, &with_rot(exp([0.4f32.to_radians(), -0.8f32.to_radians(), 0.5f32.to_radians()]), [0.007, -0.004, 0.003]))
+}
+
+fn untouched(c: &Crop) -> Crop {
+    Crop { rgba: c.rgba.clone(), width: c.width, height: c.height, from: c.from }
+}
+
+/// [`shot_in`] on a crop, `k` its eye.
+fn shot_on(c: &Crop, k: usize, eye: Matrix34, markers: Option<&[[f32; 3]; 4]>, believed: Option<(Matrix34, f32)>) -> EyeShot {
+    let part = Part { rgba: &c.rgba, width: c.width, height: c.height, from: c.from, size: WHOLE };
+    shot_in(part, mirrors()[k], eye, markers, believed, || found(c))
+}
+
+/// Every pair with N4N0's marks on the panel's screen, `degrade`d. `press`: our markers also drawn at the believed place and the eyes SteamVR says
+/// late (a press); else the marks alone, the eyes those the pictures were drawn with (the keeper, `FrameTiming`'s). The panel against the truth.
+fn run_marks(press: bool, degrade: &dyn Fn(&Crop) -> Crop) -> (Scores, Vec<Method>) {
+    let mut scores = Scores::default();
+    let mut methods = Vec::new();
+    for (name, origins) in PAIRS {
+        let (truth, unit) = truth(name, origins);
+        let copy = if press { believed(&truth) } else { drifted(&truth) };
+        let room = markers_in_room(&copy, unit);
+        let mut shots = Vec::new();
+        for (k, side) in ["left", "right"].into_iter().enumerate() {
+            let mut c = crop(&format!("{name}-{side}.png"), origins[k]);
+            draw_marks(&mut c, &eyes()[k], &mirrors()[k], &truth, unit);
+            if press {
+                draw_markers(&mut c, &eyes()[k], &mirrors()[k], &copy, unit);
+            }
+            let c = degrade(&c);
+            let read = if press { read_eyes()[k] } else { eyes()[k] };
+            shots.push(shot_on(&c, k, read, press.then_some(&room), Some((copy, unit))));
+        }
+        if !shots[0].marks.iter().all(Option::is_some) {
+            scores.missed.push(format!("{name}: marks on the left eye {:?}", shots[0].marks));
+            continue;
+        }
+        let m = match measure_with(&shots[0], Some(&shots[1]), press.then_some(&room[..]), eyes(), width_m(unit), Some((copy, unit))) {
+            Ok(m) => m,
+            Err(e) => {
+                scores.missed.push(format!("{name}: {e}"));
+                continue;
+            }
+        };
+        let (by, deg) = (apart_m(&m.frame, &truth), turned_deg(&m.frame, &truth));
+        eprintln!("{name} (marks, {}): {:.2} mm, {:.2}°, stereo {}, {:?}, width {:.1} mm against {:.1}", if press { "press" } else { "kept" }, by * 1000.0, deg, m.stereo, m.method, width_m(m.unit) * 1000.0, width_m(unit) * 1000.0);
+        methods.push(m.method);
+        scores.worst_m = scores.worst_m.max(by);
+        scores.worst_deg = scores.worst_deg.max(deg);
+    }
+    (scores, methods)
+}
+
+#[test]
+fn n4n0_s_marks_put_the_panel_within_a_millimetre_or_two_on_real_pictures() {
+    // Both first (each said), then held to: a press (eyes corrected by our markers) and the keeper (SteamVR's eyes of the frame).
+    let runs = [true, false].map(|press| (press, run_marks(press, &untouched)));
+    for (press, (scores, methods)) in &runs {
+        eprintln!("press {press}: {scores:?}");
+        assert!(scores.missed.is_empty(), "{scores:?}");
+        assert!(methods.iter().all(|m| *m == Method::Marks), "{methods:?}");
+    }
+    let (press, keep) = (&runs[0].1 .0, &runs[1].1 .0);
+    assert!(press.worst_m < 0.0035 && press.worst_deg < 1.2, "press: {press:?}");
+    assert!(keep.worst_m < 0.002 && keep.worst_deg < 0.6, "kept: {keep:?}");
+}
+
+/// Virtual Desktop's compression, a soft screen, a dim warm screen, half the pixels: still the marks, still within millimetres.
+#[test]
+fn n4n0_s_marks_hold_on_degraded_pictures() {
+    let cases: [(&str, Box<dyn Fn(&Crop) -> Crop>); 5] = [
+        ("JPEG 45", Box::new(|c: &Crop| jpeg(c, 45))),
+        ("JPEG 25", Box::new(|c: &Crop| jpeg(c, 25))),
+        ("blur 1.2 px", Box::new(|c: &Crop| blurred(c, 1.2))),
+        ("dimmed and noisy", Box::new(|c: &Crop| noisy(&dimmed(c), 10.0))),
+        ("half resolution, JPEG 45", Box::new(|c: &Crop| jpeg(&halved_and_back(c), 45))),
+    ];
+    for (what, degrade) in cases {
+        for press in [true, false] {
+            let (scores, methods) = run_marks(press, &*degrade);
+            eprintln!("{what}, press {press}: {scores:?}");
+            assert!(scores.missed.is_empty(), "{what}, press {press}: {scores:?}");
+            assert!(methods.iter().all(|m| *m == Method::Marks), "{what}: {methods:?}");
+            assert!(scores.worst_m < 0.005 && scores.worst_deg < 1.5, "{what}, press {press}: {scores:?}");
+        }
+    }
+}
+
+#[test]
+fn our_markers_are_never_taken_for_n4n0_s_marks_and_without_the_marks_nothing_is_measured() {
+    let (name, origins) = PAIRS[0];
+    let (truth, unit) = truth(name, origins);
+    let copy = believed(&truth);
+    let room = markers_in_room(&copy, unit);
+    let shots: Vec<EyeShot> = ["left", "right"]
+        .into_iter()
+        .enumerate()
+        .map(|(k, side)| {
+            let mut c = crop(&format!("{name}-{side}.png"), origins[k]);
+            draw_markers(&mut c, &eyes()[k], &mirrors()[k], &copy, unit);
+            shot_on(&c, k, read_eyes()[k], Some(&room), Some((copy, unit)))
+        })
+        .collect();
+    // Our markers' green-in-magenta is never taken for N4N0's magenta-in-green.
+    assert!(shots.iter().all(|s| s.marks.iter().all(Option::is_none)), "{:?}", shots.iter().map(|s| s.marks).collect::<Vec<_>>());
+    let m = measure_with(&shots[0], Some(&shots[1]), Some(&room), eyes(), width_m(unit), Some((copy, unit))).unwrap();
+    assert_eq!(m.method, Method::Outline);
+    assert!(apart_m(&m.frame, &truth) < 0.003);
+    let shots: Vec<EyeShot> = ["left", "right"]
+        .into_iter()
+        .enumerate()
+        .map(|(k, side)| shot_on(&crop(&format!("{name}-{side}.png"), origins[k]), k, eyes()[k], None, Some((drifted(&truth), unit))))
+        .collect();
+    assert!(shots[0].panel.is_none(), "the outline is not looked for without our markers");
+    assert!(measure_with(&shots[0], Some(&shots[1]), None, eyes(), width_m(unit), Some((drifted(&truth), unit))).is_err());
+}
+
+/// The panel believed farther from its marks than the search reaches: nothing, or the truth, never a wrong pose.
+#[test]
+fn marks_far_from_where_the_panel_was_believed_never_give_a_wrong_pose() {
+    let (name, origins) = PAIRS[2];
+    let (truth, unit) = truth(name, origins);
+    for by in [0.05f32, 0.09, 0.16] {
+        let far = then(&truth, &with_rot(exp([0.0, 0.0, 0.0]), [by, 0.0, 0.0]));
+        let shots: Vec<EyeShot> = ["left", "right"]
+            .into_iter()
+            .enumerate()
+            .map(|(k, side)| {
+                let mut c = crop(&format!("{name}-{side}.png"), origins[k]);
+                draw_marks(&mut c, &eyes()[k], &mirrors()[k], &truth, unit);
+                shot_on(&c, k, eyes()[k], None, Some((far, unit)))
+            })
+            .collect();
+        if let Ok(m) = measure_with(&shots[0], Some(&shots[1]), None, eyes(), width_m(unit), Some((far, unit))) {
+            assert!(apart_m(&m.frame, &truth) < 0.003, "believed {by} m off: a wrong pose, {:.1} mm off", apart_m(&m.frame, &truth) * 1000.0);
+        }
+    }
+}
+
+fn marked_at(frame: Matrix34, head: Matrix34) -> Measured {
+    Measured { method: Method::Marks, ..measured_at(frame, head) }
+}
+
+/// Only N4N0's marks put the tools: VRChat's outline, however well it agrees, never does (0.36 s an eye and too rarely agreeing on the owner's
+/// computer, 2026-12-05); an avatar without the marks says what to do at once.
+#[test]
+fn a_press_is_put_by_n4n0_s_marks_only() {
+    let t0 = Instant::now();
+    let mut r = Reposition::default();
+    r.press(t0, plane(), 0.3 / 410.0, None, true);
+    assert!(r.wants_marks());
+    let by_outline = then(&plane(), &with_rot(exp([0.0, 0.0, 0.0]), [0.002, 0.0, 0.0]));
+    for _ in 0..4 {
+        r.measured(&Measured { method: Method::Outline, ..measured_at(by_outline, identity()) }).unwrap();
+    }
+    assert_eq!(r.decide(t0 + Duration::from_millis(100)), None);
+    let by_marks = then(&plane(), &with_rot(exp([0.0, 0.0, 0.0]), [0.0005, 0.0, 0.0]));
+    for _ in 0..3 {
+        r.measured(&marked_at(by_marks, identity())).unwrap();
+    }
+    let Some(Outcome::Put { panel, by: Method::Marks, .. }) = r.decide(t0 + Duration::from_millis(150)) else { panic!("put by the marks") };
+    assert!(apart_m(&panel, &by_marks) < 1e-5);
+    // The outline alone, to the end: nothing put.
+    r.press(t0, plane(), 0.3 / 410.0, None, true);
+    for _ in 0..4 {
+        r.measured(&Measured { method: Method::Outline, ..measured_at(by_outline, identity()) }).unwrap();
+    }
+    assert_eq!(r.decide(t0 + MEASURE_AT_MOST), Some(Outcome::Missed(Missed::NotFound)));
+    // An avatar without the marks: said at once, nothing measured, nothing asked of the avatar.
+    r.no_marks(t0);
+    assert!(!r.is_measuring() && !r.wants_marks());
+    assert_eq!(r.shown(t0), Shown::Missed(Missed::NoMarks));
+    assert_eq!(r.shown(t0 + SAID_FOR), Shown::Idle);
+}
+
+#[test]
+fn the_keeper_moves_the_copy_only_when_agreeing_measures_say_it_is_off_by_more_than_a_hair() {
+    let t0 = Instant::now();
+    let mut r = Reposition::default();
+    let mut keeper = Keeper::default();
+    let copy = plane();
+    // Noise of half a millimetre round the copy: confirmed, never moved (no jitter).
+    for (k, jitter) in [0.0004f32, -0.0005, 0.0003, -0.0002, 0.0005].into_iter().enumerate() {
+        let mut f = copy;
+        f.m[1][3] += jitter;
+        let at = t0 + Duration::from_millis(100 * k as u64);
+        r.kept_measure(&mut keeper, at, &marked_at(f, identity()), None).unwrap();
+        assert_eq!(keeper.decide(at, &copy, None), None);
+    }
+    assert!(matches!(keeper.confirmed, Some((_, Method::Marks))));
+    // The copy drifted 4 mm from the panel: two measures say so, not yet; three do, it moves, once.
+    let panel = then(&copy, &with_rot(exp([0.0, 0.0, 0.0]), [0.004, 0.0, 0.0]));
+    let t1 = t0 + KEEP_WINDOW + Duration::from_millis(600);
+    for k in 0..2 {
+        r.kept_measure(&mut keeper, t1 + Duration::from_millis(100 * k), &marked_at(panel, identity()), None).unwrap();
+    }
+    assert_eq!(keeper.decide(t1 + Duration::from_millis(150), &copy, None), None);
+    r.kept_measure(&mut keeper, t1 + Duration::from_millis(200), &marked_at(panel, identity()), None).unwrap();
+    let Some((to, _, Method::Marks)) = keeper.decide(t1 + Duration::from_millis(200), &copy, None) else { panic!("moved") };
+    assert!(apart_m(&to, &panel) < 1e-5);
+    assert_eq!(keeper.puts, 1);
+    assert_eq!(keeper.decide(t1 + Duration::from_millis(210), &to, None), None);
+    // Measures in another hand than the copy's now (it changed hands) never count.
+    for k in 0..4 {
+        keeper.add(t1 + Duration::from_millis(300 + 10 * k), Some(0), Sample { panel, unit: 0.3 / 410.0, method: Method::Marks });
+    }
+    assert_eq!(keeper.decide(t1 + Duration::from_millis(400), &copy, None), None);
+}
+
+/// What one look costs past the read: finding (markers, marks, outline) and solving, on every pair, in a press and kept. Run in release
+/// (`cargo test --release -- --ignored what_a_look_costs`); a debug build is 10 to 30 times slower.
+#[test]
+#[ignore]
+fn what_a_look_costs() {
+    let mut found_ms = Vec::new();
+    let mut solved_ms = Vec::new();
+    for press in [true, false] {
+        for (name, origins) in PAIRS {
+            let (truth, unit) = truth(name, origins);
+            let copy = if press { believed(&truth) } else { drifted(&truth) };
+            let room = markers_in_room(&copy, unit);
+            let crops: Vec<Crop> = (0..2)
+                .map(|k| {
+                    let mut c = crop(&format!("{name}-{}.png", ["left", "right"][k]), origins[k]);
+                    draw_marks(&mut c, &eyes()[k], &mirrors()[k], &truth, unit);
+                    if press {
+                        draw_markers(&mut c, &eyes()[k], &mirrors()[k], &copy, unit);
+                    }
+                    c
+                })
+                .collect();
+            for _ in 0..5 {
+                let began = Instant::now();
+                let shots: Vec<EyeShot> = (0..2).map(|k| shot_on(&crops[k], k, if press { read_eyes()[k] } else { eyes()[k] }, press.then_some(&room), Some((copy, unit)))).collect();
+                let found = began.elapsed();
+                let _ = measure_with(&shots[0], Some(&shots[1]), press.then_some(&room[..]), eyes(), width_m(unit), Some((copy, unit)));
+                found_ms.push(found.as_secs_f32() * 1000.0);
+                solved_ms.push((began.elapsed() - found).as_secs_f32() * 1000.0);
+            }
+            eprintln!("{name} ({}): {}x{} + {}x{} px", if press { "press" } else { "kept" }, crops[0].width, crops[0].height, crops[1].width, crops[1].height);
+        }
+    }
+    let worst = |v: &[f32]| v.iter().cloned().fold(0.0f32, f32::max);
+    let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
+    eprintln!("a look: found in {:.1} ms on average ({:.1} at worst), solved in {:.2} ms ({:.2})", mean(&found_ms), worst(&found_ms), mean(&solved_ms), worst(&solved_ms));
+    assert!(worst(&found_ms) + worst(&solved_ms) < 100.0);
+}
+
+#[test]
+fn a_picture_is_dated_by_a_recent_head_never_by_an_older_one_pointing_the_same_way() {
+    let t0 = Instant::now();
+    let mut r = Reposition::default();
+    let hand = with_rot(exp([0.2, -0.1, 0.0]), [0.2, 1.1, -0.3]);
+    let in_hand = with_rot(exp([0.0, 0.1, 0.0]), [0.0, 0.05, -0.12]);
+    r.press(t0, then(&hand, &in_hand), 0.3 / 410.0, Some(1), true);
+    let at = |deg: f32| with_rot(exp([0.0, deg.to_radians(), 0.0]), [0.0, 1.6, 0.0]);
+    // Early on the head looks 5° aside while the hand moves; then it turns away, and comes back to 5° with the hand still.
+    let mut k = 0u64;
+    let mut step = |r: &mut Reposition, deg: f32, hand: Matrix34| {
+        r.turn(t0 + Duration::from_millis(20 * k), Some(at(deg)), [None, Some(hand)]);
+        k += 1;
+    };
+    for j in 0..10 {
+        let mut moving = hand;
+        moving.m[0][3] += 0.01 * j as f32;
+        step(&mut r, 5.0, moving);
+    }
+    let away = (HEAD_MATCH_WITHIN.as_millis() as usize / 20) + 20;
+    for _ in 0..away {
+        step(&mut r, 30.0, hand);
+    }
+    for _ in 0..5 {
+        step(&mut r, 5.0, hand);
+    }
+    // The picture's head is the recent 5°: measured in the still hand, not left aside by the old moving one.
+    assert!(r.measured(&measured_at(then(&hand, &in_hand), at(5.0))).is_ok());
+}
+
+/// A mark half outside its search is none (its middle would be off by the half cut away); whole, it is found where it is.
+#[test]
+fn a_mark_cut_by_the_search_s_edge_is_not_taken() {
+    let (w, h) = (200usize, 200usize);
+    let mut rgba: Vec<u8> = std::iter::repeat([38u8, 40, 46, 255]).take(w * h).flatten().collect();
+    for y in 0..h {
+        for x in 0..w {
+            let d = (x as f32 + 0.5 - 100.0).hypot(y as f32 + 0.5 - 100.0);
+            let c = if d <= 8.0 { Some(marks::INNER_SRGB) } else if d <= 15.0 { Some(marks::RING_SRGB) } else { None };
+            if let Some(c) = c {
+                rgba[(y * w + x) * 4..(y * w + x) * 4 + 3].copy_from_slice(&c);
+            }
+        }
+    }
+    let whole = find_marker_of(Kind::N4n0, &rgba, w, h, [0.0, 0.0], [104.0, 97.0], 40.0, 8.0).expect("found whole");
+    assert!((whole.at[0] - 100.0).abs() < 0.3 && (whole.at[1] - 100.0).abs() < 0.3, "{:?}", whole.at);
+    // The search reaches 3 px into the disc: what it would see is a sliver, its middle 6 px off.
+    assert!(find_marker_of(Kind::N4n0, &rgba, w, h, [0.0, 0.0], [135.0, 100.0], 40.0, 8.0).is_none());
+    // The picture's own edge cuts it the same: the part read starts 4 px into the disc.
+    let (from_x, part_w) = (96usize, w - 96);
+    let part: Vec<u8> = (0..h).flat_map(|y| rgba[(y * w + from_x) * 4..(y * w + w) * 4].to_vec()).collect();
+    assert!(find_marker_of(Kind::N4n0, &part, part_w, h, [from_x as f32, 0.0], [110.0, 100.0], 40.0, 8.0).is_none());
+}
+
+/// Where the panel was believed changes nothing of where its marks put it: drifts like the sandbox's (to about 5 cm and 6 degrees, the
+/// search's reach) give the pose a drift of millimetres gives, or nothing; never one turned by the part of a mark the search cut away
+/// (2026-12-06: 1 to 2.5 degrees off in the sandbox).
+#[test]
+fn where_the_panel_was_believed_never_turns_what_the_marks_say() {
+    let drifts: [([f32; 3], [f32; 3]); 5] = [
+        ([0.040, 0.0, 0.0], [0.0, 0.0, 6.0]),
+        ([0.005, 0.035, 0.005], [5.0, 2.0, 1.0]),
+        ([-0.020, -0.025, 0.015], [3.0, -5.0, 2.0]),
+        ([0.030, -0.020, 0.012], [2.0, -4.0, 3.0]),
+        ([-0.035, 0.005, 0.010], [2.0, 6.0, -3.0]),
+    ];
+    let mut worst = (0f32, 0f32);
+    let mut measured = 0;
+    for (name, origins) in &PAIRS[..3] {
+        let (truth, unit) = truth(name, *origins);
+        let crops: Vec<Crop> = (0..2)
+            .map(|k| {
+                let mut c = crop(&format!("{name}-{}.png", ["left", "right"][k]), origins[k]);
+                draw_marks(&mut c, &eyes()[k], &mirrors()[k], &truth, unit);
+                c
+            })
+            .collect();
+        let at = |believed: Matrix34| {
+            let shots: Vec<EyeShot> = (0..2).map(|k| shot_on(&crops[k], k, eyes()[k], None, Some((believed, unit)))).collect();
+            measure_with(&shots[0], Some(&shots[1]), None, eyes(), width_m(unit), Some((believed, unit)))
+        };
+        let near = at(drifted(&truth)).expect("a drift of millimetres is measured").frame;
+        for (by, deg) in drifts {
+            let far = then(&truth, &with_rot(exp(deg.map(f32::to_radians)), by));
+            if let Ok(m) = at(far) {
+                measured += 1;
+                let (mm, turned) = (apart_m(&m.frame, &near) * 1000.0, turned_deg(&m.frame, &near));
+                eprintln!("{name}, believed {by:?} m {deg:?}°: {mm:.2} mm, {turned:.2}° from the near measure");
+                worst = (worst.0.max(mm), worst.1.max(turned));
+            } else {
+                eprintln!("{name}, believed {by:?} m {deg:?}°: nothing");
+            }
+        }
+    }
+    assert!(worst.0 < 1.0 && worst.1 < 0.3, "worst {worst:?}");
+    // Every one of them is within the search's reach: all are measured.
+    assert_eq!(measured, 15);
+}
+
+/// The panel believed far from its marks (an opening's error, a take VRChat decided otherwise: 25 cm and 20°, or 22 cm and 30°): the whole
+/// picture's marks say roughly where it is, and from there it is measured as from a drift of millimetres.
+#[test]
+fn marks_far_from_where_the_panel_was_believed_are_found_on_the_whole_picture() {
+    let mut worst = (0f32, 0f32);
+    for (name, origins) in &PAIRS[..3] {
+        let (truth, unit) = truth(name, *origins);
+        let crops: Vec<Crop> = (0..2)
+            .map(|k| {
+                let mut c = crop(&format!("{name}-{}.png", ["left", "right"][k]), origins[k]);
+                draw_marks(&mut c, &eyes()[k], &mirrors()[k], &truth, unit);
+                c
+            })
+            .collect();
+        let measure = |believed: Matrix34| {
+            let shots: Vec<EyeShot> = (0..2).map(|k| shot_on(&crops[k], k, eyes()[k], None, Some((believed, unit)))).collect();
+            measure_with(&shots[0], Some(&shots[1]), None, eyes(), width_m(unit), Some((believed, unit)))
+        };
+        let near = measure(drifted(&truth)).expect("a drift of millimetres is measured").frame;
+        for (by, deg) in [([0.25f32, 0.0, 0.0], [0.0f32, 20.0, 0.0]), ([-0.12, 0.18, 0.05], [10.0, -15.0, 25.0])] {
+            let far = then(&truth, &with_rot(exp(deg.map(f32::to_radians)), by));
+            assert!(measure(far).is_err(), "{name}: not found round where it was believed");
+            let part = Part { rgba: &crops[0].rgba, width: crops[0].width, height: crops[0].height, from: crops[0].from, size: WHOLE };
+            let blobs = markers_within(Kind::N4n0, part.rgba, part.width, part.height, part.from, [part.from[0] + part.width as f32 / 2.0, part.from[1] + part.height as f32 / 2.0], part.width.max(part.height) as f32, marks_predicted(&eyes()[0], &mirrors()[0], WHOLE, &truth, unit).unwrap().1);
+            let coarse = coarse_by_marks(part, &mirrors()[0], &eyes()[0], (far, unit)).unwrap_or_else(|| panic!("{name}, believed {by:?} m {deg:?}° off: the marks not found on the whole picture ({} found: {:?})", blobs.len(), blobs.iter().map(|m| m.at).collect::<Vec<_>>()));
+            let m = measure(coarse).expect("measured from where the marks roughly are");
+            let (mm, turned) = (apart_m(&m.frame, &near) * 1000.0, turned_deg(&m.frame, &near));
+            eprintln!("{name}, believed {by:?} m {deg:?}° off: coarse {:.0} mm off, then {mm:.2} mm, {turned:.2}° from the near measure", apart_m(&coarse, &truth) * 1000.0);
+            worst = (worst.0.max(mm), worst.1.max(turned));
+        }
+    }
+    assert!(worst.0 < 1.0 && worst.1 < 0.3, "worst {worst:?}");
 }

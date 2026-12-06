@@ -42,6 +42,8 @@ crates/orbiters-n4n0/src/tests_identity.rs
 crates/orbiters-desktop/src/chat_bar/tests.rs
 crates/orbiters-projects/src/no_write_tests.rs
 crates/orbiters-desktop/src/controller/paced_publish.rs
+# Camera Reposition's tests (batch 1206): real eye pictures with marks drawn in.
+crates/orbiters-desktop/src/overlay/orbit/camera_reposition/tests.rs
 # A made-up app, and the add-on's tests.
 crates/orbiters-addon/src/wire/tests.rs
 crates/orbiters-addon/src/package/tests.rs

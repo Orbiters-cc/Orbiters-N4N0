@@ -61,6 +61,10 @@ pub struct OrbitStatus {
     pub camera_provisional: bool,
     pub camera_panel_seen_ns: Option<u64>,
     pub camera_scale_measured: bool,
+    /// The overlay wants the worn avatar's camera marks on (a Reposition measures, or the camera's Translate or QR code mode keeps the tools
+    /// on its panel): the controller sets `N4N0/Capture/Marks` to it.
+    #[serde(default)]
+    pub camera_marks: bool,
 }
 
 /// How the parts around VRChat's menus are pointed at on a Mac, which its engine decides.
@@ -885,6 +889,14 @@ pub struct Snapshot {
     /// Whether the avatar worn has N4N0's capture kit, as VRChat's parameters say: `None` when they do not say.
     #[serde(default)]
     pub worn_kit: Option<bool>,
+    /// Whether that kit draws the camera marks (`N4N0/Capture/Marks` in VRChat's tree: built by Orbiters Toolkit 0.5.13 or later), what the
+    /// camera's Reposition and its Translate and QR code modes find VRChat's panel by: `None` when the tree does not say.
+    #[serde(default)]
+    pub worn_marks: Option<bool>,
+    /// VRChat's camera mask "Local User" (`/usercamera/LocalPlayer`) as VRChat last said it: while off, the camera leaves the wearer's avatar out,
+    /// N4N0's camera marks with it. `None` when it has not said.
+    #[serde(default)]
+    pub camera_local_user: Option<bool>,
     /// Whether VRChat's camera is open, as VRChat last said: `None` when it has not said.
     #[serde(default)]
     pub camera_open_said: Option<bool>,
@@ -1111,7 +1123,7 @@ pub struct WindowRest {
 }
 
 orbiters_core::parts!(Snapshot {
-    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, addon_consent, worn_kit, camera_open_said, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_smooth, vrchat_camera_level, vrchat_world_moved_ns, vrchat_eye_height, camera_tools, explorer, shared_inbox, projects_changed, listings_changed, window_rest, avatar_gun, public_avatars, world_favorites, friend_watch, devices, vrchat_service, vrchat_cache, quit_all, quick_clean, vrchat_link, picture_move, footprint],
+    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, addon_consent, worn_kit, worn_marks, camera_local_user, camera_open_said, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_smooth, vrchat_camera_level, vrchat_world_moved_ns, vrchat_eye_height, camera_tools, explorer, shared_inbox, projects_changed, listings_changed, window_rest, avatar_gun, public_avatars, world_favorites, friend_watch, devices, vrchat_service, vrchat_cache, quit_all, quick_clean, vrchat_link, picture_move, footprint],
     slices: [sources, mics, osc, lan, capture, settings, storage, worker, steamvr, reconstruct_queue, account, uploads, update, vr_audio, orbit, booster, translate, perf, launcher, shared_view, social],
     identity: [capture_shares],
     nested: [vrchat, n4n0],
@@ -1151,6 +1163,8 @@ impl Snapshot {
             translate: Default::default(),
             booster: Default::default(),
             worn_kit: None,
+            worn_marks: None,
+            camera_local_user: None,
             camera_open_said: None,
             vrchat_wrists: [None; 2],
             vrchat_wrists_ns: [0; 2],

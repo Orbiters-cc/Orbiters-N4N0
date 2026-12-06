@@ -935,6 +935,19 @@ const SORT_ORDER: u32 = 15;
 /// control by VRChat's camera reads what its viewfinder shows and lays the translations on it (`overlay::translate`, batch 1130 M round 10).
 pub static CAMERA_PANEL: std::sync::Mutex<Option<(Instant, [[f32; 4]; 3], [f32; 2])>> = std::sync::Mutex::new(None);
 
+/// The size of VRChat's camera's picture on its panel of `unit` metres per panel unit: 410 units wide (its viewfinder's border,
+/// [`camera_track::PANEL_SIZE`]), 16:9 like its picture (the 220 units tall of the glyph grid squeezed the translations by 4 %).
+pub(crate) fn camera_picture_size(unit: f32) -> [f32; 2] {
+    let width = unit * camera_track::PANEL_SIZE[0];
+    [width, width * 9.0 / 16.0]
+}
+
+/// Where the camera's tools were laid this frame, for its translations ([`CAMERA_PANEL`]): from either placement (the reckoning, the
+/// default, or the eye pictures').
+fn publish_camera_panel(frame: &Matrix34, unit: f32) {
+    *orbiters_core::locks::Locked::locked(&CAMERA_PANEL) = Some((Instant::now(), frame.m, camera_picture_size(unit)));
+}
+
 /// A plane the panels sit on, its +Z facing the eyes, and what one unit is there.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Plane {
@@ -1413,6 +1426,9 @@ impl OrbitVr {
         self.camera_looks = self.camera_looks.max(CAMERA_LOOKS_TO_SHOW);
         self.camera_measured_width = Some(unit * camera_track::PANEL_SIZE[0]);
         let _ = PANEL_WIDTH_M;
+        // The camera's translations are drawn over the panel placed here too (batch 1207: only the eye-picture path published it, so with the
+        // default reckoning, Enzo's, no translation ever showed on the camera: "camera labels: hidden: no fresh camera panel pose").
+        publish_camera_panel(&frame, unit);
         Some(Plane { frame, unit })
     }
 
@@ -1908,7 +1924,7 @@ impl OrbitVr {
         }
         placed.map(|(frame, unit)| {
             self.camera_follow.record_submission(frame,unit,Instant::now());
-            *orbiters_core::locks::Locked::locked(&CAMERA_PANEL) = Some((Instant::now(), frame.m, [unit * camera_track::PANEL_SIZE[0], unit * camera_track::PANEL_SIZE[1]]));
+            publish_camera_panel(&frame, unit);
             Plane { frame, unit }
         })
     }
@@ -3595,6 +3611,25 @@ impl OrbitVr {
 
 #[cfg(test)]
 mod tests {
+    /// Batch 1207's cause: the camera's translations are placed on the pose the camera tools publish ([`super::CAMERA_PANEL`]); the
+    /// default placement (the reckoning) never published it, so the labels hid for good ("no fresh camera panel pose"). Both
+    /// placements publish through one function: the pose as laid, and the viewfinder's picture (410 glyph units wide, 16:9).
+    #[test]
+    fn the_camera_tools_publish_where_the_picture_is() {
+        let unit = 0.001;
+        let size = super::camera_picture_size(unit);
+        assert!((size[0] - 0.41).abs() < 1e-6, "{size:?}");
+        assert!((size[1] / size[0] - 9.0 / 16.0).abs() < 1e-6, "16:9, as VRChat's stream: {size:?}");
+        let mut frame = super::Matrix34::IDENTITY;
+        frame.m[0][3] = 0.37;
+        frame.m[1][3] = 1.21;
+        super::publish_camera_panel(&frame, unit);
+        let got = *orbiters_core::locks::Locked::locked(&super::CAMERA_PANEL);
+        let (at, _, published) = got.expect("published");
+        assert!(at.elapsed() < std::time::Duration::from_secs(5), "fresh");
+        assert_eq!(published, size);
+    }
+
     /// Batch 1201 C (Enzo: "I've let the quick menu open for a while and suddenly the quick menu overlay disappeared"; his report of 13:27 showed the parts let
     /// go by IDLE_OPEN with All tools up): the Quick Menu left alone is looked for every 10 s instead of let go at 60 s, and goes untouched and unconfirmed only
     /// after IDLE_UNSEEN; a wheel still goes at IDLE_OPEN.

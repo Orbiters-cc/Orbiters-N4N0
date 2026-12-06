@@ -119,8 +119,12 @@ pub struct RangeScale {
 
 const RANGE_SAMPLES: usize = 900;
 const RANGE_DROPS: usize = 3;
-/// The head's spread about its middle that a solve needs (square metres), and how many still moments.
-const RANGE_SPREAD: f32 = 0.03 * 0.03;
+/// The head's spread about its middle within one drop that a solve needs (square metres), and how many still moments. Each
+/// drop has its own A and B, so only the head's moves within one drop pin `k`. The prototype pinned `k` with 8 to 17 cm.
+/// Batch 1206's live sandbox run (2026-12-06): a gate of 3 cm summed over drops let a head that only turned (at most
+/// 6.5 cm in any drop) through. Its solves agreed with each other at 0.759 against VRChat's right 0.898, the right figure
+/// was doubted, and the world slid 100 to 340 mm with each walk.
+const RANGE_SPREAD: f32 = 0.08 * 0.08;
 const RANGE_LEAST: usize = 60;
 /// A solve whose distances miss by more than this (room metres, root mean square) is not taken.
 const RANGE_RMS: f32 = 0.006;
@@ -165,12 +169,12 @@ impl RangeScale {
         }
         let mut drops: Vec<u32> = self.samples.iter().map(|s| s.0).collect();
         drops.dedup();
-        // The head's spread within each drop.
-        let mut spread = 0.0;
+        // The head's spread within each drop: the largest one counts (never a sum: drops that each only turned do not add up).
+        let mut spread = 0.0f32;
         for d in &drops {
             let heads: Vec<V3> = self.samples.iter().filter(|s| s.0 == *d).map(|s| s.1).collect();
             let m = scale(heads.iter().fold([0.0; 3], |acc, h| add(acc, *h)), 1.0 / heads.len() as f32);
-            spread += heads.iter().map(|h| geometry::dot(sub(*h, m), sub(*h, m))).sum::<f32>() / heads.len() as f32;
+            spread = spread.max(heads.iter().map(|h| geometry::dot(sub(*h, m), sub(*h, m))).sum::<f32>() / heads.len() as f32);
         }
         if spread < RANGE_SPREAD {
             return;
@@ -872,13 +876,33 @@ mod tests {
         let b = [0.65f32, 1.62, -0.25];
         for i in 0..400 {
             let t = i as f32 * 0.02;
-            let head = [0.1 + 0.08 * (1.3 * t).sin(), 1.6 + 0.03 * (0.7 * t).cos(), -0.2 + 0.06 * (0.9 * t).cos()];
+            // A lean of about 11 cm (root mean square about its middle): enough to pin k.
+            let head = [0.1 + 0.12 * (1.3 * t).sin(), 1.6 + 0.04 * (0.7 * t).cos(), -0.2 + 0.08 * (0.9 * t).cos()];
             let (da, db) = (norm(sub(a, head)) / k, norm(sub(b, head)) / k);
             // The first places off by a few cm (read with a head of the wrong moment).
             r.add(t as f64, 1, head, da, db, add(a, [0.02, 0.0, 0.01]), add(b, [-0.03, 0.01, 0.02]));
         }
         let got = r.k.expect("solved");
         assert!((got - k).abs() < 0.01, "{got}");
+    }
+
+    #[test]
+    fn a_head_that_moved_less_than_8_cm_in_every_drop_gives_no_scale() {
+        // Batch 1206's live sandbox run: drops each with the head only turning (at most 6.5 cm) solved to a consistent wrong
+        // scale, and VRChat's right figure was doubted. Several such drops do not add up to one that pins k.
+        let k = 0.94f32;
+        let mut r = RangeScale::default();
+        for drop in 1..=3u32 {
+            let (a, b) = ([0.1f32, 1.6, -0.55], [0.65f32, 1.62, -1.1]);
+            for i in 0..300 {
+                let t = i as f32 * 0.02;
+                let head = [0.06 * (1.3 * t).sin(), 1.6 + 0.02 * (0.7 * t).cos(), 0.04 * (0.9 * t).cos()];
+                let (da, db) = (norm(sub(a, head)) / k, norm(sub(b, head)) / k);
+                r.add((drop as f32 * 10.0 + t) as f64, drop, head, da, db, a, b);
+            }
+        }
+        assert_eq!(r.k, None);
+        assert!(r.last.is_none(), "{:?}", r.last);
     }
 
     #[test]

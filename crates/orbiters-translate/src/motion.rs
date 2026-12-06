@@ -57,9 +57,11 @@ pub struct Tuning {
     /// A smooth turn with the stick all the way, radians a second; a step.
     pub turns_per_s: f32,
     pub turn_step: f32,
-    /// From how far the turning stick is pushed a smooth turn goes at its full speed, and under it not at all, as VRChat
-    /// turned in the sandbox (2026-11-30: half a push turned nothing, a whole push 200 degrees a second); 0: in proportion to
-    /// the push past its rest, as the stick model had it before.
+    /// From how far the turning stick is pushed a smooth turn starts: under it not at all, from it in proportion up to its full
+    /// speed with the stick all the way, as VRChat turned in the sandbox. 2026-11-30: half a push turned nothing, a whole push
+    /// 200 degrees a second. 2026-12-06, batch 1206 live runs, six pushes of 0.6 held 1.8 to 17.7 s: 40 degrees a second,
+    /// steady, as the eyes anchor followed it. The model until then turned at full speed from 0.7 and not at all below,
+    /// so those turns were never seen and the anchor had to make up 5 to 9 degrees. 0: from the stick's rest, as before.
     pub turn_full_from: f32,
     /// VRChat's speed still counts this long after the stick was let go.
     pub coast_s: f64,
@@ -92,7 +94,7 @@ impl Tuning {
 
 impl Default for Tuning {
     fn default() -> Self {
-        Self { grounded_still: 0.3, turns_per_s: 3.5, turn_full_from: 0.7, stick_speeds: true, anchor: true, anchor_body_frame: true, fused: true, ..Self::before() }
+        Self { grounded_still: 0.3, turns_per_s: 3.5, turn_full_from: 0.5, stick_speeds: true, anchor: true, anchor_body_frame: true, fused: true, ..Self::before() }
     }
 }
 
@@ -142,7 +144,8 @@ impl TurnStick {
             return 0.0;
         }
         if full_from > 0.0 {
-            return if stick.abs() >= full_from { stick.signum() * per_s * seconds } else { 0.0 };
+            let part = ((stick.abs() - full_from) / (1.0 - full_from).max(1e-3)).clamp(0.0, 1.0);
+            return part * stick.signum() * per_s * seconds;
         }
         if stick.abs() < TURN_REST {
             return 0.0;
@@ -1664,6 +1667,18 @@ pub fn median(by: &[V3]) -> Option<V3> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_part_push_turns_in_proportion_from_half_a_push() {
+        // VRChat in the sandbox: half a push nothing, 0.6 about 40 degrees a second, all the way about 200 (batch 1206).
+        let per_s = 200f32.to_radians();
+        let rate = |stick: f32| TurnStick::default().step_by(stick, 1.0, false, per_s, TURN_STEP, Tuning::default().turn_full_from).to_degrees();
+        assert_eq!(rate(0.5), 0.0);
+        assert!((rate(0.6) - 40.0).abs() < 0.5, "{}", rate(0.6));
+        assert!((rate(-0.6) + 40.0).abs() < 0.5, "{}", rate(-0.6));
+        assert!((rate(1.0) - 200.0).abs() < 0.5, "{}", rate(1.0));
+    }
+
     use super::*;
     use crate::geometry::{apply, inverse, norm, sub};
 

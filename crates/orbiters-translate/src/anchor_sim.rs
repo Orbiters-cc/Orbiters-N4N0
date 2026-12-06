@@ -18,6 +18,12 @@ use crate::motion::{
 const DT: f64 = 1.0 / 90.0;
 /// VRChat's smooth turn with the stick all the way (round 1-2: about 200 degrees a second), a little faster than the app's figure.
 const TURN_RATE: f32 = 3.8;
+
+/// How much of [`TURN_RATE`] VRChat turns at with the stick pushed this far: nothing to half a push, then in proportion (the
+/// sandbox: 0.5 nothing, 0.6 40 degrees a second, all the way about 200; batch 1206, 2026-12-06).
+fn vrchat_turn(stick: f32) -> f32 {
+    ((stick.abs() - 0.5) / 0.5).clamp(0.0, 1.0) * stick.signum()
+}
 const GRAVITY: f32 = 9.81;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -177,9 +183,9 @@ pub fn run_late(s: &Scenario, frame: Option<AnchorFrame>, body: Body, tuning: Tu
             let d = rotate(&yaw(w), dir_room);
             t_world = add(t_world, scale(d, DT as f32));
         }
-        if act.turn.abs() >= 0.7 {
+        if vrchat_turn(act.turn) != 0.0 {
             let before = world_of(w, t_world, eyes_room);
-            w += -act.turn.signum() * TURN_RATE * DT as f32;
+            w += -vrchat_turn(act.turn) * TURN_RATE * DT as f32;
             let after = world_of(w, t_world, eyes_room);
             t_world = add(t_world, sub(before, after));
         }
@@ -612,11 +618,11 @@ pub fn run_real(r: &Real, seconds: f64) -> RealErrors {
                 let d = rotate(&yaw(w), add(scale(rr, push[0]), scale(f, push[1])));
                 t_world = add(t_world, scale(d, vr_dt as f32));
             }
-            if act.turn.abs() >= 0.7 {
+            if vrchat_turn(act.turn) != 0.0 {
                 // About VRChat's turning centre, `pivot` world metres behind the eyes.
                 let centre = add(eyes_room, scale(crate::fuse::level_axes(&head_now).1, r.pivot / size));
                 let before = world_of(w, t_world, centre);
-                w += -act.turn.signum() * TURN_RATE * vr_dt as f32;
+                w += -vrchat_turn(act.turn) * TURN_RATE * vr_dt as f32;
                 let after = world_of(w, t_world, centre);
                 t_world = add(t_world, sub(before, after));
             }

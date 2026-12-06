@@ -1913,6 +1913,7 @@ mod tests {
             misses: 3,
             born_moving: false,
             returned: false,
+            pending_source: None,
         });
         let now = Rect::from_min_size(pos2(150.0, 340.0), egui::vec2(200.0, 40.0));
         // As a line of that size read there would be placed.

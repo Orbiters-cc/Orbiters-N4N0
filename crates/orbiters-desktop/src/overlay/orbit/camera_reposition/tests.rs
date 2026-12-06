@@ -1515,3 +1515,71 @@ fn the_way_up_told_lasts_while_the_camera_stays_in_one_hand() {
     r.forget();
     assert_eq!(r.known(), Known::default());
 }
+
+/// Every subset of the five marks the eyes can see, three or four of them, on one eye or on both eyes of one frame: whether a second pose of
+/// the panel fits their pixels (rms under 0.3 px), searched from Astra's alias and 120 guesses up to 45° and 8 cm round the panel. Four on one
+/// eye: one pose, every subset. Three on both eyes: one pose, every subset. Three on one eye: named where a second pose fits; the measure never
+/// takes three on one eye, whichever (the uniqueness rule).
+#[test]
+fn every_three_or_four_of_the_five_marks_fit_one_pose_or_are_named_ambiguous() {
+    let (real, alt) = alias();
+    let eyes = pair();
+    let mirror = mirrors()[0];
+    let mut guesses = vec![alt];
+    for i in 0..120 {
+        let a = i as f32;
+        let axis = [(a * 1.7).sin(), (a * 2.3).cos(), (a * 0.9).sin() + 0.1];
+        let n = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+        let angle = 45f32.to_radians() * ((i % 8) + 1) as f32 / 8.0;
+        let by = [(a * 1.1).sin() * 0.08, (a * 1.9).cos() * 0.08, (a * 2.9).sin() * 0.08];
+        guesses.push(then(&real, &with_rot(exp(axis.map(|v| v / n * angle)), by)));
+    }
+    // The poses other than the panel's that fit, as (mm, degrees) from it.
+    let others = |seen: &[(Matrix34, Mirror, [f32; 2], [Option<[f32; 2]>; MARKS])], stereo: bool| -> (usize, Vec<(f32, f32)>) {
+        let mut fits = 0;
+        let mut wrong: Vec<(f32, f32)> = Vec::new();
+        for g in &guesses {
+            if let Ok((f, _, rms)) = solve_marks(seen, g, U4, stereo) {
+                if rms < 0.3 {
+                    fits += 1;
+                    let off = (apart_m(&f, &real) * 1000.0, turned_deg(&f, &real));
+                    if (off.0 > 1.0 || off.1 > 0.2) && !wrong.iter().any(|w| (w.0 - off.0).abs() < 1.0 && (w.1 - off.1).abs() < 0.5) {
+                        wrong.push(off);
+                    }
+                }
+            }
+        }
+        (fits, wrong)
+    };
+    let mut ambiguous_on_one_eye = Vec::new();
+    for size in [4usize, 3] {
+        for mask in 0u32..(1 << MARKS) {
+            if mask.count_ones() as usize != size {
+                continue;
+            }
+            let ids: Vec<usize> = (0..MARKS).filter(|&k| mask & (1 << k) != 0).collect();
+            let shots = [shot5(eyes[0], real, &ids, false, Some(1)), shot5(eyes[1], real, &ids, false, Some(1))];
+            let one = [(eyes[0], mirror, WHOLE, shots[0].marks)];
+            let both = [(eyes[0], mirror, WHOLE, shots[0].marks), (eyes[1], mirror, WHOLE, shots[1].marks)];
+            let (fits_one, wrong_one) = others(&one, false);
+            let (fits_both, wrong_both) = others(&both, true);
+            eprintln!("marks {ids:?}: one eye {fits_one} fits, other poses {wrong_one:?}; both eyes {fits_both} fits, other poses {wrong_both:?}");
+            assert!(fits_one > 0 && fits_both > 0, "marks {ids:?}: never solved");
+            assert!(wrong_both.is_empty(), "marks {ids:?} on both eyes of one frame: a second pose fits: {wrong_both:?}");
+            if size == 4 {
+                assert!(wrong_one.is_empty(), "marks {ids:?} on one eye: a second pose fits: {wrong_one:?}");
+            } else {
+                if !wrong_one.is_empty() {
+                    ambiguous_on_one_eye.push(ids.clone());
+                }
+                // Whatever the subset, three on one eye are never measured.
+                let none = shot5(eyes[1], real, &[], false, Some(1));
+                let known = Known { width: true, way_up: true };
+                assert!(measure_known(&shots[0], Some(&none), None, eyes, width_m(U4), Some((real, U4)), known).is_err(), "marks {ids:?} on one eye were measured");
+            }
+        }
+    }
+    eprintln!("three on one eye with a second pose found: {} of 10: {ambiguous_on_one_eye:?}", ambiguous_on_one_eye.len());
+    // Astra's own case (marks 0, 1, 2) is among them: the search does find second poses.
+    assert!(ambiguous_on_one_eye.contains(&vec![0, 1, 2]));
+}

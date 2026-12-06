@@ -1320,7 +1320,7 @@ impl Resync {
         if places < PLACES_AT_LEAST {
             self.note(received, "unlearnt", dot(offset, offset).sqrt());
             self.unlearnt += 1;
-            self.unlearnt_last = Some(("the copy at fewer than three places apart", dot(offset, offset).sqrt(), places));
+            self.unlearnt_last = Some(("the copy at fewer than three places apart", dot(offset, offset).sqrt(), places)); // i18n: not shown (diagnostics)
             return None;
         }
         // N4N0's marks put the copy on VRChat's panel: it is right, so a world that says it is centimetres off is a fit of too few places
@@ -1329,7 +1329,7 @@ impl Resync {
         if self.measured && dot(offset, offset).sqrt() > MEASURED_OFFSET_AT_MOST_M {
             self.note(received, "unlearnt", dot(offset, offset).sqrt());
             self.unlearnt += 1;
-            self.unlearnt_last = Some(("N4N0's marks measured the copy", dot(offset, offset).sqrt(), places));
+            self.unlearnt_last = Some(("N4N0's marks measured the copy", dot(offset, offset).sqrt(), places)); // i18n: not shown (diagnostics)
             return None;
         }
         self.world = Some(world);

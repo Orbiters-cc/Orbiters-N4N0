@@ -1917,9 +1917,19 @@ fn reading(
         if let Some((id, bounds)) = target {
             last_peek = id;
             verified = peek::capture(id, bounds, registration, shared, stop, source, reader, crops, &mut pictures, eye_to_head, raw);
-            if verified.is_none() && peek_retry_logged.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(5)) {
-                note(&format!("peek of line {id} had no verified uncovered stereo frame; keeping it masked and retrying")); // i18n: not shown (a log line)
-                peek_retry_logged = Some(Instant::now());
+            if verified.is_none() {
+                let mut c = lock();
+                {
+                    let s = shared.locked();
+                    if s.registration != registration || s.through != Through::World || s.paused { continue; }
+                }
+                if let Some(scene) = c.unverified_peek(id, started.elapsed().as_secs_f64()) {
+                    shared.locked().scene = Some(scene);
+                    note(&format!("withdrawing line {id} after two unverified peeks; looking for its words as a new line")); // i18n: not shown (a log line)
+                } else if peek_retry_logged.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(5)) {
+                    note(&format!("peek of line {id} had no verified uncovered stereo frame; keeping it masked for one retry")); // i18n: not shown (a log line)
+                    peek_retry_logged = Some(Instant::now());
+                }
             }
         }
         let (head, taken, shown) = if let Some(f) = verified {

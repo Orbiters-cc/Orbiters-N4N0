@@ -129,6 +129,8 @@ pub struct Track {
     pub returned: bool,
     /// A differing source read once at this position. A second clean read must agree.
     pub pending_source: Option<String>,
+    /// Failed attempts to see beneath this label since its source was last confirmed.
+    pub unverified_peeks: u8,
 }
 
 impl Track {
@@ -368,6 +370,7 @@ impl Tracker {
                     t.sightings += 1;
                     t.misses = 0;
                     t.returned = false;
+                    t.unverified_peeks = 0;
                 }
                 None => fresh.push(Track {
                     id: {
@@ -390,6 +393,7 @@ impl Tracker {
                     born_moving: self.moving,
                     returned: false,
                     pending_source: None,
+                    unverified_peeks: 0,
                 }),
             }
         }

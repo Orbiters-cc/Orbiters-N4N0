@@ -192,6 +192,7 @@ fn our_own_translations_are_masked_and_known_as_covered() {
         born_moving: false,
         returned: false,
         pending_source: None,
+        unverified_peeks: 0,
     };
     assert_eq!(pipeline::seen(&look, &track), Seen::Covered { changed: false });
     track.id = 2;

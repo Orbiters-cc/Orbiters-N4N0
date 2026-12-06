@@ -185,6 +185,79 @@ def launch_refusal(launches=1):
         return f'launch budget spent: {today} sandbox VRChat launches today (budget {LAUNCH_BUDGET_DAY}). Use the running VRChat.'
     return None
 
+# ---- the test app's stand-in account (2026-12-06) -------------------------------------------------------------------
+# A test app used to run on the owner's own account folders: a 17.6 cm camera misreading made in the sandbox became the
+# value his app used (layout agent, CAMERA-LAYOUT.md round 3b). Every app the sandbox starts now runs on a stand-in account
+# per turn owner, ROOT/accounts/<owner>: ORBITERS_SETUP_SANDBOX (orbiters_home: every account folder the app asks for) and
+# the environment's folder variables point into it. The app's own `--sandbox` cannot be used: a sandboxed service refuses
+# to start beside VRChat or SteamVR and starts no overlay. Not moved (shared, not the owner's Orbiters data): the registry
+# (VRChat's settings are read there; the app's runtime writes are its notification and booster keys), and three links to
+# shared folders the app must reach: openvr's paths (Local\openvr), VRChat's logs and OSC config (LocalLow\VRChat), the
+# sandbox's own build folder (Home\.orbiters-build). The account is seeded with copies (the owner's files are read, never
+# written): Roaming\Orbiters, Local\Orbiters without its big caches, and the sign-in (Roaming\Unity\Editor-5.x\Preferences\MCB),
+# the sign-in copied fresh at every start.
+ACCOUNTS=ROOT/'accounts'
+ACCOUNT_FOLDERS={'USERPROFILE':'Home','HOME':'Home','APPDATA':'Roaming','LOCALAPPDATA':'Local','TEMP':'Temp','TMP':'Temp'}
+ACCOUNT_LINKS=(('Local/openvr',LOCAL/'openvr'),('LocalLow/VRChat',HOME/'AppData/LocalLow/VRChat'),('Home/.orbiters-build',HOME/'.orbiters-build'))
+SEED_SKIP_LOCAL={'models','unitycache','logs','logger','vpm','vpmlistings','menu-reports','package-icons','project-pictures',
+                 'avatar-thumbnails','world-thumbnails','mixer','painterlink'}
+
+def real_orbiters_folders():
+    """The owner's own per-user Orbiters folders (what a test must never write)."""
+    return [ROAMING/'Orbiters',LOCAL/'Orbiters',HOME/'Documents'/'Orbiters',HOME/'Orbiters']
+
+def _junction(link,target):
+    if link.exists() or link.is_symlink() or not target.exists():return
+    link.parent.mkdir(parents=True,exist_ok=True)
+    import subprocess
+    subprocess.run(['cmd','/c','mklink','/J',str(link),str(target)],capture_output=True,creationflags=subprocess.CREATE_NO_WINDOW,check=True)
+
+def _seed_tree(source,dest,skip=()):
+    if not source.is_dir():return
+    for item in source.iterdir():
+        if item.name.lower() in skip or item.name.lower().startswith('unity-folders') or item.suffix.lower()=='.tmp':continue
+        target=dest/item.name
+        try:
+            if item.is_dir():
+                if item.name.lower()=='cache' and source.name.lower()=='desktop':continue   # Local\Orbiters\Desktop\cache: 0.9 GB
+                shutil.copytree(item,target,dirs_exist_ok=True)
+            else:
+                target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(item,target)
+        except OSError:pass   # a file in use is left out; the app makes its own
+
+def app_account(owner):
+    """The stand-in account of `owner`'s test apps, made and seeded on first use: (folder, environment additions)."""
+    account=ACCOUNTS/re.sub(r'[^A-Za-z0-9._-]','_',owner)
+    fresh=not (account/'seeded').exists()
+    for sub in set(ACCOUNT_FOLDERS.values())|{'Documents','Pictures','LocalLow'}:(account/sub).mkdir(parents=True,exist_ok=True)
+    for link,target in ACCOUNT_LINKS:_junction(account/link,target)
+    if fresh:
+        _seed_tree(ROAMING/'Orbiters',account/'Roaming'/'Orbiters')
+        _seed_tree(LOCAL/'Orbiters',account/'Local'/'Orbiters',SEED_SKIP_LOCAL)
+        (account/'seeded').write_text(time.strftime('%Y-%m-%d %H:%M:%S'))
+    _seed_tree(ROAMING/'Unity'/'Editor-5.x'/'Preferences'/'MCB',account/'Roaming'/'Unity'/'Editor-5.x'/'Preferences'/'MCB')
+    env={'ORBITERS_SETUP_SANDBOX':str(account)}
+    env.update({name:str(account/sub) for name,sub in ACCOUNT_FOLDERS.items()})
+    return account,env
+
+def app_account_problem(pid,account):
+    """Why the running test app is not on its stand-in account, or None: its environment (read from the process) must name
+    the account, and none of its open files may lie in the owner's own Orbiters folders."""
+    try:
+        process=psutil.Process(pid);env=process.environ()
+    except (psutil.Error,OSError) as error:return f'the app (pid {pid}) cannot be inspected: {error}'
+    want=Path(account).resolve()
+    for name in ('ORBITERS_SETUP_SANDBOX',)+tuple(ACCOUNT_FOLDERS):
+        value=env.get(name)
+        if not value or not Path(value).resolve().is_relative_to(want):
+            return f'the app resolves {name} to {value or "nothing"}, not its stand-in account {want}'
+    real=[p.resolve() for p in real_orbiters_folders()]
+    try:files=[Path(f.path).resolve() for f in process.open_files()]
+    except (psutil.Error,OSError):files=[]
+    for f in files:
+        if any(f.is_relative_to(r) for r in real):return f"the app has the owner's own file open: {f}"
+    return None
+
 ABANDONED_PROBES=[]
 
 def run_probe(command,timeout=30):
@@ -1193,11 +1266,13 @@ class Session:
             env['ORBITERS_VR_SANDBOX_OWNER']=holder['owner'];env['ORBITERS_VR_SANDBOX_LEASE']=holder['token']
             # The test app's logs stay in the sandbox: the person's own Orbiters logs folder is never written by a test build.
             env['ORBITERS_SANDBOX_LOGS']=str(logs);logs.mkdir(parents=True,exist_ok=True)
+            # Its account: a stand-in per turn owner, never the owner's own folders (app_account).
+            account,stand_ins=app_account(holder['owner']);env.update(stand_ins)
             with (ROOT/'app-out.log').open('a') as out,(ROOT/'app-err.log').open('a') as err:
                 proc=subprocess.Popen([str(exe),'--hidden'],env=env,stdout=out,stderr=err,creationflags=subprocess.CREATE_NO_WINDOW,cwd=exe.parent)
-            app={'pid':proc.pid,'create_time':psutil.Process(proc.pid).create_time(),'exe':str(exe),'logs':str(logs)}
+            app={'pid':proc.pid,'create_time':psutil.Process(proc.pid).create_time(),'exe':str(exe),'logs':str(logs),'account':str(account)}
             holder['app']=app;self.j['turn_app']=app;self.j['app_test_exe']=str(exe);atomic_json(JOURNAL,self.j);self.publish()
-            return {'app_pid':proc.pid,'restore':str(install),'logs':str(logs)}
+            return {'app_pid':proc.pid,'restore':str(install),'logs':str(logs),'account':str(account)}
         if action=='vrchat':
             world,instance,user=args['world_id'],args['instance'],args['user_id']
             if not re.fullmatch(r'wrld_[0-9a-f-]{36}',world) or not re.fullmatch(r'usr_[0-9a-f-]{36}',user):raise ValueError('invalid identity')

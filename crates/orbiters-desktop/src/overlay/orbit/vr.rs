@@ -1565,6 +1565,14 @@ impl OrbitVr {
             }
         }
         if self.camera_reposition.is_measuring() {
+            if sandbox {
+                let info = serde_json::json!({
+                    "press": self.camera_reposition.number(), "ns": orbiters_core::clock::now_ns(), "prediction": prediction,
+                    "frame_clock": frame_clock, "head": head.map(|h| h.m), "hands": hands.map(|h| h.map(|p| p.m)),
+                    "holder": holder, "generation": self.camera_reposition.generation(),
+                });
+                super::super::vr_log::line(&format!("camera press tracking: {info}")); // i18n: not shown (diagnostics)
+            }
             // Half the press gone with none of N4N0's marks: our markers too, to tell a camera out of view from an avatar that draws none.
             if self.camera_reposition.wants_markers(now) {
                 if let Some(at) = frame {
@@ -1584,7 +1592,7 @@ impl OrbitVr {
                 if let Some(aim_at) = aim_at {
                     // Nothing measured the panel since the camera opened (the copy is the opening's guess): the whole eyes at once.
                     let wide = (!self.camera_measuring.measured || !marks_in_view(&aim_at.0)) && self.camera_reposition.latest_marks().is_none();
-                    looker.aim(rp::Aim { markers: frozen.map(|(p, u)| rp::markers_in_room(&p, u)), believed: Some(aim_at), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(aim_at.1), every: Duration::ZERO, hold: false, wide, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
+                    looker.aim(rp::Aim { trace_press: sandbox.then(|| self.camera_reposition.number()), markers: frozen.map(|(p, u)| rp::markers_in_room(&p, u)), believed: Some(aim_at), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(aim_at.1), every: Duration::ZERO, hold: false, wide, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
                 }
                 let number = self.camera_reposition.number();
                 for look in looker.take() {
@@ -1726,7 +1734,7 @@ impl OrbitVr {
             // Without our markers the eye is SteamVR's for the picture's frame: only while the head turns slowly.
             let hold = self.camera_reposition.head_turning().is_none_or(|deg_s| deg_s > rp::KEEP_STILL_DEG_S);
             if let Some(looker) = self.camera_looker.as_ref() {
-                looker.aim(rp::Aim { markers: None, believed: Some((at, unit)), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(unit), every: rp::KEEP_EVERY, hold, wide: false, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
+                looker.aim(rp::Aim { trace_press: None, markers: None, believed: Some((at, unit)), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(unit), every: rp::KEEP_EVERY, hold, wide: false, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
                 for look in looker.take() {
                     let kept = look.result.and_then(|m| self.camera_reposition.kept_measure(&mut self.camera_keeper, now, &m, held));
                     let tally = &mut self.camera_keep_tally;

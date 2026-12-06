@@ -666,6 +666,7 @@ pub struct Measured {
     /// The head as it stood when the picture was made (its time is found from it).
     pub head: Matrix34,
     pub stereo: bool,
+    /// Radial pixel RMS of the fitted avatar marks, or of the overlay eye correction for an outline.
     pub marker_rms_px: f32,
     pub eye_off_deg: f32,
     pub method: Method,
@@ -810,7 +811,7 @@ pub fn measure_known(
                 "N4N0's corner marks say the panel is farther from where it was than the way up believed can be trusted for" // i18n: not shown (diagnostics)
             });
         }
-        return Ok(Measured { frame, unit, head, stereo, marker_rms_px: left_rms, eye_off_deg: left_off, method: Method::Marks, frame_time_s: None, frame_index: None, generation: 0, odd });
+        return Ok(Measured { frame, unit, head, stereo, marker_rms_px: rms, eye_off_deg: left_off, method: Method::Marks, frame_time_s: None, frame_index: None, generation: 0, odd });
     }
     // Without the avatar's help: VRChat's outline, which only our markers' correction makes exact.
     if markers.is_none() {
@@ -1916,6 +1917,8 @@ pub fn width_m(unit: f32) -> f32 {
 /// how each eye's picture covers its view, the panel's width as believed (for a one-eyed solve), how often to look, and whether to hold off.
 #[derive(Clone, Copy, Debug)]
 pub struct Aim {
+    /// Capture every optical input for a sandbox press, including successful looks.
+    pub trace_press: Option<u32>,
     pub markers: Option<[[f32; 3]; 4]>,
     pub believed: Option<(Matrix34, f32)>,
     pub eyes: [Matrix34; 2],
@@ -2407,6 +2410,18 @@ fn look(
                 let result = measure_known(&shots[0], Some(&shots[1]), markers.as_ref().map(|m| &m[..]), now.eye_to_head, now.width_m, believed, known)
                     .map(|m| Measured { frame_time_s, frame_index: index, generation: now.generation, ..m });
                 let solved_ms = began.elapsed().as_secs_f32() * 1000.0 - read_ms - found_ms;
+                if let Some(press) = now.trace_press {
+                    let info = serde_json::json!({
+                        "press": press, "frame_index": index, "frame_time_s": frame_time_s, "generation": now.generation,
+                        "eye_frames": shots.each_ref().map(|s| s.frame), "eyes": shots.each_ref().map(|s| s.eye.m),
+                        "eye_to_head": now.eye_to_head.map(|e| e.m), "whole": shots.each_ref().map(|s| s.size),
+                        "projection": now.mirrors.map(|m| serde_json::json!({"from": m.from, "spans": m.spans})),
+                        "marks": shots.each_ref().map(|s| s.marks), "markers": shots.each_ref().map(|s| s.markers),
+                        "markers_room": markers, "believed": believed.map(|(at, unit)| (at.m, unit)),
+                        "known": [known.width, known.way_up], "width_m": now.width_m,
+                    });
+                    super::super::vr_log::line(&format!("camera press optics: {info}")); // i18n: not shown (diagnostics)
+                }
                 {
                     let mut c = costs.locked();
                     c.push_back([read_ms, found_ms, solved_ms]);

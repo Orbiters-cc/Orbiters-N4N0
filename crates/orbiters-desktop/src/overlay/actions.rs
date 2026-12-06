@@ -553,6 +553,7 @@ struct Orbit {
     block: ActionSetHandle,
     hands: [orbiters_openvr::input::InputSourceHandle; 2],
     triggers: [ActionHandle; 2],
+    pulls: [ActionHandle; 2],
 }
 
 impl Actions {
@@ -594,6 +595,7 @@ impl Actions {
                 block: input.action_set("/actions/orbit_block").map_err(fail)?,
                 hands: [input.input_source("/user/hand/left").map_err(fail)?, input.input_source("/user/hand/right").map_err(fail)?],
                 triggers: [input.action("/actions/orbit_block/in/trigger_left").map_err(fail)?, input.action("/actions/orbit_block/in/trigger_right").map_err(fail)?],
+                pulls: [input.action("/actions/orbit_block/in/pull_left").map_err(fail)?, input.action("/actions/orbit_block/in/pull_right").map_err(fail)?],
             };
             let grip_set = input.action_set("/actions/grip").map_err(fail)?;
             let grip = [input.action("/actions/grip/in/value_left").map_err(fail)?, input.action("/actions/grip/in/value_right").map_err(fail)?];
@@ -679,6 +681,16 @@ impl Actions {
         self.blocked_since.set(std::array::from_fn(|h| active[h].then(|| since[h].unwrap_or(now))));
         self.blocked_active.set(active);
         ok
+    }
+
+    /// The existing high-priority trigger binding publishes both click and analog pull.
+    pub fn camera_trigger_pulls(&self, steamvr: &vr::Client) -> [Option<f32>; 2] {
+        let (Some(orbit), Ok(input)) = (self.orbit, steamvr.input()) else { return [None; 2] };
+        std::array::from_fn(|h| {
+            if !self.blocked_active.get()[h] { return None; }
+            let data = input.analog(orbit.pulls[h]).ok()?;
+            (data.active && data.x.is_finite()).then_some(data.x)
+        })
     }
 
     /// Fresh level and the instant the current continuous override was acknowledged.

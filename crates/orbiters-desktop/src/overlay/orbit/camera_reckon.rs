@@ -1588,6 +1588,23 @@ mod tests {
     }
 
     #[test]
+    fn camera_layout4_blocked_x_does_not_close_the_recorded_camera() {
+        use super::super::block::{CameraTrigger, TriggerSample};
+        let data = recorded();
+        let aim = data["aims"].as_array().unwrap().iter().find(|a| a["name"] == "cxc60").unwrap();
+        let mut reckon = Reckon::lying_at(m(&aim["panel"]));
+        let hands = [None, Some(m(&aim["hand"]))];
+        let mut trigger = CameraTrigger::default();
+        let since = std::time::Instant::now();
+        for (down, blocked, closes) in [(false, true, false), (true, true, false), (true, false, false), (false, false, false), (true, false, true)] {
+            let sample = Some(TriggerSample { down, since: blocked.then_some(since), changed_after_block: false });
+            let game = trigger.scene_press(sample);
+            trigger.read(blocked, sample);
+            assert_eq!(reckon.tick(hands, [false; 2], [false, game]).1.closed, closes);
+        }
+    }
+
+    #[test]
     fn a_trigger_with_vrchats_laser_on_the_x_closes_it_and_nothing_else_does() {
         let data = recorded();
         for aim in data["aims"].as_array().unwrap().iter().chain(data["aims_m4"].as_array().unwrap()) {

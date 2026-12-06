@@ -73,6 +73,7 @@ pub struct CameraTrigger {
     armed: Option<Instant>,
     owner: Option<PressOwner>,
     unread: bool,
+    scene_up: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,7 +81,23 @@ enum PressOwner { Tools, Game }
 
 impl CameraTrigger {
     pub fn held(&self) -> bool { self.owner.is_some() }
+    pub fn reserved(&self) -> bool { self.armed.is_some() }
+    pub fn leave(&mut self) {
+        *self = Self { scene_up: self.scene_up, ..Self::default() };
+    }
     pub fn captured(&self) -> bool { self.owner == Some(PressOwner::Tools) }
+
+    /// The camera X can close only on a fresh scene-visible down. Record the
+    /// free down's owner now, before camera motion and the later hit test. A
+    /// blocked or missing read breaks the witnessed free up/down sequence.
+    pub fn scene_press(&mut self, sample: Option<TriggerSample>) -> bool {
+        let free_up = self.scene_up;
+        self.scene_up = sample.is_some_and(|s| !s.down && s.since.is_none());
+        let Some(s) = sample.filter(|s| s.since.is_none()) else { return false };
+        let new_down = s.down && !self.held() && !self.unread;
+        self.read(false, Some(s));
+        free_up && new_down && self.owner == Some(PressOwner::Game)
+    }
 
     pub fn reserve(&self, on: bool, sample: Option<TriggerSample>) -> bool {
         match sample {
@@ -112,13 +129,14 @@ impl CameraTrigger {
 /// updated synchronously on a handover, and only the resulting snapshot can
 /// authorize dispatch. A down already read while free cannot change owners.
 pub fn route_camera_triggers(
-    routes: &mut [CameraTrigger; 2], camera: [bool; 2], on: [bool; 2], active: [bool; 2],
+    routes: &mut [CameraTrigger; 2], camera: [bool; 2], aim: impl Fn(usize) -> (bool, bool), active: [bool; 2],
     blocked: &mut [bool; 2], mut readings: [Option<TriggerSample>; 2],
     mut update: impl FnMut([bool; 2]) -> [Option<TriggerSample>; 2],
 ) -> [(bool, bool); 2] {
     for h in 0..2 {
         if camera[h] {
-            blocked[h] = routes[h].reserve(on[h], readings[h]);
+            let (on, waiting) = aim(h);
+            blocked[h] = routes[h].reserve(on || (waiting && readings[h].is_some_and(|s| !s.down)), readings[h]);
             if readings[h].is_some_and(|s| !s.down || s.since.is_none()) {
                 routes[h].read(false, readings[h]);
             }
@@ -135,7 +153,7 @@ pub fn route_camera_triggers(
             if let Some(s) = readings[h].as_mut() {
                 s.changed_after_block = false;
                 if !s.down && s.since.is_some() {
-                    routes[h].read(on[h], Some(*s));
+                    routes[h].read(aim(h).0, Some(*s));
                     return true;
                 }
             }
@@ -150,8 +168,9 @@ pub fn route_camera_triggers(
     }
     std::array::from_fn(|h| {
         if !camera[h] { return (false, false); }
-        let edge = routes[h].read(on[h] && blocked[h], readings[h]);
-        blocked[h] = routes[h].reserve(on[h], readings[h]);
+        let (on, waiting) = aim(h);
+        let edge = routes[h].read(on && blocked[h], readings[h]);
+        blocked[h] = routes[h].reserve(on || (waiting && readings[h].is_some_and(|s| !s.down)), readings[h]);
         edge
     })
 }
@@ -332,7 +351,7 @@ mod tests {
             let mut blocked = [false; 2];
             let free = Some(TriggerSample { down: down_before, since: None, changed_after_block: false });
             let mut updates = 0;
-            let edge = route_camera_triggers(&mut routes, [true, false], [true, false], [false; 2], &mut blocked, [free, None], |wanted| {
+            let edge = route_camera_triggers(&mut routes, [true, false], |h| (h == 0, false), [false; 2], &mut blocked, [free, None], |wanted| {
                 assert_eq!(wanted, [true, false]);
                 updates += 1;
                 let down = updates > 1 || first_blocked;

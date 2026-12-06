@@ -453,158 +453,62 @@ pub fn orb_circle(rect: Rect) -> (Pos2, f32) {
 }
 
 /// Where a pressable item of the cluster is drawn: its middle and radius (a round button's circle, a chip's disc). The flight recorder's
-/// `parts` line and the generous hit both measure from it, so they agree with what is drawn.
+/// `parts` line and hit test both measure from it.
 pub fn target(item: &Item) -> Option<(Pos2, f32)> {
+    painted_target(item).filter(|_| item.action != Action::Idle)
+}
+
+fn painted_target(item: &Item) -> Option<(Pos2, f32)> {
     match item.look {
         Look::CameraOrb(_) => Some(orb_circle(item.rect)),
-        Look::CameraChip(_) if item.action != Action::Idle => Some((item.rect.center(), item.rect.width().min(item.rect.height()) / 2.0)),
+        Look::CameraChip(chip) => Some((item.rect.center(), if chip == Chip::Rec { item.rect.height() / 2.0 } else { detail().chip_r })),
         _ => None,
     }
 }
 
-/// How far past its drawn circle a round button takes a laser, where no other part is nearer (batch 1207: a person's laser at human pace
-/// lands a few millimetres off; the look does not change).
-pub const ROUND_REACH: f32 = 1.28;
-/// How far past the band's own edge an arc's cells reach, in the part's units (its chips' radius is 14).
-pub const CELL_MARGIN: f32 = 6.0;
+/// One logical unit of hysteresis (0.7 mm at the review fixture's scale).
+/// A directly hit fill always takes precedence over this rim.
+const RIM: f32 = 1.0;
 
-/// Which of one cluster part's items a laser at `p` (in the part's units, anywhere on its plane) is on, generously (batch 1207), and how
-/// near: its distance from the item's middle over the item's drawn radius. Across parts the nearest wins (the smallest number), except
-/// that an arc's chip owns its whole cell.
-/// - Inside a drawn circle or disc: that item, under 1.
-/// - An arc's chip: its whole cell of the band, the cells' borders midway between neighbouring chips and the ends half a step past the
-///   last chips, across the band's full thickness and [`CELL_MARGIN`] more. Such a hit counts 1, so a cell beats a round button's reach
-///   but never its drawn circle.
-/// - A round button: within [`ROUND_REACH`] of its radius, counted as that ratio.
-pub fn generous_hit(zone: Zone, items: &[Item], size: egui::Vec2, p: Pos2) -> Option<(usize, f32)> {
-    fn take(best: &mut Option<(usize, f32)>, i: usize, key: f32) {
-        if best.is_none_or(|(_, b)| key < b) {
-            *best = Some((i, key));
-        }
+/// The distance outside the paint. The recording control has semicircular ends.
+fn outside(item: &Item, p: Pos2) -> Option<f32> {
+    let (mut c, r) = painted_target(item)?;
+    if matches!(item.look, Look::CameraChip(Chip::Rec)) {
+        c.x = p.x.clamp(item.rect.left() + r, item.rect.right() - r);
     }
-    let mut best: Option<(usize, f32)> = None;
+    Some(c.distance(p) - r)
+}
+
+/// Intersect the actual band, including its rounded ends, before dividing it among the chips.
+fn band_hit(zone: Zone, items: &[Item], size: egui::Vec2, p: Pos2) -> bool {
+    let line = match zone {
+        Zone::CameraTimer => {
+            if items.iter().any(|i| matches!(i.look, Look::CameraChip(Chip::Rec))) { return false; }
+            timer_line(size.x, size.y, items.iter().filter(|i| matches!(i.look, Look::CameraChip(_))).count())
+        }
+        Zone::CameraLength => arc_line(Arc::Length, size.x, size.y),
+        _ => return false,
+    };
+    let angle = (p.x - line.centre.x).atan2(line.centre.y - p.y);
+    line.at(angle.clamp(line.from, line.to)).distance(p) <= detail().chip_r + detail().inset
+}
+
+/// One pick per ray, independent of trigger state. Filled controls come before their rim
+/// and before cells on the painted band. Within a band the caller supplies the distance
+/// to the chip centre as viewed from the laser origin.
+pub fn face_pick(zone: Zone, items: &[Item], size: egui::Vec2, p: Pos2, lit: Option<Action>, distance: impl Fn(Pos2) -> f32) -> Option<(usize, u8)> {
+    let band = band_hit(zone, items, size, p);
+    let mut best = None;
     for (i, item) in items.iter().enumerate() {
-        if let Some((c, r)) = target(item) {
-            let near = c.distance(p) / r.max(1.0);
-            if near <= 1.0 || (matches!(item.look, Look::CameraOrb(_)) && near <= ROUND_REACH) {
-                take(&mut best, i, near);
-            }
+        let Some(gap) = outside(item, p) else { continue };
+        let tier = if gap <= 0.0 { 0 } else if Some(item.action) == lit && gap <= RIM { 1 } else if band { 2 } else { continue };
+        let (c, _) = painted_target(item)?;
+        let key = (tier, distance(c));
+        if best.is_none_or(|(prior, _)| key < prior) {
+            best = Some((key, i));
         }
     }
-    let arc = match zone {
-        Zone::CameraTimer => Arc::Timer,
-        Zone::CameraLength => Arc::Length,
-        _ => return best,
-    };
-    let chips: Vec<(usize, Pos2, f32)> = items.iter().enumerate().filter(|(_, it)| matches!(it.look, Look::CameraChip(_))).filter_map(|(i, it)| target(it).map(|(c, r)| (i, c, r))).collect();
-    match chips.as_slice() {
-        [] => {}
-        // One alone on its arc (a recording's Stop): its own shape and the margin round it.
-        [(i, _, _)] => {
-            if items[*i].rect.expand(CELL_MARGIN).contains(p) {
-                take(&mut best, *i, 1.0);
-            }
-        }
-        _ => {
-            let line = arc_line(arc, size.x, size.y);
-            let angle = |q: Pos2| (q.x - line.centre.x).atan2(line.centre.y - q.y);
-            let mut by_angle: Vec<(f32, usize, Pos2, f32)> = chips.iter().map(|&(i, c, r)| (angle(c), i, c, r)).collect();
-            by_angle.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let d = detail();
-            let reach = d.chip_r + d.inset + CELL_MARGIN;
-            let radius = line.centre.distance(by_angle[0].2);
-            let (a, along) = (angle(p), line.centre.distance(p));
-            if (along - radius).abs() <= reach {
-                let n = by_angle.len();
-                for k in 0..n {
-                    let lo = if k == 0 { by_angle[0].0 - (by_angle[1].0 - by_angle[0].0) / 2.0 } else { (by_angle[k - 1].0 + by_angle[k].0) / 2.0 };
-                    let hi = if k == n - 1 { by_angle[k].0 + (by_angle[k].0 - by_angle[k - 1].0) / 2.0 } else { (by_angle[k].0 + by_angle[k + 1].0) / 2.0 };
-                    if (lo..hi).contains(&a) {
-                        let (_, i, c, r) = by_angle[k];
-                        // Its own disc keeps its nearness (under 1); the rest of the cell counts 1.
-                        take(&mut best, i, (c.distance(p) / r.max(1.0)).min(1.0));
-                    }
-                }
-            }
-        }
-    }
-    best
-}
-
-/// How far, in its own radii, the part a laser pointed at last frame keeps it once the laser is off that part's circle (batch 1207, the
-/// sandbox at 0.4-0.7 m/s: the aiming hand's laser trails the camera the other hand carries by 2-3 cm, and "…" lost 4 presses of 21
-/// just past its cell).
-pub const STICK_REACH: f32 = 2.4;
-
-/// How far, in its own radii, the part shown pointed at in the frame before a trigger goes down takes that press (batch 1207 sandbox: a
-/// laser held on a chip by a hand that follows the carried camera wanders 2.5-3.5 cm between two frames; what the person saw lit is what
-/// they meant, and no one presses something in the frame it first lights).
-pub const PRESS_REACH: f32 = 4.0;
-
-/// One part of the cluster as a laser meets it (batch 1207, Astra's review of 9671e28c).
-/// - `at`: where on the part's own drawn face, at its spring's pose, which is what the eye sees under the beam's end.
-/// - `flat`: where on the cluster's one plane. It only keeps the part already lit when a spring moves it in depth.
-/// - `along`: how far along the laser the part is met.
-#[derive(Clone, Copy, Debug)]
-pub struct Met<'a> {
-    pub zone: Zone,
-    pub items: &'a [Item],
-    pub size: egui::Vec2,
-    pub at: Pos2,
-    pub flat: Option<Pos2>,
-    pub along: f32,
-}
-
-/// Which item of which part a laser picks, as (part, item). `lit` is the part shown lit the frame before, and `pressing` is true in the frame
-/// its trigger goes down. The checks run in this order:
-/// 1. **A press** takes the part shown lit while the laser is within [`PRESS_REACH`] of it, even over another part's circle.
-/// 2. **A painted circle or disc** the laser passes through, read on that part's own face. If several, the one nearest along the laser,
-///    the one in front. A ray through a chip's drawn middle is that chip at any angle (Astra: on the shared plane it landed 18.6 mm away,
-///    more than a chip's radius).
-/// 3. **The lit part** keeps the laser within [`STICK_REACH`] of it, on its own face or on the one plane. A part that swims under the
-///    laser, or that its spring moves in depth under a grazing laser, stays the one pointed at.
-/// 4. **The generous reach:** an arc's cell, a round button's reach. The nearest wins; an equal score goes to the lit part's zone, then
-///    to the part nearer along the laser.
-///
-/// An empty background (Idle) is never picked.
-pub fn cluster_choice(parts: &[Met], lit: Option<(Zone, Action)>, pressing: bool) -> Option<(usize, usize)> {
-    let lit_item = lit.filter(|(_, action)| *action != Action::Idle).and_then(|(zone, action)| {
-        parts.iter().enumerate().find(|(_, m)| m.zone == zone).and_then(|(p, m)| m.items.iter().position(|it| it.action == action).map(|k| (p, k)))
-    });
-    let lit_within = |reach: f32| {
-        lit_item.filter(|&(p, k)| {
-            let m = &parts[p];
-            target(&m.items[k]).is_some_and(|(c, r)| c.distance(m.at) <= r * reach || m.flat.is_some_and(|f| c.distance(f) <= r * reach))
-        })
-    };
-    if pressing {
-        if let Some(kept) = lit_within(PRESS_REACH) {
-            return Some(kept);
-        }
-    }
-    let mut drawn: Option<(f32, usize, usize)> = None;
-    for (p, m) in parts.iter().enumerate() {
-        for (k, item) in m.items.iter().enumerate() {
-            if target(item).is_some_and(|(c, r)| c.distance(m.at) <= r) && drawn.is_none_or(|(along, ..)| m.along < along) {
-                drawn = Some((m.along, p, k));
-            }
-        }
-    }
-    if let Some((_, p, k)) = drawn {
-        return Some((p, k));
-    }
-    if let Some(kept) = lit_within(STICK_REACH) {
-        return Some(kept);
-    }
-    let mut best: Option<((f32, bool, f32), usize, usize)> = None;
-    for (p, m) in parts.iter().enumerate() {
-        let Some((k, near)) = generous_hit(m.zone, m.items, m.size, m.at) else { continue };
-        let key = (near, lit.map(|(zone, _)| zone) != Some(m.zone), m.along);
-        if best.is_none_or(|(b, ..)| key < b) {
-            best = Some((key, p, k));
-        }
-    }
-    best.map(|(_, p, k)| (p, k))
+    best.filter(|&(_, i)| items[i].action != Action::Idle).map(|((tier, _), i)| (i, tier))
 }
 
 fn draw_orb(p: &Painter, rect: Rect, orb: Orb, facts: &Facts, hovered: bool, pressed: bool) {
@@ -1166,62 +1070,66 @@ mod tests {
         super::super::super::camera_reposition::MEASURES
     }
 
-    /// Batch 1207 (presses at human pace): an arc's chips own their whole cells of the band, borders midway between neighbours, the ends
-    /// half a step past the last chips, across the band and its margin; nothing outside. The look is unchanged: the cells are only hits.
+    /// The arc and its round caps are pressable across their painted width.
     #[test]
     fn each_arc_chip_owns_its_cell_of_the_band() {
         let d = detail();
         for zone in [Zone::CameraTimer, Zone::CameraLength] {
             let size = zone.units().size();
             let items = items(zone, size.x, size.y, &idle()).unwrap();
+            let pick = |p| face_pick(zone, &items, size, p, None, |c| c.distance(p));
             let chips: Vec<(usize, Pos2)> = items.iter().enumerate().filter(|(_, it)| matches!(it.look, Look::CameraChip(_)) && it.action != Action::Idle).map(|(i, it)| (i, it.rect.center())).collect();
             assert!(chips.len() >= 3, "{zone:?}: {} chips", chips.len());
             let line = arc_line(if zone == Zone::CameraTimer { Arc::Timer } else { Arc::Length }, size.x, size.y);
             let angle = |q: Pos2| (q.x - line.centre.x).atan2(line.centre.y - q.y);
             let at = |a: f32, along: f32| pos2(line.centre.x + along * a.sin(), line.centre.y - along * a.cos());
             let radius = line.centre.distance(chips[0].1);
-            let reach = d.chip_r + d.inset + CELL_MARGIN;
+            let reach = d.chip_r + d.inset;
             for (k, &(i, c)) in chips.iter().enumerate() {
                 let a = angle(c);
                 let step = if k + 1 < chips.len() { angle(chips[k + 1].1) - a } else { a - angle(chips[k - 1].1) };
-                assert_eq!(generous_hit(zone, &items, size, c).map(|h| h.0), Some(i), "{zone:?} chip {k} at its middle");
+                assert_eq!(pick(c).map(|h| h.0), Some(i), "{zone:?} chip {k} at its middle");
                 // Just inside its cell's borders, at the band's inner and outer edge with the margin: still this chip.
                 for da in [-0.49 * step, 0.49 * step] {
                     for dr in [-(reach - 0.5), 0.0, reach - 0.5] {
                         let p = at(a + da, radius + dr);
-                        assert_eq!(generous_hit(zone, &items, size, p).map(|h| h.0), Some(i), "{zone:?} chip {k}: {p:?} (da {da:.3}, dr {dr})");
+                        let expected = (a + da >= line.from && a + da <= line.to || c.distance(p) <= reach).then_some(i);
+                        assert_eq!(pick(p).map(|h| h.0), expected, "{zone:?} chip {k}: {p:?} (da {da:.3}, dr {dr})");
                     }
                 }
                 // Past the margin off the band, on this chip's angle: nothing of this part.
                 for dr in [-(reach + 1.0), reach + 1.0] {
-                    assert_eq!(generous_hit(zone, &items, size, at(a, radius + dr)), None, "{zone:?} chip {k} {dr} off the band");
+                    assert_eq!(pick(at(a, radius + dr)), None, "{zone:?} chip {k} {dr} off the band");
                 }
             }
             // Past the ends, beyond half a step: nothing.
             let (first, last) = (angle(chips[0].1), angle(chips[chips.len() - 1].1));
             let step = angle(chips[1].1) - first;
-            assert_eq!(generous_hit(zone, &items, size, at(first - 0.6 * step, radius)), None);
-            assert_eq!(generous_hit(zone, &items, size, at(last + 0.6 * step, radius)), None);
-            // A cell's hit counts 1 (it beats a round button's reach, not a round button's own circle); its own disc keeps its nearness.
-            assert!(generous_hit(zone, &items, size, at(first + 0.45 * step, radius)).unwrap().1 == 1.0);
-            assert!(generous_hit(zone, &items, size, chips[0].1).unwrap().1 < 0.01);
+            assert_eq!(pick(at(first - 0.6 * step, radius)), None);
+            assert_eq!(pick(at(last + 0.6 * step, radius)), None);
+            // The band is tier 2; direct hits on a filled chip are tier 0.
+            assert!(pick(at(first + 0.45 * step, radius)).unwrap().1 == 2);
+            assert!(pick(chips[0].1).unwrap().1 == 0);
         }
     }
 
-    /// Batch 1207: a round button takes a laser up to [`ROUND_REACH`] of its radius from its middle, its name included in no way beyond that.
+    /// A lit round button can keep the one-unit rim around its fill.
     #[test]
-    fn round_buttons_reach_past_their_circle() {
+    fn round_buttons_only_hold_a_one_unit_rim() {
         for zone in [Zone::CameraWorld, Zone::CameraPeople, Zone::CameraQr, Zone::CameraTranslate, Zone::CameraLeftHand, Zone::CameraRightHand, Zone::CameraReposition] {
             let size = zone.units().size();
             let items = items(zone, size.x, size.y, &idle()).unwrap();
+            let pick = |p| face_pick(zone, &items, size, p, None, |c| c.distance(p));
             let (i, (c, r)) = items.iter().enumerate().find_map(|(i, it)| matches!(it.look, Look::CameraOrb(_)).then(|| (i, target(it).unwrap()))).unwrap();
             for dir in [vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, -1.0), vec2(0.0, 1.0), vec2(0.6, 0.8)] {
-                let near = generous_hit(zone, &items, size, c + dir * r * (ROUND_REACH - 0.02));
+                let p = c + dir * (r + 0.5);
+                let near = face_pick(zone, &items, size, p, Some(items[i].action), |c| c.distance(p));
+                assert_eq!(pick(p), None);
                 assert_eq!(near.map(|h| h.0), Some(i), "{zone:?} {dir:?} within its reach");
-                assert!(near.unwrap().1 > 1.0, "past the circle counts more than 1");
-                assert_eq!(generous_hit(zone, &items, size, c + dir * r * (ROUND_REACH + 0.03)), None, "{zone:?} {dir:?} past its reach");
+                assert!(near.unwrap().1 == 1, "the held rim is tier 1");
+                assert_eq!(pick(c + dir * (r + RIM + 1.0)), None, "{zone:?} {dir:?} past its reach");
             }
-            assert!(generous_hit(zone, &items, size, c).unwrap().1 < 0.01);
+            assert!(pick(c).unwrap().1 == 0);
         }
     }
 
@@ -1282,89 +1190,53 @@ mod tests {
         let items = items(zone, size.x, size.y, &facts).expect("the timer's chips");
         let chips: Vec<(usize, Pos2, f32)> = items.iter().enumerate().filter(|(_, it)| matches!(it.look, Look::CameraChip(_))).filter_map(|(i, it)| target(it).map(|(c, r)| (i, c, r))).collect();
         let line = arc_line(Arc::Timer, size.x, size.y);
-        let d = detail();
         for &(i, c, r) in &chips {
-            // Straight out from the arc's middle, past the cell's reach: no part of its own, the pointed one keeps it.
             let out = (c - line.centre).normalized();
-            let past = c + out * (d.chip_r + d.inset + CELL_MARGIN + 3.0);
-            assert!(generous_hit(zone, &items, size, past).is_none_or(|(k, _)| k != i), "{i}: past its cell");
-            let pick = |p: Pos2, lit: Option<Action>| cluster_choice(&[one(zone, &items, size, p)], lit.map(|a| (zone, a)), false).map(|h| h.1);
-            assert_eq!(pick(past, Some(items[i].action)), Some(i), "{i}: kept past its cell");
-            assert_eq!(pick(past, None), generous_hit(zone, &items, size, past).map(|h| h.0), "nothing held, nothing kept");
-            let far = c + out * (r * STICK_REACH + 2.0);
-            assert!(pick(far, Some(items[i].action)).is_none_or(|k| k != i), "{i}: let go beyond its reach");
+            for gap in [0.5, 1.5, detail().inset + 2.0, r * 2.4] {
+                let p = c + out * (r + gap);
+                let pick = |lit| face_pick(zone, &items, size, p, lit, |q| q.distance(p));
+                if gap <= RIM {
+                    assert_eq!(pick(Some(items[i].action)), Some((i, 1)));
+                    assert_eq!(pick(None), Some((i, 2)));
+                } else if gap <= detail().inset {
+                    assert_eq!(pick(Some(items[i].action)), Some((i, 2)));
+                } else {
+                    assert_eq!(pick(Some(items[i].action)), None);
+                    assert_eq!(pick(None), None);
+                }
+            }
         }
-        // Over a neighbour's own circle the neighbour takes it, whoever was pointed at.
         for pair in chips.windows(2) {
             let ((a, _, _), (b, cb, _)) = (pair[0], pair[1]);
-            assert_eq!(cluster_choice(&[one(zone, &items, size, cb)], Some((zone, items[a].action)), false).map(|h| h.1), Some(b));
+            assert_eq!(face_pick(zone, &items, size, cb, Some(items[a].action), |q| q.distance(cb)), Some((b, 0)));
         }
     }
 
-    /// One part met by a laser at `at`, alone and with no one-plane reading.
-    fn one(zone: Zone, items: &[Item], size: egui::Vec2, at: Pos2) -> Met<'_> {
-        Met { zone, items, size, at, flat: None, along: 0.5 }
-    }
-
-    /// Astra's review of 9671e28c, across parts.
-    /// - A chip whose spring moved it in depth under a grazing laser stays lit by its one-plane reading, though its own face reads it far off.
-    /// - On equal cells of two arcs the lit one keeps the laser, whichever is listed first.
-    /// - A painted disc in front wins over one behind.
-    /// - An empty background is never picked.
     #[test]
     fn across_parts_the_painted_one_then_the_lit_one_wins() {
-        let facts = idle();
-        let (timer, length) = (Zone::CameraTimer, Zone::CameraLength);
-        let (ts, ls) = (timer.units().size(), length.units().size());
-        let ti = items(timer, ts.x, ts.y, &facts).expect("the timer's chips");
-        let li = items(length, ls.x, ls.y, &facts).expect("the length's chips");
-        let chip = |items: &[Item]| items.iter().enumerate().find_map(|(i, it)| (matches!(it.look, Look::CameraChip(_)) && target(it).is_some()).then(|| (i, target(it).unwrap())));
-        let (ta, (tc, tr)) = chip(&ti).unwrap();
-        let (la, (lc, _)) = chip(&li).unwrap();
-        let far_off = tc + egui::vec2(0.0, tr * (STICK_REACH + 3.0));
-        // Depth: its own face reads the laser far off the lit chip; the one plane still on it.
-        let deep = Met { zone: timer, items: &ti, size: ts, at: far_off, flat: Some(tc), along: 0.4 };
-        assert_eq!(cluster_choice(&[deep], Some((timer, ti[ta].action)), false), Some((0, ta)), "kept through a spring's depth");
-        assert_ne!(cluster_choice(&[Met { flat: None, ..deep }], Some((timer, ti[ta].action)), false), Some((0, ta)), "with no one-plane reading it lets go");
-        // A press: the lit chip within PRESS_REACH even over another part's disc.
-        let near_lit = tc + egui::vec2(0.0, tr * (PRESS_REACH - 0.5));
-        let parts = [Met { zone: timer, items: &ti, size: ts, at: near_lit, flat: None, along: 0.4 }, Met { zone: length, items: &li, size: ls, at: lc, flat: None, along: 0.39 }];
-        assert_eq!(cluster_choice(&parts, Some((timer, ti[ta].action)), true), Some((0, ta)), "the press takes what was lit");
-        assert_eq!(cluster_choice(&parts, Some((timer, ti[ta].action)), false), Some((1, la)), "without a press, the painted disc under the laser");
-        // Two painted discs: the one in front.
-        let both = [Met { zone: timer, items: &ti, size: ts, at: tc, flat: None, along: 0.40 }, Met { zone: length, items: &li, size: ls, at: lc, flat: None, along: 0.38 }];
-        assert_eq!(cluster_choice(&both, None, false), Some((1, la)));
-        // Equal cells: the lit zone first, whichever part is listed first.
-        let cell = |items: &[Item], zone: Zone, size: egui::Vec2, c: Pos2, r: f32| {
-            (1..40).map(|n| c + egui::vec2(0.0, -r * (1.0 + n as f32 * 0.1))).find(|p| generous_hit(zone, items, size, *p).is_some_and(|(_, near)| near == 1.0)).expect("a cell past the disc")
-        };
-        let (tcell, lcell) = (cell(&ti, timer, ts, tc, tr), cell(&li, length, ls, lc, chip(&li).unwrap().1 .1));
-        let cells = [Met { zone: timer, items: &ti, size: ts, at: tcell, flat: None, along: 0.4 }, Met { zone: length, items: &li, size: ls, at: lcell, flat: None, along: 0.4 }];
-        assert_eq!(cluster_choice(&cells, Some((length, Action::Idle)), false).map(|h| h.0), Some(1), "the lit zone wins a tie");
-        assert_eq!(cluster_choice(&cells, Some((timer, Action::Idle)), false).map(|h| h.0), Some(0));
-        // An empty corner, with the lit item Idle: nothing.
-        let corner = Met { zone: timer, items: &ti, size: ts, at: pos2(0.5, 0.5), flat: None, along: 0.4 };
-        assert_eq!(cluster_choice(&[corner], Some((timer, Action::Idle)), true), None);
-    }
-
-    /// The press in the frame its trigger goes down takes the chip shown lit the frame before, while the laser is within PRESS_REACH of it,
-    /// even over a neighbour; beyond that, or with nothing shown, the laser's own place decides.
-    #[test]
-    fn a_press_takes_the_chip_shown_lit_the_frame_before() {
-        let facts = idle();
         let zone = Zone::CameraTimer;
         let size = zone.units().size();
-        let items = items(zone, size.x, size.y, &facts).expect("the timer's chips");
-        let chips: Vec<(usize, Pos2, f32)> = items.iter().enumerate().filter(|(_, it)| matches!(it.look, Look::CameraChip(_))).filter_map(|(i, it)| target(it).map(|(c, r)| (i, c, r))).collect();
+        let items = items(zone, size.x, size.y, &idle()).unwrap();
+        let (idx, c, r) = items.iter().enumerate().find_map(|(i, it)| target(it).map(|(c,r)| (i,c,r))).unwrap();
+        let lit = Some(items[idx].action);
+        for (p, expected) in [(c, Some((idx, 0))), (c - vec2(0., 6. * r), None), (pos2(0.5, 0.5), None)] {
+            assert_eq!(face_pick(zone, &items, size, p, lit, |q| q.distance(p)), expected);
+        }
+    }
+
+    #[test]
+    fn a_press_takes_the_chip_shown_lit_this_frame() {
+        let zone = Zone::CameraTimer;
+        let size = zone.units().size();
+        let items = items(zone, size.x, size.y, &idle()).unwrap();
+        let chips: Vec<_> = items.iter().enumerate().filter_map(|(i, it)| target(it).map(|(c,r)| (i,c,r))).collect();
         for pair in chips.windows(2) {
-            let ((a, ca, ra), (b, cb, _)) = (pair[0], pair[1]);
-            let towards = (cb - ca).normalized();
-            let within = ca + towards * (ra * PRESS_REACH - 1.0);
-            let pick = |p: Pos2, lit: Option<Action>, pressing: bool| cluster_choice(&[one(zone, &items, size, p)], lit.map(|a| (zone, a)), pressing).map(|h| h.1);
-            assert_eq!(pick(within, Some(items[a].action), true), Some(a), "{a}: shown lit, taken within reach");
-            let beyond = ca + towards * (ra * PRESS_REACH + 1.0);
-            assert_eq!(pick(beyond, Some(items[a].action), true), pick(beyond, Some(items[a].action), false), "{a}: beyond reach, where the laser is");
-            assert_eq!(pick(cb, None, true), Some(b), "nothing shown: where the laser is");
+            let ((a, ca, r), (b, cb, _)) = (pair[0], pair[1]);
+            for p in [cb, ca + (cb-ca).normalized() * (4. * r - 1.), ca + (cb-ca).normalized() * (4. * r + 1.)] {
+                let pick = |lit| face_pick(zone, &items, size, p, lit, |q| q.distance(p));
+                assert_eq!(pick(Some(items[a].action)), pick(None));
+                if p == cb { assert_eq!(pick(None), Some((b, 0))); }
+            }
         }
     }
 

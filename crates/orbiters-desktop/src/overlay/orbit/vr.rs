@@ -1447,9 +1447,10 @@ fn seen_at(quad: Quad, place: &Placing, shown: bool) -> Quad {
 /// Hits nearer than this to each other are on one plane.
 const SAME_PLANE_M: f32 = 0.0005;
 
-fn laser_on(quads: &[(Quad, Placed)], origin: V3, direction: V3) -> Option<(usize, [f32; 2], space::Hit)> {
+fn laser_on(quads: &[(Quad, Placed)], origin: V3, direction: V3, include: impl Fn(Zone) -> bool) -> Option<(usize, [f32; 2], space::Hit)> {
     let mut best: Option<(usize, [f32; 2], space::Hit)> = None;
     for (i, (quad, placed)) in quads.iter().enumerate() {
+        if !include(placed.zone) { continue; }
         let Some(hit) = quad.hit(origin, direction, 0.0) else { continue };
         let at = placed.rect.min + egui::vec2(hit.uv[0], hit.uv[1]) * placed.rect.size();
         // In one plane the later is in front (the page is the last part, over its back): a tie is not decided by rounding.
@@ -1460,37 +1461,47 @@ fn laser_on(quads: &[(Quad, Placed)], origin: V3, direction: V3) -> Option<(usiz
     best
 }
 
-/// The camera cluster's pick (batch 1207). Every shown part is read where it is drawn: on its own face, at its spring's pose, which is what the
-/// eye sees under the beam's end. [`super::panels::camera_cluster::cluster_choice`] then decides. The place given is the middle of the item
-/// picked, so the hover and the press take that item, and the beam ends on that part's face.
-fn cluster_pick(quads: &[(Quad, Placed)], panels: &[&super::Panel], origin: V3, direction: V3, held: Option<(Zone, super::Action)>, pressing: bool) -> Option<((usize, [f32; 2], space::Hit), (Zone, super::Action))> {
-    use super::panels::camera_cluster::{cluster_choice, target, Met};
-    let pickable = |(quad, placed): &(Quad, Placed), panel: &super::Panel| placed.zone.in_camera_cluster() && quad.width > 0.0 && panel.logical.x > 0.0 && panel.logical.y > 0.0;
-    let flat = cluster_flat(quads.iter().zip(panels).filter(|(q, p)| pickable(q, p)).map(|(q, _)| q.0.transform));
-    let mut met: Vec<(usize, space::Hit)> = Vec::new();
-    let mut parts: Vec<Met> = Vec::new();
-    for (i, (part, panel)) in quads.iter().zip(panels).enumerate() {
-        if !pickable(part, panel) {
-            continue;
+/// Use this frame's painted faces for both highlighting and dispatch. Choose the front
+/// fill on overlapping faces. For a ray grazing a band, compare angles at its origin
+/// (squared sine avoids the loss of precision of acos close to zero).
+fn cluster_pick(quads: &[(Quad, Placed)], panels: &[&super::Panel], origin: V3, direction: V3, held: Option<(Zone, super::Action)>) -> Option<((usize, [f32; 2], space::Hit), (Zone, super::Action))> {
+    use super::panels::camera_cluster::{face_pick, target};
+    let mut best = None;
+    for (i, ((q, placed), p)) in quads.iter().zip(panels).enumerate() {
+        if !placed.zone.in_camera_cluster() || q.width <= 0.0 || q.height <= 0.0 { continue; }
+        let Some(hit) = q.plane_hit(origin, direction) else { continue };
+        let at = egui::pos2(hit.uv[0] * p.logical.x, hit.uv[1] * p.logical.y);
+        let lit = held.filter(|(zone, _)| *zone == placed.zone).map(|(_, action)| action);
+        let score = |c: Pos2| {
+            let delta = space::rotate(&q.transform, [(c.x-at.x)*q.width/p.logical.x, (at.y-c.y)*q.height/p.logical.y, 0.]);
+            let from_eye = space::add(space::sub(hit.point, origin), delta);
+            let across = space::cross(delta, direction);
+            space::dot(across, across) / space::dot(from_eye, from_eye).max(1e-12)
+        };
+        let painted_name = || {
+            // The name beneath a round button is pressable wherever its submitted
+            // texture has ink. Transparent corners of the label row pass through.
+            let [item] = p.items.as_slice() else { return None };
+            if !matches!(item.look, super::panels::Look::CameraOrb(_)) || !p.painted || !item.rect.contains(at) { return None; }
+            let (c, radius) = target(item)?;
+            if at.y < c.y + radius { return None; }
+            let [w, h] = p.px;
+            let (x, y) = ((hit.uv[0] * w as f32) as usize, (hit.uv[1] * h as f32) as usize);
+            if x >= w as usize || y >= h as usize { return None; }
+            p.pixels().get((y * w as usize + x) * 4 + 3).filter(|&&alpha| alpha > 0).map(|_| (0, 0))
+        };
+        let Some((k, tier)) = face_pick(placed.zone, &p.items, p.logical, at, lit, score).or_else(painted_name) else { continue };
+        let key = (tier, hit.distance, lit != Some(p.items[k].action));
+        if best.as_ref().is_none_or(|(prior, _)| key < *prior) {
+            let (c, _) = target(&p.items[k])?;
+            best = Some((key, ((i, [c.x/p.logical.x, c.y/p.logical.y], hit), (placed.zone, p.items[k].action))));
         }
-        let (quad, placed) = part;
-        let Some(own) = quad.plane_hit(origin, direction) else { continue };
-        let units = |hit: &space::Hit| egui::pos2(hit.uv[0] * panel.logical.x, hit.uv[1] * panel.logical.y);
-        let flat_at = flat_hit(quad, flat, origin, direction).map(|hit| units(&hit));
-        parts.push(Met { zone: placed.zone, items: &panel.items, size: panel.logical, at: units(&own), flat: flat_at, along: own.distance });
-        met.push((i, own));
     }
-    let (p, item) = cluster_choice(&parts, held, pressing)?;
-    let (i, hit) = met[p];
-    let panel = panels[i];
-    let (c, _) = target(&panel.items[item])?;
-    Some(((i, [c.x / panel.logical.x, c.y / panel.logical.y], hit), (quads[i].1.zone, panel.items[item].action)))
+    best.map(|(_, hit)| hit)
 }
 
-/// The cluster's one plane (batch 1207 sandbox): its parts' facing (the first's) and their mean depth along it. Each part rides its own spring,
-/// also toward and away from the eyes. Under a laser from below (a hand at the hip, 67 degrees off the facing), a spring's centimetre in depth
-/// slides the hit on the part's own face by 2.4 cm. The part already lit is also read on this plane, so a spring's depth does not take the
-/// laser off it ([`super::panels::camera_cluster::cluster_choice`]).
+/// Shared-plane reference for the grazing-angle regression.
+#[cfg(test)]
 fn cluster_flat(parts: impl Iterator<Item = Matrix34>) -> Option<(V3, f32)> {
     let mut facing: Option<V3> = None;
     let (mut sum, mut n) = (0.0f32, 0usize);
@@ -1505,6 +1516,7 @@ fn cluster_flat(parts: impl Iterator<Item = Matrix34>) -> Option<(V3, f32)> {
 
 /// Where a laser meets a cluster part read on the cluster's one plane ([`cluster_flat`]): the point on that plane, taken square onto the part (its
 /// spring's depth left out), and the beam's end back on the part's own face. A part turned away from the plane (over 18 degrees) is read on its own.
+#[cfg(test)]
 fn flat_hit(quad: &Quad, flat: Option<(V3, f32)>, origin: V3, direction: V3) -> Option<space::Hit> {
     let Some((facing, depth)) = flat.filter(|(facing, _)| space::dot(space::unit(space::axis(&quad.transform, 2)).unwrap_or(*facing), *facing) > 0.95) else {
         return quad.plane_hit(origin, direction);
@@ -2845,7 +2857,7 @@ pub struct OrbitVr {
     camera_jelly: HashMap<Zone, Jelly>,
     /// A laser on the cluster: its springs held, the pointed round button lifted (batch 1207).
     camera_aimed: Aimed,
-    /// The cluster's part each hand pointed at last frame: it stays pointed a little past its cell ([`super::panels::camera_cluster::STICK_REACH`]).
+    /// The cluster's part each hand pointed at last frame: it stays pointed a little past its cell (one logical unit of boundary hysteresis).
     cluster_held: [Option<(Zone, super::Action)>; 2],
     camera_plane_now: Option<Plane>,
     camera_tools_were: Option<orbiters_core::settings::CameraToolsOn>,
@@ -3854,24 +3866,16 @@ impl OrbitVr {
             }
             lasers[i].and_then(|tip| {
                 let (o, d) = space::ray(&tip);
-                // A part in front that is not the cluster's keeps the laser; on the cluster or off every part, the cluster's generous hit
-                // decides (batch 1207: an arc's chip owns its cell, a round button reaches past its circle).
-                let exact = laser_on(&where_seen, o, d);
-                let hit = match exact {
-                    Some(h) if !where_seen[h.0].1.zone.in_camera_cluster() => Some(h),
-                    _ => match cluster_pick(&where_seen, &all_panels, o, d, cluster_was[i], triggers[i] && !trigger_was[i]) {
-                        Some((hit, held)) => {
-                            cluster_now[i] = Some(held);
-                            Some(hit)
-                        }
-                        // Off every reach of the cluster: a round button's name under it still takes it. An arc's empty background (Idle)
-                        // is nothing: it is not pressed, and the trigger is not taken from VRChat (Astra: 5 of 68 pulls went to a background).
-                        None => exact.filter(|&(p, uv, _)| {
-                            let panel = all_panels[p];
-                            super::panels::hit(&panel.items, panel.to_logical(uv)).is_some_and(|k| panel.items[k].action != super::Action::Idle)
-                        }),
-                    },
-                }?;
+                // Choose between painted controls and other panels at their actual depths.
+                let other = laser_on(&where_seen, o, d, |zone| !zone.in_camera_cluster());
+                let cluster = cluster_pick(&where_seen, &all_panels, o, d, cluster_was[i]);
+                let hit = match cluster {
+                    Some((hit, held)) if other.is_none_or(|(_, _, front)| hit.2.distance < front.distance - SAME_PLANE_M) => {
+                        cluster_now[i] = Some(held);
+                        hit
+                    }
+                    _ => other?,
+                };
                 if !sheet_pressable(where_seen[hit.0].1.zone, sheet_unshown) {
                     return None;
                 }
@@ -5441,7 +5445,7 @@ mod tests {
         let eyes = space::position(&head);
         let shoot = |uv: [f32; 2]| {
             let target = space::apply(&quad.transform, [(uv[0] - 0.5) * quad.width, (0.5 - uv[1]) * quad.height, 0.0]);
-            laser_on(&quads, eyes, space::unit(space::sub(target, eyes)).unwrap())
+            laser_on(&quads, eyes, space::unit(space::sub(target, eyes)).unwrap(), |_| true)
         };
         // Its middle is on it; of its rectangle's corners, one at least is off its arc.
         let anchor = placed.zone.ring().unwrap().anchor().to_pos2();
@@ -5455,18 +5459,18 @@ mod tests {
         let back = zones::in_units(Zone::SheetBack);
         let quads = [(plane.quad(&under, 0.0, 0.0), under), (plane.quad(&back, 0.0, TAKEOVER_NEAR_M - 0.004), back), (plane.quad(&front, 0.0, TAKEOVER_NEAR_M), front)];
         let target = space::position(&quads[2].0.transform);
-        assert_eq!(laser_on(&quads, eyes, space::unit(space::sub(target, eyes)).unwrap()).map(|h| h.0), Some(2));
+        assert_eq!(laser_on(&quads, eyes, space::unit(space::sub(target, eyes)).unwrap(), |_| true).map(|h| h.0), Some(2));
         // In one plane, the page (the last) over its back: a tie is the page's, from either side of its middle.
         let page = sheet_place(Zone::Takeover);
         let back = sheet_place(Zone::SheetBack);
         let quads = [(plane.quad(&back, 0.0, near(Zone::SheetBack, true)), back), (plane.quad(&page, 0.0, near(Zone::Takeover, true)), page)];
         for at in [[0.1, 0.2], [0.5, 0.5], [0.9, 0.9]] {
             let target = space::apply(&quads[1].0.transform, [(at[0] - 0.5) * quads[1].0.width, (0.5 - at[1]) * quads[1].0.height, 0.0]);
-            assert_eq!(laser_on(&quads, eyes, space::unit(space::sub(target, eyes)).unwrap()).map(|h| h.0), Some(1), "{at:?}");
+            assert_eq!(laser_on(&quads, eyes, space::unit(space::sub(target, eyes)).unwrap(), |_| true).map(|h| h.0), Some(1), "{at:?}");
         }
         // Its head is still its back's.
         let head = space::apply(&quads[0].0.transform, [0.0, quads[0].0.height / 2.0 - 0.01, 0.0]);
-        assert_eq!(laser_on(&quads, eyes, space::unit(space::sub(head, eyes)).unwrap()).map(|h| h.0), Some(0));
+        assert_eq!(laser_on(&quads, eyes, space::unit(space::sub(head, eyes)).unwrap(), |_| true).map(|h| h.0), Some(0));
     }
 
     /// Enzo, 2026-11-11 (F1): the pages were "in the face", 1.25 times VRChat's Quick Menu since Nov 10. On the hand the sheet is the Quick Menu's own size again, 704 of its
@@ -5865,7 +5869,7 @@ mod tests {
         for (i, (zone, _, target, place)) in seen.iter().enumerate() {
             let Placing::At(at) = place else { unreachable!() };
             let toward = |p: V3| space::unit(space::sub(p, eyes)).unwrap();
-            let hit = laser_on(&quads, eyes, toward(space::position(at))).unwrap_or_else(|| panic!("{zone:?} is not found where it is seen"));
+            let hit = laser_on(&quads, eyes, toward(space::position(at)), |_| true).unwrap_or_else(|| panic!("{zone:?} is not found where it is seen"));
             assert_eq!(hit.0, i, "{zone:?}: the laser at it found {:?}", seen[hit.0].0);
             let _ = target;
         }
@@ -5912,8 +5916,7 @@ mod tests {
 
     /// Batch 1207 sandbox: a hand at the hip points up at the cluster, 67 degrees off its facing, and one part rides its spring 1.5 cm toward
     /// the eyes.
-    /// - A laser held where that part was lands 1.8 cm below its middle on its own face. On the cluster's one plane it lands on the middle,
-    ///   which keeps the lit part lit.
+    /// - The shared-plane comparison disagrees with the painted face by 1.8 cm.
     /// - A laser aimed through where the part is drawn reads its middle on its own face, at any angle.
     #[test]
     fn a_laser_from_below_reads_each_part_where_it_is_drawn() {

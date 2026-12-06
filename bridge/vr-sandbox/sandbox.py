@@ -18,6 +18,7 @@ from pathlib import Path
 import secrets
 import shutil
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -198,18 +199,20 @@ def launch_refusal(launches=1):
 # per turn owner, ROOT/accounts/<owner>: ORBITERS_SETUP_SANDBOX (orbiters_home: every account folder the app asks for) and
 # the environment's folder variables point into it. The app's own `--sandbox` cannot be used: a sandboxed service refuses
 # to start beside VRChat or SteamVR and starts no overlay. Not moved (shared, not the owner's Orbiters data): the registry
-# (VRChat's settings are read there; the app's runtime writes are its notification and booster keys), and three links to
-# shared folders the app must reach: openvr's paths (Local\openvr), VRChat's logs and OSC config (LocalLow\VRChat), the
-# sandbox's own build folder (Home\.orbiters-build). The account is seeded with copies (the owner's files are read, never
+# (VRChat's settings are read there; the app's runtime writes are its notification and booster keys: watched, see
+# real_watch), and links to shared folders the app must reach: VRChat's logs and OSC config (LocalLow\VRChat), the
+# sandbox's own build folder (Home\.orbiters-build); openvr's paths file is a private copy. The account is seeded with copies (the owner's files are read, never
 # written): Roaming\Orbiters, Local\Orbiters without its big caches, and the sign-in (Roaming\Unity\Editor-5.x\Preferences\MCB),
 # the sign-in copied fresh at every start.
 ACCOUNTS=ROOT/'accounts'
 ACCOUNT_FOLDERS={'USERPROFILE':'Home','HOME':'Home','APPDATA':'Roaming','LOCALAPPDATA':'Local','TEMP':'Temp','TMP':'Temp'}
 # openvr_api finds its paths file under %USERPROFILE%\AppData\Local (live 19:21: "Unable to read VR Path Registry from
 # ...\Home\AppData\Local\openvr", SteamVR error 110), so the links are under Home\AppData too.
-ACCOUNT_LINKS=(('Local/openvr',LOCAL/'openvr'),('Home/AppData/Local/openvr',LOCAL/'openvr'),
-               ('LocalLow/VRChat',HOME/'AppData/LocalLow/VRChat'),('Home/AppData/LocalLow/VRChat',HOME/'AppData/LocalLow/VRChat'),
+ACCOUNT_LINKS=(('LocalLow/VRChat',HOME/'AppData/LocalLow/VRChat'),('Home/AppData/LocalLow/VRChat',HOME/'AppData/LocalLow/VRChat'),
                ('Home/.orbiters-build',HOME/'.orbiters-build'))
+# Not a link since the real-folder audit (REAL-FOLDER-AUDIT.md hole 3): a private copy of the paths file, refreshed at every
+# start (same runtime and config: the app's SteamVR is the session's), so that Smooth Tracking's driver list edits stay here.
+ACCOUNT_OPENVR=('Local/openvr','Home/AppData/Local/openvr')
 SEED_SKIP_LOCAL={'models','unitycache','logs','logger','vpm','vpmlistings','menu-reports','package-icons','project-pictures',
                  'avatar-thumbnails','world-thumbnails','mixer','painterlink'}
 
@@ -236,24 +239,141 @@ def _seed_tree(source,dest,skip=()):
                 target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(item,target)
         except OSError:pass   # a file in use is left out; the app makes its own
 
+def _is_link(path):
+    try:return bool(os.lstat(path).st_file_attributes&stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    except (OSError,AttributeError):return False
+
+def _private_openvr(folder):
+    """`folder` as a private copy of openvr's paths file: an older account's link is removed (the link only: rmdir of a
+    junction never touches its target), the file copied fresh."""
+    if _is_link(folder):os.rmdir(folder)
+    folder.mkdir(parents=True,exist_ok=True)
+    try:data=(LOCAL/'openvr'/'openvrpaths.vrpath').read_bytes()
+    except OSError:return
+    (folder/'openvrpaths.vrpath').write_bytes(data)
+
+def _account_settings(account):
+    return account/'Roaming'/'Orbiters'/'Desktop'/'settings.json'
+
+def settle_account(account):
+    """The seeded settings made safe at every start (REAL-FOLDER-AUDIT.md holes 4 and the booster): the copied absolute
+    destinations (the owner's Documents\\Orbiters, his picture folders) point into the account or go, and the FPS booster
+    is Off (a test turn applied its SteamVR resolution 0.85 to the live headset settings)."""
+    path=_account_settings(account)
+    try:settings=json.loads(path.read_text(encoding='utf-8'))
+    except (OSError,ValueError):return   # none yet: the app's defaults are the account's folders and the booster Off
+    if not isinstance(settings,dict):return
+    documents=account/'Documents'/'Orbiters'
+    want={'sessions_dir':str(documents/'Sessions'),'raw_captures_dir':str(documents/'Raw captures'),
+          'picture_folders':[p for p in settings.get('picture_folders') or [] if isinstance(p,str) and _inside(p,[account])]}
+    booster=dict(settings.get('booster')) if isinstance(settings.get('booster'),dict) else {}
+    booster['level']='off';want['booster']=booster
+    if all(settings.get(k)==v for k,v in want.items()):return
+    settings.update(want)
+    atomic_json(path,settings)
+
+def _inside(text,roots):
+    try:p=Path(text).resolve()
+    except (OSError,ValueError):return False
+    return any(p.is_relative_to(Path(r).resolve()) for r in roots)
+
+def account_settings_problem(account):
+    """Why the account's settings could still send the app to the owner's real folders, or None: an absolute path outside
+    the account (and the sandbox's build folder), or a booster that is not Off."""
+    try:settings=json.loads(_account_settings(account).read_text(encoding='utf-8'))
+    except OSError:return None
+    except ValueError as error:return f'its settings are unreadable ({error})'
+    if ((settings.get('booster') or {}).get('level') or 'off')!='off':return 'its FPS booster is not Off'
+    allowed=[account,HOME/'.orbiters-build',Path(os.environ.get('ProgramFiles',r'C:\Program Files')),
+             Path(os.environ.get('ProgramFiles(x86)',r'C:\Program Files (x86)'))]
+    def walk(o,at):
+        if isinstance(o,dict):
+            for k,v in o.items():yield from walk(v,f'{at}.{k}')
+        elif isinstance(o,list):
+            for i,v in enumerate(o):yield from walk(v,f'{at}[{i}]')
+        elif isinstance(o,str) and re.match(r'^([A-Za-z]:[\\/]|\\\\|//)',o) and not _inside(o,allowed):yield at,o
+    for at,value in walk(settings,'settings'):return f'{at} is {value}, outside its account'
+    return None
+
 def app_account(owner):
     """The stand-in account of `owner`'s test apps, made and seeded on first use: (folder, environment additions)."""
     account=ACCOUNTS/re.sub(r'[^A-Za-z0-9._-]','_',owner)
     fresh=not (account/'seeded').exists()
     for sub in set(ACCOUNT_FOLDERS.values())|{'Documents','Pictures','LocalLow'}:(account/sub).mkdir(parents=True,exist_ok=True)
     for link,target in ACCOUNT_LINKS:_junction(account/link,target)
+    for sub in ACCOUNT_OPENVR:_private_openvr(account/sub)
     if fresh:
         _seed_tree(ROAMING/'Orbiters',account/'Roaming'/'Orbiters')
         _seed_tree(LOCAL/'Orbiters',account/'Local'/'Orbiters',SEED_SKIP_LOCAL)
         (account/'seeded').write_text(time.strftime('%Y-%m-%d %H:%M:%S'))
+    settle_account(account)
     _seed_tree(ROAMING/'Unity'/'Editor-5.x'/'Preferences'/'MCB',account/'Roaming'/'Unity'/'Editor-5.x'/'Preferences'/'MCB')
     env={'ORBITERS_SETUP_SANDBOX':str(account)}
     env.update({name:str(account/sub) for name,sub in ACCOUNT_FOLDERS.items()})
     return account,env
 
+# What the folder variables cannot move (REAL-FOLDER-AUDIT.md holes 1-3): the registry (the app also reads VRChat's settings
+# there, so a private hive is no answer for a live run) and SteamVR's own settings (changed through SteamVR). Watched instead:
+# real_watch() when the app has started, real_changes() later, and the preflight refuses on any change. The owner's installed
+# app is stopped for the whole session, so a write to his files after the test app started is the test's.
+REAL_WATCH_FILES=('Local/Orbiters/camera-panel-fit.json','Local/Orbiters/camera-panel-fit-vr-sandbox.json',
+                  'Local/Orbiters/avatars-worn.json','Local/Orbiters/avatars-worn-history.json',
+                  'Local/Orbiters/vrchat-link-asked.json','Local/Orbiters/booster/journal.json',
+                  'Roaming/Orbiters/Desktop/visited-worlds.json','Roaming/Orbiters/Desktop/video-history.json',
+                  'Roaming/Orbiters/Desktop/settings.json','Roaming/Orbiters/Desktop/vr-audio.json',
+                  'Roaming/Orbiters/Desktop/avatar-states.json','Roaming/Orbiters/Desktop/notification-icon.png',
+                  'Roaming/Orbiters/Desktop/orbiters-n4n0.vrmanifest')
+REAL_WATCH_KEYS=((r'Software\Microsoft\Windows\CurrentVersion\Run','Orbiters - N4N0'),
+                 (r'Software\Microsoft\Windows\CurrentVersion\RunOnce','OrbitersBoosterRestore'),
+                 (r'Software\Microsoft\Windows\CurrentVersion\RunOnce','OrbitersN4N0UpdateRetry'),
+                 (r'Software\Microsoft\Windows\CurrentVersion\RunOnce','OrbitersN4N0Recover'),
+                 (r'Software\Classes\AppUserModelId\Orbiters.N4N0',None))   # None: every value of the key
+
+def _real_file(name):
+    top,rest=name.split('/',1)
+    return {'Local':LOCAL,'Roaming':ROAMING}[top]/rest
+
+def _registry_value(key,name):
+    if BASE:return None   # tests never read the machine's registry
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,key) as k:
+            if name is not None:return repr(winreg.QueryValueEx(k,name))
+            values=[];i=0
+            while True:
+                try:values.append(repr(winreg.EnumValue(k,i)));i+=1
+                except OSError:return ';'.join(values)
+    except OSError:return None
+
+def real_watch():
+    """The owner's state a test app must leave alone: {name: value}. Files by modification time, registry values, SteamVR's
+    resolution scale and openvr's driver list by value."""
+    watch={}
+    for name in REAL_WATCH_FILES:
+        try:watch[name]=_real_file(name).stat().st_mtime
+        except OSError:watch[name]=None
+    for key,value in REAL_WATCH_KEYS:watch[f'HKCU\\{key}\\{value or "*"}']=_registry_value(key,value)
+    try:watch['steamvr.supersampleScale']=repr((json.loads(SETTINGS.read_text(encoding='utf-8')).get('steamvr') or {}).get('supersampleScale'))
+    except (OSError,ValueError):watch['steamvr.supersampleScale']=None
+    try:watch['openvrpaths external_drivers']=repr(json.loads((LOCAL/'openvr'/'openvrpaths.vrpath').read_text(encoding='utf-8-sig')).get('external_drivers'))
+    except (OSError,ValueError):watch['openvrpaths external_drivers']=None
+    return watch
+
+def real_changes(before,since):
+    """What changed of real_watch()'s `before`: a value that differs, a file that appeared, went, or was written after `since`
+    (the test app's start, epoch seconds)."""
+    now=real_watch();changed=[]
+    for name,was in before.items():
+        is_=now.get(name)
+        if name in REAL_WATCH_FILES:
+            if (was is None)!=(is_ is None) or (is_ is not None and is_>since):changed.append(name)
+        elif is_!=was:changed.append(name)
+    return changed
+
 def app_account_problem(pid,account):
     """Why the running test app is not on its stand-in account, or None: its environment (read from the process) must name
-    the account, and none of its open files may lie in the owner's own Orbiters folders."""
+    the account, its settings must send it nowhere outside (account_settings_problem), its openvr paths file must be its
+    own copy, and none of its open files may lie in the owner's own Orbiters folders."""
     try:
         process=psutil.Process(pid);env=process.environ()
     except (psutil.Error,OSError) as error:return f'the app (pid {pid}) cannot be inspected: {error}'
@@ -262,6 +382,10 @@ def app_account_problem(pid,account):
         value=env.get(name)
         if not value or not Path(value).resolve().is_relative_to(want):
             return f'the app resolves {name} to {value or "nothing"}, not its stand-in account {want}'
+    problem=account_settings_problem(Path(account))
+    if problem:return problem
+    for sub in ACCOUNT_OPENVR:
+        if _is_link(Path(account)/sub):return f"its {sub} is a link to the owner's real openvr folder, not a private copy"
     real=[p.resolve() for p in real_orbiters_folders()]
     try:files=[Path(f.path).resolve() for f in process.open_files()]
     except (psutil.Error,OSError):files=[]

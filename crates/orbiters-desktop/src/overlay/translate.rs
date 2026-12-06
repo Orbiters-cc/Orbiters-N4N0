@@ -186,12 +186,12 @@ impl CameraWhy {
     pub(crate) fn word(self) -> &'static str {
         match self {
             CameraWhy::Shown => "shown",
-            CameraWhy::NotCamera => "not reading the camera",
-            CameraWhy::NoPanel => "hidden: no fresh camera panel pose",
-            CameraWhy::NoPicture => "hidden: no picture read yet",
-            CameraWhy::NoLabels => "hidden: no translation on the picture",
-            CameraWhy::Moving => "hidden: the camera's picture was lost (it moved too far or changed)",
-            CameraWhy::Covered => "hidden: a menu covers the view",
+            CameraWhy::NotCamera => "not reading the camera", // i18n: not shown (translate.log camera diagnostic)
+            CameraWhy::NoPanel => "hidden: no fresh camera panel pose", // i18n: not shown (translate.log camera diagnostic)
+            CameraWhy::NoPicture => "hidden: no picture read yet", // i18n: not shown (translate.log camera diagnostic)
+            CameraWhy::NoLabels => "hidden: no translation on the picture", // i18n: not shown (translate.log camera diagnostic)
+            CameraWhy::Moving => "hidden: the camera's picture was lost (it moved too far or changed)", // i18n: not shown (translate.log camera diagnostic)
+            CameraWhy::Covered => "hidden: a menu covers the view", // i18n: not shown (translate.log camera diagnostic)
         }
     }
 }

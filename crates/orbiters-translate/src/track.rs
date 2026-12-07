@@ -115,6 +115,8 @@ pub struct Track {
     pub source_until: f64,
     /// Earliest retry after an inconclusive attempt to uncover this source.
     pub retry_after: f64,
+    /// One follow-up turn after a clean opening in which the source could not be read.
+    pub retry_open: bool,
     /// Last on screen.
     pub in_view: f64,
     /// [`Tracker::moved`] when it was last confirmed.
@@ -153,6 +155,18 @@ impl Track {
     pub fn wants_peek(&self, now: f64) -> bool {
         now >= self.retry_after && (self.returned || (self.world_source &&
             now >= self.source_until - (SOURCE_DEADLINE_S - SOURCE_RECHECK_S)))
+    }
+
+    /// Back-to-back samples can differ in framing or exposure. A provisional row gets
+    /// at most two targeted turns in its eight-second lifetime. An established row gets
+    /// one immediate retry, then yields for three seconds. Ordinary reads always count.
+    pub fn attempted_focus(&mut self, now: f64) {
+        if self.settled() {
+            self.retry_open = !self.retry_open;
+            self.retry_after = if self.retry_open { now } else { now + SETTLED_MISS_S };
+        } else {
+            self.retry_after = if self.retry_after <= self.last_seen { now } else { f64::INFINITY };
+        }
     }
 
     /// Seen enough to be drawn: twice, or once with its distance measured by both eyes. Once is not enough for a line first
@@ -508,6 +522,7 @@ impl Tracker {
                     t.last_seen = now;
                     t.source_until = now + SOURCE_DEADLINE_S;
                     t.retry_after = now;
+                    t.retry_open = false;
                     t.in_view = now;
                     t.moved_at = self.moved;
                     t.sightings += 1;
@@ -530,6 +545,7 @@ impl Tracker {
                     last_seen: now,
                     source_until: now + SOURCE_DEADLINE_S,
                     retry_after: now,
+                    retry_open: false,
                     in_view: now,
                     moved_at: self.moved,
                     in_eye: s.in_eye,
@@ -556,7 +572,7 @@ impl Tracker {
             }
             let mut t = t;
             if self.verified_peek == Some(t.id) {
-                t.retry_after = now + SETTLED_MISS_S;
+                t.attempted_focus(now);
             }
             let missed = |t: &mut Track| {
                 t.pending_source = None;
@@ -1134,6 +1150,43 @@ mod tests {
         }
         let distance = geometry::norm(p);
         Sighting { text: text.into(), confidence: 0.9, placed: Placed { pose, width: 0.5, height: 0.08, measured: true, distance }, ink_bounded: false, leading_room: 0.0, colours: Colours { background: [255; 3], text: [0; 3] }, context: vec![], in_eye: p }
+    }
+
+    #[test]
+    fn two_focused_attempts_leave_a_provisional_row_open_to_normal_evidence() {
+        let mut tracker = Tracker { world_reads: true, ..Default::default() };
+        tracker.update(0., vec![seen("Entrance", 0.)], &|_| Seen::Open);
+        let id = tracker.tracks[0].id;
+        let t = &mut tracker.tracks[0];
+        t.attempted_focus(1.5);
+        assert!(t.retry_after <= 3.);
+        t.attempted_focus(3.);
+        assert!(t.retry_after > PROVISIONAL_S);
+        tracker.update(4.5, vec![seen("Entrance", 0.)], &|_| Seen::Open);
+        let t = tracker.get(id).unwrap();
+        assert!(t.settled() && t.retry_after == 4.5);
+    }
+
+    #[test]
+    fn a_clean_but_unreadable_opening_gets_one_immediate_retry_then_yields() {
+        let mut tracker = Tracker { world_reads: true, ..Default::default() };
+        for at in [0.,1.] { tracker.update(at, vec![seen("Entrance", 0.)], &|_| Seen::Open); }
+        let id = tracker.tracks[0].id;
+        tracker.verified_peek = Some(id);
+        tracker.update(11., vec![], &|_| Seen::Masked);
+        let t = tracker.get(id).unwrap();
+        assert!(t.retry_open && t.wants_peek(12.5));
+        tracker.update(12.5, vec![], &|_| Seen::Masked);
+        let t = tracker.get(id).unwrap();
+        assert!(!t.retry_open && !t.wants_peek(14.) && t.wants_peek(15.5));
+        assert_eq!(t.last_seen, 1.);
+        tracker.update(15.5, vec![seen("Entrance", 0.)], &|_| Seen::Open);
+        let t = tracker.get(id).unwrap();
+        assert!(!t.retry_open && !t.wants_peek(16.));
+        let view = geometry::EyeView { eye: IDENTITY, mirror: geometry::Mirror::whole_eye([-1.,1.,-1.,1.]), size: [256.;2] };
+        let pending = |at| crate::pipeline::pending_source(&tracker.tracks, &[], &[view;2], [[0,0,256,256];2], at);
+        assert!(pending(39.4).is_none());
+        assert_eq!(pending(39.5).unwrap().track, id, "the hidden expired row can ask for its source again");
     }
 
     #[test]

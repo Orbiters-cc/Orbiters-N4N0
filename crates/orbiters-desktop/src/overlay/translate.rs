@@ -1960,7 +1960,7 @@ fn reading(
                 let id = s.track?;
                 let track = c.tracker.get(id)?;
                 let due = track.wants_peek(now);
-                if !due && pending.and_then(|p| p.cover) != Some(id) { return None; }
+                if !due && (pending.and_then(|p| p.cover) != Some(id) || now < track.retry_after) { return None; }
                 let fits = |a: [[u32; 4]; 2]| orbiters_translate::pipeline::whole_source(&track.placed, &views, a)
                     && (0..2).all(|k| peek::readable(s, &views[k], a[k]));
                 let whole = sizes.map(|[w, h]| [0, 0, w, h]);
@@ -1970,15 +1970,15 @@ fn reading(
                     .and_then(|next| shown.iter().find(|s| s.track == Some(next)).map(|s| (next,s)))
                     .filter(|(_, s)| (0..2).all(|k| peek::readable(s, &views[k], area[k])))
                     .map(|(next,s)| (next, peek::bounds(s, &views[0])));
-                (!widen || fits(whole)).then(|| (!due, id, peek::bounds(s, &views[0]), widen, companion))
-            }).min_by_key(|(later,id,_,_,_)| (*later,*id <= last_peek,*id));
-            focus = pending.filter(|p| chosen.is_none_or(|c| c.0) && p.cover == chosen.map(|c| c.1));
+                (!widen || fits(whole)).then(|| (!due, !track.retry_open, id, peek::bounds(s, &views[0]), widen, companion))
+            }).min_by_key(|(later,next,id,_,_,_)| (*later,*next,*id <= last_peek,*id));
+            focus = pending.filter(|p| chosen.is_none_or(|c| c.0) && p.cover == chosen.map(|c| c.2));
             if let Some(row) = focus {
                 if let Some(t) = c.tracker.tracks.iter_mut().find(|t| t.id == row.track) {
-                    t.retry_after = now + 3.;
+                    t.attempted_focus(now);
                 }
             }
-            chosen.map(|(_,id,b,w,c)| (id,b,w,c))
+            chosen.map(|(_,_,id,b,w,c)| (id,b,w,c))
         });
         let wide_peek = target.is_some_and(|(_, _, widen, _)| widen);
         if wide_peek { areas = sizes.map(|[w, h]| [0, 0, w, h]); }

@@ -77,14 +77,15 @@ pub struct PendingSource {
     pub cover: Option<u64>,
 }
 
-/// A first stereo reading has only a short opportunity to get its independent second
-/// reading. A newly painted neighbouring row can otherwise block it on every ordinary look.
+/// A neighbouring cover can block both the independent second reading of a new row and
+/// a fresh reading of an expired one. Only request a row whose whole source is in view.
 pub fn pending_source(
     tracks: &[Track], shown: &[Shown], views: &[EyeView; 2], areas: [[u32; 4]; 2], now: f64,
 ) -> Option<PendingSource> {
     let t = tracks.iter()
-        .filter(|t| t.world_source && !t.settled() && now >= t.retry_after
-            && now - t.last_seen <= crate::track::PROVISIONAL_S && whole_source(&t.placed, views, areas))
+        .filter(|t| t.world_source && now >= t.retry_after && whole_source(&t.placed, views, areas)
+            && if t.settled() { !t.source_current(now) && !shown.iter().any(|s| s.track == Some(t.id)) }
+               else { now - t.last_seen <= crate::track::PROVISIONAL_S })
         .min_by(|a, b| a.retry_after.total_cmp(&b.retry_after).then(a.id.cmp(&b.id)))?;
     Some(PendingSource {
         track: t.id,

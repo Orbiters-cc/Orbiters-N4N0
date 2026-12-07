@@ -194,6 +194,7 @@ fn our_own_translations_are_masked_and_known_as_covered() {
         returned: false,
         source_until: 24.0,
         retry_after: 0.0,
+        retry_open: false,
         pending_source: None,
         unverified_peeks: 0,
         world_source: false,
@@ -1481,11 +1482,11 @@ fn recorded_rest_source_confirmation_replay() {
                 let areas = [origin[0],origin[0]-790].map(|x| [x,origin[1],image.width,image.height]);
                 let pending = pipeline::pending_source(&core.tracker.tracks,&shown,&eyes,areas,now);
                 let target = scene.quads.iter().filter_map(|q| core.tracker.get(q.track))
-                    .filter(|t| t.wants_peek(now) || pending.and_then(|p| p.cover) == Some(t.id))
-                    .min_by_key(|t| (!t.wants_peek(now), t.id <= cursor,t.id)).map(|t| (t.id,t.placed));
+                    .filter(|t| t.wants_peek(now) || (pending.and_then(|p| p.cover) == Some(t.id) && now >= t.retry_after))
+                    .min_by_key(|t| (!t.wants_peek(now), !t.retry_open, t.id <= cursor,t.id)).map(|t| (t.id,t.placed));
                 let due = target.is_some_and(|(id,_)| core.tracker.get(id).unwrap().wants_peek(now));
                 let focus = pending.filter(|p| !due && p.cover == target.map(|p| p.0));
-                if let Some(row) = focus { core.tracker.tracks.iter_mut().find(|t| t.id == row.track).unwrap().retry_after = now + 3.; }
+                if let Some(row) = focus { core.tracker.tracks.iter_mut().find(|t| t.id == row.track).unwrap().attempted_focus(now); }
                 let other = target.and_then(|(id,p)| pipeline::adjoining_cover(&p,id,&shown,&eyes[0]));
                 if let Some((id,_)) = target {
                     shown.retain(|s| s.track != Some(id) && s.track != other);

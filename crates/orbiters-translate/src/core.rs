@@ -473,6 +473,7 @@ impl Core {
         let gaze = self.gaze?;
         let track = self.tracker.tracks.iter_mut().find(|t| t.id == id && (t.world_source || t.returned))?;
         track.retry_after = now + 3.0;
+        track.retry_open = false;
         if track.world_source {
             track.unverified_peeks = track.unverified_peeks.saturating_add(1);
             // Neither eye proved the source absent. The independent deadline bounds display.

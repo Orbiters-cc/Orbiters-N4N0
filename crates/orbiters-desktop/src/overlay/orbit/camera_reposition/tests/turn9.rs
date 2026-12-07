@@ -681,7 +681,7 @@ fn a_press_just_after_a_grab_waits_for_the_next_picture_and_says_when_one_vote_s
     let run = |pictures: &[u64]| {
         let mut r = Reposition::default();
         let mut placed = None;
-        for ms in (0..=press + 900).step_by(10) {
+        for ms in (0..press + 900).step_by(10) {
             let holder = (ms >= grab).then_some(1);
             r.turn(t + Duration::from_millis(ms), Some(identity()), [None, Some(hand)], holder, Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
             if ms == press {

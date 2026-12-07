@@ -389,10 +389,21 @@ impl Core {
         self.tracker.head = Some(gaze.0);
         self.tracker.verified_peek = timings.verified_peek;
         let locked = self.tracker.head_locked.len();
+        // Why a shown line's label went (near17g: "Pens" was found again three times in its first minute, each time two
+        // looks unlabelled, and nothing said why its line had ended).
+        let shown_before: Vec<(u64, f64, f64, u32, u32, u8, bool)> = self.tracker.tracks.iter().filter(|t| self.ever_shown.contains(&t.id))
+            .map(|t| (t.id, t.last_seen, t.in_view, t.sightings, t.misses, t.unverified_peeks, t.returned)).collect();
         let followed = self.tracker.update(now, sightings, &|track: &Track| {
             if timings.crop_retry && Some(track.id) != timings.verified_peek && !self.crop_retries.wanted(&track.placed) { crate::track::Seen::Masked }
             else { pipeline::seen(look, track, &clipped) }
         });
+        for (id, last_seen, in_view, sightings, misses, peeks, returned) in shown_before {
+            if self.tracker.get(id).is_none() {
+                self.log.push(format!( // i18n: not shown (a log line)
+                    "shown line {id} ended (or renamed by a clearer read) at this look: read {:.1} s ago, in view {:.1} s ago, {sightings} sightings, {misses} misses, {peeks} unverified peeks{}",
+                    now - last_seen, now - in_view, if returned { ", back from out of view" } else { "" }));
+            }
+        }
         timings.retry_area = self.crop_retries.next(&look.pair.views[0], &crop_requests, &self.tracker.tracks, now);
         if let Some(next) = timings.retry_area {
             self.log.push(format!("crop edge: requesting {:?} for the next look ({} cut detections)", next, crop_requests.len())); // i18n: not shown (a log line)

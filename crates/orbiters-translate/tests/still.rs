@@ -542,6 +542,27 @@ const PICTOGRAM_COLUMNS: (f32, f32) = (198.0, 236.0);
 /// Lines read together in one pass of the built-in translator give what each gives alone, in not much more time than
 /// the longest alone (on the processor a step's time is the reading of the weights). Prints the times at 2 and 4
 /// threads, for one line and for 1, 3, 6 and 8 together.
+/// near17g: M2M100 gave "Twilight" and "Brushes" back unchanged (so nothing was drawn) and "Pens" as "Pensée". What it
+/// gives for a board's single words as written, in lower case, and with the source guessed as the app does.
+#[test]
+#[ignore]
+fn the_built_in_translator_on_a_boards_single_words() {
+    use orbiters_translate::builtin::Builtin;
+    let mut b = Builtin::load_with(4, false).unwrap();
+    b.warm_up();
+    for word in ["Pens", "Colliders", "Chairs", "Pickups", "Respawn Pickups", "Twilight", "Rain", "Brushes", "Ambience", "Info"] {
+        let guess = orbiters_translate::language::guess(word).unwrap_or("en");
+        let lower = word.to_lowercase();
+        println!(
+            "{word:>16} (guess {guess}): as guessed {:?}, en {:?}, lower {:?}, sentence {:?}",
+            b.line(word, guess, "fr").unwrap(),
+            b.line(word, "en", "fr").unwrap(),
+            b.line(&lower, "en", "fr").unwrap(),
+            b.line(&format!("{word}."), "en", "fr").unwrap()
+        );
+    }
+}
+
 #[test]
 #[ignore]
 fn the_built_in_translator_translates_lines_together() {

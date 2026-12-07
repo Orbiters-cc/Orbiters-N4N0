@@ -6106,7 +6106,8 @@ pub fn camera_words(facts: &Facts) -> Option<(String, String)> {
 }
 
 /// The camera's words: a pill against the tiles' side, its second line on two rows where one does not hold it; nothing over the camera.
-fn draw_camera_words(p: &Painter, rect: Rect, first: &str, second: &str, right: bool) {
+/// `side`: against the rect's right (Some(true)) or left (Some(false)) edge, or centred in it (None).
+fn draw_camera_words(p: &Painter, rect: Rect, first: &str, second: &str, side: Option<bool>) {
     let big = look::font(13.5, weight::BOLD);
     let room = rect.width() - 24.0;
     let first = fit(p, first, &big, room);
@@ -6116,7 +6117,12 @@ fn draw_camera_words(p: &Painter, rect: Rect, first: &str, second: &str, right: 
     let said = p.layout_job(job);
     let width = p.layout_no_wrap(first.clone(), big.clone(), Color32::WHITE).size().x.max(if second.is_empty() { 0.0 } else { said.size().x }) + 24.0;
     let high = if second.is_empty() { 30.0 } else { 28.0 + said.size().y };
-    let pill = if right { Rect::from_min_size(pos2(rect.right() - width, rect.top()), vec2(width, high)) } else { Rect::from_min_size(rect.left_top(), vec2(width, high)) };
+    let left = match side {
+        Some(true) => rect.right() - width,
+        Some(false) => rect.left(),
+        None => rect.center().x - width / 2.0,
+    };
+    let pill = Rect::from_min_size(pos2(left, rect.top()), vec2(width, high));
     p.rect_filled(pill, look::radius(look::RADIUS + 2.0), look::PANEL);
     if second.is_empty() {
         p.text(pill.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, first, big, look::label());
@@ -6630,7 +6636,9 @@ fn draw_caption(p: &Painter, zone: Zone, rect: Rect, facts: &Facts) {
     // Under the camera's tiles: its own words ([`camera_words`]), on the tiles' side.
     if zone == Zone::CameraCaption {
         if let Some((first, second)) = camera_words(facts) {
-            draw_camera_words(p, rect, &first, &second, facts.camera.on_the_right);
+            // In a headset the words are their own level label under the camera ([`super::vr`]): centred on it.
+            let side = if facts.desktop { Some(facts.camera.on_the_right) } else { None };
+            draw_camera_words(p, rect, &first, &second, side);
         }
         return;
     }

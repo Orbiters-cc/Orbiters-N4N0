@@ -1111,8 +1111,65 @@ pub fn camera_part_quad(placed: &Placed, camera: &Plane, hand: Option<&Plane>, h
             }
             q
         },
+        None if placed.zone == Zone::CameraCaption => level_caption(placed, camera, head),
         None => camera.camera_quad_facing(placed, head),
     }
+}
+
+/// How much larger the words under VRChat's camera are drawn than the camera's own units make them (batch 1207: at the camera's size they
+/// read small from arm's length).
+const CAPTION_SCALE: f32 = 1.25;
+/// Where the words under the camera may begin, in the panel's units (y down). Batch 1207 film 1207h (`caption-before-1207h.jpg`): VRChat's
+/// lowest row (Take Photo, Timed…) ends about 190 under the picture's middle, and a guessed fit put our words about 60 higher than meant,
+/// across its toggles. From 270 they clear both, and the Line up button (to 200).
+const CAPTION_CLEAR_Y: f32 = 270.0;
+
+/// The words under VRChat's camera in a headset (batch 1207): level for the reader (facing the eyes, upright as the head is) whatever the
+/// camera's roll, a little larger than the camera's units, and centred under the picture. Seen from the eyes, none of their corners comes
+/// above [`CAPTION_CLEAR_Y`] on the camera's plane: a rolled camera puts them farther down, never on its buttons or its picture.
+fn level_caption(placed: &Placed, camera: &Plane, head: &Matrix34) -> Quad {
+    let (w, h) = (placed.rect.width(), placed.rect.height());
+    let eye = space::position(head);
+    let up = space::axis(head, 1);
+    let pose = |down: f32| {
+        let at = Placed { rect: egui::Rect::from_min_size(egui::pos2(-w / 2.0, CAPTION_CLEAR_Y + down), egui::vec2(w, h)), ..*placed };
+        let on_plane = camera.camera_quad(&at);
+        let mut quad = Quad { transform: on_plane.transform, width: on_plane.width * CAPTION_SCALE, height: on_plane.height * CAPTION_SCALE };
+        // Its top edge stays where the camera's units put it: the larger words grow down, away from the buttons.
+        let centre = space::sub(space::position(&on_plane.transform), space::scale(space::axis(&on_plane.transform, 1), (quad.height - on_plane.height) / 2.0));
+        if let Some(level) = space::facing(centre, eye, up) {
+            quad.transform = level;
+        }
+        quad
+    };
+    // How far above the clear line the highest corner is seen on the camera's plane, in its units. Either face of the plane: VRChat's camera
+    // reads from both sides, and its frame's +Z can face away from the eyes (sandbox 1207h).
+    let local = space::inverse(&camera.frame);
+    let eye_on = space::apply(&local, eye);
+    let over = |quad: &Quad| {
+        let mut top = f32::INFINITY;
+        for (sx, sy) in [(-1.0, 1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)] {
+            let corner = space::add(space::add(space::position(&quad.transform), space::scale(space::axis(&quad.transform, 0), sx * quad.width / 2.0)), space::scale(space::axis(&quad.transform, 1), sy * quad.height / 2.0));
+            let way = space::sub(space::apply(&local, corner), eye_on);
+            if way[2].abs() < 1e-6 || (-eye_on[2] / way[2]) <= 0.0 {
+                return 0.0;
+            }
+            let t = -eye_on[2] / way[2];
+            top = top.min(-(eye_on[1] + way[1] * t) / camera.unit);
+        }
+        (CAPTION_CLEAR_Y - top).max(0.0)
+    };
+    let mut down = 0.0;
+    let mut quad = pose(down);
+    for _ in 0..3 {
+        let more = over(&quad);
+        if more <= 0.5 {
+            break;
+        }
+        down += more;
+        quad = pose(down);
+    }
+    quad
 }
 
 mod camera_pick;
@@ -6488,3 +6545,5 @@ mod tests {
 mod camera_layout4;
 #[cfg(test)]
 mod camera_layout6;
+#[cfg(test)]
+mod camera_caption;

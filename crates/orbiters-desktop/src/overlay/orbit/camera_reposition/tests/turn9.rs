@@ -738,3 +738,42 @@ fn press_records_keep_the_newest_within_count_and_size() {
     assert_eq!(left(&dir), ["1796000000001-reposition-1.json", "1796000000006-press-6.jsonl"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn takeover_rechecks_the_squeeze_edge_when_three_pictures_place_the_released_camera() {
+    use crate::overlay::orbit::camera_reckon::{Reckon, HELD_TAKE};
+    let t = Instant::now();
+    for mixed in [false, true] {
+        let surface = HELD_TAKE.centre[2] + HELD_TAKE.half[2];
+        let outside = if mixed { 0.040 } else { 0.100 };
+        let right = pos(0.0, 0.0, surface + outside - HELD_TAKE.point[2]);
+        let left = identity();
+        let released = if mixed { pos(0.1, 0.0, 0.0) } else { pos(0.0, 0.0, 0.060) };
+        let believed = if mixed { pos(0.0, 0.0, -0.07) } else { identity() };
+        let mut reckon = Reckon::lying_at(believed);
+        let hands = [Some(left), Some(right)];
+        assert_eq!(reckon.tick(hands, [true, false], [false; 2]).1.taken, Some(0));
+        assert_eq!(reckon.tick(hands, [true; 2], [false; 2]).1.ignored, Some(1));
+        let hands = [Some(released), Some(right)];
+        assert_eq!(reckon.tick(hands, [false, true], [false; 2]).1.let_go, Some(0));
+        let mut rp = Reposition::default();
+        rp.press(t, believed, U4, None, true, false);
+        // In the mixed case the receiver took it at the edge, so its stationary grip kept it there.
+        let actual = if mixed { identity() } else { released };
+        for ms in (0..=300).step_by(10) {
+            rp.turn(t + Duration::from_millis(ms), Some(identity()), hands, None, Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
+            if [160, 200, 240].contains(&ms) {
+                rp.measured(&Measured { frame_index: Some(ms as u32), frame_time_s: Some(1000.0 + ms as f64 / 1000.0), ..marked_at(actual, identity()) }).unwrap();
+            }
+        }
+        let Some(Outcome::Put { held: None, panel, pictures: 3, .. }) = rp.decide(t + Duration::from_millis(300)) else { panic!("three room pictures") };
+        let held = reckon.retake(&panel, hands);
+        assert_eq!(held, mixed.then_some(1));
+        reckon.put(held, panel, held.and_then(|h| hands[h]));
+        assert!(reckon.retake(&panel, hands).is_none());
+        let next = then(&right, &pos(0.020, 0.0, 0.0));
+        let (shown, _) = reckon.tick([Some(released), Some(next)], [false, true], [false; 2]);
+        let expected = if mixed { then(&actual, &pos(0.020, 0.0, 0.0)) } else { actual };
+        assert!(apart_m(&shown.unwrap(), &expected) < 0.0001);
+    }
+}

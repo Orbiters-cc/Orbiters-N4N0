@@ -63,6 +63,29 @@ pub const LYING_TAKE: TakeRule = TakeRule { point: [-0.1058, -0.0036, 0.0826], c
 /// ([`REPICK_AFTER_LET_GO`]): nearer than a lying take. Fitted on 294 presses around a held panel: 96.3 % (91.2 % left out), 97.3 % outside ±3 cm.
 pub const HELD_TAKE: TakeRule = TakeRule { point: [-0.0321, -0.0322, 0.0857], centre: [0.0, -0.0002, -0.0157], half: [0.1455, 0.0835, 0.0436], reach: 0.0676 };
 
+#[derive(Clone, Copy, Debug)]
+struct MissedTake {
+    receiver: Matrix34,
+    rule: TakeRule,
+    origin: TakeOrigin,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum TakeOrigin {
+    Room,
+    GiverAtEdge(Matrix34),
+    ReleaseToEdge(Matrix34),
+}
+
+impl MissedTake {
+    fn receiver_still(&self, now: &Matrix34) -> bool {
+        let d = sub(column(now, 3), column(&self.receiver, 3));
+        let rel = then(&undone(&self.receiver), now);
+        let trace = rel.m[0][0] + rel.m[1][1] + rel.m[2][2];
+        dot(d, d).sqrt() <= 0.02 && ((trace - 1.0) / 2.0).clamp(-1.0, 1.0).acos().to_degrees() <= 5.0
+    }
+}
+
 /// Whether `hand`'s grip (its controller at `pose`) takes the panel by `rule`.
 pub fn vrchat_takes(rule: &TakeRule, panel: &Matrix34, pose: &Matrix34, hand: usize, scale: f32) -> bool {
     // A pose SteamVR flags valid can still hold NaN or infinity: `max(0.0)` below would read NaN as "inside", and the panel would be
@@ -497,7 +520,7 @@ pub struct Reckon {
     /// Each hand's grip press judged out of VRChat's reach, while its grip stays held: the hand's pose at the press and whether it was judged
     /// a takeover of a held panel ([`HELD_TAKE`]) or a take of a lying one. Judged against where we believed the panel; a measure may show it
     /// was in reach ([`Reckon::retake`]).
-    missed_take: [Option<(Matrix34, bool)>; 2],
+    missed_take: [Option<MissedTake>; 2],
     /// The rules before batch 1201 G (a takeover from [`GRAB_REACH_M`], no same-frame repick), for replays measuring the change.
     #[cfg(test)]
     rules_before: bool,
@@ -701,7 +724,10 @@ impl Reckon {
         self.grips = grips;
         self.triggers = triggers;
         for h in 0..2 {
-            if !grips[h] {
+            if !grips[h] || self.missed_take[h].is_some_and(|edge| {
+                hands[h].is_none_or(|pose| !edge.receiver_still(&pose))
+                    || (matches!(edge.origin, TakeOrigin::GiverAtEdge(_)) && hands[1 - h].is_none())
+            }) {
                 self.missed_take[h] = None;
             }
         }
@@ -733,6 +759,11 @@ impl Reckon {
                 happened.taken = Some(other);
                 happened.passed_from = Some(hand);
             } else if !grips[hand] {
+                if let Some(edge) = self.missed_take[other].as_mut() {
+                    if let (TakeOrigin::GiverAtEdge(giver), Some(release)) = (edge.origin, hands[hand]) {
+                        edge.origin = TakeOrigin::ReleaseToEdge(then(&giver, &undone(&release)));
+                    }
+                }
                 self.held = None;
                 self.at = Some(room);
                 self.let_go_at[hand] = Some(now);
@@ -753,7 +784,7 @@ impl Reckon {
                     }
                     None => {
                         happened.ignored = Some(other);
-                        self.missed_take[other] = hands[other].map(|pose| (pose, true));
+                        self.missed_take[other] = hands[other].zip(hands[hand]).map(|(receiver, giver)| MissedTake { receiver, rule: HELD_TAKE, origin: TakeOrigin::GiverAtEdge(giver) });
                     }
                 }
             }
@@ -783,7 +814,7 @@ impl Reckon {
                         break;
                     }
                     if !self.rules_before() {
-                        self.missed_take[hand] = hands[hand].map(|pose| (pose, same_frame));
+                        self.missed_take[hand] = hands[hand].map(|receiver| MissedTake { receiver, rule: if same_frame { HELD_TAKE } else { LYING_TAKE }, origin: TakeOrigin::Room });
                     }
                 }
             }
@@ -807,6 +838,9 @@ impl Reckon {
             *self = Self { grips, triggers, closed: true, ..Self::default() };
             return (None, happened);
         }
+        if happened.taken.is_some() {
+            self.missed_take = [None; 2];
+        }
         if happened.taken.is_some() || happened.let_go.is_some() {
             self.changed = Some(now);
         }
@@ -827,15 +861,19 @@ impl Reckon {
             return None;
         }
         [1, 0].into_iter().find(|&h| {
-            let Some((pose, held_rule)) = self.missed_take[h].filter(|_| self.grips[h]) else { return false };
-            let still = hands[h].is_some_and(|now| {
-                let d = sub(column(&now, 3), column(&pose, 3));
-                let r = undone(&pose);
-                let rel = then(&r, &now);
-                let trace = rel.m[0][0] + rel.m[1][1] + rel.m[2][2];
-                dot(d, d).sqrt() <= 0.02 && ((trace - 1.0) / 2.0).clamp(-1.0, 1.0).acos().to_degrees() <= 5.0
-            });
-            still && vrchat_takes(if held_rule { &HELD_TAKE } else { &LYING_TAKE }, room, &pose, h, self.scale())
+            let Some(edge) = self.missed_take[h].filter(|_| self.grips[h]) else { return false };
+            if !hands[h].is_some_and(|p| edge.receiver_still(&p)) {
+                return false;
+            }
+            // If the giver carried the panel to release, undo that travel. If the receiver
+            // already took it, the still receiver kept the panel where it is measured now.
+            let at_edge = match edge.origin {
+                TakeOrigin::GiverAtEdge(_) => return false,
+                TakeOrigin::Room => *room,
+                TakeOrigin::ReleaseToEdge(back) => then(&back, room),
+            };
+            let reaches = |panel| vrchat_takes(&edge.rule, panel, &edge.receiver, h, self.scale());
+            reaches(&at_edge) && reaches(room)
         })
     }
 
@@ -848,13 +886,13 @@ impl Reckon {
                 self.held = Some(h);
                 self.at = Some(then(&undone(&pose), &panel));
                 self.taken_since_open = true;
-                self.missed_take = [None; 2];
             }
             _ => {
                 self.held = None;
                 self.at = Some(panel);
             }
         }
+        self.missed_take = [None; 2];
         self.last = Some(panel);
         self.changed = Some(std::time::Instant::now());
     }

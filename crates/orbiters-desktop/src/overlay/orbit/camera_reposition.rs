@@ -74,14 +74,16 @@ const LYING_SAME_M: f32 = 0.005;
 const LYING_SAME_DEG: f32 = 2.0;
 /// How near the other marks' pose must put a mark left out of the fit for pulling it aside ([`measure_known`]): the marks stand 100-300 px
 /// apart on the eyes' pictures, a panel turned over would put it there, and something drawn beside it pulled it 1.3 px (turn9).
-const DROPPED_MARK_NEAR_PX: f32 = 4.0;
-/// How far a picture's moment may be off when the hand moves (the sandbox's presses: ~40 ms between a controller pose and the picture it
-/// is dated to). A vote counts only while the panel moved slower than the agreement tolerance over that: 4 mm and 1 degree in 40 ms.
+/// A mark left out of a refit must still lie this near where the others put it, as a share of the panel's projected width (Astra round 8: a
+/// fixed 4 px is 1.3 mm on the panel at arm's length and 8 mm at 1.5 m). turn9's press 2: its fifth 1.3 px off a panel 840 px wide (0.16 %).
+const DROPPED_MARK_NEAR_OF_WIDTH: f32 = 0.005;
+/// How far a picture's moment may be off, either way (the sandbox's presses: ~40 ms between a controller pose and the picture dated to it;
+/// no physical bound measured yet, the owner's headset not at all).
 const DATING_OFF_S: f32 = 0.04;
-const STEADY_M_S: f32 = AGREE_M / DATING_OFF_S;
-const STEADY_DEG_S: f32 = AGREE_DEG / DATING_OFF_S;
-/// The poses a vote's speed is read over.
-const STEADY_OVER_S: f32 = 0.05;
+/// What a held vote's dating may cost: the panel may move at most this far over its picture's plausible moments. AGREE_M less what still
+/// presses' votes spread optically (turn9: 1.6 mm from their consensus) leaves about 2 mm; half the angle tolerance likewise.
+const DATING_BUDGET_M: f32 = 0.002;
+const DATING_BUDGET_DEG: f32 = 0.5;
 /// Maximum variation in a controller pose matched to an undated picture.
 const HAND_STILL_M: f32 = 0.005;
 const HAND_STILL_DEG: f32 = 2.0;
@@ -817,30 +819,47 @@ pub fn measure_known(
                 Err(why) => Err(why),
             }
         };
+        let mut rescued = false;
         let ((frame, unit, rms), stereo) = match solve(&seen, stereo) {
             Ok(solved) => solved,
             // One mark's centre pulled aside by what is drawn beside it (round 8, turn9's press 2: our own tools, frozen 4 cm off, lay along the
             // camera's left edge by the fifth mark, whose centre came out 1.3 px off in both eyes alike; the other four fit at 0.11 px and every
-            // press of five went unmeasured). Without that one mark the others must pass every gate on their own, with four or more on an eye,
-            // and it must still lie within a few pixels of where they put it: it still tells the way up.
-            Err(why) if distinct == MARKS => (0..MARKS)
-                .filter_map(|k| {
-                    let without: Vec<fit::View> = seen.iter().map(|v| { let mut v = *v; v.3[k] = None; v }).collect();
-                    if without.iter().map(|v| v.3.iter().flatten().count()).max().unwrap_or(0) < 4 {
-                        return None;
-                    }
-                    let both = without.len() == 2 && (0..MARKS).filter(|&i| without.iter().all(|v| v.3[i].is_some())).count() >= 3;
-                    let solved = solve(&without, both).ok()?;
-                    let ((frame, unit, _), _) = solved;
-                    let near = seen.iter().all(|(eye, mirror, size, marks)| {
-                        marks[k].is_none_or(|p| marks_predicted(eye, mirror, *size, &frame, unit).is_some_and(|(q, ..)| (q[k][0] - p[0]).hypot(q[k][1] - p[1]) <= DROPPED_MARK_NEAR_PX))
-                    });
-                    near.then_some(solved)
-                })
-                .min_by(|a, b| a.0 .2.total_cmp(&b.0 .2))
-                .ok_or(why)?,
+            // press of five went unmeasured). Without that one mark the others must pass every gate on their own, with four on an eye and three
+            // each seen by both eyes (never a width not measured: Astra round 8, left 5 and right {0, 1, 4} left two shared), and it must still
+            // lie near where they put it. Such a refit never tells the way up (a blob by an occluded fifth would certify the panel upside
+            // down): the way up must be known already. Leaving out different marks must give one pose.
+            Err(why) if distinct == MARKS => {
+                let refits: Vec<((Matrix34, f32, f32), bool)> = (0..MARKS)
+                    .filter_map(|k| {
+                        let without: Vec<fit::View> = seen.iter().map(|v| { let mut v = *v; v.3[k] = None; v }).collect();
+                        let shared = (0..MARKS).filter(|&i| without.iter().all(|v| v.3[i].is_some())).count();
+                        if without.len() != 2 || shared < 3 || without.iter().map(|v| v.3.iter().flatten().count()).max().unwrap_or(0) < 4 {
+                            return None;
+                        }
+                        let solved = solve(&without, true).ok()?;
+                        let ((frame, unit, _), _) = solved;
+                        let near = seen.iter().all(|(eye, mirror, size, marks)| {
+                            marks[k].is_none_or(|p| marks_predicted(eye, mirror, *size, &frame, unit).is_some_and(|(q, ..)| {
+                                let wide = (q[1][0] - q[0][0]).hypot(q[1][1] - q[0][1]).max((q[2][0] - q[3][0]).hypot(q[2][1] - q[3][1])) / (marks::CENTRES[1][0] - marks::CENTRES[0][0]);
+                                (q[k][0] - p[0]).hypot(q[k][1] - p[1]) <= DROPPED_MARK_NEAR_OF_WIDTH * wide
+                            }))
+                        });
+                        near.then_some(solved)
+                    })
+                    .collect();
+                if refits.iter().any(|a| refits.iter().any(|b| apart_m(&a.0 .0, &b.0 .0) > AGREE_M || turned_deg(&a.0 .0, &b.0 .0) > AGREE_DEG)) {
+                    return Err("leaving out different marks gives different poses of the panel"); // i18n: not shown (diagnostics)
+                }
+                let best = refits.into_iter().min_by(|a, b| a.0 .2.total_cmp(&b.0 .2)).ok_or(why)?;
+                if !known.way_up {
+                    return Err("one of N4N0's marks is off and no way up is known yet: waiting for all five to fit"); // i18n: not shown (diagnostics)
+                }
+                rescued = true;
+                best
+            }
             Err(why) => return Err(why),
         };
+        let odd = odd && !rescued;
         let k = (sharpness(&left.mirror, left.size) / GATES_AT_PX_PER_TANGENT).max(1.0);
         if rms > MARKS_RMS_PX * k {
             // Only the five-mark layout exists (contracts' Docs/camera-marks.md): an avatar built before it shows marks that fit no
@@ -1114,6 +1133,8 @@ struct Measuring {
     markers: bool,
     /// Asked by [`Reposition::burst`]: nothing said under the camera, nothing frozen, the result given to whoever asked.
     burst: bool,
+    /// The way up known before the press: a press that places nothing leaves it so (what its looks told was never confirmed).
+    direction_before: Option<(Instant, Matrix34)>,
 }
 
 /// The head and hands as SteamVR had them at one overlay turn (not predicted), and which hand held the camera by our reckoning.
@@ -1298,7 +1319,7 @@ impl Reposition {
             self.said = Some((now, Shown::Missed(Missed::NotInView)));
             return;
         }
-        self.measuring = Some(Measuring { since: now, frame, unit, held, markers, burst });
+        self.measuring = Some(Measuring { since: now, frame, unit, held, markers, burst, direction_before: self.direction });
         if !burst {
             self.said = Some((now, Shown::Measuring));
         }
@@ -1722,29 +1743,42 @@ impl Reposition {
     /// Whether the press is over, and how. Over as soon as [`AGREEING`] measures by N4N0's marks agree, or at [`MEASURE_AT_MOST`] (from the press,
     /// or from the camera changing hands) with two that do. VRChat's outline alone never puts it: on the owner's computer it took 0.36 s an eye
     /// and agreed too rarely (session of 2026-12-05).
-    /// How fast the panel moved in the room at a vote's moment, carried by hand `held` (in its frame, `s.panel`): metres and degrees a
-    /// second over the 50 ms of kept poses before it. None when it lies or those poses are not kept.
-    fn carried_speed(&self, s: &Sample, held: Option<usize>) -> Option<(f32, f32)> {
+    /// Whether a vote may count for where the panel is (round 8, Astra): lying, it is in the room and needs no hand. Held, the panel in the room
+    /// as the holding hand carried it must stay within [`DATING_BUDGET_M`] / [`DATING_BUDGET_DEG`] of where the vote put it over every kept
+    /// pose of its plausible moments (its drawing time, [`DATING_OFF_S`] either way), in this holding: the largest excursion, not the net move
+    /// (a reach and return reads zero net). Poses missing at either end or another holding: unknown, never still; the later end not kept yet:
+    /// not yet.
+    fn steadiness(&self, s: &Sample, held: Option<usize>) -> Steady {
+        let Some(h) = held else { return Steady::Room };
         #[cfg(test)]
         if self.dated_exactly {
-            return None;
+            return Steady::Still;
         }
-        let h = held?;
-        let (a, b) = (self.moment(shifted(s.at, -STEADY_OVER_S))?.hands[h]?, self.moment(s.at)?.hands[h]?);
-        let (pa, pb) = (then(&a, &s.panel), then(&b, &s.panel));
-        Some((apart_m(&pa, &pb) / STEADY_OVER_S, turned_deg(&pa, &pb) / STEADY_OVER_S))
+        let (Some(hand), Some(newest)) = (s.hand, self.kept.back()) else { return Steady::Unknown };
+        let drawn = shifted(s.at, -self.panel_lag_s);
+        let (from, to) = (shifted(drawn, -DATING_OFF_S), shifted(drawn, DATING_OFF_S));
+        if newest.at < to {
+            return Steady::NotYet;
+        }
+        let Some(first) = self.kept.iter().rposition(|k| k.at <= from) else { return Steady::Unknown };
+        let Some(last) = self.kept.iter().position(|k| k.at >= to) else { return Steady::NotYet };
+        let voted = then(&hand, &s.panel);
+        let mut worst = (0.0f32, 0.0f32);
+        for k in self.kept.range(first..=last) {
+            let Some(p) = k.hands[h].filter(|_| k.generation == self.generation) else { return Steady::Unknown };
+            let at = then(&p, &s.panel);
+            worst = (worst.0.max(apart_m(&at, &voted)), worst.1.max(turned_deg(&at, &voted)));
+        }
+        if worst.0 <= DATING_BUDGET_M && worst.1 <= DATING_BUDGET_DEG { Steady::Still } else { Steady::Moved }
     }
 
-    /// Whether hand `h` carried `copy` (in the room at the window's start) faster than [`STEADY_M_S`] / [`STEADY_DEG_S`] at any kept pose of
-    /// the window `since..now`, in this holding. No kept poses of that hand: not carried.
-    fn carried_fast(&self, h: usize, since: Instant, now: Instant, copy: &Matrix34) -> bool {
-        let window = || self.kept.iter().filter(|k| k.generation == self.generation && k.at >= since && k.at <= now);
-        let Some(first) = window().find_map(|k| k.hands[h]) else { return false };
-        let grip = then(&undone(&first), copy);
-        window().any(|k| {
-            let (Some(b), Some(a)) = (k.hands[h], self.moment(shifted(k.at, -STEADY_OVER_S)).and_then(|p| p.hands[h])) else { return false };
-            let (pa, pb) = (then(&a, &grip), then(&b, &grip));
-            apart_m(&pa, &pb) / STEADY_OVER_S > STEADY_M_S || turned_deg(&pa, &pb) / STEADY_OVER_S > STEADY_DEG_S
+    /// Whether hand `h` carried the panel (`grip` in its frame) farther than a vote's dating may cost ([`DATING_BUDGET_M`] /
+    /// [`DATING_BUDGET_DEG`] within [`DATING_OFF_S`]) at any kept pose of `since..now`, in this holding. No kept poses of it: not carried.
+    fn carried_fast(&self, h: usize, since: Instant, now: Instant, grip: &Matrix34) -> bool {
+        self.kept.iter().filter(|k| k.generation == self.generation && k.at >= since && k.at <= now).any(|k| {
+            let (Some(b), Some(a)) = (k.hands[h], self.moment(shifted(k.at, -DATING_OFF_S)).filter(|p| p.generation == self.generation).and_then(|p| p.hands[h])) else { return false };
+            let (pa, pb) = (then(&a, grip), then(&b, grip));
+            apart_m(&pa, &pb) > DATING_BUDGET_M || turned_deg(&pa, &pb) > DATING_BUDGET_DEG
         })
     }
 
@@ -1766,9 +1800,9 @@ impl Reposition {
         // Only votes of a panel steady enough for its picture's dating vote (round 8): turn9's carried press 23 put three newest votes that
         // agreed within 4 mm 30 mm off its grip, all dated alike at speed. What the dating may be off by, times the speed, must stay under
         // the agreement tolerance.
-        let all = marks.len();
-        let marks: Vec<Sample> = marks.into_iter().filter(|s| self.carried_speed(s, held).is_none_or(|(v, w)| v <= STEADY_M_S && w <= STEADY_DEG_S)).collect();
-        let fast = all - marks.len();
+        let judged: Vec<(Sample, Steady)> = marks.into_iter().map(|s| (s, self.steadiness(&s, held))).collect();
+        let fast = judged.iter().filter(|(_, st)| *st == Steady::Moved).count();
+        let marks: Vec<Sample> = judged.iter().filter(|(_, st)| matches!(st, Steady::Room | Steady::Still)).map(|(s, _)| *s).collect();
         let outvoted = agreeing(&marks).filter(|a| a.n + 1 >= marks.len());
         let chosen = newest_agreeing(&marks).filter(|a| a.n >= AGREEING).or(outvoted.filter(|a| a.n >= AGREEING));
         if let Some(a) = chosen.filter(|_| held.is_some() || said != Rides::Unresolved) {
@@ -1778,15 +1812,29 @@ impl Reposition {
                 self.direction = None;
             }
             if a.stereo * 2 > a.n { self.width_measured(a.unit); }
+            if self.direction.is_some() {
+                // The way up the votes were told in, at the pose they agreed on (not one vote's).
+                self.direction = Some((a.at, a.panel));
+            }
             return Some(Outcome::Put { held, panel: a.panel, unit: a.unit, pictures: a.n, by: Method::Marks, stereo: a.stereo, at: a.at, hand: a.hand, burst: m.burst, rides: said });
         }
         if late {
             self.measuring = None;
-            // Enough votes that never agreed as a run: it moved while it was looked at.
-            let scattered = marks.len() >= AGREEING;
-            // A refusal while the holding hand carried the copy faster than a vote may move is "hold it still", whatever the looks found
-            // (round 8: carried presses 24 and 26 found too few marks and said "not found").
-            let carried = m.held.is_some_and(|h| self.carried_fast(h, m.since, now, &m.frame));
+            // Nothing placed: what its looks told of the way up is unconfirmed (Astra round 8: it seeded later presses). Unless tracking broke
+            // since, which forgets it anyway.
+            if self.direction.is_some_and(|(at, _)| at >= m.since) {
+                self.direction = if self.continuity_since.is_some_and(|t| t >= m.since) { None } else { m.direction_before };
+            }
+            // Enough votes that never agreed as a run, in a hand: it moved while it was looked at. Lying (a tripod), scattered votes are
+            // the pictures', not motion.
+            let scattered = held.is_some() && marks.len() >= AGREEING;
+            // A refusal while the holding hand carried the panel more than a vote's dating may cost is "hold it still", whatever the looks
+            // found (round 8: carried presses 24 and 26 found too few marks and said "not found"). The grip: the newest vote's, else the copy's.
+            let carried = m.held.is_some_and(|h| {
+                let first = self.kept.iter().find(|k| k.generation == self.generation && k.at >= m.since).and_then(|k| k.hands[h]);
+                let grip = self.samples.last().filter(|s| s.hand.is_some()).map(|s| s.panel).or_else(|| first.map(|f| then(&undone(&f), &m.frame)));
+                grip.is_some_and(|g| self.carried_fast(h, m.since, now, &g))
+            });
             let why = if (self.moving > 0 && self.samples.len() < 2) || scattered || fast > 0 || carried { Missed::Moving } else { Missed::NotFound };
             if !m.burst {
                 self.said = Some((now, Shown::Missed(why)));
@@ -1888,14 +1936,22 @@ fn agreeing(samples: &[Sample]) -> Option<Agreed> {
 fn newest_agreeing(samples: &[Sample]) -> Option<Agreed> {
     let mut by_time = samples.to_vec();
     by_time.sort_by_key(|s| s.at);
-    let mut run = None;
-    for start in (0..by_time.len()).rev() {
-        match agreeing(&by_time[start..]) {
-            Some(a) if a.n == by_time.len() - start => run = Some(a),
-            _ => break,
-        }
-    }
-    run
+    // Every run of the newest three or more, longest first: a shorter one failing says nothing of a longer one, its median moves (Astra round
+    // 8: -18, +18, 0, -3, +3 mm broke at the newest two and never tried the newest three).
+    (0..=by_time.len().saturating_sub(AGREEING)).find_map(|start| agreeing(&by_time[start..]).filter(|a| a.n == by_time.len() - start))
+}
+
+/// What a vote's moment says of it ([`Reposition::steadiness`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Steady {
+    /// Lying: in the room, no hand to read.
+    Room,
+    Still,
+    Moved,
+    /// The holding hand's poses over its plausible moments are not all kept in this holding: it cannot count.
+    Unknown,
+    /// The later end of its moments is not kept yet.
+    NotYet,
 }
 
 // ---- keeping the tools on the panel while Translate or the QR code mode is on --------------------------------------------------------------

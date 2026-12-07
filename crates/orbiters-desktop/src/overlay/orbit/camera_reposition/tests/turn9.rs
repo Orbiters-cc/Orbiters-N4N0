@@ -73,6 +73,25 @@ fn replay_turn9_press_records() {
                 feed(&mut r, ns, &l);
             }
         }
+        // turn9's records start at the press, the app kept 1.2 s before it: a vote dated within 40 ms of the press cannot be judged on them.
+        // Only when the holding hand did not move at all across the record, its first pose is taken as held 110 ms before the press.
+        if let (Some(h), true) = (press["holder"].as_u64().map(|h| h as usize), press["kept"].is_null()) {
+            let turns: Vec<&Value> = lines.iter().filter(|l| l["kind"] == "turn").collect();
+            let hand_at = |l: &Value| m34(&l["hands"][h]).map(|m| [m.m[0][3], m.m[1][3], m.m[2][3]]);
+            let first = turns.first().and_then(|l| hand_at(l));
+            let still = first.is_some() && turns.iter().all(|l| hand_at(l).zip(first).is_some_and(|(a, b)| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt() < 0.0001));
+            if let (true, Some(l)) = (still, turns.first()) {
+                println!("REPLAY9-HEAD {number} the hand still throughout, its first pose 110 ms before the press");
+                let first_ns = l["ns"].as_u64().unwrap_or(press_ns);
+                for k in (1..=10u64).rev() {
+                    let ns = first_ns.saturating_sub(11_000_000 * k);
+                    let mut l = (*l).clone();
+                    l["frame_clock"][0] = l["frame_clock"][0].as_f64().map_or(Value::Null, |s| Value::from(s - 0.011 * k as f64));
+                    l["frame_clock"][1] = Value::Null;
+                    feed(&mut r, ns, &l);
+                }
+            }
+        }
         // The head and hands the app kept from before the press (records since round 8).
         for k in press["kept"].as_array().into_iter().flatten() {
             let ns = k["ns"].as_u64().unwrap_or(0);
@@ -115,25 +134,62 @@ fn replay_turn9_press_records() {
                 _ => {}
             }
         }
+        // The record ends at the app's decision: the newest vote's later moments (round 8: a held vote counts once its poses 40 ms after
+        // are kept) are not in it. Only while the holding hand was still over the record's last 80 ms, it is taken still 66 ms more.
+        if let (true, true, Some(h), Some((ns, l))) = (started, outcome.is_none(), held, last_turn.clone()) {
+            let hand_at = |l: &Value| m34(&l["hands"][h]).map(|m| [m.m[0][3], m.m[1][3], m.m[2][3]]);
+            let last = hand_at(&l);
+            let still = last.is_some() && lines.iter().filter(|t| t["kind"] == "turn" && t["ns"].as_u64().unwrap_or(0) + 80_000_000 >= ns).all(|t| {
+                hand_at(t).zip(last).is_some_and(|(a, b)| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt() < 0.0001)
+            });
+            if still {
+                println!("REPLAY9-TAIL {number} the hand still, 66 ms more of its last pose");
+                let mut frame_clock = l["frame_clock"][0].as_f64();
+                for k in 1..=6u64 {
+                    let ns = ns + 11_000_000 * k;
+                    frame_clock = frame_clock.map(|s| s + 0.011);
+                    let mut l = l.clone();
+                    l["frame_clock"][0] = frame_clock.map_or(Value::Null, Value::from);
+                    l["frame_clock"][1] = Value::Null;
+                    feed(&mut r, ns, &l);
+                    end = end.max(ns);
+                    outcome = r.decide(at(ns));
+                    if outcome.is_some() {
+                        break;
+                    }
+                }
+            }
+        }
         // The end of its window, when nothing was decided within the record.
         if started && outcome.is_none() {
             outcome = r.decide(at(end) + MEASURE_AT_MOST);
         }
         println!("REPLAY9 {number} {outcome:?}");
+        // Each vote's moment against the press, and what the speed rule said of it then.
+        let p0 = at(press_ns);
+        let rel = |i: Instant| if i >= p0 { i.duration_since(p0).as_secs_f64() * 1000.0 } else { -(p0.duration_since(i).as_secs_f64() * 1000.0) };
+        let gen: Vec<&Kept> = r.kept.iter().filter(|k| k.generation == r.generation).collect();
+        println!("REPLAY9-KEPT {number} generation {} from {:.1} to {:.1} ms, {} poses", r.generation, gen.first().map_or(f64::NAN, |k| rel(k.at)), gen.last().map_or(f64::NAN, |k| rel(k.at)), gen.len());
+        for s in r.samples.iter().filter(|s| s.method == Method::Marks) {
+            println!("REPLAY9-VOTE {number} at {:.1} ms {:?} hand {}", rel(s.at), r.steadiness(s, held), s.hand.is_some());
+        }
     }
 }
 
 /// Round 8, turn9's press 2 (its recorded look, all five marks on both eyes of one frame): our own tools, frozen 4 cm off, lay along the
 /// camera's left edge by the fifth mark, and its centre came out 1.3 px off in both eyes alike. All five refused every look ("the marks
-/// disagree with the measured width"); without the fifth the four fit, the fifth still lies where they put it and tells the way up, and the
-/// panel is where turn9's lying presses agreed it was (the replay's press 1, they agreed within 0.3 mm).
+/// disagree with the measured width"); without the fifth the four fit, the fifth still lies where they put it, and the
+/// panel is where turn9's lying presses agreed it was (the replay's press 1, they agreed within 0.3 mm), in the way up already known.
 #[test]
 fn turn9_press_2_measures_from_the_four_marks_beside_the_pulled_one() {
     let l: Value = serde_json::from_str(include_str!("../../testdata_camera/sandbox/turn9-press2-look.json")).unwrap();
     let (shots, eye_to_head, believed) = look_inputs(&l);
     let width = l["width_m"].as_f64().unwrap() as f32;
+    // Astra round 8 (3): the same pixels are a panel turned over with its fifth covered and a blob where the fifth was: a refit never tells
+    // the way up, so without one known it waits.
+    assert!(measure_known(&shots[0], Some(&shots[1]), None, eye_to_head, width, believed, Known { width: true, way_up: false }).is_err());
     let m = measure_known(&shots[0], Some(&shots[1]), None, eye_to_head, width, believed, Known { width: true, way_up: true }).expect("the four beside the pulled one");
-    assert!(m.odd, "the fifth still tells the way up");
+    assert!(!m.odd, "a mark left out never tells the way up");
     let lying = Matrix34 { m: [[0.92815274, -0.32169712, 0.18719864, -0.098851316], [-0.0013460896, 0.50004804, 0.86599666, 1.1904975], [-0.37219688, -0.8040293, 0.46368793, -0.2470678]] };
     let (mm, deg) = (apart_m(&m.frame, &lying) * 1000.0, turned_deg(&m.frame, &lying));
     assert!(mm < 1.0 && deg < 0.3, "{mm:.2} mm, {deg:.2} deg from where the lying presses agreed");
@@ -153,30 +209,48 @@ fn a_mark_pulled_far_is_not_left_out_and_taken() {
 }
 
 /// Round 8 (turn9's carried presses 23 and 25): votes strung out by a moving hand never place, however many lie near their median; the press
-/// looks to the end of its window and asks for the camera held still. Once the newest three agree (the hand slowed), it places there.
+/// looks to the end of its window and asks for the camera held still. Once the newest three agree (the hand slowed), it places there. In a
+/// hand kept still here (the hand's own motion is the speed rule's): the scatter alone. Lying, scatter is the pictures', not motion.
 #[test]
 fn votes_strung_out_by_a_moving_hand_never_place() {
     let t = Instant::now();
-    let unit = U4;
     let place = |mm: f32| then(&plane(), &pos(mm / 1000.0, 0.0, 0.0));
-    let run = |offsets: &[f32]| {
+    let run = |held: Option<usize>, offsets: &[f32]| {
         let mut r = Reposition::default();
-        r.press(t, plane(), unit, None, true, false);
-        let mut decided = None;
+        r.press(t, plane(), U4, held, true, false);
+        let hands = [held.map(|_| identity()), None];
+        let (mut decided, mut last) = (None, 0u64);
+        let mut turn_to = |r: &mut Reposition, ms: u64| {
+            while last < ms {
+                last += 10;
+                r.turn(t + Duration::from_millis(last), Some(identity()), hands, held, Some(1000.0 + last as f64 / 1000.0), Duration::ZERO);
+            }
+        };
         for (i, mm) in offsets.iter().enumerate() {
-            let ms = 40 + 60 * i as u64;
-            let sys = 1000.0 + ms as f64 / 1000.0;
-            r.turn(t + Duration::from_millis(ms), Some(identity()), [None; 2], None, Some(sys), Duration::ZERO);
-            r.measured(&Measured { frame_index: Some(ms as u32), frame_time_s: Some(sys), ..marked_at(place(*mm), identity()) }).unwrap();
+            let ms = 60 + 60 * i as u64;
+            turn_to(&mut r, ms);
+            r.measured(&Measured { frame_index: Some(ms as u32), frame_time_s: Some(1000.0 + ms as f64 / 1000.0), ..marked_at(place(*mm), identity()) }).unwrap();
             decided = decided.or(r.decide(t + Duration::from_millis(ms + 1)));
         }
-        decided.or_else(|| r.decide(t + MEASURE_AT_MOST + Duration::from_millis(1)))
+        let end = 60 + 60 * offsets.len() as u64 + 100;
+        turn_to(&mut r, end);
+        decided.or_else(|| r.decide(t + Duration::from_millis(end + 1))).or_else(|| r.decide(t + MEASURE_AT_MOST + Duration::from_millis(1)))
     };
     // Turn9's press 25, in millimetres along one line.
-    assert_eq!(run(&[5.0, 0.4, 18.4, 28.5, 0.2, 17.5, 19.1]), Some(Outcome::Missed(Missed::Moving)));
-    match run(&[5.0, 18.4, 0.3, 0.1, 0.4]) {
-        Some(Outcome::Put { panel, pictures, .. }) => assert!(pictures == 3 && apart_m(&panel, &place(0.27)) < 0.001),
-        other => panic!("the newest three agree: {other:?}"),
+    let press25 = [5.0, 0.4, 18.4, 28.5, 0.2, 17.5, 19.1];
+    assert_eq!(run(Some(0), &press25), Some(Outcome::Missed(Missed::Moving)));
+    // Lying (a tripod), the same scatter is not motion.
+    assert_eq!(run(None, &press25), Some(Outcome::Missed(Missed::NotFound)));
+    for held in [Some(0), None] {
+        match run(held, &[5.0, 18.4, 0.3, 0.1, 0.4]) {
+            Some(Outcome::Put { panel, pictures, .. }) => assert!(pictures == 3 && apart_m(&panel, &place(0.27)) < 0.001),
+            other => panic!("the newest three agree: {other:?}"),
+        }
+        // Astra round 8 (4): the newest two disagree by 6 mm (their median moved), the newest three agree within 3 mm of theirs.
+        match run(held, &[-18.0, 18.0, 0.0, -3.0, 3.0]) {
+            Some(Outcome::Put { panel, pictures, .. }) => assert!(pictures == 3 && apart_m(&panel, &place(0.0)) < 0.0005, "{held:?} {pictures}"),
+            other => panic!("the newest three agree within 3 mm: {other:?}"),
+        }
     }
 }
 
@@ -245,4 +319,96 @@ fn the_speed_rule_reads_only_a_holding_hand() {
         r.turn(t + Duration::from_millis(ms), Some(identity()), [Some(identity()), None], Some(0), Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
     }
     assert_eq!(r.decide(t + MEASURE_AT_MOST + Duration::from_millis(1)), Some(Outcome::Missed(Missed::NotFound)));
+}
+
+/// Astra round 8 (1): votes of a moving hand pass no rule on missing pose history. Carried at 0.7 m/s, three pictures dated 0, 11 and 22 ms
+/// into newly kept poses, exposed 40 ms later than dated: they agree 28 mm off. Their moments' poses are not all kept: they never count.
+#[test]
+fn votes_without_the_poses_of_their_moments_never_place() {
+    let t = Instant::now();
+    let grip = pos(0.0, 0.05, -0.4);
+    let hand = |ms: f32| pos(0.7 * ms / 1000.0, 0.0, 0.0);
+    let mut r = Reposition::default();
+    r.press(t, then(&hand(0.0), &grip), U4, Some(0), true, false);
+    let mut decided = None;
+    let mut ms = 0u64;
+    while ms <= 400 {
+        r.turn(t + Duration::from_millis(ms), Some(identity()), [Some(hand(ms as f32)), None], Some(0), Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
+        if ms == 22 {
+            for at in [0u64, 11, 22] {
+                let seen = then(&hand(at as f32 + 40.0), &grip);
+                let _ = r.measured(&Measured { frame_index: Some(at as u32 + 1), frame_time_s: Some(1000.0 + at as f64 / 1000.0), ..marked_at(seen, identity()) });
+            }
+        }
+        decided = decided.or(r.decide(t + Duration::from_millis(ms)));
+        ms += 11;
+    }
+    let decided = decided.or_else(|| r.decide(t + MEASURE_AT_MOST + Duration::from_millis(1)));
+    assert_eq!(decided, Some(Outcome::Missed(Missed::Moving)));
+}
+
+/// Astra round 8 (1): the rule reads the largest excursion over a picture's plausible moments, both ways, not the net move behind it. A hand
+/// still, then 12 mm in 18 ms, then still: pictures dated before the reach but exposed after it agree 12 mm off; and 0.09 m/s steady
+/// (3.6 mm in 40 ms) is not still either. Both refuse; the same pictures of a still hand place.
+#[test]
+fn a_reach_around_the_pictures_moments_is_not_still() {
+    let t = Instant::now();
+    let grip = pos(0.0, 0.05, -0.4);
+    let run = |hand: &dyn Fn(f32) -> Matrix34, exposed_late_ms: f32| {
+        let mut r = Reposition::default();
+        r.press(t, then(&hand(0.0), &grip), U4, Some(0), true, false);
+        let mut decided = None;
+        let mut ms = 0u64;
+        while ms <= 1000 {
+            r.turn(t + Duration::from_millis(ms), Some(identity()), [Some(hand(ms as f32)), None], Some(0), Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
+            if ms == 560 {
+                for at in [500u64, 511, 522] {
+                    let seen = then(&hand(at as f32 + exposed_late_ms), &grip);
+                    let _ = r.measured(&Measured { frame_index: Some(at as u32), frame_time_s: Some(1000.0 + at as f64 / 1000.0), ..marked_at(seen, identity()) });
+                }
+            }
+            decided = decided.or(r.decide(t + Duration::from_millis(ms)));
+            ms += 2;
+        }
+        decided.or_else(|| r.decide(t + MEASURE_AT_MOST + Duration::from_millis(1)))
+    };
+    let reach = |ms: f32| pos(0.012 * ((ms - 522.0) / 18.0).clamp(0.0, 1.0), 0.0, 0.0);
+    assert_eq!(run(&reach, 40.0), Some(Outcome::Missed(Missed::Moving)));
+    let slow = |ms: f32| pos(0.09 * ms / 1000.0, 0.0, 0.0);
+    assert_eq!(run(&slow, 0.0), Some(Outcome::Missed(Missed::Moving)));
+    match run(&|_| identity(), 0.0) {
+        Some(Outcome::Put { panel, pictures: 3, .. }) => assert!(apart_m(&panel, &grip) < 0.001),
+        other => panic!("a still hand: {other:?}"),
+    }
+}
+
+/// Astra round 8 (2): a refit without one mark never measures with a width not measured. Left eye all five, right eye 0, 1 and the fifth,
+/// the fifth pulled 3 px on both, the width believed 5 % high and never measured: without the fifth only two marks are on both eyes, so no
+/// refit; nothing 22 mm off.
+#[test]
+fn a_mark_left_out_never_leaves_an_unmeasured_width() {
+    let real = with_rot(exp([0.2, 0.3, 0.05]), [0.02, -0.03, -0.45]);
+    let mut shots = [shot5(pair()[0], real, &[0, 1, 2, 3, 4], false, Some(3)), shot5(pair()[1], real, &[0, 1, 4], false, Some(3))];
+    for s in shots.iter_mut() {
+        let p = s.marks[ODD_MARK].unwrap();
+        s.marks[ODD_MARK] = Some([p[0] + 3.0, p[1]]);
+    }
+    let believed = (then(&real, &pos(0.004, 0.0, 0.0)), U4 * 1.05);
+    match measure_known(&shots[0], Some(&shots[1]), None, pair(), width_m(U4 * 1.05), Some(believed), Known { width: false, way_up: true }) {
+        Err(_) => {}
+        Ok(m) => assert!(m.stereo && apart_m(&m.frame, &real) < 0.002, "{:.1} mm off, stereo {}", apart_m(&m.frame, &real) * 1000.0, m.stereo),
+    }
+}
+
+/// Astra round 8 (3): a press that places nothing leaves the way up as it was before it: the fifth one of its looks saw is never confirmed.
+#[test]
+fn a_press_that_places_nothing_seeds_no_way_up() {
+    let t = Instant::now();
+    let mut r = Reposition::default();
+    r.press(t, plane(), U4, None, true, false);
+    r.turn(t + Duration::from_millis(10), Some(identity()), [None; 2], None, Some(1000.010), Duration::ZERO);
+    r.measured(&Measured { frame_index: Some(1), frame_time_s: Some(1000.010), ..marked_at(plane(), identity()) }).unwrap();
+    assert!(r.known().way_up, "told by the look, for the press's own next looks");
+    assert_eq!(r.decide(t + MEASURE_AT_MOST + Duration::from_millis(1)), Some(Outcome::Missed(Missed::NotFound)));
+    assert!(!r.known().way_up, "one look, nothing placed: not kept for later presses");
 }

@@ -1685,7 +1685,7 @@ impl OrbitVr {
                     let seen = self.camera_reposition.looks;
                     // What the line says, from what the looks saw and what VRChat says now (its Local User echo may have come during the press).
                     let why = match why {
-                        rp::Missed::NotFound if self.camera_local_user == Some(false) => rp::Missed::LocalHidden,
+                        rp::Missed::NotFound | rp::Missed::Moving if self.camera_local_user == Some(false) => rp::Missed::LocalHidden,
                         // "Not drawn" (update the avatar) only when the pictures show VRChat's panel itself, uncovered where our markers say, with Local
                         // User known on and the avatar said to have the marks: else it is a camera out of view or covered (Astra 2026-12-06).
                         rp::Missed::NotFound if self.camera_worn_marks_said == Some(true) && self.camera_local_user == Some(true) && seen.markers_all > 0 && seen.panel_seen > 0 && seen.marks_any == 0 => rp::Missed::NotDrawn,

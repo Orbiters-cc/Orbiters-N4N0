@@ -522,15 +522,19 @@ fn n4n0_s_marks_put_the_panel_within_a_millimetre_or_two_on_real_pictures() {
 }
 
 /// Round 8 (the press bound): how far the worst pair moves when nothing changes but the pixels the marks land on. The panel slid 0 to
-/// 0.8 mm in its own plane (about 0 to 2 px on these eyes); prints each run's worst. Ignored: a measurement, not a rule.
+/// 0.8 mm in its own plane (about 0 to 2 px on these eyes): every slide measured (no miss), each within the bounds the unslid test holds
+/// (measured 2.51-3.72 mm press, 0.17-0.87 mm kept). Ignored: 200 s.
 #[test]
 #[ignore]
-fn marks_error_against_the_pixels_they_land_on() {
+fn the_marks_bounds_hold_wherever_they_land_on_the_pixels() {
     for dx in [0.0f32, 0.0002, 0.0004, 0.0006, 0.0008] {
         for dy in [0.0f32, 0.0003, 0.0006] {
             for press in [true, false] {
                 let (s, _) = run_marks_shifted(press, &untouched, [dx, dy]);
                 println!("PHASE {} dx {:.1} dy {:.1} worst {:.2} mm {:.2} deg missed {}", if press { "press" } else { "kept" }, dx * 1000.0, dy * 1000.0, s.worst_m * 1000.0, s.worst_deg, s.missed.len());
+                assert!(s.missed.is_empty(), "{s:?}");
+                let (m, deg) = if press { (0.004, 1.2) } else { (0.002, 0.6) };
+                assert!(s.worst_m < m && s.worst_deg < deg, "{s:?}");
             }
         }
     }

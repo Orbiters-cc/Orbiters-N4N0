@@ -202,6 +202,9 @@ fn turn8_distinct_filmed_exposures_place_in_the_room_and_in_the_moving_hand() {
         };
         let t = Instant::now();
         let mut r = Reposition::default();
+        // The moving hand's exposures are dated by the film's own frames here: what is tested is placing from them. As the app dates
+        // pictures now (40 ms either way), a hand this fast is told to hold still instead (round 8).
+        r.dated_exactly = held.is_some();
         r.width_measured(first_pose.unit);
         r.press(t, Matrix34 { m: d.believed }, d.unit, held, true, false);
         let mut put = None;

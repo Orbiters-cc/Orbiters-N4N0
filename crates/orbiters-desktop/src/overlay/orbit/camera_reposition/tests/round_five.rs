@@ -64,7 +64,8 @@ fn fresh_pictures_after_a_pass_use_the_receiving_grip() {
     let mut r = Reposition::default();
     let grip = pos(0.0, 0.0, -0.12);
     r.press(t, plane(), U4, Some(0), true, false);
-    for ms in (0..=200).step_by(10) {
+    // To 260 ms: a vote counts once the poses of its moments, 40 ms either way, are kept (round 8); the receiving hand is still from 156 ms.
+    for ms in (0..=260).step_by(10) {
         let hand = pos(((ms as f32 - 70.0) * 0.0007).clamp(0.0, 0.06), 0.0, -0.33);
         r.turn(t + Duration::from_millis(ms), Some(identity()), [Some(identity()), Some(hand)], Some(usize::from(ms >= 160)), None, Duration::ZERO);
     }
@@ -75,7 +76,11 @@ fn fresh_pictures_after_a_pass_use_the_receiving_grip() {
         let m = Measured { frame_index: Some(130 + i), generation: r.generation(), ..marked_at(pos(0.06, 0.0, -0.45), identity()) };
         r.measured(&m).expect("receiving hand stationary throughout its holding");
     }
-    let Some(Outcome::Put { held: Some(1), panel, .. }) = r.decide(t + Duration::from_millis(200)) else { panic!("no post-pass grip") };
+    // Undated, they are put at the newest kept head that matches theirs (260 ms): they count once its moments to 300 ms are kept.
+    for ms in (270..=310).step_by(10) {
+        r.turn(t + Duration::from_millis(ms), Some(identity()), [Some(identity()), Some(pos(0.06, 0.0, -0.33))], Some(1), None, Duration::ZERO);
+    }
+    let Some(Outcome::Put { held: Some(1), panel, .. }) = r.decide(t + Duration::from_millis(310)) else { panic!("no post-pass grip") };
     assert!(apart_m(&panel, &grip) < 0.001, "grip error {} mm", apart_m(&panel, &grip) * 1000.0);
 }
 
@@ -83,6 +88,8 @@ fn fresh_pictures_after_a_pass_use_the_receiving_grip() {
 fn a_missing_sample_does_not_elect_the_empty_hand() {
     let t = Instant::now();
     let mut r = Reposition::default();
+    // Which hand carries, told by exactly dated pictures of a camera carried at 0.7 m/s (as the app dates them now, it would wait: round 8).
+    r.dated_exactly = true;
     r.press(t, plane(), U4, None, true, false);
     for (i, ms) in [60u64, 100, 140, 180, 220, 260].into_iter().enumerate() {
         let x = ms as f32 * 0.0007;
@@ -139,14 +146,15 @@ fn a_new_frame_with_the_same_gaze_cannot_choose_between_two_grips() {
     let mut r = Reposition::default();
     let hand = |ms: u64| pos(((ms as f32 - 200.0) * 0.0007).clamp(0.0, 0.06), 0.0, -0.33);
     r.press(t, plane(), U4, Some(1), true, false);
-    for ms in (0..=420).step_by(10) {
+    // To 440 ms: the newest vote (390 ms) counts once its moments' poses, to 430 ms, are kept (round 8).
+    for ms in (0..=440).step_by(10) {
         r.turn(t + Duration::from_millis(ms), Some(identity()), [None, Some(hand(ms))], Some(1), Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
     }
     assert!(r.measured(&marked_at(pos(0.06, 0.0, -0.45), identity())).is_err());
     for ms in [350u32, 370, 390] {
         r.measured(&Measured { frame_index: Some(ms), frame_time_s: Some(1000.0 + ms as f64 / 1000.0), ..marked_at(pos(0.06, 0.0, -0.45), identity()) }).unwrap();
     }
-    let Some(Outcome::Put { held: Some(1), panel, .. }) = r.decide(t + Duration::from_millis(430)) else { panic!("fresh dated grip") };
+    let Some(Outcome::Put { held: Some(1), panel, .. }) = r.decide(t + Duration::from_millis(440)) else { panic!("fresh dated grip") };
     assert!(apart_m(&panel, &pos(0.0, 0.0, -0.12)) < 0.001);
 }
 

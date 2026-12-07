@@ -11,16 +11,10 @@ type Normal = [[f64; 7]; 7];
 const CENTRE_PX: f64 = 0.15;
 const EYE_BIAS_PX: f64 = 0.17320508075688773;
 
-// Turn 8: triangulating the corner centroids in presses 1-3 gives effective picture
-// aspects 1.7930, 1.7933, 1.7923. The projection independently reproduces all saved
-// predictions. This is the displayed mark spacing, not the capture texture resolution.
-const DISPLAY_ASPECT: f32 = 1.793;
 const MAX_ANGLE: f64 = 2.0;
 const MAX_POSITION: f64 = 0.006;
 
 pub(super) struct Fit {
-    cost: f64,
-    layout_variance: [f64; 2],
     frame: Matrix34,
     unit: f32,
     rms: f32,
@@ -39,7 +33,7 @@ impl Fit {
     fn bounds(&self) -> Result<[f64; 2], &'static str> {
         // Marginalize all fitted parameters, including stereo scale. The trace of each
         // marginal bounds its largest directional variance in any coordinate frame.
-        let mut trace = self.layout_variance;
+        let mut trace = [0.0; 2];
         for i in 0..6 {
             let mut axis = [0.0; 7];
             axis[i] = 1.0;
@@ -77,7 +71,7 @@ struct Observation {
 }
 
 impl Observation {
-    fn at(seen: &[View], frame: &Matrix34, unit: f32, height_scale: f32) -> Option<Self> {
+    fn at(seen: &[View], frame: &Matrix34, unit: f32) -> Option<Self> {
         let mut rows = Vec::with_capacity(2 * MARKS * seen.len());
         let mut pixel_squares = 0.0;
         for (eye, mirror, size, marks) in seen {
@@ -85,7 +79,7 @@ impl Observation {
             let start = rows.len();
             for (at, found) in mark_units().into_iter().zip(marks) {
                 let Some(found) = found else { continue };
-                let (x, y) = (at[0] * unit, -at[1] * unit * height_scale);
+                let (x, y) = (at[0] * unit, -at[1] * unit);
                 let v = point(&panel, [x, y, 0.0]);
                 let q = in_eye(v, mirror, *size)?;
                 // Local infinitesimal rotations are axis cross [x,y,0]. Translation
@@ -139,36 +133,8 @@ impl Observation {
 }
 
 pub(super) fn fit_marks(seen: &[View], guess: &Matrix34, unit: f32, free_unit: bool) -> Result<Fit, &'static str> {
-    let nominal = fit_layout(seen, guess, unit, free_unit, 1.0);
-    let display_height = (16.0 / 9.0) / DISPLAY_ASPECT;
-    let display = fit_layout(seen, guess, unit, free_unit, display_height);
-    let (mut best, mut alternate, other_height) = match (nominal, display) {
-        (Ok(a), Ok(b)) if a.cost < b.cost => (a, Some(b), display_height),
-        (Ok(a), Ok(b)) => (b, Some(a), 1.0),
-        (Ok(a), Err(_)) => (a, None, display_height),
-        (Err(_), Ok(b)) => (b, None, 1.0),
-        (Err(reason), Err(_)) => return Err(reason),
-    };
-    // Both layouts describe the same plane. From a poor starting angle one fit can
-    // converge to a local minimum while the other recovers the plane. Compare their
-    // likelihoods on that plane as well, including on partial stereo observations.
-    if let Ok(refined) = fit_layout(seen, &best.frame, best.unit, free_unit, other_height) {
-        if alternate.as_ref().is_none_or(|f| refined.cost < f.cost) {
-            alternate = Some(refined);
-        }
-    }
-    let Some(mut other) = alternate else { return Ok(best) };
-    if other.cost < best.cost {
-        std::mem::swap(&mut best, &mut other);
-    }
-    // Same parameters and prior weight for both layouts. When they explain the pixels
-    // equally well, their difference is a source of uncertainty in the reported pose.
-    let likelihood = (-0.5 * (other.cost - best.cost) / best.variance).exp();
-    let probability = likelihood / (1.0 + likelihood);
-    let angle = f64::from(turned_deg(&best.frame, &other.frame)).to_radians();
-    let distance = f64::from(apart_m(&best.frame, &other.frame));
-    best.layout_variance = [probability * angle * angle, probability * distance * distance];
-    Ok(best)
+    // One layout: the panel as VRChat displays the picture ([`DISPLAY_ASPECT`] in `PICTURE_UNITS`).
+    fit_layout(seen, guess, unit, free_unit)
 }
 
 // A slight disagreement in the eyes can be disastrous for free stereo scale. At an
@@ -193,10 +159,10 @@ pub(super) fn corroborated_eyes(seen: &[View], guess: &Matrix34, unit: f32) -> R
     Ok((a.frame, unit, a.rms.max(b.rms)))
 }
 
-fn fit_layout(seen: &[View], guess: &Matrix34, unit: f32, free_unit: bool, height_scale: f32) -> Result<Fit, &'static str> {
+fn fit_layout(seen: &[View], guess: &Matrix34, unit: f32, free_unit: bool) -> Result<Fit, &'static str> {
     let n = if free_unit { 7 } else { 6 };
     let (mut frame, mut unit) = (*guess, unit);
-    let mut obs = Observation::at(seen, &frame, unit, height_scale).ok_or("a mark falls behind the eye")?; // i18n: not shown (diagnostics)
+    let mut obs = Observation::at(seen, &frame, unit).ok_or("a mark falls behind the eye")?; // i18n: not shown (diagnostics)
     if obs.rows.len() < n || (0..MARKS).filter(|&i| seen.iter().any(|v| v.3[i].is_some())).count() < 3 {
         return Err("too few of N4N0's marks"); // i18n: not shown (diagnostics)
     }
@@ -208,7 +174,7 @@ fn fit_layout(seen: &[View], guess: &Matrix34, unit: f32, free_unit: bool, heigh
             let d = step.map(|s| (s * 0.5f64.powi(backtrack)) as f32);
             let next = then(&frame, &with_rot(exp([d[0], d[1], d[2]]), [d[3], d[4], d[5]]));
             let u = unit * d[6].exp();
-            if let Some(trial) = Observation::at(seen, &next, u, height_scale).filter(|o| o.cost() < obs.cost()) {
+            if let Some(trial) = Observation::at(seen, &next, u).filter(|o| o.cost() < obs.cost()) {
                 (frame, unit, obs) = (next, u, trial);
                 accepted = true;
                 break;
@@ -218,7 +184,7 @@ fn fit_layout(seen: &[View], guess: &Matrix34, unit: f32, free_unit: bool, heigh
     }
     let dof = obs.rows.len().saturating_sub(n).max(1);
     Ok(Fit {
-        frame, unit, n, cost: obs.cost(), layout_variance: [0.0; 2],
+        frame, unit, n,
         rms: (2.0 * obs.pixel_squares / obs.rows.len() as f64).sqrt() as f32,
         normal: obs.equations(n).0,
         variance: (obs.cost() / dof as f64).max(1.0),

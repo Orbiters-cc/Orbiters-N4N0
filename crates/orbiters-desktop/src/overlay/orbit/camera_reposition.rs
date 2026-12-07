@@ -83,9 +83,14 @@ const HEAD_MATCH_WITHIN: Duration = Duration::from_millis(if cfg!(debug_assertio
 /// How far round each mark's expected place it is looked for, in units of VRChat's panel (the marks stand about 156 apart).
 const MARK_SEARCH_UNITS: f32 = 75.0;
 
-/// The camera's picture on VRChat's panel, in the panel's units: as wide as the panel's picture ([`camera_track::PANEL_SIZE`]) and the camera's
-/// shape, 16:9 (VRChat's camera renders 16:9; its screen shows all of it across). Where N4N0's marks are on the panel follows.
-pub const PICTURE_UNITS: [f32; 2] = [410.0, 410.0 * 9.0 / 16.0];
+/// How VRChat's camera panel shows its picture: as wide as the panel's picture ([`camera_track::PANEL_SIZE`]) and slightly flatter than the 16:9
+/// it renders. Triangulated from the marks' centres: turn8's lying presses gave 1.7930, 1.7933 and 1.7923 (Astra), and every one of turn9's
+/// 66 looks with all five marks on both eyes, lying, held, passed and carried, fitted best at 1.793-1.795, at 0.08 px rms against 0.47 px at
+/// 16:9 (cp3-tools/aspect9.py). The marks' places in the picture (contracts' CENTRES, the Toolkit's shader) are unchanged: this is only how
+/// the picture is laid on the panel.
+pub const DISPLAY_ASPECT: f32 = 1.793;
+/// The camera's picture on VRChat's panel, in the panel's units ([`DISPLAY_ASPECT`]). Where N4N0's marks are on the panel follows.
+pub const PICTURE_UNITS: [f32; 2] = [410.0, 410.0 / DISPLAY_ASPECT];
 
 /// How many of N4N0's marks there are ([`marks::CENTRES`]): the four corners and a fifth on the left edge halfway down.
 pub const MARKS: usize = marks::COUNT;

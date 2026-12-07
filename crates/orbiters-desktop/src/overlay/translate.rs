@@ -1985,6 +1985,10 @@ fn reading(
             peek::capture(&targets, &mut attempted_rows, record.as_ref(), registration, shared, stop, source, reader, crops, &mut pictures, eye_to_head, raw)
         };
         let opened = verified.as_ref().map(|f| f.verified.clone()).unwrap_or_default();
+        if let Some(log) = &record {
+            log.note(format_args!("rows with eligible GPU copy attempts {attempted_rows:?}, sealed frame {:?}, independently proved {opened:?}, ordinary fallback {}",
+                verified.as_ref().map(|f| f.index), verified.is_none()));
+        }
         if targets.iter().any(|t| !opened.contains(&t.id)) {
             let mut c = lock();
             let s = shared.locked();

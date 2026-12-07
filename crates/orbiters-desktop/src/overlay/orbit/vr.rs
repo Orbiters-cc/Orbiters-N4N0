@@ -2627,6 +2627,71 @@ fn hidden_parts(handles: &mut HashMap<Zone, vr::OverlayHandle>, up: &[Zone], vis
     zones.iter().filter_map(|zone| handles.remove(zone)).collect()
 }
 
+/// What the pointer's routing keeps from turn to turn ([`route_pointer`]).
+struct PointerState<'a> {
+    camera_triggers: &'a mut [super::block::CameraTrigger; 2],
+    block: &'a mut super::block::Block,
+    /// Each hand's press a panel other than the camera's took, until that hand's own read says it let go.
+    panel_press: &'a mut [bool; 2],
+    active: Option<usize>,
+    trigger_was: [bool; 2],
+}
+
+/// What [`route_pointer`] decided this turn.
+struct PointerTurn {
+    blocked: [bool; 2],
+    press_allowed: [bool; 2],
+    /// Each hand's trigger last turn, as this turn's press and let-go edges are read from.
+    was: [bool; 2],
+    active: Option<usize>,
+    let_go: Option<usize>,
+}
+
+/// A press the pointer dispatched (`zone`: where it was): one off the camera's parts is that panel's until let go ([`route_pointer`]).
+fn note_press(panel_press: &mut [bool; 2], hand: usize, zone: Option<Zone>) {
+    panel_press[hand] = !zone.is_some_and(|zone| Zone::CAMERA.contains(&zone));
+}
+
+/// One turn of the hands' triggers after the hits: the panels' block, the camera's own routing for hands near its parts
+/// ([`super::block::route_camera_triggers`]), and the pointer with its let-go. `triggers` comes in as the panels' read and goes out as the
+/// press levels the pointer sees. `near_camera`: each hand's laser on a camera part (or its squeeze waiting).
+///
+/// A press a panel other than the camera's took stays that panel's until this hand's own read says let go: a laser held from it across a
+/// camera part neither takes it into the camera's routing (which read it as the game's, dropped the block and let the pointer see a let-go on
+/// leaving into empty space, committing a held Quick Menu slider early: Astra, camera-layout-8 verify A.2) nor drops its block.
+fn route_pointer(
+    state: PointerState<'_>, on: [bool; 2], near_camera: [bool; 2], triggers: &mut [bool; 2], aim: impl Fn(usize) -> (bool, bool),
+    active_block: [bool; 2], readings: [Option<super::block::TriggerSample>; 2],
+    update: impl FnMut([bool; 2]) -> [Option<super::block::TriggerSample>; 2],
+) -> PointerTurn {
+    let PointerState { camera_triggers, block, panel_press, active, trigger_was } = state;
+    for h in 0..2 {
+        if !triggers[h] {
+            panel_press[h] = false;
+        }
+    }
+    let mut press_allowed = block.blocked();
+    let camera_input: [bool; 2] = std::array::from_fn(|h| {
+        !panel_press[h] && (near_camera[h] || camera_triggers[h].held() || camera_triggers[h].reserved())
+    });
+    let mut blocked = block.step(std::array::from_fn(|h| HandNow { on_panel: on[h], trigger: triggers[h] }), true);
+    if camera_input.contains(&true) {
+        let edges = super::block::route_camera_triggers(camera_triggers, camera_input, aim, active_block, &mut blocked, readings, update);
+        for h in 0..2 {
+            if camera_input[h] {
+                (triggers[h], press_allowed[h]) = edges[h];
+                block.set(h, blocked[h]);
+            }
+        }
+    }
+    // A hand that lets go off every part is the pointer until its up is delivered, where it last was (OVERLAY-25: a slider stayed held). A
+    // release and a new protected down can both be observed during a handover: the classified edge counts even if last turn ended held.
+    let was = std::array::from_fn(|h| trigger_was[h] && !(camera_input[h] && press_allowed[h]));
+    let pointing = std::array::from_fn(|h| triggers[h] && !(camera_triggers[h].held() && !camera_triggers[h].captured()));
+    let (active, let_go) = pointer_hand(active, on, pointing, was, press_allowed);
+    PointerTurn { blocked, press_allowed, was, active, let_go }
+}
+
 /// The pointer's hand this turn from last turn's (`active`), which hands' lasers meet a part (`on`), their triggers now and
 /// last turn; and the hand that was the pointer and lets go now off every part, whose up is delivered before another hand
 /// takes the pointer (else its release was never seen, OVERLAY-25).
@@ -3155,6 +3220,8 @@ pub struct OrbitVr {
     /// Where the hands last pointed.
     pointers: LaserHold,
     camera_triggers: [super::block::CameraTrigger; 2],
+    /// Each hand's press a panel other than the camera's took, until that hand's own read says let go ([`route_pointer`]).
+    panel_press: [bool; 2],
     camera_squeezes: [chip_squeeze::Squeeze; 2],
     overrides_asked: bool,
     /// The hand whose laser moves the pointer.
@@ -3229,6 +3296,7 @@ impl OrbitVr {
             camera_stereo_at: None,
             pointers: LaserHold::default(),
             camera_triggers: Default::default(),
+            panel_press: [false; 2],
             camera_squeezes: Default::default(),
             camera_follow: Default::default(),
             camera_reopen: Default::default(),
@@ -4110,39 +4178,34 @@ impl OrbitVr {
         self.cluster_held = std::array::from_fn(|i| cluster_now[i].filter(|_| hits[i].is_some()));
         let active_block = cx.actions.blocked_active();
         let mut triggers = cx.actions.orbit_triggers(cx.steamvr, trigger_read_from(cx.input_read, active_block, self.block.blocked()));
-        let mut press_allowed = self.block.blocked();
         let on = hits.map(|h| h.is_some());
-        let camera_input: [bool; 2] = std::array::from_fn(|h| {
-            hits[h].is_some_and(|(i, _, _)| Zone::CAMERA.contains(&where_seen[i].1.zone)) || cluster_was[h].is_some()
-                || waiting_for_squeeze[h] || self.camera_triggers[h].held() || self.camera_triggers[h].reserved()
+        let near_camera: [bool; 2] = std::array::from_fn(|h| {
+            hits[h].is_some_and(|(i, _, _)| Zone::CAMERA.contains(&where_seen[i].1.zone)) || cluster_was[h].is_some() || waiting_for_squeeze[h]
         });
-        let mut blocked = self.block.step(std::array::from_fn(|h| HandNow { on_panel: on[h], trigger: triggers[h] }), true);
-        if camera_input.contains(&true) {
-            let overrides = if trigger_edge {
-                cx.steamvr.setting_bool(vr::STEAMVR_SECTION, vr::GLOBAL_PRIORITY_KEY) == Some(true)
-            } else {
-                self.told.as_ref().is_some_and(|s| s.steamvr_overrides == Some(true))
-            };
-            let samples = |ok: bool, actions: &Actions| if ok { actions.camera_trigger_samples(cx.steamvr) } else { [None; 2] };
-            let readings = trigger_samples;
-            let edges = super::block::route_camera_triggers(
-                &mut self.camera_triggers, camera_input, |h| {
-                    let fresh = overrides && laser_ages[h].is_some_and(|(_, age)| age.is_zero() || age + laser_sampled.elapsed() <= LASER_HOLD);
-                    (on[h] && fresh, waiting_for_squeeze[h] && fresh)
-                }, active_block,
-                &mut blocked, readings, |wanted| {
-                    cx.actions.set_block(wanted);
-                    let ok = cx.input_read && cx.actions.update(cx.steamvr);
-                    samples(ok, cx.actions)
-                },
-            );
-            for h in 0..2 {
-                if camera_input[h] {
-                    (triggers[h], press_allowed[h]) = edges[h];
-                    self.block.set(h, blocked[h]);
-                }
-            }
-        }
+        // Read once, and only if the camera's routing runs this turn (as before: SteamVR's live setting only on a trigger's edge).
+        let overrides_read = std::cell::OnceCell::new();
+        let told_overrides = self.told.as_ref().is_some_and(|s| s.steamvr_overrides == Some(true));
+        let overrides = || *overrides_read.get_or_init(|| if trigger_edge {
+            cx.steamvr.setting_bool(vr::STEAMVR_SECTION, vr::GLOBAL_PRIORITY_KEY) == Some(true)
+        } else {
+            told_overrides
+        });
+        let samples = |ok: bool, actions: &Actions| if ok { actions.camera_trigger_samples(cx.steamvr) } else { [None; 2] };
+        let routed = route_pointer(
+            PointerState { camera_triggers: &mut self.camera_triggers, block: &mut self.block, panel_press: &mut self.panel_press, active: self.active, trigger_was: self.trigger_was },
+            on, near_camera, &mut triggers,
+            |h| {
+                let fresh = overrides() && laser_ages[h].is_some_and(|(_, age)| age.is_zero() || age + laser_sampled.elapsed() <= LASER_HOLD);
+                (on[h] && fresh, waiting_for_squeeze[h] && fresh)
+            },
+            active_block, trigger_samples,
+            |wanted| {
+                cx.actions.set_block(wanted);
+                let ok = cx.input_read && cx.actions.update(cx.steamvr);
+                samples(ok, cx.actions)
+            },
+        );
+        let (blocked, press_allowed, was) = (routed.blocked, routed.press_allowed, routed.was);
         cx.actions.set_block(blocked);
         // Each trigger edge near the camera's tools, with what the laser was then: where a press went and why (batch 1207).
         for hand in 0..2 {
@@ -4204,17 +4267,12 @@ impl OrbitVr {
                 self.buttons.reset_because("no press, no laser on our parts and nothing seen of VRChat's menu for IDLE_OPEN (60 s)"); // i18n: not shown (a menu mismatch report's line)
             }
         }
-        // The pointer: the hand that pressed stays; else the right, else the left. A hand that lets go off every part is
-        // the pointer until its up is delivered, where it last was (OVERLAY-25: a slider stayed held).
-        // A release and a new protected down can both be observed during a
-        // handover. Use the classified edge even if last turn ended held.
-        let was = std::array::from_fn(|h| self.trigger_was[h] && !(camera_input[h] && press_allowed[h]));
-        let pointing = std::array::from_fn(|h| triggers[h] && !(self.camera_triggers[h].held() && !self.camera_triggers[h].captured()));
-        let (active, let_go) = pointer_hand(self.active, on, pointing, was, press_allowed);
+        // The pointer ([`route_pointer`]): the hand that pressed stays; else the right, else the left.
+        let let_go = routed.let_go;
         if let_go.is_some() {
             self.panels.release();
         }
-        self.active = active;
+        self.active = routed.active;
         let pointer = self.active.and_then(|h| hits[h]).map(|(panel, uv, _)| {
             let logical: Pos2 = self.panels.all().nth(panel).map_or(Pos2::ZERO, |p| p.to_logical(uv));
             (panel, logical)
@@ -4283,6 +4341,7 @@ impl OrbitVr {
                 let action = hits[h].and_then(|(panel, uv, _)| self.panels.all().nth(panel).and_then(|p| super::panels::hit(&p.items, p.to_logical(uv)).map(|i| p.items[i].action)));
                 let pressed = self.panels.press(cx.snap);
                 turn.clicked |= pressed.clicked;
+                note_press(&mut self.panel_press, h, zone);
                 if let Some(zone) = zone.filter(|zone| Zone::CAMERA.contains(zone)) {
                     super::super::vr_log::line(&format!("camera tools: press {zone:?} {action:?} by the {} hand, {} (ms {})", if h == 0 { "left" } else { "right" }, if pressed.clicked { "taken" } else { "nothing under it" }, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()))); // i18n: not shown (a log's line)
                 }

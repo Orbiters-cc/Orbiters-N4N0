@@ -154,15 +154,16 @@ fn a_new_frame_with_the_same_gaze_cannot_choose_between_two_grips() {
     let mut r = Reposition::default();
     let hand = |ms: u64| pos(((ms as f32 - 200.0) * 0.0007).clamp(0.0, 0.06), 0.0, -0.33);
     r.press(t, plane(), U4, Some(1), true, false);
-    // To 440 ms: the newest vote (390 ms) counts once its moments' poses, to 430 ms, are kept (round 8).
-    for ms in (0..=440).step_by(10) {
+    // The hand stops at 286 ms. A picture may show the panel as drawn 130 ms before its dating to 10 ms after (round 9): pictures dated from
+    // 430 ms show only the stopped hand, and the newest (470 ms) counts once its moments' poses, to 480 ms, are kept.
+    for ms in (0..=490).step_by(10) {
         r.turn(t + Duration::from_millis(ms), Some(identity()), [None, Some(hand(ms))], Some(1), Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
     }
     assert!(r.measured(&marked_at(pos(0.06, 0.0, -0.45), identity())).is_err());
-    for ms in [350u32, 370, 390] {
+    for ms in [430u32, 450, 470] {
         r.measured(&Measured { frame_index: Some(ms), frame_time_s: Some(1000.0 + ms as f64 / 1000.0), ..marked_at(pos(0.06, 0.0, -0.45), identity()) }).unwrap();
     }
-    let Some(Outcome::Put { held: Some(1), panel, .. }) = r.decide(t + Duration::from_millis(440)) else { panic!("fresh dated grip") };
+    let Some(Outcome::Put { held: Some(1), panel, .. }) = r.decide(t + Duration::from_millis(490)) else { panic!("fresh dated grip") };
     assert!(apart_m(&panel, &pos(0.0, 0.0, -0.12)) < 0.001);
 }
 
@@ -208,16 +209,17 @@ fn corners_need_recent_bounded_motion_even_with_uninterrupted_controller_trackin
     let sample = |ms, frame, odd| Measured {
         odd, frame_time_s: Some(1000.0 + ms as f64 / 1000.0), frame_index: Some(ms), ..marked_at(frame, identity())
     };
-    for ms in (0..=210).step_by(14) {
+    // The hand's poses from 140 ms before the first picture: a held picture's hand is taken 88 ms before its dating (round 9).
+    for ms in (0..=350).step_by(14) {
         r.turn(at(ms), hand, [None, hand], Some(1), Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
         match ms {
-            0 => { r.oriented_sample(&sample(0, panel, true), Some(1)).unwrap(); }
-            14 => { r.oriented_sample(&sample(14, panel, false), Some(1)).expect("continuous four corners"); }
-            28 => { assert!(r.oriented_sample(&sample(28, half_turned(&panel), false), Some(1)).is_err()); }
-            210 => {
+            140 => { r.oriented_sample(&sample(140, panel, true), Some(1)).unwrap(); }
+            154 => { r.oriented_sample(&sample(154, panel, false), Some(1)).expect("continuous four corners"); }
+            168 => { assert!(r.oriented_sample(&sample(168, half_turned(&panel), false), Some(1)).is_err()); }
+            350 => {
                 assert!(!r.known().way_up);
-                assert!(r.oriented_sample(&sample(210, panel, false), Some(1)).is_err());
-                r.oriented_sample(&sample(210, panel, true), Some(1)).unwrap();
+                assert!(r.oriented_sample(&sample(350, panel, false), Some(1)).is_err());
+                r.oriented_sample(&sample(350, panel, true), Some(1)).unwrap();
                 assert!(r.known().way_up);
             }
             _ => {}

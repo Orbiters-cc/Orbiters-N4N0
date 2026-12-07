@@ -133,13 +133,14 @@ fn turn8_occlusion_keeps_a_continuously_tracked_grip_and_an_untouched_lying_pane
     let t = Instant::now();
     for holder in [None, Some(1)] {
         let mut r = Reposition::default();
+        // From 140 ms: a held picture's hand is taken 88 ms before its dating (round 9), its poses kept from the start.
         for ms in (0..=700).step_by(14) {
             let at = t + Duration::from_millis(ms);
             let sys = 1000.0 + ms as f64 / 1000.0;
             r.turn(at, Some(identity()), [None, Some(identity())], holder, Some(sys), Duration::ZERO);
-            if ms == 0 || ms == 700 {
-                let m = Measured { odd: ms == 0, frame_time_s: Some(sys), frame_index: Some(ms as u32), ..marked_at(plane(), identity()) };
-                if ms > 0 {
+            if ms == 140 || ms == 700 {
+                let m = Measured { odd: ms == 140, frame_time_s: Some(sys), frame_index: Some(ms as u32), ..marked_at(plane(), identity()) };
+                if ms > 140 {
                     assert!(r.known().way_up);
                 }
                 assert!(r.oriented_sample(&m, holder).is_ok());
@@ -207,7 +208,8 @@ fn turn8_distinct_filmed_exposures_place_in_the_room_and_in_the_moving_hand() {
             let t = Instant::now();
             let mut r = Reposition::default();
             // The moving hand's exposures are dated by the film's own frames here: what is tested is placing from them. As the app dates
-            // pictures now (40 ms either way), a hand this fast is told to hold still instead (round 8).
+            // pictures now (drawn 130 ms before to 10 ms after their dating), a hand this fast is told to hold still instead (round 8). Its
+            // first pictures, dated less than 88 ms after the film's first pose, have no hand to be put in: no vote.
             r.dated_exactly = exact && held.is_some();
             r.width_measured(first_pose.unit);
             r.press(t, Matrix34 { m: d.believed }, d.unit, held, true, false);
@@ -230,7 +232,8 @@ fn turn8_distinct_filmed_exposures_place_in_the_room_and_in_the_moving_hand() {
                     Some((Matrix34 { m: d.believed }, d.unit)),
                     r.known(),
                 ) {
-                    r.measured(&Measured { frame_index: Some(row.frame), frame_time_s: Some(row.clock), generation: r.generation(), ..m }).unwrap();
+                    let vote = r.measured(&Measured { frame_index: Some(row.frame), frame_time_s: Some(row.clock), generation: r.generation(), ..m });
+                    assert!(vote.is_ok() || (!exact && row.clock - series[0].clock < 0.088 + 0.001), "film press {}: {vote:?}", d.press);
                 }
                 if let Some(Outcome::Put { held: holder, panel, pictures, .. }) = r.decide(at) {
                     assert_eq!(holder, held);

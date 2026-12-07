@@ -230,13 +230,14 @@ fn votes_strung_out_by_a_moving_hand_never_place() {
                 r.turn(t + Duration::from_millis(last), Some(identity()), hands, held, Some(1000.0 + last as f64 / 1000.0), Duration::ZERO);
             }
         };
+        // From 160 ms: a held picture's hand is taken 88 ms before its dating, a lying one's poses kept 130 ms before (round 9).
         for (i, mm) in offsets.iter().enumerate() {
-            let ms = 60 + 60 * i as u64;
+            let ms = 160 + 60 * i as u64;
             turn_to(&mut r, ms);
             r.measured(&Measured { frame_index: Some(ms as u32), frame_time_s: Some(1000.0 + ms as f64 / 1000.0), ..marked_at(place(*mm), identity()) }).unwrap();
             decided = decided.or(r.decide(t + Duration::from_millis(ms + 1)));
         }
-        let end = 60 + 60 * offsets.len() as u64 + 100;
+        let end = 160 + 60 * offsets.len() as u64 + 100;
         turn_to(&mut r, end);
         decided.or_else(|| r.decide(t + Duration::from_millis(end + 1))).or_else(|| r.decide(t + MEASURE_AT_MOST + Duration::from_millis(1)))
     };
@@ -260,8 +261,9 @@ fn votes_strung_out_by_a_moving_hand_never_place() {
 }
 
 /// Round 8 (turn9's carried press 23): votes of a carried panel can agree and all be wrong, dated alike at speed. Here they are dated
-/// exactly and still never place while the hand moves at 0.7 m/s: what the sandbox's dating may be off by (40 ms) at that speed is 28 mm.
-/// Once the hand has stopped, three steady votes place it in the hand.
+/// exactly and still never place while the hand moves at 0.7 m/s: a picture may show the panel drawn 130 ms before its dating to 10 ms
+/// after (round 9), 98 mm at that speed. Once the hand has stopped (250 ms), the three votes whose windows it stood still over (400, 460,
+/// 520 ms) place it in the hand.
 #[test]
 fn agreeing_votes_of_a_carried_panel_wait_for_the_hand_to_stop() {
     let t = Instant::now();
@@ -281,7 +283,11 @@ fn agreeing_votes_of_a_carried_panel_wait_for_the_hand_to_stop() {
             println!("vote at {ms} ms: {:?}", vote.err());
             decided = decided.or(r.decide(t + Duration::from_millis(ms + 1)));
         }
-        decided.or_else(|| r.decide(t + MEASURE_AT_MOST + Duration::from_millis(1)))
+        while last < 540 {
+            last += 10;
+            r.turn(t + Duration::from_millis(last), Some(identity()), [Some(pos(x(last), 0.0, 0.0)), None], Some(0), Some(1000.0 + last as f64 / 1000.0), Duration::ZERO);
+        }
+        decided.or_else(|| r.decide(t + Duration::from_millis(541))).or_else(|| r.decide(t + MEASURE_AT_MOST + Duration::from_millis(1)))
     };
     assert_eq!(run(&|ms| 0.7 * ms as f32 / 1000.0), Some(Outcome::Missed(Missed::Moving)));
     match run(&|ms| 0.7 * ms.min(250) as f32 / 1000.0) {
@@ -549,17 +555,18 @@ fn a_hand_that_may_carry_the_panel_keeps_it_out_of_the_room() {
     let carried = |ms: f32| pos(0.27 * ms / 1000.0, 0.0, 0.0);
     let unseen = run(None, &carried, &[(150, 150.0), (161, 161.0), (172, 172.0)]);
     assert_eq!(unseen, Some(Outcome::Missed(Missed::Moving)), "a pickup never seen");
-    // A hand that rests beside the lying camera, or presses and goes (0.3 m/s from 5 cm away): it never carried it. Placed.
+    // A hand that rests beside the lying camera, or presses and goes (0.3 m/s from 5 cm away): it never carried it. Placed. Going, two
+    // pictures whose drawing windows (130 ms before their dating to 10 ms after) lie 20 ms apart disprove it carried the panel (6 mm).
     let lying = then(&pos(0.0, 0.0, 0.0), &grip);
-    let rests = run(None, &|_| pos(0.03, 0.0, 0.0), &[(100, 100.0), (150, 150.0), (190, 190.0)]);
+    let rests = run(None, &|_| pos(0.03, 0.0, 0.0), &[(140, 140.0), (170, 170.0), (195, 195.0)]);
     assert!(matches!(rests, Some(Outcome::Put { held: None, panel, .. }) if apart_m(&panel, &then(&pos(0.03, 0.0, 0.0), &grip)) < 0.001), "{rests:?}");
     let mut r = Reposition::default();
     r.press(t, lying, U4, None, true, false);
     let mut decided = None;
-    for ms in (0..=400u64).step_by(10) {
+    for ms in (0..=600u64).step_by(10) {
         let goes = pos(0.05 + 0.3 * ms as f32 / 1000.0, 0.0, 0.0);
         r.turn(t + Duration::from_millis(ms), Some(identity()), [Some(then(&goes, &grip)), None], None, Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
-        if [100, 220, 340].contains(&ms) {
+        if [140, 300, 460].contains(&ms) {
             r.measured(&Measured { frame_index: Some(ms as u32), frame_time_s: Some(1000.0 + ms as f64 / 1000.0), ..marked_at(lying, identity()) }).unwrap();
         }
         decided = decided.or(r.decide(t + Duration::from_millis(ms)));
@@ -625,5 +632,38 @@ fn a_mark_left_out_must_lie_within_the_gate() {
     match pulled(gate * 0.6) {
         Ok(m) => assert!(apart_m(&m.frame, &real) < 0.002, "{:.1} mm", apart_m(&m.frame, &real) * 1000.0),
         Err(e) => panic!("within the gate ({:.2} px): {e}", gate * 0.6),
+    }
+}
+
+/// Round 9 (the orchestrator's bound): a held vote is put in the hand as it was 88 ms before its dating, and counts only while the hand's
+/// poses from 130 ms before to 10 ms after keep the panel within 4 mm of that. A person's hold (2 cm/s drift, 1.2 mm tremor at 8 Hz),
+/// pictures drawn 100 ms before their dating: placed, within the bound of the true panel. 6 cm/s: told to hold still. (At 3 cm/s with the
+/// tremor about half the moments pass: eval_window.py's model, 67 % of 2-4 cm/s holds.)
+#[test]
+fn a_person_s_still_hold_places_within_the_bound_and_a_drifting_hand_waits() {
+    let t = Instant::now();
+    let grip = pos(0.0, 0.03, -0.12);
+    for (speed, places) in [(0.02f32, true), (0.06, false)] {
+        let hand = |ms: f32| {
+            let u = ms / 1000.0;
+            pos(speed * u + 0.0012 * (u * 50.0).sin(), 0.0009 * (u * 43.0).cos(), 0.0)
+        };
+        let mut r = Reposition::default();
+        r.press(t, then(&hand(0.0), &grip), U4, Some(1), true, false);
+        let mut decided = None;
+        for ms in (0..=900u64).step_by(10) {
+            r.turn(t + Duration::from_millis(ms), Some(identity()), [None, Some(hand(ms as f32))], Some(1), Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
+            if [350u64, 470, 600].contains(&ms) {
+                let seen = then(&hand(ms as f32 - 100.0), &grip);
+                r.measured(&Measured { frame_index: Some(ms as u32), frame_time_s: Some(1000.0 + ms as f64 / 1000.0), ..marked_at(seen, identity()) }).unwrap();
+            }
+            decided = decided.or(r.decide(t + Duration::from_millis(ms)));
+        }
+        let decided = decided.or_else(|| r.decide(t + MEASURE_AT_MOST));
+        match (places, decided) {
+            (true, Some(Outcome::Put { held: Some(1), panel, .. })) => assert!(apart_m(&panel, &grip) < AGREE_M, "{:.2} mm", apart_m(&panel, &grip) * 1000.0),
+            (false, Some(Outcome::Missed(Missed::Moving))) => {}
+            (_, other) => panic!("{speed} m/s: {other:?}"),
+        }
     }
 }

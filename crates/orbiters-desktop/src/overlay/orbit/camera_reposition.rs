@@ -85,13 +85,16 @@ const DROPPED_MARK_NEAR_PX: f32 = 4.0;
 const POSES_DENSE: Duration = Duration::from_millis(25);
 /// A tracked hand this near the panel could be carrying it: a room placement waits until no such hand moved (Astra's verify, c).
 const NEAR_HAND_M: f32 = 0.35;
-/// How far a picture's moment may be off, either way (the sandbox's presses: ~40 ms between a controller pose and the picture dated to it;
-/// no physical bound measured yet, the owner's headset not at all).
-const DATING_OFF_S: f32 = 0.04;
-/// What a held vote's dating may cost: the panel may move at most this far over its picture's plausible moments. AGREE_M less what still
-/// presses' votes spread optically (turn9: 1.6 mm from their consensus) leaves about 2 mm; half the angle tolerance likewise.
-const DATING_BUDGET_M: f32 = 0.002;
-const DATING_BUDGET_DEG: f32 = 0.5;
+/// When VRChat drew the panel a picture shows, against the controller poses we keep (turn11, 2026-12-07, six sweeps with the script's own
+/// pose writes as truth: 51 to 125 ms before the moment the picture is dated to, about 30 ms apart sweep to sweep, tens of ms per picture;
+/// `cp3-tools/lag_fast.py`, batch-1207/LAG-CP9.md). Measured in the sandbox only: the owner's Quest Pro over Virtual Desktop may differ. With
+/// margin: from 130 ms before the dating to 10 ms after.
+const DRAWN_EARLIEST_S: f32 = 0.130;
+const DRAWN_LATEST_S: f32 = 0.010;
+/// The hand a held vote is put in: as it was at the middle of the measured range (88 ms before the dating). The vote counts only while
+/// every kept pose of its window keeps the panel within [`AGREE_M`] / [`AGREE_DEG`] of where this one puts it: whatever the true drawing
+/// moment in the window, the vote is that near ([`Reposition::steadiness`]). A camera held still passes; a moving one is told to hold still.
+const DRAWN_MID_S: f32 = 0.088;
 /// Maximum variation in a controller pose matched to an undated picture.
 const HAND_STILL_M: f32 = 0.005;
 const HAND_STILL_DEG: f32 = 2.0;
@@ -1012,7 +1015,7 @@ struct Sample {
     odd: bool,
     /// Which rule gave its way up ([`Reposition::oriented_sample`]), for the press's flight record.
     way_up: &'static str,
-    /// The span of moments the panel may have been drawn at: a dated picture's drawing time [`DATING_OFF_S`] either way; an undated one's
+    /// The span of moments the panel may have been drawn at: a dated picture's [`DRAWN_EARLIEST_S`] before to [`DRAWN_LATEST_S`] after; an undated one's
     /// every kept moment its head matched (Astra's verify: undated, 250 ms of plausible moments were judged at one).
     moments: (Instant, Instant),
 }
@@ -1660,10 +1663,17 @@ impl Reposition {
         if turned_deg(&k.head, &m.head) > HEAD_MATCH_DEG {
             return Err("the head at the picture's moment is not the picture's head"); // i18n: not shown (diagnostics)
         }
-        // The hands as they were when VRChat placed the panel it drew: its drawing lag before the picture (none known: the picture's moment).
-        let k = match self.panel_lag_s {
-            lag if lag > 0.0 => self.moment(shifted(at, -lag)).ok_or("no controller pose at the panel drawing time")?, // i18n: not shown (diagnostics)
-            _ => k,
+        // The hands as they were when VRChat placed the panel it drew: the middle of its measured drawing range before the picture's moment
+        // ([`DRAWN_MID_S`]), and a lag learnt from the head on top.
+        #[cfg(test)]
+        let mid = if self.dated_exactly { 0.0 } else { DRAWN_MID_S };
+        #[cfg(not(test))]
+        let mid = DRAWN_MID_S;
+        let drawn = shifted(at, -self.panel_lag_s);
+        // Lying, no hand is needed: the poses at its moment (as before) only tell which hands were still.
+        let k = match held {
+            Some(_) => self.moment(shifted(drawn, -mid)).ok_or("no controller pose at the panel's drawing time")?, // i18n: not shown (diagnostics)
+            None => self.moment(drawn).unwrap_or(k),
         };
         if k.generation != self.generation || k.holder != held {
             return Err("the camera was in another hand at the picture's moment"); // i18n: not shown (diagnostics)
@@ -1673,7 +1683,7 @@ impl Reposition {
             None => None,
         };
         let panel = hand.map_or(m.frame, |hand| then(&undone(&hand), &m.frame));
-        Ok(Sample { panel, unit: m.unit, method: m.method, stereo: m.stereo, at, hand, room: m.frame, hands: k.hands, frame_index: m.frame_index, odd: m.odd, way_up: "", moments: (shifted(shifted(at, -self.panel_lag_s), -DATING_OFF_S), shifted(shifted(at, -self.panel_lag_s), DATING_OFF_S)) })
+        Ok(Sample { panel, unit: m.unit, method: m.method, stereo: m.stereo, at, hand, room: m.frame, hands: k.hands, frame_index: m.frame_index, odd: m.odd, way_up: "", moments: (shifted(drawn, -DRAWN_EARLIEST_S), shifted(drawn, DRAWN_LATEST_S)) })
     }
 
     /// An undated picture (SteamVR said no frame time): put in the holding hand as it was at the kept turn whose head is the picture's, and only
@@ -1814,10 +1824,11 @@ impl Reposition {
     /// or from the camera changing hands) with two that do. VRChat's outline alone never puts it: on the owner's computer it took 0.36 s an eye
     /// and agreed too rarely (session of 2026-12-05).
     /// Whether a vote may count for where the panel is (round 8, Astra): lying, it is in the room and needs no hand. Held, the panel in the room
-    /// as the holding hand carried it must stay within [`DATING_BUDGET_M`] / [`DATING_BUDGET_DEG`] of where the vote put it over every kept
-    /// pose of its plausible moments (its drawing time, [`DATING_OFF_S`] either way), in this holding: the largest excursion, not the net move
-    /// (a reach and return reads zero net). Poses missing at either end or another holding: unknown, never still; the later end not kept yet:
-    /// not yet.
+    /// as the holding hand carried it must stay within [`AGREE_M`] / [`AGREE_DEG`] of where the vote put it (the hand at [`DRAWN_MID_S`]) over
+    /// every kept pose of its plausible moments ([`DRAWN_EARLIEST_S`] before its dating to [`DRAWN_LATEST_S`] after), in this holding, those
+    /// poses at most [`POSES_DENSE`] apart: the vote is then that near the panel whenever in its window it was drawn (round 9: the excursion
+    /// rule's 2 mm over 40 ms either way passed votes up to 52 mm off on turn11's sweeps). Poses missing at either end or another holding:
+    /// unknown, never still; the later end not kept yet: not yet.
     fn steadiness(&self, s: &Sample, held: Option<usize>) -> Steady {
         let Some(h) = held else { return if self.room_dated(s) { Steady::Room } else { Steady::Unknown } };
         #[cfg(test)]
@@ -1843,7 +1854,7 @@ impl Reposition {
             let at = then(&p, &s.panel);
             worst = (worst.0.max(apart_m(&at, &voted)), worst.1.max(turned_deg(&at, &voted)));
         }
-        if worst.0 <= DATING_BUDGET_M && worst.1 <= DATING_BUDGET_DEG { Steady::Still } else { Steady::Moved }
+        if worst.0 <= AGREE_M && worst.1 <= AGREE_DEG { Steady::Still } else { Steady::Moved }
     }
 
     /// Whether a room placement holds (Astra's verify, c: a holder believed wrongly gone or a pickup missed keeps the hand unknown). For each
@@ -1876,13 +1887,24 @@ impl Reposition {
         !self.kept.iter().any(|k| k.hands.iter().any(Option::is_some)) || self.kept.front().is_some_and(|k| k.at <= s.moments.0)
     }
 
-    /// Whether hand `h` carried the panel (`grip` in its frame) farther than a vote's dating may cost ([`DATING_BUDGET_M`] /
-    /// [`DATING_BUDGET_DEG`] within [`DATING_OFF_S`]) at any kept pose of `since..now`, in this holding. No kept poses of it: not carried.
+    /// Whether hand `h` carried the panel (`grip` in its frame) farther than a vote may be off ([`AGREE_M`] / [`AGREE_DEG`]) within one vote's
+    /// window of moments ([`DRAWN_EARLIEST_S`] + [`DRAWN_LATEST_S`]): any two kept poses of it that far apart or nearer, the later in
+    /// `since..now`, in this holding: positive evidence that it moved too much to place. Every pair, not one pose against the pose a window
+    /// before (a pose missing there left a hand carried at 0.7 m/s unjudged). No kept poses of it: not carried.
     fn carried_fast(&self, h: usize, since: Instant, now: Instant, grip: &Matrix34) -> bool {
-        self.kept.iter().filter(|k| k.generation == self.generation && k.at >= since && k.at <= now).any(|k| {
-            let (Some(b), Some(a)) = (k.hands[h], self.moment(shifted(k.at, -DATING_OFF_S)).filter(|p| p.generation == self.generation).and_then(|p| p.hands[h])) else { return false };
-            let (pa, pb) = (then(&a, grip), then(&b, grip));
-            apart_m(&pa, &pb) > DATING_BUDGET_M || turned_deg(&pa, &pb) > DATING_BUDGET_DEG
+        let window = Duration::from_secs_f32(DRAWN_EARLIEST_S + DRAWN_LATEST_S);
+        let from = since.checked_sub(window).unwrap_or(since);
+        let poses: Vec<(Instant, Matrix34)> = self
+            .kept
+            .iter()
+            .filter(|k| k.generation == self.generation && k.at >= from && k.at <= now)
+            .filter_map(|k| Some((k.at, then(&k.hands[h]?, grip))))
+            .collect();
+        poses.iter().enumerate().any(|(i, (ta, pa))| {
+            poses[i + 1..]
+                .iter()
+                .take_while(|(tb, _)| tb.saturating_duration_since(*ta) <= window)
+                .any(|(tb, pb)| *tb >= since && (apart_m(pa, pb) > AGREE_M || turned_deg(pa, pb) > AGREE_DEG))
         })
     }
 

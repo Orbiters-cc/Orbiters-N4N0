@@ -1166,7 +1166,8 @@ fn a_camera_believed_lying_but_carried_is_put_in_the_hand_the_marks_ride() {
     assert!(apart_m(&panel, &in_hand) < 0.001, "{} mm", apart_m(&panel, &in_hand) * 1000.0);
 }
 
-/// The other way round: believed in the left hand, which moves, while the panel stays put in the room: it lies.
+/// The other way round: believed in the left hand, which moves, while the panel stays put in the room: it lies. The moving hand is near
+/// enough to have carried it: two pictures whose drawing windows (130 ms before their dating to 10 ms after) do not overlap disprove it.
 #[test]
 fn a_camera_believed_held_but_lying_is_put_in_the_room() {
     let t0 = Instant::now();
@@ -1175,11 +1176,11 @@ fn a_camera_believed_held_but_lying_is_put_in_the_room() {
     let hand_at = |ms: f32| with_rot(exp([0.0, 0.0, 0.0]), [0.2 + 0.5 * ms / 1000.0, 1.1, -0.3]);
     let head = with_rot(exp([0.0, 0.0, 0.0]), [0.0, 1.6, 0.0]);
     r.press(t0, lying, 0.3 / 410.0, Some(0), true, false);
-    turns(&mut r, t0, 400.0, |_| head, |ms| [Some(hand_at(ms)), None], |_| Some(0), 0.0);
-    for ms in [200.0f32, 240.0, 280.0] {
+    turns(&mut r, t0, 600.0, |_| head, |ms| [Some(hand_at(ms)), None], |_| Some(0), 0.0);
+    for ms in [200.0f32, 350.0, 500.0] {
         r.measured(&Measured { frame_time_s: Some(sys(ms)), ..marked_at(lying, head) }).unwrap();
     }
-    let Some(Outcome::Put { held: None, panel, rides: Rides::Still { moved: [true, false] }, .. }) = r.decide(t0 + Duration::from_millis(300)) else { panic!("put lying") };
+    let Some(Outcome::Put { held: None, panel, rides: Rides::Still { moved: [true, false] }, .. }) = r.decide(t0 + Duration::from_millis(520)) else { panic!("put lying") };
     assert!(apart_m(&panel, &lying) < 1e-4);
 }
 
@@ -1200,8 +1201,8 @@ fn still_pictures_leave_the_holder_believed() {
 }
 
 /// The keeper (Translate, QR code) on a camera believed lying while carried: its measures ride the right hand, and it keeps the copy there.
-/// Carried in steps (3 cm in 40 ms at 250 and 400 ms, then still): each measure counts only on a still moment, its poses kept 40 ms either
-/// way ([`Reposition::steadiness`]); between them the hand moved, the panel with it.
+/// Carried in steps (3 cm in 40 ms at 250 and 450 ms, then still): each measure counts only while the hand stood still over every moment it
+/// may have been drawn at, 130 ms before its dating to 10 ms after ([`Reposition::steadiness`]); between them the hand moved, the panel with it.
 #[test]
 fn the_keeper_follows_the_hand_the_marks_ride() {
     let t0 = Instant::now();
@@ -1209,14 +1210,14 @@ fn the_keeper_follows_the_hand_the_marks_ride() {
     let mut keeper = Keeper::default();
     let in_hand = with_rot(exp([0.0, 0.1, 0.0]), [0.0, 0.05, -0.12]);
     let step = |ms: f32, at: f32| ((ms - at) / 40.0).clamp(0.0, 1.0);
-    let hand_at = move |ms: f32| with_rot(exp([0.0, 0.0, 0.0]), [0.2 + 0.03 * (step(ms, 250.0) + step(ms, 400.0)), 1.1, -0.3]);
+    let hand_at = move |ms: f32| with_rot(exp([0.0, 0.0, 0.0]), [0.2 + 0.03 * (step(ms, 250.0) + step(ms, 450.0)), 1.1, -0.3]);
     let head = with_rot(exp([0.0, 0.0, 0.0]), [0.0, 1.6, 0.0]);
-    turns(&mut r, t0, 600.0, |_| head, |ms| [None, Some(hand_at(ms))], |_| None, 0.0);
+    turns(&mut r, t0, 720.0, |_| head, |ms| [None, Some(hand_at(ms))], |_| None, 0.0);
     let copy = then(&hand_at(0.0), &in_hand);
-    for ms in [200.0f32, 350.0, 500.0] {
+    for ms in [200.0f32, 425.0, 625.0] {
         r.kept_measure(&mut keeper, t0 + Duration::from_millis(ms as u64 + 20), &Measured { frame_time_s: Some(sys(ms)), ..marked_at(then(&hand_at(ms), &in_hand), head) }, None).unwrap();
     }
-    let Some((panel, _, Method::Marks, _, Some(1))) = keeper.decide(&r, t0 + Duration::from_millis(580), &copy, 0.3 / 410.0, None) else { panic!("kept in the right hand") };
+    let Some((panel, _, Method::Marks, _, Some(1))) = keeper.decide(&r, t0 + Duration::from_millis(700), &copy, 0.3 / 410.0, None) else { panic!("kept in the right hand") };
     assert!(apart_m(&panel, &in_hand) < 0.001);
 }
 

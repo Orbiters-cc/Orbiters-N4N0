@@ -209,7 +209,22 @@ fn uncovered(face: &Shown, paint: &Painted, view: &EyeView, from: [u32; 2], eye:
     }
     let footprint = [(paint.width as f32 / width_px).max(1.0), (paint.height as f32 / height_px).max(1.0)];
     let rendered = Rgba { width: paint.width, height: paint.height, pixels: &paint.rgba };
-    let luma = |c: [f32; 3]| 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+    // A readable red-on-charcoal label can span only 52 luma levels. Compare
+    // both images in the same strongest painted channel. All spatial, timing
+    // and contrast requirements below still apply in each eye independently.
+    let mut low = [255u8; 3];
+    let mut high = [0u8; 3];
+    for y in (0..paint.height).step_by((paint.height / 32).max(1) as usize) {
+        for x in (0..paint.width).step_by((paint.width / 96).max(1) as usize) {
+            let i = (4 * (y * paint.width + x)) as usize;
+            if paint.rgba[i+3] < 250 { continue; }
+            for k in 0..3 {
+                low[k] = low[k].min(paint.rgba[i+k]);
+                high[k] = high[k].max(paint.rgba[i+k]);
+            }
+        }
+    }
+    let channel = (0..3).max_by_key(|&k| high[k].saturating_sub(low[k])).unwrap();
     let mut different_rows = 0;
     for row in 2..15 {
         let v = row as f32 / 16.0;
@@ -226,7 +241,7 @@ fn uncovered(face: &Shown, paint: &Painted, view: &EyeView, from: [u32; 2], eye:
             let mut paint_hi = 0.0f32;
             for dy in [-footprint[1], 0.0, footprint[1]] {
                 for dx in [-footprint[0], 0.0, footprint[0]] {
-                    let level = luma(rendered.sample(tx + dx, ty + dy));
+                    let level = rendered.sample(tx + dx, ty + dy)[channel];
                     paint_lo = paint_lo.min(level);
                     paint_hi = paint_hi.max(level);
                 }
@@ -234,7 +249,7 @@ fn uncovered(face: &Shown, paint: &Painted, view: &EyeView, from: [u32; 2], eye:
             let (mut lo, mut hi) = (255.0f32, 0.0f32);
             for dy in [-1.0, 0.0, 1.0] {
                 for dx in [-1.0, 0.0, 1.0] {
-                    let actual = luma(eye.sample(x + dx, y + dy));
+                    let actual = eye.sample(x + dx, y + dy)[channel];
                     lo = lo.min(actual);
                     hi = hi.max(actual);
                 }
@@ -308,5 +323,14 @@ mod tests {
         assert!(!uncovered(&face, &paint, &view, [31, 31], eye), "a delayed mirror still showing our label");
         let blank = pixels(false);
         assert!(uncovered(&face, &paint, &view, [31, 31], Rgba { pixels: &blank, ..eye }));
+        let mut coloured = paint.clone();
+        for p in coloured.rgba.chunks_exact_mut(4) {
+            let rgb = if p[0] == 0 { [240,0,0] } else { [20;3] };
+            p[..3].copy_from_slice(&rgb);
+        }
+        let delayed = Rgba { pixels: &coloured.rgba, ..eye };
+        assert!(!uncovered(&face, &coloured, &view, [31,31], delayed));
+        let charcoal = [20,20,20,255].repeat(64*64);
+        assert!(uncovered(&face, &coloured, &view, [31,31], Rgba { pixels: &charcoal, ..eye }));
     }
 }

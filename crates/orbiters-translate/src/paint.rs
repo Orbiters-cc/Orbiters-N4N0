@@ -85,16 +85,17 @@ pub fn text_colour(c: Colours) -> [u8; 3] {
 impl Painter {
     /// `text` over a box of `width` x `height` metres coloured as `colours` say.
     pub fn paint(&mut self, text: &str, colours: Colours, width: f32, height: f32) -> Painted {
-        self.paint_with_letters(text, colours, width, height, None)
+        self.paint_with_letters(text, colours, width, height, None, width)
     }
 
-    pub(crate) fn paint_world(&mut self, text: &str, colours: Colours, width: f32, height: f32) -> Painted {
+    /// `room`: how long the label may be (metres from the source's start) before it covers the next line on its row.
+    pub(crate) fn paint_world(&mut self, text: &str, colours: Colours, width: f32, height: f32, room: f32) -> Painted {
         // On a vertical run each source letter is at most one column wide.
         // Using the height of the whole column made a single Latin glyph fill it.
-        self.paint_with_letters(text, colours, width, height, Some((width / height.max(1e-4)).min(1.0)))
+        self.paint_with_letters(text, colours, width, height, Some((width / height.max(1e-4)).min(1.0)), room)
     }
 
-    fn paint_with_letters(&mut self, text: &str, colours: Colours, width: f32, height: f32, world_letters: Option<f32>) -> Painted {
+    fn paint_with_letters(&mut self, text: &str, colours: Colours, width: f32, height: f32, world_letters: Option<f32>, room: f32) -> Painted {
         let box_h = if world_letters.is_some() { world_box_pixels(width, height) } else { BOX_PIXELS };
         let px_per_m = box_h / height.max(1e-4);
         let box_w = (width * px_per_m).max(8.0);
@@ -117,6 +118,13 @@ impl Painter {
         let mut wrap = f32::INFINITY;
         let fits = |g: &egui::Galley, w: f32, h: f32| g.size().x <= w - margin && (if world_letters.is_some() { g.mesh_bounds.height() } else { g.size().y }) <= h;
         let mut galley = layout(&self.ctx, size, wrap);
+        if world_letters.is_some() && !fits(&galley, quad_w, quad_h) {
+            // Text in the world keeps its words' height and runs on into the free room after them; its letters shrink
+            // only where a longer label would cover the next line (orchestrator 2026-12-07: near17g's "Pens" and "Rain"
+            // showed "Pensée" and "La pluie" at 60% of their words' height, fitted to the words' width).
+            let room_w = (room * px_per_m).clamp(box_w, (box_w * LONGER).min(MOST_PIXELS));
+            quad_w = (galley.size().x + margin).clamp(box_w, room_w);
+        }
         while !fits(&galley, quad_w, quad_h) && size > start * SMALLEST {
             size *= 0.94;
             galley = layout(&self.ctx, size, wrap);
@@ -239,12 +247,32 @@ mod tests {
     fn even_a_column_or_a_cached_large_translation_fits_the_current_source() {
         let mut p = Painter::default();
         let c = Colours { background: [30;3], text: [230;3] };
-        let texture = p.paint_world("An unexpectedly long translated phrase", c, 0.035, 0.24);
+        let texture = p.paint_world("An unexpectedly long translated phrase", c, 0.035, 0.24, f32::INFINITY);
         for (w, h) in [(0.035, 0.24), (0.008, 0.04)] {
             let [width,height] = texture.world_size(w,h);
             assert!(width <= w * LONGER + 1e-6 && height <= h * WORLD_ROWS + 1e-6);
             assert!((width/height - texture.width as f32/texture.height as f32).abs() < 1e-5);
         }
+    }
+
+    /// near17g: "Pens" (0.24 x 0.115 m) read "Pensée" at 60% of the word's height. With free room after it the label keeps
+    /// the word's letters and runs on; with the next line just after the word it stays the word's length (smaller letters).
+    #[test]
+    fn a_longer_translation_runs_into_free_room_before_its_letters_shrink() {
+        let mut p = Painter::default();
+        let c = Colours { background: [20, 30, 60], text: [230; 3] };
+        let (w, h) = (0.24, 0.115);
+        let free = p.paint_world("Pensée", c, w, h, f32::INFINITY);
+        let tight = p.paint_world("Pensée", c, w, h, w);
+        let [free_w, free_h] = free.world_size(w, h);
+        let [tight_w, tight_h] = tight.world_size(w, h);
+        assert!((free_h - h).abs() < 0.01 * h && (tight_h - h).abs() < 0.01 * h, "{free_h} {tight_h}");
+        assert!(free_w > w * 1.05 && free_w <= w * LONGER, "free room: {free_w}");
+        // (Below the smallest letters the label still grows a little: covering the next line's start beats cut words.)
+        assert!(tight_w < free_w * 0.95, "the next line right after: {tight_w} against {free_w}");
+        // The letters: ink rows in the free label span more of its height than in the tight one.
+        let ink_rows = |t: &Painted| (0..t.height).filter(|&y| (0..t.width).any(|x| t.rgba[((y * t.width + x) * 4) as usize] > 180)).count() as f32 / t.height as f32;
+        assert!(ink_rows(&free) > ink_rows(&tight) * 1.15, "{} vs {}", ink_rows(&free), ink_rows(&tight));
     }
 
     #[test]
@@ -259,7 +287,7 @@ mod tests {
         let mut p = Painter::default();
         let c = Colours { background: [0;3], text: [255;3] };
         for (w,h) in [(0.035,0.24),(4.5,0.04)] {
-            let texture = p.paint_world("Many more words than the original inscription", c, w, h);
+            let texture = p.paint_world("Many more words than the original inscription", c, w, h, f32::INFINITY);
             let [qw,qh] = texture.world_size(w,h);
             assert!(qw + 1e-5 >= w && qh + 1e-5 >= h, "source {w} x {h}, cover {qw} x {qh}");
         }

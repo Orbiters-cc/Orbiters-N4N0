@@ -29,6 +29,33 @@ pub struct Reader {
     pub reads: Vec<String>,
 }
 
+/// How long a label may be (metres from its source's start, along it) before it covers the next line on its row: the
+/// start of the nearest line after the source's middle that overlaps its row on the same surface, less a small gap.
+/// Infinite with no such line (the painter caps a label's growth itself).
+fn room_after<'a>(p: &crate::place::Placed, others: impl Iterator<Item = &'a crate::place::Placed>) -> f32 {
+    let (x, y, z) = (geometry::axis(&p.pose, 0), geometry::axis(&p.pose, 1), geometry::axis(&p.pose, 2));
+    let c = p.centre();
+    let (half_w, half_h) = (0.5 * p.width, 0.5 * p.height);
+    let mut room = f32::INFINITY;
+    for o in others {
+        let mut span = [f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY];
+        let mut depth = 0.0f32;
+        for corner in o.corners() {
+            let v = geometry::sub(corner, c);
+            let (a, b) = (geometry::dot(v, x), geometry::dot(v, y));
+            span = [span[0].min(a), span[1].max(a), span[2].min(b), span[3].max(b)];
+            depth = depth.max(geometry::dot(v, z).abs());
+        }
+        // Not on this row (a fifth of its height overlapping is a neighbour's descenders), not on its surface, or not
+        // after it.
+        if span[3] <= -half_h + 0.2 * p.height || span[2] >= half_h - 0.2 * p.height || depth > 0.3 || span[0] <= 0.0 {
+            continue;
+        }
+        room = room.min(span[0] + half_w - 0.1 * p.height);
+    }
+    room.max(p.width)
+}
+
 /// A translation to show: where (the original line's place in the room), how large, and its picture.
 #[derive(Clone, Debug)]
 pub struct Quad {
@@ -185,7 +212,8 @@ pub struct Core {
     /// Lines the translator failed on, and when: asked again after a while.
     failed: HashMap<(String, String), f64>,
     last_failure: Option<Failure>,
-    painted: HashMap<u64, (String, Colours, Arc<Painted>, f32)>,
+    /// Each line's painted translation: its text, colours, picture, and the source's aspect and room it was painted for.
+    painted: HashMap<u64, (String, Colours, Arc<Painted>, (f32, f32))>,
     pub reader: Reader,
     /// The translator has warmed up.
     warm: bool,
@@ -453,25 +481,37 @@ impl Core {
             if same_text(translation, &t.text) {
                 continue;
             }
-            wanted.push((t.id, translation.clone(), t.colours, t.placed));
+            let room = if self.tracker.world_reads && t.placed.width >= t.placed.height {
+                room_after(&t.placed, self.tracker.tracks.iter().filter(|o| o.id != t.id).map(|o| &o.placed))
+            } else {
+                t.placed.width
+            };
+            wanted.push((t.id, translation.clone(), t.colours, t.placed, room));
         }
-        for (id, translation, colours, placed) in wanted {
+        for (id, translation, colours, mut placed, room) in wanted {
             let aspect = placed.width / placed.height.max(1e-4);
             let fresh = match self.painted.get(&id) {
-                Some((text, c, _, previous)) => text != &translation || colours_far(*c, colours)
-                    || self.tracker.world_reads && (aspect - previous).abs() > 0.04 * aspect,
+                Some((text, c, _, (was_aspect, was_room))) => text != &translation || colours_far(*c, colours)
+                    || self.tracker.world_reads && ((aspect - was_aspect).abs() > 0.04 * aspect
+                        || (room.min(placed.width * 3.0) - was_room.min(placed.width * 3.0)).abs() > 0.1 * placed.height),
                 None => true,
             };
             if fresh {
                 let painted = Arc::new(if self.tracker.world_reads {
-                    self.painter.paint_world(&translation, colours, placed.width, placed.height)
+                    self.painter.paint_world(&translation, colours, placed.width, placed.height, room)
                 } else {
                     self.painter.paint(&translation, colours, placed.width, placed.height)
                 });
-                self.painted.insert(id, (translation.clone(), colours, painted, aspect));
+                self.painted.insert(id, (translation.clone(), colours, painted, (aspect, room)));
             }
             let picture = self.painted[&id].2.clone();
             let [width, height] = if self.tracker.world_reads { picture.world_size(placed.width, placed.height) } else { [picture.quad_width, picture.quad_height] };
+            if self.tracker.world_reads && placed.width >= placed.height && width > placed.width {
+                // A longer label starts where its words start and runs on after them (into the room [`room_after`]
+                // found free), never back over what comes before them on the row (a bullet, an icon).
+                let along = geometry::scale(geometry::axis(&placed.pose, 0), 0.5 * (width - placed.width));
+                for i in 0..3 { placed.pose[i][3] += along[i]; }
+            }
             quads.push(Quad { track: id, pose: placed.pose, width, height, picture });
         }
         self.shown = quads.iter().map(|q| q.track).collect();
@@ -998,6 +1038,31 @@ mod tests {
         assert_eq!(scene.quads.len(), 1);
         let chains = std::mem::take(&mut core.chains);
         assert!(chains.len() == 1 && chains[0].known, "{chains:?}");
+    }
+
+    /// The room a label may take runs to the next line on its row: lines above or below, behind, or before it do not count.
+    #[test]
+    fn a_labels_room_ends_at_the_next_line_on_its_row() {
+        let at = |x: f32, y: f32, z: f32, width: f32| {
+            let mut pose = geometry::IDENTITY;
+            pose[0][3] = x;
+            pose[1][3] = y;
+            pose[2][3] = z;
+            crate::place::Placed { pose, width, height: 0.1, measured: true, distance: -z }
+        };
+        let pens = at(-0.66, 1.6, -4.3, 0.24);
+        assert_eq!(room_after(&pens, std::iter::empty()), f32::INFINITY);
+        let row_below = at(-0.6, 1.48, -4.3, 0.42);
+        let bullet_before = at(-0.9, 1.6, -4.3, 0.05);
+        let behind = at(-0.3, 1.6, -5.0, 0.3);
+        assert_eq!(room_after(&pens, [&row_below, &bullet_before, &behind].into_iter()), f32::INFINITY);
+        // A column of text starting 30 cm after the word's start.
+        let next = at(-0.78 + 0.30 + 0.15, 1.6, -4.3, 0.3);
+        let room = room_after(&pens, [&row_below, &next].into_iter());
+        assert!((room - (0.30 - 0.01)).abs() < 1e-4, "{room}");
+        // Right against it: never less than the word itself.
+        let touching = at(-0.66 + 0.12 + 0.05, 1.6, -4.3, 0.1);
+        assert_eq!(room_after(&pens, std::iter::once(&touching)), 0.24);
     }
 
     #[test]

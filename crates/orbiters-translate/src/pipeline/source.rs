@@ -130,6 +130,34 @@ fn ink_box(pair: &Pair, b: &TextBox, colours: Colours) -> TextBox {
     TextBox { corners, ..b.clone() }
 }
 
+/// Leave space for the error between capture and display without displacing either the
+/// text or its far edge. Stop at the first contrasting pixel column, mask or capture edge.
+fn leading_room(look: &Look, source: &Placed, colours: Colours) -> f32 {
+    if source.width < source.height { return 0.; }
+    let view = &look.pair.views[0];
+    let [Some(a), Some(b), Some(c), Some(d)] = source.corners().map(|p| view.project(p)) else { return 0. };
+    let rect = TextBox { corners: [a,b,c,d], vertical: false, score: 1. };
+    let length = rect.length();
+    let height = rect.thickness();
+    if length < 1. || height < 1. { return 0.; }
+    // near17j rest-before: 2–5 px of displacement plus 3 px of feather on 43–57 px covers.
+    let budget = (0.20 * height).floor().min(64.) as u32;
+    let masks: Vec<_> = look.shown.iter().filter_map(|s| s.outline(view)).collect();
+    let area = edge::capture(&look.pair, 0);
+    let bg = colours.background.map(f32::from);
+    let from = look.pair.from[0];
+    let contrast = (0..3).map(|k| colours.background[k].abs_diff(colours.text[k])).max().unwrap_or(0);
+    let threshold = (0.20 * f32::from(contrast)).max(12.);
+    let rows = height.ceil().clamp(2., 96.) as u32;
+    let clear = (1..=budget).take_while(|&column| (0..=rows).all(|row| {
+        let p = in_box(&rect, [-(column as f32) / length, row as f32 / rows as f32]);
+        if !edge::inside(area, p) || masks.iter().any(|m| m.contains(p)) { return false; }
+        let rgb = look.pair.pictures[0].sample(p[0] - from[0] as f32, p[1] - from[1] as f32);
+        (0..3).all(|ch| (rgb[ch] - bg[ch]).abs() < threshold)
+    })).count();
+    source.width * clear as f32 / length
+}
+
 /// Where these exact letters must be in the other eye if the proposed depth is right.
 fn other_eye(pair: &Pair, b: &TextBox, placed: &Placed) -> Option<TextBox> {
     let mut other = b.clone();
@@ -341,6 +369,7 @@ pub(super) fn verify(engine: &mut Engine, look: &Look, placed: Vec<(&Line, Place
                 // margins include the paint feather. A further blind left translation
                 // can put the cover over an icon that is not itself an OCR track.
                 s.ink_bounded = true;
+                s.leading_room = leading_room(look, &fit, colours);
                 s.confidence = s.confidence.min(other.confidence);
                 accepted.push(s);
             }

@@ -8,6 +8,7 @@ use crate::track::Colours;
 /// or taller than the original's when the translation needed room), metres.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Painted {
+    pub leading_px: u32,
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
@@ -85,17 +86,17 @@ pub fn text_colour(c: Colours) -> [u8; 3] {
 impl Painter {
     /// `text` over a box of `width` x `height` metres coloured as `colours` say.
     pub fn paint(&mut self, text: &str, colours: Colours, width: f32, height: f32) -> Painted {
-        self.paint_with_letters(text, colours, width, height, None, width)
+        self.paint_with_letters(text, colours, width, height, None, width, 0.)
     }
 
     /// `room`: how long the label may be (metres from the source's start) before it covers the next line on its row.
-    pub(crate) fn paint_world(&mut self, text: &str, colours: Colours, width: f32, height: f32, room: f32) -> Painted {
+    pub(crate) fn paint_world(&mut self, text: &str, colours: Colours, width: f32, height: f32, room: f32, leading: f32) -> Painted {
         // On a vertical run each source letter is at most one column wide.
         // Using the height of the whole column made a single Latin glyph fill it.
-        self.paint_with_letters(text, colours, width, height, Some((width / height.max(1e-4)).min(1.0)), room)
+        self.paint_with_letters(text, colours, width, height, Some((width / height.max(1e-4)).min(1.0)), room, leading)
     }
 
-    fn paint_with_letters(&mut self, text: &str, colours: Colours, width: f32, height: f32, world_letters: Option<f32>, room: f32) -> Painted {
+    fn paint_with_letters(&mut self, text: &str, colours: Colours, width: f32, height: f32, world_letters: Option<f32>, room: f32, leading: f32) -> Painted {
         let box_h = if world_letters.is_some() { world_box_pixels(width, height) } else { BOX_PIXELS };
         let px_per_m = box_h / height.max(1e-4);
         let box_w = (width * px_per_m).max(8.0);
@@ -127,10 +128,11 @@ impl Painter {
                 size = (size * 0.94).max(1.0);
                 galley = layout(&self.ctx, size, wrap);
             }
-            let w = quad_w.min(MOST_PIXELS).ceil() as u32;
+            let leading_px = (leading * px_per_m).floor().min((MOST_PIXELS - quad_w.ceil()).max(0.));
+            let w = (quad_w.ceil() + leading_px).min(MOST_PIXELS) as u32;
             let h = quad_h.ceil() as u32;
-            let rgba = self.draw(w, h, colours.background, &galley, ink32, true);
-            return Painted { width: w, height: h, rgba, quad_width: w as f32 / px_per_m, quad_height: h as f32 / px_per_m };
+            let rgba = self.draw(w, h, colours.background, &galley, ink32, true, leading_px);
+            return Painted { leading_px: leading_px as u32, width: w, height: h, rgba, quad_width: w as f32 / px_per_m, quad_height: h as f32 / px_per_m };
         }
         if world_letters.is_some() && !fits(&galley, quad_w, quad_h) {
             // Text in the world keeps its words' height and runs on into the free room after them; its letters shrink
@@ -165,11 +167,11 @@ impl Painter {
             }
         }
         let (w, h) = (quad_w.min(MOST_PIXELS).ceil() as u32, quad_h.ceil() as u32);
-        let rgba = self.draw(w, h, colours.background, &galley, ink32, world_letters.is_some());
-        Painted { width: w, height: h, rgba, quad_width: w as f32 / px_per_m, quad_height: h as f32 / px_per_m }
+        let rgba = self.draw(w, h, colours.background, &galley, ink32, world_letters.is_some(), 0.);
+        Painted { leading_px: 0, width: w, height: h, rgba, quad_width: w as f32 / px_per_m, quad_height: h as f32 / px_per_m }
     }
 
-    fn draw(&mut self, w: u32, h: u32, background: [u8; 3], galley: &std::sync::Arc<egui::Galley>, ink: egui::Color32, centre_ink: bool) -> Vec<u8> {
+    fn draw(&mut self, w: u32, h: u32, background: [u8; 3], galley: &std::sync::Arc<egui::Galley>, ink: egui::Color32, centre_ink: bool, leading: f32) -> Vec<u8> {
         let mut painter = orbiters_ui::software::Software::new(w, h);
         let size = egui::vec2(w as f32, h as f32);
         let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
@@ -179,7 +181,7 @@ impl Painter {
             // From the line's start, as the original was written (the box's padding before it), centred across.
             let centre = if centre_ink && galley.mesh_bounds.is_finite() { galley.mesh_bounds.center().y } else { galley.size().y * 0.5 };
             let inset = if centre_ink { 0.10 } else { 0.36 };
-            let at = egui::pos2(((size.y * inset).min((size.x - galley.size().x) / 2.0)).max(0.0), size.y * 0.5 - centre);
+            let at = egui::pos2(leading + ((size.y * inset).min((size.x - leading - galley.size().x) / 2.0)).max(0.0), size.y * 0.5 - centre);
             p.galley(at, galley.clone(), ink);
         });
         // A new painter has none of the fonts' atlas: the whole of it first (egui sends only what changed since its last
@@ -223,6 +225,25 @@ mod tests {
     /// No frame: where the cover fades into the surface its colour is the surface's (VR sandbox, 2026-11-13: covers showed
     /// a thin dark outline).
     #[test]
+    fn clear_leading_space_extends_only_background_for_short_and_long_translations() {
+        let mut painter = Painter::default();
+        let colours = Colours { background: [0; 3], text: [255; 3] };
+        for word in ["A", "A considerably longer translation"] {
+            let draw = |p: &mut Painter, lead| p.paint_world(word, colours, 0.30, 0.10, 2., lead);
+            let original = draw(&mut painter, 0.);
+            let guard = draw(&mut painter, 0.02);
+            assert!(guard.leading_px > 0);
+            assert_eq!(guard.width, original.width + guard.leading_px);
+            assert_eq!(original.height, guard.height);
+            for (row, padded) in original.rgba.chunks_exact(4 * original.width as usize)
+                .zip(guard.rgba.chunks_exact(4 * guard.width as usize)) {
+                let rgb = |p: &[u8]| p[0] > 128;
+                assert!(row.chunks_exact(4).map(rgb).eq(padded.chunks_exact(4).skip(guard.leading_px as usize).map(rgb)));
+            }
+        }
+    }
+
+    #[test]
     fn the_covers_edge_is_the_surfaces_colour() {
         let mut p = Painter::default();
         let bg = [240u8, 200, 20];
@@ -262,7 +283,7 @@ mod tests {
     fn even_a_column_or_a_cached_large_translation_fits_the_current_source() {
         let mut p = Painter::default();
         let c = Colours { background: [30;3], text: [230;3] };
-        let texture = p.paint_world("An unexpectedly long translated phrase", c, 0.035, 0.24, f32::INFINITY);
+        let texture = p.paint_world("An unexpectedly long translated phrase", c, 0.035, 0.24, f32::INFINITY, 0.0);
         for (w, h) in [(0.035, 0.24), (0.008, 0.04)] {
             let [width,height] = texture.world_size(w,h);
             assert!(width <= w * LONGER + 1e-6 && height <= h * WORLD_ROWS + 1e-6);
@@ -277,8 +298,8 @@ mod tests {
         let mut p = Painter::default();
         let c = Colours { background: [20, 30, 60], text: [230; 3] };
         let (w, h) = (0.24, 0.115);
-        let free = p.paint_world("Pensée", c, w, h, f32::INFINITY);
-        let tight = p.paint_world("Pensée", c, w, h, w);
+        let free = p.paint_world("Pensée", c, w, h, f32::INFINITY, 0.0);
+        let tight = p.paint_world("Pensée", c, w, h, w, 0.0);
         let [free_w, free_h] = free.world_size(w, h);
         let [tight_w, tight_h] = tight.world_size(w, h);
         assert!((free_h - h).abs() < 0.01 * h && (tight_h - h).abs() < 0.01 * h, "{free_h} {tight_h}");
@@ -302,7 +323,7 @@ mod tests {
         let mut p = Painter::default();
         let c = Colours { background: [0;3], text: [255;3] };
         for (w,h) in [(0.035,0.24),(4.5,0.04)] {
-            let texture = p.paint_world("Many more words than the original inscription", c, w, h, f32::INFINITY);
+            let texture = p.paint_world("Many more words than the original inscription", c, w, h, f32::INFINITY, 0.0);
             let [qw,qh] = texture.world_size(w,h);
             assert!(qw + 1e-5 >= w && qh + 1e-5 >= h, "source {w} x {h}, cover {qw} x {qh}");
         }

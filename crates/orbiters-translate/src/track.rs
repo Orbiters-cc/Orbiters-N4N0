@@ -55,6 +55,8 @@ pub struct Sighting {
     pub colours: Colours,
     /// The stereo source already includes the whole visible word and its edge feather.
     pub ink_bounded: bool,
+    /// Clear space measured immediately before the word, in metres. Only its background cover can use it.
+    pub leading_room: f32,
     /// Grey samples of a ring around the line, to tell later whether its surroundings changed.
     pub context: Vec<f32>,
     /// Its middle in the eye's own space (where it is before the eye, whichever way the head looks).
@@ -136,6 +138,8 @@ pub struct Track {
     /// A world overlay needs independent reads of the same words before covering them.
     pub world_source: bool,
     pub ink_bounded: bool,
+    /// Clear space measured immediately before the word, in metres. Only its background cover can use it.
+    pub leading_room: f32,
     /// A fast capture confirmed the words but needs a quiet look for their pose.
     pub needs_still: bool,
 }
@@ -484,6 +488,7 @@ impl Tracker {
                     if follow > 0.0 {
                         t.placed = blend(&t.placed, &s.placed, follow);
                         t.ink_bounded = s.ink_bounded;
+                        t.leading_room = s.leading_room;
                     }
                     t.needs_still = moving_read;
                     if s.confidence > t.confidence && t.key != k {
@@ -529,6 +534,7 @@ impl Tracker {
                     born_moving: self.moving,
                     world_source: self.world_reads,
                     ink_bounded: s.ink_bounded,
+                    leading_room: s.leading_room,
                     needs_still: self.world_reads && uncertain(&s.placed),
                     returned: false,
                     pending_source: None,
@@ -714,7 +720,7 @@ mod tests {
         Placed { pose, width: 0.5, height: 0.08, measured: true, distance: 2.0 }
     }
     fn seen(text: &str, x: f32) -> Sighting {
-        Sighting { text: text.into(), confidence: 0.9, placed: placed(x), ink_bounded: false, colours: Colours { background: [255; 3], text: [0; 3] }, context: vec![], in_eye: [x, 0.0, -2.0] }
+        Sighting { text: text.into(), confidence: 0.9, placed: placed(x), ink_bounded: false, leading_room: 0.0, colours: Colours { background: [255; 3], text: [0; 3] }, context: vec![], in_eye: [x, 0.0, -2.0] }
     }
 
     #[test]
@@ -1122,7 +1128,7 @@ mod tests {
             pose[i][3] = p[i];
         }
         let distance = geometry::norm(p);
-        Sighting { text: text.into(), confidence: 0.9, placed: Placed { pose, width: 0.5, height: 0.08, measured: true, distance }, ink_bounded: false, colours: Colours { background: [255; 3], text: [0; 3] }, context: vec![], in_eye: p }
+        Sighting { text: text.into(), confidence: 0.9, placed: Placed { pose, width: 0.5, height: 0.08, measured: true, distance }, ink_bounded: false, leading_room: 0.0, colours: Colours { background: [255; 3], text: [0; 3] }, context: vec![], in_eye: p }
     }
 
     #[test]

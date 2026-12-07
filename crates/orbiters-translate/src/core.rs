@@ -230,7 +230,7 @@ pub struct Core {
     failed: HashMap<(String, String), f64>,
     last_failure: Option<Failure>,
     /// Each line's painted translation: its text, colours, picture, and the source's aspect and room it was painted for.
-    painted: HashMap<u64, (String, Colours, Arc<Painted>, (f32, f32))>,
+    painted: HashMap<u64, (String, Colours, Arc<Painted>, (f32, f32, f32))>,
     pub reader: Reader,
     /// The translator has warmed up.
     warm: bool,
@@ -529,30 +529,30 @@ impl Core {
                 (t.placed, t.placed.width)
             };
             let until = t.world_source.then(|| self.clock + std::time::Duration::from_secs_f64(t.source_until));
-            wanted.push((t.id, until, translation.clone(), t.colours, cover, room));
+            wanted.push((t.id, until, translation.clone(), t.colours, cover, room, t.leading_room));
         }
-        for (id, source_until, translation, colours, mut placed, room) in wanted {
+        for (id, source_until, translation, colours, mut placed, room, leading) in wanted {
             let aspect = placed.width / placed.height.max(1e-4);
             let fresh = match self.painted.get(&id) {
-                Some((text, c, _, (was_aspect, was_room))) => text != &translation || colours_far(*c, colours)
+                Some((text, c, _, (was_aspect, was_room, was_leading))) => text != &translation || colours_far(*c, colours)
                     || self.tracker.world_reads && ((aspect - was_aspect).abs() > 0.04 * aspect
-                        || (room - was_room).abs() > 0.1 * placed.height),
+                        || leading != *was_leading || (room - was_room).abs() > 0.1 * placed.height),
                 None => true,
             };
             if fresh {
                 let painted = Arc::new(if self.tracker.world_reads {
-                    self.painter.paint_world(&translation, colours, placed.width, placed.height, room)
+                    self.painter.paint_world(&translation, colours, placed.width, placed.height, room, leading)
                 } else {
                     self.painter.paint(&translation, colours, placed.width, placed.height)
                 });
-                self.painted.insert(id, (translation.clone(), colours, painted, (aspect, room)));
+                self.painted.insert(id, (translation.clone(), colours, painted, (aspect, room, leading)));
             }
             let picture = self.painted[&id].2.clone();
             let [width, height] = if self.tracker.world_reads { picture.world_size(placed.width, placed.height) } else { [picture.quad_width, picture.quad_height] };
-            if self.tracker.world_reads && placed.width >= placed.height && width > placed.width {
+            if self.tracker.world_reads && placed.width >= placed.height {
                 // A longer label starts where its words start and runs on after them (into the room [`room_after`]
                 // found free), never back over what comes before them on the row (a bullet, an icon).
-                let along = geometry::scale(geometry::axis(&placed.pose, 0), 0.5 * (width - placed.width));
+                let along = geometry::scale(geometry::axis(&placed.pose, 0), 0.5 * (width - placed.width) - width * picture.leading_px as f32 / picture.width as f32);
                 for i in 0..3 { placed.pose[i][3] += along[i]; }
             }
             quads.push(Quad { track: id, source_until, pose: placed.pose, width, height, picture });
@@ -756,7 +756,7 @@ mod tests {
         pose[0][3] = 3.0 * a.sin();
         pose[1][3] = 1.6;
         pose[2][3] = -3.0 * a.cos();
-        Sighting { text: text.into(), confidence: 0.95, placed: Placed { pose, width: 0.3, height: 0.06, measured: true, distance: 3.0 }, ink_bounded: false, colours: Colours { background: [250; 3], text: [0; 3] }, context: vec![], in_eye: [0.0; 3] }
+        Sighting { text: text.into(), confidence: 0.95, placed: Placed { pose, width: 0.3, height: 0.06, measured: true, distance: 3.0 }, ink_bounded: false, leading_room: 0.0, colours: Colours { background: [250; 3], text: [0; 3] }, context: vec![], in_eye: [0.0; 3] }
     }
 
     fn gaze(degrees: f32) -> (V3, V3) {

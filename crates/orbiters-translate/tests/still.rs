@@ -147,7 +147,7 @@ fn translations_stay_put_while_the_head_moves() {
         let sightings = placed
             .into_iter()
             .enumerate()
-            .map(|(i, p)| orbiters_translate::track::Sighting { text: LINES[i].into(), confidence: 0.99, placed: p, ink_bounded: false, colours: orbiters_translate::track::Colours { background: [235, 228, 210], text: [20; 3] }, context: vec![], in_eye: [0.0; 3] })
+            .map(|(i, p)| orbiters_translate::track::Sighting { text: LINES[i].into(), confidence: 0.99, placed: p, ink_bounded: false, leading_room: 0.0, colours: orbiters_translate::track::Colours { background: [235, 228, 210], text: [20; 3] }, context: vec![], in_eye: [0.0; 3] })
             .collect();
         tracker.update(k as f64 * 0.5, sightings, &|_| Seen::Open);
         assert_eq!(tracker.tracks.len(), LINES.len(), "look {k}: one track a line, no duplicates");
@@ -197,7 +197,7 @@ fn our_own_translations_are_masked_and_known_as_covered() {
         pending_source: None,
         unverified_peeks: 0,
         world_source: false,
-        ink_bounded: false,
+        ink_bounded: false, leading_room: 0.0,
         needs_still: false,
     };
     assert_eq!(pipeline::seen(&look, &track, &[]), Seen::Covered { changed: false });
@@ -341,7 +341,7 @@ fn lines_are_asked_once_in_a_batch_and_painted_once_translated() {
         let sightings = placed
             .iter()
             .enumerate()
-            .map(|(i, p)| orbiters_translate::track::Sighting { text: LINES[i].into(), confidence: 0.99, placed: *p, ink_bounded: false, colours: orbiters_translate::track::Colours { background: [235, 228, 210], text: [20; 3] }, context: vec![], in_eye: [0.0; 3] })
+            .map(|(i, p)| orbiters_translate::track::Sighting { text: LINES[i].into(), confidence: 0.99, placed: *p, ink_bounded: false, leading_room: 0.0, colours: orbiters_translate::track::Colours { background: [235, 228, 210], text: [20; 3] }, context: vec![], in_eye: [0.0; 3] })
             .collect();
         core.tracker.update(k as f64 * 0.1, sightings, &|_| Seen::Open);
         let s = core.after_look(k as f64 * 0.1, gaze, Default::default());
@@ -1291,7 +1291,7 @@ fn registered_rows_cover_the_visible_blue_strokes_after_the_recorded_turn() {
             orbiters_translate::track::Sighting {
                 text: word.into(),
                 confidence: 1.,
-                ink_bounded: false,
+                ink_bounded: false, leading_room: 0.0,
                 colours: orbiters_translate::track::Colours { background: [3, 20, 45], text: [4, 55, 91] },
                 context: vec![],
                 in_eye: geometry::origin(&pose),
@@ -1437,4 +1437,66 @@ fn near17i_short_and_long_labels_cover_the_word_and_clear_its_bullet() {
             assert!(poly.bounds()[2] > 1688.0, "long translation has room on the right");
         }
     }
+}
+
+/// Run against the two photographed uncovered views registered to each rest by the
+/// offline harness. Origins are whole-eye pixels; the other eye uses the measured board
+/// disparity. The capture protocol itself needs a compositor and is outside this replay.
+#[test]
+#[ignore = "requires ORBITERS_ANCHOR_REPLAY and the OCR models"]
+fn recorded_rest_source_confirmation_replay() {
+    struct Words;
+    impl Translator for Words {
+        fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
+            Ok(batch.lines.iter().map(|l| match l.text.as_str() {
+                "Pens" => "Pensée", "Rain" => "La pluie", "Colliders" => "Collision", "Ambience" => "Ambition",
+                "Chairs" => "Chaise", "Respawn Pickups" => "Les Pickups", "Pickups" => "Pickup", word => word,
+            }.to_owned()).collect())
+        }
+    }
+    let folder = std::path::PathBuf::from(std::env::var_os("ORBITERS_ANCHOR_REPLAY").unwrap());
+    let eyes = views(&geometry::IDENTITY).map(|view| EyeView { size: [3168., 3456.], ..view });
+    let mut engine = engine();
+    let mut failures = vec![];
+    for turn in ["g","h","i","j"] {
+        for rest in ["before","after"] {
+            let frame = format!("{turn}-{rest}");
+            let origin = std::fs::read_to_string(folder.join(format!("{frame}.txt"))).unwrap();
+            let origin: Vec<u32> = origin.split_whitespace().map(|v| v.parse().unwrap()).collect();
+            let pictures = [0,1].map(|i| Picture::load_png(&folder.join(format!("{frame}-{i}.png"))).unwrap());
+            let mut core = Core::new(None, Box::new(Words), Reader { target: "fr".into(), reads: vec![] });
+            let gaze = ([0.; 3], [0., 0., -1.]);
+            let mut scene = orbiters_translate::core::Scene::default();
+            let mut unique = std::collections::BTreeSet::new();
+            let mut ended = 0;
+            let mut checks = 0;
+            let mut cursor = 0;
+            for step in 0..28 {
+                let now = 1.5 * step as f64;
+                let image = pictures[step % 2].view();
+                let target = scene.quads.iter().filter_map(|q| core.tracker.get(q.track))
+                    .filter(|t| t.wants_peek(now)).min_by_key(|t| (t.id <= cursor,t.id)).map(|t| (t.id,t.placed));
+                let shown: Vec<_> = scene.quads.iter().filter(|q| Some(q.track) != target.map(|p| p.0))
+                    .map(|q| Shown { track: Some(q.track), pose: q.pose, width: q.width, height: q.height }).collect();
+                let pair = Pair { views: eyes, pictures: [image; 2], from: [[origin[0],origin[1]],[origin[0]-790,origin[1]]] };
+                let look = Look { pair, area: [origin[0],origin[1],image.width,image.height], shown: &shown, zoom: None };
+                let (read,mut timings) = match target {
+                    Some((id,p)) => { cursor=id; checks+=1; engine.read_world_at(&look,&p) }
+                    None => engine.read_world(&look),
+                }.unwrap();
+                timings.verified_peek = target.map(|p| p.0);
+                let next = core.follow(now, &look, read, timings, gaze);
+                ended += scene.quads.iter().filter(|q| !next.quads.iter().any(|n| n.track == q.track)).count();
+                unique.extend(next.quads.iter().map(|q| q.track));
+                scene = next;
+            }
+            let labels: Vec<_> = scene.quads.iter().map(|q| {
+                let t = core.tracker.get(q.track).unwrap();
+                (t.text.as_str(), q.picture.leading_px as f32 * q.width / q.picture.width as f32 / t.placed.height)
+            }).collect();
+            println!("{frame} unique shown {} ended {ended} verified openings {checks} final {labels:?}",unique.len());
+            if labels.len() != 7 || ended > 0 { failures.push(frame); }
+        }
+    }
+    assert!(failures.is_empty(), "missing or interrupted board rows at {failures:?}");
 }

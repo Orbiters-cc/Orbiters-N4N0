@@ -1733,7 +1733,7 @@ mod tests {
         let d = 2.0;
         let c = orbiters_translate::geometry::add(eye, orbiters_translate::geometry::scale(towards, d));
         let per_px = v.mirror.spans[1] * d / size[1] as f32;
-        let picture = Arc::new(Painted { width: rect.width() as u32, height: rect.height() as u32, rgba: vec![255; (rect.width() * rect.height() * 4.0) as usize], quad_width: rect.width() * per_px, quad_height: rect.height() * per_px });
+        let picture = Arc::new(Painted { leading_px: 0, width: rect.width() as u32, height: rect.height() as u32, rgba: vec![255; (rect.width() * rect.height() * 4.0) as usize], quad_width: rect.width() * per_px, quad_height: rect.height() * per_px });
         Quad { track, source_until: None, pose: facing(c, towards), width: picture.quad_width, height: picture.quad_height, picture }
     }
 
@@ -1898,7 +1898,7 @@ mod tests {
             pending_source: None,
             unverified_peeks: 0,
             world_source: false,
-            ink_bounded: false,
+            ink_bounded: false, leading_room: 0.0,
             needs_still: false,
         });
         let now = Rect::from_min_size(pos2(150.0, 340.0), egui::vec2(200.0, 40.0));

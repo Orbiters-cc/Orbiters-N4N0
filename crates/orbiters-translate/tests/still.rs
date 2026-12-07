@@ -1162,3 +1162,120 @@ fn our_labels_are_blanked_with_what_surrounds_them_for_the_reader() {
     assert!(out.chunks(4).all(|p| p[..3] == sign), "nothing of our label is left");
     assert_eq!(pipeline::blank(picture, &[]), pixels, "nothing hidden, nothing changed");
 }
+
+/// Replay the acceptance and the later common displacement against H9 frame 005.
+/// The capture saved only this eye; its pixels are the independent ink witness.
+/// Poses are the first submitted quads. Remove the old painter's rightward
+/// extension to recover each stereo source before passing it to the core.
+#[test]
+fn registered_rows_cover_the_visible_blue_strokes_after_the_recorded_turn() {
+    struct French;
+    impl Translator for French {
+        fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
+            Ok(batch
+                .lines
+                .iter()
+                .map(|l| {
+                    match l.text.as_str() {
+                        "Respawn Pickups" => "Les Pickups",
+                        "Colliders" => "Collision",
+                        "Ambience" => "Ambition",
+                        _ => unreachable!(),
+                    }
+                    .to_owned()
+                })
+                .collect())
+        }
+    }
+    let eye = EyeView {
+        mirror: Mirror::whole_eye(LEFT_RAW),
+        size: [3168., 3456.],
+        eye: [[0.9887322, -0.0026144, -0.1496719, -0.0051182], [0., 0.9998475, -0.0174647, 1.6497798], [0.1496947, 0.017268, 0.9885814, -0.0835155]],
+    };
+    let (w, h, pixels) = recorded("near17h-rest-after-left.png");
+    let pair = Pair { pictures: [pipeline::rgba(w, h, &pixels); 2], from: [[1410, 1340]; 2], views: [eye; 2] };
+    let look = Look { pair, area: [1410, 1340, w, h], shown: &[], zoom: None };
+    let rows = [
+        (
+            "Respawn Pickups",
+            0.830,
+            0.148,
+            0.83156145,
+            [[0.9990934, 0.0080946, 0.0417959, -0.2137077], [-0.0092428, 0.9995832, 0.0273521, 1.1117593], [-0.0415571, -0.0277136, 0.9987517, -4.3184304]],
+            [1520, 1565, 1820, 1600],
+        ),
+        (
+            "Colliders",
+            0.419,
+            0.131,
+            0.51247525,
+            [[0.9975271, 0.0430491, 0.0555573, -0.378711], [-0.0438852, 0.9989397, 0.0139169, 1.476874], [-0.0548993, -0.0163207, 0.9983585, -4.3202477]],
+            [1520, 1437, 1690, 1471],
+        ),
+        (
+            "Ambience",
+            0.490,
+            0.119,
+            0.49819162,
+            [[0.9992881, 0.0203637, 0.0317603, -0.3828355], [-0.0216578, 0.9989265, 0.0409511, 0.6429031], [-0.0308923, -0.0416098, 0.9986563, -4.296371]],
+            [1520, 1748, 1705, 1783],
+        ),
+    ];
+    let sources: Vec<_> = rows
+        .iter()
+        .map(|&(word, width, height, quad, mut pose, _)| {
+            for row in &mut pose {
+                row[3] -= row[0] * 0.5 * (quad - width);
+            }
+            orbiters_translate::track::Sighting {
+                text: word.into(),
+                confidence: 1.,
+                colours: orbiters_translate::track::Colours { background: [3, 20, 45], text: [4, 55, 91] },
+                context: vec![],
+                in_eye: geometry::origin(&pose),
+                placed: place::Placed { pose, width, height, distance: 4.35, measured: true },
+            }
+        })
+        .collect();
+    let mut core = Core::new(None, Box::new(French), Reader { target: "fr".into(), reads: vec![] });
+    core.tracker.eyes_registered = true;
+    let gaze = (geometry::origin(&eye.eye), geometry::scale(geometry::axis(&eye.eye, 2), -1.));
+    let feed = |v| pipeline::ReadLines { world: Some(v), ..Default::default() };
+    for at in [0., 1.] {
+        core.follow(at, &look, feed(sources.clone()), Default::default(), gaze);
+    }
+    core.tracker.moved = [1.8, 7.7];
+    let mut displaced = sources[1..].to_vec();
+    for s in &mut displaced {
+        s.placed.pose[0][3] += 0.162;
+        s.placed.pose[1][3] -= 0.177;
+    }
+    let mut scene = core.follow(2., &look, feed(displaced), Default::default(), gaze);
+    assert!(scene.moved.is_none());
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while scene.quads.len() != 3 && std::time::Instant::now() < until {
+        if let Some(update) = core.poll(2., gaze) {
+            scene = update;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(scene.quads.len(), 3);
+    for &(word, _, _, _, _, [x0, y0, x1, y1]) in &rows {
+        let q = scene.quads.iter().find(|q| core.tracker.get(q.track).unwrap().text == word).unwrap();
+        let quad = Shown { track: None, pose: q.pose, width: q.width, height: q.height };
+        let outline = orbiters_translate::ocr::Polygon(quad.corners().map(|p| eye.project(p).unwrap()).into());
+        let (mut ink, mut covered) = (0, 0);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let i = (((y - 1340) * w + x - 1410) * 4) as usize;
+                let [r, g, b] = [pixels[i], pixels[i + 1], pixels[i + 2]].map(u16::from);
+                if b > 55 && b > r + 28 && g > 23 && 2 * b > 3 * g {
+                    ink += 1;
+                    covered += usize::from(outline.contains([x as f32, y as f32]));
+                }
+            }
+        }
+        println!("H9 after 005 {word}: {covered}/{ink} visible blue stroke pixels within the submitted quad");
+        assert!(ink > 1000 && covered == ink, "{word}: {covered}/{ink}");
+    }
+}

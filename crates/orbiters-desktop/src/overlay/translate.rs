@@ -1542,6 +1542,9 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool, from: (Option<vr::compositor::
     let started = Instant::now();
     core.clock = started;
     core.log_text = cfg!(debug_assertions) && std::env::var_os("ORBITERS_TRANSLATE_LOG_TEXT").is_some();
+    // The VR sandbox's test turns (it sets both, and its logs folder is never the person's own: sandbox.py's app
+    // action) name what each shown line read, so films can be checked against the log. A person's run sets neither.
+    core.log_shown_text = ["ORBITERS_VR_SANDBOX_ROOT", "ORBITERS_SANDBOX_LOGS"].iter().all(|v| std::env::var_os(v).is_some_and(|s| !s.is_empty()));
     core.tracker.hold_anchors = cfg!(debug_assertions) && std::env::var_os("ORBITERS_TRANSLATE_NO_MOTION").is_some();
     // Development builds measuring the translator itself on texts seen before: `ORBITERS_TRANSLATE_NO_CACHE`.
     core.no_cache = cfg!(debug_assertions) && std::env::var_os("ORBITERS_TRANSLATE_NO_CACHE").is_some();

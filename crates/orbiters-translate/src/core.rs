@@ -198,6 +198,9 @@ pub struct Core {
     pub log: Vec<String>,
     /// Also what was read and translated (development builds only: the text seen in VR is the person's).
     pub log_text: bool,
+    /// The source text in each "showing world line" acceptance line only (the VR sandbox's test turns, whose logs stay in
+    /// the sandbox): films are checked against what was shown.
+    pub log_shown_text: bool,
     /// Answers taken from the translator so far.
     answered: u64,
     /// The lines shown by the last scene: they keep their place among the [`MOST_SHOWN`] while they are about as central
@@ -246,6 +249,7 @@ impl Core {
             first_shown: false,
             log: Vec::new(),
             log_text: false,
+            log_shown_text: false,
             answered: 0,
             shown: HashSet::new(),
             clock: std::time::Instant::now(),
@@ -478,7 +482,7 @@ impl Core {
                     let to = geometry::sub(t.placed.centre(), gaze.0);
                     let off_deg = geometry::dot(geometry::scale(to, 1.0 / geometry::norm(to).max(0.01)), gaze.1).clamp(-1.0, 1.0).acos().to_degrees();
                     if self.tracker.world_reads {
-                        let source = if self.log_text { format!(" {:?}", t.text) } else { String::new() };
+                        let source = if self.log_text || self.log_shown_text { format!(" {:?}", t.text) } else { String::new() };
                         self.log.push(format!("showing world line {}{} after {} agreeing sightings, best two-eye OCR {:.0}%, depth {:.2} m ({}), source {:.3} x {:.3} m, quad {:.3} x {:.3} m", // i18n: not shown (a log line)
                             t.id, source, t.sightings, t.confidence * 100.0, t.placed.distance, if t.placed.measured { "stereo disparity" } else { "plane verified in other eye" },
                             t.placed.width, t.placed.height, q.width, q.height));

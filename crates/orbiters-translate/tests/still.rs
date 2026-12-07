@@ -189,6 +189,7 @@ fn our_own_translations_are_masked_and_known_as_covered() {
         in_eye: [0.0; 3],
         sightings: 2,
         misses: 0,
+        first_miss: 0.,
         born_moving: false,
         returned: false,
         pending_source: None,

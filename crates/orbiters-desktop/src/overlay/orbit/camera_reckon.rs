@@ -436,6 +436,10 @@ pub struct Reckon {
     laid_by: Option<Fit>,
     /// When each hand last let go of it ([`REPICK_AFTER_LET_GO`]).
     let_go_at: [Option<std::time::Instant>; 2],
+    /// Each hand's grip press judged out of VRChat's reach, while its grip stays held: the hand's pose at the press and whether it was judged
+    /// a takeover of a held panel ([`HELD_TAKE`]) or a take of a lying one. Judged against where we believed the panel; a measure may show it
+    /// was in reach ([`Reckon::retake`]).
+    missed_take: [Option<(Matrix34, bool)>; 2],
     /// The rules before batch 1201 G (a takeover from [`GRAB_REACH_M`], no same-frame repick), for replays measuring the change.
     #[cfg(test)]
     rules_before: bool,
@@ -589,6 +593,11 @@ impl Reckon {
         let (was_grips, was_triggers) = (self.grips, self.triggers);
         self.grips = grips;
         self.triggers = triggers;
+        for h in 0..2 {
+            if !grips[h] {
+                self.missed_take[h] = None;
+            }
+        }
         let Some(at) = self.at else { return (None, happened) };
         let mut room = match self.held {
             Some(hand) => match hands[hand] {
@@ -621,7 +630,10 @@ impl Reckon {
                         happened.taken = Some(other);
                         happened.passed_from = Some(hand);
                     }
-                    None => happened.ignored = Some(other),
+                    None => {
+                        happened.ignored = Some(other);
+                        self.missed_take[other] = hands[other].map(|pose| (pose, true));
+                    }
                 }
             }
         } else {
@@ -648,6 +660,9 @@ impl Reckon {
                         self.at = Some(then(&undone(&pose), &room));
                         happened.taken = Some(hand);
                         break;
+                    }
+                    if !self.rules_before() {
+                        self.missed_take[hand] = hands[hand].map(|pose| (pose, same_frame));
                     }
                 }
             }
@@ -682,6 +697,27 @@ impl Reckon {
 impl Reckon {
     /// Put where VRChat's own camera says it is ([`Resync`]): held by `held` (whose pose then is `hand`), or lying, with its middle at `panel` in
     /// the room. A correction of who holds it and where, not of where it opens: nothing of it is kept for the avatar.
+    /// A measure puts the panel in no hand at `room` (Camera Reposition): whether a grip press we judged out of reach, against where we believed
+    /// the panel, reaches it where it is measured, that hand's grip held since and the hand still where it pressed (within 2 cm and 5°). Then
+    /// VRChat gave it that hand (turn11's press 44: the tools 37 mm off, the right hand's takeover judged 78 mm from the panel against a
+    /// 68 mm reach; from the measured panel, 59 mm). A hand that moved since would have carried it: not judged here.
+    pub fn retake(&self, room: &Matrix34, hands: [Option<Matrix34>; 2]) -> Option<usize> {
+        if self.held.is_some() || self.at.is_none() {
+            return None;
+        }
+        [1, 0].into_iter().find(|&h| {
+            let Some((pose, held_rule)) = self.missed_take[h].filter(|_| self.grips[h]) else { return false };
+            let still = hands[h].is_some_and(|now| {
+                let d = sub(column(&now, 3), column(&pose, 3));
+                let r = undone(&pose);
+                let rel = then(&r, &now);
+                let trace = rel.m[0][0] + rel.m[1][1] + rel.m[2][2];
+                dot(d, d).sqrt() <= 0.02 && ((trace - 1.0) / 2.0).clamp(-1.0, 1.0).acos().to_degrees() <= 5.0
+            });
+            still && vrchat_takes(if held_rule { &HELD_TAKE } else { &LYING_TAKE }, room, &pose, h, self.scale())
+        })
+    }
+
     pub fn put(&mut self, held: Option<usize>, panel: Matrix34, hand: Option<Matrix34>) {
         if self.at.is_none() {
             return;
@@ -691,6 +727,7 @@ impl Reckon {
                 self.held = Some(h);
                 self.at = Some(then(&undone(&pose), &panel));
                 self.taken_since_open = true;
+                self.missed_take = [None; 2];
             }
             _ => {
                 self.held = None;
@@ -1544,6 +1581,33 @@ mod tests {
         let (_, h) = reckon.tick([near(-0.1), near(0.0)], [true, false], [false; 2]);
         assert_eq!((h.taken, h.let_go, h.ignored), (None, Some(1), Some(0)));
         assert_eq!(reckon.held_hand(), None);
+    }
+
+    /// turn11's press 44 (2026-12-07): the tools 37 mm off VRChat's panel, the right hand pressed to take it over from the left; judged against
+    /// the believed panel it was out of reach, so the left's let-go left it "lying" while VRChat had given it the right hand. A measure of
+    /// the panel where it is re-judges that press: in reach, the grip held since and the hand still, it is the right hand's. Out of reach
+    /// of the measured panel too, the grip let go, or the hand moved since: nothing.
+    #[test]
+    fn a_takeover_judged_against_a_wrong_panel_is_judged_again_where_it_is_measured() {
+        let rot = |m: [[f32; 3]; 3], at: [f32; 3]| Matrix34 { m: [[m[0][0], m[0][1], m[0][2], at[0]], [m[1][0], m[1][1], m[1][2], at[1]], [m[2][0], m[2][1], m[2][2], at[2]]] };
+        let believed = rot([[0.70902878, -0.61025387, 0.35337126], [-0.00010740757, 0.50101209, 0.86543727], [-0.7051819, -0.6136589, 0.35516703]], [0.13452163, 1.2992171, -0.35223272]);
+        let measured = rot([[0.6844147, -0.63095874, 0.36533648], [0.000121163095, 0.50117946, 0.8653404], [-0.7290954, -0.5922084, 0.34309146]], [0.1597997, 1.3048419, -0.3535696]);
+        let hand = |x: f32, z: f32, at: [f32; 3]| rot([[0.9063078, -0.21130913, 0.36599815], [0.0, 0.8660254, 0.5], [-0.42261827, -0.4531539, 0.7848856]], [at[0] + x, at[1], at[2] + z]);
+        let (left, right) = (hand(0.0, 0.0, [0.12, 1.28, -0.28]), hand(0.0, 0.0, [0.20, 1.30, -0.30]));
+        let run = |grip_after: bool, right_after: Matrix34| {
+            let mut reckon = Reckon::lying_at(believed);
+            reckon.tick([Some(left), Some(right)], [false; 2], [false; 2]);
+            assert_eq!(reckon.tick([Some(left), Some(right)], [true, false], [false; 2]).1.taken, Some(0));
+            let (_, h) = reckon.tick([Some(left), Some(right)], [true, true], [false; 2]);
+            assert_eq!((h.taken, h.ignored), (None, Some(1)), "out of reach of the believed panel");
+            assert_eq!(reckon.tick([Some(left), Some(right)], [false, true], [false; 2]).1.let_go, Some(0));
+            reckon.tick([Some(left), Some(right_after)], [false, grip_after], [false; 2]);
+            assert_eq!(reckon.held_hand(), None);
+            (reckon.retake(&measured, [Some(left), Some(right_after)]), reckon.retake(&believed, [Some(left), Some(right_after)]))
+        };
+        assert_eq!(run(true, right), (Some(1), None));
+        assert_eq!(run(false, right), (None, None), "the grip let go since");
+        assert_eq!(run(true, hand(0.05, 0.0, [0.20, 1.30, -0.30])), (None, None), "the hand moved since");
     }
 
     /// Every two-hand sequence measured on VRChat's real panel in the sandbox (2026-11-16, `testdata_camera/sandbox-2026-11-16/hands.json`):

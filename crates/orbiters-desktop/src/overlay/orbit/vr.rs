@@ -1657,6 +1657,16 @@ impl OrbitVr {
                         let off = room.zip(plane).map(|(r, p)| (rp::apart_m(&r, &p) * 1000.0, rp::turned_deg(&r, &p)));
                         super::super::vr_log::line(&format!("camera reposition: burst {number} measured by {by:?}, {pictures} pictures agreeing ({stereo} by both eyes), the tools {off:?} (mm, °) off, given to the ride")); // i18n: not shown (diagnostics)
                     } else if let (Some(room), Some(plane)) = (room, plane) {
+                        // Measured in no hand where a grip press we judged out of reach (against the panel as we believed it) reaches it:
+                        // VRChat gave it that hand (turn11's press 44). Put in it.
+                        let retaken = if held.is_none() { self.camera_reckon.retake(&room, hands) } else { None };
+                        let held = match retaken {
+                            Some(h) => {
+                                super::super::vr_log::line(&format!("camera reposition: press {number} measured in no hand, but the {} hand's grip press, judged out of reach of where the tools were, reaches the panel measured: put in that hand", if h == 0 { "left" } else { "right" })); // i18n: not shown (diagnostics)
+                                Some(h)
+                            }
+                            None => held,
+                        };
                         let (by_m, deg) = (rp::apart_m(&room, &plane), rp::turned_deg(&room, &plane));
                         // Exactly there, at its measured width. Nothing is kept for the avatar's next openings: what drifted since this
                         // opening is not where the camera opens (the sandbox, 2026-12-05: kept, an injected drift became the next opening's).

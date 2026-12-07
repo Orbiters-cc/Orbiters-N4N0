@@ -8,6 +8,7 @@ use orbiters_translate::ocr::Rgba;
 #[derive(Default)]
 pub(super) struct Peek {
     pub wanted: Option<u64>,
+    companion: Option<u64>,
     expires: Option<Instant>,
     hidden_at: Option<u32>,
     pub frame: Option<Frame>,
@@ -21,6 +22,8 @@ pub(super) struct Frame {
     pub head: M34,
     pub face: Shown,
     pub picture: Arc<Painted>,
+    companion: Option<(Shown, Arc<Painted>)>,
+    pub verified_companion: Option<u64>,
     pub shown: Vec<Shown>,
 }
 
@@ -35,7 +38,7 @@ impl Peek {
         }
         self.frame = None;
         for slot in slots.iter_mut().filter(|s| s.handle != 0) {
-            let hide = self.wanted.is_some() && self.wanted == slot.track && slot.visible && slot.alpha == 1.0 && slot.to == 1.0;
+            let hide = self.wanted.is_some() && slot.track.is_some() && (self.wanted == slot.track || self.companion == slot.track) && slot.visible && slot.alpha == 1.0 && slot.to == 1.0;
             if hide && !slot.peeked {
                 slot.peeked = overlay.hide(slot.handle).is_ok();
             } else if !hide && slot.peeked {
@@ -53,6 +56,15 @@ impl Peek {
             self.hidden_at = None;
             return;
         };
+        let companion = if let Some(other) = self.companion {
+            let ready = slots.iter().find(|s| s.track == Some(other) && s.peeked && !overlay.is_visible(s.handle));
+            let face = shown.iter().find(|s| s.track == Some(other));
+            let Some((picture, face)) = ready.and_then(|s| s.picture.clone()).zip(face) else {
+                self.hidden_at = None;
+                return;
+            };
+            Some((*face, picture))
+        } else { None };
         let Some(timing) = client.compositor().ok().and_then(|c| c.mirror_source().frame_timing()) else { return };
         let first = *self.hidden_at.get_or_insert(timing.frame_index);
         if !after_hide(first, timing.frame_index) || !timing.hmd_pose.pose_is_valid {
@@ -67,6 +79,8 @@ impl Peek {
             head: motion.anchor(&m34(&timing.hmd_pose.device_to_absolute)),
             face: *face,
             picture: picture.clone(),
+            companion,
+            verified_companion: None,
             shown: shown.iter().copied().filter(|s| s.track != Some(id)).collect(),
         });
     }
@@ -79,6 +93,7 @@ impl Peek {
 pub(super) fn capture(
     id: u64,
     bounds: [u32; 4],
+    companion: Option<(u64, [u32; 4])>,
     registration: u32,
     shared: &std::sync::Mutex<super::Shared>,
     stop: &std::sync::atomic::AtomicBool,
@@ -96,9 +111,14 @@ pub(super) fn capture(
     // Sample the label's eye rectangle before hiding, then require a local change independently
     // of where the later head pose projects the label.
     let before = reader.read_part(source, vr::compositor::Eye::Left, Some(bounds)).ok()?;
+    let other_before = companion.and_then(|(id, area)| reader.read_part(source, vr::compositor::Eye::Left, Some(area)).ok().map(|pixels| (id,pixels)));
     let began = Instant::now();
     let mut verified = None;
-    shared.locked().peek.request(Some(id));
+    {
+        let mut s = shared.locked();
+        s.peek.request(Some(id));
+        s.peek.companion = other_before.as_ref().map(|p| p.0);
+    }
     let mut attempted = None;
     while began.elapsed() < PEEK_BUDGET && !stop.load(Ordering::Relaxed) {
         let frame = {
@@ -108,7 +128,7 @@ pub(super) fn capture(
             }
             s.peek.frame.clone()
         };
-        if let Some(f) = frame.filter(|f| attempted != Some(f.index)) {
+        if let Some(mut f) = frame.filter(|f| attempted != Some(f.index)) {
             attempted = Some(f.index);
             let copied = reader.read_peek_into(source, crops, pictures, &mut |index| {
                 let mut s = shared.locked();
@@ -119,14 +139,20 @@ pub(super) fn capture(
                 true
             });
             if let Ok(index) = copied {
-                if captured_head(f.index, index, f.head).is_some()
-                    && changed_since_hide(&before, &pictures[0])
-                    && (0..2).all(|k| {
-                        let p = &pictures[k];
-                        let view = EyeView { eye: compose(&f.head, &eye_to_head[k]), mirror: Mirror::whole_eye(raw[k]), size: p.whole.map(|v| v as f32) };
-                        uncovered(&f.face, &f.picture, &view, p.from, orbiters_translate::pipeline::rgba(p.width, p.height, &p.rgba))
-                    })
-                {
+                let absent = |face: &Shown, picture: &Painted| (0..2).all(|k| {
+                    let p = &pictures[k];
+                    let view = EyeView { eye: compose(&f.head, &eye_to_head[k]), mirror: Mirror::whole_eye(raw[k]), size: p.whole.map(|v| v as f32) };
+                    uncovered(face, picture, &view, p.from, orbiters_translate::pipeline::rgba(p.width, p.height, &p.rgba))
+                });
+                if captured_head(f.index, index, f.head).is_some() && changed_since_hide(&before, &pictures[0]) && absent(&f.face, &f.picture) {
+                    // The companion stays masked in this exact frame unless its own rectangle
+                    // changed and both eyes independently contradict its own painted strokes.
+                    if let Some(((face, paint), (_, before))) = f.companion.as_ref().zip(other_before.as_ref()) {
+                        if changed_since_hide(before, &pictures[0]) && absent(face, paint) {
+                            f.verified_companion = face.track;
+                            f.shown.retain(|s| s.track != face.track);
+                        }
+                    }
                     verified = Some(f);
                     break;
                 }

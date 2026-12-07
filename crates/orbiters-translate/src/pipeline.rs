@@ -51,6 +51,24 @@ impl Shown {
     }
 }
 
+/// A neighbouring cover that reaches into the recognition padding around the source.
+/// Only a scheduling hint: its mask still applies until the capture proves its absence.
+pub fn adjoining_cover(target: &Placed, own: u64, shown: &[Shown], view: &EyeView) -> Option<u64> {
+    let source = Shown { track: Some(own), pose: target.pose, width: target.width, height: target.height };
+    let p = source.outline(view)?.bounds();
+    let height = p[3] - p[1];
+    shown.iter().filter_map(|s| {
+        let id = s.track?;
+        if id == own { return None; }
+        let b = s.outline(view)?.bounds();
+        let overlap = p[2].min(b[2]) - p[0].max(b[0]);
+        if overlap <= 0. { return None; }
+        // The right-eye recognition crop extends 22% of the row height above and below it.
+        let gap = (p[1] - b[3]).max(b[1] - p[3]);
+        (gap < 0.22 * height).then_some((id, gap))
+    }).min_by(|a,b| a.1.total_cmp(&b.1)).map(|(id,_)| id)
+}
+
 /// A look: the pair of pictures, the part of the left eye to read (whole-eye pixels: x, y, width, height) and our overlays.
 pub struct Look<'a> {
     pub pair: Pair<'a>,
@@ -74,6 +92,7 @@ pub struct Timings {
     pub crop_retry: bool,
     /// A target independently uncovered during a widened capture, if any.
     pub verified_peek: Option<u64>,
+    pub verified_companion: Option<u64>,
     /// Whole-eye coordinates to capture and read on the next look when a software crop cut a line.
     pub retry_area: Option<[u32; 4]>,
 }
@@ -141,6 +160,22 @@ impl Engine {
         let (mut read, mut timings) = self.read_world(look)?;
         let world = read.world.as_mut().unwrap();
         if world.iter().any(|s| crate::track::occupies_row(target, &s.placed)) { return Ok((read, timings)); }
+        // A sparse look at a covered board can fit a different depth to the only long
+        // word. Its previous plane is another hypothesis, subject to all the same pixel,
+        // crop, disparity and two-eye word checks before it can count.
+        if target.measured {
+            let plane = place::Plane { point: target.centre(), normal: geometry::axis(&target.pose, 2) };
+            let area = edge::intersect(look.area, edge::capture(&look.pair,0));
+            let candidates = read.complete.iter().filter_map(|line| {
+                if !line.boxed.corners.iter().all(|&p| edge::inside(area,p)) { return None; }
+                let p = place::on_plane(&look.pair.views[0], &line.boxed, &plane, true)?;
+                (crate::track::occupies_row(target,&p) && edge::fits_right(&look.pair,&line.boxed,&p)).then_some((line,p))
+            }).collect();
+            let start = Instant::now();
+            world.extend(source::verify(self,look,candidates)?);
+            timings.place += start.elapsed().as_secs_f32() * 1000.;
+            if world.iter().any(|s| crate::track::occupies_row(target,&s.placed)) { return Ok((read,timings)); }
+        }
         let [Some(a), Some(b), Some(c), Some(d)] = target.corners().map(|p| look.pair.views[0].project(p)) else { return Ok((read, timings)) };
         let [x, y, z, t] = Polygon(vec![a,b,c,d]).bounds();
         let pad = (t-y).min(z-x).max(16.0);

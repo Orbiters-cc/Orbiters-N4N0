@@ -1476,16 +1476,32 @@ fn recorded_rest_source_confirmation_replay() {
                 let image = pictures[step % 2].view();
                 let target = scene.quads.iter().filter_map(|q| core.tracker.get(q.track))
                     .filter(|t| t.wants_peek(now)).min_by_key(|t| (t.id <= cursor,t.id)).map(|t| (t.id,t.placed));
-                let shown: Vec<_> = scene.quads.iter().filter(|q| Some(q.track) != target.map(|p| p.0))
-                    .map(|q| Shown { track: Some(q.track), pose: q.pose, width: q.width, height: q.height }).collect();
+                let mut shown: Vec<_> = scene.quads.iter().map(|q| Shown {
+                    track: Some(q.track), pose: q.pose, width: q.width, height: q.height
+                }).collect();
+                let other = target.and_then(|(id,p)| pipeline::adjoining_cover(&p,id,&shown,&eyes[0]));
+                if let Some((id,_)) = target {
+                    shown.retain(|s| s.track != Some(id) && s.track != other);
+                }
                 let pair = Pair { views: eyes, pictures: [image; 2], from: [[origin[0],origin[1]],[origin[0]-790,origin[1]]] };
                 let look = Look { pair, area: [origin[0],origin[1],image.width,image.height], shown: &shown, zoom: None };
                 let (read,mut timings) = match target {
                     Some((id,p)) => { cursor=id; checks+=1; engine.read_world_at(&look,&p) }
                     None => engine.read_world(&look),
                 }.unwrap();
+                if let Some((id,_)) = target {
+                    let t = core.tracker.get(id).unwrap();
+                    if t.key.contains("espawn") {
+                        println!("{frame} checking {} at {now}: {:?}, left {:?}, clipped {:?}, read {:?}",t.key,pipeline::seen(&look,t,&read.clipped), read.complete.iter().map(|s|(&s.text,s.boxed.bounds())).collect::<Vec<_>>(), read.clipped.iter().map(|b|b.bounds()).collect::<Vec<_>>(),read.world.as_ref().unwrap().iter().map(|s| s.text.as_str()).collect::<Vec<_>>());
+                    }
+                }
+                if step <= 1 { println!("{frame} input {step}: {:?}",read.world.as_ref().unwrap().iter().map(|s| s.text.as_str()).collect::<Vec<_>>()); }
                 timings.verified_peek = target.map(|p| p.0);
+                timings.verified_companion = other;
                 let next = core.follow(now, &look, read, timings, gaze);
+                for q in &scene.quads {
+                    if !next.quads.iter().any(|n| n.track == q.track) { println!("{frame} at {now} lost track {}: {:?}",q.track,core.tracker.get(q.track).map(|t| (&t.key,t.last_seen,t.returned,t.misses))); }
+                }
                 ended += scene.quads.iter().filter(|q| !next.quads.iter().any(|n| n.track == q.track)).count();
                 unique.extend(next.quads.iter().map(|q| q.track));
                 scene = next;
@@ -1499,4 +1515,32 @@ fn recorded_rest_source_confirmation_replay() {
         }
     }
     assert!(failures.is_empty(), "missing or interrupted board rows at {failures:?}");
+}
+
+#[test]
+#[ignore = "requires ORBITERS_TRANSLATE_MODELS"]
+fn independent_stereo_frames_retire_a_caption_until_its_new_words_hold() {
+    let mut engine = engine();
+    let mut core = Core::new(None, Box::new(Recording(Default::default())), Reader { target: "fr".into(), reads: vec![] });
+    let mut original = None;
+    for (i,word) in ["Gate open","Gate open","Gate closed","Try again","Waterfall","Waterfall"].iter().enumerate() {
+        let eyes = views(&head_at(0.001 * i as f32,0.)).map(|view| EyeView { size: [800.;2], ..view });
+        let picture = draw_text(640,180,[235,228,210], &[Text { text: word.to_string(), at: [35.,32.], size: 78., colour: [20;3] }]);
+        let sign = Sign { picture, pose: head_at(0.,0.), width: 1.5 };
+        let sign = Sign { pose: compose(&sign.pose, &orbiters_translate::motion::moved_by([0.,0.,-2.])), ..sign };
+        let pictures = eyes.map(|v| render_eye(&v,[800;2],&plain_room,std::slice::from_ref(&sign)));
+        let look = Look { pair: pair(&pictures,eyes), area: [0,0,800,800], shown: &[], zoom: None };
+        let (read,mut timings) = engine.read_world(&look).unwrap();
+        assert!(read.world.as_ref().unwrap().iter().any(|s| s.text == *word), "independent stereo reading of {word}");
+        if i == 2 { timings.verified_peek = original; }
+        let now = [0.,1.,11.,12.,13.,14.][i];
+        let scene = core.follow(now,&look,read,timings,([0.,1.6,0.],[0.,0.,-1.]));
+        let tr = core.tracker.tracks.iter().find(|t| t.text == *word).unwrap();
+        assert_eq!(tr.settled(),i == 1 || i == 5);
+        if i == 1 { original = Some(tr.id); }
+        if i >= 2 {
+            assert!(core.tracker.get(original.unwrap()).is_none());
+            assert!(scene.quads.iter().all(|q| Some(q.track) != original));
+        }
+    }
 }

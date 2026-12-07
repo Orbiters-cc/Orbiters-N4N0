@@ -390,18 +390,15 @@ impl Core {
         }
         let needed = |s: &str| language::needs_translating(s, &self.reader.target, &self.reader.reads);
         self.tracker.world_reads = world.is_some();
-        let mut sightings: Vec<_> = if let Some(verified) = world {
-            // A stereo-verified number or word in a known language still disproves the old
-            // translation. Keep it as evidence, without asking the translator to translate it.
-            self.tracker.discard_disproved(&verified, &|t| pipeline::seen(look, t, &clipped));
-            verified.into_iter().filter(|s| needed(&s.text)).collect()
+        let mut sightings = if let Some(verified) = world {
+            verified
         } else {
             let lines: Vec<_> = lines.into_iter().filter(|l| needed(&l.text)).collect();
             pipeline::place_lines(look, &lines, &mut clipped, &mut crop_requests)
         };
         if timings.crop_retry {
-            let uncovered = timings.verified_peek.and_then(|id| self.tracker.get(id));
-            sightings.retain(|s| self.crop_retries.wanted(&s.placed) || uncovered.is_some_and(|t|
+            let uncovered = [timings.verified_peek, timings.verified_companion].map(|id| id.and_then(|id| self.tracker.get(id)));
+            sightings.retain(|s| self.crop_retries.wanted(&s.placed) || uncovered.iter().flatten().any(|t|
                 geometry::norm(geometry::sub(t.placed.centre(), s.placed.centre())) < 0.5 * t.placed.height.max(s.placed.height)
                 || self.tracker.same_uncovered_row(t, s) || crate::track::occupies_row(&t.placed, &s.placed)));
             crop_requests.retain(|r| self.crop_retries.continuation(&look.pair.views[0], r));
@@ -409,20 +406,26 @@ impl Core {
         }
         self.tracker.head = Some(gaze.0);
         self.tracker.verified_peek = timings.verified_peek;
+        self.tracker.verified_companion = timings.verified_companion;
         let locked = self.tracker.head_locked.len();
         // Why a shown line's label went (near17g: "Pens" was found again three times in its first minute, each time two
         // looks unlabelled, and nothing said why its line had ended).
-        let shown_before: Vec<(u64, f64, f64, u32, u32, u8, bool)> = self.tracker.tracks.iter().filter(|t| self.ever_shown.contains(&t.id))
-            .map(|t| (t.id, t.last_seen, t.in_view, t.sightings, t.misses, t.unverified_peeks, t.returned)).collect();
-        let followed = self.tracker.update(now, sightings, &|track: &Track| {
-            if timings.crop_retry && Some(track.id) != timings.verified_peek && !self.crop_retries.wanted(&track.placed) { crate::track::Seen::Masked }
-            else { pipeline::seen(look, track, &clipped) }
-        });
-        for (id, last_seen, in_view, sightings, misses, peeks, returned) in shown_before {
+        let seen = |track: &Track| {
+            if timings.crop_retry && Some(track.id) != timings.verified_peek && Some(track.id) != timings.verified_companion && !self.crop_retries.wanted(&track.placed) {
+                crate::track::Seen::Masked
+            } else { pipeline::seen(look, track, &clipped) }
+        };
+        let shown_before: Vec<_> = self.tracker.tracks.iter().filter(|t| self.ever_shown.contains(&t.id))
+            .map(|t| (t.id, t.last_seen, t.in_view, t.sightings, t.misses, t.unverified_peeks, seen(t))).collect();
+        // Keep verified words the owner already reads as negative evidence on the corrected
+        // geometry, without ever asking for a translation of them.
+        let (wanted, other) = sightings.into_iter().partition::<Vec<_>, _>(|s| needed(&s.text));
+        let followed = self.tracker.update_with_other_words(now, wanted, &other, &seen);
+        for (id, last_seen, in_view, sightings, misses, peeks, view) in shown_before {
             if self.tracker.get(id).is_none() {
                 self.log.push(format!( // i18n: not shown (a log line)
-                    "shown line {id} ended (or renamed by a clearer read) at this look: read {:.1} s ago, in view {:.1} s ago, {sightings} sightings, {misses} misses, {peeks} unverified peeks{}",
-                    now - last_seen, now - in_view, if returned { ", back from out of view" } else { "" }));
+                    "shown line {id} ended at this look ({view:?}): before this update, read {:.1} s ago, in view {:.1} s ago, {sightings} sightings, {misses} misses, {peeks} unverified peeks",
+                    now - last_seen, now - in_view));
             }
         }
         timings.retry_area = self.crop_retries.next(&look.pair.views[0], &crop_requests, &self.tracker.tracks, now);

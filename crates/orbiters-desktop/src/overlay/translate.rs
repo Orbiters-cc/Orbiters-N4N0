@@ -1963,17 +1963,22 @@ fn reading(
                     && (0..2).all(|k| peek::readable(s, &views[k], a[k]));
                 let whole = sizes.map(|[w, h]| [0, 0, w, h]);
                 let widen = !fits(areas);
-                (!widen || fits(whole)).then(|| (id, peek::bounds(s, &views[0]), widen))
-            }).min_by_key(|(id, _, _)| (*id <= last_peek, *id))
+                let area = if widen { whole } else { areas };
+                let companion = orbiters_translate::pipeline::adjoining_cover(&track.placed, id, &shown, &views[0])
+                    .and_then(|next| shown.iter().find(|s| s.track == Some(next)).map(|s| (next,s)))
+                    .filter(|(_, s)| (0..2).all(|k| peek::readable(s, &views[k], area[k])))
+                    .map(|(next,s)| (next, peek::bounds(s, &views[0])));
+                (!widen || fits(whole)).then(|| (id, peek::bounds(s, &views[0]), widen, companion))
+            }).min_by_key(|(id, _, _, _)| (*id <= last_peek, *id))
         });
-        let wide_peek = target.is_some_and(|(_, _, widen)| widen);
+        let wide_peek = target.is_some_and(|(_, _, widen, _)| widen);
         if wide_peek { areas = sizes.map(|[w, h]| [0, 0, w, h]); }
         let began = Instant::now();
         let crops = [Some(areas[0]), Some(areas[1])];
         let mut verified = None;
-        if let Some((id, bounds, _)) = target {
+        if let Some((id, bounds, _, companion)) = target {
             last_peek = id;
-            verified = peek::capture(id, bounds, registration, shared, stop, source, reader, crops, &mut pictures, eye_to_head, raw);
+            verified = peek::capture(id, bounds, companion, registration, shared, stop, source, reader, crops, &mut pictures, eye_to_head, raw);
             if verified.is_none() {
                 let mut c = lock();
                 {
@@ -1989,6 +1994,7 @@ fn reading(
                 }
             }
         }
+        let verified_companion = verified.as_ref().and_then(|f| f.verified_companion);
         let verified_peek = verified.as_ref().and_then(|f| f.face.track);
         let (head, taken, shown) = if let Some(f) = verified {
             note(&format!("peek of line {last_peek}: hide acknowledged at frame {}, uncovered stereo copy at {}, render head in anchor space {:?}", f.hidden_at, f.index, f.head)); // i18n: not shown (a log line)
@@ -2075,6 +2081,7 @@ fn reading(
             // can admit only the original cut sources, even when it opens a whole eye.
             timings.crop_retry = world_looks.retry_area.is_some() || wide_peek;
             timings.verified_peek = verified_peek;
+            timings.verified_companion = verified_companion;
             let mut c = lock();
             let before = c.tracker.tracks.iter().map(|t| t.id).max().unwrap_or(0);
             c.tracker.eyes_registered = eyes_registered;

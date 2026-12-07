@@ -346,6 +346,79 @@ fn whole_word(model: &mut crate::ocr::Recogniser, look: &Look, line: &Line, righ
     Ok((words.remove(0).0,whole_score))
 }
 
+/// A split detector result is not a reading of the whole old line. Give its measured
+/// span the same recognition, stereo, ink and overlay checks as an ordinary detection.
+pub(super) fn read_span(engine: &mut Engine, look: &Look, span: &Placed, reader: Reader, vertical: bool) -> anyhow::Result<Option<Sighting>> {
+    let eye = &look.pair.views[0];
+    let [Some(a),Some(b),Some(c),Some(d)] = span.corners().map(|p| eye.project(p)) else { return Ok(None) };
+    let mut boxed = TextBox { corners:[a,b,c,d], score:1., vertical };
+    if !boxed.corners.iter().all(|&p| edge::inside(edge::capture(&look.pair,0),p))
+        || look.shown.iter().filter_map(|s| s.outline(eye)).any(|m| overlaps(&boxed.corners,&m.0)) { return Ok(None); }
+    let [x,y] = look.pair.from[0];
+    for p in &mut boxed.corners { p[0] -= x as f32; p[1] -= y as f32; }
+    let model = match reader { Reader::Main => Some(&mut engine.main), Reader::Korean => engine.korean.as_mut(), Reader::Cyrillic => engine.cyrillic.as_mut() };
+    let Some(model) = model else { return Ok(None) };
+    let raw = model.read(look.pair.pictures[0], &[boxed])?;
+    let mut parts = crate::runs::split(&raw[0]);
+    let [line] = parts.as_mut_slice() else { return Ok(None) };
+    if line.confidence < super::LEAST { return Ok(None); }
+    for p in &mut line.boxed.corners { p[0] += x as f32; p[1] += y as f32; }
+    let plane = crate::place::Plane { point:span.centre(), normal:geometry::axis(&span.pose,2) };
+    let Some(placed) = crate::place::on_plane(eye,&line.boxed,&plane,span.measured) else { return Ok(None) };
+    Ok(verify(engine,look,vec![(line,placed)])?.pop())
+}
+
+/// Independent spelling of a disputed source on its known surface. This can only veto an
+/// apparent replacement: every word the normal path can show still needs its usual stereo proof.
+pub(super) fn corroborates(engine: &mut Engine, look: &Look, span: &Placed, reader: Reader, vertical: bool, expected: &str) -> anyhow::Result<bool> {
+    let model = match reader {
+        Reader::Main => Some(&mut engine.main),
+        Reader::Korean => engine.korean.as_mut(),
+        Reader::Cyrillic => engine.cyrillic.as_mut(),
+    };
+    let Some(model) = model else { return Ok(false) };
+    for k in 0..2 {
+        let eye = &look.pair.views[k];
+        let [Some(a),Some(b),Some(c),Some(d)] = span.corners().map(|p| eye.project(p)) else { return Ok(false) };
+        let mut boxed = TextBox { corners:[a,b,c,d], score:1., vertical };
+        if !boxed.corners.iter().all(|&p| edge::inside(edge::capture(&look.pair,k),p))
+            || look.shown.iter().filter_map(|s| s.outline(eye)).any(|m| overlaps(&boxed.corners,&m.0)) { return Ok(false); }
+        let [ox,oy] = look.pair.from[k];
+        let input = look.pair.pictures[k];
+        let [x,y,z,t] = boxed.bounds();
+        let (x,y) = (x.floor() as u32,y.floor() as u32);
+        let (w,h) = (z.ceil() as u32-x,t.ceil() as u32-y);
+        if w == 0 || h == 0 { return Ok(false); }
+        let pair = Pair { views:[*eye;2],pictures:[input;2],from:[[ox,oy];2] };
+        let colours = super::colours(&pair,&boxed);
+        let channel = (0..3).max_by_key(|&i| colours.text[i].abs_diff(colours.background[i])).unwrap();
+        let bg = f32::from(colours.background[channel]);
+        let contrast = f32::from(colours.text[channel])-bg;
+        if contrast == 0. { return Ok(false); }
+        // OCR also sees these native pixels as dark ink on paper. This prevents a second
+        // soft, low-contrast crop from simply repeating the first crop's confused letter.
+        let mut pixels = Vec::with_capacity((4*w*h) as usize);
+        for row in y..y+h {
+            for col in x..x+w {
+                let at = (4*((row-oy)*input.width + col-ox)) as usize;
+                let ink = ((f32::from(input.pixels[at+channel])-bg)/contrast).clamp(0.,1.);
+                let value = (255.*(1.-ink)).round() as u8;
+                pixels.extend_from_slice(&[value,value,value,255]);
+            }
+        }
+        for p in &mut boxed.corners { p[0] -= x as f32; p[1] -= y as f32; }
+        let words = model.read(super::rgba(w,h,&pixels), &[boxed])?;
+        let parts = crate::runs::split(&words[0]);
+        let spelling = parts.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join(" ");
+        if let Some(record) = engine.record_stereo.as_mut() {
+            record.push(([x as f32,y as f32,z,t],spelling.clone(),words[0].confidence,expected.to_owned(),0.,
+                if k == 0 { "disputed span: left / proposed" } else { "disputed span: right / proposed" }));
+        }
+        if parts.len() != 1 || parts[0].confidence < super::LEAST || crate::track::key(&spelling) != expected { return Ok(false); }
+    }
+    Ok(true)
+}
+
 /// Re-read at the proposed depth and scale. The recognition crop includes the
 /// ordinary padding around letters; its *source* must fit in the captured right eye.
 pub(super) fn verify(engine: &mut Engine, look: &Look, placed: Vec<(&Line, Placed)>) -> anyhow::Result<Vec<Sighting>> {

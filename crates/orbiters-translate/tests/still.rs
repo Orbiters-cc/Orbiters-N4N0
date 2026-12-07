@@ -1447,6 +1447,18 @@ fn near17i_short_and_long_labels_cover_the_word_and_clear_its_bullet() {
 #[test]
 #[ignore = "requires ORBITERS_ANCHOR_REPLAY and the OCR models"]
 fn recorded_rest_source_confirmation_replay() {
+    let mut turns = vec!["g","h","i","j"];
+    if std::env::var_os("ORBITERS_ANCHOR_REPLAY_K").is_some() { turns.push("k"); }
+    replay_rest_sources(&turns);
+}
+
+#[test]
+#[ignore = "requires ORBITERS_ANCHOR_REPLAY_K with the photographed URL crops and provider cache"]
+fn recorded_social_source_confirmations() {
+    replay_rest_sources(&["url"]);
+}
+
+fn replay_rest_sources(turns: &[&str]) {
     struct Words(std::collections::HashMap<String,String>);
     impl Translator for Words {
         fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
@@ -1456,22 +1468,28 @@ fn recorded_rest_source_confirmation_replay() {
             }.to_owned())).collect())
         }
     }
-    let folder = std::path::PathBuf::from(std::env::var_os("ORBITERS_ANCHOR_REPLAY").unwrap());
+    let earlier = std::env::var_os("ORBITERS_ANCHOR_REPLAY").map(std::path::PathBuf::from);
     let eyes = views(&geometry::IDENTITY).map(|view| EyeView { size: [3168., 3456.], ..view });
     let mut engine = engine();
     let mut failures = vec![];
     let latest = std::env::var_os("ORBITERS_ANCHOR_REPLAY_K").map(std::path::PathBuf::from);
-    for turn in ["g","h","i","j"].into_iter().chain(latest.as_ref().map(|_| "k")) {
-        let folder = if turn == "k" { latest.as_ref().unwrap() } else { &folder };
+    for &turn in turns {
+        let recorded_provider = matches!(turn,"k"|"url");
+        let folder = if recorded_provider { latest.as_ref() } else { earlier.as_ref() }.expect("missing recorded source directory");
         let mut translations = std::collections::HashMap::new();
-        if turn == "k" {
+        if recorded_provider {
             let cache = std::fs::read_to_string(folder.join("translations.jsonl")).unwrap();
             for entry in cache.lines() {
                 let [language,source,translation]: [String;3] = serde_json::from_str(entry).unwrap();
                 if language == "fr" { translations.insert(source,translation); }
             }
         }
-        for rest in ["before","after"] {
+        let (frames,expected): (&[&str],&[&str]) = if turn == "url" {
+            (&["before","h11","clip0","clip1"], &["twitter.com/SumeruVRC"])
+        } else {
+            (&["before","after"], &["Ambience","Chairs","Colliders","Pens","Pickups","Rain","Respawn Pickups"])
+        };
+        for rest in frames {
             let frame = format!("{turn}-{rest}");
             let origin = std::fs::read_to_string(folder.join(format!("{frame}.txt"))).unwrap();
             let origin: Vec<u32> = origin.split_whitespace().map(|v| v.parse().unwrap()).collect();
@@ -1479,12 +1497,32 @@ fn recorded_rest_source_confirmation_replay() {
             let mut core = Core::new(None, Box::new(Words(translations.clone())), Reader { target: "fr".into(), reads: vec![] });
             let gaze = ([0.; 3], [0., 0., -1.]);
             let mut scene = orbiters_translate::core::Scene::default();
+            // The film failure starts with an already submitted URL (IDs 84, 97, 110 and 118).
+            // Recreate its two logged agreeing reads on that frame's measured printed surface.
+            if turn == "url" {
+                core.tracker.eyes_registered = true;
+                let ink = std::fs::read_to_string(folder.join(format!("{frame}-ink.txt"))).unwrap();
+                let xy: Vec<f32> = ink.split_whitespace().map(|n| n.parse().unwrap()).collect();
+                let boxed = TextBox { corners: std::array::from_fn(|i| [xy[i*2],xy[i*2+1]]), score:1., vertical:false };
+                let source = place::on_plane(&eyes[0],&boxed,&place::Plane { point:[0.,0.,-4.2],normal:[0.,0.,1.] },true).unwrap();
+                let photo = pictures[0].view();
+                let pair = Pair { views:eyes,pictures:[photo;2],from:[[origin[0],origin[1]],[origin[0]-790,origin[1]]] };
+                let look = Look { pair,area:[origin[0],origin[1],photo.width,photo.height],shown:&[],zoom:None };
+                let row = orbiters_translate::track::Sighting { text: expected[0].into(), confidence:1., placed:source,
+                    colours:pipeline::colours(&look.pair,&boxed), ink_bounded:true, leading_room:0.,
+                    context:pipeline::context(&look,&source).unwrap_or_default(),in_eye:source.centre() };
+                for now in [0.,1.5,3.] {
+                    scene = core.follow(now,&look,pipeline::ReadLines { world:Some(vec![row.clone()]), ..Default::default() }, Default::default(),gaze);
+                }
+                assert_eq!(scene.quads.len(),1,"fixture must start with the correct URL shown");
+            }
             let mut unique = std::collections::BTreeSet::new();
+            unique.extend(scene.quads.iter().map(|q| q.track));
             let mut ended = 0;
             let mut checks = 0;
             let mut first_full = None;
             for step in 0..28 {
-                let now = 1.5 * step as f64;
+                let now = 1.5 * step as f64 + if turn == "url" { 4.5 } else { 0. };
                 let image = pictures[step % 2].view();
                 let mut shown: Vec<_> = scene.quads.iter().map(|q| Shown {
                     track: Some(q.track), pose: q.pose, width: q.width, height: q.height
@@ -1496,9 +1534,14 @@ fn recorded_rest_source_confirmation_replay() {
                 let pair = Pair { views: eyes, pictures: [image; 2], from: [[origin[0],origin[1]],[origin[0]-790,origin[1]]] };
                 let look = Look { pair, area: [origin[0],origin[1],image.width,image.height], shown: &shown, zoom: None };
                 if !opened.is_empty() { checks += 1; }
-                let targets: Vec<_> = opened.iter().map(|id| core.tracker.get(*id).unwrap().placed)
-                    .chain(focus.map(|p| p.placed)).collect();
-                let (read,mut timings) = engine.read_world_rows(&look, &targets).unwrap();
+                let settled: Vec<_> = opened.iter().filter_map(|id| core.tracker.get(*id).map(|t| (t.placed,t.key.clone()))).collect();
+                if turn == "url" && (step < 2 || !opened.is_empty()) { engine.record_stereo = Some(Vec::new()); }
+                let (read,mut timings) = engine.read_checked_rows(&look,&settled,focus.map(|p| p.placed)).unwrap();
+                if let Some(raw) = engine.record_stereo.take() {
+                    let whole: Vec<_> = read.complete.iter().map(|l| (&l.text,l.boxed.bounds())).collect();
+                    let accepted: Vec<_> = read.world.iter().flatten().map(|s| (&s.text,s.confidence)).collect();
+                    println!("{frame} exposure {step} left {whole:?}, stereo {raw:?}, accepted {accepted:?}, clipped {}", read.clipped.len());
+                }
                 timings.verified_rows = opened;
                 timings.focused_row = focus.map(|p| p.track);
                 let next = core.follow(now, &look, read, timings, gaze);
@@ -1507,7 +1550,7 @@ fn recorded_rest_source_confirmation_replay() {
                 }
                 ended += scene.quads.iter().filter(|q| !next.quads.iter().any(|n| n.track == q.track)).count();
                 unique.extend(next.quads.iter().map(|q| q.track));
-                if next.quads.len() == 7 { first_full.get_or_insert(now); }
+                if next.quads.len() == expected.len() { first_full.get_or_insert(now); }
                 scene = next;
             }
             let labels: Vec<_> = scene.quads.iter().map(|q| {
@@ -1518,7 +1561,6 @@ fn recorded_rest_source_confirmation_replay() {
                 (t.text.as_str(), q.picture.leading_px as f32 * q.width / q.picture.width as f32 / t.placed.height)
             }).collect();
             println!("{frame} unique shown {} ended {ended} verified openings {checks} first full {first_full:?} final {labels:?}",unique.len());
-            let expected = ["Ambience","Chairs","Colliders","Pens","Pickups","Rain","Respawn Pickups"];
             let mut actual: Vec<_> = labels.iter().map(|(text,_)| *text).collect();
             actual.sort_unstable();
             if actual != expected || unique.len() != expected.len() || ended > 0 { failures.push(frame); }
@@ -1530,27 +1572,34 @@ fn recorded_rest_source_confirmation_replay() {
 #[test]
 #[ignore = "requires ORBITERS_TRANSLATE_MODELS"]
 fn independent_stereo_frames_retire_a_caption_until_its_new_words_hold() {
-    let mut engine = engine();
-    let mut core = Core::new(None, Box::new(Recording(Default::default())), Reader { target: "fr".into(), reads: vec![] });
-    let mut original = None;
-    for (i,word) in ["Gate open","Gate open","Gate closed","Try again","Waterfall","Waterfall"].iter().enumerate() {
-        let eyes = views(&head_at(0.001 * i as f32,0.)).map(|view| EyeView { size: [800.;2], ..view });
-        let picture = draw_text(640,180,[235,228,210], &[Text { text: word.to_string(), at: [35.,32.], size: 78., colour: [20;3] }]);
-        let sign = Sign { picture, pose: head_at(0.,0.), width: 1.5 };
-        let sign = Sign { pose: compose(&sign.pose, &orbiters_translate::motion::moved_by([0.,0.,-2.])), ..sign };
-        let pictures = eyes.map(|v| render_eye(&v,[800;2],&plain_room,std::slice::from_ref(&sign)));
-        let look = Look { pair: pair(&pictures,eyes), area: [0,0,800,800], shown: &[], zoom: None };
-        let (read,mut timings) = engine.read_world(&look).unwrap();
-        assert!(read.world.as_ref().unwrap().iter().any(|s| s.text == *word), "independent stereo reading of {word}");
-        if i == 2 { timings.verified_rows = original.into_iter().collect(); }
-        let now = [0.,1.,11.,12.,13.,14.][i];
-        let scene = core.follow(now,&look,read,timings,([0.,1.6,0.],[0.,0.,-1.]));
-        let tr = core.tracker.tracks.iter().find(|t| t.text == *word).unwrap();
-        assert_eq!(tr.settled(),i == 1 || i == 5);
-        if i == 1 { original = Some(tr.id); }
-        if i >= 2 {
-            assert!(core.tracker.get(original.unwrap()).is_none());
-            assert!(scene.quads.iter().all(|q| Some(q.track) != original));
+    for words in [
+        ["Gate open","Gate open","Gate closed","Try again","Waterfall","Waterfall"],
+        ["Platform 1","Platform 1","Platform 2","Platform 3","Platform 4","Platform 4"],
+        ["Gate open","Gate open","Gate","Platform","Exit","Exit"],
+    ] {
+        let mut engine = engine();
+        let mut core = Core::new(None, Box::new(Recording(Default::default())), Reader { target: "fr".into(), reads: vec![] });
+        let mut original = None;
+        for (i,word) in words.iter().enumerate() {
+            let eyes = views(&head_at(0.001 * i as f32,0.)).map(|view| EyeView { size: [800.;2], ..view });
+            let picture = draw_text(640,180,[235,228,210], &[Text { text: word.to_string(), at: [35.,32.], size: 78., colour: [20;3] }]);
+            let sign = Sign { picture, pose: head_at(0.,0.), width: 1.5 };
+            let sign = Sign { pose: compose(&sign.pose, &orbiters_translate::motion::moved_by([0.,0.,-2.])), ..sign };
+            let pictures = eyes.map(|v| render_eye(&v,[800;2],&plain_room,std::slice::from_ref(&sign)));
+            let look = Look { pair: pair(&pictures,eyes), area: [0,0,800,800], shown: &[], zoom: None };
+            let settled: Vec<_> = original.and_then(|id| core.tracker.get(id)).map(|t| (t.placed,t.key.clone())).into_iter().collect();
+            let (read,mut timings) = engine.read_checked_rows(&look,&settled,None).unwrap();
+            assert!(read.world.as_ref().unwrap().iter().any(|s| s.text == *word), "independent stereo reading of {word}");
+            if i == 2 { timings.verified_rows = original.into_iter().collect(); }
+            let now = [0.,1.,11.,12.,13.,14.][i];
+            let scene = core.follow(now,&look,read,timings,([0.,1.6,0.],[0.,0.,-1.]));
+            let tr = core.tracker.tracks.iter().find(|t| t.text == *word).unwrap();
+            assert_eq!(tr.settled(),i == 1 || i == 5);
+            if i == 1 { original = Some(tr.id); }
+            if i >= 2 {
+                assert!(core.tracker.get(original.unwrap()).is_none());
+                assert!(scene.quads.iter().all(|q| Some(q.track) != original));
+            }
         }
     }
 }

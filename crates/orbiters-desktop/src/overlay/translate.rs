@@ -2077,13 +2077,13 @@ fn reading(
         let engine = lock().engine.take();
         let step = match engine {
             Some(mut engine) => {
-                let targets: Vec<_> = {
+                let settled: Vec<_> = {
                     let c = lock();
-                    opened.iter().filter_map(|id| c.tracker.get(*id).map(|t| t.placed))
-                        .chain(focus.filter(|p| p.cover.is_none_or(|id| opened.contains(&id))).map(|p| p.placed)).collect()
+                    opened.iter().filter_map(|id| c.tracker.get(*id).map(|t| (t.placed,t.key.clone()))).collect()
                 };
+                let focus = focus.filter(|p| p.cover.is_none_or(|id| opened.contains(&id))).map(|p| p.placed);
                 engine.record_stereo = record.as_ref().map(|_| Vec::new());
-                let read = engine.read_world_rows(&look, &targets);
+                let read = engine.read_checked_rows(&look,&settled,focus);
                 if let Some((log, pairs)) = record.as_ref().zip(engine.record_stereo.take()) {
                     log.note(format_args!("stereo candidates (left bounds, word, confidence, right word, confidence, decision) {pairs:?}"));
                 }

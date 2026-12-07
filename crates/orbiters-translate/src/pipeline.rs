@@ -249,6 +249,46 @@ impl Engine {
         Ok((read, timings))
     }
 
+    /// An isolated fragment or a near-identical spelling can disagree with the remaining
+    /// letters of a settled row. Check the proposed replacement on the same pair before it votes.
+    pub fn read_checked_rows(&mut self, look: &Look, settled: &[(Placed,String)], focus: Option<Placed>) -> anyhow::Result<(ReadLines, Timings)> {
+        let targets: Vec<_> = settled.iter().map(|(p,_)| *p).chain(focus).collect();
+        let (mut read,mut timings) = self.read_world_rows(look,&targets)?;
+        let began = Instant::now();
+        let world = read.world.as_mut().unwrap();
+        for (old,key) in settled {
+            let pieces: Vec<_> = world.iter().filter(|s| crate::track::occupies_row(old,&s.placed)).collect();
+            if pieces.is_empty() || pieces.iter().any(|s| crate::track::key(&s.text) == *key) { continue; }
+            // A detector can split a line at punctuation and verify only its suffix on
+            // the old plane. Check shortened candidates across the original extent.
+            let shortened = pieces.iter().any(|s| s.placed.width + old.height < old.width);
+            if !shortened && !pieces.iter().any(|s| key.contains(&s.text) || crate::track::alike(key,&s.text) >= 0.75) { continue; }
+            let widest = pieces.iter().max_by(|a,b| a.placed.width.total_cmp(&b.placed.width)).unwrap();
+            let axis = geometry::axis(&widest.placed.pose,0);
+            let one_span = pieces.iter().all(|s| geometry::dot(geometry::sub(s.placed.centre(),widest.placed.centre()),axis).abs() <= 0.5*widest.placed.width);
+            let span = if one_span && widest.placed.width > old.width + old.height { widest.placed } else { *old };
+            let Some(middle) = look.pair.views[0].project(span.centre()) else { continue };
+            let nearest = read.complete.iter().min_by(|a,b| {
+                let dist = |l: &Line| { let p = l.boxed.centre(); (p[0]-middle[0]).hypot(p[1]-middle[1]) };
+                dist(a).total_cmp(&dist(b))
+            });
+            let reader = nearest.map_or(Reader::Main,|l| l.reader);
+            let vertical = nearest.is_some_and(|l| l.boxed.vertical);
+            let whole = if one_span { Some((**widest).clone()) } else {
+                source::read_span(self,look,&span,reader,vertical)?
+            };
+            world.retain(|s| !crate::track::occupies_row(old,&s.placed));
+            if let Some(word) = whole {
+                let spelling = crate::track::key(&word.text);
+                if spelling == *key || source::corroborates(self,look,&span,reader,vertical,&spelling)? {
+                    world.push(word);
+                }
+            }
+        }
+        timings.read += began.elapsed().as_secs_f32()*1000.;
+        Ok((read,timings))
+    }
+
     fn complete_row(&mut self, look: &Look, target: &Placed, read: &mut ReadLines, timings: &mut Timings) -> anyhow::Result<()> {
         let world = read.world.as_mut().unwrap();
         if world.iter().any(|s| crate::track::occupies_row(target, &s.placed)) { return Ok(()); }

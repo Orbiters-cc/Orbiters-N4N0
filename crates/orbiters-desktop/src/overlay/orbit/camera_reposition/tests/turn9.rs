@@ -806,3 +806,22 @@ fn three_room_votes_with_a_common_grip_cannot_leave_tools_nine_mm_behind() {
     }
     assert_eq!(outcome.or_else(|| rp.decide(t + MEASURE_AT_MOST)), Some(Outcome::Missed(Missed::Moving)));
 }
+
+#[test]
+fn an_outvoted_keeper_picture_cannot_disprove_the_carrier_of_the_agreeing_three() {
+    let t = Instant::now();
+    let at = |ms| t + Duration::from_millis(ms);
+    let mut rp = Reposition::default();
+    let mut keeper = Keeper::default();
+    let grip = pos(0.0, 0.0, -0.10);
+    for ms in (0..=700).step_by(10) {
+        let travel = if ms >= 540 { 0.012 } else if ms >= 470 { 0.006 } else if ms >= 250 { 0.003 } else { 0.0 };
+        rp.turn(at(ms), Some(identity()), [Some(pos(travel, 0.0, 0.0)), None], None, Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
+    }
+    for (ms, x) in [(160, 0.08), (180, 0.0), (390, 0.003), (600, 0.006)] {
+        let m = Measured { method: Method::Outline, frame_time_s: Some(1000.0 + ms as f64 / 1000.0),
+            frame_index: Some(ms), ..marked_at(then(&pos(x, 0.0, 0.0), &grip), identity()) };
+        rp.kept_measure(&mut keeper, at(700), &m, None).unwrap();
+    }
+    assert!(keeper.decide(&rp, at(700), &pos(0.03, 0.0, -0.10), U4, None).is_none());
+}

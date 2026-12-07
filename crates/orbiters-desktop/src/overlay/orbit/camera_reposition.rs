@@ -2245,8 +2245,12 @@ impl Reposition {
         let judged: Vec<(Sample, Steady)> = marks.into_iter().map(|s| (s, self.steadiness(&s, held))).collect();
         let fast = judged.iter().filter(|(_, st)| *st == Steady::Moved).count();
         let marks: Vec<Sample> = judged.iter().filter(|(_, st)| matches!(st, Steady::Room | Steady::Still)).map(|(s, _)| *s).collect();
-        let outvoted = agreeing(&marks).filter(|a| a.n + 1 >= marks.len());
-        let chosen = newest_agreeing(&marks).filter(|a| a.n >= AGREEING).or(outvoted.filter(|a| a.n >= AGREEING));
+        let full = agreeing(&marks);
+        let newest = newest_agreeing(&marks);
+        let count = full.as_ref().map_or(0, |a| a.votes.len()).max(newest.as_ref().map_or(0, |a| a.votes.len()));
+        let chosen = newest.filter(|a| a.votes.len() >= AGREEING).or_else(|| {
+            full.filter(|a| a.votes.len() >= AGREEING && a.votes.len() + 1 >= marks.len())
+        });
         let mut unknown: Vec<(&'static str, usize)> = Vec::new();
         for (_, st) in &judged {
             if let Steady::Unknown(why) = st {
@@ -2257,7 +2261,7 @@ impl Reposition {
             }
         }
         let tally = Tally {
-            agreeing: agreeing(&marks).map_or(0, |a| a.n).max(newest_agreeing(&marks).map_or(0, |a| a.n)),
+            agreeing: count,
             counted: marks.len(),
             moved: fast,
             not_yet: judged.iter().filter(|(_, st)| *st == Steady::NotYet).count(),
@@ -2265,10 +2269,7 @@ impl Reposition {
         };
         // In the room only while no hand near it moved since its pictures' moments (an unknown holder stays unknown).
         let room = match &chosen {
-            Some(a) if held.is_none() => {
-                let run: Vec<Sample> = marks.iter().filter(|s| apart_m(&s.panel, &a.panel) <= AGREE_M && turned_deg(&s.panel, &a.panel) <= AGREE_DEG).copied().collect();
-                self.room_holds(&run, now)
-            }
+            Some(a) if held.is_none() => self.room_holds(&a.votes, now),
             _ => Steady::Room,
         };
         if let Some(a) = chosen.filter(|_| (held.is_some() || said != Rides::Unresolved) && room == Steady::Room) {
@@ -2277,14 +2278,14 @@ impl Reposition {
                 // The holder believed was wrong: the way up it was told in may be too.
                 self.clear_direction();
             }
-            if a.stereo * 2 > a.n { self.width_measured(a.unit); }
+            if a.stereo * 2 > a.votes.len() { self.width_measured(a.unit); }
             if self.direction.is_some() {
                 // The way up the votes were told in, at the pose they agreed on (not one vote's); kept once the placement is applied.
                 self.set_direction(a.at, a.panel);
             }
             self.pending_way_up = Some(m.way_up_before);
             self.tally = Some(tally);
-            return Some(Outcome::Put { held, panel: a.panel, unit: a.unit, pictures: a.n, by: Method::Marks, stereo: a.stereo, at: a.at, hand: a.hand, burst: m.burst, rides: said });
+            return Some(Outcome::Put { held, panel: a.panel, unit: a.unit, pictures: a.votes.len(), by: Method::Marks, stereo: a.stereo, at: a.at, hand: a.hand, burst: m.burst, rides: said });
         }
         if late {
             self.measuring = None;
@@ -2364,9 +2365,9 @@ pub enum Measure {
 }
 
 /// Measures that agree: how many, their mean (place, turn) and unit, how many were by both eyes, and the newest one's moment and hand.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 struct Agreed {
-    n: usize,
+    votes: Vec<Sample>,
     panel: Matrix34,
     unit: f32,
     stereo: usize,
@@ -2387,7 +2388,7 @@ fn agreeing(samples: &[Sample]) -> Option<Agreed> {
     let middle = [median(0), median(1), median(2)];
     // The turn: the sample nearest the median place, then all those near both.
     let pivot = samples.iter().min_by(|a, b| norm(sub(col(&a.panel, 3), middle)).total_cmp(&norm(sub(col(&b.panel, 3), middle))))?;
-    let close: Vec<&Sample> = samples.iter().filter(|s| norm(sub(col(&s.panel, 3), middle)) <= AGREE_M && turned_deg(&s.panel, &pivot.panel) <= AGREE_DEG).collect();
+    let close: Vec<Sample> = samples.iter().copied().filter(|s| norm(sub(col(&s.panel, 3), middle)) <= AGREE_M && turned_deg(&s.panel, &pivot.panel) <= AGREE_DEG).collect();
     if close.is_empty() {
         return None;
     }
@@ -2398,7 +2399,7 @@ fn agreeing(samples: &[Sample]) -> Option<Agreed> {
     let w: [f32; 3] = close.iter().map(|s| log(mul3(transpose(base), rot(&s.panel)))).fold([0.0; 3], |a, b| std::array::from_fn(|i| a[i] + b[i] / n));
     let unit = close.iter().map(|s| s.unit).sum::<f32>() / n;
     let newest = close.iter().max_by_key(|s| s.at)?;
-    Some(Agreed { n: close.len(), panel: with_rot(mul3(base, exp(w)), at), unit, stereo: close.iter().filter(|s| s.stereo).count(), at: newest.at, hand: newest.hand })
+    Some(Agreed { panel: with_rot(mul3(base, exp(w)), at), unit, stereo: close.iter().filter(|s| s.stereo).count(), at: newest.at, hand: newest.hand, votes: close })
 }
 
 /// The newest votes that all agree: the longest run back from the newest vote (by its picture's moment) in which every vote lies within
@@ -2408,7 +2409,7 @@ fn newest_agreeing(samples: &[Sample]) -> Option<Agreed> {
     by_time.sort_by_key(|s| s.at);
     // Every run of the newest three or more, longest first: a shorter one failing says nothing of a longer one, its median moves (Astra round
     // 8: -18, +18, 0, -3, +3 mm broke at the newest two and never tried the newest three).
-    (0..=by_time.len().saturating_sub(AGREEING)).find_map(|start| agreeing(&by_time[start..]).filter(|a| a.n == by_time.len() - start))
+    (0..=by_time.len().saturating_sub(AGREEING)).find_map(|start| agreeing(&by_time[start..]).filter(|a| a.votes.len() == by_time.len() - start))
 }
 
 /// A vote whose earliest drawing moment is older than every pose kept ([`Reposition::steadiness`]).
@@ -2489,19 +2490,16 @@ impl Keeper {
     pub fn decide(&mut self, rp: &Reposition, now: Instant, copy: &Matrix34, copy_unit: f32, held: Option<usize>) -> Option<(Matrix34, f32, Method, bool, Option<usize>)> {
         self.samples.retain(|(t, h, _)| now.saturating_duration_since(*t) <= KEEP_WINDOW && *h == held);
         let eligible: Vec<Sample> = self.samples.iter().map(|(.., s)| *s).filter(|s| matches!(rp.steadiness(s, held), Steady::Room | Steady::Still)).collect();
-        if held.is_none() && rp.room_holds(&eligible, now) != Steady::Room {
-            return None;
-        }
         let marks: Vec<Sample> = eligible.iter().filter(|s| s.method == Method::Marks).copied().collect();
         let said = rides(&marks);
         self.waiting_for_hand = said == Rides::Unresolved && held.is_none();
         if self.waiting_for_hand { return None; }
         if let Some(to) = corrected_holder(said, held) {
             let of: Vec<Sample> = marks.iter().filter_map(|s| s.in_frame(to)).filter(|s| matches!(rp.steadiness(s, to), Steady::Room | Steady::Still)).collect();
-            if let Some(a) = agreeing(&of).filter(|a| a.n >= KEEP_AGREEING && (to.is_some() || rp.room_holds(&of, now) == Steady::Room)) {
+            if let Some(a) = agreeing(&of).filter(|a| a.votes.len() >= KEEP_AGREEING && (to.is_some() || rp.room_holds(&a.votes, now) == Steady::Room)) {
                 self.samples.clear();
                 self.confirmed = Some((now, Method::Marks));
-                let stereo = a.stereo * 2 > a.n;
+                let stereo = a.stereo * 2 > a.votes.len();
                 self.measured_unit = stereo.then_some(a.unit);
                 return Some((a.panel, if stereo { a.unit } else { copy_unit }, Method::Marks, stereo, to));
             }
@@ -2509,11 +2507,11 @@ impl Keeper {
         for method in [Method::Marks, Method::Outline] {
             let of: Vec<Sample> = eligible.iter().filter(|s| s.method == method).copied().collect();
             let Some(a) = agreeing(&of) else { continue };
-            if a.n < KEEP_AGREEING {
+            if a.votes.len() < KEEP_AGREEING || (held.is_none() && rp.room_holds(&a.votes, now) != Steady::Room) {
                 continue;
             }
             self.confirmed = Some((now, method));
-            let stereo = a.stereo * 2 > a.n;
+            let stereo = a.stereo * 2 > a.votes.len();
             if method == Method::Marks {
                 self.measured_unit = stereo.then_some(a.unit);
             }

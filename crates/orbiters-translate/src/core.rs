@@ -890,6 +890,24 @@ mod tests {
     }
 
     #[test]
+    fn a_verified_number_retires_the_old_words_without_requesting_a_translation() {
+        use crate::geometry::{EyeView, Mirror, IDENTITY};
+        let pixels = vec![48; 160 * 160 * 4];
+        let image = pipeline::rgba(160,160,&pixels);
+        let eye = EyeView { eye: IDENTITY, mirror: Mirror::whole_eye([-1.,1.,-1.,1.]), size: [160.;2] };
+        let look = Look { pair: crate::place::Pair { pictures: [image;2], views: [eye;2], from: [[0;2];2] },
+            area: [0,0,160,160], shown: &[], zoom: None };
+        let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
+        core.cache.put("fr", "Door", "Porte".into());
+        let read = |s| pipeline::ReadLines { world: Some(vec![line(s,0.)]), ..Default::default() };
+        for time in [0.,1.] { core.follow(time,&look,read("Door"),Default::default(),gaze(0.)); }
+        let id = *core.shown.iter().next().unwrap();
+        let scene = core.follow(11., &look, read("12:30"), Timings { verified_peek: Some(id), ..Default::default() }, gaze(0.));
+        assert!(scene.quads.is_empty() && core.tracker.tracks.is_empty());
+        assert!(!core.in_flight.iter().any(|(_, k)| k == "12:30"));
+    }
+
+    #[test]
     fn an_occluded_world_source_cannot_cover_its_row_forever() {
         let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
         core.tracker.world_reads = true;

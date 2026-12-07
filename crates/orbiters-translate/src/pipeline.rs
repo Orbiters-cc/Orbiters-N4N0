@@ -526,7 +526,7 @@ fn sighting(look: &Look, l: &Line, p: Placed, colours: Colours) -> Sighting {
         confidence: l.confidence,
         ink_bounded: false, leading_room: 0.0,
         colours,
-        context: context(&look.pair, &p).unwrap_or_default(),
+        context: context(look, &p).unwrap_or_default(),
         in_eye: geometry::apply(&geometry::inverse(&look.pair.views[0].eye), p.centre()),
         placed: p,
     }
@@ -570,7 +570,9 @@ pub fn colours(pair: &Pair, b: &crate::ocr::TextBox) -> Colours {
 
 /// Grey samples of the left eye on a ring around a placed line, outside any translation drawn over it (which may be up
 /// to [`crate::paint`]'s longer and taller box). `None` when part of it is outside the picture.
-pub fn context(pair: &Pair, placed: &Placed) -> Option<Vec<f32>> {
+pub fn context(look: &Look, placed: &Placed) -> Option<Vec<f32>> {
+    let pair = &look.pair;
+    let masks: Vec<_> = look.shown.iter().filter_map(|s| s.outline(&pair.views[0])).collect();
     let ring = Placed { width: placed.width * 2.0 + 0.02, height: placed.height * 2.2 + 0.02, ..*placed };
     let [tl, tr, br, bl] = ring.corners();
     let mut out = Vec::with_capacity(64);
@@ -582,6 +584,10 @@ pub fn context(pair: &Pair, placed: &Placed) -> Option<Vec<f32>> {
             let p = pair.pictures[0];
             if x < 0.0 || y < 0.0 || x >= p.width as f32 || y >= p.height as f32 {
                 return None;
+            }
+            if masks.iter().any(|m| m.contains(px)) {
+                out.push(f32::NAN);
+                continue;
             }
             let s = p.sample(x, y);
             out.push(0.299 * s[0] + 0.587 * s[1] + 0.114 * s[2]);
@@ -625,9 +631,11 @@ pub fn context_changed(before: &[f32], now: &[f32]) -> bool {
     if before.len() != now.len() || before.is_empty() {
         return false;
     }
-    let n = before.len() as f32;
-    let shift = (now.iter().sum::<f32>() - before.iter().sum::<f32>()) / n;
-    let diff = before.iter().zip(now).map(|(a, b)| (b - a - shift).abs()).sum::<f32>() / n;
+    let common = || before.iter().zip(now).filter(|(a,b)| a.is_finite() && b.is_finite());
+    let n = common().count() as f32;
+    if n == 0. { return false; }
+    let shift = common().map(|(a,b)| b-a).sum::<f32>() / n;
+    let diff = common().map(|(a,b)| (b-a-shift).abs()).sum::<f32>() / n;
     diff > 28.0 || shift.abs() > 60.0
 }
 
@@ -663,7 +671,7 @@ pub fn seen(look: &Look, track: &Track, clipped: &[TextBox]) -> Seen {
                     if track.returned {
                         return Seen::Masked;
                     }
-                    let changed = context(&look.pair, &track.placed).is_some_and(|now| context_changed(&track.context, &now));
+                    let changed = context(look, &track.placed).is_some_and(|now| context_changed(&track.context, &now));
                     Seen::Covered { changed }
                 } else {
                     // Under another translation: on screen, nothing to tell.
@@ -689,6 +697,14 @@ pub fn rgba(width: u32, height: u32, pixels: &[u8]) -> Rgba<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neighbouring_paint_cannot_reset_an_unchanged_sources_check_interval() {
+        let hidden = f32::NAN;
+        assert!(!context_changed(&[12.,hidden,230.,14.], &[13.,240.,hidden,14.]));
+        assert!(context_changed(&[12.,hidden,230.,14.], &[91.,240.,hidden,95.]));
+        assert!(!context_changed(&[12.,hidden], &[hidden,240.]));
+    }
 
     /// N4N-14: the other readers read only what they may replace.
     #[test]

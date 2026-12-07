@@ -181,7 +181,7 @@ fn our_own_translations_are_masked_and_known_as_covered() {
         confidence: 1.0,
         placed,
         colours: orbiters_translate::track::Colours { background: [235, 228, 210], text: [20; 3] },
-        context: pipeline::context(&look.pair, &placed).unwrap(),
+        context: pipeline::context(&look, &placed).unwrap(),
         first: 0.0,
         last_seen: 0.0,
         in_view: 0.0,

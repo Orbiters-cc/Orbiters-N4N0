@@ -427,7 +427,14 @@ impl Core {
                 // A whole, independently verified detection supersedes an overlapping
                 // cut from the other detector pass. Keep every overlay and eye-edge check.
                 pipeline::seen(look, track, &[])
-            } else { pipeline::seen(look, track, &clipped) }
+            } else {
+                let view = pipeline::seen(look, track, &clipped);
+                if view == crate::track::Seen::Open && !targeted && look.shown.iter().any(|s| s.track == Some(track.id)) {
+                    // A correction can shift the predicted source away from its own still-submitted cover.
+                    // An ordinary look cannot count as having opened that label.
+                    crate::track::Seen::Masked
+                } else { view }
+            }
         };
         let shown_before: Vec<_> = self.tracker.tracks.iter().filter(|t| self.ever_shown.contains(&t.id))
             .map(|t| (t.id, t.last_seen, t.in_view, t.sightings, t.misses, t.unverified_peeks, seen(t))).collect();

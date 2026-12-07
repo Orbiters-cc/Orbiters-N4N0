@@ -13,6 +13,7 @@ mod addon;
 mod addon_ask;
 mod app;
 mod appearance;
+mod flight;
 mod footprint_view;
 mod status_view;
 mod wallpaper_picture;

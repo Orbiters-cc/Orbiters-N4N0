@@ -2302,12 +2302,14 @@ mod tests {
         assert!(column_clear(&found,size,&mirror,&STILL,&pose,unit,Side::Left,0.));
         assert!(column_clear(&found,size,&mirror,&STILL,&pose,unit,Side::Right,0.));
         // Batch 1206: the buttons stand over the top edge and the words under VRChat's row; a fit 3 cm too low puts the buttons on the
-        // panel, one 6 cm too high the words.
+        // panel, one high enough the words (20 units onto the picture: about 6 cm when they stood at 166, more since they stand clear of
+        // the row's labels, `zones::VRCHAT_CAMERA_ROW`).
         let mut bad=pose;
         bad.m[1][3]-=0.03;
         assert!(!column_clear(&found,size,&mirror,&STILL,&bad,unit,Side::Right,0.));
         assert!(!column_clear(&found,size,&mirror,&STILL,&bad,unit,Side::Left,0.));
-        bad.m[1][3]+=0.09;
+        let words_top=super::super::zones::in_units(super::super::zones::Zone::CameraCaption).rect.top();
+        bad.m[1][3]+=0.03+(words_top-110.+20.)*unit;
         assert!(!column_clear(&found,size,&mirror,&STILL,&bad,unit,Side::Left,0.));
         assert!(!column_clear(&found,size,&mirror,&STILL,&bad,unit,Side::Right,0.));
     }

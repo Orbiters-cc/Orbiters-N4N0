@@ -526,14 +526,15 @@ fn reposition_face(shown: super::super::camera_reposition::Shown) -> RepositionF
     match shown {
         Shown::Measuring => RepositionFace { busy: true, ..face(icons::CROSSHAIR_SIMPLE, &tr("Repositioning…"), Some(look::accent())) },
         Shown::Done { .. } => face(icons::CHECK, &tr("Repositioned"), Some(look::accent())),
-        // The avatar's N4N0 draws no camera marks (every N4N0 before 1.0.27): what to do, not a press that cannot work (the caption says it in
-        // full).
-        Shown::NoMarks | Shown::Missed(Missed::NoMarks) => face(icons::CLOUD_ARROW_UP, &tr("Update N4N0"), Some(theme::WARN)),
-        Shown::Missed(Missed::NotDrawn) => face(icons::CLOUD_ARROW_UP, &tr("Upload your avatar again"), Some(theme::WARN)),
-        Shown::Missed(Missed::NoMarksSeen) => face(icons::CLOUD_ARROW_UP, &tr("No marks seen"), Some(theme::WARN)),
-        Shown::Missed(Missed::LocalHidden) => face(icons::USER, &tr("Turn on Local User"), Some(theme::WARN)),
-        Shown::Missed(Missed::Recording) => face(icons::CROSSHAIR_SIMPLE, &tr("After the recording"), None),
-        Shown::Missed(_) => face(icons::EYE, &tr("Look at the camera"), Some(theme::WARN)),
+        // One or two words under a small round button; the caption under the camera says each in full and what to do (`reposition_words`).
+        // The avatar's N4N0 draws no camera marks (every N4N0 before 1.0.27): what to do, not a press that cannot work.
+        Shown::NoMarks | Shown::Missed(Missed::NoMarks) => face(icons::CLOUD_ARROW_UP, &tr_ctx("the camera's Reposition button: the avatar needs a newer N4N0", "Update"), Some(theme::WARN)),
+        Shown::Missed(Missed::NotDrawn) => face(icons::CLOUD_ARROW_UP, &tr("Re-upload"), Some(theme::WARN)),
+        Shown::Missed(Missed::NoMarksSeen) => face(icons::CLOUD_ARROW_UP, &tr("No marks"), Some(theme::WARN)),
+        Shown::Missed(Missed::LocalHidden) => face(icons::USER, &tr("Local User"), Some(theme::WARN)),
+        Shown::Missed(Missed::Recording) => face(icons::CROSSHAIR_SIMPLE, &tr_ctx("the camera's Reposition button: wait for the recording's end", "Wait"), None),
+        Shown::Missed(Missed::Moving) => face(icons::HAND_PALM, &tr("Hold still"), Some(theme::WARN)),
+        Shown::Missed(_) => face(icons::EYE, &tr("Try again"), Some(theme::WARN)),
         Shown::Idle => face(icons::CROSSHAIR_SIMPLE, &tr(REPOSITION), None),
     }
 }
@@ -836,7 +837,7 @@ mod tests {
     use super::super::{CameraNow, Facts};
 
     /// The owner's avatar the moment he installs this update: N4N0 before 1.0.27 (Toolkit 0.5.12 and older) lists its parameters to VRChat
-    /// without `N4N0/Capture/Marks`. The button says "Update N4N0" before any press; a press measures nothing, shows no markers, asks the
+    /// without `N4N0/Capture/Marks`. The button says "Update" (the caption: "Update N4N0 on your avatar to reposition") before any press; a press measures nothing, shows no markers, asks the
     /// avatar for nothing, and says it again; the button goes on saying it. Only VRChat's tree not having answered yet lets a press look.
     #[test]
     fn an_avatar_without_the_marks_is_told_to_update_n4n0_and_never_measured() {
@@ -856,7 +857,7 @@ mod tests {
         let idle = rp::shown_with_marks(Shown::Idle, said);
         assert_eq!(idle, Shown::NoMarks);
         let face = reposition_face(idle);
-        assert_eq!((face.icon, face.words.as_str(), face.ring, face.busy), (icons::CLOUD_ARROW_UP, &*tr("Update N4N0"), Some(theme::WARN), false));
+        assert_eq!((face.icon, face.words.as_str(), face.ring, face.busy), (icons::CLOUD_ARROW_UP, &*tr_ctx("the camera's Reposition button: the avatar needs a newer N4N0", "Update"), Some(theme::WARN), false));
         // A press: refused at once, never measured, nothing asked of the avatar.
         assert_eq!(rp::press_gate(false, said, true, false), PressGate::NoMarks);
         let t0 = std::time::Instant::now();
@@ -865,7 +866,7 @@ mod tests {
         assert!(!r.is_measuring() && !r.wants_marks());
         let after = rp::shown_with_marks(r.shown(t0), said);
         assert_eq!(after, Shown::Missed(Missed::NoMarks));
-        assert_eq!(reposition_face(after).words, tr("Update N4N0"));
+        assert_eq!(reposition_face(after).words, tr_ctx("the camera's Reposition button: the avatar needs a newer N4N0", "Update"));
         assert_eq!(rp::shown_with_marks(r.shown(t0 + rp::SAID_FOR), said), Shown::NoMarks, "and goes on saying it");
         // A recording running says to wait for its end first; the marks' avatar, or VRChat not having said yet, measures.
         assert_eq!(rp::press_gate(true, said, true, false), PressGate::Recording);
@@ -874,10 +875,10 @@ mod tests {
         assert_eq!(rp::shown_with_marks(Shown::Idle, Some(true)), Shown::Idle);
         assert_eq!(rp::shown_with_marks(Shown::Idle, None), Shown::Idle);
         // The marks said, yet none ever drawn (a kit built before Toolkit 0.5.13's fix): upload again.
-        assert_eq!(reposition_face(Shown::Missed(Missed::NotDrawn)).words, tr("Upload your avatar again"));
+        assert_eq!(reposition_face(Shown::Missed(Missed::NotDrawn)).words, tr("Re-upload"));
         // VRChat silent on the marks and none seen: the likely cause, not "Look at the camera" (the caption names both).
         let face = reposition_face(Shown::Missed(Missed::NoMarksSeen));
-        assert_eq!((face.icon, face.words.as_str(), face.ring), (icons::CLOUD_ARROW_UP, &*tr("No marks seen"), Some(theme::WARN)));
+        assert_eq!((face.icon, face.words.as_str(), face.ring), (icons::CLOUD_ARROW_UP, &*tr("No marks"), Some(theme::WARN)));
     }
 
     /// Every chip of an arc, its band and the seconds under the length's chips lie inside the part, clear of the arc's name, in every variant

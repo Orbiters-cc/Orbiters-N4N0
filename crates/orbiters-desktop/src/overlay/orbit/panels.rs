@@ -8594,6 +8594,14 @@ mod tests {
             ("repositioning".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Measuring))),
             ("repositioned".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Done { by_mm: 14, deg_tenths: 21, by: super::super::camera_reposition::Method::Marks, fade: 0 }))),
             ("reposition missed".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Missed(super::super::camera_reposition::Missed::NotFound)))),
+            ("reposition no marks".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::NoMarks))),
+            ("reposition missed NotInView".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Missed(super::super::camera_reposition::Missed::NotInView)))),
+            ("reposition missed Moving".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Missed(super::super::camera_reposition::Missed::Moving)))),
+            ("reposition missed NoMarks".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Missed(super::super::camera_reposition::Missed::NoMarks)))),
+            ("reposition missed LocalHidden".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Missed(super::super::camera_reposition::Missed::LocalHidden)))),
+            ("reposition missed Recording".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Missed(super::super::camera_reposition::Missed::Recording)))),
+            ("reposition missed NotDrawn".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Missed(super::super::camera_reposition::Missed::NotDrawn)))),
+            ("reposition missed NoMarksSeen".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Missed(super::super::camera_reposition::Missed::NoMarksSeen)))),
             ("right hand".into(), camera(&|c| c.tools_on = CameraToolsOn::RightHand)),
         ];
         for state in [TranslateState::Starting, TranslateState::LoadingTranslator, TranslateState::Aim { camera: true }, TranslateState::Looking, TranslateState::Translating(2)] {
@@ -8627,7 +8635,7 @@ mod tests {
                             for (i, (text, rect)) in texts.iter().enumerate() {
                                 let ink = rect.shrink2(vec2(0.0, (rect.height() * 0.12).min(3.0)));
                                 let stage = crate::translate_words::camera_tile(&facts.translate).word;
-                                if text.ends_with('\u{2026}') && text.as_str() != tr("Stopping…") && text.as_str() != tr("Starting…") && *text != stage {
+                                if text.ends_with('\u{2026}') && text.as_str() != tr("Stopping…") && text.as_str() != tr("Starting…") && text.as_str() != tr("Repositioning…") && *text != stage {
                                     failures.push(format!("{at}: {text:?} is cut"));
                                 }
                                 if !part.contains_rect(ink) {

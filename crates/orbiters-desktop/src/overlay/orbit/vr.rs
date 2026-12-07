@@ -950,6 +950,74 @@ pub struct CameraMount {
     inverse: Matrix34,
 }
 
+#[derive(Default)]
+struct SceneHand {
+    // First sight of an ID does not date it. Observe a new render on this grip
+    // before using it, and expire repeated frames even while the device is valid.
+    last: Option<(u32, u32, Instant)>,
+    advanced: bool,
+}
+
+type DeviceRide = (usize, u32, Matrix34);
+
+struct CameraSubmission {
+    frame: Option<Matrix34>,
+    ride: Option<DeviceRide>,
+    render_hand: Option<(u32, Matrix34)>,
+    source: &'static str,
+}
+
+impl SceneHand {
+    #[allow(clippy::too_many_arguments)]
+    fn submit(&mut self, now: Instant, frame: Option<Matrix34>, ride: Option<DeviceRide>, edge: bool,
+              calibrated: bool, reach: f32, render: impl FnOnce(u32) -> Option<(u32, Matrix34)>) -> CameraSubmission {
+        let mut out = CameraSubmission { frame, ride, render_hand: None, source: "room" };
+        if let (Some(panel), Some((_, device, live))) = (frame, ride) {
+            if !edge && !calibrated {
+                out.render_hand = render(device);
+                out.source = match self.panel(now, device, live, panel, reach, out.render_hand) {
+                    Ok((shown, bounded)) => {
+                        out.frame = Some(shown);
+                        out.ride = None;
+                        if bounded { "scene render hand, travel limited" } else { "scene render hand" }
+                    }
+                    Err(why) => why,
+                };
+                return out;
+            }
+            out.source = if edge { "grip edge" } else { "calibrated device" };
+        }
+        *self = Self::default();
+        out
+    }
+
+    fn panel(&mut self, now: Instant, device: u32, live: Matrix34, panel: Matrix34, reach: f32,
+             scene: Option<(u32, Matrix34)>) -> Result<(Matrix34, bool), &'static str> {
+        let Some((id, hand)) = scene else {
+            *self = Self::default();
+            return Err("scene hand unavailable");
+        };
+        match self.last {
+            Some((d, old_id, seen)) if d == device && now.saturating_duration_since(seen) <= super::camera_lag::GAP => {
+                if id != old_id {
+                    self.advanced = id.wrapping_sub(old_id) < (1 << 31);
+                    self.last = Some((device, id, now));
+                }
+            }
+            _ => {
+                self.advanced = false;
+                self.last = Some((device, id, now));
+            }
+        }
+        if !self.advanced {
+            return Err("waiting for a new scene hand");
+        }
+        let grip = space::compose(&space::inverse(&live), &panel);
+        let shown = space::compose(&hand, &grip);
+        super::camera_lag::scene_plane(panel, shown, reach).ok_or("invalid scene hand")
+    }
+}
+
 impl CameraMount {
     pub(crate) fn new(device: u32, hand: Matrix34) -> Self {
         Self { device, inverse: space::inverse(&hand) }
@@ -979,8 +1047,8 @@ pub(crate) fn camera_shown(frame: &Matrix34, hand: &Matrix34, back: &Matrix34) -
     then(hand, &then(back, &then(&undone(hand), frame)))
 }
 
-/// Evaluate the submitted plane and controller from the holder after this poll's
-/// measurements. An unknown delay still has a controller-relative submission.
+/// Evaluate the live plane and its device from this poll's holder. SceneHand
+/// chooses the submission space after this step, using the same grip.
 pub(super) fn camera_ride(
     lag: &mut super::camera_lag::Lag,
     at: Instant,
@@ -1195,6 +1263,11 @@ pub struct Measuring {
 }
 
 impl Measuring {
+    fn located_by_marks(&mut self, grip: Option<Instant>) {
+        self.correcting.located_by_marks(grip);
+        self.measured = true;
+    }
+
     /// Whether the picture is still to be read for it.
     pub fn looking(&self) -> bool {
         !self.measured && self.opened.is_none_or(|at| at.elapsed() < LOOK_FOR)
@@ -1429,9 +1502,8 @@ impl OrbitVr {
         let mut poses = [Pose::default(); MAX_DEVICES];
         let queried_at = Instant::now();
         steamvr.predicted_poses(Universe::Standing, prediction, &mut poses);
-        let device = |role| steamvr.controller_index(role).filter(|&d| (d as usize) < MAX_DEVICES && poses[d as usize].pose_is_valid).map(|d| poses[d as usize].device_to_absolute);
-        let hands = [device(ControllerRole::LeftHand), device(ControllerRole::RightHand)];
         let indices = [ControllerRole::LeftHand, ControllerRole::RightHand].map(|role| steamvr.controller_index(role).filter(|&d| (d as usize) < MAX_DEVICES && poses[d as usize].pose_is_valid));
+        let hands = indices.map(|d| d.map(|i| poses[i as usize].device_to_absolute));
         let head = poses[0].pose_is_valid.then_some(poses[0].device_to_absolute);
         // The controllers as SteamVR shows them, dated so (VRChat's lag is learnt against them), and VRChat's frame rate (its lag follows it).
         let shown_at = queried_at + Duration::from_secs_f32(prediction.max(0.0));
@@ -1510,9 +1582,8 @@ impl OrbitVr {
         } else {
             self.camera_reposition_turn(steamvr, head, hands, frame, sandbox, (queried_at, prediction, timing.map(|t|t.0)))
         };
-        // Held: the tools ride the holding controller, placed in its frame by the pose this turn placed them by (so nothing of the prediction
-        // stays in where they are on it). Not while a Reposition press freezes them where they were in the room.
-        // The sandbox's before/after: `<logs>/cf-absolute.on` places them in the room each turn as before batch 1207 (looked at once a second).
+        // A manual Reposition and the sandbox's reference mode need the room
+        // plane. In other cases keep the live device and grip for submission.
         let absolute = sandbox && {
             use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
             static ASKED_NS: AtomicU64 = AtomicU64::new(0);
@@ -1530,6 +1601,16 @@ impl OrbitVr {
         let room_fixed = self.camera_reposition.frozen().is_some() || absolute;
         let reach = camera_tool_radius(self.camera_reckon.unit(), self.camera_clearance);
         let (frame, rides) = camera_ride(&mut self.camera_lag, shown_at, frame, self.camera_reckon.held_hand(), devices, room_fixed, reach);
+        // A tracked-device overlay is late-latched again while VRChat's rendered
+        // camera remains in the scene image. On an established, uncompensated
+        // grip use the render hand once for the plane, its hits and its labels.
+        // Ownership and all grip edges still use the same live poll.
+        let edge = happened.taken.is_some() || happened.let_go.is_some() || self.camera_reckon.waiting_on_receiver();
+        let submission = self.camera_scene_hand.submit(queried_at, frame, rides, edge, self.camera_lag.current().is_some(), reach, |device| {
+            let (id, standing, hand) = steamvr.compositor().ok()?.render_hand(device)?;
+            Some((id, space::orthonormal(&space::compose(&standing, &hand))?))
+        });
+        let frame = submission.frame;
         self.camera_reckon.press_on(frame, hands, triggers, &mut happened);
         let frame = frame.filter(|_| !happened.closed);
         if happened.closed {
@@ -1566,7 +1647,10 @@ impl OrbitVr {
                 copy: stepped,
                 shown: frame,
                 // The plane as shown (turned back) and its place on the controller as submitted.
-                rides: rides.zip(frame).map(|((h, d, pose), frame)| (h as u8, d, super::camera_reckon::then(&super::camera_reckon::undone(&pose), &frame))),
+                rides: submission.ride.zip(frame).map(|((h, d, pose), frame)| (h as u8, d, super::camera_reckon::then(&super::camera_reckon::undone(&pose), &frame))),
+                scene_hand: submission.render_hand,
+                source: submission.source,
+                clearance: self.camera_clearance,
                 unit: self.camera_reckon.unit(),
                 right_side: self.camera_side == camera_track::Side::Right,
             })));
@@ -1608,7 +1692,7 @@ impl OrbitVr {
         self.camera_looks = self.camera_looks.max(CAMERA_LOOKS_TO_SHOW);
         self.camera_measured_width = Some(unit * camera_track::PANEL_SIZE[0]);
         let _ = PANEL_WIDTH_M;
-        self.camera_rides = rides.map(|(_,device,hand)| CameraMount::new(device,hand));
+        self.camera_rides = submission.ride.map(|(_,device,hand)| CameraMount::new(device,hand));
         // The camera's translations are drawn over the panel placed here too (batch 1207: only the eye-picture path published it, so with the
         // default reckoning, Enzo's, no translation ever showed on the camera: "camera labels: hidden: no fresh camera panel pose").
         publish_camera_panel(&frame, unit, self.camera_rides);
@@ -1704,13 +1788,14 @@ impl OrbitVr {
             let speed = self.camera_lag.poses.newest().and_then(|t| self.camera_lag.poses.moving(h, t)).unwrap_or(0.0);
             if marks
                 && self.camera_burst.why().is_none()
+                && !self.camera_reposition.is_measuring()
                 && self.camera_lag.wants_marks()
                 && (turning >= LAG_ASK_TURNING_DEG_S || speed >= LAG_ASK_SPEED_M_S)
                 && self.camera_lag_asked.is_none_or(|t| now.saturating_duration_since(t) >= LAG_ASK_EVERY * (1 << self.camera_lag_asks.saturating_sub(1).min(3)))
             {
                 self.camera_lag_asked = Some(now);
                 self.camera_lag_asks = self.camera_lag_asks.saturating_add(1);
-                self.camera_burst.due(now, "VRChat's lag"); // i18n: not shown (diagnostics)
+                self.camera_burst.due(now, super::camera_holder::LAG_OBSERVATION);
             }
         }
         // The burst: a silent measure asked at once (its pictures are dated by SteamVR's frame clock, so a moving hand is measured too), again
@@ -1827,9 +1912,9 @@ impl OrbitVr {
             self.camera_reckon.shift([0.0; 3], Some(rp::width_m(unit)));
         }
         self.camera_reckon.put(put_held, room_now, hand_now);
+        self.camera_measuring.located_by_marks(self.camera_reckon.changed_at());
         self.camera_resync.repositioned();
         self.camera_blend = None;
-        self.camera_measuring.measured = true;
         let (by_m, deg) = (rp::apart_m(&room_now, &frame), rp::turned_deg(&room_now, &frame));
         self.camera_reposition_ease = Some((now, super::camera_reckon::then(&super::camera_reckon::undone(&room_now), &frame), rp::KEEP_EASE));
         super::super::vr_log::line(&format!("camera burst: the grip set from N4N0's marks ({}), {:.1} mm and {:.2}° from where the tools were, the picture {} ms old", match put_held { Some(0) => "left hand", Some(_) => "right hand", None => "lying" }, by_m * 1000.0, deg, now.saturating_duration_since(at).as_millis())); // i18n: not shown (diagnostics)
@@ -1996,10 +2081,28 @@ impl OrbitVr {
             }
             let number = self.camera_reposition.number();
             let was_burst = self.camera_reposition.is_burst();
-            if self.camera_lag.ready_to_fit() {
+            let fit_ready = self.camera_lag.ready_to_fit();
+            if fit_ready {
                 self.camera_lag_measured(now);
             }
+            // Timing observations do not recalibrate a grip. A lag-only request
+            // takes one observation window; a take, pass or realign has its own
+            // measurement and keeps the normal retry and put-down checks.
             let decided = self.camera_reposition.decide_grip(now, &self.camera_lag);
+            let timing_only = was_burst
+                && self.camera_measuring.correcting.marks_on(self.camera_reckon.changed_at())
+                && self.camera_burst.timing_read_done(now, self.camera_lag.current().is_some(), holder, decided.as_ref());
+            if timing_only {
+                if !fit_ready {
+                    self.camera_lag_measured(now);
+                }
+                self.camera_reposition.finish_burst();
+                self.camera_burst.cancel();
+                self.camera_burst_retry = false;
+                self.retire_looker();
+                crate::flight::event("timing_read_ended", holder, None, Some("kept the marked grip".into()));
+                return frame.map(|f| self.reposition_eased(now, f));
+            }
             if decided.is_some() {
                 self.camera_lag_measured(now);
             }
@@ -2029,6 +2132,9 @@ impl OrbitVr {
                         // opening is not where the camera opens (the sandbox, 2026-12-05: kept, an injected drift became the next opening's).
                         self.camera_reckon.shift([0.0; 3], Some(rp::width_m(measured_unit)));
                         self.camera_reckon.put(held, room, held.and_then(|h| hands[h]));
+                        if by == rp::Method::Marks {
+                            self.camera_measuring.located_by_marks(self.camera_reckon.changed_at());
+                        }
                         self.camera_resync.repositioned();
                         self.camera_blend = None;
                         self.camera_measuring.measured = true;
@@ -2180,6 +2286,9 @@ impl OrbitVr {
                     self.camera_reckon.shift([0.0; 3], Some(rp::width_m(kept_unit)));
                 }
                 self.camera_reckon.put(held, room, hand);
+                if by == rp::Method::Marks {
+                    self.camera_measuring.located_by_marks(self.camera_reckon.changed_at());
+                }
                 self.camera_resync.repositioned();
                 self.camera_blend = None;
                 self.camera_measuring.measured = true;
@@ -3161,10 +3270,10 @@ pub struct OrbitVr {
     camera_tilt_burst: Option<Instant>,
     /// VRChat's world as last written to the flight recorder.
     flight_world: Option<String>,
-    /// While a hand holds VRChat's camera (batch 1207): that hand, its controller's device and the pose of it the tools were placed by this
-    /// turn. The tools then ride that controller (`SetOverlayTransformTrackedDeviceRelative`), as VRChat's panel does: SteamVR places them by
-    /// its own pose of the controller for each frame it shows, with nothing predicted or late of ours in between.
+    /// Device and reference pose for a controller-relative submission. A plane
+    /// placed on the scene-render hand is already in standing space.
     camera_rides: Option<CameraMount>,
+    camera_scene_hand: SceneHand,
     /// VRChat's lag behind the controller, learnt live (`camera_lag`), and when the holder last asked the marks to learn it (asks this hold).
     camera_lag: super::camera_lag::Lag,
     camera_lag_asked: Option<Instant>,
@@ -3338,6 +3447,7 @@ impl OrbitVr {
             camera_tilt_burst: None,
             flight_world: None,
             camera_rides: None,
+            camera_scene_hand: SceneHand::default(),
             camera_lag: Default::default(),
             camera_lag_asked: None,
             camera_lag_asks: 0,
@@ -4465,6 +4575,91 @@ impl OrbitVr {
 
 #[cfg(test)]
 mod tests {
+    // Two complete opposite strokes from pair6's head-2329 recordings. Each row
+    // is (microseconds from the first acceleration, commanded phase, cl, s).
+    // The old recorder had no render hand. Feed the preceding *real* poll as
+    // that input; its independently recorded room panel is the expected output.
+    // This checks the submission, not the age of SteamVR's live render hand.
+    fn replay_camera_scene(file: &str, phases: &[&str]) {
+        #[derive(serde::Deserialize)]
+        struct Clip { grip: [i32; 7], polls: Vec<(i64, String, [i32; 7], [i32; 7])> }
+        let clip: Clip = serde_json::from_str(file).unwrap();
+        let pose = |p: &[i32; 7]| crate::flight::unpose(p).unwrap();
+        let grip = pose(&clip.grip);
+        let start = std::time::Instant::now();
+        let mut scene = super::SceneHand::default();
+        let mut covered = std::collections::BTreeSet::new();
+        let mut motion = std::collections::BTreeMap::<&str, f32>::new();
+        let reach = super::camera_tool_radius(0.28 / 410.0, 0.0);
+        for (i, pair) in clip.polls.windows(2).enumerate() {
+            let (before, now) = (&pair[0], &pair[1]);
+            let at = start + std::time::Duration::from_micros((now.0 - clip.polls[0].0) as u64);
+            let live = pose(&now.2);
+            let raw = super::space::compose(&live, &grip);
+            let out = scene.submit(at, Some(raw), Some((0, 1, live)), false, false, reach,
+                |_| Some((i as u32, pose(&before.2))));
+            if i == 0 {
+                assert!(out.ride.is_some());
+                continue;
+            }
+            assert!(out.ride.is_none(), "{} {}: {}", now.1, now.0, out.source);
+            let expected = pose(&before.3);
+            let distance = |p| super::super::camera_lag::corner_distance(&p, &expected, 0.56);
+            let shown = out.frame.unwrap();
+            let rp = &super::super::camera_reposition::turned_deg;
+            let travel = |p| super::super::camera_reposition::apart_m(&raw, &p)
+                + 2.0 * reach * (rp(&raw, &p).to_radians() * 0.5).sin();
+            if travel(expected) > 0.06025 {
+                assert!(distance(shown) < distance(raw) && (0.0597..=0.0601).contains(&travel(shown)), "{}", now.1);
+            } else {
+                assert!(distance(shown) < 0.00030, "{} {}: recorded corner", now.1, now.0);
+            }
+            covered.insert(now.1.as_str());
+            let max = motion.entry(&now.1).or_default();
+            *max = max.max(distance(raw));
+        }
+        for &phase in phases {
+            assert!(covered.contains(phase), "missing {phase}");
+            assert!(motion[phase] > 0.00025, "{phase} must distinguish a late latch from the scene");
+        }
+    }
+
+    #[test]
+    fn camera_recorded_carry_brake_and_first_stop_use_the_render_hand() {
+        replay_camera_scene(include_str!("../../../tests/fixtures/camera-follow/carry-07.json"), &["carry_0.7_brake", "stop_first"]);
+    }
+
+    #[test]
+    fn camera_recorded_roll_cruise_and_brake_use_the_render_orientation() {
+        replay_camera_scene(include_str!("../../../tests/fixtures/camera-follow/turn-roll.json"), &["turn_300", "turn_300_brake"]);
+    }
+
+    #[test]
+    fn camera_recorded_fast_carry_uses_the_render_hand() {
+        replay_camera_scene(include_str!("../../../tests/fixtures/camera-follow/carry-12.json"), &["carry_1.2"]);
+    }
+
+    #[test]
+    fn camera_scene_hand_expires_recovers_and_never_owns_a_transfer() {
+        let mut scene = super::SceneHand::default();
+        let start = std::time::Instant::now();
+        let hand = super::Matrix34::IDENTITY;
+        let mut place = |ms, id: Option<u32>, d, edge, calibrated| scene.submit(start + std::time::Duration::from_millis(ms),
+            Some(hand), Some((0, d, hand)), edge, calibrated, 0.4, |_| {
+                assert!(!edge && !calibrated);
+                id.map(|id| (id, hand))
+            }).ride.is_some();
+        assert!(place(0, Some(40), 1, false, false));
+        assert!(!place(10, Some(41), 1, false, false));
+        assert!(place(80, Some(41), 1, false, false));
+        assert!(!place(90, Some(42), 1, false, false));
+        assert!(place(91, Some(42), 2, true, false));
+        assert!(place(92, Some(42), 2, false, false));
+        assert!(!place(105, Some(43), 2, false, false));
+        assert!(place(110, None, 2, false, false));
+        assert!(place(120, Some(44), 2, false, true));
+    }
+
     /// Batch 1207's cause: the camera's translations are placed on the pose the camera tools publish ([`super::CAMERA_PANEL`]); the
     /// default placement (the reckoning) never published it, so the labels hid for good ("no fresh camera panel pose"). Both
     /// placements publish through one function: the pose as laid, and the viewfinder's picture (410 glyph units wide, 16:9).

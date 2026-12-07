@@ -71,6 +71,10 @@ pub struct Camera {
     pub shown: Option<Matrix34>,
     /// Held: the tools ride the holding controller (SteamVR device `device`) at `offset` from it.
     pub rides: Option<(u8, u32, Matrix34)>,
+    pub scene_hand: Option<(u32, Matrix34)>,
+    pub source: &'static str,
+    /// Extra column clearance in panel units, before applying the layout's existing gap.
+    pub clearance: f32,
     pub unit: f32,
     pub right_side: bool,
 }
@@ -486,6 +490,11 @@ pub fn text(rec: &Rec, out: &mut String) {
             write_pose(out, "cr", c.hands[1].as_ref());
             write_pose(out, "c", c.copy.as_ref());
             write_pose(out, "s", c.shown.as_ref());
+            let _ = write!(out, ",\"source\":{},\"clearance\":{}", json_text(c.source), num(c.clearance));
+            if let Some((id, hand)) = c.scene_hand {
+                let _ = write!(out, ",\"render_id\":{id}");
+                write_pose(out, "render_hand", Some(&hand));
+            }
             if let Some((hand, device, offset)) = c.rides {
                 let p = pose(&offset);
                 let _ = write!(out, ",\"ride\":[{hand},{device},[{},{},{},{},{},{},{}]]", p[0], p[1], p[2], p[3], p[4], p[5], p[6]);
@@ -538,7 +547,7 @@ mod tests {
         let hand = turned(0.7, [0.123_45, 1.2, -0.3]);
         let d = Device { pose: hand, velocity: [1.5, -0.2, 0.0], angular: [0.0, 6.0, 0.0] };
         let turn = Turn { t: 5, prediction_s: 0.0312, head: Some(d), hands: [Some(d), None], devices: [Some(3), None], grips: [Some(true), None], pulls: [Some(0.8), None], triggers: [false, true], sticks: [[0.0, 0.5], [0.0, 0.0]] };
-        let cam = Camera { t: 6, hands: [Some(hand), None], grips: [true, false], held: Some(0), copy: Some(hand), shown: Some(hand), rides: Some((0, 3, hand)), unit: 0.0008, right_side: false };
+        let cam = Camera { t: 6, hands: [Some(hand), None], grips: [true, false], held: Some(0), copy: Some(hand), shown: Some(hand), rides: Some((0, 3, hand)), source: "device", unit: 0.0008, right_side: false, ..Default::default() };
         let recs = [
             Rec::Turn(turn),
             Rec::Camera(Box::new(cam)),
@@ -568,6 +577,16 @@ mod tests {
         }
         assert_eq!(v["lv"], serde_json::json!([1500, -200, 0, 0, 3438, 0]));
         assert!(sizes[0] < 320 && sizes[1] < 400, "{sizes:?}");
+        let scene = Camera { scene_hand: Some((91, hand)), source: "scene render hand", clearance: 12.5, rides: None, ..cam };
+        line.clear();
+        text(&Rec::Camera(Box::new(scene)), &mut line);
+        let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["source"], "scene render hand");
+        assert_eq!(v["render_id"], 91);
+        assert_eq!(v["render_hand"], v["cl"]);
+        assert_eq!(v["clearance"], 12.5);
+        assert!(v.get("ride").is_none());
+        assert!(line.len() < 400, "{line}");
     }
 
     /// Only VRChat's camera, tracking, motion and scale, and N4N0's anchor are kept; never the chatbox or the avatar's other parameters.

@@ -1268,6 +1268,16 @@ impl Reposition {
 
     pub fn waited_for_grip(&self) -> bool { self.waiting_for_grip }
 
+    /// End a timing-only read without forgetting a width, orientation or clock
+    /// established by an earlier grip measurement.
+    pub fn finish_burst(&mut self) {
+        if self.measuring.is_none() || self.is_burst() {
+            self.measuring = None;
+            self.samples.clear();
+            self.waiting_for_grip = false;
+        }
+    }
+
     /// Half the uncertainty interval of the last accepted picture, in milliseconds.
     pub fn last_time_ms(&self) -> f32 {
         self.last_time_ms

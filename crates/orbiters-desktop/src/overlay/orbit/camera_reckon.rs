@@ -359,13 +359,28 @@ impl Offset {
 #[derive(Clone, Debug, Default)]
 pub struct Correcting {
     pending: Vec<Offset>,
+    marks_at: Option<std::time::Instant>,
     /// How many corrections were made since the opening.
     pub made: u32,
 }
 
 impl Correcting {
+    /// Outline sightings are an opening estimate. Once the marks locate this
+    /// grip, stale outlines cannot resize or move it. A new grip has a new epoch.
+    pub fn located_by_marks(&mut self, grip: Option<std::time::Instant>) {
+        self.pending.clear();
+        self.marks_at = grip;
+    }
+
+    pub fn marks_on(&self, grip: Option<std::time::Instant>) -> bool {
+        self.marks_at.is_some() && self.marks_at == grip
+    }
+
     /// A sighting: the correction it completes, if it does; or why it says nothing.
     pub fn sighting(&mut self, reckon: &mut Reckon, seen: &Sighting) -> Result<Option<Offset>, &'static str> {
+        if self.marks_on(reckon.changed_at()) {
+            return Err("marks already located this grip"); // i18n: not shown (diagnostics)
+        }
         self.look(reckon, seen, true)
     }
 
@@ -1597,6 +1612,38 @@ impl Reckon {
 /// saw the panel with both eyes (its ground truth, 0.3 mm spread when still).
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn camera_recorded_outline_cannot_resize_a_marks_measured_grip_at_rest() {
+        use super::*;
+        // carry-07, burst 3, then the outline that replaced its 280.6 mm
+        // measured width with 291.1 mm at 22:31:09 UTC on 2026-12-06.
+        let decode = |p: [i32; 7]| crate::flight::unpose(&p).unwrap();
+        let hand = decode([-2500, 12000, -3500, 0, 0, 0, 10000]);
+        let marks = decode([-989, 11902, -2473, -4916, 1704, 912, 8491]);
+        let outline = decode([-954, 11887, -2498, -4916, 1704, 912, 8491]);
+        let mut reckon = Reckon::default();
+        reckon.open(&Matrix34::IDENTITY, &hand, None);
+        let measured = 0.00068434 * PANEL_SIZE[0];
+        reckon.shift([0.0; 3], Some(measured));
+        reckon.put(Some(0), marks, Some(hand));
+        let mut correcting = Correcting::default();
+        correcting.located_by_marks(reckon.changed_at());
+        let at = reckon.changed_at().unwrap() + SETTLE + std::time::Duration::from_secs(3);
+        let mut sighting = Sighting { at, frame: outline, width_m: 0.00070994 * PANEL_SIZE[0], hands: [Some(hand), None], still: true };
+        for _ in 0..3 {
+            assert_eq!(correcting.sighting(&mut reckon, &sighting), Err("marks already located this grip"));
+            sighting.at += std::time::Duration::from_millis(45);
+        }
+        assert!((reckon.width_m() - measured).abs() < 1e-6);
+        assert!(super::super::camera_lag::corner_distance(&reckon.where_now(sighting.hands).unwrap(), &marks, measured) < 1e-6);
+        // On a different grip outlines can establish placement again.
+        reckon.put(None, marks, None);
+        assert!(correcting.sighting(&mut reckon, &sighting).unwrap().is_none());
+        sighting.at += std::time::Duration::from_millis(45);
+        assert!(correcting.sighting(&mut reckon, &sighting).unwrap().is_some());
+        assert!((reckon.width_m() - sighting.width_m).abs() < 1e-6);
+    }
+
     use super::*;
     use serde_json::Value;
 

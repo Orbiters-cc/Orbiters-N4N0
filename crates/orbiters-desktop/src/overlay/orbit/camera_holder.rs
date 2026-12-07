@@ -53,6 +53,7 @@ pub const BURST_FIRST: Duration = Duration::from_millis(2000);
 pub const BURST_AGAIN: Duration = Duration::from_millis(1500);
 /// A burst whose measure missed (or was left aside) asks again at most this often.
 pub const BURST_ASK_AGAIN: Duration = Duration::from_millis(250);
+pub const LAG_OBSERVATION: &str = "VRChat's lag"; // i18n: not shown (diagnostics)
 /// At least this long between two bursts.
 pub const BURST_GAP: Duration = Duration::from_millis(1500);
 /// Bursts at most for one reason to measure (a take, a pass, a correction).
@@ -475,6 +476,17 @@ impl Burst {
         self.due.map(|(_, why)| why)
     }
 
+    /// A timing-only read gets the full first window when early pictures
+    /// cannot calibrate the lag. Taking, passing and realigning still retry.
+    pub fn timing_read_done(&self, now: Instant, measured: bool, holder: Option<usize>, outcome: Option<&super::camera_reposition::Outcome>) -> bool {
+        let Some((since, LAG_OBSERVATION)) = self.due else { return false };
+        match outcome {
+            Some(super::camera_reposition::Outcome::Put { held, .. }) => *held == holder,
+            Some(super::camera_reposition::Outcome::Missed(_)) => true,
+            None => measured || now.saturating_duration_since(since) >= BURST_FIRST,
+        }
+    }
+
     /// Whether a burst runs this turn (its `Started` says to ask for a measure). `confirmed`: when a measure last set the grip.
     pub fn turn(&mut self, now: Instant, confirmed: Option<Instant>) -> (bool, Option<BurstSaid>) {
         let Some((since, _)) = self.due else { return (false, None) };
@@ -510,6 +522,23 @@ impl Burst {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn camera_timing_read_can_measure_through_early_uncertain_pictures() {
+        let start = Instant::now();
+        let mut burst = Burst::default();
+        burst.due(start, LAG_OBSERVATION);
+        assert!(!burst.timing_read_done(start + BURST_ASK_AGAIN, false, Some(0), None));
+        assert!(burst.timing_read_done(start + BURST_ASK_AGAIN, true, Some(0), None));
+        assert!(burst.timing_read_done(start + BURST_FIRST, false, Some(0), None));
+        use super::super::camera_reposition::{Method, Outcome, Rides};
+        let marks = Outcome::Put { held: Some(0), panel: Matrix34::IDENTITY, unit: 0.00068434, pictures: 3,
+            by: Method::Marks, stereo: 3, at: start, hand: Some(Matrix34::IDENTITY), burst: true, rides: Rides::Hand(0) };
+        assert!(burst.timing_read_done(start, false, Some(0), Some(&marks)));
+        assert!(!burst.timing_read_done(start + BURST_FIRST, true, Some(1), Some(&marks)));
+        burst.due(start, "taken");
+        assert!(!burst.timing_read_done(start + BURST_FIRST, true, Some(0), Some(&marks)));
+    }
+
     /// The marks' word corrects the holder only when they could tell: a burst of a hold believed lying whose panel rode the right hand
     /// is in the right hand; pictures that could not tell leave the belief.
     #[test]

@@ -119,6 +119,32 @@ pub(super) fn corner_distance(a: &Matrix34, b: &Matrix34, width: f32) -> f32 {
 #[derive(Clone, Copy)]
 struct PanelTravel([[f32; 3]; 4]);
 
+/// Check the displacement of the complete tool set before using a controller
+/// from another pose stream (including after a SteamVR tracking-space reset).
+pub(super) fn scene_plane(from: Matrix34, to: Matrix34, reach: f32) -> Option<(Matrix34, bool)> {
+    let travel = |p: &Matrix34| PanelTravel::between(&from, p, reach).bound(std::f32::consts::FRAC_1_SQRT_2);
+    let distance = travel(&to);
+    if !distance.is_finite() {
+        return None;
+    }
+    if distance <= MAX_TOOL_TRAVEL_M {
+        return Some((to, false));
+    }
+    // A fast roll moves a distant corner much farther than the panel centre.
+    // Approach the measured render plane up to the ceiling without snapping
+    // back to the live hand at the instant a corner crosses it.
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..10 {
+        let mid = (lo + hi) * 0.5;
+        if travel(&blend(&from, &to, mid)) <= MAX_TOOL_TRAVEL_M {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    Some((blend(&from, &to, lo), true))
+}
+
 impl PanelTravel {
     fn between(from: &Matrix34, to: &Matrix34, reach: f32) -> Self {
         Self(std::array::from_fn(|j| std::array::from_fn(|i|
@@ -531,7 +557,7 @@ pub struct Lag {
     current: Option<(f32, Source)>,
     /// What the turn last knew, applied or not: marks (ms, within ms), rotation's shift, delivery.
     known: (Option<(f32, f32)>, Option<f32>, Option<f32>),
-    said: Option<(Option<(f32, Source)>, Option<f32>)>,
+    said: Option<(Option<(f32, Source)>, Option<f32>, &'static str)>,
     /// The turn back last shown: its hand, itself, when it last had the poses it needs.
     back_was: Option<(usize, Matrix34, Instant)>,
     transfer: Option<(usize, Instant, Matrix34)>,
@@ -681,26 +707,36 @@ impl Lag {
             _ => None,
         };
         let fps = self.fps();
+        let reason = match self.current {
+            Some((_, Source::Rotation)) => "rotation minus calibrated OSC delivery",
+            Some((_, Source::Marks)) if by_marks.is_some_and(|(_, w)| w <= TIGHT_MS) => "tight picture timing",
+            Some(_) => "positive common lower bound",
+            None if !overlap => "conflicting picture intervals",
+            None if shift.is_some() && self.offsets.is_empty() => "no tight marks paired with rotation at any rate",
+            None if shift.is_some() => "no OSC delivery calibration at this rate",
+            None if !usable.is_empty() && lower <= 0.0 => "picture interval includes zero",
+            None => "no resolved picture or calibrated rotation",
+        };
         let changed = match self.said {
             None => true,
-            Some((was, was_fps)) => {
+            Some((was, was_fps, why)) => {
                 let moved = match (was, self.current) {
                     (Some((a, af)), Some((b, bf))) => (a - b).abs() >= SAY_MS || af != bf,
                     (None, None) => false,
                     _ => true,
                 };
-                moved || matches!((was_fps, fps), (Some(a), Some(b)) if (a - b).abs() > b * SAY_RATE)
+                moved || why != reason || matches!((was_fps, fps), (Some(a), Some(b)) if (a - b).abs() > b * SAY_RATE)
             }
         };
         if !changed {
             return None;
         }
-        self.said = Some((self.current, fps));
+        self.said = Some((self.current, fps, reason));
         Some(format!(
-            "camera lag: {} applied, VRChat {} fps; marks {} ({} measures at this rate), rotation {} ms, OSC delivery {}", // i18n: not shown (diagnostics)
+            "camera lag: {} applied, VRChat {} fps; marks {} ({} measures at this rate), rotation {} ms, OSC delivery {}; {reason}", // i18n: not shown (diagnostics)
             match self.current { Some((ms, Source::Marks)) => format!("{ms:.0} ms from marks"), Some((ms, Source::Rotation)) => format!("{ms:.0} ms from rotation (delivery unverified this picture; corner correction bounded)"), None => "none".to_string() }, // i18n: not shown (diagnostics)
             fps.map_or("?".to_string(), |f| format!("{f:.0}")),
-            by_marks.map_or("-".to_string(), |(m, w)| format!("{m:.0} ± {w:.0} ms{}", if !overlap { " (inconsistent fits)" } else if usable.is_empty() { " (too wide to apply)" } else if w > TIGHT_MS { " (using lower bound)" } else { "" })), // i18n: not shown (diagnostics)
+            by_marks.map_or("-".to_string(), |(m, w)| format!("{m:.0} ± {w:.0} ms{}", if !overlap { " (inconsistent fits)" } else if usable.is_empty() { " (too wide to apply)" } else if w > TIGHT_MS && lower > 0.0 { " (using lower bound)" } else { "" })), // i18n: not shown (diagnostics)
             marks.len(),
             shift.map_or("-".to_string(), |s| format!("{s:.0}")),
             offset.map_or("not learnt at this rate (the rotation is not applied)".to_string(), |o| format!("{o:.0} ms")), // i18n: not shown (diagnostics)
@@ -951,6 +987,27 @@ impl Lag {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn camera_recorded_fits_cannot_calibrate_osc_even_with_all_rates_pooled() {
+        let fits: Vec<(u64, f32, f32)> = serde_json::from_str(include_str!("../../../tests/fixtures/camera-follow/fits.json")).unwrap();
+        assert_eq!(fits.len(), 49);
+        let start = std::time::Instant::now();
+        let mut lag = Lag::default();
+        lag.frame_interval(1000.0 / 72.0);
+        for (elapsed, centre, width) in fits {
+            let now = start + Duration::from_millis(elapsed);
+            // Give every fit a simultaneous shift in the very same bucket,
+            // strictly more evidence than the 56–88 fps turn actually had.
+            lag.shifts.clear();
+            lag.shifts.push_back((now, 7.0, lag.fps()));
+            lag.marks.push_back((now, centre, lag.fps(), width));
+            if lag.marks.len() > 9 { lag.marks.pop_front(); }
+            lag.turn(now);
+            assert_eq!(lag.offset_ms(), None);
+            assert_eq!(lag.current(), None);
+        }
+    }
+
     use super::*;
 
     fn turned(deg: [f32; 3], at: [f32; 3]) -> Matrix34 {

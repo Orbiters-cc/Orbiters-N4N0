@@ -718,10 +718,10 @@ mod tests {
     fn a_never_verified_peek_withdraws_only_that_line_until_its_words_are_read_again() {
         let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
         core.tracker.away_s = Some(60.0);
-        for (text, translation) in [("Exit", "Sortie"), ("Taxi", "Taxi")] {
+        for (text, translation) in [("Exit", "Sortie"), ("Lift", "Ascenseur")] {
             core.cache.put("fr", text, translation.into());
         }
-        core.tracker.update(0.0, vec![line("Exit", 0.0), line("Taxi", 15.0)], &|_| Seen::Open);
+        core.tracker.update(0.0, vec![line("Exit", 0.0), line("Lift", 15.0)], &|_| Seen::Open);
         assert_eq!(core.after_look(0.0, gaze(0.0), Default::default()).quads.len(), 2);
         let id = core.tracker.tracks[0].id;
         let neighbour = core.tracker.tracks[1].id;

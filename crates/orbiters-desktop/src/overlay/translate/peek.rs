@@ -6,13 +6,16 @@ use orbiters_translate::geometry::{apply, EyeView};
 use orbiters_translate::ocr::Rgba;
 use orbiters_translate::place::Placed;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Target {
     pub id: u64,
     pub source: Placed,
     pub bounds: [u32; 4],
     pub right_bounds: [u32; 4],
-    pub failed: u8,
+    pub delay_step: u8,
+    pub paint: Arc<Painted>,
+    pub footprints: [[f32;2];2],
+    pub did_hide: Arc<std::sync::atomic::AtomicBool>,
 }
 
 struct Crop {
@@ -29,7 +32,8 @@ pub(super) struct Peek {
     expires: Option<Instant>,
     /// First compositor frame acknowledging each individual hidden overlay.
     hidden_at: Vec<(u64, u32, Instant)>,
-    mirror_delay: std::time::Duration,
+    began: Option<Instant>,
+    longest_delay_step: u8,
     pub frame: Option<Frame>,
 }
 
@@ -86,23 +90,49 @@ impl Peek {
         let timing = self.crop.as_ref().and_then(|_| client.compositor().ok()?.mirror_source().frame_timing())
             .filter(|t| t.hmd_pose.pose_is_valid && quiet_pose(t.hmd_pose.angular_velocity));
         let head = timing.as_ref().map(|t| motion.anchor(&m34(&t.hmd_pose.device_to_absolute)));
-        let eligible: Vec<_> = self.crop.as_ref().zip(head).map(|(crop, head)| {
-            let views = crop.eye_to_head.map(|v| EyeView { eye: orbiters_translate::geometry::compose(&head, &v.eye), ..v });
-            self.targets.iter().filter(|target| shown.iter().any(|s| s.track == Some(target.id)
-                && orbiters_translate::pipeline::source_checkable(&target.source, s, &views, crop.areas)))
-                .map(|t| t.id).collect()
-        }).unwrap_or_default();
+        let two_indices = self.crop.as_ref().map(|_| {
+            let hz = client.float_property(0,vr::prop::DISPLAY_FREQUENCY).filter(|hz| hz.is_finite() && *hz > 1.).unwrap_or(72.);
+            std::time::Duration::from_secs_f32(2./hz)
+        });
+        let mut eligible = Vec::new();
         self.frame = None;
+        let views = self.crop.as_ref().zip(head).map(|(crop,head)| crop.eye_to_head.map(|v|
+            EyeView {eye:orbiters_translate::geometry::compose(&head,&v.eye), ..v}));
         for slot in slots.iter_mut().filter(|s| s.handle != 0) {
             let now = Instant::now();
-            let hide = slot.track.is_some_and(|id| eligible.contains(&id)) && !slot.outside
-                && slot.visible && slot.alpha == 1.0 && slot.to == 1.0;
-            if let Some(deadline) = self.expires.filter(|d| hide && now < *d) {
+            let wanted = self.targets.iter().find(|t| Some(t.id) == slot.track);
+            let face = shown.iter().find(|s| s.track == slot.track);
+            let window = wanted.zip(face).and_then(|(target,face)| {
+                let views = views.as_ref()?;
+                let began = self.began?;
+                let deadline = self.expires?;
+                let two_indices = two_indices?;
+                let (offset,budget) = hide_window(target.delay_step,self.longest_delay_step,two_indices);
+                if now < began + offset || now >= deadline || slot.outside || !slot.visible || slot.alpha != 1. || slot.to != 1.
+                    || !slot.picture.as_ref().is_some_and(|paint| Arc::ptr_eq(paint,&target.paint))
+                    || !orbiters_translate::pipeline::source_checkable(&target.source,face,views,self.crop.as_ref()?.areas) {
+                    return None;
+                }
+                if let Some(opening) = slot.peeked {
+                    return (target.did_hide.load(std::sync::atomic::Ordering::Relaxed) && now < opening.deadline).then_some((target,opening.deadline));
+                }
+                if target.did_hide.load(std::sync::atomic::Ordering::Relaxed) { return None; }
+                let footprints = footprints(face,&target.paint,views)?;
+                // The worker tested the actual paint at its planned scale. Revalidate it
+                // if head motion changes the texels sampled before the hide call.
+                if footprints != target.footprints && !can_prove(&target.paint,footprints) { return None; }
+                let before_hide = Instant::now();
+                let until = deadline.min(before_hide + budget);
+                (before_hide + capture_window(target.delay_step).0.max(two_indices) < until).then_some((target,until))
+            });
+            if let Some((target,deadline)) = window {
+                eligible.push(target.id);
                 if slot.peeked.is_none() && overlay.hide(slot.handle).is_ok() {
+                    target.did_hide.store(true,std::sync::atomic::Ordering::Relaxed);
                     slot.peeked = Some(Opening { hidden: now, deadline, recording: self.recording });
                 }
             } else {
-                restore_slot(overlay, slot, restored);
+                restore_slot(overlay,slot,restored);
             }
         }
         self.hidden_at.retain(|(id, _, _)| eligible.contains(id));
@@ -116,7 +146,7 @@ impl Peek {
                 continue;
             };
             if let Some((_, first, at)) = self.hidden_at.iter().find(|(row, _, _)| *row == id) {
-                if after_hide(*first, timing.frame_index) && at.elapsed() >= self.mirror_delay {
+                if self.targets.iter().find(|t| t.id == id).is_some_and(|target| row_ready(target.delay_step,*first,timing.frame_index,at.elapsed())) {
                     rows.push((*face, picture.clone()));
                 }
             } else {
@@ -178,13 +208,14 @@ pub(super) fn capture(
     let began = Instant::now();
     // After an unproved hide, allow the mirror time to deliver older eye pictures.
     // The usual case still releases at the first rigorously sealed pair after two indices.
-    let (delay, budget) = capture_window(targets.iter().map(|t| t.failed).max().unwrap_or(0));
+    let longest_delay_step = targets.iter().map(|t| t.delay_step).max().unwrap_or(0);
+    let (_,budget) = capture_window(longest_delay_step);
     let deadline = began + budget;
     let mut verified = None;
     {
         let mut s = shared.locked();
         if s.registration != registration || s.paused || s.through != Through::World || super::turn_speed(&s.heads) > super::FAST_TURN { return None; }
-        s.peek = Peek { mirror_delay: delay, #[cfg(feature = "sandbox-eye-recording")] recording: record.map(|r| r.number), targets: targets.to_vec(), crop: Some(crop), expires: Some(deadline), ..Peek::default() };
+        s.peek = Peek { began: Some(began), longest_delay_step, #[cfg(feature = "sandbox-eye-recording")] recording: record.map(|r| r.number), targets: targets.to_vec(), crop: Some(crop), expires: Some(deadline), ..Peek::default() };
     }
     let mut attempted = None;
     let mut acknowledged = Vec::new();
@@ -258,7 +289,7 @@ pub(super) fn capture(
     shared.locked().peek.restore();
     #[cfg(feature = "sandbox-eye-recording")]
     if let Some(log) = record {
-        log.note(format_args!("hide acknowledgements (row, index, request elapsed) {acknowledged:?}, last attempted frame {attempted:?}, GPU seal ms {seal_ms:?}, minimum after ack {delay:?}, request budget {:?}",deadline-began)); // i18n: not shown (recording diagnostics)
+        log.note(format_args!("hide acknowledgements (row, index, request elapsed) {acknowledged:?}, last attempted frame {attempted:?}, GPU seal ms {seal_ms:?}, longest delay tier {longest_delay_step}, request budget {:?}",deadline-began)); // i18n: not shown (recording diagnostics)
     }
     verified
 }
@@ -268,6 +299,18 @@ fn capture_window(failed: u8) -> (std::time::Duration, std::time::Duration) {
     let delay = match failed { 0 => 0, 1 => 50, 2 => 85, _ => 125 };
     let budget = if delay == 0 { super::PEEK_BUDGET } else { Duration::from_millis(delay + 40) };
     (Duration::from_millis(delay), budget)
+}
+
+/// Start slower mirrors first so ready rows can share their sealed copy. A shorter
+/// row always has its own watchdog and the first ready subset seals immediately.
+fn hide_window(step: u8, longest: u8, two_indices: std::time::Duration) -> (std::time::Duration,std::time::Duration) {
+    let (delay,budget) = capture_window(step);
+    let offset = capture_window(longest).0.max(two_indices).saturating_sub(delay.max(two_indices));
+    (offset,budget)
+}
+
+fn row_ready(step: u8, acknowledged: u32, current: u32, elapsed: std::time::Duration) -> bool {
+    after_hide(acknowledged,current) && elapsed >= capture_window(step).0
 }
 
 fn quiet_pose(angular_velocity: [f32;3]) -> bool {
@@ -332,17 +375,37 @@ fn uncovered(face: &Shown, paint: &Painted, view: &EyeView, from: [u32; 2], eye:
     if !readable(face, view, area) {
         return false;
     }
-    let [a, b, c, d] = face.corners().map(|p| view.project(p).unwrap());
-    let altitude = |origin: [f32; 2], x: [f32; 2], y: [f32; 2]| {
-        let (x, y) = ([x[0] - origin[0], x[1] - origin[1]], [y[0] - origin[0], y[1] - origin[1]]);
-        (x[0] * y[1] - x[1] * y[0]).abs() / y[0].hypot(y[1]).max(0.001)
-    };
-    let width_px = altitude(a, b, d).min(altitude(c, d, b)).min(altitude(b, a, c)).min(altitude(d, c, a));
-    let height_px = altitude(a, d, b).min(altitude(c, b, d)).min(altitude(b, c, a)).min(altitude(d, a, c));
-    if width_px < 8.0 || height_px < 8.0 {
-        return false;
-    }
-    let footprint = [(paint.width as f32 / width_px).max(1.0), (paint.height as f32 / height_px).max(1.0)];
+    let Some(footprint) = footprint(face,paint,view) else { return false; };
+    stroke_witnesses(paint, footprint, |u,v,channel| {
+        let point = apply(&face.pose,[(u-0.5)*face.width,(0.5-v)*face.height,0.]);
+        let [x,y] = view.project(point)?;
+        let (x,y) = (x-from[0] as f32,y-from[1] as f32);
+        let (mut lo,mut hi)=(255.0f32,0.0f32);
+        for dy in [-1.,0.,1.] { for dx in [-1.,0.,1.] {
+            let actual=eye.sample(x+dx,y+dy)[channel];
+            lo=lo.min(actual); hi=hi.max(actual);
+        }}
+        Some((lo,hi))
+    })
+}
+
+fn footprint(face: &Shown, paint: &Painted, view: &EyeView) -> Option<[f32;2]> {
+    let [w,h] = orbiters_translate::pipeline::projected_size(face.corners(),view)?;
+    (w >= 8. && h >= 8.).then(|| [(paint.width as f32/w).max(1.),(paint.height as f32/h).max(1.)])
+}
+
+pub(super) fn footprints(face:&Shown, paint:&Painted, views:&[EyeView;2]) -> Option<[[f32;2];2]> {
+    Some([footprint(face,paint,&views[0])?,footprint(face,paint,&views[1])?])
+}
+
+/// A perfectly clean, uniform replacement has zero contrast at every witness. If
+/// the submitted texture cannot prove even that, an opening at this scale is futile.
+pub(super) fn can_prove(paint:&Painted, footprints:[[f32;2];2]) -> bool {
+    let clean = |f| stroke_witnesses(paint,f,|_,_,_| Some((0.,0.)));
+    clean(footprints[0]) && (footprints[0] == footprints[1] || clean(footprints[1]))
+}
+
+fn stroke_witnesses(paint:&Painted, footprint:[f32;2], actual:impl Fn(f32,f32,usize)->Option<(f32,f32)>) -> bool {
     let rendered = Rgba { width: paint.width, height: paint.height, pixels: &paint.rgba };
     // A readable red-on-charcoal label can span only 52 luma levels. Compare
     // both images in the same strongest painted channel. All spatial, timing
@@ -368,9 +431,6 @@ fn uncovered(face: &Shown, paint: &Painted, view: &EyeView, from: [u32; 2], eye:
         let mut differences = 0;
         for col in 2..63 {
             let u = col as f32 / 64.0;
-            let point = apply(&face.pose, [(u - 0.5) * face.width, (0.5 - v) * face.height, 0.0]);
-            let Some([x, y]) = view.project(point) else { return false };
-            let (x, y) = (x - from[0] as f32, y - from[1] as f32);
             let (tx, ty) = (u * paint.width as f32, v * paint.height as f32);
             let mut paint_lo = 255.0f32;
             let mut paint_hi = 0.0f32;
@@ -381,14 +441,7 @@ fn uncovered(face: &Shown, paint: &Painted, view: &EyeView, from: [u32; 2], eye:
                     paint_hi = paint_hi.max(level);
                 }
             }
-            let (mut lo, mut hi) = (255.0f32, 0.0f32);
-            for dy in [-1.0, 0.0, 1.0] {
-                for dx in [-1.0, 0.0, 1.0] {
-                    let actual = eye.sample(x + dx, y + dy)[channel];
-                    lo = lo.min(actual);
-                    hi = hi.max(actual);
-                }
-            }
+            let Some((lo,hi)) = actual(u,v,channel) else { return false; };
             if dark.is_some_and(|(level, actual)| paint_lo - level > 75.0 && hi - actual < 10.0)
                 || light.is_some_and(|(level, actual)| level - paint_hi > 75.0 && actual - lo < 10.0)
             {
@@ -448,6 +501,25 @@ mod tests {
     }
 
     #[test]
+    fn a_slow_row_cannot_extend_a_ready_rows_hide() {
+        // Milliseconds after requesting the mixed crop, two public frame indices at 72 Hz.
+        let (fast_start,fast_budget)=hide_window(0,3,std::time::Duration::from_millis(28));
+        let (slow_start,slow_budget)=hide_window(3,3,std::time::Duration::from_millis(28));
+        assert_eq!(fast_start.as_millis(),97);
+        assert_eq!(slow_start.as_millis(),0);
+        assert_eq!(fast_budget,capture_window(0).1);
+        assert_eq!(slow_budget,capture_window(3).1);
+        let fast_ready=fast_start+std::time::Duration::from_millis(28);
+        let slow_ready=slow_start+capture_window(3).0;
+        assert_eq!(fast_ready,slow_ready);
+        // A late acknowledgement from the slow handle leaves the fast handle ready by itself.
+        let acknowledged = [(1,0,105,fast_start),(2,3,100,std::time::Duration::from_millis(30))];
+        let ready:Vec<_>=acknowledged.into_iter().filter(|(_,tier,index,ack)|
+            row_ready(*tier,*index,107,fast_ready-*ack)).map(|(id,_,_,_)|id).collect();
+        assert_eq!(ready,[1],"the ready subset seals now even while the other mirror is late");
+    }
+
+    #[test]
     fn peek_needs_the_copied_frame_and_that_frames_head() {
         let at_capture = moved_by([0.108, 0.0, 0.0]);
         assert_eq!(captured_head(92, None, at_capture), None);
@@ -498,6 +570,10 @@ mod tests {
         let paint = Painted { leading_px: 0, width: 64, height: 64, rgba: pixels(true), quad_width: 1.0, quad_height: 1.0 };
         let eye = Rgba { pixels: &paint.rgba, width: 64, height: 64 };
         assert!(!uncovered(&face, &paint, &view, [31, 31], eye), "a delayed mirror still showing our label");
+        let footprints=footprints(&face,&paint,&[view;2]).unwrap();
+        assert!(can_prove(&paint,footprints));
+        let uniform=Painted {rgba:pixels(false),..paint.clone()};
+        assert!(!can_prove(&uniform,footprints),"a clean copy could never disprove this texture");
         let blank = pixels(false);
         assert!(uncovered(&face, &paint, &view, [31, 31], Rgba { pixels: &blank, ..eye }));
         let mut coloured = paint.clone();

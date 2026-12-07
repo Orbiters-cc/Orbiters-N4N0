@@ -96,12 +96,26 @@ pub fn pending_source(
     })
 }
 
+/// Minimum perpendicular width and height in the projected quadrilateral, measured at
+/// both ends of each edge. Shared with the actual paint-absence test.
+pub fn projected_size(corners: [V3;4], view: &EyeView) -> Option<[f32;2]> {
+    let [Some(a),Some(b),Some(c),Some(d)] = corners.map(|p| view.project(p)) else { return None };
+    let altitude = |origin: [f32;2], x: [f32;2], y: [f32;2]| {
+        let (x,y) = ([x[0]-origin[0],x[1]-origin[1]],[y[0]-origin[0],y[1]-origin[1]]);
+        (x[0]*y[1]-x[1]*y[0]).abs()/y[0].hypot(y[1]).max(0.001)
+    };
+    Some([altitude(a,b,d).min(altitude(c,d,b)).min(altitude(b,a,c)).min(altitude(d,c,a)),
+        altitude(a,d,b).min(altitude(c,b,d)).min(altitude(b,c,a)).min(altitude(d,a,c))])
+}
+
 /// Keep both the source and its paint inside the normal reading region of both eyes,
 /// even on a widened crop retry. The extra space in the right eye is for disparity.
 pub fn source_checkable(source: &Placed, face: &Shown, views: &[EyeView; 2], areas: [[u32;4];2]) -> bool {
     let ordinary = world_read_areas(views.map(|v| v.size.map(|x| x as u32)), None);
     let safe = [0,1].map(|k| edge::intersect(areas[k], ordinary[k]));
-    whole_source(source, views, safe) && (0..2).all(|k| face.corners().into_iter()
+    whole_source(source, views, safe) && views.iter().all(|v| [source.corners(),face.corners()].into_iter()
+        .all(|corners| projected_size(corners,v).is_some_and(|size| size.iter().all(|&d| d >= 8.))))
+        && (0..2).all(|k| face.corners().into_iter()
         .all(|p| views[k].project(p).is_some_and(|px| edge::inside(safe[k], px))))
 }
 
@@ -117,7 +131,7 @@ pub fn source_checks(
     for face in shown {
         let Some(t) = face.track.and_then(|id| tracks.iter().find(|t| t.id == id)) else { continue };
         if !source_checkable(&t.placed, face, views, safe) { continue; }
-        if t.wants_peek(now) || (pending.and_then(|p| p.cover) == Some(t.id) && now >= t.retry_after) {
+        if t.wants_peek_from(now,geometry::origin(&views[0].eye)) || (pending.and_then(|p| p.cover) == Some(t.id) && now >= t.retry_after) {
             ids.push(t.id);
         }
     }
@@ -726,7 +740,7 @@ pub fn seen(look: &Look, track: &Track, clipped: &[TextBox]) -> Seen {
         if let Some(outline) = s.outline(view) {
             if outline.contains(c) {
                 return if s.track == Some(track.id) {
-                    if track.returned {
+                    if track.returned && track.inconclusive_opening.is_none() {
                         return Seen::Masked;
                     }
                     let changed = context(look, &track.placed).is_some_and(|now| context_changed(&track.context, &now));

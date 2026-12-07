@@ -1877,6 +1877,8 @@ mod tests {
         let placed = Placed { pose: quad.pose, width: quad.width, height: quad.height, measured: false, distance: 2.0 };
         core.tracker.tracks.push(Followed {
             source_strokes: None,
+            mirror_delay_step: 0,
+            inconclusive_opening: None,
             id: 9,
             text: "Flight Tool".into(),
             key: "flight tool".into(),

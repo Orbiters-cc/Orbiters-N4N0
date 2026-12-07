@@ -373,6 +373,12 @@ impl Core {
         }
     }
 
+    /// Current texture for a worker-side check of the actual submitted paint. The overlay checks
+    /// the identity of this allocation and the projected footprint again before it hides a handle.
+    pub fn source_paint(&self, id: u64) -> Option<Arc<Painted>> {
+        self.painted.get(&id).map(|(_,_,paint,_)| Arc::clone(paint))
+    }
+
     /// One look: read, place, follow, ask, paint. `gaze` is where the head looks now (origin, direction), to choose
     /// which translations to show when there are too many.
     pub fn step(&mut self, now: f64, look: &Look, gaze: (V3, V3)) -> anyhow::Result<Scene> {
@@ -462,11 +468,15 @@ impl Core {
         for id in &inconclusive {
             if let Some(t) = self.tracker.tracks.iter_mut().find(|t| t.id == *id) {
                 t.first_failed_check = None;
-                t.retry_after = now + 10.;
-                t.retry_open = false;
+                t.inconclusive(now,geometry::origin(&look.pair.views[0].eye));
             }
         }
         for (id, last_seen, in_view, sightings, misses, peeks, view) in shown_before {
+            if view == (crate::track::Seen::Covered { changed: true }) {
+                if let Some(t) = self.tracker.tracks.iter_mut().find(|t| t.id == id) {
+                    if let Some(ring) = pipeline::context(look,&t.placed) { t.context = ring; }
+                }
+            }
             if self.tracker.get(id).is_none() {
                 self.log.push(format!( // i18n: not shown (a log line)
                     "shown line {id} ended at this look ({view:?}): before this update, read {:.1} s ago, in view {:.1} s ago, {sightings} sightings, {misses} misses, {peeks} unverified peeks",
@@ -509,7 +519,7 @@ impl Core {
         track.retry_after = now + 3.0;
         track.retry_open = false;
         if track.world_source {
-            track.unverified_peeks = track.unverified_peeks.saturating_add(1);
+            track.failed_world_opening(now,gaze.0,true);
             // Proof of a hide is a prerequisite for examining the words beneath it.
             return None;
         }
@@ -1027,6 +1037,56 @@ mod tests {
         }
         assert_eq!(core.follow(170.,&look(false,false),source(false),check(),gaze(0.)).quads[0].track,id);
         assert!(core.follow(173.,&look(false,false),source(false),check(),gaze(0.)).quads.is_empty());
+    }
+
+    #[test]
+    fn a_settled_near_word_has_no_hides_when_too_small_and_bounds_inconclusive_openings() {
+        use crate::geometry::{EyeView, Mirror, IDENTITY};
+        let eye=EyeView{eye:IDENTITY, mirror:Mirror::whole_eye([-1.,1.,-1.,1.]),size:[1200.;2]};
+        let mut row=line("Platform",0.);
+        row.placed.pose[1][3]=0.;
+        let mut core=Core::new(None,Box::new(Echo),Reader{target:"fr".into(),reads:vec![]});
+        core.tracker.world_reads=true;
+        core.cache.put("fr","Platform","Quai".into());
+        for at in [0.,1.] { core.tracker.update(at,vec![row.clone()],&|_| Seen::Open); }
+        let quad=core.after_look(1.,gaze(0.),Default::default()).quads.remove(0);
+        let face=pipeline::Shown{track:Some(quad.track),pose:quad.pose,width:quad.width,height:quad.height};
+        let area=[[0,0,1200,1200];2];
+        let ids=|core:&Core,v:EyeView,now| pipeline::source_checks(&core.tracker.tracks,&[face],&[v;2],area,now).0;
+        let mut far=eye;
+        far.eye[2][3]=8.;
+        assert!(pipeline::projected_size(face.corners(),&far).unwrap()[1]<8.);
+        for sec in 2..=301 {
+            assert!(ids(&core,far,sec as f64).is_empty());
+            assert!(core.tracker.get(quad.track).is_some());
+        }
+        let mut opened=Vec::new();
+        for sec in 302..=601 {
+            let at=sec as f64;
+            if !ids(&core,eye,at).is_empty() {
+                opened.push(sec);
+                let track=core.tracker.tracks.iter_mut().find(|t|t.id==quad.track).unwrap();
+                // Both kinds of inconclusive opening are physically visible. An unstamped
+                // copy cannot teach a mirror delay. Reading texture cannot renew the source.
+                match opened.len() {
+                    1 => track.failed_world_opening(at,geometry::origin(&eye.eye),true),
+                    2 => track.failed_world_opening(at,geometry::origin(&eye.eye),false),
+                    _ => track.inconclusive(at,geometry::origin(&eye.eye)),
+                }
+            }
+        }
+        assert_eq!(opened,[302,322,362,442,562]);
+        let track=core.tracker.get(quad.track).unwrap();
+        assert_eq!((track.last_seen,track.mirror_delay_step),(1.,1));
+        assert!(ids(&core,eye,601.).is_empty());
+        let mut nearer=eye;
+        nearer.eye[2][3]=-0.9;
+        assert_eq!(ids(&core,nearer,601.),[quad.track]);
+        core.tracker.verified_rows=vec![quad.track];
+        core.tracker.update(601.,vec![row],&|_|Seen::Open);
+        let track=core.tracker.get(quad.track).unwrap();
+        assert!(track.inconclusive_opening.is_none());
+        assert_eq!(track.mirror_delay_step,1,"reuse the successful delay at the next check");
     }
 
     #[test]

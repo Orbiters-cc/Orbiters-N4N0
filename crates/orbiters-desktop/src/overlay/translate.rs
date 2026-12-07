@@ -1972,11 +1972,18 @@ fn reading(
             let views = [0, 1].map(|k| EyeView { eye: compose(head, &eye_to_head[k]), mirror: Mirror::whole_eye(raw[k]), size: sizes[k].map(|v| v as f32) });
             let c = lock();
             let (ids, focus) = orbiters_translate::pipeline::source_checks(&c.tracker.tracks, &shown, &views, areas, now);
-            let targets: Vec<_> = shown.iter().filter_map(|s| {
+            let candidates: Vec<_> = shown.iter().filter_map(|s| {
                 let id = s.track?;
-                let track = c.tracker.get(id)?;
-                ids.contains(&id).then(|| peek::Target { id, source: track.placed, bounds: peek::bounds(s, &views[0]), right_bounds: peek::bounds(s,&views[1]), failed:track.unverified_peeks })
+                if !ids.contains(&id) { return None; }
+                let t = c.tracker.get(id)?;
+                Some((*s,id,t.placed,t.mirror_delay_step,c.source_paint(id)?))
             }).collect();
+            drop(c);
+            let targets = candidates.into_iter().filter_map(|(face,id,source,delay_step,paint)| {
+                let footprints = peek::footprints(&face,&paint,&views)?;
+                peek::can_prove(&paint,footprints).then(|| peek::Target { id, source, delay_step, paint, footprints,
+                    did_hide: Arc::default(), bounds: peek::bounds(&face,&views[0]), right_bounds: peek::bounds(&face,&views[1]) })
+            }).collect::<Vec<_>>();
             (targets, focus)
         }).unwrap_or_default();
         let began = Instant::now();
@@ -2017,9 +2024,14 @@ fn reading(
             drop(s);
             let Some(head) = head else { continue };
             let views = [0,1].map(|k| EyeView { eye: compose(&head, &eye_to_head[k]), mirror: Mirror::whole_eye(raw[k]), size: sizes[k].map(|v| v as f32) });
-            for t in targets.iter().filter(|t| attempted_rows.contains(&t.id) && !opened.contains(&t.id) && current.iter().any(|face|
+            for t in targets.iter().filter(|t| t.did_hide.load(Ordering::Relaxed) && !opened.contains(&t.id) && current.iter().any(|face|
                 face.track == Some(t.id) && orbiters_translate::pipeline::source_checkable(&t.source, face, &views, areas))) {
-                c.unverified_peek(t.id, started.elapsed().as_secs_f64());
+                let now = started.elapsed().as_secs_f64();
+                if let Some(row) = c.tracker.tracks.iter_mut().find(|row| row.id == t.id) {
+                    // A hide that never reached an eligible GPU copy consumes a blink, but
+                    // supplies no evidence that the mirror needs a longer delay.
+                    row.failed_world_opening(now,orbiters_translate::geometry::origin(&views[0].eye),attempted_rows.contains(&t.id));
+                }
             }
             if peek_retry_logged.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(5)) {
                 note(&format!("proved {} of {} requested source openings; keeping the others masked", opened.len(), targets.len())); // i18n: not shown

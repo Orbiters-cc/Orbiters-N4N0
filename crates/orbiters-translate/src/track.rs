@@ -8,7 +8,7 @@
 //! after walking with a stick.
 //!
 //! Covered pixels and peripheral views cannot confirm the words. World tracks request a strict stereo reread after
-//! ten visible seconds and lose their permission to draw at 24 seconds. Known time offscreen does not use this budget.
+//! ten visible seconds. An overdue check alone never withdraws the row. Known time offscreen does not use this budget.
 //! Missing OCR and disproving the source are distinct observations.
 
 use crate::geometry::{self, add, normalized, scale, sub, V3};
@@ -99,6 +99,10 @@ pub struct Followed {
 
 #[derive(Clone, Debug)]
 pub struct Track {
+    /// Delay tier that actually uncovered this row, including later increases required by the mirror.
+    pub mirror_delay_step: u8,
+    /// Capture time, interval until the next attempt, and eye position at an inconclusive opening.
+    pub inconclusive_opening: Option<(f64, f64, V3)>,
     pub source_strokes: Option<Box<crate::pipeline::SourceStrokes>>,
     pub id: u64,
     /// The text as read (the best read so far), and its key for the translation cache.
@@ -153,6 +157,41 @@ pub struct Track {
 impl Track {
     pub fn wants_peek(&self, now: f64) -> bool {
         now >= self.retry_after && (self.returned || (self.world_source && now >= self.last_seen + self.check_interval))
+    }
+
+    pub(crate) fn new_check_view(&self, eye: V3) -> bool {
+        let Some((_,_,prior)) = self.inconclusive_opening else { return false; };
+        let centre = self.placed.centre();
+        let old = sub(prior,centre);
+        let new = sub(eye,centre);
+        let (a,b) = (geometry::norm(old),geometry::norm(new));
+        if a.min(b) <= 0.001 { return false; }
+        // A 25% change in projected scale, or a 10 degree change in viewing direction
+        // changes the sampling of these strokes. A stationary turn about the eye does neither.
+        a.max(b) >= 1.25*a.min(b) || geometry::dot(old,new) < a*b*10_f32.to_radians().cos()
+    }
+
+    pub(crate) fn wants_peek_from(&self, now: f64, eye: V3) -> bool {
+        self.wants_peek(now) || self.inconclusive_opening.is_some_and(|(at,_,_)|
+            now >= at + SOURCE_RECHECK_S && self.new_check_view(eye))
+    }
+
+    pub fn failed_world_opening(&mut self, now: f64, eye: V3, copied: bool) {
+        if copied {
+            self.unverified_peeks = self.unverified_peeks.saturating_add(1);
+            self.mirror_delay_step = self.mirror_delay_step.saturating_add(1).min(3);
+        }
+        self.inconclusive(now,eye);
+    }
+
+    pub(crate) fn inconclusive(&mut self, now: f64, eye: V3) {
+        let previous = if self.new_check_view(eye) { SOURCE_RECHECK_S } else {
+            self.inconclusive_opening.map_or(self.check_interval,|(_,interval,_)| interval)
+        };
+        let next = (2. * previous).min(120.);
+        self.inconclusive_opening = Some((now,next,eye));
+        self.retry_after = now + next;
+        self.retry_open = false;
     }
 
     /// Back-to-back samples can differ in framing or exposure. A provisional row gets
@@ -521,6 +560,7 @@ impl Tracker {
                         };
                     }
                     t.last_seen = now;
+                    t.inconclusive_opening = None;
                     t.first_failed_check = None;
                     t.retry_after = now;
                     t.retry_open = false;
@@ -533,6 +573,8 @@ impl Tracker {
                 }
                 None => fresh.push(Track {
                     source_strokes: None,
+                    mirror_delay_step: 0,
+                    inconclusive_opening: None,
                     id: {
                         self.next += 1;
                         self.next
@@ -598,6 +640,9 @@ impl Tracker {
                 Seen::Covered { changed: true } if t.world_source && t.settled() => {
                     // Surroundings can expedite a source check, but cannot supply its first blank.
                     t.check_interval = SOURCE_RECHECK_S;
+                    if let Some((at,_,_)) = t.inconclusive_opening.take() {
+                        t.retry_after = at + SOURCE_RECHECK_S;
+                    }
                     t.returned |= now >= t.last_seen + t.check_interval;
                     t.in_view = now;
                     t.misses = 0;

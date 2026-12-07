@@ -176,6 +176,8 @@ fn our_own_translations_are_masked_and_known_as_covered() {
     let look = Look { pair, area: [0, 0, SIZE[0], SIZE[1]], shown: &shown, zoom: None };
     let mut track = orbiters_translate::track::Track {
         source_strokes: None,
+        mirror_delay_step: 0,
+        inconclusive_opening: None,
         id: 1,
         text: LINES[0].into(),
         key: LINES[0].into(),

@@ -206,11 +206,20 @@ mod tests {
             assert_eq!(known.last_seen, 0.4);
         }
         look.pair.from[1][0] = 8;
-        // A clipped zoom-only detection is inconclusive even inside the main read.
-        assert_eq!(seen(&look, tracker.get(id).unwrap(), std::slice::from_ref(&full.boxed)), Seen::Masked);
-        assert_eq!(seen(&look, tracker.get(id).unwrap(), &[rect(9.0, 60.0, 17.0, 69.0)]), Seen::Open);
         let (found, clipped) = read(&look, &full);
         tracker.update(31.0, found, &|track| seen(&look, track, &clipped));
         assert_eq!(tracker.get(id).unwrap().last_seen, 31.0);
+
+        // A separate ambiguity: when the entire anchored rectangle fits the main read,
+        // a clipped zoom detection should protect just the known sign it intersects.
+        // The fitted 3D rectangle can extend past the original OCR run at an angle.
+        let whole_eye = vec![32; 80 * 80 * 4];
+        look.pair.pictures = [rgba(80, 80, &whole_eye); 2];
+        look.pair.from = [[0; 2]; 2];
+        look.area = [0, 0, 80, 80];
+        let known = tracker.get(id).unwrap();
+        assert_eq!(seen(&look, known, &[]), Seen::Open);
+        assert_eq!(seen(&look, known, std::slice::from_ref(&full.boxed)), Seen::Masked);
+        assert_eq!(seen(&look, known, &[rect(9.0, 60.0, 17.0, 69.0)]), Seen::Open);
     }
 }

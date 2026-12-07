@@ -108,9 +108,27 @@ class SessionGuards(unittest.TestCase):
         with patch.object(sandbox, 'owner_wants_vr', return_value=None), patch.object(self.s, 'vrchat', return_value=VRCHAT):
             self.s.tick()
         self.assertFalse(self.s.stop.is_set())
-        with patch.object(sandbox, 'owner_wants_vr', return_value=None):
+        with patch.object(sandbox, 'owner_wants_vr', return_value=None), patch.object(sandbox, 'processes', return_value=[]):
             self.s.tick()   # VRChat gone: the idle rule applies again
         self.assertTrue(self.s.stop.is_set())
+
+    def test_vrchat_exiting_by_itself_is_recorded_before_the_idle_end(self):
+        # 2026-12-07 23:04: SteamVR's watchdog aborted, VRChat quit, and the only record was "idle 10 min".
+        self.s.handle({'action': 'acquire', 'owner': 'a'})
+        self.s.handle({'action': 'release', 'lease_owner': 'a', 'lease_token': self.s.lease['holder']['token']})
+        self.s.lease['idle_since'] -= lease.IDLE_S + 1
+        writes = []
+        with patch.object(sandbox, 'owner_wants_vr', return_value=None), patch.object(sandbox, 'processes', return_value=[]), \
+                patch.object(self.s.eac, 'write', side_effect=lambda event, **kw: writes.append((event, kw))):
+            with patch.object(self.s, 'vrchat', return_value=VRCHAT):
+                self.s.tick()
+            self.s.tick()
+        events = [e for e, _ in writes]
+        self.assertIn('vrchat_exited', events)
+        self.assertLess(events.index('vrchat_exited'), events.index('session_end'))
+        exited = dict(writes)['vrchat_exited']
+        self.assertEqual(exited['steamvr'], 'no vrserver running')
+        self.assertIn('after VRChat 1 exited by itself', dict(writes)['session_end']['reason'])
 
     def test_the_owner_taking_his_headset_back_still_ends_a_session_with_vrchat(self):
         wants = "the owner's headset connected through Virtual Desktop"

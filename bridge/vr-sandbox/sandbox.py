@@ -1375,14 +1375,20 @@ class Session:
             return self.end_session('yield: '+wants)
         if lease.stale(self.lease['holder'],now):
             self.end_turn('expired')
-        if lease.idle_expired(self.lease,now) and not self.vrchat():
-            # A running VRChat keeps the session (2026-12-06): an idle shutdown closed it and the next turn paid a launch.
-            # The owner taking SteamVR back (above) still ends it.
-            return self.end_session('idle %d min'%(lease.IDLE_S//60))
+        # VRChat's own exit is written first: on 2026-12-07 23:04 SteamVR's watchdog aborted vrserver, VRChat quit with it,
+        # and the idle end below was the only record ("idle 10 min"), which read as the sandbox closing a running game.
         v=self.vrchat()
         if self.vrchat_seen and not v:
-            self.eac.write('vrchat_exited',pid=self.vrchat_seen['pid'],note='not closed by the sandbox (crash or closed in game)')
+            steamvr=sorted(p['pid'] for p in processes() if p['name'].lower()=='vrserver.exe')
+            self.eac.write('vrchat_exited',pid=self.vrchat_seen['pid'],steamvr=steamvr or 'no vrserver running',
+                           note='not closed by the sandbox (crash, SteamVR gone or closed in game)')
+            self.vrchat_lost=self.vrchat_seen['pid']
         self.vrchat_seen=v
+        if lease.idle_expired(self.lease,now) and not v:
+            # A running VRChat keeps the session (2026-12-06): an idle shutdown closed it and the next turn paid a launch.
+            # The owner taking SteamVR back (above) still ends it.
+            lost=getattr(self,'vrchat_lost',None)
+            return self.end_session('idle %d min'%(lease.IDLE_S//60)+(', after VRChat %d exited by itself'%lost if lost else ''))
 
     def handle(self,args):
         action=args.get('action')

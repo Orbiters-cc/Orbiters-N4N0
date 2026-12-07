@@ -593,17 +593,15 @@ impl Tracker {
                         && now - *t.first_failed_check.get_or_insert(now) >= SETTLED_MISS_S;
                     missed(&mut t) && !failed_again
                 },
-                Seen::Covered { changed: true } => {
+                Seen::Covered { changed: true } if t.world_source && t.settled() => {
+                    // Surroundings can expedite a source check, but cannot supply its first blank.
                     t.check_interval = SOURCE_RECHECK_S;
-                    let stays = missed(&mut t);
-                    if !stays && t.world_source && t.settled() {
-                        // A changed border is indirect evidence. Check the actual words
-                        // with the normal verified hide before retiring this label.
-                        t.returned = true;
-                        t.misses = 0;
-                        true
-                    } else { stays }
+                    t.returned |= now >= t.last_seen + t.check_interval;
+                    t.in_view = now;
+                    t.misses = 0;
+                    true
                 }
+                Seen::Covered { changed: true } => missed(&mut t),
                 Seen::Covered { changed: false } if t.returned && !t.world_source => missed(&mut t),
                 // Under its own translation with its surroundings unchanged: kept (a noisy compare before it is not counted
                 // twice), but no sighting of its words.
@@ -1251,6 +1249,13 @@ mod tests {
         let reset = &tracker.tracks[0];
         assert_eq!(reset.check_interval, 10.);
         assert!(!reset.wants_peek(411.) && reset.wants_peek(412.));
+        let id = reset.id;
+        for at in [410.,411.,412.] { tracker.update(at, vec![], &|_| Seen::Covered { changed: true }); }
+        tracker.verified_rows = vec![id];
+        tracker.update(413., vec![], &|_| Seen::Open);
+        assert!(tracker.get(id).is_some(), "the changed ring cannot count as a blank check");
+        tracker.update(416., vec![], &|_| Seen::Open);
+        assert!(tracker.get(id).is_none());
     }
 
     #[test]

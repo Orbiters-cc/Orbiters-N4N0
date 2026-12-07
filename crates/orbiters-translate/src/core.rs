@@ -429,7 +429,11 @@ impl Core {
                 pipeline::seen(look, track, &[])
             } else {
                 let view = pipeline::seen(look, track, &clipped);
-                if view == crate::track::Seen::Open && !targeted && look.shown.iter().any(|s| s.track == Some(track.id)) {
+                if view == crate::track::Seen::Open && !targeted && track.world_source && (
+                    look.shown.iter().any(|s| s.track == Some(track.id)) ||
+                    (self.ever_shown.contains(&track.id) && !verified_rows.iter().any(|p| crate::track::occupies_row(&track.placed,p))
+                        && !pipeline::empty_source(look,&track.placed))
+                ) {
                     // A correction can shift the predicted source away from its own still-submitted cover.
                     // An ordinary look cannot count as having opened that label.
                     crate::track::Seen::Masked
@@ -1003,6 +1007,9 @@ mod tests {
             let scene = core.follow(at,&look(l,r),source(false),check(),gaze(0.));
             assert_eq!(scene.quads[0].track,id);
             assert!(core.tracker.get(id).unwrap().first_failed_check.is_none());
+        }
+        for at in [153.,157.,161.] {
+            assert_eq!(core.follow(at,&look(true,true),source(false),Default::default(),gaze(0.)).quads[0].track,id);
         }
         assert_eq!(core.follow(170.,&look(false,false),source(false),check(),gaze(0.)).quads[0].track,id);
         assert!(core.follow(173.,&look(false,false),source(false),check(),gaze(0.)).quads.is_empty());

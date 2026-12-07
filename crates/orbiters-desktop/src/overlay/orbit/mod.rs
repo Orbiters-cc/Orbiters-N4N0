@@ -3668,6 +3668,9 @@ impl Panels {
         // Along a smoothing slider: seen as it moves, saved when let go.
         if let Some(Action::Set(panels::Pick::SmoothingBar(which))) = action {
             if let Some(p) = self.sheet_pointer {
+                if self.smoothing_held.is_none() {
+                    super::vr_log::line(&format!("sheet: smoothing {which:?} held at {} ms", panels::smoothing_at(p.x))); // i18n: not shown (a log's line)
+                }
                 self.smoothing_held = Some((which, panels::smoothing_at(p.x)));
             }
             return out;
@@ -5025,7 +5028,10 @@ impl Panels {
         if let Some((which, held)) = self.smoothing_held.take() {
             // Where it was let go.
             let ms = self.sheet_pointer.map_or(held, |p| panels::smoothing_at(p.x));
-            if let Some(patch) = panels::Smoothed::patch(which, ms, Some(self.backend.view().settings.tracking.ms)) {
+            let patch = panels::Smoothed::patch(which, ms, Some(self.backend.view().settings.tracking.ms));
+            // A headset's session says when a held slider was saved (camera-layout-9: never before its trigger is up).
+            super::vr_log::line(&format!("sheet: smoothing {which:?} let go at {ms} ms, {}", if patch.is_some() { "saved" } else { "nothing to save" })); // i18n: not shown (a log's line)
+            if let Some(patch) = patch {
                 self.backend.patch_smoothing(patch);
             }
         }

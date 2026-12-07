@@ -4473,7 +4473,22 @@ impl OrbitVr {
                 });
                 let pointed: [String; 2] = std::array::from_fn(|h| lit.filter(|_| self.active == Some(h))
                     .map_or("null".to_owned(), |(zone,action)| format!("\"{zone:?}|{action:?}\"")));
-                let datagram = format!("{{\"qpc_ns\":{},\"ms\":{ms},\"firm\":{:.3},\"lifted\":{lifted},\"flying\":{},\"pointed\":[{},{}],{body}}}", orbiters_core::clock::now_ns(), aimed.firm, !self.camera_flights.is_empty(), pointed[0], pointed[1]);
+                // The Quick Menu's tiles and a sheet's items where they are seen, so the sandbox's script reaches a sheet's slider with the
+                // camera up (camera-layout-9: a slider held across the camera's parts). Each item's middle, half its width and the panel's across.
+                let others: Vec<String> = quads.iter().filter(|(_, placed)| Zone::QUICK_MENU.contains(&placed.zone) || placed.zone == Zone::Takeover).filter_map(|(base, placed)| {
+                    let p = self.panels.all().find(|p| p.zone == placed.zone)?;
+                    let quad = presented_camera_quad(*base, self.sent.0.get(&placed.zone), p.shown);
+                    let across = space::unit(space::axis(&quad.transform, 0))?;
+                    (quad.width > 0.).then(|| p.items.iter().filter(|item| item.action != super::Action::Idle).map(|item| {
+                        let c = item.rect.center();
+                        let (u, v) = (c.x / p.logical.x.max(1.0), c.y / p.logical.y.max(1.0));
+                        let at = space::apply(&quad.transform, [(u - 0.5) * quad.width, (0.5 - v) * quad.height, 0.0]);
+                        let half = item.rect.width() / 2.0 / p.logical.x.max(1.0) * quad.width;
+                        let r = item.rect.width().min(item.rect.height()) / 2.0 / p.logical.x.max(1.0) * quad.width;
+                        format!("{{\"zone\":\"{:?}\",\"action\":\"{:?}\",\"at\":[{:.4},{:.4},{:.4}],\"r\":{r:.4},\"half\":{half:.4},\"across\":[{:.4},{:.4},{:.4}]}}", p.zone, item.action, at[0], at[1], at[2], across[0], across[1], across[2])
+                    }).collect::<Vec<_>>())
+                }).flatten().collect();
+                let datagram = format!("{{\"qpc_ns\":{},\"ms\":{ms},\"firm\":{:.3},\"lifted\":{lifted},\"flying\":{},\"pointed\":[{},{}],\"others\":[{}],{body}}}", orbiters_core::clock::now_ns(), aimed.firm, !self.camera_flights.is_empty(), pointed[0], pointed[1], others.join(","));
                 let _ = socket.send_to(datagram.as_bytes(), (std::net::Ipv4Addr::LOCALHOST, PARTS_FEED_PORT));
             }
         }

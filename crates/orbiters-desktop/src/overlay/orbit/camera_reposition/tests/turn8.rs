@@ -121,7 +121,9 @@ fn turn8_a_measured_width_explains_the_next_recorded_pictures() {
 }
 
 #[test]
-fn turn8_occlusion_keeps_a_continuously_tracked_grip_but_a_lying_panel_expires() {
+/// Round 7 (orchestrator's rule): an untouched lying panel's corners at the pose the fifth mark saw keep its way up too, as a continuously
+/// tracked grip does (`lying_corners_inherit_the_way_up_only_while_untouched`: not once moved or gripped).
+fn turn8_occlusion_keeps_a_continuously_tracked_grip_and_an_untouched_lying_panel() {
     let t = Instant::now();
     for holder in [None, Some(1)] {
         let mut r = Reposition::default();
@@ -132,9 +134,9 @@ fn turn8_occlusion_keeps_a_continuously_tracked_grip_but_a_lying_panel_expires()
             if ms == 0 || ms == 700 {
                 let m = Measured { odd: ms == 0, frame_time_s: Some(sys), frame_index: Some(ms as u32), ..marked_at(plane(), identity()) };
                 if ms > 0 {
-                    assert_eq!(r.known().way_up, holder.is_some());
+                    assert!(r.known().way_up);
                 }
-                assert_eq!(r.oriented_sample(&m, holder).is_ok(), ms == 0 || holder.is_some());
+                assert!(r.oriented_sample(&m, holder).is_ok());
             }
         }
     }

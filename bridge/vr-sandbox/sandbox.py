@@ -60,6 +60,7 @@ ORPHAN_LOG = ROOT / 'orphan.log'          # one dated line whenever a dead sessi
 MARKER = ROOT / 'RESTORE-NEEDED.txt'      # exists exactly while a session whose controller is gone is not restored
 DEFAULT_RENDER = [1080, 1200]
 HEADSET_HOLD_S = 10               # a Virtual Desktop headset connection must last this long before the session yields
+NOT_A_HEADSET_PORTS = {80, 443, 1900, 5000}   # the streamer's web/UPnP calls to the router (2026-12-07 false yield)
 NEUTRAL_POSES = ([0, 1.65, 0], [-.25, 1.2, -.35], [.25, 1.2, -.35])
 STEAM = BASE/'steam' if BASE else Path('C:/Program Files (x86)/Steam')
 RUNTIME = STEAM / 'steamapps/common/SteamVR'
@@ -991,10 +992,15 @@ def private_address(ip):
 def headset_connected():
     """The owner's headset is on: Virtual Desktop's streamer holds a TCP connection to a device on the local network
     (its idle connection goes to VD's internet service, which is ignored). Not yet seen with a real headset
-    connection (none was made while this was written, 2026-11-13); it errs towards yielding."""
+    connection (none was made while this was written, 2026-11-13); it errs towards yielding.
+    2026-12-07 13:36Z false yield: after an Ethernet link drop (13:36:14-22Z) the streamer's own HTTP client held a
+    connection to the router (192.168.1.254:80) past HEADSET_HOLD_S and the session closed VRChat (11-14 20:41 too). Only
+    connections whose REMOTE port is a web/UPnP service are dropped: a headset's end is its OS's ephemeral port or VD's own
+    3881x, never one of these. Everything else still counts (a missed real headset is worse than a false yield)."""
     for info in vrchat_life.game_processes({'virtualdesktop.streamer.exe'}):
         try:
             for c in psutil.Process(info['pid']).connections('tcp'):
+                if c.raddr and c.raddr.port in NOT_A_HEADSET_PORTS:continue
                 if c.status=='ESTABLISHED' and c.raddr and private_address(c.raddr.ip):return True
         except psutil.Error:pass
     return False

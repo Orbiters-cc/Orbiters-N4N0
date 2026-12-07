@@ -406,26 +406,27 @@ pub(super) fn verify(engine: &mut Engine, look: &Look, placed: Vec<(&Line, Place
         let Some(model) = model else { continue };
         let reads = model.read(right_input, &boxes)?;
         for ((line, placed, _), other) in group.into_iter().zip(reads) {
-            if let Some(record) = engine.record_stereo.as_mut() {
-                record.push((line.boxed.bounds(), line.text.clone(), line.confidence, other.text.clone(), other.confidence));
-            }
+            let mut outcome = |stage| {
+                if let Some(record) = engine.record_stereo.as_mut() {
+                    record.push((line.boxed.bounds(), line.text.clone(), line.confidence, other.text.clone(), other.confidence, stage));
+                }
+            };
             // Both eyes use the same glyph-run boundaries. A trailing arrow is
             // outside the word in either eye; a second run is ambiguous here.
             let runs = crate::runs::split(&other);
-            let [other] = runs.as_slice() else { continue };
+            let [other] = runs.as_slice() else { outcome("right glyph runs"); continue };
             if other.confidence >= super::LEAST && crate::track::key(&other.text) == crate::track::key(&line.text) {
                 let colours = super::colours(pair, &line.boxed);
                 let cover = ink_box(pair, &line.boxed, colours);
                 if continuing_ink(pair.pictures[0], pair.from[0], &cover, colours) {
                     if let Some(other_cover) = other_eye(pair, &cover, placed) {
-                        if continuing_ink(pair.pictures[1], pair.from[1], &other_cover, colours) { continue; }
+                        if continuing_ink(pair.pictures[1], pair.from[1], &other_cover, colours) { outcome("continuing ink"); continue; }
                     }
                 }
                 let plane = crate::place::Plane { point: placed.centre(), normal: geometry::axis(&placed.pose, 2) };
-                let Some(fit) = crate::place::on_plane(&pair.views[0], &cover, &plane, placed.measured) else { continue };
-                if !source_fits(pair, &cover, &fit) || !letters_span_cover(line, placed, &fit) {
-                    continue;
-                }
+                let Some(fit) = crate::place::on_plane(&pair.views[0], &cover, &plane, placed.measured) else { outcome("source plane"); continue };
+                if !source_fits(pair, &cover, &fit) { outcome("source projection or depth"); continue; }
+                if !letters_span_cover(line, placed, &fit) { outcome("glyph run does not explain ink"); continue; }
                 let (text, confidence) = whole_word(model, look, line, other, placed, &cover)?;
                 let mut s = sighting(look, line, fit, colours);
                 s.text = text;
@@ -435,7 +436,10 @@ pub(super) fn verify(engine: &mut Engine, look: &Look, placed: Vec<(&Line, Place
                 s.ink_bounded = true;
                 s.leading_room = leading_room(look, &fit, colours);
                 s.confidence = confidence;
+                outcome("accepted");
                 accepted.push(s);
+            } else {
+                outcome("right confidence or words disagree");
             }
         }
     }

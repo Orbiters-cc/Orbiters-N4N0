@@ -2085,7 +2085,7 @@ fn reading(
                 engine.record_stereo = record.as_ref().map(|_| Vec::new());
                 let read = engine.read_world_rows(&look, &targets);
                 if let Some((log, pairs)) = record.as_ref().zip(engine.record_stereo.take()) {
-                    log.note(format_args!("stereo candidates (left bounds, word, confidence, right word, confidence) {pairs:?}"));
+                    log.note(format_args!("stereo candidates (left bounds, word, confidence, right word, confidence, decision) {pairs:?}"));
                 }
                 lock().engine = Some(engine);
                 read

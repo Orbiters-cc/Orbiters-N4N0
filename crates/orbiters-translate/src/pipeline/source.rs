@@ -402,6 +402,26 @@ mod tests {
     }
 
     #[test]
+    fn leading_cover_stops_before_a_differently_coloured_icon() {
+        let view = EyeView { eye: IDENTITY, mirror: Mirror::whole_eye([-1.,1.,-1.,1.]), size: [160.;2] };
+        let row = TextBox { corners: [[60.,50.],[130.,50.],[130.,90.],[60.,90.]], score: 1., vertical: false };
+        let plane = crate::place::Plane { point: [0.,0.,-2.], normal: [0.,0.,1.] };
+        let source = crate::place::on_plane(&view,&row,&plane,true).unwrap();
+        let colours = Colours { background: [10;3], text: [220,90,10] };
+        for icon in [false,true] {
+            let rgba: Vec<_> = (0..160*160).flat_map(|i| {
+                if icon && i % 160 < 57 && (58..80).contains(&(i/160)) { [0,20,255,255] } else { [10,10,10,255] }
+            }).collect();
+            let picture = super::super::rgba(160,160,&rgba);
+            let look = Look { pair: Pair { pictures: [picture;2], views: [view;2], from: [[0;2];2] },
+                area: [0,0,160,160], shown: &[], zoom: None };
+            let pixels = leading_room(&look,&source,colours) / source.width * 70.;
+            if icon { assert!((1.5..=3.1).contains(&pixels), "{pixels}"); }
+            else { assert!((7.0..=8.1).contains(&pixels), "{pixels}"); }
+        }
+    }
+
+    #[test]
     fn neighbouring_ink_does_not_set_word_height_or_take_its_edge_margin() {
         let view = EyeView { eye: IDENTITY, mirror: Mirror::whole_eye([-1.0, 1.0, -1.0, 1.0]), size: [80.0; 2] };
         let b = TextBox { corners: [[23., 28.], [56., 28.], [56., 52.], [23., 52.]], score: 1.0, vertical: false };

@@ -1980,8 +1980,9 @@ fn reading(
                 }
             }
         }
+        let mut attempted_rows = Vec::new();
         let verified = if targets.is_empty() { None } else {
-            peek::capture(&targets, record.as_ref(), registration, shared, stop, source, reader, crops, &mut pictures, eye_to_head, raw)
+            peek::capture(&targets, &mut attempted_rows, record.as_ref(), registration, shared, stop, source, reader, crops, &mut pictures, eye_to_head, raw)
         };
         let opened = verified.as_ref().map(|f| f.verified.clone()).unwrap_or_default();
         if targets.iter().any(|t| !opened.contains(&t.id)) {
@@ -1993,7 +1994,7 @@ fn reading(
             drop(s);
             let Some(head) = head else { continue };
             let views = [0,1].map(|k| EyeView { eye: compose(&head, &eye_to_head[k]), mirror: Mirror::whole_eye(raw[k]), size: sizes[k].map(|v| v as f32) });
-            for t in targets.iter().filter(|t| !opened.contains(&t.id) && current.iter().any(|face|
+            for t in targets.iter().filter(|t| attempted_rows.contains(&t.id) && !opened.contains(&t.id) && current.iter().any(|face|
                 face.track == Some(t.id) && orbiters_translate::pipeline::source_checkable(&t.source, face, &views, areas))) {
                 c.unverified_peek(t.id, started.elapsed().as_secs_f64());
             }

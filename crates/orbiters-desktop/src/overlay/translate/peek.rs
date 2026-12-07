@@ -142,6 +142,7 @@ impl Peek {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn capture(
     targets: &[Target],
+    attempted_rows: &mut Vec<u64>,
     record: Option<&super::check_record::Record<'_>>,
     registration: u32,
     shared: &std::sync::Mutex<super::Shared>,
@@ -159,6 +160,9 @@ pub(super) fn capture(
     // A mirror can keep returning identical pixels even as the public frame counter advances.
     // Sample the label's eye rectangle before hiding, then require a local change independently
     // of where the later head pose projects the label.
+    if !source.frame_timing().is_some_and(|t| t.hmd_pose.pose_is_valid && quiet_pose(t.hmd_pose.angular_velocity)) {
+        return None;
+    }
     let before_index = source.frame_index();
     let before = reader.read_part(source, vr::compositor::Eye::Left, crops[0]).ok()?;
     let before_right = record.and_then(|_| reader.read_part(source,vr::compositor::Eye::Right,crops[1]).ok());
@@ -196,9 +200,12 @@ pub(super) fn capture(
         };
         if let Some(mut f) = frame.filter(|f| attempted != Some(f.index)) {
             attempted = Some(f.index);
+            for (face, _) in &f.rows {
+                if let Some(id) = face.track.filter(|id| !attempted_rows.contains(id)) { attempted_rows.push(id); }
+            }
             let copied = reader.read_peek_into(source, crops, pictures, &mut |index| {
                 let mut s = shared.locked();
-                if Instant::now() >= deadline || s.peek.expires != Some(deadline) || super::turn_speed(&s.heads) > super::FAST_TURN || s.registration != registration || s.paused || s.through != Through::World || f.index != index {
+                if stop.load(Ordering::Relaxed) || Instant::now() >= deadline || s.peek.expires != Some(deadline) || super::turn_speed(&s.heads) > super::FAST_TURN || s.registration != registration || s.paused || s.through != Through::World || f.index != index {
                     return false;
                 }
                 seal_ms = Some(began.elapsed().as_secs_f64()*1000.);

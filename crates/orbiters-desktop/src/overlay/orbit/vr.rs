@@ -1892,8 +1892,10 @@ impl OrbitVr {
         let prediction = (prediction + photons).min(0.1);
         let mut poses = [Pose::default(); MAX_DEVICES];
         steamvr.predicted_poses(Universe::Standing, prediction, &mut poses);
-        let device = |role| steamvr.controller_index(role).filter(|&d| (d as usize) < MAX_DEVICES && poses[d as usize].pose_is_valid).map(|d| poses[d as usize].device_to_absolute);
-        let hands = [device(ControllerRole::LeftHand), device(ControllerRole::RightHand)];
+        let sampled = crate::flight::now();
+        let devices = [ControllerRole::LeftHand, ControllerRole::RightHand].map(|role| steamvr.controller_index(role));
+        let tracked = |d: u32| poses.get(d as usize).filter(|p| p.pose_is_valid);
+        let hands = devices.map(|d| d.and_then(tracked).map(|p| p.device_to_absolute));
         let head = poses[0].pose_is_valid.then_some(poses[0].device_to_absolute);
         if !self.camera_reckon.opened() {
             // VRChat's grab as the binding VRChat uses clicks it, read anew at each opening (a binding changed in SteamVR's settings counts).
@@ -1927,7 +1929,8 @@ impl OrbitVr {
         }
         let held = self.camera_reckon.held_hand();
         // Unknown input is not a release: the holding hand keeps it.
-        let clicked: [bool; 2] = if input_read { let g = actions.grab_states(steamvr); std::array::from_fn(|i| g[i].unwrap_or(held == Some(i))) } else { std::array::from_fn(|i| held == Some(i)) };
+        let clicks = if input_read { actions.grab_states(steamvr) } else { [None; 2] };
+        let clicked = std::array::from_fn(|i| clicks[i].unwrap_or(held == Some(i)));
         // Pulled as far as VRChat's own grab needs (`vrchat_grip`); our click where SteamVR gives no pull or VRChat's grab is not one.
         let pulls = if input_read { actions.grip_pulls(steamvr) } else { [None; 2] };
         let grips = self.camera_grips.step(pulls, self.camera_grab_clicks.unwrap_or([None; 2]), clicked);
@@ -1938,6 +1941,19 @@ impl OrbitVr {
         let stepped = frame;
         let frame = if self.camera_lining { frame } else { self.camera_resync_turn(frame, hands, grips, &happened) };
         let frame = self.camera_reposition_turn(steamvr, head, hands, frame, sandbox);
+        if crate::flight::on() {
+            use crate::flight::{self, Device, Rec, Turn};
+            let device = |p: &Pose| Device { pose: p.device_to_absolute, velocity: p.velocity, angular: p.angular_velocity };
+            flight::push(Rec::Turn(Turn {
+                t: sampled, prediction_s: prediction, head: tracked(0).map(device),
+                hands: devices.map(|d| d.and_then(tracked).map(device)), devices,
+                grips: clicks, pulls, triggers, sticks: None,
+            }));
+            for (name, hand) in [("taken", happened.taken), ("let_go", happened.let_go), ("ignored", happened.ignored), ("passed_from", happened.passed_from), ("pressed", happened.pressed.map(|p| p.0))] {
+                if hand.is_some() { flight::event(name, hand, None, None); }
+            }
+            if happened.closed { flight::event("closed", None, None, None); } // i18n: not shown (flight recorder)
+        }
         if self.camera_session.on() {
             let now = Instant::now();
             let h = &happened;
@@ -1978,12 +1994,19 @@ impl OrbitVr {
                 }
             }
         }
-        let frame = frame?;
-        // Not shown at a place not known yet (Request 18: shown at the sandbox's guess, the tools stood beside nothing of VRChat's).
-        let unreadable = self.camera_watch.as_ref().is_some_and(|watch| watch.problem().is_some());
-        if !self.camera_measuring.shown(self.camera_reckon.taken_since_open(), unreadable) {
-            return None;
+        // A missing frame short-circuits the watch check as it did before.
+        let shown = frame.filter(|_| {
+            let unreadable = self.camera_watch.as_ref().is_some_and(|watch| watch.problem().is_some());
+            self.camera_measuring.shown(self.camera_reckon.taken_since_open(), unreadable)
+        });
+        if crate::flight::on() {
+            crate::flight::push(crate::flight::Rec::Camera(crate::flight::Camera {
+                t: crate::flight::now(), hands, grips, held: self.camera_reckon.held_hand().map(|h| h as u8),
+                copy: stepped, shown, unit: self.camera_reckon.unit(),
+                right_side: self.camera_side == camera_track::Side::Right, clearance: self.camera_clearance,
+            }));
         }
+        let frame = shown?;
         let unit = self.camera_reckon.unit();
         self.camera_panel_seen_ns = Some(orbiters_core::clock::now_ns());
         self.camera_looks = self.camera_looks.max(CAMERA_LOOKS_TO_SHOW);
@@ -2072,6 +2095,7 @@ impl OrbitVr {
                         self.camera_blend = None;
                         self.camera_measuring.measured = true;
                         self.camera_reposition_ease = Some((now, super::camera_reckon::then(&super::camera_reckon::undone(&room), &plane)));
+                        crate::flight::event("reposition", held, Some(by_m), None); // i18n: not shown (flight recorder)
                         self.camera_reposition.done(now, by_m, deg);
                         let took = self.camera_reposition.took(now);
                         super::super::vr_log::line(&format!("camera reposition: put on VRChat's panel, {:.1} mm and {:.2}° from where the tools were, {pictures} pictures agreeing, in {} ms, width {:.1} mm", by_m * 1000.0, deg, took.as_millis(), rp::width_m(measured_unit) * 1000.0)); // i18n: not shown (diagnostics)
@@ -2131,7 +2155,9 @@ impl OrbitVr {
         let mut done = Vec::new();
         if let Some((ns, pose, options)) = camera_pose_since(self.camera_pose_seen_ns) {
             self.camera_pose_seen_ns = ns;
-            let received = now.checked_sub(Duration::from_nanos(orbiters_core::clock::now_ns().saturating_sub(ns))).unwrap_or(now);
+            let consumed = orbiters_core::clock::now_ns();
+            let received = now.checked_sub(Duration::from_nanos(consumed.saturating_sub(ns))).unwrap_or(now);
+            crate::flight::push(crate::flight::Rec::CameraPose { t: consumed, received: ns, pose, smooth: options.smooth, level: options.level });
             self.camera_session.vrchat(now, received, pose, options.smooth, options.level);
             done.extend(self.camera_resync.heard(received, pose, options, &mut self.camera_reckon));
         }
@@ -2146,6 +2172,7 @@ impl OrbitVr {
                 Resynced::WorldMoved => ("world_moved", None, None),
                 Resynced::Silence => ("silence", None, None),
             };
+            crate::flight::event(name, hand, by, None);
             self.camera_session.event(now, name, by, hand);
         }
         self.camera_session.world(now, self.camera_resync.world.as_ref());
@@ -3482,6 +3509,11 @@ impl OrbitVr {
     /// What its caches hold, in bytes ([`super::super::held_bytes`]).
     pub fn held_bytes(&self) -> Vec<(&'static str, u64)> {
         self.panels.held_bytes()
+    }
+
+    /// Whether the camera scanner is active for this turn.
+    pub fn qr_scanning(&self) -> bool {
+        self.panels.facts.camera.qr != super::panels::CameraQr::Off
     }
 
     /// The page painter panicked too often: the session is to end (verify2).

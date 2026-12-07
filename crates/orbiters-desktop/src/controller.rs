@@ -2303,6 +2303,16 @@ impl Controller {
                     _ => {}
                 }
             }
+            // The flight recorder (batch 1207): VRChat's camera, tracking, motion and N4N0's anchor, as they came.
+            if crate::flight::in_vr() {
+                let number = |v: &OscValue| match v { OscValue::Float(f) => Some(*f), OscValue::Int(i) => Some(*i as f32), OscValue::Bool(b) => Some(f32::from(u8::from(*b))), _ => None };
+                match &event {
+                    OscEvent::Parameter { name, value } => crate::flight::parameter(at_ns, name, number(value)),
+                    OscEvent::Values { address, values } => crate::flight::osc(at_ns, false, address, values.iter().map(number)),
+                    OscEvent::AvatarChanged { .. } => crate::flight::osc(at_ns, false, AVATAR_CHANGE, std::iter::empty()),
+                    _ => {}
+                }
+            }
             match event {
                 OscEvent::Parameter { name, value } => {
                     if let OscValue::Float(v) = value {
@@ -4004,6 +4014,8 @@ fn spawn_watchers(ctl: Shared) {
                         s.vrchat.pid = pid;
                         s.steamvr.running = steamvr;
                         s.steamvr.pid = steamvr_pid;
+                        // The flight recorder keeps VRChat's camera and tracking messages while SteamVR runs (batch 1207).
+                        crate::flight::set_in_vr(steamvr);
                         c
                     });
                     if let Some(pid) = started {

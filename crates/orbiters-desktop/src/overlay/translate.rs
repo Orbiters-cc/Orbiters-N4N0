@@ -547,6 +547,7 @@ impl TranslateHost {
         // The head now, for the thread to find it at the moment of a look.
         let mut poses = [vr::Pose::default(); vr::MAX_DEVICES];
         cx.steamvr.poses(vr::Universe::Standing, &mut poses);
+        crate::flight::tracking(&poses, cx.sticks);
         // What VRChat said of the player's speed, then how far the sticks moved the world this turn.
         for (at, name, value) in cx.locomotion.iter() {
             let (at, value) = (at.saturating_duration_since(self.clock).as_secs_f64(), *value);
@@ -710,6 +711,18 @@ impl TranslateHost {
             self.placed_with = self.motion.to_tracking;
             for slot in self.slots.iter().filter(|s| s.handle != 0 && (s.visible || s.to > 0.0)) {
                 let _ = cx.overlay.set_transform_absolute(slot.handle, &matrix(&self.motion.tracking(&slot.pose)));
+            }
+        }
+        if crate::flight::on() {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static LAST_NS: AtomicU64 = AtomicU64::new(0);
+            let t = crate::flight::now();
+            let last = LAST_NS.load(Ordering::Relaxed);
+            if t.saturating_sub(last) >= 100_000_000 && LAST_NS.compare_exchange(last, t, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+                for (index, slot) in self.slots.iter().enumerate().filter(|(_, s)| s.handle != 0 && s.visible) {
+                    let pose = matrix(&self.motion.tracking(&slot.pose));
+                    crate::flight::push(crate::flight::Rec::Label { t, index, pose });
+                }
             }
         }
         // Through a pane: only what is seen through it shows.

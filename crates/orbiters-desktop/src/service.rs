@@ -1305,6 +1305,10 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
         single::Instance::First(guard) => guard,
         single::Instance::Other => return Ok(()),
     };
+    // The flight recorder (batch 1207): VRChat's camera and tracking messages, kept while SteamVR runs. Started by the one service
+    // only: a second launch that only shows the window or quits never writes or prunes the recorder's folder.
+    crate::flight::start("service", String::new());
+    let _ = orbiters_core::osc::SENT.set(crate::flight::osc_sent);
 
     // An update that was ready when the app last quit installs now, before anything runs; its setup starts the app
     // again once done.

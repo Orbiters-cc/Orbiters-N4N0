@@ -65,6 +65,11 @@ pub const HELD_TAKE: TakeRule = TakeRule { point: [-0.0321, -0.0322, 0.0857], ce
 
 /// Whether `hand`'s grip (its controller at `pose`) takes the panel by `rule`.
 pub fn vrchat_takes(rule: &TakeRule, panel: &Matrix34, pose: &Matrix34, hand: usize, scale: f32) -> bool {
+    // A pose SteamVR flags valid can still hold NaN or infinity: `max(0.0)` below would read NaN as "inside", and the panel would be
+    // fixed to a pose that is not one.
+    if !finite(pose) || !finite(panel) || !scale.is_finite() {
+        return false;
+    }
     let point = [if hand == 0 { -rule.point[0] } else { rule.point[0] }, rule.point[1], rule.point[2]];
     let at = add(column(pose, 3), turn(pose, point));
     let p = undone(panel);
@@ -72,6 +77,10 @@ pub fn vrchat_takes(rule: &TakeRule, panel: &Matrix34, pose: &Matrix34, hand: us
     let out: [f32; 3] = std::array::from_fn(|i| ((local[i] - rule.centre[i] * scale).abs() - rule.half[i] * scale).max(0.0));
     dot(out, out).sqrt() <= rule.reach * scale
 }
+fn finite(m: &Matrix34) -> bool {
+    m.m.iter().flatten().all(|v| v.is_finite())
+}
+
 /// A press by the other hand this soon after the holding hand let go falls in the same VRChat frame as the let-go: VRChat judges it as a takeover
 /// of a held panel ([`HELD_TAKE`]), not as a take of a lying one (sandbox 2026-12-02: 119 handovers from 80 ms before to 200 ms after the
 /// let-go, the other hand 2.5 cm behind the panel: taken 117 times, the same VRChat frame included, 11 of 12; round 1's "nothing" at 12 ms had
@@ -693,12 +702,26 @@ impl Reckon {
         if let Some(hand) = self.held {
             let other = 1 - hand;
             let pressed = grips[other] && !was_grips[other];
-            if !grips[hand] {
+            // The receiver pressed in the release poll. VRChat uses the held panel's reach here, just as on a press one poll after release,
+            // and the same re-grip guard: a hand that let go of it less than REGRIP_LOST ago does not get it back by pressing again.
+            let regrip = self.let_go_at[other].is_some_and(|at| now.saturating_duration_since(at) < REGRIP_LOST);
+            let receiver = if !grips[hand] && pressed && !self.rules_before() && !regrip {
+                hands[other].filter(|pose| vrchat_takes(&HELD_TAKE, &room, pose, other, self.scale()))
+            } else {
+                None
+            };
+            if let Some(pose) = receiver {
+                self.held = Some(other);
+                self.at = Some(then(&undone(&pose), &room));
+                // The giver let go in this poll: its own quick re-grip is judged from now, as after any let-go.
+                self.let_go_at[hand] = Some(now);
+                happened.taken = Some(other);
+                happened.passed_from = Some(hand);
+            } else if !grips[hand] {
                 self.held = None;
                 self.at = Some(room);
                 self.let_go_at[hand] = Some(now);
                 happened.let_go = Some(hand);
-                // Pressed in the very frame the holder let go: nothing (sandbox 2026-11-16: VRChat left it lying).
                 if pressed {
                     happened.ignored = Some(other);
                 }
@@ -1596,13 +1619,129 @@ mod tests {
         let (_, h) = reckon.tick([near(-1.0), near(0.0)], [true, true], [false; 2]);
         assert_eq!((h.taken, h.ignored), (None, Some(0)));
         assert_eq!(reckon.held_hand(), Some(1));
-        // Pressed in the very frame the holder lets go: it lies there (as VRChat did in the sandbox).
+        // The original nightly.10 example at -0.1 m is inside held reach.
+        // Keep both verdicts in the replay so the precise change is explicit.
+        for old_rules in [true, false] {
+            let mut reckon = Reckon { rules_before: old_rules, ..Reckon::lying_at(panel) };
+            let hands = [near(-0.1), near(0.0)];
+            reckon.tick(hands, [false; 2], [false; 2]);
+            reckon.tick(hands, [false, true], [false; 2]);
+            let (_, h) = reckon.tick(hands, [true, false], [false; 2]);
+            if old_rules {
+                assert_eq!((h.taken, h.let_go, h.ignored), (None, Some(1), Some(0)));
+                assert_eq!(reckon.held_hand(), None);
+            } else {
+                assert_eq!((h.taken, h.passed_from, h.ignored), (Some(0), Some(1), None));
+                assert_eq!(reckon.held_hand(), Some(0));
+            }
+        }
+        // Pressed in the release poll outside takeover reach: it lies there.
         let mut reckon = Reckon::lying_at(panel);
-        reckon.tick([near(-0.1), near(0.0)], [false; 2], [false; 2]);
-        reckon.tick([near(-0.1), near(0.0)], [false, true], [false; 2]);
-        let (_, h) = reckon.tick([near(-0.1), near(0.0)], [true, false], [false; 2]);
+        reckon.tick([near(-1.0), near(0.0)], [false; 2], [false; 2]);
+        reckon.tick([near(-1.0), near(0.0)], [false, true], [false; 2]);
+        let (_, h) = reckon.tick([near(-1.0), near(0.0)], [true, false], [false; 2]);
         assert_eq!((h.taken, h.let_go, h.ignored), (None, Some(1), Some(0)));
         assert_eq!(reckon.held_hand(), None);
+    }
+
+    /// The same-poll pass keeps nightly's re-grip guard (REGRIP_LOST, 40 ms): A lets go, B takes it, then B lets go and A presses again.
+    /// A press 20 ms after A's own let-go does not take it back, whether in B's release poll or the poll after (nightly's route); at 45 ms
+    /// it does, in both. And the giver's let-go counts: B, having passed it at the same poll, cannot re-grip it 20 ms later.
+    #[test]
+    fn a_same_poll_pass_keeps_the_quick_re_grip_guard() {
+        use std::time::Duration;
+        let panel = facing([0.0, 1.34, -0.35], [0.0, 1.65, 0.0]);
+        let near = |dx: f32| Some(Matrix34 { m: [[1.0, 0.0, 0.0, dx], [0.0, 1.0, 0.0, 1.32], [0.0, 0.0, 1.0, -0.31]] });
+        let hands = [near(-0.1), near(0.0)];
+        let ms = |v: u64| Duration::from_millis(v);
+        for a in [0usize, 1] {
+            let b = 1 - a;
+            let g = |a_down: bool, b_down: bool| { let mut g = [false; 2]; g[a] = a_down; g[b] = b_down; g };
+            for (after, same_poll, kept) in [(20, true, false), (20, false, false), (45, true, true), (45, false, true)] {
+                let t0 = std::time::Instant::now();
+                let mut reckon = Reckon::lying_at(panel);
+                reckon.step_at(t0, hands, g(false, false), [false; 2]);
+                reckon.step_at(t0 + ms(1), hands, g(true, false), [false; 2]);
+                assert_eq!(reckon.held_hand(), Some(a));
+                // A lets go at t1; B takes it 5 ms later.
+                let t1 = t0 + ms(100);
+                reckon.step_at(t1, hands, g(false, false), [false; 2]);
+                let (_, h) = reckon.step_at(t1 + ms(5), hands, g(false, true), [false; 2]);
+                assert_eq!(h.taken, Some(b), "B takes it");
+                // B lets go and A presses again `after` ms past its own let-go: in B's release poll, or one poll later.
+                let h = if same_poll {
+                    reckon.step_at(t1 + ms(after), hands, g(true, false), [false; 2]).1
+                } else {
+                    reckon.step_at(t1 + ms(after) - ms(4), hands, g(false, false), [false; 2]);
+                    reckon.step_at(t1 + ms(after), hands, g(true, false), [false; 2]).1
+                };
+                let case = format!("A={a} after {after} ms, same poll {same_poll}");
+                if kept {
+                    assert_eq!((h.taken, reckon.held_hand()), (Some(a), Some(a)), "{case}");
+                } else {
+                    assert_eq!((h.taken, h.ignored, reckon.held_hand()), (None, Some(a), None), "{case}");
+                }
+            }
+            // The giver of a same-poll pass: its let-go is that poll's, so its own press 20 ms later is a lost re-grip.
+            let t0 = std::time::Instant::now();
+            let mut reckon = Reckon::lying_at(panel);
+            reckon.put(Some(b), panel, hands[b]);
+            reckon.step_at(t0, hands, g(false, true), [false; 2]);
+            let (_, h) = reckon.step_at(t0 + ms(11), hands, g(true, false), [false; 2]);
+            assert_eq!((h.taken, h.passed_from), (Some(a), Some(b)), "A={a}: the same-poll pass");
+            let (_, h) = reckon.step_at(t0 + ms(25), hands, g(false, true), [false; 2]);
+            assert_eq!((h.taken, h.ignored), (None, Some(b)), "A={a}: B's re-grip 14 ms after passing it");
+        }
+    }
+
+    /// A receiver whose pose SteamVR flags valid but holds NaN never takes the panel at a same-poll pass: the panel stays finite and lying
+    /// where the giver let it go.
+    #[test]
+    fn a_receiver_with_a_pose_that_is_not_finite_does_not_take_it() {
+        let panel = facing([0.0, 1.34, -0.35], [0.0, 1.65, 0.0]);
+        let near = |dx: f32| Matrix34 { m: [[1.0, 0.0, 0.0, dx], [0.0, 1.0, 0.0, 1.32], [0.0, 0.0, 1.0, -0.31]] };
+        for a in [0usize, 1] {
+            let b = 1 - a;
+            let mut bad = near(-0.1);
+            bad.m[1][3] = f32::NAN;
+            let mut hands = [None; 2];
+            hands[a] = Some(bad);
+            hands[b] = Some(near(0.0));
+            let mut reckon = Reckon::lying_at(panel);
+            reckon.put(Some(b), panel, hands[b]);
+            let mut g = [false; 2];
+            g[b] = true;
+            reckon.tick(hands, g, [false; 2]);
+            let mut g = [false; 2];
+            g[a] = true;
+            let (at, h) = reckon.tick(hands, g, [false; 2]);
+            assert_eq!((h.taken, h.let_go, reckon.held_hand()), (None, Some(b), None), "A={a}");
+            let at = at.unwrap();
+            assert!(finite(&at) && apart(&at, &panel) < 1e-5, "A={a}: {at:?}");
+            assert!(!vrchat_takes(&HELD_TAKE, &panel, &bad, a, 1.0) && !vrchat_takes(&LYING_TAKE, &panel, &bad, a, 1.0));
+        }
+    }
+
+    #[test]
+    fn camera_pair7_same_poll_pass_keeps_the_panel_in_the_receiving_hand() {
+        let cases: Value = serde_json::from_str(include_str!("testdata_camera/pair7-same-poll.json")).unwrap();
+        for case in cases.as_array().unwrap() {
+            let giver = case["passed_from"].as_u64().unwrap() as usize;
+            let receiver = 1 - giver;
+            let panel = m(&case["panel"]);
+            let mut hands = [Some(m(&case["hands"][0])), Some(m(&case["hands"][1]))];
+            let mut reckon = Reckon::lying_at(panel);
+            reckon.put(Some(giver), panel, hands[giver]);
+            reckon.tick(hands, [giver == 0, giver == 1], [false; 2]);
+            let grips = [receiver == 0, receiver == 1];
+            let (at_pass, h) = reckon.tick(hands, grips, [false; 2]);
+            assert_eq!((h.taken, h.passed_from, h.ignored), (Some(receiver), Some(giver), None));
+            let original = at_pass.unwrap();
+            assert!(apart(&original, &panel) < 1e-6);
+            hands[receiver].as_mut().unwrap().m[0][3] += 0.1;
+            let carried = reckon.tick(hands, grips, [false; 2]).0.unwrap();
+            assert!((carried.m[0][3] - original.m[0][3] - 0.1).abs() < 1e-6);
+        }
     }
 
     /// Every two-hand sequence measured on VRChat's real panel in the sandbox (2026-11-16, `testdata_camera/sandbox-2026-11-16/hands.json`):

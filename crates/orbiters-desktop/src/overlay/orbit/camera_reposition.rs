@@ -1015,8 +1015,7 @@ pub enum Missed {
     /// VRChat says the avatar has the marks and Local User is on, our markers show the camera was in view, yet no mark was ever found: the
     /// avatar's N4N0 draws nothing (a kit built before Toolkit 0.5.13's fix). Rebuilding it with Toolkit 0.5.13 and uploading it again fixes it.
     NotDrawn,
-    /// VRChat never said whether the avatar has the marks (its parameter tree out, OSCQuery down) and the pictures showed none: most likely an
-    /// N4N0 before 1.0.27, else a camera out of view; both are said ([`missed_said`]).
+    /// No marks were visible and the avatar has not reported its capability.
     NoMarksSeen,
 }
 
@@ -1029,7 +1028,7 @@ pub fn missed_said(why: Missed, local_user: Option<bool>, marks_said: Option<boo
         Missed::NotFound if marks_said == Some(true) && local_user == Some(true) && seen.markers_all > 0 && seen.panel_seen > 0 && seen.marks_any == 0 => {
             Missed::NotDrawn
         }
-        // VRChat never said, and pictures were read without one mark in any: the likely cause named first (the orchestrator, 2026-12-07).
+        // With capability unknown, report only what the pictures showed.
         Missed::NotFound if marks_said.is_none() && seen.n > 0 && seen.marks_any == 0 => Missed::NoMarksSeen,
         other => other,
     }

@@ -670,11 +670,11 @@ fn a_press_before_vrchat_said_acts_on_its_answer_within_the_deadline() {
     assert!(!r.marks_answered(ms(100), Some(false)) && r.is_measuring());
 }
 
-/// What a missed press says: with VRChat silent on the marks and pictures read without one mark in any, the likely cause (no marks:
-/// update N4N0) named with the other (look at the camera); a press that saw some marks, or read no picture, keeps the present captions.
+/// Unknown capability with empty pictures reports what was seen. An unread picture gives no such evidence.
 #[test]
 fn a_press_that_saw_no_mark_while_vrchat_was_silent_names_the_missing_marks() {
     let read = |n: u32, marks_any: u32| Looks { n, marks_any, markers_all: n, panel_seen: n, marks_most: if marks_any > 0 { 3 } else { 0 } };
+    assert_eq!(missed_said(Missed::NotFound, None, None, &read(1, 0)), Missed::NoMarksSeen);
     assert_eq!(missed_said(Missed::NotFound, None, None, &read(4, 0)), Missed::NoMarksSeen);
     assert_eq!(missed_said(Missed::NotFound, Some(true), None, &read(4, 0)), Missed::NoMarksSeen);
     assert_eq!(missed_said(Missed::NotFound, None, None, &read(4, 1)), Missed::NotFound, "some marks seen: the present caption");

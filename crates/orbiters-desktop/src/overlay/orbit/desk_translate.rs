@@ -1895,6 +1895,7 @@ mod tests {
             returned: false,
             source_until: 24.0,
             retry_after: 0.0,
+            retry_open: false,
             pending_source: None,
             unverified_peeks: 0,
             world_source: false,

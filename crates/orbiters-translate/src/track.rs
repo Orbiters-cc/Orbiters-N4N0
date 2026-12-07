@@ -598,7 +598,7 @@ impl Tracker {
                     (t.world_source && t.settled()) || now - t.last_seen < UNCONFIRMED_S
                 }
                 Seen::Away => {
-                    if let Some(prev) = previous_look.filter(|prev| *prev > t.in_view && *prev < t.source_until) {
+                    if let Some(prev) = previous_look.filter(|prev| *prev > t.in_view && now < t.source_until) {
                         t.source_until += (now - prev).max(0.0);
                     }
                     if t.world_source && !t.returned { t.misses = 0; }

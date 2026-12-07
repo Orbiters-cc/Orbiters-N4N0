@@ -415,7 +415,10 @@ impl Core {
         let seen = |track: &Track| {
             let targeted = opened.contains(&Some(track.id));
             if timings.crop_retry && !targeted && !self.crop_retries.wanted(&track.placed) {
-                crate::track::Seen::Masked
+                match pipeline::seen(look, track, &clipped) {
+                    crate::track::Seen::Away => crate::track::Seen::Away,
+                    _ => crate::track::Seen::Masked,
+                }
             } else if targeted && verified_rows.iter().any(|p| crate::track::occupies_row(&track.placed,p)) {
                 // A whole, independently verified detection supersedes an overlapping
                 // cut from the other detector pass. Keep every overlay and eye-edge check.
@@ -944,8 +947,12 @@ mod tests {
         let scene = core.poll(25., gaze(0.)).expect("the shown row's source confirmation expired");
         assert!(scene.quads.is_empty());
         assert_eq!(core.tracker.get(id).unwrap().last_seen, 1.);
-        core.tracker.update(26., vec![line("Gate open", 0.)], &|_| Seen::Open);
-        assert_eq!(core.after_look(26., gaze(0.), Default::default()).quads[0].track, id);
+        for at in [26., 70.] {
+            core.tracker.update(at, vec![], &|_| Seen::Away);
+            assert!(core.after_look(at, gaze(0.), Default::default()).quads.is_empty());
+        }
+        core.tracker.update(71., vec![line("Gate open", 0.)], &|_| Seen::Open);
+        assert_eq!(core.after_look(71., gaze(0.), Default::default()).quads[0].track, id);
     }
 
     #[test]

@@ -63,39 +63,70 @@ fn ink_box(pair: &Pair, b: &TextBox, colours: Colours) -> TextBox {
     if contrast < 16.0 {
         return b.clone();
     }
+    let inv_contrast = contrast.recip();
     let u = |i: usize| (1.0 + 2.0 * pad) * i as f32 / nx as f32 - pad;
     let v = |i: usize| 1.6 * i as f32 / ny as f32 - 0.3;
-    let mut xs = vec![0u32; nx];
-    let mut ys = vec![0u32; ny];
+    let mut samples = vec![false; nx * ny];
+    let mut ys = vec![0usize; ny];
+    let mut row_peak = vec![0.0_f32; ny];
     let image = pair.pictures[0];
     let from = pair.from[0];
-    for (j, row) in ys.iter_mut().enumerate() {
-        for (i, col) in xs.iter_mut().enumerate() {
-            let [x, y] = in_box(b, [(u(i) + u(i + 1)) * 0.5, (v(j) + v(j + 1)) * 0.5]);
+    for (j, row) in samples.chunks_exact_mut(nx).enumerate() {
+        for (i, sample) in row.iter_mut().enumerate() {
+            let (along, across) = ((u(i) + u(i + 1)) * 0.5, (v(j) + v(j + 1)) * 0.5);
+            let [x, y] = in_box(b, [along, across]);
             let (x, y) = (x - from[0] as f32, y - from[1] as f32);
             if x < 0.0 || y < 0.0 || x >= image.width as f32 || y >= image.height as f32 {
                 continue;
             }
-            if geometry::dot(geometry::sub(image.sample(x, y), bg), stroke) >= 0.42 * contrast {
-                *row += 1;
-                *col += 1;
+            let level = geometry::dot(geometry::sub(image.sample(x, y), bg), stroke) * inv_contrast;
+            *sample = level >= 0.42;
+            if *sample && (0.0..=1.0).contains(&along) {
+                ys[j] += 1;
+                row_peak[j] = row_peak[j].max(level.min(1.0));
             }
         }
     }
-    let span = |counts: &[u32], min: u32| Some((counts.iter().position(|&n| n >= min)?, 1 + counts.iter().rposition(|&n| n >= min)?));
-    let (Some((x0, x1)), Some((y0, y1))) = (span(&xs, 2), span(&ys, (nx as u32 / 64).max(2))) else { return b.clone() };
-    // Ink reaching the sampling boundary could be unrelated scenery or a
-    // neighbouring row. It cannot provide a reliable new edge for this source.
-    if x0 == 0 || x1 == nx || y0 == 0 || y1 == ny {
-        return b.clone();
+    // Start with the OCR row. Follow its strokes past the detector edge, but
+    // stop at the first clear scan line. A detached descender above the word or
+    // an icon beside it must not set the word's height or either end.
+    let extent = |counts: &[usize], coordinate: &dyn Fn(usize) -> f32| -> Option<(usize, usize)> {
+        let mut inside = (0..counts.len()).filter(|&i| (0.0..=1.0).contains(&(0.5 * (coordinate(i) + coordinate(i + 1)))) && counts[i] > 0);
+        let mut first = inside.next()?;
+        let mut end = inside.last().unwrap_or(first) + 1;
+        while first > 0 && counts[first - 1] > 0 {
+            first -= 1;
+        }
+        while end < counts.len() && counts[end] > 0 {
+            end += 1;
+        }
+        (first > 0 && end < counts.len()).then_some((first, end))
+    };
+    let Some((y0, y1)) = extent(&ys, &v) else { return b.clone() };
+    let mut xs = vec![0usize; nx];
+    for row in samples[y0 * nx..y1 * nx].chunks_exact(nx) {
+        for (count, ink) in xs.iter_mut().zip(row) {
+            *count += usize::from(*ink);
+        }
     }
-    let ink_h = (v(y1) - v(y0)) * h;
+    let Some((x0, x1)) = extent(&xs, &u) else { return b.clone() };
+    // A partially lit edge sample straddles the stroke. Count its coverage
+    // instead of charging a whole row to the letter height on both edges.
+    let step = v(1) - v(0);
+    let first = v(y0) + (1.0 - row_peak[y0]) * step;
+    let end = v(y1) - (1.0 - row_peak[y1 - 1]) * step;
+    let ink_h = (end - first) * h;
     if ink_h < 0.30 * h || u(x1) - u(x0) < 0.45 {
         return b.clone();
     }
     let side = INK_SIDE * ink_h / w;
+    // Leave the centre of the first clear sample between the cover and any
+    // adjacent shape, even when only one sample separates their strokes.
+    let middle = |i| 0.5 * (u(i) + u(i + 1));
+    let left = xs[..x0].iter().rposition(|&n| n > 0).map_or(u(x0) - side, |i| (u(x0) - side).max(middle(i + 1)));
+    let right = xs[x1..].iter().position(|&n| n > 0).map_or(u(x1) + side, |i| (u(x1) + side).min(middle(x1 + i - 1)));
     let top = 0.5 * (crate::runs::RUN_HEIGHT - 1.0) * ink_h / h;
-    let corners = [[u(x0) - side, v(y0) - top], [u(x1) + side, v(y0) - top], [u(x1) + side, v(y1) + top], [u(x0) - side, v(y1) + top]].map(|p| in_box(b, p));
+    let corners = [[left, first - top], [right, first - top], [right, end + top], [left, end + top]].map(|p| in_box(b, p));
     TextBox { corners, ..b.clone() }
 }
 
@@ -329,6 +360,27 @@ mod tests {
         let mask = |x, y| crate::ocr::Polygon(vec![[x, y], [x + 5., y], [x + 5., y + 6.], [x, y + 6.]]);
         assert!(masked_row(&b, &[mask(25., 27.)]), "a cut suffix can't establish its own line");
         assert!(!masked_row(&b, &[mask(25., 10.)]), "another row touching detector padding leaves the word whole");
+    }
+
+    #[test]
+    fn neighbouring_ink_does_not_set_word_height_or_take_its_edge_margin() {
+        let view = EyeView { eye: IDENTITY, mirror: Mirror::whole_eye([-1.0, 1.0, -1.0, 1.0]), size: [80.0; 2] };
+        let b = TextBox { corners: [[23., 28.], [56., 28.], [56., 52.], [23., 52.]], score: 1.0, vertical: false };
+        let pixels: Vec<_> = (0..6400)
+            .flat_map(|i| {
+                let (x, y) = (i % 80, i / 80);
+                let word = (24..55).contains(&x) && x % 8 < 6 && (30..50).contains(&y);
+                let icon = (10..23).contains(&x) && (32..47).contains(&y);
+                let previous_row = (30..48).contains(&x) && (18..24).contains(&y);
+                [if word || icon || previous_row { 255 } else { 0 }; 4]
+            })
+            .collect();
+        let eye = super::super::rgba(80, 80, &pixels);
+        let pair = Pair { pictures: [eye; 2], from: [[0; 2]; 2], views: [view; 2] };
+        let cover = ink_box(&pair, &b, Colours { background: [0; 3], text: [255; 3] });
+        assert!((23.0..=24.0).contains(&cover.corners[0][0]), "left {:?} crosses the icon or the word", cover.corners[0]);
+        assert!(cover.corners[1][0] >= 54.0);
+        assert!((29.0..=31.0).contains(&cover.thickness()), "20 pixels of ink plus its measured vertical padding: {cover:?}");
     }
 
     #[test]

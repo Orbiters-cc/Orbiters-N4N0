@@ -1348,7 +1348,20 @@ fn near17i_short_and_long_labels_cover_the_word_and_clear_its_bullet() {
     struct Words;
     impl Translator for Words {
         fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
-            Ok(batch.lines.iter().map(|line| if line.text == "Pens" { "A considerably longer word" } else { "A" }.to_owned()).collect())
+            Ok(batch
+                .lines
+                .iter()
+                .map(|line| {
+                    if line.text == "Pens" {
+                        "A considerably longer word"
+                    } else if line.text == "Rain" {
+                        "La pluie"
+                    } else {
+                        "A"
+                    }
+                    .to_owned()
+                })
+                .collect())
         }
     }
     let eyes = views(&geometry::IDENTITY).map(|view| EyeView { size: [3168., 3456.], ..view });
@@ -1357,43 +1370,66 @@ fn near17i_short_and_long_labels_cover_the_word_and_clear_its_bullet() {
     let look = Look { pair, area: [1480, 1300, w, h], shown: &[], zoom: None };
     let (read, _) = engine().read_world(&look).unwrap();
     let sources = read.world.unwrap();
-    for s in &sources {
-        let c = s.placed.corners().map(|p| eyes[0].project(p).unwrap());
-        println!("{} source {:?} size {} {}", s.text, c, s.placed.width, s.placed.height);
-    }
     let mut core = Core::new(None, Box::new(Words), Reader { target: "fr".into(), reads: vec![] });
     let gaze = ([0.; 3], [0., 0., -1.]);
     let feed = |v| pipeline::ReadLines { world: Some(v), ..Default::default() };
-    let target: Vec<_> = sources.iter().filter(|s| matches!(s.text.as_str(), "Pens" | "Ambience" | "Rain")).cloned().collect();
-    assert_eq!(target.len(), 3);
+    let total = sources.len();
+    println!("{total} stereo-verified board rows in the layout");
+    assert!(sources.iter().any(|s| s.text == "Twilight") && sources.iter().any(|s| s.text == "Brushes"));
     for now in [0., 1.] {
-        core.follow(now, &look, feed(target.clone()), Default::default(), gaze);
+        core.follow(now, &look, feed(sources.clone()), Default::default(), gaze);
     }
-    let mut scene = core.follow(2., &look, feed(target), Default::default(), gaze);
+    let mut scene = core.follow(2., &look, feed(sources), Default::default(), gaze);
     let began = std::time::Instant::now();
-    while scene.quads.len() < 3 && began.elapsed().as_secs() < 3 {
+    while scene.quads.len() < total && began.elapsed().as_secs() < 3 {
         if let Some(update) = core.poll(2., gaze) {
             scene = update;
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+    let rain = scene.quads.iter().find(|q| core.tracker.get(q.track).unwrap().text == "Rain").unwrap();
+    let rc = Shown { pose: rain.pose, width: rain.width, height: rain.height, track: None }.corners().map(|p| eyes[0].project(p).unwrap());
+    let rows: Vec<_> = rain
+        .picture
+        .rgba
+        .chunks_exact(rain.picture.width as usize * 4)
+        .enumerate()
+        .filter(|(_, r)| r.chunks_exact(4).any(|p| p[0] > 160 && p[3] > 200))
+        .map(|(i, _)| i)
+        .collect();
+    let height = (rows.last().unwrap() - rows[0] + 1) as f32 / rain.picture.height as f32 * (rc[0][1] - rc[3][1]).abs();
+    println!("La pluie ink {height:.2} px, quad {:.1} px wide", (rc[1][0] - rc[0][0]).abs());
+    assert!((28.0..=32.0).contains(&height), "the bare Rain strokes occupy 30 px at H9: {height}");
     for (name, [x0, y0, x1, y1]) in [("Pens", [1607, 1384, 1688, 1417]), ("Ambience", [1599, 1744, 1772, 1781])] {
         let q = scene.quads.iter().find(|q| core.tracker.get(q.track).unwrap().text == name).unwrap();
         let face = Shown { track: None, pose: q.pose, width: q.width, height: q.height };
         let poly = orbiters_translate::ocr::Polygon(face.corners().map(|p| eyes[0].project(p).unwrap()).into());
+        let inv = geometry::inverse(&q.pose);
+        let source = core.tracker.get(q.track).unwrap().placed.corners().map(|p| eyes[0].project(p).unwrap());
+        println!("{name} fitted source {source:?}");
+        let mut minimum_alpha = u8::MAX;
         let mut ink = 0;
         let mut covered = 0;
         for y in y0..y1 {
             for x in x0..x1 {
                 let at = ((y - 1300) * w + x - 1480) as usize * 4;
                 if pixels[at + 2] > 65 && pixels[at + 1] > 30 {
+                    let pixel = [x as f32 + 0.5, y as f32 + 0.5];
+                    let (origin, ray) = eyes[0].ray(pixel);
+                    let d = geometry::ray_plane(origin, ray, geometry::origin(&q.pose), geometry::axis(&q.pose, 2)).unwrap();
+                    let local = geometry::apply(&inv, geometry::add(origin, geometry::scale(ray, d)));
+                    let texel = |fraction: f32, size: u32| (fraction * size as f32).clamp(0.0, size as f32 - 1.0) as usize;
+                    let tx = texel(0.5 + local[0] / q.width, q.picture.width);
+                    let ty = texel(0.5 - local[1] / q.height, q.picture.height);
+                    minimum_alpha = minimum_alpha.min(q.picture.rgba[(ty * q.picture.width as usize + tx) * 4 + 3]);
                     ink += 1;
                     covered += usize::from(poly.contains([x as f32, y as f32]));
                 }
             }
         }
-        println!("{name}: {covered}/{ink} source pixels, cover {:?}", poly.bounds());
+        println!("{name}: {covered}/{ink} source pixels, minimum cover alpha {minimum_alpha}, cover {:?}", poly.bounds());
         assert!(ink > 70 && covered == ink);
+        assert_eq!(minimum_alpha, 255, "all measured source strokes have opaque cover");
         if name == "Pens" {
             assert!(poly.bounds()[0] > 1565.0, "cover overlaps the photographed bullet");
             assert!(poly.bounds()[2] > 1688.0, "long translation has room on the right");

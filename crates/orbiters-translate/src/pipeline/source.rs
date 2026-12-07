@@ -332,6 +332,16 @@ pub(super) fn verify(engine: &mut Engine, look: &Look, placed: Vec<(&Line, Place
         });
         candidates.push((line, placed, TextBox { corners, ..right }));
     }
+    // The right reader uses a padded recognition rectangle. A cover outside its
+    // word band can still touch those input pixels. Apply the same fill as on the
+    // left, only when a crop actually reaches a visible overlay.
+    let [rx,ry] = pair.from[1];
+    let padding_masks: Vec<_> = look.shown.iter().filter_map(|s| s.outline(&pair.views[1])).map(|mut p| {
+        for v in &mut p.0 { v[0] -= rx as f32; v[1] -= ry as f32; }
+        p
+    }).filter(|p| candidates.iter().any(|(_,_,b)| overlaps(&b.corners,&p.0))).collect();
+    let filled = (!padding_masks.is_empty()).then(|| super::blank(pair.pictures[1], &padding_masks));
+    let right_input = filled.as_deref().map_or(pair.pictures[1], |pixels| Rgba { pixels, ..pair.pictures[1] });
     // Keep the original reader's script, and batch all boxes of that reader.
     for reader in [Reader::Main, Reader::Korean, Reader::Cyrillic] {
         let group: Vec<_> = candidates.iter().filter(|(l, _, _)| l.reader == reader).collect();
@@ -345,7 +355,7 @@ pub(super) fn verify(engine: &mut Engine, look: &Look, placed: Vec<(&Line, Place
             Reader::Cyrillic => engine.cyrillic.as_mut(),
         };
         let Some(model) = model else { continue };
-        let reads = model.read(pair.pictures[1], &boxes)?;
+        let reads = model.read(right_input, &boxes)?;
         for ((line, placed, _), other) in group.into_iter().zip(reads) {
             // Both eyes use the same glyph-run boundaries. A trailing arrow is
             // outside the word in either eye; a second run is ambiguous here.

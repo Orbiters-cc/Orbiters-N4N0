@@ -1996,7 +1996,7 @@ fn reading(
         }
         let verified_companion = verified.as_ref().and_then(|f| f.verified_companion);
         let verified_peek = verified.as_ref().and_then(|f| f.face.track);
-        let (head, taken, shown) = if let Some(f) = verified {
+        let (head, taken, mut capture_masks) = if let Some(f) = verified {
             note(&format!("peek of line {last_peek}: hide acknowledged at frame {}, uncovered stereo copy at {}, render head in anchor space {:?}", f.hidden_at, f.index, f.head)); // i18n: not shown (a log line)
             (f.head, f.at, f.shown)
         } else {
@@ -2022,6 +2022,12 @@ fn reading(
                 .unwrap_or(head);
             (head, taken, s.shown.clone())
         };
+        // A slot can retire or move while the mirror is copied. Protect both
+        // sampled outlines, excluding only the specific, independently proved hides.
+        for face in &shown {
+            if face.track.is_some() && (face.track == verified_peek || face.track == verified_companion) { continue; }
+            if !capture_masks.contains(face) { capture_masks.push(*face); }
+        }
         let (eyes_registered, capture_motion) = {
             let s = shared.locked();
             if s.registration != registration || s.through != Through::World || s.paused { continue; }
@@ -2056,7 +2062,7 @@ fn reading(
                 let y = (c[1] as i64 - side as i64 / 2).clamp(area[1] as i64, (area[1] + area[3] - side) as i64) as u32;
                 [x, y, side, side]
             });
-        let look = Look { pair, area, shown: &shown, zoom };
+        let look = Look { pair, area, shown: &capture_masks, zoom };
         // Read with the text reader out of the core: what the translator gives meanwhile shows.
         let engine = lock().engine.take();
         let step = match engine {

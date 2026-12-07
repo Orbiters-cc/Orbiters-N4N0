@@ -143,6 +143,7 @@ impl Peek {
 pub(super) fn capture(
     targets: &[Target],
     attempted_rows: &mut Vec<u64>,
+    #[cfg(feature = "sandbox-eye-recording")]
     record: Option<&super::check_record::Record<'_>>,
     registration: u32,
     shared: &std::sync::Mutex<super::Shared>,
@@ -163,10 +164,13 @@ pub(super) fn capture(
     if !source.frame_timing().is_some_and(|t| t.hmd_pose.pose_is_valid && quiet_pose(t.hmd_pose.angular_velocity)) {
         return None;
     }
+    #[cfg(feature = "sandbox-eye-recording")]
     let before_index = source.frame_index();
     let before = reader.read_part(source, vr::compositor::Eye::Left, crops[0]).ok()?;
+    #[cfg(feature = "sandbox-eye-recording")]
     let before_right = record.and_then(|_| reader.read_part(source,vr::compositor::Eye::Right,crops[1]).ok());
-    if let Some(log) = record { log.note(format_args!("before copy index {before_index:?} through {:?}",source.frame_index())); }
+    #[cfg(feature = "sandbox-eye-recording")]
+    if let Some(log) = record { log.note(format_args!("before copy index {before_index:?} through {:?}",source.frame_index())); } // i18n: not shown (recording diagnostics)
     let crop = Crop {
         eye_to_head: [0,1].map(|k| EyeView { eye: eye_to_head[k], mirror: Mirror::whole_eye(raw[k]), size: pictures[k].whole.map(|x| x as f32) }),
         areas: [crops[0]?, crops[1]?],
@@ -180,7 +184,7 @@ pub(super) fn capture(
     {
         let mut s = shared.locked();
         if s.registration != registration || s.paused || s.through != Through::World || super::turn_speed(&s.heads) > super::FAST_TURN { return None; }
-        s.peek = Peek { mirror_delay: delay, recording: record.map(|r| r.number), targets: targets.to_vec(), crop: Some(crop), expires: Some(deadline), ..Peek::default() };
+        s.peek = Peek { mirror_delay: delay, #[cfg(feature = "sandbox-eye-recording")] recording: record.map(|r| r.number), targets: targets.to_vec(), crop: Some(crop), expires: Some(deadline), ..Peek::default() };
     }
     let mut attempted = None;
     let mut acknowledged = Vec::new();
@@ -223,8 +227,9 @@ pub(super) fn capture(
                         let Some(target) = targets.iter().find(|t| Some(t.id) == face.track) else { continue };
                         let changed = changed_since_hide(&before, &pictures[0], target.bounds);
                         let eyes = absent(face,paint);
+                        #[cfg(feature = "sandbox-eye-recording")]
                         if let Some(log) = record {
-                            log.note(format_args!("track {} copy {} at {:?} ack {:?} head {:?} local change {changed}; paint absent in eyes {eyes:?}",target.id,f.index,seal_ms,f.acknowledgements.iter().find(|(row,_,_)| *row == target.id).map(|(_,index,at)| (index,at.duration_since(began))),f.head));
+                            log.note(format_args!("track {} copy {} at {:?} ack {:?} head {:?} local change {changed}; paint absent in eyes {eyes:?}",target.id,f.index,seal_ms,f.acknowledgements.iter().find(|(row,_,_)| *row == target.id).map(|(_,index,at)| (index,at.duration_since(began))),f.head)); // i18n: not shown (recording diagnostics)
                             log.patch(target.id,"before-left",&before,target.bounds);
                             if let Some(right) = &before_right { log.patch(target.id,"before-right",right,target.right_bounds); }
                             for (k,name) in ["after-left","after-right"].into_iter().enumerate() {
@@ -233,7 +238,7 @@ pub(super) fn capture(
                                 if readable(face,&view,[pic.from[0],pic.from[1],pic.width,pic.height]) {
                                     let area = bounds(face,&view);
                                     log.patch(target.id,name,pic,area);
-                                    log.note(format_args!("track {} {name} whole-eye bounds {area:?}",target.id));
+                                    log.note(format_args!("track {} {name} whole-eye bounds {area:?}",target.id)); // i18n: not shown (recording diagnostics)
                                 }
                             }
                             log.image(target.id,"submitted-paint",paint.width,paint.height,&paint.rgba);
@@ -251,8 +256,9 @@ pub(super) fn capture(
         std::thread::sleep(Duration::from_millis(2));
     }
     shared.locked().peek.restore();
+    #[cfg(feature = "sandbox-eye-recording")]
     if let Some(log) = record {
-        log.note(format_args!("hide acknowledgements (row, index, request elapsed) {acknowledged:?}, last attempted frame {attempted:?}, GPU seal ms {seal_ms:?}, minimum after ack {delay:?}, request budget {:?}",deadline-began));
+        log.note(format_args!("hide acknowledgements (row, index, request elapsed) {acknowledged:?}, last attempted frame {attempted:?}, GPU seal ms {seal_ms:?}, minimum after ack {delay:?}, request budget {:?}",deadline-began)); // i18n: not shown (recording diagnostics)
     }
     verified
 }

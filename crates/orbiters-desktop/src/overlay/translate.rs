@@ -26,7 +26,11 @@
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
 #[cfg(windows)]
+#[cfg(feature = "sandbox-eye-recording")]
 mod check_record;
+// The default test build reserves this name. Compiling in the writer would redefine the module.
+#[cfg(all(windows, test, not(feature = "sandbox-eye-recording")))]
+mod check_record {}
 mod peek;
 
 use super::Presenter;
@@ -76,6 +80,8 @@ const RECORD_FOR: Duration = Duration::from_secs(120);
 /// A recording of a real session (batch 1130 M round 11): every turn's head and sticks, every value VRChat said, the world's
 /// mapping to the play space as worked out, and where each translation was placed.
 struct SessionRecord {
+    #[cfg(feature = "sandbox-eye-recording")]
+    eye_window: Arc<Instant>,
     file: std::io::BufWriter<std::fs::File>,
     began: Instant,
     flag: std::path::PathBuf,
@@ -235,6 +241,8 @@ fn camera_panel(now: Instant) -> Option<Pane> {
 /// What the overlay's turn and the reading thread share.
 #[derive(Default)]
 struct Shared {
+    #[cfg(feature = "sandbox-eye-recording")]
+    eye_window: std::sync::Weak<Instant>,
     /// Head poses (anchor space: [`Locomotion::anchor`]) by time, the last two seconds.
     heads: VecDeque<(Instant, M34)>,
     /// The same in standing space, for the held screen (batch 1206): it and the eyes reading through it are where SteamVR has them, and
@@ -1007,8 +1015,13 @@ impl TranslateHost {
                 match std::fs::File::create(&path) {
                     Ok(file) => {
                         note(&format!("recording how translations follow the world for {} s to {name}", RECORD_FOR.as_secs())); // i18n: not shown (a log's line)
-                        let mut r = SessionRecord { file: std::io::BufWriter::new(file), began: now, flag, placed: Default::default() };
+                        let mut r = SessionRecord {
+                            #[cfg(feature = "sandbox-eye-recording")]
+                            eye_window: Arc::new(now + RECORD_FOR),
+                            file: std::io::BufWriter::new(file), began: now, flag, placed: Default::default() };
                         r.write(&Record::Start { t: 0.0, player_height: self.motion.player_height, steps: self.turn_in_steps, desktop: false });
+                        #[cfg(feature = "sandbox-eye-recording")]
+                        { self.shared.locked().eye_window = Arc::downgrade(&r.eye_window); }
                         self.record = Some(r);
                     }
                     Err(e) => {
@@ -1968,25 +1981,31 @@ fn reading(
         }).unwrap_or_default();
         let began = Instant::now();
         let crops = [Some(areas[0]), Some(areas[1])];
-        let evidence_dir = (!targets.is_empty()).then(check_record::directory).flatten();
+        #[cfg(feature = "sandbox-eye-recording")]
+        let recording_window = shared.locked().eye_window.clone();
+        #[cfg(feature = "sandbox-eye-recording")]
+        let evidence_dir = (!targets.is_empty() && check_record::active(&recording_window)).then(check_record::directory).flatten();
+        #[cfg(feature = "sandbox-eye-recording")]
         let record = evidence_dir.as_deref().map(|dir|
-            check_record::Record { dir, number: started.elapsed().as_micros() as u64 });
+            check_record::Record { dir, window: recording_window, number: started.elapsed().as_micros() as u64 });
+        #[cfg(feature = "sandbox-eye-recording")]
         if let Some(log) = &record {
             let c = lock();
             for target in &targets {
                 if let Some(t) = c.tracker.get(target.id) {
-                    log.note(format_args!("request track {} source {:?} translated {:?} source pose {:?} crop {areas:?} interval {} last confirmed {:.3}",
+                    log.note(format_args!("request track {} source {:?} translated {:?} source pose {:?} crop {areas:?} interval {} last confirmed {:.3}", // i18n: not shown (recording diagnostics)
                         t.id,t.text,c.cached(&t.text),t.placed,t.check_interval,t.last_seen));
                 }
             }
         }
         let mut attempted_rows = Vec::new();
         let verified = if targets.is_empty() { None } else {
-            peek::capture(&targets, &mut attempted_rows, record.as_ref(), registration, shared, stop, source, reader, crops, &mut pictures, eye_to_head, raw)
+            peek::capture(&targets, &mut attempted_rows, #[cfg(feature = "sandbox-eye-recording")] record.as_ref(), registration, shared, stop, source, reader, crops, &mut pictures, eye_to_head, raw)
         };
         let opened = verified.as_ref().map(|f| f.verified.clone()).unwrap_or_default();
+        #[cfg(feature = "sandbox-eye-recording")]
         if let Some(log) = &record {
-            log.note(format_args!("rows with eligible GPU copy attempts {attempted_rows:?}, sealed frame {:?}, independently proved {opened:?}, ordinary fallback {}",
+            log.note(format_args!("rows with eligible GPU copy attempts {attempted_rows:?}, sealed frame {:?}, independently proved {opened:?}, ordinary fallback {}", // i18n: not shown (recording diagnostics)
                 verified.as_ref().map(|f| f.index), verified.is_none()));
         }
         if targets.iter().any(|t| !opened.contains(&t.id)) {
@@ -2082,10 +2101,12 @@ fn reading(
                     opened.iter().filter_map(|id| c.tracker.get(*id).map(|t| (t.placed,t.key.clone()))).collect()
                 };
                 let focus = focus.filter(|p| p.cover.is_none_or(|id| opened.contains(&id))).map(|p| p.placed);
-                engine.record_stereo = record.as_ref().map(|_| Vec::new());
+                #[cfg(feature = "sandbox-eye-recording")]
+                { engine.record_stereo = record.as_ref().map(|_| Vec::new()); }
                 let read = engine.read_checked_rows(&look,&settled,focus);
+                #[cfg(feature = "sandbox-eye-recording")]
                 if let Some((log, pairs)) = record.as_ref().zip(engine.record_stereo.take()) {
-                    log.note(format_args!("stereo candidates (left bounds, word, confidence, right word, confidence, decision) {pairs:?}"));
+                    log.note(format_args!("stereo candidates (left bounds, word, confidence, right word, confidence, decision) {pairs:?}")); // i18n: not shown (recording diagnostics)
                 }
                 lock().engine = Some(engine);
                 read
@@ -2110,16 +2131,18 @@ fn reading(
             let before = c.tracker.tracks.iter().map(|t| t.id).max().unwrap_or(0);
             c.tracker.eyes_registered = eyes_registered;
             c.tracker.capture_motion = capture_motion;
+            #[cfg(feature = "sandbox-eye-recording")]
             if let Some(log) = &record {
                 let left: Vec<_> = lines.complete.iter().map(|l| (&l.text,l.confidence,l.boxed.bounds())).collect();
                 let stereo: Vec<_> = lines.world.iter().flatten().map(|s| (&s.text,s.confidence,s.placed.centre())).collect();
-                log.note(format_args!("capture {:.3} raw left {left:?} accepted stereo {stereo:?} independently uncovered {:?}",now,timings.verified_rows));
+                log.note(format_args!("capture {:.3} raw left {left:?} accepted stereo {stereo:?} independently uncovered {:?}",now,timings.verified_rows)); // i18n: not shown (recording diagnostics)
             }
             let scene = c.follow(now, &look, lines, timings, gaze);
+            #[cfg(feature = "sandbox-eye-recording")]
             if let Some(log) = &record {
                 for target in &targets {
                     let state = c.tracker.get(target.id).map(|t| (&t.text,t.last_seen,t.first_failed_check,t.misses,t.retry_after));
-                    log.note(format_args!("track {} after OCR (word, last confirmed, first blank, misses, retry) {state:?}, submitted {}",target.id,scene.quads.iter().any(|q| q.track == target.id)));
+                    log.note(format_args!("track {} after OCR (word, last confirmed, first blank, misses, retry) {state:?}, submitted {}",target.id,scene.quads.iter().any(|q| q.track == target.id))); // i18n: not shown (recording diagnostics)
                 }
             }
             let new_lines = c.tracker.tracks.iter().any(|t| t.id > before);

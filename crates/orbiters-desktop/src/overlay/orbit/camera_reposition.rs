@@ -739,6 +739,8 @@ pub struct Measured {
     /// SteamVR's clock time of the compositor frame the pictures are of (`FrameTiming::system_time_s`), and its index, when SteamVR said: the
     /// picture's moment, by which the holding hand is found as it was then ([`Reposition::turn`] keeps the two clocks' offset).
     pub frame_time_s: Option<f64>,
+    /// When current eyes supplied an undated solve, the exposure interval to certify against head tracking.
+    fallback_window: Option<(Instant, Instant)>,
     pub frame_index: Option<u32>,
     /// The camera's holding as it was when the look was asked for ([`Reposition::generation`]): a picture asked for before the camera changed
     /// hands is never taken after (Astra 2026-12-06, round 3: three such, queued, put the panel back where the hand had carried it from).
@@ -919,7 +921,7 @@ pub fn measure_known(
                 "N4N0's corner marks say the panel is farther from where it was than the way up believed can be trusted for" // i18n: not shown (diagnostics)
             });
         }
-        return Ok(Measured { frame, unit, head, stereo, marker_rms_px: rms, eye_off_deg: left_off, method: Method::Marks, frame_time_s: None, frame_index: None, generation: 0, odd });
+        return Ok(Measured { frame, unit, head, stereo, marker_rms_px: rms, eye_off_deg: left_off, method: Method::Marks, fallback_window: None, frame_time_s: None, frame_index: None, generation: 0, odd });
     }
     // Without the avatar's help: VRChat's outline, which only our markers' correction makes exact.
     if markers.is_none() {
@@ -945,11 +947,11 @@ pub fn measure_known(
         let inverse = undone(&left_eye);
         let eyes = [Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]] }, then(&inverse, &eye)];
         if let Ok((frame, unit, _)) = camera_track::stereo_fit(&found, &found_right, [left.size, shot.size], [left.mirror, shot.mirror], eyes, &left_eye) {
-            return Ok(Measured { frame, unit, head, stereo: true, marker_rms_px: left_rms, eye_off_deg: left_off, method: Method::Outline, frame_time_s: None, frame_index: None, generation: 0, odd: false });
+            return Ok(Measured { frame, unit, head, stereo: true, marker_rms_px: left_rms, eye_off_deg: left_off, method: Method::Outline, fallback_window: None, frame_time_s: None, frame_index: None, generation: 0, odd: false });
         }
     }
     let (frame, unit) = camera_track::perspective_fit(&found, left.size, &left.mirror, &left_eye, width_m)?;
-    Ok(Measured { frame, unit, head, stereo: false, marker_rms_px: left_rms, eye_off_deg: left_off, method: Method::Outline, frame_time_s: None, frame_index: None, generation: 0, odd: false })
+    Ok(Measured { frame, unit, head, stereo: false, marker_rms_px: left_rms, eye_off_deg: left_off, method: Method::Outline, fallback_window: None, frame_time_s: None, frame_index: None, generation: 0, odd: false })
 }
 
 mod fit;
@@ -1799,6 +1801,20 @@ impl Reposition {
         Some(turned_deg(&k0.head, &k1.head) / k1.at.saturating_duration_since(k0.at).as_secs_f32().max(1e-3))
     }
 
+    /// Every possible exposure must have essentially the same head pose as the eye used to solve.
+    /// Compare pairs as well: a lean out and back can leave identical endpoints.
+    fn fallback_head_still(&self, from: Instant, to: Instant, used: &Matrix34) -> bool {
+        let Some(first) = self.kept.iter().rposition(|k| k.at <= from) else { return false };
+        let Some(last) = self.kept.iter().position(|k| k.at >= to) else { return false };
+        let near = |a: &Matrix34, b: &Matrix34| apart_m(a, b) < 0.002 && turned_deg(a, b) < 0.5;
+        (first..=last).all(|i| {
+            let k = &self.kept[i];
+            k.generation == self.generation && near(&k.head, used)
+                && (i == first || k.at.duration_since(self.kept[i - 1].at) <= POSES_DENSE)
+                && self.kept.range(first..i).all(|p| near(&k.head, &p.head))
+        })
+    }
+
     /// Our clock's moment of SteamVR's clock time `sys`.
     fn instant_of(&self, sys: f64) -> Option<Instant> {
         let (epoch, seen) = self.clock.as_ref()?;
@@ -1868,6 +1884,9 @@ impl Reposition {
         // (Astra 2026-12-06: three undated pictures from before a release voted the old place into the room).
         if m.generation != self.generation {
             return Err("the picture was asked for before the camera changed hands"); // i18n: not shown (diagnostics)
+        }
+        if m.fallback_window.is_some_and(|(from, to)| !self.fallback_head_still(from, to, &m.head)) {
+            return Err("the undated eye was not still throughout the possible exposure"); // i18n: not shown (diagnostics)
         }
         let by_clock = m.frame_time_s.and_then(|s| self.instant_of(s));
         let Some(clock) = by_clock else { return self.dated_still(m, held) };
@@ -2356,10 +2375,6 @@ pub const KEEP_MOVE_M: f32 = 0.002;
 pub const KEEP_MOVE_DEG: f32 = 0.6;
 /// How long the tools ease onto a kept measure: slow enough not to be seen as a jump.
 pub const KEEP_EASE: Duration = Duration::from_millis(300);
-/// Without our markers the eye is SteamVR's for the picture's frame: read only while the head turns slower than this (degrees a second), where
-/// any eye pose of the last frames is the same to a fraction of a millimetre at the panel.
-pub const KEEP_STILL_DEG_S: f32 = 12.0;
-
 /// While VRChat's camera shows its Translate or QR code mode's page: the panel measured again and again, and the copy put back on it whenever
 /// enough measures agree that it is off by more than a hair ([`KEEP_MOVE_M`], [`KEEP_MOVE_DEG`]), eased in. The translations over the camera and
 /// the opened page stand on the copy, so they stay registered with the panel for minutes, without jitter.
@@ -2537,8 +2552,6 @@ pub struct Aim {
     pub width_m: f32,
     /// At most one look this often (the keeper's pace); zero: as often as new pictures come.
     pub every: Duration,
-    /// The head turns fast: a look SteamVR gives no frame time for, without our markers, is not read (its eye would be the head's now).
-    pub hold: bool,
     /// Start with the whole eyes when the panel has no measured seed or the seed lies outside the view.
     pub wide: bool,
     /// What is known besides the pictures ([`Reposition::known`]).
@@ -2726,9 +2739,11 @@ impl Looker {
     }
 
     /// The looks since the last call.
-    pub fn take(&self) -> Vec<Look> {
+    pub fn take(&self, pose_time: Instant) -> Vec<Look> {
         use orbiters_core::locks::*;
-        std::mem::take(&mut *self.out.locked())
+        let mut out = self.out.locked();
+        let ready = out.iter().take_while(|l| l.result.as_ref().ok().and_then(|m| m.fallback_window).is_none_or(|(_, end)| end <= pose_time)).count();
+        out.drain(..ready).collect()
     }
 
     /// The flight record of a press that missed: the last failed look's eye crops round each mark's expected place (PNG, a few kilobytes each)
@@ -2986,6 +3001,7 @@ fn look(
         let tiny = Some([0, 0, 8, 8]);
         match reader.read_pair(source, areas.unwrap_or([tiny, tiny])) {
             Ok(([left, right], index)) => {
+                let read_at = Instant::now();
                 let first = whole.is_none();
                 whole = Some([left.whole[0] as f32, left.whole[1] as f32]);
                 if first {
@@ -3014,11 +3030,6 @@ fn look(
                     }
                     _ => (None, None),
                 };
-                // Undated, without our markers, and the head turning fast: the eye now is not the picture's. Not read.
-                if timed.is_none() && now.markers.is_none() && now.hold {
-                    out.locked().push(Look { frame_index: index, ..unread("undated, and the head turns fast: its eye is not the picture's") }); // i18n: not shown (diagnostics)
-                    continue;
-                }
                 if wide {
                     last_wide = Some(began);
                 }
@@ -3079,8 +3090,9 @@ fn look(
                 // Both eyes of one compositor frame, when the reader says so.
                 shots[0].frame = index;
                 shots[1].frame = index;
+                let fallback_window = (by == Eyes::Now).then(|| (shifted(began, -DRAWN_EARLIEST_S), shifted(read_at, DRAWN_LATEST_S)));
                 let result = measure_known(&shots[0], Some(&shots[1]), markers.as_ref().map(|m| &m[..]), now.eye_to_head, now.width_m, believed, known)
-                    .map(|m| Measured { frame_time_s, frame_index: index, generation: now.generation, ..m });
+                    .map(|m| Measured { fallback_window, frame_time_s, frame_index: index, generation: now.generation, ..m });
                 let solved_ms = began.elapsed().as_secs_f32() * 1000.0 - read_ms - found_ms;
                 let trace = now.trace_press.map(|press| {
                     serde_json::json!({

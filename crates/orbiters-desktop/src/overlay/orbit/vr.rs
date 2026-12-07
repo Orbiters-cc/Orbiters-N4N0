@@ -2236,10 +2236,10 @@ impl OrbitVr {
                 if let Some(aim_at) = aim_at {
                     // Search the whole eyes first if there is no optical seed or its predicted crop misses the view.
                     let wide = (!self.camera_measuring.measured || !marks_in_view(&aim_at.0)) && self.camera_reposition.latest_marks().is_none();
-                    looker.aim(rp::Aim { trace_press: self.camera_press_trace.as_ref().map(|t| t.number), markers: frozen.map(|(p, u)| rp::markers_in_room(&p, u)), believed: Some(aim_at), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(aim_at.1), every: Duration::ZERO, hold: false, wide, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
+                    looker.aim(rp::Aim { trace_press: self.camera_press_trace.as_ref().map(|t| t.number), markers: frozen.map(|(p, u)| rp::markers_in_room(&p, u)), believed: Some(aim_at), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(aim_at.1), every: Duration::ZERO, wide, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
                 }
                 let number = self.camera_reposition.number();
-                for look in looker.take() {
+                for look in looker.take(now + ahead) {
                     self.camera_reposition.looked(look.marks, look.markers[0], look.panel);
                     if let (Some(trace), Some(line)) = (self.camera_press_trace.as_mut(), look.trace) {
                         trace.push(line);
@@ -2404,11 +2404,9 @@ impl OrbitVr {
         if let (true, Some(at), Some(eyes)) = (keeping, frame, eyes_now) {
             let unit = self.camera_reckon.unit();
             let held = self.camera_reckon.held_hand();
-            // Without our markers the eye is SteamVR's for the picture's frame: only while the head turns slowly.
-            let hold = self.camera_reposition.head_turning().is_none_or(|deg_s| deg_s > rp::KEEP_STILL_DEG_S);
             if let Some(looker) = self.camera_looker.as_ref() {
-                looker.aim(rp::Aim { trace_press: None, markers: None, believed: Some((at, unit)), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(unit), every: rp::KEEP_EVERY, hold, wide: false, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
-                for look in looker.take() {
+                looker.aim(rp::Aim { trace_press: None, markers: None, believed: Some((at, unit)), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(unit), every: rp::KEEP_EVERY, wide: false, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
+                for look in looker.take(now + ahead) {
                     let kept = look.result.and_then(|m| self.camera_reposition.kept_measure(&mut self.camera_keeper, now, &m, held));
                     let tally = &mut self.camera_keep_tally;
                     match kept {

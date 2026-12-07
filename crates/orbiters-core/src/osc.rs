@@ -1071,6 +1071,9 @@ impl OscService {
     /// Sends one message to VRChat's input port.
     pub fn send(&self, address: &str, args: Vec<OscType>) -> anyhow::Result<()> {
         let to = self.to_vrchat()?;
+        if let Some(seen) = SENT.get() {
+            seen(address, &args);
+        }
         let packet = OscPacket::Message(OscMessage { addr: address.to_string(), args });
         let bytes = rosc::encoder::encode(&packet)?;
         self.sender.send_to(&bytes, to)?;
@@ -1084,6 +1087,11 @@ impl OscService {
             return Ok(());
         }
         let to = self.to_vrchat()?;
+        if let Some(seen) = SENT.get() {
+            for (address, args) in &messages {
+                seen(address, args);
+            }
+        }
         let content = messages.into_iter().map(|(addr, args)| OscPacket::Message(OscMessage { addr, args })).collect();
         // Time tag 1: "immediately" (OSC 1.0).
         let packet = OscPacket::Bundle(rosc::OscBundle { timetag: (0, 1).into(), content });
@@ -1092,6 +1100,9 @@ impl OscService {
         Ok(())
     }
 }
+
+/// What is told of every message sent to VRChat, as it goes (the desktop app's flight recorder): set once by the program.
+pub static SENT: std::sync::OnceLock<fn(&str, &[OscType])> = std::sync::OnceLock::new();
 
 /// Whether this process must not listen on the network (`ORBITERS_NO_NETWORK_LISTENING`, set by the agents' test runs). On
 /// Windows, the first time a program listens beyond loopback, its firewall asks the person in a window that takes the

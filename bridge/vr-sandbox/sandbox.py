@@ -295,9 +295,101 @@ def account_settings_problem(account):
     for at,value in walk(settings,'settings'):return f'{at} is {value}, outside its account'
     return None
 
+def _seed_files(source,dest):
+    """`source`'s top-level files copied into `dest` (its subfolders left out)."""
+    if not source.is_dir():return
+    dest.mkdir(parents=True,exist_ok=True)
+    for item in source.iterdir():
+        if item.is_file() and item.suffix.lower()!='.tmp':
+            try:shutil.copy2(item,dest/item.name)
+            except OSError:pass
+
+# ---- one shared copy of the re-creatable bulk (2026-12-07) -----------------------------------------------------------
+# Each account held its own 0.7 GB of translation models (Local\Orbiters\Models, downloaded by the app) and grew a 1 GB app
+# cache (Local\Orbiters\Desktop\cache) and a copy of MCB's Data: vr-sandbox went from 3.6 to 28 GB in a day. The models are
+# now HARD LINKS to one read-only copy in SHARED_MODELS (hard links, not a junction: a recursive delete of an account removes
+# its names only, never the shared copy). `trim_account` (preflight's `post` unless --keep) adopts new model files into it
+# and removes the cache and MCB's Data; settings, logs, flight records and everything else stay.
+SHARED_MODELS=ROOT/'shared'/'Models'
+TRIM_FOLDERS=('Local/Orbiters/Desktop/cache','Roaming/Unity/Editor-5.x/Preferences/MCB/Data')
+
+def account_folder(owner):
+    return ACCOUNTS/re.sub(r'[^A-Za-z0-9._-]','_',owner)
+
+def _same_bytes(a,b):
+    if a.stat().st_size!=b.stat().st_size:return False
+    def digest(p):
+        h=hashlib.sha256()
+        with open(p,'rb') as f:
+            for chunk in iter(lambda:f.read(1<<20),b''):h.update(chunk)
+        return h.digest()
+    return digest(a)==digest(b)
+
+def _files_no_links(top):
+    """Every file under `top`, never entering a junction or link (raises if `top` itself is one)."""
+    if _is_link(top):raise OSError(f'{top} is a link: refused')
+    for dirpath,dirnames,filenames in os.walk(top):
+        dirnames[:]=[d for d in dirnames if not _is_link(Path(dirpath)/d)]
+        for name in filenames:
+            p=Path(dirpath)/name
+            if not _is_link(p):yield p
+
+def share_models(account):
+    """The account's model files become hard links to SHARED_MODELS: a file the shared copy lacks is adopted into it, an
+    identical copy replaced by a link (a different one is left alone), and shared files the account lacks are linked in.
+    The shared files are read-only (the attribute is the file's, so every link has it). Returns bytes freed."""
+    models=account/'Local'/'Orbiters'/'Models'
+    if any(_is_link(p) for p in (account,account/'Local',account/'Local'/'Orbiters',models)):return 0
+    freed=0
+    if models.is_dir():
+        for p in list(_files_no_links(models)):
+            if p.suffix.lower() in ('.tmp','.part') or p.name.endswith('.download'):continue
+            shared=SHARED_MODELS/p.relative_to(models)
+            if not shared.exists():
+                shared.parent.mkdir(parents=True,exist_ok=True)
+                os.link(p,shared);os.chmod(shared,stat.S_IREAD)
+            elif not os.path.samefile(p,shared) and _same_bytes(p,shared):
+                size=p.stat().st_size
+                tmp=p.with_name(p.name+'.share-tmp')
+                if tmp.exists():tmp.unlink()
+                os.link(shared,tmp);os.replace(tmp,p);freed+=size
+    if SHARED_MODELS.is_dir():
+        for shared in _files_no_links(SHARED_MODELS):
+            if os.stat(shared).st_mode&stat.S_IWRITE:os.chmod(shared,stat.S_IREAD)
+            p=models/shared.relative_to(SHARED_MODELS)
+            if not p.exists():
+                p.parent.mkdir(parents=True,exist_ok=True);os.link(shared,p)
+    return freed
+
+def _remove_tree(path):
+    """`path` removed, refused when a junction or link is anywhere under it (the account holds junctions to LocalLow\\VRChat
+    and .orbiters-build). Returns bytes freed."""
+    if not path.exists():return 0
+    if _is_link(path):raise OSError(f'{path} is a link: refused')
+    size=0
+    for dirpath,dirnames,filenames in os.walk(path):
+        for name in dirnames+filenames:
+            if _is_link(Path(dirpath)/name):raise OSError(f'{Path(dirpath)/name} is a link: refused')
+        for name in filenames:
+            try:size+=(Path(dirpath)/name).stat().st_size
+            except OSError:pass
+    shutil.rmtree(path)
+    return size
+
+def trim_account(account):
+    """The account's re-creatable bulk freed (models shared, app cache and MCB's Data removed); the rest kept. Call only
+    when no app runs on it. Returns {'freed': bytes, 'errors': [...]}."""
+    out={'freed':0,'errors':[]}
+    try:out['freed']+=share_models(account)
+    except OSError as error:out['errors'].append(f'models: {error}')
+    for rel in TRIM_FOLDERS:
+        try:out['freed']+=_remove_tree(account/rel)
+        except OSError as error:out['errors'].append(f'{rel}: {error}')
+    return out
+
 def app_account(owner):
     """The stand-in account of `owner`'s test apps, made and seeded on first use: (folder, environment additions)."""
-    account=ACCOUNTS/re.sub(r'[^A-Za-z0-9._-]','_',owner)
+    account=account_folder(owner)
     fresh=not (account/'seeded').exists()
     for sub in set(ACCOUNT_FOLDERS.values())|{'Documents','Pictures','LocalLow'}:(account/sub).mkdir(parents=True,exist_ok=True)
     for link,target in ACCOUNT_LINKS:_junction(account/link,target)
@@ -307,7 +399,11 @@ def app_account(owner):
         _seed_tree(LOCAL/'Orbiters',account/'Local'/'Orbiters',SEED_SKIP_LOCAL)
         (account/'seeded').write_text(time.strftime('%Y-%m-%d %H:%M:%S'))
     settle_account(account)
-    _seed_tree(ROAMING/'Unity'/'Editor-5.x'/'Preferences'/'MCB',account/'Roaming'/'Unity'/'Editor-5.x'/'Preferences'/'MCB')
+    # The sign-in only: MCB's own top files (account.dat, account_dev.dat). Its Data folder (the Unity tool's mesh blobs,
+    # 0.8-2.9 GB, never read by the app) was copied at every start until 2026-12-07.
+    _seed_files(ROAMING/'Unity'/'Editor-5.x'/'Preferences'/'MCB',account/'Roaming'/'Unity'/'Editor-5.x'/'Preferences'/'MCB')
+    try:share_models(account)
+    except OSError:pass   # the app downloads what it lacks; never a reason to refuse a start
     env={'ORBITERS_SETUP_SANDBOX':str(account)}
     env.update({name:str(account/sub) for name,sub in ACCOUNT_FOLDERS.items()})
     return account,env

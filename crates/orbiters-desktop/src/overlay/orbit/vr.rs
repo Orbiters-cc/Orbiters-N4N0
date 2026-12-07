@@ -979,13 +979,13 @@ impl SceneHand {
                     Ok((shown, bounded)) => {
                         out.frame = Some(shown);
                         out.ride = None;
-                        if bounded { "scene render hand, travel limited" } else { "scene render hand" }
+                        if bounded { "scene render hand, travel limited" } else { "scene render hand" } // i18n: not shown (flight recorder)
                     }
                     Err(why) => why,
                 };
                 return out;
             }
-            out.source = if edge { "grip edge" } else { "calibrated device" };
+            out.source = if edge { "grip edge" } else { "calibrated device" }; // i18n: not shown (flight recorder)
         }
         *self = Self::default();
         out
@@ -995,7 +995,7 @@ impl SceneHand {
              scene: Option<(u32, Matrix34)>) -> Result<(Matrix34, bool), &'static str> {
         let Some((id, hand)) = scene else {
             *self = Self::default();
-            return Err("scene hand unavailable");
+            return Err("scene hand unavailable"); // i18n: not shown (flight recorder)
         };
         match self.last {
             Some((d, old_id, seen)) if d == device && now.saturating_duration_since(seen) <= super::camera_lag::GAP => {
@@ -1010,11 +1010,11 @@ impl SceneHand {
             }
         }
         if !self.advanced {
-            return Err("waiting for a new scene hand");
+            return Err("waiting for a new scene hand"); // i18n: not shown (flight recorder)
         }
         let grip = space::compose(&space::inverse(&live), &panel);
         let shown = space::compose(&hand, &grip);
-        super::camera_lag::scene_plane(panel, shown, reach).ok_or("invalid scene hand")
+        super::camera_lag::scene_plane(panel, shown, reach).ok_or("invalid scene hand") // i18n: not shown (flight recorder)
     }
 }
 
@@ -2100,7 +2100,7 @@ impl OrbitVr {
                 self.camera_burst.cancel();
                 self.camera_burst_retry = false;
                 self.retire_looker();
-                crate::flight::event("timing_read_ended", holder, None, Some("kept the marked grip".into()));
+                crate::flight::event("timing_read_ended", holder, None, Some("kept the marked grip".into())); // i18n: not shown (flight recorder)
                 return frame.map(|f| self.reposition_eased(now, f));
             }
             if decided.is_some() {

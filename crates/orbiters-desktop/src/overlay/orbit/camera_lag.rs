@@ -708,14 +708,14 @@ impl Lag {
         };
         let fps = self.fps();
         let reason = match self.current {
-            Some((_, Source::Rotation)) => "rotation minus calibrated OSC delivery",
-            Some((_, Source::Marks)) if by_marks.is_some_and(|(_, w)| w <= TIGHT_MS) => "tight picture timing",
-            Some(_) => "positive common lower bound",
-            None if !overlap => "conflicting picture intervals",
-            None if shift.is_some() && self.offsets.is_empty() => "no tight marks paired with rotation at any rate",
-            None if shift.is_some() => "no OSC delivery calibration at this rate",
-            None if !usable.is_empty() && lower <= 0.0 => "picture interval includes zero",
-            None => "no resolved picture or calibrated rotation",
+            Some((_, Source::Rotation)) => "rotation minus calibrated OSC delivery", // i18n: not shown (lag diagnostic)
+            Some((_, Source::Marks)) if by_marks.is_some_and(|(_, w)| w <= TIGHT_MS) => "tight picture timing", // i18n: not shown (lag diagnostic)
+            Some(_) => "positive common lower bound", // i18n: not shown (lag diagnostic)
+            None if !overlap => "conflicting picture intervals", // i18n: not shown (lag diagnostic)
+            None if shift.is_some() && self.offsets.is_empty() => "no tight marks paired with rotation at any rate", // i18n: not shown (lag diagnostic)
+            None if shift.is_some() => "no OSC delivery calibration at this rate", // i18n: not shown (lag diagnostic)
+            None if !usable.is_empty() && lower <= 0.0 => "picture interval includes zero", // i18n: not shown (lag diagnostic)
+            None => "no resolved picture or calibrated rotation", // i18n: not shown (lag diagnostic)
         };
         let changed = match self.said {
             None => true,

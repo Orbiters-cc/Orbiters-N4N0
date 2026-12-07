@@ -52,11 +52,20 @@ fn letters_span_cover(line: &Line, read: &Placed, cover: &Placed) -> bool {
 /// actual cover from those strokes. Sample in line coordinates so rotated text
 /// keeps its baseline. If the surface has no distinguishable ink, keep the OCR box.
 fn ink_box(pair: &Pair, b: &TextBox, colours: Colours) -> TextBox {
+    measure_ink(pair, b, colours, false)
+}
+
+fn measure_ink(pair: &Pair, b: &TextBox, colours: Colours, wider: bool) -> TextBox {
+    // When the connected strokes reach the first search boundary, find their actual
+    // end before sizing the cover. The seed remains the original OCR row, so scanning
+    // farther across an empty gap cannot annex a neighbouring line.
+    let cross_pad = if wider { 1.0 } else { 0.3 };
+    let cross_span = 1.0 + 2.0 * cross_pad;
     let h = b.thickness().max(1.0);
     let w = b.length().max(1.0);
-    let pad = (0.50 * h / w).min(0.5);
+    let pad = (if wider { h } else { 0.5 * h } / w).min(0.5);
     let nx = (w * (1.0 + 2.0 * pad)).ceil().clamp(12.0, 256.0) as usize;
-    let ny = (1.6 * h).ceil().clamp(12.0, 96.0) as usize;
+    let ny = (cross_span * h).ceil().clamp(12.0, 96.0) as usize;
     let bg = colours.background.map(f32::from);
     let stroke = geometry::sub(colours.text.map(f32::from), bg);
     let contrast = geometry::dot(stroke, stroke);
@@ -65,7 +74,7 @@ fn ink_box(pair: &Pair, b: &TextBox, colours: Colours) -> TextBox {
     }
     let inv_contrast = contrast.recip();
     let u = |i: usize| (1.0 + 2.0 * pad) * i as f32 / nx as f32 - pad;
-    let v = |i: usize| 1.6 * i as f32 / ny as f32 - 0.3;
+    let v = |i: usize| cross_span * i as f32 / ny as f32 - cross_pad;
     let mut samples = vec![false; nx * ny];
     let mut ys = vec![0usize; ny];
     let mut row_peak = vec![0.0_f32; ny];
@@ -100,9 +109,11 @@ fn ink_box(pair: &Pair, b: &TextBox, colours: Colours) -> TextBox {
         while end < counts.len() && counts[end] > 0 {
             end += 1;
         }
-        (first > 0 && end < counts.len()).then_some((first, end))
+        Some((first, end))
     };
+    let on_search_edge = || if wider { b.clone() } else { measure_ink(pair, b, colours, true) };
     let Some((y0, y1)) = extent(&ys, &v) else { return b.clone() };
+    if y0 == 0 || y1 == ny { return on_search_edge(); }
     let mut xs = vec![0usize; nx];
     for row in samples[y0 * nx..y1 * nx].chunks_exact(nx) {
         for (count, ink) in xs.iter_mut().zip(row) {
@@ -110,6 +121,7 @@ fn ink_box(pair: &Pair, b: &TextBox, colours: Colours) -> TextBox {
         }
     }
     let Some((x0, x1)) = extent(&xs, &u) else { return b.clone() };
+    if x0 == 0 || x1 == nx { return on_search_edge(); }
     // A partially lit edge sample straddles the stroke. Count its coverage
     // instead of charging a whole row to the letter height on both edges.
     let step = v(1) - v(0);
@@ -399,6 +411,25 @@ mod tests {
         let mask = |x, y| crate::ocr::Polygon(vec![[x, y], [x + 5., y], [x + 5., y + 6.], [x, y + 6.]]);
         assert!(masked_row(&b, &[mask(25., 27.)]), "a cut suffix can't establish its own line");
         assert!(!masked_row(&b, &[mask(25., 10.)]), "another row touching detector padding leaves the word whole");
+    }
+
+    #[test]
+    fn connected_strokes_cut_by_the_measurement_window_keep_their_full_height() {
+        let view = EyeView { eye: IDENTITY, mirror: Mirror::whole_eye([-1.,1.,-1.,1.]), size: [160.;2] };
+        let row = TextBox { corners: [[31.,50.],[126.,50.],[126.,70.],[31.,70.]], score: 1., vertical: false };
+        let rgba: Vec<_> = (0..160*160).flat_map(|i| {
+            let (x, y) = (i % 160, i / 160);
+            let ink = (32..125).contains(&x) && x % 9 < 5
+                && ((41..81).contains(&y) || (87..103).contains(&y));
+            if ink { [240,240,240,255] } else { [10,10,10,255] }
+        }).collect();
+        let image = super::super::rgba(160,160,&rgba);
+        let pair = Pair { pictures: [image;2], views: [view;2], from: [[0;2];2] };
+        let fitted = ink_box(&pair,&row,Colours { background:[10;3], text:[240;3] });
+        // Forty pixels of source, plus the same half-height of total feather room
+        // as a fully detected row. The next line is separated by six empty pixels.
+        assert!((58.0..=62.0).contains(&fitted.thickness()), "{fitted:?}");
+        assert!((fitted.centre()[1] - 61.).abs() < 1.);
     }
 
     #[test]

@@ -134,6 +134,30 @@ impl Engine {
         Ok((read, timings))
     }
 
+    /// If the full-frame detector missed the verified opening, give this row a native-detail
+    /// pass. Both passes use the captured stereo pair and the same overlay masks. A local
+    /// detection still has to pass all the word, crop-edge, depth and other-eye checks.
+    pub fn read_world_at(&mut self, look: &Look, target: &Placed) -> anyhow::Result<(ReadLines, Timings)> {
+        let (mut read, mut timings) = self.read_world(look)?;
+        let world = read.world.as_mut().unwrap();
+        if world.iter().any(|s| crate::track::occupies_row(target, &s.placed)) { return Ok((read, timings)); }
+        let [Some(a), Some(b), Some(c), Some(d)] = target.corners().map(|p| look.pair.views[0].project(p)) else { return Ok((read, timings)) };
+        let [x, y, z, t] = Polygon(vec![a,b,c,d]).bounds();
+        let pad = (t-y).min(z-x).max(16.0);
+        let x0 = (x-pad).max(0.0) as u32;
+        let y0 = (y-pad).max(0.0) as u32;
+        let area = edge::intersect(look.area, [x0, y0, ((z+pad).ceil() as u32).saturating_sub(x0), ((t+pad).ceil() as u32).saturating_sub(y0)]);
+        if area[2] < 2 || area[3] < 2 || area == look.area { return Ok((read, timings)); }
+        let pair = Pair { views: look.pair.views, pictures: look.pair.pictures, from: look.pair.from };
+        let local = Look { pair, area, shown: look.shown, zoom: None };
+        let (retry, cost) = self.read_world(&local)?;
+        timings.detect += cost.detect;
+        timings.read += cost.read;
+        timings.place += cost.place;
+        world.extend(retry.world.into_iter().flatten().filter(|s| crate::track::occupies_row(target, &s.placed)));
+        Ok((read, timings))
+    }
+
     fn read_look(&mut self, look: &Look, whole: Option<[u32; 2]>) -> anyhow::Result<(ReadLines, Timings)> {
         let from = look.pair.from[0];
         // In the picture's own pixels (it may be a part of the eye).

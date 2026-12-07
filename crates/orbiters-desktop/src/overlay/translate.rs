@@ -2055,7 +2055,11 @@ fn reading(
         let engine = lock().engine.take();
         let step = match engine {
             Some(mut engine) => {
-                let read = engine.read_world(&look);
+                let target = verified_peek.and_then(|id| lock().tracker.get(id).map(|t| t.placed));
+                let read = match target {
+                    Some(target) => engine.read_world_at(&look, &target),
+                    None => engine.read_world(&look),
+                };
                 lock().engine = Some(engine);
                 read
             }

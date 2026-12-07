@@ -352,7 +352,7 @@ impl Core {
     /// camera's, the held screen's) and no place of one means anything in the other. `snap`: the new kind is a flat picture, places exact
     /// ([`Tracker::snap`]). Lines go on being numbered from the last.
     pub fn forget_lines(&mut self, snap: bool) {
-        self.tracker.tracks.clear();
+        self.tracker.forget_rows();
         self.crop_retries = Default::default();
         self.tracker.head_locked.clear();
         self.tracker.snap = snap;
@@ -403,7 +403,7 @@ impl Core {
             let uncovered = timings.verified_peek.and_then(|id| self.tracker.get(id));
             sightings.retain(|s| self.crop_retries.wanted(&s.placed) || uncovered.is_some_and(|t|
                 geometry::norm(geometry::sub(t.placed.centre(), s.placed.centre())) < 0.5 * t.placed.height.max(s.placed.height)
-                || self.tracker.same_uncovered_row(t, s)));
+                || self.tracker.same_uncovered_row(t, s) || crate::track::occupies_row(&t.placed, &s.placed)));
             crop_requests.retain(|r| self.crop_retries.continuation(&look.pair.views[0], r));
             self.log.push(format!("crop retry {:?}: {} stereo-verified target lines, {} still cut", look.area, sightings.len(), crop_requests.len())); // i18n: not shown (a log line)
         }

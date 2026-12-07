@@ -229,6 +229,8 @@ pub struct Tracker {
     pub tracks: Vec<Track>,
     next: u64,
     previous_look: Option<f64>,
+    // Invisible, previously established rows. A new complete stereo read can reuse the ID immediately.
+    dormant: Vec<(f64, Track)>,
     /// How far the sticks moved the player so far, all told (metres walked, radians turned: [`crate::motion`]), set by
     /// the caller before each look. A line found again elsewhere moves all lines only as far as that motion since it was
     /// confirmed can have been misjudged: standing still, the same text a metre away is another sign.
@@ -281,11 +283,17 @@ impl Tracker {
             && geometry::dot(delta, geometry::axis(&t.placed.pose, 0)).abs() + 0.5 * p.height.min(t.placed.height) < 0.5 * (p.width + t.placed.width)
     }
 
+    pub(crate) fn forget_rows(&mut self) {
+        self.tracks.clear();
+        self.dormant.clear();
+        self.previous_look = None;
+    }
+
     /// Stereo reads, including words the owner already understands, can disprove a source.
     /// Clipped rows and rows still under any overlay cannot vote. A simultaneous exact
     /// reading of the original words makes the association ambiguous.
     pub(crate) fn discard_disproved(&mut self, sightings: &[Sighting], seen: &dyn Fn(&Track) -> Seen) {
-        self.tracks.retain(|t| {
+        let keep = |t: &Track| {
             if !t.world_source { return true; }
             let mut changed = false;
             for s in sightings.iter().filter(|s| occupies_row(&t.placed, &s.placed)) {
@@ -293,7 +301,9 @@ impl Tracker {
                 changed = true;
             }
             !changed || seen(t) != Seen::Open
-        });
+        };
+        self.tracks.retain(&keep);
+        self.dormant.retain(|(_, t)| keep(t));
     }
 
     /// One look's lines. `seen` says, for each line already followed, what this look could tell about it.
@@ -379,6 +389,18 @@ impl Tracker {
             }
         }
         if self.world_reads { self.discard_disproved(&sightings, seen); }
+        self.dormant.retain(|(until, _)| now < *until);
+        for s in &sightings {
+            let k = key(&s.text);
+            let hit = |t: &Track| t.key == k && occupies_row(&t.placed, &s.placed);
+            if self.tracks.iter().any(hit) { continue; }
+            if let Some(i) = self.dormant.iter().position(|(_, t)| hit(t) && seen(t) == Seen::Open
+                && geometry::norm(sub(t.placed.centre(), s.placed.centre())) < tolerance(&t.placed, &s.placed, self.anchor_error)) {
+                let (_, mut t) = self.dormant.swap_remove(i);
+                t.returned = true;
+                self.tracks.push(t);
+            }
+        }
         let mut matched = vec![false; self.tracks.len()];
         let mut fresh = Vec::new();
         let read: Vec<String> = sightings.iter().map(|s| key(&s.text)).collect();
@@ -578,6 +600,11 @@ impl Tracker {
             };
             if stays {
                 keep.push(t);
+            } else if t.world_source && t.settled() && t.placed.measured {
+                // Memory only. Never paint a dormant row, even when its old border still agrees.
+                // Bound storage and reuse the configured world look-away horizon.
+                if self.dormant.len() == crate::core::MOST_SHOWN { self.dormant.remove(0); }
+                self.dormant.push((now + self.away_s.unwrap_or(OUT_OF_VIEW_S), t));
             }
         }
         // A new line where a known one is (the same place, other letters): the newer read wins.
@@ -1139,6 +1166,19 @@ mod tests {
             assert_eq!(line.text, *caption);
             assert_eq!(line.settled(), i == 1 || i == 6);
         }
+    }
+
+    #[test]
+    fn occlusion_withdraws_then_one_exact_stereo_read_restores_the_settled_line() {
+        let mut tracker = Tracker { world_reads: true, away_s: Some(60.), ..Tracker::default() };
+        for time in [0., 1.] { tracker.update(time, vec![seen("Pickups", 0.)], &|_| Seen::Open); }
+        let id = tracker.tracks[0].id;
+        for time in [10., 11.5, 13.] { tracker.update(time, vec![], &|_| Seen::Open); }
+        assert!(tracker.get(id).is_none());
+        for time in [15., 30., 50.] { tracker.update(time, vec![], &|_| Seen::Masked); }
+        assert!(tracker.tracks.is_empty());
+        tracker.update(51., vec![seen("Pickups", 0.)], &|_| Seen::Open);
+        assert!(tracker.get(id).unwrap().settled() && tracker.get(id).unwrap().source_current(51.));
     }
 
     #[test]

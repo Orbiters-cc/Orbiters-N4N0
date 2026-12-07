@@ -31,7 +31,13 @@ impl Flight {
             let mirror = mirrors()[e];
             // The original recorder omitted Mirror, but saved five labelled predictions for
             // this very eye, pose and scale. Two distinct tangents uniquely fix each affine axis.
-            let (q, ..) = marks_predicted(&eye, &mirror, self.whole, &guess, self.unit).unwrap();
+            // The recorder predicted at the 16:9 layout; the marks are now laid at the display's (`DISPLAY_ASPECT`, round 7): the check
+            // projects at the recorder's by stretching the guess's y axis back to it.
+            let mut recorded = guess;
+            for row in &mut recorded.m {
+                row[1] *= 9.0 / 16.0 * DISPLAY_ASPECT;
+            }
+            let (q, ..) = marks_predicted(&eye, &mirror, self.whole, &recorded, self.unit).unwrap();
             for (p, saved) in q.iter().zip(self.predicted[e]) {
                 assert!((p[0] - saved[0]).hypot(p[1] - saved[1]) < 0.002, "projection mismatch on press {}", self.press);
             }

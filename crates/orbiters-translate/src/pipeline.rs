@@ -94,19 +94,27 @@ pub fn pending_source(
     })
 }
 
+/// Keep both the source and its paint inside the normal reading region of both eyes,
+/// even on a widened crop retry. The extra space in the right eye is for disparity.
+pub fn source_checkable(source: &Placed, face: &Shown, views: &[EyeView; 2], areas: [[u32;4];2]) -> bool {
+    let ordinary = world_read_areas(views.map(|v| v.size.map(|x| x as u32)), None);
+    let safe = [0,1].map(|k| edge::intersect(areas[k], ordinary[k]));
+    whole_source(source, views, safe) && (0..2).all(|k| face.corners().into_iter()
+        .all(|p| views[k].project(p).is_some_and(|px| edge::inside(safe[k], px))))
+}
+
 /// Select one crop's source checks. Every returned ID is an actual check target:
 /// a blocking cover can be checked early to let a new neighbouring row settle.
 pub fn source_checks(
     tracks: &[Track], shown: &[Shown], views: &[EyeView; 2], areas: [[u32; 4]; 2], now: f64,
 ) -> (Vec<u64>, Option<PendingSource>) {
-    let fits = |t: &Track, face: &Shown| whole_source(&t.placed, views, areas)
-        && (0..2).all(|k| face.corners().into_iter().all(|p|
-            views[k].project(p).is_some_and(|px| edge::inside(areas[k], px))));
-    let pending = pending_source(tracks, shown, views, areas, now);
+    let ordinary = world_read_areas(views.map(|v| v.size.map(|x| x as u32)), None);
+    let safe = [0,1].map(|k| edge::intersect(areas[k], ordinary[k]));
+    let pending = pending_source(tracks, shown, views, safe, now);
     let mut ids = Vec::new();
     for face in shown {
         let Some(t) = face.track.and_then(|id| tracks.iter().find(|t| t.id == id)) else { continue };
-        if !fits(t, face) { continue; }
+        if !source_checkable(&t.placed, face, views, safe) { continue; }
         if t.wants_peek(now) || (pending.and_then(|p| p.cover) == Some(t.id) && now >= t.retry_after) {
             ids.push(t.id);
         }

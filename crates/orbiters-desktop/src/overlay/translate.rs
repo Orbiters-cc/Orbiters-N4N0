@@ -828,7 +828,7 @@ impl TranslateHost {
         };
         // What the turn shows, masked out of what is read, and for the reading thread's log line too (never waited for either).
         if let Some(mut s) = self.shared.try_locked() {
-            if through != Through::World || covered || s.registration != self.motion.registration {
+            if through != Through::World || covered || s.registration != self.motion.registration || turn_speed(&s.heads) > FAST_TURN {
                 s.peek.restore();
             }
             s.peek.apply(cx.overlay, cx.steamvr, &mut self.slots, &self.motion, &shown);
@@ -1946,14 +1946,12 @@ fn reading(
         let now = started.elapsed().as_secs_f64();
         let (targets, focus) = heads.back().map(|(_, head)| {
             let views = [0, 1].map(|k| EyeView { eye: compose(head, &eye_to_head[k]), mirror: Mirror::whole_eye(raw[k]), size: sizes[k].map(|v| v as f32) });
-            let mut c = lock();
+            let c = lock();
             let (ids, focus) = orbiters_translate::pipeline::source_checks(&c.tracker.tracks, &shown, &views, areas, now);
-            if let Some(row) = focus {
-                if let Some(t) = c.tracker.tracks.iter_mut().find(|t| t.id == row.track) { t.attempted_focus(now); }
-            }
             let targets: Vec<_> = shown.iter().filter_map(|s| {
                 let id = s.track?;
-                ids.contains(&id).then(|| (id, peek::bounds(s, &views[0])))
+                let track = c.tracker.get(id)?;
+                ids.contains(&id).then(|| peek::Target { id, source: track.placed, bounds: peek::bounds(s, &views[0]) })
             }).collect();
             (targets, focus)
         }).unwrap_or_default();
@@ -1963,13 +1961,18 @@ fn reading(
             peek::capture(&targets, registration, shared, stop, source, reader, crops, &mut pictures, eye_to_head, raw)
         };
         let opened = verified.as_ref().map(|f| f.verified.clone()).unwrap_or_default();
-        if targets.iter().any(|(id, _)| !opened.contains(id)) {
+        if targets.iter().any(|t| !opened.contains(&t.id)) {
             let mut c = lock();
             let s = shared.locked();
-            if s.registration != registration || s.through != Through::World || s.paused { continue; }
+            if s.registration != registration || s.through != Through::World || s.paused || turn_speed(&s.heads) > FAST_TURN { continue; }
+            let head = s.heads.back().map(|(_, h)| *h);
+            let current = s.shown.clone();
             drop(s);
-            for (id, _) in targets.iter().filter(|(id, _)| !opened.contains(id)) {
-                c.unverified_peek(*id, started.elapsed().as_secs_f64());
+            let Some(head) = head else { continue };
+            let views = [0,1].map(|k| EyeView { eye: compose(&head, &eye_to_head[k]), mirror: Mirror::whole_eye(raw[k]), size: sizes[k].map(|v| v as f32) });
+            for t in targets.iter().filter(|t| !opened.contains(&t.id) && current.iter().any(|face|
+                face.track == Some(t.id) && orbiters_translate::pipeline::source_checkable(&t.source, face, &views, areas))) {
+                c.unverified_peek(t.id, started.elapsed().as_secs_f64());
             }
             if peek_retry_logged.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(5)) {
                 note(&format!("proved {} of {} requested source openings; keeping the others masked", opened.len(), targets.len())); // i18n: not shown
@@ -2069,6 +2072,9 @@ fn reading(
             timings.focused_row = focus.filter(|p| p.cover.is_none_or(|id| opened.contains(&id))).map(|p| p.track);
             timings.verified_rows = opened;
             let mut c = lock();
+            if let Some(t) = timings.focused_row.and_then(|id| c.tracker.tracks.iter_mut().find(|t| t.id == id)) {
+                t.attempted_focus(now);
+            }
             let before = c.tracker.tracks.iter().map(|t| t.id).max().unwrap_or(0);
             c.tracker.eyes_registered = eyes_registered;
             c.tracker.capture_motion = capture_motion;

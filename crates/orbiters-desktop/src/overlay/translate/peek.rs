@@ -4,10 +4,25 @@ use super::{m34, Arc, Instant, Locomotion, Painted, Shown, Slot, M34};
 use orbiters_openvr as vr;
 use orbiters_translate::geometry::{apply, EyeView};
 use orbiters_translate::ocr::Rgba;
+use orbiters_translate::place::Placed;
+
+#[derive(Clone, Copy)]
+pub(super) struct Target {
+    pub id: u64,
+    pub source: Placed,
+    pub bounds: [u32; 4],
+}
+
+struct Crop {
+    eye_to_head: [EyeView; 2],
+    areas: [[u32; 4]; 2],
+}
+
 
 #[derive(Default)]
 pub(super) struct Peek {
-    wanted: Vec<u64>,
+    targets: Vec<Target>,
+    crop: Option<Crop>,
     expires: Option<Instant>,
     /// First compositor frame acknowledging each individual hidden overlay.
     hidden_at: Vec<(u64, u32)>,
@@ -33,9 +48,18 @@ impl Peek {
         if self.expires.is_some_and(|t| Instant::now() >= t) {
             self.restore();
         }
+        let timing = self.crop.as_ref().and_then(|_| client.compositor().ok()?.mirror_source().frame_timing())
+            .filter(|t| t.hmd_pose.pose_is_valid && quiet_pose(t.hmd_pose.angular_velocity));
+        let head = timing.as_ref().map(|t| motion.anchor(&m34(&t.hmd_pose.device_to_absolute)));
+        let eligible: Vec<_> = self.crop.as_ref().zip(head).map(|(crop, head)| {
+            let views = crop.eye_to_head.map(|v| EyeView { eye: orbiters_translate::geometry::compose(&head, &v.eye), ..v });
+            self.targets.iter().filter(|target| shown.iter().any(|s| s.track == Some(target.id)
+                && orbiters_translate::pipeline::source_checkable(&target.source, s, &views, crop.areas)))
+                .map(|t| t.id).collect()
+        }).unwrap_or_default();
         self.frame = None;
         for slot in slots.iter_mut().filter(|s| s.handle != 0) {
-            let hide = slot.track.is_some_and(|id| self.wanted.contains(&id)) && slot.visible && slot.alpha == 1.0 && slot.to == 1.0;
+            let hide = slot.track.is_some_and(|id| eligible.contains(&id)) && slot.visible && slot.alpha == 1.0 && slot.to == 1.0;
             if hide && !slot.peeked {
                 slot.peeked = overlay.hide(slot.handle).is_ok();
             } else if !hide && slot.peeked {
@@ -48,10 +72,10 @@ impl Peek {
                 }
             }
         }
-        if self.wanted.is_empty() { return; }
-        let Some(timing) = client.compositor().ok().and_then(|c| c.mirror_source().frame_timing()) else { return };
+        self.hidden_at.retain(|(id, _)| eligible.contains(id));
+        let Some((timing, head)) = timing.zip(head) else { return };
         let mut rows = Vec::new();
-        for &id in &self.wanted {
+        for id in eligible {
             let ready = slots.iter().find(|s| s.track == Some(id) && s.peeked && !overlay.is_visible(s.handle));
             let face = shown.iter().find(|s| s.track == Some(id));
             let Some((picture, face)) = ready.and_then(|s| s.picture.as_ref()).zip(face) else {
@@ -68,7 +92,7 @@ impl Peek {
         self.frame = Some(Frame {
             index: timing.frame_index,
             at: Instant::now(),
-            head: motion.anchor(&m34(&timing.hmd_pose.device_to_absolute)),
+            head,
             rows,
             verified: Vec::new(),
             shown: shown.to_vec(),
@@ -81,7 +105,7 @@ impl Peek {
 #[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn capture(
-    targets: &[(u64, [u32; 4])],
+    targets: &[Target],
     registration: u32,
     shared: &std::sync::Mutex<super::Shared>,
     stop: &std::sync::atomic::AtomicBool,
@@ -99,18 +123,23 @@ pub(super) fn capture(
     // Sample the label's eye rectangle before hiding, then require a local change independently
     // of where the later head pose projects the label.
     let before = reader.read_part(source, vr::compositor::Eye::Left, crops[0]).ok()?;
-    let ids: Vec<_> = targets.iter().map(|(id, _)| *id).collect();
+    let crop = Crop {
+        eye_to_head: [0,1].map(|k| EyeView { eye: eye_to_head[k], mirror: Mirror::whole_eye(raw[k]), size: pictures[k].whole.map(|x| x as f32) }),
+        areas: [crops[0]?, crops[1]?],
+    };
     let began = Instant::now();
+    let deadline = began + PEEK_BUDGET;
     let mut verified = None;
     {
         let mut s = shared.locked();
-        s.peek = Peek { wanted: ids.clone(), expires: Some(began + PEEK_BUDGET), ..Peek::default() };
+        if s.registration != registration || s.paused || s.through != Through::World || super::turn_speed(&s.heads) > super::FAST_TURN { return None; }
+        s.peek = Peek { targets: targets.to_vec(), crop: Some(crop), expires: Some(deadline), ..Peek::default() };
     }
     let mut attempted = None;
     while began.elapsed() < PEEK_BUDGET && !stop.load(Ordering::Relaxed) {
         let frame = {
             let s = shared.locked();
-            if s.peek.wanted != ids || s.paused || s.through != Through::World || s.registration != registration {
+            if s.peek.expires != Some(deadline) || super::turn_speed(&s.heads) > super::FAST_TURN || s.paused || s.through != Through::World || s.registration != registration {
                 break;
             }
             s.peek.frame.clone()
@@ -119,7 +148,7 @@ pub(super) fn capture(
             attempted = Some(f.index);
             let copied = reader.read_peek_into(source, crops, pictures, &mut |index| {
                 let mut s = shared.locked();
-                if s.peek.wanted != ids || s.registration != registration || s.paused || s.through != Through::World || f.index != index {
+                if s.peek.expires != Some(deadline) || super::turn_speed(&s.heads) > super::FAST_TURN || s.registration != registration || s.paused || s.through != Through::World || f.index != index {
                     return false;
                 }
                 s.peek.restore();
@@ -133,9 +162,9 @@ pub(super) fn capture(
                 });
                 if captured_head(f.index, index, f.head).is_some() {
                     for (face, paint) in &f.rows {
-                        let Some((id, bounds)) = targets.iter().find(|(id, _)| Some(*id) == face.track) else { continue };
-                        if changed_since_hide(&before, &pictures[0], *bounds) && absent(face, paint) {
-                            f.verified.push(*id);
+                        let Some(target) = targets.iter().find(|t| Some(t.id) == face.track) else { continue };
+                        if changed_since_hide(&before, &pictures[0], target.bounds) && absent(face, paint) {
+                            f.verified.push(target.id);
                         }
                     }
                     f.shown.retain(|s| !s.track.is_some_and(|id| f.verified.contains(&id)));
@@ -148,6 +177,10 @@ pub(super) fn capture(
     }
     shared.locked().peek.restore();
     verified
+}
+
+fn quiet_pose(angular_velocity: [f32;3]) -> bool {
+    orbiters_translate::geometry::norm(angular_velocity).to_degrees() <= super::FAST_TURN
 }
 
 // One whole intervening compositor frame after the acknowledged hide, including across u32 wrap.
@@ -292,6 +325,21 @@ mod tests {
     use super::*;
     use orbiters_translate::geometry::{Mirror, IDENTITY};
     use orbiters_translate::motion::moved_by;
+
+    #[test]
+    fn fast_turns_and_peripheral_rows_are_ineligible_even_for_a_whole_eye_copy() {
+        let view = EyeView { eye: IDENTITY, mirror: Mirror::whole_eye([-1.,1.,-1.,1.]), size: [1000.;2] };
+        let source = Placed { pose: moved_by([0.,0.,-2.]), width:0.3, height:0.1, distance:2., measured:true };
+        let face = Shown { track:Some(1), pose:source.pose, width:0.4, height:0.1 };
+        let crop = [[0,0,1000,1000];2];
+        assert!(orbiters_translate::pipeline::source_checkable(&source,&face,&[view;2],crop));
+        let peripheral = Shown { pose:moved_by([1.7,0.,-2.]), ..face };
+        assert!(!orbiters_translate::pipeline::source_checkable(&source,&peripheral,&[view;2],crop));
+        let other = EyeView { eye:moved_by([-1.9,0.,0.]), ..view };
+        assert!(!orbiters_translate::pipeline::source_checkable(&source,&face,&[view,other],crop));
+        assert!(quiet_pose([0., 0.1, 0.]));
+        assert!(!quiet_pose([0., 0., 75_f32.to_radians()]));
+    }
 
     #[test]
     fn peek_needs_the_copied_frame_and_that_frames_head() {

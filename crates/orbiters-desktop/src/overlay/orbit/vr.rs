@@ -1123,6 +1123,12 @@ const CAPTION_SCALE: f32 = 1.25;
 /// lowest row (Take Photo, Timed…) ends about 190 under the picture's middle, and a guessed fit put our words about 60 higher than meant,
 /// across its toggles. From 270 they clear both, and the Line up button (to 200).
 const CAPTION_CLEAR_Y: f32 = 270.0;
+/// How far the words may go from their line to stay clear as seen (in the panel's units, about 21 cm at its usual size), and how far a corner's
+/// projection onto the camera's plane may stretch (as a multiple of the eyes' way to the corner) before the view counts as along the plane.
+/// Past them the words keep the nearest place within reach: a projection nearly along the plane moved them tens of metres (Astra,
+/// camera-layout-8 verify B).
+const CAPTION_MOST_OFF: f32 = 300.0;
+const CAPTION_MOST_STRETCH: f32 = 8.0;
 
 /// The words of VRChat's camera in a headset (batch 1207): level for the reader (facing the eyes, upright as the head is) whatever the
 /// camera's roll, a little larger than the camera's units, centred. Under the picture, seen from the eyes none of their corners comes above
@@ -1156,10 +1162,12 @@ fn level_caption(placed: &Placed, camera: &Plane, head: &Matrix34) -> Quad {
         for (sx, sy) in [(-1.0, 1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)] {
             let corner = space::add(space::add(space::position(&quad.transform), space::scale(space::axis(&quad.transform, 0), sx * quad.width / 2.0)), space::scale(space::axis(&quad.transform, 1), sy * quad.height / 2.0));
             let way = space::sub(space::apply(&local, corner), eye_on);
-            if way[2].abs() < 1e-6 || (-eye_on[2] / way[2]) <= 0.0 {
+            let t = -eye_on[2] / way[2];
+            // Seen nearly along the camera's plane, a corner's projection runs away (Astra, camera-layout-8 verify B: an eye 2 cm off the plane
+            // stretched one 200 times, 40 m): no correction from such a view.
+            if way[2].abs() < 1e-6 || !(t > 0.0 && t <= CAPTION_MOST_STRETCH) {
                 return 0.0;
             }
-            let t = -eye_on[2] / way[2];
             let seen_y = -(eye_on[1] + way[1] * t) / camera.unit;
             nearest = nearest.min(away * seen_y);
         }
@@ -1172,8 +1180,11 @@ fn level_caption(placed: &Placed, camera: &Plane, head: &Matrix34) -> Quad {
         if more <= 0.5 {
             break;
         }
-        off += more;
+        off = (off + more).min(CAPTION_MOST_OFF);
         quad = pose(off);
+        if off >= CAPTION_MOST_OFF {
+            break;
+        }
     }
     quad
 }

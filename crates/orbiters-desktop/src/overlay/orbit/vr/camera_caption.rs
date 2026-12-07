@@ -108,3 +108,37 @@ fn the_words_while_lining_up_stand_over_our_tools_wherever_the_fit_is() {
         }
     }
 }
+
+/// Astra, camera-layout-8 verify B: with the eyes nearly in the camera's plane (an eye 2 cm off it, just above the words), a corner's projection
+/// stretched some 200 times and moved the words about 40 m. However near the plane the eyes are, from 0.5 mm to 5 cm off it, above, through
+/// and under the words, under the picture and over the cluster, from either face, the words stay finite and within 70 cm of the camera (over the cluster, 31 cm, and at most 21 cm more).
+#[test]
+fn the_words_stay_near_the_camera_with_the_eyes_nearly_in_its_plane() {
+    let unit = camera_track::PANEL_M / camera_track::PANEL_SIZE[0];
+    let under = zones::in_units(Zone::CameraCaption);
+    let mut over = [under];
+    zones::caption_over_cluster(&mut over);
+    for away in [false, true] {
+        let mut camera = Plane { frame: at([0.0, 1.2, -0.5]), unit };
+        if away {
+            for row in &mut camera.frame.m {
+                row[0] = -row[0];
+                row[2] = -row[2];
+            }
+        }
+        let middle = space::position(&camera.frame);
+        for off_plane in [0.0005_f32, 0.002, 0.02, 0.05] {
+            for height in [-0.4_f32, -0.25, -0.2, -0.19, -0.15, 0.0, 0.25, 0.3, 0.35, 0.4] {
+                let head = at([0.05, 1.2 + height, -0.5 + off_plane]);
+                for caption in [under, over[0]] {
+                    let quad = camera_part_quad(&caption, &camera, None, &head, None);
+                    let at = space::position(&quad.transform);
+                    assert!(at.iter().all(|v| v.is_finite()), "away {away}, {off_plane} m off, {height} m: not a number");
+                    let far = space::sub(at, middle);
+                    let far = space::dot(far, far).sqrt();
+                    assert!(far < 0.7, "away {away}, eyes {off_plane} m off the plane at {height} m: the words {far} m from the camera");
+                }
+            }
+        }
+    }
+}

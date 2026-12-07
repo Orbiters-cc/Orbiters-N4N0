@@ -1652,6 +1652,8 @@ impl OrbitVr {
                     };
                     let plane = frozen.map(|(p, _)| p).or(frame);
                     if burst {
+                        // A burst's result moves nothing here: its way up is not kept.
+                        self.camera_reposition.placement_dropped();
                         let off = room.zip(plane).map(|(r, p)| (rp::apart_m(&r, &p) * 1000.0, rp::turned_deg(&r, &p)));
                         super::super::vr_log::line(&format!("camera reposition: burst {number} measured by {by:?}, {pictures} pictures agreeing ({stereo} by both eyes), the tools {off:?} (mm, °) off, given to the ride")); // i18n: not shown (diagnostics)
                     } else if let (Some(room), Some(plane)) = (room, plane) {
@@ -1665,6 +1667,7 @@ impl OrbitVr {
                         self.camera_measuring.measured = true;
                         self.camera_reposition_ease = Some((now, super::camera_reckon::then(&super::camera_reckon::undone(&room), &plane), rp::EASE));
                         self.camera_reposition.done(now, by_m, deg, by);
+                        self.camera_reposition.placement_applied();
                         let cost = self.camera_reposition_cost.take();
                         super::super::vr_log::line(&format!("camera reposition: press {number} put on VRChat's panel by {by:?}, {:.1} mm and {:.2}° from where the tools were, {pictures} pictures agreeing ({stereo} by both eyes), in {} ms, width {:.1} mm, held {held:?}; put at {:?}, x {:?}, z {:?}", by_m * 1000.0, deg, took.as_millis(), rp::width_m(measured_unit) * 1000.0, [room.m[0][3], room.m[1][3], room.m[2][3]], [room.m[0][0], room.m[1][0], room.m[2][0]], [room.m[0][2], room.m[1][2], room.m[2][2]])); // i18n: not shown (diagnostics)
                         if sandbox {
@@ -1676,6 +1679,7 @@ impl OrbitVr {
                         }
                     } else {
                         // Measured, but the hand holding it now is not tracked: nothing moved, and the line does not say it did.
+                        self.camera_reposition.placement_dropped();
                         self.camera_reposition.say_missed(now, rp::Missed::NotFound);
                         super::super::vr_log::line(&format!("camera reposition: press {number} measured, but the holding hand is not tracked now: nothing moved")); // i18n: not shown (diagnostics)
                     }
@@ -1785,7 +1789,7 @@ impl OrbitVr {
                 (Some(_), None) => None,
                 (None, _) => Some(at),
             };
-            let decided = copy.map(|copy| self.camera_keeper.decide(now, &copy, unit, held));
+            let decided = copy.map(|copy| self.camera_keeper.decide(&self.camera_reposition, now, &copy, unit, held));
             if let Some(unit) = self.camera_keeper.measured_unit.take() {
                 self.camera_reposition.width_measured(unit);
             }
@@ -2770,6 +2774,8 @@ pub struct OrbitVr {
     camera_press_trace: Option<super::camera_reposition::PressTrace>,
     /// What VRChat's tree said of the marks (`Snapshot::worn_marks`), for the log.
     camera_worn_marks_said: Option<bool>,
+    /// The avatar worn when last looked (another one forgets the camera's way up).
+    camera_avatar_seen: Option<String>,
     /// VRChat's camera mask Local User (`Snapshot::camera_local_user`): off, a press says to turn it on.
     camera_local_user: Option<bool>,
     /// Keeping now: its reader is `camera_looker`, its measures `camera_keeper`.
@@ -2920,6 +2926,7 @@ impl OrbitVr {
             camera_keep_tally: (0, 0, None),
             camera_press_trace: None,
             camera_worn_marks_said: None,
+            camera_avatar_seen: None,
             camera_local_user: None,
             camera_capture_busy: false,
             gate_said: None,
@@ -3459,6 +3466,13 @@ impl OrbitVr {
         self.camera_worn_marks = cx.snap.worn_marks == Some(true);
         self.camera_local_user = cx.snap.camera_local_user;
         self.camera_capture_busy = !matches!(cx.snap.capture.state, crate::state::CaptureState::Idle) || cx.snap.n4n0.photo_countdown.is_some();
+        // Another avatar worn while the camera is open: what the last one's marks told (its way up) says nothing of this one's.
+        if self.camera_avatar_seen.as_deref() != cx.snap.n4n0.avatar_id.as_deref() {
+            if self.camera_avatar_seen.is_some() {
+                self.camera_reposition.forget();
+            }
+            self.camera_avatar_seen = cx.snap.n4n0.avatar_id.clone();
+        }
         if self.camera_worn_marks_said != cx.snap.worn_marks {
             super::super::vr_log::line(&format!("camera reposition: VRChat says the avatar worn has N4N0's camera marks: {:?}", cx.snap.worn_marks)); // i18n: not shown (diagnostics)
             self.camera_worn_marks_said = cx.snap.worn_marks;

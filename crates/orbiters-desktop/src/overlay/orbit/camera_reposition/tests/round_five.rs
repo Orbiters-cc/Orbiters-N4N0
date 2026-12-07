@@ -87,24 +87,32 @@ fn fresh_pictures_after_a_pass_use_the_receiving_grip() {
 #[test]
 fn a_missing_sample_does_not_elect_the_empty_hand() {
     let t = Instant::now();
-    let mut r = Reposition::default();
-    // Which hand carries, told by exactly dated pictures of a camera carried at 0.7 m/s (as the app dates them now, it would wait: round 8).
-    r.dated_exactly = true;
-    r.press(t, plane(), U4, None, true, false);
-    for (i, ms) in [60u64, 100, 140, 180, 220, 260].into_iter().enumerate() {
-        let x = ms as f32 * 0.0007;
-        let hand = pos(x, 0.0, -0.33);
-        let other = pos(x.min(0.098) - 0.25, 0.0, -0.33);
-        let sys = 1000.0 + ms as f64 / 1000.0;
-        let at = t + Duration::from_millis(ms);
-        r.turn(at, Some(identity()), [Some(other), (i != 1).then_some(hand)], None, Some(sys), Duration::ZERO);
-        r.measured(&Measured { frame_index: Some(i as u32), frame_time_s: Some(sys), ..marked_at(pos(x, 0.0, -0.45), identity()) }).unwrap();
-        if i == 2 {
-            assert!(r.decide(at).is_none(), "co-moving hands and a dropout cannot identify the carrier");
+    // Which hand carries, told by exactly dated pictures of a camera carried at 0.7 m/s; then as the app dates them (40 ms either way): the
+    // hand is too fast to place in, it waits and asks to hold still (Astra's verify, D: production eligibility, not only the test's dating).
+    for exact in [true, false] {
+        let mut r = Reposition::default();
+        r.dated_exactly = exact;
+        r.press(t, plane(), U4, None, true, false);
+        for (i, ms) in [60u64, 100, 140, 180, 220, 260].into_iter().enumerate() {
+            let x = ms as f32 * 0.0007;
+            let hand = pos(x, 0.0, -0.33);
+            let other = pos(x.min(0.098) - 0.25, 0.0, -0.33);
+            let sys = 1000.0 + ms as f64 / 1000.0;
+            let at = t + Duration::from_millis(ms);
+            r.turn(at, Some(identity()), [Some(other), (i != 1).then_some(hand)], None, Some(sys), Duration::ZERO);
+            r.measured(&Measured { frame_index: Some(i as u32), frame_time_s: Some(sys), ..marked_at(pos(x, 0.0, -0.45), identity()) }).unwrap();
+            if i == 2 {
+                assert!(r.decide(at).is_none(), "co-moving hands and a dropout cannot identify the carrier");
+            }
         }
+        if !exact {
+            assert_eq!(r.decide(t + Duration::from_millis(270)), None);
+            assert_eq!(r.decide(t + MEASURE_AT_MOST), Some(Outcome::Missed(Missed::Moving)));
+            continue;
+        }
+        let Some(Outcome::Put { held: Some(1), panel, .. }) = r.decide(t + Duration::from_millis(270)) else { panic!("the right hand kept carrying after the left stopped") };
+        assert!(apart_m(&panel, &pos(0.0, 0.0, -0.12)) < 0.001);
     }
-    let Some(Outcome::Put { held: Some(1), panel, .. }) = r.decide(t + Duration::from_millis(270)) else { panic!("the right hand kept carrying after the left stopped") };
-    assert!(apart_m(&panel, &pos(0.0, 0.0, -0.12)) < 0.001);
 }
 
 #[test]

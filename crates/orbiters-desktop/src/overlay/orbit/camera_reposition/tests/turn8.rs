@@ -200,46 +200,57 @@ fn turn8_distinct_filmed_exposures_place_in_the_room_and_in_the_moving_hand() {
         } else {
             Matrix34 { m: d.consensus.unwrap() }
         };
-        let t = Instant::now();
-        let mut r = Reposition::default();
-        // The moving hand's exposures are dated by the film's own frames here: what is tested is placing from them. As the app dates
-        // pictures now (40 ms either way), a hand this fast is told to hold still instead (round 8).
-        r.dated_exactly = held.is_some();
-        r.width_measured(first_pose.unit);
-        r.press(t, Matrix34 { m: d.believed }, d.unit, held, true, false);
-        let mut put = None;
-        let end = if held.is_some() { series.len() / 2 } else { series.len() };
-        for row in &series[..end] {
-            let at = t + Duration::from_secs_f64(row.clock - series[0].clock);
-            let head = Matrix34 { m: row.head };
-            let hand = Matrix34 { m: row.hand };
-            r.turn(at, Some(head), [None, held.map(|_| hand)], held, Some(row.clock), Duration::ZERO);
-            let eye = then(&head, &Matrix34 { m: d.eye_to_head[0] });
-            let shot =
-                EyeShot { size: d.whole, mirror: mirrors()[0], eye, marks: row.marks.map(Some), markers: [None; 4], panel: None, frame: Some(row.frame) };
-            if let Ok(m) = measure_known(
-                &shot,
-                None,
-                None,
-                d.eye_to_head.map(|m| Matrix34 { m }),
-                r.width_or(d.unit),
-                Some((Matrix34 { m: d.believed }, d.unit)),
-                r.known(),
-            ) {
-                r.measured(&Measured { frame_index: Some(row.frame), frame_time_s: Some(row.clock), generation: r.generation(), ..m }).unwrap();
+        for exact in [true, false] {
+            if !exact && held.is_none() {
+                continue;
             }
-            if let Some(Outcome::Put { held: holder, panel, pictures, .. }) = r.decide(at) {
-                assert_eq!(holder, held);
-                assert!(pictures >= 3);
-                put = Some(panel);
-                break;
+            let t = Instant::now();
+            let mut r = Reposition::default();
+            // The moving hand's exposures are dated by the film's own frames here: what is tested is placing from them. As the app dates
+            // pictures now (40 ms either way), a hand this fast is told to hold still instead (round 8).
+            r.dated_exactly = exact && held.is_some();
+            r.width_measured(first_pose.unit);
+            r.press(t, Matrix34 { m: d.believed }, d.unit, held, true, false);
+            let mut put = None;
+            let end = if held.is_some() { series.len() / 2 } else { series.len() };
+            for row in &series[..end] {
+                let at = t + Duration::from_secs_f64(row.clock - series[0].clock);
+                let head = Matrix34 { m: row.head };
+                let hand = Matrix34 { m: row.hand };
+                r.turn(at, Some(head), [None, held.map(|_| hand)], held, Some(row.clock), Duration::ZERO);
+                let eye = then(&head, &Matrix34 { m: d.eye_to_head[0] });
+                let shot =
+                    EyeShot { size: d.whole, mirror: mirrors()[0], eye, marks: row.marks.map(Some), markers: [None; 4], panel: None, frame: Some(row.frame) };
+                if let Ok(m) = measure_known(
+                    &shot,
+                    None,
+                    None,
+                    d.eye_to_head.map(|m| Matrix34 { m }),
+                    r.width_or(d.unit),
+                    Some((Matrix34 { m: d.believed }, d.unit)),
+                    r.known(),
+                ) {
+                    r.measured(&Measured { frame_index: Some(row.frame), frame_time_s: Some(row.clock), generation: r.generation(), ..m }).unwrap();
+                }
+                if let Some(Outcome::Put { held: holder, panel, pictures, .. }) = r.decide(at) {
+                    assert_eq!(holder, held);
+                    assert!(pictures >= 3);
+                    put = Some(panel);
+                    break;
+                }
             }
+            if !exact {
+                // Astra's verify (D): through production eligibility, the same film's moving hand is never placed and is told to hold still.
+                assert!(put.is_none(), "film press {}: placed from a moving hand's pictures dated as the app dates them", d.press);
+                assert_eq!(r.decide(t + MEASURE_AT_MOST), Some(Outcome::Missed(Missed::Moving)), "film press {}", d.press);
+                continue;
+            }
+            let pose = put.unwrap_or_else(|| panic!("no placement on film of press {}", d.press));
+            let mm = apart_m(&pose, &reference) * 1000.0;
+            let deg = turned_deg(&pose, &reference);
+            eprintln!("film press {}: {mm:.3} mm, {deg:.3} deg", d.press);
+            assert!(mm <= 2.0 && deg <= 0.5, "film press {}: {mm} mm, {deg} deg", d.press);
         }
-        let pose = put.unwrap_or_else(|| panic!("no placement on film of press {}", d.press));
-        let mm = apart_m(&pose, &reference) * 1000.0;
-        let deg = turned_deg(&pose, &reference);
-        eprintln!("film press {}: {mm:.3} mm, {deg:.3} deg", d.press);
-        assert!(mm <= 2.0 && deg <= 0.5, "film press {}: {mm} mm, {deg} deg", d.press);
     }
 }
 

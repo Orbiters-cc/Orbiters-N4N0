@@ -660,7 +660,7 @@ fn the_keeper_moves_the_copy_only_when_agreeing_measures_say_it_is_off_by_more_t
         f.m[1][3] += jitter;
         let at = t0 + Duration::from_millis(100 * k as u64);
         r.kept_measure(&mut keeper, at, &marked_at(f, identity()), None).unwrap();
-        assert_eq!(keeper.decide(at, &copy, 0.3 / 410.0, None), None);
+        assert_eq!(keeper.decide(&r, at, &copy, 0.3 / 410.0, None), None);
     }
     assert!(matches!(keeper.confirmed, Some((_, Method::Marks))));
     // The copy drifted 4 mm from the panel: two measures say so, not yet; three do, it moves, once.
@@ -669,19 +669,19 @@ fn the_keeper_moves_the_copy_only_when_agreeing_measures_say_it_is_off_by_more_t
     for k in 0..2 {
         r.kept_measure(&mut keeper, t1 + Duration::from_millis(100 * k), &marked_at(panel, identity()), None).unwrap();
     }
-    assert_eq!(keeper.decide(t1 + Duration::from_millis(150), &copy, 0.3 / 410.0, None), None);
+    assert_eq!(keeper.decide(&r, t1 + Duration::from_millis(150), &copy, 0.3 / 410.0, None), None);
     r.kept_measure(&mut keeper, t1 + Duration::from_millis(200), &marked_at(panel, identity()), None).unwrap();
-    let Some((to, _, Method::Marks, true, None)) = keeper.decide(t1 + Duration::from_millis(200), &copy, 0.3 / 410.0, None) else { panic!("moved") };
+    let Some((to, _, Method::Marks, true, None)) = keeper.decide(&r, t1 + Duration::from_millis(200), &copy, 0.3 / 410.0, None) else { panic!("moved") };
     assert!(apart_m(&to, &panel) < 1e-5);
     assert_eq!(keeper.puts, 0, "counted once put, not when asked");
     keeper.applied();
     assert_eq!(keeper.puts, 1);
-    assert_eq!(keeper.decide(t1 + Duration::from_millis(210), &to, 0.3 / 410.0, None), None);
+    assert_eq!(keeper.decide(&r, t1 + Duration::from_millis(210), &to, 0.3 / 410.0, None), None);
     // Measures in another hand than the copy's now (it changed hands) never count.
     for k in 0..4 {
-        keeper.add(t1 + Duration::from_millis(300 + 10 * k), Some(0), Sample { panel, unit: 0.3 / 410.0, method: Method::Marks, stereo: true, at: t1, hand: None, room: panel, hands: [None; 2], frame_index: None, odd: true, way_up: "the fifth mark" });
+        keeper.add(t1 + Duration::from_millis(300 + 10 * k), Some(0), Sample { panel, unit: 0.3 / 410.0, method: Method::Marks, stereo: true, at: t1, hand: None, room: panel, hands: [None; 2], frame_index: None, odd: true, way_up: "the fifth mark", moments: (t1, t1) });
     }
-    assert_eq!(keeper.decide(t1 + Duration::from_millis(400), &copy, 0.3 / 410.0, None), None);
+    assert_eq!(keeper.decide(&r, t1 + Duration::from_millis(400), &copy, 0.3 / 410.0, None), None);
 }
 
 /// What one look costs past the read: finding (markers, marks, outline) and solving, on every pair, in a press and kept. Run in release
@@ -1200,20 +1200,23 @@ fn still_pictures_leave_the_holder_believed() {
 }
 
 /// The keeper (Translate, QR code) on a camera believed lying while carried: its measures ride the right hand, and it keeps the copy there.
+/// Carried in steps (3 cm in 40 ms at 250 and 400 ms, then still): each measure counts only on a still moment, its poses kept 40 ms either
+/// way ([`Reposition::steadiness`]); between them the hand moved, the panel with it.
 #[test]
 fn the_keeper_follows_the_hand_the_marks_ride() {
     let t0 = Instant::now();
     let mut r = Reposition::default();
     let mut keeper = Keeper::default();
     let in_hand = with_rot(exp([0.0, 0.1, 0.0]), [0.0, 0.05, -0.12]);
-    let hand_at = |ms: f32| with_rot(exp([0.0, 0.0, 0.0]), [0.2 + 0.3 * ms / 1000.0, 1.1, -0.3]);
+    let step = |ms: f32, at: f32| ((ms - at) / 40.0).clamp(0.0, 1.0);
+    let hand_at = move |ms: f32| with_rot(exp([0.0, 0.0, 0.0]), [0.2 + 0.03 * (step(ms, 250.0) + step(ms, 400.0)), 1.1, -0.3]);
     let head = with_rot(exp([0.0, 0.0, 0.0]), [0.0, 1.6, 0.0]);
-    turns(&mut r, t0, 500.0, |_| head, |ms| [None, Some(hand_at(ms))], |_| None, 0.0);
+    turns(&mut r, t0, 600.0, |_| head, |ms| [None, Some(hand_at(ms))], |_| None, 0.0);
     let copy = then(&hand_at(0.0), &in_hand);
-    for ms in [200.0f32, 300.0, 400.0] {
+    for ms in [200.0f32, 350.0, 500.0] {
         r.kept_measure(&mut keeper, t0 + Duration::from_millis(ms as u64 + 20), &Measured { frame_time_s: Some(sys(ms)), ..marked_at(then(&hand_at(ms), &in_hand), head) }, None).unwrap();
     }
-    let Some((panel, _, Method::Marks, _, Some(1))) = keeper.decide(t0 + Duration::from_millis(430), &copy, 0.3 / 410.0, None) else { panic!("kept in the right hand") };
+    let Some((panel, _, Method::Marks, _, Some(1))) = keeper.decide(&r, t0 + Duration::from_millis(580), &copy, 0.3 / 410.0, None) else { panic!("kept in the right hand") };
     assert!(apart_m(&panel, &in_hand) < 0.001);
 }
 
@@ -1475,9 +1478,9 @@ fn the_keeper_puts_the_width_both_eyes_measure() {
         let mut k = Keeper::default();
         for ms in [0, 100, 200] {
             let at = t + Duration::from_millis(ms);
-            k.add(at, None, Sample { panel: real, room: real, unit: U4, stereo, method: Method::Marks, at, hand: None, hands: [None; 2], frame_index: None, odd: true, way_up: "the fifth mark" });
+            k.add(at, None, Sample { panel: real, room: real, unit: U4, stereo, method: Method::Marks, at, hand: None, hands: [None; 2], frame_index: None, odd: true, way_up: "the fifth mark", moments: (at, at) });
         }
-        match (stereo, k.decide(t + Duration::from_millis(210), &real, 0.3 / 410.0, None)) {
+        match (stereo, k.decide(&Reposition::default(), t + Duration::from_millis(210), &real, 0.3 / 410.0, None)) {
             (true, Some((_, unit, _, true, _))) => assert!((unit - U4).abs() < 1e-9),
             (false, None) => {}
             (_, other) => panic!("stereo {stereo}: {other:?}"),

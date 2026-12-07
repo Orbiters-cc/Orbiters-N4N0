@@ -77,6 +77,14 @@ const LYING_SAME_DEG: f32 = 2.0;
 /// A mark left out of a refit must still lie this near where the others put it, as a share of the panel's projected width (Astra round 8: a
 /// fixed 4 px is 1.3 mm on the panel at arm's length and 8 mm at 1.5 m). turn9's press 2: its fifth 1.3 px off a panel 840 px wide (0.16 %).
 const DROPPED_MARK_NEAR_OF_WIDTH: f32 = 0.005;
+/// ...and never more than the fixed 4 px it was before round 8 (Astra's verify: 0.5 % is 8 px on a panel 1,600 px wide, wider than anything
+/// measured): 1.5 px at 300 px wide, 4 px from 800 px.
+const DROPPED_MARK_NEAR_PX: f32 = 4.0;
+/// Kept poses a held vote is judged on must be this close together over its moments: a reach and return between two poses farther apart
+/// is unseen (Astra's verify: 100 ms apart, a 12 mm excursion between them read nothing). Overlay turns come every 11-14 ms.
+const POSES_DENSE: Duration = Duration::from_millis(25);
+/// A tracked hand this near the panel could be carrying it: a room placement waits until no such hand moved (Astra's verify, c).
+const NEAR_HAND_M: f32 = 0.35;
 /// How far a picture's moment may be off, either way (the sandbox's presses: ~40 ms between a controller pose and the picture dated to it;
 /// no physical bound measured yet, the owner's headset not at all).
 const DATING_OFF_S: f32 = 0.04;
@@ -841,7 +849,7 @@ pub fn measure_known(
                         let near = seen.iter().all(|(eye, mirror, size, marks)| {
                             marks[k].is_none_or(|p| marks_predicted(eye, mirror, *size, &frame, unit).is_some_and(|(q, ..)| {
                                 let wide = (q[1][0] - q[0][0]).hypot(q[1][1] - q[0][1]).max((q[2][0] - q[3][0]).hypot(q[2][1] - q[3][1])) / (marks::CENTRES[1][0] - marks::CENTRES[0][0]);
-                                (q[k][0] - p[0]).hypot(q[k][1] - p[1]) <= DROPPED_MARK_NEAR_OF_WIDTH * wide
+                                (q[k][0] - p[0]).hypot(q[k][1] - p[1]) <= (DROPPED_MARK_NEAR_OF_WIDTH * wide).min(DROPPED_MARK_NEAR_PX)
                             }))
                         });
                         near.then_some(solved)
@@ -1004,6 +1012,9 @@ struct Sample {
     odd: bool,
     /// Which rule gave its way up ([`Reposition::oriented_sample`]), for the press's flight record.
     way_up: &'static str,
+    /// The span of moments the panel may have been drawn at: a dated picture's drawing time [`DATING_OFF_S`] either way; an undated one's
+    /// every kept moment its head matched (Astra's verify: undated, 250 ms of plausible moments were judged at one).
+    moments: (Instant, Instant),
 }
 
 impl Sample {
@@ -1134,8 +1145,14 @@ struct Measuring {
     /// Asked by [`Reposition::burst`]: nothing said under the camera, nothing frozen, the result given to whoever asked.
     burst: bool,
     /// The way up known before the press: a press that places nothing leaves it so (what its looks told was never confirmed).
-    direction_before: Option<(Instant, Matrix34)>,
+    way_up_before: WayUpBefore,
+    /// The person's deadline: the press and [`MEASURE_AT_MOST`]. A holder change starts the evidence again (`since`), never the deadline
+    /// (Astra's verify: holders alternating every 800 ms kept "Measuring" for ever).
+    deadline: Instant,
 }
+
+/// The way up before a press, and how many times it had been set and cleared then.
+type WayUpBefore = (Option<(Instant, Matrix34)>, u32, u32);
 
 /// The head and hands as SteamVR had them at one overlay turn (not predicted), and which hand held the camera by our reckoning.
 #[derive(Clone, Copy, Debug)]
@@ -1212,6 +1229,11 @@ pub struct Reposition {
     measured_width: Option<f32>,
     // Most recent optically oriented pose in its holder's coordinates and its exposure moment.
     direction: Option<(Instant, Matrix34)>,
+    /// How many times the way up was set and cleared ([`Reposition::roll_back_way_up`]).
+    direction_sets: u32,
+    direction_clears: u32,
+    /// A placement given but not yet applied: the way up before its press ([`Reposition::placement_applied`]).
+    pending_way_up: Option<WayUpBefore>,
 }
 
 /// Between two poses: `s` of the way from `a` to `b` (place straight, turn along the shortest arc).
@@ -1258,6 +1280,7 @@ impl Reposition {
             m.burst = false;
             // The whole time from the press (Astra 2026-12-06: a press 850 ms into a burst had 50 ms left); what the burst measured still counts.
             m.since = now;
+            m.deadline = now + MEASURE_AT_MOST;
             self.began = Some(now);
             self.said = Some((now, Shown::Measuring));
         }
@@ -1319,7 +1342,10 @@ impl Reposition {
             self.said = Some((now, Shown::Missed(Missed::NotInView)));
             return;
         }
-        self.measuring = Some(Measuring { since: now, frame, unit, held, markers, burst, direction_before: self.direction });
+        // A placement given and never confirmed applied (never in the app: it answers at once) is not kept.
+        self.placement_dropped();
+        let way_up_before = (self.direction, self.direction_sets, self.direction_clears);
+        self.measuring = Some(Measuring { since: now, frame, unit, held, markers, burst, way_up_before, deadline: now + MEASURE_AT_MOST });
         if !burst {
             self.said = Some((now, Shown::Measuring));
         }
@@ -1406,7 +1432,7 @@ impl Reposition {
         let interrupted = self.tracking_lost != lost || self.holder_now.is_some_and(|old| old != holder)
             || (!lost && self.kept.back().is_some_and(|k| pose_time.saturating_duration_since(k.at) > ORIENTATION_GAP));
         if interrupted {
-            self.direction = None;
+            self.clear_direction();
             self.continuity_since = Some(pose_time);
             self.samples.clear();
             self.pass_frame = None;
@@ -1456,7 +1482,7 @@ impl Reposition {
     /// told is not inherited by four corners any more (a held camera's grip is followed through `turn`'s holder instead).
     pub fn gripped(&mut self, grips: [bool; 2]) {
         if grips.contains(&true) && self.holder_now == Some(None) {
-            self.direction = None;
+            self.clear_direction();
         }
     }
 
@@ -1482,9 +1508,47 @@ impl Reposition {
         self.measured_width = Some(width_m(unit));
     }
 
+    /// A new opening of the camera, or another avatar worn (Astra's verify, b): its width and way up are not known of this one, and no
+    /// picture or pose from before counts (a quick close and reopen moved no holding epoch).
     pub fn forget(&mut self) {
         self.measured_width = None;
+        self.clear_direction();
+        self.samples.clear();
+        // Pictures exposed up to the newest pose kept are from before: refused.
+        self.continuity_since = self.kept.back().map(|k| k.at).or(self.continuity_since);
+        self.kept.clear();
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    fn clear_direction(&mut self) {
         self.direction = None;
+        self.direction_clears = self.direction_clears.wrapping_add(1);
+    }
+
+    fn set_direction(&mut self, at: Instant, pose: Matrix34) {
+        self.direction = Some((at, pose));
+        self.direction_sets = self.direction_sets.wrapping_add(1);
+    }
+
+    /// The way up as it was before a press, when the press placed nothing or its placement was not applied: what its looks told is never
+    /// confirmed. Compared by what happened since (sets and clears counted), not by times (Astra's verify: an exposure 10 ms before the press
+    /// seeded the next one). Cleared since: stays cleared.
+    fn roll_back_way_up(&mut self, (before, sets, clears): WayUpBefore) {
+        if self.direction_sets != sets {
+            self.direction = if self.direction_clears != clears { None } else { before };
+        }
+    }
+
+    /// The placement [`Reposition::decide`] gave was applied to the tools: its way up is kept.
+    pub fn placement_applied(&mut self) {
+        self.pending_way_up = None;
+    }
+
+    /// The placement [`Reposition::decide`] gave was not applied (a burst, a hand not tracked): its way up goes too.
+    pub fn placement_dropped(&mut self) {
+        if let Some(before) = self.pending_way_up.take() {
+            self.roll_back_way_up(before);
+        }
     }
 
     /// The current holding and tracking epoch, carried by a new look in
@@ -1609,7 +1673,7 @@ impl Reposition {
             None => None,
         };
         let panel = hand.map_or(m.frame, |hand| then(&undone(&hand), &m.frame));
-        Ok(Sample { panel, unit: m.unit, method: m.method, stereo: m.stereo, at, hand, room: m.frame, hands: k.hands, frame_index: m.frame_index, odd: m.odd, way_up: "" })
+        Ok(Sample { panel, unit: m.unit, method: m.method, stereo: m.stereo, at, hand, room: m.frame, hands: k.hands, frame_index: m.frame_index, odd: m.odd, way_up: "", moments: (shifted(shifted(at, -self.panel_lag_s), -DATING_OFF_S), shifted(shifted(at, -self.panel_lag_s), DATING_OFF_S)) })
     }
 
     /// An undated picture (SteamVR said no frame time): put in the holding hand as it was at the kept turn whose head is the picture's, and only
@@ -1624,7 +1688,12 @@ impl Reposition {
                 self.kept.iter().rev().take_while(|k| k.generation == self.generation && at.duration_since(k.at) <= HEAD_MATCH_WITHIN)
                     .all(|k| k.hands[h].is_some_and(|p| apart_m(&p, &latest) <= HAND_STILL_M && turned_deg(&p, &latest) <= HAND_STILL_DEG)).then_some(latest)
             });
-            return Ok(Sample { panel: m.frame, unit: m.unit, method: m.method, stereo: m.stereo, at, hand: None, room: m.frame, hands, frame_index: m.frame_index, odd: m.odd, way_up: "" });
+            // Its plausible moments, as a held one's: every kept moment of this holding within the head's matching time whose head is the
+            // picture's, or near the newest; never before tracking last broke.
+            let lo = self.kept.iter().filter(|k| k.generation == self.generation && at.saturating_duration_since(k.at) <= HEAD_MATCH_WITHIN
+                && (at.saturating_duration_since(k.at) <= Duration::from_millis(60) || turned_deg(&k.head, &m.head) <= HEAD_MATCH_DEG)).map(|k| k.at).min().unwrap_or(at);
+            let lo = self.continuity_since.map_or(lo, |c| lo.max(c).min(at));
+            return Ok(Sample { panel: m.frame, unit: m.unit, method: m.method, stereo: m.stereo, at, hand: None, room: m.frame, hands, frame_index: m.frame_index, odd: m.odd, way_up: "", moments: (lo, at) });
         };
         if self.generation != 0 && !m.frame_index.zip(self.pass_frame).is_some_and(|(id, fence)| (id.wrapping_sub(fence) as i32) > 0) {
             return Err("waiting for an exposure dated after the hand-off"); // i18n: not shown (diagnostics)
@@ -1653,11 +1722,12 @@ impl Reposition {
             plausible.clone().all(|(_, k)| drawing_pose(k.at).and_then(|k| k.hands[h])
                 .is_some_and(|p| apart_m(&p, &hand) <= HAND_STILL_M && turned_deg(&p, &hand) <= HAND_STILL_DEG)).then_some(hand)
         });
+        let (lo, hi) = plausible.clone().fold((at, at), |(lo, hi), (_, k)| (lo.min(k.at), hi.max(k.at)));
         let Some(hand) = hands[held] else {
             self.moving += 1;
             return Err("the picture has several possible hand poses: waiting for a dated frame or a still hand"); // i18n: not shown (diagnostics)
         };
-        Ok(Sample { panel: then(&undone(&hand), &m.frame), unit: m.unit, method: m.method, stereo: m.stereo, at, hand: Some(hand), room: m.frame, hands, frame_index: m.frame_index, odd: m.odd, way_up: "" })
+        Ok(Sample { panel: then(&undone(&hand), &m.frame), unit: m.unit, method: m.method, stereo: m.stereo, at, hand: Some(hand), room: m.frame, hands, frame_index: m.frame_index, odd: m.odd, way_up: "", moments: (shifted(lo, -self.panel_lag_s), shifted(hi, -self.panel_lag_s)) })
     }
 
     fn oriented_sample(&mut self, m: &Measured, held: Option<usize>) -> Result<Sample, &'static str> {
@@ -1674,7 +1744,7 @@ impl Reposition {
             } else {
                 if let Some((at, pose)) = self.direction {
                     if s.at >= at && (turned_deg(&s.panel, &pose) > 35.0 || apart_m(&s.panel, &pose) > 0.10) {
-                        self.direction = None;
+                        self.clear_direction();
                     }
                 }
                 // Which way up four corners are: in the grip the fifth mark oriented (followed continuously), within moments of the fifth mark, or,
@@ -1699,7 +1769,7 @@ impl Reposition {
                 }
             }
             if (s.odd || held.is_some()) && self.direction.is_none_or(|(at, _)| s.at >= at) {
-                self.direction = Some((s.at, s.panel));
+                self.set_direction(s.at, s.panel);
             }
         }
         Ok(s)
@@ -1749,14 +1819,13 @@ impl Reposition {
     /// (a reach and return reads zero net). Poses missing at either end or another holding: unknown, never still; the later end not kept yet:
     /// not yet.
     fn steadiness(&self, s: &Sample, held: Option<usize>) -> Steady {
-        let Some(h) = held else { return Steady::Room };
+        let Some(h) = held else { return if self.room_dated(s) { Steady::Room } else { Steady::Unknown } };
         #[cfg(test)]
         if self.dated_exactly {
             return Steady::Still;
         }
         let (Some(hand), Some(newest)) = (s.hand, self.kept.back()) else { return Steady::Unknown };
-        let drawn = shifted(s.at, -self.panel_lag_s);
-        let (from, to) = (shifted(drawn, -DATING_OFF_S), shifted(drawn, DATING_OFF_S));
+        let (from, to) = s.moments;
         if newest.at < to {
             return Steady::NotYet;
         }
@@ -1764,12 +1833,47 @@ impl Reposition {
         let Some(last) = self.kept.iter().position(|k| k.at >= to) else { return Steady::NotYet };
         let voted = then(&hand, &s.panel);
         let mut worst = (0.0f32, 0.0f32);
+        let mut before = None;
         for k in self.kept.range(first..=last) {
+            if before.is_some_and(|b: Instant| k.at.saturating_duration_since(b) > POSES_DENSE) {
+                return Steady::Unknown;
+            }
+            before = Some(k.at);
             let Some(p) = k.hands[h].filter(|_| k.generation == self.generation) else { return Steady::Unknown };
             let at = then(&p, &s.panel);
             worst = (worst.0.max(apart_m(&at, &voted)), worst.1.max(turned_deg(&at, &voted)));
         }
         if worst.0 <= DATING_BUDGET_M && worst.1 <= DATING_BUDGET_DEG { Steady::Still } else { Steady::Moved }
+    }
+
+    /// Whether a room placement holds (Astra's verify, c: a holder believed wrongly gone or a pickup missed keeps the hand unknown). For each
+    /// tracked hand that came within [`NEAR_HAND_M`] of the panel between the votes' earliest plausible moment and `until` (the placement's
+    /// application) and would have carried it farther than the votes agree ([`AGREE_M`] / [`AGREE_DEG`]): the votes must disprove it held
+    /// the panel, two of them whose moments' hand poses would have carried it apart by more than they agree while the panel stayed. Else it
+    /// may have carried it (Astra: pictures dated 100/111/122 ms drawn at 60/71/82 ms while the hand set off at 1 m/s): moved. A hand
+    /// farther cannot carry it; no hand tracked, none can. Votes whose moments are not all kept are not judged here ([`Reposition::steadiness`]).
+    fn room_holds(&self, votes: &[Sample], until: Instant) -> Steady {
+        let Some(from) = votes.iter().map(|s| s.moments.0).min() else { return Steady::Room };
+        let Some(panel) = votes.iter().max_by_key(|s| s.at).map(|s| s.room) else { return Steady::Room };
+        let apart = |a: &Matrix34, b: &Matrix34| apart_m(&then(b, &then(&undone(a), &panel)), &panel) > AGREE_M || turned_deg(a, b) > AGREE_DEG;
+        for h in 0..2 {
+            let poses: Vec<(Instant, Matrix34)> = self.kept.iter().filter(|k| k.at >= from && k.at <= until).filter_map(|k| Some((k.at, k.hands[h]?))).collect();
+            let Some(&(_, first)) = poses.first() else { continue };
+            if !poses.iter().any(|(_, p)| apart_m(p, &panel) < NEAR_HAND_M) || !poses.iter().any(|(_, p)| apart(&first, p)) {
+                continue;
+            }
+            let during: Vec<Vec<Matrix34>> = votes.iter().map(|s| poses.iter().filter(|(t, _)| *t >= s.moments.0 && *t <= s.moments.1).map(|(_, p)| *p).collect()).collect();
+            let disproved = during.iter().enumerate().any(|(i, a)| !a.is_empty() && during[i + 1..].iter().any(|b| !b.is_empty() && a.iter().all(|p| b.iter().all(|q| apart(p, q)))));
+            if !disproved {
+                return Steady::Moved;
+            }
+        }
+        Steady::Room
+    }
+
+    /// A room vote can be judged by [`Reposition::room_holds`]: no hand tracked in the poses kept, or they reach back over its moments.
+    fn room_dated(&self, s: &Sample) -> bool {
+        !self.kept.iter().any(|k| k.hands.iter().any(Option::is_some)) || self.kept.front().is_some_and(|k| k.at <= s.moments.0)
     }
 
     /// Whether hand `h` carried the panel (`grip` in its frame) farther than a vote's dating may cost ([`DATING_BUDGET_M`] /
@@ -1784,7 +1888,7 @@ impl Reposition {
 
     pub fn decide(&mut self, now: Instant) -> Option<Outcome> {
         let m = self.measuring?;
-        let late = now.saturating_duration_since(m.since) >= MEASURE_AT_MOST;
+        let late = now >= m.deadline;
         let marks: Vec<Sample> = self.samples.iter().filter(|s| s.method == Method::Marks).copied().collect();
         // Taken in the frame the pictures say the panel rides when that is not the holder believed (round 3: a stale "lying" while carried).
         let said = rides(&marks);
@@ -1805,37 +1909,42 @@ impl Reposition {
         let marks: Vec<Sample> = judged.iter().filter(|(_, st)| matches!(st, Steady::Room | Steady::Still)).map(|(s, _)| *s).collect();
         let outvoted = agreeing(&marks).filter(|a| a.n + 1 >= marks.len());
         let chosen = newest_agreeing(&marks).filter(|a| a.n >= AGREEING).or(outvoted.filter(|a| a.n >= AGREEING));
-        if let Some(a) = chosen.filter(|_| held.is_some() || said != Rides::Unresolved) {
+        // In the room only while no hand near it moved since its pictures' moments (an unknown holder stays unknown).
+        let room = match &chosen {
+            Some(a) if held.is_none() => {
+                let run: Vec<Sample> = marks.iter().filter(|s| apart_m(&s.panel, &a.panel) <= AGREE_M && turned_deg(&s.panel, &a.panel) <= AGREE_DEG).copied().collect();
+                self.room_holds(&run, now)
+            }
+            _ => Steady::Room,
+        };
+        if let Some(a) = chosen.filter(|_| (held.is_some() || said != Rides::Unresolved) && room == Steady::Room) {
             self.measuring = None;
             if held != m.held {
                 // The holder believed was wrong: the way up it was told in may be too.
-                self.direction = None;
+                self.clear_direction();
             }
             if a.stereo * 2 > a.n { self.width_measured(a.unit); }
             if self.direction.is_some() {
-                // The way up the votes were told in, at the pose they agreed on (not one vote's).
-                self.direction = Some((a.at, a.panel));
+                // The way up the votes were told in, at the pose they agreed on (not one vote's); kept once the placement is applied.
+                self.set_direction(a.at, a.panel);
             }
+            self.pending_way_up = Some(m.way_up_before);
             return Some(Outcome::Put { held, panel: a.panel, unit: a.unit, pictures: a.n, by: Method::Marks, stereo: a.stereo, at: a.at, hand: a.hand, burst: m.burst, rides: said });
         }
         if late {
             self.measuring = None;
-            // Nothing placed: what its looks told of the way up is unconfirmed (Astra round 8: it seeded later presses). Unless tracking broke
-            // since, which forgets it anyway.
-            if self.direction.is_some_and(|(at, _)| at >= m.since) {
-                self.direction = if self.continuity_since.is_some_and(|t| t >= m.since) { None } else { m.direction_before };
-            }
-            // Enough votes that never agreed as a run, in a hand: it moved while it was looked at. Lying (a tripod), scattered votes are
-            // the pictures', not motion.
-            let scattered = held.is_some() && marks.len() >= AGREEING;
-            // A refusal while the holding hand carried the panel more than a vote's dating may cost is "hold it still", whatever the looks
-            // found (round 8: carried presses 24 and 26 found too few marks and said "not found"). The grip: the newest vote's, else the copy's.
-            let carried = m.held.is_some_and(|h| {
+            // Nothing placed: what its looks told of the way up is unconfirmed (Astra round 8: it seeded later presses).
+            self.roll_back_way_up(m.way_up_before);
+            // "Hold it still" only on positive evidence that the holding hand moved (Astra's verify: scatter with a still hand is the
+            // pictures'): votes that moved, undated pictures between moving hand poses, the holding hand carrying the panel more than a
+            // vote's dating may cost, a hand near a panel placed in the room. The grip: the newest vote's, else the copy's.
+            let carried = held.is_some_and(|h| {
                 let first = self.kept.iter().find(|k| k.generation == self.generation && k.at >= m.since).and_then(|k| k.hands[h]);
                 let grip = self.samples.last().filter(|s| s.hand.is_some()).map(|s| s.panel).or_else(|| first.map(|f| then(&undone(&f), &m.frame)));
                 grip.is_some_and(|g| self.carried_fast(h, m.since, now, &g))
             });
-            let why = if (self.moving > 0 && self.samples.len() < 2) || scattered || fast > 0 || carried { Missed::Moving } else { Missed::NotFound };
+            let room_moved = held.is_none() && self.room_holds(&marks, now) == Steady::Moved;
+            let why = if (self.moving > 0 && self.samples.len() < 2) || fast > 0 || carried || room_moved { Missed::Moving } else { Missed::NotFound };
             if !m.burst {
                 self.said = Some((now, Shown::Missed(why)));
             }
@@ -2015,15 +2124,21 @@ impl Keeper {
     /// whatever its distance). A copy in the right place but of the wrong size moves too when both eyes measured the size and its side edges
     /// are off by more than a hair (Astra 2026-12-06: a 300 mm copy over a 280 mm panel was confirmed for ever). Count a put with
     /// [`Keeper::applied`].
-    pub fn decide(&mut self, now: Instant, copy: &Matrix34, copy_unit: f32, held: Option<usize>) -> Option<(Matrix34, f32, Method, bool, Option<usize>)> {
+    /// Only measures a press could count move the copy (Astra's verify, e): in a hand, steady over their moments ([`Reposition::steadiness`]);
+    /// in the room, while no near hand moved ([`Reposition::room_holds`]).
+    pub fn decide(&mut self, rp: &Reposition, now: Instant, copy: &Matrix34, copy_unit: f32, held: Option<usize>) -> Option<(Matrix34, f32, Method, bool, Option<usize>)> {
         self.samples.retain(|(t, h, _)| now.saturating_duration_since(*t) <= KEEP_WINDOW && *h == held);
-        let marks: Vec<Sample> = self.samples.iter().filter(|(.., s)| s.method == Method::Marks).map(|(.., s)| *s).collect();
+        let eligible: Vec<Sample> = self.samples.iter().map(|(.., s)| *s).filter(|s| matches!(rp.steadiness(s, held), Steady::Room | Steady::Still)).collect();
+        if held.is_none() && rp.room_holds(&eligible, now) != Steady::Room {
+            return None;
+        }
+        let marks: Vec<Sample> = eligible.iter().filter(|s| s.method == Method::Marks).copied().collect();
         let said = rides(&marks);
         self.waiting_for_hand = said == Rides::Unresolved && held.is_none();
         if self.waiting_for_hand { return None; }
         if let Some(to) = corrected_holder(said, held) {
-            let of: Vec<Sample> = marks.iter().filter_map(|s| s.in_frame(to)).collect();
-            if let Some(a) = agreeing(&of).filter(|a| a.n >= KEEP_AGREEING) {
+            let of: Vec<Sample> = marks.iter().filter_map(|s| s.in_frame(to)).filter(|s| matches!(rp.steadiness(s, to), Steady::Room | Steady::Still)).collect();
+            if let Some(a) = agreeing(&of).filter(|a| a.n >= KEEP_AGREEING && (to.is_some() || rp.room_holds(&of, now) == Steady::Room)) {
                 self.samples.clear();
                 self.confirmed = Some((now, Method::Marks));
                 let stereo = a.stereo * 2 > a.n;
@@ -2032,7 +2147,7 @@ impl Keeper {
             }
         }
         for method in [Method::Marks, Method::Outline] {
-            let of: Vec<Sample> = self.samples.iter().filter(|(.., s)| s.method == method).map(|(.., s)| *s).collect();
+            let of: Vec<Sample> = eligible.iter().filter(|s| s.method == method).copied().collect();
             let Some(a) = agreeing(&of) else { continue };
             if a.n < KEEP_AGREEING {
                 continue;

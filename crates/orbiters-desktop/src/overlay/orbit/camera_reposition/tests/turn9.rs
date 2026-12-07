@@ -165,6 +165,10 @@ fn replay_turn9_press_records() {
             outcome = r.decide(at(end) + MEASURE_AT_MOST);
         }
         println!("REPLAY9 {number} {outcome:?}");
+        // As the app: a press's placement is applied at once (it was, live, wherever its holding hand was tracked), so its way up is kept.
+        if matches!(outcome, Some(Outcome::Put { burst: false, .. })) {
+            r.placement_applied();
+        }
         // Each vote's moment against the press, and what the speed rule said of it then.
         let p0 = at(press_ns);
         let rel = |i: Instant| if i >= p0 { i.duration_since(p0).as_secs_f64() * 1000.0 } else { -(p0.duration_since(i).as_secs_f64() * 1000.0) };
@@ -209,8 +213,8 @@ fn a_mark_pulled_far_is_not_left_out_and_taken() {
 }
 
 /// Round 8 (turn9's carried presses 23 and 25): votes strung out by a moving hand never place, however many lie near their median; the press
-/// looks to the end of its window and asks for the camera held still. Once the newest three agree (the hand slowed), it places there. In a
-/// hand kept still here (the hand's own motion is the speed rule's): the scatter alone. Lying, scatter is the pictures', not motion.
+/// looks to the end of its window. Once the newest three agree (the hand slowed), it places there. In a hand kept still here (the hand's
+/// own motion is the speed rule's): the scatter alone, which says "not found", held or lying.
 #[test]
 fn votes_strung_out_by_a_moving_hand_never_place() {
     let t = Instant::now();
@@ -238,7 +242,8 @@ fn votes_strung_out_by_a_moving_hand_never_place() {
     };
     // Turn9's press 25, in millimetres along one line.
     let press25 = [5.0, 0.4, 18.4, 28.5, 0.2, 17.5, 19.1];
-    assert_eq!(run(Some(0), &press25), Some(Outcome::Missed(Missed::Moving)));
+    // In a hand that never moved, the scatter is the pictures', not motion (Astra's verify, d): "not found", never "hold it still".
+    assert_eq!(run(Some(0), &press25), Some(Outcome::Missed(Missed::NotFound)));
     // Lying (a tripod), the same scatter is not motion.
     assert_eq!(run(None, &press25), Some(Outcome::Missed(Missed::NotFound)));
     for held in [Some(0), None] {
@@ -411,4 +416,214 @@ fn a_press_that_places_nothing_seeds_no_way_up() {
     assert!(r.known().way_up, "told by the look, for the press's own next looks");
     assert_eq!(r.decide(t + MEASURE_AT_MOST + Duration::from_millis(1)), Some(Outcome::Missed(Missed::NotFound)));
     assert!(!r.known().way_up, "one look, nothing placed: not kept for later presses");
+}
+
+/// Astra's verify (B): the press has one deadline. Holders changing every 800 ms (no usable marks) start the evidence again each time, never
+/// the person's wait: "Measuring" ends at the press and [`MEASURE_AT_MOST`].
+#[test]
+fn holder_changes_never_move_the_press_deadline() {
+    let t = Instant::now();
+    let mut r = Reposition::default();
+    r.press(t, plane(), U4, Some(0), true, false);
+    let end = MEASURE_AT_MOST.as_millis() as u64;
+    let mut ms = 0u64;
+    while ms + 10 < end {
+        ms += 10;
+        let holder = Some(((ms / 800) % 2) as usize);
+        r.turn(t + Duration::from_millis(ms), Some(identity()), [Some(identity()), Some(identity())], holder, Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
+        assert_eq!(r.decide(t + Duration::from_millis(ms)), None, "{ms} ms");
+    }
+    assert!(matches!(r.decide(t + MEASURE_AT_MOST), Some(Outcome::Missed(_))));
+}
+
+/// Astra's verify (b): a picture exposed before the press, with the fifth mark, tells the press's own looks the way up; the press places
+/// nothing: it is gone. Compared by what happened since the press, not by the picture's time.
+#[test]
+fn an_exposure_from_before_the_press_seeds_no_way_up() {
+    let t = Instant::now();
+    let mut r = Reposition::default();
+    for ms in (0..=100u64).step_by(10) {
+        r.turn(t + Duration::from_millis(ms), Some(identity()), [None; 2], None, Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
+    }
+    r.press(t + Duration::from_millis(100), plane(), U4, None, true, false);
+    r.turn(t + Duration::from_millis(110), Some(identity()), [None; 2], None, Some(1000.110), Duration::ZERO);
+    r.measured(&Measured { frame_index: Some(1), frame_time_s: Some(1000.090), ..marked_at(plane(), identity()) }).unwrap();
+    assert!(r.known().way_up, "told by the look");
+    assert_eq!(r.decide(t + Duration::from_millis(100) + MEASURE_AT_MOST), Some(Outcome::Missed(Missed::NotFound)));
+    assert!(!r.known().way_up, "exposed 10 ms before the press, nothing placed: not kept");
+}
+
+/// Astra's verify (b): a grip on the lying camera during a press clears the way up; a look after it tells one again; the press places
+/// nothing: the way up from before the grip never comes back.
+#[test]
+fn a_grip_during_a_press_never_brings_back_the_way_up_from_before_it() {
+    let t = Instant::now();
+    let mut r = Reposition::default();
+    let lying = |r: &mut Reposition, ms: u64| r.turn(t + Duration::from_millis(ms), Some(identity()), [None; 2], None, Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
+    // Placed lying: the way up known and kept.
+    r.press(t, plane(), U4, None, true, false);
+    for (i, ms) in [10u64, 20, 30].into_iter().enumerate() {
+        lying(&mut r, ms);
+        r.measured(&Measured { frame_index: Some(i as u32 + 1), frame_time_s: Some(1000.0 + ms as f64 / 1000.0), ..marked_at(plane(), identity()) }).unwrap();
+    }
+    assert!(matches!(r.decide(t + Duration::from_millis(31)), Some(Outcome::Put { held: None, .. })));
+    r.placement_applied();
+    assert!(r.known().way_up);
+    // The next press: a grip, then one look with the fifth mark, then nothing more.
+    lying(&mut r, 100);
+    r.press(t + Duration::from_millis(100), plane(), U4, None, true, false);
+    r.gripped([true, false]);
+    assert!(!r.known().way_up, "turned over in the grip, maybe");
+    lying(&mut r, 110);
+    r.measured(&Measured { frame_index: Some(9), frame_time_s: Some(1000.110), ..marked_at(plane(), identity()) }).unwrap();
+    assert!(r.known().way_up);
+    assert!(matches!(r.decide(t + Duration::from_millis(100) + MEASURE_AT_MOST), Some(Outcome::Missed(_))));
+    assert!(!r.known().way_up, "the way up from before the grip came back");
+}
+
+/// Astra's verify (b): a placement the app does not apply (a burst, a hand not tracked) keeps no way up; applied, it does.
+#[test]
+fn a_way_up_is_kept_only_once_its_placement_is_applied() {
+    let t = Instant::now();
+    for applied in [false, true] {
+        let mut r = Reposition::default();
+        r.press(t, plane(), U4, None, true, false);
+        for (i, ms) in [10u64, 20, 30].into_iter().enumerate() {
+            r.turn(t + Duration::from_millis(ms), Some(identity()), [None; 2], None, Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
+            r.measured(&Measured { frame_index: Some(i as u32 + 1), frame_time_s: Some(1000.0 + ms as f64 / 1000.0), ..marked_at(plane(), identity()) }).unwrap();
+        }
+        assert!(matches!(r.decide(t + Duration::from_millis(31)), Some(Outcome::Put { .. })));
+        if applied { r.placement_applied() } else { r.placement_dropped() }
+        assert_eq!(r.known().way_up, applied);
+    }
+}
+
+/// Astra's verify (b): another opening or another avatar worn ([`Reposition::forget`]) forgets the way up, and a picture exposed before it
+/// never counts.
+#[test]
+fn another_opening_or_avatar_forgets_the_way_up_and_older_pictures() {
+    let t = Instant::now();
+    let mut r = Reposition::default();
+    for ms in (0..=50u64).step_by(10) {
+        r.turn(t + Duration::from_millis(ms), Some(identity()), [None; 2], None, Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
+    }
+    r.press(t + Duration::from_millis(50), plane(), U4, None, true, false);
+    r.measured(&Measured { frame_index: Some(1), frame_time_s: Some(1000.040), ..marked_at(plane(), identity()) }).unwrap();
+    assert!(r.known().way_up);
+    r.forget();
+    assert_eq!(r.known(), Known::default());
+    r.press(t + Duration::from_millis(60), plane(), U4, None, true, false);
+    r.turn(t + Duration::from_millis(70), Some(identity()), [None; 2], None, Some(1000.070), Duration::ZERO);
+    assert!(r.measured(&Measured { frame_index: Some(2), frame_time_s: Some(1000.045), ..marked_at(plane(), identity()) }).is_err(), "exposed before");
+}
+
+/// Astra's verify (c): the holder believed is the hand, which sets off at 1 m/s at 100 ms; three pictures dated 100, 111 and 122 ms were
+/// drawn 40 ms earlier, the panel still where it was. In the hand they spread 22 mm, in the room they agree: the pictures say "lying". The
+/// hand beside it moved and the votes never disprove it carried the panel: nothing is placed in the room, and the line asks to hold still.
+/// The same with a pickup never seen (believed lying, carried at 0.27 m/s: the room votes 0, 3 and 6 mm).
+#[test]
+fn a_hand_that_may_carry_the_panel_keeps_it_out_of_the_room() {
+    let t = Instant::now();
+    let grip = pos(0.0, 0.05, -0.1);
+    let run = |believed: Option<usize>, hand: &dyn Fn(f32) -> Matrix34, drawn: &[(u64, f32)]| {
+        let mut r = Reposition::default();
+        r.press(t, then(&hand(0.0), &grip), U4, believed, true, false);
+        let mut decided = None;
+        let mut ms = 0u64;
+        while ms <= 400 {
+            r.turn(t + Duration::from_millis(ms), Some(identity()), [Some(hand(ms as f32)), None], believed, Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
+            if ms == 200 {
+                for (i, &(dated, at)) in drawn.iter().enumerate() {
+                    let seen = then(&hand(at), &grip);
+                    let _ = r.measured(&Measured { frame_index: Some(i as u32 + 1), frame_time_s: Some(1000.0 + dated as f64 / 1000.0), ..marked_at(seen, identity()) });
+                }
+            }
+            decided = decided.or(r.decide(t + Duration::from_millis(ms)));
+            ms += 10;
+        }
+        decided.or_else(|| r.decide(t + MEASURE_AT_MOST))
+    };
+    let sets_off = |ms: f32| pos((ms - 100.0).max(0.0) / 1000.0, 0.0, 0.0);
+    let early = run(Some(0), &sets_off, &[(100, 60.0), (111, 71.0), (122, 82.0)]);
+    assert_eq!(early, Some(Outcome::Missed(Missed::Moving)), "dated late, in a hand setting off");
+    let carried = |ms: f32| pos(0.27 * ms / 1000.0, 0.0, 0.0);
+    let unseen = run(None, &carried, &[(150, 150.0), (161, 161.0), (172, 172.0)]);
+    assert_eq!(unseen, Some(Outcome::Missed(Missed::Moving)), "a pickup never seen");
+    // A hand that rests beside the lying camera, or presses and goes (0.3 m/s from 5 cm away): it never carried it. Placed.
+    let lying = then(&pos(0.0, 0.0, 0.0), &grip);
+    let rests = run(None, &|_| pos(0.03, 0.0, 0.0), &[(100, 100.0), (150, 150.0), (190, 190.0)]);
+    assert!(matches!(rests, Some(Outcome::Put { held: None, panel, .. }) if apart_m(&panel, &then(&pos(0.03, 0.0, 0.0), &grip)) < 0.001), "{rests:?}");
+    let mut r = Reposition::default();
+    r.press(t, lying, U4, None, true, false);
+    let mut decided = None;
+    for ms in (0..=400u64).step_by(10) {
+        let goes = pos(0.05 + 0.3 * ms as f32 / 1000.0, 0.0, 0.0);
+        r.turn(t + Duration::from_millis(ms), Some(identity()), [Some(then(&goes, &grip)), None], None, Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
+        if [100, 220, 340].contains(&ms) {
+            r.measured(&Measured { frame_index: Some(ms as u32), frame_time_s: Some(1000.0 + ms as f64 / 1000.0), ..marked_at(lying, identity()) }).unwrap();
+        }
+        decided = decided.or(r.decide(t + Duration::from_millis(ms)));
+    }
+    assert!(matches!(decided, Some(Outcome::Put { held: None, .. })), "the hand that pressed went: {decided:?}");
+}
+
+/// Astra's verify (e): the keeper (Translate, QR code, an open page) moves the copy only on measures a press could count: carried at 0.7 m/s
+/// with pictures exposed 40 ms after their dating, three grips agree 28 mm off and never move the tools; the same pictures of a still hand do.
+#[test]
+fn the_keeper_never_moves_the_copy_on_a_moving_hand_s_measures() {
+    let t = Instant::now();
+    let grip = pos(0.0, 0.05, -0.1);
+    let off = then(&grip, &pos(0.02, 0.0, 0.0));
+    for speed in [0.7f32, 0.0] {
+        let hand = |ms: f32| pos(speed * ms / 1000.0, 0.0, 0.0);
+        let mut r = Reposition::default();
+        let mut keeper = Keeper::default();
+        let mut moved = None;
+        for ms in (0..=600u64).step_by(10) {
+            r.turn(t + Duration::from_millis(ms), Some(identity()), [Some(hand(ms as f32)), None], Some(0), Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
+            if [300, 340, 380].contains(&ms) {
+                let seen = then(&hand(ms as f32 + 40.0), &grip);
+                let m = Measured { frame_index: Some(ms as u32), frame_time_s: Some(1000.0 + ms as f64 / 1000.0), ..marked_at(seen, identity()) };
+                r.kept_measure(&mut keeper, t + Duration::from_millis(ms), &m, Some(0)).unwrap();
+            }
+            moved = moved.or(keeper.decide(&r, t + Duration::from_millis(ms), &off, U4, Some(0)));
+        }
+        match (speed > 0.0, moved) {
+            (true, None) => {}
+            (false, Some((to, ..))) => assert!(apart_m(&to, &grip) < 0.001),
+            (_, other) => panic!("{speed} m/s: {other:?}"),
+        }
+    }
+}
+
+/// Astra's verify (D): the gate of a mark left out, with the way up known. The fifth pulled 1.3 px (turn9's press 2) is left out and the
+/// four measure; pulled past the gate (4 px at most, 0.5 % of the panel's projected width below 800 px) it is not, and nothing is measured.
+#[test]
+fn a_mark_left_out_must_lie_within_the_gate() {
+    let real = with_rot(exp([0.25, 0.35, 0.1]), [0.02, -0.05, -0.45]);
+    let known = Known { width: true, way_up: true };
+    let pulled = |px: f32| {
+        let mut shots = pair().map(|eye| shot5(eye, real, &[0, 1, 2, 3, 4], false, Some(7)));
+        for s in shots.iter_mut() {
+            let p = s.marks[ODD_MARK].unwrap();
+            s.marks[ODD_MARK] = Some([p[0] + px * 0.6, p[1] + px * 0.8]);
+        }
+        measure_known(&shots[0], Some(&shots[1]), None, pair(), width_m(U4), Some((real, U4)), known)
+    };
+    // The gate of this panel on these eyes.
+    let shot = shot5(pair()[0], real, &[0, 1, 2, 3, 4], false, Some(7));
+    let (q, ..) = marks_predicted(&shot.eye, &shot.mirror, shot.size, &real, U4).unwrap();
+    let wide = (q[1][0] - q[0][0]).hypot(q[1][1] - q[0][1]).max((q[2][0] - q[3][0]).hypot(q[2][1] - q[3][1])) / (marks::CENTRES[1][0] - marks::CENTRES[0][0]);
+    let gate = (DROPPED_MARK_NEAR_OF_WIDTH * wide).min(DROPPED_MARK_NEAR_PX);
+    println!("panel {wide:.0} px wide: gate {gate:.2} px");
+    for px in [40.0, gate * 1.5] {
+        match pulled(px) {
+            Err(_) => {}
+            Ok(m) => assert!(m.odd && apart_m(&m.frame, &real) < 0.002, "pulled {px:.1} px: left out and taken, {:.1} mm", apart_m(&m.frame, &real) * 1000.0),
+        }
+    }
+    match pulled(gate * 0.6) {
+        Ok(m) => assert!(apart_m(&m.frame, &real) < 0.002, "{:.1} mm", apart_m(&m.frame, &real) * 1000.0),
+        Err(e) => panic!("within the gate ({:.2} px): {e}", gate * 0.6),
+    }
 }

@@ -62,6 +62,8 @@ pub struct Sighting {
     pub confidence: f32,
     pub placed: Placed,
     pub colours: Colours,
+    /// The stereo source already includes the whole visible word and its edge feather.
+    pub ink_bounded: bool,
     /// Grey samples of a ring around the line, to tell later whether its surroundings changed.
     pub context: Vec<f32>,
     /// Its middle in the eye's own space (where it is before the eye, whichever way the head looks).
@@ -138,6 +140,9 @@ pub struct Track {
     pub unverified_peeks: u8,
     /// A world overlay needs independent reads of the same words before covering them.
     pub world_source: bool,
+    pub ink_bounded: bool,
+    /// A fast capture confirmed the words but needs a quiet look for their pose.
+    pub needs_still: bool,
 }
 
 impl Track {
@@ -215,6 +220,8 @@ pub struct Tracker {
     pub hold_anchors: bool,
     /// The eyes anchor already corrected the world transform for this look.
     pub eyes_registered: bool,
+    /// Change of the eye pose over the photographed game/overlay timing difference.
+    pub capture_motion: Option<geometry::M34>,
     /// Texts found to move with the head, and until when they are left alone.
     pub head_locked: Vec<(String, V3, f64)>,
     /// The sticks moved the player during this look's picture or just before: VRChat shows its motion a little after
@@ -246,6 +253,17 @@ fn yaw_between(about: V3, a: V3, b: V3) -> Option<f32> {
 }
 
 impl Tracker {
+    /// On a verified hide, an exact reread overlapping the original piece of
+    /// lettering belongs to this crop even when the old pose missed a word end.
+    pub(crate) fn same_uncovered_row(&self, t: &Track, sight: &Sighting) -> bool {
+        let p = &sight.placed;
+        let delta = sub(p.centre(), t.placed.centre());
+        sight.placed.measured && t.key == key(&sight.text)
+            && geometry::norm(delta) < tolerance(&t.placed, p, self.anchor_error)
+            && geometry::dot(delta, geometry::axis(&t.placed.pose, 1)).abs() < 0.45 * p.height.min(t.placed.height)
+            && geometry::dot(delta, geometry::axis(&t.placed.pose, 0)).abs() + 0.5 * p.height.min(t.placed.height) < 0.5 * (p.width + t.placed.width)
+    }
+
     /// One look's lines. `seen` says, for each line already followed, what this look could tell about it.
     pub fn update(&mut self, now: f64, sightings: Vec<Sighting>, seen: &dyn Fn(&Track) -> Seen) -> Followed {
         // A provisional read may wait through an intervening ordinary crop or a slow
@@ -317,6 +335,16 @@ impl Tracker {
                 }
             }
         }
+        let capture_motion = self.capture_motion;
+        let uncertain = |p: &Placed| capture_motion.is_some_and(|motion| {
+            let at = p.centre();
+            geometry::norm(sub(geometry::apply(&motion, at), at)) > 0.24 * p.height
+        });
+        for t in &mut self.tracks {
+            if t.needs_still && t.settled() && !uncertain(&t.placed) {
+                t.returned = true;
+            }
+        }
         let mut matched = vec![false; self.tracks.len()];
         let mut fresh = Vec::new();
         let read: Vec<String> = sightings.iter().map(|s| key(&s.text)).collect();
@@ -384,14 +412,21 @@ impl Tracker {
                     // other sighting comes, and blending kept most of a wrong place (near17g: "Pickups" read 6 cm right
                     // after the turns, its peek at rest read it where it is, the label moved only a third of the way there).
                     let peeked = self.verified_peek == Some(t.id) && s.placed.measured;
-                    let follow = if self.snap || peeked || (s.placed.measured && !t.placed.measured) {
+                    let moving_read = self.world_reads && uncertain(&s.placed);
+                    let follow = if moving_read && t.settled() {
+                        0.0
+                    } else if self.snap || peeked || (t.needs_still && !moving_read) || (s.placed.measured && !t.placed.measured) {
                         1.0
                     } else if !s.placed.measured && t.placed.measured {
                         0.1
                     } else {
                         FOLLOW
                     };
-                    t.placed = blend(&t.placed, &s.placed, follow);
+                    if follow > 0.0 {
+                        t.placed = blend(&t.placed, &s.placed, follow);
+                        t.ink_bounded = s.ink_bounded;
+                    }
+                    t.needs_still = moving_read;
                     if s.confidence > t.confidence && t.key != k {
                         // A clearer read of the same line: its translation is asked for anew.
                         t.text = s.text;
@@ -430,6 +465,8 @@ impl Tracker {
                     first_miss: now,
                     born_moving: self.moving,
                     world_source: self.world_reads,
+                    ink_bounded: s.ink_bounded,
+                    needs_still: self.world_reads && uncertain(&s.placed),
                     returned: false,
                     pending_source: None,
                     unverified_peeks: 0,
@@ -603,7 +640,7 @@ mod tests {
         Placed { pose, width: 0.5, height: 0.08, measured: true, distance: 2.0 }
     }
     fn seen(text: &str, x: f32) -> Sighting {
-        Sighting { text: text.into(), confidence: 0.9, placed: placed(x), colours: Colours { background: [255; 3], text: [0; 3] }, context: vec![], in_eye: [x, 0.0, -2.0] }
+        Sighting { text: text.into(), confidence: 0.9, placed: placed(x), ink_bounded: false, colours: Colours { background: [255; 3], text: [0; 3] }, context: vec![], in_eye: [x, 0.0, -2.0] }
     }
 
     #[test]
@@ -1011,7 +1048,7 @@ mod tests {
             pose[i][3] = p[i];
         }
         let distance = geometry::norm(p);
-        Sighting { text: text.into(), confidence: 0.9, placed: Placed { pose, width: 0.5, height: 0.08, measured: true, distance }, colours: Colours { background: [255; 3], text: [0; 3] }, context: vec![], in_eye: p }
+        Sighting { text: text.into(), confidence: 0.9, placed: Placed { pose, width: 0.5, height: 0.08, measured: true, distance }, ink_bounded: false, colours: Colours { background: [255; 3], text: [0; 3] }, context: vec![], in_eye: p }
     }
 
     #[test]
@@ -1046,6 +1083,47 @@ mod tests {
             assert_eq!(t.tracks[0].text, word);
             assert_eq!(t.tracks[0].id == id, !changed);
         }
+    }
+
+    #[test]
+    fn a_moving_peek_confirms_the_words_and_a_quiet_peek_places_them() {
+        let mut t = Tracker { world_reads: true, eyes_registered: true, ..Tracker::default() };
+        let row = |x: f32, y: f32| {
+            let mut s = seen_at("Sign", [x, y, -4.21]);
+            s.placed.width = 0.231;
+            s.placed.height = 0.117;
+            s
+        };
+        let first = row(-0.344, 1.609);
+        let moving = row(-0.446, 1.639);
+        for at in [0., 1.] { t.update(at, vec![first.clone()], &|_| Seen::Open); }
+        let id = t.tracks[0].id;
+        t.verified_peek = Some(id);
+        // near17i track 73: 1.65 degrees of yaw in the preceding 45 ms.
+        t.capture_motion = Some(geometry::rotation([0., 1., 0.], 1.65_f32.to_radians(), [0.; 3]));
+        t.update(2., vec![moving.clone()], &|_| Seen::Open);
+        assert_eq!(t.get(id).unwrap().placed.centre(), first.placed.centre());
+        assert!(t.get(id).unwrap().needs_still);
+        t.verified_peek = None;
+        t.capture_motion = None;
+        t.update(3., vec![], &|_| Seen::Covered { changed: false });
+        assert!(t.get(id).unwrap().returned);
+        let quiet = row(-0.310, 1.610);
+        t.verified_peek = Some(id);
+        assert!(t.same_uncovered_row(t.get(id).unwrap(), &quiet));
+        assert!(!t.same_uncovered_row(t.get(id).unwrap(), &row(-0.310, 1.726)));
+        t.update(4., vec![quiet.clone()], &|_| Seen::Open);
+        assert_eq!(t.get(id).unwrap().placed.centre(), quiet.placed.centre());
+        assert!(!t.get(id).unwrap().needs_still && !t.get(id).unwrap().returned);
+
+        // A word first seen while moving can still show; its stable read is
+        // due as soon as its projected position is quiet.
+        let mut t = Tracker { world_reads: true, capture_motion: Some(crate::motion::moved_by([0.125,0.,0.])), ..Tracker::default() };
+        for at in [0., 1.] { t.update(at, vec![moving.clone()], &|_| Seen::Open); }
+        assert!(t.tracks[0].settled() && t.tracks[0].needs_still);
+        t.capture_motion = None;
+        t.update(2., vec![], &|_| Seen::Covered { changed:false });
+        assert!(t.tracks[0].returned);
     }
 
     #[test]

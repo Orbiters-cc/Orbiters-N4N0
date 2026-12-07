@@ -306,6 +306,10 @@ pub(super) fn verify(engine: &mut Engine, look: &Look, placed: Vec<(&Line, Place
                     continue;
                 }
                 let mut s = sighting(look, line, fit, colours);
+                // This is the rectangle already fitted to the visible source. Its ink
+                // margins include the paint feather. A further blind left translation
+                // can put the cover over an icon that is not itself an OCR track.
+                s.ink_bounded = true;
                 s.confidence = s.confidence.min(other.confidence);
                 accepted.push(s);
             }

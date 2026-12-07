@@ -2007,10 +2007,15 @@ fn reading(
                 .unwrap_or(head);
             (head, taken, s.shown.clone())
         };
-        let eyes_registered = {
+        let (eyes_registered, capture_motion) = {
             let s = shared.locked();
             if s.registration != registration || s.through != Through::World || s.paused { continue; }
-            s.eyes_anchor_at.is_some_and(|at| at.max(taken) - at.min(taken) <= Duration::from_secs_f64(motion::ANCHOR_TIMELINE_S))
+            let registered = s.eyes_anchor_at.is_some_and(|at| at.max(taken) - at.min(taken) <= Duration::from_secs_f64(motion::ANCHOR_TIMELINE_S));
+            // near17i H10: the board in the eye was about 40 ms behind the submitted overlays.
+            // Compare history with history: the verified render pose can have a prediction lead of its own.
+            let previous = taken.checked_sub(Duration::from_millis(45)).and_then(|t| head_at(&s.heads, t));
+            let motion = previous.zip(head_at(&s.heads, taken)).map(|(old, new)| compose(&new, &orbiters_translate::geometry::inverse(&old)));
+            (registered, motion)
         };
         let pictures_ms = began.elapsed().as_secs_f32() * 1000.0;
         let views = [0, 1].map(|k| EyeView { eye: compose(&head, &eye_to_head[k]), mirror: Mirror::whole_eye(raw[k]), size: pictures[k].whole.map(|v| v as f32) });
@@ -2060,6 +2065,7 @@ fn reading(
             let mut c = lock();
             let before = c.tracker.tracks.iter().map(|t| t.id).max().unwrap_or(0);
             c.tracker.eyes_registered = eyes_registered;
+            c.tracker.capture_motion = capture_motion;
             let scene = c.follow(now, &look, lines, timings, gaze);
             let new_lines = c.tracker.tracks.iter().any(|t| t.id > before);
             take_logs(&mut c);

@@ -398,7 +398,8 @@ impl Core {
         if timings.crop_retry {
             let uncovered = timings.verified_peek.and_then(|id| self.tracker.get(id));
             sightings.retain(|s| self.crop_retries.wanted(&s.placed) || uncovered.is_some_and(|t|
-                geometry::norm(geometry::sub(t.placed.centre(), s.placed.centre())) < 0.5 * t.placed.height.max(s.placed.height)));
+                geometry::norm(geometry::sub(t.placed.centre(), s.placed.centre())) < 0.5 * t.placed.height.max(s.placed.height)
+                || self.tracker.same_uncovered_row(t, s)));
             crop_requests.retain(|r| self.crop_retries.continuation(&look.pair.views[0], r));
             self.log.push(format!("crop retry {:?}: {} stereo-verified target lines, {} still cut", look.area, sightings.len(), crop_requests.len())); // i18n: not shown (a log line)
         }
@@ -509,7 +510,11 @@ impl Core {
                 continue;
             }
             let (cover, room) = if self.tracker.world_reads {
-                world_cover(t.placed, &self.tracker.tracks, t.id)
+                if t.ink_bounded {
+                    (t.placed, room_after(&t.placed, self.tracker.tracks.iter().filter(|o| o.id != t.id).map(|o| &o.placed)))
+                } else {
+                    world_cover(t.placed, &self.tracker.tracks, t.id)
+                }
             } else {
                 (t.placed, t.placed.width)
             };
@@ -739,7 +744,7 @@ mod tests {
         pose[0][3] = 3.0 * a.sin();
         pose[1][3] = 1.6;
         pose[2][3] = -3.0 * a.cos();
-        Sighting { text: text.into(), confidence: 0.95, placed: Placed { pose, width: 0.3, height: 0.06, measured: true, distance: 3.0 }, colours: Colours { background: [250; 3], text: [0; 3] }, context: vec![], in_eye: [0.0; 3] }
+        Sighting { text: text.into(), confidence: 0.95, placed: Placed { pose, width: 0.3, height: 0.06, measured: true, distance: 3.0 }, ink_bounded: false, colours: Colours { background: [250; 3], text: [0; 3] }, context: vec![], in_eye: [0.0; 3] }
     }
 
     fn gaze(degrees: f32) -> (V3, V3) {

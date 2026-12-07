@@ -1860,7 +1860,7 @@ impl OrbitVr {
         let samples = if input_read { actions.camera_trigger_samples(steamvr) } else { [None; 2] };
         let triggers = std::array::from_fn(|h| self.camera_triggers[h].scene_press(samples[h]));
         self.camera_measure();
-        let (frame, happened) = self.camera_reckon.step(hands, grips, triggers);
+        let (frame, happened) = self.camera_reckon.step_viewed_at(Instant::now(), hands, grips, triggers, head.as_ref().map(space::position));
         let stepped = frame;
         let frame = if self.camera_lining { frame } else { self.camera_resync_turn(frame, hands, grips, &happened) };
         let frame = self.camera_reposition_turn(steamvr, head, hands, frame, sandbox);
@@ -3926,6 +3926,7 @@ impl OrbitVr {
         }).collect();
         // VRChat's camera panel, while our tools stand around it: a laser by its X is VRChat's alone (`camera_reckon::by_the_close`).
         let camera_panel = self.camera_plane_now;
+        let viewer = poses[0].pose_is_valid.then(|| space::position(&poses[0].device_to_absolute));
         let mut by_the_x = [false; 2];
         let sheet_unshown = self.sheet_unshown;
         let all_panels: Vec<&super::Panel> = self.panels.all().collect();
@@ -3977,7 +3978,7 @@ impl OrbitVr {
                 if where_seen[hit.0].1.zone == Zone::CameraAct && self.panels.all().nth(hit.0).is_some_and(|p| super::panels::hit(&p.items, p.to_logical(hit.1)).is_none()) {
                     return None;
                 }
-                if camera_panel.is_some_and(|c| Zone::CAMERA.contains(&where_seen[hit.0].1.zone) && super::camera_reckon::by_the_close(&c.frame, c.unit, o, d)) {
+                if camera_panel.is_some_and(|c| Zone::CAMERA.contains(&where_seen[hit.0].1.zone) && super::camera_reckon::by_the_close(&c.frame, c.unit, viewer, o, d)) {
                     by_the_x[i] = true;
                     return None;
                 }
@@ -3991,7 +3992,7 @@ impl OrbitVr {
             let chip = cluster_now[h].filter(|(z, _)| hits[h].is_some() && matches!(z, Zone::CameraTimer | Zone::CameraLength));
             let selectable = lasers[h].is_some_and(|tip| {
                 let (o, d) = space::ray(&tip);
-                !camera_panel.is_some_and(|c| super::camera_reckon::by_the_close(&c.frame, c.unit, o, d))
+                !camera_panel.is_some_and(|c| super::camera_reckon::by_the_close(&c.frame, c.unit, viewer, o, d))
             }) && !(hand_plane.is_some() && tools_on.hand() == Some(h));
             if !selectable || (hits[h].is_some() && chip.is_none()) {
                 self.camera_squeezes[h] = Default::default();

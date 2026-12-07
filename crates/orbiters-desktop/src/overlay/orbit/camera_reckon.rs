@@ -259,16 +259,18 @@ pub fn laser(hand: &Matrix34) -> ([f32; 3], [f32; 3]) {
     space::ray(&space::vrchat_touch_laser(hand))
 }
 
-/// Where a laser lands on the panel, in its units from its middle (y down, as [`PANEL_X`]), if it lands on its front.
-pub fn laser_spot(panel: &Matrix34, panel_unit: f32, origin: [f32; 3], along: [f32; 3]) -> Option<[f32; 2]> {
-    let p = undone(panel);
-    let o = add(turn(&p, origin), column(&p, 3));
-    let d = turn(&p, along);
-    if d[2] >= -1e-4 || o[2] <= 0.0 {
+/// Spot in the picture as the viewer reads it, in units from the centre (y down).
+/// Turning the picture to face the eyes flips its horizontal axis only. With no
+/// head pose, read the face on the laser origin's side. The ray still has to hit
+/// the plane ahead of the hand, even if the eyes and hand are on opposite sides.
+pub fn laser_spot(panel: &Matrix34, panel_unit: f32, viewer: Option<[f32; 3]>, origin: [f32; 3], along: [f32; 3]) -> Option<[f32; 2]> {
+    let normal = column(panel, 2);
+    if dot(along, normal).abs() <= 1e-4 {
         return None;
     }
-    let t = -o[2] / d[2];
-    Some([(o[0] + d[0] * t) / panel_unit, -(o[1] + d[1] * t) / panel_unit])
+    let [x, y] = line_up_spot(panel, panel_unit, origin, along)?;
+    let back = dot(sub(viewer.unwrap_or(origin), column(panel, 3)), normal) < 0.0;
+    Some([if back { -x } else { x }, y])
 }
 
 /// Line up can be grabbed from either face. Keep the unflipped camera axes:
@@ -286,14 +288,14 @@ pub fn line_up_spot(panel: &Matrix34, unit: f32, origin: [f32; 3], direction: [f
 pub const BY_THE_X_M: f32 = 0.04;
 
 /// Whether a laser (`origin`, `along`) is within [`BY_THE_X_M`] of VRChat's X on the panel: a click there is VRChat's.
-pub fn by_the_close(panel: &Matrix34, panel_unit: f32, origin: [f32; 3], along: [f32; 3]) -> bool {
-    laser_spot(panel, panel_unit, origin, along).is_some_and(|s| (s[0] - CLOSE_AT[0]).hypot(s[1] - CLOSE_AT[1]) * panel_unit <= BY_THE_X_M)
+pub fn by_the_close(panel: &Matrix34, panel_unit: f32, viewer: Option<[f32; 3]>, origin: [f32; 3], along: [f32; 3]) -> bool {
+    laser_spot(panel, panel_unit, viewer, origin, along).is_some_and(|s| (s[0] - CLOSE_AT[0]).hypot(s[1] - CLOSE_AT[1]) * panel_unit <= BY_THE_X_M)
 }
 
 /// Whether a laser from `hand` is on the panel's X.
-pub fn on_close(panel: &Matrix34, panel_unit: f32, hand: &Matrix34) -> bool {
+pub fn on_close(panel: &Matrix34, panel_unit: f32, viewer: Option<[f32; 3]>, hand: &Matrix34) -> bool {
     let (o, d) = laser(hand);
-    laser_spot(panel, panel_unit, o, d).is_some_and(|s| (s[0] - CLOSE_AT[0]).hypot(s[1] - CLOSE_AT[1]) <= CLOSE_RADIUS)
+    laser_spot(panel, panel_unit, viewer, o, d).is_some_and(|s| (s[0] - CLOSE_AT[0]).hypot(s[1] - CLOSE_AT[1]) <= CLOSE_RADIUS)
 }
 
 impl Fit {
@@ -631,6 +633,11 @@ impl Reckon {
 
     /// [`Reckon::step`] at `now` (a replay's own clock).
     pub fn step_at(&mut self, now: std::time::Instant, hands: [Option<Matrix34>; 2], grips: [bool; 2], triggers: [bool; 2]) -> (Option<Matrix34>, Happened) {
+        self.step_viewed_at(now, hands, grips, triggers, None)
+    }
+
+    /// The head pose and hands sampled for this same frame determine which X is visible.
+    pub fn step_viewed_at(&mut self, now: std::time::Instant, hands: [Option<Matrix34>; 2], grips: [bool; 2], triggers: [bool; 2], viewer: Option<[f32; 3]>) -> (Option<Matrix34>, Happened) {
         let mut happened = Happened::default();
         let (was_grips, was_triggers) = (self.grips, self.triggers);
         self.grips = grips;
@@ -708,8 +715,8 @@ impl Reckon {
             if triggers[hand] && !was_triggers[hand] && self.held != Some(hand) {
                 if let Some(pose) = hands[hand] {
                     let (o, d) = laser(&pose);
-                    happened.pressed = Some((hand, laser_spot(&room, unit, o, d)));
-                    happened.closed |= on_close(&room, unit, &pose);
+                    happened.pressed = Some((hand, laser_spot(&room, unit, viewer, o, d)));
+                    happened.closed |= on_close(&room, unit, viewer, &pose);
                 }
             }
         }
@@ -1422,6 +1429,8 @@ impl Reckon {
 }
 
 #[cfg(test)]
+mod close_replay;
+#[cfg(test)]
 mod line_up_replay;
 
 /// Replays what real VRChat did in the SteamVR sandbox (2026-11-13, camera4/m1): the poses SteamVR had, and where the pattern reader then
@@ -1643,7 +1652,7 @@ mod tests {
         for aim in data["aims"].as_array().unwrap().iter().chain(data["aims_m4"].as_array().unwrap()) {
             let name = aim["name"].as_str().unwrap();
             let (panel, unit, hand) = (m(&aim["panel"]), aim["unit"].as_f64().unwrap() as f32, m(&aim["hand"]));
-            assert_eq!(on_close(&panel, unit, &hand), aim["closed_in_vrchat"].as_bool().unwrap(), "{name}");
+            assert_eq!(on_close(&panel, unit, None, &hand), aim["closed_in_vrchat"].as_bool().unwrap(), "{name}");
         }
         // Through a step: the press, not the holding of a trigger.
         let aim = data["aims"].as_array().unwrap().iter().find(|a| a["name"] == "cxc60").unwrap().clone();
@@ -1673,16 +1682,16 @@ mod tests {
             (add(p, nz.map(|v| v * 0.3)), nz.map(|v| -v))
         };
         let (o, d) = at(CLOSE_AT[0], CLOSE_AT[1]);
-        assert!(by_the_close(&panel, unit, o, d));
+        assert!(by_the_close(&panel, unit, None, o, d));
         // Picture D's spot, as laid since batch 1206: the foot of our QR code button, the one nearest the X, just over it.
         let qr = zones::in_units(Zone::CameraQr).rect;
         let (o, d) = at(CLOSE_AT[0], qr.max.y - 4.0);
-        assert!(by_the_close(&panel, unit, o, d), "picture D's spot is left to VRChat");
+        assert!(by_the_close(&panel, unit, None, o, d), "picture D's spot is left to VRChat");
         // The middle of every button over the camera, and of the line under the panel, stays ours.
         for zone in Zone::CAMERA.into_iter().filter(|z| z.in_camera_cluster()).chain([Zone::CameraCaption, Zone::CameraAct]) {
             let c = zones::in_units(zone).rect.center();
             let (o, d) = at(c.x, c.y);
-            assert!(!by_the_close(&panel, unit, o, d), "{zone:?}");
+            assert!(!by_the_close(&panel, unit, None, o, d), "{zone:?}");
         }
         // How much of the QR code button is given up: under a fifth of it.
         let (w, h) = (qr.width() as usize, qr.height() as usize);
@@ -1690,7 +1699,7 @@ mod tests {
         for i in 0..w {
             for j in 0..h {
                 let (o, d) = at(qr.min.x + i as f32 + 0.5, qr.min.y + j as f32 + 0.5);
-                given += by_the_close(&panel, unit, o, d) as usize;
+                given += by_the_close(&panel, unit, None, o, d) as usize;
             }
         }
         assert!(given * 5 < w * h, "{given} of {}", w * h);
@@ -1698,7 +1707,7 @@ mod tests {
         let data = recorded();
         for aim in data["aims"].as_array().unwrap().iter().chain(data["aims_m4"].as_array().unwrap()).filter(|a| a["closed_in_vrchat"].as_bool().unwrap()) {
             let (o, d) = laser(&m(&aim["hand"]));
-            assert!(by_the_close(&m(&aim["panel"]), aim["unit"].as_f64().unwrap() as f32, o, d), "{}", aim["name"]);
+            assert!(by_the_close(&m(&aim["panel"]), aim["unit"].as_f64().unwrap() as f32, None, o, d), "{}", aim["name"]);
         }
     }
 

@@ -35,7 +35,8 @@ fn recorded_opening() -> Reckon {
 fn replay(reckon: &mut Reckon, rays: [Ray; 4], travel: [f32; 4]) {
     let start = reckon.lying().unwrap();
     let (origin, along) = rays[0];
-    assert!(laser_spot(&start, reckon.unit(), origin, along).is_none(), "this is the back face");
+    assert!(dot(sub(origin, column(&start, 3)), column(&start, 2)) < 0.0, "the recorded hand is behind the panel");
+    assert!(line_up_spot(&start, reckon.unit(), origin, along.map(|v| -v)).is_none(), "the plane must be ahead of the laser");
     let grabbed = line_up_spot(&start, reckon.unit(), origin, along).unwrap();
     for ((origin, along), metres) in rays.into_iter().zip(travel) {
         let now = line_up_spot(&reckon.lying().unwrap(), reckon.unit(), origin, along).unwrap();

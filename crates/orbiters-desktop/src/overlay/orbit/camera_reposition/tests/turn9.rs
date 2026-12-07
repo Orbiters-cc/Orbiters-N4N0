@@ -667,3 +667,73 @@ fn a_person_s_still_hold_places_within_the_bound_and_a_drifting_hand_waits() {
         }
     }
 }
+
+/// Round 9 (turn9's presses 13 and 14): pressed 90 ms after the camera was taken, held still. The first picture (dated 32 ms after the press)
+/// may show the panel drawn before the grab: it never counts, and the press's record says why. Live, the next picture comes before the
+/// release deadline ([`MEASURE_AT_MOST`] is 900 ms there) and places it; had none come, it ends one still vote short, said so.
+#[test]
+fn a_press_just_after_a_grab_waits_for_the_next_picture_and_says_when_one_vote_short() {
+    let t = Instant::now();
+    let hand = pos(0.1, 0.0, -0.3);
+    let grip = pos(0.0, 0.03, -0.12);
+    let (grab, press) = (310u64, 400u64);
+    let run = |pictures: &[u64]| {
+        let mut r = Reposition::default();
+        let mut placed = None;
+        for ms in (0..=press + 900).step_by(10) {
+            let holder = (ms >= grab).then_some(1);
+            r.turn(t + Duration::from_millis(ms), Some(identity()), [None, Some(hand)], holder, Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
+            if ms == press {
+                r.press(t + Duration::from_millis(press), then(&hand, &grip), U4, Some(1), true, false);
+            }
+            for &p in pictures.iter().filter(|&&p| p + 10 > ms && p <= ms) {
+                r.measured(&Measured { frame_index: Some(p as u32), frame_time_s: Some(1000.0 + p as f64 / 1000.0), generation: r.generation(), ..marked_at(then(&hand, &grip), identity()) }).unwrap();
+            }
+            if ms > press && placed.is_none() {
+                placed = r.decide(t + Duration::from_millis(ms)).map(|o| (o, ms - press));
+            }
+        }
+        (placed, r)
+    };
+    // As turn9's press 13: pictures 32, 298 and 350 ms after the press, then the next one 400 ms after.
+    let (placed, _) = run(&[press + 32, press + 298, press + 350, press + 400]);
+    match placed {
+        Some((Outcome::Put { held: Some(1), panel, pictures: 3, .. }, took)) => {
+            assert!(apart_m(&panel, &grip) < 0.001);
+            assert!(took <= 900, "placed {took} ms after the press, past the release deadline");
+        }
+        other => panic!("the next picture places it: {other:?}"),
+    }
+    // Had the next picture not come: one still vote short at the deadline, and why the first did not count.
+    let (placed, mut r) = run(&[press + 32, press + 298, press + 350]);
+    assert_eq!(placed, None);
+    assert_eq!(r.decide(t + Duration::from_millis(press) + MEASURE_AT_MOST), Some(Outcome::Missed(Missed::NotFound)));
+    let short = r.tally().and_then(|t| t.short()).expect("one still vote short");
+    assert!(short.contains("2 of 3 agree") && short.contains("1 its window reaches before the camera's last change of holding"), "{short}");
+    assert!(r.tally_record().is_some_and(|v| v["short"].is_string()));
+}
+
+/// Round 9: a whole session's press records are kept, the newest first, never more than the cap together; nothing else in the folder.
+#[test]
+fn press_records_keep_the_newest_within_count_and_size() {
+    let dir = std::env::temp_dir().join(format!("orbiters-press-prune-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for i in 1..=6u64 {
+        std::fs::write(dir.join(format!("{}-press-{i}.jsonl", 1_796_000_000_000u64 + i)), vec![b'x'; 100]).unwrap();
+    }
+    std::fs::write(dir.join("1796000000001-reposition-1.json"), "{}").unwrap();
+    let left = |dir: &std::path::Path| {
+        let mut n: Vec<String> = std::fs::read_dir(dir).unwrap().flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
+        n.sort();
+        n
+    };
+    prune_press_traces(&dir, 4, 10_000);
+    assert_eq!(left(&dir).iter().filter(|n| n.contains("-press-")).count(), 4);
+    assert!(left(&dir).contains(&"1796000000006-press-6.jsonl".to_string()) && !left(&dir).contains(&"1796000000002-press-2.jsonl".to_string()));
+    prune_press_traces(&dir, 4, 250);
+    assert_eq!(left(&dir), ["1796000000001-reposition-1.json", "1796000000005-press-5.jsonl", "1796000000006-press-6.jsonl"]);
+    // The newest is kept even past the cap.
+    prune_press_traces(&dir, 4, 10);
+    assert_eq!(left(&dir), ["1796000000001-reposition-1.json", "1796000000006-press-6.jsonl"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

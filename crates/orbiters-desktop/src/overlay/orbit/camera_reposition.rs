@@ -1237,6 +1237,37 @@ pub struct Reposition {
     direction_clears: u32,
     /// A placement given but not yet applied: the way up before its press ([`Reposition::placement_applied`]).
     pending_way_up: Option<WayUpBefore>,
+    /// How the last press's votes were judged, for its record ([`Reposition::tally_record`]).
+    tally: Option<Tally>,
+}
+
+/// How a press's votes were judged when it ended: how many agreed of the [`AGREEING`] needed, and why the others were left out (round 9: a
+/// press shortly after a grab ended one still vote short, and nothing in its record said so).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tally {
+    pub agreeing: usize,
+    pub counted: usize,
+    pub moved: usize,
+    pub not_yet: usize,
+    pub unknown: Vec<(&'static str, usize)>,
+}
+
+impl Tally {
+    /// "One still vote short" and why the others did not count, when the press ended so; else nothing.
+    pub fn short(&self) -> Option<String> {
+        (self.agreeing + 1 == AGREEING).then(|| {
+            let unknown: Vec<String> = self.unknown.iter().map(|(why, n)| format!("{n} {why}")).collect();
+            format!(
+                "one still vote short ({} of {AGREEING} agree, {} counted); left out: {} moved, {} not yet judged{}{}", // i18n: not shown (diagnostics)
+                self.agreeing,
+                self.counted,
+                self.moved,
+                self.not_yet,
+                if unknown.is_empty() { "" } else { ", " },
+                unknown.join(", ")
+            )
+        })
+    }
 }
 
 /// Between two poses: `s` of the way from `a` to `b` (place straight, turn along the shortest arc).
@@ -1303,6 +1334,21 @@ impl Reposition {
     /// The last sample kept, for the log: its moment against now, the hand then and the panel in it.
     /// The vote just taken, for the press's record ([`PressTrace`]): its moment on our clock (`now_ns` being `now`), the hand it was dated to, the
     /// panel in that hand and in the room.
+    /// How the press that just ended judged its votes ([`Tally`]), for its record's outcome line.
+    pub fn tally(&self) -> Option<&Tally> {
+        self.tally.as_ref()
+    }
+
+    /// The same as JSON for the press's record.
+    pub fn tally_record(&self) -> Option<serde_json::Value> {
+        let t = self.tally.as_ref()?;
+        Some(serde_json::json!({
+            "needed": AGREEING, "agreeing": t.agreeing, "counted": t.counted, "moved": t.moved, "not_yet": t.not_yet,
+            "unknown": t.unknown.iter().map(|(why, n)| serde_json::json!({ "why": why, "n": n })).collect::<Vec<_>>(),
+            "short": t.short(),
+        }))
+    }
+
     pub fn last_sample_record(&self, now: Instant, now_ns: u64) -> Option<serde_json::Value> {
         let s = self.samples.last()?;
         let at_ns = if s.at >= now { now_ns.saturating_add(s.at.duration_since(now).as_nanos() as u64) } else { now_ns.saturating_sub(now.duration_since(s.at).as_nanos() as u64) };
@@ -1335,6 +1381,7 @@ impl Reposition {
     fn start(&mut self, now: Instant, frame: Matrix34, unit: f32, held: Option<usize>, in_view: bool, markers: bool, burst: bool) {
         self.samples.clear();
         self.moving = 0;
+        self.tally = None;
         self.looks = Looks::default();
         self.number += 1;
         if !burst {
@@ -1830,27 +1877,30 @@ impl Reposition {
     /// rule's 2 mm over 40 ms either way passed votes up to 52 mm off on turn11's sweeps). Poses missing at either end or another holding:
     /// unknown, never still; the later end not kept yet: not yet.
     fn steadiness(&self, s: &Sample, held: Option<usize>) -> Steady {
-        let Some(h) = held else { return if self.room_dated(s) { Steady::Room } else { Steady::Unknown } };
+        let Some(h) = held else { return if self.room_dated(s) { Steady::Room } else { Steady::Unknown(UNKNOWN_EARLIER) } };
         #[cfg(test)]
         if self.dated_exactly {
             return Steady::Still;
         }
-        let (Some(hand), Some(newest)) = (s.hand, self.kept.back()) else { return Steady::Unknown };
+        let (Some(hand), Some(newest)) = (s.hand, self.kept.back()) else { return Steady::Unknown("no hand at its moment") }; // i18n: not shown (diagnostics)
         let (from, to) = s.moments;
         if newest.at < to {
             return Steady::NotYet;
         }
-        let Some(first) = self.kept.iter().rposition(|k| k.at <= from) else { return Steady::Unknown };
+        let Some(first) = self.kept.iter().rposition(|k| k.at <= from) else { return Steady::Unknown(UNKNOWN_EARLIER) };
         let Some(last) = self.kept.iter().position(|k| k.at >= to) else { return Steady::NotYet };
         let voted = then(&hand, &s.panel);
         let mut worst = (0.0f32, 0.0f32);
         let mut before = None;
         for k in self.kept.range(first..=last) {
             if before.is_some_and(|b: Instant| k.at.saturating_duration_since(b) > POSES_DENSE) {
-                return Steady::Unknown;
+                return Steady::Unknown("the hand's poses over 25 ms apart in its window"); // i18n: not shown (diagnostics)
             }
             before = Some(k.at);
-            let Some(p) = k.hands[h].filter(|_| k.generation == self.generation) else { return Steady::Unknown };
+            if k.generation != self.generation {
+                return Steady::Unknown("its window reaches before the camera's last change of holding"); // i18n: not shown (diagnostics)
+            }
+            let Some(p) = k.hands[h] else { return Steady::Unknown("the hand untracked in its window") }; // i18n: not shown (diagnostics)
             let at = then(&p, &s.panel);
             worst = (worst.0.max(apart_m(&at, &voted)), worst.1.max(turned_deg(&at, &voted)));
         }
@@ -1931,6 +1981,22 @@ impl Reposition {
         let marks: Vec<Sample> = judged.iter().filter(|(_, st)| matches!(st, Steady::Room | Steady::Still)).map(|(s, _)| *s).collect();
         let outvoted = agreeing(&marks).filter(|a| a.n + 1 >= marks.len());
         let chosen = newest_agreeing(&marks).filter(|a| a.n >= AGREEING).or(outvoted.filter(|a| a.n >= AGREEING));
+        let mut unknown: Vec<(&'static str, usize)> = Vec::new();
+        for (_, st) in &judged {
+            if let Steady::Unknown(why) = st {
+                match unknown.iter_mut().find(|(w, _)| w == why) {
+                    Some((_, n)) => *n += 1,
+                    None => unknown.push((why, 1)),
+                }
+            }
+        }
+        let tally = Tally {
+            agreeing: agreeing(&marks).map_or(0, |a| a.n).max(newest_agreeing(&marks).map_or(0, |a| a.n)),
+            counted: marks.len(),
+            moved: fast,
+            not_yet: judged.iter().filter(|(_, st)| *st == Steady::NotYet).count(),
+            unknown,
+        };
         // In the room only while no hand near it moved since its pictures' moments (an unknown holder stays unknown).
         let room = match &chosen {
             Some(a) if held.is_none() => {
@@ -1951,6 +2017,7 @@ impl Reposition {
                 self.set_direction(a.at, a.panel);
             }
             self.pending_way_up = Some(m.way_up_before);
+            self.tally = Some(tally);
             return Some(Outcome::Put { held, panel: a.panel, unit: a.unit, pictures: a.n, by: Method::Marks, stereo: a.stereo, at: a.at, hand: a.hand, burst: m.burst, rides: said });
         }
         if late {
@@ -1970,6 +2037,7 @@ impl Reposition {
             if !m.burst {
                 self.said = Some((now, Shown::Missed(why)));
             }
+            self.tally = Some(tally);
             return Some(Outcome::Missed(why));
         }
         None
@@ -2072,6 +2140,9 @@ fn newest_agreeing(samples: &[Sample]) -> Option<Agreed> {
     (0..=by_time.len().saturating_sub(AGREEING)).find_map(|start| agreeing(&by_time[start..]).filter(|a| a.n == by_time.len() - start))
 }
 
+/// A vote whose earliest drawing moment is older than every pose kept ([`Reposition::steadiness`]).
+const UNKNOWN_EARLIER: &str = "no poses kept from its earliest drawing moment"; // i18n: not shown (diagnostics)
+
 /// What a vote's moment says of it ([`Reposition::steadiness`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Steady {
@@ -2079,8 +2150,8 @@ enum Steady {
     Room,
     Still,
     Moved,
-    /// The holding hand's poses over its plausible moments are not all kept in this holding: it cannot count.
-    Unknown,
+    /// The holding hand's poses over its plausible moments are not all kept in this holding: it cannot count (why, for the press's record).
+    Unknown(&'static str),
     /// The later end of its moments is not kept yet.
     NotYet,
 }
@@ -2338,8 +2409,10 @@ pub struct PressTrace {
     lines: Vec<serde_json::Value>,
 }
 
-/// Press records kept in the flight folder (a press's is about 100-300 KB).
-pub const PRESS_TRACES_KEPT: usize = 40;
+/// Press records kept in the flight folder: a whole session's (round 9: 40 lost turn10's). A press's is 140 KB on average, 254 KB at most
+/// (b1207-patterns8, 40 records, 5.7 MB): 400 are about 57 MB. Never more than [`PRESS_TRACES_BYTES`] together, the newest kept first.
+pub const PRESS_TRACES_KEPT: usize = 400;
+pub const PRESS_TRACES_BYTES: u64 = 64 * 1024 * 1024;
 
 impl PressTrace {
     pub fn new(number: u32) -> Self {
@@ -2359,7 +2432,7 @@ impl PressTrace {
         std::thread::spawn(move || {
             let text: String = self.lines.iter().map(|l| format!("{l}\n")).collect();
             let wrote = std::fs::create_dir_all(&folder).and_then(|_| std::fs::write(folder.join(format!("{stem}.jsonl")), text));
-            prune_press_traces(&folder, PRESS_TRACES_KEPT);
+            prune_press_traces(&folder, PRESS_TRACES_KEPT, PRESS_TRACES_BYTES);
             super::super::vr_log::line(&match wrote {
                 Ok(()) => format!("camera reposition: press {}'s record written as flight/{stem}.jsonl ({} lines)", self.number, self.lines.len()), // i18n: not shown (diagnostics)
                 Err(e) => format!("camera reposition: press {}'s record not written: {e}", self.number), // i18n: not shown (diagnostics)
@@ -2368,13 +2441,23 @@ impl PressTrace {
     }
 }
 
-/// Keeps the newest `kept` press records (`*-press-<n>.jsonl`) in `folder`; nothing else is touched.
-fn prune_press_traces(folder: &std::path::Path, kept: usize) {
+/// Keeps the newest `kept` press records (`*-press-<n>.jsonl`) in `folder`, at most `bytes` of them together (the newest always); nothing
+/// else is touched.
+fn prune_press_traces(folder: &std::path::Path, kept: usize, bytes: u64) {
     let Ok(entries) = std::fs::read_dir(folder) else { return };
-    let mut names: Vec<String> = entries.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| n.contains("-press-") && n.ends_with(".jsonl")).collect();
-    names.sort();
-    for name in &names[..names.len().saturating_sub(kept)] {
-        let _ = std::fs::remove_file(folder.join(name));
+    let mut records: Vec<(String, u64)> = entries
+        .flatten()
+        .filter_map(|e| Some((e.file_name().into_string().ok()?, e.metadata().map_or(0, |m| m.len()))))
+        .filter(|(n, _)| n.contains("-press-") && n.ends_with(".jsonl"))
+        .collect();
+    // Named `<unix ms>-press-<n>`: by name is by age (the same width for centuries).
+    records.sort();
+    let mut total = 0u64;
+    for (i, (name, size)) in records.iter().rev().enumerate() {
+        total = total.saturating_add(*size);
+        if i >= kept || (i > 0 && total > bytes) {
+            let _ = std::fs::remove_file(folder.join(name));
+        }
     }
 }
 

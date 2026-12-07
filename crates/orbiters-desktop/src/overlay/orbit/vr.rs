@@ -1629,8 +1629,11 @@ impl OrbitVr {
             let decided = self.camera_reposition.decide(now);
             if let Some(outcome) = decided {
                 // The press's record ends with its outcome and is written ([`rp::PressTrace`]); a burst keeps none.
+                if let Some(short) = self.camera_reposition.tally().and_then(|t| t.short()) {
+                    super::super::vr_log::line(&format!("camera reposition: {number} ended {short}")); // i18n: not shown (diagnostics)
+                }
                 if let Some(mut trace) = self.camera_press_trace.take().filter(|_| !was_burst) {
-                    trace.push(serde_json::json!({ "kind": "outcome", "ns": orbiters_core::clock::now_ns(), "outcome": format!("{outcome:?}"), "took_ms": self.camera_reposition.took(now).as_millis() as u64, "hands_now": hands.map(|h| h.map(|p| p.m)), "copy_now": frame.map(|f| f.m) }));
+                    trace.push(serde_json::json!({ "kind": "outcome", "ns": orbiters_core::clock::now_ns(), "outcome": format!("{outcome:?}"), "votes": self.camera_reposition.tally_record(), "took_ms": self.camera_reposition.took(now).as_millis() as u64, "hands_now": hands.map(|h| h.map(|p| p.m)), "copy_now": frame.map(|f| f.m) }));
                     trace.write(orbiters_core::paths::logs_dir().join("flight"));
                 }
             }

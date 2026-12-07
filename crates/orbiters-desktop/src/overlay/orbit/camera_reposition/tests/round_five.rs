@@ -276,14 +276,14 @@ fn a_press_record_is_written_whole_and_only_the_newest_are_kept() {
         std::fs::write(dir.join(format!("{:013}-press-{k}.jsonl", k)), "{}\n").unwrap();
     }
     std::fs::write(dir.join("0000000000001-reposition-3.json"), "{}").unwrap();
-    let mut trace = PressTrace::new(77);
+    let mut trace = PressTrace::new(9_999);
     for kind in ["press", "turn", "look", "vote", "outcome"] {
         trace.push(serde_json::json!({ "kind": kind }));
     }
     trace.write(dir.clone());
     let deadline = Instant::now() + Duration::from_secs(10);
     let written = loop {
-        let found = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).find(|p| p.to_string_lossy().ends_with("-press-77.jsonl"));
+        let found = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).find(|p| p.to_string_lossy().ends_with("-press-9999.jsonl"));
         let pruned = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains("-press-")).count() <= PRESS_TRACES_KEPT;
         match found {
             Some(p) if pruned => break p,

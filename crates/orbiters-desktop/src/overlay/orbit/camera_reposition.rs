@@ -72,6 +72,9 @@ const ORIENTATION_GAP: Duration = Duration::from_millis(125);
 /// measures agreed within ~0.5 mm and 0.1°, turn8).
 const LYING_SAME_M: f32 = 0.005;
 const LYING_SAME_DEG: f32 = 2.0;
+/// How near the other marks' pose must put a mark left out of the fit for pulling it aside ([`measure_known`]): the marks stand 100-300 px
+/// apart on the eyes' pictures, a panel turned over would put it there, and something drawn beside it pulled it 1.3 px (turn9).
+const DROPPED_MARK_NEAR_PX: f32 = 4.0;
 /// Maximum variation in a controller pose matched to an undated picture.
 const HAND_STILL_M: f32 = 0.005;
 const HAND_STILL_DEG: f32 = 2.0;
@@ -782,28 +785,53 @@ pub fn measure_known(
         if !odd && !known.way_up {
             return Err("N4N0's corner marks fit the panel upside down as well and the fifth mark was not seen: which way up it is is not told"); // i18n: not shown (diagnostics)
         }
-        let unit_at = if stereo { unit } else { width_m / camera_track::PANEL_SIZE[0] };
-        let fitted = fit_marks(&seen, &guess, unit_at, stereo)?;
-        let coherent_at_free_scale = fitted.consistent();
-        let free = fitted.qualified();
-        let ((frame, unit, rms), stereo) = match free {
-            Ok(pose) => (pose, stereo),
-            // Weak disparity can leave the size and depth uncertain together. An established
-            // metric width removes that degree of freedom. Keep all synchronized observations
-            // and require their residuals to be consistent with that previously measured width.
-            Err(_) if stereo && known.width => {
-                let fixed = fit_marks(&seen, &guess, width_m / camera_track::PANEL_SIZE[0], false)?;
-                let pose = if fixed.consistent() {
-                    fixed.qualified()?
-                } else if !coherent_at_free_scale {
-                    // Incompatible pixels even with free scale, e.g. differing rendered eye
-                    // contents. A coherent stereo pair may instead contradict our old width.
-                    fit::corroborated_eyes(&seen, &guess, width_m / camera_track::PANEL_SIZE[0])?
-                } else {
-                    return Err("the marks disagree with the measured width: waiting for better stereo"); // i18n: not shown (diagnostics)
-                };
-                (pose, false)
+        let solve = |seen: &[fit::View], stereo: bool| -> Result<((Matrix34, f32, f32), bool), &'static str> {
+            let unit_at = if stereo { unit } else { width_m / camera_track::PANEL_SIZE[0] };
+            let fitted = fit_marks(seen, &guess, unit_at, stereo)?;
+            let coherent_at_free_scale = fitted.consistent();
+            match fitted.qualified() {
+                Ok(pose) => Ok((pose, stereo)),
+                // Weak disparity can leave the size and depth uncertain together. An established
+                // metric width removes that degree of freedom. Keep all synchronized observations
+                // and require their residuals to be consistent with that previously measured width.
+                Err(_) if stereo && known.width => {
+                    let fixed = fit_marks(seen, &guess, width_m / camera_track::PANEL_SIZE[0], false)?;
+                    let pose = if fixed.consistent() {
+                        fixed.qualified()?
+                    } else if !coherent_at_free_scale {
+                        // Incompatible pixels even with free scale, e.g. differing rendered eye
+                        // contents. A coherent stereo pair may instead contradict our old width.
+                        fit::corroborated_eyes(seen, &guess, width_m / camera_track::PANEL_SIZE[0])?
+                    } else {
+                        return Err("the marks disagree with the measured width: waiting for better stereo"); // i18n: not shown (diagnostics)
+                    };
+                    Ok((pose, false))
+                }
+                Err(why) => Err(why),
             }
+        };
+        let ((frame, unit, rms), stereo) = match solve(&seen, stereo) {
+            Ok(solved) => solved,
+            // One mark's centre pulled aside by what is drawn beside it (round 8, turn9's press 2: our own tools, frozen 4 cm off, lay along the
+            // camera's left edge by the fifth mark, whose centre came out 1.3 px off in both eyes alike; the other four fit at 0.11 px and every
+            // press of five went unmeasured). Without that one mark the others must pass every gate on their own, with four or more on an eye,
+            // and it must still lie within a few pixels of where they put it: it still tells the way up.
+            Err(why) if distinct == MARKS => (0..MARKS)
+                .filter_map(|k| {
+                    let without: Vec<fit::View> = seen.iter().map(|v| { let mut v = *v; v.3[k] = None; v }).collect();
+                    if without.iter().map(|v| v.3.iter().flatten().count()).max().unwrap_or(0) < 4 {
+                        return None;
+                    }
+                    let both = without.len() == 2 && (0..MARKS).filter(|&i| without.iter().all(|v| v.3[i].is_some())).count() >= 3;
+                    let solved = solve(&without, both).ok()?;
+                    let ((frame, unit, _), _) = solved;
+                    let near = seen.iter().all(|(eye, mirror, size, marks)| {
+                        marks[k].is_none_or(|p| marks_predicted(eye, mirror, *size, &frame, unit).is_some_and(|(q, ..)| (q[k][0] - p[0]).hypot(q[k][1] - p[1]) <= DROPPED_MARK_NEAR_PX))
+                    });
+                    near.then_some(solved)
+                })
+                .min_by(|a, b| a.0 .2.total_cmp(&b.0 .2))
+                .ok_or(why)?,
             Err(why) => return Err(why),
         };
         let k = (sharpness(&left.mirror, left.size) / GATES_AT_PX_PER_TANGENT).max(1.0);
@@ -1681,7 +1709,11 @@ impl Reposition {
             Some(held) => (held, marks.iter().filter_map(|s| s.in_frame(held)).collect()),
             None => (m.held, marks),
         };
-        if let Some(a) = agreeing(&marks).filter(|a| (held.is_some() || said != Rides::Unresolved) && (a.n >= AGREEING || (late && a.n >= 2))) {
+        // Only the newest votes that all agree place it (round 8): carried at 0.7 m/s, turn9's votes lay along a line 12-20 mm long and the three
+        // nearest their median put the panel 11.7 and 21.1 mm off its grip, while every still press's votes stayed within 1.6 mm of their
+        // consensus (AGREE_M is 4 mm). A scattered field keeps the press looking to the end of its window (a moving hand often slows), then
+        // asks for the camera to be held still. Never fewer than three: two late votes agreed at 18 mm off on turn9's press 25.
+        if let Some(a) = newest_agreeing(&marks).filter(|a| (held.is_some() || said != Rides::Unresolved) && a.n >= AGREEING) {
             self.measuring = None;
             if held != m.held {
                 // The holder believed was wrong: the way up it was told in may be too.
@@ -1692,7 +1724,9 @@ impl Reposition {
         }
         if late {
             self.measuring = None;
-            let why = if self.moving > 0 && self.samples.len() < 2 { Missed::Moving } else { Missed::NotFound };
+            // Enough votes that never agreed as a run: it moved while it was looked at.
+            let scattered = marks.len() >= AGREEING;
+            let why = if (self.moving > 0 && self.samples.len() < 2) || scattered { Missed::Moving } else { Missed::NotFound };
             if !m.burst {
                 self.said = Some((now, Shown::Missed(why)));
             }
@@ -1786,6 +1820,21 @@ fn agreeing(samples: &[Sample]) -> Option<Agreed> {
     let unit = close.iter().map(|s| s.unit).sum::<f32>() / n;
     let newest = close.iter().max_by_key(|s| s.at)?;
     Some(Agreed { n: close.len(), panel: with_rot(mul3(base, exp(w)), at), unit, stereo: close.iter().filter(|s| s.stereo).count(), at: newest.at, hand: newest.hand })
+}
+
+/// The newest votes that all agree: the longest run back from the newest vote (by its picture's moment) in which every vote lies within
+/// [`AGREE_M`] and [`AGREE_DEG`] of the run's median. A press's votes are never cherry-picked out of a scattered field.
+fn newest_agreeing(samples: &[Sample]) -> Option<Agreed> {
+    let mut by_time = samples.to_vec();
+    by_time.sort_by_key(|s| s.at);
+    let mut run = None;
+    for start in (0..by_time.len()).rev() {
+        match agreeing(&by_time[start..]) {
+            Some(a) if a.n == by_time.len() - start => run = Some(a),
+            _ => break,
+        }
+    }
+    run
 }
 
 // ---- keeping the tools on the panel while Translate or the QR code mode is on --------------------------------------------------------------

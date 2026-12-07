@@ -914,7 +914,7 @@ impl Actions {
 const TRIGGER_UNKNOWN_HOLDS: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// A blocked trigger now from this read (`None`: unknown) and the last known state, kept in `last`.
-fn trigger_reading(read: Option<bool>, last: &mut (bool, Option<std::time::Instant>), now: std::time::Instant) -> bool {
+pub(crate) fn trigger_reading(read: Option<bool>, last: &mut (bool, Option<std::time::Instant>), now: std::time::Instant) -> bool {
     match read {
         Some(state) => {
             *last = (state, None);

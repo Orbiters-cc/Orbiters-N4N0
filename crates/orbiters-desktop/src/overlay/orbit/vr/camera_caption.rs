@@ -47,3 +47,64 @@ fn the_words_under_the_camera_are_level_and_clear_of_its_buttons() {
         }
     }
 }
+
+/// Where `corner` is seen from `eye` on `plane`, in its units (y down), if in front of the eyes.
+fn seen_on(plane: &Plane, eye: V3, corner: V3) -> Option<[f32; 2]> {
+    let local = space::inverse(&plane.frame);
+    let (e, c) = (space::apply(&local, eye), space::apply(&local, corner));
+    let t = -e[2] / (c[2] - e[2]);
+    (t > 0.0).then(|| [(e[0] + (c[0] - e[0]) * t) / plane.unit, -(e[1] + (c[1] - e[1]) * t) / plane.unit])
+}
+
+fn corners(quad: &Quad) -> [V3; 4] {
+    [(-1.0, 1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)].map(|(sx, sy)| {
+        space::add(space::add(space::position(&quad.transform), space::scale(space::axis(&quad.transform, 0), sx * quad.width / 2.0)), space::scale(space::axis(&quad.transform, 1), sy * quad.height / 2.0))
+    })
+}
+
+/// Batch 1207i: a person lines up exactly when the tools sit off VRChat's camera, and the words under them then lay across its picture (a fit
+/// 28 cm off, lying nearly flat). While lining up they stand over the cluster: level and readable wherever the fit is, seen over our tools,
+/// and never on VRChat's picture, whether the fit is right, 30 cm off and lying flat, or 30 cm to the side; from either face of the frame.
+#[test]
+fn the_words_while_lining_up_stand_over_our_tools_wherever_the_fit_is() {
+    let head = at([0.0, 1.6, 0.0]);
+    let eye = space::position(&head);
+    let unit = camera_track::PANEL_M / camera_track::PANEL_SIZE[0];
+    // VRChat's camera as it is: upright, facing the eyes, under them at arm's length.
+    let truth = Plane { frame: at([0.0, 1.3, -0.45]), unit };
+    let (s, c) = 60f32.to_radians().sin_cos();
+    // As the sandbox's (1207i): its face toward the sky (+Z up 0.87), its up going away from the eyes, 25 cm over VRChat's and 15 cm past it.
+    let flat = Plane { frame: Matrix34 { m: [[1., 0., 0., 0.], [0., c, s, 1.55], [0., -s, c, -0.6]] }, unit };
+    let side = Plane { frame: at([0.3, 1.3, -0.45]), unit };
+    let mut places = vec![zones::in_units(Zone::CameraCaption)];
+    zones::caption_over_cluster(&mut places);
+    let caption = places[0];
+    for (name, fit) in [("right", truth), ("30 cm off, lying flat", flat), ("30 cm to the side", side)] {
+        for away in [false, true] {
+            let mut fit = fit;
+            if away {
+                for row in &mut fit.frame.m {
+                    row[0] = -row[0];
+                    row[2] = -row[2];
+                }
+            }
+            let quad = camera_part_quad(&caption, &fit, None, &head, None);
+            let along = space::axis(&quad.transform, 0);
+            assert!(space::dot(along, [0.0, 1.0, 0.0]).abs() < 0.02, "{name} (away {away}): rolled, lines along {along:?}");
+            let toward = space::unit(space::sub(eye, space::position(&quad.transform))).unwrap();
+            assert!(space::dot(space::axis(&quad.transform, 2), toward) > 0.999, "{name} (away {away}): faces the eyes");
+            assert!(quad.width > caption.rect.width() * unit * 1.2, "{name} (away {away}): drawn larger than the camera's units");
+            let mut on_truth = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+            for corner in corners(&quad) {
+                let on_fit = seen_on(&fit, eye, corner).unwrap_or_else(|| panic!("{name} (away {away}): a corner behind the eyes"));
+                assert!(on_fit[1] <= zones::CAMERA_CLUSTER_TOP - zones::CAMERA_CLUSTER_GAP + 1.0, "{name} (away {away}): a corner seen at y {} on our tools", on_fit[1]);
+                let seen = seen_on(&truth, eye, corner).unwrap();
+                on_truth = [on_truth[0].min(seen[0]), on_truth[1].min(seen[1]), on_truth[2].max(seen[0]), on_truth[3].max(seen[1])];
+            }
+            let [x0, y0, x1, y1] = on_truth;
+            let half = zones::CAMERA_HALF;
+            let on_picture = x0 < half[0] && x1 > -half[0] && y0 < half[1] && y1 > -half[1];
+            assert!(!on_picture, "{name} (away {away}): seen on VRChat's picture, x {x0:.0}..{x1:.0} y {y0:.0}..{y1:.0}");
+        }
+    }
+}

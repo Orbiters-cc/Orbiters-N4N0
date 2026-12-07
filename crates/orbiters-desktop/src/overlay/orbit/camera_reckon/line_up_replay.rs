@@ -95,3 +95,71 @@ fn done_without_a_change_reports_unchanged_and_does_not_save() {
         assert_eq!(reckon.adjustment(), before);
     }
 }
+
+/// One poll of a held Line up drag, as vr.rs makes it: the spot a laser drags by ([`line_up_drag_spot`]), the move, then the reach.
+fn drag_poll(reckon: &mut Reckon, entry: [f32; 3], grabbed: [f32; 2], origin: [f32; 3], along: [f32; 3]) {
+    if let Some(now) = line_up_drag_spot(&reckon.lying().unwrap(), reckon.unit(), origin, along) {
+        reckon.drag_to(grabbed, now);
+        let (shift, width) = reckon.adjustment();
+        let kept = line_up_within_reach(entry, shift);
+        if kept != shift {
+            reckon.restore_adjustment((kept, width));
+        }
+    }
+}
+
+/// Astra, camera-layout-8 1: a held drag whose laser turned nearly edge-on met the plane some 50 m off and took the tools (Done and Reset with
+/// them) out of reach before Done could undo it. Sweeping the held laser through edge-on and past, from either face, the tools pause there
+/// and never go farther than [`LINE_UP_REACH_M`] from where lining up found them, at every poll; Done then undoes the edit.
+#[test]
+fn a_held_drag_swept_through_edge_on_keeps_the_tools_in_reach_from_either_face() {
+    for face in [1.0_f32, -1.0] {
+        let mut reckon = recorded_opening();
+        let entry = reckon.adjustment();
+        let start = reckon.lying().unwrap();
+        let (middle, normal, across) = (column(&start, 3), column(&start, 2), column(&start, 0));
+        let origin = add(middle, add([normal[0] * 0.3 * face, normal[1] * 0.3 * face, normal[2] * 0.3 * face], [0.0, -0.05, 0.0]));
+        let toward = sub(add(middle, [0.0, -0.05, 0.0]), origin).map(|v| v / 0.3);
+        let grabbed = line_up_drag_spot(&start, reckon.unit(), origin, toward).expect("the grab");
+        // Turned toward the plane's own direction: 0 head-on, pi/2 edge-on, past it the plane is behind.
+        let ray = |angle: f32| {
+            let (s, c) = angle.sin_cos();
+            [toward[0] * c + across[0] * s, toward[1] * c + across[1] * s, toward[2] * c + across[2] * s]
+        };
+        let grazing = line_up_spot(&start, reckon.unit(), origin, ray(1.5698)).expect("the plain hit still meets it");
+        assert!(grazing[0].abs() * reckon.unit() > 10.0, "face {face}: the sweep reaches the runaway case ({} m)", grazing[0].abs() * reckon.unit());
+        let angles = (0..=160).map(|i| i as f32 * 0.01).chain((0..=160).rev().map(|i| i as f32 * 0.01));
+        for angle in angles {
+            drag_poll(&mut reckon, entry.0, grabbed, origin, ray(angle));
+            let at = column(&reckon.lying().unwrap(), 3);
+            assert!(at.iter().all(|v| v.is_finite()), "face {face}, {angle} rad: not a number");
+            let away = sub(at, middle);
+            let away = dot(away, away).sqrt();
+            assert!(away <= LINE_UP_REACH_M + 1e-4, "face {face}, {angle} rad: the tools went {away} m from where lining up found them");
+        }
+        let result = reckon.finish_line_up(Some(entry), |_| LineUpResult::Saved);
+        if result == LineUpResult::NotSavedOverLimit {
+            assert_eq!(reckon.adjustment(), entry, "face {face}: too far, undone");
+        }
+    }
+}
+
+/// The edge-on cut: a laser 10 degrees or more off the panel's plane drags it; nearer edge-on, and spots past half a panel beyond its edges,
+/// drag nothing. A unit or a ray that is not a number gives no spot.
+#[test]
+fn only_a_laser_that_meets_the_panel_well_drags_it() {
+    let panel = space::orthonormal(&PANEL).unwrap();
+    let unit = 0.288 / PANEL_SIZE[0];
+    let (middle, normal, across) = (column(&panel, 3), column(&panel, 2), column(&panel, 0));
+    let origin = add(middle, normal.map(|v| v * 0.4));
+    let at = |degrees: f32| {
+        let (s, c) = (90.0 - degrees).to_radians().sin_cos();
+        [-normal[0] * c + across[0] * s, -normal[1] * c + across[1] * s, -normal[2] * c + across[2] * s]
+    };
+    assert!(line_up_drag_spot(&panel, unit, origin, at(90.0)).is_some(), "head-on");
+    assert!(line_up_drag_spot(&panel, unit, origin, at(5.0)).is_none(), "5 degrees off its plane");
+    assert!(line_up_spot(&panel, unit, origin, at(5.0)).is_some(), "the plain spot still finds it (the X guard's)");
+    assert!(line_up_drag_spot(&panel, unit, origin, at(45.0)).is_none(), "45 degrees from 40 cm: over a panel's size past its middle");
+    assert!(line_up_spot(&panel, f32::NAN, origin, at(90.0)).is_none());
+    assert!(line_up_spot(&panel, unit, origin, [f32::NAN, 0.0, -1.0]).is_none());
+}

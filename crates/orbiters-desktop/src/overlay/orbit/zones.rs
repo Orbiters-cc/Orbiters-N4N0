@@ -561,6 +561,21 @@ pub fn caption_under_share(places: &mut [Placed], row: f32) {
     }
 }
 
+/// The top of the headset's cluster over the camera, in the panel's units (y down): its highest parts (the timer, and the count in its
+/// place) end here.
+pub const CAMERA_CLUSTER_TOP: f32 = CAMERA_CLUSTER_FOOT - 298.0;
+
+/// While the tools are lined up by hand, and while what its Done did is said (batch 1207i): the caption stands over the cluster, centred,
+/// a gap above its top. A person lines up exactly when the tools sit off VRChat's camera, and the words under them then lay across VRChat's
+/// own picture (sandbox film 1207i, a fit 28 cm off). Over the cluster they are clear of our tools, of the corners the laser works in, and of
+/// VRChat's camera, which is under the tools when they sit right.
+pub fn caption_over_cluster(places: &mut [Placed]) {
+    for placed in places.iter_mut().filter(|p| p.zone == Zone::CameraCaption) {
+        let (w, h) = (placed.rect.width(), placed.rect.height());
+        placed.rect = Rect::from_min_size(pos2(-w / 2.0, CAMERA_CLUSTER_TOP - CAMERA_CLUSTER_GAP - h), vec2(w, h));
+    }
+}
+
 /// How far down the caption goes while the share row is up, `row` tall: right under it, with the gap it has otherwise.
 pub fn caption_under_share_by(row: f32) -> f32 {
     row.min(CAMERA_SHARE[1] - CAMERA_SHARE[0]) + 8.0

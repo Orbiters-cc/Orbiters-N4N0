@@ -2558,6 +2558,12 @@ impl Panels {
         self.camera_line_up == panels::LineUp::On
     }
 
+    /// Lining up is under way, or what its Done did is still said: the caption stands where lining up put it (`zones::caption_over_cluster`),
+    /// so that the eye finds the answer where it read what to do.
+    pub(super) fn line_up_words_shown(&self) -> bool {
+        self.lining_up() || self.line_up_result.is_some_and(|result| self.facts.note.as_ref() == Some(&panels::line_up_words(result)))
+    }
+
     /// Done was pressed since this was last asked.
     /// Where the camera's tools float in a headset: as just chosen with their buttons, until the settings say it back (batch 1206).
     pub(super) fn camera_tools_on(&self, snap: &Snapshot) -> orbiters_core::settings::CameraToolsOn {

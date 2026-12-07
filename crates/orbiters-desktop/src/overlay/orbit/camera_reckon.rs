@@ -269,6 +269,8 @@ pub fn laser_spot(panel: &Matrix34, panel_unit: f32, viewer: Option<[f32; 3]>, o
         return None;
     }
     let [x, y] = line_up_spot(panel, panel_unit, origin, along)?;
+    // A viewer whose pose is not a number is no viewer (Astra, camera-layout-8 10: `NaN < 0` read as the front face).
+    let viewer = viewer.filter(|v| v.iter().all(|c| c.is_finite()));
     let back = dot(sub(viewer.unwrap_or(origin), column(panel, 3)), normal) < 0.0;
     Some([if back { -x } else { x }, y])
 }
@@ -276,9 +278,46 @@ pub fn laser_spot(panel: &Matrix34, panel_unit: f32, viewer: Option<[f32; 3]>, o
 /// Line up can be grabbed from either face. Keep the unflipped camera axes:
 /// the mirrored texture seen from behind does not reverse a displacement in the room.
 pub fn line_up_spot(panel: &Matrix34, unit: f32, origin: [f32; 3], direction: [f32; 3]) -> Option<[f32; 2]> {
+    if !(unit.is_finite() && unit > 0.0) {
+        return None;
+    }
     let quad = space::Quad { transform: *panel, width: PANEL_SIZE[0] * unit, height: PANEL_SIZE[1] * unit };
     let hit = quad.plane_hit(origin, direction)?;
-    Some([(hit.uv[0] - 0.5) * PANEL_SIZE[0], (hit.uv[1] - 0.5) * PANEL_SIZE[1]])
+    let spot = [(hit.uv[0] - 0.5) * PANEL_SIZE[0], (hit.uv[1] - 0.5) * PANEL_SIZE[1]];
+    spot.iter().all(|c| c.is_finite()).then_some(spot)
+}
+
+/// How near edge-on a laser may come to the panel and still drag it while lining up: about 10 degrees off its plane. Nearer, where it meets
+/// the plane runs away (a ray 1/1000 off the plane met it some 50 m off: Astra, camera-layout-8 1), so the drag pauses there.
+const LINE_UP_GRAZE: f32 = 0.17;
+
+/// Where a laser drags the panel while lining up: [`line_up_spot`], but never from a laser near edge-on to it, nor past one panel's size from
+/// its middle (half a panel past its edges): a spot there is a runaway, not a person's aim. None pauses the drag; the tools stay.
+pub fn line_up_drag_spot(panel: &Matrix34, unit: f32, origin: [f32; 3], direction: [f32; 3]) -> Option<[f32; 2]> {
+    let (normal, length) = (column(panel, 2), dot(direction, direction).sqrt());
+    let normal_length = dot(normal, normal).sqrt();
+    if !(length > 0.0 && normal_length > 0.0) || (dot(direction, normal) / (length * normal_length)).abs() < LINE_UP_GRAZE {
+        return None;
+    }
+    line_up_spot(panel, unit, origin, direction).filter(|s| s[0].abs() <= PANEL_SIZE[0] && s[1].abs() <= PANEL_SIZE[1])
+}
+
+/// How far lining up may take the tools from where it found them while a drag holds them: past the 10 cm a Done keeps
+/// ([`crate::camera_fits::FIT_MOST_NUDGE_M`]), so that "too far" can still be said and undone, but never out of the hand's reach.
+pub const LINE_UP_REACH_M: f32 = 0.25;
+
+/// The shift lining up leaves the tools at (`now`), brought back toward where it found them (`entry`) to [`LINE_UP_REACH_M`] at most.
+pub fn line_up_within_reach(entry: [f32; 3], now: [f32; 3]) -> [f32; 3] {
+    let delta = sub(now, entry);
+    let distance = dot(delta, delta).sqrt();
+    if !distance.is_finite() {
+        return entry;
+    }
+    if distance <= LINE_UP_REACH_M {
+        return now;
+    }
+    let k = LINE_UP_REACH_M / distance;
+    add(entry, [delta[0] * k, delta[1] * k, delta[2] * k])
 }
 
 /// How near VRChat's X (its middle, [`CLOSE_AT`]) a laser leaves the click to VRChat alone: our camera tools beside the panel take neither

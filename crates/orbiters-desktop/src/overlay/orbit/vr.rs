@@ -1124,30 +1124,35 @@ const CAPTION_SCALE: f32 = 1.25;
 /// across its toggles. From 270 they clear both, and the Line up button (to 200).
 const CAPTION_CLEAR_Y: f32 = 270.0;
 
-/// The words under VRChat's camera in a headset (batch 1207): level for the reader (facing the eyes, upright as the head is) whatever the
-/// camera's roll, a little larger than the camera's units, and centred under the picture. Seen from the eyes, none of their corners comes
-/// above [`CAPTION_CLEAR_Y`] on the camera's plane: a rolled camera puts them farther down, never on its buttons or its picture.
+/// The words of VRChat's camera in a headset (batch 1207): level for the reader (facing the eyes, upright as the head is) whatever the
+/// camera's roll, a little larger than the camera's units, centred. Under the picture, seen from the eyes none of their corners comes above
+/// [`CAPTION_CLEAR_Y`] (or the line `placed` begins at, if lower: under the share row) on the camera's plane: a rolled camera puts them
+/// farther down, never on its buttons or its picture. Placed over the picture (lining up, [`zones::caption_over_cluster`]), none comes under
+/// the line `placed` ends at: they rise off the cluster instead.
 fn level_caption(placed: &Placed, camera: &Plane, head: &Matrix34) -> Quad {
     let (w, h) = (placed.rect.width(), placed.rect.height());
+    // Which way away from the tools is: down (1) from the line under them, or up (-1) from the line over them.
+    let (line, away) = if placed.rect.max.y < 0.0 { (placed.rect.max.y, -1.0) } else { (CAPTION_CLEAR_Y.max(placed.rect.min.y), 1.0) };
     let eye = space::position(head);
     let up = space::axis(head, 1);
-    let pose = |down: f32| {
-        let at = Placed { rect: egui::Rect::from_min_size(egui::pos2(-w / 2.0, CAPTION_CLEAR_Y + down), egui::vec2(w, h)), ..*placed };
+    let pose = |off: f32| {
+        let top = if away > 0.0 { line + off } else { line - off - h };
+        let at = Placed { rect: egui::Rect::from_min_size(egui::pos2(-w / 2.0, top), egui::vec2(w, h)), ..*placed };
         let on_plane = camera.camera_quad(&at);
         let mut quad = Quad { transform: on_plane.transform, width: on_plane.width * CAPTION_SCALE, height: on_plane.height * CAPTION_SCALE };
-        // Its top edge stays where the camera's units put it: the larger words grow down, away from the buttons.
-        let centre = space::sub(space::position(&on_plane.transform), space::scale(space::axis(&on_plane.transform, 1), (quad.height - on_plane.height) / 2.0));
+        // Its edge by the tools stays where the camera's units put it: the larger words grow away from them.
+        let centre = space::sub(space::position(&on_plane.transform), space::scale(space::axis(&on_plane.transform, 1), away * (quad.height - on_plane.height) / 2.0));
         if let Some(level) = space::facing(centre, eye, up) {
             quad.transform = level;
         }
         quad
     };
-    // How far above the clear line the highest corner is seen on the camera's plane, in its units. Either face of the plane: VRChat's camera
-    // reads from both sides, and its frame's +Z can face away from the eyes (sandbox 1207h).
+    // How far over the line toward the tools the nearest corner is seen on the camera's plane, in its units. Either face of the plane:
+    // VRChat's camera reads from both sides, and its frame's +Z can face away from the eyes (sandbox 1207h).
     let local = space::inverse(&camera.frame);
     let eye_on = space::apply(&local, eye);
     let over = |quad: &Quad| {
-        let mut top = f32::INFINITY;
+        let mut nearest = f32::INFINITY;
         for (sx, sy) in [(-1.0, 1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)] {
             let corner = space::add(space::add(space::position(&quad.transform), space::scale(space::axis(&quad.transform, 0), sx * quad.width / 2.0)), space::scale(space::axis(&quad.transform, 1), sy * quad.height / 2.0));
             let way = space::sub(space::apply(&local, corner), eye_on);
@@ -1155,19 +1160,20 @@ fn level_caption(placed: &Placed, camera: &Plane, head: &Matrix34) -> Quad {
                 return 0.0;
             }
             let t = -eye_on[2] / way[2];
-            top = top.min(-(eye_on[1] + way[1] * t) / camera.unit);
+            let seen_y = -(eye_on[1] + way[1] * t) / camera.unit;
+            nearest = nearest.min(away * seen_y);
         }
-        (CAPTION_CLEAR_Y - top).max(0.0)
+        (away * line - nearest).max(0.0)
     };
-    let mut down = 0.0;
-    let mut quad = pose(down);
+    let mut off = 0.0;
+    let mut quad = pose(off);
     for _ in 0..3 {
         let more = over(&quad);
         if more <= 0.5 {
             break;
         }
-        down += more;
-        quad = pose(down);
+        off += more;
+        quad = pose(off);
     }
     quad
 }
@@ -2502,6 +2508,15 @@ fn guess_fit(sandbox: bool) -> super::camera_reckon::Fit {
     if sandbox { super::camera_reckon::Fit::SANDBOX } else { super::camera_reckon::Fit::HEADSET }
 }
 
+/// Which hands' triggers read from the set that takes them this turn: the set SteamVR acknowledged (`acknowledged`), but if this turn's input
+/// update failed, the hands asked to be taken (`asked`), as nightly.10 read them. A failed update says nothing of the trigger: read as not
+/// taken, a hand held on a Quick Menu slider fell back to its unblocked level (false under the binding that takes it), which committed the
+/// slider while still held, and the next good read was a second press (Astra, camera-layout-8 2; 6b40321b). The read itself keeps its last
+/// state for a while when it cannot be made (`actions::trigger_reading`).
+fn trigger_read_from(input_read: bool, acknowledged: [bool; 2], asked: [bool; 2]) -> [bool; 2] {
+    if input_read { acknowledged } else { asked }
+}
+
 /// Where a press on the corners while lining up resizes: near a corner (in the panel's units from its middle, y down), the opposite corner, which
 /// stays; elsewhere nothing (the press moves them all).
 fn line_up_corner(spot: [f32; 2]) -> Option<[f32; 2]> {
@@ -3763,7 +3778,15 @@ impl OrbitVr {
         }
         if self.panels.take_line_up_reset() {
             self.camera_drag = None;
+            let entry = self.before_line_up.take();
             self.reset_camera_line_up(true, camera_sandbox);
+            // Opened by the controller alone, there is nothing to lay the tools by again: what this lining up moved is undone (Astra,
+            // camera-layout-8 8: the dragged place stayed on screen after Reset).
+            if self.camera_measuring.head.is_none() || self.camera_measuring.wrist.is_none() {
+                if let Some(entry) = entry {
+                    self.camera_reckon.restore_adjustment(entry);
+                }
+            }
         }
         let tools_shown = camera_on && !settings.camera_pattern;
         if tools_shown && self.camera_fits_looked.due(Duration::from_secs(1)) {
@@ -3773,9 +3796,11 @@ impl OrbitVr {
         let guess = !self.camera_measuring.by_person && !self.camera_measuring.measured;
         self.panels.camera_line_up_state(guess, tools_shown);
         let lining = self.panels.lining_up() && camera_on;
-        if lining && !self.camera_lining {
+        // Where lining up found the tools is kept while it is under way, also while the wheel hides them: back on the camera, Done and its limit
+        // still measure from there, not from the dragged place it hid at (Astra, camera-layout-8 3).
+        if lining && self.before_line_up.is_none() {
             self.before_line_up = Some(self.camera_reckon.adjustment());
-        } else if !lining {
+        } else if !self.panels.lining_up() {
             self.before_line_up = None;
         }
         self.camera_lining = lining;
@@ -3796,7 +3821,9 @@ impl OrbitVr {
             if self.camera_reposition.is_measuring() {
                 places.retain(|p| !Zone::CAMERA.contains(&p.zone) || matches!(p.zone, Zone::CameraPattern | Zone::CameraCaption));
             }
-            if let Some(row) = self.panels.share_row_up().filter(|_| hand_plane.is_none()) {
+            if hand_plane.is_none() && self.panels.line_up_words_shown() {
+                zones::caption_over_cluster(&mut places);
+            } else if let Some(row) = self.panels.share_row_up().filter(|_| hand_plane.is_none()) {
                 zones::caption_under_share(&mut places, row);
             }
         }
@@ -4071,7 +4098,7 @@ impl OrbitVr {
         }
         self.cluster_held = std::array::from_fn(|i| cluster_now[i].filter(|_| hits[i].is_some()));
         let active_block = cx.actions.blocked_active();
-        let mut triggers = cx.actions.orbit_triggers(cx.steamvr, active_block);
+        let mut triggers = cx.actions.orbit_triggers(cx.steamvr, trigger_read_from(cx.input_read, active_block, self.block.blocked()));
         let mut press_allowed = self.block.blocked();
         let on = hits.map(|h| h.is_some());
         let camera_input: [bool; 2] = std::array::from_fn(|h| {
@@ -4202,15 +4229,24 @@ impl OrbitVr {
             let x = flipping.and_then(|h| cx.pads.get_or_insert_with(|| cx.actions.pads(cx.steamvr)).map(|pads| pads.sticks[h].x)).unwrap_or(0.0);
             turn.clicked |= self.panels.flip_stick(x);
         }
-        // Lining up: the corners follow the laser that took them while its trigger is held, wherever it points (its press stays ours until let go).
+        // Lining up: the corners follow the laser that took them while its trigger is held (its press stays ours until let go). Edge-on to
+        // the panel, or far past it, the laser drags nothing (the drag pauses), and the tools never go farther than
+        // [`camera_reckon::LINE_UP_REACH_M`] from where lining up found them: Done and Reset stay in reach (Astra, camera-layout-8 1).
         if let (Some((hand, grabbed, fixed)), Some(panel)) = (self.camera_drag, camera_panel.filter(|_| self.camera_lining)) {
             match lasers[hand].filter(|_| triggers[hand]) {
                 Some(tip) => {
                     let (o, d) = space::ray(&tip);
-                    if let Some(now) = super::camera_reckon::line_up_spot(&panel.frame, panel.unit, o, d) {
+                    if let Some(now) = super::camera_reckon::line_up_drag_spot(&panel.frame, panel.unit, o, d) {
                         match fixed {
                             Some(fixed) => self.camera_reckon.resize_to(fixed, grabbed, now),
                             None => self.camera_reckon.drag_to(grabbed, now),
+                        }
+                        if let Some((entry, _)) = self.before_line_up {
+                            let (shift, width) = self.camera_reckon.adjustment();
+                            let kept = super::camera_reckon::line_up_within_reach(entry, shift);
+                            if kept != shift {
+                                self.camera_reckon.restore_adjustment((kept, width));
+                            }
                         }
                     }
                 }
@@ -4225,7 +4261,7 @@ impl OrbitVr {
                 // On the corners while lining up: a drag, of all of them or, near one, of that corner (the opposite one stays).
                 let spot = camera_panel.zip(lasers[h]).and_then(|(panel, tip)| {
                     let (o, d) = space::ray(&tip);
-                    super::camera_reckon::line_up_spot(&panel.frame, panel.unit, o, d)
+                    super::camera_reckon::line_up_drag_spot(&panel.frame, panel.unit, o, d)
                 });
                 if let Some(spot) = spot {
                     self.camera_drag = Some((h, spot, line_up_corner(spot)));
@@ -6547,3 +6583,5 @@ mod camera_layout4;
 mod camera_layout6;
 #[cfg(test)]
 mod camera_caption;
+#[cfg(test)]
+mod input_poll;

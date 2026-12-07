@@ -68,6 +68,10 @@ const MARKER_RMS_PX: f32 = 1.6;
 const EYE_OFF_AT_MOST_DEG: f32 = 6.0;
 /// A quarter turn at 720 degrees/s. Beyond this interval identical corners cannot certify continuity.
 const ORIENTATION_GAP: Duration = Duration::from_millis(125);
+/// A lying camera's four corners take the way up the fifth mark told when they lie this close to where it saw the panel (repeated lying
+/// measures agreed within ~0.5 mm and 0.1°, turn8).
+const LYING_SAME_M: f32 = 0.005;
+const LYING_SAME_DEG: f32 = 2.0;
 /// Maximum variation in a controller pose matched to an undated picture.
 const HAND_STILL_M: f32 = 0.005;
 const HAND_STILL_DEG: f32 = 2.0;
@@ -939,6 +943,8 @@ struct Sample {
     frame_index: Option<u32>,
     /// Its way up told by the fifth mark.
     odd: bool,
+    /// Which rule gave its way up ([`Reposition::oriented_sample`]), for the press's flight record.
+    way_up: &'static str,
 }
 
 impl Sample {
@@ -1210,7 +1216,7 @@ impl Reposition {
         let s = self.samples.last()?;
         let at_ns = if s.at >= now { now_ns.saturating_add(s.at.duration_since(now).as_nanos() as u64) } else { now_ns.saturating_sub(now.duration_since(s.at).as_nanos() as u64) };
         Some(serde_json::json!({
-            "at_ns": at_ns, "frame_index": s.frame_index, "method": format!("{:?}", s.method), "stereo": s.stereo, "odd": s.odd, "unit": s.unit,
+            "at_ns": at_ns, "frame_index": s.frame_index, "method": format!("{:?}", s.method), "stereo": s.stereo, "odd": s.odd, "way_up": s.way_up, "unit": s.unit,
             "hand": s.hand.map(|h| h.m), "panel": s.panel.m, "room": s.room.m, "hands": s.hands.map(|h| h.map(|p| p.m)), "generation": self.generation,
         }))
     }
@@ -1363,8 +1369,18 @@ impl Reposition {
     /// What is known of the panel besides a picture ([`Known`]): its width, measured by both eyes since the camera opened, and its way up, told by
     /// the fifth mark since the camera last changed hands. A one-eyed measure needs the first, one without the fifth mark the second.
     pub fn known(&self) -> Known {
-        let way_up = self.direction.is_some_and(|(at, _)| self.kept.back().is_some_and(|k| k.holder.is_some() || k.at.saturating_duration_since(at) <= ORIENTATION_GAP));
+        // Held: the grip the fifth mark oriented. Lying: the pose it saw, as long as no hand gripped or held the camera since; whether four corners
+        // still lie there is checked on each measure ([`Reposition::oriented_sample`]).
+        let way_up = self.direction.is_some() && self.kept.back().is_some();
         Known { width: self.measured_width.is_some(), way_up }
+    }
+
+    /// A hand gripped (VRChat's grab, `vrchat_grip`) while the camera lay: it may have been turned over in place, so the way up the fifth mark
+    /// told is not inherited by four corners any more (a held camera's grip is followed through `turn`'s holder instead).
+    pub fn gripped(&mut self, grips: [bool; 2]) {
+        if grips.contains(&true) && self.holder_now == Some(None) {
+            self.direction = None;
+        }
     }
 
     /// Reproject the last optically oriented grip with the controller that still holds
@@ -1516,7 +1532,7 @@ impl Reposition {
             None => None,
         };
         let panel = hand.map_or(m.frame, |hand| then(&undone(&hand), &m.frame));
-        Ok(Sample { panel, unit: m.unit, method: m.method, stereo: m.stereo, at, hand, room: m.frame, hands: k.hands, frame_index: m.frame_index, odd: m.odd })
+        Ok(Sample { panel, unit: m.unit, method: m.method, stereo: m.stereo, at, hand, room: m.frame, hands: k.hands, frame_index: m.frame_index, odd: m.odd, way_up: "" })
     }
 
     /// An undated picture (SteamVR said no frame time): put in the holding hand as it was at the kept turn whose head is the picture's, and only
@@ -1531,7 +1547,7 @@ impl Reposition {
                 self.kept.iter().rev().take_while(|k| k.generation == self.generation && at.duration_since(k.at) <= HEAD_MATCH_WITHIN)
                     .all(|k| k.hands[h].is_some_and(|p| apart_m(&p, &latest) <= HAND_STILL_M && turned_deg(&p, &latest) <= HAND_STILL_DEG)).then_some(latest)
             });
-            return Ok(Sample { panel: m.frame, unit: m.unit, method: m.method, stereo: m.stereo, at, hand: None, room: m.frame, hands, frame_index: m.frame_index, odd: m.odd });
+            return Ok(Sample { panel: m.frame, unit: m.unit, method: m.method, stereo: m.stereo, at, hand: None, room: m.frame, hands, frame_index: m.frame_index, odd: m.odd, way_up: "" });
         };
         if self.generation != 0 && !m.frame_index.zip(self.pass_frame).is_some_and(|(id, fence)| (id.wrapping_sub(fence) as i32) > 0) {
             return Err("waiting for an exposure dated after the hand-off"); // i18n: not shown (diagnostics)
@@ -1564,11 +1580,11 @@ impl Reposition {
             self.moving += 1;
             return Err("the picture has several possible hand poses: waiting for a dated frame or a still hand"); // i18n: not shown (diagnostics)
         };
-        Ok(Sample { panel: then(&undone(&hand), &m.frame), unit: m.unit, method: m.method, stereo: m.stereo, at, hand: Some(hand), room: m.frame, hands, frame_index: m.frame_index, odd: m.odd })
+        Ok(Sample { panel: then(&undone(&hand), &m.frame), unit: m.unit, method: m.method, stereo: m.stereo, at, hand: Some(hand), room: m.frame, hands, frame_index: m.frame_index, odd: m.odd, way_up: "" })
     }
 
     fn oriented_sample(&mut self, m: &Measured, held: Option<usize>) -> Result<Sample, &'static str> {
-        let s = self.dated(m, held)?;
+        let mut s = self.dated(m, held)?;
         if m.method == Method::Marks {
             if self.tracking_lost {
                 return Err("waiting for headset and holding controller tracking"); // i18n: not shown (diagnostics)
@@ -1576,13 +1592,32 @@ impl Reposition {
             if self.continuity_since.is_some_and(|t| s.at < t) {
                 return Err("the picture predates a tracking gap or hand-off"); // i18n: not shown (diagnostics)
             }
-            if !s.odd {
+            if s.odd {
+                s.way_up = "the fifth mark";
+            } else {
                 if let Some((at, pose)) = self.direction {
                     if s.at >= at && (turned_deg(&s.panel, &pose) > 35.0 || apart_m(&s.panel, &pose) > 0.10) {
                         self.direction = None;
                     }
                 }
-                if !self.direction.is_some_and(|(at, _)| s.at.checked_duration_since(at).is_some_and(|dt| held.is_some() || dt <= ORIENTATION_GAP)) {
+                // Which way up four corners are: in the grip the fifth mark oriented (followed continuously), within moments of the fifth mark, or,
+                // lying, where the fifth mark saw it: the corners in the room within a few mm and degrees of that pose, and no hand gripped or held
+                // it since ([`Reposition::gripped`], a holder change: a panel turned half round in place shows the same corners).
+                s.way_up = match self.direction {
+                    Some((at, pose)) if s.at >= at => {
+                        if held.is_some() {
+                            "held since the fifth mark"
+                        } else if s.at.duration_since(at) <= ORIENTATION_GAP {
+                            "the fifth mark moments before"
+                        } else if apart_m(&s.panel, &pose) <= LYING_SAME_M && turned_deg(&s.panel, &pose) <= LYING_SAME_DEG {
+                            "lying untouched where the fifth mark saw it"
+                        } else {
+                            ""
+                        }
+                    }
+                    _ => "",
+                };
+                if s.way_up.is_empty() {
                     return Err("four corners without a recent matching pose: waiting for the fifth mark"); // i18n: not shown (diagnostics)
                 }
             }
@@ -1950,7 +1985,7 @@ pub struct Aim {
 
 /// One look of the reader: what it measured (or why not), how many of N4N0's marks each eye showed, how many of our markers, and the compositor
 /// frame it read.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Look {
     pub result: Result<Measured, &'static str>,
     pub marks: [usize; 2],

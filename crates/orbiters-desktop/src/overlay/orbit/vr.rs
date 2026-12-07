@@ -1384,7 +1384,7 @@ impl OrbitVr {
         let (frame, happened) = self.camera_reckon.step(hands, grips, triggers);
         let stepped = frame;
         let frame = if self.camera_lining { frame } else { self.camera_resync_turn(frame, hands, grips, &happened) };
-        let frame = self.camera_reposition_turn(steamvr, head, hands, frame, sandbox, prediction);
+        let frame = self.camera_reposition_turn(steamvr, head, hands, grips, frame, sandbox, prediction);
         if self.camera_session.on() {
             let now = Instant::now();
             let h = &happened;
@@ -1447,7 +1447,7 @@ impl OrbitVr {
     /// With an avatar whose N4N0 draws the camera marks, they are asked for and the panel is found by them first. While the camera's Translate or
     /// QR code page is up (`camera_keep_wanted`), the marks stay up and the copy is kept on the panel ([`super::camera_reposition::Keeper`]).
     /// Returns where the tools show this turn.
-    fn camera_reposition_turn(&mut self, steamvr: &vr::Client, head: Option<Matrix34>, hands: [Option<Matrix34>; 2], frame: Option<Matrix34>, sandbox: bool, prediction: f32) -> Option<Matrix34> {
+    fn camera_reposition_turn(&mut self, steamvr: &vr::Client, head: Option<Matrix34>, hands: [Option<Matrix34>; 2], grips: [bool; 2], frame: Option<Matrix34>, sandbox: bool, prediction: f32) -> Option<Matrix34> {
         use super::camera_reposition::{self as rp, Outcome};
         let now = Instant::now();
         // SteamVR's clock at its newest frame (the last of the timings it keeps), to date the eyes' pictures by.
@@ -1458,6 +1458,7 @@ impl OrbitVr {
         // The head and hands are SteamVR's for when this frame lights the displays (`prediction` ahead): kept dated so, as `camera_lag` dates them.
         let interrupted = self.camera_reposition.turn(now, head, hands, self.camera_reckon.held_hand(), frame_clock.map(|v| v.0), Duration::from_secs_f32(prediction.clamp(0.0, 0.1)));
         self.camera_reposition.observe_frame(frame_clock.map(|v| v.1));
+        self.camera_reposition.gripped(grips);
         if interrupted {
             self.camera_keeper.clear();
         }
@@ -2765,7 +2766,7 @@ pub struct OrbitVr {
     /// The keeper's measures since its last line: kept, not, and the last reason why not.
     camera_keep_tally: (u32, u32, Option<&'static str>),
     /// The press under way's flight record ([`rp::PressTrace`]), written when it ends.
-    camera_press_trace: Option<rp::PressTrace>,
+    camera_press_trace: Option<super::camera_reposition::PressTrace>,
     /// What VRChat's tree said of the marks (`Snapshot::worn_marks`), for the log.
     camera_worn_marks_said: Option<bool>,
     /// VRChat's camera mask Local User (`Snapshot::camera_local_user`): off, a press says to turn it on.

@@ -208,6 +208,45 @@ fn corners_need_recent_bounded_motion_even_with_uninterrupted_controller_trackin
     }
 }
 
+/// Round 7: a lying camera's four corners take the way up the fifth mark told seconds before where it saw the panel, but not once moved, and
+/// never after a grip: turned half round in place, its corners are the same and only the fifth mark can tell.
+#[test]
+fn lying_corners_inherit_the_way_up_only_while_untouched() {
+    let t = Instant::now();
+    let mut r = Reposition::default();
+    let head = Some(identity());
+    let panel = with_rot(exp([0.63, -0.85, 0.42]), [0.0, 0.0, -0.45]);
+    let moved = then(&panel, &with_rot(exp([0.0; 3]), [0.02, 0.0, 0.0]));
+    let at = |ms| t + Duration::from_millis(ms);
+    let sample = |ms, frame, odd| Measured {
+        odd, frame_time_s: Some(1000.0 + ms as f64 / 1000.0), frame_index: Some(ms), ..marked_at(frame, identity())
+    };
+    for ms in (0..=1092).step_by(14) {
+        r.turn(at(ms), head, [None; 2], None, Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
+        match ms {
+            0 => assert_eq!(r.oriented_sample(&sample(0, panel, true), None).unwrap().way_up, "the fifth mark"),
+            1008 => {
+                assert!(r.known().way_up, "a second after the fifth mark, still lying untouched");
+                assert_eq!(r.oriented_sample(&sample(1008, panel, false), None).expect("untouched corners").way_up, "lying untouched where the fifth mark saw it");
+            }
+            1022 => assert!(r.oriented_sample(&sample(1022, moved, false), None).is_err(), "corners 2 cm away are another lying"),
+            1036 => {
+                r.gripped([false, false]);
+                assert!(r.known().way_up);
+                r.gripped([true, false]);
+                assert!(!r.known().way_up, "a grip may have turned it half round");
+            }
+            1050 => assert!(r.oriented_sample(&sample(1050, panel, false), None).is_err(), "the same corners after a grip"),
+            1064 => {
+                r.oriented_sample(&sample(1064, half_turned(&panel), true), None).unwrap();
+                assert!(r.known().way_up);
+            }
+            1078 => assert!(r.oriented_sample(&sample(1078, half_turned(&panel), false), None).is_ok()),
+            _ => {}
+        }
+    }
+}
+
 /// Round 7: a press's flight record (every look, every dated turn, every vote, the outcome) is written whole to its own file, never to the log
 /// that turns over at 1 MB, and only the newest are kept.
 #[test]

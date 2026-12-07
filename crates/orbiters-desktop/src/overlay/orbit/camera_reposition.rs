@@ -1735,6 +1735,19 @@ impl Reposition {
         Some((apart_m(&pa, &pb) / STEADY_OVER_S, turned_deg(&pa, &pb) / STEADY_OVER_S))
     }
 
+    /// Whether hand `h` carried `copy` (in the room at the window's start) faster than [`STEADY_M_S`] / [`STEADY_DEG_S`] at any kept pose of
+    /// the window `since..now`, in this holding. No kept poses of that hand: not carried.
+    fn carried_fast(&self, h: usize, since: Instant, now: Instant, copy: &Matrix34) -> bool {
+        let window = || self.kept.iter().filter(|k| k.generation == self.generation && k.at >= since && k.at <= now);
+        let Some(first) = window().find_map(|k| k.hands[h]) else { return false };
+        let grip = then(&undone(&first), copy);
+        window().any(|k| {
+            let (Some(b), Some(a)) = (k.hands[h], self.moment(shifted(k.at, -STEADY_OVER_S)).and_then(|p| p.hands[h])) else { return false };
+            let (pa, pb) = (then(&a, &grip), then(&b, &grip));
+            apart_m(&pa, &pb) / STEADY_OVER_S > STEADY_M_S || turned_deg(&pa, &pb) / STEADY_OVER_S > STEADY_DEG_S
+        })
+    }
+
     pub fn decide(&mut self, now: Instant) -> Option<Outcome> {
         let m = self.measuring?;
         let late = now.saturating_duration_since(m.since) >= MEASURE_AT_MOST;
@@ -1771,7 +1784,10 @@ impl Reposition {
             self.measuring = None;
             // Enough votes that never agreed as a run: it moved while it was looked at.
             let scattered = marks.len() >= AGREEING;
-            let why = if (self.moving > 0 && self.samples.len() < 2) || scattered || fast > 0 { Missed::Moving } else { Missed::NotFound };
+            // A refusal while the holding hand carried the copy faster than a vote may move is "hold it still", whatever the looks found
+            // (round 8: carried presses 24 and 26 found too few marks and said "not found").
+            let carried = m.held.is_some_and(|h| self.carried_fast(h, m.since, now, &m.frame));
+            let why = if (self.moving > 0 && self.samples.len() < 2) || scattered || fast > 0 || carried { Missed::Moving } else { Missed::NotFound };
             if !m.burst {
                 self.said = Some((now, Shown::Missed(why)));
             }

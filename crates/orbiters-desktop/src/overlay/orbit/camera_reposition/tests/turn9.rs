@@ -93,6 +93,10 @@ fn replay_turn9_press_records() {
                     if !started {
                         r.press(at(press_ns), copy, unit, held, true, false);
                         started = true;
+                        // The overlay's turns between two records are not recorded: a gap over `ORIENTATION_GAP` drops what the app still knew.
+                        if press["known"][1].as_bool() == Some(true) && !r.known().way_up {
+                            println!("REPLAY9-GAP {number} the app knew the way up at the press; the replay lost it in the gap between records");
+                        }
                     }
                     if outcome.is_none() {
                         outcome = r.decide(at(ns));
@@ -205,4 +209,40 @@ fn agreeing_votes_of_a_carried_panel_wait_for_the_hand_to_stop() {
         Some(Outcome::Put { panel, held: Some(0), pictures, .. }) => assert!(pictures >= 3 && apart_m(&panel, &grip) < 0.001, "{pictures} {:?}", panel),
         other => panic!("stopped, three steady votes: {other:?}"),
     }
+}
+
+/// Round 8: the speed rule reads the hand that holds the camera, so it never refuses a camera in no hand (left in the world, on a
+/// tripod), however the hands move; a carried press that finds too few marks says "hold it still", not "not found".
+#[test]
+fn the_speed_rule_reads_only_a_holding_hand() {
+    let t = Instant::now();
+    let lying = then(&plane(), &pos(0.0, 0.0, 0.0));
+    let mut r = Reposition::default();
+    r.press(t, lying, U4, None, true, false);
+    let mut decided = None;
+    for ms in (10..=400u64).step_by(10) {
+        let whirl = pos(1.5 * ms as f32 / 1000.0, 0.0, -0.3);
+        r.turn(t + Duration::from_millis(ms), Some(identity()), [Some(whirl), Some(then(&whirl, &pos(0.2, 0.0, 0.0)))], None, Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
+        if ms % 60 == 40 {
+            let _ = r.measured(&Measured { frame_index: Some(ms as u32), frame_time_s: Some(1000.0 + ms as f64 / 1000.0), ..marked_at(lying, identity()) });
+            decided = decided.or(r.decide(t + Duration::from_millis(ms + 1)));
+        }
+    }
+    assert!(matches!(decided, Some(Outcome::Put { held: None, .. })), "lying, both hands moving 1.5 m/s: {decided:?}");
+
+    // Carried at 0.7 m/s, no picture found the marks.
+    let grip = pos(0.0, 0.05, -0.4);
+    let mut r = Reposition::default();
+    r.press(t, grip, U4, Some(0), true, false);
+    for ms in (10..=400u64).step_by(10) {
+        r.turn(t + Duration::from_millis(ms), Some(identity()), [Some(pos(0.7 * ms as f32 / 1000.0, 0.0, 0.0)), None], Some(0), Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
+    }
+    assert_eq!(r.decide(t + MEASURE_AT_MOST + Duration::from_millis(1)), Some(Outcome::Missed(Missed::Moving)));
+    // Held still, none found: not found.
+    let mut r = Reposition::default();
+    r.press(t, grip, U4, Some(0), true, false);
+    for ms in (10..=400u64).step_by(10) {
+        r.turn(t + Duration::from_millis(ms), Some(identity()), [Some(identity()), None], Some(0), Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
+    }
+    assert_eq!(r.decide(t + MEASURE_AT_MOST + Duration::from_millis(1)), Some(Outcome::Missed(Missed::NotFound)));
 }

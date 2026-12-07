@@ -17,6 +17,10 @@ pub const EVERY: Duration = Duration::from_millis(330);
 /// VRChat's camera's Spout sender.
 #[cfg(any(windows, target_os = "macos"))]
 const VRCHAT_SENDER: &str = "VRCSender1";
+/// The sender read when the wanted one sends nothing: VRChat's camera's, never in tests (Spout's senders are the whole
+/// computer's: a test reading its own sender would otherwise go on to a running VRChat's camera once its sender stops).
+#[cfg(any(windows, target_os = "macos"))]
+const FALLBACK: Option<&str> = if cfg!(test) { None } else { Some(VRCHAT_SENDER) };
 /// No frame for this long (from the start, or since the last): the camera is said to send none.
 #[cfg(any(windows, target_os = "macos"))]
 const NO_PICTURE_AFTER: Duration = Duration::from_millis(2500);
@@ -116,26 +120,32 @@ impl Drop for Scan {
 pub fn start(wanted: String, events: QrEvents) -> Result<Box<dyn QrScan>, String> {
     #[cfg(any(windows, target_os = "macos"))]
     {
-        let stop = Arc::new(AtomicBool::new(false));
-        let flag = stop.clone();
-        std::thread::Builder::new()
-            .name("qr-scanner".into())
-            .spawn(move || {
-                lower_priority();
-                // Ended otherwise than by its stop (a panic past the decoder's guard): said, never a scan shown running that
-                // reads nothing.
-                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&wanted, &events, &flag))).is_err() && !flag.load(Ordering::Relaxed) {
-                    events(QrSeen::Failed(tr("The QR scanner stopped after an error: start it again.").into()));
-                }
-            })
-            .map_err(|e| tr!("The scanner could not start: {error}", error = e))?;
-        Ok(Box::new(Scan(stop)))
+        start_with(wanted, FALLBACK, events)
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (wanted, events);
         Err(tr("Reading VRChat's camera needs Spout, on Windows").into())
     }
+}
+
+/// [`start`] with the sender read when `wanted` sends nothing (`None`: no other).
+#[cfg(any(windows, target_os = "macos"))]
+fn start_with(wanted: String, fallback: Option<&'static str>, events: QrEvents) -> Result<Box<dyn QrScan>, String> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    std::thread::Builder::new()
+        .name("qr-scanner".into())
+        .spawn(move || {
+            lower_priority();
+            // Ended otherwise than by its stop (a panic past the decoder's guard): said, never a scan shown running that
+            // reads nothing.
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&wanted, fallback, &events, &flag))).is_err() && !flag.load(Ordering::Relaxed) {
+                events(QrSeen::Failed(tr("The QR scanner stopped after an error: start it again.").into()));
+            }
+        })
+        .map_err(|e| tr!("The scanner could not start: {error}", error = e))?;
+    Ok(Box::new(Scan(stop)))
 }
 
 /// Below normal priority: VRChat's frames come first. (A Mac's scheduler is left as it is.)
@@ -150,16 +160,20 @@ fn lower_priority() {
     let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
 }
 
-/// The sender to read: `wanted` when it sends, else VRChat's camera's.
+/// The sender to read: `wanted` when it sends, else `fallback` (VRChat's camera's) when that does.
 #[cfg(any(windows, target_os = "macos"))]
-fn sender(wanted: &str) -> Option<String> {
-    let senders = orbiters_spout::list_senders();
-    [wanted, VRCHAT_SENDER].into_iter().filter(|n| !n.is_empty()).find(|n| senders.iter().any(|s| s == n)).map(str::to_string)
+fn sender(wanted: &str, fallback: Option<&str>) -> Option<String> {
+    pick(&orbiters_spout::list_senders(), wanted, fallback)
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn pick(senders: &[String], wanted: &str, fallback: Option<&str>) -> Option<String> {
+    [Some(wanted), fallback].into_iter().flatten().filter(|n| !n.is_empty()).find(|n| senders.iter().any(|s| s == n)).map(str::to_string)
 }
 
 /// The scanner's thread, until `stop`.
 #[cfg(any(windows, target_os = "macos"))]
-fn run(wanted: &str, events: &QrEvents, stop: &AtomicBool) {
+fn run(wanted: &str, fallback: Option<&str>, events: &QrEvents, stop: &AtomicBool) {
     use std::time::Instant;
     let mut receiver = match orbiters_spout::Receiver::new() {
         Ok(r) => r,
@@ -182,7 +196,7 @@ fn run(wanted: &str, events: &QrEvents, stop: &AtomicBool) {
     while !stop.load(Ordering::Relaxed) {
         let begun = Instant::now();
         if !connected {
-            if let Some(name) = sender(wanted) {
+            if let Some(name) = sender(wanted, fallback) {
                 match receiver.connect(&name) {
                     Ok(info) => {
                         connected = true;
@@ -330,6 +344,20 @@ impl Note {
 mod tests {
     use super::*;
 
+    /// No test reads a running VRChat's camera: tests have no fallback sender, and none is read when the wanted one is gone,
+    /// while the shipped scanner still falls back to VRChat's camera (and Settings' sender comes first).
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn tests_never_fall_back_to_vrchat_s_camera() {
+        assert_eq!(FALLBACK, None);
+        let senders = [VRCHAT_SENDER.to_string(), "Mine".to_string()];
+        assert_eq!(pick(&senders, "OrbitersQrTest1", None), None);
+        assert_eq!(pick(&senders, "", None), None);
+        assert_eq!(pick(&senders, "OrbitersQrTest1", Some(VRCHAT_SENDER)).as_deref(), Some(VRCHAT_SENDER));
+        assert_eq!(pick(&senders, "", Some(VRCHAT_SENDER)).as_deref(), Some(VRCHAT_SENDER));
+        assert_eq!(pick(&senders, "Mine", Some(VRCHAT_SENDER)).as_deref(), Some("Mine"));
+    }
+
     /// Scans (by their sender's name) whose decoder panics on its next pictures, and how many times.
     #[cfg(any(windows, target_os = "macos"))]
     static PANICS_FOR: std::sync::Mutex<Vec<(String, u32)>> = std::sync::Mutex::new(Vec::new());
@@ -391,7 +419,7 @@ mod tests {
         }
         let (tx, rx) = mpsc::channel();
         let tx = std::sync::Mutex::new(tx);
-        let scan = start(name.to_string(), Box::new(move |seen| tx.lock().unwrap().send(seen).unwrap())).unwrap();
+        let scan = start_with(name.to_string(), None, Box::new(move |seen| tx.lock().unwrap().send(seen).unwrap())).unwrap();
         let mut seen = Vec::new();
         let deadline = std::time::Instant::now() + patience;
         while !seen.contains(&QrSeen::Code(link.into())) && std::time::Instant::now() < deadline {
@@ -504,7 +532,7 @@ mod tests {
         }
         let (tx, rx) = mpsc::channel();
         let tx = std::sync::Mutex::new(tx);
-        let scan = start(name, Box::new(move |seen| tx.lock().unwrap().send(seen).unwrap())).unwrap();
+        let scan = start_with(name, None, Box::new(move |seen| tx.lock().unwrap().send(seen).unwrap())).unwrap();
         let mut seen = Vec::new();
         let deadline = std::time::Instant::now() + patience;
         while !seen.contains(&QrSeen::Code(link.into())) && std::time::Instant::now() < deadline {

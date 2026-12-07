@@ -315,6 +315,37 @@ fn touches_cover(look: &Look, eye: usize, b: &TextBox) -> bool {
     look.shown.iter().filter_map(|s| s.outline(&look.pair.views[eye])).any(|cover| overlaps(&run, &cover.0))
 }
 
+/// Check the spelling on the entire measured ink when either OCR run has a
+/// doubtful letter or the strokes extend beyond the box used to recognise it.
+fn whole_word(model: &mut crate::ocr::Recogniser, look: &Look, line: &Line, right: &Line, placed: &Placed, cover: &TextBox) -> anyhow::Result<(String,f32)> {
+    let score = line.confidence.min(right.confidence);
+    let original = || (line.text.clone(), score);
+    let larger = cover.thickness() / crate::runs::RUN_HEIGHT > line.boxed.thickness();
+    if !larger && line.glyphs.iter().chain(&right.glyphs).all(|g| g.2 >= super::SURE) {
+        return Ok(original());
+    }
+    let Some(other) = other_eye(&look.pair,cover,placed) else { return Ok(original()) };
+    let mut words = Vec::with_capacity(2);
+    for (k,mut b) in [cover.clone(),other].into_iter().enumerate() {
+        let area = edge::capture(&look.pair,k);
+        if !b.corners.iter().all(|&p| edge::inside(area,p)) { return Ok(original()); }
+        let [x,y] = look.pair.from[k];
+        if look.shown.iter().filter_map(|s| s.outline(&look.pair.views[k])).any(|m| overlaps(&b.corners,&m.0)) {
+            return Ok(original());
+        }
+        for p in &mut b.corners { p[0] -= x as f32; p[1] -= y as f32; }
+        let read = model.read(look.pair.pictures[k], &[b])?;
+        let runs = crate::runs::split(&read[0]);
+        let [word] = runs.as_slice() else { return Ok(original()) };
+        if word.confidence < super::LEAST { return Ok(original()); }
+        words.push((word.text.clone(), word.confidence));
+    }
+    if crate::track::key(&words[0].0) != crate::track::key(&words[1].0) { return Ok(original()); }
+    let whole_score = words[0].1.min(words[1].1);
+    if crate::track::key(&words[0].0) != crate::track::key(&line.text) && whole_score <= score { return Ok(original()); }
+    Ok((words.remove(0).0,whole_score))
+}
+
 /// Re-read at the proposed depth and scale. The recognition crop includes the
 /// ordinary padding around letters; its *source* must fit in the captured right eye.
 pub(super) fn verify(engine: &mut Engine, look: &Look, placed: Vec<(&Line, Placed)>) -> anyhow::Result<Vec<Sighting>> {
@@ -392,13 +423,15 @@ pub(super) fn verify(engine: &mut Engine, look: &Look, placed: Vec<(&Line, Place
                 if !source_fits(pair, &cover, &fit) || !letters_span_cover(line, placed, &fit) {
                     continue;
                 }
+                let (text, confidence) = whole_word(model, look, line, other, placed, &cover)?;
                 let mut s = sighting(look, line, fit, colours);
+                s.text = text;
                 // This is the rectangle already fitted to the visible source. Its ink
                 // margins include the paint feather. A further blind left translation
                 // can put the cover over an icon that is not itself an OCR track.
                 s.ink_bounded = true;
                 s.leading_room = leading_room(look, &fit, colours);
-                s.confidence = s.confidence.min(other.confidence);
+                s.confidence = confidence;
                 accepted.push(s);
             }
         }
@@ -410,6 +443,41 @@ pub(super) fn verify(engine: &mut Engine, look: &Look, placed: Vec<(&Line, Place
 mod tests {
     use super::*;
     use crate::geometry::{rotation, EyeView, Mirror, IDENTITY};
+
+    #[test]
+    #[ignore = "requires ORBITERS_ANCHOR_WORD_PHOTOS and ORBITERS_TRANSLATE_MODELS"]
+    fn a_dim_word_in_the_filmed_board_keeps_its_spelling() {
+        let dir = std::path::PathBuf::from(std::env::var("ORBITERS_ANCHOR_WORD_PHOTOS").unwrap());
+        use crate::picture::Picture;
+        use crate::geometry::{EyeView,Mirror,IDENTITY};
+        use crate::ocr::TextBox;
+        let mut engine = Engine::load(2).unwrap();
+        let mut total = 0;
+        let mut missed = Vec::new();
+        for frame in ["h9-rest-before-005","h9-rest-after-005","h10-strafe-turn-009","h11-long-turn-009","h12-clip1-003","h12-clip2-002","h12-clip2-003"] {
+            let path = dir.join(format!("r0-{frame}-left.png"));
+            let image = Picture::load_png(&path).unwrap();
+            let coords = std::fs::read_to_string(path.with_extension("txt")).unwrap();
+            let v: Vec<f32> = coords.split_whitespace().map(|n| n.parse().unwrap()).collect();
+            let h = v[3] - v[1];
+            for pad in [0.,0.12,0.22,-0.10,-0.18] {
+                let (x,y,z,b) = (v[0]-pad*h,v[1]-pad*h,v[2]+pad*h,v[3]+pad*h);
+                let area = [TextBox {corners:[[x,y],[z,y],[z,b],[x,b]], score:1., vertical:false}];
+                let raw = engine.main.read(image.view(),&area).unwrap().remove(0);
+                let photo = image.view();
+                let eye = EyeView {eye:IDENTITY, mirror:Mirror::whole_eye([-1.,1.,-1.,1.]),size:[photo.width as f32,photo.height as f32]};
+                let look = Look { pair:Pair {pictures:[photo;2],views:[eye;2],from:[[0,0];2]},area:[0,0,photo.width,photo.height],zoom:None,shown:&[] };
+                let placed = Placed {pose:crate::motion::moved_by([0.,0.,-2.]),width:1.,height:0.2,distance:2.,measured:true};
+                let cover = ink_box(&look.pair,&area[0],super::super::colours(&look.pair,&area[0]));
+                let word = whole_word(&mut engine.main,&look,&raw,&raw,&placed,&cover).unwrap();
+                println!("{frame} margin {pad} raw {:?} {:.3} world {word:?}",raw.text,raw.confidence);
+                if word.0.trim() != if frame.starts_with("h10-") { "Il y a" } else { "Twilight" } { missed.push((frame,pad,word)); }
+                total += 1;
+            }
+        }
+        assert_eq!(total,35);
+        assert!(missed.is_empty(), "wrong readings {missed:?}");
+    }
 
     #[test]
     fn a_cover_cutting_the_detector_row_with_its_centre_outside_is_incomplete() {

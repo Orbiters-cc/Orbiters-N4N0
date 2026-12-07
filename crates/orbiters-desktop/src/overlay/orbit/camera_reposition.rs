@@ -99,10 +99,10 @@ const FILL_STEP: Duration = Duration::from_millis(10);
 /// How far back SteamVR's pose history is asked for: Valve said in 2016 that SteamVR keeps about 100 ms of samples (Astra,
 /// batch-1207/ASTRA-PICTURE-DATING.md); older moments stay unseen.
 pub const HISTORY_REACH: Duration = Duration::from_millis(100);
-/// [`Reposition::history_checked`]: a device judged on had moved this far since the kept moment; the history agrees within this share of
-/// that move (or [`HISTORY_NEAR_M`]); this many agreeing checks in a row, the last of them agreeing, let the fill run.
+/// A past pose must differ observably from the present, and match the original poll in both translation and rotation.
 const HISTORY_MOVED_M: f32 = 0.008;
-const HISTORY_AGREES: f32 = 0.25;
+const HISTORY_MOVED_DEG: f32 = 2.0;
+const HISTORY_NEAR_DEG: f32 = 0.5;
 const HISTORY_NEAR_M: f32 = 0.002;
 const HISTORY_TRUSTED_AFTER: u32 = 3;
 
@@ -1325,7 +1325,10 @@ pub struct Reposition {
     tracking_lost: bool,
     /// Poses SteamVR's history gave for moments a stalled turn left unseen ([`Reposition::fill`]), since the start.
     filled: u32,
-    history: HistoryTrust,
+    history: [HistoryTrust; 3],
+    /// Historical controller poses can certify a window, never supply a cached grip, head date or orientation.
+    /// Both decision paths consult these again for every vote. Revocation restores the live-only decision.
+    inserts: [VecDeque<(Instant, Matrix34, u32)>; 2],
     /// How far behind the controller VRChat draws its panel (seconds; `camera_lag`'s measure, given by whoever follows the camera): the hand
     /// at a picture is the hand that much before it. Zero until given.
     panel_lag_s: f32,
@@ -1592,28 +1595,40 @@ impl Reposition {
     /// and turn13's press 15 lost every vote so): [`FILL_STEP`] apart from the last kept pose to this turn's `pose_time`, within SteamVR's
     /// history ([`HISTORY_REACH`] before `now`). None after a gap the turn takes as an interruption, or with tracking lost.
     pub fn missing_moments(&self, pose_time: Instant, now: Instant) -> Vec<Instant> {
-        if !self.history.trusted() {
+        let Some(last) = self.kept.back() else { return Vec::new() };
+        if !(0..2).any(|h| last.hands[h].is_some() && self.history[h + 1].trusted()) {
             return Vec::new();
         }
-        let Some(last) = self.kept.back() else { return Vec::new() };
-        let gap = pose_time.saturating_duration_since(last.at);
+        let newest = self.inserts.iter().filter_map(|s| s.back().map(|p| p.0)).fold(last.at, Instant::max);
+        let gap = pose_time.saturating_duration_since(newest);
         if gap <= POSES_DENSE || gap > ORIENTATION_GAP || self.tracking_lost {
             return Vec::new();
         }
         let pieces = gap.as_nanos().div_ceil(FILL_STEP.as_nanos()) as u32;
-        (1..pieces).map(|i| last.at + gap * i / pieces).filter(|at| now.saturating_duration_since(*at) <= HISTORY_REACH).collect()
+        (1..pieces).map(|i| newest + gap * i / pieces).filter(|at| now.saturating_duration_since(*at) <= HISTORY_REACH).collect()
     }
 
     /// A pose SteamVR's history gave for a moment [`Reposition::missing_moments`] named: kept as a turn's, in the holding of the pose kept before
     /// it (a change of holding is the turn's to see). Whether it was kept.
-    pub fn fill(&mut self, at: Instant, head: Option<Matrix34>, hands: [Option<Matrix34>; 2]) -> bool {
-        let (Some(head), Some(last)) = (head, self.kept.back().copied()) else { return false };
-        if at <= last.at || last.holder.is_some_and(|h| hands[h].is_none()) {
-            return false;
+    pub fn fill(&mut self, at: Instant, hands: [Option<Matrix34>; 2]) -> bool {
+        let Some(last) = self.kept.back() else { return false };
+        if at <= last.at { return false; }
+        let mut inserted = false;
+        for (h, pose) in hands.into_iter().enumerate() {
+            if let Some(pose) = pose.filter(|_| self.history[h + 1].trusted() && last.hands[h].is_some()) {
+                if self.inserts[h].back().is_none_or(|p| at > p.0) {
+                    self.inserts[h].push_back((at, pose, last.generation));
+                    inserted = true;
+                }
+            }
         }
-        self.kept.push_back(Kept { at, head, hands, holder: last.holder, generation: last.generation });
-        self.filled = self.filled.saturating_add(1);
-        true
+        self.filled = self.filled.saturating_add(u32::from(inserted));
+        inserted
+    }
+
+    pub(super) fn forget_history_device(&mut self, hand: usize) {
+        self.history[hand + 1] = HistoryTrust::default();
+        self.inserts[hand].clear();
     }
 
     /// Poses filled from SteamVR's history since the start.
@@ -1629,24 +1644,26 @@ impl Reposition {
     pub fn history_checked(&mut self, kept: [Option<Matrix34>; 3], past: [Option<Matrix34>; 3], newest: [Option<Matrix34>; 3]) -> Option<bool> {
         let mut verdict = None;
         for k in 0..3 {
-            let (Some(kept), Some(past), Some(newest)) = (kept[k], past[k], newest[k]) else { continue };
-            let moved = apart_m(&newest, &kept);
-            if moved < HISTORY_MOVED_M {
-                continue;
+            let (Some(then), Some(now)) = (kept[k], newest[k]) else { continue };
+            let agrees = match past[k] {
+                None => false,
+                Some(_) if apart_m(&then, &now) < HISTORY_MOVED_M && turned_deg(&then, &now) < HISTORY_MOVED_DEG => continue,
+                Some(p) => apart_m(&p, &then) <= HISTORY_NEAR_M && turned_deg(&p, &then) <= HISTORY_NEAR_DEG,
+            };
+            let device = &mut self.history[k];
+            device.agreed = if agrees { device.agreed.saturating_add(1) } else { 0 };
+            device.disagreed = device.disagreed.saturating_add(u32::from(!agrees));
+            if !agrees && k > 0 {
+                self.inserts[k - 1].clear();
             }
-            let agrees = apart_m(&past, &kept) <= (moved * HISTORY_AGREES).max(HISTORY_NEAR_M);
             verdict = Some(verdict.unwrap_or(true) && agrees);
-        }
-        if let Some(agrees) = verdict {
-            self.history.agreed = if agrees { self.history.agreed.saturating_add(1) } else { 0 };
-            self.history.disagreed += u32::from(!agrees);
         }
         verdict
     }
 
     /// [`Reposition::history_checked`]'s count: checks agreeing in a row, checks that did not.
-    pub fn history_record(&self) -> (u32, u32) {
-        (self.history.agreed, self.history.disagreed)
+    pub fn history_record(&self) -> [(u32, u32); 3] {
+        self.history.map(|device| (device.agreed, device.disagreed))
     }
 
     /// The sandbox's history probe: the kept pose at or just before `at` (its moment, head, hands), and the hands' speeds then (m/s, from the
@@ -1674,6 +1691,7 @@ impl Reposition {
         let interrupted = self.tracking_lost != lost || self.holder_now.is_some_and(|old| old != holder)
             || (!lost && self.kept.back().is_some_and(|k| pose_time.saturating_duration_since(k.at) > ORIENTATION_GAP));
         if interrupted {
+            self.inserts.iter_mut().for_each(VecDeque::clear);
             self.clear_direction();
             self.continuity_since = Some(pose_time);
             self.samples.clear();
@@ -1693,6 +1711,11 @@ impl Reposition {
         }
         while self.kept.front().is_some_and(|k| now.saturating_duration_since(k.at) > HEADS_KEPT_FOR) {
             self.kept.pop_front();
+        }
+        for hand in &mut self.inserts {
+            while hand.front().is_some_and(|p| now.saturating_duration_since(p.0) > HEADS_KEPT_FOR) {
+                hand.pop_front();
+            }
         }
         if let Some(sys) = frame_clock.filter(|s| s.is_finite() && *s > 0.0) {
             let (epoch, seen) = self.clock.get_or_insert_with(|| (now, VecDeque::new()));
@@ -1759,6 +1782,7 @@ impl Reposition {
         // Pictures exposed up to the newest pose kept are from before: refused.
         self.continuity_since = self.kept.back().map(|k| k.at).or(self.continuity_since);
         self.kept.clear();
+        self.inserts.iter_mut().for_each(VecDeque::clear);
         self.generation = self.generation.wrapping_add(1);
     }
 
@@ -2096,40 +2120,46 @@ impl Reposition {
         if newest.at < to {
             return Steady::NotYet;
         }
-        let Some(first) = self.kept.iter().rposition(|k| k.at <= from) else { return Steady::Unknown(UNKNOWN_EARLIER) };
-        let Some(last) = self.kept.iter().position(|k| k.at >= to) else { return Steady::NotYet };
+        let poses = match self.hand_window(h, from, to) {
+            Ok(poses) => poses,
+            Err(why) => return why,
+        };
         let voted = then(&hand, &s.panel);
         let mut worst = (0.0f32, 0.0f32);
-        let mut before = None;
-        for k in self.kept.range(first..=last) {
-            if before.is_some_and(|b: Instant| k.at.saturating_duration_since(b) > POSES_DENSE) {
-                return Steady::Unknown("the hand's poses over 25 ms apart in its window"); // i18n: not shown (diagnostics)
-            }
-            before = Some(k.at);
-            if k.generation != self.generation {
-                return Steady::Unknown("its window reaches before the camera's last change of holding"); // i18n: not shown (diagnostics)
-            }
-            let Some(p) = k.hands[h] else { return Steady::Unknown("the hand untracked in its window") }; // i18n: not shown (diagnostics)
+        for (_, p) in poses {
             let at = then(&p, &s.panel);
             worst = (worst.0.max(apart_m(&at, &voted)), worst.1.max(turned_deg(&at, &voted)));
         }
         if worst.0 <= AGREE_M && worst.1 <= AGREE_DEG { Steady::Still } else { Steady::Moved }
     }
 
+    /// The live controller poses bracketing this window, with any independently verified history in between.
+    fn hand_window(&self, h: usize, from: Instant, to: Instant) -> Result<Vec<(Instant, Matrix34)>, Steady> {
+        let first = self.kept.iter().rposition(|k| k.at <= from).ok_or(Steady::Unknown(UNKNOWN_EARLIER))?;
+        let last = self.kept.iter().position(|k| k.at >= to).ok_or(Steady::NotYet)?;
+        let mut poses: Vec<_> = self.kept.range(first..=last).map(|k| (k.at, k.hands[h], k.generation)).collect();
+        poses.extend(self.inserts[h].iter().filter(|p| p.0 > self.kept[first].at && p.0 < self.kept[last].at).map(|&(at, p, g)| (at, Some(p), g)));
+        poses.sort_unstable_by_key(|p| p.0);
+        let start = poses.partition_point(|p| p.0 <= from).saturating_sub(1);
+        let end = poses.partition_point(|p| p.0 < to);
+        let poses = &poses[start..=end];
+        if poses.iter().any(|p| p.2 != self.generation) {
+            return Err(Steady::Unknown("its window reaches before the camera's last change of holding")); // i18n: not shown (diagnostics)
+        }
+        if poses.windows(2).any(|w| w[1].0.duration_since(w[0].0) > POSES_DENSE) {
+            return Err(Steady::Unknown("the hand's poses over 25 ms apart in its window")); // i18n: not shown (diagnostics)
+        }
+        poses.iter().map(|&(at, hand, _)| hand.map(|p| (at, p)).ok_or(Steady::Unknown("the hand untracked in its window"))).collect() // i18n: not shown (diagnostics)
+    }
+
     /// Possible grips for one picture, spanning each pair of tracked poses across its drawing window.
     /// Include the travel between samples: a common grip can occur between two polls.
     fn possible_grips(&self, vote: &Sample, h: usize) -> Option<Vec<GripSpan>> {
         let (from, to) = vote.moments;
-        let first = self.kept.iter().rposition(|k| k.at <= from)?;
-        let last = self.kept.iter().position(|k| k.at >= to)?;
+        let poses = self.hand_window(h, from, to).ok()?;
         let mut spans = Vec::new();
-        for i in first..=last {
-            let a = &self.kept[i];
-            let b = &self.kept[(i + 1).min(last)];
-            if a.generation != self.generation || b.generation != self.generation || b.at.duration_since(a.at) > POSES_DENSE {
-                return None;
-            }
-            let (a, b) = (a.hands[h]?, b.hands[h]?);
+        for (i, &(_, a)) in poses.iter().enumerate() {
+            let b = poses[(i + 1).min(poses.len() - 1)].1;
             let middle = between(&a, &b, 0.5);
             let grip = then(&undone(&middle), &vote.room);
             let turn = turned_deg(&a, &b) * 0.5;
@@ -2150,7 +2180,8 @@ impl Reposition {
         let Some(panel) = votes.iter().max_by_key(|s| s.at).map(|s| s.room) else { return Steady::Room };
         let apart = |a: &Matrix34, b: &Matrix34| apart_m(&then(b, &then(&undone(a), &panel)), &panel) > AGREE_M || turned_deg(a, b) > AGREE_DEG;
         for h in 0..2 {
-            let poses: Vec<(Instant, Matrix34)> = self.kept.iter().filter(|k| k.at >= from && k.at <= until).filter_map(|k| Some((k.at, k.hands[h]?))).collect();
+            let poses: Vec<(Instant, Matrix34)> = self.kept.iter().filter(|k| k.at >= from && k.at <= until).filter_map(|k| Some((k.at, k.hands[h]?)))
+                .chain(self.inserts[h].iter().filter(|p| p.0 >= from && p.0 <= until && p.2 == self.generation).map(|p| (p.0, p.1))).collect();
             let Some(&(_, first)) = poses.first() else { continue };
             if !poses.iter().any(|(_, p)| apart_m(p, &panel) < NEAR_HAND_M) || !poses.iter().any(|(_, p)| apart(&first, p)) {
                 continue;

@@ -2055,16 +2055,22 @@ impl OrbitVr {
         let ahead = Duration::from_secs_f32(prediction.clamp(0.0, 0.1));
         // A stalled turn leaves the hands' moments since the last kept pose unseen, and a vote over them unknown (turn13's press 15: every
         // vote so, the hand still). SteamVR keeps its own pose history: asked for those moments, it fills them (seconds before now).
+        let devices = [ControllerRole::LeftHand, ControllerRole::RightHand].map(|role| steamvr.controller_index(role));
+        for h in 0..2 {
+            if devices[h] != self.camera_history_devices[h] {
+                self.camera_reposition.forget_history_device(h);
+                if let Some((_, said)) = &mut self.camera_history_said { said[h + 1] = None; }
+            }
+        }
+        self.camera_history_devices = devices;
         let missing = self.camera_reposition.missing_moments(now + ahead, now);
         if !missing.is_empty() {
-            let devices = [ControllerRole::LeftHand, ControllerRole::RightHand].map(|role| steamvr.controller_index(role));
             let mut kept = 0;
             for at in &missing {
                 let mut past = [Pose::default(); MAX_DEVICES];
                 steamvr.predicted_poses(Universe::Standing, signed_s(*at, now), &mut past);
                 let tracked = |d: u32| past.get(d as usize).filter(|p| p.pose_is_valid).map(|p| p.device_to_absolute);
-                let head = past[0].pose_is_valid.then_some(past[0].device_to_absolute);
-                kept += self.camera_reposition.fill(*at, head, devices.map(|d| d.and_then(tracked))) as u32;
+                kept += self.camera_reposition.fill(*at, devices.map(|d| d.and_then(tracked))) as u32;
             }
             if sandbox {
                 super::super::vr_log::line(&format!("camera reposition: a stalled turn's {} moments asked of SteamVR's history, {kept} kept ({} in all)", missing.len(), self.camera_reposition.filled())); // i18n: not shown (diagnostics)
@@ -2505,7 +2511,7 @@ impl OrbitVr {
     /// at their prediction's target, and where SteamVR predicts no motion (turn14's sandbox controllers report no velocity) they lag that
     /// dating by the prediction (22 ms measured), which turned every check of a moving hand against a right history.
     fn camera_history_check(&mut self, steamvr: &vr::Client) {
-        let devices = [ControllerRole::LeftHand, ControllerRole::RightHand].map(|role| steamvr.controller_index(role));
+        let devices = self.camera_history_devices;
         let ask = |seconds: f32| {
             let mut poses = [Pose::default(); MAX_DEVICES];
             steamvr.predicted_poses(Universe::Standing, seconds, &mut poses);
@@ -2520,11 +2526,12 @@ impl OrbitVr {
         }
         let past = ask(signed_s(at, now));
         let was = self.camera_reposition.history_record();
-        let verdict = self.camera_reposition.history_checked(then_said, past, current);
+        self.camera_reposition.history_checked(then_said, past, current);
         let record = self.camera_reposition.history_record();
-        // Said when the verdict changes the trust (first agreement run complete, or broken), not every check.
-        if verdict.is_some() && (record.0 == 3 || (record.0 == 0 && was.0 > 0)) {
-            super::super::vr_log::line(&format!("camera reposition: SteamVR's pose history {} for {:.0} ms back ({} agreeing in a row, {} disagreed in all)", if record.0 > 0 { "answers" } else { "did not answer" }, -signed_s(at, now) * 1000.0, record.0, record.1)); // i18n: not shown (diagnostics)
+        for (i, device) in ["head", "left hand", "right hand"].into_iter().enumerate() {
+            if (record[i].0 >= 3) != (was[i].0 >= 3) {
+                super::super::vr_log::line(&format!("camera reposition: {device} pose history {} ({:?} checks)", if record[i].0 >= 3 { "trusted" } else { "untrusted" }, record[i])); // i18n: not shown (diagnostics)
+            }
         }
     }
 
@@ -3666,6 +3673,7 @@ pub struct OrbitVr {
     camera_press_trace: Option<super::camera_reposition::PressTrace>,
     /// The sandbox's history probe ([`Self::camera_history_probe`]): turns counted; and the lab's stall of the overlay (ms, every so many turns).
     camera_history_turns: u32,
+    camera_history_devices: [Option<u32>; 2],
     camera_lab_stall: Option<[u32; 2]>,
     /// SteamVR's head and hands as it said them, unpredicted, at the last history check, and when.
     camera_history_said: Option<(Instant, [Option<Matrix34>; 3])>,
@@ -3842,6 +3850,7 @@ impl OrbitVr {
             camera_keep_tally: (0, 0, None),
             camera_press_trace: None,
             camera_history_turns: 0,
+            camera_history_devices: [None; 2],
             camera_lab_stall: None,
             camera_history_said: None,
             camera_worn_marks_said: None,

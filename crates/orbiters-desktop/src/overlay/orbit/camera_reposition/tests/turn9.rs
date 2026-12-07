@@ -777,3 +777,32 @@ fn takeover_rechecks_the_squeeze_edge_when_three_pictures_place_the_released_cam
         assert!(apart_m(&shown.unwrap(), &expected) < 0.0001);
     }
 }
+
+#[test]
+fn three_room_votes_with_a_common_grip_cannot_leave_tools_nine_mm_behind() {
+    let t = Instant::now();
+    let grip = pos(0.0, 0.05, -0.10);
+    let mut rp = Reposition::default();
+    rp.press(t, grip, U4, Some(0), true, false);
+    let mut outcome = None;
+    for ms in (0..=700).step_by(1) {
+        let x = match ms {
+            0..=200 => 0.0,
+            201..=270 => 0.003,
+            271..=307 => 0.003 + 0.017 * (ms - 270) as f32 / 37.0,
+            308..=410 => 0.020,
+            411..=530 => 0.006,
+            _ => 0.012,
+        };
+        let hand = pos(x, 0.0, 0.0);
+        let at = t + Duration::from_millis(ms);
+        rp.turn(at, Some(identity()), [Some(hand), None], Some(0), Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
+        if let Some(px) = [(180, 0.0), (395, 0.003), (610, 0.006)].into_iter().find_map(|(date, px)| (date == ms).then_some(px)) {
+            rp.measured(&Measured { frame_index: Some(ms as u32), frame_time_s: Some(1000.0 + ms as f64 / 1000.0), ..marked_at(then(&pos(px, 0.0, 0.0), &grip), identity()) }).unwrap();
+        }
+        if ms >= 621 && outcome.is_none() {
+            outcome = rp.decide(at);
+        }
+    }
+    assert_eq!(outcome.or_else(|| rp.decide(t + MEASURE_AT_MOST)), Some(Outcome::Missed(Missed::Moving)));
+}

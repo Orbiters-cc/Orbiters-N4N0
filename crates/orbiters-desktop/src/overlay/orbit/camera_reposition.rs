@@ -1212,6 +1212,19 @@ fn corrected_holder(rides: Rides, held: Option<usize>) -> Option<Option<usize>> 
     }
 }
 
+struct GripSpan {
+    grip: Matrix34,
+    radius: f32,
+    turn: f32,
+}
+
+impl GripSpan {
+    fn disjoint(&self, other: &Self) -> bool {
+        apart_m(&self.grip, &other.grip) > self.radius + other.radius + 2.0 * AGREE_M
+            || turned_deg(&self.grip, &other.grip) > self.turn + other.turn + 2.0 * AGREE_DEG
+    }
+}
+
 /// The decision a press (or a burst) ends with.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Outcome {
@@ -2103,6 +2116,29 @@ impl Reposition {
         if worst.0 <= AGREE_M && worst.1 <= AGREE_DEG { Steady::Still } else { Steady::Moved }
     }
 
+    /// Possible grips for one picture, spanning each pair of tracked poses across its drawing window.
+    /// Include the travel between samples: a common grip can occur between two polls.
+    fn possible_grips(&self, vote: &Sample, h: usize) -> Option<Vec<GripSpan>> {
+        let (from, to) = vote.moments;
+        let first = self.kept.iter().rposition(|k| k.at <= from)?;
+        let last = self.kept.iter().position(|k| k.at >= to)?;
+        let mut spans = Vec::new();
+        for i in first..=last {
+            let a = &self.kept[i];
+            let b = &self.kept[(i + 1).min(last)];
+            if a.generation != self.generation || b.generation != self.generation || b.at.duration_since(a.at) > POSES_DENSE {
+                return None;
+            }
+            let (a, b) = (a.hands[h]?, b.hands[h]?);
+            let middle = between(&a, &b, 0.5);
+            let grip = then(&undone(&middle), &vote.room);
+            let turn = turned_deg(&a, &b) * 0.5;
+            let radius = apart_m(&a, &b) * 0.5 + norm(col(&grip, 3)) * turn.to_radians();
+            spans.push(GripSpan { grip, radius, turn });
+        }
+        Some(spans)
+    }
+
     /// Whether a room placement holds (Astra's verify, c: a holder believed wrongly gone or a pickup missed keeps the hand unknown). For each
     /// tracked hand that came within [`NEAR_HAND_M`] of the panel between the votes' earliest plausible moment and `until` (the placement's
     /// application) and would have carried it farther than the votes agree ([`AGREE_M`] / [`AGREE_DEG`]): the votes must disprove it held
@@ -2119,8 +2155,12 @@ impl Reposition {
             if !poses.iter().any(|(_, p)| apart_m(p, &panel) < NEAR_HAND_M) || !poses.iter().any(|(_, p)| apart(&first, p)) {
                 continue;
             }
-            let during: Vec<Vec<Matrix34>> = votes.iter().map(|s| poses.iter().filter(|(t, _)| *t >= s.moments.0 && *t <= s.moments.1).map(|(_, p)| *p).collect()).collect();
-            let disproved = during.iter().enumerate().any(|(i, a)| !a.is_empty() && during[i + 1..].iter().any(|b| !b.is_empty() && a.iter().all(|p| b.iter().all(|q| apart(p, q)))));
+            // Two complete windows disprove this hand only if their possible panel-in-hand
+            // poses cannot share any grip. Each picture has its own measured room pose.
+            let windows: Vec<_> = votes.iter().filter_map(|s| self.possible_grips(s, h)).collect();
+            let disproved = windows.iter().enumerate().any(|(i, a)| {
+                windows[i + 1..].iter().any(|b| a.iter().all(|p| b.iter().all(|q| p.disjoint(q))))
+            });
             if !disproved {
                 return Steady::Moved;
             }

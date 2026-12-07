@@ -460,10 +460,16 @@ fn shot_on(c: &Crop, k: usize, eye: Matrix34, markers: Option<&[[f32; 3]; 4]>, b
 /// Every pair with N4N0's marks on the panel's screen, `degrade`d. `press`: our markers also drawn at the believed place and the eyes SteamVR says
 /// late (a press); else the marks alone, the eyes those the pictures were drawn with (the keeper, `FrameTiming`'s). The panel against the truth.
 fn run_marks(press: bool, degrade: &dyn Fn(&Crop) -> Crop) -> (Scores, Vec<Method>) {
+    run_marks_shifted(press, degrade, [0.0, 0.0])
+}
+
+/// `run_marks` with the panel slid `shift` metres along its own width and height: the same scene, its marks on other pixels.
+fn run_marks_shifted(press: bool, degrade: &dyn Fn(&Crop) -> Crop, shift: [f32; 2]) -> (Scores, Vec<Method>) {
     let mut scores = Scores::default();
     let mut methods = Vec::new();
     for (name, origins) in PAIRS {
         let (truth, unit) = truth(name, origins);
+        let truth = then(&truth, &with_rot(exp([0.0, 0.0, 0.0]), [shift[0], shift[1], 0.0]));
         let copy = if press { believed(&truth) } else { drifted(&truth) };
         let room = markers_in_room(&copy, unit);
         let mut shots = Vec::new();
@@ -507,9 +513,27 @@ fn n4n0_s_marks_put_the_panel_within_a_millimetre_or_two_on_real_pictures() {
         assert!(methods.iter().all(|m| *m == Method::Marks), "{methods:?}");
     }
     let (press, keep) = (&runs[0].1 .0, &runs[1].1 .0);
-    // 3.5 mm until round 7; the display layout (`DISPLAY_ASPECT`) lays the marks 0.8% closer vertically: 3.72 mm.
+    // 3.5 mm until round 7, 3.72 mm since the display layout (`DISPLAY_ASPECT`): it draws the marks 0.8% of the panel's height closer
+    // together, 1-2 px, so on other pixels of these real pictures. That alone moves the press path's worst by more: the same scene slid 0 to
+    // 0.8 mm in the panel's plane (`marks_error_against_the_pixels_they_land_on`, 15 placements) gives 2.51-3.72 mm (kept: 0.17-0.87 mm), and
+    // the unslid scene is the worst of the 15. 3.5 mm was one sample of that band, never a margin; 4 mm bounds the band.
     assert!(press.worst_m < 0.004 && press.worst_deg < 1.2, "press: {press:?}");
     assert!(keep.worst_m < 0.002 && keep.worst_deg < 0.6, "kept: {keep:?}");
+}
+
+/// Round 8 (the press bound): how far the worst pair moves when nothing changes but the pixels the marks land on. The panel slid 0 to
+/// 0.8 mm in its own plane (about 0 to 2 px on these eyes); prints each run's worst. Ignored: a measurement, not a rule.
+#[test]
+#[ignore]
+fn marks_error_against_the_pixels_they_land_on() {
+    for dx in [0.0f32, 0.0002, 0.0004, 0.0006, 0.0008] {
+        for dy in [0.0f32, 0.0003, 0.0006] {
+            for press in [true, false] {
+                let (s, _) = run_marks_shifted(press, &untouched, [dx, dy]);
+                println!("PHASE {} dx {:.1} dy {:.1} worst {:.2} mm {:.2} deg missed {}", if press { "press" } else { "kept" }, dx * 1000.0, dy * 1000.0, s.worst_m * 1000.0, s.worst_deg, s.missed.len());
+            }
+        }
+    }
 }
 
 /// Virtual Desktop's compression, a soft screen, a dim warm screen, half the pixels: still the marks, still within millimetres.
@@ -848,6 +872,7 @@ fn turns(r: &mut Reposition, t0: Instant, until_ms: f32, head: impl Fn(f32) -> M
 fn a_carried_camera_is_measured_in_the_hand_at_its_picture_s_frame_time() {
     let t0 = Instant::now();
     let mut r = Reposition::default();
+    r.dated_exactly = true;
     let in_hand = with_rot(exp([0.0, 0.1, 0.0]), [0.0, 0.05, -0.12]);
     let hand_at = |ms: f32| with_rot(exp([0.0, (300.0 * ms / 1000.0f32).to_radians(), 0.1]), [0.2 + ms / 1000.0, 1.1, -0.3 + 0.2 * ms / 1000.0]);
     let head = with_rot(exp([0.0, 0.0, 0.0]), [0.0, 1.6, 0.0]);
@@ -857,6 +882,10 @@ fn a_carried_camera_is_measured_in_the_hand_at_its_picture_s_frame_time() {
         let m = Measured { frame_time_s: Some(sys(ms)), frame_index: Some(ms as u32), ..measured_at(then(&hand_at(ms), &in_hand), head) };
         r.measured(&m).unwrap();
     }
+    // As the app dates pictures now (up to 40 ms off at speed, round 8): never placed while carried this fast, "hold it still".
+    let mut app = r.clone();
+    app.dated_exactly = false;
+    assert_eq!(app.decide(t0 + MEASURE_AT_MOST + Duration::from_millis(1)), Some(Outcome::Missed(Missed::Moving)));
     let Some(Outcome::Put { held: Some(1), panel, pictures: 3, stereo: 3, hand: Some(then_hand), burst: false, .. }) = r.decide(t0 + Duration::from_millis(400)) else { panic!("put") };
     assert!(apart_m(&panel, &in_hand) < 0.001 && turned_deg(&panel, &in_hand) < 0.2, "{} mm {}°", apart_m(&panel, &in_hand) * 1000.0, turned_deg(&panel, &in_hand));
     // The newest picture's hand, given to the ride with the measure.
@@ -882,6 +911,7 @@ fn the_pictures_lag_is_learnt_while_the_head_turns() {
     let in_hand = with_rot(exp([0.0, 0.1, 0.0]), [0.0, 0.05, -0.12]);
     let hand_at = |ms: f32| with_rot(exp([0.0, 0.0, 0.0]), [0.2 + ms / 1000.0, 1.1, -0.3]);
     let mut r2 = r.clone();
+    r2.dated_exactly = true;
     let t1 = t0 + Duration::from_millis(500);
     r2.press(t1, then(&hand_at(500.0), &in_hand), 0.3 / 410.0, Some(0), true, false);
     let mut ms = 506.0f32;
@@ -902,6 +932,7 @@ fn the_pictures_lag_is_learnt_while_the_head_turns() {
 fn a_measure_follows_the_camera_into_the_hand_that_takes_it() {
     let t0 = Instant::now();
     let mut r = Reposition::default();
+    r.dated_exactly = true;
     let head = with_rot(exp([0.0, 0.0, 0.0]), [0.0, 1.6, 0.0]);
     let lying = plane();
     let in_hand = then(&undone(&with_rot(exp([0.1, 0.0, 0.0]), [0.1, 1.2, -0.4])), &lying);
@@ -1117,6 +1148,7 @@ fn the_whole_picture_search_by_three_marks_never_gives_a_wrong_pose() {
 fn a_camera_believed_lying_but_carried_is_put_in_the_hand_the_marks_ride() {
     let t0 = Instant::now();
     let mut r = Reposition::default();
+    r.dated_exactly = true;
     let in_hand = with_rot(exp([0.0, 0.1, 0.0]), [0.0, 0.05, -0.12]);
     let hand_at = |ms: f32| with_rot(exp([0.0, (60.0 * ms / 1000.0f32).to_radians(), 0.0]), [0.2 + 0.5 * ms / 1000.0, 1.1, -0.3]);
     let still = with_rot(exp([0.0, 0.0, 0.0]), [-0.2, 1.0, -0.3]);
@@ -1326,6 +1358,7 @@ fn one_eye_measures_only_at_a_width_both_eyes_measured() {
 /// tracking 1 mm off once). The poses SteamVR gives are for `lead_ms` ahead; Reposition is told they are `ahead`.
 fn carried(lead_ms: f32, both: bool, ahead: Duration) -> (Option<usize>, Matrix34) {
     let mut r = Reposition::default();
+    r.dated_exactly = true;
     let t = Instant::now();
     let real_local = pos(0.0, 0.0, -0.12);
     r.press(t, pos(0.0, 0.0, -0.45), U4, Some(1), true, false);

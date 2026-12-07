@@ -1526,7 +1526,8 @@ impl OrbitVr {
                 let measuring = self.camera_reposition.is_measuring();
                 if measuring {
                     let mut trace = rp::PressTrace::new(self.camera_reposition.number());
-                    trace.push(serde_json::json!({ "kind": "press", "ns": orbiters_core::clock::now_ns(), "copy": at.m, "unit": unit_now, "holder": holder, "markers": markers, "local_user": self.camera_local_user, "known": [self.camera_reposition.known().width, self.camera_reposition.known().way_up], "generation": self.camera_reposition.generation() }));
+                    let (now_ns, now_at) = (orbiters_core::clock::now_ns(), Instant::now());
+                    trace.push(serde_json::json!({ "kind": "press", "ns": now_ns, "copy": at.m, "unit": unit_now, "holder": holder, "markers": markers, "local_user": self.camera_local_user, "known": [self.camera_reposition.known().width, self.camera_reposition.known().way_up], "generation": self.camera_reposition.generation(), "kept": self.camera_reposition.kept_record(now_at, now_ns) }));
                     self.camera_press_trace = Some(trace);
                     if let Ok(compositor) = steamvr.compositor() {
                         // The sandbox's evidence: the first pair read with every marker, beside its eye pictures.

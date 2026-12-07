@@ -75,6 +75,13 @@ const LYING_SAME_DEG: f32 = 2.0;
 /// How near the other marks' pose must put a mark left out of the fit for pulling it aside ([`measure_known`]): the marks stand 100-300 px
 /// apart on the eyes' pictures, a panel turned over would put it there, and something drawn beside it pulled it 1.3 px (turn9).
 const DROPPED_MARK_NEAR_PX: f32 = 4.0;
+/// How far a picture's moment may be off when the hand moves (the sandbox's presses: ~40 ms between a controller pose and the picture it
+/// is dated to). A vote counts only while the panel moved slower than the agreement tolerance over that: 4 mm and 1 degree in 40 ms.
+const DATING_OFF_S: f32 = 0.04;
+const STEADY_M_S: f32 = AGREE_M / DATING_OFF_S;
+const STEADY_DEG_S: f32 = AGREE_DEG / DATING_OFF_S;
+/// The poses a vote's speed is read over.
+const STEADY_OVER_S: f32 = 0.05;
 /// Maximum variation in a controller pose matched to an undated picture.
 const HAND_STILL_M: f32 = 0.005;
 const HAND_STILL_DEG: f32 = 2.0;
@@ -1175,6 +1182,10 @@ pub struct Reposition {
     /// How far behind the controller VRChat draws its panel (seconds; `camera_lag`'s measure, given by whoever follows the camera): the hand
     /// at a picture is the hand that much before it. Zero until given.
     panel_lag_s: f32,
+    /// Tests of the dating itself (a carried camera's pictures dated exactly): no speed limit on the votes. The app never sets it; the real
+    /// cure for carried presses is dating pictures against the controller to a few milliseconds at speed (round 8).
+    #[cfg(test)]
+    dated_exactly: bool,
     /// What the pictures told since the camera opened ([`Reposition::known`]): its width by both eyes, and its way up by the fifth mark (in which
     /// holding).
     measured_width: Option<f32>,
@@ -1252,6 +1263,18 @@ impl Reposition {
             "at_ns": at_ns, "frame_index": s.frame_index, "method": format!("{:?}", s.method), "stereo": s.stereo, "odd": s.odd, "way_up": s.way_up, "unit": s.unit,
             "hand": s.hand.map(|h| h.m), "panel": s.panel.m, "room": s.room.m, "hands": s.hands.map(|h| h.map(|p| p.m)), "generation": self.generation,
         }))
+    }
+
+    /// The head and hands kept from before a press (as dated, on the flight record's clock `now_ns` at `now`): its first pictures are of
+    /// moments before its first turn (round 8: turn9's replay could not date them).
+    pub fn kept_record(&self, now: Instant, now_ns: u64) -> Vec<serde_json::Value> {
+        self.kept
+            .iter()
+            .map(|k| {
+                let ns = if k.at >= now { now_ns.saturating_add(k.at.duration_since(now).as_nanos() as u64) } else { now_ns.saturating_sub(now.duration_since(k.at).as_nanos() as u64) };
+                serde_json::json!({ "ns": ns, "head": k.head.m, "hands": k.hands.map(|h| h.map(|p| p.m)), "holder": k.holder, "generation": k.generation })
+            })
+            .collect()
     }
 
     pub fn last_sample(&self, now: Instant) -> Option<String> {
@@ -1699,6 +1722,19 @@ impl Reposition {
     /// Whether the press is over, and how. Over as soon as [`AGREEING`] measures by N4N0's marks agree, or at [`MEASURE_AT_MOST`] (from the press,
     /// or from the camera changing hands) with two that do. VRChat's outline alone never puts it: on the owner's computer it took 0.36 s an eye
     /// and agreed too rarely (session of 2026-12-05).
+    /// How fast the panel moved in the room at a vote's moment, carried by hand `held` (in its frame, `s.panel`): metres and degrees a
+    /// second over the 50 ms of kept poses before it. None when it lies or those poses are not kept.
+    fn carried_speed(&self, s: &Sample, held: Option<usize>) -> Option<(f32, f32)> {
+        #[cfg(test)]
+        if self.dated_exactly {
+            return None;
+        }
+        let h = held?;
+        let (a, b) = (self.moment(shifted(s.at, -STEADY_OVER_S))?.hands[h]?, self.moment(s.at)?.hands[h]?);
+        let (pa, pb) = (then(&a, &s.panel), then(&b, &s.panel));
+        Some((apart_m(&pa, &pb) / STEADY_OVER_S, turned_deg(&pa, &pb) / STEADY_OVER_S))
+    }
+
     pub fn decide(&mut self, now: Instant) -> Option<Outcome> {
         let m = self.measuring?;
         let late = now.saturating_duration_since(m.since) >= MEASURE_AT_MOST;
@@ -1709,11 +1745,20 @@ impl Reposition {
             Some(held) => (held, marks.iter().filter_map(|s| s.in_frame(held)).collect()),
             None => (m.held, marks),
         };
-        // Only the newest votes that all agree place it (round 8): carried at 0.7 m/s, turn9's votes lay along a line 12-20 mm long and the three
-        // nearest their median put the panel 11.7 and 21.1 mm off its grip, while every still press's votes stayed within 1.6 mm of their
-        // consensus (AGREE_M is 4 mm). A scattered field keeps the press looking to the end of its window (a moving hand often slows), then
-        // asks for the camera to be held still. Never fewer than three: two late votes agreed at 18 mm off on turn9's press 25.
-        if let Some(a) = newest_agreeing(&marks).filter(|a| (held.is_some() || said != Rides::Unresolved) && a.n >= AGREEING) {
+        // Votes that agree place it, never three picked out of a scattered field (round 8): carried at 0.7 m/s, turn9's votes lay along a line
+        // 12-20 mm long and the three nearest their median put the panel 11.7 and 21.1 mm off its grip, while every still press's votes stayed
+        // within 1.6 mm of their consensus (AGREE_M is 4 mm). Either the newest three or more all agree (a moving hand slowed), or all of them do
+        // but one (a misread picture outvoted). Otherwise the press looks to the end of its window, then asks for the camera to be held still.
+        // Never fewer than three: two late votes agreed at 18 mm off on turn9's press 25.
+        // Only votes of a panel steady enough for its picture's dating vote (round 8): turn9's carried press 23 put three newest votes that
+        // agreed within 4 mm 30 mm off its grip, all dated alike at speed. What the dating may be off by, times the speed, must stay under
+        // the agreement tolerance.
+        let all = marks.len();
+        let marks: Vec<Sample> = marks.into_iter().filter(|s| self.carried_speed(s, held).is_none_or(|(v, w)| v <= STEADY_M_S && w <= STEADY_DEG_S)).collect();
+        let fast = all - marks.len();
+        let outvoted = agreeing(&marks).filter(|a| a.n + 1 >= marks.len());
+        let chosen = newest_agreeing(&marks).filter(|a| a.n >= AGREEING).or(outvoted.filter(|a| a.n >= AGREEING));
+        if let Some(a) = chosen.filter(|_| held.is_some() || said != Rides::Unresolved) {
             self.measuring = None;
             if held != m.held {
                 // The holder believed was wrong: the way up it was told in may be too.
@@ -1726,7 +1771,7 @@ impl Reposition {
             self.measuring = None;
             // Enough votes that never agreed as a run: it moved while it was looked at.
             let scattered = marks.len() >= AGREEING;
-            let why = if (self.moving > 0 && self.samples.len() < 2) || scattered { Missed::Moving } else { Missed::NotFound };
+            let why = if (self.moving > 0 && self.samples.len() < 2) || scattered || fast > 0 { Missed::Moving } else { Missed::NotFound };
             if !m.burst {
                 self.said = Some((now, Shown::Missed(why)));
             }

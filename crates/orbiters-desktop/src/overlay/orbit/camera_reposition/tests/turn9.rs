@@ -1,7 +1,9 @@
 //! Round 8: turn9's press records (b1207/camera-patterns-7's `logs/flight/<ms>-press-<n>.jsonl`, 26 presses) replayed through this head:
 //! every look solved again from its recorded marks, eyes and projection, every VR turn fed as it was dated, the press decided as the app
-//! decides it. Between presses the last turn repeats, as the app's own turns went on (a lying panel keeps the way up it was told; a pass is
-//! a holder change in the next record). The grips are not recorded, so `gripped` is not replayed.
+//! decides it. Records since round 8 carry the head and hands kept from before the press (`kept`), fed first. turn9's do not: a picture of a
+//! moment before the press's first turn cannot be dated there, so such a vote is lost in the replay though the app had it. Between presses
+//! the last turn repeats only while the camera lies (a lying panel keeps the way up it was told); a held one's hand moved between presses.
+//! The grips are not recorded, so `gripped` is not replayed.
 //! Ignored: it needs the records (`TURN9_FLIGHT`, the flight folder). Each press prints one `REPLAY9` line (scored by cp3-tools/replay9.py).
 use super::*;
 use serde_json::Value;
@@ -12,6 +14,21 @@ fn m34(v: &Value) -> Option<Matrix34> {
 
 fn xy(v: &Value) -> [f32; 2] {
     [v[0].as_f64().unwrap_or(0.0) as f32, v[1].as_f64().unwrap_or(0.0) as f32]
+}
+
+/// A recorded look's pictures (both eyes of one frame, the marks found), the eyes on the head, and the copy it was aimed at.
+fn look_inputs(l: &Value) -> ([EyeShot; 2], [Matrix34; 2], Option<(Matrix34, f32)>) {
+    let shot = |e: usize| EyeShot {
+        size: xy(&l["whole"][e]),
+        mirror: camera_track::Mirror { from: xy(&l["projection"][e]["from"]), spans: xy(&l["projection"][e]["spans"]) },
+        eye: m34(&l["eyes"][e]).unwrap(),
+        markers: [None; 4],
+        panel: None,
+        marks: std::array::from_fn(|k| l["marks"][e][k].as_array().map(|p| [p[0].as_f64().unwrap() as f32, p[1].as_f64().unwrap() as f32])),
+        frame: l["eye_frames"][e].as_u64().map(|v| v as u32),
+    };
+    let believed = m34(&l["believed"][0]).zip(l["believed"][1].as_f64()).map(|(f, u)| (f, u as f32));
+    ([shot(0), shot(1)], [0, 1].map(|e| m34(&l["eye_to_head"][e]).unwrap()), believed)
 }
 
 #[test]
@@ -44,8 +61,8 @@ fn replay_turn9_press_records() {
         };
         let press = &lines[0];
         let press_ns = press["ns"].as_u64().unwrap();
-        // The turns between the last record and this press, as the last one.
-        if let Some((mut ns, l)) = last_turn.take() {
+        // The turns between the last record and this press, as the last one, only while the camera lay there and lies here.
+        if let Some((mut ns, l)) = last_turn.take().filter(|(_, l)| l["holder"].is_null() && press["holder"].is_null()) {
             let mut frame_clock = l["frame_clock"][0].as_f64();
             while ns + 11_000_000 < press_ns {
                 ns += 11_000_000;
@@ -55,6 +72,12 @@ fn replay_turn9_press_records() {
                 l["frame_clock"][1] = Value::Null;
                 feed(&mut r, ns, &l);
             }
+        }
+        // The head and hands the app kept from before the press (records since round 8).
+        for k in press["kept"].as_array().into_iter().flatten() {
+            let ns = k["ns"].as_u64().unwrap_or(0);
+            let hands = [0, 1].map(|h| m34(&k["hands"][h]));
+            r.turn(at(ns), m34(&k["head"]), hands, k["holder"].as_u64().map(|h| h as usize), None, Duration::ZERO);
         }
         let copy = m34(&press["copy"]).unwrap();
         let unit = press["unit"].as_f64().unwrap() as f32;
@@ -76,18 +99,7 @@ fn replay_turn9_press_records() {
                     }
                 }
                 Some("look") if started && outcome.is_none() => {
-                    let shot = |e: usize| EyeShot {
-                        size: xy(&l["whole"][e]),
-                        mirror: camera_track::Mirror { from: xy(&l["projection"][e]["from"]), spans: xy(&l["projection"][e]["spans"]) },
-                        eye: m34(&l["eyes"][e]).unwrap(),
-                        markers: [None; 4],
-                        panel: None,
-                        marks: std::array::from_fn(|k| l["marks"][e][k].as_array().map(|p| [p[0].as_f64().unwrap() as f32, p[1].as_f64().unwrap() as f32])),
-                        frame: l["eye_frames"][e].as_u64().map(|v| v as u32),
-                    };
-                    let shots = [shot(0), shot(1)];
-                    let eye_to_head = [0, 1].map(|e| m34(&l["eye_to_head"][e]).unwrap());
-                    let believed = m34(&l["believed"][0]).zip(l["believed"][1].as_f64()).map(|(f, u)| (f, u as f32));
+                    let (shots, eye_to_head, believed) = look_inputs(l);
                     let width = r.width_or(believed.map_or(unit, |b| b.1));
                     r.looked(shots.each_ref().map(|s| s.marks.iter().flatten().count()), 0, false);
                     let measured = measure_known(&shots[0], Some(&shots[1]), None, eye_to_head, width, believed, r.known())
@@ -107,27 +119,32 @@ fn replay_turn9_press_records() {
     }
 }
 
-/// Round 8 (turn9's press 2): the fifth mark's centre pulled 1.5 px aside in both eyes by something drawn beside it, the four others exact: the
-/// four measure the panel and the fifth, still where they put it, tells the way up. Pulled 40 px, it is no mark beside something: nothing.
+/// Round 8, turn9's press 2 (its recorded look, all five marks on both eyes of one frame): our own tools, frozen 4 cm off, lay along the
+/// camera's left edge by the fifth mark, and its centre came out 1.3 px off in both eyes alike. All five refused every look ("the marks
+/// disagree with the measured width"); without the fifth the four fit, the fifth still lies where they put it and tells the way up, and the
+/// panel is where turn9's lying presses agreed it was (the replay's press 1, they agreed within 0.3 mm).
 #[test]
-fn one_mark_pulled_aside_leaves_the_other_four_to_measure() {
+fn turn9_press_2_measures_from_the_four_marks_beside_the_pulled_one() {
+    let l: Value = serde_json::from_str(include_str!("../../testdata_camera/sandbox/turn9-press2-look.json")).unwrap();
+    let (shots, eye_to_head, believed) = look_inputs(&l);
+    let width = l["width_m"].as_f64().unwrap() as f32;
+    let m = measure_known(&shots[0], Some(&shots[1]), None, eye_to_head, width, believed, Known { width: true, way_up: true }).expect("the four beside the pulled one");
+    assert!(m.odd, "the fifth still tells the way up");
+    let lying = Matrix34 { m: [[0.92815274, -0.32169712, 0.18719864, -0.098851316], [-0.0013460896, 0.50004804, 0.86599666, 1.1904975], [-0.37219688, -0.8040293, 0.46368793, -0.2470678]] };
+    let (mm, deg) = (apart_m(&m.frame, &lying) * 1000.0, turned_deg(&m.frame, &lying));
+    assert!(mm < 1.0 && deg < 0.3, "{mm:.2} mm, {deg:.2} deg from where the lying presses agreed");
+}
+
+/// A mark pulled 40 px is no mark beside something: the four others never take its place as "near" (a misread, or the panel turned over).
+#[test]
+fn a_mark_pulled_far_is_not_left_out_and_taken() {
     let real = with_rot(exp([0.25, 0.35, 0.1]), [0.02, -0.05, -0.45]);
     let known = Known { width: true, way_up: false };
     let mut shots = pair().map(|eye| shot5(eye, real, &[0, 1, 2, 3, 4], false, Some(7)));
-    let exact = measure_known(&shots[0], Some(&shots[1]), None, pair(), width_m(U4), Some((real, U4)), known).expect("five exact marks");
-    assert!(exact.marker_rms_px < 0.05);
-    let pull = |shots: &mut [EyeShot; 2], by: f32| {
-        for s in shots.iter_mut() {
-            let p = s.marks[ODD_MARK].unwrap();
-            s.marks[ODD_MARK] = Some([p[0] + by * 0.6, p[1] + by * 0.8]);
-        }
-    };
-    pull(&mut shots, 1.5);
-    let m = measure_known(&shots[0], Some(&shots[1]), None, pair(), width_m(U4), Some((real, U4)), known).expect("the other four");
-    assert!(m.odd, "the fifth still tells the way up");
-    assert!(m.marker_rms_px < 0.05, "measured without the pulled mark: {} px", m.marker_rms_px);
-    assert!(apart_m(&m.frame, &real) < 0.001 && turned_deg(&m.frame, &real) < 0.2);
-    pull(&mut shots, 40.0);
+    for s in shots.iter_mut() {
+        let p = s.marks[ODD_MARK].unwrap();
+        s.marks[ODD_MARK] = Some([p[0] + 24.0, p[1] + 32.0]);
+    }
     assert!(measure_known(&shots[0], Some(&shots[1]), None, pair(), width_m(U4), Some((real, U4)), known).is_err());
 }
 
@@ -156,5 +173,36 @@ fn votes_strung_out_by_a_moving_hand_never_place() {
     match run(&[5.0, 18.4, 0.3, 0.1, 0.4]) {
         Some(Outcome::Put { panel, pictures, .. }) => assert!(pictures == 3 && apart_m(&panel, &place(0.27)) < 0.001),
         other => panic!("the newest three agree: {other:?}"),
+    }
+}
+
+/// Round 8 (turn9's carried press 23): votes of a carried panel can agree and all be wrong, dated alike at speed. Here they are dated
+/// exactly and still never place while the hand moves at 0.7 m/s: what the sandbox's dating may be off by (40 ms) at that speed is 28 mm.
+/// Once the hand has stopped, three steady votes place it in the hand.
+#[test]
+fn agreeing_votes_of_a_carried_panel_wait_for_the_hand_to_stop() {
+    let t = Instant::now();
+    let grip = pos(0.0, 0.05, -0.4);
+    let run = |x: &dyn Fn(u64) -> f32| {
+        let mut r = Reposition::default();
+        r.press(t, then(&pos(x(0), 0.0, 0.0), &grip), U4, Some(0), true, false);
+        let (mut decided, mut last) = (None, 0u64);
+        for i in 0..8u64 {
+            let ms = 100 + 60 * i;
+            while last < ms {
+                last += 10;
+                r.turn(t + Duration::from_millis(last), Some(identity()), [Some(pos(x(last), 0.0, 0.0)), None], Some(0), Some(1000.0 + last as f64 / 1000.0), Duration::ZERO);
+            }
+            let room = then(&pos(x(ms), 0.0, 0.0), &grip);
+            let vote = r.measured(&Measured { frame_index: Some(ms as u32), frame_time_s: Some(1000.0 + ms as f64 / 1000.0), ..marked_at(room, identity()) });
+            println!("vote at {ms} ms: {:?}", vote.err());
+            decided = decided.or(r.decide(t + Duration::from_millis(ms + 1)));
+        }
+        decided.or_else(|| r.decide(t + MEASURE_AT_MOST + Duration::from_millis(1)))
+    };
+    assert_eq!(run(&|ms| 0.7 * ms as f32 / 1000.0), Some(Outcome::Missed(Missed::Moving)));
+    match run(&|ms| 0.7 * ms.min(250) as f32 / 1000.0) {
+        Some(Outcome::Put { panel, held: Some(0), pictures, .. }) => assert!(pictures >= 3 && apart_m(&panel, &grip) < 0.001, "{pictures} {:?}", panel),
+        other => panic!("stopped, three steady votes: {other:?}"),
     }
 }

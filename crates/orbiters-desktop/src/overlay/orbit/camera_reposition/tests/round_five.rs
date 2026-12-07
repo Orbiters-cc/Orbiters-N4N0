@@ -154,6 +154,7 @@ fn a_new_frame_with_the_same_gaze_cannot_choose_between_two_grips() {
 fn the_right_eye_alone_at_the_view_edge_places_during_a_carry() {
     let t = Instant::now();
     let mut r = Reposition::default();
+    r.dated_exactly = true;
     let grip = pos(0.0, 0.0, -0.12);
     r.press(t, pos(0.49, 0.0, -0.45), U4, Some(1), true, false);
     r.width_measured(U4);

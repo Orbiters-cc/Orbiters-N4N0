@@ -2528,7 +2528,7 @@ impl OrbitVr {
         let was = self.camera_reposition.history_record();
         self.camera_reposition.history_checked(then_said, past, current);
         let record = self.camera_reposition.history_record();
-        for (i, device) in ["head", "left hand", "right hand"].into_iter().enumerate() {
+        for (i, device) in ["head", "left hand", "right hand"].into_iter().enumerate() { // i18n: not shown (history diagnostic)
             if (record[i].0 >= 3) != (was[i].0 >= 3) {
                 super::super::vr_log::line(&format!("camera reposition: {device} pose history {} ({:?} checks)", if record[i].0 >= 3 { "trusted" } else { "untrusted" }, record[i])); // i18n: not shown (diagnostics)
             }

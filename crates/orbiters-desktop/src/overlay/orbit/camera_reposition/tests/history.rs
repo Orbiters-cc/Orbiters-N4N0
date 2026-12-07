@@ -129,6 +129,10 @@ fn head_history_cannot_vouch_for_a_controller_and_rotation_can_revoke_it() {
     assert!(!r.history[1].trusted() && r.history[2].trusted());
     assert!(r.fill(t + Duration::from_millis(10), [Some(identity()); 2]));
     assert!(r.inserts[0].is_empty() && r.inserts[1].len() == 1);
+    // A stationary hand cannot prove historical support, but a wrong answer still disproves it.
+    r.history_checked([Some(identity()); 3], [Some(identity()), Some(identity()), Some(rotated)], [Some(identity()); 3]);
+    assert!(r.inserts[1].is_empty() && !r.history[2].trusted());
+    trust(&mut r);
     r.forget_history_device(1);
     assert!(r.inserts[1].is_empty() && !r.history[2].trusted());
 }

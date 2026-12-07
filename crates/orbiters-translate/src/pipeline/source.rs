@@ -264,7 +264,13 @@ fn continuing_ink(image: Rgba, from: [u32; 2], b: &TextBox, colours: Colours) ->
                 ink > 0.12
             });
             if continuous && inside > 0.60 && outside < 0.65 * inside {
-                if last_band.is_some_and(|last| row - last >= 4) {
+                // Two dark-to-light stroke ends against a lit surface can both
+                // pass the along-stroke test. Outside the cover there must also
+                // be a strip of background *between* their continuing bands.
+                if last_band.is_some_and(|last| row - last >= 4 && (last + 1..row).any(|gap| {
+                    let v = (gap as f32 + 0.5) / 40.0;
+                    [0.20, 0.25, 0.30].into_iter().all(|d| level(end + sign * d * step, v) <= 0.12)
+                })) {
                     return true;
                 }
                 last_band = Some(row);
@@ -411,6 +417,22 @@ mod tests {
         let mask = |x, y| crate::ocr::Polygon(vec![[x, y], [x + 5., y], [x + 5., y + 6.], [x, y + 6.]]);
         assert!(masked_row(&b, &[mask(25., 27.)]), "a cut suffix can't establish its own line");
         assert!(!masked_row(&b, &[mask(25., 10.)]), "another row touching detector padding leaves the word whole");
+    }
+
+    #[test]
+    fn two_stroke_ends_on_a_lighter_surface_do_not_make_two_continuing_bands() {
+        let b = TextBox { corners: [[20.,20.],[80.,20.],[80.,60.],[20.,60.]], score: 1., vertical: false };
+        for separate_tails in [false, true] {
+            let rgba: Vec<_> = (0..120*80).flat_map(|i| {
+                let (x, y) = (i % 120, i / 120);
+                let band = (26..32).contains(&y) || (46..52).contains(&y);
+                let v = if (52..80).contains(&x) && band { 230 }
+                    else if x >= 80 && (!separate_tails || band) { 75 } else { 5 };
+                [v,v,v,255]
+            }).collect();
+            let image = super::super::rgba(120,80,&rgba);
+            assert_eq!(continuing_ink(image,[0;2],&b,Colours { background:[5;3], text:[230;3] }), separate_tails);
+        }
     }
 
     #[test]

@@ -511,6 +511,32 @@ pub fn face_pick(zone: Zone, items: &[Item], size: egui::Vec2, p: Pos2, lit: Opt
     best.filter(|&(_, i)| items[i].action != Action::Idle).map(|((tier, _), i)| (i, tier))
 }
 
+/// The Reposition button's face: its icon, its words, its ring, and whether it turns.
+struct RepositionFace {
+    icon: &'static str,
+    words: String,
+    ring: Option<Color32>,
+    busy: bool,
+}
+
+/// What a press did, as b1206/camera-reposition says it (its longer words in the caption under VRChat's buttons, `camera_words`).
+fn reposition_face(shown: super::super::camera_reposition::Shown) -> RepositionFace {
+    use super::super::camera_reposition::{Missed, Shown};
+    let face = |icon: &'static str, words: &str, ring: Option<Color32>| RepositionFace { icon, words: words.into(), ring, busy: false };
+    match shown {
+        Shown::Measuring => RepositionFace { busy: true, ..face(icons::CROSSHAIR_SIMPLE, &tr("Repositioning…"), Some(look::accent())) },
+        Shown::Done { .. } => face(icons::CHECK, &tr("Repositioned"), Some(look::accent())),
+        // The avatar's N4N0 draws no camera marks (every N4N0 before 1.0.27): what to do, not a press that cannot work (the caption says it in
+        // full).
+        Shown::NoMarks | Shown::Missed(Missed::NoMarks) => face(icons::CLOUD_ARROW_UP, &tr("Update N4N0"), Some(theme::WARN)),
+        Shown::Missed(Missed::NotDrawn) => face(icons::CLOUD_ARROW_UP, &tr("Upload your avatar again"), Some(theme::WARN)),
+        Shown::Missed(Missed::LocalHidden) => face(icons::USER, &tr("Turn on Local User"), Some(theme::WARN)),
+        Shown::Missed(Missed::Recording) => face(icons::CROSSHAIR_SIMPLE, &tr("After the recording"), None),
+        Shown::Missed(_) => face(icons::EYE, &tr("Look at the camera"), Some(theme::WARN)),
+        Shown::Idle => face(icons::CROSSHAIR_SIMPLE, &tr(REPOSITION), None),
+    }
+}
+
 fn draw_orb(p: &Painter, rect: Rect, orb: Orb, facts: &Facts, hovered: bool, pressed: bool) {
     let (c, radius) = orb_circle(rect);
     let small = matches!(orb, Orb::Hand(_) | Orb::Reposition | Orb::Center);
@@ -566,37 +592,9 @@ fn draw_orb(p: &Painter, rect: Rect, orb: Orb, facts: &Facts, hovered: bool, pre
         }
         // What the press did, as b1206/camera-reposition says it (its longer words in the caption under VRChat's buttons, `camera_words`).
         Orb::Reposition => {
-            use super::super::camera_reposition::{Missed, Shown};
-            match facts.camera.reposition.unwrap_or_default() {
-                Shown::Measuring => {
-                    busy = true;
-                    ring = Some(look::accent());
-                    (Color32::WHITE, icons::CROSSHAIR_SIMPLE, tr("Repositioning…").into())
-                }
-                Shown::Done { .. } => {
-                    ring = Some(look::accent());
-                    (Color32::WHITE, icons::CHECK, tr("Repositioned").into())
-                }
-                // The avatar's N4N0 draws no camera marks: what to do, not a press that cannot work (the caption says it in full).
-                Shown::NoMarks | Shown::Missed(Missed::NoMarks) => {
-                    ring = Some(theme::WARN);
-                    (Color32::WHITE, icons::CLOUD_ARROW_UP, tr("Update N4N0").into())
-                }
-                Shown::Missed(Missed::NotDrawn) => {
-                    ring = Some(theme::WARN);
-                    (Color32::WHITE, icons::CLOUD_ARROW_UP, tr("Upload your avatar again").into())
-                }
-                Shown::Missed(Missed::LocalHidden) => {
-                    ring = Some(theme::WARN);
-                    (Color32::WHITE, icons::USER, tr("Turn on Local User").into())
-                }
-                Shown::Missed(Missed::Recording) => (Color32::WHITE, icons::CROSSHAIR_SIMPLE, tr("After the recording").into()),
-                Shown::Missed(_) => {
-                    ring = Some(theme::WARN);
-                    (Color32::WHITE, icons::EYE, tr("Look at the camera").into())
-                }
-                Shown::Idle => (Color32::WHITE, icons::CROSSHAIR_SIMPLE, tr(REPOSITION).into()),
-            }
+            let face = reposition_face(facts.camera.reposition.unwrap_or_default());
+            (busy, ring) = (face.busy, face.ring);
+            (Color32::WHITE, face.icon, face.words)
         }
         Orb::Center => (Color32::WHITE, icons::CROSSHAIR_SIMPLE, tr(CENTER).into()),
     };
@@ -835,6 +833,48 @@ fn draw_rec(p: &Painter, rect: Rect, facts: &Facts, hovered: bool, pressed: bool
 mod tests {
     use super::*;
     use super::super::{CameraNow, Facts};
+
+    /// The owner's avatar the moment he installs this update: N4N0 before 1.0.27 (Toolkit 0.5.12 and older) lists its parameters to VRChat
+    /// without `N4N0/Capture/Marks`. The button says "Update N4N0" before any press; a press measures nothing, shows no markers, asks the
+    /// avatar for nothing, and says it again; the button goes on saying it. Only VRChat's tree not having answered yet lets a press look.
+    #[test]
+    fn an_avatar_without_the_marks_is_told_to_update_n4n0_and_never_measured() {
+        use super::super::super::camera_reposition::{self as rp, Missed, PressGate, Shown};
+        use orbiters_core::osc::{capture_kit_in, capture_marks_in, OscValue, CAPTURE_PARAMETERS, MARKS_PARAMETER, PARAMETERS_PREFIX};
+        let tree = |names: &[&str]| -> Vec<(String, OscValue)> {
+            names.iter().map(|n| (format!("{PARAMETERS_PREFIX}{n}"), OscValue::Bool(false))).collect()
+        };
+        let mut old: Vec<&str> = CAPTURE_PARAMETERS.iter().copied().filter(|n| *n != MARKS_PARAMETER).collect();
+        old.extend(["VelocityX", "GestureLeft"]);
+        assert_eq!((capture_kit_in(&tree(&old)), capture_marks_in(&tree(&old))), (Some(true), Some(false)), "N4N0 before 1.0.27");
+        assert_eq!(capture_marks_in(&tree(&CAPTURE_PARAMETERS)), Some(true), "N4N0 1.0.27");
+        assert_eq!(capture_marks_in(&[("/avatar/change".to_string(), OscValue::Text("avtr_x".into()))]), None, "VRChat has not said");
+        let said = capture_marks_in(&tree(&old));
+
+        // Before any press: the button says what to do.
+        let idle = rp::shown_with_marks(Shown::Idle, said);
+        assert_eq!(idle, Shown::NoMarks);
+        let face = reposition_face(idle);
+        assert_eq!((face.icon, face.words.as_str(), face.ring, face.busy), (icons::CLOUD_ARROW_UP, &*tr("Update N4N0"), Some(theme::WARN), false));
+        // A press: refused at once, never measured, nothing asked of the avatar.
+        assert_eq!(rp::press_gate(false, said, true, false), PressGate::NoMarks);
+        let t0 = std::time::Instant::now();
+        let mut r = rp::Reposition::default();
+        r.no_marks(t0);
+        assert!(!r.is_measuring() && !r.wants_marks());
+        let after = rp::shown_with_marks(r.shown(t0), said);
+        assert_eq!(after, Shown::Missed(Missed::NoMarks));
+        assert_eq!(reposition_face(after).words, tr("Update N4N0"));
+        assert_eq!(rp::shown_with_marks(r.shown(t0 + rp::SAID_FOR), said), Shown::NoMarks, "and goes on saying it");
+        // A recording running says to wait for its end first; the marks' avatar, or VRChat not having said yet, measures.
+        assert_eq!(rp::press_gate(true, said, true, false), PressGate::Recording);
+        assert_eq!(rp::press_gate(false, Some(true), true, false), PressGate::Measure);
+        assert_eq!(rp::press_gate(false, None, true, false), PressGate::Measure);
+        assert_eq!(rp::shown_with_marks(Shown::Idle, Some(true)), Shown::Idle);
+        assert_eq!(rp::shown_with_marks(Shown::Idle, None), Shown::Idle);
+        // The marks said, yet none ever drawn (a kit built before Toolkit 0.5.13's fix): upload again.
+        assert_eq!(reposition_face(Shown::Missed(Missed::NotDrawn)).words, tr("Upload your avatar again"));
+    }
 
     /// Every chip of an arc, its band and the seconds under the length's chips lie inside the part, clear of the arc's name, in every variant
     /// and with "…" open; the chips at equal angular steps, mirrored about the part's middle.

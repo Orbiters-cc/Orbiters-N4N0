@@ -1005,6 +1005,42 @@ pub enum Shown {
     NoMarks,
 }
 
+/// What a press of the button does before anything is looked at (`vr.rs`), from what VRChat's tree says of the avatar worn's marks
+/// (`Snapshot::worn_marks`: `Some(false)` when it lists N4N0's parameters without `N4N0/Capture/Marks`, as every N4N0 before 1.0.27 does).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PressGate {
+    /// A 3D picture or a recording runs (or counts down): the kit draws no marks into what it records; told to wait for its end.
+    Recording,
+    /// VRChat says the avatar has no marks: told to update N4N0 at once; nothing measured, no markers shown, nothing asked of the avatar.
+    NoMarks,
+    /// A burst measures already: it becomes the press.
+    Promote,
+    /// Measured: by the avatar's marks, or (VRChat not having said yet, just after an avatar change) by what the press finds.
+    Measure,
+    /// A press measures already: nothing new.
+    Nothing,
+}
+
+pub fn press_gate(capture_busy: bool, marks_said: Option<bool>, idle: bool, burst: bool) -> PressGate {
+    if capture_busy {
+        PressGate::Recording
+    } else if marks_said == Some(false) && idle {
+        PressGate::NoMarks
+    } else if burst {
+        PressGate::Promote
+    } else if idle {
+        PressGate::Measure
+    } else {
+        PressGate::Nothing
+    }
+}
+
+/// The button's state with what VRChat says of the marks: on an avatar without them, "Update N4N0" (VRChat's outline alone failed every
+/// press on the owner's computer, 2026-12-05), never an offer that cannot work; what a press said stays shown for its moment.
+pub fn shown_with_marks(shown: Shown, marks_said: Option<bool>) -> Shown {
+    if marks_said == Some(false) && shown == Shown::Idle { Shown::NoMarks } else { shown }
+}
+
 /// One picture's measure as the press keeps it: in the hand that held the panel at the picture's moment (its frame), or in the room when it
 /// lies; that moment, and the hand's pose then.
 #[derive(Clone, Copy, Debug)]
@@ -1456,7 +1492,7 @@ impl Reposition {
         self.measuring.is_some()
     }
 
-    /// A press on an avatar without the marks: nothing measured, what to do said for a moment.
+    /// A press on an avatar without the marks: nothing measured, what to do said for a moment ([`press_gate`]).
     pub fn no_marks(&mut self, now: Instant) {
         self.refuse(now, Missed::NoMarks);
     }

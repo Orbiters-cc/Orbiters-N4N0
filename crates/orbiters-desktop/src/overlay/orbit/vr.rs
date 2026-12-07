@@ -2089,18 +2089,19 @@ impl OrbitVr {
             eyes_now.is_some_and(|eyes| (0..2).any(|k| rp::marks_in_view(&eyes[k], &mirrors[k], [1000.0, 1000.0], at, unit_now)))
         };
         let idle = !self.camera_reposition.is_measuring();
-        if pressed && self.camera_capture_busy {
+        let gate = pressed.then(|| rp::press_gate(self.camera_capture_busy, self.camera_worn_marks_said, idle, self.camera_reposition.is_burst()));
+        if gate == Some(rp::PressGate::Recording) {
             // A 3D picture or a recording runs (or counts down): the kit draws no marks into what it records, and none is asked for.
             self.camera_reposition.refuse(now, rp::Missed::Recording);
             super::super::vr_log::line("camera reposition: pressed while a 3D picture or a recording runs: told to wait for its end"); // i18n: not shown (diagnostics)
-        } else if pressed && no_marks && idle {
+        } else if gate == Some(rp::PressGate::NoMarks) {
             self.camera_reposition.no_marks(now);
             super::super::vr_log::line(&format!("camera reposition: pressed on an avatar without N4N0's camera marks (VRChat says {:?}): told to update N4N0", self.camera_worn_marks_said)); // i18n: not shown (diagnostics)
-        } else if pressed && self.camera_reposition.is_burst() {
+        } else if gate == Some(rp::PressGate::Promote) {
             self.camera_reposition.promote(now);
             self.camera_press_trace = Some(rp::PressTrace::new(self.camera_reposition.number()));
             super::super::vr_log::line(&format!("camera reposition: pressed while burst {} measures: it is the press now", self.camera_reposition.number())); // i18n: not shown (diagnostics)
-        } else if pressed && idle {
+        } else if gate == Some(rp::PressGate::Measure) {
             if let Some(at) = frame {
                 // Our markers only while VRChat has not said the avatar has the marks (or the lab asks for them); Local User is not trusted
                 // here: VRChat's echo of a change comes late (Enzo turns it on and presses within a second), so what a press finds says it.
@@ -4367,7 +4368,7 @@ impl OrbitVr {
         // Without N4N0's camera marks on the avatar worn the button says to update it (VRChat's outline alone failed every press on the owner's
         // computer, 2026-12-05): never a press that cannot work.
         let shown = self.camera_reposition.shown(now);
-        let shown = if cx.snap.worn_marks == Some(false) && shown == super::camera_reposition::Shown::Idle { super::camera_reposition::Shown::NoMarks } else { shown };
+        let shown = super::camera_reposition::shown_with_marks(shown, cx.snap.worn_marks);
         self.panels.camera_reposition_state(reposition_offered.then_some(shown));
         // The QR code mode from its turning on, while it looks for a code (Astra 2026-12-06: only its decoded page asked for keeping, so the
         // camera carried while the code was looked for was not kept).

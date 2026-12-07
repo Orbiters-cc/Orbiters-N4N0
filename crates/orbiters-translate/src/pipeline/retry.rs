@@ -38,7 +38,12 @@ struct Attempts {
     corners: Corners,
     count: u8,
     requested_this_look: bool,
+    /// When the last attempt was spent (the look's time).
+    last: f64,
 }
+
+/// How long a cut read twice in vain stays spent across turns (a step rearms it at once).
+const SPENT_FOR_S: f64 = 30.0;
 
 #[derive(Default)]
 pub(crate) struct CropRetries {
@@ -65,11 +70,17 @@ impl CropRetries {
         if self.lines.is_empty() && requests.is_empty() { return None; }
         // Relative to the view where the budget began, so gradual turns and steps
         // also rearm it. The thresholds are the reader's four-degree / ten-cm idle band.
-        if self.lines.is_empty() || self.reference.is_none_or(|r| {
-            r.size != view.size || r.mirror != view.mirror || norm(sub(origin(&r.eye), origin(&view.eye))) >= 0.1
-                || (0..3).map(|i| dot(axis(&r.eye, i), axis(&view.eye, i))).sum::<f32>() <= 1.0 + 2.0 * 4_f32.to_radians().cos()
-        }) {
-            self.lines.clear();
+        let moved = self.reference.is_none_or(|r| r.size != view.size || r.mirror != view.mirror || norm(sub(origin(&r.eye), origin(&view.eye))) >= 0.1);
+        let turned = self.reference.is_some_and(|r| (0..3).map(|i| dot(axis(&r.eye, i), axis(&view.eye, i))).sum::<f32>() <= 1.0 + 2.0 * 4_f32.to_radians().cos());
+        if self.lines.is_empty() || moved || turned {
+            // A turn alone keeps the cuts already read twice in vain, moved to the new view (the same place in the world):
+            // reading saccades swing the head past four degrees every second, and on batch 1207's near17g board one empty
+            // cut at the reading crop's edge was retried every 7 s for the whole minute at rest. A step, or time, rearms it.
+            let old = self.reference;
+            self.lines.retain(|l| !moved && l.count >= 2 && now - l.last < SPENT_FOR_S);
+            if let Some(old) = old {
+                for l in &mut self.lines { l.corners = reference_corners(&old, view, l.corners); }
+            }
             self.reference = Some(*view);
         }
         let reference = self.reference.as_ref().unwrap();
@@ -96,7 +107,7 @@ impl CropRetries {
             let line = match self.lines.iter_mut().find(|l| same_line(&l.corners, &corners, false)) {
                 Some(l) => l,
                 None => {
-                    self.lines.push(Attempts { corners, count: 0, requested_this_look: false });
+                    self.lines.push(Attempts { corners, count: 0, requested_this_look: false, last: now });
                     self.lines.last_mut().unwrap()
                 }
             };
@@ -105,6 +116,7 @@ impl CropRetries {
                 // (for example on a second axis). A failed detection still spends the look.
                 if line.count >= 2 { continue; }
                 line.count += 1;
+                line.last = now;
                 line.requested_this_look = true;
             }
             super::edge::include(&mut next, r.area);
@@ -146,7 +158,8 @@ mod tests {
         let a = request(235.0, [0, 150, 600, 500]);
         let b = request(265.0, [200, 150, 600, 500]);
         let mut retries = CropRetries::default();
-        let mut at = |view: &EyeView, requests: &[CropRequest]| retries.next(view, requests, &[], 0.0);
+        let mut now = 0.0;
+        let mut at = |view: &EyeView, requests: &[CropRequest]| retries.next(view, requests, &[], now);
         assert_eq!(at(&view, &[a.clone(), a.clone()]), Some(a.area), "both cuts share a capture");
         assert_eq!(at(&view, &[]), None, "the wider look found no word");
         assert_eq!(at(&view, std::slice::from_ref(&a)), Some(a.area));
@@ -162,10 +175,16 @@ mod tests {
             let (o, ray) = view.ray(p);
             add(o, scale(ray, 2.0))
         });
-        for degrees in [1.0_f32, 3.0, 5.0] {
+        // Reading saccades swing past the four degrees all the time: a turn alone leaves a cut read twice in vain
+        // spent (near17g retried one empty cut every 7 s at rest); time rearms it.
+        let shifted = |view: &EyeView| CropRequest { corners: world_row.map(|p| view.project(p).unwrap()), area: a.area };
+        for degrees in [1.0_f32, 3.0, 5.0, -2.0, 7.0] {
             view.eye = rotation([1.0, 0.0, 0.0], degrees.to_radians(), [0.11, 0.0, 0.0]);
-            let shifted = CropRequest { corners: world_row.map(|p| view.project(p).unwrap()), area: a.area };
-            assert_eq!(at(&view, &[shifted]), (degrees > 4.0).then_some(a.area));
+            assert_eq!(at(&view, &[shifted(&view)]), None, "{degrees} degrees");
         }
+        now = SPENT_FOR_S + 0.1;
+        let mut at = |view: &EyeView, requests: &[CropRequest]| retries.next(view, requests, &[], now);
+        view.eye = rotation([1.0, 0.0, 0.0], 1.0_f32.to_radians(), [0.11, 0.0, 0.0]);
+        assert_eq!(at(&view, &[shifted(&view)]), Some(a.area), "the turn after the spent time rearms it");
     }
 }

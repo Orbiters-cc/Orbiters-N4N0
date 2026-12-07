@@ -1129,6 +1129,9 @@ const CAPTION_CLEAR_Y: f32 = 270.0;
 /// camera-layout-8 verify B).
 const CAPTION_MOST_OFF: f32 = 300.0;
 const CAPTION_MOST_STRETCH: f32 = 8.0;
+/// Up to this stretch a corner's projection moves the words fully; from it to [`CAPTION_MOST_STRETCH`] the move fades to none, so the words
+/// never snap back as the eyes come near the camera's plane (Astra, camera-layout-9 verify 3).
+const CAPTION_FULL_STRETCH: f32 = 2.0;
 
 /// The words of VRChat's camera in a headset (batch 1207): level for the reader (facing the eyes, upright as the head is) whatever the
 /// camera's roll, a little larger than the camera's units, centred. Under the picture, seen from the eyes none of their corners comes above
@@ -1159,19 +1162,21 @@ fn level_caption(placed: &Placed, camera: &Plane, head: &Matrix34) -> Quad {
     let eye_on = space::apply(&local, eye);
     let over = |quad: &Quad| {
         let mut nearest = f32::INFINITY;
+        let mut trust = 1.0_f32;
         for (sx, sy) in [(-1.0, 1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)] {
             let corner = space::add(space::add(space::position(&quad.transform), space::scale(space::axis(&quad.transform, 0), sx * quad.width / 2.0)), space::scale(space::axis(&quad.transform, 1), sy * quad.height / 2.0));
             let way = space::sub(space::apply(&local, corner), eye_on);
             let t = -eye_on[2] / way[2];
             // Seen nearly along the camera's plane, a corner's projection runs away (Astra, camera-layout-8 verify B: an eye 2 cm off the plane
-            // stretched one 200 times, 40 m): no correction from such a view.
-            if way[2].abs() < 1e-6 || !(t > 0.0 && t <= CAPTION_MOST_STRETCH) {
+            // stretched one 200 times, 40 m): no correction from such a view, and less of it the nearer to that (no snap, verify 3).
+            if way[2].abs() < 1e-6 || !(t > 0.0 && t < CAPTION_MOST_STRETCH) {
                 return 0.0;
             }
+            trust = trust.min(((CAPTION_MOST_STRETCH - t) / (CAPTION_MOST_STRETCH - CAPTION_FULL_STRETCH)).clamp(0.0, 1.0));
             let seen_y = -(eye_on[1] + way[1] * t) / camera.unit;
             nearest = nearest.min(away * seen_y);
         }
-        (away * line - nearest).max(0.0)
+        (away * line - nearest).max(0.0) * trust
     };
     let mut off = 0.0;
     let mut quad = pose(off);
@@ -2676,7 +2681,7 @@ struct PointerTurn {
 
 /// A press the pointer dispatched (`zone`: where it was): one off the camera's parts is that panel's until let go ([`route_pointer`]).
 fn note_press(panel_press: &mut [bool; 2], hand: usize, zone: Option<Zone>) {
-    panel_press[hand] = !zone.is_some_and(|zone| Zone::CAMERA.contains(&zone));
+    panel_press[hand] = zone.is_some_and(|zone| !Zone::CAMERA.contains(&zone));
 }
 
 /// One turn of the hands' triggers after the hits: the panels' block, the camera's own routing for hands near its parts
@@ -2701,6 +2706,22 @@ fn route_pointer(
     let camera_input: [bool; 2] = std::array::from_fn(|h| {
         !panel_press[h] && (near_camera[h] || camera_triggers[h].held() || camera_triggers[h].reserved())
     });
+    // A panel's press ends at that hand's up wherever it is read (Astra, camera-layout-9 verify 2): in this turn's sample, in a resample the
+    // other hand's handover makes, or as a changed down under the same block (the up between went unread). Its release is delivered once, now,
+    // and the camera's reader sees the up, so a dated down on its parts next is that hand's new press, not the panel's hold.
+    let owned: [bool; 2] = std::array::from_fn(|h| panel_press[h] && triggers[h]);
+    let mut ended: [Option<super::block::TriggerSample>; 2] =
+        std::array::from_fn(|h| readings[h].filter(|s| owned[h] && (!s.down || s.changed_after_block)));
+    let mut update = update;
+    let update = |wanted: [bool; 2]| {
+        let read = update(wanted);
+        for h in 0..2 {
+            if let Some(s) = read[h].filter(|s| owned[h] && !s.down) {
+                ended[h].get_or_insert(s);
+            }
+        }
+        read
+    };
     let mut blocked = block.step(std::array::from_fn(|h| HandNow { on_panel: on[h], trigger: triggers[h] }), true);
     if camera_input.contains(&true) {
         let edges = super::block::route_camera_triggers(camera_triggers, camera_input, aim, active_block, &mut blocked, readings, update);
@@ -2709,6 +2730,13 @@ fn route_pointer(
                 (triggers[h], press_allowed[h]) = edges[h];
                 block.set(h, blocked[h]);
             }
+        }
+    }
+    for h in 0..2 {
+        if let Some(seen) = ended[h] {
+            triggers[h] = false;
+            panel_press[h] = false;
+            camera_triggers[h].read(false, Some(super::block::TriggerSample { down: false, ..seen }));
         }
     }
     // A hand that lets go off every part is the pointer until its up is delivered, where it last was (OVERLAY-25: a slider stayed held). A

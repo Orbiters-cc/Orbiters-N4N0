@@ -3668,7 +3668,8 @@ impl Panels {
         // Along a smoothing slider: seen as it moves, saved when let go.
         if let Some(Action::Set(panels::Pick::SmoothingBar(which))) = action {
             if let Some(p) = self.sheet_pointer {
-                if self.smoothing_held.is_none() {
+                // Only in a build the VR sandbox started: its press script reads it (camera-layout-9); a person's log does not get it.
+                if self.smoothing_held.is_none() && crate::steamvr_start::sandbox_test_app() {
                     super::vr_log::line(&format!("sheet: smoothing {which:?} held at {} ms", panels::smoothing_at(p.x))); // i18n: not shown (a log's line)
                 }
                 self.smoothing_held = Some((which, panels::smoothing_at(p.x)));
@@ -5030,7 +5031,9 @@ impl Panels {
             let ms = self.sheet_pointer.map_or(held, |p| panels::smoothing_at(p.x));
             let patch = panels::Smoothed::patch(which, ms, Some(self.backend.view().settings.tracking.ms));
             // A headset's session says when a held slider was saved (camera-layout-9: never before its trigger is up).
-            super::vr_log::line(&format!("sheet: smoothing {which:?} let go at {ms} ms, {}", if patch.is_some() { "saved" } else { "nothing to save" })); // i18n: not shown (a log's line)
+            if crate::steamvr_start::sandbox_test_app() {
+                super::vr_log::line(&format!("sheet: smoothing {which:?} let go at {ms} ms, {}", if patch.is_some() { "saved" } else { "nothing to save" })); // i18n: not shown (a log's line)
+            }
             if let Some(patch) = patch {
                 self.backend.patch_smoothing(patch);
             }

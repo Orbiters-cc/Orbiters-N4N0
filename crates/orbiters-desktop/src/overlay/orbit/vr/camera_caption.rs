@@ -142,3 +142,43 @@ fn the_words_stay_near_the_camera_with_the_eyes_nearly_in_its_plane() {
         }
     }
 }
+
+/// Astra, camera-layout-9 verify 3: past the stretch cut the whole move was dropped at once, so a small move of the eyes near the camera's plane
+/// snapped the words back as far as 21 cm. With the move fading toward the cut, the eyes swept up and down in 0.5 mm steps 2 and 5 cm off the
+/// plane move the words at most 1 cm a step, under the picture and over the cluster, from either face.
+#[test]
+fn the_words_never_snap_as_the_eyes_near_the_camera_plane() {
+    let unit = camera_track::PANEL_M / camera_track::PANEL_SIZE[0];
+    let under = zones::in_units(Zone::CameraCaption);
+    let mut over = [under];
+    zones::caption_over_cluster(&mut over);
+    let mut worst = (0.0_f32, String::new());
+    for away in [false, true] {
+        let mut camera = Plane { frame: at([0.0, 1.2, -0.5]), unit };
+        if away {
+            for row in &mut camera.frame.m {
+                row[0] = -row[0];
+                row[2] = -row[2];
+            }
+        }
+        for off_plane in [0.02_f32, 0.05] {
+            for caption in [under, over[0]] {
+                let mut last: Option<V3> = None;
+                for step in 0..=1800 {
+                    let height = -0.45 + step as f32 * 0.0005;
+                    let quad = camera_part_quad(&caption, &camera, None, &at([0.05, 1.2 + height, -0.5 + off_plane]), None);
+                    let now = space::position(&quad.transform);
+                    if let Some(before) = last {
+                        let d = space::sub(now, before);
+                        let d = space::dot(d, d).sqrt();
+                        if d > worst.0 {
+                            worst = (d, format!("away {away}, {off_plane} m off, at {height:.4} m, caption y {:.0}", caption.rect.min.y));
+                        }
+                    }
+                    last = Some(now);
+                }
+            }
+        }
+    }
+    assert!(worst.0 < 0.01, "the words jumped {:.3} m in one 0.5 mm step ({})", worst.0, worst.1);
+}

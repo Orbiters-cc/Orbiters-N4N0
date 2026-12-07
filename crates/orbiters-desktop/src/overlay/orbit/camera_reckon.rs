@@ -1757,6 +1757,8 @@ mod tests {
         assert_eq!(run(true, right), (Some(1), None));
         assert_eq!(run(false, right), (None, None), "the grip let go since");
         assert_eq!(run(true, hand(0.05, 0.0, [0.20, 1.30, -0.30])), (None, None), "the hand moved since");
+    }
+
     /// The same-poll pass keeps nightly's re-grip guard (REGRIP_LOST, 40 ms): A lets go, B takes it, then B lets go and A presses again.
     /// A press 20 ms after A's own let-go does not take it back, whether in B's release poll or the poll after (nightly's route); at 45 ms
     /// it does, in both. And the giver's let-go counts: B, having passed it at the same poll, cannot re-grip it 20 ms later.

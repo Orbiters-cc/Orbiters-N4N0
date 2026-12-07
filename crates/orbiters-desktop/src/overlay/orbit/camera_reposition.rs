@@ -1607,8 +1607,9 @@ impl Reposition {
     }
 
     /// The check that lets [`Reposition::fill`] run: SteamVR's pose query is documented for now and the future only, and a runtime that
-    /// answers a past moment with the present would put today's hand into a stalled turn's past. Head and hands as kept at a moment, as
-    /// SteamVR's history gives that moment now, and as they are this turn. Judged only on a device that moved [`HISTORY_MOVED_M`] since:
+    /// answers a past moment with the present would put today's hand into a stalled turn's past. Head and hands as SteamVR said them
+    /// (unpredicted) at a moment, as its history gives that moment now, and as it says them now (turn14: history within 1.3 mm p90 of the
+    /// sandbox script's own writes, 0-2 ms, back to 200 ms; 4 us an ask). Judged only on a device that moved [`HISTORY_MOVED_M`] since:
     /// the history agrees when it lies far nearer the kept pose than the present does. Whether this check judged and agreed.
     pub fn history_checked(&mut self, kept: [Option<Matrix34>; 3], past: [Option<Matrix34>; 3], newest: [Option<Matrix34>; 3]) -> Option<bool> {
         let mut verdict = None;

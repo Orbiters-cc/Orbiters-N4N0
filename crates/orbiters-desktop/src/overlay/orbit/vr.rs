@@ -2072,8 +2072,8 @@ impl OrbitVr {
         }
         let interrupted = self.camera_reposition.turn(now, head, hands, self.camera_reckon.held_hand(), frame_clock.map(|v| v.0), ahead);
         self.camera_history_turns = self.camera_history_turns.wrapping_add(1);
-        if self.camera_history_turns % 10 == 0 {
-            self.camera_history_check(steamvr, now, ahead, head, hands);
+        if self.camera_history_turns % 6 == 0 {
+            self.camera_history_check(steamvr);
         }
         if sandbox && self.camera_history_turns % 20 == 0 {
             self.camera_history_probe(steamvr, now, ahead);
@@ -2501,19 +2501,28 @@ impl OrbitVr {
         std::mem::take(&mut self.camera_measures)
     }
 
-    /// Every 10th turn: SteamVR's history asked for a moment kept 50 or 100 ms back, beside what was kept then and what is now
-    /// ([`super::camera_reposition::Reposition::history_checked`]); the fill of stalled turns runs only once it is seen to answer for the past.
-    fn camera_history_check(&mut self, steamvr: &vr::Client, now: Instant, ahead: Duration, head: Option<Matrix34>, hands: [Option<Matrix34>; 2]) {
-        let back = Duration::from_millis(if self.camera_history_turns % 20 == 0 { 100 } else { 50 });
-        let Some(wanted) = (now + ahead).checked_sub(back) else { return };
-        let Some((at, kept_head, kept_hands, _)) = self.camera_reposition.kept_before(wanted) else { return };
+    /// Every 6th turn: SteamVR's pose as it said it for the moment of the previous check (asked with no prediction then), beside what its
+    /// history says for that moment now and what it says for now ([`super::camera_reposition::Reposition::history_checked`]); the fill of
+    /// stalled turns runs only once the history is seen to answer for the past. Not against the poses kept for the votes: those are dated
+    /// at their prediction's target, and where SteamVR predicts no motion (turn14's sandbox controllers report no velocity) they lag that
+    /// dating by the prediction (22 ms measured), which turned every check of a moving hand against a right history.
+    fn camera_history_check(&mut self, steamvr: &vr::Client) {
         let devices = [ControllerRole::LeftHand, ControllerRole::RightHand].map(|role| steamvr.controller_index(role));
-        let mut past = [Pose::default(); MAX_DEVICES];
-        steamvr.predicted_poses(Universe::Standing, signed_s(at, now), &mut past);
-        let tracked = |d: Option<u32>| d.and_then(|d| past.get(d as usize)).filter(|p| p.pose_is_valid).map(|p| p.device_to_absolute);
-        let past_head = past[0].pose_is_valid.then_some(past[0].device_to_absolute);
+        let ask = |seconds: f32| {
+            let mut poses = [Pose::default(); MAX_DEVICES];
+            steamvr.predicted_poses(Universe::Standing, seconds, &mut poses);
+            let tracked = |d: Option<u32>| d.and_then(|d| poses.get(d as usize)).filter(|p| p.pose_is_valid).map(|p| p.device_to_absolute);
+            [tracked(Some(0)), tracked(devices[0]), tracked(devices[1])]
+        };
+        let now = Instant::now();
+        let current = ask(0.0);
+        let Some((at, then_said)) = self.camera_history_said.replace((now, current)) else { return };
+        if now.saturating_duration_since(at) > Duration::from_millis(150) {
+            return;
+        }
+        let past = ask(signed_s(at, now));
         let was = self.camera_reposition.history_record();
-        let verdict = self.camera_reposition.history_checked([Some(kept_head), kept_hands[0], kept_hands[1]], [past_head, tracked(devices[0]), tracked(devices[1])], [head, hands[0], hands[1]]);
+        let verdict = self.camera_reposition.history_checked(then_said, past, current);
         let record = self.camera_reposition.history_record();
         // Said when the verdict changes the trust (first agreement run complete, or broken), not every check.
         if verdict.is_some() && (record.0 == 3 || (record.0 == 0 && was.0 > 0)) {
@@ -3660,6 +3669,8 @@ pub struct OrbitVr {
     /// The sandbox's history probe ([`Self::camera_history_probe`]): turns counted; and the lab's stall of the overlay (ms, every so many turns).
     camera_history_turns: u32,
     camera_lab_stall: Option<[u32; 2]>,
+    /// SteamVR's head and hands as it said them, unpredicted, at the last history check, and when.
+    camera_history_said: Option<(Instant, [Option<Matrix34>; 3])>,
     /// What VRChat's tree said of the marks (`Snapshot::worn_marks`), for the log.
     camera_worn_marks_said: Option<bool>,
     /// The avatar worn when last looked (another one forgets the camera's way up).
@@ -3834,6 +3845,7 @@ impl OrbitVr {
             camera_press_trace: None,
             camera_history_turns: 0,
             camera_lab_stall: None,
+            camera_history_said: None,
             camera_worn_marks_said: None,
             camera_avatar_seen: None,
             camera_local_user: None,

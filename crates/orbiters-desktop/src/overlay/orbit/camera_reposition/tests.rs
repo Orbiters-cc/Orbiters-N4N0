@@ -650,7 +650,7 @@ fn the_keeper_moves_the_copy_only_when_agreeing_measures_say_it_is_off_by_more_t
     assert_eq!(keeper.decide(t1 + Duration::from_millis(210), &to, 0.3 / 410.0, None), None);
     // Measures in another hand than the copy's now (it changed hands) never count.
     for k in 0..4 {
-        keeper.add(t1 + Duration::from_millis(300 + 10 * k), Some(0), Sample { panel, unit: 0.3 / 410.0, method: Method::Marks, stereo: true, at: t1, hand: None, room: panel, hands: [None; 2], frame_index: None, odd: true });
+        keeper.add(t1 + Duration::from_millis(300 + 10 * k), Some(0), Sample { panel, unit: 0.3 / 410.0, method: Method::Marks, stereo: true, at: t1, hand: None, room: panel, hands: [None; 2], frame_index: None, odd: true, way_up: "the fifth mark" });
     }
     assert_eq!(keeper.decide(t1 + Duration::from_millis(400), &copy, 0.3 / 410.0, None), None);
 }
@@ -1437,7 +1437,7 @@ fn the_keeper_puts_the_width_both_eyes_measure() {
         let mut k = Keeper::default();
         for ms in [0, 100, 200] {
             let at = t + Duration::from_millis(ms);
-            k.add(at, None, Sample { panel: real, room: real, unit: U4, stereo, method: Method::Marks, at, hand: None, hands: [None; 2], frame_index: None, odd: true });
+            k.add(at, None, Sample { panel: real, room: real, unit: U4, stereo, method: Method::Marks, at, hand: None, hands: [None; 2], frame_index: None, odd: true, way_up: "the fifth mark" });
         }
         match (stereo, k.decide(t + Duration::from_millis(210), &real, 0.3 / 410.0, None)) {
             (true, Some((_, unit, _, true, _))) => assert!((unit - U4).abs() < 1e-9),

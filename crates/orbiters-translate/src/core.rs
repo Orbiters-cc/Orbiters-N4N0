@@ -397,7 +397,7 @@ impl Core {
             pipeline::place_lines(look, &lines, &mut clipped, &mut crop_requests)
         };
         if timings.crop_retry {
-            let uncovered = [timings.verified_peek, timings.verified_companion].map(|id| id.and_then(|id| self.tracker.get(id)));
+            let uncovered = [timings.verified_peek, timings.verified_companion, timings.focused_row].map(|id| id.and_then(|id| self.tracker.get(id)));
             sightings.retain(|s| self.crop_retries.wanted(&s.placed) || uncovered.iter().flatten().any(|t|
                 geometry::norm(geometry::sub(t.placed.centre(), s.placed.centre())) < 0.5 * t.placed.height.max(s.placed.height)
                 || self.tracker.same_uncovered_row(t, s) || crate::track::occupies_row(&t.placed, &s.placed)));
@@ -467,8 +467,8 @@ impl Core {
         scene
     }
 
-    /// At the normal 0.4-1 s look interval, allow one retry. After the second inconclusive hide,
-    /// withdraw just that track and publish the remaining labels even if the next eye read fails.
+    /// An inconclusive world hide schedules a retry. Only clean evidence or the source
+    /// deadline can withdraw that row. The other reading modes retain their two-attempt rule.
     pub fn unverified_peek(&mut self, id: u64, now: f64) -> Option<Scene> {
         let gaze = self.gaze?;
         let track = self.tracker.tracks.iter_mut().find(|t| t.id == id && (t.world_source || t.returned))?;

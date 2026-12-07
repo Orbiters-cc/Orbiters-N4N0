@@ -26,6 +26,7 @@ pub const MOVED_MISS_S: f64 = 3.0;
 /// Give a settled world row two ordinary 1.5 s reads from the first contradiction.
 const SETTLED_MISS_S: f64 = 3.0;
 const SOURCE_RECHECK_S: f64 = 10.0;
+pub(crate) const PROVISIONAL_S: f64 = 8.0;
 const SOURCE_DEADLINE_S: f64 = 24.0;
 /// Seconds a line off the screen stays (looking away and back within this finds it where it was).
 pub const OUT_OF_VIEW_S: f64 = 6.0;
@@ -320,7 +321,7 @@ impl Tracker {
         let previous_look = self.previous_look.replace(now);
         // A provisional read may wait through an intervening ordinary crop or a slow
         // look. The user's long keep applies only after its words have repeated.
-        self.tracks.retain(|t| !t.world_source || t.settled() || now - t.last_seen <= 8.0);
+        self.tracks.retain(|t| !t.world_source || t.settled() || now - t.last_seen <= PROVISIONAL_S);
         // Text that moves with the head is not on the world (VRChat's notices and loading screen, other apps' overlays):
         // its translation, anchored to the world, stayed after the notice went, covering it so that nothing ever told it
         // was gone (the sandbox, 2026-11-13: "You have joined an Invite instance" shown in French for minutes). Read again

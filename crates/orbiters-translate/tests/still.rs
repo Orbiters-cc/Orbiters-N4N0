@@ -1471,47 +1471,56 @@ fn recorded_rest_source_confirmation_replay() {
             let mut ended = 0;
             let mut checks = 0;
             let mut cursor = 0;
+            let mut first_full = None;
             for step in 0..28 {
                 let now = 1.5 * step as f64;
                 let image = pictures[step % 2].view();
-                let target = scene.quads.iter().filter_map(|q| core.tracker.get(q.track))
-                    .filter(|t| t.wants_peek(now)).min_by_key(|t| (t.id <= cursor,t.id)).map(|t| (t.id,t.placed));
                 let mut shown: Vec<_> = scene.quads.iter().map(|q| Shown {
                     track: Some(q.track), pose: q.pose, width: q.width, height: q.height
                 }).collect();
+                let areas = [origin[0],origin[0]-790].map(|x| [x,origin[1],image.width,image.height]);
+                let pending = pipeline::pending_source(&core.tracker.tracks,&shown,&eyes,areas,now);
+                let target = scene.quads.iter().filter_map(|q| core.tracker.get(q.track))
+                    .filter(|t| t.wants_peek(now) || pending.and_then(|p| p.cover) == Some(t.id))
+                    .min_by_key(|t| (!t.wants_peek(now), t.id <= cursor,t.id)).map(|t| (t.id,t.placed));
+                let due = target.is_some_and(|(id,_)| core.tracker.get(id).unwrap().wants_peek(now));
+                let focus = pending.filter(|p| !due && p.cover == target.map(|p| p.0));
+                if let Some(row) = focus { core.tracker.tracks.iter_mut().find(|t| t.id == row.track).unwrap().retry_after = now + 3.; }
                 let other = target.and_then(|(id,p)| pipeline::adjoining_cover(&p,id,&shown,&eyes[0]));
                 if let Some((id,_)) = target {
                     shown.retain(|s| s.track != Some(id) && s.track != other);
                 }
                 let pair = Pair { views: eyes, pictures: [image; 2], from: [[origin[0],origin[1]],[origin[0]-790,origin[1]]] };
                 let look = Look { pair, area: [origin[0],origin[1],image.width,image.height], shown: &shown, zoom: None };
-                let (read,mut timings) = match target {
-                    Some((id,p)) => { cursor=id; checks+=1; engine.read_world_at(&look,&p) }
+                if let Some((id,_)) = target { cursor=id; checks+=1; }
+                let (read,mut timings) = match focus.map(|p| p.placed).or(target.map(|p|p.1)) {
+                    Some(p) => engine.read_world_at(&look,&p),
                     None => engine.read_world(&look),
                 }.unwrap();
-                if let Some((id,_)) = target {
-                    let t = core.tracker.get(id).unwrap();
-                    if t.key.contains("espawn") {
-                        println!("{frame} checking {} at {now}: {:?}, left {:?}, clipped {:?}, read {:?}",t.key,pipeline::seen(&look,t,&read.clipped), read.complete.iter().map(|s|(&s.text,s.boxed.bounds())).collect::<Vec<_>>(), read.clipped.iter().map(|b|b.bounds()).collect::<Vec<_>>(),read.world.as_ref().unwrap().iter().map(|s| s.text.as_str()).collect::<Vec<_>>());
-                    }
-                }
-                if step <= 1 { println!("{frame} input {step}: {:?}",read.world.as_ref().unwrap().iter().map(|s| s.text.as_str()).collect::<Vec<_>>()); }
                 timings.verified_peek = target.map(|p| p.0);
                 timings.verified_companion = other;
+                timings.focused_row = focus.map(|p| p.track);
                 let next = core.follow(now, &look, read, timings, gaze);
                 for q in &scene.quads {
                     if !next.quads.iter().any(|n| n.track == q.track) { println!("{frame} at {now} lost track {}: {:?}",q.track,core.tracker.get(q.track).map(|t| (&t.key,t.last_seen,t.returned,t.misses))); }
                 }
                 ended += scene.quads.iter().filter(|q| !next.quads.iter().any(|n| n.track == q.track)).count();
                 unique.extend(next.quads.iter().map(|q| q.track));
+                if next.quads.len() == 7 { first_full.get_or_insert(now); }
                 scene = next;
             }
             let labels: Vec<_> = scene.quads.iter().map(|q| {
                 let t = core.tracker.get(q.track).unwrap();
+                let face = Shown { track: Some(t.id), pose: q.pose, width: q.width, height: q.height };
+                let corners = face.corners().map(|p| eyes[0].project(p).unwrap());
+                println!("{frame} projected {} {corners:?} texture {} {}", t.text, q.picture.width, q.picture.height);
                 (t.text.as_str(), q.picture.leading_px as f32 * q.width / q.picture.width as f32 / t.placed.height)
             }).collect();
-            println!("{frame} unique shown {} ended {ended} verified openings {checks} final {labels:?}",unique.len());
-            if labels.len() != 7 || ended > 0 { failures.push(frame); }
+            println!("{frame} unique shown {} ended {ended} verified openings {checks} first full {first_full:?} final {labels:?}",unique.len());
+            let expected = ["Ambience","Chairs","Colliders","Pens","Pickups","Rain","Respawn Pickups"];
+            let mut actual: Vec<_> = labels.iter().map(|(text,_)| *text).collect();
+            actual.sort_unstable();
+            if actual != expected || unique.len() != expected.len() || ended > 0 { failures.push(frame); }
         }
     }
     assert!(failures.is_empty(), "missing or interrupted board rows at {failures:?}");

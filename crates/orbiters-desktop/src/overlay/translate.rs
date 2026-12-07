@@ -1948,17 +1948,19 @@ fn reading(
         looks += 1;
         // The middle of each eye, where things are looked at: 70 % of it each way, in the left eye that is read; the
         // right eye's part is wider, as what is near shows further to the left there.
-        // Lines back on screen are drawn at once, unconfirmed: their words are under their own labels, which the reader blanks.
-        // For one look their overlays leave the picture (a few frames), and the words under them are read: found, the line is
-        // confirmed; not found in two looks (`track::MISSES`), it goes (orchestrator 2026-12-06: a changed sign's old label shows
-        // that long at most, an unchanged one stays on its words from the first frame back).
+        // A visible source is reopened on return and before its confirmation deadline.
+        // A neighbouring first read can use an otherwise free turn to get its second reading.
+        let mut focus = None;
         let target = heads.back().and_then(|(_, h)| {
             let views = [0, 1].map(|k| EyeView { eye: compose(h, &eye_to_head[k]), mirror: Mirror::whole_eye(raw[k]), size: pictures[k].whole.map(|v| v as f32) });
-            let c = lock();
-            shown.iter().filter_map(|s| {
+            let mut c = lock();
+            let now = started.elapsed().as_secs_f64();
+            let pending = orbiters_translate::pipeline::pending_source(&c.tracker.tracks, &shown, &views, areas, now);
+            let chosen = shown.iter().filter_map(|s| {
                 let id = s.track?;
                 let track = c.tracker.get(id)?;
-                if !track.wants_peek(started.elapsed().as_secs_f64()) { return None; }
+                let due = track.wants_peek(now);
+                if !due && pending.and_then(|p| p.cover) != Some(id) { return None; }
                 let fits = |a: [[u32; 4]; 2]| orbiters_translate::pipeline::whole_source(&track.placed, &views, a)
                     && (0..2).all(|k| peek::readable(s, &views[k], a[k]));
                 let whole = sizes.map(|[w, h]| [0, 0, w, h]);
@@ -1968,8 +1970,15 @@ fn reading(
                     .and_then(|next| shown.iter().find(|s| s.track == Some(next)).map(|s| (next,s)))
                     .filter(|(_, s)| (0..2).all(|k| peek::readable(s, &views[k], area[k])))
                     .map(|(next,s)| (next, peek::bounds(s, &views[0])));
-                (!widen || fits(whole)).then(|| (id, peek::bounds(s, &views[0]), widen, companion))
-            }).min_by_key(|(id, _, _, _)| (*id <= last_peek, *id))
+                (!widen || fits(whole)).then(|| (!due, id, peek::bounds(s, &views[0]), widen, companion))
+            }).min_by_key(|(later,id,_,_,_)| (*later,*id <= last_peek,*id));
+            focus = pending.filter(|p| chosen.is_none_or(|c| c.0) && p.cover == chosen.map(|c| c.1));
+            if let Some(row) = focus {
+                if let Some(t) = c.tracker.tracks.iter_mut().find(|t| t.id == row.track) {
+                    t.retry_after = now + 3.;
+                }
+            }
+            chosen.map(|(_,id,b,w,c)| (id,b,w,c))
         });
         let wide_peek = target.is_some_and(|(_, _, widen, _)| widen);
         if wide_peek { areas = sizes.map(|[w, h]| [0, 0, w, h]); }
@@ -2067,7 +2076,8 @@ fn reading(
         let engine = lock().engine.take();
         let step = match engine {
             Some(mut engine) => {
-                let target = verified_peek.and_then(|id| lock().tracker.get(id).map(|t| t.placed));
+                let target = focus.filter(|p| p.cover == verified_peek).map(|p| p.placed)
+                    .or_else(|| verified_peek.and_then(|id| lock().tracker.get(id).map(|t| t.placed)));
                 let read = match target {
                     Some(target) => engine.read_world_at(&look, &target),
                     None => engine.read_world(&look),
@@ -2088,6 +2098,7 @@ fn reading(
             timings.crop_retry = world_looks.retry_area.is_some() || wide_peek;
             timings.verified_peek = verified_peek;
             timings.verified_companion = verified_companion;
+            timings.focused_row = focus.filter(|p| p.cover == verified_peek).map(|p| p.track);
             let mut c = lock();
             let before = c.tracker.tracks.iter().map(|t| t.id).max().unwrap_or(0);
             c.tracker.eyes_registered = eyes_registered;

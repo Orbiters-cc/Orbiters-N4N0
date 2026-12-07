@@ -69,6 +69,30 @@ pub fn adjoining_cover(target: &Placed, own: u64, shown: &[Shown], view: &EyeVie
     }).min_by(|a,b| a.1.total_cmp(&b.1)).map(|(id,_)| id)
 }
 
+#[derive(Clone, Copy)]
+pub struct PendingSource {
+    pub track: u64,
+    pub placed: Placed,
+    /// The neighbouring cover whose absence must be verified before reading this row.
+    pub cover: Option<u64>,
+}
+
+/// A first stereo reading has only a short opportunity to get its independent second
+/// reading. A newly painted neighbouring row can otherwise block it on every ordinary look.
+pub fn pending_source(
+    tracks: &[Track], shown: &[Shown], views: &[EyeView; 2], areas: [[u32; 4]; 2], now: f64,
+) -> Option<PendingSource> {
+    let t = tracks.iter()
+        .filter(|t| t.world_source && !t.settled() && now >= t.retry_after
+            && now - t.last_seen <= crate::track::PROVISIONAL_S && whole_source(&t.placed, views, areas))
+        .min_by(|a, b| a.retry_after.total_cmp(&b.retry_after).then(a.id.cmp(&b.id)))?;
+    Some(PendingSource {
+        track: t.id,
+        placed: t.placed,
+        cover: adjoining_cover(&t.placed, t.id, shown, &views[0]),
+    })
+}
+
 /// A look: the pair of pictures, the part of the left eye to read (whole-eye pixels: x, y, width, height) and our overlays.
 pub struct Look<'a> {
     pub pair: Pair<'a>,
@@ -93,6 +117,7 @@ pub struct Timings {
     /// A target independently uncovered during a widened capture, if any.
     pub verified_peek: Option<u64>,
     pub verified_companion: Option<u64>,
+    pub focused_row: Option<u64>,
     /// Whole-eye coordinates to capture and read on the next look when a software crop cut a line.
     pub retry_area: Option<[u32; 4]>,
 }
@@ -123,6 +148,19 @@ pub struct Engine {
 const SURE: f32 = 0.85;
 /// Lines read with less confidence than this are dropped.
 const LEAST: f32 = 0.6;
+
+/// A targeted pass can use a different depth for the same photographed letters.
+/// Keep one sighting per left detection and preserve an existing measured disparity.
+fn add_focused_read(world: &mut Vec<Sighting>, confirmed: Sighting, view: &EyeView) {
+    let middle = view.project(confirmed.placed.centre());
+    let same_input = |s: &Sighting| s.text == confirmed.text && middle.is_some_and(|m| {
+        let corners: Option<Vec<_>> = s.placed.corners().map(|p| view.project(p)).into_iter().collect();
+        corners.is_some_and(|p| Polygon(p).contains(m))
+    });
+    if world.iter().any(|s| s.placed.measured && same_input(s)) { return; }
+    world.retain(|s| !same_input(s));
+    world.push(confirmed);
+}
 
 impl Engine {
     /// The models from [`crate::models::folder`], each on `threads` threads.
@@ -172,7 +210,9 @@ impl Engine {
                 (crate::track::occupies_row(target,&p) && edge::fits_right(&look.pair,&line.boxed,&p)).then_some((line,p))
             }).collect();
             let start = Instant::now();
-            world.extend(source::verify(self,look,candidates)?);
+            for confirmed in source::verify(self, look, candidates)? {
+                add_focused_read(world, confirmed, &look.pair.views[0]);
+            }
             timings.place += start.elapsed().as_secs_f32() * 1000.;
             if world.iter().any(|s| crate::track::occupies_row(target,&s.placed)) { return Ok((read,timings)); }
         }
@@ -189,7 +229,9 @@ impl Engine {
         timings.detect += cost.detect;
         timings.read += cost.read;
         timings.place += cost.place;
-        world.extend(retry.world.into_iter().flatten().filter(|s| crate::track::occupies_row(target, &s.placed)));
+        for confirmed in retry.world.into_iter().flatten().filter(|s| crate::track::occupies_row(target, &s.placed)) {
+            add_focused_read(world, confirmed, &look.pair.views[0]);
+        }
         Ok((read, timings))
     }
 

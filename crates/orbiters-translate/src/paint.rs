@@ -43,7 +43,7 @@ impl Painted {
     /// and derives height from texture aspect, so both limits need one uniform scale.
     pub(crate) fn world_size(&self, width: f32, height: f32) -> [f32; 2] {
         let pixel = (height / world_box_pixels(width, height)).max(width / self.width as f32).max(height / self.height as f32)
-            .min(width * LONGER / self.width as f32).min(height * WORLD_ROWS / self.height as f32);
+            .min(if width >= height { f32::INFINITY } else { width * LONGER / self.width as f32 }).min(height * WORLD_ROWS / self.height as f32);
         [self.width as f32 * pixel, self.height as f32 * pixel]
     }
 }
@@ -118,6 +118,20 @@ impl Painter {
         let mut wrap = f32::INFINITY;
         let fits = |g: &egui::Galley, w: f32, h: f32| g.size().x <= w - margin && (if world_letters.is_some() { g.mesh_bounds.height() } else { g.size().y }) <= h;
         let mut galley = layout(&self.ctx, size, wrap);
+        if world_letters.is_some() && width >= height {
+            // Reserve the entire source even for a short translation. A longer one
+            // has the row to its right up to the next source or the texture limit.
+            let room_w = (room * px_per_m).min(MOST_PIXELS).max(box_w);
+            quad_w = (galley.size().x + margin).clamp(box_w, room_w);
+            while !fits(&galley, quad_w, quad_h) && size > 1.0 {
+                size = (size * 0.94).max(1.0);
+                galley = layout(&self.ctx, size, wrap);
+            }
+            let w = quad_w.min(MOST_PIXELS).ceil() as u32;
+            let h = quad_h.ceil() as u32;
+            let rgba = self.draw(w, h, colours.background, &galley, ink32, true);
+            return Painted { width: w, height: h, rgba, quad_width: w as f32 / px_per_m, quad_height: h as f32 / px_per_m };
+        }
         if world_letters.is_some() && !fits(&galley, quad_w, quad_h) {
             // Text in the world keeps its words' height and runs on into the free room after them; its letters shrink
             // only where a longer label would cover the next line (orchestrator 2026-12-07: near17g's "Pens" and "Rain"
@@ -164,7 +178,8 @@ impl Painter {
             let p = ui.painter();
             // From the line's start, as the original was written (the box's padding before it), centred across.
             let centre = if centre_ink && galley.mesh_bounds.is_finite() { galley.mesh_bounds.center().y } else { galley.size().y * 0.5 };
-            let at = egui::pos2(((size.y * 0.36).min((size.x - galley.size().x) / 2.0)).max(0.0), size.y * 0.5 - centre);
+            let inset = if centre_ink { 0.10 } else { 0.36 };
+            let at = egui::pos2(((size.y * inset).min((size.x - galley.size().x) / 2.0)).max(0.0), size.y * 0.5 - centre);
             p.galley(at, galley.clone(), ink);
         });
         // A new painter has none of the fonts' atlas: the whole of it first (egui sends only what changed since its last

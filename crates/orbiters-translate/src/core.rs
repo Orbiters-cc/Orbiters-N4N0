@@ -56,6 +56,22 @@ fn room_after<'a>(p: &crate::place::Placed, others: impl Iterator<Item = &'a cra
     room.max(p.width)
 }
 
+/// Include the observed leading-edge error and the painter's feather in the cover.
+/// The source used for OCR, stereo and track identity remains the measured rectangle.
+fn world_cover(mut p: crate::place::Placed, others: &[Track], id: u64) -> (crate::place::Placed, f32) {
+    if p.width < p.height { return (p, p.width); }
+    let neighbours = || others.iter().filter(|o| o.id != id).map(|o| &o.placed);
+    let room = room_after(&p, neighbours());
+    let mut reversed = p;
+    for row in &mut reversed.pose { row[0] = -row[0]; }
+    // near17h left 6.4-8.4 px exposed on 40-50 px high covers. Allow 0.24
+    // heights of registration error plus the texture's 0.06-height fade.
+    let leading = (room_after(&reversed, neighbours()) - p.width).min(0.30 * p.height);
+    for row in &mut p.pose { row[3] -= 0.5 * leading * row[0]; }
+    p.width += leading;
+    (p, room + leading)
+}
+
 /// A translation to show: where (the original line's place in the room), how large, and its picture.
 #[derive(Clone, Debug)]
 pub struct Quad {
@@ -492,19 +508,19 @@ impl Core {
             if same_text(translation, &t.text) {
                 continue;
             }
-            let room = if self.tracker.world_reads && t.placed.width >= t.placed.height {
-                room_after(&t.placed, self.tracker.tracks.iter().filter(|o| o.id != t.id).map(|o| &o.placed))
+            let (cover, room) = if self.tracker.world_reads {
+                world_cover(t.placed, &self.tracker.tracks, t.id)
             } else {
-                t.placed.width
+                (t.placed, t.placed.width)
             };
-            wanted.push((t.id, translation.clone(), t.colours, t.placed, room));
+            wanted.push((t.id, translation.clone(), t.colours, cover, room));
         }
         for (id, translation, colours, mut placed, room) in wanted {
             let aspect = placed.width / placed.height.max(1e-4);
             let fresh = match self.painted.get(&id) {
                 Some((text, c, _, (was_aspect, was_room))) => text != &translation || colours_far(*c, colours)
                     || self.tracker.world_reads && ((aspect - was_aspect).abs() > 0.04 * aspect
-                        || (room.min(placed.width * 3.0) - was_room.min(placed.width * 3.0)).abs() > 0.1 * placed.height),
+                        || (room - was_room).abs() > 0.1 * placed.height),
                 None => true,
             };
             if fresh {
@@ -1074,6 +1090,23 @@ mod tests {
         // Right against it: never less than the word itself.
         let touching = at(-0.66 + 0.12 + 0.05, 1.6, -4.3, 0.1);
         assert_eq!(room_after(&pens, std::iter::once(&touching)), 0.24);
+    }
+
+    #[test]
+    fn the_opaque_cover_reaches_the_recorded_leading_strokes_and_preserves_the_far_edge() {
+        let mut p = line("Station", 0.).placed;
+        // Projected in pixels along each row of the near17h H9 before frame.
+        for (height, left, ink) in [(44., 1568.8, 1561.), (43., 1567.4, 1561.),
+            (50., 1569.7, 1562.), (41., 1567.4, 1559.)] {
+            p.width = 150.;
+            p.height = height;
+            p.pose[0][3] = left + p.width * 0.5;
+            let (cover, _) = world_cover(p, &[], 0);
+            let edge = cover.centre()[0] - cover.width * 0.5;
+            assert!(edge + 0.06 * height < ink);
+            assert!((edge + cover.width - (left + p.width)).abs() < 0.001);
+            assert_eq!(cover.height, height);
+        }
     }
 
     #[test]

@@ -33,6 +33,9 @@ pub const MISS_S: f64 = 1.2;
 /// text again and re-anchors: it may not be found where it should be for this long before it goes (the sandbox: a
 /// cover moved off its sign by a short stick turn went after 1.2 s, before the sign was read again).
 pub const MOVED_MISS_S: f64 = 3.0;
+/// The board replay had 1.0-2.2 s between most of its final in-view looks.
+/// Give a settled world row two ordinary 1.5 s reads from the first contradiction.
+const SETTLED_MISS_S: f64 = 3.0;
 /// Seconds a line off the screen stays (looking away and back within this finds it where it was).
 pub const OUT_OF_VIEW_S: f64 = 6.0;
 /// Seconds a line on screen but outside the part read stays unconfirmed.
@@ -120,6 +123,7 @@ pub struct Track {
     pub in_eye: V3,
     pub sightings: u32,
     pub misses: u32,
+    pub first_miss: f64,
     /// First read while the sticks moved the player ([`Tracker::moving`]): its place was as unsure as the world's then.
     pub born_moving: bool,
     /// Back on screen after it was off it ([`Seen::Away`]) longer than [`RECHECK_AWAY_S`], not yet read again there. Drawn at once (on its words from the first
@@ -423,6 +427,7 @@ impl Tracker {
                     in_eye: s.in_eye,
                     sightings: 1,
                     misses: 0,
+                    first_miss: now,
                     born_moving: self.moving,
                     world_source: self.world_reads,
                     returned: false,
@@ -441,14 +446,28 @@ impl Tracker {
             let mut t = t;
             let missed = |t: &mut Track| {
                 t.pending_source = None;
+                if t.misses == 0 { t.first_miss = now; }
                 t.misses += 1;
                 t.in_view = now;
+                if t.world_source && t.settled() && !t.returned {
+                    return t.misses < MISSES || now - t.first_miss < SETTLED_MISS_S;
+                }
                 let moved_since = (moved[0] - t.moved_at[0]) + (moved[1] - t.moved_at[1]) > 0.05;
                 t.misses < MISSES || now - t.last_seen < if moved_since { MOVED_MISS_S } else { MISS_S }
             };
             let stays = match seen(&t) {
                 // (A line back from away is not drawn: nothing of ours covers it, so any cover is another's, or stale.)
-                Seen::Open | Seen::Covered { changed: true } => missed(&mut t),
+                Seen::Open => missed(&mut t),
+                Seen::Covered { changed: true } => {
+                    let stays = missed(&mut t);
+                    if !stays && t.world_source && t.settled() && !t.returned {
+                        // A changed border is indirect evidence. Check the actual words
+                        // with the normal verified hide before retiring this label.
+                        t.returned = true;
+                        t.misses = 0;
+                        true
+                    } else { stays }
+                }
                 Seen::Covered { changed: false } if t.returned => missed(&mut t),
                 // Under its own translation with its surroundings unchanged: kept (a noisy compare before it is not counted
                 // twice), but no sighting of its words.
@@ -458,14 +477,17 @@ impl Tracker {
                     true
                 }
                 Seen::Masked => {
+                    if t.world_source && !t.returned { t.misses = 0; }
                     t.in_view = now;
                     true
                 }
                 Seen::Edge => {
+                    if t.world_source && !t.returned { t.misses = 0; }
                     t.in_view = now;
                     now - t.last_seen < UNCONFIRMED_S
                 }
                 Seen::Away => {
+                    if t.world_source && !t.returned { t.misses = 0; }
                     t.pending_source = None;
                     // Off screen long enough for its words to have changed: looked at again on its return.
                     t.returned |= now - t.in_view > RECHECK_AWAY_S;
@@ -992,6 +1014,39 @@ mod tests {
         }
         let distance = geometry::norm(p);
         Sighting { text: text.into(), confidence: 0.9, placed: Placed { pose, width: 0.5, height: 0.08, measured: true, distance }, colours: Colours { background: [255; 3], text: [0; 3] }, context: vec![], in_eye: p }
+    }
+
+    #[test]
+    fn old_world_words_survive_short_misses_but_absence_or_a_verified_change_ends_them() {
+        let start = || {
+            let mut t = Tracker { world_reads: true, ..Tracker::default() };
+            for at in [0., 0.5] { t.update(at, vec![seen("Gate", 0.)], &|_| Seen::Open); }
+            t
+        };
+        let mut t = start();
+        let id = t.tracks[0].id;
+        // The observed 16.8 s old read and a 1.5 s gap between negative looks.
+        for at in [16.8, 18.3] {
+            t.update(at, vec![], &|_| Seen::Open);
+            assert!(t.get(id).unwrap().settled());
+        }
+        t.update(18.4, vec![], &|_| Seen::Covered { changed: false });
+        for at in [25., 26.5, 27.9] {
+            t.update(at, vec![], &|_| Seen::Open);
+            assert!(t.get(id).is_some());
+        }
+        t.update(28., vec![], &|_| Seen::Open);
+        assert!(t.get(id).is_none());
+        for changed in [false, true] {
+            let mut t = start();
+            for at in [16.8, 18.3, 19.9] { t.update(at, vec![], &|_| Seen::Covered { changed: true }); }
+            assert!(t.get(id).unwrap().returned);
+            let word = if changed { "Closed" } else { "Gate" };
+            for at in [21., 22.] { t.update(at, vec![seen(word, 0.)], &|_| Seen::Open); }
+            assert_eq!(t.tracks.len(), 1);
+            assert_eq!(t.tracks[0].text, word);
+            assert_eq!(t.tracks[0].id == id, !changed);
+        }
     }
 
     #[test]

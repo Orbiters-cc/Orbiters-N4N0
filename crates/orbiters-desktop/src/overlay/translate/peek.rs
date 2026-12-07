@@ -39,12 +39,39 @@ pub(super) struct Frame {
     pub shown: Vec<Shown>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Opening {
+    hidden: Instant,
+    deadline: Instant,
+}
+
+fn restore_slot(overlay: &vr::Overlay, slot: &mut Slot, restored: &mut Vec<(u64, u64)>) {
+    let Some(opening) = slot.peeked else { return };
+    if slot.to == 0.0 || slot.outside {
+        slot.alpha = f32::MIN_POSITIVE;
+        slot.peeked = None;
+    } else {
+        let called = Instant::now();
+        if overlay.show(slot.handle).is_ok() {
+            if let Some(id) = slot.track { restored.push((id, called.duration_since(opening.hidden).as_millis() as u64)); }
+            slot.peeked = None;
+        }
+    }
+}
+
+pub(super) fn restore_overdue(overlay: &vr::Overlay, slots: &mut [Slot], restored: &mut Vec<(u64, u64)>) {
+    let now = Instant::now();
+    for slot in slots.iter_mut().filter(|s| s.peeked.is_some_and(|o| now >= o.deadline)) {
+        restore_slot(overlay, slot, restored);
+    }
+}
+
 impl Peek {
     pub fn restore(&mut self) {
         *self = Self::default();
     }
 
-    pub fn apply(&mut self, overlay: &vr::Overlay, client: &vr::Client, slots: &mut [Slot], motion: &Locomotion, shown: &[Shown]) {
+    pub fn apply(&mut self, overlay: &vr::Overlay, client: &vr::Client, slots: &mut [Slot], motion: &Locomotion, shown: &[Shown], restored: &mut Vec<(u64,u64)>) {
         if self.expires.is_some_and(|t| Instant::now() >= t) {
             self.restore();
         }
@@ -59,24 +86,22 @@ impl Peek {
         }).unwrap_or_default();
         self.frame = None;
         for slot in slots.iter_mut().filter(|s| s.handle != 0) {
-            let hide = slot.track.is_some_and(|id| eligible.contains(&id)) && slot.visible && slot.alpha == 1.0 && slot.to == 1.0;
-            if hide && !slot.peeked {
-                slot.peeked = overlay.hide(slot.handle).is_ok();
-            } else if !hide && slot.peeked {
-                if slot.to == 0.0 || slot.outside {
-                    // This slot is leaving. The animator will release the already hidden overlay.
-                    slot.alpha = f32::MIN_POSITIVE;
-                    slot.peeked = false;
-                } else if overlay.show(slot.handle).is_ok() {
-                    slot.peeked = false;
+            let now = Instant::now();
+            let hide = slot.track.is_some_and(|id| eligible.contains(&id)) && !slot.outside
+                && slot.visible && slot.alpha == 1.0 && slot.to == 1.0;
+            if let Some(deadline) = self.expires.filter(|d| hide && now < *d) {
+                if slot.peeked.is_none() && overlay.hide(slot.handle).is_ok() {
+                    slot.peeked = Some(Opening { hidden: now, deadline });
                 }
+            } else {
+                restore_slot(overlay, slot, restored);
             }
         }
         self.hidden_at.retain(|(id, _)| eligible.contains(id));
         let Some((timing, head)) = timing.zip(head) else { return };
         let mut rows = Vec::new();
         for id in eligible {
-            let ready = slots.iter().find(|s| s.track == Some(id) && s.peeked && !overlay.is_visible(s.handle));
+            let ready = slots.iter().find(|s| s.track == Some(id) && s.peeked.is_some() && !overlay.is_visible(s.handle));
             let face = shown.iter().find(|s| s.track == Some(id));
             let Some((picture, face)) = ready.and_then(|s| s.picture.as_ref()).zip(face) else {
                 self.hidden_at.retain(|(row, _)| *row != id);
@@ -139,7 +164,7 @@ pub(super) fn capture(
     while began.elapsed() < PEEK_BUDGET && !stop.load(Ordering::Relaxed) {
         let frame = {
             let s = shared.locked();
-            if s.peek.expires != Some(deadline) || super::turn_speed(&s.heads) > super::FAST_TURN || s.paused || s.through != Through::World || s.registration != registration {
+            if Instant::now() >= deadline || s.peek.expires != Some(deadline) || super::turn_speed(&s.heads) > super::FAST_TURN || s.paused || s.through != Through::World || s.registration != registration {
                 break;
             }
             s.peek.frame.clone()
@@ -148,7 +173,7 @@ pub(super) fn capture(
             attempted = Some(f.index);
             let copied = reader.read_peek_into(source, crops, pictures, &mut |index| {
                 let mut s = shared.locked();
-                if s.peek.expires != Some(deadline) || super::turn_speed(&s.heads) > super::FAST_TURN || s.registration != registration || s.paused || s.through != Through::World || f.index != index {
+                if Instant::now() >= deadline || s.peek.expires != Some(deadline) || super::turn_speed(&s.heads) > super::FAST_TURN || s.registration != registration || s.paused || s.through != Through::World || f.index != index {
                     return false;
                 }
                 s.peek.restore();

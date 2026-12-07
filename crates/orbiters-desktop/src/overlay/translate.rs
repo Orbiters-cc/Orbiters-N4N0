@@ -49,7 +49,8 @@ const SORT_ORDER: u32 = 6;
 /// How long a translation takes to appear and to go.
 const FADE: Duration = Duration::from_millis(180);
 /// Maximum time spent waiting for proof of a hide before restoring the overlay and trying another look.
-const PEEK_BUDGET: Duration = Duration::from_millis(125);
+// near17k: 154/155 proved copies took 2–4 indices after acknowledgement, one took 5.
+const PEEK_BUDGET: Duration = Duration::from_millis(85);
 /// How old the compositor's mirror picture is when read, against the head poses recorded (the camera tiles' measure).
 const EYE_AGE: Duration = Duration::from_millis(15);
 /// A look's area wider than this (pixels) is read again, in part, at its own scale.
@@ -269,7 +270,7 @@ struct Shared {
     registration: u32,
     registration_cleared: u32,
     /// Lines back on screen, drawn at once but not yet confirmed ([`orbiters_translate::track::Track::returned`]): their
-    /// frame and overlay state for the one readable label currently being checked.
+    /// frame and overlay state for the due labels in one reading crop.
     peek: peek::Peek,
     status: TranslateStatus,
     /// The built-in translator's model, when it is the one translating (batch 1203).
@@ -343,7 +344,7 @@ struct Slot {
     /// Not seen through the pane translation looks through: faded out, kept for when it is again.
     outside: bool,
     /// Hidden for the reading thread's look at the words under it ([`Shared::peek`]).
-    peeked: bool,
+    peeked: Option<peek::Opening>,
 }
 
 /// The translations over VRChat's camera's screen: one overlay, its picture the camera's translations alone (clear elsewhere).
@@ -827,14 +828,22 @@ impl TranslateHost {
             Through::Camera => camera_shown.unwrap_or(0),
         };
         // What the turn shows, masked out of what is read, and for the reading thread's log line too (never waited for either).
+        let mut restored = Vec::new();
         if let Some(mut s) = self.shared.try_locked() {
             if through != Through::World || covered || s.registration != self.motion.registration || turn_speed(&s.heads) > FAST_TURN {
                 s.peek.restore();
             }
-            s.peek.apply(cx.overlay, cx.steamvr, &mut self.slots, &self.motion, &shown);
+            s.peek.apply(cx.overlay, cx.steamvr, &mut self.slots, &self.motion, &shown, &mut restored);
             s.shown = shown;
             s.status.shown = shown_now;
             s.world = follow;
+        } else {
+            // The render turn owns the handles. It can restore an expired hide even if
+            // the reading thread is stalled inside a driver call or owns the shared lock.
+            peek::restore_overdue(cx.overlay, &mut self.slots, &mut restored);
+        }
+        if !restored.is_empty() {
+            note(&format!("source checks: OpenVR hide request to show request (track, ms) {restored:?}")); // i18n: not shown
         }
         self.record_placed(now);
         let recording_s = self.record.as_ref().map(|r| RECORD_FOR.saturating_sub(now.saturating_duration_since(r.began)).as_secs() as u32);
@@ -949,7 +958,7 @@ impl TranslateHost {
                     // Straight alpha (paint.rs says why): the flag stays off.
                     let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, false);
                     let _ = overlay.set_sort_order(handle, SORT_ORDER);
-                    self.slots.push(Slot { handle, world_source: false, track: None, picture: None, pose: q.pose, width: q.width, alpha: 0.0, to: 0.0, visible: false, outside: false, peeked: false });
+                    self.slots.push(Slot { handle, world_source: false, track: None, picture: None, pose: q.pose, width: q.width, alpha: 0.0, to: 0.0, visible: false, outside: false, peeked: None });
                     Some(i)
                 })
             });
@@ -960,7 +969,7 @@ impl TranslateHost {
                 let Ok(handle) = super::slots::create(overlay, &format!("{}.translate.{i}", super::KEY), "Orbiters translation") else { continue }; // i18n: not shown (a name for SteamVR)
                 let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, false);
                 let _ = overlay.set_sort_order(handle, SORT_ORDER);
-                *slot = Slot { handle, world_source: false, track: None, picture: None, pose: q.pose, width: q.width, alpha: 0.0, to: 0.0, visible: false, outside: false, peeked: false };
+                *slot = Slot { handle, world_source: false, track: None, picture: None, pose: q.pose, width: q.width, alpha: 0.0, to: 0.0, visible: false, outside: false, peeked: None };
             }
             let new_line = slot.track != Some(q.track);
             if new_line || !slot.picture.as_ref().is_some_and(|p| Arc::ptr_eq(p, &q.picture)) {
@@ -1138,7 +1147,7 @@ impl TranslateHost {
         for slot in &mut self.slots {
             // Outside the pane: faded out, its line kept.
             let to = if slot.outside { 0.0 } else { slot.to };
-            if slot.peeked || slot.alpha == to && slot.visible == (to > 0.0) {
+            if slot.peeked.is_some() || slot.alpha == to && slot.visible == (to > 0.0) {
                 continue;
             }
             slot.alpha = if to > slot.alpha { (slot.alpha + step).min(to) } else { (slot.alpha - step).max(to) };
@@ -1202,7 +1211,7 @@ impl TranslateHost {
 
     fn fade_all(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, dt: f32) {
         for slot in &mut self.slots {
-            slot.peeked = false;
+            slot.peeked = None;
             slot.to = 0.0;
         }
         self.animate(overlay, presenter, dt.max(FADE.as_secs_f32()));

@@ -179,6 +179,10 @@ impl Engine {
             // Only its middle identifies our own overlay. The detector pads a word's
             // corners, which can run into a neighbouring overlay that was blanked.
             if hidden.iter().any(|h| h.contains(b.centre())) { return false; }
+            if whole.is_some() && source::masked_row(b, &hidden) {
+                clipped.push(b.clone());
+                return false;
+            }
             if let Some(area) = whole.and_then(|size| edge::retry_at_crop(b, pass, from, size, zoom)) {
                 crop_requests.push(CropRequest::new(b, from, area));
                 clipped.push(b.clone());
@@ -329,7 +333,7 @@ pub fn sightings(look: &Look, lines: &[Line], clipped: &mut Vec<TextBox>) -> Vec
 }
 
 pub(crate) fn place_lines(look: &Look, lines: &[Line], clipped: &mut Vec<TextBox>, requests: &mut Vec<CropRequest>) -> Vec<Sighting> {
-    placements(look, lines, clipped, requests).into_iter().map(|(l, p)| sighting(look, l, p)).collect()
+    placements(look, lines, clipped, requests).into_iter().map(|(l, p)| sighting(look, l, p, colours(&look.pair, &l.boxed))).collect()
 }
 
 fn placements<'a>(look: &Look, lines: &'a [Line], clipped: &mut Vec<TextBox>, requests: &mut Vec<CropRequest>) -> Vec<(&'a Line, Placed)> {
@@ -364,11 +368,11 @@ fn placements<'a>(look: &Look, lines: &'a [Line], clipped: &mut Vec<TextBox>, re
         .collect()
 }
 
-fn sighting(look: &Look, l: &Line, p: Placed) -> Sighting {
+fn sighting(look: &Look, l: &Line, p: Placed, colours: Colours) -> Sighting {
     Sighting {
         text: l.text.clone(),
         confidence: l.confidence,
-        colours: colours(&look.pair, &l.boxed),
+        colours,
         context: context(&look.pair, &p).unwrap_or_default(),
         in_eye: geometry::apply(&geometry::inverse(&look.pair.views[0].eye), p.centre()),
         placed: p,

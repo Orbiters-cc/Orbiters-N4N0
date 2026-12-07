@@ -1973,14 +1973,23 @@ fn reading(
             // An ordinary look can still read other signs. Include every label in the mask even if
             // the compositor has yet to put it back after an inconclusive peek.
             let at = Instant::now();
-            if let Err(e) = reader.read_pair_into(source, crops, &mut pictures) {
-                set_status(shared, TranslateState::Problem { key: orbiters_i18n::mark("SteamVR does not show the headset's view.").into(), detail: Some(e) });
-                std::thread::sleep(Duration::from_secs(1));
-                continue;
-            }
+            let timing = source.frame_timing();
+            let frame = match reader.read_pair_into(source, crops, &mut pictures) {
+                Ok(frame) => frame,
+                Err(e) => {
+                    set_status(shared, TranslateState::Problem { key: orbiters_i18n::mark("SteamVR does not show the headset's view.").into(), detail: Some(e) });
+                    std::thread::sleep(Duration::from_secs(1));
+                    continue;
+                }
+            };
             let taken = at.checked_sub(EYE_AGE).unwrap_or(at);
             let s = shared.locked();
             let Some(head) = head_at(&s.heads, taken) else { continue };
+            // Use the compositor's render pose whenever the copy has that frame's
+            // index. Keep the standing-to-world registration at capture time.
+            let head = frame.and_then(|id| timing.filter(|t| t.frame_index == id && t.hmd_pose.pose_is_valid))
+                .and_then(|t| head_at(&s.heads_standing, taken).map(|p| render_head(head, p, m34(&t.hmd_pose.device_to_absolute))))
+                .unwrap_or(head);
             (head, taken, s.shown.clone())
         };
         {
@@ -2476,6 +2485,11 @@ fn head_at(heads: &VecDeque<(Instant, M34)>, at: Instant) -> Option<M34> {
     heads.iter().min_by_key(|(t, _)| if *t > at { *t - at } else { at - *t }).map(|(_, m)| *m)
 }
 
+fn render_head(anchor_sample: M34, standing_sample: M34, render_standing: M34) -> M34 {
+    use orbiters_translate::geometry::{compose, inverse};
+    compose(&compose(&anchor_sample, &inverse(&standing_sample)), &render_standing)
+}
+
 /// How fast the head turned over the last tenth of a second, degrees a second.
 fn turn_speed(heads: &VecDeque<(Instant, M34)>) -> f32 {
     let Some((last_t, last)) = heads.back() else { return 0.0 };
@@ -2487,6 +2501,15 @@ fn turn_speed(heads: &VecDeque<(Instant, M34)>) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_stamped_ordinary_look_uses_its_render_head_in_the_captured_world() {
+        use orbiters_translate::geometry::{compose, rotation};
+        let world = rotation([0.,1.,0.], 0.6, [1.3,-0.1,0.2]);
+        let sample = rotation([0.,1.,0.], 0.2, [0.1,1.65,0.]);
+        let rendered = rotation([0.,1.,0.], 0.26, [0.13,1.65,0.]);
+        let got = super::render_head(compose(&world,&sample), sample, rendered);
+        assert!(got.iter().flatten().zip(compose(&world,&rendered).iter().flatten()).all(|(a,b)| (a-b).abs()<1e-5));
+    }
     /// Batch 1206, Enzo: "if the translation was off, it doesn't turn it on" and "after closing the camera it opened the handed translation,
     /// which I never asked for". The tile reads from its press with Translation off and with no panel found yet; once VRChat says its camera
     /// closed (or VRChat is gone) it reads no more, and with Translation off nothing else is read: no held screen opens.

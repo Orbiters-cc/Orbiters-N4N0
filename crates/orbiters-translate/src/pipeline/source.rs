@@ -2,12 +2,25 @@ use super::{edge, sighting, Engine, Look};
 use crate::geometry::{self, add, scale};
 use crate::ocr::{Line, Reader, Rgba, TextBox};
 use crate::place::{in_box, Pair, Placed};
-use crate::track::Sighting;
+use crate::track::{Colours, Sighting};
 
 /// Check the actual rectangle the overlay would draw against the OCR run, including
 /// its tilt. Two inconsistent stereo half-matches can fit a nearly edge-on plane.
 fn source_fits(pair: &Pair, b: &TextBox, placed: &Placed) -> bool {
     let c = placed.corners();
+    // The fitted plane can also extrapolate beyond its witnesses. The board film
+    // submitted a 9.15 m quad at 93 m, outside the range searched by stereo.
+    let view = &pair.views[0];
+    if !(crate::place::NEAREST..=crate::place::FURTHEST).contains(&placed.distance) {
+        return false;
+    }
+    let inverse = geometry::inverse(&view.eye);
+    if !c.iter().all(|&p| {
+        let depth = -geometry::apply(&inverse, p)[2];
+        depth <= crate::place::FURTHEST && geometry::norm(geometry::sub(p, geometry::origin(&view.eye))) >= crate::place::NEAREST
+    }) {
+        return false;
+    }
     let order = if b.vertical { [1, 2, 3, 0] } else { [0, 1, 2, 3] };
     let [Some(a), Some(z), Some(end), Some(lower)] = order.map(|i| pair.views[0].project(c[i])) else { return false };
     let outline = [a, z, end, lower];
@@ -17,6 +30,58 @@ fn source_fits(pair: &Pair, b: &TextBox, placed: &Placed) -> bool {
     let tolerance = 1.5 + 0.30 * b.thickness();
     x * u + y * v >= 12_f32.to_radians().cos() * x.hypot(y) * u.hypot(v)
         && outline.into_iter().zip(b.corners).all(|(q, p)| (q[0] - p[0]).hypot(q[1] - p[1]) <= tolerance)
+}
+
+/// CTC peaks locate letters along a run. Their box can be shorter than the
+/// visible strokes (especially after an adjacent overlay was blanked). Size the
+/// actual cover from those strokes. Sample in line coordinates so rotated text
+/// keeps its baseline. If the surface has no distinguishable ink, keep the OCR box.
+fn ink_box(pair: &Pair, b: &TextBox, colours: Colours) -> TextBox {
+    let h = b.thickness().max(1.0);
+    let w = b.length().max(1.0);
+    let pad = (0.50 * h / w).min(0.5);
+    let nx = (w * (1.0 + 2.0 * pad)).ceil().clamp(12.0, 256.0) as usize;
+    let ny = (1.6 * h).ceil().clamp(12.0, 96.0) as usize;
+    let bg = colours.background.map(f32::from);
+    let stroke = geometry::sub(colours.text.map(f32::from), bg);
+    let contrast = geometry::dot(stroke, stroke);
+    if contrast < 16.0 {
+        return b.clone();
+    }
+    let u = |i: usize| (1.0 + 2.0 * pad) * i as f32 / nx as f32 - pad;
+    let v = |i: usize| 1.6 * i as f32 / ny as f32 - 0.3;
+    let mut xs = vec![0u32; nx];
+    let mut ys = vec![0u32; ny];
+    let image = pair.pictures[0];
+    let from = pair.from[0];
+    for (j, row) in ys.iter_mut().enumerate() {
+        for (i, col) in xs.iter_mut().enumerate() {
+            let [x, y] = in_box(b, [(u(i) + u(i + 1)) * 0.5, (v(j) + v(j + 1)) * 0.5]);
+            let (x, y) = (x - from[0] as f32, y - from[1] as f32);
+            if x < 0.0 || y < 0.0 || x >= image.width as f32 || y >= image.height as f32 {
+                continue;
+            }
+            if geometry::dot(geometry::sub(image.sample(x, y), bg), stroke) >= 0.42 * contrast {
+                *row += 1;
+                *col += 1;
+            }
+        }
+    }
+    let span = |counts: &[u32], min: u32| Some((counts.iter().position(|&n| n >= min)?, 1 + counts.iter().rposition(|&n| n >= min)?));
+    let (Some((x0, x1)), Some((y0, y1))) = (span(&xs, 2), span(&ys, (nx as u32 / 64).max(2))) else { return b.clone() };
+    // Ink reaching the sampling boundary could be unrelated scenery or a
+    // neighbouring row. It cannot provide a reliable new edge for this source.
+    if x0 == 0 || x1 == nx || y0 == 0 || y1 == ny {
+        return b.clone();
+    }
+    let ink_h = (v(y1) - v(y0)) * h;
+    if ink_h < 0.30 * h || u(x1) - u(x0) < 0.45 {
+        return b.clone();
+    }
+    let side = 0.12 * ink_h / w;
+    let top = 0.5 * (crate::runs::RUN_HEIGHT - 1.0) * ink_h / h;
+    let corners = [[u(x0) - side, v(y0) - top], [u(x1) + side, v(y0) - top], [u(x1) + side, v(y1) + top], [u(x0) - side, v(y1) + top]].map(|p| in_box(b, p));
+    TextBox { corners, ..b.clone() }
 }
 
 /// Where these exact letters must be in the other eye if the proposed depth is right.
@@ -70,14 +135,39 @@ fn through_strokes(image: Rgba, from: [u32; 2], b: &TextBox) -> bool {
     false
 }
 
-/// A mask can split a word. Keep the exposed suffix out of translation even if
-/// the detector puts its centre just beyond the cover. Check the tight glyph run.
+fn overlaps(a: &[[f32; 2]], b: &[[f32; 2]]) -> bool {
+    // Both outlines are convex. A narrow, rotated cover can pass between all
+    // sample points even though it cuts the letters in two.
+    [a, b].into_iter().all(|p| {
+        p.iter().zip(p.iter().cycle().skip(1)).all(|(p, q)| {
+            let axis = [q[1] - p[1], p[0] - q[0]];
+            let extent = |c: &[[f32; 2]]| {
+                c.iter().map(|p| p[0] * axis[0] + p[1] * axis[1]).fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)))
+            };
+            let (lo, hi) = extent(a);
+            let (other_lo, other_hi) = extent(b);
+            lo <= other_hi && other_lo <= hi
+        })
+    })
+}
+
+/// Check the detector box before splitting it into runs. Its margins above and
+/// below the letters can touch another row. A cover crossing its own glyph band,
+/// including its ends, makes the whole read incomplete.
+pub(super) fn masked_row(b: &TextBox, hidden: &[crate::ocr::Polygon]) -> bool {
+    if hidden.is_empty() {
+        return false;
+    }
+    let half = 0.5 * crate::runs::letter_height(b) / b.thickness().max(1.0);
+    let ribbon = [[0., 0.5 - half], [1., 0.5 - half], [1., 0.5 + half], [0., 0.5 + half]].map(|p| in_box(b, p));
+    hidden.iter().any(|h| overlaps(&ribbon, &h.0))
+}
+
+/// A mask can split a word even when its centre is beyond the cover.
 fn touches_cover(look: &Look, eye: usize, b: &TextBox) -> bool {
     let pad = (0.4 * b.thickness() / b.length().max(1.0)).min(0.5);
-    look.shown
-        .iter()
-        .filter_map(|s| s.outline(&look.pair.views[eye]))
-        .any(|cover| (0..=8).any(|i| [0.2, 0.5, 0.8].into_iter().any(|y| cover.contains(in_box(b, [-pad + (1.0 + 2.0 * pad) * i as f32 / 8.0, y])))))
+    let run = [[-pad, 0.1], [1.0 + pad, 0.1], [1.0 + pad, 0.9], [-pad, 0.9]].map(|p| in_box(b, p));
+    look.shown.iter().filter_map(|s| s.outline(&look.pair.views[eye])).any(|cover| overlaps(&run, &cover.0))
 }
 
 /// Re-read at the proposed depth and scale. The recognition crop includes the
@@ -87,13 +177,25 @@ pub(super) fn verify(engine: &mut Engine, look: &Look, placed: Vec<(&Line, Place
     let mut accepted = Vec::new();
     let mut candidates = Vec::new();
     for (line, placed) in placed {
-        if !source_fits(pair, &line.boxed, &placed) || touches_cover(look, 0, &line.boxed) || through_strokes(pair.pictures[0], pair.from[0], &line.boxed) {
+        if touches_cover(look, 0, &line.boxed) || through_strokes(pair.pictures[0], pair.from[0], &line.boxed) {
             continue;
         }
-        let Some(right) = other_eye(pair, &line.boxed, &placed) else { continue };
-        if touches_cover(look, 1, &right) || !crate::place::agrees_at(pair, &line.boxed, &right) {
+        let project = |p: Placed| {
+            if !source_fits(pair, &line.boxed, &p) {
+                return None;
+            }
+            let right = other_eye(pair, &line.boxed, &p)?;
+            (!touches_cover(look, 1, &right) && crate::place::agrees_at(pair, &line.boxed, &right)).then_some((p, right))
+        };
+        // A shared sign plane can fit its neighbours while shearing this line.
+        // Try the same centre depth with an eye-parallel rectangle. Both halves
+        // must independently land on the strokes in the opposite eye again.
+        let Some((placed, right)) = project(placed).or_else(|| {
+            let plane = crate::place::Plane { point: placed.centre(), normal: geometry::axis(&pair.views[0].eye, 2) };
+            project(crate::place::on_plane(&pair.views[0], &line.boxed, &plane, placed.measured)?)
+        }) else {
             continue;
-        }
+        };
         let [x, y] = pair.from[1];
         let area = edge::capture(pair, 1);
         let pad = 0.25 * right.thickness() / right.length().max(1.0);
@@ -118,8 +220,19 @@ pub(super) fn verify(engine: &mut Engine, look: &Look, placed: Vec<(&Line, Place
         let Some(model) = model else { continue };
         let reads = model.read(pair.pictures[1], &boxes)?;
         for ((line, placed, _), other) in group.into_iter().zip(reads) {
+            // Both eyes use the same glyph-run boundaries. A trailing arrow is
+            // outside the word in either eye; a second run is ambiguous here.
+            let runs = crate::runs::split(&other);
+            let [other] = runs.as_slice() else { continue };
             if other.confidence >= super::LEAST && crate::track::key(&other.text) == crate::track::key(&line.text) {
-                let mut s = sighting(look, line, *placed);
+                let colours = super::colours(pair, &line.boxed);
+                let cover = ink_box(pair, &line.boxed, colours);
+                let plane = crate::place::Plane { point: placed.centre(), normal: geometry::axis(&placed.pose, 2) };
+                let Some(fit) = crate::place::on_plane(&pair.views[0], &cover, &plane, placed.measured) else { continue };
+                if !source_fits(pair, &cover, &fit) {
+                    continue;
+                }
+                let mut s = sighting(look, line, fit, colours);
                 s.confidence = s.confidence.min(other.confidence);
                 accepted.push(s);
             }
@@ -132,6 +245,14 @@ pub(super) fn verify(engine: &mut Engine, look: &Look, placed: Vec<(&Line, Place
 mod tests {
     use super::*;
     use crate::geometry::{rotation, EyeView, Mirror, IDENTITY};
+
+    #[test]
+    fn a_cover_cutting_the_detector_row_with_its_centre_outside_is_incomplete() {
+        let b = TextBox { corners: [[10., 10.], [190., 10.], [190., 50.], [10., 50.]], score: 1., vertical: false };
+        let mask = |x, y| crate::ocr::Polygon(vec![[x, y], [x + 5., y], [x + 5., y + 6.], [x, y + 6.]]);
+        assert!(masked_row(&b, &[mask(25., 27.)]), "a cut suffix can't establish its own line");
+        assert!(!masked_row(&b, &[mask(25., 10.)]), "another row touching detector padding leaves the word whole");
+    }
 
     #[test]
     fn a_slice_of_parallel_rails_is_not_a_printed_glyph() {
@@ -161,6 +282,8 @@ mod tests {
         let mut pair = Pair { pictures: [eye; 2], from: [[0; 2]; 2], views: [view; 2] };
         let p = crate::place::on_plane(&view, &b, &crate::place::Plane { point: [0., 0., -2.], normal: [0., 0., 1.] }, true).unwrap();
         assert!(source_fits(&pair, &b, &p) && crate::place::agrees_at(&pair, &b, &other_eye(&pair, &b, &p).unwrap()));
+        let far = crate::place::on_plane(&view, &b, &crate::place::Plane { point: [0., 0., -93.], normal: [0., 0., 1.] }, true).unwrap();
+        assert!(!source_fits(&pair, &b, &far), "even a perfect angular fit cannot place a line beyond the disparity search");
         for bad in [Placed { width: p.width * 3.0, ..p }, Placed { pose: rotation([0., 0., 1.], 60_f32.to_radians(), p.centre()), ..p }] {
             assert!(!source_fits(&pair, &b, &bad));
         }

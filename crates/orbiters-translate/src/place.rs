@@ -145,7 +145,9 @@ pub fn stereo_distance(pair: &Pair, b: &TextBox, part: [f32; 2]) -> Option<(f32,
     let inv = |i: f32| 1.0 / NEAREST + (1.0 / FURTHEST - 1.0 / NEAREST) * i / (STEPS - 1) as f32;
     let scores: Vec<f32> = (0..STEPS).map(|i| score_at(1.0 / inv(i as f32))).collect();
     let (best, &peak) = scores.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1))?;
-    if peak < GOOD_MATCH {
+    // At the last bin, a match that keeps improving all the way to zero
+    // disparity has no measured finite depth (a beam or distant scenery).
+    if peak < GOOD_MATCH || (best == STEPS - 1 && peak - score_at(1.0e6) < DISTINCT) {
         return None;
     }
     // The best match away from the peak's own hill.
@@ -162,7 +164,7 @@ pub fn stereo_distance(pair: &Pair, b: &TextBox, part: [f32; 2]) -> Option<(f32,
         best as f32
     };
     // A finer look about it.
-    let (lo, hi) = (inv(at - 0.5), inv(at + 0.5));
+    let (lo, hi) = (inv((at - 0.5).max(0.0)), inv((at + 0.5).min((STEPS - 1) as f32)));
     let (mut best_d, mut best_s) = (1.0 / inv(at), peak);
     for k in 0..=8 {
         let d = 1.0 / (lo + (hi - lo) * k as f32 / 8.0);

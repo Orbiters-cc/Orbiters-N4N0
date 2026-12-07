@@ -185,7 +185,7 @@ pub struct Core {
     /// Lines the translator failed on, and when: asked again after a while.
     failed: HashMap<(String, String), f64>,
     last_failure: Option<Failure>,
-    painted: HashMap<u64, (String, Colours, Arc<Painted>)>,
+    painted: HashMap<u64, (String, Colours, Arc<Painted>, f32)>,
     pub reader: Reader,
     /// The translator has warmed up.
     warm: bool,
@@ -451,8 +451,10 @@ impl Core {
             wanted.push((t.id, translation.clone(), t.colours, t.placed));
         }
         for (id, translation, colours, placed) in wanted {
+            let aspect = placed.width / placed.height.max(1e-4);
             let fresh = match self.painted.get(&id) {
-                Some((text, c, _)) => text != &translation || colours_far(*c, colours),
+                Some((text, c, _, previous)) => text != &translation || colours_far(*c, colours)
+                    || self.tracker.world_reads && (aspect - previous).abs() > 0.04 * aspect,
                 None => true,
             };
             if fresh {
@@ -461,7 +463,7 @@ impl Core {
                 } else {
                     self.painter.paint(&translation, colours, placed.width, placed.height)
                 });
-                self.painted.insert(id, (translation.clone(), colours, painted));
+                self.painted.insert(id, (translation.clone(), colours, painted, aspect));
             }
             let picture = self.painted[&id].2.clone();
             let [width, height] = if self.tracker.world_reads { picture.world_size(placed.width, placed.height) } else { [picture.quad_width, picture.quad_height] };

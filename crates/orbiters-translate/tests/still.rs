@@ -907,6 +907,71 @@ fn on_the_recorded_board_our_own_labels_are_never_read() {
     }
     wide_and_offset_words_on_a_stationary_board(&mut engine);
     recorded_resting_board(&mut engine);
+    the_cover_spans_the_visible_strokes_in_both_recorded_eyes(&mut engine);
+}
+
+/// Near17c's original stereo PNGs. The bare Brushes row is about 136 x 34 pixels
+/// in both eyes. The night build's labels occupy rows above and below it.
+fn the_cover_spans_the_visible_strokes_in_both_recorded_eyes(engine: &mut pipeline::Engine) {
+    let eyes = views(&geometry::IDENTITY).map(|view| EyeView { size: [3168., 3456.], ..view });
+    let (w, h, left) = recorded("near17c-board-left.png");
+    let (_, _, right) = recorded("near17c-board-right.png");
+    let from = [[1480, 1320], [690, 1320]];
+    let pair = Pair { views: eyes, pictures: [pipeline::rgba(w, h, &left), pipeline::rgba(w, h, &right)], from };
+    let look = Look { pair, area: [1480, 1320, w, h], zoom: None, shown: &[] };
+    let (read, _) = engine.read_world(&look).unwrap();
+    let sources = read.world.unwrap();
+    let s = sources.iter().find(|s| s.text == "Brushes").unwrap_or_else(|| panic!("bare word, real stereo: {sources:?}, left {:?}", read.complete));
+    struct French;
+    impl Translator for French {
+        fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
+            Ok(vec!["Brosses".into(); batch.lines.len()])
+        }
+    }
+    let mut core = Core::new(None, Box::new(French), Reader { target: "fr".into(), reads: vec![] });
+    let gaze = ([0.; 3], [0., 0., -1.]);
+    for now in [0., 0.5] {
+        let one = pipeline::ReadLines { world: Some(vec![s.clone()]), ..Default::default() };
+        core.follow(now, &look, one, Default::default(), gaze);
+    }
+    let one = pipeline::ReadLines { world: Some(vec![s.clone()]), ..Default::default() };
+    let mut scene = core.follow(1., &look, one, Default::default(), gaze);
+    let wait = std::time::Instant::now();
+    while scene.quads.is_empty() && wait.elapsed().as_secs() < 3 {
+        if let Some(update) = core.poll(1., gaze) {
+            scene = update;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let q = &scene.quads[0];
+    let quad = Shown { pose: q.pose, width: q.width, height: q.height, track: None };
+    for (i, pixels) in [&left, &right].into_iter().enumerate() {
+        let outline = orbiters_translate::ocr::Polygon(quad.corners().map(|p| eyes[i].project(p).unwrap()).into());
+        let mut ink = 0;
+        let mut covered = 0;
+        for y in 365..407 {
+            for x in 96..252 {
+                let j = ((y * w + x) * 4) as usize;
+                if pixels[j + 2] > 63 && pixels[j + 1] > 29 {
+                    ink += 1;
+                    covered += u32::from(outline.contains([(x + from[i][0]) as f32, (y + from[i][1]) as f32]));
+                }
+            }
+        }
+        assert!(ink > 300 && covered * 100 >= ink * 98, "eye {i}: only {covered}/{ink} source pixels covered, outline {outline:?}");
+        let mut rows = q
+            .picture
+            .rgba
+            .chunks_exact(q.picture.width as usize * 4)
+            .enumerate()
+            .filter(|(_, r)| r.chunks_exact(4).any(|p| p[0] > 180 && p[3] > 200))
+            .map(|(i, _)| i);
+        let first = rows.next().unwrap();
+        let fraction = (rows.last().unwrap() - first + 1) as f32 / q.picture.height as f32;
+        let c = &outline.0;
+        let ink_height = fraction * ((c[0][0] - c[3][0]).hypot(c[0][1] - c[3][1]));
+        assert!((25.0..=39.0).contains(&ink_height), "eye {i}: {ink_height} px of translated strokes for a 34 px source");
+    }
 }
 
 /// Near17b saved the composited left eye at two times. Here its known board crop

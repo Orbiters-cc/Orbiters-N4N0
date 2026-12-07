@@ -322,17 +322,21 @@ impl Tracker {
                 .filter_map(|(i, t)| {
                     // (How alike they read is worked out only for lines as near.)
                     let d = geometry::norm(sub(t.placed.centre(), s.placed.centre()));
-                    if t.world_source && !t.settled() {
+                    if t.world_source {
                         let h = t.placed.height.min(s.placed.height);
                         let w = t.placed.width.min(s.placed.width);
                         let delta = sub(t.placed.centre(), s.placed.centre());
-                        if t.key != k || now <= t.last_seen
-                            || geometry::dot(delta, geometry::axis(&t.placed.pose, 0)).abs() > 0.3 * w
-                            || geometry::dot(delta, geometry::axis(&t.placed.pose, 1)).abs() > 0.45 * h
-                            || geometry::dot(geometry::axis(&t.placed.pose, 0), geometry::axis(&s.placed.pose, 0)) < 15_f32.to_radians().cos()
-                            || t.placed.height.max(s.placed.height) > 1.5 * h || t.placed.width.max(s.placed.width) > 1.5 * w {
+                        // A nearby row is a different source even when it spells the
+                        // same thing and is inside the stereo depth error. Also never
+                        // edit the words of a covered track from a read beside it.
+                        let across = geometry::dot(delta, geometry::axis(&t.placed.pose, 1)).abs();
+                        if across > 0.45 * h || (t.settled() && t.key != k && seen(t) != Seen::Open) {
                             return None;
                         }
+                        if !t.settled() && (t.key != k || now <= t.last_seen
+                            || geometry::dot(delta, geometry::axis(&t.placed.pose, 0)).abs() > 0.3 * w
+                            || geometry::dot(geometry::axis(&t.placed.pose, 0), geometry::axis(&s.placed.pose, 0)) < 15_f32.to_radians().cos()
+                            || t.placed.height.max(s.placed.height) > 1.5 * h || t.placed.width.max(s.placed.width) > 1.5 * w) { return None; }
                     }
                     let same_spot = t.returned && d <= 0.5 * t.placed.height.max(s.placed.height) && seen(t) == Seen::Open;
                     (d < tolerance(&t.placed, &s.placed, self.anchor_error) && (same_spot || one_line(&t.key, &k))).then_some((i, d))
@@ -847,6 +851,14 @@ mod tests {
         assert!(!t.tracks[0].settled());
         t.update(13.0, vec![seen("Directory", 0.0)], &|_| Seen::Open);
         assert!(t.tracks[0].settled());
+        let id = t.tracks[0].id;
+        for at in [14., 15.] {
+            let mut neighbour=seen("Directory",0.0);
+            neighbour.placed.pose[1][3]=neighbour.placed.height;
+            t.update(at,vec![neighbour],&|_| Seen::Covered {changed:false});
+        }
+        assert_eq!(t.get(id).unwrap().placed.pose[1][3], 0.0, "an adjoining row must not drag a covered label off its words");
+        assert_eq!(t.tracks.iter().filter(|l| l.settled()).count(),2);
     }
 
     #[test]

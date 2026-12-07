@@ -32,11 +32,18 @@ pub struct Painter {
     ctx: egui::Context,
 }
 
+fn world_box_pixels(width: f32, height: f32) -> f32 {
+    // Reserve room for a translation to grow while retaining the whole source
+    // aspect, even for a banner wider than the texture limit at 72 pixels high.
+    BOX_PIXELS.min(MOST_PIXELS * height.max(1e-4) / (LONGER * width.max(1e-4))).max(1.0)
+}
+
 impl Painted {
     /// Scale a cached texture to today's source measurement. SteamVR takes a width
     /// and derives height from texture aspect, so both limits need one uniform scale.
     pub(crate) fn world_size(&self, width: f32, height: f32) -> [f32; 2] {
-        let pixel = (height / BOX_PIXELS).min(width * LONGER / self.width as f32).min(height * WORLD_ROWS / self.height as f32);
+        let pixel = (height / world_box_pixels(width, height)).max(width / self.width as f32).max(height / self.height as f32)
+            .min(width * LONGER / self.width as f32).min(height * WORLD_ROWS / self.height as f32);
         [self.width as f32 * pixel, self.height as f32 * pixel]
     }
 }
@@ -78,31 +85,37 @@ pub fn text_colour(c: Colours) -> [u8; 3] {
 impl Painter {
     /// `text` over a box of `width` x `height` metres coloured as `colours` say.
     pub fn paint(&mut self, text: &str, colours: Colours, width: f32, height: f32) -> Painted {
-        self.paint_with_letters(text, colours, width, height, 1.0)
+        self.paint_with_letters(text, colours, width, height, None)
     }
 
     pub(crate) fn paint_world(&mut self, text: &str, colours: Colours, width: f32, height: f32) -> Painted {
         // On a vertical run each source letter is at most one column wide.
         // Using the height of the whole column made a single Latin glyph fill it.
-        self.paint_with_letters(text, colours, width, height, (width / height.max(1e-4)).min(1.0))
+        self.paint_with_letters(text, colours, width, height, Some((width / height.max(1e-4)).min(1.0)))
     }
 
-    fn paint_with_letters(&mut self, text: &str, colours: Colours, width: f32, height: f32, letter_scale: f32) -> Painted {
-        let px_per_m = BOX_PIXELS / height.max(1e-4);
-        let (box_w, box_h) = ((width * px_per_m).max(8.0), BOX_PIXELS);
+    fn paint_with_letters(&mut self, text: &str, colours: Colours, width: f32, height: f32, world_letters: Option<f32>) -> Painted {
+        let box_h = if world_letters.is_some() { world_box_pixels(width, height) } else { BOX_PIXELS };
+        let px_per_m = box_h / height.max(1e-4);
+        let box_w = (width * px_per_m).max(8.0);
         let ink = text_colour(colours);
         let ink32 = egui::Color32::from_rgb(ink[0], ink[1], ink[2]);
         // Letters as tall as the original's, never taller: a font's size is about its CJK letters' height, Latin
         // capitals are seven tenths of it.
-        let start = (box_h * LETTERS_IN_BOX * letter_scale).max(1.0);
+        let letter_height = (box_h * LETTERS_IN_BOX * world_letters.unwrap_or(1.0)).max(1.0);
         let family = orbiters_ui::fonts::family(500.0);
         let layout = |ctx: &egui::Context, size: f32, wrap: f32| ctx.fonts_mut(|f| f.layout(text.to_string(), egui::FontId::new(size, family.clone()), ink32, wrap));
         // Twice: letters of a script not drawn before open their font on the first layout.
-        let _ = layout(&self.ctx, start, f32::INFINITY);
+        let first = layout(&self.ctx, letter_height, f32::INFINITY);
+        // A Latin capital occupies only part of its font's em. Match the actual
+        // painted strokes to the measured source ink height.
+        let start = if world_letters.is_some() && first.mesh_bounds.height() > 0.0 {
+            letter_height * (letter_height / first.mesh_bounds.height()).clamp(0.7, 1.7)
+        } else { letter_height };
         let margin = box_h * 0.18;
         let (mut size, mut quad_w, mut quad_h) = (start, box_w, box_h);
         let mut wrap = f32::INFINITY;
-        let fits = |g: &egui::Galley, w: f32, h: f32| g.size().x <= w - 2.0 * margin * 0.5 && g.size().y <= h;
+        let fits = |g: &egui::Galley, w: f32, h: f32| g.size().x <= w - margin && (if world_letters.is_some() { g.mesh_bounds.height() } else { g.size().y }) <= h;
         let mut galley = layout(&self.ctx, size, wrap);
         while !fits(&galley, quad_w, quad_h) && size > start * SMALLEST {
             size *= 0.94;
@@ -115,17 +128,26 @@ impl Painter {
             } else {
                 // Two lines (or more), the box as long as it may grow and taller.
                 quad_w = (box_w * LONGER).min(MOST_PIXELS);
-                wrap = quad_w - margin;
+                wrap = (quad_w - margin).max(1.0);
                 galley = layout(&self.ctx, size, wrap);
+                if world_letters.is_some() {
+                    // Fit long text inside the bounded world cover. Shrinking
+                    // the completed texture would reveal the word underneath.
+                    while galley.size().y + margin > WORLD_ROWS * box_h && size > 1.0 {
+                        size = (size * 0.88).max(1.0);
+                        galley = layout(&self.ctx, size, wrap);
+                    }
+                }
                 quad_h = quad_h.max(galley.size().y + margin);
+                if world_letters.is_some() { quad_h = quad_h.min(WORLD_ROWS * box_h); }
             }
         }
         let (w, h) = (quad_w.min(MOST_PIXELS).ceil() as u32, quad_h.ceil() as u32);
-        let rgba = self.draw(w, h, colours.background, &galley, ink32);
+        let rgba = self.draw(w, h, colours.background, &galley, ink32, world_letters.is_some());
         Painted { width: w, height: h, rgba, quad_width: w as f32 / px_per_m, quad_height: h as f32 / px_per_m }
     }
 
-    fn draw(&mut self, w: u32, h: u32, background: [u8; 3], galley: &std::sync::Arc<egui::Galley>, ink: egui::Color32) -> Vec<u8> {
+    fn draw(&mut self, w: u32, h: u32, background: [u8; 3], galley: &std::sync::Arc<egui::Galley>, ink: egui::Color32, centre_ink: bool) -> Vec<u8> {
         let mut painter = orbiters_ui::software::Software::new(w, h);
         let size = egui::vec2(w as f32, h as f32);
         let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
@@ -133,7 +155,8 @@ impl Painter {
         let mut full = self.ctx.run_ui(input, |ui| {
             let p = ui.painter();
             // From the line's start, as the original was written (the box's padding before it), centred across.
-            let at = egui::pos2(((size.y * 0.36).min((size.x - galley.size().x) / 2.0)).max(0.0), (size.y - galley.size().y) / 2.0);
+            let centre = if centre_ink && galley.mesh_bounds.is_finite() { galley.mesh_bounds.center().y } else { galley.size().y * 0.5 };
+            let at = egui::pos2(((size.y * 0.36).min((size.x - galley.size().x) / 2.0)).max(0.0), size.y * 0.5 - centre);
             p.galley(at, galley.clone(), ink);
         });
         // A new painter has none of the fonts' atlas: the whole of it first (egui sends only what changed since its last
@@ -229,6 +252,17 @@ mod tests {
         assert_eq!(text_colour(Colours { background: [240, 240, 240], text: [20, 30, 40] }), [20, 30, 40]);
         assert_eq!(text_colour(Colours { background: [240, 240, 240], text: [220, 220, 220] }), [16, 16, 16]);
         assert_eq!(text_colour(Colours { background: [20, 20, 30], text: [40, 40, 40] }), [250, 250, 250]);
+    }
+
+    #[test]
+    fn a_long_translation_or_a_wide_banner_still_covers_its_whole_source() {
+        let mut p = Painter::default();
+        let c = Colours { background: [0;3], text: [255;3] };
+        for (w,h) in [(0.035,0.24),(4.5,0.04)] {
+            let texture = p.paint_world("Many more words than the original inscription", c, w, h);
+            let [qw,qh] = texture.world_size(w,h);
+            assert!(qw + 1e-5 >= w && qh + 1e-5 >= h, "source {w} x {h}, cover {qw} x {qh}");
+        }
     }
 
     #[test]

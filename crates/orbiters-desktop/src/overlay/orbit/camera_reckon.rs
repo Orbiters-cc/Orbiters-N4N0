@@ -595,12 +595,23 @@ impl Reckon {
         if let Some(hand) = self.held {
             let other = 1 - hand;
             let pressed = grips[other] && !was_grips[other];
-            if !grips[hand] {
+            // The receiver pressed in the release poll. VRChat uses the held
+            // panel's reach here, just as on a press one poll after release.
+            let receiver = if !grips[hand] && pressed && !self.rules_before() {
+                hands[other].filter(|pose| vrchat_takes(&HELD_TAKE, &room, pose, other, self.scale()))
+            } else {
+                None
+            };
+            if let Some(pose) = receiver {
+                self.held = Some(other);
+                self.at = Some(then(&undone(&pose), &room));
+                happened.taken = Some(other);
+                happened.passed_from = Some(hand);
+            } else if !grips[hand] {
                 self.held = None;
                 self.at = Some(room);
                 self.let_go_at[hand] = Some(now);
                 happened.let_go = Some(hand);
-                // Pressed in the very frame the holder let go: nothing (sandbox 2026-11-16: VRChat left it lying).
                 if pressed {
                     happened.ignored = Some(other);
                 }
@@ -1493,13 +1504,51 @@ mod tests {
         let (_, h) = reckon.tick([near(-1.0), near(0.0)], [true, true], [false; 2]);
         assert_eq!((h.taken, h.ignored), (None, Some(0)));
         assert_eq!(reckon.held_hand(), Some(1));
-        // Pressed in the very frame the holder lets go: it lies there (as VRChat did in the sandbox).
+        // The original nightly.10 example at -0.1 m is inside held reach.
+        // Keep both verdicts in the replay so the precise change is explicit.
+        for old_rules in [true, false] {
+            let mut reckon = Reckon { rules_before: old_rules, ..Reckon::lying_at(panel) };
+            let hands = [near(-0.1), near(0.0)];
+            reckon.tick(hands, [false; 2], [false; 2]);
+            reckon.tick(hands, [false, true], [false; 2]);
+            let (_, h) = reckon.tick(hands, [true, false], [false; 2]);
+            if old_rules {
+                assert_eq!((h.taken, h.let_go, h.ignored), (None, Some(1), Some(0)));
+                assert_eq!(reckon.held_hand(), None);
+            } else {
+                assert_eq!((h.taken, h.passed_from, h.ignored), (Some(0), Some(1), None));
+                assert_eq!(reckon.held_hand(), Some(0));
+            }
+        }
+        // Pressed in the release poll outside takeover reach: it lies there.
         let mut reckon = Reckon::lying_at(panel);
-        reckon.tick([near(-0.1), near(0.0)], [false; 2], [false; 2]);
-        reckon.tick([near(-0.1), near(0.0)], [false, true], [false; 2]);
-        let (_, h) = reckon.tick([near(-0.1), near(0.0)], [true, false], [false; 2]);
+        reckon.tick([near(-1.0), near(0.0)], [false; 2], [false; 2]);
+        reckon.tick([near(-1.0), near(0.0)], [false, true], [false; 2]);
+        let (_, h) = reckon.tick([near(-1.0), near(0.0)], [true, false], [false; 2]);
         assert_eq!((h.taken, h.let_go, h.ignored), (None, Some(1), Some(0)));
         assert_eq!(reckon.held_hand(), None);
+    }
+
+    #[test]
+    fn camera_pair7_same_poll_pass_keeps_the_panel_in_the_receiving_hand() {
+        let cases: Value = serde_json::from_str(include_str!("testdata_camera/pair7-same-poll.json")).unwrap();
+        for case in cases.as_array().unwrap() {
+            let giver = case["passed_from"].as_u64().unwrap() as usize;
+            let receiver = 1 - giver;
+            let panel = m(&case["panel"]);
+            let mut hands = [Some(m(&case["hands"][0])), Some(m(&case["hands"][1]))];
+            let mut reckon = Reckon::lying_at(panel);
+            reckon.put(Some(giver), panel, hands[giver]);
+            reckon.tick(hands, [giver == 0, giver == 1], [false; 2]);
+            let grips = [receiver == 0, receiver == 1];
+            let (at_pass, h) = reckon.tick(hands, grips, [false; 2]);
+            assert_eq!((h.taken, h.passed_from, h.ignored), (Some(receiver), Some(giver), None));
+            let original = at_pass.unwrap();
+            assert!(apart(&original, &panel) < 1e-6);
+            hands[receiver].as_mut().unwrap().m[0][3] += 0.1;
+            let carried = reckon.tick(hands, grips, [false; 2]).0.unwrap();
+            assert!((carried.m[0][3] - original.m[0][3] - 0.1).abs() < 1e-6);
+        }
     }
 
     /// Every two-hand sequence measured on VRChat's real panel in the sandbox (2026-11-16, `testdata_camera/sandbox-2026-11-16/hands.json`):

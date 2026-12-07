@@ -1593,7 +1593,7 @@ impl Reposition {
                 return Err("the picture predates a tracking gap or hand-off"); // i18n: not shown (diagnostics)
             }
             if s.odd {
-                s.way_up = "the fifth mark";
+                s.way_up = "the fifth mark"; // i18n: not shown (diagnostics)
             } else {
                 if let Some((at, pose)) = self.direction {
                     if s.at >= at && (turned_deg(&s.panel, &pose) > 35.0 || apart_m(&s.panel, &pose) > 0.10) {
@@ -1606,11 +1606,11 @@ impl Reposition {
                 s.way_up = match self.direction {
                     Some((at, pose)) if s.at >= at => {
                         if held.is_some() {
-                            "held since the fifth mark"
+                            "held since the fifth mark" // i18n: not shown (diagnostics)
                         } else if s.at.duration_since(at) <= ORIENTATION_GAP {
-                            "the fifth mark moments before"
+                            "the fifth mark moments before" // i18n: not shown (diagnostics)
                         } else if apart_m(&s.panel, &pose) <= LYING_SAME_M && turned_deg(&s.panel, &pose) <= LYING_SAME_DEG {
-                            "lying untouched where the fifth mark saw it"
+                            "lying untouched where the fifth mark saw it" // i18n: not shown (diagnostics)
                         } else {
                             ""
                         }

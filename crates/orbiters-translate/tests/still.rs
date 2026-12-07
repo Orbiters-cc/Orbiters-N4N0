@@ -884,8 +884,8 @@ fn on_the_recorded_board_our_own_labels_are_never_read() {
             let picture = recorded.crop([x, 0, w - x, h]);
             let view = EyeView { size: [(w - x) as f32, h as f32], ..views(&head_at(0.0, 0.0))[0] };
             let look = Look { pair: Pair { pictures: [picture.view(); 2], from: [[0; 2]; 2], views: [view; 2] }, area: [0, 0, w - x, h], shown: &[], zoom: None };
-            let (mut read, timing) = engine.read_world(&look).unwrap();
-            assert!(timing.retry_area.is_none());
+            let (mut read, _) = engine.read_world(&look).unwrap();
+            assert!(read.crop_requests.is_empty());
             let found = pipeline::sightings(&look, &read.complete, &mut read.clipped);
             if x == cut {
                 let on_word = |b: &orbiters_translate::ocr::TextBox| {
@@ -923,33 +923,41 @@ fn wide_and_offset_words_on_a_stationary_board(engine: &mut pipeline::Engine) {
         let gaze = (geometry::origin(&view.eye), [0.0, 0.0, -1.0]);
         let mut core = Core::new(None, Box::new(French), Reader { target: "fr".into(), reads: vec![] });
         let mut retry = None;
-        let mut scene = Default::default();
-        for n in 1..=4 {
+        for n in 1..=8 {
             let areas = pipeline::world_read_areas([size; 2], retry);
             let crops = areas.map(|a| eye.crop(a));
             let pair = Pair { pictures: [crops[0].view(), crops[1].view()], from: areas.map(|a| [a[0], a[1]]), views: [view; 2] };
             let look = Look { pair, area: areas[0], shown: &[], zoom: None };
             let (read, timing) = engine.read_world(&look).unwrap();
+            if n > 4 {
+                assert!(retry.is_none() && !read.clipped.is_empty(), "the known sign stays across the ordinary crop on look {n}");
+            }
             println!("stationary word, eye {size:?}, look {n}, read {:?}: detection {:.1} ms, recognition {:.1} ms", areas[0], timing.detect, timing.read);
             if n == 1 {
-                assert!(read.complete.is_empty() && timing.retry_area.is_some(), "first look: {read:?}, {timing:?}");
+                assert!(read.complete.is_empty() && !read.crop_requests.is_empty(), "first look: {read:?}, {timing:?}");
             }
             if n == 2 {
                 assert!(read.complete.iter().any(|l| l.text == "Welcome"), "wider read: {read:?}");
                 let expected_width = if width > length * 2 { width * 70 / 100 } else { width };
                 assert_eq!(areas[0][2], expected_width, "a short word needs only a shifted crop");
             }
-            scene = core.follow(n as f64, &look, read, timing, gaze);
+            let mut scene = core.follow(n as f64, &look, read, timing, gaze);
             retry = scene.timings.retry_area;
+            if n == 4 {
+                // Poll the provider without taking another look: the original four-look display bound.
+                let wait = std::time::Instant::now();
+                while scene.quads.is_empty() && wait.elapsed() < std::time::Duration::from_secs(3) {
+                    if let Some(update) = core.poll(4.0, gaze) { scene = update; }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                assert_eq!(core.cached("Welcome").map(String::as_str), Some("Bienvenue"));
+            }
+            if n >= 4 {
+                assert_eq!(scene.quads.len(), 1, "same head, four looks including the second sighting");
+                assert!(retry.is_none(), "an established sign must leave the next look free");
+                assert!(core.tracker.tracks.len() == 1 && core.tracker.tracks[0].settled());
+            }
         }
-        // The provider answers asynchronously. Poll for that answer without taking another look.
-        let wait = std::time::Instant::now();
-        while scene.quads.is_empty() && wait.elapsed() < std::time::Duration::from_secs(3) {
-            if let Some(update) = core.poll(4.0, gaze) { scene = update; }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        assert_eq!(core.cached("Welcome").map(String::as_str), Some("Bienvenue"));
-        assert_eq!(scene.quads.len(), 1, "same head, four looks including the second sighting");
     }
     // Both physical borders now cross printed strokes. Reading the widest possible
     // picture can never make this word whole.
@@ -959,9 +967,24 @@ fn wide_and_offset_words_on_a_stationary_board(engine: &mut pipeline::Engine) {
     let size = [eye.width, eye.height];
     let view = EyeView { size: size.map(|v| v as f32), ..views(&head_at(0.0, 0.0))[0] };
     let look = Look { pair: Pair { pictures: [eye.view(); 2], from: [[0; 2]; 2], views: [view; 2] }, area: [0, 0, eye.width, eye.height], shown: &[], zoom: None };
-    let (read, timing) = engine.read_world(&look).unwrap();
+    let (read, _) = engine.read_world(&look).unwrap();
     assert!(read.complete.is_empty() && !read.clipped.is_empty(), "physical edges cut this word: {read:?}");
-    assert!(timing.retry_area.is_none());
+    assert!(read.crop_requests.is_empty());
+    let mut core = Core::new(None, Box::new(French), Reader { target: "fr".into(), reads: vec![] });
+    let mut retry = None;
+    let mut attempts = 0;
+    for n in 1..=12 {
+        attempts += usize::from(retry.is_some());
+        let areas = pipeline::world_read_areas([size; 2], retry);
+        let crops = areas.map(|a| eye.crop(a));
+        let pair = Pair { pictures: [crops[0].view(), crops[1].view()], from: areas.map(|a| [a[0], a[1]]), views: [view; 2] };
+        let look = Look { pair, area: areas[0], shown: &[], zoom: None };
+        let (read, timing) = engine.read_world(&look).unwrap();
+        let scene = core.follow(n as f64, &look, read, timing, ([0.0; 3], [0.0, 0.0, -1.0]));
+        assert!(scene.quads.is_empty() && core.tracker.tracks.is_empty());
+        retry = scene.timings.retry_area;
+    }
+    assert_eq!(attempts, 2, "a stationary word cut by the eye gets two attempts to recover");
 }
 
 #[test]

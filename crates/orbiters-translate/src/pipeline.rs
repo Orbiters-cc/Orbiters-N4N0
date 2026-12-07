@@ -8,7 +8,10 @@ use crate::place::{self, Pair, Placed};
 use crate::track::{Colours, Seen, Sighting, Track};
 use std::time::Instant;
 mod edge;
+mod retry;
 pub use edge::whole_source;
+pub(crate) use retry::CropRetries;
+pub use retry::CropRequest;
 
 /// Usually read the middle 70% of the left eye, with extra disparity room on the right.
 /// A crop-boundary retry replaces that pass and takes the right eye whole for stereo placement.
@@ -76,6 +79,8 @@ pub struct ReadLines {
     pub complete: Vec<Line>,
     /// Bounds of incomplete detections in whole-eye pixels, retained as evidence for known lines.
     pub clipped: Vec<TextBox>,
+    /// Software crop cuts, kept individually until compared with the tracked sources.
+    pub crop_requests: Vec<CropRequest>,
 }
 
 /// The text reader's models, loaded.
@@ -157,12 +162,13 @@ impl Engine {
         let mut boxes = self.detector.detect(&DetInput { picture: reading, area, size: det_size(area, self.detail), hidden: &[] })?;
         let known: Vec<_> = boxes.iter().map(|b| b.bounds()).collect();
         let mut clipped = Vec::new();
+        let mut crop_requests = Vec::new();
         let mut complete = |b: &TextBox, pass, zoom| {
             // Only its middle identifies our own overlay. The detector pads a word's
             // corners, which can run into a neighbouring overlay that was blanked.
             if hidden.iter().any(|h| h.contains(b.centre())) { return false; }
             if let Some(area) = whole.and_then(|size| edge::retry_at_crop(b, pass, from, size, zoom)) {
-                edge::include(&mut timings.retry_area, area);
+                crop_requests.push(CropRequest::new(b, from, area));
                 clipped.push(b.clone());
                 false
             } else if edge::cuts_ink(reading, pass, b) {
@@ -223,7 +229,7 @@ impl Engine {
                 *c = [c[0] + from[0] as f32, c[1] + from[1] as f32];
             }
         }
-        Ok((ReadLines { complete: lines, clipped }, timings))
+        Ok((ReadLines { complete: lines, clipped, crop_requests }, timings))
     }
 }
 
@@ -307,17 +313,17 @@ fn own_script(reader: Reader, text: &str) -> bool {
 
 /// The lines of a look placed in the room, with their colours and surroundings.
 pub fn sightings(look: &Look, lines: &[Line], clipped: &mut Vec<TextBox>) -> Vec<Sighting> {
-    place_lines(look, lines, clipped, &mut None)
+    place_lines(look, lines, clipped, &mut Vec::new())
 }
 
-pub(crate) fn place_lines(look: &Look, lines: &[Line], clipped: &mut Vec<TextBox>, retry: &mut Option<[u32; 4]>) -> Vec<Sighting> {
+pub(crate) fn place_lines(look: &Look, lines: &[Line], clipped: &mut Vec<TextBox>, requests: &mut Vec<CropRequest>) -> Vec<Sighting> {
     let area = edge::intersect(look.area, edge::capture(&look.pair, 0));
     let lines: Vec<_> = lines.iter().filter(|l| {
         let whole = l.boxed.corners.iter().all(|&p| edge::inside(area, p));
         if !whole {
             clipped.push(l.boxed.clone());
             if let Some(next) = edge::retry_at_crop(&l.boxed, area, [0; 2], look.pair.views[0].size.map(|v| v as u32), false) {
-                edge::include(retry, next);
+                requests.push(CropRequest::new(&l.boxed, [0; 2], next));
             }
         }
         whole
@@ -333,7 +339,7 @@ pub(crate) fn place_lines(look: &Look, lines: &[Line], clipped: &mut Vec<TextBox
                 let [w, h] = look.pair.views[1].size;
                 if edge::capture(&look.pair, 1) != [0, 0, w as u32, h as u32] {
                     // The other eye can still supply more disparity evidence. Retake it whole.
-                    edge::include(retry, area);
+                    requests.push(CropRequest::new(&l.boxed, [0; 2], area));
                 }
                 return None;
             }

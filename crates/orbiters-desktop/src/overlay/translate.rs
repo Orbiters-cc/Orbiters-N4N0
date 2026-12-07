@@ -1661,6 +1661,29 @@ pub(crate) fn pace_for(cost: Duration, busy: bool, idle: bool) -> Duration {
     }
 }
 
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct WorldLooks {
+    retry_area: Option<[u32; 4]>,
+    quiet: Option<M34>,
+    zoom_next: bool,
+}
+
+#[cfg(any(windows, test))]
+impl WorldLooks {
+    fn zoom(&mut self, wide_peek: bool, width: u32) -> bool {
+        if self.retry_area.is_some() || wide_peek || width <= ZOOM_FROM { return false; }
+        let due = self.zoom_next;
+        self.zoom_next = !due;
+        due
+    }
+
+    fn finished(&mut self, head: M34, new_lines: bool, retry: Option<[u32; 4]>) {
+        self.retry_area = retry;
+        self.quiet = (!new_lines && retry.is_none()).then_some(head);
+    }
+}
+
 /// The reading loop of [`run`].
 #[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
@@ -1699,12 +1722,10 @@ fn reading(
     note(&format!("reading started; translator: {}", if translator_state.is_none() { "ready" } else { "none yet" })); // i18n: not shown (a log's line)
     // The eyes' size, known after a first look (Quest Pro through Virtual Desktop: 3168 x 3456); until then, whole.
     let mut whole_size = [u32::MAX / 2; 2];
-    let mut retry_area = None;
+    let mut world_looks = WorldLooks::default();
     let mut game_busy = false;
     // The head stopped turning (or a menu went): text just came into view, and is looked at at once.
     let mut held_back = false;
-    // The last look found no new line, and the head then (anchor space).
-    let mut quiet: Option<M34> = None;
     // The world's registration the thread's lines were placed in ([`Shared::registration`]).
     let mut registration_done = 0u32;
     let mut last_peek = 0;
@@ -1718,7 +1739,7 @@ fn reading(
         };
         // The world's registration lost: no line placed before is kept (its translation is, in the cache).
         if registration != registration_done {
-            retry_area = None;
+            world_looks = WorldLooks::default();
             registration_done = registration;
             {
                 let mut c = lock();
@@ -1818,7 +1839,7 @@ fn reading(
             (s.through, s.steady, s.panes.back().map(|(_, p)| *p), if s.through == Through::Screen { s.heads_standing.clone() } else { VecDeque::new() })
         };
         if through_now != Through::World {
-            retry_area = None;
+            world_looks = WorldLooks::default();
             if flat.kind != Some(through_now) {
                 lock().forget_lines(true);
                 *flat_base.locked() = None;
@@ -1854,7 +1875,7 @@ fn reading(
             flat = FlatRead::default();
         }
         // Nothing new last time and the head still since: a slower pace until something changes.
-        let idle = match (quiet, heads.back()) {
+        let idle = match (world_looks.quiet, heads.back()) {
             (Some(then), Some((_, now))) => {
                 let turned = orbiters_translate::geometry::dot(orbiters_translate::geometry::axis(&then, 2), orbiters_translate::geometry::axis(now, 2)).clamp(-1.0, 1.0).acos().to_degrees();
                 let walked = orbiters_translate::geometry::norm(orbiters_translate::geometry::sub(orbiters_translate::geometry::origin(&then), orbiters_translate::geometry::origin(now)));
@@ -1884,7 +1905,7 @@ fn reading(
         let through = shared.locked().through;
         let sizes = [whole_size, if pictures[1].whole.contains(&0) { whole_size } else { pictures[1].whole }];
         let areas = match through {
-            Through::World => Some(orbiters_translate::pipeline::world_read_areas(sizes, retry_area)),
+            Through::World => Some(orbiters_translate::pipeline::world_read_areas(sizes, world_looks.retry_area)),
             // Read flat above (the held screen, VRChat's camera).
             Through::Screen | Through::Camera => None,
         };
@@ -1969,7 +1990,7 @@ fn reading(
         let views = [0, 1].map(|k| EyeView { eye: compose(&head, &eye_to_head[k]), mirror: Mirror::whole_eye(raw[k]), size: pictures[k].whole.map(|v| v as f32) });
         whole_size = pictures[0].whole;
         let sizes = [whole_size, pictures[1].whole];
-        let area = if wide_peek { [0, 0, whole_size[0], whole_size[1]] } else { orbiters_translate::pipeline::world_read_areas(sizes, retry_area)[0] };
+        let area = if wide_peek { [0, 0, whole_size[0], whole_size[1]] } else { orbiters_translate::pipeline::world_read_areas(sizes, world_looks.retry_area)[0] };
         let pair = Pair {
             pictures: [0, 1].map(|k| orbiters_translate::ocr::Rgba { width: pictures[k].width, height: pictures[k].height, pixels: &pictures[k].rgba }),
             from: [pictures[0].from, pictures[1].from],
@@ -1980,7 +2001,7 @@ fn reading(
         // reads 960 px about where the head looks at their own scale, for small text there (tests/bench.rs,
         // smallest_readable_letters). A crop retry replaces the scheduled pass, including
         // its optional zoom. The detector keeps its usual maximum input size.
-        let zoom = (retry_area.is_none() && !wide_peek && area[2] > ZOOM_FROM && looks % 2 == 0)
+        let zoom = world_looks.zoom(wide_peek, area[2])
             .then(|| views[0].project(orbiters_translate::geometry::add(gaze.0, orbiters_translate::geometry::scale(gaze.1, 2.0))))
             .flatten()
             .map(|c| {
@@ -2021,8 +2042,7 @@ fn reading(
         let mut s = shared.locked();
         match step {
             Ok((scene, new_lines, first, warm)) => {
-                retry_area = scene.timings.retry_area;
-                quiet = (!new_lines && retry_area.is_none()).then_some(head);
+                world_looks.finished(head, new_lines, scene.timings.retry_area);
                 s.status.looks += 1;
                 if s.status.first_line.is_none() {
                     s.status.first_line = first;
@@ -2647,6 +2667,41 @@ mod tests {
         assert_eq!(pace_for(ms(400), true, false), ms(1200), "VRChat really short of time: twice rarer");
         assert_eq!(pace_for(ms(400), false, true), ms(1200), "nothing changing: twice rarer");
         assert!(pace_for(ms(1200), true, true) <= ms(3000));
+    }
+
+    #[test]
+    fn a_known_wide_sign_leaves_ordinary_looks_quiet_and_zoom_keeps_its_turn() {
+        use orbiters_translate::geometry::{EyeView, Mirror, IDENTITY};
+        use orbiters_translate::ocr::{Line, TextBox};
+        use orbiters_translate::pipeline::{rgba, world_read_areas, Look, ReadLines};
+        use orbiters_translate::place::Pair;
+
+        let size = [2300, 100];
+        let view = EyeView { eye: IDENTITY, mirror: Mirror::whole_eye([-1.0, 1.0, -1.0, 1.0]), size: size.map(|v| v as f32) };
+        let pixels = vec![48; (size[0] * size[1] * 4) as usize];
+        let eye = rgba(size[0], size[1], &pixels);
+        let mut core = Core::new(None, Box::new(Nobody), Reader { target: "fr".into(), reads: vec![] });
+        let mut looks = WorldLooks::default();
+        let mut zoomed = Vec::new();
+        for n in 1..=12 {
+            let area = world_read_areas([size; 2], looks.retry_area)[0];
+            let ordinary = looks.retry_area.is_none();
+            if looks.zoom(false, area[2]) { zoomed.push(n); }
+            if n > 4 {
+                assert!(ordinary && looks.quiet == Some(IDENTITY), "the ordinary crop and idle pace must resume on look {n}");
+            }
+            // The true word spans x=200..2100. The regular crop always cuts both ends.
+            let x = 200.0_f32.max(area[0] as f32);
+            let end = 2100.0_f32.min((area[0] + area[2]) as f32);
+            let boxed = TextBox { corners: [[x, 43.0], [end, 43.0], [end, 56.0], [x, 56.0]], score: 1.0, vertical: false };
+            let line = Line { boxed, text: "Welcome".into(), confidence: 1.0, reader: orbiters_translate::ocr::Reader::Main, glyphs: vec![] };
+            let look = Look { pair: Pair { pictures: [eye; 2], from: [[0; 2]; 2], views: [view; 2] }, area, shown: &[], zoom: None };
+            let before = core.tracker.tracks.len();
+            let scene = core.follow(n as f64, &look, ReadLines { complete: vec![line], ..Default::default() }, Default::default(), ([0.0; 3], [0.0, 0.0, -1.0]));
+            looks.finished(IDENTITY, core.tracker.tracks.len() > before, scene.timings.retry_area);
+            if n == 2 { assert_eq!(core.tracker.tracks.len(), 1, "the whole source is first read on look two"); }
+        }
+        assert_eq!(zoomed, [3, 6, 8, 10, 12], "two wider looks do not take a turn away from zoom");
     }
 
     #[test]

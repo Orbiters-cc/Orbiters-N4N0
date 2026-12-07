@@ -269,10 +269,10 @@ mod tests {
         look.pair.from[1][0] = 15;
         for t in [5.0, 10.0, 30.0] {
             let mut clipped = Vec::new();
-            let mut retry = None;
+            let mut retry = Vec::new();
             let found = super::super::place_lines(&look, std::slice::from_ref(&full), &mut clipped, &mut retry);
             assert!(found.is_empty() && clipped.len() == 1);
-            assert_eq!(retry, Some(look.area), "keep the left read and widen the right capture");
+            assert_eq!(retry.iter().map(|r| r.area).collect::<Vec<_>>(), [look.area], "keep the left read and widen the right capture");
             tracker.update(t, found, &|track| seen(&look, track, &clipped));
             let known = tracker.get(id).expect("the same anchored label stays");
             assert_eq!(known.misses, 0);

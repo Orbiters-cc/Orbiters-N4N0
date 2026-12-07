@@ -177,6 +177,7 @@ fn note_failed(failed: &mut HashMap<(String, String), f64>, key: (String, String
 pub struct Core {
     pub engine: Option<Engine>,
     pub tracker: Tracker,
+    crop_retries: pipeline::CropRetries,
     cache: Cache,
     painter: Painter,
     translator: TranslatorThread,
@@ -230,6 +231,7 @@ impl Core {
         Self {
             engine,
             tracker: Tracker::default(),
+            crop_retries: pipeline::CropRetries::default(),
             cache: Cache::default(),
             painter: Painter::default(),
             translator: TranslatorThread::start(translator),
@@ -302,6 +304,7 @@ impl Core {
     /// ([`Tracker::snap`]). Lines go on being numbered from the last.
     pub fn forget_lines(&mut self, snap: bool) {
         self.tracker.tracks.clear();
+        self.crop_retries = Default::default();
         self.tracker.head_locked.clear();
         self.tracker.snap = snap;
         self.shown.clear();
@@ -330,17 +333,18 @@ impl Core {
     /// The part of a step after the text is read (the caller may read with the engine taken out of the core, so that
     /// translations arriving meanwhile show): place, follow, ask, paint. `now` is when the look's picture was taken.
     pub fn follow(&mut self, now: f64, look: &Look, read: pipeline::ReadLines, mut timings: Timings, gaze: (V3, V3)) -> Scene {
-        let pipeline::ReadLines { complete: lines, mut clipped } = read;
+        let pipeline::ReadLines { complete: lines, mut clipped, mut crop_requests } = read;
         let read_at = self.clock.elapsed().as_secs_f64();
         let t = std::time::Instant::now();
         if self.log_text {
             self.log.push(format!("read: {:?}", lines.iter().map(|l| (l.text.as_str(), (l.confidence * 100.0).round())).collect::<Vec<_>>())); // i18n: not shown (a log's line)
         }
         let lines: Vec<_> = lines.into_iter().filter(|l| language::needs_translating(&l.text, &self.reader.target, &self.reader.reads)).collect();
-        let sightings = pipeline::place_lines(look, &lines, &mut clipped, &mut timings.retry_area);
+        let sightings = pipeline::place_lines(look, &lines, &mut clipped, &mut crop_requests);
         self.tracker.head = Some(gaze.0);
         let locked = self.tracker.head_locked.len();
         let followed = self.tracker.update(now, sightings, &|track: &Track| pipeline::seen(look, track, &clipped));
+        timings.retry_area = self.crop_retries.next(&look.pair.views[0], &crop_requests, &self.tracker.tracks, now);
         if self.log_text {
             let at = |t: &Track| t.placed.centre().map(|v| (v * 100.0).round() / 100.0);
             self.log.push(format!("followed: {:?}", self.tracker.tracks.iter().map(|t| (t.text.as_str(), at(t), t.placed.measured, t.sightings)).collect::<Vec<_>>())); // i18n: not shown (a log's line)
@@ -729,7 +733,7 @@ mod tests {
                 text: text.into(), boxed: TextBox { corners: [[x, 30.0], [60.0, 30.0], [60.0, 50.0], [x, 50.0]], score: 1.0, vertical: false },
                 confidence: 1.0, reader: crate::ocr::Reader::Main, glyphs: vec![],
             }],
-            clipped: vec![],
+            ..Default::default()
         };
         let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
         core.cache.put("fr", "Colliders", "Collisions".into());
@@ -748,12 +752,20 @@ mod tests {
         look.area = [35, 0, 45, 80];
         for t in [2.0, 5.0, 30.0] {
             let scene = core.follow(t, &look, read("liders", 35.0), Default::default(), gaze(0.0));
+            assert!(scene.timings.retry_area.is_none(), "a clipped read over an established line leaves the next look free");
             assert_eq!(scene.quads.len(), 1);
             assert_eq!((scene.quads[0].track, scene.quads[0].pose), (original.track, original.pose));
             assert!(Arc::ptr_eq(&scene.quads[0].picture, &original.picture));
             assert_eq!(core.tracker.get(original.track).unwrap().misses, 0);
             assert!(core.in_flight.is_empty());
         }
+        let mut both = read("liders", 35.0);
+        let mut next_row = both.complete[0].clone();
+        for corner in &mut next_row.boxed.corners { corner[1] += 24.0; }
+        both.complete.push(next_row);
+        let scene = core.follow(31.0, &look, both, Default::default(), gaze(0.0));
+        assert_eq!(scene.timings.retry_area, Some([0, 0, 80, 80]), "another clipped row beside the known one still gets read");
+        assert_eq!(scene.quads[0].track, original.track);
     }
 
     #[test]

@@ -96,12 +96,15 @@ pub enum Rec {
     /// consumer already read it. The device index joins to the camera turn.
     Tracking { t: u64, index: usize, device: Device, sticks: Option<[[f32; 2]; 2]> },
     Camera(Camera),
+    /// The OSC pose selected by the camera poll (the service may receive more
+    /// packets between two polls). Both times use the same monotonic clock.
+    CameraPose { t: u64, received: u64, pose: [f32; 6], smooth: Option<bool>, level: Option<bool> },
     /// An OSC message (`out`: sent by us), with its arguments as numbers (true 1, false 0, text left out).
     Osc { t: u64, out: bool, msg: Osc },
     Event { t: u64, what: &'static str, hand: Option<u8>, value: Option<f32>, note: Option<&'static str> },
     /// Translation labels where they were laid (their middles and turns).
     Label { t: u64, index: usize, pose: Matrix34 },
-    Picture { t: u64, why: &'static str, file: String, width: u32, height: u32 },
+    Picture { t: u64, why: &'static str, file: String, width: u32, height: u32, from: [u32; 2], whole: [u32; 2], pixels: [u32; 2] },
 }
 
 struct Shared {
@@ -275,7 +278,7 @@ pub fn start_pictures() {
                 let Some((jpeg, width, height)) = small_jpeg(picture.rgba, picture.width, picture.height) else { continue };
                 let file = format!("{}-eye-camera.jpg", unix_ms());
                 if std::fs::write(dir.join(&file), jpeg).is_ok() {
-                    push(Rec::Picture { t, why: "camera", file, width, height });
+                    push(Rec::Picture { t, why: "camera", file, width, height, from: picture.from, whole: picture.whole, pixels: [picture.width, picture.height] });
                 }
             }
         });
@@ -551,6 +554,11 @@ pub fn text(rec: &Rec, out: &mut String) {
             let _ = write!(out, ",\"source\":\"room\",\"clearance\":{}", num(c.clearance));
             out.push('}');
         }
+        Rec::CameraPose { t, received, pose, smooth, level } => {
+            let age_ms = t.saturating_sub(*received) as f64 / 1e6;
+            let _ = write!(out, "{{\"k\":\"ev\",\"e\":\"vrchat_pose_used\",\"t\":{t},\"received\":{received},\"v\":{age_ms},\"pose\":[{},{},{},{},{},{}],\"smooth\":{},\"level\":{}}}",
+                num(pose[0]), num(pose[1]), num(pose[2]), num(pose[3]), num(pose[4]), num(pose[5]), opt(*smooth), opt(*level));
+        }
         Rec::Osc { t, out: sent, msg } => {
             let address = std::str::from_utf8(&msg.address[..msg.address_len]).expect("copied from UTF-8");
             let values = &msg.values[..msg.count];
@@ -574,8 +582,8 @@ pub fn text(rec: &Rec, out: &mut String) {
             let p = pose(m);
             let _ = write!(out, "{{\"k\":\"lab\",\"t\":{t},\"slot\":{index},\"p\":[[{},{},{},{},{},{},{}]]}}", p[0], p[1], p[2], p[3], p[4], p[5], p[6]);
         }
-        Rec::Picture { t, why, file, width, height } => {
-            let _ = write!(out, "{{\"k\":\"img\",\"t\":{t},\"why\":\"{why}\",\"file\":{},\"w\":{width},\"h\":{height}}}", json_text(file));
+        Rec::Picture { t, why, file, width, height, from, whole, pixels } => {
+            let _ = write!(out, "{{\"k\":\"img\",\"t\":{t},\"why\":\"{why}\",\"file\":{},\"w\":{width},\"h\":{height},\"from\":{from:?},\"whole\":{whole:?},\"pixels\":{pixels:?}}}", json_text(file));
         }
     }
 }
@@ -602,7 +610,8 @@ mod tests {
             Rec::Osc { t: 7, out: false, msg: Osc::collect("", "/usercamera/Pose", [1.0, 2.0, 3.0, 10.0, 20.0, f32::NAN].into_iter().map(Some)).unwrap() },
             Rec::Event { t: 8, what: "taken", hand: Some(1), value: Some(0.012), note: Some("a \"quoted\" note") },
             Rec::Label { t: 9, index: 0, pose: hand },
-            Rec::Picture { t: 10, why: "taken", file: "1-eye-taken-0.jpg".into(), width: 640, height: 698 },
+            Rec::Picture { t: 10, why: "taken", file: "1-eye-taken-0.jpg".into(), width: 640, height: 698, from: [10, 12], whole: [1584, 1728], pixels: [1280, 1396] },
+            Rec::CameraPose { t: 12, received: 9, pose: [0.0; 6], smooth: None, level: Some(false) },
         ];
         let mut sizes = Vec::new();
         for rec in &recs {
@@ -613,6 +622,11 @@ mod tests {
             assert!(v["k"].is_string() && v["t"].is_u64(), "{line}");
         }
         let mut line = String::new();
+        text(recs.last().unwrap(), &mut line);
+        let used: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!((used["received"].as_u64(), used["level"].as_bool()), (Some(9), Some(false)));
+        assert!(used["smooth"].is_null());
+        line.clear();
         text(&recs[0], &mut line);
         let v: serde_json::Value = serde_json::from_str(&line).unwrap();
         let back: Vec<i32> = v["l"].as_array().unwrap().iter().map(|x| x.as_i64().unwrap() as i32).collect();

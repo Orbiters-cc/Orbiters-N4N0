@@ -1592,7 +1592,9 @@ impl OrbitVr {
         let mut done = Vec::new();
         if let Some((ns, pose, options)) = camera_pose_since(self.camera_pose_seen_ns) {
             self.camera_pose_seen_ns = ns;
-            let received = now.checked_sub(Duration::from_nanos(orbiters_core::clock::now_ns().saturating_sub(ns))).unwrap_or(now);
+            let consumed = orbiters_core::clock::now_ns();
+            let received = now.checked_sub(Duration::from_nanos(consumed.saturating_sub(ns))).unwrap_or(now);
+            crate::flight::push(crate::flight::Rec::CameraPose { t: consumed, received: ns, pose, smooth: options.smooth, level: options.level });
             self.camera_session.vrchat(now, received, pose, options.smooth, options.level);
             done.extend(self.camera_resync.heard(received, pose, options, &mut self.camera_reckon));
         }
@@ -2752,11 +2754,12 @@ impl OrbitVr {
         self.panels.held_bytes()
     }
 
-    /// The page painter panicked too often: the session is to end (verify2).
+    /// Whether the camera scanner is active for this turn.
     pub fn qr_scanning(&self) -> bool {
         self.panels.facts.camera.qr != super::panels::CameraQr::Off
     }
 
+    /// The page painter panicked too often: the session is to end (verify2).
     pub fn painter_failed(&self) -> bool {
         self.panels.stage.painter.fatal()
     }

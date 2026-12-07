@@ -271,6 +271,14 @@ pub fn laser_spot(panel: &Matrix34, panel_unit: f32, origin: [f32; 3], along: [f
     Some([(o[0] + d[0] * t) / panel_unit, -(o[1] + d[1] * t) / panel_unit])
 }
 
+/// Line up can be grabbed from either face. Keep the unflipped camera axes:
+/// the mirrored texture seen from behind does not reverse a displacement in the room.
+pub fn line_up_spot(panel: &Matrix34, unit: f32, origin: [f32; 3], direction: [f32; 3]) -> Option<[f32; 2]> {
+    let quad = space::Quad { transform: *panel, width: PANEL_SIZE[0] * unit, height: PANEL_SIZE[1] * unit };
+    let hit = quad.plane_hit(origin, direction)?;
+    Some([(hit.uv[0] - 0.5) * PANEL_SIZE[0], (hit.uv[1] - 0.5) * PANEL_SIZE[1]])
+}
+
 /// How near VRChat's X (its middle, [`CLOSE_AT`]) a laser leaves the click to VRChat alone: our camera tools beside the panel take neither
 /// hover nor press from it (Enzo, 2026-11-16, picture D: one pull closed VRChat's camera and pressed our "3D of people" too). 4 cm: the
 /// X's own reach (1 cm) and the whole error picture D showed before our laser followed VRChat's, so that even then the click would have been
@@ -520,6 +528,28 @@ impl Reckon {
             return Err(LineUpResult::NotSavedInvalid);
         }
         Ok(fit)
+    }
+
+    /// Finish one manual edit. A rejected edit restores the exact adjustment
+    /// that was present at entry. Neither rejection nor a no-op writes a fit.
+    pub fn finish_line_up(&mut self, before: Option<([f32; 3], f32)>, keep: impl FnOnce(Option<Fit>) -> super::panels::LineUpResult) -> super::panels::LineUpResult {
+        use super::panels::LineUpResult;
+        let Some(previous) = before else { return LineUpResult::NotSavedInvalid };
+        let (shift, width) = self.adjustment();
+        let delta = sub(shift, previous.0);
+        let distance = dot(delta, delta).sqrt();
+        // One micrometre covers round-off when the grab comes back to its start.
+        let result = if distance <= 1e-6 && (width - previous.1).abs() <= 1e-6 {
+            LineUpResult::Unchanged
+        } else if distance > crate::camera_fits::FIT_MOST_NUDGE_M {
+            LineUpResult::NotSavedOverLimit
+        } else {
+            self.line_up_candidate().map_or_else(|reason| reason, keep)
+        };
+        if !matches!(result, LineUpResult::Saved | LineUpResult::ThisOpeningOnly) && self.adjustment() != previous {
+            self.restore_adjustment(previous);
+        }
+        result
     }
 
     /// Laid again as if it had opened at `opening` by `fit` (the person reset their lining up): moved, held or lying, by what separates that
@@ -1390,6 +1420,9 @@ impl Reckon {
         Self { at: Some(frame), last: Some(frame), laid: Some(frame), ..Self::default() }
     }
 }
+
+#[cfg(test)]
+mod line_up_replay;
 
 /// Replays what real VRChat did in the SteamVR sandbox (2026-11-13, camera4/m1): the poses SteamVR had, and where the pattern reader then
 /// saw the panel with both eyes (its ground truth, 0.3 mm spread when still).

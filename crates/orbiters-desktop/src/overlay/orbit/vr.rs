@@ -2088,7 +2088,7 @@ impl OrbitVr {
                         } else {
                             self.camera_reckon.shift(offset, None);
                             self.camera_resync.shifted();
-                            self.keep_camera_fit(false);
+                            self.keep_measured_camera_fit();
                             moved = true;
                         }
                     }
@@ -2171,7 +2171,7 @@ impl OrbitVr {
             Ok(Some(offset)) => {
                 super::super::vr_log::line(&format!("camera reckon: corrected by the picture: {:?} mm (its right, up, towards the eyes), {:.3} m wide; held {:?}, lying before {:?}", offset.by.map(|v| (v * 1000.0).round()), offset.width_m, self.camera_reckon.held_hand(), laid.is_some())); // i18n: not shown (diagnostics)
                 self.camera_measuring.measured = true;
-                self.keep_camera_fit(false);
+                self.keep_measured_camera_fit();
             }
         }
     }
@@ -2218,9 +2218,8 @@ impl OrbitVr {
         }
     }
 
-    /// Where the panel really opened, as corrected, kept for the next openings of the avatar worn (`by_person`: the person lined it up).
-    fn keep_camera_fit(&mut self, by_person: bool) -> super::panels::LineUpResult {
-        use super::{camera_reckon::Fits, panels::LineUpResult};
+    /// Keep the fit measured from the camera picture for this avatar's next openings.
+    fn keep_measured_camera_fit(&mut self) -> super::panels::LineUpResult {
         let candidate = match self.camera_reckon.line_up_candidate() {
             Ok(candidate) => candidate,
             Err(reason) => {
@@ -2228,8 +2227,12 @@ impl OrbitVr {
                 return reason;
             }
         };
+        Self::save_camera_fit(self.camera_measuring.avatar.as_deref(), candidate, false)
+    }
+
+    fn save_camera_fit(avatar: Option<&str>, candidate: Option<super::camera_reckon::Fit>, by_person: bool) -> super::panels::LineUpResult {
+        use super::{camera_reckon::Fits, panels::LineUpResult};
         let Some(mut fit) = candidate else { return LineUpResult::ThisOpeningOnly };
-        let avatar = self.camera_measuring.avatar.as_deref();
         if by_person && avatar.is_none() {
             return LineUpResult::ThisOpeningOnly;
         }
@@ -3692,17 +3695,11 @@ impl OrbitVr {
         if self.panels.take_line_up_done() {
             self.camera_drag = None;
             use super::panels::LineUpResult;
-            let result = self.keep_camera_fit(true);
-            match result {
-                LineUpResult::Saved | LineUpResult::ThisOpeningOnly => {
-                    self.camera_measuring.by_person = true;
-                    self.camera_fits_seen = super::camera_reckon::Fits::changed_since();
-                }
-                _ => {
-                    if let Some(previous) = self.before_line_up {
-                        self.camera_reckon.restore_adjustment(previous);
-                    }
-                }
+            let avatar = self.camera_measuring.avatar.as_deref();
+            let result = self.camera_reckon.finish_line_up(self.before_line_up.take(), |fit| Self::save_camera_fit(avatar, fit, true));
+            if matches!(result, LineUpResult::Saved | LineUpResult::ThisOpeningOnly) {
+                self.camera_measuring.by_person = true;
+                self.camera_fits_seen = super::camera_reckon::Fits::changed_since();
             }
             self.panels.line_up_said(result);
             super::super::vr_log::line(&format!("camera reckon: manual Done {result:?}")); // i18n: not shown (diagnostics)
@@ -4152,7 +4149,7 @@ impl OrbitVr {
             match lasers[hand].filter(|_| triggers[hand]) {
                 Some(tip) => {
                     let (o, d) = space::ray(&tip);
-                    if let Some(now) = super::camera_reckon::laser_spot(&panel.frame, panel.unit, o, d) {
+                    if let Some(now) = super::camera_reckon::line_up_spot(&panel.frame, panel.unit, o, d) {
                         match fixed {
                             Some(fixed) => self.camera_reckon.resize_to(fixed, grabbed, now),
                             None => self.camera_reckon.drag_to(grabbed, now),
@@ -4170,7 +4167,7 @@ impl OrbitVr {
                 // On the corners while lining up: a drag, of all of them or, near one, of that corner (the opposite one stays).
                 let spot = camera_panel.zip(lasers[h]).and_then(|(panel, tip)| {
                     let (o, d) = space::ray(&tip);
-                    super::camera_reckon::laser_spot(&panel.frame, panel.unit, o, d)
+                    super::camera_reckon::line_up_spot(&panel.frame, panel.unit, o, d)
                 });
                 if let Some(spot) = spot {
                     self.camera_drag = Some((h, spot, line_up_corner(spot)));

@@ -4072,7 +4072,7 @@ fn a_done_of_lining_up_says_whether_the_place_was_kept() {
     person.panels.line_up_said(LineUpResult::Saved);
     person.turns(3);
     assert_eq!(camera_words(&person.panels.facts).map(|w| w.0), Some(tr("Lined up").to_string()));
-    let all = [LineUpResult::Saved, LineUpResult::ThisOpeningOnly, LineUpResult::NotSavedOverLimit, LineUpResult::NotSavedInvalid, LineUpResult::NotSavedWriteFailed];
+    let all = [LineUpResult::Unchanged, LineUpResult::Saved, LineUpResult::ThisOpeningOnly, LineUpResult::NotSavedOverLimit, LineUpResult::NotSavedInvalid, LineUpResult::NotSavedWriteFailed];
     let words: std::collections::HashSet<_> = all.iter().map(|r| super::panels::line_up_words(*r)).collect();
     assert_eq!(words.len(), all.len(), "each outcome says its own thing");
 }

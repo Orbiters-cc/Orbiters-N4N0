@@ -1029,8 +1029,7 @@ pub enum LineUpResult {
 /// What a Done of a lining up says over the camera, for a few seconds (batch 1207): what became of the place, and what to do if it was not kept.
 pub fn line_up_words(result: LineUpResult) -> (String, String) {
     let (title, body) = match result {
-        // UI copy hook: both of these strings already have translations.
-        LineUpResult::Unchanged => (tr("Not saved"), tr("Nothing was changed.")),
+        LineUpResult::Unchanged => (tr("Nothing moved"), tr("The tools are where they were. Drag them onto VRChat's picture, then press Done.")),
         LineUpResult::Saved => (tr("Lined up"), tr("Kept for this avatar: the tools open here next time.")),
         LineUpResult::ThisOpeningOnly => (tr("Lined up for now"), tr("VRChat did not say where its camera opened, so this stays until the camera closes.")),
         LineUpResult::NotSavedOverLimit => (tr("Not saved: too far"), tr("That is farther than VRChat's camera ever opens, so the tools went back. Line them up again closer to its picture.")),

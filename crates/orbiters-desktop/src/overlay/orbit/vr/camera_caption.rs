@@ -29,9 +29,11 @@ fn the_words_under_the_camera_are_level_and_clear_of_its_buttons() {
             }
         }
         let quad = camera_part_quad(&caption, &camera, None, &head, None);
-        // Upright for the reader: its up is the head's up, its face toward the eyes.
+        // Level for the reader: no roll (its lines run level as the head is), upright, its face toward the eyes (so tilted back, seen from above).
         let up = space::axis(&quad.transform, 1);
-        assert!(space::dot(up, [0.0, 1.0, 0.0]) > 0.98, "{degrees} deg: up {up:?}");
+        let along = space::axis(&quad.transform, 0);
+        assert!(space::dot(along, [0.0, 1.0, 0.0]).abs() < 0.02, "{degrees} deg (away {away}): rolled, lines along {along:?}");
+        assert!(space::dot(up, [0.0, 1.0, 0.0]) > 0.5, "{degrees} deg (away {away}): up {up:?}");
         let toward = space::unit(space::sub(eye, space::position(&quad.transform))).unwrap();
         assert!(space::dot(space::axis(&quad.transform, 2), toward) > 0.999, "{degrees} deg: faces the eyes");
         assert!(quad.width > caption.rect.width() * camera.unit * 1.2, "{degrees} deg: drawn larger than the camera's units");

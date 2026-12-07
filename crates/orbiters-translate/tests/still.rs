@@ -1163,6 +1163,63 @@ fn our_labels_are_blanked_with_what_surrounds_them_for_the_reader() {
     assert_eq!(pipeline::blank(picture, &[]), pixels, "nothing hidden, nothing changed");
 }
 
+#[test]
+#[ignore]
+fn near17h_stereo_board() {
+    let mut engine = engine();
+    let eyes = views(&geometry::IDENTITY).map(|view| EyeView { size: [3168., 3456.], ..view });
+    let (w, h, left) = recorded("near17h-board-left.png");
+    let (_, _, right) = recorded("near17h-board-right.png");
+    let from = [[1310, 1260], [520, 1260]];
+    let pair = Pair { views: eyes, pictures: [pipeline::rgba(w, h, &left), pipeline::rgba(w, h, &right)], from };
+    let look = Look { pair, area: [1310, 1260, w, h], zoom: None, shown: &[] };
+    // The nightly build had already painted these seven rows when it saved
+    // this pair. Mask their real locations as the overlay does on a look.
+    let plane = place::Plane { point: [0., 0., -4.3], normal: [0., 0., 1.] };
+    let shown: Vec<_> = [(102., 144.), (146., 188.), (190., 232.), (235., 280.), (281., 323.), (370., 413.), (458., 504.)]
+        .into_iter()
+        .map(|(top, bottom)| {
+            let (l, r) = (1310. + 175., 1310. + 332.);
+            let (t, b) = (1260. + top, 1260. + bottom);
+            let b = TextBox { corners: [[l, t], [r, t], [r, b], [l, b]], vertical: false, score: 1. };
+            let p = place::on_plane(&eyes[0], &b, &plane, true).unwrap();
+            Shown { track: None, width: p.width, height: p.height, pose: p.pose }
+        })
+        .collect();
+    let look = Look { shown: &shown, ..look };
+    let (read, _) = engine.read_world(&look).unwrap();
+    let mut words: Vec<_> = read.world.unwrap().into_iter().map(|s| s.text).collect();
+    println!("recorded near17h, with the nightly overlays masked: {words:?}");
+    words.sort();
+    assert_eq!(words, ["Brushes", "Twilight"]);
+}
+
+#[test]
+#[ignore]
+fn short_printed_signs_pass_world_verification() {
+    let mut engine = engine();
+    let display = draw_text(
+        640,
+        570,
+        [235; 3],
+        &["三", "東", "Go", "出口"]
+            .iter()
+            .enumerate()
+            .map(|(i, text)| Text { text: text.to_string(), at: [200., 30. + 120. * i as f32], size: 74., colour: [24; 3] })
+            .collect::<Vec<_>>(),
+    );
+    let eyes = views(&geometry::IDENTITY).map(|view| EyeView { size: [3168., 3456.], ..view });
+    let from = [[1450, 1300], [660, 1300]];
+    let look =
+        Look { pair: Pair { pictures: [display.view(); 2], views: eyes, from }, area: [1450, 1300, display.width, display.height], zoom: None, shown: &[] };
+    let (read, _) = engine.read_world(&look).unwrap();
+    let words: Vec<_> = read.world.unwrap().into_iter().map(|s| s.text).collect();
+    println!("printed signs {words:?}, left {:?}", read.complete.iter().map(|l| &l.text).collect::<Vec<_>>());
+    for word in ["三", "東", "Go", "出口"] {
+        assert!(words.iter().any(|w| w == word), "{word}: {words:?}");
+    }
+}
+
 /// Replay the acceptance and the later common displacement against H9 frame 005.
 /// The capture saved only this eye; its pixels are the independent ink witness.
 /// Poses are the first submitted quads. Remove the old painter's rightward

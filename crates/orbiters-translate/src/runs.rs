@@ -17,7 +17,7 @@ const RUN_PAD: f32 = 0.45;
 /// The widest a letter is held (the steps it stays the recogniser's best guess), in letter heights. A letter is about as
 /// wide as it is high or less (W, a CJK square); batch 1207's near17g board had three slider bars, one above the other,
 /// read as one "三" held over 2.5 letter heights, at 100% in both eyes.
-const WIDEST_LETTER: f32 = 1.6;
+pub(crate) const WIDEST_LETTER: f32 = 1.6;
 
 /// The letters' own height in a box the detector made larger by its "unclip" distance on every side (DB's
 /// `d = area × 1.5 / perimeter`, found back by halving: the larger the letters, the larger the box).

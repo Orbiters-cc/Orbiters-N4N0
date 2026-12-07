@@ -32,6 +32,21 @@ fn source_fits(pair: &Pair, b: &TextBox, placed: &Placed) -> bool {
         && outline.into_iter().zip(b.corners).all(|(q, p)| (q[0] - p[0]).hypot(q[1] - p[1]) <= tolerance)
 }
 
+const INK_SIDE: f32 = 0.12;
+
+/// The measured surface may be much wider than its projection in one eye.
+/// Allow for every glyph, any spaces between their peaks, and both ink margins.
+fn letters_span_cover(line: &Line, read: &Placed, cover: &Placed) -> bool {
+    let (along, across, run) = if line.boxed.vertical { (cover.height, cover.width, read.height) } else { (cover.width, cover.height, read.width) };
+    let Some((_, first, _)) = line.glyphs.first() else { return true };
+    let (_, last, _) = line.glyphs.last().unwrap();
+    let centres = 0.5 * (last[0] + last[1] - first[0] - first[1]);
+    let h = across / crate::runs::RUN_HEIGHT;
+    let letter = crate::runs::WIDEST_LETTER * h;
+    let occupied = (centres * run + letter).max(line.glyphs.len() as f32 * letter);
+    along <= occupied + 2.0 * INK_SIDE * h
+}
+
 /// CTC peaks locate letters along a run. Their box can be shorter than the
 /// visible strokes (especially after an adjacent overlay was blanked). Size the
 /// actual cover from those strokes. Sample in line coordinates so rotated text
@@ -78,7 +93,7 @@ fn ink_box(pair: &Pair, b: &TextBox, colours: Colours) -> TextBox {
     if ink_h < 0.30 * h || u(x1) - u(x0) < 0.45 {
         return b.clone();
     }
-    let side = 0.12 * ink_h / w;
+    let side = INK_SIDE * ink_h / w;
     let top = 0.5 * (crate::runs::RUN_HEIGHT - 1.0) * ink_h / h;
     let corners = [[u(x0) - side, v(y0) - top], [u(x1) + side, v(y0) - top], [u(x1) + side, v(y1) + top], [u(x0) - side, v(y1) + top]].map(|p| in_box(b, p));
     TextBox { corners, ..b.clone() }
@@ -130,6 +145,59 @@ fn through_strokes(image: Rgba, from: [u32; 2], b: &TextBox) -> bool {
         };
         if [-1.0, 1.0].into_iter().any(|sign| [-0.20, 0.0, 0.15, 0.30, 0.45, 0.60, 0.75].into_iter().all(|d| continues(0.5 + sign * d))) {
             return true;
+        }
+    }
+    false
+}
+
+/// A strong stroke can continue in a second shade beyond what looks like its
+/// endpoint. Find separate, uninterrupted bands that do this together. A gap
+/// before another character ends its stroke, as does the edge of a printed bar.
+fn continuing_ink(image: Rgba, from: [u32; 2], b: &TextBox, colours: Colours) -> bool {
+    let bg = colours.background.map(f32::from);
+    let stroke = geometry::sub(colours.text.map(f32::from), bg);
+    let contrast = geometry::dot(stroke, stroke);
+    if contrast < 16.0 {
+        return false;
+    }
+    let h = b.thickness().max(1.0);
+    let step = h / b.length().max(1.0);
+    let level = |u, v| {
+        let [x, y] = in_box(b, [u, v]);
+        let (x, y) = (x - from[0] as f32, y - from[1] as f32);
+        if x < 0.0 || y < 0.0 || x >= image.width as f32 || y >= image.height as f32 {
+            return 0.0;
+        }
+        geometry::dot(geometry::sub(image.sample(x, y), bg), stroke) / contrast
+    };
+    for (end, sign) in [(0.0, -1.0), (1.0, 1.0)] {
+        let mut last_band = None;
+        for row in 0..40 {
+            let v = (row as f32 + 0.5) / 40.0;
+            let mut inside = 0.0f32;
+            let mut outside = 0.0f32;
+            // In the recorded stereo crops the unlit tail extends about 50 px
+            // beyond a 162 px high fitted cover: test 0.30 heights past its edge.
+            let continuous = (0..=17).all(|i| {
+                let d = -0.55 + i as f32 * 0.05;
+                let u = end + sign * d * step;
+                // The few pixels across a stroke can slope slightly within the
+                // OCR rectangle. Use the strongest of three adjacent samples.
+                let ink = [-0.025, 0.0, 0.025].map(|dv| level(u, v + dv)).into_iter().fold(0.0, f32::max);
+                if d < -0.10 {
+                    inside = inside.max(ink);
+                }
+                if d > 0.15 {
+                    outside = outside.max(ink);
+                }
+                ink > 0.12
+            });
+            if continuous && inside > 0.60 && outside < 0.65 * inside {
+                if last_band.is_some_and(|last| row - last >= 4) {
+                    return true;
+                }
+                last_band = Some(row);
+            }
         }
     }
     false
@@ -227,9 +295,14 @@ pub(super) fn verify(engine: &mut Engine, look: &Look, placed: Vec<(&Line, Place
             if other.confidence >= super::LEAST && crate::track::key(&other.text) == crate::track::key(&line.text) {
                 let colours = super::colours(pair, &line.boxed);
                 let cover = ink_box(pair, &line.boxed, colours);
+                if continuing_ink(pair.pictures[0], pair.from[0], &cover, colours) {
+                    if let Some(other_cover) = other_eye(pair, &cover, placed) {
+                        if continuing_ink(pair.pictures[1], pair.from[1], &other_cover, colours) { continue; }
+                    }
+                }
                 let plane = crate::place::Plane { point: placed.centre(), normal: geometry::axis(&placed.pose, 2) };
                 let Some(fit) = crate::place::on_plane(&pair.views[0], &cover, &plane, placed.measured) else { continue };
-                if !source_fits(pair, &cover, &fit) {
+                if !source_fits(pair, &cover, &fit) || !letters_span_cover(line, placed, &fit) {
                     continue;
                 }
                 let mut s = sighting(look, line, fit, colours);
@@ -267,6 +340,61 @@ mod tests {
                 .collect();
             assert_eq!(through_strokes(super::super::rgba(96, 80, &pixels), [0; 2], &b), extends, "three bounded printed strokes still count as glyphs");
         }
+    }
+
+    #[test]
+    #[ignore = "requires ORBITERS_TRANSLATE_MODELS"]
+    fn both_recorded_eyes_read_the_controls_but_they_are_not_a_world_source() {
+        let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        let pics = ["left", "right"].map(|eye| crate::picture::Picture::load_png(&data.join(format!("near17h-board-{eye}.png"))).unwrap());
+        let views = [(-0.032, -1.376, 0.839), (0.032, -0.839, 1.376)].map(|(x, left, right)| {
+            let mut eye = IDENTITY;
+            eye[0][3] = x;
+            EyeView { eye, mirror: Mirror::whole_eye([left, right, -1.376, 0.900]), size: [3168., 3456.] }
+        });
+        let from = [[1310, 1260], [520, 1260]];
+        let look = Look { pair: Pair { pictures: [pics[0].view(), pics[1].view()], from, views }, area: [1310, 1260, 750, 660], shown: &[], zoom: None };
+        let mut engine = Engine::load(2).unwrap();
+        // Supply the region the moving detector mistook for a glyph. Pixels in
+        // both eyes come from the saved stereo PNGs, with no synthetic disparity.
+        let b = TextBox { corners: [[420., 365.], [580., 365.], [580., 486.], [420., 486.]], score: 1., vertical: false };
+        for pic in &pics {
+            let line = engine.main.read(pic.view(), std::slice::from_ref(&b)).unwrap().remove(0);
+            println!("controls OCR {:?} {:.4}", line.text, line.confidence);
+            assert!(line.text == "三" && line.confidence > 0.95);
+        }
+        let mut lines = crate::runs::split(&engine.main.read(pics[0].view(), &[b]).unwrap()[0]);
+        for l in &mut lines {
+            for xy in &mut l.boxed.corners {
+                xy[0] += from[0][0] as f32;
+                xy[1] += from[0][1] as f32;
+            }
+        }
+        let proposed = super::super::placements(&look, &lines, &mut Vec::new(), &mut Vec::new());
+        assert_eq!(proposed.len(), 1, "the recorded shape reaches stereo verification");
+        let (l, p) = proposed[0];
+        let colours = super::super::colours(&look.pair, &l.boxed);
+        let cover = ink_box(&look.pair, &l.boxed, colours);
+        let right = other_eye(&look.pair, &cover, &p).unwrap();
+        let tails = [continuing_ink(pics[0].view(), from[0], &cover, colours), continuing_ink(pics[1].view(), from[1], &right, colours)];
+        assert_eq!(tails, [true, true], "each recorded eye shows separate strokes continuing past the fitted glyph");
+        let accepted = verify(&mut engine, &look, proposed).unwrap();
+        assert!(accepted.is_empty(), "controls accepted: {accepted:?}");
+    }
+
+    #[test]
+    fn one_letter_must_explain_the_physical_ink_after_stereo_fitting() {
+        let b = TextBox { corners: [[0., 0.], [160., 0.], [160., 110.], [0., 110.]], score: 1., vertical: false };
+        let single = Line { text: "三".into(), confidence: 0.96, boxed: b, reader: Reader::Main, glyphs: vec![("三".into(), [0.42, 0.51], 0.96)] };
+        let p = Placed { pose: IDENTITY, width: 0.845, height: 0.429, measured: true, distance: 4.22 };
+        for (width, height) in [(0.845, 0.429), (0.961, 0.421)] {
+            let sliders = Placed { width, height, ..p };
+            assert!(!letters_span_cover(&single, &sliders, &sliders));
+        }
+        let square = Placed { width: 0.30, ..p };
+        assert!(letters_span_cover(&single, &square, &square));
+        let spaced = Line { text: "Go".into(), glyphs: vec![("G".into(), [0.05, 0.12], 0.97), ("o".into(), [0.85, 0.93], 0.98)], ..single };
+        assert!(letters_span_cover(&spaced, &p, &p));
     }
 
     #[test]

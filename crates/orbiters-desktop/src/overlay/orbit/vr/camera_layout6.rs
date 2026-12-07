@@ -262,3 +262,53 @@ fn camera_silhouette_at_the_projection_horizon_is_clear_but_an_overlap_fails() {
         assert!(!eye_clear(eye, space::position(&crossing.transform), &crossing.transform, [q.width / 2., q.height / 2.], &pic));
     }
 }
+
+#[test]
+fn camera_hover_is_painted_at_the_pose_its_down_will_read() {
+    struct Overlay(std::cell::Cell<usize>);
+    impl Tell for Overlay {
+        fn width(&self, _: u64, _: f32) -> Result<(), i32> {
+            panic!("width already submitted")
+        }
+        fn alpha(&self, _: u64, _: f32) -> Result<(), i32> {
+            panic!("hover changes no opacity")
+        }
+        fn show(&self, _: u64) -> Result<(), i32> {
+            panic!("already visible")
+        }
+        fn hide(&self, _: u64) -> Result<(), i32> {
+            panic!("already visible")
+        }
+        fn transform(&self, _: u64, _: &Matrix34) -> Result<(), i32> {
+            self.0.set(self.0.get() + 1);
+            Ok(())
+        }
+    }
+    let overlay = Overlay(std::cell::Cell::new(0));
+    let pl = zones::in_units(Zone::CameraTimer);
+    let p = configured(pl, On::Camera, false);
+    let q = Plane { frame: Matrix34::IDENTITY, unit: 0.0007 }.camera_quad(&pl);
+    let point = |c: egui::Pos2| space::apply(&q.transform, [(c.x / p.logical.x - 0.5) * q.width, (0.5 - c.y / p.logical.y) * q.height, 0.]);
+    let (a, ca, _) = target(&p, "PictureTimerSet(3)");
+    let (b, cb, _) = target(&p, "PictureTimerSet(10)");
+    let delta = space::sub(point(cb), point(ca));
+    let (sin, cos) = 88_f32.to_radians().sin_cos();
+    let xy = space::unit(delta).unwrap();
+    let ray = [xy[0] * sin, xy[1] * sin, -cos];
+    let origin = space::sub(point(ca), space::scale(ray, 0.5));
+    let pick = |q| camera_aim(&[(q, pl)], &[&p], origin, ray, None).unwrap().1.1;
+    assert_eq!(pick(q), a);
+    let mut next = q;
+    next.transform.m[2][3] -= space::length(delta) * cos / sin;
+    let mut sent = Sent1 { handle: 1, transform: Told(Some(q.transform)), width: Told(Some(q.width)), alpha: Told(Some(1.)), shown: Told(Some(true)) };
+    let hover = camera_input_quad(&overlay, next, &Placing::Room, Some(&mut sent), true);
+    assert_eq!(pick(hover), b);
+    sent.geometry(&overlay, next.width, next.transform); // the paint's submission
+    assert_eq!(overlay.0.get(), 1);
+    let mut down = q;
+    let mut placement = Placing::Room;
+    submitted_on_edge(&mut down, &mut placement, Some(&sent));
+    let at_down = camera_input_quad(&overlay, down, &placement, Some(&mut sent), true);
+    assert_eq!(pick(at_down), pick(hover));
+    assert_eq!(overlay.0.get(), 1);
+}

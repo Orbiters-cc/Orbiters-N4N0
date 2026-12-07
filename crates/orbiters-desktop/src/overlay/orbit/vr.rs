@@ -2708,6 +2708,28 @@ fn presented_camera_quad(mut q: Quad, sent: Option<&Sent1>, available: bool) -> 
     q
 }
 
+// Update the pose of an already-visible control before sampling its hover.
+// On a down the caller has retained its submitted pose. Later painting reads
+// this same geometry; unchanged width/transform calls are coalesced by Told.
+fn camera_input_quad(tell: &dyn Tell, q: Quad, place: &Placing, sent: Option<&mut Sent1>, available: bool) -> Quad {
+    if let Some(s) = sent {
+        if available && s.shown.0 == Some(true) {
+            let at = match place { Placing::At(at) => *at, Placing::Room => q.transform };
+            s.geometry(tell,q.width,at);
+        }
+        presented_camera_quad(q,Some(s),available)
+    } else {
+        presented_camera_quad(q,None,false)
+    }
+}
+
+impl Sent1 {
+    fn geometry(&mut self, tell: &dyn Tell, width: f32, at: Matrix34) {
+        self.width.send(width, |w| tell.width(self.handle,w));
+        self.transform.send(at, |m| tell.transform(self.handle,&m));
+    }
+}
+
 /// What a part's overlay is to be this turn: hidden, or shown that wide, there, that opaque.
 #[derive(Clone, Copy, Debug)]
 enum Wanted {
@@ -2773,8 +2795,7 @@ fn tell_part(tell: &dyn Tell, sent: &mut Sent, zone: Zone, handle: vr::OverlayHa
             false
         }
         Wanted::Shown { width, transform, alpha } => {
-            told.width.send(width, |w| tell.width(handle, w));
-            told.transform.send(transform, |t| tell.transform(handle, &t));
+            told.geometry(tell,width,transform);
             told.alpha.send(alpha, |a| tell.alpha(handle, a));
             told.shown.send(true, |_| tell.show(handle))
         }
@@ -3870,11 +3891,11 @@ impl OrbitVr {
         let trigger_edge = (0..2).any(|h| !self.trigger_was[h] && trigger_samples[h].is_some_and(|s| s.down));
         if trigger_edge {
             for ((q, placed), place) in quads.iter_mut().zip(&mut placing) {
-                if !placed.zone.in_camera_cluster() || self.camera_flights.contains_key(&placed.zone) { continue; }
+                if !(placed.zone.in_camera_cluster() || placed.zone == Zone::CameraAct) || self.camera_flights.contains_key(&placed.zone) { continue; }
                 let (mut frozen, mut pose) = (*q, *place);
                 submitted_on_edge(&mut frozen, &mut pose, self.sent.0.get(&placed.zone));
                 if let Placing::At(at) = pose {
-                    if camera_now.as_ref().zip(eye_positions).is_none_or(|(pic, eyes)| PicturePath::new(pic, eyes, &frozen).beyond(&at)) {
+                    if placed.zone == Zone::CameraAct || camera_now.as_ref().zip(eye_positions).is_none_or(|(pic, eyes)| PicturePath::new(pic, eyes, &frozen).beyond(&at)) {
                         (*q, *place) = (frozen, pose);
                     }
                 }
@@ -3902,7 +3923,7 @@ impl OrbitVr {
         let where_seen: Vec<_> = quads.iter().zip(self.panels.all()).zip(&placing).map(|((q, p), place)| {
             let available = p.shown && has_overlay(&self.handles, p.zone) && !self.camera_flights.contains_key(&p.zone);
             let seen = if Zone::CAMERA.contains(&p.zone) {
-                presented_camera_quad(q.0, self.sent.0.get(&p.zone), available)
+                camera_input_quad(cx.overlay, q.0, place, self.sent.0.get_mut(&p.zone), available)
             } else { seen_at(q.0, place, available) };
             (seen, q.1)
         }).collect();

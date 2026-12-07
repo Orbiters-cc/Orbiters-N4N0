@@ -1763,6 +1763,23 @@ fn a_newly_starting_unknown_vrchat_is_not_passed_because_an_older_one_never_spok
     assert_eq!(machine.beside.lock().unwrap().len(), 1);
 }
 
+/// A computer whose VRChat is gone by the time its processes are looked at, with no link pipe: nothing is started through it.
+struct Gone;
+impl super::super::travel::Travel for Gone {
+    fn running(&self) -> Vec<u32> {
+        Vec::new()
+    }
+    fn whose(&self, _pid: u32) -> super::super::travel::Side {
+        super::super::travel::Side::Person
+    }
+    fn connect(&self) -> std::io::Result<(Box<dyn super::super::travel::LinkPipe>, Option<u32>)> {
+        Err(std::io::ErrorKind::NotFound.into())
+    }
+    fn start(&self, _link: &str, _options: &[String]) -> Result<(), String> {
+        panic!("this test never starts VRChat through travel")
+    }
+}
+
 /// REQUEST20 2: Home's Where starts the chosen profile right in the chosen instance (the link last), refuses what is not
 /// VRChat's own instance id, a profile that already runs, and a destination of an account no longer on show.
 #[cfg(not(target_os = "macos"))]
@@ -1799,6 +1816,8 @@ fn where_starts_the_chosen_profile_in_the_chosen_instance() {
     let machine = Arc::new(Pretend { installed: true, ..Default::default() });
     machine.running.lock().unwrap().push((10, false));
     let c = controller(machine.clone());
+    // The look at the processes is this test's own, never the computer's: a VRChat running where the test runs changed the route.
+    *c.travel.lock().unwrap() = Some(Arc::new(Gone) as Arc<dyn super::super::travel::Travel>);
     signed(&c);
     let refused = c.launcher_do(mine(Action::PlayAt { mode: LaunchMode::Desktop, profile: 0, destination: place.clone() }));
     // A place chosen while VRChat runs on that profile goes into that game (owner's decision, 2026-12-03), never a second start; this

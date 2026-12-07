@@ -1171,8 +1171,13 @@ pub struct Panels {
     pub camera_finding: bool,
     /// Lining the camera's tools up with VRChat's camera by hand, and whether Done was pressed since [`Panels::take_line_up_done`] (batch 1129 J).
     camera_line_up: panels::LineUp,
+    line_up_result: Option<panels::LineUpResult>,
     line_up_done: bool,
     line_up_reset: bool,
+    /// The headset's camera cluster (batch 1206): the timer's "…" open; where the tools float, as just chosen here until the settings say it
+    /// back.
+    camera_more: bool,
+    camera_tools_held: Option<(orbiters_core::settings::CameraToolsOn, Instant)>,
     /// Reposition, where it can be done, what it shows ([`super::vr`] says), and whether it was pressed since [`Panels::take_reposition`].
     camera_reposition: Option<camera_reposition::Shown>,
     reposition_asked: bool,
@@ -1347,8 +1352,11 @@ impl Panels {
             stop_asked: None,
             camera_finding: false,
             camera_line_up: panels::LineUp::Hidden,
+            line_up_result: None,
             line_up_done: false,
             line_up_reset: false,
+            camera_more: false,
+            camera_tools_held: None,
             camera_reposition: None,
             reposition_asked: false,
             web: None,
@@ -2457,7 +2465,7 @@ impl Panels {
         };
         let web = self.web.as_ref().map(camera_web::CameraWeb::facts);
         let share = self.share.view(snap);
-        panels::CameraNow { finding: self.camera_finding, kit: snap.worn_kit, demo, qr, web, on_the_right: self.camera_right, share, line_up: self.camera_line_up, reposition: self.camera_reposition }
+        panels::CameraNow { finding: self.camera_finding, kit: snap.worn_kit, demo, qr, web, on_the_right: self.camera_right, share, line_up: self.camera_line_up, line_up_result: self.line_up_result, reposition: self.camera_reposition, tools_on: self.camera_tools_on(snap), more: self.camera_more }
     }
 
     /// A code's page in the computer's own browser, off this thread (the shell may take a moment). Tests count it rather than open anything.
@@ -2550,7 +2558,23 @@ impl Panels {
         self.camera_line_up == panels::LineUp::On
     }
 
+    /// Lining up is under way, or what its Done did is still said: the caption stands where lining up put it (`zones::caption_over_cluster`),
+    /// so that the eye finds the answer where it read what to do.
+    pub(super) fn line_up_words_shown(&self) -> bool {
+        self.lining_up() || self.line_up_result.is_some_and(|result| self.facts.note.as_ref() == Some(&panels::line_up_words(result)))
+    }
+
     /// Done was pressed since this was last asked.
+    /// Where the camera's tools float in a headset: as just chosen with their buttons, until the settings say it back (batch 1206).
+    pub(super) fn camera_tools_on(&self, snap: &Snapshot) -> orbiters_core::settings::CameraToolsOn {
+        self.camera_tools_held.filter(|(_, at)| at.elapsed() < LENGTH_HELD_FOR).map_or(snap.settings.orbit.camera_tools_on, |(on, _)| on)
+    }
+
+    /// Whether the camera's tools are among the parts up: around VRChat's camera alone, or beside its Quick Menu (batch 1206).
+    pub(super) fn camera_tools_up(&self) -> bool {
+        self.list.iter().any(|p| Zone::CAMERA.contains(&p.zone))
+    }
+
     pub(super) fn take_line_up_done(&mut self) -> bool {
         std::mem::take(&mut self.line_up_done)
     }
@@ -2563,13 +2587,26 @@ impl Panels {
     /// The window's Settings asked for a lining up: it begins where the camera's tools show.
     pub(super) fn start_line_up(&mut self) {
         if self.camera_line_up != panels::LineUp::On {
+            self.line_up_result = None;
             self.camera_line_up = panels::LineUp::On;
             self.camera_dirty();
         }
     }
 
+    /// A Done of a lining up, said over the camera for [`NOTE_FOR`] (batch 1207): what became of the place ([`panels::line_up_words`]).
+    pub(super) fn line_up_said(&mut self, result: panels::LineUpResult) {
+        self.line_up_result = Some(result);
+        self.facts.note = Some(panels::line_up_words(result));
+        self.note.until = Some(Instant::now() + NOTE_FOR);
+        for panel in self.list.iter_mut().chain(self.takeover.iter_mut()) {
+            panel.dirty = true;
+        }
+        self.camera_dirty();
+    }
+
     /// VRChat's camera closed: lining up ends, and nothing of it is kept.
     pub(super) fn end_line_up(&mut self) {
+        self.line_up_result = None;
         self.line_up_done = false;
         self.line_up_reset = false;
         self.camera_line_up_state(false, false);
@@ -3631,6 +3668,10 @@ impl Panels {
         // Along a smoothing slider: seen as it moves, saved when let go.
         if let Some(Action::Set(panels::Pick::SmoothingBar(which))) = action {
             if let Some(p) = self.sheet_pointer {
+                // Only in a build the VR sandbox started: its press script reads it (camera-layout-9); a person's log does not get it.
+                if self.smoothing_held.is_none() && crate::steamvr_start::sandbox_test_app() {
+                    super::vr_log::line(&format!("sheet: smoothing {which:?} held at {} ms", panels::smoothing_at(p.x))); // i18n: not shown (a log's line)
+                }
                 self.smoothing_held = Some((which, panels::smoothing_at(p.x)));
             }
             return out;
@@ -4069,6 +4110,38 @@ impl Panels {
                     panel.dirty = true;
                 }
             }
+            // The headset's cluster (batch 1206): a timer's chip sets that timer (the same one as every 3D picture's button, kept), and closes "…".
+            Action::PictureTimerSet(seconds) => {
+                let host = &mut self.stage.host;
+                if let Some(at) = TIMERS.iter().position(|t| *t == seconds) {
+                    let effects = host.press(Target::Timer(at as u8));
+                    host.effects(effects, snap, &self.backend);
+                    self.facts.timer = seconds;
+                }
+                self.camera_more = false;
+                self.camera_dirty();
+            }
+            Action::PictureLengthSet(length) => {
+                self.length_held = Some((length, Instant::now()));
+                self.facts.length = length;
+                let mut settings = snap.settings.clone();
+                settings.photo_3d = length;
+                self.backend.save_changes(&snap.settings, &settings);
+                self.camera_dirty();
+            }
+            Action::CameraMore => {
+                self.camera_more = !self.camera_more;
+                self.camera_dirty();
+            }
+            // Over the camera, or above a hand: kept in the settings, so that they open where they were left.
+            Action::CameraToolsOn(on) => {
+                self.camera_tools_held = Some((on, Instant::now()));
+                self.facts.camera.tools_on = on;
+                let mut settings = snap.settings.clone();
+                settings.orbit.camera_tools_on = on;
+                self.backend.save_changes(&snap.settings, &settings);
+                self.camera_dirty();
+            }
             // 1, 4, 8 s, then 1 s again: the Capture page's setting, shown on both 3D tiles.
             Action::PictureLength => {
                 let length = panels::next_length(self.facts.length);
@@ -4083,7 +4156,8 @@ impl Panels {
             }
             // Beside VRChat's camera alone, whose picture it records (Enzo, F14 and F15): no other part has Record, and this one does nothing elsewhere.
             Action::Record => {
-                if self.open == Some(Around::Camera) && !self.facts.capture_busy {
+                self.camera_more = false;
+                if self.camera_tools_up() && !self.facts.capture_busy {
                     self.backend.start_camera_recording();
                 } else {
                     out.clicked = false;
@@ -4104,7 +4178,8 @@ impl Panels {
             }
             // Measured by `vr.rs` on its next turn; a press while it measures does nothing.
             Action::CameraReposition => {
-                if self.camera_reposition == Some(camera_reposition::Shown::Measuring) {
+                // Greyed until the avatar's pattern lands ([`camera_reposition::MEASURES`]): a press does nothing; pointed, it says why.
+                if !camera_reposition::MEASURES || self.camera_reposition == Some(camera_reposition::Shown::Measuring) {
                     out.clicked = false;
                 } else {
                     self.reposition_asked = true;
@@ -4113,6 +4188,7 @@ impl Panels {
             // Back to what was measured for the avatar worn (`vr.rs`), the person's lining up forgotten; lining up ends.
             Action::CameraLineUpReset => {
                 self.camera_line_up = panels::LineUp::Hidden;
+                self.line_up_result = None;
                 self.line_up_reset = true;
                 self.camera_dirty();
             }
@@ -4122,6 +4198,7 @@ impl Panels {
                     self.camera_line_up = panels::LineUp::Hidden;
                     self.line_up_done = true;
                 } else {
+                    self.line_up_result = None;
                     self.camera_line_up = panels::LineUp::On;
                 }
                 self.camera_dirty();
@@ -4952,7 +5029,12 @@ impl Panels {
         if let Some((which, held)) = self.smoothing_held.take() {
             // Where it was let go.
             let ms = self.sheet_pointer.map_or(held, |p| panels::smoothing_at(p.x));
-            if let Some(patch) = panels::Smoothed::patch(which, ms, Some(self.backend.view().settings.tracking.ms)) {
+            let patch = panels::Smoothed::patch(which, ms, Some(self.backend.view().settings.tracking.ms));
+            // A headset's session says when a held slider was saved (camera-layout-9: never before its trigger is up).
+            if crate::steamvr_start::sandbox_test_app() {
+                super::vr_log::line(&format!("sheet: smoothing {which:?} let go at {ms} ms, {}", if patch.is_some() { "saved" } else { "nothing to save" })); // i18n: not shown (a log's line)
+            }
+            if let Some(patch) = patch {
                 self.backend.patch_smoothing(patch);
             }
         }

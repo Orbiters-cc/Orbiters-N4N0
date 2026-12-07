@@ -268,16 +268,65 @@ pub fn laser(hand: &Matrix34) -> ([f32; 3], [f32; 3]) {
     space::ray(&space::vrchat_touch_laser(hand))
 }
 
-/// Where a laser lands on the panel, in its units from its middle (y down, as [`PANEL_X`]), if it lands on its front.
-pub fn laser_spot(panel: &Matrix34, panel_unit: f32, origin: [f32; 3], along: [f32; 3]) -> Option<[f32; 2]> {
-    let p = undone(panel);
-    let o = add(turn(&p, origin), column(&p, 3));
-    let d = turn(&p, along);
-    if d[2] >= -1e-4 || o[2] <= 0.0 {
+/// Spot in the picture as the viewer reads it, in units from the centre (y down).
+/// Turning the picture to face the eyes flips its horizontal axis only. With no
+/// head pose, read the face on the laser origin's side. The ray still has to hit
+/// the plane ahead of the hand, even if the eyes and hand are on opposite sides.
+pub fn laser_spot(panel: &Matrix34, panel_unit: f32, viewer: Option<[f32; 3]>, origin: [f32; 3], along: [f32; 3]) -> Option<[f32; 2]> {
+    let normal = column(panel, 2);
+    if dot(along, normal).abs() <= 1e-4 {
         return None;
     }
-    let t = -o[2] / d[2];
-    Some([(o[0] + d[0] * t) / panel_unit, -(o[1] + d[1] * t) / panel_unit])
+    let [x, y] = line_up_spot(panel, panel_unit, origin, along)?;
+    // A viewer whose pose is not a number is no viewer (Astra, camera-layout-8 10: `NaN < 0` read as the front face).
+    let viewer = viewer.filter(|v| v.iter().all(|c| c.is_finite()));
+    let back = dot(sub(viewer.unwrap_or(origin), column(panel, 3)), normal) < 0.0;
+    Some([if back { -x } else { x }, y])
+}
+
+/// Line up can be grabbed from either face. Keep the unflipped camera axes:
+/// the mirrored texture seen from behind does not reverse a displacement in the room.
+pub fn line_up_spot(panel: &Matrix34, unit: f32, origin: [f32; 3], direction: [f32; 3]) -> Option<[f32; 2]> {
+    if !(unit.is_finite() && unit > 0.0) {
+        return None;
+    }
+    let quad = space::Quad { transform: *panel, width: PANEL_SIZE[0] * unit, height: PANEL_SIZE[1] * unit };
+    let hit = quad.plane_hit(origin, direction)?;
+    let spot = [(hit.uv[0] - 0.5) * PANEL_SIZE[0], (hit.uv[1] - 0.5) * PANEL_SIZE[1]];
+    spot.iter().all(|c| c.is_finite()).then_some(spot)
+}
+
+/// How near edge-on a laser may come to the panel and still drag it while lining up: about 10 degrees off its plane. Nearer, where it meets
+/// the plane runs away (a ray 1/1000 off the plane met it some 50 m off: Astra, camera-layout-8 1), so the drag pauses there.
+const LINE_UP_GRAZE: f32 = 0.17;
+
+/// Where a laser drags the panel while lining up: [`line_up_spot`], but never from a laser near edge-on to it, nor past one panel's size from
+/// its middle (half a panel past its edges): a spot there is a runaway, not a person's aim. None pauses the drag; the tools stay.
+pub fn line_up_drag_spot(panel: &Matrix34, unit: f32, origin: [f32; 3], direction: [f32; 3]) -> Option<[f32; 2]> {
+    let (normal, length) = (column(panel, 2), dot(direction, direction).sqrt());
+    let normal_length = dot(normal, normal).sqrt();
+    if !(length > 0.0 && normal_length > 0.0) || (dot(direction, normal) / (length * normal_length)).abs() < LINE_UP_GRAZE {
+        return None;
+    }
+    line_up_spot(panel, unit, origin, direction).filter(|s| s[0].abs() <= PANEL_SIZE[0] && s[1].abs() <= PANEL_SIZE[1])
+}
+
+/// How far lining up may take the tools from where it found them while a drag holds them: past the 10 cm a Done keeps
+/// ([`crate::camera_fits::FIT_MOST_NUDGE_M`]), so that "too far" can still be said and undone, but never out of the hand's reach.
+pub const LINE_UP_REACH_M: f32 = 0.25;
+
+/// The shift lining up leaves the tools at (`now`), brought back toward where it found them (`entry`) to [`LINE_UP_REACH_M`] at most.
+pub fn line_up_within_reach(entry: [f32; 3], now: [f32; 3]) -> [f32; 3] {
+    let delta = sub(now, entry);
+    let distance = dot(delta, delta).sqrt();
+    if !distance.is_finite() {
+        return entry;
+    }
+    if distance <= LINE_UP_REACH_M {
+        return now;
+    }
+    let k = LINE_UP_REACH_M / distance;
+    add(entry, [delta[0] * k, delta[1] * k, delta[2] * k])
 }
 
 /// How near VRChat's X (its middle, [`CLOSE_AT`]) a laser leaves the click to VRChat alone: our camera tools beside the panel take neither
@@ -287,14 +336,14 @@ pub fn laser_spot(panel: &Matrix34, panel_unit: f32, origin: [f32; 3], along: [f
 pub const BY_THE_X_M: f32 = 0.04;
 
 /// Whether a laser (`origin`, `along`) is within [`BY_THE_X_M`] of VRChat's X on the panel: a click there is VRChat's.
-pub fn by_the_close(panel: &Matrix34, panel_unit: f32, origin: [f32; 3], along: [f32; 3]) -> bool {
-    laser_spot(panel, panel_unit, origin, along).is_some_and(|s| (s[0] - CLOSE_AT[0]).hypot(s[1] - CLOSE_AT[1]) * panel_unit <= BY_THE_X_M)
+pub fn by_the_close(panel: &Matrix34, panel_unit: f32, viewer: Option<[f32; 3]>, origin: [f32; 3], along: [f32; 3]) -> bool {
+    laser_spot(panel, panel_unit, viewer, origin, along).is_some_and(|s| (s[0] - CLOSE_AT[0]).hypot(s[1] - CLOSE_AT[1]) * panel_unit <= BY_THE_X_M)
 }
 
 /// Whether a laser from `hand` is on the panel's X.
-pub fn on_close(panel: &Matrix34, panel_unit: f32, hand: &Matrix34) -> bool {
+pub fn on_close(panel: &Matrix34, panel_unit: f32, viewer: Option<[f32; 3]>, hand: &Matrix34) -> bool {
     let (o, d) = laser(hand);
-    laser_spot(panel, panel_unit, o, d).is_some_and(|s| (s[0] - CLOSE_AT[0]).hypot(s[1] - CLOSE_AT[1]) <= CLOSE_RADIUS)
+    laser_spot(panel, panel_unit, viewer, o, d).is_some_and(|s| (s[0] - CLOSE_AT[0]).hypot(s[1] - CLOSE_AT[1]) <= CLOSE_RADIUS)
 }
 
 impl Fit {
@@ -506,7 +555,51 @@ impl Reckon {
     /// frame (Enzo's two pictures, of two openings, had VRChat's panel at the same place in that frame within 6 mm) and as wide as it is now.
     /// None when the controller laid it (VRChat said nothing of its wrist).
     pub fn fit_now(&self) -> Option<Fit> {
-        self.laid_by.map(|fit| Fit { nudge_m: add(fit.nudge_m, self.shifted), width_m: self.width_m(), by_person: false, ..fit }).filter(Fit::sound)
+        self.laid_by.map(|fit| Fit { nudge_m: add(fit.nudge_m, self.shifted), width_m: self.width_m(), by_person: false, ..fit })
+    }
+
+    pub fn adjustment(&self) -> ([f32; 3], f32) {
+        (self.shifted, self.width_m())
+    }
+
+    pub fn restore_adjustment(&mut self, (shift, width): ([f32; 3], f32)) {
+        self.shift(sub(shift, self.shifted), Some(width));
+        self.shifted = shift;
+    }
+
+    pub fn line_up_candidate(&self) -> Result<Option<Fit>, super::panels::LineUpResult> {
+        use super::panels::LineUpResult;
+        let fit = self.fit_now();
+        let nudge = fit.map_or(self.shifted, |f| f.nudge_m);
+        if dot(nudge, nudge).sqrt() > crate::camera_fits::FIT_MOST_NUDGE_M {
+            return Err(LineUpResult::NotSavedOverLimit);
+        }
+        if fit.is_some_and(|f| !f.sound()) {
+            return Err(LineUpResult::NotSavedInvalid);
+        }
+        Ok(fit)
+    }
+
+    /// Finish one manual edit. A rejected edit restores the exact adjustment
+    /// that was present at entry. Neither rejection nor a no-op writes a fit.
+    pub fn finish_line_up(&mut self, before: Option<([f32; 3], f32)>, keep: impl FnOnce(Option<Fit>) -> super::panels::LineUpResult) -> super::panels::LineUpResult {
+        use super::panels::LineUpResult;
+        let Some(previous) = before else { return LineUpResult::NotSavedInvalid };
+        let (shift, width) = self.adjustment();
+        let delta = sub(shift, previous.0);
+        let distance = dot(delta, delta).sqrt();
+        // One micrometre covers round-off when the grab comes back to its start.
+        let result = if distance <= 1e-6 && (width - previous.1).abs() <= 1e-6 {
+            LineUpResult::Unchanged
+        } else if distance > crate::camera_fits::FIT_MOST_NUDGE_M {
+            LineUpResult::NotSavedOverLimit
+        } else {
+            self.line_up_candidate().map_or_else(|reason| reason, keep)
+        };
+        if !matches!(result, LineUpResult::Saved | LineUpResult::ThisOpeningOnly) && self.adjustment() != previous {
+            self.restore_adjustment(previous);
+        }
+        result
     }
 
     /// Laid again as if it had opened at `opening` by `fit` (the person reset their lining up): moved, held or lying, by what separates that
@@ -588,6 +681,11 @@ impl Reckon {
 
     /// [`Reckon::step`] at `now` (a replay's own clock).
     pub fn step_at(&mut self, now: std::time::Instant, hands: [Option<Matrix34>; 2], grips: [bool; 2], triggers: [bool; 2]) -> (Option<Matrix34>, Happened) {
+        self.step_viewed_at(now, hands, grips, triggers, None)
+    }
+
+    /// The head pose and hands sampled for this same frame determine which X is visible.
+    pub fn step_viewed_at(&mut self, now: std::time::Instant, hands: [Option<Matrix34>; 2], grips: [bool; 2], triggers: [bool; 2], viewer: Option<[f32; 3]>) -> (Option<Matrix34>, Happened) {
         let mut happened = Happened::default();
         let (was_grips, was_triggers) = (self.grips, self.triggers);
         self.grips = grips;
@@ -679,8 +777,8 @@ impl Reckon {
             if triggers[hand] && !was_triggers[hand] && self.held != Some(hand) {
                 if let Some(pose) = hands[hand] {
                     let (o, d) = laser(&pose);
-                    happened.pressed = Some((hand, laser_spot(&room, unit, o, d)));
-                    happened.closed |= on_close(&room, unit, &pose);
+                    happened.pressed = Some((hand, laser_spot(&room, unit, viewer, o, d)));
+                    happened.closed |= on_close(&room, unit, viewer, &pose);
                 }
             }
         }
@@ -1392,6 +1490,11 @@ impl Reckon {
     }
 }
 
+#[cfg(test)]
+mod close_replay;
+#[cfg(test)]
+mod line_up_replay;
+
 /// Replays what real VRChat did in the SteamVR sandbox (2026-11-13, camera4/m1): the poses SteamVR had, and where the pattern reader then
 /// saw the panel with both eyes (its ground truth, 0.3 mm spread when still).
 #[cfg(test)]
@@ -1705,12 +1808,29 @@ mod tests {
     }
 
     #[test]
+    fn camera_layout4_blocked_x_does_not_close_the_recorded_camera() {
+        use super::super::block::{CameraTrigger, TriggerSample};
+        let data = recorded();
+        let aim = data["aims"].as_array().unwrap().iter().find(|a| a["name"] == "cxc60").unwrap();
+        let mut reckon = Reckon::lying_at(m(&aim["panel"]));
+        let hands = [None, Some(m(&aim["hand"]))];
+        let mut trigger = CameraTrigger::default();
+        let since = std::time::Instant::now();
+        for (down, blocked, closes) in [(false, true, false), (true, true, false), (true, false, false), (false, false, false), (true, false, true)] {
+            let sample = Some(TriggerSample { down, since: blocked.then_some(since), changed_after_block: false });
+            let game = trigger.scene_press(sample);
+            trigger.read(blocked, sample);
+            assert_eq!(reckon.tick(hands, [false; 2], [false, game]).1.closed, closes);
+        }
+    }
+
+    #[test]
     fn a_trigger_with_vrchats_laser_on_the_x_closes_it_and_nothing_else_does() {
         let data = recorded();
         for aim in data["aims"].as_array().unwrap().iter().chain(data["aims_m4"].as_array().unwrap()) {
             let name = aim["name"].as_str().unwrap();
             let (panel, unit, hand) = (m(&aim["panel"]), aim["unit"].as_f64().unwrap() as f32, m(&aim["hand"]));
-            assert_eq!(on_close(&panel, unit, &hand), aim["closed_in_vrchat"].as_bool().unwrap(), "{name}");
+            assert_eq!(on_close(&panel, unit, None, &hand), aim["closed_in_vrchat"].as_bool().unwrap(), "{name}");
         }
         // Through a step: the press, not the holding of a trigger.
         let aim = data["aims"].as_array().unwrap().iter().find(|a| a["name"] == "cxc60").unwrap().clone();
@@ -1740,31 +1860,32 @@ mod tests {
             (add(p, nz.map(|v| v * 0.3)), nz.map(|v| -v))
         };
         let (o, d) = at(CLOSE_AT[0], CLOSE_AT[1]);
-        assert!(by_the_close(&panel, unit, o, d));
-        // Picture D's spot: the top right corner of our top tile, the one nearest the X.
-        let people = zones::in_units(Zone::CameraPeople).rect;
-        let (o, d) = at(people.max.x - 4.0, people.min.y + 4.0);
-        assert!(by_the_close(&panel, unit, o, d), "picture D's spot is left to VRChat");
-        // The middle of every tile of the column, and of the line under the panel, stays ours.
-        for zone in [Zone::CameraPeople, Zone::CameraWorld, Zone::CameraRecord, Zone::CameraQr, Zone::CameraTranslate, Zone::CameraCaption, Zone::CameraAct] {
+        assert!(by_the_close(&panel, unit, None, o, d));
+        // Picture D's spot, as laid since batch 1206: the foot of our QR code button, the one nearest the X, just over it.
+        let qr = zones::in_units(Zone::CameraQr).rect;
+        let (o, d) = at(CLOSE_AT[0], qr.max.y - 4.0);
+        assert!(by_the_close(&panel, unit, None, o, d), "picture D's spot is left to VRChat");
+        // The middle of every button over the camera, and of the line under the panel, stays ours.
+        for zone in Zone::CAMERA.into_iter().filter(|z| z.in_camera_cluster()).chain([Zone::CameraCaption, Zone::CameraAct]) {
             let c = zones::in_units(zone).rect.center();
             let (o, d) = at(c.x, c.y);
-            assert!(!by_the_close(&panel, unit, o, d), "{zone:?}");
+            assert!(!by_the_close(&panel, unit, None, o, d), "{zone:?}");
         }
-        // How much of the top tile is given up: under a fifth of it.
+        // How much of the QR code button is given up: under a fifth of it.
+        let (w, h) = (qr.width() as usize, qr.height() as usize);
         let mut given = 0;
-        for i in 0..92 {
-            for j in 0..60 {
-                let (o, d) = at(people.min.x + i as f32 + 0.5, people.min.y + j as f32 + 0.5);
-                given += by_the_close(&panel, unit, o, d) as usize;
+        for i in 0..w {
+            for j in 0..h {
+                let (o, d) = at(qr.min.x + i as f32 + 0.5, qr.min.y + j as f32 + 0.5);
+                given += by_the_close(&panel, unit, None, o, d) as usize;
             }
         }
-        assert!(given * 5 < 92 * 60, "{given} of {}", 92 * 60);
+        assert!(given * 5 < w * h, "{given} of {}", w * h);
         // Every recorded press that closed VRChat's camera was by the X.
         let data = recorded();
         for aim in data["aims"].as_array().unwrap().iter().chain(data["aims_m4"].as_array().unwrap()).filter(|a| a["closed_in_vrchat"].as_bool().unwrap()) {
             let (o, d) = laser(&m(&aim["hand"]));
-            assert!(by_the_close(&m(&aim["panel"]), aim["unit"].as_f64().unwrap() as f32, o, d), "{}", aim["name"]);
+            assert!(by_the_close(&m(&aim["panel"]), aim["unit"].as_f64().unwrap() as f32, None, o, d), "{}", aim["name"]);
         }
     }
 
@@ -1925,12 +2046,12 @@ mod tests {
         assert!(apart(&reckon.lying().unwrap(), &a) < 1e-5 && (reckon.width_m() / (PANEL_WIDTH_M * 1.03) - 1.0).abs() < 1e-4);
     }
 
-    /// What the picture or the person measured is kept per avatar; an avatar with none gets the latest; a file from before is read; a broken one is not.
+    /// What the picture or the person measured is kept per avatar. An avatar with none gets nothing, so the built-in guess: never another
+    /// avatar's measure (Astra's review of 9671e28c). A file from before is dropped; a broken one is not read.
     #[test]
     fn fits_are_kept_per_avatar() {
         let older = r#"{ "from_wrist": [0.05, -0.15, -0.09], "width_m": 0.29 }"#;
-        let fits = Fits::parse(older);
-        assert_eq!(fits.for_avatar(Some("avtr_a")).map(|(f, from)| (f.width_m, from)), Some((0.29, FitFrom::Latest)));
+        assert_eq!(Fits::parse_counted(older), (Fits::default(), 1), "a file of one fit is from before the cluster: dropped");
         let mut fits = Fits::default();
         assert_eq!(fits.for_avatar(Some("avtr_a")), None);
         let a = Fit { width_m: 0.27, by_person: true, ..Fit::SANDBOX };
@@ -1939,8 +2060,9 @@ mod tests {
         fits.keep(Some("avtr_b"), b);
         assert_eq!(fits.for_avatar(Some("avtr_a")), Some((a, FitFrom::Person)));
         assert_eq!(fits.for_avatar(Some("avtr_b")), Some((b, FitFrom::Picture)));
-        assert_eq!(fits.for_avatar(Some("avtr_c")), Some((b, FitFrom::Latest)), "the latest measure, for an avatar not measured");
-        assert_eq!(fits.for_avatar(None), Some((b, FitFrom::Latest)));
+        assert_eq!(fits.for_avatar(Some("avtr_c")), None, "another avatar's measure never lays an avatar not measured");
+        assert_eq!(fits.for_avatar(None), None);
+        assert_eq!(fits.measured_for(Some("avtr_c")), None, "nor is it what a reset goes back to");
         let again = Fits::parse(&serde_json::to_string(&fits).unwrap());
         assert_eq!(again, fits);
         assert_eq!(Fits::parse(r#"{ "from_wrist": [9.0, 0.0, 0.0], "width_m": 0.29 }"#), Fits::default(), "9 m from the wrist is no fit");
@@ -1974,13 +2096,47 @@ mod tests {
         assert_eq!(fits.for_avatar(Some("avtr_a")), Some((later, FitFrom::Picture)), "back to the picture's measure");
         assert!(fits.disagreements.is_empty());
         // Round 1 kept the person's fit among the picture's, marked.
-        let round1 = r#"{ "avatars": { "avtr_a": { "from_wrist": [0.0424, -0.1735, -0.0884], "width_m": 0.28, "nudge_m": [0.0, 0.04, 0.0], "by_person": true } }, "latest": null }"#;
+        let round1 = r#"{ "version": 2, "avatars": { "avtr_a": { "from_wrist": [0.0424, -0.1735, -0.0884], "width_m": 0.28, "nudge_m": [0.0, 0.04, 0.0], "by_person": true } }, "latest": null }"#;
         let read = Fits::parse(round1);
         assert_eq!(read.for_avatar(Some("avtr_a")).map(|(_, from)| from), Some(FitFrom::Person));
         assert!(read.avatars.is_empty());
         // The window's ask for a lining up goes through the file.
         let asked = Fits { line_up_asked: true, ..read };
         assert!(Fits::parse(&serde_json::to_string(&asked).unwrap()).line_up_asked);
+    }
+
+    /// Batch 1207: every measure kept before the camera cluster is dropped once (Enzo's file held the sandbox's misreading as its latest), and a
+    /// measure that nudges the panel further than VRChat opens it is no fit.
+    #[test]
+    fn measures_from_before_the_cluster_are_dropped_once_and_misreadings_are_none() {
+        let sandbox_misreading = Fit { width_m: 0.281, nudge_m: [0.155, -0.069, 0.043], ..Fit::SANDBOX };
+        let lined_up = Fit { width_m: 0.303, nudge_m: [0.029, 0.051, 0.046], by_person: true, ..Fit::SANDBOX };
+        assert!(!sandbox_misreading.sound() && lined_up.sound() && Fit::HEADSET.sound());
+        let mut before = Fits::default();
+        before.keep(Some("avtr_a"), Fit { width_m: 0.29, ..Fit::SANDBOX });
+        before.keep(Some("avtr_b"), lined_up);
+        let mut text: serde_json::Value = serde_json::to_value(&before).unwrap();
+        text.as_object_mut().unwrap().remove("version");
+        let (read, dropped) = Fits::parse_counted(&text.to_string());
+        assert_eq!((read.for_avatar(Some("avtr_a")), read.for_avatar(Some("avtr_b")), dropped), (None, None, 3), "the picture's, the person's and the latest");
+        assert_eq!(read.version, FITS_VERSION);
+        // Written back at this version, it is read as it is.
+        assert_eq!(Fits::parse_counted(&serde_json::to_string(&before).unwrap()), (before.clone(), 0));
+        // The misreading, written at this version, is left out when read.
+        let mut now = before.clone();
+        now.keep(Some("local:sdk_M3 edge marks"), sandbox_misreading);
+        let read = Fits::parse(&serde_json::to_string(&now).unwrap());
+        assert_eq!(read.for_avatar(Some("local:sdk_M3 edge marks")), None);
+        assert!(read.latest.is_none_or(|fit| fit.sound()) && !read.avatars.contains_key("local:sdk_M3 edge marks"));
+        // A person's lining up is theirs, made on purpose: kept past the picture's 10 cm (Astra: an 11 cm one was refused and Done said
+        // nothing), read back, and it lays that avatar; past where VRChat ever opens its panel it is still no fit.
+        let eleven = Fit { nudge_m: [0.0, 0.11, 0.0], by_person: true, ..Fit::SANDBOX };
+        assert!(eleven.sound() && !Fit { by_person: false, ..eleven }.sound());
+        let mut mine = Fits::default();
+        mine.keep(Some("avtr_a"), eleven);
+        let read = Fits::parse(&serde_json::to_string(&mine).unwrap());
+        assert_eq!(read.for_avatar(Some("avtr_a")), Some((eleven, FitFrom::Person)), "Done, closed, opened again: still lined up");
+        assert!(!Fit { from_wrist: [0.5, 0.0, 0.0], ..eleven }.sound(), "half a metre from the wrist is no panel");
     }
 
     /// Round 2: over the person's lining up the picture is only observed: however far and however often it disagrees, nothing moves.
@@ -2610,4 +2766,37 @@ mod tests {
             println!("{}", report(&path));
         }
     }
+    #[test]
+    fn camera_layout4_rejection_restores_a_previous_adjustment_without_a_wrist() {
+        let wrist = moved_by([0., 1.3, -0.25]);
+        let mut reckon = Reckon::default();
+        reckon.open_fitted(&moved_by([0., 1.65, 0.]), &wrist, None, &Fit::SANDBOX);
+        reckon.shift([0.025, 0., 0.], Some(PANEL_WIDTH_M * 1.1));
+        assert_eq!(reckon.line_up_candidate(), Ok(None));
+        let previous = reckon.adjustment();
+        reckon.shift([0.11, 0., 0.], Some(PANEL_WIDTH_M * 1.2));
+        assert_eq!(reckon.line_up_candidate(), Err(super::super::panels::LineUpResult::NotSavedOverLimit));
+        reckon.restore_adjustment(previous);
+        assert_eq!(reckon.adjustment(), previous);
+    }
+
+    #[test]
+    fn camera_layout4_over_limit_is_distinct_from_no_wrist() {
+        let at = moved_by;
+        let wrist = at([0., 1.3, -0.25]);
+        for mm in [99., 101., 110., 150.] {
+            let mut reckon = Reckon::default();
+            reckon.open_fitted(&at([0., 1.65, 0.]), &wrist, Some(&wrist), &Fit::SANDBOX);
+            let previous = reckon.adjustment();
+            reckon.drag_to([0.; 2], [mm / 1000. / reckon.unit(), 0.]);
+            let fit = reckon.fit_now().expect("a tracked wrist gives a candidate to validate on Done");
+            assert_eq!(fit.sound(), mm < 100.);
+            if mm > 100. {
+                assert_eq!(reckon.line_up_candidate(), Err(super::super::panels::LineUpResult::NotSavedOverLimit));
+                reckon.restore_adjustment(previous);
+                assert_eq!(reckon.adjustment(), previous);
+            }
+        }
+    }
+
 }

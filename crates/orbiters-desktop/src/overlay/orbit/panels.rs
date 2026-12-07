@@ -8201,7 +8201,7 @@ mod tests {
             for line_up in [LineUp::Offered, LineUp::Again] {
                 // Reposition can measure: no line under the camera at all. Until its pattern lands (`camera_reposition::MEASURES`) it cannot,
                 // and lining up by hand stays offered there.
-                for shown in [Shown::Idle, Shown::Measuring, Shown::Done { by_mm: 3, deg_tenths: 4 }] {
+                for shown in [Shown::Idle, Shown::Measuring, Shown::Done { by_mm: 3, deg_tenths: 4, by: super::super::camera_reposition::Method::Marks, fade: 0 }] {
                     assert_eq!(needed(Zone::CameraAct, &with(Some(shown), line_up, right)), !super::super::camera_reposition::MEASURES, "{shown:?}");
                 }
                 // It missed: lining up by hand, a round icon alone, nearest the camera.
@@ -8592,7 +8592,7 @@ mod tests {
             ("left hand".into(), camera(&|c| c.tools_on = CameraToolsOn::LeftHand)),
             ("reposition".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Idle))),
             ("repositioning".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Measuring))),
-            ("repositioned".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Done { by_mm: 14, deg_tenths: 21 }))),
+            ("repositioned".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Done { by_mm: 14, deg_tenths: 21, by: super::super::camera_reposition::Method::Marks, fade: 0 }))),
             ("reposition missed".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Missed(super::super::camera_reposition::Missed::NotFound)))),
             ("right hand".into(), camera(&|c| c.tools_on = CameraToolsOn::RightHand)),
         ];

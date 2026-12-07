@@ -1371,7 +1371,7 @@ pub(super) fn b1206_camera_shots(out: &Path) -> anyhow::Result<()> {
         ("reposition".into(), Facts { camera: CameraNow { reposition: Some(Shown::Idle), ..idle.camera.clone() }, ..idle.clone() }),
         ("reposition-point".into(), Facts { pointed: Some(Action::CameraReposition), camera: CameraNow { reposition: Some(Shown::Idle), ..idle.camera.clone() }, ..idle.clone() }),
         ("reposition-measuring".into(), Facts { camera: CameraNow { reposition: Some(Shown::Measuring), ..idle.camera.clone() }, ..idle.clone() }),
-        ("repositioned".into(), Facts { camera: CameraNow { reposition: Some(Shown::Done { by_mm: 14, deg_tenths: 21 }), ..idle.camera.clone() }, ..idle.clone() }),
+        ("repositioned".into(), Facts { camera: CameraNow { reposition: Some(Shown::Done { by_mm: 14, deg_tenths: 21, by: crate::overlay::orbit::camera_reposition::Method::Marks, fade: 0 }), ..idle.camera.clone() }, ..idle.clone() }),
         ("reposition-missed".into(), Facts { camera: CameraNow { reposition: Some(Shown::Missed(crate::overlay::orbit::camera_reposition::Missed::NotFound)), line_up: panels::LineUp::Again, ..idle.camera.clone() }, ..idle.clone() }),
         ("translate-reading".into(), {
             let mut f = idle.clone();

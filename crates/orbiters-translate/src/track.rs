@@ -477,12 +477,10 @@ impl Tracker {
                     true
                 }
                 Seen::Masked => {
-                    if t.world_source && !t.returned { t.misses = 0; }
                     t.in_view = now;
                     true
                 }
                 Seen::Edge => {
-                    if t.world_source && !t.returned { t.misses = 0; }
                     t.in_view = now;
                     now - t.last_seen < UNCONFIRMED_S
                 }
@@ -509,7 +507,7 @@ impl Tracker {
             keep.retain(|t| t.last_seen == now || !confirmed.iter().any(|(key, p)| {
                 let h = p.height.min(t.placed.height);
                 let d = sub(t.placed.centre(), p.centre());
-                *key == t.key && geometry::norm(d) < 0.45 * h
+                *key == t.key && geometry::norm(d) < (0.45 * h).min(tolerance(&t.placed, p, self.anchor_error))
                     && geometry::dot(d, geometry::axis(&p.pose, 0)).abs() < 0.3 * p.width.min(t.placed.width)
             }));
         }
@@ -1035,6 +1033,7 @@ mod tests {
             t.update(at, vec![], &|_| Seen::Open);
             assert!(t.get(id).is_some());
         }
+        t.update(27.95, vec![], &|_| Seen::Masked); // another row's crop retry cannot renew this one
         t.update(28., vec![], &|_| Seen::Open);
         assert!(t.get(id).is_none());
         for changed in [false, true] {

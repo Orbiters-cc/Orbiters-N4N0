@@ -910,7 +910,6 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let mut meter = crate::perf::TurnMeter::new("overlay", Instant::now());
     meter.headset(steamvr.string_property(0, vr::prop::MODEL_NUMBER));
     crate::flight::start("overlay", format!("display rate {refresh_hz:?} Hz")); // i18n: not shown (flight recorder)
-    crate::flight::start_pictures();
     let mut flight_modes = (false, false);
     loop {
         let turn = Instant::now();

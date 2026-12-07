@@ -348,7 +348,6 @@ fn run(seen:&Mutex<Looks>,stop:&AtomicBool,health:&Mutex<Health>,hints:&Mutex<Op
                             pace.job(left_ms,right_ms,found.is_some(),right_found.is_some(),job.paired.is_some());
                             told(found,[whole[0] as usize,whole[1] as usize],seen,health,Source::Eye,job.at,right,&mut logged);
                             busy_ref.store(false,Ordering::Relaxed);
-                            crate::flight::captured(job.at, picture);
                         }
                     });
                     let(mut errors,mut last,mut said)=(0,None,false);

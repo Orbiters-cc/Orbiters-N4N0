@@ -2,7 +2,8 @@
 //! The camera poll copies already-sampled poses and buttons into a bounded
 //! channel. A full queue drops the record and increments the stats counter.
 //! Camera poses are the predictions used by the overlay; the horizon is in pr.
-//! Event pictures come from frames the camera reader already captured.
+//! Poses, buttons and decisions only: never a picture of what the headset shows, never text the avatar or VRChat chose (an OSC
+//! address is kept only when it is one of the known camera, tracking, motion or anchor fields).
 
 use orbiters_openvr::Matrix34;
 use std::io::Write as _;
@@ -16,11 +17,10 @@ use std::time::{Duration, Instant};
 pub const BUDGET_BYTES: u64 = 96 << 20;
 /// A file is closed and the next begun after this long.
 pub const SEGMENT: Duration = Duration::from_secs(60);
+/// At most this many of the recorder's files are kept (both processes'), the oldest removed first, whatever their size.
+pub const MOST_FILES: usize = 400;
 /// Records waiting for the writer at most; beyond, new ones are dropped (and counted).
 const QUEUE: usize = 8192;
-/// Minimum interval and maximum width for pictures of camera events.
-const PICTURE_EVERY: Duration = Duration::from_secs(3);
-const PICTURE_WIDTH: u32 = 640;
 
 /// A tracked device as SteamVR gave it: its pose in the standing space and its speeds.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -104,7 +104,6 @@ pub enum Rec {
     Event { t: u64, what: &'static str, hand: Option<u8>, value: Option<f32>, note: Option<&'static str> },
     /// Translation labels where they were laid (their middles and turns).
     Label { t: u64, index: usize, pose: Matrix34 },
-    Picture { t: u64, why: &'static str, file: String, width: u32, height: u32, from: [u32; 2], whole: [u32; 2], pixels: [u32; 2] },
 }
 
 struct Shared {
@@ -124,7 +123,45 @@ static IN_VR: AtomicBool = AtomicBool::new(false);
 /// Starts this process's recorder writing into `<logs>/flight` (once; later calls do nothing). `note`: what the start line says (the
 /// version, the headset's rate).
 pub fn start(process: &'static str, note: String) {
-    start_in(process, note, orbiters_core::paths::logs_dir().join("flight"));
+    let logs = orbiters_core::paths::logs_dir();
+    // A test switch: `flight-off` in the logs folder keeps the recorder from starting (the sandbox's A/B of its cost).
+    if logs.join(OFF_SWITCH).exists() {
+        return;
+    }
+    start_in(process, note, logs.join("flight"));
+}
+
+/// The file in the logs folder that keeps the recorder off.
+pub const OFF_SWITCH: &str = "flight-off";
+
+/// CPU time this thread has used, in nanoseconds (0 where it cannot be read).
+fn thread_cpu_ns() -> u64 {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::FILETIME;
+        use windows::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+        let (mut created, mut exited, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        // SAFETY: the pseudo-handle of the calling thread and four owned FILETIMEs.
+        if unsafe { GetThreadTimes(GetCurrentThread(), &mut created, &mut exited, &mut kernel, &mut user) }.is_ok() {
+            let ticks = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
+            return (ticks(kernel) + ticks(user)) * 100;
+        }
+        0
+    }
+    #[cfg(not(windows))]
+    {
+        0
+    }
+}
+
+/// The writer runs at the lowest priority: VRChat's frames and the overlay's turn come first.
+fn lowest_priority() {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST};
+        // SAFETY: the pseudo-handle of the calling thread.
+        let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST) };
+    }
 }
 
 /// [`start`] into `dir` (tests).
@@ -202,11 +239,7 @@ pub fn now() -> u64 {
 /// A decision or a moment (`what`), with the hand and a size if it has them.
 pub fn event(what: &'static str, hand: Option<usize>, value: Option<f32>, note: Option<&'static str>) {
     if on() {
-        let t = now();
-        if matches!(what, "taken" | "let_go" | "closed" | "reposition" | "translate_on" | "qr_on") {
-            PICTURE_REQUEST.store(t, Ordering::Relaxed);
-        }
-        push(Rec::Event { t, what, hand: hand.map(|h| h as u8), value, note });
+        push(Rec::Event { t: now(), what, hand: hand.map(|h| h as u8), value, note });
     }
 }
 
@@ -222,7 +255,14 @@ pub fn osc_kept(address: &str) -> bool {
 
 fn parameter_kept(name: &str) -> bool {
     matches!(name, "VelocityX" | "VelocityY" | "VelocityZ" | "VelocityMagnitude" | "AngularY" | "Upright" | "Grounded" | "Seated" | "InStation" | "EyeHeightAsMeters" | "EyeHeightAsPercent" | "ScaleModified" | "ScaleFactor" | "ScaleFactorInverse")
-        || name.starts_with("N4N0/World/")
+        || name.strip_prefix(orbiters_translate::motion::ANCHOR_PREFIX).is_some_and(anchor_field)
+}
+
+/// N4N0's world anchor fields by their exact names (`Hold`, `Avatar`, `A0`..`B3`, `Eyes/A0`..`Eyes/B3`): an avatar's own parameter
+/// under the same prefix may name anything, and its name would be kept verbatim.
+fn anchor_field(field: &str) -> bool {
+    let point = |f: &str| matches!(f.as_bytes(), [b'A' | b'B', b'0'..=b'3']);
+    matches!(field, "Hold" | "Avatar") || point(field) || field.strip_prefix("Eyes/").is_some_and(point)
 }
 
 /// The service heard (`out` false) or sent an OSC message at `t`: kept when [`osc_kept`] and a VR session runs.
@@ -263,54 +303,6 @@ pub fn osc_sent(address: &str, args: &[rosc::OscType]) {
     osc(now(), true, address, args.iter().map(number));
 }
 
-// The pose thread publishes only an event timestamp. The camera image worker
-// transfers ownership of a completed frame, after its normal processing.
-static PICTURE_REQUEST: AtomicU64 = AtomicU64::new(0);
-static LAST_PICTURE: AtomicU64 = AtomicU64::new(0);
-static EYES: OnceLock<SyncSender<(u64, orbiters_openvr::mirror::EyePicture)>> = OnceLock::new();
-
-pub fn start_pictures() {
-    EYES.get_or_init(|| {
-        let (tx, rx) = sync_channel::<(u64, orbiters_openvr::mirror::EyePicture)>(1);
-        let _ = std::thread::Builder::new().name("flight-eyes".into()).spawn(move || {
-            let dir = orbiters_core::paths::logs_dir().join("flight");
-            while let Ok((t, picture)) = rx.recv() {
-                let Some((jpeg, width, height)) = small_jpeg(picture.rgba, picture.width, picture.height) else { continue };
-                let file = format!("{}-eye-camera.jpg", unix_ms());
-                if std::fs::write(dir.join(&file), jpeg).is_ok() {
-                    push(Rec::Picture { t, why: "camera", file, width, height, from: picture.from, whole: picture.whole, pixels: [picture.width, picture.height] });
-                }
-            }
-        });
-        tx
-    });
-}
-
-pub fn captured(at: Instant, picture: orbiters_openvr::mirror::EyePicture) {
-    let Some(tx) = EYES.get() else { return };
-    let request = PICTURE_REQUEST.load(Ordering::Relaxed);
-    if request == 0 { return }
-    let t = now().saturating_sub(at.elapsed().as_nanos() as u64);
-    if t >= request && t - request < 500_000_000 &&
-        t.saturating_sub(LAST_PICTURE.load(Ordering::Relaxed)) >= PICTURE_EVERY.as_nanos() as u64 &&
-        PICTURE_REQUEST.compare_exchange(request, 0, Ordering::Relaxed, Ordering::Relaxed).is_ok() &&
-        tx.try_send((t, picture)).is_ok() {
-        LAST_PICTURE.store(t, Ordering::Relaxed);
-    }
-}
-
-/// The picture made [`PICTURE_WIDTH`] wide, as a JPEG.
-fn small_jpeg(rgba: Vec<u8>, width: u32, height: u32) -> Option<(Vec<u8>, u32, u32)> {
-    let image = image::RgbaImage::from_raw(width, height, rgba)?;
-    let w = PICTURE_WIDTH.min(width);
-    let h = ((height as u64 * w as u64) / width.max(1) as u64).max(1) as u32;
-    let small = image::imageops::resize(&image, w, h, image::imageops::FilterType::Triangle);
-    let rgb = image::DynamicImage::ImageRgba8(small).to_rgb8();
-    let mut out = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 70).encode_image(&rgb).ok()?;
-    Some((out, w, h))
-}
-
 fn unix_ms() -> u128 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis())
 }
@@ -318,11 +310,14 @@ fn unix_ms() -> u128 {
 struct Segment {
     file: std::io::BufWriter<std::fs::File>,
     began: Instant,
+    /// The writer's CPU time when the segment began.
+    cpu_ns: u64,
     records: u64,
     bytes: u64,
 }
 
 fn write_loop(process: &'static str, dir: PathBuf, rx: Receiver<Rec>) {
+    lowest_priority();
     let _ = std::fs::create_dir_all(&dir);
     let mut segment: Option<Segment> = None;
     let mut line = String::with_capacity(512);
@@ -369,10 +364,41 @@ fn write_loop(process: &'static str, dir: PathBuf, rx: Receiver<Rec>) {
     }
 }
 
+/// A segment's file name: its start in Unix milliseconds, zero-padded to [`STAMP_DIGITS`], and the process.
+fn segment_name(unix_ms: u128, process: &str) -> String {
+    format!("{unix_ms:0w$}-{process}.jsonl", w = STAMP_DIGITS)
+}
+
+const STAMP_DIGITS: usize = 15;
+
+/// What of the recorder's own a file name is: a segment (its stamp orders it) or a picture an earlier build left (removed at once:
+/// 0.3.14 test builds wrote `<unix ms>-eye-<why>.jpg`, unpadded, which the size budget never counted). Anything else is not ours.
+#[derive(Debug, PartialEq)]
+enum Owned {
+    Segment(u128),
+    OldPicture,
+}
+
+fn owned(name: &str) -> Option<Owned> {
+    let (stamp, rest) = name.split_once('-')?;
+    let stamp_ok = !stamp.is_empty() && stamp.len() <= STAMP_DIGITS && stamp.bytes().all(|b| b.is_ascii_digit());
+    if !stamp_ok {
+        return None;
+    }
+    if rest.starts_with("eye-") && rest.ends_with(".jpg") {
+        return Some(Owned::OldPicture);
+    }
+    let process = rest.strip_suffix(".jsonl")?;
+    if stamp.len() != STAMP_DIGITS || !matches!(process, "overlay" | "service") {
+        return None;
+    }
+    stamp.parse().ok().map(Owned::Segment)
+}
+
 fn open(dir: &Path, process: &str, note: Option<&str>) -> Option<Segment> {
-    prune(dir, BUDGET_BYTES);
-    let file = std::fs::OpenOptions::new().create_new(true).write(true).open(dir.join(format!("{:015}-{process}.jsonl", unix_ms()))).ok()?;
-    let mut s = Segment { file: std::io::BufWriter::with_capacity(256 << 10, file), began: Instant::now(), records: 0, bytes: 0 };
+    prune(dir, BUDGET_BYTES, MOST_FILES);
+    let file = std::fs::OpenOptions::new().create_new(true).write(true).open(dir.join(segment_name(unix_ms(), process))).ok()?;
+    let mut s = Segment { file: std::io::BufWriter::with_capacity(256 << 10, file), began: Instant::now(), cpu_ns: thread_cpu_ns(), records: 0, bytes: 0 };
     // Every file says what made it, so that any one of them reads alone.
     let head = format!("{{\"k\":\"file\",\"t\":{},\"proc\":\"{process}\",\"unix_ms\":{},\"version\":{},\"note\":{}}}\n", now(), unix_ms(), json_text(orbiters_core::app_version()), json_text(note.unwrap_or("")));
     let _ = s.file.write_all(head.as_bytes());
@@ -383,9 +409,14 @@ fn open(dir: &Path, process: &str, note: Option<&str>) -> Option<Segment> {
 fn close(mut s: Segment) {
     if let Some(shared) = RECORDER.get() {
         let pushes = shared.pushes.load(Ordering::Relaxed).max(1);
+        // The writer's own cost over the segment: its CPU time and that time's share of one core over the segment's span.
+        let cpu_ns = thread_cpu_ns().saturating_sub(s.cpu_ns);
+        let wall_ns = s.began.elapsed().as_nanos().max(1) as u64;
         let stats = format!(
-            "{{\"k\":\"stats\",\"t\":{},\"records\":{},\"bytes\":{},\"dropped\":{},\"push_mean_ns\":{},\"push_worst_ns\":{}}}\n",
+            "{{\"k\":\"stats\",\"t\":{},\"writer_cpu_ms\":{:.1},\"writer_cpu_share\":{:.5},\"records\":{},\"bytes\":{},\"dropped\":{},\"push_mean_ns\":{},\"push_worst_ns\":{}}}\n",
             now(),
+            cpu_ns as f64 / 1e6,
+            cpu_ns as f64 / wall_ns as f64,
             s.records,
             s.bytes,
             shared.dropped.load(Ordering::Relaxed),
@@ -397,29 +428,33 @@ fn close(mut s: Segment) {
     let _ = s.file.flush();
 }
 
-/// The recorder's files (both processes', pictures too) kept under `budget` bytes, the oldest removed first.
-pub fn prune(dir: &Path, budget: u64) {
+/// The recorder's files (both processes') kept under `budget` bytes and `most` files, the oldest removed first; pictures earlier builds
+/// left go whatever the budget. Files not the recorder's are never touched.
+pub fn prune(dir: &Path, budget: u64, most: usize) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let mut files: Vec<(String, u64, PathBuf)> = entries
-        .filter_map(|e| e.ok())
-        .filter_map(|e| {
-            let path = e.path();
-            let name = path.file_name()?.to_str()?.to_string();
+    let mut files: Vec<(u128, u64, PathBuf)> = Vec::new();
+    for e in entries.filter_map(|e| e.ok()) {
+        let path = e.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        match owned(name) {
+            Some(Owned::OldPicture) => {
+                let _ = std::fs::remove_file(&path);
+            }
             // The file's own size (a directory listing's lags behind a file another handle still writes, on NTFS).
-            let (stamp, suffix) = name.split_once('-')?;
-            let owned = stamp.len() == 15 && stamp.bytes().all(|b| b.is_ascii_digit())
-                && (matches!(suffix, "overlay.jsonl" | "service.jsonl") || (suffix.starts_with("eye-") && suffix.ends_with(".jpg")));
-            owned.then(|| (name, std::fs::metadata(&path).map_or(0, |m| m.len()), path))
-        })
-        .collect();
+            Some(Owned::Segment(stamp)) => files.push((stamp, std::fs::metadata(&path).map_or(0, |m| m.len()), path)),
+            None => {}
+        }
+    }
     files.sort();
     let mut total: u64 = files.iter().map(|f| f.1).sum();
+    let mut count = files.len();
     for (_, len, path) in files {
-        if total <= budget {
+        if total <= budget && count <= most {
             break;
         }
         if std::fs::remove_file(&path).is_ok() {
             total = total.saturating_sub(len);
+            count -= 1;
         }
     }
 }
@@ -582,9 +617,6 @@ pub fn text(rec: &Rec, out: &mut String) {
             let p = pose(m);
             let _ = write!(out, "{{\"k\":\"lab\",\"t\":{t},\"slot\":{index},\"p\":[[{},{},{},{},{},{},{}]]}}", p[0], p[1], p[2], p[3], p[4], p[5], p[6]);
         }
-        Rec::Picture { t, why, file, width, height, from, whole, pixels } => {
-            let _ = write!(out, "{{\"k\":\"img\",\"t\":{t},\"why\":\"{why}\",\"file\":{},\"w\":{width},\"h\":{height},\"from\":{from:?},\"whole\":{whole:?},\"pixels\":{pixels:?}}}", json_text(file));
-        }
     }
 }
 
@@ -610,7 +642,6 @@ mod tests {
             Rec::Osc { t: 7, out: false, msg: Osc::collect("", "/usercamera/Pose", [1.0, 2.0, 3.0, 10.0, 20.0, f32::NAN].into_iter().map(Some)).unwrap() },
             Rec::Event { t: 8, what: "taken", hand: Some(1), value: Some(0.012), note: Some("a \"quoted\" note") },
             Rec::Label { t: 9, index: 0, pose: hand },
-            Rec::Picture { t: 10, why: "taken", file: "1-eye-taken-0.jpg".into(), width: 640, height: 698, from: [10, 12], whole: [1584, 1728], pixels: [1280, 1396] },
             Rec::CameraPose { t: 12, received: 9, pose: [0.0; 6], smooth: None, level: Some(false) },
         ];
         let mut sizes = Vec::new();
@@ -655,39 +686,113 @@ mod tests {
         let address = "/tracking/vrsystem/leftwrist/pose";
         assert!(Osc::collect("", address, std::iter::repeat(Some(0.0)).take(17)).is_none());
         assert!(Osc::collect("", &"a".repeat(161), std::iter::empty()).is_none());
-        for kept in ["/usercamera/Pose", "/usercamera/Mode", "/tracking/vrsystem/head/pose", "/avatar/parameters/VelocityX", "/avatar/parameters/AngularY", "/avatar/parameters/N4N0/World/A0", "/avatar/parameters/EyeHeightAsMeters", "/avatar/change"] {
+        for kept in ["/usercamera/Pose", "/usercamera/Mode", "/tracking/vrsystem/head/pose", "/avatar/parameters/VelocityX", "/avatar/parameters/AngularY", "/avatar/parameters/N4N0/World/A0", "/avatar/parameters/N4N0/World/B3", "/avatar/parameters/N4N0/World/Eyes/A0", "/avatar/parameters/N4N0/World/Hold", "/avatar/parameters/N4N0/World/Avatar", "/avatar/parameters/EyeHeightAsMeters", "/avatar/change"] {
             assert!(osc_kept(kept), "{kept}");
         }
-        for not in ["/chatbox/input", "/avatar/parameters/MuteSelf", "/avatar/parameters/N4N0/Menu/Open", "/avatar/parameters/GestureLeft", "/input/Jump"] {
+        // An avatar's own parameter under the anchor's prefix names anything: never kept, so its name never reaches the disk.
+        for not in ["/chatbox/input", "/avatar/parameters/MuteSelf", "/avatar/parameters/N4N0/Menu/Open", "/avatar/parameters/GestureLeft", "/input/Jump",
+                    "/avatar/parameters/N4N0/World/PrivateLabel", "/avatar/parameters/N4N0/World/A4", "/avatar/parameters/N4N0/World/Eyes/Hold", "/avatar/parameters/N4N0/World/A0x"] {
             assert!(!osc_kept(not), "{not}");
+        }
+        for (name, kept) in [("N4N0/World/PrivateLabel", false), ("N4N0/World/Eyes/B1", true)] {
+            assert_eq!(parameter_kept(name), kept, "{name}");
         }
     }
 
-    /// The oldest files go first once all of them pass the budget; the newest stay.
-    #[test]
-    fn the_oldest_files_go_first() {
-        let dir = std::env::temp_dir().join(format!("orbiters-flight-prune-{}", std::process::id()));
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("orbiters-flight-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        for i in 0..10u64 {
-            std::fs::write(dir.join(format!("{:015}-overlay.jsonl", 1000 + i)), vec![b'x'; 1000]).unwrap();
-        }
-        std::fs::write(dir.join("000000000001005-eye-taken-0.jpg"), vec![b'x'; 1000]).unwrap();
-        std::fs::write(dir.join("notes.txt"), vec![b'x'; 5000]).unwrap();
-        prune(&dir, 4500);
-        let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
+        dir
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut left: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
         left.sort();
-        // 11 000 bytes of ours: the five oldest, the picture of 1005 and its file go (4 000 left); what is not ours stays.
-        assert_eq!(left, ["000000000001006-overlay.jsonl", "000000000001007-overlay.jsonl", "000000000001008-overlay.jsonl", "000000000001009-overlay.jsonl", "notes.txt"]);
+        left
+    }
+
+    /// The writer's own names are the ones pruned (2026 stamps, as the writer formats them): the oldest go first once the size passes
+    /// the budget; pictures an earlier build left (unpadded `-eye-` names) go at once; what is not the recorder's stays.
+    #[test]
+    fn the_oldest_files_go_first() {
+        let dir = temp_dir("prune");
+        let start: u128 = 1_796_638_601_445; // 2026-12-07, 13 digits as `unix_ms` gives it
+        for i in 0..10u128 {
+            std::fs::write(dir.join(segment_name(start + i, if i % 2 == 0 { "overlay" } else { "service" })), vec![b'x'; 1000]).unwrap();
+        }
+        std::fs::write(dir.join(format!("{}-eye-taken-0.jpg", start + 3)), vec![b'x'; 1000]).unwrap();
+        std::fs::write(dir.join(format!("{}-eye-camera.jpg", start + 20)), vec![b'x'; 1000]).unwrap();
+        std::fs::write(dir.join("notes.txt"), vec![b'x'; 5000]).unwrap();
+        std::fs::write(dir.join("1796638601445-overlay.txt"), vec![b'x'; 10]).unwrap();
+        prune(&dir, 4500, MOST_FILES);
+        let mut want: Vec<String> = (6..10u128).map(|i| segment_name(start + i, if i % 2 == 0 { "overlay" } else { "service" })).collect();
+        want.extend(["1796638601445-overlay.txt".to_string(), "notes.txt".to_string()]);
+        want.sort();
+        assert_eq!(names(&dir), want);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// More files than the count allows (each small, far under the size budget): the oldest go until the count is met.
+    #[test]
+    fn more_files_than_the_count_allows_lose_the_oldest() {
+        let dir = temp_dir("count");
+        let start: u128 = 1_796_638_601_445;
+        for i in 0..(MOST_FILES as u128 + 5) {
+            std::fs::write(dir.join(segment_name(start + i, "overlay")), b"x").unwrap();
+        }
+        prune(&dir, BUDGET_BYTES, MOST_FILES);
+        let left = names(&dir);
+        assert_eq!(left.len(), MOST_FILES);
+        assert_eq!(left.first().unwrap(), &segment_name(start + 5, "overlay"));
+        assert_eq!(left.last().unwrap(), &segment_name(start + MOST_FILES as u128 + 4, "overlay"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A segment's name reads back as the recorder's, with its stamp; an unpadded or foreign name never does.
+    #[test]
+    fn segment_names_read_back() {
+        assert_eq!(owned(&segment_name(1_796_638_601_445, "overlay")), Some(Owned::Segment(1_796_638_601_445)));
+        assert_eq!(owned("1796638601445-overlay.jsonl"), None);
+        assert_eq!(owned(&segment_name(1, "other")), None);
+        assert_eq!(owned("1796638601445-eye-let_go-1.jpg"), Some(Owned::OldPicture));
+        assert_eq!(owned("x-eye-a.jpg"), None);
+    }
+
+    /// Every event a camera can raise (take, let go, close, reposition, translation and QR on) goes through the recorder: what lands on
+    /// disk is JSON lines of the recorder's own names, never a picture or an image record. (One recorder per process: the folder is the
+    /// one the first test to start it chose.)
+    #[test]
+    fn camera_events_leave_no_picture() {
+        start_in("test", "events".into(), shared_test_dir());
+        for what in ["taken", "let_go", "closed", "reposition", "translate_on", "qr_on"] {
+            event(what, Some(0), None, None);
+        }
+        let dir = shared_test_dir();
+        let waited = Instant::now();
+        let has_events = || names(&dir).iter().any(|n| std::fs::read_to_string(dir.join(n)).is_ok_and(|t| t.contains("\"e\":\"qr_on\"")));
+        while !has_events() && waited.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(has_events(), "the events reached the disk");
+        for name in names(&dir) {
+            // The tests' recorder writes `<stamp>-test.jsonl` (the app's are `-overlay`/`-service`): JSON lines, never a picture.
+            assert!(name.ends_with("-test.jsonl") && !name.ends_with(".jpg"), "{name}");
+            let text = std::fs::read_to_string(dir.join(&name)).unwrap();
+            assert!(!text.contains(".jpg") && !text.contains("\"k\":\"pic"), "{name}");
+        }
+    }
+
+    fn shared_test_dir() -> PathBuf {
+        static DIR: OnceLock<PathBuf> = OnceLock::new();
+        DIR.get_or_init(|| temp_dir("recorder")).clone()
     }
 
     /// What a push costs the headset's loop, measured: a turn's record pushed 20 000 times (the writer drains meanwhile into a temporary
     /// folder). The mean must stay a few microseconds.
     #[test]
     fn a_push_costs_the_loop_microseconds() {
-        let dir = std::env::temp_dir().join(format!("orbiters-flight-cost-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = shared_test_dir();
         start_in("test", "cost".into(), dir.clone());
         let d = Device { pose: turned(0.3, [0.1, 1.0, -0.2]), velocity: [1.0, 0.0, 0.0], angular: [0.0, 3.0, 0.0] };
         let turn = Turn { t: 1, prediction_s: 0.03, head: Some(d), hands: [Some(d), Some(d)], devices: [Some(1), Some(2)], ..Default::default() };

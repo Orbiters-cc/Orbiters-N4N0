@@ -60,7 +60,8 @@ fn camera_layout4_blind_edge_expires_after_one_frame() {
 fn clear_rect(eye: V3, xyz: V3, pose: &Matrix34, half: [f32; 2], pic: &Plane) -> bool {
     let mut min = [f32::INFINITY; 2];
     let mut max = [f32::NEG_INFINITY; 2];
-    // Enclose the entire painted disc in a square. All corners in front of the eye in these fixtures.
+    // Enclose the entire painted disc in a square. Keep the original bounds for all forward intersections.
+    let mut horizon = false;
     for x in [-half[0], half[0]] {
         for y in [-half[1], half[1]] {
             let at = space::add(xyz, space::rotate(pose, [x, y, 0.]));
@@ -69,7 +70,10 @@ fn clear_rect(eye: V3, xyz: V3, pose: &Matrix34, half: [f32; 2], pic: &Plane) ->
             let den = space::dot(d, n);
             let t = space::dot(space::sub(space::position(&pic.frame), eye), n) / den;
             if !(t.is_finite() && t > 0.) {
-                return false;
+                // A ray parallel to or pointing away from the infinite picture
+                // plane still has a well-defined direction in this eye.
+                horizon = true;
+                continue;
             }
             let p = space::apply(&space::inverse(&pic.frame), space::add(eye, space::scale(d, t)));
             for i in 0..2 {
@@ -79,7 +83,8 @@ fn clear_rect(eye: V3, xyz: V3, pose: &Matrix34, half: [f32; 2], pic: &Plane) ->
             }
         }
     }
-    (0..2).any(|i| min[i] > zones::CAMERA_HALF[i] || max[i] < -zones::CAMERA_HALF[i])
+    let forward_clear = (0..2).any(|i| min[i] > zones::CAMERA_HALF[i] || max[i] < -zones::CAMERA_HALF[i]);
+    forward_clear && (!horizon || super::camera_layout6::eye_clear(eye,xyz,pose,half,pic))
 }
 #[test]
 fn camera_layout4_stereo_flights_clear_the_outline() {
@@ -123,7 +128,15 @@ fn stereo_flights(clear_rest: bool) {
                         .filter(|p| {
                             p.zone.in_camera_cluster() && !matches!((on, p.zone), (On::LeftHand, Zone::CameraLeftHand) | (On::RightHand, Zone::CameraRightHand))
                         })
-                        .map(|p| (p.zone, (camera_part_quad(&p, &pic, hp.as_ref(), &head, Some(eyes)), p)))
+                        .map(|p| {
+                            // The old sweep also injects raw, potentially occluded wrist
+                            // endpoints as can happen when a hand moves during a flight.
+                            let q = match hp.as_ref() {
+                                Some(hand) if !clear_rest => hand.camera_quad(&p),
+                                _ => camera_part_quad(&p, &pic, hp.as_ref(), &head, Some(eyes)),
+                            };
+                            (p.zone, (q,p))
+                        })
                         .collect::<HashMap<_, _>>()
                 };
                 let before = layout(a);
@@ -148,7 +161,7 @@ fn stereo_flights(clear_rest: bool) {
                     for frame in 0..31 {
                         let mut flights = HashMap::from([(*zone, *flight)]);
                         let mut springs = HashMap::new();
-                        let pose = match camera_placing(
+                        let placement = camera_placing(
                             *zone,
                             placed,
                             quad,
@@ -161,7 +174,12 @@ fn stereo_flights(clear_rest: bool) {
                             Aimed::default(),
                             b == On::Camera,
                             Some((&pic, eyes)),
-                        ) {
+                        );
+                        let shown = seen_at(*quad,&placement,true);
+                        assert!(shown.width > 0. && shown.height > 0.);
+                        assert!(super::camera_layout6::stereo_clear(&shown,&pic,eyes),
+                            "{zone:?} binocular silhouette in {a:?} -> {b:?} frame {frame}");
+                        let pose = match placement {
                             Placing::At(pose) if flights.contains_key(zone) => pose,
                             _ => continue,
                         };
@@ -169,7 +187,7 @@ fn stereo_flights(clear_rest: bool) {
                         for eye in eyes {
                             assert!(
                                 clear_rect(eye, space::position(&pose), &pose, [quad.width / 2., quad.height / 2.], &pic),
-                                "{zone:?} full quad in {a:?} -> {b:?} frame {frame}"
+                                "{zone:?} full quad in {a:?} -> {b:?} frame {frame} yaw {yaw} pitch {pitch} grip {:?} eye {eye:?} pose {pose:?}", grips.map(|g| space::position(&g))
                             );
                         }
                         for (centre, radius, _) in targets(&p) {

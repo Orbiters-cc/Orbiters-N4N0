@@ -6467,3 +6467,5 @@ mod tests {
 
 #[cfg(test)]
 mod camera_layout4;
+#[cfg(test)]
+mod camera_layout6;

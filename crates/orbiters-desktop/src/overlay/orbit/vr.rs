@@ -877,8 +877,6 @@ impl Smooth {
 /// How a part is told where it is.
 #[derive(Clone, Copy)]
 enum Placing {
-    /// A flight pose whose painted extent cannot clear both eye views this frame.
-    Hidden(Matrix34),
     /// In the room, where the quad says.
     Room,
     /// In the room, somewhere else than the quad: smoothed, or on its spring.
@@ -1099,12 +1097,20 @@ pub fn camera_hand_plane(grip: &Matrix34, head: &Matrix34, unit: f32) -> Option<
 
 /// Where one of the camera's parts lies: on VRChat's camera's plane, facing the eyes; the page a code opened stood up on its top edge; above a
 /// hand on that hand's plane.
-pub fn camera_part_quad(placed: &Placed, camera: &Plane, hand: Option<&Plane>, head: &Matrix34) -> Quad {
+pub fn camera_part_quad(placed: &Placed, camera: &Plane, hand: Option<&Plane>, head: &Matrix34, eyes: Option<[V3; 2]>) -> Quad {
     if matches!(placed.zone, Zone::CameraWeb | Zone::CameraWebBar | Zone::CameraChooser) {
         return camera_top_plane(camera).camera_quad_facing(&on_camera_top(*placed), head);
     }
     match hand.filter(|_| on_the_hand(placed.zone)) {
-        Some(hand) => hand.camera_quad(placed),
+        Some(hand) => {
+            let mut q = hand.camera_quad(placed);
+            if let Some(eyes) = eyes {
+                // A changing mount can also be the source of a new flight.
+                // Certify its visible endpoint with the same two eyes as its path.
+                q.transform = PicturePath::new(camera, eyes, &q).clear_pose(q.transform);
+            }
+            q
+        },
         None => camera.camera_quad_facing(placed, head),
     }
 }
@@ -1126,8 +1132,7 @@ fn camera_placing(zone: Zone, placed: &Placed, quad: &Quad, springy: bool, unit:
     if let Some(flight) = flights.get(&zone) {
         let path = picture.map(|(p, eyes)| PicturePath::new(p, eyes, quad));
         match flight.pose_around(&quad.transform, seconds, path.as_ref().map(|p| (p, placed))) {
-            Some(pose) if path.as_ref().is_some_and(|p| !p.clear(&pose)) => return Placing::Hidden(pose),
-            Some(pose) => return Placing::At(pose),
+            Some(pose) => return Placing::At(path.as_ref().map_or(pose, |p| p.clear_pose(pose))),
             None => {
                 flights.remove(&zone);
             }
@@ -1150,10 +1155,7 @@ fn camera_placing(zone: Zone, placed: &Placed, quad: &Quad, springy: bool, unit:
     let pose = if over_panel { above_the_panel(&held, &quad.transform, placed, unit) } else { held };
     if let Some((panel, eyes)) = picture {
         let path = PicturePath::new(panel, eyes, quad);
-        if !path.clear(&pose) {
-            // A spring can trail across the picture after the hand changes sides.
-            return if path.clear(&quad.transform) { Placing::At(quad.transform) } else { Placing::Hidden(pose) };
-        }
+        return Placing::At(path.clear_pose(pose));
     }
     Placing::At(pose)
 }
@@ -1331,6 +1333,32 @@ fn along(points: &[V3], e: f32) -> V3 {
     points[0]
 }
 
+// Round a change of heading over the outer side of a corner. Endpoint
+// tangents follow the two straight legs, so a moving button never turns on
+// the spot. Sampling by travelled distance preserves the flight clock.
+fn rounded_route(points: &[V3]) -> Vec<V3> {
+    let mut out = vec![points[0]];
+    for leg in points.windows(3) {
+        let [before, corner, after] = [leg[0], leg[1], leg[2]];
+        let incoming = space::sub(corner, before);
+        let outgoing = space::sub(after, corner);
+        let trim = (0.18 * space::length(incoming).min(space::length(outgoing))).min(0.035);
+        let (Some(a), Some(b)) = (space::unit(incoming), space::unit(outgoing)) else { continue };
+        let start = space::sub(corner, space::scale(a, trim));
+        let p = space::add(corner, space::scale(a, trim * 0.5));
+        let q = space::sub(corner, space::scale(b, trim * 0.5));
+        let end = space::add(corner, space::scale(b, trim));
+        for step in 0..=8 {
+            let t = step as f32 / 8.;
+            let u = 1. - t;
+            let at = space::add(space::scale(start, u*u*u), space::scale(end, t*t*t));
+            out.push(space::add(at, space::add(space::scale(p, 3.*u*u*t), space::scale(q, 3.*u*t*t))));
+        }
+    }
+    out.push(*points.last().unwrap());
+    out
+}
+
 fn flight_corners(flight: &Flight, target: &Matrix34, path: &PicturePath, placed: &Placed) -> Vec<V3> {
     let a = space::position(&flight.from);
     let b = space::position(target);
@@ -1358,7 +1386,8 @@ impl Flight {
         let corners = picture.map(|(path, placed)| flight_corners(self, target, path, placed)).unwrap_or_default();
         // The last waypoint certifies clearance up to the destination. Extending
         // its tangent past the target can take the part back over the picture.
-        let at = along(&[vec![a], corners, vec![b]].concat(), if picture.is_some() { e.min(1.0) } else { e });
+        let points = [vec![a], corners, vec![b]].concat();
+        let at = along(&rounded_route(&points), if picture.is_some() { e.min(1.0) } else { e });
         let axes: [V3; 3] = std::array::from_fn(|i| space::add(space::axis(&self.from, i), space::scale(space::sub(space::axis(target, i), space::axis(&self.from, i)), turn)));
         Some(space::orthonormal(&space::from_axes(axes[0], axes[1], axes[2], at)).unwrap_or_else(||
             space::from_axes(space::axis(target, 0), space::axis(target, 1), space::axis(target, 2), at)))
@@ -1445,9 +1474,9 @@ pub fn sheet_plane(head: &Matrix34, size: f32) -> Plane {
 fn seen_at(quad: Quad, place: &Placing, shown: bool) -> Quad {
     let transform = match place {
         Placing::Room => quad.transform,
-        Placing::At(at) | Placing::Hidden(at) => *at,
+        Placing::At(at) => *at,
     };
-    if shown && !matches!(place, Placing::Hidden(_)) {
+    if shown {
         Quad { transform, ..quad }
     } else {
         Quad { transform, width: 0.0, height: 0.0 }
@@ -2555,7 +2584,6 @@ fn sheet_pressable(zone: Zone, sheet_unshown: bool) -> bool {
 fn placed_at<'a>(quads: &'a [(Quad, Placed)], placing: &[Placing], i: usize) -> Option<(Matrix34, &'a Quad)> {
     let quad = &quads.get(i)?.0;
     let frame = match placing.get(i)? {
-        Placing::Hidden(_) => return None,
         Placing::At(m) => *m,
         Placing::Room => quad.transform,
     };
@@ -2902,6 +2930,7 @@ pub struct OrbitVr {
     camera_jelly: HashMap<Zone, Jelly>,
     /// A laser on the cluster: its springs held, the pointed round button lifted (batch 1207).
     camera_aimed: Aimed,
+    camera_mount_side: Option<flight_path::Mount>,
     /// The cluster's part each hand pointed at last frame: it stays pointed a little past its cell (one logical unit of boundary hysteresis).
     cluster_held: [Option<(Zone, super::Action)>; 2],
     camera_plane_now: Option<Plane>,
@@ -3059,6 +3088,7 @@ impl OrbitVr {
             jelly: HashMap::new(),
             camera_jelly: HashMap::new(),
             camera_aimed: Aimed::default(),
+            camera_mount_side: None,
             cluster_held: [None; 2],
             camera_plane_now: None,
             camera_tools_were: None,
@@ -3619,17 +3649,19 @@ impl OrbitVr {
             places.extend(camera_places(self.camera_side == camera_track::Side::Right, tools_on));
         }
         // Above a hand (batch 1206): the cluster's plane rides that controller, facing the eyes; until the hand is seen, over the camera.
-        let eye_positions = if self.camera_plane_now.is_none() || (self.camera_flights.is_empty() && tools_on.hand().is_none()) { None } else {
+        let eye_positions = if self.camera_plane_now.is_none() { None } else {
             Some([vr::compositor::Eye::Left, vr::compositor::Eye::Right].map(|eye| space::position(&space::compose(&head, &cx.steamvr.eye_to_head(eye)))))
         };
+        let old_dock = self.camera_mount_side.map(|m| m.dock);
         let hand_plane: Option<Plane> = tools_on.hand().zip(self.camera_plane_now).and_then(|(hand, camera)| {
             let device = devices[hand]?;
             let plane = camera_hand_plane(&poses[device as usize].device_to_absolute, &head, camera.unit)?;
-            flight_path::clear_hand_layout(plane, &camera, eye_positions?, &places)
+            Some(flight_path::hand_mount(plane, &camera, eye_positions?, &places, &mut self.camera_mount_side))
         });
-        if self.camera_plane_now.is_some() && tools_on.hand().is_some_and(|h| devices[h].is_some()) && hand_plane.is_none() {
-            // No projected side contains the layout (e.g. the hand straddles eye depth).
-            places.retain(|p| !on_the_hand(p.zone));
+        if hand_plane.is_none() { self.camera_mount_side = None; }
+        if old_dock.zip(self.camera_mount_side).is_some_and(|(old,m)| old != m.dock)
+            && !cx.snap.settings.reduce_motion {
+            self.camera_flights = flights_for(&self.camera_parts_seen, now.duration_since(self.born).as_secs_f32());
         }
         // What the camera's tiles say lines up on their side; they say where the camera is not seen yet; the column stands off by what the fit is unsure of.
         // "Finding" only until a look placed them: a width measured by one eye is enough to stand beside it.
@@ -3696,7 +3728,7 @@ impl OrbitVr {
         // Beside VRChat's Quick Menu, none of the camera's parts lies over it or our side tiles (batch 1206): a part that would steps away until the
         // camera or the menu moves off.
         if let (true, Some(camera), Some(menu_plane)) = (camera_too, self.camera_plane_now, self.plane) {
-            places.retain(|p| !Zone::CAMERA.contains(&p.zone) || !over_the_quick_menu(&camera_part_quad(p, &camera, hand_plane.as_ref(), &head), &menu_plane));
+            places.retain(|p| !Zone::CAMERA.contains(&p.zone) || !over_the_quick_menu(&camera_part_quad(p, &camera, hand_plane.as_ref(), &head, eye_positions), &menu_plane));
         }
         // Hidden: only the way back, and nothing else, whatever VRChat's menu does.
         self.panels.way_back(menu, &mut places);
@@ -3757,7 +3789,7 @@ impl OrbitVr {
                 // The camera's parts lie in the fitted panel's own plane, with no depth (camera-core); the page a code opened stood up on its top
                 // edge; the cluster above a hand on that hand's plane (batch 1206).
                 if let Some(camera) = camera_now.filter(|_| Zone::CAMERA.contains(&p.zone)) {
-                    return (camera_part_quad(&p.placed, &camera, hand_plane.as_ref(), &head), p.placed);
+                    return (camera_part_quad(&p.placed, &camera, hand_plane.as_ref(), &head, eye_positions), p.placed);
                 }
                 let on = if sheet { self.takeover_plane.unwrap_or(plane) } else { plane };
                 let near = near(p.zone, sheet_up);
@@ -3838,11 +3870,11 @@ impl OrbitVr {
         let trigger_edge = (0..2).any(|h| !self.trigger_was[h] && trigger_samples[h].is_some_and(|s| s.down));
         if trigger_edge {
             for ((q, placed), place) in quads.iter_mut().zip(&mut placing) {
-                if !placed.zone.in_camera_cluster() || self.camera_flights.contains_key(&placed.zone) || matches!(place, Placing::Hidden(_)) { continue; }
+                if !placed.zone.in_camera_cluster() || self.camera_flights.contains_key(&placed.zone) { continue; }
                 let (mut frozen, mut pose) = (*q, *place);
                 submitted_on_edge(&mut frozen, &mut pose, self.sent.0.get(&placed.zone));
                 if let Placing::At(at) = pose {
-                    if camera_now.as_ref().zip(eye_positions).is_none_or(|(pic, eyes)| PicturePath::new(pic, eyes, &frozen).clear(&at)) {
+                    if camera_now.as_ref().zip(eye_positions).is_none_or(|(pic, eyes)| PicturePath::new(pic, eyes, &frozen).beyond(&at)) {
                         (*q, *place) = (frozen, pose);
                     }
                 }
@@ -4405,9 +4437,9 @@ impl OrbitVr {
         // them, hidden or not: LIGHT-VR-5, DOV-27).
         let parts = quads.iter().zip(placing).filter_map(|((quad, placed), place)| {
             let panel = self.panels.all().find(|p| p.zone == placed.zone)?;
-            let wanted = if part_shows(panel) && !matches!(place, Placing::Hidden(_)) {
+            let wanted = if part_shows(panel) {
                 let transform = match place {
-                    Placing::At(transform) | Placing::Hidden(transform) => *transform,
+                    Placing::At(transform) => *transform,
                     Placing::Room => quad.transform,
                 };
                 Wanted::Shown { width: quad.width, transform, alpha: panel.appear.alpha() }
@@ -6011,19 +6043,19 @@ mod tests {
         // Rigid: the caption, the corners, the count; and every part when springs are off.
         for zone in [Zone::CameraCaption, Zone::CameraScan, Zone::CameraCount, Zone::CameraWeb] {
             let placed = zones::in_units(zone);
-            assert!(matches!(camera_placing(zone, &placed, &camera_part_quad(&placed, &camera, None, &head), true, camera.unit, &mut jelly, &mut HashMap::new(), 0.0, dt, Aimed::default(), true, None), Placing::Room), "{zone:?}");
+            assert!(matches!(camera_placing(zone, &placed, &camera_part_quad(&placed, &camera, None, &head, None), true, camera.unit, &mut jelly, &mut HashMap::new(), 0.0, dt, Aimed::default(), true, None), Placing::Room), "{zone:?}");
         }
         let people = zones::in_units(Zone::CameraPeople);
-        assert!(matches!(camera_placing(Zone::CameraPeople, &people, &camera_part_quad(&people, &camera, None, &head), false, camera.unit, &mut jelly, &mut HashMap::new(), 0.0, dt, Aimed::default(), true, None), Placing::Room));
+        assert!(matches!(camera_placing(Zone::CameraPeople, &people, &camera_part_quad(&people, &camera, None, &head, None), false, camera.unit, &mut jelly, &mut HashMap::new(), 0.0, dt, Aimed::default(), true, None), Placing::Room));
         // Springy: each cluster button starts where it goes, then lags behind a jump of the camera, each by its own amount.
         let mut lags = Vec::new();
         let mut seen = Vec::new();
         for zone in Zone::CAMERA.into_iter().filter(|z| z.in_camera_cluster()) {
             let placed = zones::in_units(zone);
-            let still = camera_part_quad(&placed, &camera, None, &head);
+            let still = camera_part_quad(&placed, &camera, None, &head, None);
             let Placing::At(first) = camera_placing(zone, &placed, &still, true, camera.unit, &mut jelly, &mut HashMap::new(), 1.0, dt, Aimed::default(), true, None) else { panic!("{zone:?} has no spring") };
             assert!(space::length(space::sub(space::position(&first), space::position(&still.transform))) < 1e-4, "{zone:?} starts where it goes");
-            let target = camera_part_quad(&placed, &moved, None, &head);
+            let target = camera_part_quad(&placed, &moved, None, &head, None);
             let mut place = Placing::Room;
             for frame in 1..=3 {
                 place = camera_placing(zone, &placed, &target, true, camera.unit, &mut jelly, &mut HashMap::new(), 1.0 + frame as f32 * dt, dt, Aimed::default(), true, None);
@@ -6048,7 +6080,7 @@ mod tests {
         // A turn round to face the eyes from behind the camera puts it there at once, never edge-on.
         let behind = camera_at([-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.2, -0.6]);
         let back_head = space::from_axes([-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.6, -1.2]);
-        let target = camera_part_quad(&people, &behind, None, &back_head);
+        let target = camera_part_quad(&people, &behind, None, &back_head, None);
         let Placing::At(at) = camera_placing(Zone::CameraPeople, &people, &target, true, camera.unit, &mut jelly, &mut HashMap::new(), 2.0, dt, Aimed::default(), true, None) else { panic!() };
         assert!(space::dot(space::axis(&at, 2), space::axis(&target.transform, 2)) > 0.99);
     }
@@ -6228,9 +6260,10 @@ mod tests {
         let grip = space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], grip_at);
         let hand = camera_hand_plane(&grip, &head, camera.unit).unwrap();
         let dt = 1.0 / 90.0;
+        let eyes = [[-0.032, 1.6, 0.], [0.032, 1.6, 0.]];
         let lay = |on: CameraToolsOn| -> HashMap<Zone, Quad> {
             let hand = (on != CameraToolsOn::Camera).then_some(&hand);
-            camera_places(false, on).into_iter().filter(|p| on_the_hand(p.zone)).map(|p| (p.zone, camera_part_quad(&p, &camera, hand, &head))).collect()
+            camera_places(false, on).into_iter().filter(|p| on_the_hand(p.zone)).map(|p| (p.zone, camera_part_quad(&p, &camera, hand, &head, Some(eyes)))).collect()
         };
         for (from, to) in [(CameraToolsOn::Camera, CameraToolsOn::LeftHand), (CameraToolsOn::LeftHand, CameraToolsOn::Camera)] {
             let (before, after) = (lay(from), lay(to));
@@ -6241,7 +6274,7 @@ mod tests {
             let mut last: HashMap<Zone, V3> = HashMap::new();
             let mut arrived: HashMap<Zone, f32> = HashMap::new();
             let mut leaving = Vec::new();
-            let eyes = [[-0.032, 1.6, 0.], [0.032, 1.6, 0.]];
+
             let mut crossed_checked = 0;
             let mut routed = 0;
             for frame in 0..=60 {
@@ -6251,7 +6284,7 @@ mod tests {
                     let flying = flights.contains_key(zone);
                     let place = camera_placing(*zone, &placed, target, true, camera.unit, &mut jelly, &mut flights, now, dt, Aimed::default(), true, Some((&camera, eyes)));
                     let at = match place {
-                        Placing::At(m) | Placing::Hidden(m) => space::position(&m),
+                        Placing::At(m) => space::position(&m),
                         Placing::Room => space::position(&target.transform),
                     };
                     // Astra's review: no part in flight is over VRChat's picture (its outline, and the gap over its top edge), measured
@@ -6371,7 +6404,7 @@ mod tests {
         assert!(space::dot(space::axis(&plane.frame, 2), toward_eyes) > 0.99);
         assert!(space::axis(&plane.frame, 1)[1] > 0.7, "upright");
         let world = zones::camera_cluster_on_hand(0).into_iter().find(|p| p.zone == Zone::CameraWorld).unwrap();
-        let quad = camera_part_quad(&world, &camera_at([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.2, -0.6]), Some(&plane), &head);
+        let quad = camera_part_quad(&world, &camera_at([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.2, -0.6]), Some(&plane), &head, Some([-0.032,0.032].map(|x| space::apply(&head,[x,0.,0.]))));
         assert!(space::position(&quad.transform)[1] > 1.1 + CAMERA_OVER_HAND_M, "the cluster floats above the hand");
     }
 
@@ -6390,7 +6423,7 @@ mod tests {
             camera_places(false, CameraToolsOn::Camera)
                 .iter()
                 .filter(|p| p.zone.in_camera_cluster())
-                .filter(|p| !over_the_quick_menu(&camera_part_quad(p, camera, None, &head), &menu))
+                .filter(|p| !over_the_quick_menu(&camera_part_quad(p, camera, None, &head, None), &menu))
                 .map(|p| p.zone)
                 .collect()
         };

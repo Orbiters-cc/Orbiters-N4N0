@@ -123,7 +123,7 @@ fn stereo_flights(clear_rest: bool) {
                         .filter(|p| {
                             p.zone.in_camera_cluster() && !matches!((on, p.zone), (On::LeftHand, Zone::CameraLeftHand) | (On::RightHand, Zone::CameraRightHand))
                         })
-                        .map(|p| (p.zone, (camera_part_quad(&p, &pic, hp.as_ref(), &head), p)))
+                        .map(|p| (p.zone, (camera_part_quad(&p, &pic, hp.as_ref(), &head, Some(eyes)), p)))
                         .collect::<HashMap<_, _>>()
                 };
                 let before = layout(a);

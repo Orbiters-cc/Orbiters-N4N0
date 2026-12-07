@@ -4477,7 +4477,9 @@ impl OrbitVr {
                 // camera up (camera-layout-9: a slider held across the camera's parts). Each item's middle, half its width and the panel's across.
                 let others: Vec<String> = quads.iter().filter(|(_, placed)| Zone::QUICK_MENU.contains(&placed.zone) || placed.zone == Zone::Takeover).filter_map(|(base, placed)| {
                     let p = self.panels.all().find(|p| p.zone == placed.zone)?;
-                    let quad = presented_camera_quad(*base, self.sent.0.get(&placed.zone), p.shown);
+                    // A sheet's page has no overlay of its own (it is drawn on its back's, `has_overlay`): where it was placed this turn.
+                    let told = presented_camera_quad(*base, self.sent.0.get(&placed.zone), p.shown);
+                    let quad = if told.width > 0. { told } else if p.shown { *base } else { told };
                     let across = space::unit(space::axis(&quad.transform, 0))?;
                     (quad.width > 0.).then(|| p.items.iter().filter(|item| item.action != super::Action::Idle).map(|item| {
                         let c = item.rect.center();

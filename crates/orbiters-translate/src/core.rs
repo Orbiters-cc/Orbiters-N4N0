@@ -329,7 +329,7 @@ impl Core {
 
     /// The part of a step after the text is read (the caller may read with the engine taken out of the core, so that
     /// translations arriving meanwhile show): place, follow, ask, paint. `now` is when the look's picture was taken.
-    pub fn follow(&mut self, now: f64, look: &Look, read: pipeline::ReadLines, timings: Timings, gaze: (V3, V3)) -> Scene {
+    pub fn follow(&mut self, now: f64, look: &Look, read: pipeline::ReadLines, mut timings: Timings, gaze: (V3, V3)) -> Scene {
         let pipeline::ReadLines { complete: lines, mut clipped } = read;
         let read_at = self.clock.elapsed().as_secs_f64();
         let t = std::time::Instant::now();
@@ -337,7 +337,7 @@ impl Core {
             self.log.push(format!("read: {:?}", lines.iter().map(|l| (l.text.as_str(), (l.confidence * 100.0).round())).collect::<Vec<_>>())); // i18n: not shown (a log's line)
         }
         let lines: Vec<_> = lines.into_iter().filter(|l| language::needs_translating(&l.text, &self.reader.target, &self.reader.reads)).collect();
-        let sightings = pipeline::sightings(look, &lines, &mut clipped);
+        let sightings = pipeline::place_lines(look, &lines, &mut clipped, &mut timings.retry_area);
         self.tracker.head = Some(gaze.0);
         let locked = self.tracker.head_locked.len();
         let followed = self.tracker.update(now, sightings, &|track: &Track| pipeline::seen(look, track, &clipped));
@@ -357,7 +357,6 @@ impl Core {
             ));
         }
         self.read_at = Some(read_at);
-        let mut timings = timings;
         timings.place = t.elapsed().as_secs_f32() * 1000.0;
         let mut scene = self.after_look(now, gaze, timings);
         if !followed.held && (followed.moved.is_some() || followed.turned.is_some()) {
@@ -738,11 +737,13 @@ mod tests {
         for t in [0.0, 0.4] {
             let scene = core.follow(t, &look, read("liders", 35.0), Default::default(), gaze(0.0));
             assert!(scene.quads.is_empty() && core.tracker.tracks.is_empty() && core.in_flight.is_empty());
+            assert_eq!(scene.timings.retry_area, Some([0, 0, 80, 80]), "a cut in the read can be recovered with the head still");
         }
         look.area = [0, 0, 80, 80];
         core.follow(1.0, &look, read("Colliders", 20.0), Default::default(), gaze(0.0));
         let first = core.follow(1.4, &look, read("Colliders", 20.0), Default::default(), gaze(0.0));
         assert_eq!(first.quads.len(), 1);
+        assert!(first.timings.retry_area.is_none());
         let original = &first.quads[0];
         look.area = [35, 0, 45, 80];
         for t in [2.0, 5.0, 30.0] {

@@ -1699,6 +1699,7 @@ fn reading(
     note(&format!("reading started; translator: {}", if translator_state.is_none() { "ready" } else { "none yet" })); // i18n: not shown (a log's line)
     // The eyes' size, known after a first look (Quest Pro through Virtual Desktop: 3168 x 3456); until then, whole.
     let mut whole_size = [u32::MAX / 2; 2];
+    let mut retry_area = None;
     let mut game_busy = false;
     // The head stopped turning (or a menu went): text just came into view, and is looked at at once.
     let mut held_back = false;
@@ -1717,6 +1718,7 @@ fn reading(
         };
         // The world's registration lost: no line placed before is kept (its translation is, in the cache).
         if registration != registration_done {
+            retry_area = None;
             registration_done = registration;
             {
                 let mut c = lock();
@@ -1816,6 +1818,7 @@ fn reading(
             (s.through, s.steady, s.panes.back().map(|(_, p)| *p), if s.through == Through::Screen { s.heads_standing.clone() } else { VecDeque::new() })
         };
         if through_now != Through::World {
+            retry_area = None;
             if flat.kind != Some(through_now) {
                 lock().forget_lines(true);
                 *flat_base.locked() = None;
@@ -1879,12 +1882,13 @@ fn reading(
             continue;
         };
         let through = shared.locked().through;
+        let sizes = [whole_size, if pictures[1].whole.contains(&0) { whole_size } else { pictures[1].whole }];
         let areas = match through {
-            Through::World => Some([pct(whole_size, [15, 15, 70, 70]), pct(whole_size, [3, 15, 82, 70])]),
+            Through::World => Some(orbiters_translate::pipeline::world_read_areas(sizes, retry_area)),
             // Read flat above (the held screen, VRChat's camera).
             Through::Screen | Through::Camera => None,
         };
-        let Some(areas) = areas else {
+        let Some(mut areas) = areas else {
             let mut s = shared.locked();
             if !matches!(s.status.state, TranslateState::Problem { .. } | TranslateState::NeedsAgreement | TranslateState::NeedsAddress | TranslateState::NoLocalTranslator) {
                 s.status.state = TranslateState::Aim { camera: through == Through::Camera };
@@ -1909,14 +1913,20 @@ fn reading(
             shown.iter().filter_map(|s| {
                 let id = s.track?;
                 let track = c.tracker.get(id)?;
-                (track.returned && orbiters_translate::pipeline::whole_source(&track.placed, &views, areas)
-                    && (0..2).all(|k| peek::readable(s, &views[k], areas[k]))).then(|| (id, peek::bounds(s, &views[0])))
-            }).min_by_key(|(id, _)| (*id <= last_peek, *id))
+                if !track.returned { return None; }
+                let fits = |a: [[u32; 4]; 2]| orbiters_translate::pipeline::whole_source(&track.placed, &views, a)
+                    && (0..2).all(|k| peek::readable(s, &views[k], a[k]));
+                let whole = sizes.map(|[w, h]| [0, 0, w, h]);
+                let widen = !fits(areas);
+                (!widen || fits(whole)).then(|| (id, peek::bounds(s, &views[0]), widen))
+            }).min_by_key(|(id, _, _)| (*id <= last_peek, *id))
         });
+        let wide_peek = target.is_some_and(|(_, _, widen)| widen);
+        if wide_peek { areas = sizes.map(|[w, h]| [0, 0, w, h]); }
         let began = Instant::now();
         let crops = [Some(areas[0]), Some(areas[1])];
         let mut verified = None;
-        if let Some((id, bounds)) = target {
+        if let Some((id, bounds, _)) = target {
             last_peek = id;
             verified = peek::capture(id, bounds, registration, shared, stop, source, reader, crops, &mut pictures, eye_to_head, raw);
             if verified.is_none() {
@@ -1957,14 +1967,9 @@ fn reading(
         }
         let pictures_ms = began.elapsed().as_secs_f32() * 1000.0;
         let views = [0, 1].map(|k| EyeView { eye: compose(&head, &eye_to_head[k]), mirror: Mirror::whole_eye(raw[k]), size: pictures[k].whole.map(|v| v as f32) });
-        let known = whole_size[0] < u32::MAX / 4;
         whole_size = pictures[0].whole;
-        // The part read, in the whole eye's pixels (the whole eye at a first look, its size not known before).
-        let area = match through {
-            Through::World => pct(whole_size, [15, 15, 70, 70]),
-            _ if known => areas[0],
-            _ => [0, 0, whole_size[0], whole_size[1]],
-        };
+        let sizes = [whole_size, pictures[1].whole];
+        let area = if wide_peek { [0, 0, whole_size[0], whole_size[1]] } else { orbiters_translate::pipeline::world_read_areas(sizes, retry_area)[0] };
         let pair = Pair {
             pictures: [0, 1].map(|k| orbiters_translate::ocr::Rgba { width: pictures[k].width, height: pictures[k].height, pixels: &pictures[k].rgba }),
             from: [pictures[0].from, pictures[1].from],
@@ -1973,8 +1978,9 @@ fn reading(
         let gaze = (orbiters_translate::geometry::origin(&head), orbiters_translate::geometry::scale(orbiters_translate::geometry::axis(&head, 2), -1.0));
         // A large eye's area is scaled down for the detector (a Quest Pro's middle 2218 px to 960): every other look also
         // reads 960 px about where the head looks at their own scale, for small text there (tests/bench.rs,
-        // smallest_readable_letters).
-        let zoom = (through == Through::World && area[2] > ZOOM_FROM && looks % 2 == 0)
+        // smallest_readable_letters). A crop retry replaces the scheduled pass, including
+        // its optional zoom. The detector keeps its usual maximum input size.
+        let zoom = (retry_area.is_none() && !wide_peek && area[2] > ZOOM_FROM && looks % 2 == 0)
             .then(|| views[0].project(orbiters_translate::geometry::add(gaze.0, orbiters_translate::geometry::scale(gaze.1, 2.0))))
             .flatten()
             .map(|c| {
@@ -1988,7 +1994,7 @@ fn reading(
         let engine = lock().engine.take();
         let step = match engine {
             Some(mut engine) => {
-                let read = engine.read(&look);
+                let read = engine.read_world(&look);
                 lock().engine = Some(engine);
                 read
             }
@@ -2015,7 +2021,8 @@ fn reading(
         let mut s = shared.locked();
         match step {
             Ok((scene, new_lines, first, warm)) => {
-                quiet = (!new_lines).then_some(head);
+                retry_area = scene.timings.retry_area;
+                quiet = (!new_lines && retry_area.is_none()).then_some(head);
                 s.status.looks += 1;
                 if s.status.first_line.is_none() {
                     s.status.first_line = first;
@@ -2412,14 +2419,6 @@ impl Translator for Nobody {
         std::thread::sleep(Duration::from_millis(200));
         Err(Failure::Unreachable(String::new()))
     }
-}
-
-/// A part of an eye of `size`, in percents of it (x, y, width, height).
-fn pct(size: [u32; 2], p: [u32; 4]) -> [u32; 4] {
-    if size[0] >= u32::MAX / 4 {
-        return [0, 0, size[0], size[1]];
-    }
-    [size[0] * p[0] / 100, size[1] * p[1] / 100, size[0] * p[2] / 100, size[1] * p[3] / 100]
 }
 
 /// The person's real height as VRChat has it (Settings, Tracking & IK, Player Height, metres): with the avatar's eye

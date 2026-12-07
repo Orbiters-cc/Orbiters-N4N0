@@ -878,12 +878,14 @@ fn on_the_recorded_board_our_own_labels_are_never_read() {
         ("near-board-edge-check1.png", "Le Lider", 370, 716, 160.0),
     ] {
         let (w, h, pixels) = recorded(name);
-        let picture = pipeline::rgba(w, h, &pixels);
-        let view = EyeView { size: [w as f32, h as f32], ..views(&head_at(0.0, 0.0))[0] };
+        let recorded = Picture { width: w, height: h, rgba: pixels };
         for x in [cut, clear] {
-            let area = [x, 0, w - x, h];
-            let look = Look { pair: Pair { pictures: [picture; 2], from: [[0; 2]; 2], views: [view; 2] }, area, shown: &[], zoom: None };
-            let (mut read, _) = engine.read(&look).unwrap();
+            // Make this the eye's actual outer edge: there are no pixels to recover beyond it.
+            let picture = recorded.crop([x, 0, w - x, h]);
+            let view = EyeView { size: [(w - x) as f32, h as f32], ..views(&head_at(0.0, 0.0))[0] };
+            let look = Look { pair: Pair { pictures: [picture.view(); 2], from: [[0; 2]; 2], views: [view; 2] }, area: [0, 0, w - x, h], shown: &[], zoom: None };
+            let (mut read, timing) = engine.read_world(&look).unwrap();
+            assert!(timing.retry_area.is_none());
             let found = pipeline::sightings(&look, &read.complete, &mut read.clipped);
             if x == cut {
                 let on_word = |b: &orbiters_translate::ocr::TextBox| {
@@ -897,6 +899,69 @@ fn on_the_recorded_board_our_own_labels_are_never_read() {
             }
         }
     }
+    wide_and_offset_words_on_a_stationary_board(&mut engine);
+}
+
+/// Read physical crops of an unchanged picture with the real detector and recogniser.
+/// The two views put the same word across both software edges, or across just the left.
+fn wide_and_offset_words_on_a_stationary_board(engine: &mut pipeline::Engine) {
+    struct French;
+    impl Translator for French {
+        fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
+            assert!(batch.lines.iter().all(|l| l.text == "Welcome"), "a fragment reached translation: {batch:?}");
+            Ok(vec!["Bienvenue".to_owned(); batch.lines.len()])
+        }
+    }
+    let board = draw_text(1800, 300, [245; 3], &[Text { text: "Welcome".into(), at: [300.0, 85.0], size: 96.0, colour: [12; 3] }]);
+    let ink: Vec<_> = (0..board.width).filter(|&x| (0..board.height).any(|y| board.pixel(x, y)[0] < 100)).collect();
+    let start = ink[0];
+    let length = ink.last().unwrap() - start + 1;
+    for (width, inset) in [(length * 5 / 4, length / 8), (length * 3, length / 6)] {
+        let eye = board.crop([start - inset, 0, width, board.height]);
+        let size = [width, eye.height];
+        let view = EyeView { size: size.map(|v| v as f32), ..views(&head_at(0.0, 0.0))[0] };
+        let gaze = (geometry::origin(&view.eye), [0.0, 0.0, -1.0]);
+        let mut core = Core::new(None, Box::new(French), Reader { target: "fr".into(), reads: vec![] });
+        let mut retry = None;
+        let mut scene = Default::default();
+        for n in 1..=4 {
+            let areas = pipeline::world_read_areas([size; 2], retry);
+            let crops = areas.map(|a| eye.crop(a));
+            let pair = Pair { pictures: [crops[0].view(), crops[1].view()], from: areas.map(|a| [a[0], a[1]]), views: [view; 2] };
+            let look = Look { pair, area: areas[0], shown: &[], zoom: None };
+            let (read, timing) = engine.read_world(&look).unwrap();
+            println!("stationary word, eye {size:?}, look {n}, read {:?}: detection {:.1} ms, recognition {:.1} ms", areas[0], timing.detect, timing.read);
+            if n == 1 {
+                assert!(read.complete.is_empty() && timing.retry_area.is_some(), "first look: {read:?}, {timing:?}");
+            }
+            if n == 2 {
+                assert!(read.complete.iter().any(|l| l.text == "Welcome"), "wider read: {read:?}");
+                let expected_width = if width > length * 2 { width * 70 / 100 } else { width };
+                assert_eq!(areas[0][2], expected_width, "a short word needs only a shifted crop");
+            }
+            scene = core.follow(n as f64, &look, read, timing, gaze);
+            retry = scene.timings.retry_area;
+        }
+        // The provider answers asynchronously. Poll for that answer without taking another look.
+        let wait = std::time::Instant::now();
+        while scene.quads.is_empty() && wait.elapsed() < std::time::Duration::from_secs(3) {
+            if let Some(update) = core.poll(4.0, gaze) { scene = update; }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(core.cached("Welcome").map(String::as_str), Some("Bienvenue"));
+        assert_eq!(scene.quads.len(), 1, "same head, four looks including the second sighting");
+    }
+    // Both physical borders now cross printed strokes. Reading the widest possible
+    // picture can never make this word whole.
+    let left = ink[ink.len() / 5];
+    let right = ink[ink.len() * 4 / 5];
+    let eye = board.crop([left, 0, right - left + 1, board.height]);
+    let size = [eye.width, eye.height];
+    let view = EyeView { size: size.map(|v| v as f32), ..views(&head_at(0.0, 0.0))[0] };
+    let look = Look { pair: Pair { pictures: [eye.view(); 2], from: [[0; 2]; 2], views: [view; 2] }, area: [0, 0, eye.width, eye.height], shown: &[], zoom: None };
+    let (read, timing) = engine.read_world(&look).unwrap();
+    assert!(read.complete.is_empty() && !read.clipped.is_empty(), "physical edges cut this word: {read:?}");
+    assert!(timing.retry_area.is_none());
 }
 
 #[test]

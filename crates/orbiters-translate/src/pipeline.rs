@@ -10,6 +10,21 @@ use std::time::Instant;
 mod edge;
 pub use edge::whole_source;
 
+/// Usually read the middle 70% of the left eye, with extra disparity room on the right.
+/// A crop-boundary retry replaces that pass and takes the right eye whole for stereo placement.
+pub fn world_read_areas(sizes: [[u32; 2]; 2], retry: Option<[u32; 4]>) -> [[u32; 4]; 2] {
+    let eyes = sizes.map(|[w, h]| [0, 0, w, h]);
+    if let Some(area) = retry {
+        return [edge::intersect(area, eyes[0]), eyes[1]];
+    }
+    [0, 1].map(|k| {
+        let [w, h] = sizes[k];
+        if w >= u32::MAX / 4 { return eyes[k]; } // First capture, before SteamVR supplied the dimensions.
+        let (x, width) = if k == 0 { (15, 70) } else { (3, 82) };
+        [w * x / 100, h * 15 / 100, w * width / 100, h * 70 / 100]
+    })
+}
+
 /// One of our own overlays as it was when the pictures were taken: what to mask out of them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shown {
@@ -42,7 +57,7 @@ pub struct Look<'a> {
     pub zoom: Option<[u32; 4]>,
 }
 
-/// What a look cost, milliseconds.
+/// What a look ran, the milliseconds it cost, and any missing area to acquire next.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Timings {
     pub detect: f32,
@@ -51,6 +66,8 @@ pub struct Timings {
     pub lines: usize,
     /// The look read its zoomed part too.
     pub zoomed: bool,
+    /// Whole-eye coordinates to capture and read on the next look when a software crop cut a line.
+    pub retry_area: Option<[u32; 4]>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -92,6 +109,15 @@ impl Engine {
 
     /// The lines of text in the look's part of the left eye, our overlays left out.
     pub fn read(&mut self, look: &Look) -> anyhow::Result<(ReadLines, Timings)> {
+        self.read_look(look, None)
+    }
+
+    /// The world reader can recapture outside a detector pass on its next scheduled look.
+    pub fn read_world(&mut self, look: &Look) -> anyhow::Result<(ReadLines, Timings)> {
+        self.read_look(look, Some(look.pair.views[0].size.map(|v| v as u32)))
+    }
+
+    fn read_look(&mut self, look: &Look, whole: Option<[u32; 2]>) -> anyhow::Result<(ReadLines, Timings)> {
         let from = look.pair.from[0];
         // In the picture's own pixels (it may be a part of the eye).
         let hidden: Vec<Polygon> = look
@@ -100,12 +126,16 @@ impl Engine {
             .filter_map(|s| s.outline(&look.pair.views[0]))
             .map(|p| Polygon(p.0.iter().map(|q| [q[0] - from[0] as f32, q[1] - from[1] as f32]).collect()))
             .collect();
-        self.read_masked(look.pair.pictures[0], from, look.area, look.zoom, &hidden)
+        self.read_passes(look.pair.pictures[0], from, whole, look.area, look.zoom, &hidden)
     }
 
     /// [`Engine::read`] with our overlays' outlines given in the picture's own pixels (`hidden`); `area` and `zoom` in the
     /// whole eye's, the picture taken at `from` in it.
     pub fn read_masked(&mut self, left: Rgba, from: [u32; 2], area: [u32; 4], zoom: Option<[u32; 4]>, hidden: &[Polygon]) -> anyhow::Result<(ReadLines, Timings)> {
+        self.read_passes(left, from, None, area, zoom, hidden)
+    }
+
+    fn read_passes(&mut self, left: Rgba, from: [u32; 2], whole: Option<[u32; 2]>, area: [u32; 4], zoom: Option<[u32; 4]>, hidden: &[Polygon]) -> anyhow::Result<(ReadLines, Timings)> {
         let mut timings = Timings::default();
         let captured = [from[0], from[1], left.width, left.height];
         let local = |r| {
@@ -127,13 +157,20 @@ impl Engine {
         let mut boxes = self.detector.detect(&DetInput { picture: reading, area, size: det_size(area, self.detail), hidden: &[] })?;
         let known: Vec<_> = boxes.iter().map(|b| b.bounds()).collect();
         let mut clipped = Vec::new();
-        let mut complete = |b: &TextBox, pass| {
-            if edge::cuts_ink(reading, pass, b) {
+        let mut complete = |b: &TextBox, pass, zoom| {
+            // Only its middle identifies our own overlay. The detector pads a word's
+            // corners, which can run into a neighbouring overlay that was blanked.
+            if hidden.iter().any(|h| h.contains(b.centre())) { return false; }
+            if let Some(area) = whole.and_then(|size| edge::retry_at_crop(b, pass, from, size, zoom)) {
+                edge::include(&mut timings.retry_area, area);
+                clipped.push(b.clone());
+                false
+            } else if edge::cuts_ink(reading, pass, b) {
                 clipped.push(b.clone());
                 false
             } else { true }
         };
-        boxes.retain(|b| complete(b, area));
+        boxes.retain(|b| complete(b, area, false));
         if let Some(z) = zoom {
             let z = local(z);
             if z[2] != 0 && z[3] != 0 {
@@ -141,15 +178,11 @@ impl Engine {
                 // Lines the main pass found already are kept from it; what only the closer look found is added.
                 boxes.extend(near.into_iter().filter(|b| {
                     let c = b.centre();
-                    !known.iter().any(|k| c[0] >= k[0] && c[0] <= k[2] && c[1] >= k[1] && c[1] <= k[3]) && complete(b, z)
+                    !known.iter().any(|k| c[0] >= k[0] && c[0] <= k[2] && c[1] >= k[1] && c[1] <= k[3]) && complete(b, z, true)
                 }));
                 timings.zoomed = true;
             }
         }
-        // A line whose middle is under one of our overlays is its own (or ours): not read. Its corners may reach into one (the
-        // detector's boxes are grown round the letters): blanked, our letters are not in it (batch 1206: dropped by a corner,
-        // "Rain" between two of our labels on the near board was never read).
-        let boxes: Vec<_> = boxes.into_iter().filter(|b| !hidden.iter().any(|h| h.contains(b.centre()))).collect();
         timings.detect = t.elapsed().as_secs_f32() * 1000.0;
         let t = Instant::now();
         let mut lines = self.main.read(reading, &boxes)?;
@@ -274,10 +307,19 @@ fn own_script(reader: Reader, text: &str) -> bool {
 
 /// The lines of a look placed in the room, with their colours and surroundings.
 pub fn sightings(look: &Look, lines: &[Line], clipped: &mut Vec<TextBox>) -> Vec<Sighting> {
+    place_lines(look, lines, clipped, &mut None)
+}
+
+pub(crate) fn place_lines(look: &Look, lines: &[Line], clipped: &mut Vec<TextBox>, retry: &mut Option<[u32; 4]>) -> Vec<Sighting> {
     let area = edge::intersect(look.area, edge::capture(&look.pair, 0));
     let lines: Vec<_> = lines.iter().filter(|l| {
         let whole = l.boxed.corners.iter().all(|&p| edge::inside(area, p));
-        if !whole { clipped.push(l.boxed.clone()); }
+        if !whole {
+            clipped.push(l.boxed.clone());
+            if let Some(next) = edge::retry_at_crop(&l.boxed, area, [0; 2], look.pair.views[0].size.map(|v| v as u32), false) {
+                edge::include(retry, next);
+            }
+        }
         whole
     }).collect();
     let found: Vec<place::Found> = lines.iter().map(|l| place::measure(&look.pair, &l.boxed)).collect();
@@ -288,6 +330,11 @@ pub fn sightings(look: &Look, lines: &[Line], clipped: &mut Vec<TextBox>) -> Vec
         .filter_map(|(l, p)| {
             if !edge::fits_right(&look.pair, &l.boxed, &p) {
                 clipped.push(l.boxed.clone());
+                let [w, h] = look.pair.views[1].size;
+                if edge::capture(&look.pair, 1) != [0, 0, w as u32, h as u32] {
+                    // The other eye can still supply more disparity evidence. Retake it whole.
+                    edge::include(retry, area);
+                }
                 return None;
             }
             Some(Sighting {

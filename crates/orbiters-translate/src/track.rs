@@ -1137,18 +1137,22 @@ mod tests {
 
     #[test]
     fn two_disjoint_controls_on_one_baseline_keep_separate_identities() {
-        let mut tracker = Tracker { world_reads: true, ..Default::default() };
         let row = |x| {
             let mut s = seen_at("Go", [x, 0., -2.]);
             s.placed.width = 0.06;
             s.placed.height = 0.03;
             s
         };
-        for time in [0.,1.] { tracker.update(time, vec![row(0.)], &|_| Seen::Open); }
-        let first = tracker.tracks[0].id;
-        for time in [2.,3.] { tracker.update(time, vec![row(0.14)], &|_| Seen::Covered { changed: false }); }
-        assert_eq!(tracker.get(first).unwrap().placed.centre()[0], 0.);
-        assert_eq!(tracker.tracks.iter().filter(|t| t.settled()).count(), 2);
+        for (start, other) in [(0., 0.14), (0.14, 0.)] {
+            let mut tracker = Tracker { world_reads: true, ..Default::default() };
+            for at in [0., 1.] { tracker.update(at, vec![row(start)], &|_| Seen::Open); }
+            let first = tracker.tracks[0].id;
+            for at in [2., 3.] {
+                tracker.update(at, vec![row(other)], &|_| Seen::Covered { changed: false });
+            }
+            assert_eq!(tracker.get(first).unwrap().placed.centre()[0], start);
+            assert_eq!(tracker.tracks.iter().filter(|t| t.settled()).count(), 2);
+        }
     }
 
     #[test]

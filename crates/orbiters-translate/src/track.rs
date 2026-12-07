@@ -113,6 +113,8 @@ pub struct Track {
     pub last_seen: f64,
     /// Earliest confirmed-uncovered miss since these words were last read. A delayed look supplies no evidence.
     pub first_failed_check: Option<f64>,
+    /// Visible, unchanged source checks grow from 10 s to at most two minutes.
+    pub check_interval: f64,
     /// Earliest retry after an inconclusive attempt to uncover this source.
     pub retry_after: f64,
     /// One follow-up turn after a clean opening in which the source could not be read.
@@ -149,7 +151,7 @@ pub struct Track {
 
 impl Track {
     pub fn wants_peek(&self, now: f64) -> bool {
-        now >= self.retry_after && (self.returned || (self.world_source && now >= self.last_seen + SOURCE_RECHECK_S))
+        now >= self.retry_after && (self.returned || (self.world_source && now >= self.last_seen + self.check_interval))
     }
 
     /// Back-to-back samples can differ in framing or exposure. A provisional row gets
@@ -511,6 +513,13 @@ impl Tracker {
                     if !routine_check { t.colours = s.colours; }
                     t.context = s.context;
                     t.in_eye = s.in_eye;
+                    if t.world_source && t.settled() && now >= t.last_seen + t.check_interval {
+                        t.check_interval = if t.returned || t.first_failed_check.is_some() {
+                            SOURCE_RECHECK_S
+                        } else {
+                            (2.0 * t.check_interval).min(120.0)
+                        };
+                    }
                     t.last_seen = now;
                     t.first_failed_check = None;
                     t.retry_after = now;
@@ -536,6 +545,7 @@ impl Tracker {
                     first: now,
                     last_seen: now,
                     first_failed_check: None,
+                    check_interval: SOURCE_RECHECK_S,
                     retry_after: now,
                     retry_open: false,
                     in_view: now,
@@ -585,8 +595,9 @@ impl Tracker {
                     missed(&mut t) && !failed_again
                 },
                 Seen::Covered { changed: true } => {
+                    t.check_interval = SOURCE_RECHECK_S;
                     let stays = missed(&mut t);
-                    if !stays && t.world_source && t.settled() && !t.returned {
+                    if !stays && t.world_source && t.settled() {
                         // A changed border is indirect evidence. Check the actual words
                         // with the normal verified hide before retiring this label.
                         t.returned = true;
@@ -1208,12 +1219,12 @@ mod tests {
         for time in [0., 1.] { tracker.update(time, vec![seen("Entrance", 0.)], &|_| Seen::Open); }
         let id = tracker.tracks[0].id;
         let pose = tracker.tracks[0].placed.pose;
-        let mut reads = 0;
-        for second in 2..=101 {
+        let mut reads = Vec::new();
+        for second in 2..=301 {
             let at = second as f64;
             if tracker.get(id).unwrap().wants_peek(at) {
                 tracker.verified_peek = Some(id);
-                reads += 1;
+                reads.push(second);
                 tracker.update(at, vec![seen("Entrance", 0.001)], &|_| Seen::Open);
             } else {
                 tracker.verified_peek = None;
@@ -1223,14 +1234,24 @@ mod tests {
             assert!(t.settled() && t.last_seen <= at);
             assert_eq!(t.placed.pose, pose);
         }
-        assert_eq!(reads, 10);
-        // Same border, new lettering at the following scheduled check.
-        tracker.update(111., vec![seen("Exit", 0.)], &|_| Seen::Open);
+        assert_eq!(reads, [11,31,71,151,271]);
+        let stable = tracker.get(id).unwrap();
+        assert_eq!(stable.check_interval, 120.);
+        assert!(!stable.wants_peek(390.) && stable.wants_peek(391.));
+        // Same border, new lettering at the first due check after the last confirmation.
+        tracker.update(391., vec![seen("Exit", 0.)], &|_| Seen::Open);
         assert!(tracker.get(id).is_none());
         assert!(!tracker.tracks[0].settled());
-        tracker.update(112., vec![seen("Exit", 0.)], &|_| Seen::Open);
+        tracker.update(392., vec![seen("Exit", 0.)], &|_| Seen::Open);
         assert!(tracker.tracks[0].settled());
         assert_eq!(tracker.tracks[0].key, "Exit");
+        assert_eq!(tracker.tracks[0].check_interval, 10.);
+        tracker.update(402., vec![seen("Exit", 0.)], &|_| Seen::Open);
+        assert_eq!(tracker.tracks[0].check_interval, 20.);
+        tracker.update(403., vec![], &|_| Seen::Covered { changed: true });
+        let reset = &tracker.tracks[0];
+        assert_eq!(reset.check_interval, 10.);
+        assert!(!reset.wants_peek(411.) && reset.wants_peek(412.));
     }
 
     #[test]

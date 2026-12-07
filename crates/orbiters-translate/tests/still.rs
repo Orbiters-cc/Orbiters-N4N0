@@ -193,6 +193,7 @@ fn our_own_translations_are_masked_and_known_as_covered() {
         born_moving: false,
         returned: false,
         first_failed_check: None,
+        check_interval: 10.0,
         retry_after: 0.0,
         retry_open: false,
         pending_source: None,

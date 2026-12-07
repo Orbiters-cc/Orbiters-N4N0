@@ -1447,26 +1447,36 @@ fn near17i_short_and_long_labels_cover_the_word_and_clear_its_bullet() {
 #[test]
 #[ignore = "requires ORBITERS_ANCHOR_REPLAY and the OCR models"]
 fn recorded_rest_source_confirmation_replay() {
-    struct Words;
+    struct Words(std::collections::HashMap<String,String>);
     impl Translator for Words {
         fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
-            Ok(batch.lines.iter().map(|l| match l.text.as_str() {
+            Ok(batch.lines.iter().map(|l| self.0.get(&l.text).cloned().unwrap_or_else(|| match l.text.as_str() {
                 "Pens" => "Pensée", "Rain" => "La pluie", "Colliders" => "Collision", "Ambience" => "Ambition",
                 "Chairs" => "Chaise", "Respawn Pickups" => "Les Pickups", "Pickups" => "Pickup", word => word,
-            }.to_owned()).collect())
+            }.to_owned())).collect())
         }
     }
     let folder = std::path::PathBuf::from(std::env::var_os("ORBITERS_ANCHOR_REPLAY").unwrap());
     let eyes = views(&geometry::IDENTITY).map(|view| EyeView { size: [3168., 3456.], ..view });
     let mut engine = engine();
     let mut failures = vec![];
-    for turn in ["g","h","i","j"] {
+    let latest = std::env::var_os("ORBITERS_ANCHOR_REPLAY_K").map(std::path::PathBuf::from);
+    for turn in ["g","h","i","j"].into_iter().chain(latest.as_ref().map(|_| "k")) {
+        let folder = if turn == "k" { latest.as_ref().unwrap() } else { &folder };
+        let mut translations = std::collections::HashMap::new();
+        if turn == "k" {
+            let cache = std::fs::read_to_string(folder.join("translations.jsonl")).unwrap();
+            for entry in cache.lines() {
+                let [language,source,translation]: [String;3] = serde_json::from_str(entry).unwrap();
+                if language == "fr" { translations.insert(source,translation); }
+            }
+        }
         for rest in ["before","after"] {
             let frame = format!("{turn}-{rest}");
             let origin = std::fs::read_to_string(folder.join(format!("{frame}.txt"))).unwrap();
             let origin: Vec<u32> = origin.split_whitespace().map(|v| v.parse().unwrap()).collect();
             let pictures = [0,1].map(|i| Picture::load_png(&folder.join(format!("{frame}-{i}.png"))).unwrap());
-            let mut core = Core::new(None, Box::new(Words), Reader { target: "fr".into(), reads: vec![] });
+            let mut core = Core::new(None, Box::new(Words(translations.clone())), Reader { target: "fr".into(), reads: vec![] });
             let gaze = ([0.; 3], [0., 0., -1.]);
             let mut scene = orbiters_translate::core::Scene::default();
             let mut unique = std::collections::BTreeSet::new();

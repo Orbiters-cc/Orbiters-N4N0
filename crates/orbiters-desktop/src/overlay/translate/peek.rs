@@ -11,6 +11,8 @@ pub(super) struct Target {
     pub id: u64,
     pub source: Placed,
     pub bounds: [u32; 4],
+    pub right_bounds: [u32; 4],
+    pub failed: u8,
 }
 
 struct Crop {
@@ -22,10 +24,12 @@ struct Crop {
 #[derive(Default)]
 pub(super) struct Peek {
     targets: Vec<Target>,
+    recording: Option<u64>,
     crop: Option<Crop>,
     expires: Option<Instant>,
     /// First compositor frame acknowledging each individual hidden overlay.
-    hidden_at: Vec<(u64, u32)>,
+    hidden_at: Vec<(u64, u32, Instant)>,
+    mirror_delay: std::time::Duration,
     pub frame: Option<Frame>,
 }
 
@@ -36,16 +40,18 @@ pub(super) struct Frame {
     pub head: M34,
     rows: Vec<(Shown, Arc<Painted>)>,
     pub verified: Vec<u64>,
+    acknowledgements: Vec<(u64,u32,Instant)>,
     pub shown: Vec<Shown>,
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Opening {
     hidden: Instant,
+    recording: Option<u64>,
     deadline: Instant,
 }
 
-fn restore_slot(overlay: &vr::Overlay, slot: &mut Slot, restored: &mut Vec<(u64, u64)>) {
+fn restore_slot(overlay: &vr::Overlay, slot: &mut Slot, restored: &mut Vec<(u64, u64, u64)>) {
     let Some(opening) = slot.peeked else { return };
     if slot.to == 0.0 || slot.outside {
         slot.alpha = f32::MIN_POSITIVE;
@@ -53,13 +59,15 @@ fn restore_slot(overlay: &vr::Overlay, slot: &mut Slot, restored: &mut Vec<(u64,
     } else {
         let called = Instant::now();
         if overlay.show(slot.handle).is_ok() {
-            if let Some(id) = slot.track { restored.push((id, called.duration_since(opening.hidden).as_millis() as u64)); }
+            if let Some((check, id)) = opening.recording.zip(slot.track) {
+                restored.push((check, id, called.duration_since(opening.hidden).as_millis() as u64));
+            }
             slot.peeked = None;
         }
     }
 }
 
-pub(super) fn restore_overdue(overlay: &vr::Overlay, slots: &mut [Slot], restored: &mut Vec<(u64, u64)>) {
+pub(super) fn restore_overdue(overlay: &vr::Overlay, slots: &mut [Slot], restored: &mut Vec<(u64, u64, u64)>) {
     let now = Instant::now();
     for slot in slots.iter_mut().filter(|s| s.peeked.is_some_and(|o| now >= o.deadline)) {
         restore_slot(overlay, slot, restored);
@@ -71,7 +79,7 @@ impl Peek {
         *self = Self::default();
     }
 
-    pub fn apply(&mut self, overlay: &vr::Overlay, client: &vr::Client, slots: &mut [Slot], motion: &Locomotion, shown: &[Shown], restored: &mut Vec<(u64,u64)>) {
+    pub fn apply(&mut self, overlay: &vr::Overlay, client: &vr::Client, slots: &mut [Slot], motion: &Locomotion, shown: &[Shown], restored: &mut Vec<(u64, u64, u64)>) {
         if self.expires.is_some_and(|t| Instant::now() >= t) {
             self.restore();
         }
@@ -91,26 +99,28 @@ impl Peek {
                 && slot.visible && slot.alpha == 1.0 && slot.to == 1.0;
             if let Some(deadline) = self.expires.filter(|d| hide && now < *d) {
                 if slot.peeked.is_none() && overlay.hide(slot.handle).is_ok() {
-                    slot.peeked = Some(Opening { hidden: now, deadline });
+                    slot.peeked = Some(Opening { hidden: now, deadline, recording: self.recording });
                 }
             } else {
                 restore_slot(overlay, slot, restored);
             }
         }
-        self.hidden_at.retain(|(id, _)| eligible.contains(id));
+        self.hidden_at.retain(|(id, _, _)| eligible.contains(id));
         let Some((timing, head)) = timing.zip(head) else { return };
         let mut rows = Vec::new();
         for id in eligible {
             let ready = slots.iter().find(|s| s.track == Some(id) && s.peeked.is_some() && !overlay.is_visible(s.handle));
             let face = shown.iter().find(|s| s.track == Some(id));
             let Some((picture, face)) = ready.and_then(|s| s.picture.as_ref()).zip(face) else {
-                self.hidden_at.retain(|(row, _)| *row != id);
+                self.hidden_at.retain(|(row, _, _)| *row != id);
                 continue;
             };
-            if let Some((_, first)) = self.hidden_at.iter().find(|(row, _)| *row == id) {
-                if after_hide(*first, timing.frame_index) { rows.push((*face, picture.clone())); }
+            if let Some((_, first, at)) = self.hidden_at.iter().find(|(row, _, _)| *row == id) {
+                if after_hide(*first, timing.frame_index) && at.elapsed() >= self.mirror_delay {
+                    rows.push((*face, picture.clone()));
+                }
             } else {
-                self.hidden_at.push((id, timing.frame_index));
+                self.hidden_at.push((id, timing.frame_index, Instant::now()));
             }
         }
         if rows.is_empty() || !timing.hmd_pose.pose_is_valid { return; }
@@ -120,17 +130,19 @@ impl Peek {
             head,
             rows,
             verified: Vec::new(),
+            acknowledgements: self.hidden_at.clone(),
             shown: shown.to_vec(),
         });
     }
 }
 
-/// Capture a proved pair under one label. Every exit restores the request. The overlay has its
+/// Capture one stereo pair for a group of rows. Every exit restores the request. The overlay has its
 /// own deadline in case readback or this thread stalls.
 #[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn capture(
     targets: &[Target],
+    record: Option<&super::check_record::Record<'_>>,
     registration: u32,
     shared: &std::sync::Mutex<super::Shared>,
     stop: &std::sync::atomic::AtomicBool,
@@ -141,31 +153,44 @@ pub(super) fn capture(
     eye_to_head: [M34; 2],
     raw: [[f32; 4]; 2],
 ) -> Option<Frame> {
-    use super::{Duration, Ordering, Through, PEEK_BUDGET};
+    use super::{Duration, Ordering, Through};
     use orbiters_core::locks::*;
     use orbiters_translate::geometry::{compose, Mirror};
     // A mirror can keep returning identical pixels even as the public frame counter advances.
     // Sample the label's eye rectangle before hiding, then require a local change independently
     // of where the later head pose projects the label.
+    let before_index = source.frame_index();
     let before = reader.read_part(source, vr::compositor::Eye::Left, crops[0]).ok()?;
+    let before_right = record.and_then(|_| reader.read_part(source,vr::compositor::Eye::Right,crops[1]).ok());
+    if let Some(log) = record { log.note(format_args!("before copy index {before_index:?} through {:?}",source.frame_index())); }
     let crop = Crop {
         eye_to_head: [0,1].map(|k| EyeView { eye: eye_to_head[k], mirror: Mirror::whole_eye(raw[k]), size: pictures[k].whole.map(|x| x as f32) }),
         areas: [crops[0]?, crops[1]?],
     };
     let began = Instant::now();
-    let deadline = began + PEEK_BUDGET;
+    // After an unproved hide, allow the mirror time to deliver older eye pictures.
+    // The usual case still releases at the first rigorously sealed pair after two indices.
+    let (delay, budget) = capture_window(targets.iter().map(|t| t.failed).max().unwrap_or(0));
+    let deadline = began + budget;
     let mut verified = None;
     {
         let mut s = shared.locked();
         if s.registration != registration || s.paused || s.through != Through::World || super::turn_speed(&s.heads) > super::FAST_TURN { return None; }
-        s.peek = Peek { targets: targets.to_vec(), crop: Some(crop), expires: Some(deadline), ..Peek::default() };
+        s.peek = Peek { mirror_delay: delay, recording: record.map(|r| r.number), targets: targets.to_vec(), crop: Some(crop), expires: Some(deadline), ..Peek::default() };
     }
     let mut attempted = None;
-    while began.elapsed() < PEEK_BUDGET && !stop.load(Ordering::Relaxed) {
+    let mut acknowledged = Vec::new();
+    let mut seal_ms = None;
+    while Instant::now() < deadline && !stop.load(Ordering::Relaxed) {
         let frame = {
             let s = shared.locked();
             if Instant::now() >= deadline || s.peek.expires != Some(deadline) || super::turn_speed(&s.heads) > super::FAST_TURN || s.paused || s.through != Through::World || s.registration != registration {
                 break;
+            }
+            for &(id,index,at) in &s.peek.hidden_at {
+                if !acknowledged.iter().any(|(t,i,_)| *t == id && *i == index) {
+                    acknowledged.push((id,index,at.duration_since(began)));
+                }
             }
             s.peek.frame.clone()
         };
@@ -176,11 +201,12 @@ pub(super) fn capture(
                 if Instant::now() >= deadline || s.peek.expires != Some(deadline) || super::turn_speed(&s.heads) > super::FAST_TURN || s.registration != registration || s.paused || s.through != Through::World || f.index != index {
                     return false;
                 }
+                seal_ms = Some(began.elapsed().as_secs_f64()*1000.);
                 s.peek.restore();
                 true
             });
             if let Ok(index) = copied {
-                let absent = |face: &Shown, picture: &Painted| (0..2).all(|k| {
+                let absent = |face: &Shown, picture: &Painted| [0,1].map(|k| {
                     let p = &pictures[k];
                     let view = EyeView { eye: compose(&f.head, &eye_to_head[k]), mirror: Mirror::whole_eye(raw[k]), size: p.whole.map(|v| v as f32) };
                     uncovered(face, picture, &view, p.from, orbiters_translate::pipeline::rgba(p.width, p.height, &p.rgba))
@@ -188,7 +214,24 @@ pub(super) fn capture(
                 if captured_head(f.index, index, f.head).is_some() {
                     for (face, paint) in &f.rows {
                         let Some(target) = targets.iter().find(|t| Some(t.id) == face.track) else { continue };
-                        if changed_since_hide(&before, &pictures[0], target.bounds) && absent(face, paint) {
+                        let changed = changed_since_hide(&before, &pictures[0], target.bounds);
+                        let eyes = absent(face,paint);
+                        if let Some(log) = record {
+                            log.note(format_args!("track {} copy {} at {:?} ack {:?} head {:?} local change {changed}; paint absent in eyes {eyes:?}",target.id,f.index,seal_ms,f.acknowledgements.iter().find(|(row,_,_)| *row == target.id).map(|(_,index,at)| (index,at.duration_since(began))),f.head));
+                            log.patch(target.id,"before-left",&before,target.bounds);
+                            if let Some(right) = &before_right { log.patch(target.id,"before-right",right,target.right_bounds); }
+                            for (k,name) in ["after-left","after-right"].into_iter().enumerate() {
+                                let pic = &pictures[k];
+                                let view = EyeView {eye:compose(&f.head,&eye_to_head[k]),mirror:Mirror::whole_eye(raw[k]),size:pic.whole.map(|x| x as f32)};
+                                if readable(face,&view,[pic.from[0],pic.from[1],pic.width,pic.height]) {
+                                    let area = bounds(face,&view);
+                                    log.patch(target.id,name,pic,area);
+                                    log.note(format_args!("track {} {name} whole-eye bounds {area:?}",target.id));
+                                }
+                            }
+                            log.image(target.id,"submitted-paint",paint.width,paint.height,&paint.rgba);
+                        }
+                        if changed && eyes == [true,true] {
                             f.verified.push(target.id);
                         }
                     }
@@ -201,7 +244,17 @@ pub(super) fn capture(
         std::thread::sleep(Duration::from_millis(2));
     }
     shared.locked().peek.restore();
+    if let Some(log) = record {
+        log.note(format_args!("hide acknowledgements (row, index, request elapsed) {acknowledged:?}, last attempted frame {attempted:?}, GPU seal ms {seal_ms:?}, minimum after ack {delay:?}, request budget {:?}",deadline-began));
+    }
     verified
+}
+
+fn capture_window(failed: u8) -> (std::time::Duration, std::time::Duration) {
+    use std::time::Duration;
+    let delay = match failed { 0 => 0, 1 => 50, 2 => 85, _ => 125 };
+    let budget = if delay == 0 { super::PEEK_BUDGET } else { Duration::from_millis(delay + 40) };
+    (Duration::from_millis(delay), budget)
 }
 
 fn quiet_pose(angular_velocity: [f32;3]) -> bool {
@@ -364,6 +417,21 @@ mod tests {
         assert!(!orbiters_translate::pipeline::source_checkable(&source,&face,&[view,other],crop));
         assert!(quiet_pose([0., 0.1, 0.]));
         assert!(!quiet_pose([0., 0., 75_f32.to_radians()]));
+    }
+
+    #[test]
+    fn capture_releases_the_next_tick_after_sealing_and_caps_unproved_hides() {
+        for (misses, wait, budget) in [(0,0,85),(1,50,90),(2,85,125),(3,125,165),(12,125,165)] {
+            let (after_ack, deadline) = capture_window(misses);
+            assert_eq!((after_ack.as_millis(),deadline.as_millis()), (wait,budget));
+            for hz in [60.,72.,90.] {
+                let tick = 1000. / hz;
+                let first = (0..32).find(|&n| after_hide(0,n) && f64::from(n)*tick >= wait as f64).unwrap();
+                // Model a successful seal between the first eligible tick and the next render turn.
+                assert!(f64::from(first)*tick < budget as f64);
+                if misses == 0 { assert!(f64::from(first+1)*tick <= 50.); }
+            }
+        }
     }
 
     #[test]

@@ -406,6 +406,9 @@ pub(super) fn verify(engine: &mut Engine, look: &Look, placed: Vec<(&Line, Place
         let Some(model) = model else { continue };
         let reads = model.read(right_input, &boxes)?;
         for ((line, placed, _), other) in group.into_iter().zip(reads) {
+            if let Some(record) = engine.record_stereo.as_mut() {
+                record.push((line.boxed.bounds(), line.text.clone(), line.confidence, other.text.clone(), other.confidence));
+            }
             // Both eyes use the same glyph-run boundaries. A trailing arrow is
             // outside the word in either eye; a second run is ambiguous here.
             let runs = crate::runs::split(&other);

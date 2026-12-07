@@ -175,6 +175,8 @@ pub struct ReadLines {
 
 /// The text reader's models, loaded.
 pub struct Engine {
+    /// Filled only during an explicitly recorded sandbox check, including rejected opposite-eye reads.
+    pub record_stereo: Option<Vec<([f32; 4], String, f32, String, f32)>>,
     pub detector: Detector,
     pub main: Recogniser,
     pub korean: Option<Recogniser>,
@@ -211,6 +213,7 @@ impl Engine {
             main: rec(&MAIN, Reader::Main)?,
             korean: rec(&KOREAN, Reader::Korean).ok(),
             cyrillic: rec(&CYRILLIC, Reader::Cyrillic).ok(),
+            record_stereo: None,
             detail: 960,
         })
     }

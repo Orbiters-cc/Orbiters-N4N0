@@ -25,6 +25,8 @@
 
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
+#[cfg(windows)]
+mod check_record;
 mod peek;
 
 use super::Presenter;
@@ -843,7 +845,7 @@ impl TranslateHost {
             peek::restore_overdue(cx.overlay, &mut self.slots, &mut restored);
         }
         if !restored.is_empty() {
-            note(&format!("source checks: OpenVR hide request to show request (track, ms) {restored:?}")); // i18n: not shown
+            note(&format!("source-check {} OpenVR hide request to show request (check, track, ms) {restored:?}",std::process::id())); // i18n: not shown
         }
         self.record_placed(now);
         let recording_s = self.record.as_ref().map(|r| RECORD_FOR.saturating_sub(now.saturating_duration_since(r.began)).as_secs() as u32);
@@ -1960,14 +1962,26 @@ fn reading(
             let targets: Vec<_> = shown.iter().filter_map(|s| {
                 let id = s.track?;
                 let track = c.tracker.get(id)?;
-                ids.contains(&id).then(|| peek::Target { id, source: track.placed, bounds: peek::bounds(s, &views[0]) })
+                ids.contains(&id).then(|| peek::Target { id, source: track.placed, bounds: peek::bounds(s, &views[0]), right_bounds: peek::bounds(s,&views[1]), failed:track.unverified_peeks })
             }).collect();
             (targets, focus)
         }).unwrap_or_default();
         let began = Instant::now();
         let crops = [Some(areas[0]), Some(areas[1])];
+        let evidence_dir = (!targets.is_empty()).then(check_record::directory).flatten();
+        let record = evidence_dir.as_deref().map(|dir|
+            check_record::Record { dir, number: started.elapsed().as_micros() as u64 });
+        if let Some(log) = &record {
+            let c = lock();
+            for target in &targets {
+                if let Some(t) = c.tracker.get(target.id) {
+                    log.note(format_args!("request track {} source {:?} translated {:?} source pose {:?} crop {areas:?} interval {} last confirmed {:.3}",
+                        t.id,t.text,c.cached(&t.text),t.placed,t.check_interval,t.last_seen));
+                }
+            }
+        }
         let verified = if targets.is_empty() { None } else {
-            peek::capture(&targets, registration, shared, stop, source, reader, crops, &mut pictures, eye_to_head, raw)
+            peek::capture(&targets, record.as_ref(), registration, shared, stop, source, reader, crops, &mut pictures, eye_to_head, raw)
         };
         let opened = verified.as_ref().map(|f| f.verified.clone()).unwrap_or_default();
         if targets.iter().any(|t| !opened.contains(&t.id)) {
@@ -2063,7 +2077,11 @@ fn reading(
                     opened.iter().filter_map(|id| c.tracker.get(*id).map(|t| t.placed))
                         .chain(focus.filter(|p| p.cover.is_none_or(|id| opened.contains(&id))).map(|p| p.placed)).collect()
                 };
+                engine.record_stereo = record.as_ref().map(|_| Vec::new());
                 let read = engine.read_world_rows(&look, &targets);
+                if let Some((log, pairs)) = record.as_ref().zip(engine.record_stereo.take()) {
+                    log.note(format_args!("stereo candidates (left bounds, word, confidence, right word, confidence) {pairs:?}"));
+                }
                 lock().engine = Some(engine);
                 read
             }
@@ -2087,7 +2105,18 @@ fn reading(
             let before = c.tracker.tracks.iter().map(|t| t.id).max().unwrap_or(0);
             c.tracker.eyes_registered = eyes_registered;
             c.tracker.capture_motion = capture_motion;
+            if let Some(log) = &record {
+                let left: Vec<_> = lines.complete.iter().map(|l| (&l.text,l.confidence,l.boxed.bounds())).collect();
+                let stereo: Vec<_> = lines.world.iter().flatten().map(|s| (&s.text,s.confidence,s.placed.centre())).collect();
+                log.note(format_args!("capture {:.3} raw left {left:?} accepted stereo {stereo:?} independently uncovered {:?}",now,timings.verified_rows));
+            }
             let scene = c.follow(now, &look, lines, timings, gaze);
+            if let Some(log) = &record {
+                for target in &targets {
+                    let state = c.tracker.get(target.id).map(|t| (&t.text,t.last_seen,t.first_failed_check,t.misses,t.retry_after));
+                    log.note(format_args!("track {} after OCR (word, last confirmed, first blank, misses, retry) {state:?}, submitted {}",target.id,scene.quads.iter().any(|q| q.track == target.id)));
+                }
+            }
             let new_lines = c.tracker.tracks.iter().any(|t| t.id > before);
             take_logs(&mut c);
             let result = (scene.timings.clone(), scene.lines, scene.activity.clone(), scene.waiting_s, new_lines, first_line(&c), c.warm());

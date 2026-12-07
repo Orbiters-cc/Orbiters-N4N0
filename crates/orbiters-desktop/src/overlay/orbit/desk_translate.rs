@@ -1890,6 +1890,7 @@ mod tests {
             in_eye: [0.0; 3],
             sightings: 2,
             misses: 3,
+            first_miss: 0.0,
             born_moving: false,
             returned: false,
             pending_source: None,

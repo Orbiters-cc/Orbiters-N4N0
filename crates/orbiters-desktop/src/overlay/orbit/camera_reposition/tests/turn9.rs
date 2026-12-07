@@ -334,6 +334,7 @@ fn the_speed_rule_reads_only_a_holding_hand() {
 
 /// Astra round 8 (1): votes of a moving hand pass no rule on missing pose history. Carried at 0.7 m/s, three pictures dated 0, 11 and 22 ms
 /// into newly kept poses, exposed 40 ms later than dated: they agree 28 mm off. Their moments' poses are not all kept: they never count.
+/// No vote judged, but the poses kept show the holding hand moving: "hold still" (the orchestrator's 1a, 2026-12-07).
 #[test]
 fn votes_without_the_poses_of_their_moments_never_place() {
     let t = Instant::now();

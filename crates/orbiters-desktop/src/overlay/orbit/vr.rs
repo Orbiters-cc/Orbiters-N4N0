@@ -579,6 +579,11 @@ struct Noted {
 /// A pose on a hand, as saved: three rows of a matrix.
 pub type Saved = [f32; 12];
 
+/// `at` against `now` in seconds (negative: before now), as SteamVR's pose query takes them: it answers for past moments from its history.
+fn signed_s(at: Instant, now: Instant) -> f32 {
+    if at >= now { at.duration_since(now).as_secs_f32() } else { -now.duration_since(at).as_secs_f32() }
+}
+
 fn to_saved(m: &Matrix34) -> Saved {
     std::array::from_fn(|i| m.m[i / 4][i % 4])
 }
@@ -2047,7 +2052,32 @@ impl OrbitVr {
             (c.frame_timings(&mut timings) == 1).then(|| (timings[0].system_time_s, timings[0].frame_index))
         });
         // The head and hands are SteamVR's for when this frame lights the displays (`prediction` ahead): kept dated so, as `camera_lag` dates them.
-        let interrupted = self.camera_reposition.turn(now, head, hands, self.camera_reckon.held_hand(), frame_clock.map(|v| v.0), Duration::from_secs_f32(prediction.clamp(0.0, 0.1)));
+        let ahead = Duration::from_secs_f32(prediction.clamp(0.0, 0.1));
+        // A stalled turn leaves the hands' moments since the last kept pose unseen, and a vote over them unknown (turn13's press 15: every
+        // vote so, the hand still). SteamVR keeps its own pose history: asked for those moments, it fills them (seconds before now).
+        let missing = self.camera_reposition.missing_moments(now + ahead, now);
+        if !missing.is_empty() {
+            let devices = [ControllerRole::LeftHand, ControllerRole::RightHand].map(|role| steamvr.controller_index(role));
+            let mut kept = 0;
+            for at in &missing {
+                let mut past = [Pose::default(); MAX_DEVICES];
+                steamvr.predicted_poses(Universe::Standing, signed_s(*at, now), &mut past);
+                let tracked = |d: u32| past.get(d as usize).filter(|p| p.pose_is_valid).map(|p| p.device_to_absolute);
+                let head = past[0].pose_is_valid.then_some(past[0].device_to_absolute);
+                kept += self.camera_reposition.fill(*at, head, devices.map(|d| d.and_then(tracked))) as u32;
+            }
+            if sandbox {
+                super::super::vr_log::line(&format!("camera reposition: a stalled turn's {} moments asked of SteamVR's history, {kept} kept ({} in all)", missing.len(), self.camera_reposition.filled())); // i18n: not shown (diagnostics)
+            }
+        }
+        let interrupted = self.camera_reposition.turn(now, head, hands, self.camera_reckon.held_hand(), frame_clock.map(|v| v.0), ahead);
+        self.camera_history_turns = self.camera_history_turns.wrapping_add(1);
+        if self.camera_history_turns % 10 == 0 {
+            self.camera_history_check(steamvr, now, ahead, head, hands);
+        }
+        if sandbox && self.camera_history_turns % 20 == 0 {
+            self.camera_history_probe(steamvr, now, ahead);
+        }
         self.camera_reposition.observe_frame(frame_clock.map(|v| v.1));
         self.camera_reposition.gripped(grips);
         if interrupted {
@@ -2078,6 +2108,15 @@ impl OrbitVr {
             _ => frame,
         };
         let pressed = self.panels.take_reposition() || lab.is_some_and(|ask| ask.press);
+        if let Some(stall) = lab.and_then(|ask| ask.stall) {
+            self.camera_lab_stall = (stall[0] > 0 && stall[1] > 0).then_some(stall);
+            super::super::vr_log::line(&format!("camera reposition: the lab stalls the overlay {} ms every {} turns", stall[0], stall[1])); // i18n: not shown (diagnostics)
+        }
+        if let Some([ms, every]) = self.camera_lab_stall.filter(|_| sandbox) {
+            if self.camera_history_turns % every == 0 {
+                std::thread::sleep(Duration::from_millis(ms as u64));
+            }
+        }
         if let Some(show) = lab.and_then(|ask| ask.markers) {
             rp::PRESS_MARKERS.store(show, std::sync::atomic::Ordering::Relaxed);
             super::super::vr_log::line(&format!("camera reposition: the lab says a press shows our markers: {show}")); // i18n: not shown (diagnostics)
@@ -2460,6 +2499,61 @@ impl OrbitVr {
     #[allow(dead_code)]
     pub(crate) fn take_camera_measures(&mut self) -> Vec<super::camera_reposition::Measure> {
         std::mem::take(&mut self.camera_measures)
+    }
+
+    /// Every 10th turn: SteamVR's history asked for a moment kept 50 or 100 ms back, beside what was kept then and what is now
+    /// ([`super::camera_reposition::Reposition::history_checked`]); the fill of stalled turns runs only once it is seen to answer for the past.
+    fn camera_history_check(&mut self, steamvr: &vr::Client, now: Instant, ahead: Duration, head: Option<Matrix34>, hands: [Option<Matrix34>; 2]) {
+        let back = Duration::from_millis(if self.camera_history_turns % 20 == 0 { 100 } else { 50 });
+        let Some(wanted) = (now + ahead).checked_sub(back) else { return };
+        let Some((at, kept_head, kept_hands, _)) = self.camera_reposition.kept_before(wanted) else { return };
+        let devices = [ControllerRole::LeftHand, ControllerRole::RightHand].map(|role| steamvr.controller_index(role));
+        let mut past = [Pose::default(); MAX_DEVICES];
+        steamvr.predicted_poses(Universe::Standing, signed_s(at, now), &mut past);
+        let tracked = |d: Option<u32>| d.and_then(|d| past.get(d as usize)).filter(|p| p.pose_is_valid).map(|p| p.device_to_absolute);
+        let past_head = past[0].pose_is_valid.then_some(past[0].device_to_absolute);
+        let was = self.camera_reposition.history_record();
+        let verdict = self.camera_reposition.history_checked([Some(kept_head), kept_hands[0], kept_hands[1]], [past_head, tracked(devices[0]), tracked(devices[1])], [head, hands[0], hands[1]]);
+        let record = self.camera_reposition.history_record();
+        // Said when the verdict changes the trust (first agreement run complete, or broken), not every check.
+        if verdict.is_some() && (record.0 == 3 || (record.0 == 0 && was.0 > 0)) {
+            super::super::vr_log::line(&format!("camera reposition: SteamVR's pose history {} for {:.0} ms back ({} agreeing in a row, {} disagreed in all)", if record.0 > 0 { "answers" } else { "did not answer" }, -signed_s(at, now) * 1000.0, record.0, record.1)); // i18n: not shown (diagnostics)
+        }
+    }
+
+    /// The sandbox's proof that SteamVR's pose history answers for past moments (the fill of [`super::camera_reposition::Reposition::fill`]):
+    /// every 20th turn, the poses this overlay kept at moments 0-500 ms back, beside what SteamVR's history says for the same moments, and
+    /// what each ask cost. One line per moment in `camera-history.jsonl`.
+    fn camera_history_probe(&mut self, steamvr: &vr::Client, now: Instant, ahead: Duration) {
+        use super::camera_reposition::{apart_m, turned_deg};
+        let devices = [ControllerRole::LeftHand, ControllerRole::RightHand].map(|role| steamvr.controller_index(role));
+        let now_ns = orbiters_core::clock::now_ns();
+        let mut lines = String::new();
+        for age_ms in [0u64, 12, 25, 50, 75, 100, 130, 160, 200, 300, 500] {
+            let Some(wanted) = (now + ahead).checked_sub(Duration::from_millis(age_ms)) else { continue };
+            let Some((at, head, hands, speeds)) = self.camera_reposition.kept_before(wanted) else { continue };
+            let mut past = [Pose::default(); MAX_DEVICES];
+            let asked = Instant::now();
+            steamvr.predicted_poses(Universe::Standing, signed_s(at, now), &mut past);
+            let cost_us = asked.elapsed().as_secs_f32() * 1e6;
+            let tracked = |d: Option<u32>| d.and_then(|d| past.get(d as usize)).filter(|p| p.pose_is_valid).map(|p| p.device_to_absolute);
+            let past_head = past[0].pose_is_valid.then_some(past[0].device_to_absolute);
+            let past_hands = devices.map(tracked);
+            let diff = |a: Option<Matrix34>, b: Option<Matrix34>| a.zip(b).map(|(a, b)| [apart_m(&a, &b) * 1000.0, turned_deg(&a, &b)]);
+            let ns = if at >= now { now_ns.saturating_add(at.duration_since(now).as_nanos() as u64) } else { now_ns.saturating_sub(now.duration_since(at).as_nanos() as u64) };
+            let line = serde_json::json!({
+                "ns": now_ns, "at_ns": ns, "age_ms": age_ms, "back_s": signed_s(at, now), "cost_us": cost_us, "turn": self.camera_history_turns,
+                "head_mm_deg": diff(Some(head), past_head), "hands_mm_deg": [diff(hands[0], past_hands[0]), diff(hands[1], past_hands[1])],
+                "speeds_mps": speeds, "kept": { "head": head.m, "hands": hands.map(|h| h.map(|h| h.m)) },
+                "past": { "head": past_head.map(|h| h.m), "hands": past_hands.map(|h| h.map(|h| h.m)) }, "filled": self.camera_reposition.filled(),
+            });
+            lines.push_str(&line.to_string());
+            lines.push('\n');
+        }
+        use std::io::Write as _;
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(orbiters_core::paths::logs_dir().join("camera-history.jsonl")) {
+            let _ = file.write_all(lines.as_bytes());
+        }
     }
 
     /// A press's (or the keeper's) reader stops; it is joined once finished (or at teardown).
@@ -3563,6 +3657,9 @@ pub struct OrbitVr {
     camera_keep_tally: (u32, u32, Option<&'static str>),
     /// The press under way's flight record ([`rp::PressTrace`]), written when it ends.
     camera_press_trace: Option<super::camera_reposition::PressTrace>,
+    /// The sandbox's history probe ([`Self::camera_history_probe`]): turns counted; and the lab's stall of the overlay (ms, every so many turns).
+    camera_history_turns: u32,
+    camera_lab_stall: Option<[u32; 2]>,
     /// What VRChat's tree said of the marks (`Snapshot::worn_marks`), for the log.
     camera_worn_marks_said: Option<bool>,
     /// The avatar worn when last looked (another one forgets the camera's way up).
@@ -3735,6 +3832,8 @@ impl OrbitVr {
             camera_keep_lab: false,
             camera_keep_tally: (0, 0, None),
             camera_press_trace: None,
+            camera_history_turns: 0,
+            camera_lab_stall: None,
             camera_worn_marks_said: None,
             camera_avatar_seen: None,
             camera_local_user: None,

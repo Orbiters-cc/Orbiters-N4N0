@@ -93,6 +93,30 @@ const DROPPED_MARK_NEAR_PX: f32 = 4.0;
 /// Kept poses a held vote is judged on must be this close together over its moments: a reach and return between two poses farther apart
 /// is unseen (Astra's verify: 100 ms apart, a 12 mm excursion between them read nothing). Overlay turns come every 11-14 ms.
 const POSES_DENSE: Duration = Duration::from_millis(25);
+/// How far apart the moments a stalled turn left unseen are asked of SteamVR's pose history ([`Reposition::missing_moments`]): under
+/// [`POSES_DENSE`] with room for a turn's own jitter.
+const FILL_STEP: Duration = Duration::from_millis(10);
+/// How far back SteamVR's pose history is asked for: Valve said in 2016 that SteamVR keeps about 100 ms of samples (Astra,
+/// batch-1207/ASTRA-PICTURE-DATING.md); older moments stay unseen.
+pub const HISTORY_REACH: Duration = Duration::from_millis(100);
+/// [`Reposition::history_checked`]: a device judged on had moved this far since the kept moment; the history agrees within this share of
+/// that move (or [`HISTORY_NEAR_M`]); this many agreeing checks in a row, the last of them agreeing, let the fill run.
+const HISTORY_MOVED_M: f32 = 0.008;
+const HISTORY_AGREES: f32 = 0.25;
+const HISTORY_NEAR_M: f32 = 0.002;
+const HISTORY_TRUSTED_AFTER: u32 = 3;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct HistoryTrust {
+    agreed: u32,
+    disagreed: u32,
+}
+
+impl HistoryTrust {
+    fn trusted(&self) -> bool {
+        self.agreed >= HISTORY_TRUSTED_AFTER
+    }
+}
 /// A tracked hand this near the panel could be carrying it: a room placement waits until no such hand moved (Astra's verify, c).
 const NEAR_HAND_M: f32 = 0.35;
 /// When VRChat drew the panel a picture shows, against the controller poses we keep (turn11, 2026-12-07, six sweeps with the script's own
@@ -1284,6 +1308,9 @@ pub struct Reposition {
     pass_frame: Option<u32>,
     continuity_since: Option<Instant>,
     tracking_lost: bool,
+    /// Poses SteamVR's history gave for moments a stalled turn left unseen ([`Reposition::fill`]), since the start.
+    filled: u32,
+    history: HistoryTrust,
     /// How far behind the controller VRChat draws its panel (seconds; `camera_lag`'s measure, given by whoever follows the camera): the hand
     /// at a picture is the hand that much before it. Zero until given.
     panel_lag_s: f32,
@@ -1544,6 +1571,80 @@ impl Reposition {
         self.samples.clear();
         self.said = None;
         self.forget();
+    }
+
+    /// The moments a stalled turn left without a pose (the overlay's frame late: at 72 Hz one frame missed is 27.8 ms, over [`POSES_DENSE`],
+    /// and turn13's press 15 lost every vote so): [`FILL_STEP`] apart from the last kept pose to this turn's `pose_time`, within SteamVR's
+    /// history ([`HISTORY_REACH`] before `now`). None after a gap the turn takes as an interruption, or with tracking lost.
+    pub fn missing_moments(&self, pose_time: Instant, now: Instant) -> Vec<Instant> {
+        if !self.history.trusted() {
+            return Vec::new();
+        }
+        let Some(last) = self.kept.back() else { return Vec::new() };
+        let gap = pose_time.saturating_duration_since(last.at);
+        if gap <= POSES_DENSE || gap > ORIENTATION_GAP || self.tracking_lost {
+            return Vec::new();
+        }
+        let pieces = gap.as_nanos().div_ceil(FILL_STEP.as_nanos()) as u32;
+        (1..pieces).map(|i| last.at + gap * i / pieces).filter(|at| now.saturating_duration_since(*at) <= HISTORY_REACH).collect()
+    }
+
+    /// A pose SteamVR's history gave for a moment [`Reposition::missing_moments`] named: kept as a turn's, in the holding of the pose kept before
+    /// it (a change of holding is the turn's to see). Whether it was kept.
+    pub fn fill(&mut self, at: Instant, head: Option<Matrix34>, hands: [Option<Matrix34>; 2]) -> bool {
+        let (Some(head), Some(last)) = (head, self.kept.back().copied()) else { return false };
+        if at <= last.at || last.holder.is_some_and(|h| hands[h].is_none()) {
+            return false;
+        }
+        self.kept.push_back(Kept { at, head, hands, holder: last.holder, generation: last.generation });
+        self.filled = self.filled.saturating_add(1);
+        true
+    }
+
+    /// Poses filled from SteamVR's history since the start.
+    pub fn filled(&self) -> u32 {
+        self.filled
+    }
+
+    /// The check that lets [`Reposition::fill`] run: SteamVR's pose query is documented for now and the future only, and a runtime that
+    /// answers a past moment with the present would put today's hand into a stalled turn's past. Head and hands as kept at a moment, as
+    /// SteamVR's history gives that moment now, and as they are this turn. Judged only on a device that moved [`HISTORY_MOVED_M`] since:
+    /// the history agrees when it lies far nearer the kept pose than the present does. Whether this check judged and agreed.
+    pub fn history_checked(&mut self, kept: [Option<Matrix34>; 3], past: [Option<Matrix34>; 3], newest: [Option<Matrix34>; 3]) -> Option<bool> {
+        let mut verdict = None;
+        for k in 0..3 {
+            let (Some(kept), Some(past), Some(newest)) = (kept[k], past[k], newest[k]) else { continue };
+            let moved = apart_m(&newest, &kept);
+            if moved < HISTORY_MOVED_M {
+                continue;
+            }
+            let agrees = apart_m(&past, &kept) <= (moved * HISTORY_AGREES).max(HISTORY_NEAR_M);
+            verdict = Some(verdict.unwrap_or(true) && agrees);
+        }
+        if let Some(agrees) = verdict {
+            self.history.agreed = if agrees { self.history.agreed.saturating_add(1) } else { 0 };
+            self.history.disagreed += u32::from(!agrees);
+        }
+        verdict
+    }
+
+    /// [`Reposition::history_checked`]'s count: checks agreeing in a row, checks that did not.
+    pub fn history_record(&self) -> (u32, u32) {
+        (self.history.agreed, self.history.disagreed)
+    }
+
+    /// The sandbox's history probe: the kept pose at or just before `at` (its moment, head, hands), and the hands' speeds then (m/s, from the
+    /// pose kept before it).
+    pub fn kept_before(&self, at: Instant) -> Option<(Instant, Matrix34, [Option<Matrix34>; 2], [Option<f32>; 2])> {
+        let i = self.kept.iter().rposition(|k| k.at <= at)?;
+        let k = self.kept[i];
+        let speed = |h: usize| {
+            let before = self.kept.get(i.checked_sub(1)?)?;
+            let dt = k.at.saturating_duration_since(before.at).as_secs_f32();
+            let (now_hand, then_hand) = (k.hands[h]?, before.hands[h]?);
+            (dt > 0.0).then(|| apart_m(&now_hand, &then_hand) / dt)
+        };
+        Some((k.at, k.head, k.hands, [speed(0), speed(1)]))
     }
 
     /// Each overlay turn: the head and the hands as SteamVR gave them for this turn, predicted `ahead` of now (zero: as they are now). They are
@@ -2108,7 +2209,12 @@ impl Reposition {
                 grip.is_some_and(|g| self.carried_fast(h, m.since, now, &g))
             });
             let room_moved = held.is_none() && self.room_holds(&marks, now) == Steady::Moved;
-            let why = if (self.moving > 0 && self.samples.len() < 2) || fast > 0 || carried || room_moved { Missed::Moving } else { Missed::NotFound };
+            // Votes there were, and not one could be judged (turn13's press 15: the overlay's own turns stalled, every vote Unknown): only the
+            // poses that were kept can say "hold still", showing the hand moving beyond the still bound; gaps or a still hand: "try again"
+            // (the orchestrator, 2026-12-07: Moving needs positive motion evidence).
+            let none_judged = tally.counted == 0 && fast == 0 && !tally.unknown.is_empty();
+            let moved = if none_judged { carried || room_moved } else { (self.moving > 0 && self.samples.len() < 2) || fast > 0 || carried || room_moved };
+            let why = if moved { Missed::Moving } else { Missed::NotFound };
             if !m.burst {
                 self.said = Some((now, Shown::Missed(why)));
             }
@@ -2387,6 +2493,9 @@ pub struct LabAsk {
     /// Whether a press shows our markers ([`PRESS_MARKERS`]), until said again.
     #[serde(default)]
     pub markers: Option<bool>,
+    /// The overlay's turn stalled `[ms, every so many turns]` (as a late frame stalls it), until said again; `[0, 0]` ends it.
+    #[serde(default)]
+    pub stall: Option<[u32; 2]>,
 }
 
 pub fn lab_ask(sandbox: bool) -> Option<LabAsk> {

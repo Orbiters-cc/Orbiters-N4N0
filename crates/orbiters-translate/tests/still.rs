@@ -1472,7 +1472,6 @@ fn recorded_rest_source_confirmation_replay() {
             let mut unique = std::collections::BTreeSet::new();
             let mut ended = 0;
             let mut checks = 0;
-            let mut cursor = 0;
             let mut first_full = None;
             for step in 0..28 {
                 let now = 1.5 * step as f64;
@@ -1481,26 +1480,16 @@ fn recorded_rest_source_confirmation_replay() {
                     track: Some(q.track), pose: q.pose, width: q.width, height: q.height
                 }).collect();
                 let areas = [origin[0],origin[0]-790].map(|x| [x,origin[1],image.width,image.height]);
-                let pending = pipeline::pending_source(&core.tracker.tracks,&shown,&eyes,areas,now);
-                let target = scene.quads.iter().filter_map(|q| core.tracker.get(q.track))
-                    .filter(|t| t.wants_peek(now) || (pending.and_then(|p| p.cover) == Some(t.id) && now >= t.retry_after))
-                    .min_by_key(|t| (!t.wants_peek(now), !t.retry_open, t.id <= cursor,t.id)).map(|t| (t.id,t.placed));
-                let due = target.is_some_and(|(id,_)| core.tracker.get(id).unwrap().wants_peek(now));
-                let focus = pending.filter(|p| !due && p.cover == target.map(|p| p.0));
+                let (opened, focus) = pipeline::source_checks(&core.tracker.tracks, &shown, &eyes, areas, now);
                 if let Some(row) = focus { core.tracker.tracks.iter_mut().find(|t| t.id == row.track).unwrap().attempted_focus(now); }
-                let other = target.and_then(|(id,p)| pipeline::adjoining_cover(&p,id,&shown,&eyes[0]));
-                if let Some((id,_)) = target {
-                    shown.retain(|s| s.track != Some(id) && s.track != other);
-                }
+                shown.retain(|s| !s.track.is_some_and(|id| opened.contains(&id)));
                 let pair = Pair { views: eyes, pictures: [image; 2], from: [[origin[0],origin[1]],[origin[0]-790,origin[1]]] };
                 let look = Look { pair, area: [origin[0],origin[1],image.width,image.height], shown: &shown, zoom: None };
-                if let Some((id,_)) = target { cursor=id; checks+=1; }
-                let (read,mut timings) = match focus.map(|p| p.placed).or(target.map(|p|p.1)) {
-                    Some(p) => engine.read_world_at(&look,&p),
-                    None => engine.read_world(&look),
-                }.unwrap();
-                timings.verified_peek = target.map(|p| p.0);
-                timings.verified_companion = other;
+                if !opened.is_empty() { checks += 1; }
+                let targets: Vec<_> = opened.iter().map(|id| core.tracker.get(*id).unwrap().placed)
+                    .chain(focus.map(|p| p.placed)).collect();
+                let (read,mut timings) = engine.read_world_rows(&look, &targets).unwrap();
+                timings.verified_rows = opened;
                 timings.focused_row = focus.map(|p| p.track);
                 let next = core.follow(now, &look, read, timings, gaze);
                 for q in &scene.quads {
@@ -1543,7 +1532,7 @@ fn independent_stereo_frames_retire_a_caption_until_its_new_words_hold() {
         let look = Look { pair: pair(&pictures,eyes), area: [0,0,800,800], shown: &[], zoom: None };
         let (read,mut timings) = engine.read_world(&look).unwrap();
         assert!(read.world.as_ref().unwrap().iter().any(|s| s.text == *word), "independent stereo reading of {word}");
-        if i == 2 { timings.verified_peek = original; }
+        if i == 2 { timings.verified_rows = original.into_iter().collect(); }
         let now = [0.,1.,11.,12.,13.,14.][i];
         let scene = core.follow(now,&look,read,timings,([0.,1.6,0.],[0.,0.,-1.]));
         let tr = core.tracker.tracks.iter().find(|t| t.text == *word).unwrap();

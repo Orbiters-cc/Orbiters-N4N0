@@ -276,8 +276,7 @@ pub struct Tracker {
     pub away_s: Option<f64>,
     /// The line whose label this look hid to read its words uncovered (set by the caller for that look): its read
     /// replaces where it was.
-    pub verified_peek: Option<u64>,
-    pub(crate) verified_companion: Option<u64>,
+    pub verified_rows: Vec<u64>,
 }
 
 /// The signed angle about up (+Y) from `a` to `b`, seen from `about`, in the horizontal plane; `None` too near it.
@@ -486,7 +485,7 @@ impl Tracker {
                     // So does a measured read of its words with its label hidden (a verified peek): under a label at rest no
                     // other sighting comes, and blending kept most of a wrong place (near17g: "Pickups" read 6 cm right
                     // after the turns, its peek at rest read it where it is, the label moved only a third of the way there).
-                    let peeked = (self.verified_peek == Some(t.id) || self.verified_companion == Some(t.id)) && s.placed.measured;
+                    let peeked = self.verified_rows.contains(&t.id) && s.placed.measured;
                     let moving_read = self.world_reads && uncertain(&s.placed);
                     let routine_check = peeked && t.world_source && !t.returned && !t.needs_still && t.placed.measured;
                     let follow = if routine_check || (moving_read && t.settled()) {
@@ -573,7 +572,7 @@ impl Tracker {
                 continue;
             }
             let mut t = t;
-            if self.verified_peek == Some(t.id) {
+            if self.verified_rows.contains(&t.id) {
                 t.attempted_focus(now);
             }
             let missed = |t: &mut Track| {
@@ -590,7 +589,7 @@ impl Tracker {
             let stays = match seen(&t) {
                 // (A line back from away is not drawn: nothing of ours covers it, so any cover is another's, or stale.)
                 Seen::Open => {
-                    let failed_again = self.verified_peek == Some(t.id) && t.world_source && t.settled()
+                    let failed_again = self.verified_rows.contains(&t.id) && t.world_source && t.settled()
                         && now - *t.first_failed_check.get_or_insert(now) >= SETTLED_MISS_S;
                     missed(&mut t) && !failed_again
                 },
@@ -1176,7 +1175,7 @@ mod tests {
         let mut tracker = Tracker { world_reads: true, ..Default::default() };
         for at in [0.,1.] { tracker.update(at, vec![seen("Entrance", 0.)], &|_| Seen::Open); }
         let id = tracker.tracks[0].id;
-        tracker.verified_peek = Some(id);
+        tracker.verified_rows = vec![id];
         tracker.update(11., vec![], &|_| Seen::Masked);
         let t = tracker.get(id).unwrap();
         assert!(t.retry_open && t.wants_peek(12.5));
@@ -1223,11 +1222,11 @@ mod tests {
         for second in 2..=301 {
             let at = second as f64;
             if tracker.get(id).unwrap().wants_peek(at) {
-                tracker.verified_peek = Some(id);
+                tracker.verified_rows = vec![id];
                 reads.push(second);
                 tracker.update(at, vec![seen("Entrance", 0.001)], &|_| Seen::Open);
             } else {
-                tracker.verified_peek = None;
+                tracker.verified_rows.clear();
                 tracker.update(at, vec![], &|_| Seen::Covered { changed: false });
             }
             let t = tracker.get(id).unwrap();
@@ -1342,18 +1341,18 @@ mod tests {
         let moving = row(-0.446, 1.639);
         for at in [0., 1.] { t.update(at, vec![first.clone()], &|_| Seen::Open); }
         let id = t.tracks[0].id;
-        t.verified_peek = Some(id);
+        t.verified_rows = vec![id];
         // near17i track 73: 1.65 degrees of yaw in the preceding 45 ms.
         t.capture_motion = Some(geometry::rotation([0., 1., 0.], 1.65_f32.to_radians(), [0.; 3]));
         t.update(2., vec![moving.clone()], &|_| Seen::Open);
         assert_eq!(t.get(id).unwrap().placed.centre(), first.placed.centre());
         assert!(t.get(id).unwrap().needs_still);
-        t.verified_peek = None;
+        t.verified_rows.clear();
         t.capture_motion = None;
         t.update(3., vec![], &|_| Seen::Covered { changed: false });
         assert!(t.get(id).unwrap().returned);
         let quiet = row(-0.310, 1.610);
-        t.verified_peek = Some(id);
+        t.verified_rows = vec![id];
         assert!(t.same_uncovered_row(t.get(id).unwrap(), &quiet));
         assert!(!t.same_uncovered_row(t.get(id).unwrap(), &row(-0.310, 1.726)));
         t.update(4., vec![quiet.clone()], &|_| Seen::Open);
@@ -1423,7 +1422,7 @@ mod tests {
             t.update(0.0, vec![seen_at("Pickups", [-0.546, 1.25, -4.3])], &|_| Seen::Open);
             t.update(0.5, vec![seen_at("Pickups", [-0.546, 1.25, -4.3])], &|_| Seen::Open);
             let id = t.tracks[0].id;
-            t.verified_peek = peek.then_some(id);
+            t.verified_rows = peek.then_some(id).into_iter().collect();
             t.update(60.0, vec![seen_at("Pickups", [-0.606, 1.25, -4.3])], &|_| Seen::Open);
             let x = t.get(id).expect("the same line").placed.centre()[0];
             assert!((x - expected as f32).abs() < 2e-3, "peek {peek}: {x}");

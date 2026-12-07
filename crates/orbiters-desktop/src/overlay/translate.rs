@@ -32,7 +32,7 @@ use crate::backend::Ctl;
 use crate::state::{Snapshot, TranslateState, TranslateStatus, WorldFollow};
 use orbiters_core::settings::{TranslateProvider, TranslateSettings, TranslateShow};
 use orbiters_openvr::{self as vr, overlay_flag, Matrix34};
-use orbiters_translate::core::{Activity, Core, Reader, Scene, MOST_SHOWN};
+use orbiters_translate::core::{Activity, Core, Reader, Scene, MOST_WORLD_SHOWN};
 use orbiters_translate::geometry::M34;
 use orbiters_translate::motion::{self, Locomotion};
 use orbiters_translate::paint::Painted;
@@ -829,7 +829,7 @@ impl TranslateHost {
         // What the turn shows, masked out of what is read, and for the reading thread's log line too (never waited for either).
         if let Some(mut s) = self.shared.try_locked() {
             if through != Through::World || covered || s.registration != self.motion.registration {
-                s.peek.request(None);
+                s.peek.restore();
             }
             s.peek.apply(cx.overlay, cx.steamvr, &mut self.slots, &self.motion, &shown);
             s.shown = shown;
@@ -930,7 +930,7 @@ impl TranslateHost {
 
     /// The scene's quads onto the pooled overlays: a line keeps its overlay while it shows.
     fn place(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, scene: &Scene) {
-        let wanted: Vec<_> = scene.quads.iter().take(MOST_SHOWN).collect();
+        let wanted: Vec<_> = scene.quads.iter().take(MOST_WORLD_SHOWN).collect();
         // Lines no longer wanted fade out.
         for slot in &mut self.slots {
             if slot.track.is_some_and(|t| !wanted.iter().any(|q| q.track == t)) {
@@ -942,7 +942,7 @@ impl TranslateHost {
         }
         for q in wanted {
             let at = self.slots.iter().position(|s| s.track == Some(q.track)).or_else(|| self.slots.iter().position(|s| s.to == 0.0 && s.alpha <= 0.0)).or_else(|| {
-                (self.slots.len() < MOST_SHOWN).then_some(()).and_then(|()| {
+                (self.slots.len() < MOST_WORLD_SHOWN).then_some(()).and_then(|()| {
                     let i = self.slots.len();
                     // SteamVR's slots all taken (`overlay::slots`): no line for now, asked again on the next one (a 0 kept here was a line lost for good).
                     let handle = super::slots::create(overlay, &format!("{}.translate.{i}", super::KEY), "Orbiters translation").ok()?; // i18n: not shown (a name for SteamVR)
@@ -1748,7 +1748,6 @@ fn reading(
     let mut held_back = false;
     // The world's registration the thread's lines were placed in ([`Shared::registration`]).
     let mut registration_done = 0u32;
-    let mut last_peek = 0;
     let mut peek_retry_logged = None;
     // VRChat's camera's picture and the held screen's, read flat (batch 1205).
     let mut flat = FlatRead::default();
@@ -1929,7 +1928,7 @@ fn reading(
             // Read flat above (the held screen, VRChat's camera).
             Through::Screen | Through::Camera => None,
         };
-        let Some(mut areas) = areas else {
+        let Some(areas) = areas else {
             let mut s = shared.locked();
             if !matches!(s.status.state, TranslateState::Problem { .. } | TranslateState::NeedsAgreement | TranslateState::NeedsAddress | TranslateState::NoLocalTranslator) {
                 s.status.state = TranslateState::Aim { camera: through == Through::Camera };
@@ -1944,65 +1943,40 @@ fn reading(
         looks += 1;
         // The middle of each eye, where things are looked at: 70 % of it each way, in the left eye that is read; the
         // right eye's part is wider, as what is near shows further to the left there.
-        // A visible source is reopened on return and before its confirmation deadline.
-        // A neighbouring first read can use an otherwise free turn to get its second reading.
-        let mut focus = None;
-        let target = heads.back().and_then(|(_, h)| {
-            let views = [0, 1].map(|k| EyeView { eye: compose(h, &eye_to_head[k]), mirror: Mirror::whole_eye(raw[k]), size: pictures[k].whole.map(|v| v as f32) });
+        let now = started.elapsed().as_secs_f64();
+        let (targets, focus) = heads.back().map(|(_, head)| {
+            let views = [0, 1].map(|k| EyeView { eye: compose(head, &eye_to_head[k]), mirror: Mirror::whole_eye(raw[k]), size: sizes[k].map(|v| v as f32) });
             let mut c = lock();
-            let now = started.elapsed().as_secs_f64();
-            let pending = orbiters_translate::pipeline::pending_source(&c.tracker.tracks, &shown, &views, areas, now);
-            let chosen = shown.iter().filter_map(|s| {
-                let id = s.track?;
-                let track = c.tracker.get(id)?;
-                let due = track.wants_peek(now);
-                if !due && (pending.and_then(|p| p.cover) != Some(id) || now < track.retry_after) { return None; }
-                let fits = |a: [[u32; 4]; 2]| orbiters_translate::pipeline::whole_source(&track.placed, &views, a)
-                    && (0..2).all(|k| peek::readable(s, &views[k], a[k]));
-                let whole = sizes.map(|[w, h]| [0, 0, w, h]);
-                let widen = !fits(areas);
-                let area = if widen { whole } else { areas };
-                let companion = orbiters_translate::pipeline::adjoining_cover(&track.placed, id, &shown, &views[0])
-                    .and_then(|next| shown.iter().find(|s| s.track == Some(next)).map(|s| (next,s)))
-                    .filter(|(_, s)| (0..2).all(|k| peek::readable(s, &views[k], area[k])))
-                    .map(|(next,s)| (next, peek::bounds(s, &views[0])));
-                (!widen || fits(whole)).then(|| (!due, !track.retry_open, id, peek::bounds(s, &views[0]), widen, companion))
-            }).min_by_key(|(later,next,id,_,_,_)| (*later,*next,*id <= last_peek,*id));
-            focus = pending.filter(|p| chosen.is_none_or(|c| c.0) && p.cover == chosen.map(|c| c.2));
+            let (ids, focus) = orbiters_translate::pipeline::source_checks(&c.tracker.tracks, &shown, &views, areas, now);
             if let Some(row) = focus {
-                if let Some(t) = c.tracker.tracks.iter_mut().find(|t| t.id == row.track) {
-                    t.attempted_focus(now);
-                }
+                if let Some(t) = c.tracker.tracks.iter_mut().find(|t| t.id == row.track) { t.attempted_focus(now); }
             }
-            chosen.map(|(_,_,id,b,w,c)| (id,b,w,c))
-        });
-        let wide_peek = target.is_some_and(|(_, _, widen, _)| widen);
-        if wide_peek { areas = sizes.map(|[w, h]| [0, 0, w, h]); }
+            let targets: Vec<_> = shown.iter().filter_map(|s| {
+                let id = s.track?;
+                ids.contains(&id).then(|| (id, peek::bounds(s, &views[0])))
+            }).collect();
+            (targets, focus)
+        }).unwrap_or_default();
         let began = Instant::now();
         let crops = [Some(areas[0]), Some(areas[1])];
-        let mut verified = None;
-        if let Some((id, bounds, _, companion)) = target {
-            last_peek = id;
-            verified = peek::capture(id, bounds, companion, registration, shared, stop, source, reader, crops, &mut pictures, eye_to_head, raw);
-            if verified.is_none() {
-                let mut c = lock();
-                {
-                    let s = shared.locked();
-                    if s.registration != registration || s.through != Through::World || s.paused { continue; }
-                }
-                if let Some(scene) = c.unverified_peek(id, started.elapsed().as_secs_f64()) {
-                    shared.locked().scene = Some(scene);
-                    note(&format!("withdrawing line {id} after two unverified peeks; looking for its words as a new line")); // i18n: not shown (a log line)
-                } else if peek_retry_logged.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(5)) {
-                    note(&format!("peek of line {id} had no verified uncovered stereo frame; keeping it masked until another eligible attempt")); // i18n: not shown (a log line)
-                    peek_retry_logged = Some(Instant::now());
-                }
+        let verified = if targets.is_empty() { None } else {
+            peek::capture(&targets, registration, shared, stop, source, reader, crops, &mut pictures, eye_to_head, raw)
+        };
+        let opened = verified.as_ref().map(|f| f.verified.clone()).unwrap_or_default();
+        if targets.iter().any(|(id, _)| !opened.contains(id)) {
+            let mut c = lock();
+            let s = shared.locked();
+            if s.registration != registration || s.through != Through::World || s.paused { continue; }
+            drop(s);
+            for (id, _) in targets.iter().filter(|(id, _)| !opened.contains(id)) {
+                c.unverified_peek(*id, started.elapsed().as_secs_f64());
+            }
+            if peek_retry_logged.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(5)) {
+                note(&format!("proved {} of {} requested source openings; keeping the others masked", opened.len(), targets.len())); // i18n: not shown
+                peek_retry_logged = Some(Instant::now());
             }
         }
-        let verified_companion = verified.as_ref().and_then(|f| f.verified_companion);
-        let verified_peek = verified.as_ref().and_then(|f| f.face.track);
         let (head, taken, mut capture_masks) = if let Some(f) = verified {
-            note(&format!("peek of line {last_peek}: hide acknowledged at frame {}, uncovered stereo copy at {}, render head in anchor space {:?}", f.hidden_at, f.index, f.head)); // i18n: not shown (a log line)
             (f.head, f.at, f.shown)
         } else {
             // An ordinary look can still read other signs. Include every label in the mask even if
@@ -2030,7 +2004,7 @@ fn reading(
         // A slot can retire or move while the mirror is copied. Protect both
         // sampled outlines, excluding only the specific, independently proved hides.
         for face in &shown {
-            if face.track.is_some() && (face.track == verified_peek || face.track == verified_companion) { continue; }
+            if face.track.is_some_and(|id| opened.contains(&id)) { continue; }
             if !capture_masks.contains(face) { capture_masks.push(*face); }
         }
         let (eyes_registered, capture_motion) = {
@@ -2047,7 +2021,7 @@ fn reading(
         let views = [0, 1].map(|k| EyeView { eye: compose(&head, &eye_to_head[k]), mirror: Mirror::whole_eye(raw[k]), size: pictures[k].whole.map(|v| v as f32) });
         whole_size = pictures[0].whole;
         let sizes = [whole_size, pictures[1].whole];
-        let area = if wide_peek { [0, 0, whole_size[0], whole_size[1]] } else { orbiters_translate::pipeline::world_read_areas(sizes, world_looks.retry_area)[0] };
+        let area = orbiters_translate::pipeline::world_read_areas(sizes, world_looks.retry_area)[0];
         let pair = Pair {
             pictures: [0, 1].map(|k| orbiters_translate::ocr::Rgba { width: pictures[k].width, height: pictures[k].height, pixels: &pictures[k].rgba }),
             from: [pictures[0].from, pictures[1].from],
@@ -2058,7 +2032,7 @@ fn reading(
         // reads 960 px about where the head looks at their own scale, for small text there (tests/bench.rs,
         // smallest_readable_letters). A crop retry replaces the scheduled pass, including
         // its optional zoom. The detector keeps its usual maximum input size.
-        let zoom = world_looks.zoom(wide_peek, area[2])
+        let zoom = world_looks.zoom(!opened.is_empty(), area[2])
             .then(|| views[0].project(orbiters_translate::geometry::add(gaze.0, orbiters_translate::geometry::scale(gaze.1, 2.0))))
             .flatten()
             .map(|c| {
@@ -2072,12 +2046,12 @@ fn reading(
         let engine = lock().engine.take();
         let step = match engine {
             Some(mut engine) => {
-                let target = focus.filter(|p| p.cover == verified_peek).map(|p| p.placed)
-                    .or_else(|| verified_peek.and_then(|id| lock().tracker.get(id).map(|t| t.placed)));
-                let read = match target {
-                    Some(target) => engine.read_world_at(&look, &target),
-                    None => engine.read_world(&look),
+                let targets: Vec<_> = {
+                    let c = lock();
+                    opened.iter().filter_map(|id| c.tracker.get(*id).map(|t| t.placed))
+                        .chain(focus.filter(|p| p.cover.is_none_or(|id| opened.contains(&id))).map(|p| p.placed)).collect()
                 };
+                let read = engine.read_world_rows(&look, &targets);
                 lock().engine = Some(engine);
                 read
             }
@@ -2091,10 +2065,9 @@ fn reading(
         let step = step.map(|(lines, mut timings)| {
             // A returned label has its own verified read. An ordinary crop retry
             // can admit only the original cut sources, even when it opens a whole eye.
-            timings.crop_retry = world_looks.retry_area.is_some() || wide_peek;
-            timings.verified_peek = verified_peek;
-            timings.verified_companion = verified_companion;
-            timings.focused_row = focus.filter(|p| p.cover == verified_peek).map(|p| p.track);
+            timings.crop_retry = world_looks.retry_area.is_some();
+            timings.focused_row = focus.filter(|p| p.cover.is_none_or(|id| opened.contains(&id))).map(|p| p.track);
+            timings.verified_rows = opened;
             let mut c = lock();
             let before = c.tracker.tracks.iter().map(|t| t.id).max().unwrap_or(0);
             c.tracker.eyes_registered = eyes_registered;
@@ -2102,7 +2075,7 @@ fn reading(
             let scene = c.follow(now, &look, lines, timings, gaze);
             let new_lines = c.tracker.tracks.iter().any(|t| t.id > before);
             take_logs(&mut c);
-            let result = (scene.timings, scene.lines, scene.activity.clone(), scene.waiting_s, new_lines, first_line(&c), c.warm());
+            let result = (scene.timings.clone(), scene.lines, scene.activity.clone(), scene.waiting_s, new_lines, first_line(&c), c.warm());
             let mut s = shared.locked();
             if s.registration == registration && !s.paused && s.through == Through::World {
                 if let Some(by) = scene.moved { s.corrections.push((by, scene.turned)); }
@@ -2445,7 +2418,7 @@ impl FlatRead {
             // showed on it (batch 1207, sandbox: "Pens", "Colliders"... read and translated, nothing shown after each let-go). VRChat's
             // camera reads again on its own and keeps the rule.
             if through == Through::Screen {
-                let _ = c.follow(now, &look, lines.clone(), timings, ([0.0; 3], [0.0, 0.0, -1.0]));
+                let _ = c.follow(now, &look, lines.clone(), timings.clone(), ([0.0; 3], [0.0, 0.0, -1.0]));
             }
             let scene = c.follow(now + 0.001, &look, lines, timings, ([0.0; 3], [0.0, 0.0, -1.0]));
             take_logs(&mut c);

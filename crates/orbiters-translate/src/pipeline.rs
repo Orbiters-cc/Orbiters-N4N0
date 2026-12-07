@@ -94,6 +94,27 @@ pub fn pending_source(
     })
 }
 
+/// Select one crop's source checks. Every returned ID is an actual check target:
+/// a blocking cover can be checked early to let a new neighbouring row settle.
+pub fn source_checks(
+    tracks: &[Track], shown: &[Shown], views: &[EyeView; 2], areas: [[u32; 4]; 2], now: f64,
+) -> (Vec<u64>, Option<PendingSource>) {
+    let fits = |t: &Track, face: &Shown| whole_source(&t.placed, views, areas)
+        && (0..2).all(|k| face.corners().into_iter().all(|p|
+            views[k].project(p).is_some_and(|px| edge::inside(areas[k], px))));
+    let pending = pending_source(tracks, shown, views, areas, now);
+    let mut ids = Vec::new();
+    for face in shown {
+        let Some(t) = face.track.and_then(|id| tracks.iter().find(|t| t.id == id)) else { continue };
+        if !fits(t, face) { continue; }
+        if t.wants_peek(now) || (pending.and_then(|p| p.cover) == Some(t.id) && now >= t.retry_after) {
+            ids.push(t.id);
+        }
+    }
+    let focus = pending.filter(|p| p.cover.is_none_or(|id| ids.contains(&id)));
+    (ids, focus)
+}
+
 /// A look: the pair of pictures, the part of the left eye to read (whole-eye pixels: x, y, width, height) and our overlays.
 pub struct Look<'a> {
     pub pair: Pair<'a>,
@@ -105,7 +126,7 @@ pub struct Look<'a> {
 }
 
 /// What a look ran, the milliseconds it cost, and any missing area to acquire next.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Timings {
     pub detect: f32,
     pub read: f32,
@@ -116,8 +137,7 @@ pub struct Timings {
     /// This capture was widened specifically for the last look's incomplete sources.
     pub crop_retry: bool,
     /// A target independently uncovered during a widened capture, if any.
-    pub verified_peek: Option<u64>,
-    pub verified_companion: Option<u64>,
+    pub verified_rows: Vec<u64>,
     pub focused_row: Option<u64>,
     /// Whole-eye coordinates to capture and read on the next look when a software crop cut a line.
     pub retry_area: Option<[u32; 4]>,
@@ -196,9 +216,21 @@ impl Engine {
     /// pass. Both passes use the captured stereo pair and the same overlay masks. A local
     /// detection still has to pass all the word, crop-edge, depth and other-eye checks.
     pub fn read_world_at(&mut self, look: &Look, target: &Placed) -> anyhow::Result<(ReadLines, Timings)> {
+        self.read_world_rows(look, std::slice::from_ref(target))
+    }
+
+    /// One shared crop detection, then recover only missing verified rows from the same pixels.
+    pub fn read_world_rows(&mut self, look: &Look, targets: &[Placed]) -> anyhow::Result<(ReadLines, Timings)> {
         let (mut read, mut timings) = self.read_world(look)?;
+        for target in targets {
+            self.complete_row(look, target, &mut read, &mut timings)?;
+        }
+        Ok((read, timings))
+    }
+
+    fn complete_row(&mut self, look: &Look, target: &Placed, read: &mut ReadLines, timings: &mut Timings) -> anyhow::Result<()> {
         let world = read.world.as_mut().unwrap();
-        if world.iter().any(|s| crate::track::occupies_row(target, &s.placed)) { return Ok((read, timings)); }
+        if world.iter().any(|s| crate::track::occupies_row(target, &s.placed)) { return Ok(()); }
         // A sparse look at a covered board can fit a different depth to the only long
         // word. Its previous plane is another hypothesis, subject to all the same pixel,
         // crop, disparity and two-eye word checks before it can count.
@@ -215,15 +247,15 @@ impl Engine {
                 add_focused_read(world, confirmed, &look.pair.views[0]);
             }
             timings.place += start.elapsed().as_secs_f32() * 1000.;
-            if world.iter().any(|s| crate::track::occupies_row(target,&s.placed)) { return Ok((read,timings)); }
+            if world.iter().any(|s| crate::track::occupies_row(target,&s.placed)) { return Ok(()); }
         }
-        let [Some(a), Some(b), Some(c), Some(d)] = target.corners().map(|p| look.pair.views[0].project(p)) else { return Ok((read, timings)) };
+        let [Some(a), Some(b), Some(c), Some(d)] = target.corners().map(|p| look.pair.views[0].project(p)) else { return Ok(()) };
         let [x, y, z, t] = Polygon(vec![a,b,c,d]).bounds();
         let pad = (t-y).min(z-x).max(16.0);
         let x0 = (x-pad).max(0.0) as u32;
         let y0 = (y-pad).max(0.0) as u32;
         let area = edge::intersect(look.area, [x0, y0, ((z+pad).ceil() as u32).saturating_sub(x0), ((t+pad).ceil() as u32).saturating_sub(y0)]);
-        if area[2] < 2 || area[3] < 2 || area == look.area { return Ok((read, timings)); }
+        if area[2] < 2 || area[3] < 2 || area == look.area { return Ok(()); }
         let pair = Pair { views: look.pair.views, pictures: look.pair.pictures, from: look.pair.from };
         let local = Look { pair, area, shown: look.shown, zoom: None };
         let (retry, cost) = self.read_world(&local)?;
@@ -233,7 +265,7 @@ impl Engine {
         for confirmed in retry.world.into_iter().flatten().filter(|s| crate::track::occupies_row(target, &s.placed)) {
             add_focused_read(world, confirmed, &look.pair.views[0]);
         }
-        Ok((read, timings))
+        Ok(())
     }
 
     fn read_look(&mut self, look: &Look, whole: Option<[u32; 2]>) -> anyhow::Result<(ReadLines, Timings)> {

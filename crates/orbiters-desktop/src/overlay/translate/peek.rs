@@ -7,38 +7,35 @@ use orbiters_translate::ocr::Rgba;
 
 #[derive(Default)]
 pub(super) struct Peek {
-    pub wanted: Option<u64>,
-    companion: Option<u64>,
+    wanted: Vec<u64>,
     expires: Option<Instant>,
-    hidden_at: Option<u32>,
+    /// First compositor frame acknowledging each individual hidden overlay.
+    hidden_at: Vec<(u64, u32)>,
     pub frame: Option<Frame>,
 }
 
 #[derive(Clone)]
 pub(super) struct Frame {
-    pub hidden_at: u32,
     pub index: u32,
     pub at: Instant,
     pub head: M34,
-    pub face: Shown,
-    pub picture: Arc<Painted>,
-    companion: Option<(Shown, Arc<Painted>)>,
-    pub verified_companion: Option<u64>,
+    rows: Vec<(Shown, Arc<Painted>)>,
+    pub verified: Vec<u64>,
     pub shown: Vec<Shown>,
 }
 
 impl Peek {
-    pub fn request(&mut self, wanted: Option<u64>) {
-        *self = Self { wanted, expires: wanted.map(|_| Instant::now() + super::PEEK_BUDGET), ..Self::default() };
+    pub fn restore(&mut self) {
+        *self = Self::default();
     }
 
     pub fn apply(&mut self, overlay: &vr::Overlay, client: &vr::Client, slots: &mut [Slot], motion: &Locomotion, shown: &[Shown]) {
         if self.expires.is_some_and(|t| Instant::now() >= t) {
-            self.request(None);
+            self.restore();
         }
         self.frame = None;
         for slot in slots.iter_mut().filter(|s| s.handle != 0) {
-            let hide = self.wanted.is_some() && slot.track.is_some() && (self.wanted == slot.track || self.companion == slot.track) && slot.visible && slot.alpha == 1.0 && slot.to == 1.0;
+            let hide = slot.track.is_some_and(|id| self.wanted.contains(&id)) && slot.visible && slot.alpha == 1.0 && slot.to == 1.0;
             if hide && !slot.peeked {
                 slot.peeked = overlay.hide(slot.handle).is_ok();
             } else if !hide && slot.peeked {
@@ -51,37 +48,30 @@ impl Peek {
                 }
             }
         }
-        let Some(id) = self.wanted else { return };
-        let Some(slot) = slots.iter().find(|s| s.track == Some(id) && s.peeked && !overlay.is_visible(s.handle)) else {
-            self.hidden_at = None;
-            return;
-        };
-        let companion = if let Some(other) = self.companion {
-            let ready = slots.iter().find(|s| s.track == Some(other) && s.peeked && !overlay.is_visible(s.handle));
-            let face = shown.iter().find(|s| s.track == Some(other));
-            let Some((picture, face)) = ready.and_then(|s| s.picture.clone()).zip(face) else {
-                self.hidden_at = None;
-                return;
-            };
-            Some((*face, picture))
-        } else { None };
+        if self.wanted.is_empty() { return; }
         let Some(timing) = client.compositor().ok().and_then(|c| c.mirror_source().frame_timing()) else { return };
-        let first = *self.hidden_at.get_or_insert(timing.frame_index);
-        if !after_hide(first, timing.frame_index) || !timing.hmd_pose.pose_is_valid {
-            return;
+        let mut rows = Vec::new();
+        for &id in &self.wanted {
+            let ready = slots.iter().find(|s| s.track == Some(id) && s.peeked && !overlay.is_visible(s.handle));
+            let face = shown.iter().find(|s| s.track == Some(id));
+            let Some((picture, face)) = ready.and_then(|s| s.picture.as_ref()).zip(face) else {
+                self.hidden_at.retain(|(row, _)| *row != id);
+                continue;
+            };
+            if let Some((_, first)) = self.hidden_at.iter().find(|(row, _)| *row == id) {
+                if after_hide(*first, timing.frame_index) { rows.push((*face, picture.clone())); }
+            } else {
+                self.hidden_at.push((id, timing.frame_index));
+            }
         }
-        let Some(face) = shown.iter().find(|s| s.track == Some(id)) else { return };
-        let Some(picture) = &slot.picture else { return };
+        if rows.is_empty() || !timing.hmd_pose.pose_is_valid { return; }
         self.frame = Some(Frame {
-            hidden_at: first,
             index: timing.frame_index,
             at: Instant::now(),
             head: motion.anchor(&m34(&timing.hmd_pose.device_to_absolute)),
-            face: *face,
-            picture: picture.clone(),
-            companion,
-            verified_companion: None,
-            shown: shown.iter().copied().filter(|s| s.track != Some(id)).collect(),
+            rows,
+            verified: Vec::new(),
+            shown: shown.to_vec(),
         });
     }
 }
@@ -91,9 +81,7 @@ impl Peek {
 #[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn capture(
-    id: u64,
-    bounds: [u32; 4],
-    companion: Option<(u64, [u32; 4])>,
+    targets: &[(u64, [u32; 4])],
     registration: u32,
     shared: &std::sync::Mutex<super::Shared>,
     stop: &std::sync::atomic::AtomicBool,
@@ -110,20 +98,19 @@ pub(super) fn capture(
     // A mirror can keep returning identical pixels even as the public frame counter advances.
     // Sample the label's eye rectangle before hiding, then require a local change independently
     // of where the later head pose projects the label.
-    let before = reader.read_part(source, vr::compositor::Eye::Left, Some(bounds)).ok()?;
-    let other_before = companion.and_then(|(id, area)| reader.read_part(source, vr::compositor::Eye::Left, Some(area)).ok().map(|pixels| (id,pixels)));
+    let before = reader.read_part(source, vr::compositor::Eye::Left, crops[0]).ok()?;
+    let ids: Vec<_> = targets.iter().map(|(id, _)| *id).collect();
     let began = Instant::now();
     let mut verified = None;
     {
         let mut s = shared.locked();
-        s.peek.request(Some(id));
-        s.peek.companion = other_before.as_ref().map(|p| p.0);
+        s.peek = Peek { wanted: ids.clone(), expires: Some(began + PEEK_BUDGET), ..Peek::default() };
     }
     let mut attempted = None;
     while began.elapsed() < PEEK_BUDGET && !stop.load(Ordering::Relaxed) {
         let frame = {
             let s = shared.locked();
-            if s.peek.wanted != Some(id) || s.paused || s.through != Through::World || s.registration != registration {
+            if s.peek.wanted != ids || s.paused || s.through != Through::World || s.registration != registration {
                 break;
             }
             s.peek.frame.clone()
@@ -132,10 +119,10 @@ pub(super) fn capture(
             attempted = Some(f.index);
             let copied = reader.read_peek_into(source, crops, pictures, &mut |index| {
                 let mut s = shared.locked();
-                if s.peek.wanted != Some(id) || s.registration != registration || s.paused || s.through != Through::World || f.index != index {
+                if s.peek.wanted != ids || s.registration != registration || s.paused || s.through != Through::World || f.index != index {
                     return false;
                 }
-                s.peek.request(None);
+                s.peek.restore();
                 true
             });
             if let Ok(index) = copied {
@@ -144,15 +131,14 @@ pub(super) fn capture(
                     let view = EyeView { eye: compose(&f.head, &eye_to_head[k]), mirror: Mirror::whole_eye(raw[k]), size: p.whole.map(|v| v as f32) };
                     uncovered(face, picture, &view, p.from, orbiters_translate::pipeline::rgba(p.width, p.height, &p.rgba))
                 });
-                if captured_head(f.index, index, f.head).is_some() && changed_since_hide(&before, &pictures[0]) && absent(&f.face, &f.picture) {
-                    // The companion stays masked in this exact frame unless its own rectangle
-                    // changed and both eyes independently contradict its own painted strokes.
-                    if let Some(((face, paint), (_, before))) = f.companion.as_ref().zip(other_before.as_ref()) {
-                        if changed_since_hide(before, &pictures[0]) && absent(face, paint) {
-                            f.verified_companion = face.track;
-                            f.shown.retain(|s| s.track != face.track);
+                if captured_head(f.index, index, f.head).is_some() {
+                    for (face, paint) in &f.rows {
+                        let Some((id, bounds)) = targets.iter().find(|(id, _)| Some(*id) == face.track) else { continue };
+                        if changed_since_hide(&before, &pictures[0], *bounds) && absent(face, paint) {
+                            f.verified.push(*id);
                         }
                     }
+                    f.shown.retain(|s| !s.track.is_some_and(|id| f.verified.contains(&id)));
                     verified = Some(f);
                     break;
                 }
@@ -160,7 +146,7 @@ pub(super) fn capture(
         }
         std::thread::sleep(Duration::from_millis(2));
     }
-    shared.locked().peek.request(None);
+    shared.locked().peek.restore();
     verified
 }
 
@@ -192,17 +178,16 @@ pub(super) fn bounds(face: &Shown, view: &EyeView) -> [u32; 4] {
     [x, y, w, h]
 }
 
-fn changed_since_hide(before: &vr::mirror::EyePicture, after: &vr::mirror::EyePicture) -> bool {
-    let Some(x0) = before.from[0].checked_sub(after.from[0]) else { return false };
-    let Some(y0) = before.from[1].checked_sub(after.from[1]) else { return false };
-    if before.whole != after.whole || x0 + before.width > after.width || y0 + before.height > after.height {
-        return false;
-    }
+fn changed_since_hide(before: &vr::mirror::EyePicture, after: &vr::mirror::EyePicture, bounds: [u32; 4]) -> bool {
+    let [x, y, w, h] = bounds;
+    let fits = |p: &vr::mirror::EyePicture| x >= p.from[0] && y >= p.from[1]
+        && x.saturating_add(w) <= p.from[0] + p.width && y.saturating_add(h) <= p.from[1] + p.height;
+    if before.whole != after.whole || !fits(before) || !fits(after) { return false; }
     let mut changed_rows = 0;
-    for y in (0..before.height).step_by((before.height / 32).max(1) as usize) {
-        let changed = (0..before.width).step_by((before.width / 96).max(1) as usize).any(|x| {
-            let i = ((y * before.width + x) * 4) as usize;
-            let j = (((y0 + y) * after.width + x0 + x) * 4) as usize;
+    for row in (y..y+h).step_by((h / 32).max(1) as usize) {
+        let changed = (x..x+w).step_by((w / 96).max(1) as usize).any(|col| {
+            let offset = |p: &vr::mirror::EyePicture| (((row-p.from[1])*p.width + col-p.from[0])*4) as usize;
+            let (i, j) = (offset(before), offset(after));
             (0..3).any(|c| before.rgba[i + c].abs_diff(after.rgba[j + c]) > 24)
         });
         if changed {
@@ -325,9 +310,21 @@ mod tests {
             after.rgba[(32 * y + 3) * 4..(32 * y + 11) * 4].fill(10);
         }
         // The new pose puts the face elsewhere in this image. The original ink is still there.
-        assert!(!changed_since_hide(&before, &after));
+        assert!(!changed_since_hide(&before, &after, [before.from[0], before.from[1], before.width, before.height]));
         after.rgba.fill(240);
-        assert!(changed_since_hide(&before, &after));
+        assert!(changed_since_hide(&before, &after, [before.from[0], before.from[1], before.width, before.height]));
+    }
+
+    #[test]
+    fn each_row_needs_its_own_changed_pixels_in_the_shared_crop() {
+        use vr::mirror::EyePicture;
+        let photo = || EyePicture { rgba: vec![20; 32*16*4], width: 32, height: 16, whole:[64,64], from:[7,9] };
+        let before = photo();
+        let mut after = photo();
+        for row in 0..8 { after.rgba[row*32*4..(row*32+12)*4].fill(200); }
+        assert!(changed_since_hide(&before, &after, [7,9,12,8]));
+        assert!(!changed_since_hide(&before, &after, [19,9,12,8]));
+        assert!(!changed_since_hide(&before, &after, [6,9,12,8]));
     }
 
     #[test]

@@ -14,6 +14,8 @@ use std::sync::Arc;
 
 /// Translations shown at once, at most: the most central and nearest lines first.
 pub const MOST_SHOWN: usize = 20;
+/// World overlays are allocated on demand from SteamVR’s shared pool.
+pub const MOST_WORLD_SHOWN: usize = 40;
 /// Lines asked for in one request, the most central first. Small, so that a line looked at never waits behind a long
 /// batch: Enzo's log of 2026-11-14 had batches of 24 lines taking 21 s on the built-in translator, and the line he looked
 /// at waited for the whole batch and for its own after it. The built-in translator reads them together in one pass
@@ -397,23 +399,21 @@ impl Core {
             pipeline::place_lines(look, &lines, &mut clipped, &mut crop_requests)
         };
         if timings.crop_retry {
-            let uncovered = [timings.verified_peek, timings.verified_companion, timings.focused_row].map(|id| id.and_then(|id| self.tracker.get(id)));
-            sightings.retain(|s| self.crop_retries.wanted(&s.placed) || uncovered.iter().flatten().any(|t|
+            let uncovered: Vec<_> = timings.verified_rows.iter().copied().chain(timings.focused_row).filter_map(|id| self.tracker.get(id)).collect();
+            sightings.retain(|s| self.crop_retries.wanted(&s.placed) || uncovered.iter().any(|t|
                 geometry::norm(geometry::sub(t.placed.centre(), s.placed.centre())) < 0.5 * t.placed.height.max(s.placed.height)
                 || self.tracker.same_uncovered_row(t, s) || crate::track::occupies_row(&t.placed, &s.placed)));
             crop_requests.retain(|r| self.crop_retries.continuation(&look.pair.views[0], r));
             self.log.push(format!("crop retry {:?}: {} stereo-verified target lines, {} still cut", look.area, sightings.len(), crop_requests.len())); // i18n: not shown (a log line)
         }
         self.tracker.head = Some(gaze.0);
-        self.tracker.verified_peek = timings.verified_peek;
-        self.tracker.verified_companion = timings.verified_companion;
+        self.tracker.verified_rows.clone_from(&timings.verified_rows);
         let locked = self.tracker.head_locked.len();
         // Why a shown line's label went (near17g: "Pens" was found again three times in its first minute, each time two
         // looks unlabelled, and nothing said why its line had ended).
-        let opened = [timings.verified_peek, timings.verified_companion];
         let verified_rows: Vec<_> = if self.tracker.world_reads { sightings.iter().map(|s| s.placed).collect() } else { Vec::new() };
         let seen = |track: &Track| {
-            let targeted = opened.contains(&Some(track.id));
+            let targeted = timings.verified_rows.contains(&track.id);
             if timings.crop_retry && !targeted && !self.crop_retries.wanted(&track.placed) {
                 match pipeline::seen(look, track, &clipped) {
                     crate::track::Seen::Away => crate::track::Seen::Away,
@@ -524,7 +524,7 @@ impl Core {
         order.sort_by(|a, b| priority(a).total_cmp(&priority(b)));
         let mut wanted = Vec::new();
         for t in order {
-            if wanted.len() >= MOST_SHOWN {
+            if wanted.len() >= if self.tracker.world_reads { MOST_WORLD_SHOWN } else { MOST_SHOWN } {
                 break;
             }
             // A clearer read of a line shown asks for its translation anew: meanwhile the one shown stays.
@@ -841,6 +841,50 @@ mod tests {
     }
 
     #[test]
+    fn still_boards_share_a_check_per_crop_and_keep_every_shown_row_for_five_minutes() {
+        use crate::geometry::{EyeView, Mirror, IDENTITY};
+        let eye = EyeView { eye: IDENTITY, mirror: Mirror::whole_eye([-1.,1.,-1.,1.]), size: [3200.,3200.] };
+        for count in [1,20,40] {
+            for boards in [1,3] {
+                let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
+                core.tracker.world_reads = true;
+                let rows: Vec<_> = (0..count).map(|i| {
+                    let text = format!("Source {i}");
+                    core.cache.put("fr", &text, format!("Label {i}"));
+                    let mut row = line(&text, 0.);
+                    row.placed.pose[0][3] = [-0.6, 0.0, 0.6][i % boards];
+                    row.placed.pose[1][3] = (i / boards) as f32 * 0.025 - 0.45;
+                    row.placed.width = 0.12;
+                    row.placed.height = 0.018;
+                    row
+                }).collect();
+                for at in [0.,1.] { core.tracker.update(at, rows.clone(), &|_| Seen::Open); }
+                let mut scene = core.after_look(1., gaze(0.), Default::default());
+                assert_eq!(scene.quads.len(), count);
+                let ids: HashSet<_> = scene.quads.iter().map(|q| q.track).collect();
+                let mut checks = vec![0; boards];
+                for tick in 1..=200 {
+                    let now = 1. + 1.5 * tick as f64;
+                    let board = (tick-1) % boards;
+                    let centre = eye.project(rows[board.min(count-1)].placed.centre()).unwrap()[0];
+                    let area = if board >= count { [0,0,100,3200] } else { [(centre-120.) as u32,0,240,3200] };
+                    let shown: Vec<_> = scene.quads.iter().map(|q| pipeline::Shown { track: Some(q.track), pose: q.pose, width: q.width, height: q.height }).collect();
+                    let (opened, focus) = pipeline::source_checks(&core.tracker.tracks, &shown, &[eye;2], [area;2], now);
+                    assert!(focus.is_none());
+                    let read: Vec<_> = rows.iter().enumerate().filter(|(i,_)| i % boards == board && !opened.is_empty()).map(|(_,r)| r.clone()).collect();
+                    assert_eq!(opened.len(), read.len());
+                    checks[board] += usize::from(!opened.is_empty());
+                    core.tracker.verified_rows.clone_from(&opened);
+                    core.tracker.update(now, read, &|t| if opened.contains(&t.id) { Seen::Open } else { Seen::Covered { changed:false } });
+                    scene = core.after_look(now, gaze(0.), Default::default());
+                    assert_eq!(scene.quads.iter().map(|q| q.track).collect::<HashSet<_>>(), ids);
+                }
+                for (i,n) in checks.iter().enumerate() { assert_eq!(*n, if i < count { 5 } else { 0 }, "{count} rows, {boards} crops"); }
+            }
+        }
+    }
+
+    #[test]
     fn a_clearer_read_keeps_the_translation_shown_until_its_own_comes() {
         let mut core = Core::new(None, Box::new(Echo), Reader { target: "en".into(), reads: vec![] });
         let first = settle(&mut core, &|| vec![line("出口はこちら", 0.0)], 0.0);
@@ -918,7 +962,7 @@ mod tests {
         let read = |s| pipeline::ReadLines { world: Some(vec![line(s,0.)]), ..Default::default() };
         for time in [0.,1.] { core.follow(time,&look,read("Door"),Default::default(),gaze(0.)); }
         let id = *core.shown.iter().next().unwrap();
-        let scene = core.follow(11., &look, read("12:30"), Timings { verified_peek: Some(id), ..Default::default() }, gaze(0.));
+        let scene = core.follow(11., &look, read("12:30"), Timings { verified_rows: vec![id], ..Default::default() }, gaze(0.));
         assert!(scene.quads.is_empty() && core.tracker.tracks.is_empty());
         assert!(!core.in_flight.iter().any(|(_, k)| k == "12:30"));
     }
@@ -938,13 +982,13 @@ mod tests {
         // A busy reader and a clipped view cannot disprove a displayed source.
         let _ = core.poll(250., gaze(0.));
         assert_eq!(core.after_look(250., gaze(0.), Default::default()).quads[0].track, id);
-        core.tracker.verified_peek = Some(id);
+        core.tracker.verified_rows = vec![id];
         core.tracker.update(251., vec![], &|_| Seen::Open);
-        core.tracker.verified_peek = None;
+        core.tracker.verified_rows.clear();
         core.tracker.update(300., vec![], &|_| Seen::Covered { changed: false });
         assert_eq!(core.after_look(300., gaze(0.), Default::default()).quads[0].track, id);
         assert_eq!(core.tracker.get(id).unwrap().last_seen, 1.);
-        core.tracker.verified_peek = Some(id);
+        core.tracker.verified_rows = vec![id];
         core.tracker.update(301., vec![], &|_| Seen::Open);
         let scene = core.after_look(301., gaze(0.), Default::default());
         assert!(scene.quads.is_empty());

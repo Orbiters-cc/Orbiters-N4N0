@@ -924,7 +924,7 @@ mod tests {
                     scene = core.after_look(now, gaze(0.), Default::default());
                     assert_eq!(scene.quads.iter().map(|q| q.track).collect::<HashSet<_>>(), ids);
                 }
-                for (i,n) in checks.iter().enumerate() { assert_eq!(*n, if i < count { 5 } else { 0 }, "{count} rows, {boards} crops"); }
+                for (i,n) in checks.iter().enumerate() { assert_eq!(*n, if i < count { 4 } else { 0 }, "{count} rows, {boards} crops"); }
             }
         }
     }

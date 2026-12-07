@@ -1539,7 +1539,7 @@ fn replay_rest_sources(turns: &[&str]) {
                 if !opened.is_empty() { checks += 1; }
                 let settled: Vec<_> = opened.iter().filter_map(|id| core.tracker.get(*id).map(|t| (t.placed,t.key.clone()))).collect();
                 if turn == "url" && (step < 2 || !opened.is_empty()) { engine.record_stereo = Some(Vec::new()); }
-                let (read,mut timings) = engine.read_checked_rows(&look,&settled,focus.map(|p| p.placed)).unwrap();
+                let (read,mut timings) = engine.read_known_rows(&look,&settled,focus.map(|p| p.placed),&pipeline::exposed_spellings(&core.tracker.tracks,&look,&opened)).unwrap();
                 if let Some(raw) = engine.record_stereo.take() {
                     let whole: Vec<_> = read.complete.iter().map(|l| (&l.text,l.boxed.bounds())).collect();
                     let accepted: Vec<_> = read.world.iter().flatten().map(|s| (&s.text,s.confidence)).collect();
@@ -1575,6 +1575,7 @@ fn replay_rest_sources(turns: &[&str]) {
 #[test]
 #[ignore = "requires ORBITERS_TRANSLATE_MODELS"]
 fn independent_stereo_frames_retire_a_caption_until_its_new_words_hold() {
+    for deliberate in [true,false] {
     for words in [
         ["Gate open","Gate open","Gate closed","Try again","Waterfall","Waterfall"],
         ["Platform 1","Platform 1","Platform 2","Platform 3","Platform 4","Platform 4"],
@@ -1591,9 +1592,13 @@ fn independent_stereo_frames_retire_a_caption_until_its_new_words_hold() {
             let pictures = eyes.map(|v| render_eye(&v,[800;2],&plain_room,std::slice::from_ref(&sign)));
             let look = Look { pair: pair(&pictures,eyes), area: [0,0,800,800], shown: &[], zoom: None };
             let settled: Vec<_> = original.and_then(|id| core.tracker.get(id)).map(|t| (t.placed,t.key.clone())).into_iter().collect();
-            let (read,mut timings) = engine.read_checked_rows(&look,&settled,None).unwrap();
+            let (read,mut timings) = if deliberate {
+                engine.read_checked_rows(&look,&settled,None)
+            } else {
+                engine.read_known_rows(&look,&[],None,&pipeline::exposed_spellings(&core.tracker.tracks,&look,&[]))
+            }.unwrap();
             assert!(read.world.as_ref().unwrap().iter().any(|s| s.text == *word), "independent stereo reading of {word}");
-            if i == 2 { timings.verified_rows = original.into_iter().collect(); }
+            if i == 2 && deliberate { timings.verified_rows = original.into_iter().collect(); }
             let now = [0.,1.,11.,12.,13.,14.][i];
             let scene = core.follow(now,&look,read,timings,([0.,1.6,0.],[0.,0.,-1.]));
             let tr = core.tracker.tracks.iter().find(|t| t.text == *word).unwrap();
@@ -1604,5 +1609,6 @@ fn independent_stereo_frames_retire_a_caption_until_its_new_words_hold() {
                 assert!(scene.quads.iter().all(|q| Some(q.track) != original));
             }
         }
+    }
     }
 }

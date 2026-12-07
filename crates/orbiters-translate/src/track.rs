@@ -8,7 +8,7 @@
 //! after walking with a stick.
 //!
 //! Covered pixels and peripheral views cannot confirm the words. World tracks request a strict stereo reread after
-//! ten visible seconds. An overdue check alone never withdraws the row. Known time offscreen does not use this budget.
+//! twenty visible seconds. An overdue check alone never withdraws the row. Known time offscreen does not use this budget.
 //! Missing OCR and disproving the source are distinct observations.
 
 use crate::geometry::{self, add, normalized, scale, sub, V3};
@@ -25,7 +25,8 @@ pub const MOVED_MISS_S: f64 = 3.0;
 /// The board replay had 1.0-2.2 s between most of its final in-view looks.
 /// Give a settled world row two ordinary 1.5 s reads from the first contradiction.
 const SETTLED_MISS_S: f64 = 3.0;
-const SOURCE_RECHECK_S: f64 = 10.0;
+const SOURCE_RECHECK_S: f64 = 20.0;
+const INCONCLUSIVE_S: f64 = 10.0;
 pub(crate) const PROVISIONAL_S: f64 = 8.0;
 
 /// Seconds a line off the screen stays (looking away and back within this finds it where it was).
@@ -118,7 +119,7 @@ pub struct Track {
     pub last_seen: f64,
     /// Earliest confirmed-uncovered miss since these words were last read. A delayed look supplies no evidence.
     pub first_failed_check: Option<f64>,
-    /// Visible, unchanged source checks grow from 10 s to at most two minutes.
+    /// Visible, unchanged source checks grow from 20 s to at most two minutes.
     pub check_interval: f64,
     /// Earliest retry after an inconclusive attempt to uncover this source.
     pub retry_after: f64,
@@ -173,7 +174,7 @@ impl Track {
 
     pub(crate) fn wants_peek_from(&self, now: f64, eye: V3) -> bool {
         self.wants_peek(now) || self.inconclusive_opening.is_some_and(|(at,_,_)|
-            now >= at + SOURCE_RECHECK_S && self.new_check_view(eye))
+            now >= at + INCONCLUSIVE_S && self.new_check_view(eye))
     }
 
     pub fn failed_world_opening(&mut self, now: f64, eye: V3, copied: bool) {
@@ -185,8 +186,8 @@ impl Track {
     }
 
     pub(crate) fn inconclusive(&mut self, now: f64, eye: V3) {
-        let previous = if self.new_check_view(eye) { SOURCE_RECHECK_S } else {
-            self.inconclusive_opening.map_or(self.check_interval,|(_,interval,_)| interval)
+        let previous = if self.new_check_view(eye) { INCONCLUSIVE_S } else {
+            self.inconclusive_opening.map_or(INCONCLUSIVE_S,|(_,interval,_)| interval)
         };
         let next = (2. * previous).min(120.);
         self.inconclusive_opening = Some((now,next,eye));
@@ -640,10 +641,9 @@ impl Tracker {
                 Seen::Covered { changed: true } if t.world_source && t.settled() => {
                     // Surroundings can expedite a source check, but cannot supply its first blank.
                     t.check_interval = SOURCE_RECHECK_S;
-                    if let Some((at,_,_)) = t.inconclusive_opening.take() {
-                        t.retry_after = at + SOURCE_RECHECK_S;
-                    }
-                    t.returned |= now >= t.last_seen + t.check_interval;
+                    t.inconclusive_opening = None;
+                    t.retry_after = now;
+                    t.returned = true;
                     t.in_view = now;
                     t.misses = 0;
                     true
@@ -1220,21 +1220,22 @@ mod tests {
         let mut tracker = Tracker { world_reads: true, ..Default::default() };
         for at in [0.,1.] { tracker.update(at, vec![seen("Entrance", 0.)], &|_| Seen::Open); }
         let id = tracker.tracks[0].id;
+        assert!(!tracker.get(id).unwrap().wants_peek(20.99));
         tracker.verified_rows = vec![id];
-        tracker.update(11., vec![], &|_| Seen::Masked);
+        tracker.update(21., vec![], &|_| Seen::Masked);
         let t = tracker.get(id).unwrap();
-        assert!(t.retry_open && t.wants_peek(12.5));
-        tracker.update(12.5, vec![], &|_| Seen::Masked);
+        assert!(t.retry_open && t.wants_peek(22.5));
+        tracker.update(22.5, vec![], &|_| Seen::Masked);
         let t = tracker.get(id).unwrap();
-        assert!(!t.retry_open && !t.wants_peek(14.) && t.wants_peek(15.5));
+        assert!(!t.retry_open && !t.wants_peek(24.) && t.wants_peek(25.5));
         assert_eq!(t.last_seen, 1.);
-        tracker.update(15.5, vec![seen("Entrance", 0.)], &|_| Seen::Open);
+        tracker.update(25.5, vec![seen("Entrance", 0.)], &|_| Seen::Open);
         let t = tracker.get(id).unwrap();
-        assert!(!t.retry_open && !t.wants_peek(16.));
+        assert!(!t.retry_open && !t.wants_peek(26.));
         let view = geometry::EyeView { eye: IDENTITY, mirror: geometry::Mirror::whole_eye([-1.,1.,-1.,1.]), size: [256.;2] };
         let pending = |at| crate::pipeline::pending_source(&tracker.tracks, &[], &[view;2], [[0,0,256,256];2], at);
-        assert!(pending(39.4).is_none());
-        assert_eq!(pending(39.5).unwrap().track, id, "the hidden expired row can ask for its source again");
+        assert!(pending(49.4).is_none());
+        assert_eq!(pending(49.5).unwrap().track, id, "the hidden expired row can ask for its source again");
     }
 
     #[test]
@@ -1278,24 +1279,24 @@ mod tests {
             assert!(t.settled() && t.last_seen <= at);
             assert_eq!(t.placed.pose, pose);
         }
-        assert_eq!(reads, [11,31,71,151,271]);
+        assert_eq!(reads, [21,61,141,261]);
         let stable = tracker.get(id).unwrap();
         assert_eq!(stable.check_interval, 120.);
-        assert!(!stable.wants_peek(390.) && stable.wants_peek(391.));
+        assert!(!stable.wants_peek(380.) && stable.wants_peek(381.));
         // Same border, new lettering at the first due check after the last confirmation.
-        tracker.update(391., vec![seen("Exit", 0.)], &|_| Seen::Open);
+        tracker.update(381., vec![seen("Exit", 0.)], &|_| Seen::Open);
         assert!(tracker.get(id).is_none());
         assert!(!tracker.tracks[0].settled());
-        tracker.update(392., vec![seen("Exit", 0.)], &|_| Seen::Open);
+        tracker.update(382., vec![seen("Exit", 0.)], &|_| Seen::Open);
         assert!(tracker.tracks[0].settled());
         assert_eq!(tracker.tracks[0].key, "Exit");
-        assert_eq!(tracker.tracks[0].check_interval, 10.);
-        tracker.update(402., vec![seen("Exit", 0.)], &|_| Seen::Open);
         assert_eq!(tracker.tracks[0].check_interval, 20.);
+        tracker.update(402., vec![seen("Exit", 0.)], &|_| Seen::Open);
+        assert_eq!(tracker.tracks[0].check_interval, 40.);
         tracker.update(403., vec![], &|_| Seen::Covered { changed: true });
         let reset = &tracker.tracks[0];
-        assert_eq!(reset.check_interval, 10.);
-        assert!(!reset.wants_peek(411.) && reset.wants_peek(412.));
+        assert_eq!(reset.check_interval, 20.);
+        assert!(!reset.wants_peek(402.99) && reset.wants_peek(403.));
         let id = reset.id;
         for at in [410.,411.,412.] { tracker.update(at, vec![], &|_| Seen::Covered { changed: true }); }
         tracker.verified_rows = vec![id];

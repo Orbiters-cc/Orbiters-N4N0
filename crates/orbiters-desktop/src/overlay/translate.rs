@@ -32,6 +32,7 @@ mod check_record;
 #[cfg(all(windows, test, not(feature = "sandbox-eye-recording")))]
 mod check_record {}
 mod peek;
+mod quiet;
 
 use super::Presenter;
 use crate::backend::Ctl;
@@ -282,6 +283,7 @@ struct Shared {
     /// Lines back on screen, drawn at once but not yet confirmed ([`orbiters_translate::track::Track::returned`]): their
     /// frame and overlay state for the due labels in one reading crop.
     peek: peek::Peek,
+    quiet_checks: quiet::QuietChecks,
     status: TranslateStatus,
     /// The built-in translator's model, when it is the one translating (batch 1203).
     model: ModelTrack,
@@ -843,7 +845,14 @@ impl TranslateHost {
             if through != Through::World || covered || s.registration != self.motion.registration || turn_speed(&s.heads) > FAST_TURN {
                 s.peek.restore();
             }
-            s.peek.apply(cx.overlay, cx.steamvr, &mut self.slots, &self.motion, &shown, &mut restored);
+            let head = self.motion.anchor(&m34(&poses[0].device_to_absolute));
+            let views = s.eyes.filter(|_| through == Through::World && !covered && poses[0].pose_is_valid).map(|(eyes,raw)| [0,1].map(|k|
+                orbiters_translate::geometry::EyeView {eye:orbiters_translate::geometry::compose(&head,&eyes[k]),
+                    mirror:orbiters_translate::geometry::Mirror::whole_eye(raw[k]),size:[1000.;2]}));
+            let speed = turn_speed(&s.heads).max(orbiters_translate::geometry::norm(poses[0].angular_velocity).to_degrees());
+            let Shared {peek,quiet_checks,..} = &mut *s;
+            quiet_checks.observe(now,self.motion.registration,views,&shown,speed);
+            peek.apply(cx.overlay, cx.steamvr, &mut self.slots, &self.motion, &shown, quiet_checks, &mut restored);
             s.shown = shown;
             s.status.shown = shown_now;
             s.world = follow;
@@ -1984,6 +1993,8 @@ fn reading(
                 peek::can_prove(&paint,footprints).then(|| peek::Target { id, source, delay_step, paint, footprints,
                     did_hide: Arc::default(), bounds: peek::bounds(&face,&views[0]), right_bounds: peek::bounds(&face,&views[1]) })
             }).collect::<Vec<_>>();
+            let selected = shared.locked().quiet_checks.select(Instant::now(),targets.iter().map(|t|t.id));
+            let targets = selected.into_iter().filter_map(|id|targets.iter().find(|t|t.id==id).cloned()).collect::<Vec<_>>();
             (targets, focus)
         }).unwrap_or_default();
         let began = Instant::now();
@@ -2108,14 +2119,15 @@ fn reading(
         let engine = lock().engine.take();
         let step = match engine {
             Some(mut engine) => {
-                let settled: Vec<_> = {
+                let (settled,exposed) = {
                     let c = lock();
-                    opened.iter().filter_map(|id| c.tracker.get(*id).map(|t| (t.placed,t.key.clone()))).collect()
+                    (opened.iter().filter_map(|id| c.tracker.get(*id).map(|t| (t.placed,t.key.clone()))).collect::<Vec<_>>(),
+                     orbiters_translate::pipeline::exposed_spellings(&c.tracker.tracks,&look,&opened))
                 };
                 let focus = focus.filter(|p| p.cover.is_none_or(|id| opened.contains(&id))).map(|p| p.placed);
                 #[cfg(feature = "sandbox-eye-recording")]
                 { engine.record_stereo = record.as_ref().map(|_| Vec::new()); }
-                let read = engine.read_checked_rows(&look,&settled,focus);
+                let read = engine.read_known_rows(&look,&settled,focus,&exposed);
                 #[cfg(feature = "sandbox-eye-recording")]
                 if let Some((log, pairs)) = record.as_ref().zip(engine.record_stereo.take()) {
                     log.note(format_args!("stereo candidates (left bounds, word, confidence, right word, confidence, decision) {pairs:?}")); // i18n: not shown (recording diagnostics)

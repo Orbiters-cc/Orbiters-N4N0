@@ -108,12 +108,25 @@ pub fn projected_size(corners: [V3;4], view: &EyeView) -> Option<[f32;2]> {
         altitude(a,d,b).min(altitude(c,b,d)).min(altitude(b,c,a)).min(altitude(d,a,c))])
 }
 
+/// Native-detail rereading needs its context on all sides; clipping that patch made a
+/// central URL inconclusive even when its ink and submitted overlay just fitted.
+fn native_patch(bounds: [f32;4]) -> [f32;4] {
+    let [x,y,z,t]=bounds;
+    let pad=(t-y).min(z-x).max(16.);
+    [x-pad,y-pad,z+pad,t+pad]
+}
+
 /// Keep both the source and its paint inside the normal reading region of both eyes,
 /// even on a widened crop retry. The extra space in the right eye is for disparity.
 pub fn source_checkable(source: &Placed, face: &Shown, views: &[EyeView; 2], areas: [[u32;4];2]) -> bool {
     let ordinary = world_read_areas(views.map(|v| v.size.map(|x| x as u32)), None);
     let safe = [0,1].map(|k| edge::intersect(areas[k], ordinary[k]));
-    whole_source(source, views, safe) && views.iter().all(|v| [source.corners(),face.corners()].into_iter()
+    let patch_fits = (0..2).all(|k| {
+        let [Some(a),Some(b),Some(c),Some(d)] = source.corners().map(|p| views[k].project(p)) else { return false };
+        let [x,y,z,t]=native_patch(Polygon(vec![a,b,c,d]).bounds());
+        edge::inside(safe[k],[x,y]) && edge::inside(safe[k],[z,t])
+    });
+    patch_fits && whole_source(source, views, safe) && views.iter().all(|v| [source.corners(),face.corners()].into_iter()
         .all(|corners| projected_size(corners,v).is_some_and(|size| size.iter().all(|&d| d >= 8.))))
         && (0..2).all(|k| face.corners().into_iter()
         .all(|p| views[k].project(p).is_some_and(|px| edge::inside(safe[k], px))))
@@ -127,26 +140,28 @@ pub fn source_checks(
     let ordinary = world_read_areas(views.map(|v| v.size.map(|x| x as u32)), None);
     let safe = [0,1].map(|k| edge::intersect(areas[k], ordinary[k]));
     let pending = pending_source(tracks, shown, views, safe, now);
+    let acquisition_cover = pending.filter(|p| tracks.iter().any(|t| t.id == p.track && !t.settled())).and_then(|p| p.cover);
     let mut ids = Vec::new();
     for face in shown {
         let Some(t) = face.track.and_then(|id| tracks.iter().find(|t| t.id == id)) else { continue };
         if !source_checkable(&t.placed, face, views, safe) { continue; }
-        if t.wants_peek_from(now,geometry::origin(&views[0].eye)) || (pending.and_then(|p| p.cover) == Some(t.id) && now >= t.retry_after) {
+        if t.wants_peek_from(now,geometry::origin(&views[0].eye)) || (acquisition_cover == Some(t.id) && now >= t.retry_after) {
             ids.push(t.id);
-        }
-    }
-    let blockers: Vec<_> = ids.iter().filter_map(|id| tracks.iter().find(|t| t.id == *id))
-        .filter_map(|t| adjoining_cover(&t.placed, t.id, shown, &views[0])).collect();
-    for id in blockers {
-        if ids.contains(&id) { continue; }
-        if let Some(t) = tracks.iter().find(|t| t.id == id && now >= t.retry_after) {
-            if shown.iter().any(|s| s.track == Some(id) && source_checkable(&t.placed, s, views, safe)) {
-                ids.push(id);
-            }
         }
     }
     let focus = pending.filter(|p| p.cover.is_none_or(|id| ids.contains(&id)));
     (ids, focus)
+}
+
+/// A label whose source needs no translation leaves its letters visible. A weaker
+/// near-spelling of that known row must pass the same whole-span adjudication as a
+/// deliberate opening. This list never asks for a capture, hide or detector retry.
+pub fn exposed_spellings(tracks: &[Track], look: &Look, opened: &[u64]) -> Vec<(Placed,String)> {
+    let area=[edge::intersect(look.area,edge::capture(&look.pair,0)),edge::capture(&look.pair,1)];
+    tracks.iter().filter(|t| t.world_source && t.settled() && !opened.contains(&t.id)
+        && !look.shown.iter().any(|face| face.track==Some(t.id))
+        && whole_source(&t.placed,&look.pair.views,area))
+        .map(|t|(t.placed,t.key.clone())).collect()
 }
 
 /// A look: the pair of pictures, the part of the left eye to read (whole-eye pixels: x, y, width, height) and our overlays.
@@ -268,11 +283,16 @@ impl Engine {
     /// An isolated fragment or a near-identical spelling can disagree with the remaining
     /// letters of a settled row. Check the proposed replacement on the same pair before it votes.
     pub fn read_checked_rows(&mut self, look: &Look, settled: &[(Placed,String)], focus: Option<Placed>) -> anyhow::Result<(ReadLines, Timings)> {
+        self.read_known_rows(look,settled,focus,&[])
+    }
+
+    /// The exposed rows contribute spelling evidence only. They never add a local detector pass.
+    pub fn read_known_rows(&mut self, look: &Look, settled: &[(Placed,String)], focus: Option<Placed>, exposed: &[(Placed,String)]) -> anyhow::Result<(ReadLines, Timings)> {
         let targets: Vec<_> = settled.iter().map(|(p,_)| *p).chain(focus).collect();
         let (mut read,mut timings) = self.read_world_rows(look,&targets)?;
         let began = Instant::now();
         let world = read.world.as_mut().unwrap();
-        for (old,key) in settled {
+        for (old,key) in settled.iter().chain(exposed) {
             let pieces: Vec<_> = world.iter().filter(|s| crate::track::occupies_row(old,&s.placed)).collect();
             if pieces.is_empty() || pieces.iter().any(|s| crate::track::key(&s.text) == *key) { continue; }
             // A detector can split a line at punctuation and verify only its suffix on
@@ -298,7 +318,14 @@ impl Engine {
                 let spelling = crate::track::key(&word.text);
                 if spelling == *key || source::corroborates(self,look,&span,reader,vertical,&spelling)? {
                     world.push(word);
+                    continue;
                 }
+            }
+            // Recognising two different spellings on different crops of the very same
+            // pixels is inconclusive. Keep that measurement from becoming a blank vote.
+            let projected: Option<Vec<_>>=old.corners().into_iter().map(|p| look.pair.views[0].project(p)).collect();
+            if let Some(corners)=projected.and_then(|v| v.try_into().ok()) {
+                read.clipped.push(TextBox{corners,score:1.,vertical});
             }
         }
         timings.read += began.elapsed().as_secs_f32()*1000.;
@@ -327,11 +354,10 @@ impl Engine {
             if world.iter().any(|s| crate::track::occupies_row(target,&s.placed)) { return Ok(()); }
         }
         let [Some(a), Some(b), Some(c), Some(d)] = target.corners().map(|p| look.pair.views[0].project(p)) else { return Ok(()) };
-        let [x, y, z, t] = Polygon(vec![a,b,c,d]).bounds();
-        let pad = (t-y).min(z-x).max(16.0);
-        let x0 = (x-pad).max(0.0) as u32;
-        let y0 = (y-pad).max(0.0) as u32;
-        let area = edge::intersect(look.area, [x0, y0, ((z+pad).ceil() as u32).saturating_sub(x0), ((t+pad).ceil() as u32).saturating_sub(y0)]);
+        let [x,y,z,t] = native_patch(Polygon(vec![a,b,c,d]).bounds());
+        let x0=x.max(0.) as u32;
+        let y0=y.max(0.) as u32;
+        let area=edge::intersect(look.area,[x0,y0,(z.ceil() as u32).saturating_sub(x0),(t.ceil() as u32).saturating_sub(y0)]);
         if area[2] < 2 || area[3] < 2 || area == look.area { return Ok(()); }
         let pair = Pair { views: look.pair.views, pictures: look.pair.pictures, from: look.pair.from };
         let local = Look { pair, area, shown: look.shown, zoom: None };

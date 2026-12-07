@@ -34,6 +34,7 @@ pub(super) struct Peek {
     hidden_at: Vec<(u64, u32, Instant)>,
     began: Option<Instant>,
     longest_delay_step: u8,
+    group_started: bool,
     pub frame: Option<Frame>,
 }
 
@@ -83,7 +84,7 @@ impl Peek {
         *self = Self::default();
     }
 
-    pub fn apply(&mut self, overlay: &vr::Overlay, client: &vr::Client, slots: &mut [Slot], motion: &Locomotion, shown: &[Shown], restored: &mut Vec<(u64, u64, u64)>) {
+    pub fn apply(&mut self, overlay: &vr::Overlay, client: &vr::Client, slots: &mut [Slot], motion: &Locomotion, shown: &[Shown], quiet: &mut super::quiet::QuietChecks, restored: &mut Vec<(u64, u64, u64)>) {
         if self.expires.is_some_and(|t| Instant::now() >= t) {
             self.restore();
         }
@@ -98,6 +99,7 @@ impl Peek {
         self.frame = None;
         let views = self.crop.as_ref().zip(head).map(|(crop,head)| crop.eye_to_head.map(|v|
             EyeView {eye:orbiters_translate::geometry::compose(&head,&v.eye), ..v}));
+        let mut free = super::quiet::AT_ONCE.saturating_sub(slots.iter().filter(|s| s.peeked.is_some()).count());
         for slot in slots.iter_mut().filter(|s| s.handle != 0) {
             let now = Instant::now();
             let wanted = self.targets.iter().find(|t| Some(t.id) == slot.track);
@@ -108,7 +110,8 @@ impl Peek {
                 let deadline = self.expires?;
                 let two_indices = two_indices?;
                 let (offset,budget) = hide_window(target.delay_step,self.longest_delay_step,two_indices);
-                if now < began + offset || now >= deadline || slot.outside || !slot.visible || slot.alpha != 1. || slot.to != 1.
+                if !quiet.stable(target.id,now) || (!self.group_started && !quiet.available(now))
+                    || now < began + offset || now >= deadline || slot.outside || !slot.visible || slot.alpha != 1. || slot.to != 1.
                     || !slot.picture.as_ref().is_some_and(|paint| Arc::ptr_eq(paint,&target.paint))
                     || !orbiters_translate::pipeline::source_checkable(&target.source,face,views,self.crop.as_ref()?.areas) {
                     return None;
@@ -127,7 +130,10 @@ impl Peek {
             });
             if let Some((target,deadline)) = window {
                 eligible.push(target.id);
-                if slot.peeked.is_none() && overlay.hide(slot.handle).is_ok() {
+                if slot.peeked.is_none() && free > 0 && overlay.hide(slot.handle).is_ok() {
+                    quiet.hid(Instant::now(),target.id,!self.group_started);
+                    self.group_started = true;
+                    free -= 1;
                     target.did_hide.store(true,std::sync::atomic::Ordering::Relaxed);
                     slot.peeked = Some(Opening { hidden: now, deadline, recording: self.recording });
                 }
@@ -477,6 +483,10 @@ mod tests {
         let face = Shown { track:Some(1), pose:source.pose, width:0.4, height:0.1 };
         let crop = [[0,0,1000,1000];2];
         assert!(orbiters_translate::pipeline::source_checkable(&source,&face,&[view;2],crop));
+        // Ink and paint fit (edge x=550), but the native reading patch extends farther.
+        let cut = [[0,0,553,1000];2];
+        assert!(readable(&face,&view,cut[0]));
+        assert!(!orbiters_translate::pipeline::source_checkable(&source,&face,&[view;2],cut));
         let peripheral = Shown { pose:moved_by([1.7,0.,-2.]), ..face };
         assert!(!orbiters_translate::pipeline::source_checkable(&source,&peripheral,&[view;2],crop));
         let other = EyeView { eye:moved_by([-1.9,0.,0.]), ..view };

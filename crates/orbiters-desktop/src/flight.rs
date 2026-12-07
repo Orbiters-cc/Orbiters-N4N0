@@ -246,11 +246,37 @@ pub fn event(what: &'static str, hand: Option<usize>, value: Option<f32>, note: 
 /// An OSC message worth keeping: VRChat's camera, its tracking, its motion and scale, N4N0's world anchor. Never the chatbox, never
 /// another avatar parameter.
 pub fn osc_kept(address: &str) -> bool {
+    recorded_address(address).is_some()
+}
+
+/// VRChat's camera and tracking addresses by their exact names. Any other address under these prefixes is written as
+/// [`OTHER_ADDRESS`]: a local OSC sender chooses the address's text, and it must never reach the disk.
+const KNOWN_ADDRESSES: &[&str] = &[
+    "/usercamera/Mode", "/usercamera/Pose", "/usercamera/Close", "/usercamera/Capture", "/usercamera/CaptureDelayed", "/usercamera/ShowUIInCamera",
+    "/usercamera/Lock", "/usercamera/LocalPlayer", "/usercamera/RemotePlayer", "/usercamera/Environment", "/usercamera/GreenScreen",
+    "/usercamera/SmoothMovement", "/usercamera/LookAtMe", "/usercamera/AutoLevelRoll", "/usercamera/AutoLevelPitch", "/usercamera/Flying",
+    "/usercamera/TriggerTakesPhotos", "/usercamera/DollyPathsStayVisible", "/usercamera/CameraEars", "/usercamera/ShowFocus", "/usercamera/Streaming",
+    "/usercamera/RollWhileFlying", "/usercamera/OrientationIsLandscape", "/usercamera/Zoom", "/usercamera/Exposure", "/usercamera/FocalDistance",
+    "/usercamera/Aperture", "/usercamera/Hue", "/usercamera/Saturation", "/usercamera/Lightness", "/usercamera/LookAtMeXOffset",
+    "/usercamera/LookAtMeYOffset", "/usercamera/FlySpeed", "/usercamera/TurnSpeed", "/usercamera/SmoothingStrength", "/usercamera/PhotoRate",
+    "/usercamera/Duration", "/tracking/vrsystem/head/pose", "/tracking/vrsystem/leftwrist/pose", "/tracking/vrsystem/rightwrist/pose",
+    "/avatar/change",
+];
+
+/// What the record says for a camera or tracking address that is not one of [`KNOWN_ADDRESSES`].
+pub const OTHER_ADDRESS: &str = "other";
+
+/// The address as the record writes it, or `None` when the message is not kept: a known camera/tracking address or an exact avatar
+/// parameter as itself, any other camera/tracking address as [`OTHER_ADDRESS`] (never its text).
+fn recorded_address(address: &str) -> Option<&str> {
     const PARAMETERS: &str = "/avatar/parameters/";
-    if address.starts_with("/usercamera/") || address.starts_with("/tracking/vrsystem/") || address == "/avatar/change" {
-        return true;
+    if KNOWN_ADDRESSES.contains(&address) {
+        return Some(address);
     }
-    address.strip_prefix(PARAMETERS).is_some_and(parameter_kept)
+    if address.starts_with("/usercamera/") || address.starts_with("/tracking/vrsystem/") {
+        return Some(OTHER_ADDRESS);
+    }
+    address.strip_prefix(PARAMETERS).is_some_and(parameter_kept).then_some(address)
 }
 
 fn parameter_kept(name: &str) -> bool {
@@ -267,13 +293,14 @@ fn anchor_field(field: &str) -> bool {
 
 /// The service heard (`out` false) or sent an OSC message at `t`: kept when [`osc_kept`] and a VR session runs.
 pub fn osc(t: u64, out: bool, address: &str, values: impl Iterator<Item = Option<f32>>) {
-    if !on() || !in_vr() || !osc_kept(address) {
+    if !on() || !in_vr() {
         return;
     }
-    if address == "/avatar/change" {
-        record_osc(t, out, "", address, std::iter::empty());
+    let Some(recorded) = recorded_address(address) else { return };
+    if recorded == "/avatar/change" {
+        record_osc(t, out, "", recorded, std::iter::empty());
     } else {
-        record_osc(t, out, "", address, values);
+        record_osc(t, out, "", recorded, values);
     }
 }
 
@@ -323,6 +350,7 @@ fn write_loop(process: &'static str, dir: PathBuf, rx: Receiver<Rec>) {
     let mut line = String::with_capacity(512);
     let mut flushed = Instant::now();
     let mut start_note: Option<String> = None;
+    let mut retry_at: Option<Instant> = None;
     loop {
         let rec = match rx.recv_timeout(Duration::from_millis(500)) {
             Ok(rec) => Some(rec),
@@ -339,8 +367,10 @@ fn write_loop(process: &'static str, dir: PathBuf, rx: Receiver<Rec>) {
             }
         }
         if let Some(rec) = rec {
-            if segment.is_none() {
+            // A folder that cannot take a file is tried again after a pause, not on every record (each try scans the folder).
+            if segment.is_none() && retry_at.is_none_or(|at| Instant::now() >= at) {
                 segment = open(&dir, process, start_note.as_deref());
+                retry_at = segment.is_none().then(|| Instant::now() + Duration::from_secs(5));
             }
             if let Some(s) = segment.as_mut() {
                 line.clear();
@@ -371,33 +401,41 @@ fn segment_name(unix_ms: u128, process: &str) -> String {
 
 const STAMP_DIGITS: usize = 15;
 
-/// What of the recorder's own a file name is: a segment (its stamp orders it) or a picture an earlier build left (removed at once:
-/// 0.3.14 test builds wrote `<unix ms>-eye-<why>.jpg`, unpadded, which the size budget never counted). Anything else is not ours.
+/// What of the recorder's own a file name is: a segment (its name is exactly what [`segment_name`] writes) or a picture an earlier
+/// build left (removed at once). The only picture name earlier builds wrote (camera-follow-8 d0ad10db..d175babc) is
+/// `<unix ms>-eye-camera.jpg`, the milliseconds unpadded: 13 digits for any date from 2001 to 2286. Anything else is not ours and stays.
 #[derive(Debug, PartialEq)]
 enum Owned {
     Segment(u128),
     OldPicture,
 }
 
+const OLD_PICTURE_STAMP_DIGITS: usize = 13;
+
 fn owned(name: &str) -> Option<Owned> {
     let (stamp, rest) = name.split_once('-')?;
-    let stamp_ok = !stamp.is_empty() && stamp.len() <= STAMP_DIGITS && stamp.bytes().all(|b| b.is_ascii_digit());
-    if !stamp_ok {
+    if stamp.is_empty() || !stamp.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    if rest.starts_with("eye-") && rest.ends_with(".jpg") {
-        return Some(Owned::OldPicture);
+    if rest == "eye-camera.jpg" {
+        return (stamp.len() == OLD_PICTURE_STAMP_DIGITS && !stamp.starts_with('0')).then_some(Owned::OldPicture);
     }
     let process = rest.strip_suffix(".jsonl")?;
-    if stamp.len() != STAMP_DIGITS || !matches!(process, "overlay" | "service") {
+    if !matches!(process, "overlay" | "service") {
         return None;
     }
-    stamp.parse().ok().map(Owned::Segment)
+    let stamp: u128 = stamp.parse().ok()?;
+    // Only a name the formatter writes, character for character.
+    (segment_name(stamp, process) == name).then_some(Owned::Segment(stamp))
 }
 
+/// A new segment, the folder pruned around it so that it never holds more than [`MOST_FILES`]: one slot is made before the file is
+/// created, and the folder is pruned again once it exists (the other process's writer may have opened one in between: the newest
+/// files are kept, so the new one stays).
 fn open(dir: &Path, process: &str, note: Option<&str>) -> Option<Segment> {
-    prune(dir, BUDGET_BYTES, MOST_FILES);
+    prune(dir, BUDGET_BYTES, MOST_FILES - 1);
     let file = std::fs::OpenOptions::new().create_new(true).write(true).open(dir.join(segment_name(unix_ms(), process))).ok()?;
+    prune(dir, BUDGET_BYTES, MOST_FILES);
     let mut s = Segment { file: std::io::BufWriter::with_capacity(256 << 10, file), began: Instant::now(), cpu_ns: thread_cpu_ns(), records: 0, bytes: 0 };
     // Every file says what made it, so that any one of them reads alone.
     let head = format!("{{\"k\":\"file\",\"t\":{},\"proc\":\"{process}\",\"unix_ms\":{},\"version\":{},\"note\":{}}}\n", now(), unix_ms(), json_text(orbiters_core::app_version()), json_text(note.unwrap_or("")));
@@ -697,6 +735,40 @@ mod tests {
         for (name, kept) in [("N4N0/World/PrivateLabel", false), ("N4N0/World/Eyes/B1", true)] {
             assert_eq!(parameter_kept(name), kept, "{name}");
         }
+        // Camera and tracking addresses: the known ones as themselves, any other as "other", never its text.
+        for (address, recorded) in [
+            ("/usercamera/Pose", Some("/usercamera/Pose")),
+            ("/tracking/vrsystem/rightwrist/pose", Some("/tracking/vrsystem/rightwrist/pose")),
+            ("/usercamera/Alice's bank PIN 4521", Some(OTHER_ADDRESS)),
+            ("/usercamera/Pose/Alice", Some(OTHER_ADDRESS)),
+            ("/tracking/vrsystem/Alice/pose", Some(OTHER_ADDRESS)),
+            ("/usercamera/", Some(OTHER_ADDRESS)),
+            ("/avatar/parameters/N4N0/World/Alice", None),
+            ("/chatbox/input", None),
+        ] {
+            assert_eq!(recorded_address(address), recorded, "{address}");
+        }
+    }
+
+    /// A made-up camera or tracking address goes through the recorder to the disk as "other": its text is nowhere in the file, while a
+    /// known address next to it is written as itself.
+    #[test]
+    fn a_made_up_osc_address_never_reaches_the_disk() {
+        let dir = shared_test_dir();
+        start_in("test", "osc".into(), dir.clone());
+        set_in_vr(true);
+        osc(now(), false, "/usercamera/Secret label AliceQZ", [Some(1.0)].into_iter());
+        osc(now(), true, "/tracking/vrsystem/AliceQZ/pose", [Some(1.0), Some(2.0)].into_iter());
+        osc(now(), false, "/usercamera/Zoom", [Some(45.0)].into_iter());
+        let waited = Instant::now();
+        let all = || names(&dir).iter().filter_map(|n| std::fs::read_to_string(dir.join(n)).ok()).collect::<String>();
+        while !all().contains("/usercamera/Zoom") && waited.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let text = all();
+        assert!(text.contains("\"a\":\"/usercamera/Zoom\""), "the known address is written");
+        assert!(text.matches("\"a\":\"other\"").count() >= 2, "both made-up addresses are written as other");
+        assert!(!text.contains("AliceQZ") && !text.contains("Secret"), "no made-up text on disk");
     }
 
     fn temp_dir(name: &str) -> PathBuf {
@@ -712,8 +784,24 @@ mod tests {
         left
     }
 
+    /// Files not the recorder's that look like its names, near misses of the one picture shape earlier builds wrote and of the
+    /// segment formatter's names: pruning never touches them.
+    const NOT_OURS: [&str; 10] = [
+        "notes.txt",
+        "1796638601445-overlay.txt",
+        "1796638601445-overlay.jsonl",
+        "0001796638601445-service.jsonl",
+        "7-eye-reference.jpg",
+        "7-eye-camera.jpg",
+        "1796638601445-eye-taken-0.jpg",
+        "1796638601445-eye-camera.jpeg",
+        "0796638601445-eye-camera.jpg",
+        "17966386014450-eye-camera.jpg",
+    ];
+
     /// The writer's own names are the ones pruned (2026 stamps, as the writer formats them): the oldest go first once the size passes
-    /// the budget; pictures an earlier build left (unpadded `-eye-` names) go at once; what is not the recorder's stays.
+    /// the budget; the picture name earlier builds wrote (`<13-digit unix ms>-eye-camera.jpg`) goes at once; anything else stays,
+    /// near misses included.
     #[test]
     fn the_oldest_files_go_first() {
         let dir = temp_dir("prune");
@@ -721,13 +809,13 @@ mod tests {
         for i in 0..10u128 {
             std::fs::write(dir.join(segment_name(start + i, if i % 2 == 0 { "overlay" } else { "service" })), vec![b'x'; 1000]).unwrap();
         }
-        std::fs::write(dir.join(format!("{}-eye-taken-0.jpg", start + 3)), vec![b'x'; 1000]).unwrap();
         std::fs::write(dir.join(format!("{}-eye-camera.jpg", start + 20)), vec![b'x'; 1000]).unwrap();
-        std::fs::write(dir.join("notes.txt"), vec![b'x'; 5000]).unwrap();
-        std::fs::write(dir.join("1796638601445-overlay.txt"), vec![b'x'; 10]).unwrap();
+        for name in NOT_OURS {
+            std::fs::write(dir.join(name), vec![b'x'; 500]).unwrap();
+        }
         prune(&dir, 4500, MOST_FILES);
         let mut want: Vec<String> = (6..10u128).map(|i| segment_name(start + i, if i % 2 == 0 { "overlay" } else { "service" })).collect();
-        want.extend(["1796638601445-overlay.txt".to_string(), "notes.txt".to_string()]);
+        want.extend(NOT_OURS.iter().map(|n| n.to_string()));
         want.sort();
         assert_eq!(names(&dir), want);
         let _ = std::fs::remove_dir_all(&dir);
@@ -749,14 +837,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A segment's name reads back as the recorder's, with its stamp; an unpadded or foreign name never does.
+    /// A segment's name reads back as the recorder's, with its stamp; an unpadded or foreign name never does. The one picture shape
+    /// earlier builds wrote reads as an old picture; every near miss reads as not ours.
     #[test]
     fn segment_names_read_back() {
         assert_eq!(owned(&segment_name(1_796_638_601_445, "overlay")), Some(Owned::Segment(1_796_638_601_445)));
-        assert_eq!(owned("1796638601445-overlay.jsonl"), None);
+        assert_eq!(owned(&segment_name(1_796_638_601_445, "service")), Some(Owned::Segment(1_796_638_601_445)));
         assert_eq!(owned(&segment_name(1, "other")), None);
-        assert_eq!(owned("1796638601445-eye-let_go-1.jpg"), Some(Owned::OldPicture));
+        assert_eq!(owned("1796638601445-eye-camera.jpg"), Some(Owned::OldPicture));
         assert_eq!(owned("x-eye-a.jpg"), None);
+        for name in NOT_OURS {
+            assert_eq!(owned(name), None, "{name}");
+        }
+    }
+
+    /// The count holds when segments open: a folder already at the cap, then a new segment from each process (the overlay's and the
+    /// service's writers share it). The folder never holds more than MOST_FILES of the recorder's files, the new segments are kept,
+    /// the oldest went, and files not the recorder's stay.
+    #[test]
+    fn the_count_holds_when_segments_open() {
+        let dir = temp_dir("open");
+        let start: u128 = 1_700_000_000_000; // 2023: older than any segment opened now
+        for i in 0..MOST_FILES as u128 {
+            std::fs::write(dir.join(segment_name(start + i, if i % 2 == 0 { "overlay" } else { "service" })), b"x").unwrap();
+        }
+        for name in NOT_OURS {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        let ours = |dir: &Path| names(dir).into_iter().filter(|n| matches!(owned(n), Some(Owned::Segment(_)))).collect::<Vec<_>>();
+        let a = open(&dir, "overlay", None).expect("opens");
+        assert_eq!(ours(&dir).len(), MOST_FILES, "after the first open");
+        let b = open(&dir, "service", None).expect("opens");
+        let left = ours(&dir);
+        assert_eq!(left.len(), MOST_FILES, "after the second open");
+        assert_eq!(left.first().unwrap(), &segment_name(start + 2, "overlay"), "the two oldest went");
+        let new = left.iter().filter(|n| matches!(owned(n), Some(Owned::Segment(s)) if s >= start + MOST_FILES as u128)).count();
+        assert_eq!(new, 2, "both new segments kept: {:?}", &left[left.len() - 3..]);
+        for name in NOT_OURS {
+            assert!(dir.join(name).exists(), "{name} stays");
+        }
+        drop((a, b));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Every event a camera can raise (take, let go, close, reposition, translation and QR on) goes through the recorder: what lands on

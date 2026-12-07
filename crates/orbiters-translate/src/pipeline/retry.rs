@@ -44,6 +44,7 @@ struct Attempts {
 
 /// How long a cut read twice in vain stays spent across turns (a step rearms it at once).
 const SPENT_FOR_S: f64 = 30.0;
+const MAX_RECENT_CUTS: usize = 128;
 
 #[derive(Default)]
 pub(crate) struct CropRetries {
@@ -67,6 +68,7 @@ impl CropRetries {
     }
 
     pub(crate) fn next(&mut self, view: &EyeView, requests: &[CropRequest], tracks: &[Track], now: f64) -> Option<[u32; 4]> {
+        self.lines.retain(|l| now - l.last < SPENT_FOR_S);
         if self.lines.is_empty() && requests.is_empty() { return None; }
         // Relative to the view where the budget began, so gradual turns and steps
         // also rearm it. The thresholds are the reader's four-degree / ten-cm idle band.
@@ -77,7 +79,7 @@ impl CropRetries {
             // reading saccades swing the head past four degrees every second, and on batch 1207's near17g board one empty
             // cut at the reading crop's edge was retried every 7 s for the whole minute at rest. A step, or time, rearms it.
             let old = self.reference;
-            self.lines.retain(|l| !moved && l.count >= 2 && now - l.last < SPENT_FOR_S);
+            self.lines.retain(|l| !moved && l.count >= 2);
             if let Some(old) = old {
                 for l in &mut self.lines { l.corners = reference_corners(&old, view, l.corners); }
             }
@@ -107,6 +109,7 @@ impl CropRetries {
             let line = match self.lines.iter_mut().find(|l| same_line(&l.corners, &corners, false)) {
                 Some(l) => l,
                 None => {
+                    if self.lines.len() >= MAX_RECENT_CUTS { continue; }
                     self.lines.push(Attempts { corners, count: 0, requested_this_look: false, last: now });
                     self.lines.last_mut().unwrap()
                 }
@@ -149,6 +152,20 @@ mod tests {
             assert_eq!(retries.wanted(&crate::place::on_plane(&view, &b, &plane, true).unwrap()), wanted);
             assert_eq!(retries.continuation(&view, &CropRequest::new(&b, [0; 2], [0, 0, 800, 800])), wanted);
         }
+    }
+
+    #[test]
+    fn fixed_view_releases_spent_cuts_and_bounds_history_on_changing_screens() {
+        let view = EyeView { eye: IDENTITY, mirror: Mirror::whole_eye([-1.,1.,-1.,1.]), size: [800.;2] };
+        let mut retries = CropRetries::default();
+        for index in 0..200 {
+            let y = index as f32 * 3.;
+            let r = CropRequest { corners: [[10.,y],[20.,y],[20.,y+1.],[10.,y+1.]], area: [0,0,800,800] };
+            retries.next(&view, &[r], &[], 1.);
+        }
+        assert_eq!(retries.lines.len(), MAX_RECENT_CUTS);
+        retries.next(&view, &[], &[], 31.);
+        assert!(retries.lines.is_empty());
     }
 
     #[test]

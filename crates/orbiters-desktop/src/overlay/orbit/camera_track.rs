@@ -1091,6 +1091,9 @@ pub fn side_projects(found: &Found, side: Side) -> bool {
     [side.sign()*215., side.sign()*330.].into_iter().all(|x| [-135.,135.].into_iter().all(|y| h[2][0]*x+h[2][1]*y+h[2][2] > 0.05))
 }
 
+/// How tall the band at the cluster's foot checked against the observed panel is, in panel units (batch 1206).
+const CLUSTER_FOOT_BAND: f32 = 40.0;
+
 /// A low landmark RMS alone does not bound extrapolation at an oblique panel edge.
 /// Check the recovered column against the observed edge before it can replace the detached fallback.
 pub fn column_clear(found: &Found, size: [f32;2], mirror: &Mirror, eye: &Matrix34, frame: &Matrix34, unit: f32, side: Side, clearance: f32) -> bool {
@@ -1100,10 +1103,17 @@ pub fn column_clear(found: &Found, size: [f32;2], mirror: &Mirror, eye: &Matrix3
     let inverse = undone(eye);
     // The opaque parts beside and under the camera: not the scanning corners (round the picture by design, transparent but for their strokes off it) nor the page,
     // which stands on the top edge in a plane of its own.
-    let opaque = [super::zones::Zone::CameraPeople, super::zones::Zone::CameraWorld, super::zones::Zone::CameraRecord, super::zones::Zone::CameraQr, super::zones::Zone::CameraTranslate, super::zones::Zone::CameraCaption, super::zones::Zone::CameraAct];
-    let mut places: Vec<_> = opaque.into_iter().map(super::zones::in_units).collect();
-    if side == Side::Right { for placed in &mut places { *placed=placed.mirrored(); } }
-    super::vr::camera_column_out(&mut places,clearance,side==Side::Right);
+    // Batch 1206: the words and the act under VRChat's row; and the round buttons over the camera's top edge, in its plane, as the band at their
+    // foot as wide as they are: it is what would come onto the panel first. What stands higher lies further beyond the same edge (and on a
+    // panel tilted close to the eyes can be behind them, which says nothing of the fit).
+    use super::zones::Zone;
+    let laid = super::vr::camera_places(side==Side::Right, orbiters_core::settings::CameraToolsOn::Camera);
+    let mut places: Vec<_> = laid.iter().filter(|p| matches!(p.zone, Zone::CameraCaption | Zone::CameraAct)).copied().collect();
+    if let Some(cluster) = laid.iter().filter(|p| p.zone.in_camera_cluster()).map(|p| p.rect).reduce(|a, b| a.union(b)) {
+        let band = egui::Rect::from_min_max(egui::pos2(cluster.min.x, cluster.max.y - CLUSTER_FOOT_BAND), cluster.max);
+        places.push(super::zones::Placed { rect: band, ..super::zones::in_units(Zone::CameraCount) });
+    }
+    super::vr::camera_column_out(&mut places,clearance,side==Side::Right,false);
     places.iter().all(|placed| {
         let quad=super::vr::Plane {frame:*frame,unit}.camera_quad(placed);
         let local=then(&inverse,&quad.transform);
@@ -2185,7 +2195,8 @@ mod tests {
         assert!(!binocular_clear(&observations[..1],&pose,unit,Side::Left,0.));
         assert!(binocular_clear(&observations,&pose,unit,Side::Left,0.));
         let mut wrong=observations.clone();
-        wrong[1].0.perspective.as_mut().unwrap()[0][2]-=80.;
+        // The other eye sees the panel 80 px higher than the fit (batch 1206: the buttons stand over its top edge).
+        wrong[1].0.perspective.as_mut().unwrap()[1][2]-=80.;
         assert!(!binocular_clear(&wrong,&pose,unit,Side::Left,0.));
     }
 
@@ -2238,23 +2249,22 @@ mod tests {
                                 let wanted=STILL.m[i][3]-if i==2 {distance} else {0.};
                                 assert!((pose.m[i][3]-wanted).abs()<0.002, "recovered position differs from ground truth");
                             }
+                            // Batch 1206: the round buttons over the top edge stay beyond it in the eye, every corner in front of the eyes.
+                            for zone in super::super::zones::Zone::CAMERA.into_iter().filter(|z| z.in_camera_cluster()) {
+                                let quad=super::super::vr::Plane {frame:pose,unit:got_unit}.camera_quad(&super::super::zones::in_units(zone));
+                                let edge0=tangent([-205.,-110.]);
+                                let edge1=tangent([205.,-110.]);
+                                let centre=tangent([0.,0.]);
+                                let cross=|p:[f32;2]| (edge1[0]-edge0[0])*(p[1]-edge0[1])-(edge1[1]-edge0[1])*(p[0]-edge0[0]);
+                                for sx in [-1.,1.] { for sy in [-1.,1.] {
+                                    let v: [f32;3]=std::array::from_fn(|i| quad.transform.m[i][3]+quad.transform.m[i][0]*sx*quad.width/2.+quad.transform.m[i][1]*sy*quad.height/2.-STILL.m[i][3]);
+                                    if v[2] >= -0.0001 { continue; }
+                                    assert!(cross([v[0]/-v[2],-v[1]/-v[2]])*cross(centre)<0., "submitted camera quad crosses the panel's top edge: {pitch} {yaw} {roll} {distance} {width} {zone:?} ({sx},{sy})");
+                                } }
+                            }
                             for side in [-1.,1.] {
                                 let which = if side < 0. { Side::Left } else { Side::Right };
                                 if !side_projects(&found,which) { continue; }
-                                for zone in [super::super::zones::Zone::CameraPeople,super::super::zones::Zone::CameraWorld,super::super::zones::Zone::CameraQr] {
-                                    let placed=super::super::zones::in_units(zone);
-                                    let placed=if side>0. {placed.mirrored()} else {placed};
-                                    let quad=super::super::vr::Plane {frame:pose,unit:got_unit}.camera_quad(&placed);
-                                    let edge0=tangent([side*205.,-110.]);
-                                    let edge1=tangent([side*205.,110.]);
-                                    let centre=tangent([0.,0.]);
-                                    let cross=|p:[f32;2]| (edge1[0]-edge0[0])*(p[1]-edge0[1])-(edge1[1]-edge0[1])*(p[0]-edge0[0]);
-                                    for sx in [-1.,1.] { for sy in [-1.,1.] {
-                                        let v: [f32;3]=std::array::from_fn(|i| quad.transform.m[i][3]+quad.transform.m[i][0]*sx*quad.width/2.+quad.transform.m[i][1]*sy*quad.height/2.-STILL.m[i][3]);
-                                        assert!(v[2]<0.);
-                                        assert!(cross([v[0]/-v[2],-v[1]/-v[2]])*cross(centre)<0., "submitted camera quad crosses the panel edge: {pitch} {yaw} {roll} {distance} {width} {side} {zone:?} ({sx},{sy})");
-                                    } }
-                                }
                                 // Tile hull and panel hull have a separating line at their common plane's edge,
                                 // preserved by perspective for positive depth, including both horizontal sides.
                                 for y in [-110.,0.,110.] {
@@ -2291,11 +2301,15 @@ mod tests {
         let (pose,unit)=perspective_pose(&found,size,&mirror,&STILL,PANEL_M).unwrap();
         assert!(column_clear(&found,size,&mirror,&STILL,&pose,unit,Side::Left,0.));
         assert!(column_clear(&found,size,&mirror,&STILL,&pose,unit,Side::Right,0.));
+        // Batch 1206: the buttons stand over the top edge and the words under VRChat's row; a fit 3 cm too low puts the buttons on the
+        // panel, one 6 cm too high the words.
         let mut bad=pose;
-        bad.m[0][3]-=0.03;
+        bad.m[1][3]-=0.03;
         assert!(!column_clear(&found,size,&mirror,&STILL,&bad,unit,Side::Right,0.));
-        bad.m[0][3]+=0.06;
         assert!(!column_clear(&found,size,&mirror,&STILL,&bad,unit,Side::Left,0.));
+        bad.m[1][3]+=0.09;
+        assert!(!column_clear(&found,size,&mirror,&STILL,&bad,unit,Side::Left,0.));
+        assert!(!column_clear(&found,size,&mirror,&STILL,&bad,unit,Side::Right,0.));
     }
 
     #[test]

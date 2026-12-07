@@ -909,6 +909,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let refresh_hz = steamvr.float_property(0, vr::prop::DISPLAY_FREQUENCY).filter(|hz| *hz > 1.0);
     let mut meter = crate::perf::TurnMeter::new("overlay", Instant::now());
     meter.headset(steamvr.string_property(0, vr::prop::MODEL_NUMBER));
+    crate::flight::start("overlay", format!("display rate {refresh_hz:?} Hz")); // i18n: not shown (flight recorder)
+    let mut flight_modes = (false, false);
     loop {
         let turn = Instant::now();
         let mut part = turn;
@@ -1250,6 +1252,13 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 pane_seen = true;
                 t.menu.worlds.small_tools(lasers, triggers);
             }
+        }
+        let modes = (t.translate.running(), t.orbit.as_ref().is_some_and(|o| o.qr_scanning()));
+        if modes != flight_modes {
+            for (on, was, start, stop) in [(modes.0, flight_modes.0, "translate_on", "translate_off"), (modes.1, flight_modes.1, "qr_on", "qr_off")] {
+                if on != was { crate::flight::event(if on { start } else { stop }, None, None, None); }
+            }
+            flight_modes = modes;
         }
         // Nothing small showing (or no panels around VRChat's): nothing of the pane's is taken, at once.
         if !pane_seen {

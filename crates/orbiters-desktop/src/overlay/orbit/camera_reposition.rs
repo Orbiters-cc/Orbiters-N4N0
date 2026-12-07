@@ -31,6 +31,16 @@ use orbiters_openvr::Matrix34;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+/// Whether a press of the Reposition button can measure today. It cannot: on Enzo's headset on 2026-12-05 every one of 14 presses ended
+/// "nothing put (NotFound)" (session-1205's vr-test.log, 20:43-20:51Z): VRChat's panel is not found by its layout in the eye's picture while
+/// the camera is held (its looks were rejected as "not a rigid plane", "rays miss each other by over 1 cm", "glyphs only 1"). The avatar-drawn
+/// pattern (b1206/camera-patterns) is what makes it findable, and it needs the next N4N0 update on the avatar. Until that lands and says so,
+/// the button is greyed and says that in one line, and lining up by hand is offered (batch 1206, the owner: no dead or always-failing button).
+/// The sandbox's lab ([`lab_ask`]) still measures, to work on it.
+/// b1207/camera-patterns-9: it can, from the marks N4N0 1.0.27 draws (Toolkit 0.5.13); this ships only with that update. An avatar whose N4N0
+/// draws no marks shows "Update N4N0" ([`Shown::NoMarks`]) instead of a press that cannot work.
+pub const MEASURES: bool = true;
+
 /// The markers' middles, in the panel's units (410 across its picture, from its middle, y down): just outside the four corners of VRChat's
 /// picture (205 x 115 there), clear of VRChat's row of buttons (which ends at x 150, y 158) and of the line under it. Our column steps aside
 /// while they show (`vr.rs`).

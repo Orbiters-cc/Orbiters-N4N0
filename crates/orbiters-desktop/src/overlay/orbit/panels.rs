@@ -24,6 +24,7 @@ use std::path::PathBuf;
 mod booster_sheet;
 pub mod share_sheet;
 pub mod share_here;
+pub mod camera_cluster;
 pub mod history_sheet;
 pub mod avatar_gun_sheet;
 pub mod footprint_sheet;
@@ -256,6 +257,12 @@ pub enum Action {
     StopRecording,
     /// The camera's QR code: looks for one through VRChat's camera, or stops looking.
     CameraQr,
+    /// In a headset's camera cluster (batch 1206): a timer's chip (seconds, 0 off), a length's chip, "…" (the rest of the timer's arc:
+    /// Off and Record), and where the tools float (over the camera, or above a hand). Its round Reposition button is [`Action::CameraReposition`].
+    PictureTimerSet(u32),
+    PictureLengthSet(orbiters_core::settings::Photo3dLength),
+    CameraMore,
+    CameraToolsOn(orbiters_core::settings::CameraToolsOn),
     /// Puts on the public demo avatar, which has the capture kit.
     DemoAvatar,
     /// Lining our tools up with VRChat's camera by hand: begins it, or ends it and keeps where they are for the avatar worn (batch 1129 J).
@@ -1008,6 +1015,30 @@ pub struct OpenedView {
     pub failed: Option<String>,
 }
 
+/// Result of the last manual Done in this camera session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineUpResult {
+    Unchanged,
+    Saved,
+    ThisOpeningOnly,
+    NotSavedOverLimit,
+    NotSavedInvalid,
+    NotSavedWriteFailed,
+}
+
+/// What a Done of a lining up says over the camera, for a few seconds (batch 1207): what became of the place, and what to do if it was not kept.
+pub fn line_up_words(result: LineUpResult) -> (String, String) {
+    let (title, body) = match result {
+        LineUpResult::Unchanged => (tr("Nothing moved"), tr("The tools are where they were. Drag them onto VRChat's picture, then press Done.")),
+        LineUpResult::Saved => (tr("Lined up"), tr("Kept for this avatar: the tools open here next time.")),
+        LineUpResult::ThisOpeningOnly => (tr("Lined up for now"), tr("VRChat did not say where its camera opened, so this stays until the camera closes.")),
+        LineUpResult::NotSavedOverLimit => (tr("Not saved: too far"), tr("That is farther than VRChat's camera ever opens, so the tools went back. Line them up again closer to its picture.")),
+        LineUpResult::NotSavedInvalid => (tr("Not saved"), tr("This place could not be read, so the tools went back. Line them up again.")),
+        LineUpResult::NotSavedWriteFailed => (tr("Not saved"), tr("Orbiters could not write it on this computer, so the tools went back. Line them up again.")),
+    };
+    (title.to_string(), body.to_string())
+}
+
 /// What the parts beside VRChat's camera show, besides its tiles.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CameraNow {
@@ -1027,6 +1058,12 @@ pub struct CameraNow {
     pub share: Option<ShareView>,
     /// Lining the tools up with VRChat's camera by hand (batch 1129 J).
     pub line_up: LineUp,
+    /// How the last Done of a lining up went: said over the camera for a few seconds ([`line_up_words`]).
+    pub line_up_result: Option<LineUpResult>,
+    /// Where the tools float in a headset (batch 1206): over the camera, or above a hand.
+    pub tools_on: orbiters_core::settings::CameraToolsOn,
+    /// The timer's "…" is open: Off and Record in its arc.
+    pub more: bool,
     /// Reposition, where it can be done (in a headset, the eye's picture readable), and what it shows.
     pub reposition: Option<super::camera_reposition::Shown>,
 }
@@ -1093,8 +1130,14 @@ pub enum WebState {
 
 /// Whether a part that shows only while it has something to do has it now ([`Zone::only_while_needed`]).
 pub fn needed(zone: Zone, facts: &Facts) -> bool {
+    if let Some(needed) = camera_cluster::needed(zone, facts) {
+        return needed;
+    }
     let camera = &facts.camera;
     match zone {
+        // The headset's (batch 1206); Record is the desktop's column's alone, behind the timer's "…" in a headset.
+        Zone::CameraLength | Zone::CameraLeftHand | Zone::CameraReposition | Zone::CameraRightHand => !facts.desktop,
+        Zone::CameraRecord => facts.desktop,
         Zone::WheelStop | Zone::QmStop => stop_shown(facts),
         // Where Stop is: never while a recording runs (the capture being made is not one to share yet).
         Zone::QmShare => facts.share_here.is_some() && !stop_shown(facts),
@@ -1143,7 +1186,10 @@ fn demo_shown(facts: &Facts) -> bool {
 /// Lining up takes that line when nothing else does: in a headset, with no share row or code's page up (under way, whatever else).
 fn line_up_shown(facts: &Facts) -> bool {
     let camera = &facts.camera;
-    !facts.desktop && !demo_shown(facts) && (camera.line_up == LineUp::On || (matches!(camera.line_up, LineUp::Offered | LineUp::Again) && camera.share.is_none() && camera.web.is_none()))
+    // Batch 1206: where Reposition can measure, the round button over the camera does it, and the line stays away (it lay on VRChat's
+    // "Behavior" button); lining up by hand is offered there when Reposition cannot measure, or missed.
+    let reposition_does_it = super::camera_reposition::MEASURES && camera.reposition.is_some_and(|s| !matches!(s, super::camera_reposition::Shown::Missed(_)));
+    !facts.desktop && !demo_shown(facts) && (camera.line_up == LineUp::On || (matches!(camera.line_up, LineUp::Offered | LineUp::Again) && !reposition_does_it && camera.share.is_none() && camera.web.is_none()))
 }
 
 /// The line-up button in a line `w` x `h` units: as wide as its words need in any language, at the line's end nearest the camera's middle (its
@@ -1161,13 +1207,10 @@ fn line_up_at(wide: f32, from: f32, w: f32, h: f32, right: bool) -> Rect {
 /// (an icon alone: quiet, never wider than one of VRChat's own buttons), Done and Reset while lining up.
 fn line_up_items(w: f32, h: f32, facts: &Facts) -> Vec<Item> {
     let right = facts.camera.on_the_right;
-    // Reposition first, nearest the camera; lining up by hand an icon beside it (what it does is said when pointed at).
+    // Reposition missed (batch 1206: Reposition itself is the cluster's round button): lining up by hand, an icon alone (what it does is said
+    // when pointed at), small enough to keep off VRChat's buttons.
     if facts.camera.reposition.is_some() && matches!(facts.camera.line_up, LineUp::Offered | LineUp::Again) {
-        let wide = REPOSITION_WIDE.min(w - h - 8.0);
-        return vec![
-            Item { action: Action::CameraReposition, rect: line_up_at(wide, 0.0, w, h, right), look: Look::CameraReposition },
-            Item { action: Action::CameraLineUp, rect: line_up_at(h, wide + 8.0, w, h, right), look: Look::CameraLineUp },
-        ];
+        return vec![Item { action: Action::CameraLineUp, rect: line_up_at(h, 0.0, w, h, right), look: Look::CameraLineUp }];
     }
     match facts.camera.line_up {
         LineUp::Offered => vec![Item { action: Action::CameraLineUp, rect: line_up_pill(w, h, right), look: Look::CameraLineUp }],
@@ -1182,8 +1225,6 @@ fn line_up_items(w: f32, h: f32, facts: &Facts) -> Vec<Item> {
 
 /// How wide the line-up button is, in the panel's units: room for "Aligner" or "揃える" and the icon, at the caption's size.
 const LINE_UP_WIDE: f32 = 132.0;
-/// Reposition's, which also says what its press came to ("Look at the camera" and its translations): the line but for the line-up icon.
-const REPOSITION_WIDE: f32 = 176.0;
 /// Done, while lining up; Reset takes the rest of the line beside it.
 const LINE_UP_DONE: f32 = 112.0;
 
@@ -1203,6 +1244,10 @@ pub struct Item {
 /// What an item is drawn as.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Look {
+    /// The headset's camera cluster (batch 1206): a round button, an arc's backing with its name, a chip of an arc.
+    CameraOrb(camera_cluster::Orb),
+    CameraArc(camera_cluster::Arc),
+    CameraChip(camera_cluster::Chip),
     /// A 3D picture's button on its tile ([`TileAct`]).
     TileAct(usize, TileAct),
     /// A microphone and how much it hears.
@@ -1382,8 +1427,6 @@ pub enum Look {
     CameraLineUp,
     /// Beside Done while lining up: Reset.
     CameraLineUpReset,
-    /// Reposition, and what its press came to.
-    CameraReposition,
     /// Reposition's markers, while it measures.
     Pattern,
     /// Corners round the camera's picture while it looks for a code.
@@ -1455,6 +1498,9 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
     let cell = |action, icon, label, badge| vec![Item { action, rect: whole, look: Look::Cell { icon, label, badge } }];
     let tile = |action, icon, label, badge| vec![Item { action, rect: whole, look: Look::Tile { icon, label, badge } }];
     let transport_icon = if facts.music.as_ref().is_some_and(|m| m.1) { icons::PAUSE } else { icons::PLAY };
+    if let Some(items) = camera_cluster::items(zone, w, h, facts) {
+        return items;
+    }
     match zone {
         Zone::WheelWorlds => cell(Action::Worlds, icons::GLOBE_HEMISPHERE_WEST, tr("Worlds in 3D"), true),
         Zone::WheelYouTube => cell(Action::Page(Target::YouTube), icons::YOUTUBE_LOGO, "YouTube", false),
@@ -1491,6 +1537,8 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         },
         Zone::CameraScan => vec![Item { action: Action::Idle, rect: whole, look: Look::Scan }],
         Zone::CameraTimer => vec![Item { action: Action::PictureTimer, rect: whole, look: Look::CameraTimer }],
+        // A headset's alone (batch 1206, `camera_cluster::items`).
+        Zone::CameraLength | Zone::CameraLeftHand | Zone::CameraReposition | Zone::CameraRightHand => Vec::new(),
         Zone::CameraCount => vec![Item { action: Action::Idle, rect: whole, look: Look::CameraCount }],
         // All of it is what a laser drags (`vr.rs`): the press is not a button's.
         Zone::CameraLineUp => vec![Item { action: Action::Idle, rect: whole, look: Look::LineUp }],
@@ -3462,12 +3510,13 @@ pub fn hit(items: &[Item], p: Pos2) -> Option<usize> {
 
 /// What the caption says of what is pointed at, in words for someone who has never seen any of this: a title and what it does.
 pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
-    if let Some(said) = settings_caption(action).or_else(|| tracking_caption(action)).or_else(|| booster_caption(action)).or_else(|| translate_caption(action, facts.desktop)) {
+    if let Some(said) = settings_caption(action).or_else(|| tracking_caption(action)).or_else(|| booster_caption(action)).or_else(|| translate_caption(action, facts.desktop)).or_else(|| camera_cluster::caption(action, facts)) {
         return Some(said);
     }
     let (a, b): (String, String) = match action {
         // Said above.
         Action::Settings => return None,
+        Action::PictureTimerSet(_) | Action::PictureLengthSet(_) | Action::CameraMore | Action::CameraToolsOn(_) => return None,
         Action::ShareTo(_) => (tr(share_sheet::SHARE_TO).into(), tr(share_sheet::SHARE_TO_WHY).into()),
         Action::SharePublic(_) => (tr(share_sheet::SHARE_PUBLICLY).into(), tr(share_sheet::SHARE_PUBLICLY_WHY).into()),
         Action::ShareWaitCancel(..) => (tr(share_sheet::CANCEL).into(), tr("It waits for its 3D view: press to call it off, nothing is sent.").into()),
@@ -3556,6 +3605,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::CameraLineUp if facts.camera.reposition.is_some() => (tr("Line up by hand").into(), tr("Move these tools onto VRChat's camera yourself. Kept for this avatar.").into()),
         Action::CameraLineUp => (tr("Line up with VRChat's camera").into(), tr("If these tools sit off VRChat's camera, put them on it once. Kept for this avatar.").into()),
         Action::CameraReposition if facts.camera.reposition == Some(super::camera_reposition::Shown::NoMarks) => no_marks_words(),
+        Action::CameraReposition if !super::camera_reposition::MEASURES => (tr("Reposition").into(), tr(camera_cluster::REPOSITION_NEEDS_UPDATE).into()),
         Action::CameraReposition => (tr("Reposition").into(), tr("Look at the camera and press: a pattern flashes on it, and these tools are put exactly on VRChat's camera.").into()),
         Action::WebOpen => (tr("Open in browser").into(), tr("This page in your computer's browser.").into()),
         Action::WebClose => (tr("Close the page").into(), tr("The camera stays as it is.").into()),
@@ -4979,6 +5029,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 camera_label(p, rect, tr_ctx("start recording", "Record"), if dim { theme::fg_4() } else { look::label() });
             }
         }
+        Look::CameraOrb(_) | Look::CameraArc(_) | Look::CameraChip(_) => camera_cluster::draw(p, item, facts, hovered, pressed),
         Look::CameraQr => {
             let looking = facts.camera.qr != CameraQr::Off;
             let tint = if matches!(facts.camera.qr, CameraQr::NoPicture(_)) { theme::WARN } else { theme::INDIGO };
@@ -5063,51 +5114,6 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let from = rect.center().x - wide / 2.0;
             widgets::icon(p, pos2(from + 8.0, rect.center().y), icons::ARROW_COUNTER_CLOCKWISE, 16.0, look::label());
             p.text(pos2(from + 22.0, rect.center().y), Align2::LEFT_CENTER, words, font, look::label());
-        }
-        Look::CameraReposition => {
-            use super::camera_reposition::Shown;
-            // A quiet tile's pill, as Line up's is; the accent while it measures and when it is done.
-            let shown = facts.camera.reposition.unwrap_or_default();
-            let busy = shown == Shown::Measuring;
-            let lit = matches!(shown, Shown::Measuring | Shown::Done { .. });
-            let round = look::radius(rect.height() / 2.0);
-            let tint = look::accent();
-            // "Repositioned" fades back into the quiet pill at its end (its last steps).
-            let fade = if let Shown::Done { fade, .. } = shown { fade as f32 / super::camera_reposition::FADE_STEPS as f32 } else { 0.0 };
-            let mix = |a: Color32, b: Color32, t: f32| Color32::from_rgba_premultiplied(
-                (a.r() as f32 + (b.r() as f32 - a.r() as f32) * t) as u8,
-                (a.g() as f32 + (b.g() as f32 - a.g() as f32) * t) as u8,
-                (a.b() as f32 + (b.b() as f32 - a.b() as f32) * t) as u8,
-                (a.a() as f32 + (b.a() as f32 - a.a() as f32) * t) as u8,
-            );
-            let fill = match (lit, pressed && !busy, hovered && !busy) {
-                (true, _, _) => mix(tint, look::TILE, fade),
-                (false, true, _) => look::TILE_DOWN,
-                (false, false, true) => look::TILE_HOVER,
-                (false, false, false) => look::TILE,
-            };
-            p.rect_filled(rect, round, fill);
-            if hovered && !lit {
-                p.rect_stroke(rect.shrink(0.75), round, Stroke::new(1.5, tint), egui::StrokeKind::Middle);
-            }
-            let ink = if lit { mix(look::on_accent(), look::label(), fade) } else { look::label() };
-            let (icon, words) = match shown {
-                Shown::Measuring => (icons::CIRCLE_NOTCH, tr("Repositioning…")),
-                Shown::Done { .. } => (icons::CHECK, tr("Repositioned")),
-                // The avatar's N4N0 draws no camera marks: what to do, not a press that cannot work.
-                Shown::NoMarks | Shown::Missed(super::camera_reposition::Missed::NoMarks) => (icons::CLOUD_ARROW_UP, tr("Update N4N0")),
-                Shown::Missed(super::camera_reposition::Missed::NotDrawn) => (icons::CLOUD_ARROW_UP, tr("Upload your avatar again")),
-                Shown::Missed(super::camera_reposition::Missed::LocalHidden) => (icons::USER, tr("Turn on Local User")),
-                Shown::Missed(super::camera_reposition::Missed::Recording) => (icons::CROSSHAIR, tr("After the recording")),
-                Shown::Missed(_) => (icons::EYE, tr("Look at the camera")),
-                Shown::Idle => (icons::CROSSHAIR, tr("Reposition")),
-            };
-            let font = look::font(13.0, weight::BOLD);
-            let words = fit(p, words, &font, rect.width() - 40.0);
-            let wide = p.layout_no_wrap(words.clone(), font.clone(), ink).size().x + 22.0;
-            let from = rect.center().x - wide / 2.0;
-            widgets::icon(p, pos2(from + 8.0, rect.center().y), icon, 16.0, ink);
-            p.text(pos2(from + 22.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
         }
         Look::Pattern => super::camera_reposition::paint_markers(p, rect),
         Look::LineUp => {
@@ -6118,7 +6124,8 @@ pub fn camera_words(facts: &Facts) -> Option<(String, String)> {
 }
 
 /// The camera's words: a pill against the tiles' side, its second line on two rows where one does not hold it; nothing over the camera.
-fn draw_camera_words(p: &Painter, rect: Rect, first: &str, second: &str, right: bool) {
+/// `side`: against the rect's right (Some(true)) or left (Some(false)) edge, or centred in it (None).
+fn draw_camera_words(p: &Painter, rect: Rect, first: &str, second: &str, side: Option<bool>) {
     let big = look::font(13.5, weight::BOLD);
     let room = rect.width() - 24.0;
     let first = fit(p, first, &big, room);
@@ -6128,7 +6135,12 @@ fn draw_camera_words(p: &Painter, rect: Rect, first: &str, second: &str, right: 
     let said = p.layout_job(job);
     let width = p.layout_no_wrap(first.clone(), big.clone(), Color32::WHITE).size().x.max(if second.is_empty() { 0.0 } else { said.size().x }) + 24.0;
     let high = if second.is_empty() { 30.0 } else { 28.0 + said.size().y };
-    let pill = if right { Rect::from_min_size(pos2(rect.right() - width, rect.top()), vec2(width, high)) } else { Rect::from_min_size(rect.left_top(), vec2(width, high)) };
+    let left = match side {
+        Some(true) => rect.right() - width,
+        Some(false) => rect.left(),
+        None => rect.center().x - width / 2.0,
+    };
+    let pill = Rect::from_min_size(pos2(left, rect.top()), vec2(width, high));
     p.rect_filled(pill, look::radius(look::RADIUS + 2.0), look::PANEL);
     if second.is_empty() {
         p.text(pill.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, first, big, look::label());
@@ -6642,7 +6654,9 @@ fn draw_caption(p: &Painter, zone: Zone, rect: Rect, facts: &Facts) {
     // Under the camera's tiles: its own words ([`camera_words`]), on the tiles' side.
     if zone == Zone::CameraCaption {
         if let Some((first, second)) = camera_words(facts) {
-            draw_camera_words(p, rect, &first, &second, facts.camera.on_the_right);
+            // In a headset the words are their own level label under the camera ([`super::vr`]): centred on it.
+            let side = if facts.desktop { Some(facts.camera.on_the_right) } else { None };
+            draw_camera_words(p, rect, &first, &second, side);
         }
         return;
     }
@@ -8169,23 +8183,36 @@ mod tests {
         assert_eq!(camera_words(&with(LineUp::On, false)).map(|w| w.0), Some(tr("Line up with VRChat's camera").to_string()));
     }
 
-    /// Reposition (batch 1206): first in the line under the camera, nearest it, with lining up by hand an icon beside it; its markers show only
-    /// while it measures; what a press came to is said under the camera, and on the button.
+    /// Reposition (batch 1206): the round button over the camera (`camera_cluster`), not in the line under it, which lay on VRChat's
+    /// "Behavior" button; the line offers lining up by hand only where Reposition cannot measure or missed; its markers show only while it
+    /// measures; what a press came to is said under the camera, and on the button.
     #[test]
-    fn reposition_comes_first_and_says_what_its_press_came_to() {
+    fn reposition_is_the_round_button_and_says_what_its_press_came_to() {
         use super::super::camera_reposition::{Missed, Shown};
         use crate::overlay::orbit::zones::Zone;
         let size = Zone::CameraAct.units().size();
         let with = |shown: Option<Shown>, line_up: LineUp, right: bool| Facts { camera: CameraNow { kit: Some(true), line_up, on_the_right: right, reposition: shown, ..Default::default() }, ..facts() };
         for right in [false, true] {
             for line_up in [LineUp::Offered, LineUp::Again] {
-                let line = items(Zone::CameraAct, size, &with(Some(Shown::Idle), line_up, right));
-                assert_eq!(line.iter().map(|i| i.action).collect::<Vec<_>>(), vec![Action::CameraReposition, Action::CameraLineUp]);
-                let (a, b) = (line[0].rect, line[1].rect);
-                assert!(!a.intersects(b) && line.iter().all(|i| Rect::from_min_size(Pos2::ZERO, size).contains_rect(i.rect)), "{line:?}");
+                // Reposition can measure: no line under the camera at all. Until its pattern lands (`camera_reposition::MEASURES`) it cannot,
+                // and lining up by hand stays offered there.
+                for shown in [Shown::Idle, Shown::Measuring, Shown::Done { by_mm: 3, deg_tenths: 4 }] {
+                    assert_eq!(needed(Zone::CameraAct, &with(Some(shown), line_up, right)), !super::super::camera_reposition::MEASURES, "{shown:?}");
+                }
+                // It missed: lining up by hand, a round icon alone, nearest the camera.
+                let missed = with(Some(Shown::Missed(Missed::NotFound)), line_up, right);
+                assert!(needed(Zone::CameraAct, &missed));
+                let line = items(Zone::CameraAct, size, &missed);
+                assert_eq!(line.iter().map(|i| i.action).collect::<Vec<_>>(), vec![Action::CameraLineUp]);
+                let b = line[0].rect;
                 assert!((b.width() - b.height()).abs() < 0.01, "lining up by hand: round");
-                assert!(if right { a.right() >= size.x - 0.01 } else { a.left() <= 0.01 }, "Reposition nearest the camera ({right})");
+                assert!(if right { b.right() >= size.x - 0.01 } else { b.left() <= 0.01 }, "nearest the camera ({right})");
             }
+            // The round button over the camera presses Reposition.
+            let cluster = items(Zone::CameraReposition, Zone::CameraReposition.units().size(), &with(Some(Shown::Idle), LineUp::Again, right));
+            assert_eq!(cluster.iter().map(|i| i.action).collect::<Vec<_>>(), vec![Action::CameraReposition]);
+            assert!(needed(Zone::CameraReposition, &with(Some(Shown::Idle), LineUp::Again, right)));
+            assert!(!needed(Zone::CameraReposition, &with(None, LineUp::Again, right)), "not where it cannot measure");
             // While lining up by hand: Done and Reset only.
             let on = items(Zone::CameraAct, size, &with(Some(Shown::Idle), LineUp::On, right));
             assert_eq!(on.iter().map(|i| i.action).collect::<Vec<_>>(), vec![Action::CameraLineUp, Action::CameraLineUpReset]);
@@ -8258,6 +8285,16 @@ mod tests {
 
     /// What a part paints with the fonts it is painted with, in the language and the look now: each text's words and where its letters lie.
     fn painted_texts(size: Vec2, draw: impl FnOnce(&Painter)) -> Vec<(String, Rect)> {
+        painted_texts_by(size, draw, false)
+    }
+
+    /// [`painted_texts`] by each text's ink, not its lines' boxes: words laid by their ink (the camera cluster's "3" over its "s") overlap
+    /// only where their letters do.
+    fn painted_inks(size: Vec2, draw: impl FnOnce(&Painter)) -> Vec<(String, Rect)> {
+        painted_texts_by(size, draw, true)
+    }
+
+    fn painted_texts_by(size: Vec2, draw: impl FnOnce(&Painter), by_ink: bool) -> Vec<(String, Rect)> {
         let ctx = egui::Context::default();
         orbiters_ui::install(&ctx);
         let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)), ..Default::default() };
@@ -8271,14 +8308,16 @@ mod tests {
             }
             super::super::retro::pass(ui.ctx(), ui.layer_id(), size);
         });
-        fn walk(shape: &Shape, out: &mut Vec<(String, Rect)>) {
+        fn walk(shape: &Shape, out: &mut Vec<(String, Rect)>, by_ink: bool) {
             match shape {
-                Shape::Vec(list) => list.iter().for_each(|s| walk(s, out)),
+                Shape::Vec(list) => list.iter().for_each(|s| walk(s, out, by_ink)),
                 Shape::Text(t) => {
                     let text = t.galley.job.text.clone();
                     // Icons are glyphs of their own, laid by their middle.
                     if !text.trim().is_empty() && !text.chars().any(|c| ('\u{E000}'..='\u{F8FF}').contains(&c)) {
-                        out.push((text, t.galley.rect.translate(t.pos.to_vec2())));
+                        let ink = t.galley.rows.iter().map(|r| r.visuals.mesh_bounds.translate(r.pos.to_vec2())).filter(|r| r.is_positive()).reduce(|a, b| a.union(b));
+                        let rect = if by_ink { ink.unwrap_or(t.galley.rect) } else { t.galley.rect };
+                        out.push((text, rect.translate(t.pos.to_vec2())));
                     }
                 }
                 _ => {}
@@ -8287,7 +8326,7 @@ mod tests {
         full.textures_delta.clear();
         let mut out = Vec::new();
         for clipped in &full.shapes {
-            walk(&clipped.shape, &mut out);
+            walk(&clipped.shape, &mut out, by_ink);
         }
         out
     }
@@ -8508,6 +8547,105 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Batch 1206: the camera's cluster in a headset, in every language and every state (idle, each pointed, counting, flying, no kit, the
+    /// timer's "…", recording and its start and stop, QR looking and failing, Translation's stages, above either hand): every word whole, in
+    /// its part, under its own button and on no other, and no two words on each other.
+    #[test]
+    fn the_camera_cluster_s_words_fit_in_every_language_and_state() {
+        use crate::state::{TranslateState, TranslateStatus};
+        use orbiters_core::settings::{CameraToolsOn, Photo3dLength};
+        use orbiters_i18n::Language;
+        use orbiters_n4n0_core::menu::PhotoMode;
+        let idle = Facts { desktop: false, vr_close: true, camera: CameraNow { kit: Some(true), ..Default::default() }, ..facts() };
+        let camera = |change: &dyn Fn(&mut CameraNow)| {
+            let mut c = idle.camera.clone();
+            change(&mut c);
+            Facts { camera: c, ..idle.clone() }
+        };
+        let translating = |state: TranslateState| {
+            let mut f = idle.clone();
+            f.translate.camera = true;
+            f.translate.status = TranslateStatus { state, ..Default::default() };
+            f
+        };
+        let mut states: Vec<(String, Facts)> = vec![
+            ("idle".into(), idle.clone()),
+            ("timer off".into(), Facts { timer: 0, ..idle.clone() }),
+            ("timer 10, 8 s".into(), Facts { timer: 10, length: Photo3dLength::Full, ..idle.clone() }),
+            ("countdown".into(), Facts { countdown: Some(10), timer: 10, picture_mode: Some(PhotoMode::People), capture_busy: true, ..idle.clone() }),
+            ("flying".into(), Facts { picture_flying: true, picture_mode: Some(PhotoMode::World), capture_busy: true, ..idle.clone() }),
+            ("no kit".into(), Facts { no_kit: true, camera: CameraNow { kit: Some(false), demo: Some(DemoSwitch::Offered), ..Default::default() }, ..idle.clone() }),
+            ("more".into(), camera(&|c| c.more = true)),
+            ("recording".into(), Facts { recording: true, recording_seconds: Some(42), capture_busy: true, ..idle.clone() }),
+            ("starting".into(), Facts { rec_starting: true, capture_busy: true, ..idle.clone() }),
+            ("stopping".into(), Facts { rec_stopping: true, capture_busy: true, ..idle.clone() }),
+            ("qr looking".into(), camera(&|c| c.qr = CameraQr::Looking)),
+            ("qr unclear".into(), camera(&|c| c.qr = CameraQr::Unclear)),
+            ("left hand".into(), camera(&|c| c.tools_on = CameraToolsOn::LeftHand)),
+            ("reposition".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Idle))),
+            ("repositioning".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Measuring))),
+            ("repositioned".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Done { by_mm: 14, deg_tenths: 21 }))),
+            ("reposition missed".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Missed(super::super::camera_reposition::Missed::NotFound)))),
+            ("right hand".into(), camera(&|c| c.tools_on = CameraToolsOn::RightHand)),
+        ];
+        for state in [TranslateState::Starting, TranslateState::LoadingTranslator, TranslateState::Aim { camera: true }, TranslateState::Looking, TranslateState::Translating(2)] {
+            states.push((format!("translate {state:?}"), translating(state)));
+        }
+        let mut failures = Vec::new();
+        for language in Language::ALL {
+            orbiters_i18n::in_language(language, || {
+                for (name, base) in &states {
+                    let hand = base.camera.tools_on.hand();
+                    let places: Vec<zones::Placed> = match hand {
+                        Some(h) => zones::camera_cluster_on_hand(h).into_iter().filter(|p| p.zone.in_camera_cluster()).collect(),
+                        None => Zone::CAMERA.iter().filter(|z| z.in_camera_cluster()).map(|z| zones::in_units(*z)).collect(),
+                    };
+                    for placed in places {
+                        let zone = placed.zone;
+                        if !needed(zone, base) {
+                            continue;
+                        }
+                        let size = placed.rect.size();
+                        let controls = items(zone, size, base);
+                        assert!(!controls.is_empty(), "{name}: {zone:?} needed but empty");
+                        // Each control pointed at in turn, and none.
+                        for pointed in std::iter::once(None).chain(controls.iter().map(|i| Some(i.action))) {
+                            let facts = Facts { pointed, ..base.clone() };
+                            let controls = items(zone, size, &facts);
+                            let hover = pointed.and_then(|a| controls.iter().position(|i| i.action == a));
+                            let texts = painted_inks(size, |p| paint(p, zone, size, &facts, hover, None));
+                            let at = format!("{} {name} {zone:?} pointed {pointed:?}", language.tag());
+                            let part = Rect::from_min_size(pos2(0.0, 0.0), size).expand(1.5);
+                            for (i, (text, rect)) in texts.iter().enumerate() {
+                                let ink = rect.shrink2(vec2(0.0, (rect.height() * 0.12).min(3.0)));
+                                let stage = crate::translate_words::camera_tile(&facts.translate).word;
+                                if text.ends_with('\u{2026}') && text.as_str() != tr("Stopping…") && text.as_str() != tr("Starting…") && *text != stage {
+                                    failures.push(format!("{at}: {text:?} is cut"));
+                                }
+                                if !part.contains_rect(ink) {
+                                    failures.push(format!("{at}: {text:?} at {ink:?} leaves the part {size:?}"));
+                                }
+                                for (other, o) in &texts[i + 1..] {
+                                    // A label's own soft edge (`camera_cluster::soft_text`): dark copies of it up to 1.6 units off on every
+                                    // side, so two of them up to 3.2 apart.
+                                    if other == text && (o.center() - rect.center()).length() < 4.0 {
+                                        continue;
+                                    }
+                                    let o = o.shrink2(vec2(0.0, (o.height() * 0.12).min(3.0)));
+                                    if ink.shrink(1.0).intersects(o.shrink(1.0)) {
+                                        failures.push(format!("{at}: {text:?} lies on {other:?}"));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        failures.dedup();
+        assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
     }
 }
 

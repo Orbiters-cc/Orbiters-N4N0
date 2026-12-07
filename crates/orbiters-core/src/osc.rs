@@ -1081,6 +1081,7 @@ impl OscService {
         let packet = OscPacket::Message(OscMessage { addr: address.to_string(), args });
         let bytes = rosc::encoder::encode(&packet)?;
         self.sender.send_to(&bytes, to)?;
+        told_sent(&packet);
         Ok(())
     }
 
@@ -1096,7 +1097,21 @@ impl OscService {
         let packet = OscPacket::Bundle(rosc::OscBundle { timetag: (0, 1).into(), content });
         let bytes = rosc::encoder::encode(&packet)?;
         self.sender.send_to(&bytes, to)?;
+        told_sent(&packet);
         Ok(())
+    }
+}
+
+/// What is told of every message sent to VRChat once it went (the desktop app's flight recorder): set once by the program. A send
+/// that failed is not told: a record of a message means it left.
+pub static SENT: std::sync::OnceLock<fn(&str, &[OscType])> = std::sync::OnceLock::new();
+
+/// Tells [`SENT`] of each message in a packet that was sent.
+fn told_sent(packet: &OscPacket) {
+    let Some(seen) = SENT.get() else { return };
+    match packet {
+        OscPacket::Message(m) => seen(&m.addr, &m.args),
+        OscPacket::Bundle(b) => b.content.iter().for_each(told_sent),
     }
 }
 

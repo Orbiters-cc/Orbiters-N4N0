@@ -452,6 +452,28 @@ pub enum VrMotion {
     Matched,
 }
 
+/// Where the camera's tools float in a headset (batch 1206, Enzo's draft): above VRChat's camera panel, or above one hand, whichever hand
+/// the camera is in (`overlay::orbit::vr`). Chosen with the tools' own Left hand / Right hand buttons, and Center back.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CameraToolsOn {
+    #[default]
+    Camera,
+    LeftHand,
+    RightHand,
+}
+
+impl CameraToolsOn {
+    /// The hand they float above (0 left, 1 right), if any.
+    pub fn hand(self) -> Option<usize> {
+        match self {
+            Self::Camera => None,
+            Self::LeftHand => Some(0),
+            Self::RightHand => Some(1),
+        }
+    }
+}
+
 /// What opens the tool lit around VRChat's wheel on a Mac, where the mouse is pushed to it with no key held and a click is VRChat's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -511,6 +533,8 @@ pub struct OrbitSettings {
     pub page_size_vr: f32,
     pub page_size_desktop: f32,
     pub vr_motion: VrMotion,
+    /// Where the camera's tools float in a headset ([`CameraToolsOn`]).
+    pub camera_tools_on: CameraToolsOn,
     /// How smoothly what is rigid follows the hand on the Quick Menu, and on the wheel: the time constants of their filters, in milliseconds. Enzo, in the headset: VRChat's own are about 35 ms and 20 ms. VRChat's menu moves as if smoothed, which no delay matched (Enzo: "even at 1.5 frames ahead").
     pub vr_smoothing_quick_menu_ms: f32,
     pub vr_smoothing_wheel_ms: f32,
@@ -636,7 +660,7 @@ impl OrbitSettings {
 
 impl Default for OrbitSettings {
     fn default() -> Self {
-        Self { camera_tiles: true, camera_pattern: false, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, display: MenuDisplay::AvatarScreen, wheel: true, quick_menu: true, vr_size: 1.0, page_size_vr: 1.0, page_size_desktop: 1.0, vr_motion: VrMotion::Springy, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0, vr_wheel_hold_ms: Self::DEFAULT_WHEEL_HOLD_MS, vr_wheel_hold_default: Self::DEFAULT_WHEEL_HOLD_MS }
+        Self { camera_tiles: true, camera_pattern: false, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, display: MenuDisplay::AvatarScreen, wheel: true, quick_menu: true, vr_size: 1.0, page_size_vr: 1.0, page_size_desktop: 1.0, vr_motion: VrMotion::Springy, camera_tools_on: CameraToolsOn::Camera, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0, vr_wheel_hold_ms: Self::DEFAULT_WHEEL_HOLD_MS, vr_wheel_hold_default: Self::DEFAULT_WHEEL_HOLD_MS }
     }
 }
 

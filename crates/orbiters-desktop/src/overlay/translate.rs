@@ -1273,7 +1273,13 @@ impl Retired {
 }
 
 fn set_status(shared: &Mutex<Shared>, state: TranslateState) {
-    shared.locked().status.state = state;
+    let mut s = shared.locked();
+    // Each change of kind goes to translate.log (a download's progress only once): batch 1207's near17d run never said
+    // "reading started" and left no trace of why (a download, a reader that could not start, no headset view).
+    if std::mem::discriminant(&s.status.state) != std::mem::discriminant(&state) {
+        note(&format!("state: {state:?}")); // i18n: not shown (a log's line)
+    }
+    s.status.state = state;
 }
 
 /// Lowers this thread's priority: reading text must never take time from VRChat.
@@ -1479,6 +1485,7 @@ pub(crate) fn failure_state(f: &Failure) -> TranslateState {
 fn run(shared: &Mutex<Shared>, stop: &AtomicBool, from: (Option<vr::compositor::MirrorSource>, Option<u32>)) {
     use orbiters_openvr::mirror::EyeReader;
     lower_priority();
+    note(&format!("reading thread: starting (headset view {}, models missing {})", if from.0.is_some() { "found" } else { "none" }, orbiters_translate::models::missing().len())); // i18n: not shown (a log's line)
     // The process's memory before anything of translation is in it: the model's share is told from it (batch 1203).
     shared.locked().model.before_mb = own_memory_mb();
     // The models first (a download the first time).

@@ -209,6 +209,8 @@ pub struct Tracker {
     pub moved: [f32; 2],
     /// Re-anchoring is measured but not done (a development switch, to measure how far lines slide without it).
     pub hold_anchors: bool,
+    /// The eyes anchor already corrected the world transform for this look.
+    pub eyes_registered: bool,
     /// Texts found to move with the head, and until when they are left alone.
     pub head_locked: Vec<(String, V3, f64)>,
     /// The sticks moved the player during this look's picture or just before: VRChat shows its motion a little after
@@ -288,7 +290,7 @@ impl Tracker {
         let suppressed = |k: &str, at: V3, distance: f32| locked.iter().any(|(h, eye, _)| h == k && geometry::norm(sub(*eye, at)) < 0.03 + 0.02 * distance);
         sightings.retain(|s| !suppressed(&key(&s.text), s.in_eye, s.placed.distance));
         self.tracks.retain(|t| !suppressed(&t.key, t.in_eye, t.placed.distance));
-        let mut followed = if self.moving { Followed::default() } else { self.reanchor(&sightings) };
+        let mut followed = if self.moving || self.eyes_registered { Followed::default() } else { self.reanchor(&sightings) };
         followed.held = self.hold_anchors && (followed.moved.is_some() || followed.turned.is_some());
         if !followed.held {
             let turn = followed.turned.map_or(geometry::IDENTITY, |a| crate::motion::turn_about(followed.about, a));
@@ -476,6 +478,19 @@ impl Tracker {
         }
         // A new line where a known one is (the same place, other letters): the newer read wins.
         keep.retain(|t| !fresh.iter().any(|f| geometry::norm(sub(f.placed.centre(), t.placed.centre())) < 0.5 * f.placed.height.max(t.placed.height) && t.sightings == 1 && t.last_seen < now));
+        // A new stereo read confirms which physical row is occupied. A missed copy
+        // inside that same piece of lettering can retire without touching an adjacent
+        // row or a second sign of the same name read in this look.
+        if self.world_reads {
+            let confirmed: Vec<_> = keep.iter().filter(|t| t.settled() && t.last_seen == now && t.placed.measured)
+                .map(|t| (t.key.clone(), t.placed)).collect();
+            keep.retain(|t| t.last_seen == now || !confirmed.iter().any(|(key, p)| {
+                let h = p.height.min(t.placed.height);
+                let d = sub(t.placed.centre(), p.centre());
+                *key == t.key && geometry::norm(d) < 0.45 * h
+                    && geometry::dot(d, geometry::axis(&p.pose, 0)).abs() < 0.3 * p.width.min(t.placed.width)
+            }));
+        }
         keep.extend(fresh);
         self.tracks = keep;
         followed
@@ -977,6 +992,50 @@ mod tests {
         }
         let distance = geometry::norm(p);
         Sighting { text: text.into(), confidence: 0.9, placed: Placed { pose, width: 0.5, height: 0.08, measured: true, distance }, colours: Colours { background: [255; 3], text: [0; 3] }, context: vec![], in_eye: p }
+    }
+
+    #[test]
+    fn registered_board_keeps_its_rows_across_disagreeing_looks_and_a_backward_step() {
+        let mut tracker = Tracker { eyes_registered: true, world_reads: true, ..Default::default() };
+        let row = |word, p| {
+            let mut s = seen_at(word, p);
+            s.placed.height = 0.120;
+            s
+        };
+        let board = || vec![row("North", [-0.383, 0.643, -4.296]), row("South", [-0.379, 1.477, -4.320]),
+            row("Entrance", [-0.214, 1.112, -4.318])];
+        for now in [0., 1.] { tracker.update(now, board(), &|_| Seen::Open); }
+        let first = tracker.tracks[0].id;
+        let entrance = tracker.tracks[2].id;
+        tracker.moved = [1.8, 7.7];
+        // The near17h 15:04:37 common shift, observed on two rows. It must not move the third.
+        let mut wrong = board();
+        wrong.truncate(2);
+        for s in &mut wrong {
+            s.placed.pose[0][3] += 0.162;
+            s.placed.pose[1][3] -= 0.177;
+        }
+        let f = tracker.update(3., wrong, &|_| Seen::Masked);
+        assert!(f.moved.is_none() && f.turned.is_none());
+        assert_eq!(tracker.get(entrance).unwrap().placed.centre(), board()[2].placed.centre());
+        let mut again = row("North", [-0.380, 0.646, -4.305]);
+        again.placed.distance = 5.67;
+        tracker.update(13., vec![again.clone()], &|_| Seen::Open);
+        assert_eq!(tracker.tracks.iter().filter(|t| t.key == "North").count(), 1);
+        assert_eq!(tracker.get(first).unwrap().sightings, 3);
+
+        // A previously independent track now lies within the same ink. Its
+        // exact-key reread retires the missed twin, while the next row survives.
+        let mut twin = tracker.get(first).unwrap().clone();
+        twin.id = 100;
+        twin.placed.pose[2][3] -= 0.025;
+        tracker.tracks.push(twin.clone());
+        twin.id = 101;
+        twin.placed.pose[1][3] += 0.120;
+        tracker.tracks.push(twin);
+        tracker.update(14., vec![again], &|_| Seen::Masked);
+        assert!(tracker.get(100).is_none());
+        assert!(tracker.get(101).is_some());
     }
 
     /// near17g: "Pickups" was found 6 cm right of its words and its label sat a letter off; the peek at rest read the

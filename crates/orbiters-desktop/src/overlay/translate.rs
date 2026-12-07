@@ -242,6 +242,8 @@ struct Shared {
     moved: [f32; 2],
     moved_at: Option<Instant>,
     anchor_error: [f32; 2],
+    /// Whether a recent physical reading registered this capture in the world.
+    eyes_registered: bool,
     /// Lines found again elsewhere than the anchors had them: by how much (anchor space), for the walking speed to learn.
     corrections: Vec<(orbiters_translate::geometry::V3, Option<f32>)>,
     /// SteamVR's eye-to-head transforms and projection tangents (left, right).
@@ -727,6 +729,9 @@ impl TranslateHost {
             }
             s.moved = self.motion.total;
             let position = self.motion.fused.pos.iter().map(|p| p.xx).fold(0.0f64, f64::max);
+            let at = now.saturating_duration_since(self.clock).as_secs_f64();
+            s.eyes_registered = follow == WorldFollow::Eyes && held && self.motion.fused.reference.is_some()
+                && self.motion.fused.last_at.is_some_and(|last| at - last <= motion::ANCHOR_TIMELINE_S);
             s.anchor_error = [position.sqrt() as f32, self.motion.fused.yaw.xx.sqrt() as f32];
             // Lines found again elsewhere: how far the walk was misjudged, in tracking space, to learn the speed from.
             for (by, turned) in std::mem::take(&mut s.corrections) {
@@ -1743,9 +1748,9 @@ fn reading(
     // VRChat's camera's picture and the held screen's, read flat (batch 1205).
     let mut flat = FlatRead::default();
     while !stop.load(Ordering::Relaxed) {
-        let (heads, eyes, paused, shown, now_settings, moved, moved_at, world, registration, anchor_error) = {
+        let (heads, eyes, paused, shown, now_settings, moved, moved_at, world, registration, anchor_error, eyes_registered) = {
             let s = shared.locked();
-            (s.heads.clone(), s.eyes, s.paused, s.shown.clone(), s.settings.clone(), s.moved, s.moved_at, s.world, s.registration, s.anchor_error)
+            (s.heads.clone(), s.eyes, s.paused, s.shown.clone(), s.settings.clone(), s.moved, s.moved_at, s.world, s.registration, s.anchor_error, s.eyes_registered)
         };
         // The world's registration lost: no line placed before is kept (its translation is, in the cache).
         if registration != registration_done {
@@ -1765,6 +1770,7 @@ fn reading(
             c.tracker.away_s = away_for(world);
             c.tracker.moved = moved;
             c.tracker.anchor_error = anchor_error;
+            c.tracker.eyes_registered = eyes_registered;
             // VRChat shows the sticks' motion a little later than they are read: a look up to 0.4 s after they moved
             // the player does not re-anchor.
             c.tracker.moving = moved_at.is_some_and(|t| t.elapsed() < Duration::from_millis(400));

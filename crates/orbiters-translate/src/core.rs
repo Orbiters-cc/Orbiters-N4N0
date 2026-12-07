@@ -329,17 +329,18 @@ impl Core {
 
     /// The part of a step after the text is read (the caller may read with the engine taken out of the core, so that
     /// translations arriving meanwhile show): place, follow, ask, paint. `now` is when the look's picture was taken.
-    pub fn follow(&mut self, now: f64, look: &Look, lines: Vec<crate::ocr::Line>, timings: Timings, gaze: (V3, V3)) -> Scene {
+    pub fn follow(&mut self, now: f64, look: &Look, read: pipeline::ReadLines, timings: Timings, gaze: (V3, V3)) -> Scene {
+        let pipeline::ReadLines { complete: lines, mut clipped } = read;
         let read_at = self.clock.elapsed().as_secs_f64();
         let t = std::time::Instant::now();
         if self.log_text {
             self.log.push(format!("read: {:?}", lines.iter().map(|l| (l.text.as_str(), (l.confidence * 100.0).round())).collect::<Vec<_>>())); // i18n: not shown (a log's line)
         }
         let lines: Vec<_> = lines.into_iter().filter(|l| language::needs_translating(&l.text, &self.reader.target, &self.reader.reads)).collect();
-        let sightings = pipeline::sightings(look, &lines);
+        let sightings = pipeline::sightings(look, &lines, &mut clipped);
         self.tracker.head = Some(gaze.0);
         let locked = self.tracker.head_locked.len();
-        let followed = self.tracker.update(now, sightings, &|track: &Track| pipeline::seen(look, track));
+        let followed = self.tracker.update(now, sightings, &|track: &Track| pipeline::seen(look, track, &clipped));
         if self.log_text {
             let at = |t: &Track| t.placed.centre().map(|v| (v * 100.0).round() / 100.0);
             self.log.push(format!("followed: {:?}", self.tracker.tracks.iter().map(|t| (t.text.as_str(), at(t), t.placed.measured, t.sightings)).collect::<Vec<_>>())); // i18n: not shown (a log's line)
@@ -712,6 +713,46 @@ mod tests {
         assert_eq!(core.tracker.tracks[0].text, "出口はこちらです");
         let scene = core.after_look(5.0, gaze(0.0), Default::default());
         assert!(scene.quads.iter().any(|q| q.track == id), "no gap while the new translation is on its way");
+    }
+
+    #[test]
+    fn a_partial_read_leaves_the_known_translation_on_its_words() {
+        use crate::geometry::{EyeView, Mirror, IDENTITY};
+        use crate::ocr::{Line, TextBox};
+        use crate::place::Pair;
+
+        let pixels = vec![48; 80 * 80 * 4];
+        let picture = pipeline::rgba(80, 80, &pixels);
+        let view = EyeView { eye: IDENTITY, mirror: Mirror::whole_eye([-1.0, 1.0, -1.0, 1.0]), size: [80.0; 2] };
+        let mut look = Look { pair: Pair { pictures: [picture; 2], from: [[0; 2]; 2], views: [view; 2] }, area: [0, 0, 80, 80], shown: &[], zoom: None };
+        let read = |text: &str, x: f32| pipeline::ReadLines {
+            complete: vec![Line {
+                text: text.into(), boxed: TextBox { corners: [[x, 30.0], [60.0, 30.0], [60.0, 50.0], [x, 50.0]], score: 1.0, vertical: false },
+                confidence: 1.0, reader: crate::ocr::Reader::Main, glyphs: vec![],
+            }],
+            clipped: vec![],
+        };
+        let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
+        core.cache.put("fr", "Colliders", "Collisions".into());
+        look.area = [35, 0, 45, 80];
+        for t in [0.0, 0.4] {
+            let scene = core.follow(t, &look, read("liders", 35.0), Default::default(), gaze(0.0));
+            assert!(scene.quads.is_empty() && core.tracker.tracks.is_empty() && core.in_flight.is_empty());
+        }
+        look.area = [0, 0, 80, 80];
+        core.follow(1.0, &look, read("Colliders", 20.0), Default::default(), gaze(0.0));
+        let first = core.follow(1.4, &look, read("Colliders", 20.0), Default::default(), gaze(0.0));
+        assert_eq!(first.quads.len(), 1);
+        let original = &first.quads[0];
+        look.area = [35, 0, 45, 80];
+        for t in [2.0, 5.0, 30.0] {
+            let scene = core.follow(t, &look, read("liders", 35.0), Default::default(), gaze(0.0));
+            assert_eq!(scene.quads.len(), 1);
+            assert_eq!((scene.quads[0].track, scene.quads[0].pose), (original.track, original.pose));
+            assert!(Arc::ptr_eq(&scene.quads[0].picture, &original.picture));
+            assert_eq!(core.tracker.get(original.track).unwrap().misses, 0);
+            assert!(core.in_flight.is_empty());
+        }
     }
 
     #[test]

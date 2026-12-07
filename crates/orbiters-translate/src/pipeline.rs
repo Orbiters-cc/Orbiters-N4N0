@@ -3,10 +3,12 @@
 //! surrounded the lines already shown. Pure of SteamVR: the tests feed it still pictures.
 
 use crate::geometry::{self, add, scale, EyeView, M34, V3};
-use crate::ocr::{det_size, DetInput, Detector, Line, Polygon, Reader, Recogniser, Rgba};
+use crate::ocr::{det_size, DetInput, Detector, Line, Polygon, Reader, Recogniser, Rgba, TextBox};
 use crate::place::{self, Pair, Placed};
 use crate::track::{Colours, Seen, Sighting, Track};
 use std::time::Instant;
+mod edge;
+pub use edge::whole_source;
 
 /// One of our own overlays as it was when the pictures were taken: what to mask out of them.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,6 +53,14 @@ pub struct Timings {
     pub zoomed: bool,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct ReadLines {
+    /// Recognised source lines from complete left-eye detections; placement checks the other eye.
+    pub complete: Vec<Line>,
+    /// Bounds of incomplete detections in whole-eye pixels, retained as evidence for known lines.
+    pub clipped: Vec<TextBox>,
+}
+
 /// The text reader's models, loaded.
 pub struct Engine {
     pub detector: Detector,
@@ -81,7 +91,7 @@ impl Engine {
     }
 
     /// The lines of text in the look's part of the left eye, our overlays left out.
-    pub fn read(&mut self, look: &Look) -> anyhow::Result<(Vec<Line>, Timings)> {
+    pub fn read(&mut self, look: &Look) -> anyhow::Result<(ReadLines, Timings)> {
         let from = look.pair.from[0];
         // In the picture's own pixels (it may be a part of the eye).
         let hidden: Vec<Polygon> = look
@@ -95,9 +105,15 @@ impl Engine {
 
     /// [`Engine::read`] with our overlays' outlines given in the picture's own pixels (`hidden`); `area` and `zoom` in the
     /// whole eye's, the picture taken at `from` in it.
-    pub fn read_masked(&mut self, left: Rgba, from: [u32; 2], area: [u32; 4], zoom: Option<[u32; 4]>, hidden: &[Polygon]) -> anyhow::Result<(Vec<Line>, Timings)> {
+    pub fn read_masked(&mut self, left: Rgba, from: [u32; 2], area: [u32; 4], zoom: Option<[u32; 4]>, hidden: &[Polygon]) -> anyhow::Result<(ReadLines, Timings)> {
         let mut timings = Timings::default();
-        let area = [area[0].saturating_sub(from[0]), area[1].saturating_sub(from[1]), area[2].min(left.width), area[3].min(left.height)];
+        let captured = [from[0], from[1], left.width, left.height];
+        let local = |r| {
+            let [x, y, w, h] = edge::intersect(r, captured);
+            [x - from[0], y - from[1], w, h]
+        };
+        let area = local(area);
+        if area[2] == 0 || area[3] == 0 { return Ok((ReadLines::default(), timings)); }
         let hidden = hidden.to_vec();
         // What the detector and the recogniser read: the picture with our overlays filled with what surrounds them. With only
         // the detector's input greyed, a box's own margin reached into one beside its line, and the recogniser read our letters
@@ -108,18 +124,24 @@ impl Engine {
         let blanked = (!hidden.is_empty()).then(|| blank(left, &hidden));
         let reading = blanked.as_deref().map_or(left, |pixels| Rgba { width: left.width, height: left.height, pixels });
         let t = Instant::now();
-        let boxes = self.detector.detect(&DetInput { picture: reading, area, size: det_size(area, self.detail), hidden: &[] })?;
-        // A line partly under one of our overlays is not read: it would read our own letters.
-        let mut boxes = boxes;
+        let mut boxes = self.detector.detect(&DetInput { picture: reading, area, size: det_size(area, self.detail), hidden: &[] })?;
+        let known: Vec<_> = boxes.iter().map(|b| b.bounds()).collect();
+        let mut clipped = Vec::new();
+        let mut complete = |b: &TextBox, pass| {
+            if edge::cuts_ink(reading, pass, b) {
+                clipped.push(b.clone());
+                false
+            } else { true }
+        };
+        boxes.retain(|b| complete(b, area));
         if let Some(z) = zoom {
-            let z = [z[0].saturating_sub(from[0]), z[1].saturating_sub(from[1]), z[2], z[3]];
-            if z[0] + z[2] <= left.width && z[1] + z[3] <= left.height {
+            let z = local(z);
+            if z[2] != 0 && z[3] != 0 {
                 let near = self.detector.detect(&DetInput { picture: reading, area: z, size: det_size(z, self.detail), hidden: &[] })?;
                 // Lines the main pass found already are kept from it; what only the closer look found is added.
-                let known: Vec<[f32; 4]> = boxes.iter().map(|b| b.bounds()).collect();
                 boxes.extend(near.into_iter().filter(|b| {
                     let c = b.centre();
-                    !known.iter().any(|k| c[0] >= k[0] && c[0] <= k[2] && c[1] >= k[1] && c[1] <= k[3])
+                    !known.iter().any(|k| c[0] >= k[0] && c[0] <= k[2] && c[1] >= k[1] && c[1] <= k[3]) && complete(b, z)
                 }));
                 timings.zoomed = true;
             }
@@ -151,13 +173,24 @@ impl Engine {
         lines.retain(|l| l.confidence >= LEAST && !l.text.trim().is_empty());
         timings.read = t.elapsed().as_secs_f32() * 1000.0;
         timings.lines = lines.len();
-        // Back to whole-eye pixels.
+        // The parent detector box passed the ink check. The recogniser's padding can still run
+        // past the clear border of a complete word. Keep only the visible extent for projection.
         for l in &mut lines {
-            for c in &mut l.boxed.corners {
+            for p in &mut l.boxed.corners {
+                for i in 0..2 {
+                    if area[i + 2] >= 2 {
+                        p[i] = p[i].clamp((area[i] + 1) as f32, (area[i] + area[i + 2] - 1) as f32);
+                    }
+                }
+            }
+        }
+        // Back to whole-eye pixels.
+        for b in lines.iter_mut().map(|l| &mut l.boxed).chain(&mut clipped) {
+            for c in &mut b.corners {
                 *c = [c[0] + from[0] as f32, c[1] + from[1] as f32];
             }
         }
-        Ok((lines, timings))
+        Ok((ReadLines { complete: lines, clipped }, timings))
     }
 }
 
@@ -240,19 +273,31 @@ fn own_script(reader: Reader, text: &str) -> bool {
 }
 
 /// The lines of a look placed in the room, with their colours and surroundings.
-pub fn sightings(look: &Look, lines: &[Line]) -> Vec<Sighting> {
+pub fn sightings(look: &Look, lines: &[Line], clipped: &mut Vec<TextBox>) -> Vec<Sighting> {
+    let area = edge::intersect(look.area, edge::capture(&look.pair, 0));
+    let lines: Vec<_> = lines.iter().filter(|l| {
+        let whole = l.boxed.corners.iter().all(|&p| edge::inside(area, p));
+        if !whole { clipped.push(l.boxed.clone()); }
+        whole
+    }).collect();
     let found: Vec<place::Found> = lines.iter().map(|l| place::measure(&look.pair, &l.boxed)).collect();
     let placed = place::place_all(&look.pair.views[0], &found);
     lines
         .iter()
         .zip(placed)
-        .map(|(l, p)| Sighting {
-            text: l.text.clone(),
-            confidence: l.confidence,
-            colours: colours(&look.pair, &l.boxed),
-            context: context(&look.pair, &p).unwrap_or_default(),
-            in_eye: geometry::apply(&geometry::inverse(&look.pair.views[0].eye), p.centre()),
-            placed: p,
+        .filter_map(|(l, p)| {
+            if !edge::fits_right(&look.pair, &l.boxed, &p) {
+                clipped.push(l.boxed.clone());
+                return None;
+            }
+            Some(Sighting {
+                text: l.text.clone(),
+                confidence: l.confidence,
+                colours: colours(&look.pair, &l.boxed),
+                context: context(&look.pair, &p).unwrap_or_default(),
+                in_eye: geometry::apply(&geometry::inverse(&look.pair.views[0].eye), p.centre()),
+                placed: p,
+            })
         })
         .collect()
 }
@@ -329,16 +374,27 @@ pub fn context_changed(before: &[f32], now: &[f32]) -> bool {
 /// What a look could tell of a followed line: open when its middle is in the part read and nothing of ours covers it,
 /// covered when its own translation does (its surroundings then compared), at the edge when on screen but not read,
 /// away when off the screen.
-pub fn seen(look: &Look, track: &Track) -> Seen {
+pub fn seen(look: &Look, track: &Track, clipped: &[TextBox]) -> Seen {
     let view = &look.pair.views[0];
     let Some(c) = view.project(track.placed.centre()) else { return Seen::Away };
-    if c[0] < 0.0 || c[1] < 0.0 || c[0] > view.size[0] || c[1] > view.size[1] {
-        return Seen::Away;
-    }
-    let a = look.area;
-    if c[0] < a[0] as f32 || c[1] < a[1] as f32 || c[0] > (a[0] + a[2]) as f32 || c[1] > (a[1] + a[3]) as f32 {
-        // On screen, outside the part read.
-        return Seen::Edge;
+    let a = edge::intersect(look.area, edge::capture(&look.pair, 0));
+    let whole = edge::whole_source(&track.placed, &look.pair.views, [a, edge::capture(&look.pair, 1)]);
+    if !whole || !clipped.is_empty() {
+        let partial = if track.settled() { Seen::Masked } else { Seen::Edge };
+        let corners = track.placed.corners().map(|p| view.project(p));
+        if let [Some(tl), Some(tr), Some(br), Some(bl)] = corners {
+            let bounds = Polygon(vec![tl, tr, br, bl]).bounds();
+            let overlaps = |r: [f32; 4]| bounds[0] < r[2] && r[0] < bounds[2] && bounds[1] < r[3] && r[1] < bounds[3];
+            if !overlaps([0.0, 0.0, view.size[0], view.size[1]]) { return Seen::Away; }
+            if !overlaps([a[0] as f32, a[1] as f32, (a[0] + a[2]) as f32, (a[1] + a[3]) as f32]) {
+                // In the periphery, outside the capture. A source crossing the picture edge
+                // is still partly visible even when the captured middle contains none of it.
+                let full_eye = [0, 0, view.size[0] as u32, view.size[1] as u32];
+                return if [tl, tr, br, bl].iter().all(|&p| edge::inside(full_eye, p)) { Seen::Edge } else { partial };
+            }
+            if clipped.iter().any(|b| overlaps(b.bounds())) { return partial; }
+        }
+        if !whole { return partial; }
     }
     for s in look.shown {
         if let Some(outline) = s.outline(view) {

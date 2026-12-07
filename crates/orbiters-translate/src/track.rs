@@ -72,7 +72,8 @@ pub enum Seen {
     Open,
     /// Under its own translation: only its surroundings could be compared.
     Covered { changed: bool },
-    /// A returned line still behind its own mask. Only a verified peek may count a miss.
+    /// The words are partly outside the read, or a returned line is still behind its own mask.
+    /// Neither is evidence against an established track.
     Masked,
     /// On screen, but outside the part read (or under another of our overlays): nothing to tell.
     Edge,

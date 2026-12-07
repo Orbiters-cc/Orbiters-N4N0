@@ -1904,11 +1904,13 @@ fn reading(
         // confirmed; not found in two looks (`track::MISSES`), it goes (orchestrator 2026-12-06: a changed sign's old label shows
         // that long at most, an unchanged one stays on its words from the first frame back).
         let target = heads.back().and_then(|(_, h)| {
-            let view = EyeView { eye: compose(h, &eye_to_head[0]), mirror: Mirror::whole_eye(raw[0]), size: whole_size.map(|v| v as f32) };
+            let views = [0, 1].map(|k| EyeView { eye: compose(h, &eye_to_head[k]), mirror: Mirror::whole_eye(raw[k]), size: pictures[k].whole.map(|v| v as f32) });
             let c = lock();
             shown.iter().filter_map(|s| {
                 let id = s.track?;
-                (c.tracker.get(id)?.returned && peek::readable(s, &view, areas[0])).then(|| (id, peek::bounds(s, &view)))
+                let track = c.tracker.get(id)?;
+                (track.returned && orbiters_translate::pipeline::whole_source(&track.placed, &views, areas)
+                    && (0..2).all(|k| peek::readable(s, &views[k], areas[k]))).then(|| (id, peek::bounds(s, &views[0])))
             }).min_by_key(|(id, _)| (*id <= last_peek, *id))
         });
         let began = Instant::now();
@@ -1954,8 +1956,7 @@ fn reading(
             if s.registration != registration || s.through != Through::World || s.paused { continue; }
         }
         let pictures_ms = began.elapsed().as_secs_f32() * 1000.0;
-        let whole = pictures[0].whole.map(|v| v as f32);
-        let views = [0, 1].map(|k| EyeView { eye: compose(&head, &eye_to_head[k]), mirror: Mirror::whole_eye(raw[k]), size: whole });
+        let views = [0, 1].map(|k| EyeView { eye: compose(&head, &eye_to_head[k]), mirror: Mirror::whole_eye(raw[k]), size: pictures[k].whole.map(|v| v as f32) });
         let known = whole_size[0] < u32::MAX / 4;
         whole_size = pictures[0].whole;
         // The part read, in the whole eye's pixels (the whole eye at a first look, its size not known before).

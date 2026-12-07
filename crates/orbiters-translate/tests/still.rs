@@ -194,14 +194,14 @@ fn our_own_translations_are_masked_and_known_as_covered() {
         pending_source: None,
         unverified_peeks: 0,
     };
-    assert_eq!(pipeline::seen(&look, &track), Seen::Covered { changed: false });
+    assert_eq!(pipeline::seen(&look, &track, &[]), Seen::Covered { changed: false });
     track.id = 2;
-    assert_eq!(pipeline::seen(&look, &track), Seen::Edge, "under another overlay of ours: on screen, nothing can be told");
+    assert_eq!(pipeline::seen(&look, &track, &[]), Seen::Edge, "under another overlay of ours: on screen, nothing can be told");
     // The sign gone (the same look without it): its surroundings changed.
     let empty = [render_eye(&views[0], SIZE, &plain_room, &[]), render_eye(&views[1], SIZE, &plain_room, &[])];
     track.id = 1;
     let look = Look { pair: Pair { pictures: [empty[0].view(), empty[1].view()], from: [[0, 0]; 2], views }, area: [0, 0, SIZE[0], SIZE[1]], shown: &shown, zoom: None };
-    assert_eq!(pipeline::seen(&look, &track), Seen::Covered { changed: true });
+    assert_eq!(pipeline::seen(&look, &track, &[]), Seen::Covered { changed: true });
 }
 
 #[test]
@@ -376,11 +376,12 @@ fn five_scripts_are_read_at_an_angle_and_placed() {
         let pictures = render(&views, std::slice::from_ref(&sign));
         let look = Look { pair: pair(&pictures, views), area: [243, 270, 1134, 1260], shown: &[], zoom: None };
         let (lines, timings) = engine.read(&look).unwrap();
+        let lines = lines.complete;
         println!("{distance} m, yaw {yaw}: {lines:?} {timings:?}", lines = lines.iter().map(|l| (&l.text, l.confidence)).collect::<Vec<_>>());
         for want in LINES {
             assert!(lines.iter().any(|l| l.text.replace(' ', "") == want.replace(' ', "")), "{want} read at {distance} m, yaw {yaw}: {:?}", lines.iter().map(|l| &l.text).collect::<Vec<_>>());
         }
-        let sightings = pipeline::sightings(&look, &lines);
+        let sightings = pipeline::sightings(&look, &lines, &mut Vec::new());
         for (l, s) in lines.iter().zip(&sightings) {
             let i = LINES.iter().position(|w| w.replace(' ', "") == l.text.replace(' ', "")).unwrap();
             let off = norm(sub(s.placed.centre(), line_centre(&sign, i)));
@@ -403,6 +404,7 @@ fn our_own_translation_is_not_read_again() {
     let shown = [Shown { pose: placed.pose, width: placed.width, height: placed.height, track: Some(1) }];
     let look = Look { pair: p, area: [0, 0, SIZE[0], SIZE[1]], shown: &shown, zoom: None };
     let (lines, _) = engine.read(&look).unwrap();
+    let lines = lines.complete;
     assert!(!lines.iter().any(|l| l.text.contains("出口")), "{:?}", lines.iter().map(|l| &l.text).collect::<Vec<_>>());
     assert!(lines.iter().any(|l| l.text.contains("欢迎")), "the rest is read");
 }
@@ -471,7 +473,7 @@ fn read_fixture(engine: &mut pipeline::Engine, picture: &orbiters_translate::pic
     let view = views(&head_at(0.0, 0.0))[0];
     let view = EyeView { size: [p.width as f32, p.height as f32], ..view };
     let look = Look { pair: Pair { pictures: [p.view(), p.view()], from: [[0, 0]; 2], views: [view, view] }, area: [0, 0, p.width, p.height], shown: &[], zoom: None };
-    engine.read(&look).unwrap().0
+    engine.read(&look).unwrap().0.complete
 }
 
 /// The two posters of the station the first sandbox run did not translate: what is read of them at the sandbox's eye
@@ -732,6 +734,7 @@ fn through_the_frame_only_the_sign_aimed_at_is_read() {
     let area = frame.read_area(&views[0]).unwrap();
     let look = Look { pair: pair(&pictures, views), area, shown: &[], zoom: None };
     let (lines, timings) = engine.read(&look).unwrap();
+    let lines = lines.complete;
     println!("through the frame {area:?}: {:?} {timings:?}", lines.iter().map(|l| (&l.text, l.confidence)).collect::<Vec<_>>());
     assert!(lines.iter().any(|l| l.text.replace(' ', "") == LINES[2].replace(' ', "")), "the line aimed at is read");
     assert!(!lines.iter().any(|l| l.text.contains("Second")), "the sign beside is not");
@@ -751,10 +754,11 @@ fn what_vrchat_s_camera_shows_is_read_and_laid_on_it() {
     let area = pane.read_area(&views[0]).expect("the panel is in view");
     let look = Look { pair: pair(&pictures, views), area, shown: &[], zoom: None };
     let (lines, timings) = engine.read(&look).unwrap();
+    let lines = lines.complete;
     println!("on the camera {area:?}: {:?} {timings:?}", lines.iter().map(|l| (&l.text, l.confidence)).collect::<Vec<_>>());
     assert!(lines.len() >= 3, "most lines of the viewfinder are read");
     let eye = geometry::origin(&views[0].eye);
-    for s in pipeline::sightings(&look, &lines) {
+    for s in pipeline::sightings(&look, &lines, &mut Vec::new()) {
         let at = s.placed.centre();
         let off = dot(sub(at, geometry::origin(&panel.pose)), geometry::axis(&panel.pose, 2)).abs();
         assert!(off < 0.03, "{} lies on the panel: {off:.3} m off it", s.text);
@@ -801,8 +805,8 @@ fn read_recorded(engine: &mut pipeline::Engine, name: &str, labels: &[(u32, u32,
         })
         .collect();
     let texts = |lines: Vec<orbiters_translate::ocr::Line>| lines.into_iter().map(|l| l.text).collect::<Vec<_>>();
-    let masked = texts(engine.read_masked(picture, [0, 0], [0, 0, w, h], None, &hidden).unwrap().0);
-    let plain = texts(engine.read_masked(picture, [0, 0], [0, 0, w, h], None, &[]).unwrap().0);
+    let masked = texts(engine.read_masked(picture, [0, 0], [0, 0, w, h], None, &hidden).unwrap().0.complete);
+    let plain = texts(engine.read_masked(picture, [0, 0], [0, 0, w, h], None, &[]).unwrap().0.complete);
     println!("{name}: read with our labels masked {masked:?}; with nothing masked {plain:?}");
     (masked, plain)
 }
@@ -865,6 +869,34 @@ fn on_the_recorded_board_our_own_labels_are_never_read() {
         assert!(masked.iter().any(|t| t.contains(word)), "{word} read: {masked:?}");
     }
     assert!(plain.iter().any(|t| t.contains("Chaise") || t.contains("Collision")), "{plain:?}");
+
+    // Both later captures have the translations already painted over the original letters.
+    // Replay the legible lettering from each, moving the crop across a stroke and back.
+    // On the parent build these cuts produced "es" and "der" as independent source words.
+    for (name, word, clear, cut, row) in [
+        ("near-board-edge-check0.png", "Les", 360, 490, 250.0),
+        ("near-board-edge-check1.png", "Le Lider", 370, 716, 160.0),
+    ] {
+        let (w, h, pixels) = recorded(name);
+        let picture = pipeline::rgba(w, h, &pixels);
+        let view = EyeView { size: [w as f32, h as f32], ..views(&head_at(0.0, 0.0))[0] };
+        for x in [cut, clear] {
+            let area = [x, 0, w - x, h];
+            let look = Look { pair: Pair { pictures: [picture; 2], from: [[0; 2]; 2], views: [view; 2] }, area, shown: &[], zoom: None };
+            let (mut read, _) = engine.read(&look).unwrap();
+            let found = pipeline::sightings(&look, &read.complete, &mut read.clipped);
+            if x == cut {
+                let on_word = |b: &orbiters_translate::ocr::TextBox| {
+                    let [_, top, _, bottom] = b.bounds();
+                    top <= row && bottom >= row
+                };
+                assert!(read.clipped.iter().any(on_word), "{name} cut through the recorded lettering");
+                assert!(read.complete.iter().all(|l| !on_word(&l.boxed)), "{name}: {:?}", read.complete);
+            } else {
+                assert!(found.iter().any(|s| s.text == word), "{name}: whole word beside the border: {found:?}");
+            }
+        }
+    }
 }
 
 #[test]

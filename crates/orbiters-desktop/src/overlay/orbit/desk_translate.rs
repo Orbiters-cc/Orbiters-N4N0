@@ -933,7 +933,7 @@ fn follow_unless_stopped(
     stop: &AtomicBool,
     now: f64,
     look: &orbiters_translate::pipeline::Look,
-    lines: Vec<orbiters_translate::ocr::Line>,
+    lines: orbiters_translate::pipeline::ReadLines,
     timings: orbiters_translate::pipeline::Timings,
     gaze: ([f32; 3], [f32; 3]),
 ) -> Option<orbiters_translate::core::Scene> {
@@ -1589,7 +1589,7 @@ mod tests {
             let gaze = ([0.0; 3], [0.0, 0.0, -1.0]);
             let mut quads = Vec::new();
             for k in 0..400 {
-                let scene = core.follow(k as f64 * 0.05, &look, vec![line.clone()], Timings::default(), gaze);
+                let scene = core.follow(k as f64 * 0.05, &look, orbiters_translate::pipeline::ReadLines { complete: vec![line.clone()], ..Default::default() }, Timings::default(), gaze);
                 if !scene.quads.is_empty() {
                     quads = scene.quads;
                     break;
@@ -1626,7 +1626,7 @@ mod tests {
         let mut core = Core::new(None, Box::new(Counting(asked.clone())), Reader { target: "en".into(), reads: vec![] });
         let stop = AtomicBool::new(true);
         for k in 0..20 {
-            assert!(follow_unless_stopped(&mut core, &stop, k as f64 * 0.05, &look, vec![line.clone()], Timings::default(), ([0.0; 3], [0.0, 0.0, -1.0])).is_none());
+            assert!(follow_unless_stopped(&mut core, &stop, k as f64 * 0.05, &look, orbiters_translate::pipeline::ReadLines { complete: vec![line.clone()], ..Default::default() }, Timings::default(), ([0.0; 3], [0.0, 0.0, -1.0])).is_none());
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(*asked.lock().unwrap(), 0, "nothing asked after Off");
@@ -1634,7 +1634,7 @@ mod tests {
         // Still on, the same look is followed and asked for: the test sees what it says it does.
         stop.store(false, Ordering::Relaxed);
         for k in 0..200 {
-            let _ = follow_unless_stopped(&mut core, &stop, 2.0 + k as f64 * 0.05, &look, vec![line.clone()], Timings::default(), ([0.0; 3], [0.0, 0.0, -1.0]));
+            let _ = follow_unless_stopped(&mut core, &stop, 2.0 + k as f64 * 0.05, &look, orbiters_translate::pipeline::ReadLines { complete: vec![line.clone()], ..Default::default() }, Timings::default(), ([0.0; 3], [0.0, 0.0, -1.0]));
             if *asked.lock().unwrap() > 0 {
                 break;
             }

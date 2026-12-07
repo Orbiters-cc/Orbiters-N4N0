@@ -11,8 +11,8 @@ use crate::ocr::{Rgba, TextBox};
 
 /// Where a line goes when its distance cannot be told, metres.
 pub const FALLBACK_DISTANCE: f32 = 2.0;
-const NEAREST: f32 = 0.3;
-const FURTHEST: f32 = 40.0;
+pub(crate) const NEAREST: f32 = 0.3;
+pub(crate) const FURTHEST: f32 = 40.0;
 /// Trial distances, evenly spread in 1/distance (as the eyes' disparity is).
 const STEPS: usize = 96;
 /// The correlation a match needs, and how far above the best match elsewhere it must stand.

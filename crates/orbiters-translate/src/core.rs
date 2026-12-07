@@ -410,9 +410,16 @@ impl Core {
         let locked = self.tracker.head_locked.len();
         // Why a shown line's label went (near17g: "Pens" was found again three times in its first minute, each time two
         // looks unlabelled, and nothing said why its line had ended).
+        let opened = [timings.verified_peek, timings.verified_companion];
+        let verified_rows: Vec<_> = if self.tracker.world_reads { sightings.iter().map(|s| s.placed).collect() } else { Vec::new() };
         let seen = |track: &Track| {
-            if timings.crop_retry && Some(track.id) != timings.verified_peek && Some(track.id) != timings.verified_companion && !self.crop_retries.wanted(&track.placed) {
+            let targeted = opened.contains(&Some(track.id));
+            if timings.crop_retry && !targeted && !self.crop_retries.wanted(&track.placed) {
                 crate::track::Seen::Masked
+            } else if targeted && verified_rows.iter().any(|p| crate::track::occupies_row(&track.placed,p)) {
+                // A whole, independently verified detection supersedes an overlapping
+                // cut from the other detector pass. Keep every overlay and eye-edge check.
+                pipeline::seen(look, track, &[])
             } else { pipeline::seen(look, track, &clipped) }
         };
         let shown_before: Vec<_> = self.tracker.tracks.iter().filter(|t| self.ever_shown.contains(&t.id))
@@ -559,6 +566,16 @@ impl Core {
                 for i in 0..3 { placed.pose[i][3] += along[i]; }
             }
             quads.push(Quad { track: id, source_until, pose: placed.pose, width, height, picture });
+        }
+        for id in &self.shown {
+            if let Some(t) = self.tracker.get(*id).filter(|t| !t.source_current(now)) {
+                self.log.push(format!("withdrawing line {id} at its source deadline; last word read {:.1} s ago", now - t.last_seen)); // i18n: not shown (a log line)
+            }
+        }
+        for q in &quads {
+            if !self.shown.contains(&q.track) && self.ever_shown.contains(&q.track) {
+                self.log.push(format!("showing known line {} again", q.track)); // i18n: not shown (a log line)
+            }
         }
         self.shown = quads.iter().map(|q| q.track).collect();
         let shown_at = self.clock.elapsed().as_secs_f64();

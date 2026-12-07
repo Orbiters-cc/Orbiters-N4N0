@@ -530,7 +530,7 @@ fn reposition_face(shown: super::super::camera_reposition::Shown) -> RepositionF
         // The avatar's N4N0 draws no camera marks (every N4N0 before 1.0.27): what to do, not a press that cannot work.
         Shown::NoMarks | Shown::Missed(Missed::NoMarks) => face(icons::CLOUD_ARROW_UP, &tr_ctx("the camera's Reposition button: the avatar needs a newer N4N0", "Update"), Some(theme::WARN)),
         Shown::Missed(Missed::NotDrawn) => face(icons::CLOUD_ARROW_UP, &tr("Re-upload"), Some(theme::WARN)),
-        Shown::Missed(Missed::NoMarksSeen) => face(icons::EYE, &tr("No marks"), Some(theme::WARN)),
+        Shown::Missed(Missed::NoMarksSeen) => face(icons::CLOUD_ARROW_UP, &tr("No marks"), Some(theme::WARN)),
         Shown::Missed(Missed::LocalHidden) => face(icons::USER, &tr("Local User"), Some(theme::WARN)),
         Shown::Missed(Missed::Recording) => face(icons::CROSSHAIR_SIMPLE, &tr_ctx("the camera's Reposition button: wait for the recording's end", "Wait"), None),
         Shown::Missed(Missed::Moving) => face(icons::HAND_PALM, &tr("Hold still"), Some(theme::WARN)),
@@ -876,7 +876,7 @@ mod tests {
         assert_eq!(rp::shown_with_marks(Shown::Idle, None), Shown::Idle);
         // The marks said, yet none ever drawn (a kit built before Toolkit 0.5.13's fix): upload again.
         assert_eq!(reposition_face(Shown::Missed(Missed::NotDrawn)).words, tr("Re-upload"));
-        // VRChat silent on the marks and none seen: the likely cause, not "Look at the camera" (the caption names both).
+        // With capability unknown, the short button still reports the empty look.
         let face = reposition_face(Shown::Missed(Missed::NoMarksSeen));
         assert_eq!((face.icon, face.words.as_str(), face.ring), (icons::CLOUD_ARROW_UP, &*tr("No marks"), Some(theme::WARN)));
     }

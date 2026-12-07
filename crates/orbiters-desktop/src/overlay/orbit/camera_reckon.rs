@@ -1303,11 +1303,18 @@ impl Resync {
                 }
             }
         }
-        if self.pending.is_some() || reckon.held_hand().is_none() || now.saturating_duration_since(heard) < SILENCE || now.saturating_duration_since(heard) > std::time::Duration::from_secs(5) {
+        let Some(h) = reckon.held_hand() else { return None };
+        if self.pending.is_some() || now.saturating_duration_since(heard) < SILENCE || now.saturating_duration_since(heard) > std::time::Duration::from_secs(5) {
             return None;
         }
         let when = now.checked_sub(OSC_POSE_LATE)?;
-        let (a, b) = (self.at(when.checked_sub(SILENCE)?)?.panel?, self.at(when)?.panel?);
+        // How far the holding hand carried the panel, not how far the copy moved: a correction (a settle, a press, the keeper) moves the copy
+        // of a camera held still, and VRChat, which sends a pose only when its camera moves, rightly says nothing (the sandbox, 2026-12-07:
+        // a 40 mm settle of a still-held copy put it down as lying 200 ms later, and every later grab and press was judged on a camera
+        // believed lying).
+        let (ta, tb) = (*self.at(when.checked_sub(SILENCE)?)?, *self.at(when)?);
+        let (a, ha, hb) = (ta.panel?, ta.hands[h]?, tb.hands[h]?);
+        let b = then(&hb, &then(&undone(&ha), &a));
         let moved = sub(column(&a, 3), column(&b, 3));
         if dot(moved, moved).sqrt() <= SILENCE_MOVED_M || self.quiet_from.is_some_and(|q| when < q) {
             return None;
@@ -2477,6 +2484,42 @@ mod tests {
     }
 
     const PLAIN: PoseOptions = PoseOptions { smooth: Some(false), level: Some(false) };
+
+    /// The sandbox, 2026-12-07: VRChat sends its camera's pose only when the camera moves. A still-held camera whose copy a correction moved
+    /// 4 cm is not carried: it stays held. Carried 10 cm while VRChat says nothing, it was never in that hand: put down where VRChat last said.
+    #[test]
+    fn vrchat_silent_over_a_corrected_copy_of_a_still_held_camera_keeps_it_held() {
+        let world = World { yaw: 0.0, scale: 1.0, at: [0.0, 0.0, 0.0] };
+        let clock = std::time::Instant::now();
+        let ms = |v: u64| clock + std::time::Duration::from_millis(v);
+        let grip = moved_by([0.0, 0.03, -0.12]);
+        let run = |hand_at: &dyn Fn(u64) -> Matrix34, jump_at: Option<u64>| {
+            let hand0 = hand_at(0);
+            let mut reckon = Reckon::lying_at(then(&hand0, &grip));
+            reckon.put(Some(1), then(&hand0, &grip), Some(hand0));
+            let mut resync = Resync::with_world(world);
+            resync.turn(ms(0), Some(then(&hand0, &grip)), [None, Some(hand0)], [false, true], &Happened::default());
+            resync.heard(ms(0) + OSC_POSE_LATE, osc_of(&world, &then(&hand0, &grip)), PLAIN, &mut reckon);
+            let mut said = Vec::new();
+            for t in (10..=900u64).step_by(10) {
+                let hand = hand_at(t);
+                // The copy as the app shows it: in the hand, moved 4 cm by a correction from `jump_at`.
+                let copy = then(&hand, &grip);
+                let copy = if jump_at.is_some_and(|j| t >= j) { then(&copy, &moved_by([0.04, 0.0, 0.0])) } else { copy };
+                resync.turn(ms(t), Some(copy), [None, Some(hand)], [false, true], &Happened::default());
+                if let Some(r) = resync.settle(ms(t), &mut reckon) {
+                    said.push(r);
+                }
+            }
+            (said, reckon.held_hand())
+        };
+        let still = |_: u64| moved_by([0.2, 1.3, -0.3]);
+        let (said, held) = run(&still, Some(300));
+        assert!(!said.contains(&Resynced::Silence) && held == Some(1), "{said:?} {held:?}");
+        let carried = |t: u64| moved_by([0.2 + 0.5 * (t as f32 / 1000.0).min(0.4), 1.3, -0.3]);
+        let (said, held) = run(&carried, None);
+        assert!(said.contains(&Resynced::Silence) && held.is_none(), "{said:?} {held:?}");
+    }
 
     /// Held still after a move: VRChat's last pose is exact, and the copy is put on it to the millimetre (it was 6 mm off, VRChat's frame time
     /// against ours); while VRChat's world moves (walking, turning) its poses move the world, not the copy; a teleport's jump too.

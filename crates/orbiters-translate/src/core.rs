@@ -359,6 +359,7 @@ impl Core {
             self.log.push(format!("crop retry {:?}: {} stereo-verified target lines, {} still cut", look.area, sightings.len(), crop_requests.len())); // i18n: not shown (a log line)
         }
         self.tracker.head = Some(gaze.0);
+        self.tracker.verified_peek = timings.verified_peek;
         let locked = self.tracker.head_locked.len();
         let followed = self.tracker.update(now, sightings, &|track: &Track| {
             if timings.crop_retry && Some(track.id) != timings.verified_peek && !self.crop_retries.wanted(&track.placed) { crate::track::Seen::Masked }

@@ -227,6 +227,9 @@ pub struct Tracker {
     /// How long a line out of view is kept (seconds); [`OUT_OF_VIEW_S`] when `None`. The desktop keeps them a minute: its lines lie in the world as exactly
     /// as the view's turn is measured (batch 1206), so turning back finds each where it was, translated, with no new look.
     pub away_s: Option<f64>,
+    /// The line whose label this look hid to read its words uncovered (set by the caller for that look): its read
+    /// replaces where it was.
+    pub verified_peek: Option<u64>,
 }
 
 /// The signed angle about up (+Y) from `a` to `b`, seen from `about`, in the horizontal plane; `None` too near it.
@@ -371,7 +374,11 @@ impl Tracker {
                     }
                     t.pending_source = None;
                     // A measured stereo depth replaces a guess outright.
-                    let follow = if self.snap || (s.placed.measured && !t.placed.measured) {
+                    // So does a measured read of its words with its label hidden (a verified peek): under a label at rest no
+                    // other sighting comes, and blending kept most of a wrong place (near17g: "Pickups" read 6 cm right
+                    // after the turns, its peek at rest read it where it is, the label moved only a third of the way there).
+                    let peeked = self.verified_peek == Some(t.id) && s.placed.measured;
+                    let follow = if self.snap || peeked || (s.placed.measured && !t.placed.measured) {
                         1.0
                     } else if !s.placed.measured && t.placed.measured {
                         0.1
@@ -970,6 +977,22 @@ mod tests {
         }
         let distance = geometry::norm(p);
         Sighting { text: text.into(), confidence: 0.9, placed: Placed { pose, width: 0.5, height: 0.08, measured: true, distance }, colours: Colours { background: [255; 3], text: [0; 3] }, context: vec![], in_eye: p }
+    }
+
+    /// near17g: "Pickups" was found 6 cm right of its words and its label sat a letter off; the peek at rest read the
+    /// words where they are, but a blend moved the label only a third of the way. A verified peek's read replaces it.
+    #[test]
+    fn a_verified_peek_puts_the_label_where_its_words_are() {
+        for (peek, expected) in [(true, -0.606), (false, -0.546 + 0.35 * (-0.606 + 0.546))] {
+            let mut t = Tracker::default();
+            t.update(0.0, vec![seen_at("Pickups", [-0.546, 1.25, -4.3])], &|_| Seen::Open);
+            t.update(0.5, vec![seen_at("Pickups", [-0.546, 1.25, -4.3])], &|_| Seen::Open);
+            let id = t.tracks[0].id;
+            t.verified_peek = peek.then_some(id);
+            t.update(60.0, vec![seen_at("Pickups", [-0.606, 1.25, -4.3])], &|_| Seen::Open);
+            let x = t.get(id).expect("the same line").placed.centre()[0];
+            assert!((x - expected as f32).abs() < 2e-3, "peek {peek}: {x}");
+        }
     }
 
     /// A glance aside (3 s) brings a line back confirmed as it was: nothing to look at again, no dip; away 15 s, it comes back

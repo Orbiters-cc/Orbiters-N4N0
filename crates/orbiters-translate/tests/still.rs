@@ -1488,7 +1488,7 @@ fn replay_rest_sources(turns: &[&str]) {
             }
         }
         let (frames,expected): (&[&str],&[&str]) = if turn == "url" {
-            (&["before","h11","clip0","clip1"], &["twitter.com/SumeruVRC"])
+            (&["before","h11","clip0","clip1"], &[])
         } else {
             (&["before","after"], &["Ambience","Chairs","Colliders","Pens","Pickups","Rain","Respawn Pickups"])
         };
@@ -1500,7 +1500,8 @@ fn replay_rest_sources(turns: &[&str]) {
             let mut core = Core::new(None, Box::new(Words(translations.clone())), Reader { target: "fr".into(), reads: vec![] });
             let gaze = ([0.; 3], [0., 0., -1.]);
             let mut scene = orbiters_translate::core::Scene::default();
-            // The film failure starts with an already submitted URL (IDs 84, 97, 110 and 118).
+            let mut original_address = None;
+            // The earlier film started with an already submitted URL (IDs 84, 97, 110 and 118).
             // Recreate its two logged agreeing reads on that frame's measured printed surface.
             if turn == "url" {
                 core.tracker.eyes_registered = true;
@@ -1511,13 +1512,16 @@ fn replay_rest_sources(turns: &[&str]) {
                 let photo = pictures[0].view();
                 let pair = Pair { views:eyes,pictures:[photo;2],from:[[origin[0],origin[1]],[origin[0]-790,origin[1]]] };
                 let look = Look { pair,area:[origin[0],origin[1],photo.width,photo.height],shown:&[],zoom:None };
-                let row = orbiters_translate::track::Sighting { text: expected[0].into(), confidence:1., placed:source,
+                let row = orbiters_translate::track::Sighting { text: "twitter.com/SumeruVRC".into(), confidence:1., placed:source,
                     colours:pipeline::colours(&look.pair,&boxed), ink_bounded:true, leading_room:0.,
                     context:pipeline::context(&look,&source).unwrap_or_default(),in_eye:source.centre() };
                 for now in [0.,1.5,3.] {
                     scene = core.follow(now,&look,pipeline::ReadLines { world:Some(vec![row.clone()]), ..Default::default() }, Default::default(),gaze);
                 }
-                assert_eq!(scene.quads.len(),1,"fixture must start with the correct URL shown");
+                assert!(scene.quads.is_empty(),"a verified address must never acquire a label");
+                assert!(core.cached(&row.text).is_none());
+                original_address = Some((source,row.text));
+
             }
             let mut unique = std::collections::BTreeSet::new();
             unique.extend(scene.quads.iter().map(|q| q.track));
@@ -1538,6 +1542,16 @@ fn replay_rest_sources(turns: &[&str]) {
                 let look = Look { pair, area: [origin[0],origin[1],image.width,image.height], shown: &shown, zoom: None };
                 if !opened.is_empty() { checks += 1; }
                 let settled: Vec<_> = opened.iter().filter_map(|id| core.tracker.get(*id).map(|t| (t.placed,t.key.clone()))).collect();
+                if step < 2 {
+                    if let Some(original) = &original_address {
+                        // Retain the prior regression for native whole-span adjudication on the
+                        // photographed row; the active scene now leaves the address uncovered.
+                        let (probe,cost) = engine.read_checked_rows(&look,std::slice::from_ref(original),None).unwrap();
+                        let checked = core.follow(now,&look,probe,cost,gaze);
+                        assert!(checked.quads.is_empty() && core.tracker.tracks.is_empty(),
+                            "a disputed fragment of the known address reached the tracker in {frame}");
+                    }
+                }
                 if turn == "url" && (step < 2 || !opened.is_empty()) { engine.record_stereo = Some(Vec::new()); }
                 let (read,mut timings) = engine.read_known_rows(&look,&settled,focus.map(|p| p.placed),&pipeline::exposed_spellings(&core.tracker.tracks,&look,&opened)).unwrap();
                 if let Some(raw) = engine.record_stereo.take() {
@@ -1564,6 +1578,9 @@ fn replay_rest_sources(turns: &[&str]) {
                 (t.text.as_str(), q.picture.leading_px as f32 * q.width / q.picture.width as f32 / t.placed.height)
             }).collect();
             println!("{frame} unique shown {} ended {ended} verified openings {checks} first full {first_full:?} final {labels:?}",unique.len());
+            if original_address.is_some() {
+                assert_eq!((checks,ended,unique.len()),(0,0,0),"no address may blink, show, or churn: {frame}");
+            }
             let mut actual: Vec<_> = labels.iter().map(|(text,_)| *text).collect();
             actual.sort_unstable();
             if actual != expected || unique.len() != expected.len() || ended > 0 { failures.push(frame); }

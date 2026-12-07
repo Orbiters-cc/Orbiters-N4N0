@@ -186,7 +186,7 @@ impl TranslatorThread {
                     rested = false;
                     let t = std::time::Instant::now();
                     let mut first = None;
-                    let answer = translator.translate_each(&r.batch, &mut |i, text| {
+                    let answer = crate::addresses::translate_each(translator.as_mut(),&r.batch, &mut |i, text| {
                         first.get_or_insert(t.elapsed());
                         if let Some(k) = r.keys.get(i) {
                             let _ = give.send(FromTranslator::Line(r.target.clone(), k.clone(), text));
@@ -221,6 +221,7 @@ fn note_failed(failed: &mut HashMap<(String, String), f64>, key: (String, String
 }
 
 pub struct Core {
+    address_rows: Vec<crate::addresses::AddressRow>,
     pub engine: Option<Engine>,
     pub tracker: Tracker,
     crop_retries: pipeline::CropRetries,
@@ -281,6 +282,7 @@ impl Core {
         Self {
             engine,
             tracker: Tracker::default(),
+            address_rows: Vec::new(),
             crop_retries: pipeline::CropRetries::default(),
             cache: Cache::default(),
             painter: Painter::default(),
@@ -361,6 +363,7 @@ impl Core {
         self.shown.clear();
         self.painted.clear();
         self.born.clear();
+        self.address_rows.clear();
         self.ever_shown.clear();
         self.read_at = None;
     }
@@ -399,7 +402,7 @@ impl Core {
         let needed = |s: &str| language::needs_translating(s, &self.reader.target, &self.reader.reads);
         self.tracker.world_reads = world.is_some();
         let mut sightings = if let Some(verified) = world {
-            verified
+            crate::addresses::exclude_fragments(&mut self.address_rows, now, look, &lines, verified)
         } else {
             let lines: Vec<_> = lines.into_iter().filter(|l| needed(&l.text)).collect();
             pipeline::place_lines(look, &lines, &mut clipped, &mut crop_requests)
@@ -569,11 +572,13 @@ impl Core {
         order.sort_by(|a, b| priority(a).total_cmp(&priority(b)));
         let mut wanted = Vec::new();
         for t in order {
+            if crate::addresses::only(&t.key) { continue; }
             if wanted.len() >= if self.tracker.world_reads { MOST_WORLD_SHOWN } else { MOST_SHOWN } {
                 break;
             }
             // A clearer read of a line shown asks for its translation anew: meanwhile the one shown stays.
-            let Some(translation) = self.cache.get(&target, &t.key).or_else(|| self.painted.get(&t.id).map(|p| &p.0)) else { continue };
+            let Some(translation) = self.cache.get(&target, &t.key).or_else(|| self.painted.get(&t.id).map(|p| &p.0)
+                .filter(|old| crate::addresses::valid_answer(&t.key, old))) else { continue };
             if same_text(translation, &t.text) {
                 continue;
             }
@@ -729,7 +734,7 @@ impl Core {
             .tracker
             .tracks
             .iter()
-            .filter(|t| self.cache.get(&target, &t.key).is_none())
+            .filter(|t| !crate::addresses::only(&t.key) && self.cache.get(&target, &t.key).is_none())
             .filter(|t| !self.failed.get(&(target.clone(), t.key.clone())).is_some_and(|at| now - at < FAILED_RETRY_S))
             .map(|t| (self.gaze.map_or(0.0, |g| gaze_priority(t, g)) + if t.settled() { 0.0 } else { 0.1 }, t))
             .collect();
@@ -746,7 +751,7 @@ impl Core {
         if keys.is_empty() {
             return;
         }
-        let batch = Batch { target: target.clone(), lines: keys.iter().map(|k| Item { text: k.clone(), source: language::guess(k).map(str::to_string) }).collect() };
+        let batch = Batch { target: target.clone(), lines: keys.iter().map(|k| Item { text: k.clone(), source: language::guess(&crate::addresses::prose(k)).map(str::to_string) }).collect() };
         for k in &keys {
             self.in_flight.insert((target.clone(), k.clone()));
         }
@@ -867,9 +872,34 @@ mod tests {
     }
 
     #[test]
+    fn protected_addresses_never_acquire_a_quad_and_the_worker_copies_one_inside_prose() {
+        struct JustProse;
+        impl Translator for JustProse {
+            fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
+                Ok(batch.lines.iter().map(|line| match line.text.as_str() {
+                    "Find us at" => "Retrouvez-nous sur".to_owned(),
+                    other => panic!("a protected token reached the provider: {other}"),
+                }).collect())
+            }
+        }
+        let mut core = Core::new(None, Box::new(JustProse), Reader { target: "fr".into(), reads: vec![] });
+        let bare = ["discord.gg/gnbxTvOB7g", "twitter.com/team", "patreon.com/creator", "@name", "ZX9-4Q"];
+        for i in 0..3 {
+            core.tracker.update(i as f64, bare.iter().enumerate().map(|(i,s)| line(s, 5. * i as f32)).collect(), &|_| Seen::Open);
+            assert!(core.after_look(i as f64, gaze(0.), Default::default()).quads.is_empty());
+            assert!(core.in_flight.is_empty() && core.cache.len()==0);
+        }
+        core.tracker = Tracker::default();
+        let text = "Find us at discord.gg/gnbxTvOB7g";
+        let scene = settle(&mut core, &|| vec![line(text, 0.)], 0.);
+        assert_eq!(scene.quads.len(),1);
+        assert_eq!(core.cached(text).map(String::as_str), Some("Retrouvez-nous sur discord.gg/gnbxTvOB7g"));
+    }
+
+    #[test]
     fn a_little_head_movement_does_not_swap_the_translations_shown() {
         // More lines than are shown (in one batch, so that all come at once), one every 3 degrees.
-        let texts: Vec<String> = (0..22).map(|i| format!("線{i}")).collect();
+        let texts: Vec<String> = (0..22).map(|i| format!("線 {i}")).collect();
         let lines = || texts.iter().enumerate().map(|(i, t)| line(t, i as f32 * 3.0 - 31.5)).collect::<Vec<_>>();
         let mut core = Core::new(None, Box::new(Echo), Reader { target: "en".into(), reads: vec![] });
         let first = settle(&mut core, &lines, 0.0);
@@ -1329,13 +1359,13 @@ mod tests {
     #[test]
     fn the_line_looked_at_is_translated_first_and_shows_at_once() {
         let (mut core, go, asked, handed) = stepped();
-        let texts: Vec<String> = (0..40).map(|i| format!("線{i}")).collect();
-        // Lines from 60 degrees left to 57 right; the head looks at the one 21 degrees right ("線27").
+        let texts: Vec<String> = (0..40).map(|i| format!("線 {i}")).collect();
+        // Lines from 60 degrees left to 57 right; the head looks at the one 21 degrees right ("線 27").
         let lines = || texts.iter().enumerate().map(|(i, t)| line(t, i as f32 * 3.0 - 60.0)).collect::<Vec<_>>();
         core.tracker.update(0.0, lines(), &|_| Seen::Open);
         let shown = |core: &mut Core, t: f64| {
             let scene = core.after_look(t, gaze(21.0), Default::default());
-            scene.quads.iter().any(|q| core.tracker.get(q.track).is_some_and(|t| t.text == "線27"))
+            scene.quads.iter().any(|q| core.tracker.get(q.track).is_some_and(|t| t.text == "線 27"))
         };
         let mut t = 0.0;
         until("the first batch asked for", &mut t, |t| {
@@ -1344,8 +1374,8 @@ mod tests {
         });
         let first = asked.lock().unwrap()[0].clone();
         assert!(first.len() > 1 && first.len() <= MOST_IN_BATCH, "a small batch: {first:?}");
-        assert_eq!(first[0], "線27", "the line looked at is asked for first: {first:?}");
-        for near in ["線26", "線28"] {
+        assert_eq!(first[0], "線 27", "the line looked at is asked for first: {first:?}");
+        for near in ["線 26", "線 28"] {
             assert!(first.contains(&near.to_string()), "its neighbours come with it: {first:?}");
         }
         // One line translated: the translator waits for the next word, so whatever this machine's speed, the line looked at
@@ -1366,7 +1396,7 @@ mod tests {
     #[test]
     fn a_line_turned_to_goes_before_those_waiting() {
         let (mut core, go, asked, _) = stepped();
-        let texts: Vec<String> = (0..30).map(|i| format!("札{i}")).collect();
+        let texts: Vec<String> = (0..30).map(|i| format!("札 {i}")).collect();
         let lines = || texts.iter().enumerate().map(|(i, t)| line(t, i as f32 * 4.0 - 60.0)).collect::<Vec<_>>();
         core.tracker.update(0.0, lines(), &|_| Seen::Open);
         let mut t = 0.0;
@@ -1381,13 +1411,13 @@ mod tests {
             core.after_look(t, gaze(56.0), Default::default());
         }
         drop(go);
-        until("札29 translated", &mut t, |t| {
+        until("札 29 translated", &mut t, |t| {
             core.after_look(t, gaze(56.0), Default::default());
-            core.cached("札29").is_some()
+            core.cached("札 29").is_some()
         });
         let asked = asked.lock().unwrap().clone();
-        assert!(asked[0].contains(&"札0".to_string()), "{asked:?}");
-        assert_eq!(asked[1][0], "札29", "the line turned to is next: {asked:?}");
+        assert!(asked[0].contains(&"札 0".to_string()), "{asked:?}");
+        assert_eq!(asked[1][0], "札 29", "the line turned to is next: {asked:?}");
     }
 
     /// The chain's times are measured from the picture: read, translated, shown. A line translated before shows at once.

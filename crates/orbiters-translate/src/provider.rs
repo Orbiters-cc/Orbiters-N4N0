@@ -273,6 +273,8 @@ impl Cache {
         self.map.get(target)?.get(text)
     }
     pub fn put(&mut self, target: &str, text: &str, translation: String) {
+        // This also validates cached translations written before addresses were protected.
+        if crate::addresses::only(text) || !crate::addresses::valid_answer(text,&translation) { return; }
         let texts = self.map.entry(target.to_string()).or_default();
         if texts.insert(text.to_string(), translation).is_none() {
             self.order.push_back((target.to_string(), text.to_string()));

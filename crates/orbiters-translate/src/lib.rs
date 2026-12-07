@@ -19,6 +19,7 @@
 
 #[cfg(test)]
 mod anchor_sim;
+mod addresses;
 pub mod builtin;
 pub mod core;
 pub mod desk_follow;

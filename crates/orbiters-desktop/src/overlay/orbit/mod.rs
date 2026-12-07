@@ -2587,6 +2587,17 @@ impl Panels {
         }
     }
 
+    /// A Done of a lining up, said over the camera for [`NOTE_FOR`] (batch 1207): what became of the place ([`panels::line_up_words`]).
+    pub(super) fn line_up_said(&mut self, result: panels::LineUpResult) {
+        self.line_up_result = Some(result);
+        self.facts.note = Some(panels::line_up_words(result));
+        self.note.until = Some(Instant::now() + NOTE_FOR);
+        for panel in self.list.iter_mut().chain(self.takeover.iter_mut()) {
+            panel.dirty = true;
+        }
+        self.camera_dirty();
+    }
+
     /// VRChat's camera closed: lining up ends, and nothing of it is kept.
     pub(super) fn end_line_up(&mut self) {
         self.line_up_result = None;

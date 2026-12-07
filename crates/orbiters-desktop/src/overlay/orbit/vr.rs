@@ -3632,8 +3632,7 @@ impl OrbitVr {
                     }
                 }
             }
-            self.panels.line_up_result = Some(result);
-            self.panels.camera_dirty();
+            self.panels.line_up_said(result);
             super::super::vr_log::line(&format!("camera reckon: manual Done {result:?}")); // i18n: not shown (diagnostics)
         }
         if self.panels.take_line_up_reset() {

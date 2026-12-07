@@ -1025,6 +1025,18 @@ pub enum LineUpResult {
     NotSavedWriteFailed,
 }
 
+/// What a Done of a lining up says over the camera, for a few seconds (batch 1207): what became of the place, and what to do if it was not kept.
+pub fn line_up_words(result: LineUpResult) -> (String, String) {
+    let (title, body) = match result {
+        LineUpResult::Saved => (tr("Lined up"), tr("Kept for this avatar: the tools open here next time.")),
+        LineUpResult::ThisOpeningOnly => (tr("Lined up for now"), tr("VRChat did not say where its camera opened, so this stays until the camera closes.")),
+        LineUpResult::NotSavedOverLimit => (tr("Not saved: too far"), tr("That is farther than VRChat's camera ever opens, so the tools went back. Line them up again closer to its picture.")),
+        LineUpResult::NotSavedInvalid => (tr("Not saved"), tr("This place could not be read, so the tools went back. Line them up again.")),
+        LineUpResult::NotSavedWriteFailed => (tr("Not saved"), tr("Orbiters could not write it on this computer, so the tools went back. Line them up again.")),
+    };
+    (title.to_string(), body.to_string())
+}
+
 /// What the parts beside VRChat's camera show, besides its tiles.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CameraNow {
@@ -1044,7 +1056,7 @@ pub struct CameraNow {
     pub share: Option<ShareView>,
     /// Lining the tools up with VRChat's camera by hand (batch 1129 J).
     pub line_up: LineUp,
-    // TODO(camera-line-up-ui): present the specific Done outcome, including NotSavedOverLimit.
+    /// How the last Done of a lining up went: said over the camera for a few seconds ([`line_up_words`]).
     pub line_up_result: Option<LineUpResult>,
     /// Where the tools float in a headset (batch 1206): over the camera, or above a hand.
     pub tools_on: orbiters_core::settings::CameraToolsOn,

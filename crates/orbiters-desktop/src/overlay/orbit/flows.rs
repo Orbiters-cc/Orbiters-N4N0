@@ -4055,6 +4055,28 @@ fn the_camera_s_3d_tiles_show_and_change_the_pictures_length() {
     }
 }
 
+/// A Done of lining up says what became of the place under the camera's tools: kept, or not saved and why, with what to do (batch 1207).
+#[test]
+fn a_done_of_lining_up_says_whether_the_place_was_kept() {
+    use super::panels::{camera_words, LineUpResult};
+    use orbiters_i18n::tr;
+    let (mut person, _) = at_the_desktop_camera();
+    person.panels.hover(None);
+    person.panels.line_up_said(LineUpResult::NotSavedOverLimit);
+    person.turns(3);
+    let said = camera_words(&person.panels.facts).expect("words under the tools");
+    assert_eq!(said.0, tr("Not saved: too far"));
+    assert_eq!(said, super::panels::line_up_words(LineUpResult::NotSavedOverLimit), "what happened and what to do");
+    assert_eq!(person.panels.line_up_result, Some(LineUpResult::NotSavedOverLimit));
+    assert!(person.panels.all().any(|p| p.zone == Zone::CameraCaption && p.shown), "said in the caption, no frame of its own");
+    person.panels.line_up_said(LineUpResult::Saved);
+    person.turns(3);
+    assert_eq!(camera_words(&person.panels.facts).map(|w| w.0), Some(tr("Lined up").to_string()));
+    let all = [LineUpResult::Saved, LineUpResult::ThisOpeningOnly, LineUpResult::NotSavedOverLimit, LineUpResult::NotSavedInvalid, LineUpResult::NotSavedWriteFailed];
+    let words: std::collections::HashSet<_> = all.iter().map(|r| super::panels::line_up_words(*r)).collect();
+    assert_eq!(words.len(), all.len(), "each outcome says its own thing");
+}
+
 /// Waiting for VRChat to say where its camera is, the desktop's column says so under the tiles, and how to call it off; the countdown is on the tile pressed.
 #[test]
 fn the_desktop_camera_s_column_says_what_a_3d_picture_waits_for() {

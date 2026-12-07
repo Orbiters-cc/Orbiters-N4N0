@@ -342,7 +342,7 @@ fn whole_word(model: &mut crate::ocr::Recogniser, look: &Look, line: &Line, righ
     }
     if crate::track::key(&words[0].0) != crate::track::key(&words[1].0) { return Ok(original()); }
     let whole_score = words[0].1.min(words[1].1);
-    if crate::track::key(&words[0].0) != crate::track::key(&line.text) && whole_score <= score { return Ok(original()); }
+    if whole_score <= score { return Ok(original()); }
     Ok((words.remove(0).0,whole_score))
 }
 

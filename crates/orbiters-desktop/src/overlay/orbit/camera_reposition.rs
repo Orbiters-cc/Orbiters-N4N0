@@ -989,6 +989,24 @@ pub enum Missed {
     /// VRChat says the avatar has the marks and Local User is on, our markers show the camera was in view, yet no mark was ever found: the
     /// avatar's N4N0 draws nothing (a kit built before Toolkit 0.5.13's fix). Rebuilding it with Toolkit 0.5.13 and uploading it again fixes it.
     NotDrawn,
+    /// VRChat never said whether the avatar has the marks (its parameter tree out, OSCQuery down) and the pictures showed none: most likely an
+    /// N4N0 before 1.0.27, else a camera out of view; both are said ([`missed_said`]).
+    NoMarksSeen,
+}
+
+/// What a press that missed says, from what its looks saw and what VRChat says now (its Local User echo may have come during the press).
+pub fn missed_said(why: Missed, local_user: Option<bool>, marks_said: Option<bool>, seen: &Looks) -> Missed {
+    match why {
+        Missed::NotFound | Missed::Moving if local_user == Some(false) => Missed::LocalHidden,
+        // "Not drawn" (update the avatar) only when the pictures show VRChat's panel itself, uncovered where our markers say, with Local User
+        // known on and the avatar said to have the marks: else it is a camera out of view or covered (Astra 2026-12-06).
+        Missed::NotFound if marks_said == Some(true) && local_user == Some(true) && seen.markers_all > 0 && seen.panel_seen > 0 && seen.marks_any == 0 => {
+            Missed::NotDrawn
+        }
+        // VRChat never said, and pictures were read without one mark in any: the likely cause named first (the orchestrator, 2026-12-07).
+        Missed::NotFound if marks_said.is_none() && seen.n > 0 && seen.marks_any == 0 => Missed::NoMarksSeen,
+        other => other,
+    }
 }
 
 //// What the button and the line under the camera show.
@@ -1495,6 +1513,17 @@ impl Reposition {
     /// A press on an avatar without the marks: nothing measured, what to do said for a moment ([`press_gate`]).
     pub fn no_marks(&mut self, now: Instant) {
         self.refuse(now, Missed::NoMarks);
+    }
+
+    /// VRChat's word on the marks, each turn: a press started before it had said (just after an avatar change) and told now that the avatar
+    /// has none ends at once with what to do, inside its own deadline, instead of looking to the end. A burst keeps its course (its caller
+    /// reads its result). Whether it ended so.
+    pub fn marks_answered(&mut self, now: Instant, marks_said: Option<bool>) -> bool {
+        if marks_said == Some(false) && self.measuring.is_some_and(|m| !m.burst) {
+            self.no_marks(now);
+            return true;
+        }
+        false
     }
 
     /// A press that cannot find the marks for a known reason (`why`): nothing measured, what to do said for a moment.

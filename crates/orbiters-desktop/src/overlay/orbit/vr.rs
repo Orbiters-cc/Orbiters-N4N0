@@ -2088,6 +2088,12 @@ impl OrbitVr {
         let marks_in_view = |at: &Matrix34| {
             eyes_now.is_some_and(|eyes| (0..2).any(|k| rp::marks_in_view(&eyes[k], &mirrors[k], [1000.0, 1000.0], at, unit_now)))
         };
+        // A press started before VRChat said whether the avatar has the marks, told now that it has none: ended with what to do.
+        if self.camera_reposition.marks_answered(now, self.camera_worn_marks_said) {
+            self.retire_looker();
+            self.camera_press_trace = None;
+            super::super::vr_log::line(&format!("camera reposition: press {} ended: VRChat now says the avatar has no N4N0 camera marks; told to update N4N0", self.camera_reposition.number())); // i18n: not shown (diagnostics)
+        }
         let idle = !self.camera_reposition.is_measuring();
         let gate = pressed.then(|| rp::press_gate(self.camera_capture_busy, self.camera_worn_marks_said, idle, self.camera_reposition.is_burst()));
         if gate == Some(rp::PressGate::Recording) {
@@ -2293,14 +2299,7 @@ impl OrbitVr {
                 Some(Outcome::Missed(why)) => {
                     let (cost, looks) = self.camera_looker.as_ref().map(|l| l.cost()).unwrap_or_default();
                     let seen = self.camera_reposition.looks;
-                    // What the line says, from what the looks saw and what VRChat says now (its Local User echo may have come during the press).
-                    let why = match why {
-                        rp::Missed::NotFound | rp::Missed::Moving if self.camera_local_user == Some(false) => rp::Missed::LocalHidden,
-                        // "Not drawn" (update the avatar) only when the pictures show VRChat's panel itself, uncovered where our markers say, with Local
-                        // User known on and the avatar said to have the marks: else it is a camera out of view or covered (Astra 2026-12-06).
-                        rp::Missed::NotFound if self.camera_worn_marks_said == Some(true) && self.camera_local_user == Some(true) && seen.markers_all > 0 && seen.panel_seen > 0 && seen.marks_any == 0 => rp::Missed::NotDrawn,
-                        other => other,
-                    };
+                    let why = rp::missed_said(why, self.camera_local_user, self.camera_worn_marks_said, &seen);
                     let burst = was_burst;
                     if !burst {
                         self.camera_reposition.say_missed(now, why);

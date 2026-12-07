@@ -648,6 +648,45 @@ fn a_press_is_put_by_n4n0_s_marks_only() {
     assert_eq!(r.shown(t0 + SAID_FOR), Shown::Idle);
 }
 
+/// The orchestrator, 2026-12-07: a press before VRChat said whether the avatar has the marks measures, and VRChat's answer during it is
+/// acted on inside its own deadline: "none" ends it at once with "Update N4N0"; "yes" or still nothing lets it measure on. A burst keeps
+/// its course.
+#[test]
+fn a_press_before_vrchat_said_acts_on_its_answer_within_the_deadline() {
+    let t0 = Instant::now();
+    let ms = |v: u64| t0 + Duration::from_millis(v);
+    let mut r = Reposition::default();
+    r.press(t0, plane(), 0.3 / 410.0, None, true, true);
+    assert!(!r.marks_answered(ms(100), None) && r.is_measuring(), "still unknown: measures");
+    assert!(!r.marks_answered(ms(200), Some(true)) && r.is_measuring(), "the marks: measures");
+    assert!(ms(300) < t0 + MEASURE_AT_MOST);
+    assert!(r.marks_answered(ms(300), Some(false)), "no marks: ended");
+    assert!(!r.is_measuring() && !r.wants_marks());
+    assert_eq!(r.shown(ms(300)), Shown::Missed(Missed::NoMarks));
+    assert_eq!(r.decide(ms(400)), None, "nothing put, nothing to decide");
+    // A burst (camera-follow's) is not the person's press: its caller reads its result.
+    let mut r = Reposition::default();
+    r.burst(t0, plane(), 0.3 / 410.0, None, true).unwrap();
+    assert!(!r.marks_answered(ms(100), Some(false)) && r.is_measuring());
+}
+
+/// What a missed press says: with VRChat silent on the marks and pictures read without one mark in any, the likely cause (no marks:
+/// update N4N0) named with the other (look at the camera); a press that saw some marks, or read no picture, keeps the present captions.
+#[test]
+fn a_press_that_saw_no_mark_while_vrchat_was_silent_names_the_missing_marks() {
+    let read = |n: u32, marks_any: u32| Looks { n, marks_any, markers_all: n, panel_seen: n, marks_most: if marks_any > 0 { 3 } else { 0 } };
+    assert_eq!(missed_said(Missed::NotFound, None, None, &read(4, 0)), Missed::NoMarksSeen);
+    assert_eq!(missed_said(Missed::NotFound, Some(true), None, &read(4, 0)), Missed::NoMarksSeen);
+    assert_eq!(missed_said(Missed::NotFound, None, None, &read(4, 1)), Missed::NotFound, "some marks seen: the present caption");
+    assert_eq!(missed_said(Missed::NotFound, None, None, &read(0, 0)), Missed::NotFound, "no picture read: no evidence of missing marks");
+    assert_eq!(missed_said(Missed::Moving, None, None, &read(4, 4)), Missed::Moving);
+    assert_eq!(missed_said(Missed::NotInView, None, None, &read(0, 0)), Missed::NotInView);
+    // Known cases keep their own words: Local User off, and the marks said yet none drawn.
+    assert_eq!(missed_said(Missed::NotFound, Some(false), None, &read(4, 0)), Missed::LocalHidden);
+    assert_eq!(missed_said(Missed::NotFound, Some(true), Some(true), &read(4, 0)), Missed::NotDrawn);
+    assert_eq!(missed_said(Missed::NotFound, Some(true), Some(true), &read(4, 2)), Missed::NotFound);
+}
+
 #[test]
 fn the_keeper_moves_the_copy_only_when_agreeing_measures_say_it_is_off_by_more_than_a_hair() {
     let t0 = Instant::now();

@@ -530,6 +530,7 @@ fn reposition_face(shown: super::super::camera_reposition::Shown) -> RepositionF
         // full).
         Shown::NoMarks | Shown::Missed(Missed::NoMarks) => face(icons::CLOUD_ARROW_UP, &tr("Update N4N0"), Some(theme::WARN)),
         Shown::Missed(Missed::NotDrawn) => face(icons::CLOUD_ARROW_UP, &tr("Upload your avatar again"), Some(theme::WARN)),
+        Shown::Missed(Missed::NoMarksSeen) => face(icons::CLOUD_ARROW_UP, &tr("No marks seen"), Some(theme::WARN)),
         Shown::Missed(Missed::LocalHidden) => face(icons::USER, &tr("Turn on Local User"), Some(theme::WARN)),
         Shown::Missed(Missed::Recording) => face(icons::CROSSHAIR_SIMPLE, &tr("After the recording"), None),
         Shown::Missed(_) => face(icons::EYE, &tr("Look at the camera"), Some(theme::WARN)),
@@ -874,6 +875,9 @@ mod tests {
         assert_eq!(rp::shown_with_marks(Shown::Idle, None), Shown::Idle);
         // The marks said, yet none ever drawn (a kit built before Toolkit 0.5.13's fix): upload again.
         assert_eq!(reposition_face(Shown::Missed(Missed::NotDrawn)).words, tr("Upload your avatar again"));
+        // VRChat silent on the marks and none seen: the likely cause, not "Look at the camera" (the caption names both).
+        let face = reposition_face(Shown::Missed(Missed::NoMarksSeen));
+        assert_eq!((face.icon, face.words.as_str(), face.ring), (icons::CLOUD_ARROW_UP, &*tr("No marks seen"), Some(theme::WARN)));
     }
 
     /// Every chip of an arc, its band and the seconds under the length's chips lie inside the part, clear of the arc's name, in every variant

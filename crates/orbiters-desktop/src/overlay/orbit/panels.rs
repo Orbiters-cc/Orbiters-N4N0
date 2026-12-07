@@ -6035,6 +6035,11 @@ fn reposition_words(shown: super::camera_reposition::Shown) -> Option<(String, S
             tr("Upload your avatar again to reposition").into(),
             tr("Its N4N0 does not draw the camera marks. In Orbiters, My Avatar: update N4N0 (Toolkit 0.5.13 or later), then upload the avatar again.").into(),
         ),
+        // VRChat never said whether the avatar has the marks, and no picture showed one: the likely cause first, then the other.
+        Shown::Missed(Missed::NoMarksSeen) => (
+            tr("No marks seen: update N4N0 or look at the camera").into(),
+            tr("Update N4N0 and upload your avatar again, or look at the camera and press again.").into(),
+        ),
         Shown::Missed(Missed::NotInView) => (tr("Look at the camera and press again").into(), tr("All of it, and a little around it, needs to be in view.").into()),
         Shown::Missed(Missed::NotFound) => (tr("Look at the camera and press again").into(), tr("Orbiters could not see VRChat's camera well enough. Closer, or in better light, helps.").into()),
         Shown::Missed(Missed::Moving) => (tr("Hold the camera still and press again").into(), tr("It moved too much while Orbiters looked at it.").into()),
@@ -8233,6 +8238,7 @@ mod tests {
         assert_eq!(said(Shown::Missed(Missed::Recording)), Some(tr("Reposition after the 3D picture or recording").to_string()));
         assert_eq!(said(Shown::Missed(Missed::NotDrawn)), Some(tr("Upload your avatar again to reposition").to_string()));
         assert_eq!(said(Shown::Missed(Missed::NotInView)), Some(tr("Look at the camera and press again").to_string()));
+        assert_eq!(said(Shown::Missed(Missed::NoMarksSeen)), Some(tr("No marks seen: update N4N0 or look at the camera").to_string()));
         assert_eq!(said(Shown::Missed(Missed::Moving)), Some(tr("Hold the camera still and press again").to_string()));
         // An avatar without N4N0's camera marks: the button says to update it; pointed at or pressed, the line says how. Nothing else meanwhile.
         assert_eq!(said(Shown::NoMarks), camera_words(&with(None, LineUp::Again, false)).map(|w| w.0));

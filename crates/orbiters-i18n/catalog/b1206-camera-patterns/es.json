@@ -11,5 +11,8 @@
   "Your avatar's marks never go into a 3D picture or a recording, so Reposition waits for its end.": "Las marcas de tu avatar nunca salen en una foto 3D ni en una grabación, así que Reposicionar espera a que termine.",
   "Upload your avatar again": "Vuelve a subir tu avatar",
   "Upload your avatar again to reposition": "Vuelve a subir tu avatar para reposicionar",
-  "Its N4N0 does not draw the camera marks. In Orbiters, My Avatar: update N4N0 (Toolkit 0.5.13 or later), then upload the avatar again.": "Su N4N0 no dibuja las marcas de la cámara. En Orbiters, My Avatar: actualiza N4N0 (Toolkit 0.5.13 o posterior) y vuelve a subir el avatar."
+  "Its N4N0 does not draw the camera marks. In Orbiters, My Avatar: update N4N0 (Toolkit 0.5.13 or later), then upload the avatar again.": "Su N4N0 no dibuja las marcas de la cámara. En Orbiters, My Avatar: actualiza N4N0 (Toolkit 0.5.13 o posterior) y vuelve a subir el avatar.",
+  "No marks seen": "No se vio ninguna marca",
+  "No marks seen: update N4N0 or look at the camera": "No se vio ninguna marca: actualiza N4N0 o mira la cámara",
+  "Update N4N0 and upload your avatar again, or look at the camera and press again.": "Actualiza N4N0 y vuelve a subir tu avatar, o mira la cámara y vuelve a pulsar."
 }

@@ -1109,6 +1109,8 @@ pub fn camera_part_quad(placed: &Placed, camera: &Plane, hand: Option<&Plane>, h
     }
 }
 
+mod camera_pick;
+use camera_pick::camera_aim;
 mod chip_squeeze;
 mod flight_path;
 use flight_path::PicturePath;
@@ -1455,11 +1457,12 @@ fn seen_at(quad: Quad, place: &Placing, shown: bool) -> Quad {
 /// Hits nearer than this to each other are on one plane.
 const SAME_PLANE_M: f32 = 0.0005;
 
-fn laser_on(quads: &[(Quad, Placed)], origin: V3, direction: V3, include: impl Fn(Zone) -> bool) -> Option<(usize, [f32; 2], space::Hit)> {
+fn laser_on(quads: &[(Quad, Placed)], origin: V3, direction: V3, include: impl Fn(usize, Zone, [f32; 2]) -> bool) -> Option<(usize, [f32; 2], space::Hit)> {
     let mut best: Option<(usize, [f32; 2], space::Hit)> = None;
     for (i, (quad, placed)) in quads.iter().enumerate() {
-        if !include(placed.zone) { continue; }
+        if quad.width <= 0. || quad.height <= 0. { continue; }
         let Some(hit) = quad.hit(origin, direction, 0.0) else { continue };
+        if !include(i, placed.zone, hit.uv) { continue; }
         let at = placed.rect.min + egui::vec2(hit.uv[0], hit.uv[1]) * placed.rect.size();
         // In one plane the later is in front (the page is the last part, over its back): a tie is not decided by rounding.
         if placed.contains(at) && best.is_none_or(|(_, _, b)| hit.distance < b.distance + SAME_PLANE_M) {
@@ -2652,13 +2655,29 @@ impl Sent {
 /// is fresh and may select any chip at this pose. Sampling the next spring step
 /// before SteamVR has shown it magnifies a 2 mm depth change at grazing angles.
 fn submitted_on_edge(quad: &mut Quad, place: &mut Placing, sent: Option<&Sent1>) {
-    let Some(sent) = sent.filter(|s| s.shown.0 == Some(true) && s.alpha.0.is_some_and(|a| a > 0.)) else { return };
-    let (Some(at), Some(width)) = (sent.transform.0, sent.width.0) else { return };
-    if quad.width > 0. && width > 0. {
-        quad.height *= width / quad.width;
-        quad.width = width;
-        *place = Placing::At(at);
+    let shown = presented_camera_quad(*quad, sent, true);
+    if shown.width > 0. {
+        *quad = shown;
+        *place = Placing::At(shown.transform);
     }
+}
+
+/// Geometry SteamVR acknowledged for the visible overlay. Both the laser and
+/// the parts feed read this, including while the next texture is being painted.
+fn presented_camera_quad(mut q: Quad, sent: Option<&Sent1>, available: bool) -> Quad {
+    if let Some(s) = sent.filter(|s| available && s.shown.0 == Some(true) && s.alpha.0.is_some_and(|a| a > 0.)) {
+        if let (Some(at), Some(width)) = (s.transform.0, s.width.0) {
+            if q.width > 0. && width > 0. {
+                q.height *= width / q.width;
+                q.width = width;
+                q.transform = at;
+                return q;
+            }
+        }
+    }
+    q.width = 0.;
+    q.height = 0.;
+    q
 }
 
 /// What a part's overlay is to be this turn: hidden, or shown that wide, there, that opaque.
@@ -3835,65 +3854,7 @@ impl OrbitVr {
         if camera_now.is_none() || !springy {
             self.camera_jelly.clear();
         }
-        // Where the parts floating with the camera's tools are seen, for the flights of the next change of where they float.
-        self.camera_parts_seen.clear();
-        if camera_now.is_some() {
-            for ((p, (quad, _)), place) in self.panels.all().zip(&quads).zip(&placing) {
-                if on_the_hand(p.zone) && p.shown && has_overlay(&self.handles, p.zone) {
-                    self.camera_parts_seen.insert(p.zone, match place {
-                        Placing::Hidden(_) => continue,
-                        Placing::At(m) => *m,
-                        Placing::Room => quad.transform,
-                    });
-                }
-            }
-        } else {
-            self.camera_flights.clear();
-        }
-        // The flight recorder: each button's middle and size where it is seen, once a second while the tools show and when a change of
-        // place has landed, so a press that missed in a headset can be laid against where the button was (and the sandbox aims from it).
-        let landed = self.camera_flying_said && self.camera_flights.is_empty();
-        self.camera_flying_said = !self.camera_flights.is_empty();
-        // In a build the VR sandbox started, the same every frame to its press script (`PARTS_FEED_PORT`): it aims where each part is seen.
-        let feed = parts_feed();
-        let said = camera_now.is_some() && !self.camera_parts_seen.is_empty() && (landed || self.camera_parts_said.due(parts_line_every()));
-        if let Some(camera) = camera_now.filter(|_| !self.camera_parts_seen.is_empty() && (said || feed.is_some())) {
-            let mut parts = Vec::new();
-            for ((p, (quad, _)), place) in self.panels.all().zip(&quads).zip(&placing) {
-                if matches!(place, Placing::Hidden(_)) { continue; }
-                let Some(pose) = self.camera_parts_seen.get(&p.zone).copied().or_else(|| (Zone::CAMERA.contains(&p.zone) && p.shown).then_some(match place {
-                    Placing::At(m) | Placing::Hidden(m) => *m,
-                    Placing::Room => quad.transform,
-                })) else {
-                    continue;
-                };
-                for item in &p.items {
-                    let r = item.rect;
-                    // Where it is drawn (`camera_cluster::target`, what the generous hit measures from); what is not pressable, its rect.
-                    let (c, radius) = super::panels::camera_cluster::target(item).unwrap_or((r.center(), r.width().min(r.height()) / 2.0));
-                    let (cx, cy) = (c.x, c.y);
-                    let (u, v) = (cx / p.logical.x.max(1.0), cy / p.logical.y.max(1.0));
-                    let at = space::apply(&pose, [(u - 0.5) * quad.width, (0.5 - v) * quad.height, 0.0]);
-                    parts.push(format!("{{\"zone\":\"{:?}\",\"action\":\"{:?}\",\"at\":[{:.4},{:.4},{:.4}],\"r\":{:.4}}}", p.zone, item.action, at[0], at[1], at[2], radius / p.logical.x.max(1.0) * quad.width));
-                }
-            }
-            let m = camera.frame.m;
-            let camera = (0..3).flat_map(|i| (0..4).map(move |j| format!("{:.4}", m[i][j]))).collect::<Vec<_>>().join(",");
-            let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
-            let held = self.camera_reckon.held_hand().map_or("null".to_owned(), |h| h.to_string());
-            let body = format!("\"on\":\"{tools_on:?}\",\"held\":{held},\"landed\":{landed},\"camera\":[{camera}],\"parts\":[{}]", parts.join(","));
-            if said {
-                super::super::vr_log::line(&format!("camera tools: parts {{\"ms\":{ms},{body}}}")); // i18n: not shown (a log's line)
-            }
-            if let Some(socket) = feed {
-                let aimed = self.camera_aimed;
-                let lifted = aimed.lifted.map_or("null".to_owned(), |z| format!("\"{z:?}\""));
-                // What each hand's laser was shown on last frame, as the person sees it lit (the press script pulls when it sees its chip lit).
-                let pointed = self.cluster_held.map(|p| p.map_or("null".to_owned(), |(zone, action)| format!("\"{zone:?}|{action:?}\"")));
-                let datagram = format!("{{\"qpc_ns\":{},\"ms\":{ms},\"firm\":{:.3},\"lifted\":{lifted},\"flying\":{},\"pointed\":[{},{}],{body}}}", orbiters_core::clock::now_ns(), aimed.firm, !self.camera_flights.is_empty(), pointed[0], pointed[1]);
-                let _ = socket.send_to(datagram.as_bytes(), (std::net::Ipv4Addr::LOCALHOST, PARTS_FEED_PORT));
-            }
-        }
+        if camera_now.is_none() { self.camera_flights.clear(); }
         if hand_now.is_none() {
             self.smooth = None;
         }
@@ -3906,12 +3867,12 @@ impl OrbitVr {
         let lasers = laser_ages.map(|l| l.map(|(m, _)| m));
         // Where each part is seen, smoothed or on its spring, and not where it is going: a pointer on what it sees is on it.
         // A button in flight takes no press: it is pressed where it lands ([`Flight`]).
-        let flying = &self.camera_flights;
-        let where_seen: Vec<(Quad, Placed)> = quads.iter().zip(self.panels.all()).zip(&placing).map(|((q, p), place)| {
-            let shown = p.shown && has_overlay(&self.handles, p.zone) && !flying.contains_key(&p.zone);
-            let submitted = !p.zone.in_camera_cluster() || self.sent.0.get(&p.zone).is_some_and(|s|
-                p.painted && s.shown.0 == Some(true) && s.transform.0.is_some() && s.width.0.is_some() && s.alpha.0.is_some_and(|a| a > 0.));
-            (seen_at(q.0, place, shown && submitted), q.1)
+        let where_seen: Vec<_> = quads.iter().zip(self.panels.all()).zip(&placing).map(|((q, p), place)| {
+            let available = p.shown && has_overlay(&self.handles, p.zone) && !self.camera_flights.contains_key(&p.zone);
+            let seen = if Zone::CAMERA.contains(&p.zone) {
+                presented_camera_quad(q.0, self.sent.0.get(&p.zone), available)
+            } else { seen_at(q.0, place, available) };
+            (seen, q.1)
         }).collect();
         // VRChat's camera panel, while our tools stand around it: a laser by its X is VRChat's alone (`camera_reckon::by_the_close`).
         let camera_panel = self.camera_plane_now;
@@ -3922,21 +3883,38 @@ impl OrbitVr {
         let trigger_was = self.trigger_was;
         let mut cluster_now: [Option<(Zone, super::Action)>; 2] = [None; 2];
         let mut hits: [Option<(usize, [f32; 2], space::Hit)>; 2] = std::array::from_fn(|i| {
-            // The hand that holds the menu points at nothing.
-            if matches!(open, Open::Wheel(h) | Open::QuickMenu(h) if h == i) {
-                return None;
-            }
+            // Menu-hand exclusion applies to the menu it holds.
+            let menu_hand = matches!(open, Open::Wheel(h) | Open::QuickMenu(h) if h == i);
             lasers[i].and_then(|tip| {
                 let (o, d) = space::ray(&tip);
                 // Choose between painted controls and other panels at their actual depths.
-                let other = laser_on(&where_seen, o, d, |zone| !zone.in_camera_cluster());
-                let cluster = cluster_pick(&where_seen, &all_panels, o, d, cluster_was[i]);
+                let other = laser_on(&where_seen, o, d, |index, zone, uv| {
+                    if zone.in_camera_cluster() || (menu_hand && !Zone::CAMERA.contains(&zone)) { return false; }
+                    match zone {
+                        // Text, countdown and registration marks have no trigger action.
+                        Zone::CameraCaption | Zone::CameraCount | Zone::CameraScan | Zone::CameraPattern => false,
+                        Zone::CameraAct => {
+                            let p = all_panels[index];
+                            super::panels::hit(&p.items,p.to_logical(uv)).is_some_and(|k| p.items[k].action != super::Action::Idle)
+                        }
+                        _ => true,
+                    }
+                });
+                let cluster = camera_aim(&where_seen, &all_panels, o, d, cluster_was[i]);
                 let hit = match cluster {
                     Some((hit, held)) if other.is_none_or(|(_, _, front)| hit.2.distance < front.distance - SAME_PLANE_M) => {
                         cluster_now[i] = Some(held);
                         hit
                     }
-                    _ => other?,
+                    _ => {
+                        let hit = other?;
+                        let p = all_panels[hit.0];
+                        if p.zone == Zone::CameraAct {
+                            let k = super::panels::hit(&p.items, p.to_logical(hit.1))?;
+                            cluster_now[i] = Some((p.zone,p.items[k].action));
+                        }
+                        hit
+                    }
                 };
                 if !sheet_pressable(where_seen[hit.0].1.zone, sheet_unshown) {
                     return None;
@@ -3964,8 +3942,7 @@ impl OrbitVr {
             let selectable = lasers[h].is_some_and(|tip| {
                 let (o, d) = space::ray(&tip);
                 !camera_panel.is_some_and(|c| super::camera_reckon::by_the_close(&c.frame, c.unit, o, d))
-            }) && !(hand_plane.is_some() && tools_on.hand() == Some(h))
-               && !matches!(open, Open::Wheel(hand) | Open::QuickMenu(hand) if hand == h);
+            }) && !(hand_plane.is_some() && tools_on.hand() == Some(h));
             if !selectable || (hits[h].is_some() && chip.is_none()) {
                 self.camera_squeezes[h] = Default::default();
                 continue;
@@ -4004,7 +3981,7 @@ impl OrbitVr {
             let readings = trigger_samples;
             let edges = super::block::route_camera_triggers(
                 &mut self.camera_triggers, camera_input, |h| {
-                    let fresh = overrides && laser_ages[h].is_some_and(|(_, age)| age + laser_sampled.elapsed() <= LASER_HOLD);
+                    let fresh = overrides && laser_ages[h].is_some_and(|(_, age)| age.is_zero() || age + laser_sampled.elapsed() <= LASER_HOLD);
                     (on[h] && fresh, waiting_for_squeeze[h] && fresh)
                 }, active_block,
                 &mut blocked, readings, |wanted| {
@@ -4228,6 +4205,65 @@ impl OrbitVr {
         }
         // Pictures, then each overlay where it goes.
         self.show(&mut cx, &quads, &placing);
+        self.camera_parts_seen.clear();
+        if camera_now.is_some() {
+            for (base, placed) in &quads {
+                if on_the_hand(placed.zone) {
+                    let actual = presented_camera_quad(*base, self.sent.0.get(&placed.zone), true);
+                    if actual.width > 0. { self.camera_parts_seen.insert(placed.zone, actual.transform); }
+                }
+            }
+        }
+        // The flight recorder: each button's middle and size where it is seen, once a second while the tools show and when a change of
+        // place has landed, so a press that missed in a headset can be laid against where the button was (and the sandbox aims from it).
+        let landed = self.camera_flying_said && self.camera_flights.is_empty();
+        self.camera_flying_said = !self.camera_flights.is_empty();
+        // In a build the VR sandbox started, the same every frame to its press script (`PARTS_FEED_PORT`): it aims where each part is seen.
+        let feed = parts_feed();
+        let said = camera_now.is_some() && !self.camera_parts_seen.is_empty() && (landed || self.camera_parts_said.due(parts_line_every()));
+        if let Some(camera) = camera_now.filter(|_| !self.camera_parts_seen.is_empty() && (said || feed.is_some())) {
+            let mut parts = Vec::new();
+            for (base, placed) in &quads {
+                let Some(p) = self.panels.all().find(|p| p.zone == placed.zone && Zone::CAMERA.contains(&p.zone)) else { continue };
+                let quad = presented_camera_quad(*base, self.sent.0.get(&placed.zone), p.shown);
+                if quad.width <= 0. { continue; }
+                let pose = quad.transform;
+                for item in &p.items {
+                    let r = item.rect;
+                    // Where it is drawn (`camera_cluster::target`, what the generous hit measures from); what is not pressable, its rect.
+                    let (c, radius) = super::panels::camera_cluster::target(item).unwrap_or((r.center(), r.width().min(r.height()) / 2.0));
+                    let (cx, cy) = (c.x, c.y);
+                    let (u, v) = (cx / p.logical.x.max(1.0), cy / p.logical.y.max(1.0));
+                    let at = space::apply(&pose, [(u - 0.5) * quad.width, (0.5 - v) * quad.height, 0.0]);
+                    parts.push(format!("{{\"zone\":\"{:?}\",\"action\":\"{:?}\",\"at\":[{:.4},{:.4},{:.4}],\"r\":{:.4}}}", p.zone, item.action, at[0], at[1], at[2], radius / p.logical.x.max(1.0) * quad.width));
+                }
+            }
+            let m = camera.frame.m;
+            let camera = (0..3).flat_map(|i| (0..4).map(move |j| format!("{:.4}", m[i][j]))).collect::<Vec<_>>().join(",");
+            let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+            let held = self.camera_reckon.held_hand().map_or("null".to_owned(), |h| h.to_string());
+            let body = format!("\"on\":\"{tools_on:?}\",\"held\":{held},\"landed\":{landed},\"camera\":[{camera}],\"parts\":[{}]", parts.join(","));
+            if said {
+                super::super::vr_log::line(&format!("camera tools: parts {{\"ms\":{ms},{body}}}")); // i18n: not shown (a log's line)
+            }
+            if let Some(socket) = feed {
+                let aimed = self.camera_aimed;
+                let lifted = aimed.lifted.map_or("null".to_owned(), |z| format!("\"{z:?}\""));
+                // Report the item actually hovered by the active pointer, including Line up.
+                let lit = self.panels.all().find_map(|p| {
+                    let i = p.hover?;
+                    let item = p.items.get(i)?;
+                    (Zone::CAMERA.contains(&p.zone) && item.action != super::Action::Idle &&
+                        self.sent.0.get(&p.zone).is_some_and(|s| s.shown.0 == Some(true)))
+                        .then_some((p.zone, item.action))
+                });
+                let pointed: [String; 2] = std::array::from_fn(|h| lit.filter(|_| self.active == Some(h))
+                    .map_or("null".to_owned(), |(zone,action)| format!("\"{zone:?}|{action:?}\"")));
+                let datagram = format!("{{\"qpc_ns\":{},\"ms\":{ms},\"firm\":{:.3},\"lifted\":{lifted},\"flying\":{},\"pointed\":[{},{}],{body}}}", orbiters_core::clock::now_ns(), aimed.firm, !self.camera_flights.is_empty(), pointed[0], pointed[1]);
+                let _ = socket.send_to(datagram.as_bytes(), (std::net::Ipv4Addr::LOCALHOST, PARTS_FEED_PORT));
+            }
+        }
+
         self.last_shown = true;
         let facts = &self.panels.facts;
         let small = if cx.world_status.small_taken { "small-taken" } else if cx.world_status.small_docked { "small-in-its-hole" } else if cx.world_status.small { "small" } else { "" };
@@ -4367,7 +4403,8 @@ impl OrbitVr {
         }
         // Width, place, alpha and whether it shows told only when they differ from what this overlay was last told (SteamVR keeps
         // them, hidden or not: LIGHT-VR-5, DOV-27).
-        let parts = quads.iter().zip(self.panels.all()).zip(placing).map(|(((quad, _), panel), place)| {
+        let parts = quads.iter().zip(placing).filter_map(|((quad, placed), place)| {
+            let panel = self.panels.all().find(|p| p.zone == placed.zone)?;
             let wanted = if part_shows(panel) && !matches!(place, Placing::Hidden(_)) {
                 let transform = match place {
                     Placing::At(transform) | Placing::Hidden(transform) => *transform,
@@ -4377,7 +4414,7 @@ impl OrbitVr {
             } else {
                 Wanted::Hidden
             };
-            (panel.zone, wanted)
+            Some((panel.zone, wanted))
         });
         for zone in tell_parts(cx.overlay, &mut self.sent, &self.handles, parts) {
             if matches!(zone, Zone::CameraPeople | Zone::CameraWorld | Zone::CameraQr) {
@@ -5580,7 +5617,7 @@ mod tests {
         let eyes = space::position(&head);
         let shoot = |uv: [f32; 2]| {
             let target = space::apply(&quad.transform, [(uv[0] - 0.5) * quad.width, (0.5 - uv[1]) * quad.height, 0.0]);
-            laser_on(&quads, eyes, space::unit(space::sub(target, eyes)).unwrap(), |_| true)
+            laser_on(&quads, eyes, space::unit(space::sub(target, eyes)).unwrap(), |_,_,_| true)
         };
         // Its middle is on it; of its rectangle's corners, one at least is off its arc.
         let anchor = placed.zone.ring().unwrap().anchor().to_pos2();
@@ -5594,18 +5631,18 @@ mod tests {
         let back = zones::in_units(Zone::SheetBack);
         let quads = [(plane.quad(&under, 0.0, 0.0), under), (plane.quad(&back, 0.0, TAKEOVER_NEAR_M - 0.004), back), (plane.quad(&front, 0.0, TAKEOVER_NEAR_M), front)];
         let target = space::position(&quads[2].0.transform);
-        assert_eq!(laser_on(&quads, eyes, space::unit(space::sub(target, eyes)).unwrap(), |_| true).map(|h| h.0), Some(2));
+        assert_eq!(laser_on(&quads, eyes, space::unit(space::sub(target, eyes)).unwrap(), |_,_,_| true).map(|h| h.0), Some(2));
         // In one plane, the page (the last) over its back: a tie is the page's, from either side of its middle.
         let page = sheet_place(Zone::Takeover);
         let back = sheet_place(Zone::SheetBack);
         let quads = [(plane.quad(&back, 0.0, near(Zone::SheetBack, true)), back), (plane.quad(&page, 0.0, near(Zone::Takeover, true)), page)];
         for at in [[0.1, 0.2], [0.5, 0.5], [0.9, 0.9]] {
             let target = space::apply(&quads[1].0.transform, [(at[0] - 0.5) * quads[1].0.width, (0.5 - at[1]) * quads[1].0.height, 0.0]);
-            assert_eq!(laser_on(&quads, eyes, space::unit(space::sub(target, eyes)).unwrap(), |_| true).map(|h| h.0), Some(1), "{at:?}");
+            assert_eq!(laser_on(&quads, eyes, space::unit(space::sub(target, eyes)).unwrap(), |_,_,_| true).map(|h| h.0), Some(1), "{at:?}");
         }
         // Its head is still its back's.
         let head = space::apply(&quads[0].0.transform, [0.0, quads[0].0.height / 2.0 - 0.01, 0.0]);
-        assert_eq!(laser_on(&quads, eyes, space::unit(space::sub(head, eyes)).unwrap(), |_| true).map(|h| h.0), Some(0));
+        assert_eq!(laser_on(&quads, eyes, space::unit(space::sub(head, eyes)).unwrap(), |_,_,_| true).map(|h| h.0), Some(0));
     }
 
     /// Enzo, 2026-11-11 (F1): the pages were "in the face", 1.25 times VRChat's Quick Menu since Nov 10. On the hand the sheet is the Quick Menu's own size again, 704 of its
@@ -6004,7 +6041,7 @@ mod tests {
         for (i, (zone, _, target, place)) in seen.iter().enumerate() {
             let Placing::At(at) = place else { unreachable!() };
             let toward = |p: V3| space::unit(space::sub(p, eyes)).unwrap();
-            let hit = laser_on(&quads, eyes, toward(space::position(at)), |_| true).unwrap_or_else(|| panic!("{zone:?} is not found where it is seen"));
+            let hit = laser_on(&quads, eyes, toward(space::position(at)), |_,_,_| true).unwrap_or_else(|| panic!("{zone:?} is not found where it is seen"));
             assert_eq!(hit.0, i, "{zone:?}: the laser at it found {:?}", seen[hit.0].0);
             let _ = target;
         }

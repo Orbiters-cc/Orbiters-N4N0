@@ -814,7 +814,7 @@ impl TranslateHost {
         }
         self.animate(cx.overlay, cx.presenter, dt);
         let shown: Vec<Shown> =
-            self.slots.iter().filter(|s| s.visible && s.track.is_some()).map(|s| Shown { pose: s.pose, width: s.width, height: s.picture.as_ref().map_or(0.0, |p| p.quad_height), track: s.track }).collect();
+            self.slots.iter().filter(|s| s.visible && s.track.is_some()).map(|s| Shown { pose: s.pose, width: s.width, height: s.picture.as_ref().map_or(0.0, |p| s.width * p.height as f32 / p.width as f32), track: s.track }).collect();
         let shown_now = match through {
             Through::World => self.slots.iter().filter(|s| s.visible && s.to > 0.5).count() as u32,
             Through::Screen => screen.shown.unwrap_or(0),
@@ -1965,6 +1965,7 @@ fn reading(
                 }
             }
         }
+        let verified_peek = verified.as_ref().and_then(|f| f.face.track);
         let (head, taken, shown) = if let Some(f) = verified {
             note(&format!("peek of line {last_peek}: hide acknowledged at frame {}, uncovered stereo copy at {}, render head in anchor space {:?}", f.hidden_at, f.index, f.head)); // i18n: not shown (a log line)
             (f.head, f.at, f.shown)
@@ -2026,7 +2027,11 @@ fn reading(
             break;
         }
         let now = taken.saturating_duration_since(started).as_secs_f64();
-        let step = step.map(|(lines, timings)| {
+        let step = step.map(|(lines, mut timings)| {
+            // A returned label has its own verified read. An ordinary crop retry
+            // can admit only the original cut sources, even when it opens a whole eye.
+            timings.crop_retry = world_looks.retry_area.is_some() || wide_peek;
+            timings.verified_peek = verified_peek;
             let mut c = lock();
             let before = c.tracker.tracks.iter().map(|t| t.id).max().unwrap_or(0);
             let scene = c.follow(now, &look, lines, timings, gaze);

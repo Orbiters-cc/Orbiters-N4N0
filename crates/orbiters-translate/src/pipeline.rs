@@ -9,6 +9,7 @@ use crate::track::{Colours, Seen, Sighting, Track};
 use std::time::Instant;
 mod edge;
 mod retry;
+mod source;
 pub use edge::whole_source;
 pub(crate) use retry::CropRetries;
 pub use retry::CropRequest;
@@ -69,6 +70,10 @@ pub struct Timings {
     pub lines: usize,
     /// The look read its zoomed part too.
     pub zoomed: bool,
+    /// This capture was widened specifically for the last look's incomplete sources.
+    pub crop_retry: bool,
+    /// A target independently uncovered during a widened capture, if any.
+    pub verified_peek: Option<u64>,
     /// Whole-eye coordinates to capture and read on the next look when a software crop cut a line.
     pub retry_area: Option<[u32; 4]>,
 }
@@ -81,6 +86,8 @@ pub struct ReadLines {
     pub clipped: Vec<TextBox>,
     /// Software crop cuts, kept individually until compared with the tracked sources.
     pub crop_requests: Vec<CropRequest>,
+    /// Stereo-checked placements for a world look. Flat pictures have their own placement policy.
+    pub world: Option<Vec<Sighting>>,
 }
 
 /// The text reader's models, loaded.
@@ -119,7 +126,12 @@ impl Engine {
 
     /// The world reader can recapture outside a detector pass on its next scheduled look.
     pub fn read_world(&mut self, look: &Look) -> anyhow::Result<(ReadLines, Timings)> {
-        self.read_look(look, Some(look.pair.views[0].size.map(|v| v as u32)))
+        let (mut read, mut timings) = self.read_look(look, Some(look.pair.views[0].size.map(|v| v as u32)))?;
+        let start = Instant::now();
+        let placed = placements(look, &read.complete, &mut read.clipped, &mut read.crop_requests);
+        read.world = Some(source::verify(self, look, placed)?);
+        timings.place += start.elapsed().as_secs_f32() * 1000.0;
+        Ok((read, timings))
     }
 
     fn read_look(&mut self, look: &Look, whole: Option<[u32; 2]>) -> anyhow::Result<(ReadLines, Timings)> {
@@ -229,7 +241,7 @@ impl Engine {
                 *c = [c[0] + from[0] as f32, c[1] + from[1] as f32];
             }
         }
-        Ok((ReadLines { complete: lines, clipped, crop_requests }, timings))
+        Ok((ReadLines { complete: lines, clipped, crop_requests, world: None }, timings))
     }
 }
 
@@ -317,6 +329,10 @@ pub fn sightings(look: &Look, lines: &[Line], clipped: &mut Vec<TextBox>) -> Vec
 }
 
 pub(crate) fn place_lines(look: &Look, lines: &[Line], clipped: &mut Vec<TextBox>, requests: &mut Vec<CropRequest>) -> Vec<Sighting> {
+    placements(look, lines, clipped, requests).into_iter().map(|(l, p)| sighting(look, l, p)).collect()
+}
+
+fn placements<'a>(look: &Look, lines: &'a [Line], clipped: &mut Vec<TextBox>, requests: &mut Vec<CropRequest>) -> Vec<(&'a Line, Placed)> {
     let area = edge::intersect(look.area, edge::capture(&look.pair, 0));
     let lines: Vec<_> = lines.iter().filter(|l| {
         let whole = l.boxed.corners.iter().all(|&p| edge::inside(area, p));
@@ -331,7 +347,7 @@ pub(crate) fn place_lines(look: &Look, lines: &[Line], clipped: &mut Vec<TextBox
     let found: Vec<place::Found> = lines.iter().map(|l| place::measure(&look.pair, &l.boxed)).collect();
     let placed = place::place_all(&look.pair.views[0], &found);
     lines
-        .iter()
+        .into_iter()
         .zip(placed)
         .filter_map(|(l, p)| {
             if !edge::fits_right(&look.pair, &l.boxed, &p) {
@@ -343,16 +359,20 @@ pub(crate) fn place_lines(look: &Look, lines: &[Line], clipped: &mut Vec<TextBox
                 }
                 return None;
             }
-            Some(Sighting {
-                text: l.text.clone(),
-                confidence: l.confidence,
-                colours: colours(&look.pair, &l.boxed),
-                context: context(&look.pair, &p).unwrap_or_default(),
-                in_eye: geometry::apply(&geometry::inverse(&look.pair.views[0].eye), p.centre()),
-                placed: p,
-            })
+            Some((l, p))
         })
         .collect()
+}
+
+fn sighting(look: &Look, l: &Line, p: Placed) -> Sighting {
+    Sighting {
+        text: l.text.clone(),
+        confidence: l.confidence,
+        colours: colours(&look.pair, &l.boxed),
+        context: context(&look.pair, &p).unwrap_or_default(),
+        in_eye: geometry::apply(&geometry::inverse(&look.pair.views[0].eye), p.centre()),
+        placed: p,
+    }
 }
 
 /// The background and text colours of a line in the left eye: the median of a ring just outside its box, and the

@@ -333,18 +333,37 @@ impl Core {
     /// The part of a step after the text is read (the caller may read with the engine taken out of the core, so that
     /// translations arriving meanwhile show): place, follow, ask, paint. `now` is when the look's picture was taken.
     pub fn follow(&mut self, now: f64, look: &Look, read: pipeline::ReadLines, mut timings: Timings, gaze: (V3, V3)) -> Scene {
-        let pipeline::ReadLines { complete: lines, mut clipped, mut crop_requests } = read;
+        let pipeline::ReadLines { complete: lines, mut clipped, mut crop_requests, world } = read;
         let read_at = self.clock.elapsed().as_secs_f64();
         let t = std::time::Instant::now();
         if self.log_text {
             self.log.push(format!("read: {:?}", lines.iter().map(|l| (l.text.as_str(), (l.confidence * 100.0).round())).collect::<Vec<_>>())); // i18n: not shown (a log's line)
         }
-        let lines: Vec<_> = lines.into_iter().filter(|l| language::needs_translating(&l.text, &self.reader.target, &self.reader.reads)).collect();
-        let sightings = pipeline::place_lines(look, &lines, &mut clipped, &mut crop_requests);
+        let needed = |s: &str| language::needs_translating(s, &self.reader.target, &self.reader.reads);
+        self.tracker.world_reads = world.is_some();
+        let mut sightings: Vec<_> = if let Some(verified) = world {
+            verified.into_iter().filter(|s| needed(&s.text)).collect()
+        } else {
+            let lines: Vec<_> = lines.into_iter().filter(|l| needed(&l.text)).collect();
+            pipeline::place_lines(look, &lines, &mut clipped, &mut crop_requests)
+        };
+        if timings.crop_retry {
+            let uncovered = timings.verified_peek.and_then(|id| self.tracker.get(id));
+            sightings.retain(|s| self.crop_retries.wanted(&s.placed) || uncovered.is_some_and(|t|
+                geometry::norm(geometry::sub(t.placed.centre(), s.placed.centre())) < 0.5 * t.placed.height.max(s.placed.height)));
+            crop_requests.retain(|r| self.crop_retries.continuation(&look.pair.views[0], r));
+            self.log.push(format!("crop retry {:?}: {} stereo-verified target lines, {} still cut", look.area, sightings.len(), crop_requests.len())); // i18n: not shown (a log line)
+        }
         self.tracker.head = Some(gaze.0);
         let locked = self.tracker.head_locked.len();
-        let followed = self.tracker.update(now, sightings, &|track: &Track| pipeline::seen(look, track, &clipped));
+        let followed = self.tracker.update(now, sightings, &|track: &Track| {
+            if timings.crop_retry && Some(track.id) != timings.verified_peek && !self.crop_retries.wanted(&track.placed) { crate::track::Seen::Masked }
+            else { pipeline::seen(look, track, &clipped) }
+        });
         timings.retry_area = self.crop_retries.next(&look.pair.views[0], &crop_requests, &self.tracker.tracks, now);
+        if let Some(next) = timings.retry_area {
+            self.log.push(format!("crop edge: requesting {:?} for the next look ({} cut detections)", next, crop_requests.len())); // i18n: not shown (a log line)
+        }
         if self.log_text {
             let at = |t: &Track| t.placed.centre().map(|v| (v * 100.0).round() / 100.0);
             self.log.push(format!("followed: {:?}", self.tracker.tracks.iter().map(|t| (t.text.as_str(), at(t), t.placed.measured, t.sightings)).collect::<Vec<_>>())); // i18n: not shown (a log's line)
@@ -361,7 +380,7 @@ impl Core {
             ));
         }
         self.read_at = Some(read_at);
-        timings.place = t.elapsed().as_secs_f32() * 1000.0;
+        timings.place += t.elapsed().as_secs_f32() * 1000.0;
         let mut scene = self.after_look(now, gaze, timings);
         if !followed.held && (followed.moved.is_some() || followed.turned.is_some()) {
             scene.moved = Some(followed.moved.unwrap_or_default());
@@ -437,11 +456,16 @@ impl Core {
                 None => true,
             };
             if fresh {
-                let painted = Arc::new(self.painter.paint(&translation, colours, placed.width, placed.height));
+                let painted = Arc::new(if self.tracker.world_reads {
+                    self.painter.paint_world(&translation, colours, placed.width, placed.height)
+                } else {
+                    self.painter.paint(&translation, colours, placed.width, placed.height)
+                });
                 self.painted.insert(id, (translation.clone(), colours, painted));
             }
             let picture = self.painted[&id].2.clone();
-            quads.push(Quad { track: id, pose: placed.pose, width: picture.quad_width, height: picture.quad_height, picture });
+            let [width, height] = if self.tracker.world_reads { picture.world_size(placed.width, placed.height) } else { [picture.quad_width, picture.quad_height] };
+            quads.push(Quad { track: id, pose: placed.pose, width, height, picture });
         }
         self.shown = quads.iter().map(|q| q.track).collect();
         let shown_at = self.clock.elapsed().as_secs_f64();
@@ -451,6 +475,12 @@ impl Core {
                     let arrived = self.arrived.get(&t.key).copied().unwrap_or(taken);
                     let to = geometry::sub(t.placed.centre(), gaze.0);
                     let off_deg = geometry::dot(geometry::scale(to, 1.0 / geometry::norm(to).max(0.01)), gaze.1).clamp(-1.0, 1.0).acos().to_degrees();
+                    if self.tracker.world_reads {
+                        let source = if self.log_text { format!(" {:?}", t.text) } else { String::new() };
+                        self.log.push(format!("showing world line {}{} after {} agreeing sightings, best two-eye OCR {:.0}%, depth {:.2} m ({}), source {:.3} x {:.3} m, quad {:.3} x {:.3} m", // i18n: not shown (a log line)
+                            t.id, source, t.sightings, t.confidence * 100.0, t.placed.distance, if t.placed.measured { "stereo disparity" } else { "plane verified in other eye" },
+                            t.placed.width, t.placed.height, q.width, q.height));
+                    }
                     self.chains.push(Chain { read: (read - taken) as f32, translated: (arrived - taken) as f32, shown: (shown_at - taken) as f32, known: arrived <= taken, off_deg });
                 }
             }

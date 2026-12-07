@@ -82,14 +82,14 @@ fn grid(b: &TextBox) -> Vec<[f32; 2]> {
 }
 
 /// A point of the box at (along, across), in the whole eye's pixels.
-fn in_box(b: &TextBox, at: [f32; 2]) -> [f32; 2] {
+pub(crate) fn in_box(b: &TextBox, at: [f32; 2]) -> [f32; 2] {
     let [tl, tr, br, bl] = b.corners;
     let top = [tl[0] + (tr[0] - tl[0]) * at[0], tl[1] + (tr[1] - tl[1]) * at[0]];
     let bottom = [bl[0] + (br[0] - bl[0]) * at[0], bl[1] + (br[1] - bl[1]) * at[0]];
     [top[0] + (bottom[0] - top[0]) * at[1], top[1] + (bottom[1] - top[1]) * at[1]]
 }
 
-fn ncc(a: &[f32], b: &[f32]) -> f32 {
+pub(crate) fn ncc(a: &[f32], b: &[f32]) -> f32 {
     let n = a.len() as f32;
     let (ma, mb) = (a.iter().sum::<f32>() / n, b.iter().sum::<f32>() / n);
     let (mut ab, mut aa, mut bb) = (0.0, 0.0, 0.0);
@@ -103,6 +103,19 @@ fn ncc(a: &[f32], b: &[f32]) -> f32 {
         return -1.0;
     }
     ab / (aa * bb).sqrt()
+}
+
+/// Evidence for the fitted plane itself, including when a neighbouring line supplied it.
+/// A match on one end alone cannot place a word across an occluding edge in the other eye.
+pub(crate) fn agrees_at(pair: &Pair, left: &TextBox, right: &TextBox) -> bool {
+    let mut halves: [(Vec<f32>, Vec<f32>); 2] = Default::default();
+    for uv in grid(left) {
+        let (Some(a), Some(b)) = (pair.grey(0, in_box(left, uv)), pair.grey(1, in_box(right, uv))) else { return false };
+        let samples = &mut halves[usize::from(uv[0] >= 0.5)];
+        samples.0.push(a);
+        samples.1.push(b);
+    }
+    halves.iter().all(|(a, b)| ncc(a, b) >= GOOD_MATCH)
 }
 
 /// How far along the left eye's ray through the box's centre the line is: the distance at which the right eye sees the

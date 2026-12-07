@@ -1894,6 +1894,7 @@ mod tests {
             returned: false,
             pending_source: None,
             unverified_peeks: 0,
+            world_source: false,
         });
         let now = Rect::from_min_size(pos2(150.0, 340.0), egui::vec2(200.0, 40.0));
         // As a line of that size read there would be placed.

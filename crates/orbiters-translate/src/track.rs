@@ -132,6 +132,8 @@ pub struct Track {
     pub pending_source: Option<String>,
     /// Failed attempts to see beneath this label since its source was last confirmed.
     pub unverified_peeks: u8,
+    /// A world overlay needs independent reads of the same words before covering them.
+    pub world_source: bool,
 }
 
 impl Track {
@@ -140,7 +142,7 @@ impl Track {
     /// again by: batch 1206's near board kept such twins of "Chairs" and "Pickups" beside the board for minutes), nor for a
     /// single letter (the board's sliders read once as "三", shown as "3" for minutes): read twice, they are drawn.
     pub fn settled(&self) -> bool {
-        self.sightings >= 2 || (self.placed.measured && !self.born_moving && self.key.chars().filter(|c| !c.is_whitespace()).count() > 1)
+        self.sightings >= 2 || (!self.world_source && self.placed.measured && !self.born_moving && self.key.chars().filter(|c| !c.is_whitespace()).count() > 1)
     }
 }
 
@@ -198,6 +200,7 @@ pub fn blend(a: &Placed, b: &Placed, t: f32) -> Placed {
 
 #[derive(Default)]
 pub struct Tracker {
+    pub(crate) world_reads: bool,
     pub tracks: Vec<Track>,
     next: u64,
     /// How far the sticks moved the player so far, all told (metres walked, radians turned: [`crate::motion`]), set by
@@ -236,6 +239,9 @@ fn yaw_between(about: V3, a: V3, b: V3) -> Option<f32> {
 impl Tracker {
     /// One look's lines. `seen` says, for each line already followed, what this look could tell about it.
     pub fn update(&mut self, now: f64, sightings: Vec<Sighting>, seen: &dyn Fn(&Track) -> Seen) -> Followed {
+        // A provisional read may wait through an intervening ordinary crop or a slow
+        // look. The user's long keep applies only after its words have repeated.
+        self.tracks.retain(|t| !t.world_source || t.settled() || now - t.last_seen <= 8.0);
         // Text that moves with the head is not on the world (VRChat's notices and loading screen, other apps' overlays):
         // its translation, anchored to the world, stayed after the notice went, covering it so that nothing ever told it
         // was gone (the sandbox, 2026-11-13: "You have joined an Invite instance" shown in French for minutes). Read again
@@ -307,7 +313,7 @@ impl Tracker {
         let read: Vec<String> = sightings.iter().map(|s| key(&s.text)).collect();
         for s in sightings {
             let k = key(&s.text);
-            let alone = self.snap && read.iter().filter(|r| **r == k).count() == 1;
+            let alone = self.snap && !self.world_reads && read.iter().filter(|r| **r == k).count() == 1;
             let best = self
                 .tracks
                 .iter()
@@ -316,6 +322,18 @@ impl Tracker {
                 .filter_map(|(i, t)| {
                     // (How alike they read is worked out only for lines as near.)
                     let d = geometry::norm(sub(t.placed.centre(), s.placed.centre()));
+                    if t.world_source && !t.settled() {
+                        let h = t.placed.height.min(s.placed.height);
+                        let w = t.placed.width.min(s.placed.width);
+                        let delta = sub(t.placed.centre(), s.placed.centre());
+                        if t.key != k || now <= t.last_seen
+                            || geometry::dot(delta, geometry::axis(&t.placed.pose, 0)).abs() > 0.3 * w
+                            || geometry::dot(delta, geometry::axis(&t.placed.pose, 1)).abs() > 0.45 * h
+                            || geometry::dot(geometry::axis(&t.placed.pose, 0), geometry::axis(&s.placed.pose, 0)) < 15_f32.to_radians().cos()
+                            || t.placed.height.max(s.placed.height) > 1.5 * h || t.placed.width.max(s.placed.width) > 1.5 * w {
+                            return None;
+                        }
+                    }
                     let same_spot = t.returned && d <= 0.5 * t.placed.height.max(s.placed.height) && seen(t) == Seen::Open;
                     (d < tolerance(&t.placed, &s.placed, self.anchor_error) && (same_spot || one_line(&t.key, &k))).then_some((i, d))
                 })
@@ -333,7 +351,7 @@ impl Tracker {
                         t.in_view = now;
                         continue;
                     }
-                    if t.returned && k != t.key {
+                    if (t.returned || (t.world_source && t.settled())) && k != t.key {
                         if t.pending_source.as_ref() != Some(&k) {
                             t.pending_source = Some(k);
                             t.in_view = now;
@@ -345,6 +363,7 @@ impl Tracker {
                         t.key = k.clone();
                         t.text = s.text.clone();
                         t.confidence = s.confidence;
+                        if t.world_source { t.sightings = 1; }
                     }
                     t.pending_source = None;
                     // A measured stereo depth replaces a guess outright.
@@ -392,6 +411,7 @@ impl Tracker {
                     sightings: 1,
                     misses: 0,
                     born_moving: self.moving,
+                    world_source: self.world_reads,
                     returned: false,
                     pending_source: None,
                     unverified_peeks: 0,
@@ -808,6 +828,24 @@ mod tests {
         // Two letters measured once are drawn at once, as before.
         let mut t = Tracker::default();
         t.update(0.0, vec![seen("出口", 0.0)], &|_| Seen::Open);
+        assert!(t.tracks[0].settled());
+    }
+
+    #[test]
+    fn world_text_needs_two_agreeing_looks_at_its_own_place() {
+        let mut t = Tracker { world_reads: true, away_s: Some(60.0), ..Default::default() };
+        t.update(0.0, vec![seen("Directory", 0.0)], &|_| Seen::Open);
+        assert!(!t.tracks[0].settled(), "even a stereo reading can be a one-off");
+        t.update(1.0, vec![seen("Direct0ry", 0.0)], &|_| Seen::Open);
+        assert!(t.tracks.iter().all(|l| !l.settled()), "similar OCR spelling cannot confirm a guess");
+        let mut next_row = seen("Directory", 0.0);
+        next_row.placed.pose[1][3] += next_row.placed.height;
+        t.update(2.0, vec![next_row], &|_| Seen::Open);
+        assert!(t.tracks.iter().all(|l| !l.settled()), "the same words on the next row cannot confirm the first row");
+        t.update(12.0, vec![seen("Directory", 0.0)], &|_| Seen::Away);
+        assert_eq!(t.tracks.len(), 1, "the minute keep cannot preserve speculative reads");
+        assert!(!t.tracks[0].settled());
+        t.update(13.0, vec![seen("Directory", 0.0)], &|_| Seen::Open);
         assert!(t.tracks[0].settled());
     }
 

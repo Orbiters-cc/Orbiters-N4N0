@@ -193,6 +193,7 @@ fn our_own_translations_are_masked_and_known_as_covered() {
         returned: false,
         pending_source: None,
         unverified_peeks: 0,
+        world_source: false,
     };
     assert_eq!(pipeline::seen(&look, &track, &[]), Seen::Covered { changed: false });
     track.id = 2;
@@ -380,6 +381,11 @@ fn five_scripts_are_read_at_an_angle_and_placed() {
         println!("{distance} m, yaw {yaw}: {lines:?} {timings:?}", lines = lines.iter().map(|l| (&l.text, l.confidence)).collect::<Vec<_>>());
         for want in LINES {
             assert!(lines.iter().any(|l| l.text.replace(' ', "") == want.replace(' ', "")), "{want} read at {distance} m, yaw {yaw}: {:?}", lines.iter().map(|l| &l.text).collect::<Vec<_>>());
+        }
+        let verified = engine.read_world(&look).unwrap().0.world.unwrap();
+        for want in LINES {
+            assert!(verified.iter().any(|s| s.text.replace(' ', "") == want.replace(' ', "")),
+                "{want} must pass the two-eye check at {distance} m, yaw {yaw}: {:?}", verified.iter().map(|s| &s.text).collect::<Vec<_>>());
         }
         let sightings = pipeline::sightings(&look, &lines, &mut Vec::new());
         for (l, s) in lines.iter().zip(&sightings) {
@@ -900,6 +906,69 @@ fn on_the_recorded_board_our_own_labels_are_never_read() {
         }
     }
     wide_and_offset_words_on_a_stationary_board(&mut engine);
+    recorded_resting_board(&mut engine);
+}
+
+/// Near17b saved the composited left eye at two times. Here its known board crop
+/// is rendered at 2 m into the run's asymmetric eye projections; its right-eye
+/// pixels are synthetic. Occluding that eye must prevent a world placement.
+fn recorded_resting_board(engine: &mut pipeline::Engine) {
+    for (name, labels) in [
+        (
+            "near17-rest-before.png",
+            &[
+                (145, 96, 217, 126),
+                (137, 148, 222, 179),
+                (151, 178, 205, 224),
+                (145, 226, 210, 257),
+                (132, 281, 253, 323),
+                (124, 378, 259, 416),
+                (398, 389, 445, 469),
+                (499, 392, 552, 468),
+            ][..],
+        ),
+        (
+            "near17-rest-after.png",
+            &[(113, 102, 190, 135), (111, 148, 212, 182), (113, 195, 192, 229), (229, 241, 255, 262), (111, 286, 254, 325), (101, 379, 189, 417)][..],
+        ),
+    ] {
+        let (w, h, pixels) = recorded(name);
+        let eyes = views(&geometry::IDENTITY).map(|view| EyeView { size: [3168., 3456.], ..view });
+        let view = eyes[0];
+        let disparity = ((RIGHT_RAW[0] - LEFT_RAW[0] + IPD / 2.0) * view.pixels_per_radian()).round() as u32;
+        let from = [[1360, 1290], [1360 - disparity, 1290]];
+        let pair = Pair { pictures: [pipeline::rgba(w, h, &pixels); 2], from, views: eyes };
+        let shown: Vec<_> = labels
+            .iter()
+            .map(|&(x0, y0, x1, y1)| {
+                let b = TextBox {
+                    corners: [[x0 as f32, y0 as f32], [x1 as f32, y0 as f32], [x1 as f32, y1 as f32], [x0 as f32, y1 as f32]],
+                    score: 1.0,
+                    vertical: false,
+                };
+                let b = TextBox { corners: b.corners.map(|[x, y]| [x + 1360., y + 1290.]), ..b };
+                let p = place::on_plane(&view, &b, &place::Plane { point: [0., 0., -2.], normal: [0., 0., 1.] }, true).unwrap();
+                Shown { pose: p.pose, width: p.width, height: p.height, track: None }
+            })
+            .collect();
+        let mut look = Look { pair, area: [1360, 1290, w, h], shown: &shown, zoom: None };
+        let (read, _) = engine.read_world(&look).unwrap();
+        let words: Vec<_> = read.world.unwrap().into_iter().map(|s| s.text).collect();
+        println!("{name}: raw {:?}, accepted {words:?}", read.complete.iter().map(|l| (&l.text, l.boxed.bounds())).collect::<Vec<_>>());
+        assert!(words.iter().any(|s| s == "Twilight" || s == "Brushes"), "the real dark blue text is still readable");
+        assert!(
+            words.iter().all(|s| ["Twilight", "Brushes", "Pickups", "Pens", "Chairs", "Rain", "Ambience", "Colliders"].contains(&s.as_str())),
+            "{name}: {words:?}"
+        );
+        let blank = vec![48; pixels.len()];
+        look.pair.pictures[1] = pipeline::rgba(w, h, &blank);
+        assert!(engine.read_world(&look).unwrap().0.world.unwrap().is_empty(), "a source seen only by the left eye is withheld");
+    }
+    let (w, h, pixels) = recorded("near17-rest-beam.png");
+    let view = EyeView { size: [w as f32, h as f32], ..views(&head_at(0.0, 0.0))[0] };
+    let look =
+        Look { pair: Pair { pictures: [pipeline::rgba(w, h, &pixels); 2], from: [[0; 2]; 2], views: [view; 2] }, area: [0, 0, w, h], shown: &[], zoom: None };
+    assert!(engine.read_world(&look).unwrap().0.world.unwrap().is_empty(), "the uncovered beam contains no words to anchor");
 }
 
 /// Read physical crops of an unchanged picture with the real detector and recogniser.
@@ -928,7 +997,8 @@ fn wide_and_offset_words_on_a_stationary_board(engine: &mut pipeline::Engine) {
             let crops = areas.map(|a| eye.crop(a));
             let pair = Pair { pictures: [crops[0].view(), crops[1].view()], from: areas.map(|a| [a[0], a[1]]), views: [view; 2] };
             let look = Look { pair, area: areas[0], shown: &[], zoom: None };
-            let (read, timing) = engine.read_world(&look).unwrap();
+            let (read, mut timing) = engine.read_world(&look).unwrap();
+            timing.crop_retry = retry.is_some();
             if n > 4 {
                 assert!(retry.is_none() && !read.clipped.is_empty(), "the known sign stays across the ordinary crop on look {n}");
             }

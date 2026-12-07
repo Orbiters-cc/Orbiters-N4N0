@@ -47,6 +47,20 @@ pub(crate) struct CropRetries {
 }
 
 impl CropRetries {
+    /// Only the source that crossed a crop edge may enter through its wider look.
+    /// Other tracks outside that search have not been tested for absence.
+    pub(crate) fn wanted(&self, placed: &crate::place::Placed) -> bool {
+        let Some(reference) = self.reference else { return false };
+        let [Some(a), Some(b), Some(c), Some(d)] = placed.corners().map(|p| reference.project(p)) else { return false };
+        self.lines.iter().any(|l| l.requested_this_look && same_line(&l.corners, &[a,b,c,d], false))
+    }
+
+    pub(crate) fn continuation(&self, view: &EyeView, request: &CropRequest) -> bool {
+        let Some(reference) = self.reference else { return false };
+        let corners = reference_corners(view, &reference, request.corners);
+        self.lines.iter().any(|l| l.requested_this_look && same_line(&l.corners, &corners, false))
+    }
+
     pub(crate) fn next(&mut self, view: &EyeView, requests: &[CropRequest], tracks: &[Track], now: f64) -> Option<[u32; 4]> {
         if self.lines.is_empty() && requests.is_empty() { return None; }
         // Relative to the view where the budget began, so gradual turns and steps
@@ -61,10 +75,6 @@ impl CropRetries {
         let reference = self.reference.as_ref().unwrap();
         // Even a small nod can move a thin row by its entire height. Compare cuts
         // in one view. Their depth is still unknown, as for an unmeasured OCR line.
-        let in_reference = |corners: Corners| corners.map(|p| {
-            let (o, ray) = view.ray(p);
-            reference.project(add(o, scale(ray, crate::place::FALLBACK_DISTANCE))).unwrap_or(p)
-        });
         let mut established = Vec::new();
         for track in tracks {
             if track.last_seen != now && (requests.is_empty() || !track.settled()) { continue; }
@@ -82,7 +92,7 @@ impl CropRetries {
         let mut next = None;
         for r in requests {
             if established.iter().any(|s| same_line(s, &r.corners, true)) { continue; }
-            let corners = in_reference(r.corners);
+            let corners = reference_corners(view, reference, r.corners);
             let line = match self.lines.iter_mut().find(|l| same_line(&l.corners, &corners, false)) {
                 Some(l) => l,
                 None => {
@@ -103,10 +113,31 @@ impl CropRetries {
     }
 }
 
+fn reference_corners(view: &EyeView, reference: &EyeView, corners: Corners) -> Corners {
+    corners.map(|p| {
+        let (o, ray) = view.ray(p);
+        reference.project(add(o, scale(ray, crate::place::FALLBACK_DISTANCE))).unwrap_or(p)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::geometry::{rotation, Mirror, IDENTITY};
+
+    #[test]
+    fn a_wider_look_admits_the_requested_row_only() {
+        let view = EyeView { eye: IDENTITY, mirror: Mirror::whole_eye([-1.0, 1.0, -1.0, 1.0]), size: [800.0; 2] };
+        let row = |x, y, w| TextBox { corners: [[x, y], [x + w, y], [x + w, y + 20.0], [x, y + 20.0]], score: 1.0, vertical: false };
+        let request = CropRequest::new(&row(120.0, 320.0, 60.0), [0; 2], [0, 80, 680, 640]);
+        let mut retries = CropRetries::default();
+        assert_eq!(retries.next(&view, &[request], &[], 0.0), Some([0, 80, 680, 640]));
+        let plane = crate::place::Plane { point: [0.0, 0.0, -2.0], normal: [0.0, 0.0, 1.0] };
+        for (b, wanted) in [(row(40.0, 320.0, 150.0), true), (row(40.0, 348.0, 150.0), false), (row(420.0, 320.0, 70.0), false)] {
+            assert_eq!(retries.wanted(&crate::place::on_plane(&view, &b, &plane, true).unwrap()), wanted);
+            assert_eq!(retries.continuation(&view, &CropRequest::new(&b, [0; 2], [0, 0, 800, 800])), wanted);
+        }
+    }
 
     #[test]
     fn each_cut_has_two_attempts_until_the_view_changes() {

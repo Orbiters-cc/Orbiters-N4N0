@@ -23,11 +23,22 @@ const LETTERS_IN_BOX: f32 = 1.0 / crate::runs::RUN_HEIGHT;
 const SMALLEST: f32 = 0.75;
 /// How much longer than the original the box may grow before the translation takes two lines.
 const LONGER: f32 = 2.2;
+/// A wrapped translation can occupy two source rows at most.
+const WORLD_ROWS: f32 = 2.0;
 /// Widest texture.
 const MOST_PIXELS: f32 = 2048.0;
 
 pub struct Painter {
     ctx: egui::Context,
+}
+
+impl Painted {
+    /// Scale a cached texture to today's source measurement. SteamVR takes a width
+    /// and derives height from texture aspect, so both limits need one uniform scale.
+    pub(crate) fn world_size(&self, width: f32, height: f32) -> [f32; 2] {
+        let pixel = (height / BOX_PIXELS).min(width * LONGER / self.width as f32).min(height * WORLD_ROWS / self.height as f32);
+        [self.width as f32 * pixel, self.height as f32 * pixel]
+    }
 }
 
 impl Default for Painter {
@@ -67,13 +78,23 @@ pub fn text_colour(c: Colours) -> [u8; 3] {
 impl Painter {
     /// `text` over a box of `width` x `height` metres coloured as `colours` say.
     pub fn paint(&mut self, text: &str, colours: Colours, width: f32, height: f32) -> Painted {
+        self.paint_with_letters(text, colours, width, height, 1.0)
+    }
+
+    pub(crate) fn paint_world(&mut self, text: &str, colours: Colours, width: f32, height: f32) -> Painted {
+        // On a vertical run each source letter is at most one column wide.
+        // Using the height of the whole column made a single Latin glyph fill it.
+        self.paint_with_letters(text, colours, width, height, (width / height.max(1e-4)).min(1.0))
+    }
+
+    fn paint_with_letters(&mut self, text: &str, colours: Colours, width: f32, height: f32, letter_scale: f32) -> Painted {
         let px_per_m = BOX_PIXELS / height.max(1e-4);
         let (box_w, box_h) = ((width * px_per_m).max(8.0), BOX_PIXELS);
         let ink = text_colour(colours);
         let ink32 = egui::Color32::from_rgb(ink[0], ink[1], ink[2]);
         // Letters as tall as the original's, never taller: a font's size is about its CJK letters' height, Latin
         // capitals are seven tenths of it.
-        let start = box_h * LETTERS_IN_BOX;
+        let start = (box_h * LETTERS_IN_BOX * letter_scale).max(1.0);
         let family = orbiters_ui::fonts::family(500.0);
         let layout = |ctx: &egui::Context, size: f32, wrap: f32| ctx.fonts_mut(|f| f.layout(text.to_string(), egui::FontId::new(size, family.clone()), ink32, wrap));
         // Twice: letters of a script not drawn before open their font on the first layout.
@@ -188,6 +209,18 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn even_a_column_or_a_cached_large_translation_fits_the_current_source() {
+        let mut p = Painter::default();
+        let c = Colours { background: [30;3], text: [230;3] };
+        let texture = p.paint_world("An unexpectedly long translated phrase", c, 0.035, 0.24);
+        for (w, h) in [(0.035, 0.24), (0.008, 0.04)] {
+            let [width,height] = texture.world_size(w,h);
+            assert!(width <= w * LONGER + 1e-6 && height <= h * WORLD_ROWS + 1e-6);
+            assert!((width/height - texture.width as f32/texture.height as f32).abs() < 1e-5);
         }
     }
 

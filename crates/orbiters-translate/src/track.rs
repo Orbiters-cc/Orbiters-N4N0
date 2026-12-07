@@ -99,6 +99,7 @@ pub struct Followed {
 
 #[derive(Clone, Debug)]
 pub struct Track {
+    pub source_strokes: Option<Box<crate::pipeline::SourceStrokes>>,
     pub id: u64,
     /// The text as read (the best read so far), and its key for the translation cache.
     pub text: String,
@@ -531,6 +532,7 @@ impl Tracker {
                     t.unverified_peeks = 0;
                 }
                 None => fresh.push(Track {
+                    source_strokes: None,
                     id: {
                         self.next += 1;
                         self.next

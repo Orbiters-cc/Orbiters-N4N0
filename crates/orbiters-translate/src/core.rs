@@ -414,7 +414,7 @@ impl Core {
         let verified_rows: Vec<_> = if self.tracker.world_reads { sightings.iter().map(|s| s.placed).collect() } else { Vec::new() };
         let inconclusive: Vec<_> = timings.verified_rows.iter().filter_map(|id| self.tracker.get(*id))
             .filter(|t| !verified_rows.iter().any(|p| crate::track::occupies_row(&t.placed,p))
-                && !pipeline::empty_source(look, &t.placed)).map(|t| t.id).collect();
+                && !pipeline::source_gone(look, t, true)).map(|t| t.id).collect();
         let seen = |track: &Track| {
             let targeted = timings.verified_rows.contains(&track.id);
             if inconclusive.contains(&track.id) { return crate::track::Seen::Masked; }
@@ -432,7 +432,7 @@ impl Core {
                 if view == crate::track::Seen::Open && !targeted && track.world_source && (
                     look.shown.iter().any(|s| s.track == Some(track.id)) ||
                     (self.ever_shown.contains(&track.id) && !verified_rows.iter().any(|p| crate::track::occupies_row(&track.placed,p))
-                        && !pipeline::empty_source(look,&track.placed))
+                        && !pipeline::source_gone(look,track,false))
                 ) {
                     // A correction can shift the predicted source away from its own still-submitted cover.
                     // An ordinary look cannot count as having opened that label.
@@ -444,10 +444,24 @@ impl Core {
             .map(|t| (t.id, t.last_seen, t.in_view, t.sightings, t.misses, t.unverified_peeks, seen(t))).collect();
         // Keep verified words the owner already reads as negative evidence on the corrected
         // geometry, without ever asking for a translation of them.
+        let confirmed: Vec<_> = if self.tracker.world_reads {
+            sightings.iter().map(|s| (crate::track::key(&s.text),s.placed)).collect()
+        } else { Vec::new() };
         let (wanted, other) = sightings.into_iter().partition::<Vec<_>, _>(|s| needed(&s.text));
         let followed = self.tracker.update_with_other_words(now, wanted, &other, &seen);
+        for t in self.tracker.tracks.iter_mut().filter(|t| t.world_source && t.settled() && t.last_seen == now
+            && (t.source_strokes.is_none() || timings.verified_rows.contains(&t.id))) {
+            if let Some((_,placed)) = confirmed.iter().filter(|(k,p)| *k == t.key && crate::track::occupies_row(&t.placed,p))
+                .min_by(|(_,a),(_,b)| geometry::norm(geometry::sub(a.centre(),t.placed.centre()))
+                    .total_cmp(&geometry::norm(geometry::sub(b.centre(),t.placed.centre())))) {
+                if let Some(reference) = pipeline::SourceStrokes::read(look,placed) {
+                    t.source_strokes = Some(Box::new(reference));
+                }
+            }
+        }
         for id in &inconclusive {
             if let Some(t) = self.tracker.tracks.iter_mut().find(|t| t.id == *id) {
+                t.first_failed_check = None;
                 t.retry_after = now + 10.;
                 t.retry_open = false;
             }
@@ -1013,6 +1027,100 @@ mod tests {
         }
         assert_eq!(core.follow(170.,&look(false,false),source(false),check(),gaze(0.)).quads[0].track,id);
         assert!(core.follow(173.,&look(false,false),source(false),check(),gaze(0.)).quads.is_empty());
+    }
+
+    #[test]
+    fn registered_source_strokes_distinguish_removal_from_low_contrast_scale_and_occlusion() {
+        use crate::geometry::{EyeView, Mirror, IDENTITY};
+        const W: u32 = 640;
+        const H: u32 = 256;
+        let mut row = line("Menu", 0.);
+        row.placed.pose = IDENTITY;
+        row.placed.pose[2][3] = -2.;
+        row.placed.width = 0.85;
+        row.placed.height = 0.19;
+        row.placed.distance = 2.;
+        let text = [[17, 27, 21, 21, 17, 17, 17], [31, 16, 16, 30, 16, 16, 31], [17, 25, 25, 21, 19, 19, 17], [17, 17, 17, 17, 17, 17, 14]];
+        let eyes = |back: f32, yaw: f32| {
+            [-0.032, 0.032].map(|x| {
+                let mut eye = geometry::rotation([0., 1., 0.], yaw, [0.; 3]);
+                eye[0][3] = x;
+                eye[2][3] = back;
+                EyeView { eye, mirror: Mirror::whole_eye([-0.5, 0.5, -0.2, 0.2]), size: [W as f32, H as f32] }
+            })
+        };
+        // Render both eyes independently. Behind the text is a textured plane at 3.5 m.
+        // The hand is in front at 1.1 m and has a different disparity in each eye.
+        let render = |views: [EyeView; 2], closed: bool, hand: bool| {
+            views.map(|eye| {
+                let mut pixels = vec![255; (W * H * 4) as usize];
+                for y in 0..H {
+                    for x in 0..W {
+                        let (o, r) = eye.ray([x as f32 + 0.5, y as f32 + 0.5]);
+                        let at = |depth: f32| geometry::add(o, geometry::scale(r, (-depth - o[2]) / r[2]));
+                        let [sx, sy, _] = at(2.);
+                        let (u, v) = (sx / row.placed.width + 0.5, 0.5 - sy / row.placed.height);
+                        let [bx, by, _] = at(3.5);
+                        let grain = |x: f32, y: f32| {
+                            ((x * 91. + (y * 67.).sin() * 2.).sin() * 22. + (y * 113. + (x * 41.).cos() * 2.).sin() * 19. + (x * 54. + y * 49.).cos() * 14.)
+                                as i32
+                        };
+                        let mut level = (121 + grain(bx, by)) as u8;
+                        if !closed && (0.0..1.).contains(&u) && (0.0..1.).contains(&v) {
+                            let col = (u * 24.) as usize;
+                            let ink = col % 6 < 5 && text[col / 6][(v * 7.) as usize] & (16 >> (col % 6)) != 0;
+                            level = if ink { 106 } else { 112 };
+                        }
+                        let [hx, hy, _] = at(1.1);
+                        if hand && hx < 0. && hy.abs() < 0.15 {
+                            level = (155 + grain(hx, hy)) as u8;
+                        }
+                        let i = ((y * W + x) * 4) as usize;
+                        pixels[i..i + 3].fill(level);
+                    }
+                }
+                pixels
+            })
+        };
+        let initial = eyes(0., 0.);
+        let source = render(initial, false, false);
+        for (case, views, closed, hand) in [
+            ("textured menu closure", initial, true, false),
+            ("unchanged six-level ink", initial, false, false),
+            ("one step back and rotated", eyes(0.55, 0.045), false, false),
+            ("half covered", initial, false, true),
+            ("foreground over the closed menu", initial, true, true),
+        ] {
+            let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
+            core.cache.put("fr", "Menu", "Sommaire".into());
+            let mut feed = |time, views, pixels: &[Vec<u8>; 2], found, ids: Vec<u64>| {
+                let look = Look {
+                    pair: crate::place::Pair { pictures: [0, 1].map(|i| pipeline::rgba(W, H, &pixels[i])), views, from: [[0; 2]; 2] },
+                    area: [0, 0, W, H],
+                    shown: &[],
+                    zoom: None,
+                };
+                core.follow(
+                    time,
+                    &look,
+                    pipeline::ReadLines { world: Some(if found { vec![row.clone()] } else { vec![] }), ..Default::default() },
+                    Timings { verified_rows: ids, ..Default::default() },
+                    gaze(0.),
+                )
+            };
+            feed(0., initial, &source, true, vec![]);
+            let id = feed(1., initial, &source, true, vec![]).quads[0].track;
+            let current = render(views, closed, hand);
+            assert_eq!(feed(11., views, &current, false, vec![id]).quads[0].track, id, "{case}");
+            let second = feed(14., views, &current, false, vec![id]);
+            if closed && !hand {
+                assert!(second.quads.is_empty(), "{case}");
+            } else {
+                assert_eq!(second.quads[0].track, id, "{case}");
+                let track = core.tracker.get(id).unwrap();
+                assert!(track.source_strokes.is_some() && track.first_failed_check.is_none(), "{case}");
+            }
+        }
     }
 
     #[test]

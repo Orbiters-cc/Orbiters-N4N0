@@ -1876,6 +1876,7 @@ mod tests {
         let mut core = Core::new(None, Box::new(Echo), Reader { target: "en".into(), reads: vec![] });
         let placed = Placed { pose: quad.pose, width: quad.width, height: quad.height, measured: false, distance: 2.0 };
         core.tracker.tracks.push(Followed {
+            source_strokes: None,
             id: 9,
             text: "Flight Tool".into(),
             key: "flight tool".into(),

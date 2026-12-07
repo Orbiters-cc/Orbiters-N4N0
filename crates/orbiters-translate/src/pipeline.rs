@@ -10,6 +10,8 @@ use std::time::Instant;
 mod edge;
 mod retry;
 mod source;
+mod strokes;
+pub use strokes::SourceStrokes;
 pub use edge::whole_source;
 pub(crate) use retry::CropRetries;
 pub use retry::CropRequest;
@@ -641,7 +643,7 @@ pub fn context(look: &Look, placed: &Placed) -> Option<Vec<f32>> {
 
 /// A missed recognition on a textured row is inconclusive. Require an actually
 /// empty source footprint in *both* images before counting such a check as absence.
-pub(crate) fn empty_source(look: &Look, placed: &Placed) -> bool {
+pub(crate) fn empty_source(look: &Look, placed: &Placed, max_range: u8) -> bool {
     (0..2).all(|k| {
         let corners: Option<Vec<_>> = placed.corners().iter().map(|&p| look.pair.views[k].project(p)).collect();
         let Some(corners) = corners else { return false };
@@ -660,13 +662,26 @@ pub(crate) fn empty_source(look: &Look, placed: &Placed) -> bool {
                 for c in 0..3 {
                     lo[c] = lo[c].min(pic.pixels[i+c]);
                     hi[c] = hi[c].max(pic.pixels[i+c]);
-                    if hi[c] - lo[c] >= 10 { return false; }
+                    if hi[c] - lo[c] > max_range { return false; }
                 }
                 samples += 1;
             }
         }
         samples >= 8*8
     })
+}
+
+/// World-source withdrawal requires independent evidence from the source plane. An ordinary
+/// masked look cannot use a texture change; only a deliberately proved clean pair can do that.
+pub(crate) fn source_gone(look: &Look, track: &Track, checked: bool) -> bool {
+    // Without a usable stroke reference, a low-contrast glyph could itself pass the old
+    // nine-level blank test. Only a genuinely constant footprint can vote in that case.
+    let flat = empty_source(look, &track.placed, if track.source_strokes.is_some() {9} else {0});
+    if !flat && !checked { return false; }
+    match &track.source_strokes {
+        Some(reference) => reference.absent(look,&track.placed,flat),
+        None => flat,
+    }
 }
 
 /// Whether two context rings differ: by their mean change once the overall brightness is taken out.

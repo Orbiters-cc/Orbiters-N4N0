@@ -175,6 +175,7 @@ fn our_own_translations_are_masked_and_known_as_covered() {
     assert!(outline.contains(b.centre()) && b.corners.iter().all(|c| outline.contains(*c)), "the whole line is under its translation's outline");
     let look = Look { pair, area: [0, 0, SIZE[0], SIZE[1]], shown: &shown, zoom: None };
     let mut track = orbiters_translate::track::Track {
+        source_strokes: None,
         id: 1,
         text: LINES[0].into(),
         key: LINES[0].into(),

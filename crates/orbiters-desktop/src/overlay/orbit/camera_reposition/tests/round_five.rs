@@ -207,3 +207,35 @@ fn corners_need_recent_bounded_motion_even_with_uninterrupted_controller_trackin
         }
     }
 }
+
+/// Round 7: a press's flight record (every look, every dated turn, every vote, the outcome) is written whole to its own file, never to the log
+/// that turns over at 1 MB, and only the newest are kept.
+#[test]
+fn a_press_record_is_written_whole_and_only_the_newest_are_kept() {
+    let dir = std::env::temp_dir().join(format!("orbiters-press-trace-{}-{}", std::process::id(), crate::controller::unix_ms()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for k in 0..PRESS_TRACES_KEPT + 5 {
+        std::fs::write(dir.join(format!("{:013}-press-{k}.jsonl", k)), "{}\n").unwrap();
+    }
+    std::fs::write(dir.join("0000000000001-reposition-3.json"), "{}").unwrap();
+    let mut trace = PressTrace::new(77);
+    for kind in ["press", "turn", "look", "vote", "outcome"] {
+        trace.push(serde_json::json!({ "kind": kind }));
+    }
+    trace.write(dir.clone());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let written = loop {
+        let found = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).find(|p| p.to_string_lossy().ends_with("-press-77.jsonl"));
+        let pruned = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains("-press-")).count() <= PRESS_TRACES_KEPT;
+        match found {
+            Some(p) if pruned => break p,
+            _ if Instant::now() > deadline => panic!("no record written and pruned"),
+            _ => std::thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    let kinds: Vec<String> = std::fs::read_to_string(&written).unwrap().lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["kind"].as_str().unwrap().to_string()).collect();
+    assert_eq!(kinds, ["press", "turn", "look", "vote", "outcome"]);
+    assert!(dir.join("0000000000001-reposition-3.json").exists(), "a failed look's record is not a press record");
+    assert!(!dir.join(format!("{:013}-press-0.jsonl", 0)).exists(), "the oldest press record goes");
+    let _ = std::fs::remove_dir_all(&dir);
+}

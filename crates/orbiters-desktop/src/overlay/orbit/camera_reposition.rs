@@ -1204,6 +1204,17 @@ impl Reposition {
     }
 
     /// The last sample kept, for the log: its moment against now, the hand then and the panel in it.
+    /// The vote just taken, for the press's record ([`PressTrace`]): its moment on our clock (`now_ns` being `now`), the hand it was dated to, the
+    /// panel in that hand and in the room.
+    pub fn last_sample_record(&self, now: Instant, now_ns: u64) -> Option<serde_json::Value> {
+        let s = self.samples.last()?;
+        let at_ns = if s.at >= now { now_ns.saturating_add(s.at.duration_since(now).as_nanos() as u64) } else { now_ns.saturating_sub(now.duration_since(s.at).as_nanos() as u64) };
+        Some(serde_json::json!({
+            "at_ns": at_ns, "frame_index": s.frame_index, "method": format!("{:?}", s.method), "stereo": s.stereo, "odd": s.odd, "unit": s.unit,
+            "hand": s.hand.map(|h| h.m), "panel": s.panel.m, "room": s.room.m, "hands": s.hands.map(|h| h.map(|p| p.m)), "generation": self.generation,
+        }))
+    }
+
     pub fn last_sample(&self, now: Instant) -> Option<String> {
         let s = self.samples.last()?;
         let ago = now.saturating_duration_since(s.at).as_secs_f32() * 1000.0;
@@ -1947,6 +1958,8 @@ pub struct Look {
     pub frame_index: Option<u32>,
     /// VRChat's panel was found by its outline on the left eye (a press with our markers up).
     pub panel: bool,
+    /// A press's look in full (`Aim::trace_press`): every optical input and the result, for the press's flight record ([`PressTrace`]).
+    pub trace: Option<serde_json::Value>,
 }
 
 /// A look that failed, kept for the flight record: small crops of both eyes round where each mark was looked for, and what the look saw.
@@ -1971,6 +1984,55 @@ fn crop_of(rgba: &[u8], width: u32, height: u32, from: [u32; 2], centre: [f32; 2
         }
     }
     Some(image)
+}
+
+/// A press's flight record, so every press can be checked offline (round 7): each look's optics and result, each VR turn's head and hands
+/// dated on SteamVR's clock while it measured, each vote with the moment and the hand it was dated to, and the outcome, as JSON lines. Written
+/// whole at the press's end, whatever the outcome, as `flight/<ms>-press-<n>.jsonl` off the overlay's thread; the newest [`PRESS_TRACES_KEPT`]
+/// are kept. Its own file: `vr-test.log` turns over at 1 MB, about twenty seconds of a press's lines.
+pub struct PressTrace {
+    pub number: u32,
+    lines: Vec<serde_json::Value>,
+}
+
+/// Press records kept in the flight folder (a press's is about 100-300 KB).
+pub const PRESS_TRACES_KEPT: usize = 40;
+
+impl PressTrace {
+    pub fn new(number: u32) -> Self {
+        Self { number, lines: Vec::new() }
+    }
+
+    /// One line; a press that never ends (it always does, in about a second) stops growing at 20 000.
+    pub fn push(&mut self, line: serde_json::Value) {
+        if self.lines.len() < 20_000 {
+            self.lines.push(line);
+        }
+    }
+
+    /// Written on a thread of its own; its line in the log says where, or why not.
+    pub fn write(self, folder: std::path::PathBuf) {
+        let stem = format!("{}-press-{}", crate::controller::unix_ms(), self.number);
+        std::thread::spawn(move || {
+            let text: String = self.lines.iter().map(|l| format!("{l}\n")).collect();
+            let wrote = std::fs::create_dir_all(&folder).and_then(|_| std::fs::write(folder.join(format!("{stem}.jsonl")), text));
+            prune_press_traces(&folder, PRESS_TRACES_KEPT);
+            super::super::vr_log::line(&match wrote {
+                Ok(()) => format!("camera reposition: press {}'s record written as flight/{stem}.jsonl ({} lines)", self.number, self.lines.len()), // i18n: not shown (diagnostics)
+                Err(e) => format!("camera reposition: press {}'s record not written: {e}", self.number), // i18n: not shown (diagnostics)
+            });
+        });
+    }
+}
+
+/// Keeps the newest `kept` press records (`*-press-<n>.jsonl`) in `folder`; nothing else is touched.
+fn prune_press_traces(folder: &std::path::Path, kept: usize) {
+    let Ok(entries) = std::fs::read_dir(folder) else { return };
+    let mut names: Vec<String> = entries.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| n.contains("-press-") && n.ends_with(".jsonl")).collect();
+    names.sort();
+    for name in &names[..names.len().saturating_sub(kept)] {
+        let _ = std::fs::remove_file(folder.join(name));
+    }
 }
 
 /// A failed look's record written: how many of its pictures were.
@@ -2249,7 +2311,7 @@ fn look(
     costs: &std::sync::Mutex<VecDeque<[f32; 3]>>,
     failed: &std::sync::Mutex<Option<FailedLook>>,
 ) {
-    let unread = |why: &'static str| Look { result: Err(why), marks: [0; 2], markers: [0; 2], frame_index: None, panel: false };
+    let unread = |why: &'static str| Look { result: Err(why), marks: [0; 2], markers: [0; 2], frame_index: None, panel: false, trace: None };
     use orbiters_core::locks::*;
     use std::sync::atomic::Ordering;
     let reader = match orbiters_openvr::mirror::EyeReader::new(adapter) {
@@ -2409,8 +2471,10 @@ fn look(
                 let result = measure_known(&shots[0], Some(&shots[1]), markers.as_ref().map(|m| &m[..]), now.eye_to_head, now.width_m, believed, known)
                     .map(|m| Measured { frame_time_s, frame_index: index, generation: now.generation, ..m });
                 let solved_ms = began.elapsed().as_secs_f32() * 1000.0 - read_ms - found_ms;
-                if let Some(press) = now.trace_press {
-                    let info = serde_json::json!({
+                let trace = now.trace_press.map(|press| {
+                    serde_json::json!({
+                        "kind": "look", "ns": orbiters_core::clock::now_ns(), "read_ms": read_ms, "found_ms": found_ms, "solved_ms": solved_ms, "wide": was_wide,
+                        "result": match &result { Ok(m) => serde_json::json!({"method": format!("{:?}", m.method), "stereo": m.stereo, "odd": m.odd, "frame": m.frame.m, "unit": m.unit, "rms_px": m.marker_rms_px, "head": m.head.m}), Err(e) => serde_json::json!(e) },
                         "press": press, "frame_index": index, "frame_time_s": frame_time_s, "generation": now.generation,
                         "eye_frames": shots.each_ref().map(|s| s.frame), "eyes": shots.each_ref().map(|s| s.eye.m),
                         "eye_to_head": now.eye_to_head.map(|e| e.m), "whole": shots.each_ref().map(|s| s.size),
@@ -2418,9 +2482,8 @@ fn look(
                         "marks": shots.each_ref().map(|s| s.marks), "markers": shots.each_ref().map(|s| s.markers),
                         "markers_room": markers, "believed": believed.map(|(at, unit)| (at.m, unit)),
                         "known": [known.width, known.way_up], "width_m": now.width_m,
-                    });
-                    super::super::vr_log::line(&format!("camera press optics: {info}")); // i18n: not shown (diagnostics)
-                }
+                    })
+                });
                 {
                     let mut c = costs.locked();
                     c.push_back([read_ms, found_ms, solved_ms]);
@@ -2484,7 +2547,7 @@ fn look(
                     }); // i18n: not shown (a record's fields)
                     *failed.locked() = Some(FailedLook { crops, info });
                 }
-                out.locked().push(Look { result, marks: marks_n, markers: markers_n, frame_index: index, panel: shots[0].panel.is_some() });
+                out.locked().push(Look { result, marks: marks_n, markers: markers_n, frame_index: index, panel: shots[0].panel.is_some(), trace });
             }
             Err(error) => {
                 super::super::vr_log::line(&format!("camera reposition: the eyes cannot be read: {error}")); // i18n: not shown (diagnostics)

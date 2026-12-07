@@ -1506,6 +1506,7 @@ impl OrbitVr {
             super::super::vr_log::line(&format!("camera reposition: pressed on an avatar without N4N0's camera marks (VRChat says {:?}): told to update N4N0", self.camera_worn_marks_said)); // i18n: not shown (diagnostics)
         } else if pressed && self.camera_reposition.is_burst() {
             self.camera_reposition.promote(now);
+            self.camera_press_trace = Some(rp::PressTrace::new(self.camera_reposition.number()));
             super::super::vr_log::line(&format!("camera reposition: pressed while burst {} measures: it is the press now", self.camera_reposition.number())); // i18n: not shown (diagnostics)
         } else if pressed && idle {
             if let Some(at) = frame {
@@ -1523,6 +1524,9 @@ impl OrbitVr {
                 self.camera_keeping = false;
                 let measuring = self.camera_reposition.is_measuring();
                 if measuring {
+                    let mut trace = rp::PressTrace::new(self.camera_reposition.number());
+                    trace.push(serde_json::json!({ "kind": "press", "ns": orbiters_core::clock::now_ns(), "copy": at.m, "unit": unit_now, "holder": holder, "markers": markers, "local_user": self.camera_local_user, "known": [self.camera_reposition.known().width, self.camera_reposition.known().way_up], "generation": self.camera_reposition.generation() }));
+                    self.camera_press_trace = Some(trace);
                     if let Ok(compositor) = steamvr.compositor() {
                         // The sandbox's evidence: the first pair read with every marker, beside its eye pictures.
                         self.camera_looker = Some(rp::Looker::start(compositor.mirror_source(), steamvr.dxgi_adapter_index(), rp::lab_shots(sandbox)));
@@ -1565,13 +1569,14 @@ impl OrbitVr {
             }
         }
         if self.camera_reposition.is_measuring() {
-            if sandbox {
-                let info = serde_json::json!({
-                    "press": self.camera_reposition.number(), "ns": orbiters_core::clock::now_ns(), "prediction": prediction,
+            // Every turn's head and hands as dated for the press (`turn`: now + prediction), with SteamVR's clock and frame then.
+            let generation = self.camera_reposition.generation();
+            if let Some(trace) = self.camera_press_trace.as_mut() {
+                trace.push(serde_json::json!({
+                    "kind": "turn", "ns": orbiters_core::clock::now_ns(), "prediction_s": prediction,
                     "frame_clock": frame_clock, "head": head.map(|h| h.m), "hands": hands.map(|h| h.map(|p| p.m)),
-                    "holder": holder, "generation": self.camera_reposition.generation(),
-                });
-                super::super::vr_log::line(&format!("camera press tracking: {info}")); // i18n: not shown (diagnostics)
+                    "holder": holder, "generation": generation,
+                }));
             }
             // Half the press gone with none of N4N0's marks: our markers too, to tell a camera out of view from an avatar that draws none.
             if self.camera_reposition.wants_markers(now) {
@@ -1592,14 +1597,25 @@ impl OrbitVr {
                 if let Some(aim_at) = aim_at {
                     // Search the whole eyes first if there is no optical seed or its predicted crop misses the view.
                     let wide = (!self.camera_measuring.measured || !marks_in_view(&aim_at.0)) && self.camera_reposition.latest_marks().is_none();
-                    looker.aim(rp::Aim { trace_press: sandbox.then(|| self.camera_reposition.number()), markers: frozen.map(|(p, u)| rp::markers_in_room(&p, u)), believed: Some(aim_at), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(aim_at.1), every: Duration::ZERO, hold: false, wide, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
+                    looker.aim(rp::Aim { trace_press: self.camera_press_trace.as_ref().map(|t| t.number), markers: frozen.map(|(p, u)| rp::markers_in_room(&p, u)), believed: Some(aim_at), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(aim_at.1), every: Duration::ZERO, hold: false, wide, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
                 }
                 let number = self.camera_reposition.number();
                 for look in looker.take() {
                     self.camera_reposition.looked(look.marks, look.markers[0], look.panel);
+                    if let (Some(trace), Some(line)) = (self.camera_press_trace.as_mut(), look.trace) {
+                        trace.push(line);
+                    }
                     // Each look's line is the reader's own (the flight recorder); here, whether the measure kept it, and the hand it was put in.
                     if let Ok(m) = look.result {
-                        match self.camera_reposition.measured(&m) {
+                        let vote = self.camera_reposition.measured(&m);
+                        let record = match vote {
+                            Ok(()) => serde_json::json!({ "kind": "vote", "ns": orbiters_core::clock::now_ns(), "frame_index": m.frame_index, "kept": self.camera_reposition.last_sample_record(now, orbiters_core::clock::now_ns()) }),
+                            Err(why) => serde_json::json!({ "kind": "vote", "ns": orbiters_core::clock::now_ns(), "frame_index": m.frame_index, "aside": why }),
+                        };
+                        if let Some(trace) = self.camera_press_trace.as_mut() {
+                            trace.push(record);
+                        }
+                        match vote {
                             Ok(()) => super::super::vr_log::line(&format!("camera reposition: {number} kept {}", self.camera_reposition.last_sample(now).unwrap_or_default())), // i18n: not shown (diagnostics)
                             Err(why) => super::super::vr_log::line(&format!("camera reposition: {number} left a measure aside: {why}")), // i18n: not shown (diagnostics)
                         }
@@ -1609,6 +1625,13 @@ impl OrbitVr {
             let number = self.camera_reposition.number();
             let was_burst = self.camera_reposition.is_burst();
             let decided = self.camera_reposition.decide(now);
+            if let Some(outcome) = decided {
+                // The press's record ends with its outcome and is written ([`rp::PressTrace`]); a burst keeps none.
+                if let Some(mut trace) = self.camera_press_trace.take().filter(|_| !was_burst) {
+                    trace.push(serde_json::json!({ "kind": "outcome", "ns": orbiters_core::clock::now_ns(), "outcome": format!("{outcome:?}"), "took_ms": self.camera_reposition.took(now).as_millis() as u64, "hands_now": hands.map(|h| h.map(|p| p.m)), "copy_now": frame.map(|f| f.m) }));
+                    trace.write(orbiters_core::paths::logs_dir().join("flight"));
+                }
+            }
             match decided {
                 Some(Outcome::Put { held, panel, unit: measured_unit, pictures, by, stereo, at: moment, hand: hand_then, burst, rides }) => {
                     self.retire_looker();
@@ -2741,6 +2764,8 @@ pub struct OrbitVr {
     camera_keep_lab: bool,
     /// The keeper's measures since its last line: kept, not, and the last reason why not.
     camera_keep_tally: (u32, u32, Option<&'static str>),
+    /// The press under way's flight record ([`rp::PressTrace`]), written when it ends.
+    camera_press_trace: Option<rp::PressTrace>,
     /// What VRChat's tree said of the marks (`Snapshot::worn_marks`), for the log.
     camera_worn_marks_said: Option<bool>,
     /// VRChat's camera mask Local User (`Snapshot::camera_local_user`): off, a press says to turn it on.
@@ -2891,6 +2916,7 @@ impl OrbitVr {
             camera_keep_wanted: false,
             camera_keep_lab: false,
             camera_keep_tally: (0, 0, None),
+            camera_press_trace: None,
             camera_worn_marks_said: None,
             camera_local_user: None,
             camera_capture_busy: false,

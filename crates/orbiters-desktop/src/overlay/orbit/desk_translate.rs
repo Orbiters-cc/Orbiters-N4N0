@@ -1734,7 +1734,7 @@ mod tests {
         let c = orbiters_translate::geometry::add(eye, orbiters_translate::geometry::scale(towards, d));
         let per_px = v.mirror.spans[1] * d / size[1] as f32;
         let picture = Arc::new(Painted { width: rect.width() as u32, height: rect.height() as u32, rgba: vec![255; (rect.width() * rect.height() * 4.0) as usize], quad_width: rect.width() * per_px, quad_height: rect.height() * per_px });
-        Quad { track, pose: facing(c, towards), width: picture.quad_width, height: picture.quad_height, picture }
+        Quad { track, source_until: None, pose: facing(c, towards), width: picture.quad_width, height: picture.quad_height, picture }
     }
 
     /// A pose at `c` facing back along `towards` (the ray from the eye): as a line read there is placed.
@@ -1893,6 +1893,8 @@ mod tests {
             first_miss: 0.0,
             born_moving: false,
             returned: false,
+            source_until: 24.0,
+            retry_after: 0.0,
             pending_source: None,
             unverified_peeks: 0,
             world_source: false,

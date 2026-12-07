@@ -192,6 +192,8 @@ fn our_own_translations_are_masked_and_known_as_covered() {
         first_miss: 0.,
         born_moving: false,
         returned: false,
+        source_until: 24.0,
+        retry_after: 0.0,
         pending_source: None,
         unverified_peeks: 0,
         world_source: false,

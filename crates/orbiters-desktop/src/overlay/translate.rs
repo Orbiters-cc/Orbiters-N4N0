@@ -329,6 +329,7 @@ fn matrix(m: &M34) -> Matrix34 {
 }
 
 struct Slot {
+    source_until: Option<Instant>,
     handle: vr::OverlayHandle,
     track: Option<u64>,
     picture: Option<Arc<Painted>>,
@@ -934,6 +935,9 @@ impl TranslateHost {
         for slot in &mut self.slots {
             if slot.track.is_some_and(|t| !wanted.iter().any(|q| q.track == t)) {
                 slot.to = 0.0;
+                if slot.source_until.is_some() {
+                    slot.alpha = slot.alpha.min(f32::MIN_POSITIVE);
+                }
             }
         }
         for q in wanted {
@@ -945,7 +949,7 @@ impl TranslateHost {
                     // Straight alpha (paint.rs says why): the flag stays off.
                     let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, false);
                     let _ = overlay.set_sort_order(handle, SORT_ORDER);
-                    self.slots.push(Slot { handle, track: None, picture: None, pose: q.pose, width: q.width, alpha: 0.0, to: 0.0, visible: false, outside: false, peeked: false });
+                    self.slots.push(Slot { handle, source_until: None, track: None, picture: None, pose: q.pose, width: q.width, alpha: 0.0, to: 0.0, visible: false, outside: false, peeked: false });
                     Some(i)
                 })
             });
@@ -956,7 +960,7 @@ impl TranslateHost {
                 let Ok(handle) = super::slots::create(overlay, &format!("{}.translate.{i}", super::KEY), "Orbiters translation") else { continue }; // i18n: not shown (a name for SteamVR)
                 let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, false);
                 let _ = overlay.set_sort_order(handle, SORT_ORDER);
-                *slot = Slot { handle, track: None, picture: None, pose: q.pose, width: q.width, alpha: 0.0, to: 0.0, visible: false, outside: false, peeked: false };
+                *slot = Slot { handle, source_until: None, track: None, picture: None, pose: q.pose, width: q.width, alpha: 0.0, to: 0.0, visible: false, outside: false, peeked: false };
             }
             let new_line = slot.track != Some(q.track);
             if new_line || !slot.picture.as_ref().is_some_and(|p| Arc::ptr_eq(p, &q.picture)) {
@@ -967,6 +971,7 @@ impl TranslateHost {
             if new_line {
                 slot.alpha = 0.0;
             }
+            slot.source_until = q.source_until;
             slot.track = Some(q.track);
             slot.to = 1.0;
             if new_line || slot.pose != q.pose || slot.width != q.width {
@@ -1131,6 +1136,10 @@ impl TranslateHost {
     fn animate(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, dt: f32) {
         let step = dt / FADE.as_secs_f32();
         for slot in &mut self.slots {
+            if slot.source_until.is_some_and(|until| Instant::now() >= until) {
+                slot.to = 0.0;
+                slot.alpha = slot.alpha.min(f32::MIN_POSITIVE);
+            }
             // Outside the pane: faded out, its line kept.
             let to = if slot.outside { 0.0 } else { slot.to };
             if slot.peeked || slot.alpha == to && slot.visible == (to > 0.0) {
@@ -1949,7 +1958,7 @@ fn reading(
             shown.iter().filter_map(|s| {
                 let id = s.track?;
                 let track = c.tracker.get(id)?;
-                if !track.returned { return None; }
+                if !track.wants_peek(started.elapsed().as_secs_f64()) { return None; }
                 let fits = |a: [[u32; 4]; 2]| orbiters_translate::pipeline::whole_source(&track.placed, &views, a)
                     && (0..2).all(|k| peek::readable(s, &views[k], a[k]));
                 let whole = sizes.map(|[w, h]| [0, 0, w, h]);
@@ -1975,7 +1984,7 @@ fn reading(
                     shared.locked().scene = Some(scene);
                     note(&format!("withdrawing line {id} after two unverified peeks; looking for its words as a new line")); // i18n: not shown (a log line)
                 } else if peek_retry_logged.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(5)) {
-                    note(&format!("peek of line {id} had no verified uncovered stereo frame; keeping it masked for one retry")); // i18n: not shown (a log line)
+                    note(&format!("peek of line {id} had no verified uncovered stereo frame; keeping it masked until another attempt or source expiry")); // i18n: not shown (a log line)
                     peek_retry_logged = Some(Instant::now());
                 }
             }
@@ -2069,7 +2078,13 @@ fn reading(
             let scene = c.follow(now, &look, lines, timings, gaze);
             let new_lines = c.tracker.tracks.iter().any(|t| t.id > before);
             take_logs(&mut c);
-            (scene, new_lines, first_line(&c), c.warm())
+            let result = (scene.timings, scene.lines, scene.activity.clone(), scene.waiting_s, new_lines, first_line(&c), c.warm());
+            let mut s = shared.locked();
+            if s.registration == registration && !s.paused && s.through == Through::World {
+                if let Some(by) = scene.moved { s.corrections.push((by, scene.turned)); }
+                s.scene = Some(scene);
+            }
+            result
         });
         cost = began.elapsed();
         costs.push_back(cost.as_secs_f32() * 1000.0);
@@ -2078,21 +2093,18 @@ fn reading(
         }
         let mut s = shared.locked();
         match step {
-            Ok((scene, new_lines, first, warm)) => {
-                world_looks.finished(head, new_lines, scene.timings.retry_area);
+            Ok((timings, lines, activity, waiting_s, new_lines, first, warm)) => {
+                world_looks.finished(head, new_lines, timings.retry_area);
                 s.status.looks += 1;
                 if s.status.first_line.is_none() {
                     s.status.first_line = first;
                 }
-                let t = &scene.timings;
+                let t = &timings;
                 for (p, v) in parts.iter_mut().zip([pictures_ms, t.detect, t.read, t.place]) {
                     *p += v;
                 }
-                if let Some(by) = scene.moved {
-                    s.corrections.push((by, scene.turned));
-                }
                 let fetch = fetching.locked().clone();
-                s.status.state = match (&translator_state, &scene.activity) {
+                s.status.state = match (&translator_state, &activity) {
                     (Some(TranslateState::NoLocalTranslator), _) if matches!(fetch, Some((_, _, None))) => {
                         let (done, total, _) = fetch.unwrap_or_default();
                         TranslateState::DownloadingTranslator { done, total }
@@ -2101,15 +2113,14 @@ fn reading(
                         key: orbiters_i18n::mark("The built-in translator could not be downloaded.").into(),
                         detail: fetch.and_then(|f| f.2).and_then(|r| r.err()),
                     },
-                    _ => look_state(&translator_state, &s.model, warm, &scene.activity),
+                    _ => look_state(&translator_state, &s.model, warm, &activity),
                 };
-                s.status.lines = scene.lines as u32;
+                s.status.lines = lines as u32;
                 s.status.look_ms = Some((costs.iter().sum::<f32>() / costs.len() as f32).round() as u32);
                 s.status.server = lan.found.as_ref().map(|f| f.0.clone());
                 s.status.models = lan.found.as_ref().map(|f| f.1.clone()).unwrap_or_default();
-                s.status.waited_s = scene.waiting_s.map(|w| w as u32);
+                s.status.waited_s = waiting_s.map(|w| w as u32);
                 s.status.small_model = lan.model.clone().filter(|m| provider::too_small(m));
-                s.scene = Some(scene);
             }
             Err(e) => s.status.state = TranslateState::Problem { key: orbiters_i18n::mark("The text reader could not start.").into(), detail: Some(e.to_string()) },
         }

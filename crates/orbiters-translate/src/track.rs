@@ -7,20 +7,9 @@
 //! move by what those re-readings agree on ([`Tracker::update`]'s re-anchoring), which keeps a translation on its sign
 //! after walking with a stick.
 //!
-//! A line whose translation is shown is hidden from the text reader by that translation (our overlays are in the eye's
-//! picture, and are masked out of it). It is then kept while what surrounds it looks the same ([`Track::context`]); when
-//! that changes (the sign moved, someone walked in front, a chat bubble changed) in two looks over a second apart, it
-//! goes, and the next look reads what is there now.
-//!
-//! When a line goes (Enzo, 2026-11-13: "the translated words should time out after it's not visible on the screen for
-//! long enough"), all by time, so that the reading's pace (three times slower while VRChat is short of processor time)
-//! does not change it:
-//! - off the screen ([`Seen::Away`]) for [`OUT_OF_VIEW_S`];
-//! - on screen but its text not found where it should be ([`Seen::Open`] in [`MISSES`] looks in a row, or its
-//!   surroundings changed while covered), and unconfirmed for [`MISS_S`];
-//! - on screen at the edge of the view, outside the part read, unconfirmed for [`UNCONFIRMED_S`].
-//!
-//! A line looked at is confirmed by each look (read again, or covered with its surroundings unchanged): it never goes.
+//! Covered pixels and peripheral views cannot confirm the words. World tracks request a strict stereo reread after
+//! ten visible seconds and lose their permission to draw at 24 seconds. Known time offscreen does not use this budget.
+//! Missing OCR and disproving the source are distinct observations.
 
 use crate::geometry::{self, add, normalized, scale, sub, V3};
 use crate::place::Placed;
@@ -36,6 +25,8 @@ pub const MOVED_MISS_S: f64 = 3.0;
 /// The board replay had 1.0-2.2 s between most of its final in-view looks.
 /// Give a settled world row two ordinary 1.5 s reads from the first contradiction.
 const SETTLED_MISS_S: f64 = 3.0;
+const SOURCE_RECHECK_S: f64 = 10.0;
+const SOURCE_DEADLINE_S: f64 = 24.0;
 /// Seconds a line off the screen stays (looking away and back within this finds it where it was).
 pub const OUT_OF_VIEW_S: f64 = 6.0;
 /// Seconds a line on screen but outside the part read stays unconfirmed.
@@ -117,6 +108,10 @@ pub struct Track {
     /// Last read: its words themselves (covered by its translation, unchanged surroundings keep it but are no sighting of the
     /// words: batch 1207 review, a board's letters changed under an unchanged border were kept for good).
     pub last_seen: f64,
+    /// Deadline to draw these words. Only a source read renews it. Consecutive offscreen looks pause it.
+    pub source_until: f64,
+    /// Earliest retry after an inconclusive attempt to uncover this source.
+    pub retry_after: f64,
     /// Last on screen.
     pub in_view: f64,
     /// [`Tracker::moved`] when it was last confirmed.
@@ -146,6 +141,15 @@ pub struct Track {
 }
 
 impl Track {
+    pub fn source_current(&self, now: f64) -> bool {
+        !self.world_source || now < self.source_until
+    }
+
+    pub fn wants_peek(&self, now: f64) -> bool {
+        now >= self.retry_after && (self.returned || (self.world_source &&
+            now >= self.source_until - (SOURCE_DEADLINE_S - SOURCE_RECHECK_S)))
+    }
+
     /// Seen enough to be drawn: twice, or once with its distance measured by both eyes. Once is not enough for a line first
     /// read while the sticks moved (its place may be half a metre off, and a label drawn there covers nothing it could be read
     /// again by: batch 1206's near board kept such twins of "Chairs" and "Pickups" beside the board for minutes), nor for a
@@ -191,6 +195,18 @@ fn tolerance(a: &Placed, b: &Placed, error: [f32; 2]) -> f32 {
     (0.06 + 0.06 * distance + error[0].hypot(error[1] * distance)).min(0.25)
 }
 
+/// Positive stereo evidence about the lettering occupying the old row. A long replacement
+/// can share its start with a short one even when their centres are far apart.
+pub(crate) fn occupies_row(old: &Placed, new: &Placed) -> bool {
+    let delta = sub(new.centre(), old.centre());
+    let along = geometry::dot(delta, geometry::axis(&old.pose, 0)).abs();
+    let across = geometry::dot(delta, geometry::axis(&old.pose, 1)).abs();
+    let depth = geometry::dot(delta, geometry::axis(&old.pose, 2)).abs();
+    let overlap = 0.5 * (old.width + new.width) - along;
+    overlap >= 0.5 * old.width.min(new.width) && across < 0.45 * old.height.min(new.height)
+        && depth < 0.25 && geometry::dot(geometry::axis(&old.pose, 0), geometry::axis(&new.pose, 0)) > 15_f32.to_radians().cos()
+}
+
 /// A blend of two placements: `t` of the way from `a` to `b`.
 pub fn blend(a: &Placed, b: &Placed, t: f32) -> Placed {
     let c = geometry::lerp(a.centre(), b.centre(), t);
@@ -212,6 +228,7 @@ pub struct Tracker {
     pub(crate) world_reads: bool,
     pub tracks: Vec<Track>,
     next: u64,
+    previous_look: Option<f64>,
     /// How far the sticks moved the player so far, all told (metres walked, radians turned: [`crate::motion`]), set by
     /// the caller before each look. A line found again elsewhere moves all lines only as far as that motion since it was
     /// confirmed can have been misjudged: standing still, the same text a metre away is another sign.
@@ -264,8 +281,24 @@ impl Tracker {
             && geometry::dot(delta, geometry::axis(&t.placed.pose, 0)).abs() + 0.5 * p.height.min(t.placed.height) < 0.5 * (p.width + t.placed.width)
     }
 
+    /// Stereo reads, including words the owner already understands, can disprove a source.
+    /// Clipped rows and rows still under any overlay cannot vote. A simultaneous exact
+    /// reading of the original words makes the association ambiguous.
+    pub(crate) fn discard_disproved(&mut self, sightings: &[Sighting], seen: &dyn Fn(&Track) -> Seen) {
+        self.tracks.retain(|t| {
+            if !t.world_source { return true; }
+            let mut changed = false;
+            for s in sightings.iter().filter(|s| occupies_row(&t.placed, &s.placed)) {
+                if key(&s.text) == t.key { return true; }
+                changed = true;
+            }
+            !changed || seen(t) != Seen::Open
+        });
+    }
+
     /// One look's lines. `seen` says, for each line already followed, what this look could tell about it.
     pub fn update(&mut self, now: f64, sightings: Vec<Sighting>, seen: &dyn Fn(&Track) -> Seen) -> Followed {
+        let previous_look = self.previous_look.replace(now);
         // A provisional read may wait through an intervening ordinary crop or a slow
         // look. The user's long keep applies only after its words have repeated.
         self.tracks.retain(|t| !t.world_source || t.settled() || now - t.last_seen <= 8.0);
@@ -345,6 +378,7 @@ impl Tracker {
                 t.returned = true;
             }
         }
+        if self.world_reads { self.discard_disproved(&sightings, seen); }
         let mut matched = vec![false; self.tracks.len()];
         let mut fresh = Vec::new();
         let read: Vec<String> = sightings.iter().map(|s| key(&s.text)).collect();
@@ -367,7 +401,9 @@ impl Tracker {
                         // same thing and is inside the stereo depth error. Also never
                         // edit the words of a covered track from a read beside it.
                         let across = geometry::dot(delta, geometry::axis(&t.placed.pose, 1)).abs();
-                        if across > 0.45 * h || (t.settled() && t.key != k && seen(t) != Seen::Open) {
+                        let along = geometry::dot(delta, geometry::axis(&t.placed.pose, 0)).abs();
+                        if across > 0.45 * h || along >= 0.5 * (t.placed.width + s.placed.width)
+                            || t.key != k {
                             return None;
                         }
                         if !t.settled() && (t.key != k || now <= t.last_seen
@@ -413,7 +449,8 @@ impl Tracker {
                     // after the turns, its peek at rest read it where it is, the label moved only a third of the way there).
                     let peeked = self.verified_peek == Some(t.id) && s.placed.measured;
                     let moving_read = self.world_reads && uncertain(&s.placed);
-                    let follow = if moving_read && t.settled() {
+                    let routine_check = peeked && t.world_source && !t.returned && !t.needs_still && t.placed.measured;
+                    let follow = if routine_check || (moving_read && t.settled()) {
                         0.0
                     } else if self.snap || peeked || (t.needs_still && !moving_read) || (s.placed.measured && !t.placed.measured) {
                         1.0
@@ -437,6 +474,8 @@ impl Tracker {
                     t.context = s.context;
                     t.in_eye = s.in_eye;
                     t.last_seen = now;
+                    t.source_until = now + SOURCE_DEADLINE_S;
+                    t.retry_after = now;
                     t.in_view = now;
                     t.moved_at = self.moved;
                     t.sightings += 1;
@@ -457,6 +496,8 @@ impl Tracker {
                     context: s.context,
                     first: now,
                     last_seen: now,
+                    source_until: now + SOURCE_DEADLINE_S,
+                    retry_after: now,
                     in_view: now,
                     moved_at: self.moved,
                     in_eye: s.in_eye,
@@ -481,12 +522,15 @@ impl Tracker {
                 continue;
             }
             let mut t = t;
+            if self.verified_peek == Some(t.id) {
+                t.retry_after = now + SETTLED_MISS_S;
+            }
             let missed = |t: &mut Track| {
                 t.pending_source = None;
                 if t.misses == 0 { t.first_miss = now; }
                 t.misses += 1;
                 t.in_view = now;
-                if t.world_source && t.settled() && !t.returned {
+                if t.world_source && t.settled() {
                     return t.misses < MISSES || now - t.first_miss < SETTLED_MISS_S;
                 }
                 let moved_since = (moved[0] - t.moved_at[0]) + (moved[1] - t.moved_at[1]) > 0.05;
@@ -505,7 +549,7 @@ impl Tracker {
                         true
                     } else { stays }
                 }
-                Seen::Covered { changed: false } if t.returned => missed(&mut t),
+                Seen::Covered { changed: false } if t.returned && !t.world_source => missed(&mut t),
                 // Under its own translation with its surroundings unchanged: kept (a noisy compare before it is not counted
                 // twice), but no sighting of its words.
                 Seen::Covered { changed: false } => {
@@ -519,9 +563,12 @@ impl Tracker {
                 }
                 Seen::Edge => {
                     t.in_view = now;
-                    now - t.last_seen < UNCONFIRMED_S
+                    (t.world_source && t.settled()) || now - t.last_seen < UNCONFIRMED_S
                 }
                 Seen::Away => {
+                    if let Some(prev) = previous_look.filter(|prev| *prev > t.in_view && *prev < t.source_until) {
+                        t.source_until += (now - prev).max(0.0);
+                    }
                     if t.world_source && !t.returned { t.misses = 0; }
                     t.pending_source = None;
                     // Off screen long enough for its words to have changed: looked at again on its return.
@@ -1049,6 +1096,65 @@ mod tests {
         }
         let distance = geometry::norm(p);
         Sighting { text: text.into(), confidence: 0.9, placed: Placed { pose, width: 0.5, height: 0.08, measured: true, distance }, ink_bounded: false, colours: Colours { background: [255; 3], text: [0; 3] }, context: vec![], in_eye: p }
+    }
+
+    #[test]
+    fn unchanged_border_schedules_bounded_source_reads_while_a_still_row_keeps_its_identity() {
+        let mut tracker = Tracker { world_reads: true, ..Tracker::default() };
+        for time in [0., 1.] { tracker.update(time, vec![seen("Entrance", 0.)], &|_| Seen::Open); }
+        let id = tracker.tracks[0].id;
+        let pose = tracker.tracks[0].placed.pose;
+        let mut reads = 0;
+        for second in 2..=101 {
+            let at = second as f64;
+            if tracker.get(id).unwrap().wants_peek(at) {
+                tracker.verified_peek = Some(id);
+                reads += 1;
+                tracker.update(at, vec![seen("Entrance", 0.001)], &|_| Seen::Open);
+            } else {
+                tracker.verified_peek = None;
+                tracker.update(at, vec![], &|_| Seen::Covered { changed: false });
+            }
+            let t = tracker.get(id).unwrap();
+            assert!(t.settled() && t.source_current(at));
+            assert_eq!(t.placed.pose, pose);
+        }
+        assert_eq!(reads, 10);
+        // Same border, new lettering at the following scheduled check.
+        tracker.update(111., vec![seen("Exit", 0.)], &|_| Seen::Open);
+        assert!(tracker.get(id).is_none());
+        assert!(!tracker.tracks[0].settled());
+        tracker.update(112., vec![seen("Exit", 0.)], &|_| Seen::Open);
+        assert!(tracker.tracks[0].settled());
+        assert_eq!(tracker.tracks[0].key, "Exit");
+    }
+
+    #[test]
+    fn changing_captions_disprove_immediately_and_only_consecutive_agreement_can_settle() {
+        let mut tracker = Tracker { world_reads: true, ..Tracker::default() };
+        for (i, caption) in ["First", "First", "Second", "Third", "Second", "Fourth", "Fourth"].iter().enumerate() {
+            tracker.update(i as f64, vec![seen(caption, 0.)], &|_| Seen::Open);
+            assert_eq!(tracker.tracks.len(), 1);
+            let line = &tracker.tracks[0];
+            assert_eq!(line.text, *caption);
+            assert_eq!(line.settled(), i == 1 || i == 6);
+        }
+    }
+
+    #[test]
+    fn settled_rows_keep_their_ids_through_peripheral_views_and_short_return_misses() {
+        let mut tracker = Tracker { world_reads: true, ..Tracker::default() };
+        let board = || (0..6).map(|i| seen_at("Sign", [0., 0.2 * i as f32, -4.])).collect();
+        for at in [0., 1.] { tracker.update(at, board(), &|_| Seen::Open); }
+        let ids: Vec<_> = tracker.tracks.iter().map(|t| t.id).collect();
+        for (at, view) in [(132., Seen::Masked), (134., Seen::Away), (136., Seen::Edge)] {
+            tracker.update(at, vec![], &|_| view);
+        }
+        for t in &mut tracker.tracks { t.returned = true; }
+        for at in [137., 138.5] { tracker.update(at, vec![], &|_| Seen::Open); }
+        tracker.update(139., board(), &|_| Seen::Open);
+        assert_eq!(ids, tracker.tracks.iter().map(|t| t.id).collect::<Vec<_>>());
+        assert!(tracker.tracks.iter().all(|t| t.source_current(139.) && t.sightings == 3));
     }
 
     #[test]

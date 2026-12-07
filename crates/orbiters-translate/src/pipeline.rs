@@ -84,7 +84,7 @@ pub fn pending_source(
 ) -> Option<PendingSource> {
     let t = tracks.iter()
         .filter(|t| t.world_source && now >= t.retry_after && whole_source(&t.placed, views, areas)
-            && if t.settled() { !t.source_current(now) && !shown.iter().any(|s| s.track == Some(t.id)) }
+            && if t.settled() { now >= t.last_seen + 24.0 && !shown.iter().any(|s| s.track == Some(t.id)) }
                else { now - t.last_seen <= crate::track::PROVISIONAL_S })
         .min_by(|a, b| a.retry_after.total_cmp(&b.retry_after).then(a.id.cmp(&b.id)))?;
     Some(PendingSource {

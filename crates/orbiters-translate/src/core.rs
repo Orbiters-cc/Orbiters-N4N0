@@ -76,7 +76,7 @@ fn world_cover(mut p: crate::place::Placed, others: &[Track], id: u64) -> (crate
 #[derive(Clone, Debug)]
 pub struct Quad {
     pub track: u64,
-    pub source_until: Option<std::time::Instant>,
+    pub world_source: bool,
     pub pose: geometry::M34,
     pub width: f32,
     pub height: f32,
@@ -467,8 +467,7 @@ impl Core {
         scene
     }
 
-    /// An inconclusive world hide schedules a retry. Only clean evidence or the source
-    /// deadline can withdraw that row. The other reading modes retain their two-attempt rule.
+    /// An inconclusive world hide schedules a retry. Only a completed, uncovered observation can disprove a world row. The other reading modes retain their two-attempt rule.
     pub fn unverified_peek(&mut self, id: u64, now: f64) -> Option<Scene> {
         let gaze = self.gaze?;
         let track = self.tracker.tracks.iter_mut().find(|t| t.id == id && (t.world_source || t.returned))?;
@@ -476,7 +475,7 @@ impl Core {
         track.retry_open = false;
         if track.world_source {
             track.unverified_peeks = track.unverified_peeks.saturating_add(1);
-            // Neither eye proved the source absent. The independent deadline bounds display.
+            // Proof of a hide is a prerequisite for examining the words beneath it.
             return None;
         }
         track.unverified_peeks += 1;
@@ -512,7 +511,7 @@ impl Core {
         }
         let target = self.reader.target.clone();
         let mut quads = Vec::new();
-        let mut order: Vec<&Track> = self.tracker.tracks.iter().filter(|t| t.settled() && t.source_current(now)).collect();
+        let mut order: Vec<&Track> = self.tracker.tracks.iter().filter(|t| t.settled()).collect();
         let shown = &self.shown;
         let priority = |t: &Track| {
             let p = gaze_priority(t, gaze);
@@ -542,10 +541,9 @@ impl Core {
             } else {
                 (t.placed, t.placed.width)
             };
-            let until = t.world_source.then(|| self.clock + std::time::Duration::from_secs_f64(t.source_until));
-            wanted.push((t.id, until, translation.clone(), t.colours, cover, room, t.leading_room));
+            wanted.push((t.id, t.world_source, translation.clone(), t.colours, cover, room, t.leading_room));
         }
-        for (id, source_until, translation, colours, mut placed, room, leading) in wanted {
+        for (id, world_source, translation, colours, mut placed, room, leading) in wanted {
             let aspect = placed.width / placed.height.max(1e-4);
             let fresh = match self.painted.get(&id) {
                 Some((text, c, _, (was_aspect, was_room, was_leading))) => text != &translation || colours_far(*c, colours)
@@ -569,12 +567,7 @@ impl Core {
                 let along = geometry::scale(geometry::axis(&placed.pose, 0), 0.5 * (width - placed.width) - width * picture.leading_px as f32 / picture.width as f32);
                 for i in 0..3 { placed.pose[i][3] += along[i]; }
             }
-            quads.push(Quad { track: id, source_until, pose: placed.pose, width, height, picture });
-        }
-        for id in &self.shown {
-            if let Some(t) = self.tracker.get(*id).filter(|t| !t.source_current(now)) {
-                self.log.push(format!("withdrawing line {id} at its source deadline; last word read {:.1} s ago", now - t.last_seen)); // i18n: not shown (a log line)
-            }
+            quads.push(Quad { track: id, world_source, pose: placed.pose, width, height, picture });
         }
         for q in &quads {
             if !self.shown.contains(&q.track) && self.ever_shown.contains(&q.track) {
@@ -623,8 +616,7 @@ impl Core {
     pub fn poll(&mut self, now: f64, gaze: (V3, V3)) -> Option<Scene> {
         let before = self.answered;
         self.collect(now);
-        let expired = self.tracker.tracks.iter().any(|t| self.shown.contains(&t.id) && !t.source_current(now));
-        (self.answered != before || expired).then(|| self.after_look(now, gaze, Timings::default()))
+        (self.answered != before).then(|| self.after_look(now, gaze, Timings::default()))
     }
 
     fn collect(&mut self, now: f64) {
@@ -943,17 +935,25 @@ mod tests {
         for at in 2..25 {
             core.tracker.update(at as f64, vec![], &|_| Seen::Covered { changed: false });
         }
-        // No OCR turn can be relied on here: the source is clipped in one eye,
-        // or reading has stopped for rapid head motion.
-        let scene = core.poll(25., gaze(0.)).expect("the shown row's source confirmation expired");
-        assert!(scene.quads.is_empty());
+        // A busy reader and a clipped view cannot disprove a displayed source.
+        let _ = core.poll(250., gaze(0.));
+        assert_eq!(core.after_look(250., gaze(0.), Default::default()).quads[0].track, id);
+        core.tracker.verified_peek = Some(id);
+        core.tracker.update(251., vec![], &|_| Seen::Open);
+        core.tracker.verified_peek = None;
+        core.tracker.update(300., vec![], &|_| Seen::Covered { changed: false });
+        assert_eq!(core.after_look(300., gaze(0.), Default::default()).quads[0].track, id);
         assert_eq!(core.tracker.get(id).unwrap().last_seen, 1.);
-        for at in [26., 70.] {
+        core.tracker.verified_peek = Some(id);
+        core.tracker.update(301., vec![], &|_| Seen::Open);
+        let scene = core.after_look(301., gaze(0.), Default::default());
+        assert!(scene.quads.is_empty());
+        for at in [302., 370.] {
             core.tracker.update(at, vec![], &|_| Seen::Away);
             assert!(core.after_look(at, gaze(0.), Default::default()).quads.is_empty());
         }
-        core.tracker.update(71., vec![line("Gate open", 0.)], &|_| Seen::Open);
-        assert_eq!(core.after_look(71., gaze(0.), Default::default()).quads[0].track, id);
+        core.tracker.update(371., vec![line("Gate open", 0.)], &|_| Seen::Open);
+        assert_eq!(core.after_look(371., gaze(0.), Default::default()).quads[0].track, id);
     }
 
     #[test]

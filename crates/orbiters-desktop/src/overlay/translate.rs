@@ -329,7 +329,7 @@ fn matrix(m: &M34) -> Matrix34 {
 }
 
 struct Slot {
-    source_until: Option<Instant>,
+    world_source: bool,
     handle: vr::OverlayHandle,
     track: Option<u64>,
     picture: Option<Arc<Painted>>,
@@ -935,7 +935,7 @@ impl TranslateHost {
         for slot in &mut self.slots {
             if slot.track.is_some_and(|t| !wanted.iter().any(|q| q.track == t)) {
                 slot.to = 0.0;
-                if slot.source_until.is_some() {
+                if slot.world_source {
                     slot.alpha = slot.alpha.min(f32::MIN_POSITIVE);
                 }
             }
@@ -949,7 +949,7 @@ impl TranslateHost {
                     // Straight alpha (paint.rs says why): the flag stays off.
                     let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, false);
                     let _ = overlay.set_sort_order(handle, SORT_ORDER);
-                    self.slots.push(Slot { handle, source_until: None, track: None, picture: None, pose: q.pose, width: q.width, alpha: 0.0, to: 0.0, visible: false, outside: false, peeked: false });
+                    self.slots.push(Slot { handle, world_source: false, track: None, picture: None, pose: q.pose, width: q.width, alpha: 0.0, to: 0.0, visible: false, outside: false, peeked: false });
                     Some(i)
                 })
             });
@@ -960,7 +960,7 @@ impl TranslateHost {
                 let Ok(handle) = super::slots::create(overlay, &format!("{}.translate.{i}", super::KEY), "Orbiters translation") else { continue }; // i18n: not shown (a name for SteamVR)
                 let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, false);
                 let _ = overlay.set_sort_order(handle, SORT_ORDER);
-                *slot = Slot { handle, source_until: None, track: None, picture: None, pose: q.pose, width: q.width, alpha: 0.0, to: 0.0, visible: false, outside: false, peeked: false };
+                *slot = Slot { handle, world_source: false, track: None, picture: None, pose: q.pose, width: q.width, alpha: 0.0, to: 0.0, visible: false, outside: false, peeked: false };
             }
             let new_line = slot.track != Some(q.track);
             if new_line || !slot.picture.as_ref().is_some_and(|p| Arc::ptr_eq(p, &q.picture)) {
@@ -971,7 +971,7 @@ impl TranslateHost {
             if new_line {
                 slot.alpha = 0.0;
             }
-            slot.source_until = q.source_until;
+            slot.world_source = q.world_source;
             slot.track = Some(q.track);
             slot.to = 1.0;
             if new_line || slot.pose != q.pose || slot.width != q.width {
@@ -1136,10 +1136,6 @@ impl TranslateHost {
     fn animate(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, dt: f32) {
         let step = dt / FADE.as_secs_f32();
         for slot in &mut self.slots {
-            if slot.source_until.is_some_and(|until| Instant::now() >= until) {
-                slot.to = 0.0;
-                slot.alpha = slot.alpha.min(f32::MIN_POSITIVE);
-            }
             // Outside the pane: faded out, its line kept.
             let to = if slot.outside { 0.0 } else { slot.to };
             if slot.peeked || slot.alpha == to && slot.visible == (to > 0.0) {
@@ -1998,7 +1994,7 @@ fn reading(
                     shared.locked().scene = Some(scene);
                     note(&format!("withdrawing line {id} after two unverified peeks; looking for its words as a new line")); // i18n: not shown (a log line)
                 } else if peek_retry_logged.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(5)) {
-                    note(&format!("peek of line {id} had no verified uncovered stereo frame; keeping it masked until another attempt or source expiry")); // i18n: not shown (a log line)
+                    note(&format!("peek of line {id} had no verified uncovered stereo frame; keeping it masked until another eligible attempt")); // i18n: not shown (a log line)
                     peek_retry_logged = Some(Instant::now());
                 }
             }

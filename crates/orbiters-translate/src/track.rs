@@ -27,7 +27,7 @@ pub const MOVED_MISS_S: f64 = 3.0;
 const SETTLED_MISS_S: f64 = 3.0;
 const SOURCE_RECHECK_S: f64 = 10.0;
 pub(crate) const PROVISIONAL_S: f64 = 8.0;
-const SOURCE_DEADLINE_S: f64 = 24.0;
+
 /// Seconds a line off the screen stays (looking away and back within this finds it where it was).
 pub const OUT_OF_VIEW_S: f64 = 6.0;
 /// Seconds a line on screen but outside the part read stays unconfirmed.
@@ -111,8 +111,8 @@ pub struct Track {
     /// Last read: its words themselves (covered by its translation, unchanged surroundings keep it but are no sighting of the
     /// words: batch 1207 review, a board's letters changed under an unchanged border were kept for good).
     pub last_seen: f64,
-    /// Deadline to draw these words. Only a source read renews it. Consecutive offscreen looks pause it.
-    pub source_until: f64,
+    /// Earliest confirmed-uncovered miss since these words were last read. A delayed look supplies no evidence.
+    pub first_failed_check: Option<f64>,
     /// Earliest retry after an inconclusive attempt to uncover this source.
     pub retry_after: f64,
     /// One follow-up turn after a clean opening in which the source could not be read.
@@ -148,13 +148,8 @@ pub struct Track {
 }
 
 impl Track {
-    pub fn source_current(&self, now: f64) -> bool {
-        !self.world_source || now < self.source_until
-    }
-
     pub fn wants_peek(&self, now: f64) -> bool {
-        now >= self.retry_after && (self.returned || (self.world_source &&
-            now >= self.source_until - (SOURCE_DEADLINE_S - SOURCE_RECHECK_S)))
+        now >= self.retry_after && (self.returned || (self.world_source && now >= self.last_seen + SOURCE_RECHECK_S))
     }
 
     /// Back-to-back samples can differ in framing or exposure. A provisional row gets
@@ -247,7 +242,6 @@ pub struct Tracker {
     pub(crate) world_reads: bool,
     pub tracks: Vec<Track>,
     next: u64,
-    previous_look: Option<f64>,
     // Invisible, previously established rows. A new complete stereo read can reuse the ID immediately.
     dormant: Vec<Track>,
     /// How far the sticks moved the player so far, all told (metres walked, radians turned: [`crate::motion`]), set by
@@ -306,7 +300,6 @@ impl Tracker {
     pub(crate) fn forget_rows(&mut self) {
         self.tracks.clear();
         self.dormant.clear();
-        self.previous_look = None;
     }
 
     /// Stereo reads, including words the owner already understands, can disprove a source.
@@ -332,7 +325,6 @@ impl Tracker {
     }
 
     pub(crate) fn update_with_other_words(&mut self, now: f64, sightings: Vec<Sighting>, other_words: &[Sighting], seen: &dyn Fn(&Track) -> Seen) -> Followed {
-        let previous_look = self.previous_look.replace(now);
         // A provisional read may wait through an intervening ordinary crop or a slow
         // look. The user's long keep applies only after its words have repeated.
         self.tracks.retain(|t| !t.world_source || t.settled() || now - t.last_seen <= PROVISIONAL_S);
@@ -520,7 +512,7 @@ impl Tracker {
                     t.context = s.context;
                     t.in_eye = s.in_eye;
                     t.last_seen = now;
-                    t.source_until = now + SOURCE_DEADLINE_S;
+                    t.first_failed_check = None;
                     t.retry_after = now;
                     t.retry_open = false;
                     t.in_view = now;
@@ -543,7 +535,7 @@ impl Tracker {
                     context: s.context,
                     first: now,
                     last_seen: now,
-                    source_until: now + SOURCE_DEADLINE_S,
+                    first_failed_check: None,
                     retry_after: now,
                     retry_open: false,
                     in_view: now,
@@ -587,7 +579,11 @@ impl Tracker {
             };
             let stays = match seen(&t) {
                 // (A line back from away is not drawn: nothing of ours covers it, so any cover is another's, or stale.)
-                Seen::Open => missed(&mut t),
+                Seen::Open => {
+                    let failed_again = self.verified_peek == Some(t.id) && t.world_source && t.settled()
+                        && now - *t.first_failed_check.get_or_insert(now) >= SETTLED_MISS_S;
+                    missed(&mut t) && !failed_again
+                },
                 Seen::Covered { changed: true } => {
                     let stays = missed(&mut t);
                     if !stays && t.world_source && t.settled() && !t.returned {
@@ -615,9 +611,6 @@ impl Tracker {
                     (t.world_source && t.settled()) || now - t.last_seen < UNCONFIRMED_S
                 }
                 Seen::Away => {
-                    if let Some(prev) = previous_look.filter(|prev| *prev > t.in_view && now < t.source_until) {
-                        t.source_until += (now - prev).max(0.0);
-                    }
                     if t.world_source && !t.returned { t.misses = 0; }
                     t.pending_source = None;
                     // Off screen long enough for its words to have changed: looked at again on its return.
@@ -1227,7 +1220,7 @@ mod tests {
                 tracker.update(at, vec![], &|_| Seen::Covered { changed: false });
             }
             let t = tracker.get(id).unwrap();
-            assert!(t.settled() && t.source_current(at));
+            assert!(t.settled() && t.last_seen <= at);
             assert_eq!(t.placed.pose, pose);
         }
         assert_eq!(reads, 10);
@@ -1262,7 +1255,7 @@ mod tests {
         for time in [15., 30., 50.] { tracker.update(time, vec![], &|_| Seen::Masked); }
         assert!(tracker.tracks.is_empty());
         tracker.update(96., vec![seen("Pickups", 0.)], &|_| Seen::Open);
-        assert!(tracker.get(id).unwrap().settled() && tracker.get(id).unwrap().source_current(96.));
+        assert!(tracker.get(id).unwrap().settled() && tracker.get(id).unwrap().last_seen == 96.);
     }
 
     #[test]
@@ -1278,7 +1271,7 @@ mod tests {
         for at in [137., 138.5] { tracker.update(at, vec![], &|_| Seen::Open); }
         tracker.update(139., board(), &|_| Seen::Open);
         assert_eq!(ids, tracker.tracks.iter().map(|t| t.id).collect::<Vec<_>>());
-        assert!(tracker.tracks.iter().all(|t| t.source_current(139.) && t.sightings == 3));
+        assert!(tracker.tracks.iter().all(|t| t.last_seen == 139. && t.sightings == 3));
     }
 
     #[test]

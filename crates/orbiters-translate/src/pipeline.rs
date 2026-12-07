@@ -119,6 +119,16 @@ pub fn source_checks(
             ids.push(t.id);
         }
     }
+    let blockers: Vec<_> = ids.iter().filter_map(|id| tracks.iter().find(|t| t.id == *id))
+        .filter_map(|t| adjoining_cover(&t.placed, t.id, shown, &views[0])).collect();
+    for id in blockers {
+        if ids.contains(&id) { continue; }
+        if let Some(t) = tracks.iter().find(|t| t.id == id && now >= t.retry_after) {
+            if shown.iter().any(|s| s.track == Some(id) && source_checkable(&t.placed, s, views, safe)) {
+                ids.push(id);
+            }
+        }
+    }
     let focus = pending.filter(|p| p.cover.is_none_or(|id| ids.contains(&id)));
     (ids, focus)
 }
@@ -578,6 +588,36 @@ pub fn context(pair: &Pair, placed: &Placed) -> Option<Vec<f32>> {
         }
     }
     Some(out)
+}
+
+/// A missed recognition on a textured row is inconclusive. Require an actually
+/// empty source footprint in *both* images before counting such a check as absence.
+pub(crate) fn empty_source(look: &Look, placed: &Placed) -> bool {
+    (0..2).all(|k| {
+        let corners: Option<Vec<_>> = placed.corners().iter().map(|&p| look.pair.views[k].project(p)).collect();
+        let Some(corners) = corners else { return false };
+        if !corners.iter().all(|&p| edge::inside(edge::capture(&look.pair,k), p)) { return false; }
+        let poly = Polygon(corners);
+        if look.shown.iter().filter_map(|s| s.outline(&look.pair.views[k])).any(|cover| source::overlaps(&poly.0, &cover.0)) { return false; }
+        let [x,y,z,b] = poly.bounds();
+        let pic = look.pair.pictures[k];
+        let [ox,oy] = look.pair.from[k];
+        let (mut lo,mut hi) = ([255u8;3],[0u8;3]);
+        let mut samples = 0;
+        for row in y.floor() as u32..b.ceil() as u32 {
+            for col in x.floor() as u32..z.ceil() as u32 {
+                if !poly.contains([col as f32 + 0.5,row as f32 + 0.5]) { continue; }
+                let i = (((row-oy)*pic.width + col-ox)*4) as usize;
+                for c in 0..3 {
+                    lo[c] = lo[c].min(pic.pixels[i+c]);
+                    hi[c] = hi[c].max(pic.pixels[i+c]);
+                    if hi[c] - lo[c] >= 10 { return false; }
+                }
+                samples += 1;
+            }
+        }
+        samples >= 8*8
+    })
 }
 
 /// Whether two context rings differ: by their mean change once the overall brightness is taken out.

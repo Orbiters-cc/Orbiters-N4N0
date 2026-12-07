@@ -412,8 +412,12 @@ impl Core {
         // Why a shown line's label went (near17g: "Pens" was found again three times in its first minute, each time two
         // looks unlabelled, and nothing said why its line had ended).
         let verified_rows: Vec<_> = if self.tracker.world_reads { sightings.iter().map(|s| s.placed).collect() } else { Vec::new() };
+        let inconclusive: Vec<_> = timings.verified_rows.iter().filter_map(|id| self.tracker.get(*id))
+            .filter(|t| !verified_rows.iter().any(|p| crate::track::occupies_row(&t.placed,p))
+                && !pipeline::empty_source(look, &t.placed)).map(|t| t.id).collect();
         let seen = |track: &Track| {
             let targeted = timings.verified_rows.contains(&track.id);
+            if inconclusive.contains(&track.id) { return crate::track::Seen::Masked; }
             if timings.crop_retry && !targeted && !self.crop_retries.wanted(&track.placed) {
                 match pipeline::seen(look, track, &clipped) {
                     crate::track::Seen::Away => crate::track::Seen::Away,
@@ -431,6 +435,12 @@ impl Core {
         // geometry, without ever asking for a translation of them.
         let (wanted, other) = sightings.into_iter().partition::<Vec<_>, _>(|s| needed(&s.text));
         let followed = self.tracker.update_with_other_words(now, wanted, &other, &seen);
+        for id in &inconclusive {
+            if let Some(t) = self.tracker.tracks.iter_mut().find(|t| t.id == *id) {
+                t.retry_after = now + 10.;
+                t.retry_open = false;
+            }
+        }
         for (id, last_seen, in_view, sightings, misses, peeks, view) in shown_before {
             if self.tracker.get(id).is_none() {
                 self.log.push(format!( // i18n: not shown (a log line)
@@ -965,6 +975,30 @@ mod tests {
         let scene = core.follow(11., &look, read("12:30"), Timings { verified_rows: vec![id], ..Default::default() }, gaze(0.));
         assert!(scene.quads.is_empty() && core.tracker.tracks.is_empty());
         assert!(!core.in_flight.iter().any(|(_, k)| k == "12:30"));
+    }
+
+    #[test]
+    fn unreadable_ink_in_either_eye_is_not_a_blank_source_check() {
+        use crate::geometry::{EyeView, Mirror, IDENTITY};
+        let eye = EyeView { eye: IDENTITY, mirror: Mirror::whole_eye([-1.,1.,-1.,1.]), size: [800.;2] };
+        let flat = vec![48; 800*800*4];
+        let mut ink = flat.clone();
+        for row in (0..800).step_by(2) { ink[row*800*4..(row+1)*800*4].fill(200); }
+        let picture = |on| if on { pipeline::rgba(800,800,&ink) } else { pipeline::rgba(800,800,&flat) };
+        let look = |left,right| Look {pair:crate::place::Pair {pictures:[picture(left),picture(right)],views:[eye;2],from:[[0;2];2]},area:[0,0,800,800],shown:&[],zoom:None};
+        let mut core = Core::new(None, Box::new(Echo), Reader { target:"fr".into(), reads:vec![] });
+        core.cache.put("fr", "Gate", "Porte".into());
+        let source = |found| pipeline::ReadLines { world:Some(if found { vec![line("Gate",0.)] } else { vec![] }), ..Default::default() };
+        for time in [0.,1.] { core.follow(time,&look(true,true),source(true),Default::default(),gaze(0.)); }
+        let id = *core.shown.iter().next().unwrap();
+        let check = || Timings { verified_rows:vec![id], ..Default::default() };
+        for (at,l,r) in [(12.,true,false),(25.,false,true),(150.,true,true)] {
+            let scene = core.follow(at,&look(l,r),source(false),check(),gaze(0.));
+            assert_eq!(scene.quads[0].track,id);
+            assert!(core.tracker.get(id).unwrap().first_failed_check.is_none());
+        }
+        assert_eq!(core.follow(170.,&look(false,false),source(false),check(),gaze(0.)).quads[0].track,id);
+        assert!(core.follow(173.,&look(false,false),source(false),check(),gaze(0.)).quads.is_empty());
     }
 
     #[test]

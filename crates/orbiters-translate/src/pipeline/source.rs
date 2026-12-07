@@ -280,7 +280,7 @@ fn continuing_ink(image: Rgba, from: [u32; 2], b: &TextBox, colours: Colours) ->
     false
 }
 
-fn overlaps(a: &[[f32; 2]], b: &[[f32; 2]]) -> bool {
+pub(super) fn overlaps(a: &[[f32; 2]], b: &[[f32; 2]]) -> bool {
     // Both outlines are convex. A narrow, rotated cover can pass between all
     // sample points even though it cuts the letters in two.
     [a, b].into_iter().all(|p| {

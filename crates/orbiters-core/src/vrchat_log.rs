@@ -99,24 +99,46 @@ impl MainMenu {
     }
 }
 
-/// VRChat moving the local player by itself, as its log says, one count of each kind in [`WorldState`]: leaving a room or joining one
-/// ([`LogEvent::LeftRoom`], [`LogEvent::Joining`]: Go Home, a join, a rejoin, a portal), where VRChat closes its menus for the load; or placing
-/// the player anew ([`LogEvent::Placed`]: a spawn, a Respawn, a seat), which closes its Quick Menu at a Respawn and may not at a seat. VRChat says
-/// nothing of its Quick Menu closing: what follows its menus judges each change of `changes` (Enzo, 2026-12-08: "When I click the button respawn
-/// in the quick menu it closes it but not the overlay menu").
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Moved {
-    /// When it last happened, as its line says (Unix seconds).
+/// One time VRChat moved the local player by itself, as its log says: leaving a room or joining one ([`LogEvent::LeftRoom`],
+/// [`LogEvent::Joining`]: Go Home, a join, a rejoin, a portal), where VRChat closes its menus for the load; or placing the player anew
+/// ([`LogEvent::Placed`]: a spawn, a Respawn, a seat), which closes its Quick Menu at a Respawn and may not at a seat. VRChat says nothing of
+/// its Quick Menu closing: what follows its menus judges each one (Enzo, 2026-12-08: "When I click the button respawn in the quick menu it
+/// closes it but not the overlay menu").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayerMove {
+    /// Its place in this log's moves, from 1: a reader takes those after the last it took.
+    pub n: u64,
+    /// A room left or joined, not a seated play mode line.
+    pub room: bool,
+    /// When it happened, as its line says (Unix seconds); `None` when the line has none (then what follows takes it as now).
     pub at: Option<u64>,
-    /// How many times it happened in this log.
-    pub changes: u64,
 }
 
-impl Moved {
-    /// `at`: its line's time, `None` when the line has none (then what follows takes it as now).
-    fn happened(&mut self, at: Option<u64>) {
-        self.at = at;
-        self.changes += 1;
+/// VRChat's moves of the local player, in the log's order, each with its own time (batch 1208 re-check: two of a kind between two reads of
+/// a reader kept only the later one's time, and rooms and seats were taken in a fixed order, not as they came).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayerMoves {
+    /// The latest ones, oldest first ([`PlayerMoves::KEPT`] at most).
+    pub recent: Vec<PlayerMove>,
+    /// How many there were in this log.
+    pub count: u64,
+}
+
+impl PlayerMoves {
+    /// The most kept: a reader reads them many times a second, and a line read as late as this is no longer about its menus.
+    pub const KEPT: usize = 32;
+
+    fn happened(&mut self, room: bool, at: Option<u64>) {
+        self.count += 1;
+        self.recent.push(PlayerMove { n: self.count, room, at });
+        if self.recent.len() > Self::KEPT {
+            self.recent.remove(0);
+        }
+    }
+
+    /// Those after the `n`th, in order.
+    pub fn after(&self, n: u64) -> impl Iterator<Item = &PlayerMove> {
+        self.recent.iter().filter(move |m| m.n > n)
     }
 }
 
@@ -303,13 +325,10 @@ pub struct WorldState {
     /// VRChat's Main Menu, as the log last said ([`MainMenu`]).
     #[serde(default)]
     pub main_menu: MainMenu,
-    /// VRChat left a room or joined one, as the log last said ([`Moved`]): its menus closed for the load.
+    /// VRChat moved the local player by itself ([`PlayerMove`]): a room left or joined (its menus closed for the load), or the player placed
+    /// anew (its seated play mode line: a Respawn, a spawn or a seat; its Quick Menu closed at a Respawn).
     #[serde(default)]
-    pub moved: Moved,
-    /// VRChat placed the local player anew (its seated play mode line, [`LogEvent::Placed`]): a Respawn, a spawn or a seat; its Quick Menu
-    /// closed only at the first two.
-    #[serde(default)]
-    pub placed: Moved,
+    pub moves: PlayerMoves,
 }
 
 impl WorldState {
@@ -317,7 +336,7 @@ impl WorldState {
         match e {
             LogEvent::Joining { world_id, instance, at } => {
                 // A join with no room left before it (the first one, a log begun late): the load closes VRChat's menus all the same.
-                self.moved.happened(*at);
+                self.moves.happened(true, *at);
                 if self.world_id.as_deref() != Some(world_id.as_str()) {
                     self.world_name = None;
                 }
@@ -343,10 +362,10 @@ impl WorldState {
                 self.avatars.clear();
                 // VRChat closes its menus for the load (its pages' "hidden" come just before, not always all of them).
                 self.main_menu.gone(None);
-                self.moved.happened(*at);
+                self.moves.happened(true, *at);
             }
             LogEvent::SpawningPlayers => self.spawn_started = true,
-            LogEvent::Placed { at } => self.placed.happened(*at),
+            LogEvent::Placed { at } => self.moves.happened(false, *at),
             LogEvent::LocalPlayer { name } => {
                 self.local_player = Some(name.clone());
                 // Said for each instance joined: the local player is in this one now.
@@ -1162,21 +1181,30 @@ mod tests {
     fn a_respawn_or_a_room_left_is_vrchat_moving_the_player() {
         let respawn = "2026.12.08 03:47:44 Debug      -  [VRCTrackingManager] [IK Debug Log] Setting seated play mode: False";
         let mut world = WorldState::default();
-        assert_eq!((world.moved.changes, world.placed.changes), (0, 0));
+        assert_eq!(world.moves.count, 0);
         let placed = parse_line(respawn).unwrap();
         assert_eq!(placed, LogEvent::Placed { at: crate::visited::log_time("2026.12.08 03:47:44") });
         world.apply(&placed);
-        assert_eq!((world.placed.changes, world.placed.at), (1, crate::visited::log_time("2026.12.08 03:47:44")));
-        // A seat takes the player: the same line, True; counted apart from rooms left, as it says less (a seat may leave the Quick Menu up).
+        let respawned = crate::visited::log_time("2026.12.08 03:47:44");
+        assert_eq!(world.moves.recent, vec![PlayerMove { n: 1, room: false, at: respawned }]);
+        // A seat takes the player: the same line, True; told from rooms left, as it says less (a seat may leave the Quick Menu up).
         world.apply(&parse_line(&line("[VRCTrackingManager] [IK Debug Log] Setting seated play mode: True")).unwrap());
-        assert_eq!((world.moved.changes, world.placed.changes), (0, 2));
+        assert_eq!(world.moves.recent.iter().map(|m| (m.n, m.room)).collect::<Vec<_>>(), vec![(1, false), (2, false)]);
         // Leaving the room (Go Home, a join, a rejoin), with its line's time, and the join that follows: each a room change.
         let left = parse_line("2026.12.08 03:50:02 Log        -  [Behaviour] OnLeftRoom").unwrap();
         assert_eq!(left, LogEvent::LeftRoom { at: crate::visited::log_time("2026.12.08 03:50:02") });
         world.apply(&left);
-        assert_eq!((world.moved.changes, world.moved.at), (1, crate::visited::log_time("2026.12.08 03:50:02")));
         world.apply(&parse_line(&format!("2026.12.08 03:50:03 Debug      -  [Behaviour] Joining {WORLD_A}:1")).unwrap());
-        assert_eq!((world.moved.changes, world.moved.at, world.placed.changes), (2, crate::visited::log_time("2026.12.08 03:50:03"), 2));
+        // Each with its own time, in the log's order: two of a kind read together are two (batch 1208 re-check, c).
+        let rooms: Vec<_> = world.moves.after(2).map(|m| (m.n, m.room, m.at)).collect();
+        assert_eq!(rooms, vec![(3, true, crate::visited::log_time("2026.12.08 03:50:02")), (4, true, crate::visited::log_time("2026.12.08 03:50:03"))]);
+        assert_eq!(world.moves.after(4).count(), 0);
+        // Only the latest are kept, with their places.
+        for _ in 0..PlayerMoves::KEPT {
+            world.apply(&left);
+        }
+        assert_eq!(world.moves.recent.len(), PlayerMoves::KEPT);
+        assert_eq!((world.moves.count, world.moves.recent[0].n), (4 + PlayerMoves::KEPT as u64, 5));
         // The tracking lines around it, another word, or a script's line: nothing.
         assert_eq!(parse_line(&line("[VRCTrackingManager] [IK Debug Log] Setting controller (ignoreTrackers: True) visibility: True")), None);
         assert_eq!(parse_line(&line("[VRCTrackingManager] [IK Debug Log] Setting seated play mode: maybe")), None);

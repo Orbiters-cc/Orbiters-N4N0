@@ -15,6 +15,7 @@ serde_json = { workspace = true }
 anyhow = { workspace = true }
 png = { workspace = true }
 unicode-segmentation = "1"
+regex = "1.13"
 sha2 = "0.10"
 ureq = { version = "3", default-features = false, features = ["json", "gzip"] }
 # Text detection and recognition (PP-OCR) through the ONNX Runtime the voice worker ships beside the programs, as the

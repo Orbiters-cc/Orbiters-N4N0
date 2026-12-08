@@ -71,6 +71,32 @@ pub(crate) fn ranges(text: &str) -> Vec<Range<usize>> {
     for token in text.split_whitespace() {
         scan(token, token.as_ptr() as usize - text.as_ptr() as usize, &mut ranges);
     }
+    // OCR often spaces the punctuation in a link, or reads its dot as a comma.
+    // Demand a domain suffix AND a nonempty path for these ambiguous joins.
+    // For a completely missing dot, require a compact suffix directly on the slash.
+    static OCR_LINK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b[\pL\pN](?:[\pL\pN-]*[\pL\pN])?(?:\s*[.,]\s*[a-z]{2,63}\s*/|[\t ]+[a-z]{2,3}/)\s*[@\pL\pN_~%-][^\s<>\[\](){},;]*").unwrap()
+    });
+    let mut extended = false;
+    for hit in OCR_LINK.find_iter(text) {
+        let path = hit.as_str().trim_end_matches(['.', ':', '!', '?', '"', '\'', '”', '’', '。', '，', '！', '？']);
+        if !path.is_empty() {
+            ranges.push(hit.start()..hit.start() + path.len());
+            extended = true;
+        }
+    }
+    if extended {
+        ranges.sort_unstable_by_key(|r| r.start);
+        let mut merged: Vec<Range<usize>> = Vec::new();
+        for r in ranges {
+            if let Some(last) = merged.last_mut().filter(|last| r.start < last.end) {
+                last.end = last.end.max(r.end);
+            } else {
+                merged.push(r);
+            }
+        }
+        return merged;
+    }
     ranges
 }
 
@@ -239,6 +265,20 @@ pub(crate) fn exclude_fragments(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_misread_separator_protects_the_whole_address_and_preserves_its_bytes() {
+        for address in ["patreon,com/sumeru", "host . net / @team", "host, org/ profile",
+                        "host com/team", "host.co / team", "école . fr / élève"] {
+            assert!(only(address), "{address}");
+            let line = format!("Find us at {address} today.");
+            assert_eq!(ranges(&line).iter().map(|r| &line[r.clone()]).collect::<Vec<_>>(), [address]);
+            assert_eq!(prose(&line), "Find us at   today.");
+        }
+        for plain in ["Wait, come here", "Meet . Then leave", "Take this / that"] {
+            assert!(ranges(plain).is_empty(), "{plain}");
+        }
+    }
+
     #[test]
     fn addresses_and_codes_never_reach_the_provider_and_survive_sentence_translation() {
         struct Recording(Vec<String>);

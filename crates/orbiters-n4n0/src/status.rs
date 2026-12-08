@@ -105,6 +105,9 @@ pub struct VoiceStatus {
     pub running: bool,
     /// The models are downloading: the fraction done.
     pub downloading: Option<f32>,
+    /// The listening worker holds the speech recogniser (about 700 MB), as it said ([`orbiters_core::voice::VoiceEvent::Recognizer`]).
+    #[serde(default)]
+    pub recognizer_loaded: bool,
     /// The microphone's level while N4N0 listens (0 to 1).
     pub level: f32,
     pub error: Option<String>,

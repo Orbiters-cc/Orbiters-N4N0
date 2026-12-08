@@ -62,6 +62,7 @@ mod chat_bar;
 mod settings_r21;
 mod appearance;
 mod avatar_gun;
+mod usage_live;
 mod public_avatars;
 mod social;
 mod photos_capture;
@@ -3071,6 +3072,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             library: None,
         });
     }
+    // Batch 1208: the Footprint card's switches and the Live card's graphs.
+    usage_live::append(&mut scenarios);
     // Last: they read a picture folder on another drive, and what comes after them can wait on a slow or failing one.
     gallery_folders::append(&mut scenarios);
 
@@ -3318,6 +3321,9 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             }
             if sc.page == Page::Settings {
                 staged = appearance::stage(&mut app, sc.name, t) || settings_r21::stage(&mut app, sc.name, t) || devices::stage(&mut app, sc.name, t);
+            }
+            if sc.name.starts_with("usage-live") {
+                usage_live::stage(&ctx, &mut app, sc.name);
             }
             if sc.name.starts_with("avatar-gun") {
                 avatar_gun::stage(&ctx, &mut app, sc.name);
@@ -4277,7 +4283,7 @@ fn footprint_c5(base: &Snapshot) -> Snapshot {
     ];
     s.n4n0.voice.running = true;
     s.settings.translate.enabled = true;
-    s.footprint = crate::parts::footprint::Machine { cores: 16, cpu_percent: Some(23.0), memory_total_mb: Some(32_768.0), memory_used_mb: Some(18_432.0), gpu_percent: Some(61.0), vram_used_mb: Some(9000.0), watched: true, gpu_unavailable: false };
+    s.footprint = crate::parts::footprint::Machine { cores: 16, cpu_percent: Some(23.0), memory_total_mb: Some(32_768.0), memory_used_mb: Some(18_432.0), gpu_percent: Some(61.0), vram_used_mb: Some(9000.0), watched: true, gpu_unavailable: false, ..Default::default() };
     s
 }
 

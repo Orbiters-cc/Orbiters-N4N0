@@ -501,7 +501,9 @@ impl Translator for Lazy {
 
 impl Drop for Lazy {
     fn drop(&mut self) {
-        let had = self.model.take().is_some() || self.watch.now() == Held::Loading;
+        // Never loaded (turned off before its first line, or while loading): said let go too, so a watch never stays at
+        // "loading" for a translator that is gone (batch 1208: the footprint's switch said "stopping" for good).
+        let had = self.model.take().is_some() || matches!(self.watch.now(), Held::None | Held::Loading);
         if had {
             self.watch.set(Held::Released);
         }
@@ -590,6 +592,9 @@ mod tests {
         lazy.stop_when(stop);
         lazy.warm_up();
         assert_eq!(watch.now(), Held::None, "turned off before the model was asked for: never loaded");
+        // Gone, it says so (batch 1208): a watch left at "not asked for" read as still loading after Off, for good.
+        drop(lazy);
+        assert_eq!(watch.now(), Held::Released);
     }
 
     /// With the model on this computer (`ORBITERS_TRANSLATE_MODELS`): loaded, in memory, released when dropped.

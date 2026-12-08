@@ -397,6 +397,15 @@ pub static ENTRIES: &[Entry] = &[
         .controls(&[mark("Save it"), mark("Open"), mark("Copy link")]),
     e("n4n0.friend-alerts", N4n0, mark("Friend alerts"), mark("Friend alerts"), mark("Ask N4N0 to tell you when a friend goes blue, comes online…"), mark("notification online friend watch")).whole(),
     e("n4n0.footprint", N4n0, mark("Footprint"), mark("Footprint"), mark("What Orbiters and VRChat use on this computer"), mark("memory CPU RAM usage lightweight")).whole(),
+    // Batch 1208: Settings' own switches of the two parts that hold the most, beside their memory (the same settings as
+    // Translation in VR's and Assistant's).
+    e("n4n0.footprint-translation", N4n0, mark("Footprint"), mark("Translation"), mark("Off lets the translation model go once its reader has finished."), mark("free memory unload translation model RAM"))
+        .gate(Gate::Reading)
+        .controls(&["footprint-translation"]),
+    e("n4n0.footprint-assistant", N4n0, mark("Footprint"), mark("AI assistant"), mark("Its speech recognition, N4N0's ears: off ends it and gives its memory back. A download of its speech models goes on until it ends or is cancelled."), mark("free memory speech recognition ears unload RAM")).controls(&["footprint-assistant"]),
+    e("n4n0.live", N4n0, mark("Live"), mark("Live"), mark("N4N0 beside VRChat, every second, over the last five minutes"), mark("frame time FPS graph CPU GPU processor graphics card live"))
+        .whole()
+        .controls(&["n4n0-live-view"]),
     e("n4n0.testing", N4n0, mark("Testing"), mark("Testing"), mark("Hold N4N0 in one state, as everyone sees it, or play them all, two seconds each. Automatic follows what N4N0 is doing."), mark("states panel text away diagnostics touch"))
         .rows(&[mark("States"), mark("Panel text"), mark("Act as away"), mark("Picture diagnostics"), mark("Touch N4N0")])
         .controls(&[mark("Play every state"), "n4n0-test-face", mark("Short"), mark("Full panel"), mark("Several pages"), mark("Every glyph"), mark("Clear"), "n4n0-test-afk", "n4n0-test-pictures", mark("Touch")]),

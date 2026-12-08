@@ -213,6 +213,8 @@ pub trait Backend: Send + Sync {
     fn watch_footprint(&self) {}
     /// The Translation page shows: the processes are measured every second while this keeps coming (controller/n4n0.rs).
     fn watch_translation(&self) {}
+    /// The N4N0 page's Live view shows: a point a second while this keeps coming (controller/n4n0.rs, `perf::live`).
+    fn watch_live(&self) {}
     /// Quick clean: measured, cleaned at the second press, a capture kept (Home, All tools: controller/quick_clean.rs).
     fn quick_clean(&self, _ask: crate::parts::quick_clean::Ask) {}
     /// Linking VRChat accounts: Yes, Not now, Don't ask again, Confirm, Unlink, Primary (controller/vrchat_link.rs).
@@ -241,6 +243,8 @@ pub trait Backend: Send + Sync {
     fn booster_report(&self, _report: crate::booster::OverlayReport) {}
     /// A loop's last ten seconds (`perf`).
     fn perf_turns(&self, _turns: crate::perf::ProcessTurns) {}
+    /// A loop's last second, while the N4N0 page's Live view shows (`perf::live`).
+    fn perf_live(&self, _turns: crate::perf::live::LiveTurns) {}
     /// The Performance report: make it, send it, mute a hint (`perf`).
     fn perf(&self, _command: crate::perf::Command) {}
     /// What a surface asks of the FPS booster.
@@ -520,6 +524,10 @@ impl Backend for Remote {
         self.0.send(&ToService::PerfTurns { turns: Box::new(turns) });
     }
 
+    fn perf_live(&self, turns: crate::perf::live::LiveTurns) {
+        self.0.send(&ToService::PerfLive { turns });
+    }
+
     fn perf(&self, command: crate::perf::Command) {
         self.0.send(&ToService::PerfReport { command });
     }
@@ -563,6 +571,9 @@ impl Backend for Remote {
     }
     fn watch_translation(&self) {
         self.0.send(&ToService::WatchTranslation);
+    }
+    fn watch_live(&self) {
+        self.0.send(&ToService::WatchLive);
     }
     fn quick_clean(&self, ask: crate::parts::quick_clean::Ask) {
         self.0.send(&ToService::QuickClean { ask });
@@ -825,6 +836,10 @@ impl Backend for Local {
         crate::perf::keeper().locked().turns(turns);
     }
 
+    fn perf_live(&self, turns: crate::perf::live::LiveTurns) {
+        self.ctl.live_turns(turns);
+    }
+
     fn perf(&self, command: crate::perf::Command) {
         self.ctl.perf(command);
     }
@@ -857,6 +872,9 @@ impl Backend for Local {
     }
     fn watch_footprint(&self) {
         self.ctl.watch_footprint();
+    }
+    fn watch_live(&self) {
+        self.ctl.watch_live();
     }
     fn watch_translation(&self) {
         self.ctl.watch_translation();

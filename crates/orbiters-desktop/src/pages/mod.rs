@@ -6,6 +6,7 @@ mod beta_feedback;
 mod booster_card;
 mod launch_card;
 mod translate_card;
+mod live_chart;
 pub mod capture;
 pub mod community;
 pub mod community_talk;

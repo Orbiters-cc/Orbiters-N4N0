@@ -30,6 +30,13 @@ pub const FILES: [ModelFile; 4] = [
 const LANGUAGES: &[&str] = &[
     "af", "am", "ar", "ast", "az", "ba", "be", "bg", "bn", "br", "bs", "ca", "ceb", "cs", "cy", "da", "de", "el", "en", "es", "et", "fa", "ff", "fi", "fr", "fy", "ga", "gd", "gl", "gu", "ha", "he", "hi", "hr", "ht", "hu", "hy", "id", "ig", "ilo", "is", "it", "ja", "jv", "ka", "kk", "km", "kn", "ko", "lb", "lg", "ln", "lo", "lt", "lv", "mg", "mk", "ml", "mn", "mr", "ms", "my", "ne", "nl", "no", "ns", "oc", "or", "pa", "pl", "ps", "pt", "ro", "ru", "sd", "si", "sk", "sl", "so", "sq", "sr", "ss", "su", "sv", "sw", "ta", "th", "tl", "tn", "tr", "uk", "ur", "uz", "vi", "wo", "xh", "yi", "yo", "zh", "zu",
 ];
+/// Earlier cache files used a table that omitted Somali: source and target
+/// IDs from that slot through the last language were selected incorrectly.
+pub(crate) fn formerly_misrouted(tag: &str) -> bool {
+    let code = crate::language::primary(tag);
+    LANGUAGES.iter().rev().take_while(|&&lang| lang != "sl").any(|&lang| lang == code)
+}
+
 fn language_token(vocabulary_len: usize, tag: &str) -> Option<i64> {
     let primary = crate::language::primary(tag);
     LANGUAGES.iter().position(|code| *code == primary).map(|i| (vocabulary_len + i) as i64)

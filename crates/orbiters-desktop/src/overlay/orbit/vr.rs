@@ -1972,9 +1972,12 @@ impl OrbitVr {
             }
             self.camera_reckon.camera_step(now, hands, grips, triggers, viewer, occupied)
         } else {
-            self.camera_reckon.end_verification();
+            if self.camera_reckon.marks_control { self.camera_reckon.end_verification(); }
             self.camera_reckon.step_viewed_at(now, hands, grips, triggers, viewer)
         };
+        if let Some((before, after)) = self.camera_reckon.rollback_from.take().zip(frame) {
+            self.camera_reposition_ease = Some((now, super::camera_reckon::then(&super::camera_reckon::undone(&after), &before), Duration::from_millis(120)));
+        }
         let stepped = frame;
         let frame = if self.camera_lining { frame } else { self.camera_resync_turn(frame, hands, grips, &happened) };
         let frame = self.camera_reposition_turn(steamvr, head, hands, grips, frame, sandbox, prediction);
@@ -2105,7 +2108,11 @@ impl OrbitVr {
         self.camera_reposition.observe_frame(frame_clock.map(|v| v.1));
         self.camera_reposition.gripped(grips);
         if interrupted {
+            // Votes cannot cross a tracking gap. A previously aligned, idle
+            // reader only needs to wake if the recovered view actually changed.
+            let reader = self.camera_keeper.grab_reader.clone();
             self.camera_keeper.clear();
+            if reader.is_aligned() { self.camera_keeper.grab_reader = reader; }
         }
         let eye_to_head = [steamvr.eye_to_head(vr::compositor::Eye::Left), steamvr.eye_to_head(vr::compositor::Eye::Right)];
         let mirrors = [camera_track::Mirror::whole_eye(steamvr.projection_raw(vr::compositor::Eye::Left)), camera_track::Mirror::whole_eye(steamvr.projection_raw(vr::compositor::Eye::Right))];
@@ -2472,7 +2479,13 @@ impl OrbitVr {
                         }
                         let tally = &mut self.camera_keep_tally;
                         match kept {
-                            Ok(()) => { fresh = true; tally.0 += 1; }
+                            Ok(()) => {
+                                fresh = true;
+                                tally.0 += 1;
+                                if self.camera_reckon.pending_anchor().is_some() && held.is_some_and(|h| self.camera_keeper.marks_ride_hand(h)) {
+                                    self.camera_reckon.confirmed_transport();
+                                }
+                            }
                             Err(why) => {
                                 tally.1 += 1;
                                 tally.2 = Some(why);
@@ -2682,6 +2695,10 @@ impl OrbitVr {
             let received = now.checked_sub(Duration::from_nanos(consumed.saturating_sub(ns))).unwrap_or(now);
             crate::flight::push(crate::flight::Rec::CameraPose { t: consumed, received: ns, pose, smooth: options.smooth, level: options.level });
             self.camera_session.vrchat(now, received, pose, options.smooth, options.level);
+            if self.camera_reckon.pending_anchor().is_some() && now.saturating_duration_since(received) < Duration::from_millis(90)
+                && options.smooth != Some(true) && options.level != Some(true) {
+                if let Some(predicted) = self.camera_resync.pickup_prediction(received) { self.camera_reckon.camera_motion(pose, predicted); }
+            }
             if !self.camera_reckon.marks_control {
                 done.extend(self.camera_resync.heard(received, pose, options, &mut self.camera_reckon));
             }

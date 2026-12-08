@@ -3128,7 +3128,6 @@ impl Panels {
             drop_why: panels::DropWhy::of_status(menu.can_drop, &snap.n4n0),
             playing_link_copied: menu.media.as_ref().and_then(|m| m.video.as_deref()).is_some_and(|v| menu.copied.as_deref() == Some(v)),
             can_light: menu.light.is_some(),
-            can_mirror: menu.pages.mirror(),
             vr_close: self.sharp > 1.0,
             mac: self.mac,
             mac_camera: self.mac && snap.launcher.camera,

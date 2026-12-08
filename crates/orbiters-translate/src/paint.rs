@@ -312,6 +312,51 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the recorded near17m before/after stereo patches"]
+    fn near17m_rain_matches_its_source_word_height_in_both_eyes_at_rest() {
+        use crate::picture::Picture;
+        // A half-contrast stroke relative to the median background. The same
+        // definition applies to white translated ink and the source's blue ink.
+        fn ink_height(pic: &Picture) -> usize {
+            let background: [i32;3] = std::array::from_fn(|k| {
+                let mut values: Vec<_> = pic.rgba.chunks_exact(4).map(|p| p[k]).collect();
+                let mid=values.len()/2;
+                i32::from(*values.select_nth_unstable(mid).1)
+            });
+            let delta = |p: &[u8]| (0..3).map(|k|(i32::from(p[k])-background[k]).pow(2)).sum::<i32>();
+            let peak=pic.rgba.chunks_exact(4).map(delta).max().unwrap();
+            let rows: Vec<_>=pic.rgba.chunks_exact(pic.width as usize*4).enumerate()
+                .filter_map(|(y,row)| row.chunks_exact(4).any(|p| 4*delta(p)>=peak).then_some(y)).collect();
+            rows.last().unwrap()-rows.first().unwrap()+1
+        }
+        let root=std::path::PathBuf::from(std::env::var_os("ORBITERS_NEAR17M_PATCHES").unwrap());
+        for stamp in [27062349,98734648,183405166,222416268,288124686] {
+            let load=|side: &str| Picture::load_png(&root.join(format!("46248-{stamp}-8-{side}.png"))).unwrap();
+            for eye in ["left","right"] {
+                let source=ink_height(&load(&format!("after-{eye}")));
+                let paint=ink_height(&load(&format!("before-{eye}")));
+                println!("Rain {stamp} {eye}: source {source}, translation {paint} px");
+                assert!(paint.abs_diff(source)<=1);
+            }
+            assert_eq!(ink_height(&load("submitted-paint")),48);
+        }
+        let (w,h)=(0.20366332,0.11576893);
+        let mut painter=Painter::default();
+        let colours=Colours{background:[1,18,42],text:[250;3]};
+        // The film submitted a 0.357 m quad with no neighbouring ink inside it.
+        // Give today's font exactly that much room and compare its full raster
+        // with what the same font produces with unlimited room.
+        let free=painter.paint_world("La pluie",colours,w,h,f32::INFINITY,0.);
+        let at_rest=painter.paint_world("La pluie",colours,w,h,0.357,0.);
+        let [qw,qh]=at_rest.world_size(w,h);
+        assert!(qw>w && (qh-h).abs()<0.0001);
+        assert_eq!(at_rest,free);
+        let rows=ink_height(&Picture{width:free.width,height:free.height,rgba:free.rgba});
+        println!("current font at filmed room and unlimited room: {rows} half-contrast rows");
+
+    }
+
+    #[test]
     fn unreadable_colours_turn_black_or_white() {
         assert_eq!(text_colour(Colours { background: [240, 240, 240], text: [20, 30, 40] }), [20, 30, 40]);
         assert_eq!(text_colour(Colours { background: [240, 240, 240], text: [220, 220, 220] }), [16, 16, 16]);

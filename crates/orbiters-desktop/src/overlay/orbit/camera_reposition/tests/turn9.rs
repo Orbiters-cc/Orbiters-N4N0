@@ -876,8 +876,14 @@ fn replay_recorded_drawing_windows() {
                 }
             }
         }
-        for (actual_window, use_certificates) in [(true, false), (false, true), (true, true)] {
+        // The room script supplies a constant controller and HMD for SF18.
+        // This fourth run models historical queries of that fixed input only.
+        let fixed_history = press["fixed_test_room_poses"].as_bool() == Some(true);
+        let mut modes = vec![(true, false, false), (false, true, false), (true, true, false)];
+        if fixed_history { modes.push((true, false, true)); }
+        for (actual_window, use_certificates, recover) in modes {
             let mut r = Reposition::default();
+            if recover { r.history[0].agreed = HISTORY_TRUSTED_AFTER; r.history[2].agreed = HISTORY_TRUSTED_AFTER; }
             let offset = press["replay_date_offset_s"].as_f64().unwrap() - origin as f64 * 1e-9;
             r.clock = Some((epoch, VecDeque::from([offset])));
             for k in press["kept"].as_array().unwrap().iter().filter(|k| k["generation"] == press["generation"]) {
@@ -891,7 +897,15 @@ fn replay_recorded_drawing_windows() {
             for turn in rows.iter().filter(|l| l["kind"] == "turn") {
                 last = time(turn["ns"].as_u64().unwrap());
                 let ahead = Duration::from_secs_f64(turn["prediction_s"].as_f64().unwrap());
+                if recover {
+                    let hands = [0,1].map(|i| m34(&turn["hands"][i]));
+                    for at in r.missing_moments(last + ahead, last) {
+                        r.historical_head(at, last, m34(&turn["head"]));
+                        r.fill(at, hands);
+                    }
+                }
                 r.turn(last, m34(&turn["head"]), [0,1].map(|i| m34(&turn["hands"][i])), turn["holder"].as_u64().map(|i| i as usize), None, ahead);
+                if recover { r.cover_head_gaps(last, |_| m34(&turn["head"])); }
                 r.observe_frame(turn["frame_clock"][1].as_u64().map(|f| f as u32));
                 while let Some(&&(l, measured)) = looks.peek() {
                     let done = time(l["ns"].as_u64().unwrap());
@@ -924,7 +938,10 @@ fn replay_recorded_drawing_windows() {
                 result = r.decide(last);
                 if result.is_some() { break; }
             }
-            let label = if use_certificates { "WINDOW" } else { "SPARSE" };
+            if recover {
+                assert!(matches!(result, Some(Outcome::Put { held: Some(1), .. })), "{number} on verified fixed history: {result:?}");
+            }
+            let label = if recover { "HISTORY" } else if use_certificates { "WINDOW" } else { "SPARSE" };
             println!("{label} {number} {actual_window} {:?} {:?} {} {result:?}", votes.first(), votes.get(2), (last-start).as_millis());
         }
     }

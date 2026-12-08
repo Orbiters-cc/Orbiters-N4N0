@@ -428,3 +428,29 @@ fn an_obstructed_still_grab_retries_after_the_free_hand_moves() {
     assert!(!reader.looking(now + GRAB_SEARCH_FOR * 3, uncovered));
     assert!(reader.looking(now + GRAB_SEARCH_FOR * 3 + GRAB_RETRY, uncovered));
 }
+
+#[test]
+fn thirty_ms_stall_every_five_turns_uses_verified_head_history_and_detects_a_returning_head() {
+    let epoch = Instant::now();
+    for (trusted, excursion, expected) in [(false, false, Err(HEAD_UNCOVERED)), (true, false, Ok(())), (true, true, Err(HEAD_MOVED))] {
+        let mut r = Reposition::default();
+        r.history[0].agreed = if trusted { HISTORY_TRUSTED_AFTER } else { 0 };
+        let mut elapsed = Duration::ZERO;
+        let mut excursion_at = None;
+        for i in 0..15 {
+            elapsed += Duration::from_millis(if i % 5 == 4 { 11 + 30 } else { 11 });
+            let now = epoch + elapsed;
+            r.turn(now, Some(identity()), [None; 2], None, None, Duration::ZERO);
+            if i == 9 { excursion_at = Some(now - Duration::from_millis(21)); }
+            r.cover_head_gaps(now, |at| {
+                assert!(trusted && at <= now && now.duration_since(at) <= HISTORY_REACH);
+                Some(if excursion && excursion_at.is_some_and(|t| at.max(t).duration_since(at.min(t)) <= Duration::from_millis(4)) {
+                    pos(0.030, 0.0, 0.0)
+                } else { identity() })
+            });
+        }
+        let date = epoch + elapsed - Duration::from_millis(15);
+        let m = Measured { exposure: Some((Eyes::Frame, date, date)), ..marked_at(identity(), identity()) };
+        assert_eq!(r.check_eye_window(&m, Some(date)), expected);
+    }
+}

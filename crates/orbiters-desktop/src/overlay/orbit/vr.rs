@@ -2088,8 +2088,10 @@ impl OrbitVr {
             let mut kept = 0;
             for at in &missing {
                 let mut past = [Pose::default(); MAX_DEVICES];
-                steamvr.predicted_poses(Universe::Standing, signed_s(*at, now), &mut past);
+                let asked = Instant::now();
+                steamvr.predicted_poses(Universe::Standing, signed_s(*at, asked), &mut past);
                 let tracked = |d: u32| past.get(d as usize).filter(|p| p.pose_is_valid).map(|p| p.device_to_absolute);
+                self.camera_reposition.historical_head(*at, asked, tracked(0));
                 kept += self.camera_reposition.fill(*at, devices.map(|d| d.and_then(tracked))) as u32;
             }
             if sandbox {
@@ -2241,6 +2243,13 @@ impl OrbitVr {
             }
         }
         if self.camera_reposition.is_measuring() {
+            self.camera_reposition.cover_head_gaps(now, |at| {
+                let asked = Instant::now();
+                if asked.saturating_duration_since(at) > rp::HISTORY_REACH { return None; }
+                let mut sample = [Pose::default()];
+                steamvr.predicted_poses(Universe::Standing, signed_s(at, asked), &mut sample);
+                sample[0].pose_is_valid.then_some(sample[0].device_to_absolute)
+            });
             // Every turn's head and hands as dated for the press (`turn`: now + prediction), with SteamVR's clock and frame then.
             let generation = self.camera_reposition.generation();
             if let Some(trace) = self.camera_press_trace.as_mut() {

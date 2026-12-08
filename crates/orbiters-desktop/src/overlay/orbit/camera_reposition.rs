@@ -1375,6 +1375,8 @@ pub struct Reposition {
     head_moved: bool,
     /// Direct headset polls taken by the reader while the overlay thread can be stalled.
     read_heads: VecDeque<(Instant, Option<Matrix34>)>,
+    /// Actual, device-verified historical HMD readings. A missing reading is a tracking loss.
+    historical_heads: VecDeque<(Instant, Option<Matrix34>)>,
     /// The heads and hands of the last second, to find the hand at a picture's moment.
     kept: VecDeque<Kept>,
     said: Option<(Instant, Shown)>,
@@ -1759,6 +1761,7 @@ impl Reposition {
             let device = &mut self.history[k];
             device.agreed = if agrees { device.agreed.saturating_add(1) } else { 0 };
             device.disagreed = device.disagreed.saturating_add(u32::from(!agrees));
+            if !agrees && k == 0 { self.historical_heads.clear(); }
             if !agrees && k > 0 {
                 self.inserts[k - 1].clear();
             }
@@ -1797,6 +1800,7 @@ impl Reposition {
         let interrupted = self.tracking_lost != lost || self.holder_now.is_some_and(|old| old != holder)
             || (!lost && self.kept.back().is_some_and(|k| pose_time.saturating_duration_since(k.at) > ORIENTATION_GAP));
         if interrupted {
+            self.historical_heads.clear();
             self.inserts.iter_mut().for_each(VecDeque::clear);
             self.clear_direction();
             self.continuity_since = Some(pose_time);
@@ -1815,6 +1819,7 @@ impl Reposition {
                 self.kept.push_back(Kept { at, head, hands, holder, generation: self.generation });
             }
         }
+        while self.historical_heads.front().is_some_and(|p| now.saturating_duration_since(p.0) > HEADS_KEPT_FOR) { self.historical_heads.pop_front(); }
         while self.kept.front().is_some_and(|k| now.saturating_duration_since(k.at) > HEADS_KEPT_FOR) {
             self.kept.pop_front();
         }
@@ -1889,6 +1894,7 @@ impl Reposition {
         self.continuity_since = self.kept.back().map(|k| k.at).or(self.continuity_since);
         self.kept.clear();
         self.inserts.iter_mut().for_each(VecDeque::clear);
+        self.historical_heads.clear();
         self.generation = self.generation.wrapping_add(1);
     }
 
@@ -1944,6 +1950,37 @@ impl Reposition {
         Some(turned_deg(&k0.head, &k1.head) / k1.at.saturating_duration_since(k0.at).as_secs_f32().max(1e-3))
     }
 
+    pub fn historical_head(&mut self, at: Instant, now: Instant, head: Option<Matrix34>) {
+        if self.history[0].trusted() && !self.tracking_lost && at <= now && now.duration_since(at) <= HISTORY_REACH {
+            match self.historical_heads.binary_search_by_key(&at, |p| p.0) {
+                Ok(_) => {}
+                Err(i) => self.historical_heads.insert(i, (at, head)),
+            }
+        }
+    }
+
+    /// During a press the view can have a hole even with a tracked holder (or
+    /// with no holder). Ask for the missing HMD samples while SteamVR still has
+    /// them. A future pose, extrapolation or an unverified device cannot fill it.
+    pub fn cover_head_gaps(&mut self, now: Instant, mut read: impl FnMut(Instant) -> Option<Matrix34>) {
+        if !self.history[0].trusted() || self.tracking_lost { return; }
+        let Some(mut left) = now.checked_sub(HISTORY_REACH) else { return };
+        let mut times: Vec<_> = self.kept.iter().filter(|k| k.generation == self.generation).map(|k| k.at)
+            .chain(self.read_heads.iter().map(|p| p.0)).chain(self.historical_heads.iter().map(|p| p.0))
+            .filter(|&t| left <= t && t <= now).collect();
+        times.sort_unstable();
+        for right in times.into_iter().chain(std::iter::once(now)) {
+            if right.duration_since(left) > POSES_DENSE {
+                let mut at = left + FILL_STEP;
+                while at < right {
+                    self.historical_head(at, now, read(at));
+                    at += FILL_STEP;
+                }
+            }
+            left = right;
+        }
+    }
+
     /// Even the compositor frame's head has dating error. Compare the entire drawing window,
     /// including an excursion that returned to its starting pose before the last poll.
     fn check_eye_window(&self, m: &Measured, date: Option<Instant>) -> Result<(), &'static str> {
@@ -1954,7 +1991,7 @@ impl Reposition {
         let (meters, degrees) = if undated { (0.002, 0.5) } else { (0.010, 1.2) };
         let near = |a: &Matrix34, b: &Matrix34| apart_m(a, b) <= meters && turned_deg(a, b) <= degrees;
         let mut heads: Vec<_> = self.kept.iter().filter(|k| k.generation == self.generation)
-            .map(|k| (k.at, Some(k.head))).chain(self.read_heads.iter().copied()).filter(|(at, _)|
+            .map(|k| (k.at, Some(k.head))).chain(self.read_heads.iter().copied()).chain(self.historical_heads.iter().copied()).filter(|(at, _)|
                 at.saturating_duration_since(to) <= POSES_DENSE && from.saturating_duration_since(*at) <= POSES_DENSE).collect();
         heads.sort_unstable_by_key(|p| p.0);
         let lo = heads.iter().rposition(|p| p.0 <= from);

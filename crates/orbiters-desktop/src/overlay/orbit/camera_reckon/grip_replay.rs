@@ -156,7 +156,7 @@ fn two_matching_camera_displacements_confirm_a_tentative_carry() {
         xyz[2] += dz;
         hands[0] = Some(hand(xyz));
         let p = live.camera_step(now + Duration::from_millis(i as u64 * 40), hands, [true, false], [false; 2], None, [false; 2]).0.unwrap();
-        live.camera_motion([1. + dz as f32 * 0.0001, 2., 3., 0., 0., 0.], p);
+        live.camera_motion(now + Duration::from_millis(i as u64 * 40), [1. + dz as f32 * 0.0001, 2., 3., 0., 0., 0.], p, 1.0);
         assert_eq!(live.pending_anchor().is_some(), i < 2);
     }
     let p = live.camera_step(now + Duration::from_secs(1), hands, [true, false], [false; 2], None, [false; 2]).0.unwrap();
@@ -226,7 +226,7 @@ fn tentative_carry_replays_the_rel4_camera_packets() {
                 let received = start + Duration::from_nanos(row["received"].as_u64().unwrap());
                 if let Some(predicted) = history.pickup_prediction(received) {
                     let pending = live.pending_anchor().is_some();
-                    live.camera_motion(std::array::from_fn(|i| row["osc"][i].as_f64().unwrap() as f32), predicted);
+                    live.camera_motion(received, std::array::from_fn(|i| row["osc"][i].as_f64().unwrap() as f32), predicted, 1.0);
                     if pending && live.pending_anchor().is_none() {
                         confirmed = taken.map(|t| at.duration_since(t).as_millis());
                     }
@@ -246,6 +246,8 @@ fn tentative_carry_replays_the_rel4_camera_packets() {
         println!("{name}: taken {}, OSC confirmation {confirmed:?} ms, rollback {rolled}, max {:.1} mm, end {:.1} mm", taken.is_some(), travelled * 1000., end * 1000.);
         if name.starts_with("wrong-left-wrist") || name.starts_with("wrong-air") || name == "wrong-outside grip 2" {
             assert!(confirmed.is_none() && end < 0.005);
+        } else {
+            assert!(confirmed.is_some() && !rolled, "{name} did not keep its genuine carry");
         }
     }
 }

@@ -327,3 +327,23 @@ fn the_drawing_window_can_finish_before_or_after_readback() {
     m.frame_time_s = None;
     assert!(!r.ready_for_poses(&m, at(115)));
 }
+
+#[test]
+fn a_free_hand_can_settle_beside_the_panel_during_a_press() {
+    let t = Instant::now();
+    let at = |ms| t + Duration::from_millis(ms);
+    let room = pos(0.0, 0.0, -0.3);
+    for late_move in [false, true] {
+        let mut r = Reposition::default();
+        for ms in (0..=500).step_by(10) {
+            let moved = ms >= 90 && (!late_move || ms < 470);
+            let near = pos(if moved { 0.02 } else { 0.0 }, 0.0, -0.25);
+            r.turn(at(ms), Some(identity()), [Some(near), Some(pos(1.0, 0.0, 0.0))], None, None, Duration::ZERO);
+        }
+        let samples: Vec<_> = [200, 400, 420, 440].map(|ms| Sample {
+            panel: room, room, unit: U4, at: at(ms), moments: (at(ms-130), at(ms+10)), method: Method::Marks, stereo: true,
+            hand: None, hands: [None; 2], odd: true, way_up: "", frame_index: Some(ms as u32),
+        }).into();
+        assert_eq!(r.settled_room(&samples, at(490)).is_some(), !late_move);
+    }
+}

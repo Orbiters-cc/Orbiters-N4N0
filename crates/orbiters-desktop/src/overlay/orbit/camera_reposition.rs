@@ -397,36 +397,38 @@ fn markers_within(kind: Kind, rgba: &[u8], width: usize, height: usize, from: [f
     }
     let (w, h) = (x1 - x0, y1 - y0);
     let px = |x: usize, y: usize| &rgba[(y * width + x) * 4..(y * width + x) * 4 + 4];
-    let mut weight = vec![0f32; w * h];
-    for y in 0..h {
-        for x in 0..w {
-            weight[y * w + x] = kind.inner(px(x0 + x, y0 + y));
+    // One byte per pixel even on a whole Quest eye. We need the fractional
+    // colour weight only when summing a candidate disc, never for the background.
+    let mut mask = vec![0u8; w * h];
+    for (y, row) in mask.chunks_exact_mut(w).enumerate() {
+        let start = ((y0 + y) * width + x0) * 4;
+        for (cell, pixel) in row.iter_mut().zip(rgba[start..start + w * 4].chunks_exact(4)) {
+            *cell = u8::from(kind.inner(pixel) > 0.0);
         }
     }
-    let mut seen = vec![false; w * h];
     let mut found = Vec::new();
     let expected_area = std::f32::consts::PI * radius_px.max(1.5).powi(2);
     let mut stack = Vec::new();
     for start in 0..w * h {
-        if seen[start] || weight[start] == 0.0 {
+        if mask[start] != 1 {
             continue;
         }
         // One blob of the inner colour.
         let (mut sum, mut sx, mut sy, mut area, mut cut) = (0f32, 0f32, 0f32, 0usize, false);
         stack.clear();
         stack.push(start);
-        seen[start] = true;
+        mask[start] = 2;
         while let Some(i) = stack.pop() {
             let (x, y) = (i % w, i / w);
-            let k = weight[i];
+            let k = kind.inner(px(x0 + x, y0 + y));
             sum += k;
             sx += k * (x as f32 + 0.5);
             sy += k * (y as f32 + 0.5);
             area += 1;
             cut |= x == 0 || y == 0 || x + 1 == w || y + 1 == h;
             let mut visit = |j: usize| {
-                if !seen[j] && weight[j] > 0.0 {
-                    seen[j] = true;
+                if mask[j] == 1 {
+                    mask[j] = 2;
                     stack.push(j);
                 }
             };
@@ -446,7 +448,7 @@ fn markers_within(kind: Kind, rgba: &[u8], width: usize, height: usize, from: [f
             continue;
         }
         let middle = [sx / sum, sy / sum];
-        if weight[(middle[1] as usize).min(h - 1) * w + (middle[0] as usize).min(w - 1)] == 0.0 {
+        if mask[(middle[1] as usize).min(h - 1) * w + (middle[0] as usize).min(w - 1)] == 0 {
             continue;
         }
         let r = (a / std::f32::consts::PI).sqrt();
@@ -457,7 +459,7 @@ fn markers_within(kind: Kind, rgba: &[u8], width: usize, height: usize, from: [f
             let mut t = 0.0;
             while t < r * 3.0 {
                 let (x, y) = (middle[0] + c * t, middle[1] + s * t);
-                if x < 0.0 || y < 0.0 || x >= w as f32 || y >= h as f32 || weight[y as usize * w + x as usize] == 0.0 {
+                if x < 0.0 || y < 0.0 || x >= w as f32 || y >= h as f32 || mask[y as usize * w + x as usize] == 0 {
                     break;
                 }
                 t += 0.5;
@@ -2284,6 +2286,27 @@ impl Reposition {
         Steady::Room
     }
 
+    /// A hand can move early in a long press, then stop beside a stationary panel.
+    /// Test just the newest consecutive pictures once both controllers have complete
+    /// coverage through application. Any nearby hand must be unable to carry the
+    /// measured panel outside the agreement bounds anywhere in that whole interval.
+    fn settled_room(&self, marks: &[Sample], now: Instant) -> Option<Agreed> {
+        let recent = marks.get(marks.len().checked_sub(AGREEING)?..)?;
+        let a = agreeing(recent).filter(|a| a.votes.len() == AGREEING)?;
+        let from = recent.iter().map(|s| s.moments.0).min()?;
+        let to = recent.iter().map(|s| s.moments.1).max()?.max(now);
+        for h in 0..2 {
+            let poses = self.hand_window(h, from, to).ok()?;
+            if poses.iter().any(|(_, p)| apart_m(p, &a.panel) < NEAR_HAND_M) {
+                let grip = then(&undone(&poses.first()?.1), &a.panel);
+                let carried: Vec<_> = poses.iter().map(|(_, p)| then(p, &grip)).collect();
+                let (travel, turn) = spread(&carried);
+                if travel > AGREE_M || turn > AGREE_DEG { return None; }
+            }
+        }
+        Some(a)
+    }
+
     /// A room vote can be judged by [`Reposition::room_holds`]: no hand tracked in the poses kept, or they reach back over its moments.
     fn room_dated(&self, s: &Sample) -> bool {
         !self.kept.iter().any(|k| k.hands.iter().any(Option::is_some)) || self.kept.front().is_some_and(|k| k.at <= s.moments.0)
@@ -2358,7 +2381,8 @@ impl Reposition {
             Some(a) if held.is_none() => self.room_holds(&a.votes, now),
             _ => Steady::Room,
         };
-        if let Some(a) = chosen.filter(|_| (held.is_some() || said != Rides::Unresolved) && room == Steady::Room) {
+        let chosen = if room == Steady::Room { chosen } else { self.settled_room(&marks, now) };
+        if let Some(a) = chosen.filter(|_| held.is_some() || said != Rides::Unresolved) {
             self.measuring = None;
             if held != m.held {
                 // The holder believed was wrong: the way up it was told in may be too.
@@ -2997,7 +3021,11 @@ impl Looker {
         self.thread.as_ref().is_none_or(|t| t.is_finished())
     }
 
-    /// Only at teardown (before the borrowed SteamVR client dies), or after [`Looker::finished`].
+    pub fn stopped(&self) -> bool {
+        self.finished() && self.head_thread.as_ref().is_none_or(|t| t.is_finished())
+    }
+
+    /// Only at teardown (before the borrowed SteamVR client dies), or after both threads stopped.
     pub fn finish(&mut self) {
         self.stop();
         for thread in [self.thread.take(), self.head_thread.take()].into_iter().flatten() {
@@ -3222,9 +3250,13 @@ fn look(
         });
         // The first read only learns the eyes' size: a whole eye is millions of pixels.
         let tiny = Some([0, 0, 8, 8]);
-        match reader.read_pair_into(source, areas.unwrap_or([tiny, tiny]), &mut pictures) {
+        // A wide recovery can take 88 MB across the two eyes. Only keep the
+        // ordinary crop buffers between looks on a long-held camera.
+        let mut wide_pictures = Default::default();
+        let buffers = if wide { &mut wide_pictures } else { &mut pictures };
+        match reader.read_pair_into(source, areas.unwrap_or([tiny, tiny]), buffers) {
             Ok(index) => {
-                let [left, right] = &pictures;
+                let [left, right] = &*buffers;
                 let read_at = Instant::now();
                 let first = whole.is_none();
                 whole = Some([left.whole[0] as f32, left.whole[1] as f32]);

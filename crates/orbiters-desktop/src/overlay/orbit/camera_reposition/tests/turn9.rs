@@ -834,3 +834,63 @@ fn an_outvoted_keeper_picture_cannot_disprove_the_carrier_of_the_agreeing_three(
     }
     assert!(keeper.decide(&rp, at(700), &pos(0.03, 0.0, -0.10), U4, None).is_none());
 }
+/// Read the retained press records chronologically. Replay both reader handoff rules on
+/// identical solved images. Use real turns only, with the recorded picture-to-pose clock
+/// offset supplied by the offline scorer. Missing historical fills and HMD polls stay missing.
+#[test]
+#[ignore = "requires an external headset or test-room press recording"]
+fn replay_recorded_drawing_windows() {
+    let dir = std::env::var("REPOSITION_RECORDS").expect("press record folder");
+    let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "jsonl")).collect();
+    files.sort();
+    assert!(!files.is_empty());
+    for path in files {
+        let rows: Vec<Value> = std::fs::read_to_string(&path).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let press = &rows[0];
+        let number = path.file_stem().unwrap().to_string_lossy();
+        let origin = press["ns"].as_u64().unwrap() - 2_000_000_000;
+        let epoch = Instant::now();
+        let time = |ns: u64| epoch + Duration::from_nanos(ns - origin);
+        let start = time(press["ns"].as_u64().unwrap());
+        for actual_window in [false, true] {
+            let mut r = Reposition::default();
+            let offset = press["replay_date_offset_s"].as_f64().unwrap() - origin as f64 * 1e-9;
+            r.clock = Some((epoch, VecDeque::from([offset])));
+            for k in press["kept"].as_array().unwrap().iter().filter(|k| k["generation"] == press["generation"]) {
+                r.turn(time(k["ns"].as_u64().unwrap()), m34(&k["head"]), [0,1].map(|i| m34(&k["hands"][i])), k["holder"].as_u64().map(|i| i as usize), None, Duration::ZERO);
+            }
+            r.press(start, m34(&press["copy"]).unwrap(), press["unit"].as_f64().unwrap() as f32, press["holder"].as_u64().map(|i| i as usize), true, false);
+            let mut looks = rows.iter().filter(|l| l["kind"] == "look").peekable();
+            let mut votes = Vec::new();
+            let mut result = None;
+            let mut last = start;
+            for turn in rows.iter().filter(|l| l["kind"] == "turn") {
+                last = time(turn["ns"].as_u64().unwrap());
+                let ahead = Duration::from_secs_f64(turn["prediction_s"].as_f64().unwrap());
+                r.turn(last, m34(&turn["head"]), [0,1].map(|i| m34(&turn["hands"][i])), turn["holder"].as_u64().map(|i| i as usize), None, ahead);
+                r.observe_frame(turn["frame_clock"][1].as_u64().map(|f| f as u32));
+                while let Some(&l) = looks.peek() {
+                    let done = time(l["ns"].as_u64().unwrap());
+                    if done > last { break; }
+                    let v = &l["result"];
+                    if !v.is_object() || l["generation"] != turn["generation"] { looks.next(); continue; }
+                    let read_end = done - Duration::from_secs_f64((l["found_ms"].as_f64().unwrap()+l["solved_ms"].as_f64().unwrap()).max(0.0)*0.001);
+                    let began = read_end - Duration::from_secs_f64(l["read_ms"].as_f64().unwrap()*0.001);
+                    let m = Measured { frame: m34(&v["frame"]).unwrap(), head: m34(&v["head"]).unwrap(), unit: v["unit"].as_f64().unwrap() as f32,
+                        method: Method::Marks, stereo: v["stereo"].as_bool().unwrap(), odd: v["odd"].as_bool().unwrap(), eye_off_deg: 0.0, marker_rms_px: 0.0,
+                        frame_time_s: l["frame_time_s"].as_f64(), frame_index: l["frame_index"].as_u64().map(|i| i as u32),
+                        generation: r.generation(), exposure: Some((if l["frame_time_s"].is_number() { Eyes::Frame } else { Eyes::Now }, began, read_end)) };
+                    let ready = if actual_window { r.ready_for_poses(&m, last+ahead) } else { shifted(read_end, DRAWN_LATEST_S) <= last+ahead };
+                    if !ready { break; }
+                    looks.next();
+                    r.lag.clear(); // the supplied clock offset already includes the live learnt lag
+                    if r.measured(&m).is_ok() { votes.push((last-start).as_millis()); }
+                }
+                result = r.decide(last);
+                if result.is_some() { break; }
+            }
+            println!("WINDOW {number} {actual_window} {:?} {:?} {} {result:?}", votes.first(), votes.get(2), (last-start).as_millis());
+        }
+    }
+}

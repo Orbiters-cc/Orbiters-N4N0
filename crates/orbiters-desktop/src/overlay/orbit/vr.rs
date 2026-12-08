@@ -2089,7 +2089,6 @@ impl OrbitVr {
         if interrupted {
             self.camera_keeper.clear();
         }
-        self.camera_lookers_retired.retain_mut(|looker| if looker.finished() { looker.finish(); false } else { true });
         let eye_to_head = [steamvr.eye_to_head(vr::compositor::Eye::Left), steamvr.eye_to_head(vr::compositor::Eye::Right)];
         let mirrors = [camera_track::Mirror::whole_eye(steamvr.projection_raw(vr::compositor::Eye::Left)), camera_track::Mirror::whole_eye(steamvr.projection_raw(vr::compositor::Eye::Right))];
         let eyes_now = head.map(|h| [space::compose(&h, &eye_to_head[0]), space::compose(&h, &eye_to_head[1])]);
@@ -2384,6 +2383,8 @@ impl OrbitVr {
             && !self.camera_capture_busy && !self.panels.lining_up() && marks && frame.is_some() && eyes_now.is_some();
         if keeping != self.camera_keeping {
             self.camera_keeping = keeping;
+            self.camera_keep_frame_time = Duration::ZERO;
+            self.camera_keep_interval = Some(now);
             self.camera_keeper.clear();
             self.retire_looker();
             if keeping {
@@ -2412,6 +2413,7 @@ impl OrbitVr {
         if let (true, Some(at), Some(eyes)) = (keeping, frame, eyes_now) {
             let unit = self.camera_reckon.unit();
             let held = self.camera_reckon.held_hand();
+            let validating = Instant::now();
             let mut fresh = false;
             if let Some(looker) = self.camera_looker.as_ref() {
                 looker.aim(rp::Aim { trace_press: None, markers: None, believed: Some((at, unit)), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(unit), every: rp::KEEP_EVERY, wide: false, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
@@ -2426,12 +2428,16 @@ impl OrbitVr {
                         }
                     }
                 }
-                // The flight recorder: what the keeper saw, every 2 s.
+                self.camera_keep_frame_time += validating.elapsed();
+                // Readback, disc finding and the optical fit are on the reader. Measure the
+                // overlay thread separately, including polls that did not deliver a picture.
                 if self.camera_keep_logged.due(Duration::from_secs(2)) {
                     let (cost, n) = looker.cost();
                     let (ok, not, why) = std::mem::take(&mut self.camera_keep_tally);
+                    let since = self.camera_keep_interval.replace(now).unwrap_or(now);
+                    let frame_ms_s = std::mem::take(&mut self.camera_keep_frame_time).as_secs_f32() * 1000.0 / now.duration_since(since).as_secs_f32().max(0.001);
                     let why = why.or(self.camera_keeper.waiting_for_hand.then_some(rp::HANDS_UNRESOLVED));
-                    super::super::vr_log::line(&format!("camera keeper: {ok} measures kept, {not} not ({why:?}), held {held:?}, head turning {:?}°/s, looks read in {:.0} ms and found in {:.1} ms ({n})", self.camera_reposition.head_turning(), cost[0], cost[1])); // i18n: not shown (diagnostics)
+                    super::super::vr_log::line(&format!("camera keeper: {ok} measures kept, {not} not ({why:?}), held {held:?}, head turning {:?}°/s, looks read in {:.0} ms and found in {:.1} ms ({n}), checks on the overlay {frame_ms_s:.2} ms/s", self.camera_reposition.head_turning(), cost[0], cost[1])); // i18n: not shown (diagnostics)
                 }
             }
             if !fresh { return frame.map(|f| self.reposition_eased(now, f)); }
@@ -2441,7 +2447,9 @@ impl OrbitVr {
                 (Some(_), None) => None,
                 (None, _) => Some(at),
             };
+            let validating = Instant::now();
             let decided = copy.map(|copy| self.camera_keeper.decide(&self.camera_reposition, now, &copy, unit, held));
+            self.camera_keep_frame_time += validating.elapsed();
             if let Some((at, panel)) = self.camera_keeper.oriented.take() {
                 self.camera_reposition.set_direction(at, panel);
             }
@@ -3708,6 +3716,8 @@ pub struct OrbitVr {
     /// Every press's and burst's result since `camera-follow` last took them ([`OrbitVr::take_camera_measures`]); at most the last 16.
     camera_measures: Vec<super::camera_reposition::Measure>,
     camera_keep_logged: super::super::vr_log::Every,
+    camera_keep_frame_time: Duration,
+    camera_keep_interval: Option<Instant>,
     /// The newest `vrchat_world_moved_ns` already told to `camera_resync`.
     camera_world_moved_seen_ns: u64,
     /// VRChat's grab on each hand's grip pull, as its binding has it (read when the camera opens), and each grip as it decides it.
@@ -3878,6 +3888,8 @@ impl OrbitVr {
             camera_keeping: false,
             camera_keeper: Default::default(),
             camera_keep_logged: Default::default(),
+            camera_keep_frame_time: Duration::ZERO,
+            camera_keep_interval: None,
             camera_world_moved_seen_ns: 0,
             camera_grab_clicks: None,
             camera_grips: Default::default(),
@@ -4200,6 +4212,7 @@ impl OrbitVr {
         // VRChat's camera panel, seen on its window while it says its camera is open, with neither of its menus up.
         // Looked for even with a menu up: VRChat's camera is opened from one, and what follows the buttons may still say it is open.
         let camera_wanted = settings.camera_tiles && camera == Some(true);
+        self.camera_lookers_retired.retain(|looker| !looker.stopped());
         // The picture is read only when the person turned that on; in the sandbox it is read anyway, as the ground truth the reckoning is
         // measured against (camera-truth.jsonl), and the reckoning still places the tools.
         let camera_sandbox = crate::steamvr_start::sandbox_test_app();

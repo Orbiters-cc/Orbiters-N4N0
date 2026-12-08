@@ -1226,6 +1226,23 @@ impl Resync {
         self.settled_exactly = false;
     }
 
+    /// Once the marks registered this opening, other observations may track the
+    /// camera, but its optical origin is already known.
+    pub fn on_marks(&self) -> bool { self.measured }
+
+    /// Preserve a registered origin when learning how the OSC camera maps into the
+    /// room. The offset is still used to follow its motion, including a handoff.
+    pub fn apply_learnt_offset(&mut self, offset: [f32; 3], by_person: bool) -> bool {
+        let distance = dot(offset, offset).sqrt();
+        if !distance.is_finite() || distance < CORRECTION_DEADBAND_M { return false; }
+        if by_person || self.measured {
+            self.keep_offset(offset);
+            return false;
+        }
+        self.shifted();
+        true
+    }
+
     /// The person lined the tools up by hand: the copy keeps its `offset` from VRChat's pose (in its frame) rather than being put on it.
     pub fn keep_offset(&mut self, offset: [f32; 3]) {
         self.kept_offset = offset;

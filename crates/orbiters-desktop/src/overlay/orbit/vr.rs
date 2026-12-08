@@ -1683,6 +1683,10 @@ pub struct Measuring {
 }
 
 impl Measuring {
+    fn reads_outline(&self, seen: Instant, lining: bool, on_marks: bool) -> bool {
+        self.opened.is_some_and(|t| seen > t) && !lining && (self.by_person || !on_marks)
+    }
+
     /// Whether the picture is still to be read for it.
     pub fn looking(&self) -> bool {
         !self.measured && self.opened.is_none_or(|at| at.elapsed() < LOOK_FOR)
@@ -2460,6 +2464,12 @@ impl OrbitVr {
             let validating = Instant::now();
             let decided = copy.map(|copy| self.camera_keeper.decide(&self.camera_reposition, now, &copy, unit, held));
             self.camera_keep_frame_time += validating.elapsed();
+            if matches!(decided, Some(None)) && self.camera_keeper.confirmed == Some((now, rp::Method::Marks))
+                && !self.camera_resync.on_marks() {
+                // Already aligned: the marks confirmed the origin without moving it.
+                self.camera_resync.repositioned();
+                self.camera_measuring.measured = true;
+            }
             if let Some((at, panel)) = self.camera_keeper.oriented.take() {
                 self.camera_reposition.set_direction(at, panel);
             }
@@ -2652,17 +2662,11 @@ impl OrbitVr {
             match what {
                 Resynced::Agreed => {}
                 Resynced::Learnt { offset, residual_m } => {
-                    let by = (offset[0] * offset[0] + offset[1] * offset[1] + offset[2] * offset[2]).sqrt();
                     super::super::vr_log::line(&format!("camera resync: VRChat's world learnt ({:.1} mm residual); the copy is {:?} mm from VRChat's panel in its frame", residual_m * 1000.0, offset.map(|v| (v * 1000.0).round()))); // i18n: not shown (diagnostics)
-                    if by >= super::camera_reckon::CORRECTION_DEADBAND_M {
-                        if self.camera_measuring.by_person {
-                            self.camera_resync.keep_offset(offset);
-                        } else {
-                            self.camera_reckon.shift(offset, None);
-                            self.camera_resync.shifted();
-                            self.keep_measured_camera_fit();
-                            moved = true;
-                        }
+                    if self.camera_resync.apply_learnt_offset(offset, self.camera_measuring.by_person) {
+                        self.camera_reckon.shift(offset, None);
+                        self.keep_measured_camera_fit();
+                        moved = true;
                     }
                 }
                 Resynced::Put { held, by_m } => {
@@ -2714,7 +2718,7 @@ impl OrbitVr {
     fn camera_measure(&mut self) {
         let Some(seen) = self.camera_stereo_sighting.take() else { return };
         let m = &self.camera_measuring;
-        if m.opened.is_none_or(|opened| seen.at <= opened) || self.camera_lining {
+        if !m.reads_outline(seen.at, self.camera_lining, self.camera_resync.on_marks()) {
             return;
         }
         if m.by_person {
@@ -5332,6 +5336,27 @@ impl OrbitVr {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn camera_reposition_keeps_a_confirmed_panel_from_the_outline_and_learnt_offset() {
+        use super::super::camera_reckon::Resync;
+        use super::{Duration, Instant, Measuring};
+        let opened = Instant::now();
+        let later = opened + Duration::from_secs(8);
+        let mut opening = Measuring { opened: Some(opened), ..Measuring::default() };
+        let mut sync = Resync::default();
+        let offset = [0.008, 0.0, 0.001];
+        assert!(opening.reads_outline(later, false, sync.on_marks()));
+        assert!(sync.apply_learnt_offset(offset, false));
+        sync.repositioned();
+        assert!(!opening.reads_outline(later, false, sync.on_marks()));
+        assert!(!sync.apply_learnt_offset(offset, false));
+        opening.by_person = true;
+        assert!(opening.reads_outline(later, false, sync.on_marks()));
+        assert!(!sync.apply_learnt_offset(offset, true));
+        assert!(!opening.reads_outline(later, true, sync.on_marks()));
+        assert!(!opening.reads_outline(opened, false, sync.on_marks()));
+    }
+
     /// Batch 1207's cause: the camera's translations are placed on the pose the camera tools publish ([`super::CAMERA_PANEL`]); the
     /// default placement (the reckoning) never published it, so the labels hid for good ("no fresh camera panel pose"). Both
     /// placements publish through one function: the pose as laid, and the viewfinder's picture (410 glyph units wide, 16:9).

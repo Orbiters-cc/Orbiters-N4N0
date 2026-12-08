@@ -477,7 +477,9 @@ impl MenuOverlay {
             self.host.menu.presented();
         }
         if self.worlds.open && !self.behind {
-            if self.worlds.wants_paint() || !self.shown {
+            // Its list goes on at each turn, whatever else is painted (a throw let go with nothing else moving once stood until a picture or another change
+            // painted the page: verification of b1208, W1), as the Quick Menu's Worlds sheet's does (`Panels::step_lists`).
+            if self.worlds.turn_wants_paint(Instant::now()) || !self.shown {
                 self.last_paint = Some(Instant::now());
                 if !self.shown {
                     self.canvas.invalidate();

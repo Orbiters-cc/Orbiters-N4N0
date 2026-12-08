@@ -63,7 +63,8 @@ use orbiters_i18n::mark;
 
 /// Orbiters' own first; then the website's four palettes for profiles (their signature colour), then the app's.
 pub static PALETTES: [Palette; 8] = [
-    Palette { name: "Orbiters", tint: Tint::Zinc, accent: ACCENT, colors: BackgroundColors::Own },
+    // (its background in the accent's green, as Orbiters' own look has it since 2026-12-08: [`orbiters_core::appearance::DEFAULT_BACKGROUND_COLORS`])
+    Palette { name: "Orbiters", tint: Tint::Zinc, accent: ACCENT, colors: orbiters_core::appearance::DEFAULT_BACKGROUND_COLORS },
     Palette { name: mark("Aurora"), tint: Tint::Plum, accent: [0xb7, 0x8a, 0xff], colors: BackgroundColors::Aurora },
     Palette { name: mark("Ember"), tint: Tint::Stone, accent: [0xff, 0xab, 0x76], colors: BackgroundColors::Ember },
     Palette { name: mark("Lagoon"), tint: Tint::Slate, accent: [0x64, 0xde, 0xc3], colors: BackgroundColors::Lagoon },
@@ -570,6 +571,10 @@ mod tests {
     fn every_palette_is_readable_as_it_is_and_orbiters_is_the_look_there_was() {
         assert_eq!(look(&AppearanceSettings::default()), Look::ORBITERS);
         assert!(PALETTES[0].is(&AppearanceSettings::default()));
+        // Orbiters' own palette chosen on Orbiters' own look changes nothing of it: its background keeps the accent's green (Enzo, 2026-12-08).
+        let mut own = AppearanceSettings::default();
+        PALETTES[0].apply(&mut own);
+        assert_eq!(own.background_colors, AppearanceSettings::default().background_colors);
         for p in &PALETTES {
             assert_eq!(look::passing(color(p.accent), tint(p.tint)), color(p.accent), "{}: its accent is used as it is", p.name);
             let mut a = AppearanceSettings::default();
@@ -583,6 +588,21 @@ mod tests {
         }
         let distinct: std::collections::HashSet<_> = PALETTES.iter().map(|p| (p.look(), p.name)).collect();
         assert_eq!(distinct.len(), PALETTES.len());
+    }
+
+    /// Verification of b1208, O2: the small grey words (the captions over Home's features, the status rows' names) where the waves' brightest dots pass behind
+    /// them, at Orbiters N4N0's look. Measured in the app's Home: (7, 55, 31) at a crest near the window's top, (13, 50, 31) under the page's heading; they read
+    /// 4.48:1 and 4.72:1 with the captions lightened for the waves' colour alone. They are at AA, as every word over a background is.
+    #[test]
+    fn the_quiet_words_of_orbiters_look_are_readable_over_its_brightest_dots() {
+        let a = AppearanceSettings::default();
+        let mut wallpaper = Wallpaper::default();
+        let (_, _, ground) = wallpaper.wanted(&a);
+        let t = look::Tokens::of(&look(&a)).over(ground);
+        for dot in [Color32::from_rgb(7, 55, 31), Color32::from_rgb(13, 50, 31)] {
+            assert!(look::contrast(t.fg_3, dot) >= look::AA, "{:?} on {dot:?}: {:.2}", t.fg_3, look::contrast(t.fg_3, dot));
+        }
+        assert!(look::contrast(t.fg_2, ground) >= look::AA);
     }
 
     #[test]

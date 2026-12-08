@@ -2430,7 +2430,8 @@ impl OrbitVr {
             let validating = Instant::now();
             let mut fresh = false;
             if let Some(looker) = self.camera_looker.as_ref() {
-                looker.aim(rp::Aim { trace_press: None, markers: None, believed: Some((at, unit)), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(unit), every: rp::KEEP_EVERY, wide: false, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
+                let aim = self.camera_keeper.marks_aim(now, held, hands).unwrap_or((at, unit));
+                looker.aim(rp::Aim { trace_press: None, markers: None, believed: Some(aim), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(unit), every: rp::KEEP_EVERY, wide: false, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
                 for look in looker.take(&mut self.camera_reposition, now + ahead) {
                     let kept = look.result.and_then(|m| self.camera_reposition.kept_measure(&mut self.camera_keeper, now, &m, held));
                     let tally = &mut self.camera_keep_tally;

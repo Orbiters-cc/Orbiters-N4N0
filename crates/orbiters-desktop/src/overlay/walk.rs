@@ -282,9 +282,6 @@ impl Setup {
 pub struct Carried {
     pub base: Setup,
     pub offset: [f32; 3],
-    /// The base is another application's preview, not SteamVR's own setup: putting it back shows it, as hiding would
-    /// take that application's offset away too.
-    pub over_other: bool,
 }
 
 impl Carried {
@@ -1012,7 +1009,7 @@ impl WalkBoost {
             if let Some(driver) = self.driver.as_mut() {
                 driver.send(&WalkNow::default());
             }
-            self.put_back(play);
+            self.release_preview_for_setup(play);
             self.clear_preview_for_setup = false;
         }
         if let Some(place) = m.place.filter(|p| Some(*p) != self.place.as_deref()) {
@@ -1022,7 +1019,8 @@ impl WalkBoost {
         if !m.settings.enabled {
             if switched_off {
                 if let Some(c) = &self.carried {
-                    self.log.say(format!("turned off: play space offset {:?} m held ({:.2} m), preview left in place", c.offset, length(&c.offset))); // i18n: not shown (walk log)
+                    let raw = self.driver.as_ref().map_or([0.0; 3], |d| d.current(elapsed).offset);
+                    self.log.say(format!("turned off: play space offset {:?} m held ({:.2} m), preview left in place; driver offset {raw:?} m held", c.offset, length(&c.offset))); // i18n: not shown (walk log)
                 } else if self.through.is_none() {
                     let offset = self.driver.as_ref().map_or([0.0; 3], |d| d.current(elapsed).offset);
                     self.log.say(format!("turned off: no active carry, driver offset {offset:?} m left in place")); // i18n: not shown (walk log)
@@ -1255,13 +1253,12 @@ impl WalkBoost {
             play.revert();
             let Some(own) = play.read() else { return Err("SteamVR gave no setup") }; // i18n: not shown (the walk's log)
             let base = live.map_or_else(|| own.clone(), |live| own.at_live(&live));
-            let over_other = self.other_showing || !same_place(&own.standing, &base.standing);
-            if over_other {
+            if self.other_showing || !same_place(&own.standing, &base.standing) {
                 self.log.say(format!("the walk starts on another application's play space, {:.2} m from SteamVR's own setup", distance(&own.standing, &base.standing))); // i18n: not shown (the walk's log)
             }
             self.shown.clear();
             self.shown.push_back((now, base.standing));
-            self.carried = Some(Carried { base, offset: [0.0; 3], over_other });
+            self.carried = Some(Carried { base, offset: [0.0; 3] });
         }
         Ok(())
     }
@@ -1295,23 +1292,20 @@ impl WalkBoost {
         }
     }
 
-    /// The same with `play`: the preview hidden first, so that the working copy reverts to the saved setup; or, when the
-    /// walk began on another application's preview, that one shown again. A carry another application already ended
-    /// leaves nothing to put back, and its preview stays.
-    pub fn put_back(&mut self, play: &mut dyn PlaySpace) {
+    /// Room setup needs the person's saved physical room. Hide our own preview,
+    /// even if it began on another app's drag. Never replay that old drag into
+    /// calibration. A foreign preview that has already replaced ours is theirs.
+    fn release_preview_for_setup(&mut self, play: &mut dyn PlaySpace) {
         self.moving = false;
         self.boost = 0.0;
         self.shown.clear();
-        if let Some(carried) = self.carried.take() {
-            self.showing = false;
-            if carried.over_other {
-                play.write(&carried.base);
-                play.show();
-            } else {
-                play.hide();
-                play.revert();
-            }
+        if self.carried.take().is_some() {
+            play.hide();
+            play.revert();
         }
+        self.showing = false;
+        self.other_app = None;
+        self.other_showing = false;
     }
 
     /// What a person did to the play space itself (a recenter, room setup): SteamVR's own setup is theirs now, and no
@@ -1384,7 +1378,7 @@ impl WalkBoost {
                 self.start_room_setup(now);
                 self.watch_others(play, now);
                 self.say_put_back("room setup"); // i18n: not shown (walk log)
-                self.put_back(play);
+                self.release_preview_for_setup(play);
                 self.clear_preview_for_setup = false;
             }
             // Room setup saved its play space: the boost may move it. Another application's saved change leaves the
@@ -1426,7 +1420,7 @@ mod tests {
     fn carrying_moves_tracking_and_keeps_the_walls_in_the_room() {
         let standing = yaw(30.0);
         let wall = Quad { corners: [[1.0, 0.0, 1.0], [1.0, 2.0, 1.0], [1.0, 2.0, -1.0], [1.0, 0.0, -1.0]] };
-        let carried = Carried { base: Setup { standing, seated: None, bounds: vec![wall] }, offset: [0.5, 0.0, -2.0], over_other: false };
+        let carried = Carried { base: Setup { standing, seated: None, bounds: vec![wall] }, offset: [0.5, 0.0, -2.0] };
         let Setup { standing: moved, bounds, .. } = carried.shifted();
         // A device fixed in the room (raw p) reads `offset` further in the standing universe.
         let raw = [0.3, 1.2, 0.4];
@@ -1935,11 +1929,13 @@ mod tests {
             let moved = carried_by(&room);
             assert!(walk.moving() && (moved[0] - dragged).abs() < 1e-3, "{semantics:?}: the drag is kept: {moved:?}");
             assert!(moved[2] < -0.05 && moved[2] > -0.5, "{semantics:?}: a step ahead of it: {moved:?}");
-            // A world change keeps both offsets. Explicit release restores the other app's drag.
+            // A world change keeps both offsets. Room setup clears our preview without republishing the old drag.
             walk.step(&mut room, &moment(&s, Some("wrld_2")), || None, || None, t0 + Duration::from_millis(at + 700));
             assert!(close(carried_by(&room), moved));
-            walk.put_back(&mut room);
-            assert!((carried_by(&room)[0] - dragged).abs() < 1e-3 && carried_by(&room)[2].abs() < 1e-3, "{semantics:?}: {:?}", carried_by(&room));
+            let shows = room.shows;
+            walk.play_space_event_in(&mut room, PlaySpaceEvent::RoomSetupStarting, t0 + Duration::from_millis(at + 710));
+            assert_eq!(room.live(), &room.saved, "{semantics:?}: physical room in setup");
+            assert_eq!(room.shows, shows, "never republish the earlier drag into calibration");
         }
     }
 

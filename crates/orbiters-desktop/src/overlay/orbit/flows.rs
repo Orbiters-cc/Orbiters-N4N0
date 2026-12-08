@@ -4487,4 +4487,16 @@ fn many_notches_at_once_take_a_sheets_list_to_its_end() {
         assert!(past > 3.0 && past < 40.0, "{notches} notches: a little past ({past})");
         assert_eq!((person.panels.facts.gallery_scroll, person.panels.throw), (end, 0.0), "{notches} notches: back, at rest");
     }
+    // A wheel during a throw, against it, either way: the throw gives way (it went on and took the wheel's place as its own).
+    for (throw, notches, end) in [(2500.0, 40.0, 0.0), (-2500.0, -80.0, max)] {
+        let mid = (max / 2.0).round();
+        (person.panels.facts.gallery_scroll, person.panels.gallery_to, person.panels.throw) = (mid, mid, throw);
+        person.turn();
+        assert!((person.panels.facts.gallery_scroll - mid).abs() > 5.0 && person.panels.throw != 0.0, "thrown");
+        person.panels.wheel(notches);
+        for _ in 0..300 {
+            person.turn();
+        }
+        assert_eq!((person.panels.facts.gallery_scroll, person.panels.throw), (end, 0.0), "thrown at {throw}, {notches} notches against it");
+    }
 }

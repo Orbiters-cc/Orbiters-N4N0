@@ -757,7 +757,7 @@ impl Reckon {
                 self.missed_take[h] = None;
                 if self.held == Some(h) {
                     if let Some(anchor) = self.pending_room.or(self.last) {
-                        self.put(None, anchor, None);
+                        self.reject_carry(anchor, self.last.unwrap_or(anchor));
                     }
                 }
             }
@@ -785,6 +785,7 @@ impl Reckon {
             (None, Some(hand)) => match hands[hand] {
                 Some(pose) => then(&pose, &at),
                 // Out of tracking for a moment: where it last was, still held.
+                None if verify && self.pending_room.is_some() => self.last.unwrap_or(at),
                 None => return (self.last, happened),
             },
             (None, None) => at,
@@ -989,21 +990,24 @@ impl Reckon {
     /// Two increasing displacements in the live UDP stream must match the predicted
     /// travel. Only distances/angles are comparable before the world transform is learnt.
     /// This confirms a grip, never places or orients the tools.
-    pub fn camera_motion(&mut self, packet: [f32; 6], predicted: Matrix34) {
+    pub fn camera_motion(&mut self, received: std::time::Instant, packet: [f32; 6], predicted: Matrix34, world_scale: f32) {
         use super::camera_reposition::{apart_m, turned_deg};
         if self.pending_room.is_none() || self.held.is_none() || self.grips == [true; 2]
             || packet == [0.0; 6] || !packet.iter().all(|v| v.is_finite()) { return; }
         let camera = unity_pose(packet);
         let (first, hand, last_m, last_deg) = self.witness.get_or_insert((camera, predicted, 0.0, 0.0));
-        let travel = apart_m(first, &camera);
+        let travel = apart_m(first, &camera) / world_scale;
         let rotation = turned_deg(first, &camera);
         let by_hand = apart_m(hand, &predicted);
         let by_turn = turned_deg(hand, &predicted);
         let matched = (travel - by_hand).abs() <= 0.010 + travel * 0.25 && (rotation - by_turn).abs() <= 6.0;
-        if matched && (travel > 0.012 && travel > *last_m + 0.003 || rotation > 5.0 && rotation > *last_deg + 1.0) {
+        if matched && (travel > 0.012 && by_hand > 0.008 && travel > *last_m + 0.003 || rotation > 5.0 && by_turn > 3.0 && rotation > *last_deg + 1.0) {
             if *last_m > 0.0 || *last_deg > 0.0 {
                 self.confirmed_transport();
             } else {
+                // One short extension only. A slowly carried panel can need
+                // another few frames to travel the second independent distance.
+                self.moved_since = Some(received);
                 *last_m = travel;
                 *last_deg = rotation;
             }
@@ -1013,7 +1017,9 @@ impl Reckon {
     pub fn end_verification(&mut self) {
         self.moved_since = None;
         self.witness = None;
-        self.rollback_from = None;
+        if let Some((anchor, from)) = self.pending_room.zip(self.last) {
+            self.reject_carry(anchor, from);
+        }
         self.marks_control = false;
         self.pending_room = None;
         self.release_aim = None;

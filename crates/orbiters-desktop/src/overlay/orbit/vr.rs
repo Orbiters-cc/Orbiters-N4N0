@@ -1963,7 +1963,7 @@ impl OrbitVr {
         self.camera_measure();
         let now = Instant::now();
         let viewer = head.as_ref().map(space::position);
-        let (frame, happened) = if self.camera_auto_reposition && (self.camera_keep_offered || self.camera_lining) {
+        let (frame, happened) = if self.camera_auto_reposition && self.camera_worn_marks_said != Some(false) && (self.camera_keep_offered || self.camera_lining) {
             let menu = self.camera_lining || self.buttons.open() != Open::Closed || self.buttons.main_menu();
             let blocked = self.grip_block.blocked();
             let occupied = std::array::from_fn(|h| menu || blocked[h] || self.standalone.held() == Some(h));
@@ -2697,7 +2697,7 @@ impl OrbitVr {
             self.camera_session.vrchat(now, received, pose, options.smooth, options.level);
             if self.camera_reckon.pending_anchor().is_some() && now.saturating_duration_since(received) < Duration::from_millis(90)
                 && options.smooth != Some(true) && options.level != Some(true) {
-                if let Some(predicted) = self.camera_resync.pickup_prediction(received) { self.camera_reckon.camera_motion(pose, predicted); }
+                if let Some(predicted) = self.camera_resync.pickup_prediction(received) { self.camera_reckon.camera_motion(received, pose, predicted, self.camera_resync.world.as_ref().map_or(1.0, |w| w.scale)); }
             }
             if !self.camera_reckon.marks_control {
                 done.extend(self.camera_resync.heard(received, pose, options, &mut self.camera_reckon));

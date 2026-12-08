@@ -3079,6 +3079,41 @@ mod tests {
         assert!(close(rig.head_standing(), rig.head) && rig.room.preview.is_none() && fake.at(Duration::ZERO).is_zero());
     }
 
+    #[test]
+    fn changing_world_after_two_walks_keeps_the_whole_distance_on_either_transport() {
+        for through_driver_setting in [false, true] {
+            let fake = Fake::new();
+            let mut walk = through_driver(&fake);
+            let mut rig = Rig::new(Matrix34::IDENTITY, &fake);
+            let t = Instant::now();
+            let mut frame = 0;
+            let mut tick = |walk: &mut WalkBoost, rig: &mut Rig, enabled, place, stick| {
+                let s = WalkBoostSettings { enabled, through_driver: through_driver_setting, ..settings() };
+                walk.step(rig, &moment(&s, Some(place)), || stick, || Some(yaw(0.0)), t + Duration::from_millis(frame * 10));
+                frame += 1;
+            };
+            for _ in 0..220 {
+                tick(&mut walk, &mut rig, true, "one", FORWARD);
+            }
+            tick(&mut walk, &mut rig, false, "one", None);
+            let first = rig.head_standing();
+            assert!(rig.head[2] - first[2] > 4.0);
+            tick(&mut walk, &mut rig, false, "two", None);
+            assert!(close(rig.head_standing(), first));
+            for _ in 0..240 {
+                tick(&mut walk, &mut rig, true, "two", FORWARD);
+            }
+            tick(&mut walk, &mut rig, false, "two", None);
+            let second = rig.head_standing();
+            assert!(first[2] - second[2] > 2.0);
+            tick(&mut walk, &mut rig, false, "three", None);
+            assert!(close(rig.head_standing(), second));
+            walk.play_space_event_in(&mut rig, PlaySpaceEvent::RoomSetupStarting, t + Duration::from_secs(8));
+            assert!(close(rig.head_standing(), rig.head));
+            assert!(fake.at(Duration::ZERO).is_zero() && rig.room.preview.is_none());
+        }
+    }
+
     /// Limitation of the preview transport with mixed tracking systems: when the owning client dies,
     /// SteamVR drops its preview. The saved calibration and relative tracking remain intact.
     #[test]

@@ -1137,7 +1137,7 @@ fn corners_without_the_fifth_refuse_a_far_jump_that_all_five_accept() {
     assert_eq!(corners[0].marks.iter().flatten().count(), 4);
     assert!(measure_known(&corners[0], Some(&corners[1]), None, eyes(), width_m(unit), Some((far, unit)), told).is_err(), "corners from 8 cm off");
     let m = measure_known(&corners[0], Some(&corners[1]), None, eyes(), width_m(unit), Some((near, unit)), told).expect("corners from a drift");
-    assert!(apart_m(&m.frame, &truth) < 0.006, "{:.1} mm", apart_m(&m.frame, &truth) * 1000.0);
+    assert!(apart_m(&m.frame, &truth) < 0.005, "{:.1} mm", apart_m(&m.frame, &truth) * 1000.0);
     // The way up not told by the fifth since the camera changed hands: nothing, even from a drift.
     assert!(measure_known(&corners[0], Some(&corners[1]), None, eyes(), width_m(unit), Some((near, unit)), Known { width: true, way_up: false }).is_err());
 }
@@ -1176,7 +1176,7 @@ fn the_whole_picture_search_by_three_marks_never_gives_a_wrong_pose() {
                         recovered += 1;
                     }
                     eprintln!("{name}, mark {hidden} hidden: coarse {:.0} mm off, then {mm:.2} mm, {deg:.2}°", apart_m(&at, &truth) * 1000.0);
-                    assert!(mm < 6.0 && deg < 2.0, "{name}, mark {hidden} hidden: a wrong pose, {mm:.1} mm {deg:.1}°");
+                    assert!(mm < 5.0 && deg < 2.0, "{name}, mark {hidden} hidden: a wrong pose, {mm:.1} mm {deg:.1}°");
                 }
                 Err(e) => eprintln!("{name}, mark {hidden} hidden: coarse {:.0} mm off, then nothing: {e}", apart_m(&at, &truth) * 1000.0),
             }
@@ -1290,7 +1290,7 @@ fn shot5(eye: Matrix34, real: Matrix34, ids: &[usize], half_turn: bool, frame: O
 }
 
 /// Astra's `check_put`: a press believing `guess` (at `unit`), three dated pictures of this measure, decided. Whether it put; a put must be the
-/// panel's pose (within 6 mm and 2°).
+/// panel's pose (within 5 mm and 2°).
 fn check_put(left: &EyeShot, right: &EyeShot, guess: Matrix34, unit: f32, truth: Matrix34, known: Known) -> bool {
     let Ok(m) = measure_known(left, Some(right), None, pair(), width_m(unit), Some((guess, unit)), known) else { return false };
     let t = Instant::now();
@@ -1304,7 +1304,7 @@ fn check_put(left: &EyeShot, right: &EyeShot, guess: Matrix34, unit: f32, truth:
     match r.decide(t + Duration::from_millis(140)) {
         Some(Outcome::Put { panel, .. }) => {
             let (mm, deg) = (apart_m(&panel, &truth) * 1000.0, turned_deg(&panel, &truth));
-            assert!(mm < 6.0 && deg < 2.0, "put a wrong panel: {mm:.2} mm, {deg:.2}°");
+            assert!(mm < 5.0 && deg < 2.0, "put a wrong panel: {mm:.2} mm, {deg:.2}°");
             true
         }
         _ => false,

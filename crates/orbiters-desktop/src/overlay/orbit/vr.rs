@@ -2128,6 +2128,7 @@ impl OrbitVr {
             super::super::vr_log::line(&format!("camera reposition: the lab says a press shows our markers: {show}")); // i18n: not shown (diagnostics)
         }
         let holder = self.camera_reckon.held_hand();
+        let grab_window = self.camera_grab_window.active(now, holder.is_some());
         let unit_now = self.camera_reckon.unit();
         // The predicted avatar marks guide burst scheduling and the manual reader's choice of crop.
         let marks_in_view = |at: &Matrix34| {
@@ -2379,7 +2380,8 @@ impl OrbitVr {
         }
         rp::PATTERN_UP.store(false, std::sync::atomic::Ordering::Relaxed);
         // Kept on the panel by N4N0's marks while the camera's Translate or QR code page is up.
-        let keeping = (self.camera_keep_wanted || self.camera_keep_lab) && marks && frame.is_some() && eyes_now.is_some();
+        let keeping = (self.camera_keep_wanted || self.camera_keep_lab || (grab_window && self.camera_keep_offered))
+            && !self.camera_capture_busy && !self.panels.lining_up() && marks && frame.is_some() && eyes_now.is_some();
         if keeping != self.camera_keeping {
             self.camera_keeping = keeping;
             self.camera_keeper.clear();
@@ -2410,13 +2412,14 @@ impl OrbitVr {
         if let (true, Some(at), Some(eyes)) = (keeping, frame, eyes_now) {
             let unit = self.camera_reckon.unit();
             let held = self.camera_reckon.held_hand();
+            let mut fresh = false;
             if let Some(looker) = self.camera_looker.as_ref() {
                 looker.aim(rp::Aim { trace_press: None, markers: None, believed: Some((at, unit)), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(unit), every: rp::KEEP_EVERY, wide: false, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
                 for look in looker.take(&mut self.camera_reposition, now + ahead) {
                     let kept = look.result.and_then(|m| self.camera_reposition.kept_measure(&mut self.camera_keeper, now, &m, held));
                     let tally = &mut self.camera_keep_tally;
                     match kept {
-                        Ok(()) => tally.0 += 1,
+                        Ok(()) => { fresh = true; tally.0 += 1; }
                         Err(why) => {
                             tally.1 += 1;
                             tally.2 = Some(why);
@@ -2431,6 +2434,7 @@ impl OrbitVr {
                     super::super::vr_log::line(&format!("camera keeper: {ok} measures kept, {not} not ({why:?}), held {held:?}, head turning {:?}°/s, looks read in {:.0} ms and found in {:.1} ms ({n})", self.camera_reposition.head_turning(), cost[0], cost[1])); // i18n: not shown (diagnostics)
                 }
             }
+            if !fresh { return frame.map(|f| self.reposition_eased(now, f)); }
             let hand = held.and_then(|h| hands[h]);
             let copy = match (held, hand) {
                 (Some(_), Some(hand)) => Some(super::camera_reckon::then(&super::camera_reckon::undone(&hand), &at)),
@@ -2438,6 +2442,9 @@ impl OrbitVr {
                 (None, _) => Some(at),
             };
             let decided = copy.map(|copy| self.camera_keeper.decide(&self.camera_reposition, now, &copy, unit, held));
+            if let Some((at, panel)) = self.camera_keeper.oriented.take() {
+                self.camera_reposition.set_direction(at, panel);
+            }
             if let Some(unit) = self.camera_keeper.measured_unit.take() {
                 self.camera_reposition.width_measured(unit);
             }
@@ -3669,6 +3676,8 @@ pub struct OrbitVr {
     /// Translate or QR code page is up, its tools show): both as of the last turn.
     camera_worn_marks: bool,
     camera_keep_wanted: bool,
+    camera_keep_offered: bool,
+    camera_grab_window: super::camera_reposition::GrabWindow,
     /// The sandbox's lab wants keeping as if Translate were on (debug builds in the VR sandbox only).
     camera_keep_lab: bool,
     /// The keeper's measures since its last line: kept, not, and the last reason why not.
@@ -3850,6 +3859,8 @@ impl OrbitVr {
             camera_looker_retry: (None, Duration::ZERO),
             camera_worn_marks: false,
             camera_keep_wanted: false,
+            camera_keep_offered: false,
+            camera_grab_window: Default::default(),
             camera_keep_lab: false,
             camera_keep_tally: (0, 0, None),
             camera_press_trace: None,
@@ -4192,7 +4203,8 @@ impl OrbitVr {
         // The picture is read only when the person turned that on; in the sandbox it is read anyway, as the ground truth the reckoning is
         // measured against (camera-truth.jsonl), and the reckoning still places the tools.
         let camera_sandbox = crate::steamvr_start::sandbox_test_app();
-        if !camera_wanted || camera_just_opened {
+        if !camera_wanted || camera_just_opened || (settings.camera_pattern && self.camera_keeping) {
+            self.camera_grab_window = Default::default();
             self.camera_measuring = Measuring::default();
             self.camera_stereo_sighting = None;
             // Lining up ends with the camera, and nothing of it is kept (Done keeps it).
@@ -4258,6 +4270,21 @@ impl OrbitVr {
             self.camera_side = camera_track::Side::Left;
             self.camera_panel_seen_ns = None;
             self.camera_stereo_at = None;
+        }
+        self.camera_worn_marks = cx.snap.worn_marks == Some(true);
+        self.camera_local_user = cx.snap.camera_local_user;
+        self.camera_capture_busy = !matches!(cx.snap.capture.state, crate::state::CaptureState::Idle) || cx.snap.n4n0.photo_countdown.is_some();
+        // Another avatar worn while the camera is open: what the last one's marks told (its way up) says nothing of this one's.
+        if self.camera_avatar_seen.as_deref() != cx.snap.n4n0.avatar_id.as_deref() {
+            if self.camera_avatar_seen.is_some() {
+                self.camera_reposition.forget();
+                self.camera_keeper.clear();
+            }
+            self.camera_avatar_seen = cx.snap.n4n0.avatar_id.clone();
+        }
+        if self.camera_worn_marks_said != cx.snap.worn_marks {
+            super::super::vr_log::line(&format!("camera reposition: VRChat says the avatar worn has N4N0's camera marks: {:?}", cx.snap.worn_marks)); // i18n: not shown (diagnostics)
+            self.camera_worn_marks_said = cx.snap.worn_marks;
         }
         let camera_plane = if settings.camera_pattern {
             self.camera_turn(cx.steamvr, &*cx.actions, cx.input_read, cx.prediction, now, dt, false)
@@ -4472,20 +4499,6 @@ impl OrbitVr {
             self.retire_looker();
         }
         // Kept on the panel by the avatar's marks while what stands on the copy must stay on the panel: the camera's translations, a code's page.
-        self.camera_worn_marks = cx.snap.worn_marks == Some(true);
-        self.camera_local_user = cx.snap.camera_local_user;
-        self.camera_capture_busy = !matches!(cx.snap.capture.state, crate::state::CaptureState::Idle) || cx.snap.n4n0.photo_countdown.is_some();
-        // Another avatar worn while the camera is open: what the last one's marks told (its way up) says nothing of this one's.
-        if self.camera_avatar_seen.as_deref() != cx.snap.n4n0.avatar_id.as_deref() {
-            if self.camera_avatar_seen.is_some() {
-                self.camera_reposition.forget();
-            }
-            self.camera_avatar_seen = cx.snap.n4n0.avatar_id.clone();
-        }
-        if self.camera_worn_marks_said != cx.snap.worn_marks {
-            super::super::vr_log::line(&format!("camera reposition: VRChat says the avatar worn has N4N0's camera marks: {:?}", cx.snap.worn_marks)); // i18n: not shown (diagnostics)
-            self.camera_worn_marks_said = cx.snap.worn_marks;
-        }
         // Without N4N0's camera marks on the avatar worn the button says to update it (VRChat's outline alone failed every press on the owner's
         // computer, 2026-12-05): never a press that cannot work.
         let shown = self.camera_reposition.shown(now);
@@ -4494,6 +4507,7 @@ impl OrbitVr {
         // The QR code mode from its turning on, while it looks for a code (Astra 2026-12-06: only its decoded page asked for keeping, so the
         // camera carried while the code was looked for was not kept).
         let qr_looking = !matches!(cx.snap.camera_tools.qr, crate::controller::camera_tools::Qr::Off);
+        self.camera_keep_offered = reposition_offered;
         self.camera_keep_wanted = super::camera_reposition::keep_wanted(reposition_offered, cx.snap.settings.translate.camera, self.panels.camera_page_up(), qr_looking);
         if !self.camera_lining {
             self.camera_drag = None;

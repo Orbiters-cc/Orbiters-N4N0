@@ -1767,3 +1767,19 @@ fn head_polls_cover_an_overlay_stall_and_detect_a_turn_and_return_inside_it() {
     rp.read_heads[2].1 = Some(with_rot(exp([0.0, 1.3f32.to_radians(), 0.0]), [0.0; 3]));
     assert_eq!(rp.check_eye_window(&picture, None), Err(HEAD_MOVED));
 }
+
+#[test]
+fn grab_measurement_outlasts_release_and_restarts_on_the_next_pickup() {
+    let t = Instant::now();
+    let mut grab = GrabWindow::default();
+    assert!(!grab.active(t, false));
+    assert!(grab.active(t, true));
+    assert!(grab.active(t + AFTER_RELEASE * 10, true));
+    let release = t + AFTER_RELEASE * 11;
+    assert!(grab.active(release, false));
+    assert!(grab.active(release + AFTER_RELEASE - Duration::from_millis(1), false));
+    assert!(!grab.active(release + AFTER_RELEASE, false));
+    assert!(grab.active(release + AFTER_RELEASE, true));
+    assert!(grab.active(release + AFTER_RELEASE * 2, false));
+    assert!(!grab.active(release + AFTER_RELEASE * 3, false));
+}

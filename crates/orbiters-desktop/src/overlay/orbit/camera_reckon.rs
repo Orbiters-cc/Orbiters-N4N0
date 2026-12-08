@@ -886,13 +886,11 @@ impl Reckon {
             self.marks_control = true;
             self.release_aim = None;
         } else if let Some(h) = happened.let_go {
-            if self.pending_room.is_some() {
+            if let Some(anchor) = self.pending_room.take() {
                 self.release_aim = hands[h].map(|pose| (now, then(&pose, &at)));
-            }
-            // A release can precede the deadline. Keep the stationary reference until
-            // the outstanding carry either settles optically or rolls back.
-            if self.moved_since.is_none() && self.pending_room.is_some_and(|p| !departed(&p, &room)) {
-                self.pending_room = None;
+                self.at = Some(anchor);
+                self.moved_since = None;
+                self.witness = None;
             }
         }
         let pinned = self.pending_room.filter(|_| self.grips == [true; 2]);
@@ -906,12 +904,13 @@ impl Reckon {
             if departed(&anchor, &room) {
                 let since = *self.moved_since.get_or_insert(now);
                 if now.saturating_duration_since(since) >= VERIFY_MOTION {
-                    self.reject_carry(anchor, room);
-                    room = anchor;
+                    self.reject_carry(anchor, anchor);
                 }
             } else {
                 self.moved_since = None;
             }
+            // An unconfirmed hand is an optical/OSC prediction only.
+            room = anchor;
         }
         let unit = self.unit();
         for hand in 0..2 {
@@ -1098,7 +1097,7 @@ impl Reckon {
 
     /// Where it is now in the room with the hands as they are (after a [`Reckon::put`]).
     pub fn where_now(&self, hands: [Option<Matrix34>; 2]) -> Option<Matrix34> {
-        if let Some(anchor) = self.pending_room.filter(|_| self.grips == [true; 2]) { return Some(anchor); }
+        if let Some(anchor) = self.pending_room { return Some(anchor); }
         match (self.held, self.at) {
             (Some(h), Some(at)) => hands[h].map(|pose| then(&pose, &at)).or(self.last),
             (Some(_), None) => None,

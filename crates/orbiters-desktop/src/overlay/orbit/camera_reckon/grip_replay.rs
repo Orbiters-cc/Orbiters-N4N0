@@ -69,11 +69,7 @@ fn wrist_grip_stays_put_when_owned_and_rolls_back_when_unrecognised() {
             let (shown, edge) = live.camera_step(at, hands, grip, [false; 2], None, [occupied, false]);
             candidates += usize::from(edge.taken.is_some());
             let shown = shown.unwrap();
-            if occupied || us >= 604670 {
-                assert_eq!(shown.m, origin().m, "at {us} microseconds");
-            } else if (200000..400000).contains(&us) {
-                assert!(super::super::camera_reposition::apart_m(&shown, &origin()) > 0.02);
-            }
+            assert_eq!(shown.m, origin().m, "unconfirmed wrist at {us} microseconds");
             assert_eq!(live.where_now(hands).unwrap().m, shown.m);
         }
         let old = before.lying().unwrap();
@@ -94,7 +90,7 @@ fn a_stationary_measure_keeps_a_rollback_anchor_until_transport_is_confirmed() {
     live.put_marks(Some(0), measured, hands, None);
     let next = [Some(hand([-1800, 13800, -3900])), None];
     let tentative = live.camera_step(now, next, grip, [false; 2], None, [false; 2]).0.unwrap();
-    assert!(super::super::camera_reposition::apart_m(&tentative, &measured) > 0.19);
+    assert_eq!(tentative.m, measured.m);
     assert_eq!(live.pending_anchor().unwrap().m, measured.m);
     assert!(live.search_aim(next).is_some());
     let carried = live.search_aim(next).unwrap();
@@ -143,7 +139,7 @@ fn quick_release_does_not_commit_an_unverified_carry() {
     live.camera_step(now + Duration::from_millis(20), moved, [false; 2], [false; 2], None, [false; 2]);
     let restored = live.camera_step(now + Duration::from_secs(1), moved, [false; 2], [false; 2], None, [false; 2]).0.unwrap();
     assert_eq!(restored.m, origin().m);
-    assert!(live.rollback_from.is_some());
+    assert!(live.rollback_from.is_none(), "an early release needs no visible rollback");
 }
 
 #[test]
@@ -156,7 +152,8 @@ fn two_matching_camera_displacements_confirm_a_tentative_carry() {
         xyz[2] += dz;
         hands[0] = Some(hand(xyz));
         let p = live.camera_step(now + Duration::from_millis(i as u64 * 40), hands, [true, false], [false; 2], None, [false; 2]).0.unwrap();
-        live.camera_motion(now + Duration::from_millis(i as u64 * 40), [1. + dz as f32 * 0.0001, 2., 3., 0., 0., 0.], p, 1.0);
+        let predicted = live.search_aim(hands).unwrap_or(p);
+        live.camera_motion(now + Duration::from_millis(i as u64 * 40), [1. + dz as f32 * 0.0001, 2., 3., 0., 0., 0.], predicted, 1.0);
         assert_eq!(live.pending_anchor().is_some(), i < 2);
     }
     let p = live.camera_step(now + Duration::from_secs(1), hands, [true, false], [false; 2], None, [false; 2]).0.unwrap();
@@ -236,7 +233,7 @@ fn tentative_carry_replays_the_rel4_camera_packets() {
                 let g = std::array::from_fn(|i| row["g"][i].as_u64() == Some(1));
                 // No menu mask: the recorded stationary negatives must recover even without it.
                 let (p, edge) = live.camera_step(at, hands, g, [false; 2], None, [false; 2]);
-                history.turn(at, p, hands, g, &edge);
+                history.turn(at, live.search_aim(hands).or(p), hands, g, &edge);
                 if edge.taken.is_some() { taken = Some(at); }
                 travelled = travelled.max(super::super::camera_reposition::apart_m(&p.unwrap(), &anchor));
                 rolled |= live.rollback_from.take().is_some();
@@ -244,8 +241,8 @@ fn tentative_carry_replays_the_rel4_camera_packets() {
         }
         let end = super::super::camera_reposition::apart_m(&live.last.unwrap(), &anchor);
         println!("{name}: taken {}, OSC confirmation {confirmed:?} ms, rollback {rolled}, max {:.1} mm, end {:.1} mm", taken.is_some(), travelled * 1000., end * 1000.);
-        if name.starts_with("wrong-left-wrist") || name.starts_with("wrong-air") || name == "wrong-outside grip 2" {
-            assert!(confirmed.is_none() && end < 0.005);
+        if name.starts_with("wrong-left-wrist") || name.starts_with("wrong-air") || name == "wrong-outside grip 2" || name.starts_with("wrong-tentative") {
+            assert!(confirmed.is_none() && travelled < 0.005 && end < 0.005);
         } else {
             assert!(confirmed.is_some() && !rolled, "{name} did not keep its genuine carry");
         }

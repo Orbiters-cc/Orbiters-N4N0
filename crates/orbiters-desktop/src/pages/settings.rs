@@ -2332,10 +2332,6 @@ fn orbit_camera(ui: &mut egui::Ui, snap: &Snapshot, orbit: &mut orbiters_core::s
     }
     if orbit.camera_tiles && headset {
         widgets::separator(ui);
-        widgets::field(ui, tr("Automatically reposition on grab (experimental)"), Some(tr("Check the camera marks while you hold the camera and for two seconds after you release it.")), 48.0, |ui| {
-            *apply |= widgets::toggle(ui, "orbit-camera-auto-reposition", &mut orbit.camera_auto_reposition);
-        });
-        widgets::separator(ui);
         camera_line_up(ui, snap);
     }
     if let Some(why) = snap.orbit.camera_note.as_ref().filter(|_| orbit.camera_tiles) {

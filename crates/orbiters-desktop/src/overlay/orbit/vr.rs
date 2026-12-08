@@ -1964,7 +1964,7 @@ impl OrbitVr {
         let menu = self.buttons.open() != Open::Closed || self.buttons.main_menu() || self.camera_lining;
         let blocked = self.grip_block.blocked();
         let occupied = std::array::from_fn(|h| menu || blocked[h] || self.standalone.held() == Some(h));
-        if self.camera_reckon.pending_anchor().is_some() && held.is_some_and(|h| occupied[h]) {
+        if held.is_some_and(|h| occupied[h] && grips[h]) {
             self.camera_grab_window = Default::default();
         }
         let (frame, happened) = self.camera_reckon.camera_step(Instant::now(), hands, grips, triggers, head.as_ref().map(space::position), occupied);

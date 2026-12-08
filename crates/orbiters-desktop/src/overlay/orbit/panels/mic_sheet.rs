@@ -74,9 +74,9 @@ pub(super) fn draw_mics(p: &Painter, facts: &Facts) {
 pub(super) fn draw_tile(p: &Painter, rect: Rect, mic: Option<&MicTile>, hovered: bool, pressed: bool) {
     let Some(mic) = mic else { return };
     let radius = look::radius(14.0);
-    p.rect_filled(rect, radius, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
+    p.tile_filled(rect, radius, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
     if mic.default {
-        p.rect_stroke(rect.shrink(1.0), radius, Stroke::new(2.0, look::accent()), egui::StrokeKind::Inside);
+        p.tile_stroke(rect.shrink(1.0), radius, Stroke::new(2.0, look::accent()), egui::StrokeKind::Inside);
     }
     let font = look::font(17.0, weight::SEMIBOLD);
     let word = tr_ctx("microphone", "Default");
@@ -88,10 +88,10 @@ pub(super) fn draw_tile(p: &Painter, rect: Rect, mic: Option<&MicTile>, hovered:
     }
     let track = Rect::from_min_max(pos2(rect.left() + 16.0, rect.bottom() - 26.0), pos2(rect.right() - 16.0, rect.bottom() - 15.0));
     if mic.can_hear {
-        p.rect_filled(track, look::radius(5.5), Color32::from_white_alpha(28));
+        p.tile_filled(track, look::radius(5.5), Color32::from_white_alpha(28));
         if mic.level > 0.0 {
             let lit = Rect::from_min_size(track.min, vec2((track.width() * mic.level).max(track.height()), track.height()));
-            p.rect_filled(lit, look::radius(5.5), if mic.level > 0.45 { look::accent() } else { theme::alpha(look::accent(), 0.55) });
+            p.tile_filled(lit, look::radius(5.5), if mic.level > 0.45 { look::accent() } else { theme::alpha(look::accent(), 0.55) });
         }
     } else {
         let font = look::font(13.0, weight::MEDIUM);

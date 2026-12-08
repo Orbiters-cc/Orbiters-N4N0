@@ -8,6 +8,7 @@
 //! [`Zone::QmShare`]: super::Zone::QmShare
 
 use super::share_sheet::{ASK_PUBLIC, MAKING, SHARE_PUBLICLY_WHY, SHARING, YES_PUBLIC};
+use super::look::Tiles as _;
 use super::{cover_uv, fitted, keep_colour, look, tile_back, Action, Item, Look};
 use crate::controller::explorer::{self as ex, Status, Step};
 use egui::epaint::RectShape;
@@ -138,8 +139,8 @@ pub fn draw(p: &Painter, item: &Item, tile: &ShareTile, hovered: bool, pressed: 
             tile_back(p, rect, hovered && live, pressed && live, false);
             let ink = look::accent();
             if hovered && live && !look::retro() {
-                p.rect_filled(rect, look::radius(look::TILE_RADIUS), theme::alpha(ink, if pressed { 0.26 } else { 0.16 }));
-                p.rect_stroke(rect.shrink(0.75), look::radius(look::TILE_RADIUS), Stroke::new(2.0, ink), egui::StrokeKind::Middle);
+                p.tile_filled(rect, look::radius(look::TILE_RADIUS), theme::alpha(ink, if pressed { 0.26 } else { 0.16 }));
+                p.tile_stroke(rect.shrink(0.75), look::radius(look::TILE_RADIUS), Stroke::new(2.0, ink), egui::StrokeKind::Middle);
             }
             // Its thumbnail at the row's start, as tall as the row.
             let high = rect.height() - 8.0;
@@ -150,23 +151,23 @@ pub fn draw(p: &Painter, item: &Item, tile: &ShareTile, hovered: bool, pressed: 
                     p.add(RectShape::filled(picture, look::radius(5.0), Color32::WHITE).with_texture(id, cover_uv(picture.size())));
                 }
                 None => {
-                    p.rect_filled(picture, look::radius(5.0), look::header());
+                    p.tile_filled(picture, look::radius(5.0), look::header());
                     widgets::icon(p, picture.center(), icons::CUBE, 15.0, look::muted());
                 }
             }
             if reason(&tile.state).is_none() {
                 let chip = Rect::from_min_size(picture.min + vec2(2.0, 2.0), vec2(17.0, 11.0));
-                p.rect_filled(chip, look::radius(5.5), look::accent());
+                p.tile_filled(chip, look::radius(5.5), look::accent());
                 p.text(chip.center(), Align2::CENTER_CENTER, "3D", look::font(7.5, weight::BOLD), look::on_accent());
             }
             // While it goes: the picture dimmed, its files' share along the row's foot.
             if let TileState::Busy { sent, .. } = tile.state {
-                p.rect_filled(picture, look::radius(5.0), Color32::from_black_alpha(120));
+                p.tile_filled(picture, look::radius(5.0), Color32::from_black_alpha(120));
                 let bar = Rect::from_min_max(pos2(picture.right() + 6.0, rect.bottom() - 5.0), pos2(rect.right() - 6.0, rect.bottom() - 3.0));
-                p.rect_filled(bar, look::radius(1.0), Color32::from_white_alpha(40));
+                p.tile_filled(bar, look::radius(1.0), Color32::from_white_alpha(40));
                 let done = sent.unwrap_or(0.0).clamp(0.0, 1.0);
                 if done > 0.0 {
-                    p.rect_filled(Rect::from_min_max(bar.min, pos2(bar.left() + bar.width() * done, bar.bottom())), look::radius(1.0), theme::INDIGO);
+                    p.tile_filled(Rect::from_min_max(bar.min, pos2(bar.left() + bar.width() * done, bar.bottom())), look::radius(1.0), theme::INDIGO);
                 }
             }
             // Its words beside it, on two lines at most (why it stopped, when it did, in the wing's caption).
@@ -180,20 +181,20 @@ pub fn draw(p: &Painter, item: &Item, tile: &ShareTile, hovered: bool, pressed: 
         }
         Look::ShareHereAsk => {
             // The first time only, as beside the camera: Cancel and Yes in the row; the wing's caption says what sharing publicly means.
-            p.rect_filled(rect, look::radius(look::TILE_RADIUS), look::panel());
-            p.rect_stroke(rect.shrink(0.75), look::radius(look::TILE_RADIUS), Stroke::new(1.5, look::accent()), egui::StrokeKind::Middle);
+            p.tile_filled(rect, look::radius(look::TILE_RADIUS), look::panel());
+            p.tile_stroke(rect.shrink(0.75), look::radius(look::TILE_RADIUS), Stroke::new(1.5, look::accent()), egui::StrokeKind::Middle);
         }
         Look::ShareHereClose => {
             p.circle_filled(rect.center(), rect.width() / 2.0 - 1.0, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
             widgets::icon(p, rect.center(), icons::X, 14.0, if hovered { look::label() } else { look::muted() });
         }
         Look::ShareHereNo => {
-            p.rect_filled(rect, look::radius(10.0), if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
+            p.tile_filled(rect, look::radius(10.0), if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
             widgets::icon(p, rect.center(), icons::X, 16.0, look::label());
         }
         Look::ShareHereYes => {
             let fill = if pressed { theme::mix(look::accent(), Color32::BLACK, 0.2) } else if hovered { theme::mix(look::accent(), Color32::WHITE, 0.12) } else { look::accent() };
-            p.rect_filled(rect, look::radius(10.0), fill);
+            p.tile_filled(rect, look::radius(10.0), fill);
             let galley = wrapped(p, tr(YES_PUBLIC), 11.0, weight::SEMIBOLD, rect.width() - 10.0, rect.height() - 6.0, 8.5, look::on_accent());
             let at = pos2(rect.center().x - galley.size().x / 2.0, rect.center().y - galley.size().y / 2.0);
             p.galley(at, galley, look::on_accent());

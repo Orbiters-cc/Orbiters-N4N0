@@ -187,9 +187,9 @@ pub(super) fn draw_on(p: &Painter, rect: Rect, facts: &Facts, hovered: bool, pre
         OnTone::On => (look::accent(), look::on_accent(), icons::GLOBE),
         OnTone::Problem => (theme::mix(theme::WARN, look::tile(), 0.72), look::label(), icons::WARNING_CIRCLE),
     };
-    p.rect_filled(rect, radius, fill);
+    p.tile_filled(rect, radius, fill);
     if b.tone == OnTone::Problem {
-        p.rect_stroke(rect, radius, Stroke::new(2.0, theme::WARN), egui::StrokeKind::Inside);
+        p.tile_stroke(rect, radius, Stroke::new(2.0, theme::WARN), egui::StrokeKind::Inside);
     }
     let title_font = look::font(19.0, weight::SEMIBOLD);
     let Some(detail) = &b.detail else {

@@ -150,11 +150,11 @@ pub(super) fn draw_smoothing_bar(p: &Painter, rect: Rect, which: Smoothed, facts
     let ms = which.value(facts);
     let bar = Rect::from_min_max(pos2(rect.left(), rect.center().y - 15.0), pos2(BAR_RIGHT, rect.center().y + 15.0));
     let fill = if hovered { look::tile_hover() } else { look::tile() };
-    p.rect_filled(bar, look::radius(15.0), fill);
+    p.tile_filled(bar, look::radius(15.0), fill);
     let x = bar.left() + 12.0 + (bar.width() - 24.0) * ms as f32 / MAX_MS as f32;
     if ms > 0 {
         // What is set, in the accent itself (batch 1208): how far along reads from the colour alone.
-        p.rect_filled(Rect::from_min_max(bar.min, pos2(x + 12.0, bar.bottom())), look::radius(15.0), if look::retro() { theme::mix(look::tile(), look::accent(), 0.55) } else { look::solid(look::accent(), if hovered { look::Tone::Pointed } else { look::Tone::Rest }) });
+        p.tile_filled(Rect::from_min_max(bar.min, pos2(x + 12.0, bar.bottom())), look::radius(15.0), if look::retro() { theme::mix(look::tile(), look::accent(), 0.55) } else { look::solid(look::accent(), if hovered { look::Tone::Pointed } else { look::Tone::Rest }) });
     }
     p.circle_filled(pos2(x, bar.center().y), 12.0, look::label());
     if !look::retro() {

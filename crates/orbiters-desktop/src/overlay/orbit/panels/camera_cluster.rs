@@ -8,6 +8,7 @@
 //! While a recording runs, the arc is its Stop and clock. The desktop keeps its column of tiles ([`super::super::zones::camera_on_screen`]).
 
 use super::{camera_record_action, count_shown, fit, look, stop_shown, Action, CameraQr, Facts, Item, Look};
+use super::look::Tiles as _;
 use super::super::zones::Zone;
 use egui::{pos2, vec2, Align2, Color32, Painter, Pos2, Rect, Shape, Stroke};
 use orbiters_core::settings::{CameraToolsOn, Photo3dLength};
@@ -808,15 +809,15 @@ fn draw_rec(p: &Painter, rect: Rect, facts: &Facts, hovered: bool, pressed: bool
     let tint = theme::REC;
     let fill = if stopping { theme::mix(look::tile(), tint, 0.25) } else if pressed { theme::mix(tint, Color32::BLACK, 0.25) } else if hovered { theme::mix(tint, Color32::WHITE, 0.1) } else { theme::mix(look::tile(), tint, 0.78) };
     let round = look::radius(rect.height() / 2.0);
-    p.rect_filled(rect, round, fill);
+    p.tile_filled(rect, round, fill);
     if hovered {
-        p.rect_stroke(rect.shrink(1.0), round, Stroke::new(1.5, Color32::from_white_alpha(160)), egui::StrokeKind::Middle);
+        p.tile_stroke(rect.shrink(1.0), round, Stroke::new(1.5, Color32::from_white_alpha(160)), egui::StrokeKind::Middle);
     }
     let at = pos2(rect.left() + rect.height() * 0.55, rect.center().y);
     if stopping {
         widgets::icon(p, at, icons::CIRCLE_NOTCH, 16.0, look::muted());
     } else {
-        p.rect_filled(Rect::from_center_size(at, egui::Vec2::splat(11.0)), look::radius(2.0), Color32::WHITE);
+        p.tile_filled(Rect::from_center_size(at, egui::Vec2::splat(11.0)), look::radius(2.0), Color32::WHITE);
     }
     let from = at.x + 12.0;
     let room = rect.right() - from - 8.0;

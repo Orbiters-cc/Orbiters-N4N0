@@ -253,7 +253,7 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
         }
     }
     if f.loaded.is_some() {
-        p.rect_stroke(pic.expand(2.5), look::radius(12.0), Stroke::new(2.5, if f.ready { look::accent() } else { look::muted() }), egui::StrokeKind::Middle);
+        p.tile_stroke(pic.expand(2.5), look::radius(12.0), Stroke::new(2.5, if f.ready { look::accent() } else { look::muted() }), egui::StrokeKind::Middle);
     }
     let x = pic.right() + 16.0;
     let right = if f.retry { RETRY.left() - 16.0 } else { 1000.0 };
@@ -305,7 +305,7 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
                 let rect = rect.translate(vec2(0.0, TOP - scroll));
                 let pic = Rect::from_min_size(rect.min, vec2(rect.width(), picture_h()));
                 orbiters_ui::paint::fill_convex(&list, &orbiters_ui::paint::squircle_points_corners(pic, [theme::squircle(14.0); 4]), |_| look::tile());
-                list.rect_filled(Rect::from_min_size(pos2(rect.left() + 2.0, pic.bottom() + 11.0), vec2(rect.width() * 0.6, 10.0)), look::radius(5.0), look::tile());
+                list.tile_filled(Rect::from_min_size(pos2(rect.left() + 2.0, pic.bottom() + 11.0), vec2(rect.width() * 0.6, 10.0)), look::radius(5.0), look::tile());
             }
             Laid::Note(s, y) => {
                 let Some(section) = f.sections.get(s) else { continue };
@@ -338,12 +338,12 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             }
             if tile.loaded {
                 // The one loaded: ringed, and its mark in its corner.
-                list.rect_stroke(pic.expand(1.5), look::radius(15.5), Stroke::new(3.0, look::accent()), egui::StrokeKind::Middle);
+                list.tile_stroke(pic.expand(1.5), look::radius(15.5), Stroke::new(3.0, look::accent()), egui::StrokeKind::Middle);
                 let badge = pos2(pic.right() - 18.0, pic.top() + 18.0);
                 list.circle_filled(badge, 13.0, look::accent());
                 widgets::icon(&list, badge, icons::CHECK, 15.0, look::on_accent());
             } else if hovered {
-                list.rect_stroke(pic.shrink(1.0), look::radius(14.0), Stroke::new(2.0, look::accent()), egui::StrokeKind::Middle);
+                list.tile_stroke(pic.shrink(1.0), look::radius(14.0), Stroke::new(2.0, look::accent()), egui::StrokeKind::Middle);
             }
             let font = look::font(15.5, weight::SEMIBOLD);
             let colour = if tile.loaded { theme::mix(look::accent(), Color32::WHITE, 0.35) } else { look::label() };
@@ -353,7 +353,7 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             let (icon, words) = if item.look == Look::AvatarGunRetry { (icons::ARROW_CLOCKWISE, tr(picker::RETRY)) } else { (icons::SIGN_IN, tr("Connect VRChat")) };
             let radius = look::radius(rect.height() / 2.0);
             let fill = if pressed { theme::mix(look::accent(), Color32::BLACK, 0.25) } else if hovered { theme::mix(look::accent(), Color32::WHITE, 0.15) } else { look::accent() };
-            p.rect_filled(rect, radius, fill);
+            p.tile_filled(rect, radius, fill);
             let (words, font) = fitted(p, words, 17.0, weight::BOLD, rect.width() - 64.0, 13.5);
             let wide = p.layout_no_wrap(words.clone(), font.clone(), look::on_accent()).size().x;
             let start = rect.center().x - (wide + 30.0) / 2.0;

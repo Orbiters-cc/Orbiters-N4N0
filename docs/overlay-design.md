@@ -86,6 +86,26 @@ headset a tile's name stays within 1.3 times VRChat's own labels beside it. Radi
 `TILE_RADIUS` (11.2), controls are pills. No hairlines round surfaces and no light line along their tops any more: a surface is told
 from the ground by its fill, as the window's cards are. That is also two shapes fewer a tile.
 
+**Squircles** (Enzo, 2026-12-08: "use squircles on the overlay tiles, like on the desktop window"). A tile, a card, a row and a picture's
+frame have the window's corner: the outline `orbiters_ui::paint::squircle_points_corners` gives (a superellipse of exponent 4), reaching
+`theme::squircle(radius)` along each side, which is the very shape `widgets::frame` fills for the window's cards. Nothing here draws a
+second likeness of it: `panels::look::Tiles` (`tile_filled`, `tile_stroke`) calls the window's `fill_squircle` and `stroke_squircle`, and
+every tile-shaped surface of the panels and their sheets is painted through it, so what follows a tile's outline follows the squircle by
+construction: its tonal and solid fills, the pointed ring, the pressed wash, a selection's ring, a row's foot with two corners only.
+Pictures in a tile were already cut to that outline (`squircle_texture`). One named radius per size, in `panels::look`: `TILE_RADIUS`
+(11.2, the window's 14 at the panels' scale), `ROW_RADIUS` (+2), `CARD_RADIUS` (+4); they scale with the part as the window's do with its
+zoom. What keeps a round corner, as in the window: pills (a control's ends are half circles), tracks, knobs, and marks under 7 units
+(`look::TILE_FROM`). The retro look keeps its hard corners. The Quick Menu's back follows its corner tiles (`wing_backing`).
+
+Not squircles: a sheet's own outline (its head's top corners, its foot, the page cut to it, the ground's picture) is the sheet's silhouette
+and stays the one radius every sheet has; Worlds in 3D's own page and N4N0's menu pages keep their corners until they move onto the look's
+calls (slice 3's note). What a laser reaches on a tile is its rectangle, as before: no hit area was ever shaped by a corner.
+
+Cost, release builds run one after the other twice (`squircle\bench-5`, `-6`, `-5b`, `-6b`): a side tile's paint 0.015 ms before and after; a
+ring cell's 0.016 / 0.015; All tools painted again for a pointed tile: tessellation 0.20 and 0.19 ms before, 0.17 and 0.13 after (the fill
+arrives as a ready mesh instead of a path for egui to round), raster 1.94 and 2.06 ms before, 2.17 and 1.73 after, which is this busy
+machine's noise in both directions. Pictures handed over and megapixels are the same. Nothing is cached for it: there is nothing to save.
+
 ## The background on a floating panel
 
 **What.** The window's background (any of the nine, or the person's own picture) with its colours, exactly as the window composes it
@@ -265,3 +285,7 @@ there is one settings file and one look.
 5. What is left: the camera's tools, pills, captions, the dashboard tab's leftovers. The camera's round buttons are left as they are on
    purpose for now: they already are mid-tone discs in each tool's colour with a white glyph, which reads over any world behind them;
    as solids with dark ink they would be the loudest thing in the view, beside VRChat's own camera.
+6. Squircles on every tile-shaped surface (its own commit, releasable ahead of the rest): "Type and shape" above. Pictures:
+   `overhaul\squircle\` (`after-default`, `after-aurora` against `after\default`, `after\aurora`; `before-parts` and `after-parts` at the
+   overlay's real texture size; `corner-compare.png`, a card's corner enlarged beside the window's card, with the three outlines on one
+   drawing: the overlay's fits a squircle to 0.14 px and the window's to 0.17 px, where the round corner it had fitted a circle to 0.11).

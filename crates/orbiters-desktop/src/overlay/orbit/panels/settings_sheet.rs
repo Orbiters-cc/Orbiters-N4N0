@@ -146,7 +146,7 @@ pub(super) fn draw_settings(p: &Painter, facts: &Facts) {
 
 /// The name in the row of the sound device, or of the language.
 pub(super) fn draw_stepper_name(p: &Painter, rect: Rect, icon: &str, name: &str) {
-    p.rect_filled(rect, look::radius(14.0), look::tile());
+    p.tile_filled(rect, look::radius(14.0), look::tile());
     widgets::icon(p, pos2(rect.left() + 30.0, rect.center().y), icon, 24.0, look::label());
     let font = look::font(19.0, weight::SEMIBOLD);
     p.text(pos2(rect.left() + 56.0, rect.center().y), Align2::LEFT_CENTER, fit(p, name, &font, rect.width() - 70.0), font, look::label());

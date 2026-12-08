@@ -410,7 +410,7 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
                 let rect = rect.translate(vec2(0.0, TOP - scroll));
                 let pic = Rect::from_min_size(rect.min, vec2(rect.width(), picture_h()));
                 orbiters_ui::paint::fill_convex(&list, &orbiters_ui::paint::squircle_points_corners(pic, [theme::squircle(14.0); 4]), |_| look::tile());
-                list.rect_filled(Rect::from_min_size(pos2(rect.left() + 2.0, pic.bottom() + 12.0), vec2(rect.width() * 0.6, 10.0)), look::radius(5.0), look::tile());
+                list.tile_filled(Rect::from_min_size(pos2(rect.left() + 2.0, pic.bottom() + 12.0), vec2(rect.width() * 0.6, 10.0)), look::radius(5.0), look::tile());
             }
             _ => {}
         }
@@ -487,7 +487,7 @@ fn draw_pane(p: &Painter, f: &AvatarsFacts) {
             break;
         }
         let chip = r(PANE.left(), y, PANE.width(), 26.0);
-        p.rect_filled(chip, look::radius(13.0), look::tile());
+        p.tile_filled(chip, look::radius(13.0), look::tile());
         let mut tx = chip.left() + 12.0;
         if let Some(rank) = rank.filter(|_| !impostor) {
             p.circle_filled(pos2(tx + 2.0, chip.center().y), 4.5, rank_colour(rank));
@@ -537,9 +537,9 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
                 }
             }
             if tile.selected {
-                list.rect_stroke(pic.expand(1.5), look::radius(15.5), Stroke::new(3.0, look::accent()), egui::StrokeKind::Middle);
+                list.tile_stroke(pic.expand(1.5), look::radius(15.5), Stroke::new(3.0, look::accent()), egui::StrokeKind::Middle);
             } else if hovered {
-                list.rect_stroke(pic.shrink(1.0), look::radius(14.0), Stroke::new(2.0, look::accent()), egui::StrokeKind::Middle);
+                list.tile_stroke(pic.shrink(1.0), look::radius(14.0), Stroke::new(2.0, look::accent()), egui::StrokeKind::Middle);
             }
             if tile.worn {
                 let badge = pos2(pic.right() - 18.0, pic.top() + 18.0);
@@ -556,9 +556,9 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
         }
         Look::PublicAvatarField => {
             let radius = look::radius(rect.height() / 2.0);
-            p.rect_filled(rect, radius, if hovered || f.typing { look::tile_hover() } else { look::tile() });
+            p.tile_filled(rect, radius, if hovered || f.typing { look::tile_hover() } else { look::tile() });
             if f.typing {
-                p.rect_stroke(rect, radius, Stroke::new(2.0, look::accent()), egui::StrokeKind::Inside);
+                p.tile_stroke(rect, radius, Stroke::new(2.0, look::accent()), egui::StrokeKind::Inside);
             }
             widgets::icon(p, pos2(rect.left() + 26.0, rect.center().y), icons::MAGNIFYING_GLASS, 20.0, look::muted());
             let font = look::font(18.0, weight::MEDIUM);
@@ -588,9 +588,9 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
                 _ => true,
             };
             let fill = if pressed { theme::mix(look::tile_hover(), Color32::BLACK, 0.2) } else if hovered { look::tile_hover() } else { look::tile() };
-            p.rect_filled(rect, radius, fill);
+            p.tile_filled(rect, radius, fill);
             if set {
-                p.rect_stroke(rect, radius, Stroke::new(2.0, look::accent()), egui::StrokeKind::Inside);
+                p.tile_stroke(rect, radius, Stroke::new(2.0, look::accent()), egui::StrokeKind::Inside);
             }
             let (icon, words) = match item.action {
                 Action::PublicAvatarPlatform => (icons::DESKTOP, platforms_words(f.filters.platforms)),
@@ -605,7 +605,7 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
         }
         Look::PublicAvatarKey => {
             let radius = look::radius(10.0);
-            p.rect_filled(rect, radius, if pressed { look::accent() } else if hovered { look::tile_hover() } else { look::tile() });
+            p.tile_filled(rect, radius, if pressed { look::accent() } else if hovered { look::tile_hover() } else { look::tile() });
             let ink = if pressed { look::on_accent() } else { look::label() };
             match item.action {
                 Action::PublicAvatarBackspace => widgets::icon(p, rect.center(), icons::BACKSPACE, 22.0, ink),
@@ -650,7 +650,7 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
                 _ if hovered => look::tile_hover(),
                 _ => look::tile(),
             };
-            p.rect_filled(rect, radius, fill);
+            p.tile_filled(rect, radius, fill);
             let ink = if primary { look::on_accent() } else { look::label() };
             let (words, font) = fitted(p, &words, 17.0, weight::BOLD, rect.width() - 64.0, 13.0);
             let wide = p.layout_no_wrap(words.clone(), font.clone(), ink).size().x;

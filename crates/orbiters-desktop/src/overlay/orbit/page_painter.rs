@@ -13,6 +13,8 @@ pub(super) type Pixels = Arc<PixelBuffer>;
 impl PixelBuffer {
     fn new(bytes: Vec<u8>, shared: std::sync::Weak<Shared>) -> Pixels { Arc::new(Self { bytes, owner: std::thread::current().id(), shared }) }
     pub fn as_slice(&self) -> &[u8] { &self.bytes }
+    /// Tests: a picture no worker made.
+    #[cfg(test)] pub fn of(bytes: Vec<u8>) -> Pixels { Self::new(bytes, std::sync::Weak::new()) }
 }
 impl std::ops::Deref for PixelBuffer { type Target = [u8]; fn deref(&self) -> &[u8] { &self.bytes } }
 impl std::fmt::Debug for PixelBuffer { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.debug_struct("Pixels").field("len", &self.bytes.len()).finish() } }

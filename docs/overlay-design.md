@@ -172,7 +172,7 @@ truly changes (a tab's pill), and then only that part.
 | Morph | In a headset | On a desktop | Time |
 | --- | --- | --- | --- |
 | Tile to page | the sheet grows out of the tile pressed: the overlay's own place and width (0.86 to 1 about the tile's middle) and alpha. Its page, its back and the pills over it are on one spring: one thing. Each part's rectangle is made once a turn (`vr::lies_now`) and both the room's quad and the hand's come from it, so the picture and what a laser reaches on it stay one thing on the hand-mounted Quick Menu too | the sheet's windows slide 26 units from the tile's side, all the same way, and fade in (`SourceConstantAlpha`); a layered window is not scaled. The pointer is read where the window is seen, not where it is going (`desk_shared::off_its_place`) | all but there in 170 ms, at rest within 19 frames at 72 Hz |
-| Tab to tab | the lit pill slides along the head to the new tab, its colour going from the one tool's to the other's; a tab is written in the pill's ink while it lies under it. The head alone is painted for it; the page changes once, as soon as it is painted. Another tab pressed before it is home turns it from where it is, in the colour it has there | the same: a strip of the head to the back's window at each step, nothing to the page's | 180 ms |
+| Tab to tab | the lit pill slides along the head to the new tab, its colour going from the one tool's to the other's; a tab is written in the pill's ink while it lies under it. The head alone is painted for it; the page changes once, as soon as it is painted. Another tab pressed before it is home turns it from where it is, in the colour it has there | a cut: the head is painted once with its page (`Panels::in_windows`). A screen's window is given to it whole for any strip that changed, so the slide waits there for a window that can be shown in part | 180 ms in a headset |
 | Button to sheet | the same morph as a tile's: whatever is pressed and opens a sheet is what the sheet comes out of (a card of All tools, a cell of the ring). A sheet nothing was pressed for (a request of the service's, a view taken back) comes as parts did before | the same | the same |
 | A part appearing with others | as today: a spring (320, 24) from 26 units, 22 ms apart | the same | under 300 ms |
 
@@ -267,6 +267,11 @@ three runs, a debug build on a busy machine: pictures and megapixels are exact c
 A tab switch is nine pictures more than it first was, each a strip of the head (about 0.014 MP), for the same megapixels within a
 tenth. Pointing and the pictures' coming in fell as well: a part that changed in one place no longer hands its window whole. In a
 headset nothing changed by these fixes (SteamVR's one texture was already handed its changed rows); its bench was not run again.
+
+**Since the re-check of 9fd6c694 the pill does not slide on a desktop.** Those megapixels count what is copied into a window's
+picture, but Windows is then given the layered window whole (`desktop.rs`, `UpdateLayeredWindow`) and a Mac's panel is copied whole,
+13 times a switch. So where the parts are windows a tab switch is a cut, one paint of the head as before the overhaul; the nine strips
+of the table's "now" column are gone (not measured again). The slide comes back there with a window that can be shown in part.
 
 How it is proved: the same bench, same script, before and after each slice, in the default look with the background on
 (`--appearance orbiters:nunito:pattern-waves:accent`); the numbers go in each slice's commit message. Uploads to the GPU are timed with

@@ -279,6 +279,7 @@ impl Rig {
         snap.steamvr.running = mode == Mode::Vr;
         snap.steamvr.overlay = mode == Mode::Vr;
         let mut panels = Panels::new(Arc::new(crate::screenshot::Still), if mode == Mode::Vr { 2.0 } else { 1.0 }, true);
+        if mode != Mode::Vr { panels = panels.in_windows(); }
         let page_fonts = log.as_ref().map(|_| {
             // Only the untimed visual replay. The full fixture corpus prevents skipped
             // intermediate scroll rows from changing the date/title glyph allocations.

@@ -1160,6 +1160,9 @@ pub struct Panels {
     favorite_choice: Option<String>,
     /// The tab that was lit when the sheet was last painted: when another is, with the sheet still up, the pill slides there ([`panels::TabSlide`]).
     tab_seen: Option<Action>,
+    /// The parts are a screen's windows, each handed to it whole whatever part of it changed ([`Panels::in_windows`]): the lit tab's pill does not slide there,
+    /// a tab switch is one paint of the head.
+    tab_cut: bool,
     /// The middle of what the press under way is on, where the parts are placed: a sheet it opens comes out of it ([`Morph`]). Only during that press.
     pressed_at: Option<Pos2>,
     /// The worlds' own pictures, for the gallery's recordings that kept none (round 10's judges: half a screen of empty cards).
@@ -1378,6 +1381,7 @@ impl Panels {
             favorite_choice: None,
             pressed_at: None,
             tab_seen: None,
+            tab_cut: false,
             gallery_world_pictures: HashMap::new(),
             open: None,
             recents: Recents::default(),
@@ -1431,10 +1435,20 @@ impl Panels {
         }
     }
 
+    /// These parts are a screen's windows (over VRChat in desktop mode). A layered window is given to Windows whole, and a Mac's panel copied whole, for
+    /// any strip of it that changed: the 13 steps of the lit tab's pill were 13 whole windows a tab switch (review of 9fd6c694). So no slide here, a cut,
+    /// until a window can be shown in part. A headset's texture takes its changed rows alone and keeps the slide.
+    #[cfg_attr(not(any(test, windows)), allow(dead_code))]
+    pub fn in_windows(mut self) -> Self {
+        self.tab_cut = true;
+        self
+    }
+
     /// These parts are on a Mac's screen: nothing of a headset is offered, and a 3D picture only where its engine gives VRChat's stream camera (`LauncherState::camera`).
     #[cfg_attr(not(any(test, target_os = "macos")), allow(dead_code))]
     pub fn on_a_mac(mut self) -> Self {
         self.mac = true;
+        self.tab_cut = true;
         self.facts.mac = true;
         // (a Mac's trackpad and pointer, read afterwards from a real hand's session)
         self.trace_scrolls = true;
@@ -5282,14 +5296,28 @@ impl Panels {
     fn publish_page(&mut self, frame: &page_painter::Frame, show: &mut impl FnMut(&Panel, [u32; 4])) -> bool {
         let Some(page) = self.takeover.as_ref() else { return false };
         if page.px != frame.px { return false; }
+        // The sheet's picture last published here, of which this one says what it changed.
+        let published = if page.painted { page.holds } else { 0 };
         let Some(back) = self.list.iter_mut().find(|p| p.zone == Zone::SheetBack) else { return false };
         let Some((header, spec)) = frame.header.as_ref().zip(frame.header_spec.as_ref()) else { return false };
         if back.px != spec.px { return false; }
         let at = Instant::now();
         let pressed = back.pressed.and_then(|i| back.items.get(i)).map(|i| i.action);
-        let changed = !back.painted || match &header.pixels { Some(pixels) => !same_picture(true, back.shown_pixels.as_ref(), pixels), None => header.changed };
         // The sheet's one picture, which each of the two shows its rows of; or their own, where the page is not in its sheet yet.
         let sheet = frame.composed.as_ref();
+        // This head may say it is as it was and the picture still hold another head than the one shown: the one painted before it was never read (the
+        // pill's last step, with a picture of the page alone made in its place), and what that one changed is carried in this one's area
+        // (`Change::after_untaken`). So where the area reaches the head's rows, those rows are compared with the ones shown: the pill stayed where its
+        // step before last had left it until something else painted the head (review of 9fd6c694). A headset's texture takes the area itself.
+        let head_owed = |back: &Panel| sheet.is_some_and(|c| {
+            let Some(area) = c.change.to_hand_on(published, c.px) else { return false };
+            let row = c.px[0] as usize * 4;
+            area[1] < c.top && {
+                let rows = area[1] as usize * row..area[3].min(c.top) as usize * row;
+                back.pixels().get(rows.clone()) != c.pixels.get(rows)
+            }
+        });
+        let changed = !back.painted || match &header.pixels { Some(pixels) => !same_picture(true, back.shown_pixels.as_ref(), pixels), None => header.changed || head_owed(back) };
         // Of that one picture each is handed only what it lacks: a step of the lit tab's pill is a strip of the head, and nothing of the page. Handed whole
         // at each step, a tab switch on a desktop was 15 megapixels to its two windows instead of 1.4 (review of 2b8b3f69).
         let back_part = Self::rows_to_hand_on(sheet, back.painted.then_some(back.holds), back.px, 0).filter(|_| changed);
@@ -6286,7 +6314,7 @@ impl Panels {
     }
 
     /// Before a paint: the tab lit now. Another than at the last paint, the sheet up at both: its pill starts from the old one's place, so that no
-    /// picture ever shows it arrived before it left. A sheet opening or closing, Reduce motion, the retro look, or a tab with no place: a cut.
+    /// picture ever shows it arrived before it left. A sheet opening or closing, Reduce motion, the retro look, a screen's windows ([`Panels::in_windows`]), or a tab with no place: a cut.
     fn follow_tab(&mut self) {
         let lit = panels::lit_tab(&self.facts).filter(|_| self.takeover.is_some());
         if lit == self.tab_seen {
@@ -6296,7 +6324,7 @@ impl Panels {
         // Another tab pressed before the pill was home: it turns from where it is.
         let on_its_way = self.facts.tab_slide;
         let slide = match (before, lit, self.back_place) {
-            (Some(before), Some(now), Some(back)) if self.elastic && !panels::look::retro() => {
+            (Some(before), Some(now), Some(back)) if self.elastic && !self.tab_cut && !panels::look::retro() => {
                 panels::TabSlide::between(&self.facts, back.logical().x, before, now).map(|slide| on_its_way.map_or(slide, |rolling| slide.from_where(&rolling)))
             }
             _ => None,

@@ -3216,18 +3216,18 @@ fn a_tab_pressed_while_the_pill_is_on_its_way_turns_it_from_where_it_is() {
     assert!(steps as f32 * 0.011 <= super::TAB_SLIDE + 0.03, "home in {steps} turns");
 }
 
-/// Review of 2b8b3f69: for each step of the pill the sheet was handed whole, its head and its page, which on a desktop is two windows of 0.7 megapixels
-/// each time (15 megapixels a tab switch instead of 1.4). A step of the pill hands over a strip of the head and nothing of the page.
-#[test]
-fn a_step_of_the_tabs_pill_hands_over_a_strip_of_the_head() {
+/// From Instances to Pictures, turn by turn at the pace of a headset's frames until all is shown: the strips of the head handed to the back (with its
+/// size), how often the back was handed beyond its head, how often the page, how often the page with a strip, and whether the pill ever slid.
+fn a_tab_switchs_hand_overs(in_windows: bool) -> (Vec<([u32; 2], [u32; 4])>, usize, usize, usize, bool) {
     let mut person = Person::new();
+    person.panels.tab_cut = in_windows;
     person.panels.stage.async_pages = true;
     person.around = Some(Around::QuickMenu);
     person.turns(3);
     person.press(Action::Page(Target::Instances));
     person.turns_until_at_rest("the Instances sheet");
     person.press(Action::Pictures);
-    assert!(person.panels.facts.tab_slide.is_some(), "the pill on its way");
+    let mut slid = person.panels.facts.tab_slide.is_some();
     // The head's rows of the back's picture, to the end of the painter's last tile over them (what changed is told in whole tiles of 32 pixels).
     let back_tall = person.panels.back_place.expect("the back").logical().y;
     let head_rows = |px: [u32; 2]| (super::panels::SHEET_HEAD / back_tall * px[1] as f32).ceil() as u32 + 32;
@@ -3240,6 +3240,7 @@ fn a_step_of_the_tabs_pill_hands_over_a_strip_of_the_head() {
         assert!(began.elapsed() < Duration::from_secs(20), "the pill never came home");
         std::thread::sleep(Duration::from_millis(if person.panels.facts.tab_slide.is_some() { 11 } else { 2 }));
         let handed = turn_sized(&mut person.panels, &person.snap, person.around, person.library, 0.011, person.sheet_size);
+        slid |= person.panels.facts.tab_slide.is_some();
         quiet = if handed.is_empty() && person.panels.facts.tab_slide.is_none() && !person.panels.stage.painter.busy() { quiet + 1 } else { 0 };
         let page = handed.iter().any(|(zone, ..)| *zone == Zone::Takeover);
         pages += page as usize;
@@ -3254,6 +3255,15 @@ fn a_step_of_the_tabs_pill_hands_over_a_strip_of_the_head() {
             }
         }
     }
+    (strips, beyond, pages, page_with_a_strip, slid)
+}
+
+/// Review of 2b8b3f69: for each step of the pill the sheet was handed whole, its head and its page (15 megapixels a tab switch instead of 1.4 where the
+/// parts are windows). A step of the pill hands over a strip of the head and nothing of the page: what a headset's parts are handed.
+#[test]
+fn a_step_of_the_tabs_pill_hands_over_a_strip_of_the_head() {
+    let (strips, beyond, pages, page_with_a_strip, slid) = a_tab_switchs_hand_overs(false);
+    assert!(slid, "the pill on its way");
     // The page is handed over for its own changes (Instances to Pictures, its list and its pictures coming in), and the back beyond its head with them.
     // A step of the pill alone is a strip of the head, and nothing of the page goes with it.
     let said = format!("{} strips, the back beyond its head {beyond} times, the page {pages} times", strips.len());
@@ -3262,6 +3272,70 @@ fn a_step_of_the_tabs_pill_hands_over_a_strip_of_the_head() {
     for (px, area) in &strips {
         assert!((area[2] - area[0]) as u64 * (area[3] - area[1]) as u64 * 4 <= px[0] as u64 * px[1] as u64, "a quarter of the sheet at most: {area:?} of {px:?}");
     }
+}
+
+/// Review of 9fd6c694: a screen's window is given to it whole for any strip that changed (Windows' layered window, a Mac's panel), so the pill's 13 steps
+/// were 13 whole windows a tab switch. Where the parts are windows the pill does not slide: the head is painted once for the switch, with its page, and no
+/// strip of it follows.
+#[test]
+fn in_windows_a_tab_switch_is_a_cut() {
+    let (strips, beyond, pages, _, slid) = a_tab_switchs_hand_overs(true);
+    assert!(!slid, "no slide where the parts are windows");
+    assert!(beyond >= 1 && pages >= 1, "the switch itself is shown: the back {beyond} times, the page {pages} times");
+    assert_eq!(strips, Vec::new(), "the head was painted again after the switch");
+}
+
+/// Review of 9fd6c694: the pill's last step is painted, and before it is read a picture of the page alone takes its place. The worker carries what the
+/// unread one changed (`Change::after_untaken`), but the newest head says it is as it was, and the back was handed nothing: the pill stayed where the step
+/// before last had left it until something else painted the head. What is carried is handed over whatever the newest head says, to a window and to a
+/// headset's texture; and a picture of the page alone, its head as shown, still hands the back nothing.
+#[test]
+fn what_an_unread_picture_changed_of_the_head_is_handed_over_with_the_next() {
+    use super::page_painter::{either, Change, CompleteSheet, PixelBuffer};
+    let mut person = Person::new();
+    person.panels.stage.async_pages = true;
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    person.press(Action::Page(Target::Instances));
+    person.turns_until_at_rest("the Instances sheet");
+    let shown = person.panels.stage.cache.last().expect("the page shown").clone();
+    let sheet = shown.composed.clone().expect("the sheet's one picture");
+    let (wide, top) = (sheet.px[0], sheet.top);
+    assert!(top >= 48 && wide >= 200 && sheet.px[1] >= top + 160, "{:?} with its page {top} rows down", sheet.px);
+    // A headset's texture holds the picture shown.
+    let mut texture = super::vr::SheetPicture::default();
+    texture.adopt(sheet.clone());
+    texture.changed = None;
+    let other = |pixels: &mut [u8], area: [u32; 4]| for y in area[1]..area[3] { for x in area[0]..area[2] { pixels[((y * wide + x) * 4) as usize] ^= 0xff; } };
+    let next = |from: &CompleteSheet, pixels: Vec<u8>, area: Option<[u32; 4]>| {
+        let mut frame = shown.clone();
+        frame.header.as_mut().expect("its head").changed = false;
+        frame.composed = Some(CompleteSheet { pixels: PixelBuffer::of(pixels), change: Change { number: from.change.number + 1_000_000, since: from.change.number, area }, ..from.clone() });
+        frame
+    };
+    // The pill's last step (never read) made some of the head another, and the picture made in its place changed the page: it carries both.
+    let (pill, body) = ([64, 8, 160, 40], [32, top + 64, 96, top + 128]);
+    let mut pixels = sheet.pixels.as_slice().to_vec();
+    other(&mut pixels, pill);
+    other(&mut pixels, body);
+    let carried = next(&sheet, pixels.clone(), either(Some(pill), Some(body)));
+    let mut handed = Vec::new();
+    assert!(person.panels.publish_page(&carried, &mut |panel: &super::Panel, area: [u32; 4]| handed.push((panel.zone, area))));
+    let holds = |area: [u32; 4], of: [u32; 4]| area[0] <= of[0] && area[1] <= of[1] && area[2] >= of[2] && area[3] >= of[3];
+    let back = handed.iter().find(|(zone, _)| *zone == Zone::SheetBack).unwrap_or_else(|| panic!("the back is handed nothing of its head: {handed:?}"));
+    assert!(holds(back.1, pill), "the back's part {:?} holds the pill's {pill:?}", back.1);
+    assert!(handed.iter().any(|(zone, _)| *zone == Zone::Takeover), "and the page its own: {handed:?}");
+    texture.adopt(person.panels.take_sheet_picture().expect("the picture published"));
+    let part = texture.changed.take().expect("a headset's texture is handed a part");
+    assert!(holds(part, pill) && holds(part, body), "a headset's part {part:?} holds the pill's {pill:?} and the page's {body:?}");
+    // Then the page alone, in whole tiles of the painter that reach up into the head, which is as shown: nothing for the back.
+    let published = carried.composed.as_ref().unwrap();
+    let body = [32, top, 96, top + 64];
+    other(&mut pixels, body);
+    let page_alone = next(published, pixels, Some([0, top - top % 32 - 32, 128, top + 64]));
+    let mut handed = Vec::new();
+    assert!(person.panels.publish_page(&page_alone, &mut |panel: &super::Panel, area: [u32; 4]| handed.push((panel.zone, area))));
+    assert_eq!(handed.iter().map(|(zone, _)| *zone).collect::<Vec<_>>(), [Zone::Takeover], "the page alone: {handed:?}");
 }
 
 /// From tab to tab the lit pill slides along the head: it starts at the old tab's place in the old tab's colour, only the head is painted for it (the page

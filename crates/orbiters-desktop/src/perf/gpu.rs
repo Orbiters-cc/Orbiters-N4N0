@@ -34,6 +34,11 @@ pub struct GpuNow {
 /// The card shown beside VRChat: which, and the shares of N4N0's processes, of VRChat's and of all on it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ShownCard {
+    /// Which card: `luid_0x…_0x…_phys_0` (two cards of the same name still differ).
+    pub id: String,
+    /// It is VRChat's: VRChat runs and holds its graphics memory there. Otherwise it is N4N0's, or the busiest, and never said
+    /// to be VRChat's (re-check of batch 1208: before VRChat started, the Intel card was called "VRChat's render card").
+    pub of_vrchat: bool,
     /// Its name ("NVIDIA GeForce RTX 4080"), when DXGI gave one.
     pub name: Option<String>,
     pub ours: Option<f32>,
@@ -68,7 +73,8 @@ impl GpuNow {
 
     /// The card VRChat renders on (where it holds the most dedicated memory: steadier than its busiest engine), else N4N0's,
     /// else the card with the most in use; none without a card.
-    pub fn shown_card(&self, vrchat: &[u32], ours: &[u32]) -> Option<String> {
+    /// Whether it is VRChat's comes with it.
+    pub fn shown_card(&self, vrchat: &[u32], ours: &[u32]) -> Option<(String, bool)> {
         let most_of = |pids: &[u32]| {
             let mut per: HashMap<&str, f32> = HashMap::new();
             for (p, card, mb) in &self.memory {
@@ -78,13 +84,15 @@ impl GpuNow {
             }
             per.into_iter().filter(|(_, mb)| *mb > 0.0).max_by(|a, b| a.1.total_cmp(&b.1)).map(|(c, _)| c.to_string())
         };
-        most_of(vrchat).or_else(|| most_of(ours)).or_else(|| self.cards_mb.iter().max_by(|a, b| a.1.total_cmp(&b.1)).map(|(c, _)| c.clone()))
+        most_of(vrchat).map(|c| (c, true)).or_else(|| most_of(ours).or_else(|| self.cards_mb.iter().max_by(|a, b| a.1.total_cmp(&b.1)).map(|(c, _)| c.clone())).map(|c| (c, false)))
     }
 
     /// The card shown beside VRChat ([`Self::shown_card`]) and the shares there.
     pub fn shown(&self, vrchat: &[u32], ours: &[u32]) -> Option<ShownCard> {
-        let card = self.shown_card(vrchat, ours)?;
+        let (card, of_vrchat) = self.shown_card(vrchat, ours)?;
         Some(ShownCard {
+            id: card.clone(),
+            of_vrchat,
             name: self.names.iter().find(|(c, _)| *c == card).map(|(_, n)| n.clone()),
             ours: (!ours.is_empty()).then(|| self.of_on(ours, &card)),
             vrchat: (!vrchat.is_empty()).then(|| self.of_on(vrchat, &card)),
@@ -168,7 +176,7 @@ pub fn now_of(engines: Vec<(u32, String, f32)>, process_memory: &[(String, f64)]
     }
     now.by_pid = by_pid;
     // Without a process to go by: the card with the most in use (the one games use).
-    let card = now.shown_card(&[], &[]);
+    let card = now.shown_card(&[], &[]).map(|(c, _)| c);
     now.system = card.as_deref().map_or(0.0, |c| now.card(c));
     now.vram_used_mb = card.as_deref().and_then(|c| now.cards_mb.iter().find(|(k, _)| k == c)).map_or(0.0, |(_, mb)| *mb);
     now
@@ -356,12 +364,15 @@ mod tests {
         // Never 90 (the two cards' 3D engines added): the RTX's busiest engine.
         assert_eq!(now.system, 50.0);
         let shown = now.shown(&[20], &[10, 11]).unwrap();
-        assert_eq!(shown, ShownCard { name: Some("NVIDIA GeForce RTX 4080".into()), ours: Some(4.0), vrchat: Some(46.0), whole: 50.0, vram_mb: Some(9000.0) });
+        assert_eq!(shown, ShownCard { id: nvidia.into(), of_vrchat: true, name: Some("NVIDIA GeForce RTX 4080".into()), ours: Some(4.0), vrchat: Some(46.0), whole: 50.0, vram_mb: Some(9000.0) });
         // N4N0 over all its cards (the Footprint's column, Task Manager's): its busiest engine of either, not 44.
         assert_eq!(now.of(&[10, 11]).0, 40.0);
-        // VRChat not running: the card N4N0 holds the most memory on.
-        assert_eq!(now.shown(&[], &[10, 11]).unwrap().name.as_deref(), Some("NVIDIA GeForce RTX 4080"));
-        assert_eq!(now.shown(&[], &[10]).unwrap(), ShownCard { name: Some("Intel(R) UHD Graphics 770".into()), ours: Some(40.0), vrchat: None, whole: 40.0, vram_mb: Some(300.0) });
+        // VRChat not running: the card N4N0 holds the most memory on, never said to be VRChat's.
+        let before = now.shown(&[], &[10, 11]).unwrap();
+        assert_eq!((before.name.as_deref(), before.of_vrchat), (Some("NVIDIA GeForce RTX 4080"), false));
+        assert_eq!(now.shown(&[], &[10]).unwrap(), ShownCard { id: intel.into(), of_vrchat: false, name: Some("Intel(R) UHD Graphics 770".into()), ours: Some(40.0), vrchat: None, whole: 40.0, vram_mb: Some(300.0) });
+        // VRChat started but holds no graphics memory yet: still not called its card.
+        assert!(!now.shown(&[99], &[10]).unwrap().of_vrchat);
     }
 
     /// Windows' counters on this computer: the query opens and gives a second reading (ignored: needs a GPU's counters).

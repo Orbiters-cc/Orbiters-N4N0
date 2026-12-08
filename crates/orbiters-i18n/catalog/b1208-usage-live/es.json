@@ -37,5 +37,7 @@
   "On {card}, the graphics card VRChat renders on: each program's busiest engine there, as Task Manager's GPU column.": "En {card}, la tarjeta gráfica en la que VRChat renderiza: el motor más ocupado de cada programa en ella, como la columna GPU del Administrador de tareas.",
   "Off lets the translation model go once its reader has finished.": "Al desactivarla, libera el modelo de traducción cuando su lector termina.",
   "Its speech recognition, N4N0's ears: off ends it and gives its memory back. A download of its speech models goes on until it ends or is cancelled.": "Su reconocimiento de voz, los oídos de N4N0: al desactivarlo, se detiene y libera su memoria. Una descarga de sus modelos de voz continúa hasta que termine o se cancele.",
-  "These readings are from before: the next comes within a second or two.": "Estas mediciones son de antes: la siguiente llega en uno o dos segundos."
+  "These readings are from before: the next comes within a second or two.": "Estas mediciones son de antes: la siguiente llega en uno o dos segundos.",
+  "On {card}: VRChat renders on no card yet, so this is the one N4N0 uses, or the busiest. Each program's busiest engine there, as Task Manager's GPU column.": "En {card}: VRChat aún no renderiza en ninguna tarjeta, así que esta es la que usa N4N0, o la más ocupada. El motor más ocupado de cada programa en ella, como la columna GPU del Administrador de tareas.",
+  "The lines break where the card shown changed.": "Las líneas se cortan donde cambió la tarjeta mostrada."
 }

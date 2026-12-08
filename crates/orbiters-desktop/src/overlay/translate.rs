@@ -982,20 +982,14 @@ impl TranslateHost {
     }
 
     /// Whether the reader turned off last is still finishing: its thread in a look, or its model not let go yet (batch 1208:
-    /// Off then On at once started a second reader, and a second model of about 1 GB, beside the first). Not past
-    /// [`ENDING_WAIT_MOST`]: a reader that never ends does not keep translation off for good.
+    /// Off then On at once started a second reader, and a second model of about 1 GB, beside the first). See [`last_reader_waits`].
     fn last_still_ending(&mut self, now: Instant) -> bool {
         self.retired.reap();
         if let Some(seen) = self.model.try_now(ROLE) {
             self.model_seen = seen;
         }
         let holds = self.model_seen.as_ref().is_some_and(|m| m.held != crate::state::ModelHeld::Released);
-        if self.retired.0.is_empty() && !holds {
-            self.ending_since = None;
-            return false;
-        }
-        let since = *self.ending_since.get_or_insert(now);
-        now.duration_since(since) < ENDING_WAIT_MOST
+        last_reader_waits(!self.retired.0.is_empty(), holds, &mut self.ending_since, now)
     }
 
     /// The scene's quads onto the pooled overlays: a line keeps its overlay while it shows.
@@ -1334,6 +1328,22 @@ fn fresh_shared(load: FrameLoad) -> Shared {
 /// The longest On waits for the reader turned off last to finish ([`TranslateHost::last_still_ending`]): a look and a decoder
 /// step take well under a second, a model still loading 2-4 s.
 pub(crate) const ENDING_WAIT_MOST: Duration = Duration::from_secs(20);
+
+/// Whether On waits for the reader turned off last (the VR overlay's and the desktop's alike, batch 1208): always while its
+/// thread runs, as that thread may own a model of about 1 GB and a second reader would load another beside it (the page says
+/// "Stopping" meanwhile). Once it has ended, its model's watch may still say held: waited for [`ENDING_WAIT_MOST`] at most from
+/// then (a watch that never says let go does not keep translation off for good), `since` keeping when that wait began.
+pub(crate) fn last_reader_waits(alive: bool, holds: bool, since: &mut Option<Instant>, now: Instant) -> bool {
+    if alive {
+        *since = None;
+        return true;
+    }
+    if !holds {
+        *since = None;
+        return false;
+    }
+    now.duration_since(*since.get_or_insert(now)) < ENDING_WAIT_MOST
+}
 
 /// Reading threads turned off and not yet joined.
 #[derive(Default)]
@@ -2849,7 +2859,36 @@ mod tests {
         host.model = ModelTrack { watch: Some(stuck), before_mb: None };
         let t1 = Instant::now();
         assert!(host.last_still_ending(t1));
-        assert!(!host.last_still_ending(t1 + ENDING_WAIT_MOST + Duration::from_millis(1)), "a reader that never ends does not keep translation off");
+        assert!(!host.last_still_ending(t1 + ENDING_WAIT_MOST + Duration::from_millis(1)), "a watch that never lets go does not keep translation off");
+    }
+
+    /// Re-check of batch 1208: a reader still running (its model owned) 20 s after On let a second reader start beside it. It is
+    /// now waited for as long as it runs; the bound counts only from its end.
+    #[test]
+    fn a_reader_still_running_is_waited_for_past_the_bound() {
+        let mut since = None;
+        let t0 = Instant::now();
+        assert!(last_reader_waits(true, true, &mut since, t0));
+        assert!(last_reader_waits(true, true, &mut since, t0 + ENDING_WAIT_MOST * 3), "never two readers");
+        // Ended at last, its watch not yet let go: the bound starts now, not at On.
+        let ended = t0 + ENDING_WAIT_MOST * 3 + Duration::from_millis(1);
+        assert!(last_reader_waits(false, true, &mut since, ended));
+        assert!(last_reader_waits(false, true, &mut since, ended + ENDING_WAIT_MOST - Duration::from_millis(1)));
+        assert!(!last_reader_waits(false, true, &mut since, ended + ENDING_WAIT_MOST));
+        assert!(!last_reader_waits(false, false, &mut since, ended));
+        assert_eq!(since, None);
+        // The VR host: a reader that outlives the bound still holds On back.
+        let mut host = TranslateHost::default();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        host.retired.push(std::thread::spawn(move || {
+            let _ = wait.recv();
+        }));
+        let t1 = Instant::now();
+        assert!(host.last_still_ending(t1));
+        assert!(host.last_still_ending(t1 + ENDING_WAIT_MOST * 2));
+        go.send(()).unwrap();
+        host.retired.join_all();
+        assert!(!host.last_still_ending(t1 + ENDING_WAIT_MOST * 2));
     }
 
     #[test]

@@ -608,6 +608,7 @@ impl Controller {
                                 machine.gpu_percent = Some(card.whole);
                                 machine.vram_used_mb = card.vram_mb.or(machine.vram_used_mb);
                                 machine.gpu_card = card.name.clone();
+                                machine.gpu_card_of_vrchat = card.of_vrchat;
                             }
                             machine.vrchats = read.vrchats as u16;
                         }
@@ -615,7 +616,7 @@ impl Controller {
                         if let (true, Some(read)) = (live, read_now.as_ref()) {
                             seq += 1;
                             let turns = LIVE_LOOPS.locked().now(Instant::now());
-                            let point = crate::perf::live::point(seq, unix_ms(), &read.rows, &machine, crate::footprint_view::cores(), turns.as_ref(), read.card.as_ref());
+                            let point = crate::perf::live::point(seq, unix_ms(), &read.rows, &machine, crate::footprint_view::cores(), turns.as_ref(), read.card.as_ref(), every.as_millis() as u32);
                             crate::perf::live::push_tail(&mut tail, point);
                         }
                         // How often a point comes (every second, or every 15 s beside a game on a Mac): the graph's gaps go by it.

@@ -448,7 +448,7 @@ fn live_card(ui: &mut Ui, cx: &Cx, index: usize, live: &mut Live) {
         let of = |f: &dyn Fn(&crate::perf::live::LivePoint) -> Option<f32>| points.iter().map(f).collect::<Vec<_>>();
         let span_ms = SPAN_S * 1000;
         let whole = chart::whole(ui);
-        let graph_of = |lines, unit, guide, floor| Graph { unit, times: times.clone(), lines, guide, floor, span_ms, now_ms, every_ms: facts.every_ms, fresh: facts.fresh.is_some() };
+        let graph_of = |lines, unit, guide, floor, joins| Graph { unit, times: times.clone(), lines, guide, floor, span_ms, now_ms, joins, fresh: facts.fresh.is_some() };
         // Several VRChats: their figures together, said.
         let several = (snap.footprint.vrchats > 1).then(|| orbiters_i18n::tr!("{count} VRChats run: their figures are added together.", count = snap.footprint.vrchats));
         let (graph, mut about) = match live.view {
@@ -477,7 +477,7 @@ fn live_card(ui: &mut Ui, cx: &Cx, index: usize, live: &mut Live) {
                     tr("Neither N4N0's SteamVR overlay nor its panels beside VRChat's menus run now.")
                 };
                 about = format!("{about} {now}");
-                (graph_of(lines, "ms", guide, 5.0), about)
+                (graph_of(lines, "ms", guide, 5.0, live_joins(points, false)), about)
             }
             LiveView::Processor => {
                 let lines = vec![
@@ -485,7 +485,7 @@ fn live_card(ui: &mut Ui, cx: &Cx, index: usize, live: &mut Live) {
                     Line { label: "VRChat", color: chart::VRCHAT, stroke: Stroke2::Solid, values: of(&|p| p.cpu[1]) },
                     Line { label: tr("Whole computer"), color: whole, stroke: Stroke2::Dotted, values: of(&|p| p.cpu[2]) },
                 ];
-                (graph_of(lines, "%", None, 10.0), tr("Shares of the whole processor, all its cores together, as Task Manager counts them.").to_string())
+                (graph_of(lines, "%", None, 10.0, live_joins(points, false)), tr("Shares of the whole processor, all its cores together, as Task Manager counts them.").to_string())
             }
             LiveView::GraphicsCard => {
                 let lines = vec![
@@ -493,17 +493,23 @@ fn live_card(ui: &mut Ui, cx: &Cx, index: usize, live: &mut Live) {
                     Line { label: "VRChat", color: chart::VRCHAT, stroke: Stroke2::Solid, values: of(&|p| p.gpu[1]) },
                     Line { label: tr("Whole card"), color: whole, stroke: Stroke2::Dotted, values: of(&|p| p.gpu[2]) },
                 ];
-                // The card shown, by name: a computer may have two, never added together.
+                // The card shown, by name: a computer may have two, never added together. Called VRChat's only once VRChat
+                // renders on it (re-check of batch 1208).
                 let mut about = match &snap.footprint.gpu_card {
-                    Some(card) => orbiters_i18n::tr!("On {card}, the graphics card VRChat renders on: each program's busiest engine there, as Task Manager's GPU column.", card = card),
+                    Some(card) if snap.footprint.gpu_card_of_vrchat => orbiters_i18n::tr!("On {card}, the graphics card VRChat renders on: each program's busiest engine there, as Task Manager's GPU column.", card = card),
+                    Some(card) => orbiters_i18n::tr!("On {card}: VRChat renders on no card yet, so this is the one N4N0 uses, or the busiest. Each program's busiest engine there, as Task Manager's GPU column.", card = card),
                     None => tr("Shares of the graphics card: each program's busiest engine, as Task Manager's GPU column.").to_string(),
                 };
+                let mut cards = points.iter().map(|p| p.card).filter(|c| *c != 0);
+                if cards.next().is_some_and(|first| cards.any(|c| c != first)) {
+                    about = format!("{about} {}", tr("The lines break where the card shown changed."));
+                }
                 if snap.footprint.gpu_unavailable {
                     if let Some(why) = crate::footprint_view::gpu_note(snap) {
                         about = format!("{about} {why}");
                     }
                 }
-                (graph_of(lines, "%", None, 10.0), about)
+                (graph_of(lines, "%", None, 10.0, live_joins(points, true)), about)
             }
         };
         if let Some(several) = several.filter(|_| live.view != LiveView::FrameTime) {
@@ -529,7 +535,7 @@ fn live_card(ui: &mut Ui, cx: &Cx, index: usize, live: &mut Live) {
 /// at their real ages, and only the newest, when fresh, says what runs now (VR or the desktop, the headset's rate).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct LiveFacts {
-    /// How often points come, ms (from the points, else as the service said, else a second).
+    /// How often points come now, ms: as the service says (a second when it says nothing).
     every_ms: u64,
     /// The newest point, when within a gap of now.
     fresh: Option<crate::perf::live::LivePoint>,
@@ -539,13 +545,34 @@ struct LiveFacts {
     headset_ms: Option<f32>,
 }
 
+/// Freshness goes by the service's cadence now, or the newest point's own if slower (re-check of batch 1208, L4/L6: the
+/// median of the last twenty intervals blanked the readings for ten points after the cadence changed).
 fn live_facts(points: &std::collections::VecDeque<crate::perf::live::LivePoint>, now_ms: u64, every_said_ms: u32) -> LiveFacts {
     use super::live_chart as chart;
-    let times: Vec<u64> = points.iter().map(|p| p.at_ms).collect();
-    let every_ms = if times.len() >= 2 { chart::cadence(&times) } else { u64::from(every_said_ms).max(1_000) };
-    let fresh = points.back().copied().filter(|p| now_ms.saturating_sub(p.at_ms) <= chart::gap_ms(every_ms));
+    let every_ms = u64::from(every_said_ms).max(1_000);
+    let fresh = points.back().copied().filter(|p| now_ms.saturating_sub(p.at_ms) <= chart::gap_ms(every_ms.max(point_every(p))));
     let vrchat = fresh.and_then(|p| p.vrchat);
     LiveFacts { every_ms, fresh, vr: vrchat.is_some(), ours: fresh.is_some_and(|p| p.n4n0_ms.is_some()), headset_ms: vrchat.and_then(|v| v.budget_ms) }
+}
+
+/// How often points came when this one was made, ms (a second for a point that does not say).
+fn point_every(p: &crate::perf::live::LivePoint) -> u64 {
+    u64::from(p.every_ms).max(1_000)
+}
+
+/// Whether each point is joined to the one before: within a gap of their own cadences, and, for the graphics card
+/// (`by_card`), on the same card (re-check of batch 1208: the window's Intel card shown before VRChat started on the RTX
+/// would otherwise run on into it, under its name).
+fn live_joins(points: &std::collections::VecDeque<crate::perf::live::LivePoint>, by_card: bool) -> Vec<bool> {
+    use super::live_chart as chart;
+    (0..points.len())
+        .map(|i| {
+            i > 0 && {
+                let (a, b) = (&points[i - 1], &points[i]);
+                chart::joined((a.at_ms, point_every(a)), (b.at_ms, point_every(b))) && (!by_card || a.card == b.card)
+            }
+        })
+        .collect()
 }
 
 /// The graph is on the screen: its own rectangle inside what the page shows (the card's section is laid out 100,000 points
@@ -766,5 +793,40 @@ mod live_tests {
         let slow: VecDeque<LivePoint> = (0..5u64).map(|k| LivePoint { seq: k + 1, at_ms: 1_000_000 + k * 15_000, n4n0_ms: Some(2.0), ..Default::default() }).collect();
         let facts = live_facts(&slow, 1_000_000 + 4 * 15_000 + 20_000, 15_000);
         assert_eq!((facts.every_ms, facts.ours, facts.vr), (15_000, true, false));
+    }
+
+    /// Re-check of batch 1208 (L4/L6): a Mac goes from a point a second to one every 15 s when VRChat starts. The newest point
+    /// stays fresh by the service's cadence now, and the line goes on, from the first slow point on.
+    #[test]
+    fn a_new_cadence_neither_blanks_nor_breaks() {
+        let mut points: VecDeque<LivePoint> = (0..60u64).map(|k| LivePoint { seq: k + 1, at_ms: 1_000_000 + k * 1000, n4n0_ms: Some(1.0), every_ms: 1000, ..Default::default() }).collect();
+        let last = points.back().unwrap().at_ms;
+        for k in 1..=2u64 {
+            points.push_back(LivePoint { seq: 60 + k, at_ms: last + k * 15_000, n4n0_ms: Some(1.0), every_ms: 15_000, ..Default::default() });
+        }
+        let newest = points.back().unwrap().at_ms;
+        let facts = live_facts(&points, newest + 14_000, 15_000);
+        assert_eq!((facts.every_ms, facts.ours), (15_000, true), "fresh at once, not after ten slow points");
+        assert!(live_joins(&points, false).iter().skip(1).all(|j| *j), "no break where the cadence changed");
+        // Back to a second: the last slow point is still fresh until the next comes.
+        assert!(live_facts(&points, newest + 14_000, 1000).fresh.is_some());
+        assert!(live_facts(&points, newest + 40_000, 1000).fresh.is_none());
+    }
+
+    /// Re-check of batch 1208: on the owner's computer (UHD 770 and RTX 4080), the Graphics view open before VRChat runs shows
+    /// the window's card, never called VRChat's; when VRChat starts on the other, its line does not run on from the first.
+    #[test]
+    fn a_change_of_card_breaks_the_graphics_lines() {
+        use crate::perf::live::card_key;
+        let (intel, nvidia) = (card_key("luid_0x00000000_0x0000AAAA_phys_0"), card_key("luid_0x00000000_0x0000BBBB_phys_0"));
+        assert_ne!(intel, nvidia);
+        let points: VecDeque<LivePoint> = (0..6u64)
+            .map(|k| LivePoint { seq: k + 1, at_ms: 1_000_000 + k * 1000, gpu: [Some(10.0), None, Some(20.0)], card: if k < 3 { intel } else { nvidia }, card_of_vrchat: k >= 3, every_ms: 1000, ..Default::default() })
+            .collect();
+        let joins = live_joins(&points, true);
+        assert_eq!(joins, vec![false, true, true, false, true, true]);
+        assert_eq!(super::super::live_chart::runs(&joins, &points.iter().map(|p| p.gpu[0]).collect::<Vec<_>>()), vec![0..3, 3..6]);
+        // The other views measure no card: one line.
+        assert!(live_joins(&points, false).iter().skip(1).all(|j| *j));
     }
 }

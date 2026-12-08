@@ -34,6 +34,9 @@ pub struct Machine {
     /// The graphics card `gpu_percent` is of, by name: the one VRChat renders on (a computer may have two, batch 1208).
     #[serde(default)]
     pub gpu_card: Option<String>,
+    /// That card is the one VRChat renders on (VRChat runs and holds its memory there); otherwise N4N0's, or the busiest.
+    #[serde(default)]
+    pub gpu_card_of_vrchat: bool,
     /// VRChat's processes running: their figures are added together when there are several.
     #[serde(default)]
     pub vrchats: u16,

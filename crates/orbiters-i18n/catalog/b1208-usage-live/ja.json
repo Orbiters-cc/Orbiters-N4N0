@@ -37,5 +37,7 @@
   "On {card}, the graphics card VRChat renders on: each program's busiest engine there, as Task Manager's GPU column.": "{card}（VRChat が描画しているグラフィックカード）上: 各プログラムのそのカードで最も忙しいエンジン。タスク マネージャーの GPU 列と同じです。",
   "Off lets the translation model go once its reader has finished.": "オフにすると、読み取りが終わり次第、翻訳モデルを解放します。",
   "Its speech recognition, N4N0's ears: off ends it and gives its memory back. A download of its speech models goes on until it ends or is cancelled.": "音声認識（N4N0 の耳）: オフにすると終了し、メモリを解放します。音声モデルのダウンロードは終わるかキャンセルされるまで続きます。",
-  "These readings are from before: the next comes within a second or two.": "これらは以前の測定値です。次の測定は 1〜2 秒以内に届きます。"
+  "These readings are from before: the next comes within a second or two.": "これらは以前の測定値です。次の測定は 1〜2 秒以内に届きます。",
+  "On {card}: VRChat renders on no card yet, so this is the one N4N0 uses, or the busiest. Each program's busiest engine there, as Task Manager's GPU column.": "{card} 上: VRChat はまだどのカードでも描画していないため、N4N0 が使うカード（なければ最も忙しいカード）を表示しています。各プログラムのそのカードで最も忙しいエンジン。タスク マネージャーの GPU 列と同じです。",
+  "The lines break where the card shown changed.": "表示するカードが変わったところで線は途切れます。"
 }

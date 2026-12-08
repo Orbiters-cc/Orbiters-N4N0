@@ -44,6 +44,9 @@ fn points(vr: bool, seconds: u64, age_ms: u64) -> Vec<LivePoint> {
                     let cpu_ms = 5.2 + 0.7 * wave(37.0, 0.0) + 1.4 * heavy + 0.5 * jitter(7);
                     LiveFrames { frame_ms: gpu_ms.max(cpu_ms), cpu_ms, gpu_ms, fps: 90.0, budget_ms: Some(1000.0 / 90.0) }
                 }),
+                card: crate::perf::live::card_key("luid_0x00000000_0x0000BBBB_phys_0"),
+                card_of_vrchat: true,
+                every_ms: 1000,
             }
         })
         .collect()
@@ -101,6 +104,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     base.n4n0.voice.recognizer_loaded = true;
     // Two cards in this computer: the one VRChat renders on is named.
     base.footprint.gpu_card = Some("NVIDIA GeForce RTX 4080".into());
+    base.footprint.gpu_card_of_vrchat = true;
     base.footprint.vrchats = 1;
     base.translate.set(TranslateStatus { state: TranslateState::Translating(2), model: Some(TranslateModel { role: "overlay".into(), before_mb: Some(212.0), held: ModelHeld::InMemory }), ..Default::default() });
     scenarios.push(scene("usage-live-footprint", base.clone(), None));

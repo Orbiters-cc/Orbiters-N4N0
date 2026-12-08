@@ -908,7 +908,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     // The performance self-check: what each part of the turn costs, sent to the service every ten seconds (`perf`).
     // Read again every few seconds (batch 1208, verification L5): a headset's rate changes with its settings (72, 90, 120 Hz), and
     // the Live view's headset line is drawn from it, never from a guess.
-    let mut refresh_hz = steamvr.float_property(0, vr::prop::DISPLAY_FREQUENCY).filter(|hz| *hz > 1.0);
+    let mut refresh_hz = crate::perf::live::display_rate(steamvr.float_property(0, vr::prop::DISPLAY_FREQUENCY));
     let mut refresh_read = Instant::now();
     let mut meter = crate::perf::TurnMeter::new("overlay", Instant::now());
     meter.headset(steamvr.string_property(0, vr::prop::MODEL_NUMBER));
@@ -1043,7 +1043,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         let chunk = frames.update(&steamvr, vrchat_scene);
         if refresh_read.elapsed() >= Duration::from_secs(5) {
             refresh_read = Instant::now();
-            refresh_hz = steamvr.float_property(0, vr::prop::DISPLAY_FREQUENCY).filter(|hz| *hz > 1.0).or(refresh_hz);
+            // A failed read is no rate (never the last one kept): no headset line is drawn from it (re-check of batch 1208, L5).
+            refresh_hz = crate::perf::live::display_rate(steamvr.float_property(0, vr::prop::DISPLAY_FREQUENCY));
         }
         meter.frames(frames.fresh(), refresh_hz);
         if snap.settings.world_performance || snap.settings.n4n0.enabled {

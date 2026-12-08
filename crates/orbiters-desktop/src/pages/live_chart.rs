@@ -58,22 +58,22 @@ pub struct Graph<'a> {
     /// before the card closed is drawn as old as it is (batch 1208, verification L4).
     pub span_ms: u64,
     pub now_ms: u64,
-    /// How often a point comes, ms: two points further apart than [`GAP_CADENCES`] of it are not joined.
-    pub every_ms: u64,
+    /// Whether each point is joined to the one before ([`joined`]): not across a gap, nor (graphics card) across two cards.
+    pub joins: Vec<bool>,
     /// The newest point is fresh (within that gap of now): only then does the legend say values "now".
     pub fresh: bool,
-}
-
-/// How often points came: the median time between the last ones, ms (a second while nothing says otherwise).
-pub fn cadence(times: &[u64]) -> u64 {
-    let mut steps: Vec<u64> = times.windows(2).rev().take(20).map(|w| w[1].saturating_sub(w[0])).filter(|d| *d > 0).collect();
-    steps.sort_unstable();
-    steps.get(steps.len() / 2).copied().unwrap_or(1_000).max(1_000)
 }
 
 /// The longest time between two joined points, for a cadence.
 pub fn gap_ms(every_ms: u64) -> u64 {
     (every_ms.max(1_000) as f32 * GAP_CADENCES) as u64
+}
+
+/// Whether a point (at `at`, made at a cadence of `every_ms`) is joined to the one before it: within a gap of the slower of
+/// their two cadences, each point bringing its own (re-check of batch 1208, L6: the median of the last twenty broke the line
+/// for ten points when a Mac went from a second to 15 s).
+pub fn joined(before: (u64, u64), at: (u64, u64)) -> bool {
+    at.0.saturating_sub(before.0) <= gap_ms(before.1.max(at.1))
 }
 
 /// A value in its unit, as the legend and the pointer say it.
@@ -96,12 +96,12 @@ pub fn scale(highest: f32, floor: f32) -> (f32, f32) {
     ((want / step).ceil() * step, step)
 }
 
-/// The runs of points to join, as index ranges: broken where a value is missing or the time between two points is a gap.
-pub fn runs(times: &[u64], values: &[Option<f32>], gap: u64) -> Vec<std::ops::Range<usize>> {
+/// The runs of points to join, as index ranges: broken where a value is missing or a point is not joined to the one before.
+pub fn runs(joins: &[bool], values: &[Option<f32>]) -> Vec<std::ops::Range<usize>> {
     let mut out = Vec::new();
     let mut start: Option<usize> = None;
-    for i in 0..times.len().min(values.len()) {
-        let joined = i > 0 && times[i].saturating_sub(times[i - 1]) <= gap;
+    for i in 0..joins.len().min(values.len()) {
+        let joined = i > 0 && joins[i];
         if values[i].is_none() {
             if let Some(s) = start.take() {
                 out.push(s..i);
@@ -114,7 +114,7 @@ pub fn runs(times: &[u64], values: &[Option<f32>], gap: u64) -> Vec<std::ops::Ra
         }
     }
     if let Some(s) = start {
-        out.push(s..times.len().min(values.len()));
+        out.push(s..joins.len().min(values.len()));
     }
     out
 }
@@ -232,9 +232,8 @@ pub fn show(ui: &mut Ui, id: Id, graph: &Graph, height: f32, empty: &str) -> Rec
     }
     let shown = |i: usize| now.saturating_sub(graph.times[i]) <= graph.span_ms;
     let clip = p.with_clip_rect(plot.expand2(vec2(0.0, 3.0)));
-    let gap = gap_ms(graph.every_ms);
     for line in &graph.lines {
-        for run in runs(&graph.times, &line.values, gap) {
+        for run in runs(&graph.joins, &line.values) {
             let points: Vec<egui::Pos2> = run.filter(|i| shown(*i)).filter_map(|i| line.values[i].map(|v| pos2(x_of(graph.times[i]), y_of(v)))).collect();
             match (points.len(), line.stroke) {
                 (0, _) => {}
@@ -329,25 +328,34 @@ mod tests {
         }
     }
 
+    fn joins_of(points: &[(u64, u64)]) -> Vec<bool> {
+        (0..points.len()).map(|i| i > 0 && joined(points[i - 1], points[i])).collect()
+    }
+
     /// A line breaks where nothing was measured and where seconds are missing.
     #[test]
     fn lines_break_at_gaps() {
-        let times = [0, 1000, 2000, 3000, 9000, 10000, 11000];
+        let joins = joins_of(&[0, 1000, 2000, 3000, 9000, 10000, 11000].map(|t| (t, 1_000)));
         let values = [Some(1.0), Some(2.0), None, Some(3.0), Some(4.0), Some(5.0), Some(6.0)];
-        assert_eq!(runs(&times, &values, gap_ms(1_000)), vec![0..2, 3..4, 4..7]);
-        assert_eq!(runs(&[], &[], gap_ms(1_000)), Vec::<std::ops::Range<usize>>::new());
+        assert_eq!(runs(&joins, &values), vec![0..2, 3..4, 4..7]);
+        assert_eq!(runs(&[], &[]), Vec::<std::ops::Range<usize>>::new());
     }
 
-    /// Batch 1208, verification L6: beside a game a Mac reads every 15 s; its points are joined at that cadence, not broken
-    /// after 2.5 s, and the cadence is told from the points themselves.
+    /// Batch 1208, verification L6 and its re-check: beside a game a Mac reads every 15 s; its points are joined at that
+    /// cadence, each point bringing its own, so the line goes on unbroken the moment the cadence changes (1 s to 15 s and back),
+    /// and still breaks where readings are missing.
     #[test]
     fn the_gap_follows_the_cadence() {
-        let times: Vec<u64> = (0..10).map(|k| 1_000_000 + k * 15_000).collect();
-        let values = vec![Some(1.0); 10];
-        assert_eq!(cadence(&times), 15_000);
-        assert_eq!(runs(&times, &values, gap_ms(cadence(&times))), vec![0..10]);
-        assert_eq!(runs(&times, &values, gap_ms(1_000)).len(), 10, "at a second's cadence every point would stand alone");
-        assert_eq!(cadence(&[5_000]), 1_000);
+        let mut points: Vec<(u64, u64)> = (0..30).map(|k| (1_000_000 + k * 1_000, 1_000)).collect();
+        let last = points.last().unwrap().0;
+        points.extend((1..10).map(|k| (last + k * 15_000, 15_000)));
+        let last = points.last().unwrap().0;
+        points.extend((1..5).map(|k| (last + k * 1_000, 1_000)));
+        let values = vec![Some(1.0); points.len()];
+        assert_eq!(runs(&joins_of(&points), &values), vec![0..points.len()], "no break where the cadence changes");
+        // A minute without readings at a 15 s cadence is a gap.
+        points.push((points.last().unwrap().0 + 60_000, 15_000));
+        assert_eq!(runs(&joins_of(&points), &vec![Some(1.0); points.len()]).len(), 2);
     }
 
     #[test]

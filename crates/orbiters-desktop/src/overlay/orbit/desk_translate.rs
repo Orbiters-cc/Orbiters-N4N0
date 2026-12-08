@@ -703,15 +703,13 @@ impl Host {
         }
         if self.thread.is_none() {
             // Turned on again while the last reader finishes (its look, its model): it goes first, so that two models are never in
-            // memory at once (batch 1208), for [`vr_translate::ENDING_WAIT_MOST`] at most.
+            // memory at once (batch 1208): see [`vr_translate::last_reader_waits`].
             let model = self.shared.locked().model.now(ROLE);
             let holds = model.as_ref().is_some_and(|m| m.held != crate::state::ModelHeld::Released);
-            let since = *self.ending_since.get_or_insert_with(Instant::now);
-            if (!self.retired.is_empty() || holds) && since.elapsed() < vr_translate::ENDING_WAIT_MOST {
+            if vr_translate::last_reader_waits(!self.retired.is_empty(), holds, &mut self.ending_since, Instant::now()) {
                 self.report(backend, TranslateStatus { state: TranslateState::Starting, ending: true, model, ..Default::default() });
                 return;
             }
-            self.ending_since = None;
             self.start();
         }
         let now = Instant::now();

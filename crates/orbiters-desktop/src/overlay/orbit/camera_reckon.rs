@@ -503,6 +503,12 @@ pub struct Reckon {
     /// A hand took it since it opened.
     taken_since_open: bool,
     held: Option<usize>,
+    /// The published room pose while a grip is only a candidate. The relative
+    /// hand transform in `at` is then solely a prediction for the optical crop.
+    pending_room: Option<Matrix34>,
+    release_aim: Option<(std::time::Instant, Matrix34)>,
+    /// A delayed OSC settle or outline must not overwrite an optical pickup.
+    pub marks_control: bool,
     /// Where it was last shown, in the room.
     last: Option<Matrix34>,
     grips: [bool; 2],
@@ -573,6 +579,7 @@ impl Reckon {
         let step = moved_by(by);
         self.at = Some(then(&at, &step));
         self.last = self.last.map(|last| then(&last, &step));
+        self.pending_room = self.pending_room.map(|room| then(&room, &step));
         self.shifted = add(self.shifted, by);
         if let Some(width) = width_m.filter(|w| (FIT_WIDTHS_M[0]..=FIT_WIDTHS_M[1]).contains(w)) {
             self.scale = width / PANEL_WIDTH_M;
@@ -719,6 +726,30 @@ impl Reckon {
 
     /// The head pose and hands sampled for this same frame determine which X is visible.
     pub fn step_viewed_at(&mut self, now: std::time::Instant, hands: [Option<Matrix34>; 2], grips: [bool; 2], triggers: [bool; 2], viewer: Option<[f32; 3]>) -> (Option<Matrix34>, Happened) {
+        self.step_grips(now, hands, grips, triggers, viewer, false)
+    }
+
+    /// The live camera consumes menu-owned edges even if the menu closes before release.
+    pub fn camera_step(&mut self, now: std::time::Instant, hands: [Option<Matrix34>; 2], grips: [bool; 2], triggers: [bool; 2], viewer: Option<[f32; 3]>, occupied: [bool; 2]) -> (Option<Matrix34>, Happened) {
+        // A missed edge is also ineligible for a subsequent OSC holder guess.
+        if self.at.is_some() && (0..2).any(|h| grips[h] && !self.grips[h]) {
+            self.marks_control = true;
+        }
+        for h in 0..2 {
+            if occupied[h] && grips[h] {
+                self.grips[h] = true;
+                self.missed_take[h] = None;
+                if self.held == Some(h) {
+                    if let Some(anchor) = self.pending_room.take() {
+                        self.put(None, anchor, None);
+                    }
+                }
+            }
+        }
+        self.step_grips(now, hands, grips, triggers, viewer, true)
+    }
+
+    fn step_grips(&mut self, now: std::time::Instant, hands: [Option<Matrix34>; 2], grips: [bool; 2], triggers: [bool; 2], viewer: Option<[f32; 3]>, verify: bool) -> (Option<Matrix34>, Happened) {
         let mut happened = Happened::default();
         let (was_grips, was_triggers) = (self.grips, self.triggers);
         self.grips = grips;
@@ -732,13 +763,14 @@ impl Reckon {
             }
         }
         let Some(at) = self.at else { return (None, happened) };
-        let mut room = match self.held {
-            Some(hand) => match hands[hand] {
+        let mut room = match (self.pending_room, self.held) {
+            (Some(anchor), _) => anchor,
+            (None, Some(hand)) => match hands[hand] {
                 Some(pose) => then(&pose, &at),
                 // Out of tracking for a moment: where it last was, still held.
                 None => return (self.last, happened),
             },
-            None => at,
+            (None, None) => at,
         };
         if let Some(hand) = self.held {
             let other = 1 - hand;
@@ -819,9 +851,20 @@ impl Reckon {
                 }
             }
         }
-        room = match (self.held, self.at) {
-            (Some(hand), Some(at)) => hands[hand].map_or(room, |pose| then(&pose, &at)),
-            (_, Some(at)) => at,
+        if verify && happened.taken.is_some() {
+            self.pending_room = Some(room);
+            self.marks_control = true;
+            self.release_aim = None;
+        } else if let Some(h) = happened.let_go {
+            if self.pending_room.is_some() {
+                self.release_aim = hands[h].map(|pose| (now, then(&pose, &at)));
+            }
+            self.pending_room = None;
+        }
+        room = match (self.pending_room, self.held, self.at) {
+            (Some(anchor), _, _) => anchor,
+            (None, Some(hand), Some(at)) => hands[hand].map_or(room, |pose| then(&pose, &at)),
+            (None, _, Some(at)) => at,
             _ => room,
         };
         let unit = self.unit();
@@ -877,6 +920,33 @@ impl Reckon {
         })
     }
 
+    pub fn search_aim(&self, hands: [Option<Matrix34>; 2]) -> Option<Matrix34> {
+        if self.pending_room.is_some() {
+            return Some(then(&hands[self.held?]?, &self.at?));
+        }
+        self.release_aim.filter(|(at, _)| at.elapsed() < super::camera_reposition::AFTER_RELEASE).map(|(_, p)| p)
+    }
+
+    pub fn pending_anchor(&self) -> Option<Matrix34> { self.pending_room }
+
+    /// Simulate drift of the tools without changing pickup evidence.
+    pub fn move_copy(&mut self, room: Matrix34, hands: [Option<Matrix34>; 2]) {
+        let pending = self.pending_room.is_some();
+        self.put(self.held, room, self.held.and_then(|h| hands[h]));
+        if pending { self.pending_room = Some(room); }
+    }
+
+    /// A stationary hand beside a stationary camera cannot establish transport.
+    /// Only a measured panel moving rigidly with this hand authorizes following it.
+    pub fn put_marks(&mut self, held: Option<usize>, room: Matrix34, hands: [Option<Matrix34>; 2], carrier: Option<usize>) {
+        let next = held.filter(|&h| self.grips[h]);
+        let ambiguous = self.grips == [true; 2] && hands.iter().any(Option::is_none);
+        let follows = next.is_some() && ((next == carrier && !ambiguous) || (next == self.held && self.pending_room.is_none()));
+        self.put(next, room, next.and_then(|h| hands[h]));
+        self.pending_room = self.held.filter(|_| !follows).map(|_| room);
+        self.marks_control = true;
+    }
+
     pub fn put(&mut self, held: Option<usize>, panel: Matrix34, hand: Option<Matrix34>) {
         if self.at.is_none() {
             return;
@@ -893,6 +963,8 @@ impl Reckon {
             }
         }
         self.missed_take = [None; 2];
+        self.pending_room = None;
+        self.release_aim = None;
         self.last = Some(panel);
         self.changed = Some(std::time::Instant::now());
     }
@@ -915,6 +987,7 @@ impl Reckon {
 
     /// Where it is now in the room with the hands as they are (after a [`Reckon::put`]).
     pub fn where_now(&self, hands: [Option<Matrix34>; 2]) -> Option<Matrix34> {
+        if let Some(anchor) = self.pending_room { return Some(anchor); }
         match (self.held, self.at) {
             (Some(h), Some(at)) => hands[h].map(|pose| then(&pose, &at)).or(self.last),
             (Some(_), None) => None,
@@ -1635,6 +1708,8 @@ impl Reckon {
 
 #[cfg(test)]
 mod close_replay;
+#[cfg(test)]
+mod grip_replay;
 #[cfg(test)]
 mod line_up_replay;
 

@@ -20,8 +20,10 @@ pub(super) fn parse(text: &str) -> Option<AppearanceSettings> {
     if let Some(font) = parts.next() {
         a.font = font.to_string();
     }
+    // A background named: drawn in the palette's own colours unless a fourth part names others (the default look's are the accent's).
     if let Some(id) = parts.next().filter(|b| !b.is_empty()) {
         a.background = background(id)?;
+        a.background_colors = orbiters_core::appearance::BackgroundColors::Own;
     }
     // A fourth part: the colours the background is drawn in, as Settings names them in its file (`accent`, `aurora`...).
     if let Some(colors) = parts.next().filter(|c| !c.is_empty()) {

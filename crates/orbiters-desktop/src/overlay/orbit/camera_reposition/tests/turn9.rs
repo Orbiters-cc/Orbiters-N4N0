@@ -863,7 +863,20 @@ fn replay_recorded_drawing_windows() {
             let measured = measure_known(&shots[0], Some(&shots[1]), markers.as_deref(), eye_to_head, l["width_m"].as_f64().unwrap() as f32, believed, known);
             (l, measured.ok())
         }).collect();
-        for actual_window in [false, true] {
+        // The independent head polls were not written on these versions. The kept
+        // vote is evidence that this exact frame and date passed that test by this
+        // turn. It says nothing about an earlier turn or a rejected frame.
+        let mut certified = std::collections::HashMap::new();
+        let mut observed_turn = start;
+        for row in &rows {
+            if row["kind"] == "turn" { observed_turn = time(row["ns"].as_u64().unwrap()); }
+            if let Some(ns) = row["kept"]["at_ns"].as_u64() {
+                if let Some(id) = row["frame_index"].as_u64() {
+                    certified.insert(id as u32, (observed_turn, time(ns)));
+                }
+            }
+        }
+        for (actual_window, use_certificates) in [(true, false), (false, true), (true, true)] {
             let mut r = Reposition::default();
             let offset = press["replay_date_offset_s"].as_f64().unwrap() - origin as f64 * 1e-9;
             r.clock = Some((epoch, VecDeque::from([offset])));
@@ -890,14 +903,29 @@ fn replay_recorded_drawing_windows() {
                         generation: r.generation(), exposure: Some((if l["frame_time_s"].is_number() { Eyes::Frame } else { Eyes::Now }, began, read_end)), ..measured };
                     let ready = if actual_window { r.ready_for_poses(&m, last+ahead) } else { shifted(read_end, DRAWN_LATEST_S) <= last+ahead };
                     if !ready { break; }
-                    looks.next();
                     r.lag.clear(); // the supplied clock offset already includes the live learnt lag
-                    if r.measured(&m).is_ok() { votes.push((last-start).as_millis()); }
+                    let mut vote = r.measured(&m);
+                    if use_certificates && vote == Err(HEAD_UNCOVERED) {
+                        if let Some(&(when, date)) = m.frame_index.and_then(|id| certified.get(&id)) {
+                            if last < when { break; }
+                            let mut candidate = r.clone();
+                            // Only the missing HMD check was certified. Run the new fit,
+                            // orientation, grip and subsequent stillness checks as usual.
+                            if candidate.measured(&Measured { exposure: None, ..m }).is_ok() {
+                                let at = candidate.samples.last().unwrap().at;
+                                let delta = at.max(date).duration_since(at.min(date));
+                                if delta < Duration::from_millis(2) { r = candidate; vote = Ok(()); }
+                            }
+                        }
+                    }
+                    looks.next();
+                    if vote.is_ok() { votes.push((last-start).as_millis()); }
                 }
                 result = r.decide(last);
                 if result.is_some() { break; }
             }
-            println!("WINDOW {number} {actual_window} {:?} {:?} {} {result:?}", votes.first(), votes.get(2), (last-start).as_millis());
+            let label = if use_certificates { "WINDOW" } else { "SPARSE" };
+            println!("{label} {number} {actual_window} {:?} {:?} {} {result:?}", votes.first(), votes.get(2), (last-start).as_millis());
         }
     }
 }

@@ -1755,9 +1755,9 @@ fn head_polls_cover_an_overlay_stall_and_detect_a_turn_and_return_inside_it() {
         rp.turn(at(ms), Some(identity()), [None; 2], None, None, Duration::ZERO);
     }
     let picture = Measured { exposure: Some((Eyes::Markers, at(175), at(175))), ..marked_at(plane(), identity()) };
-    assert!(rp.check_eye_window(&picture).is_err());
+    assert!(rp.check_eye_window(&picture, None).is_err());
     for ms in (100..150).step_by(10) { rp.read_heads.push_back((at(ms), Some(identity()))); }
-    assert!(rp.check_eye_window(&picture).is_ok());
+    assert!(rp.check_eye_window(&picture, None).is_ok());
     rp.read_heads[2].1 = Some(with_rot(exp([0.0, 1.3f32.to_radians(), 0.0]), [0.0; 3]));
-    assert_eq!(rp.check_eye_window(&picture), Err(HEAD_MOVED));
+    assert_eq!(rp.check_eye_window(&picture, None), Err(HEAD_MOVED));
 }

@@ -64,7 +64,10 @@ fn replay_turn9_press_records() {
         // The turns between the last record and this press, as the last one, only while the camera lay there and lies here.
         if let Some((mut ns, l)) = last_turn.take().filter(|(_, l)| l["holder"].is_null() && press["holder"].is_null()) {
             let mut frame_clock = l["frame_clock"][0].as_f64();
-            while ns + 11_000_000 < press_ns {
+            // Where a record includes pre-press poses, those supply the end of the gap.
+            // Repeating the previous pose right up to the button would overwrite that history.
+            let resume_ns = press["kept"].as_array().and_then(|k| k.first()).and_then(|k| k["ns"].as_u64()).unwrap_or(press_ns);
+            while ns + 11_000_000 < resume_ns {
                 ns += 11_000_000;
                 frame_clock = frame_clock.map(|s| s + 0.011);
                 let mut l = l.clone();

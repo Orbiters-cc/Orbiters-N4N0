@@ -1875,12 +1875,12 @@ impl Reposition {
 
     /// Even the compositor frame's head has dating error. Compare the entire drawing window,
     /// including an excursion that returned to its starting pose before the last poll.
-    fn check_eye_window(&self, m: &Measured) -> Result<(), &'static str> {
+    fn check_eye_window(&self, m: &Measured, date: Option<Instant>) -> Result<(), &'static str> {
         let Some((eyes, began, end)) = m.exposure else { return Ok(()) };
-        let clock = m.frame_time_s.and_then(|s| self.instant_of(s)).map(|at| shifted(at, self.lag_s()));
-        let from = shifted(clock.unwrap_or(began), -DRAWN_EARLIEST_S);
-        let to = shifted(clock.unwrap_or(end), DRAWN_LATEST_S);
-        let (meters, degrees) = if eyes == Eyes::Now { (0.002, 0.5) } else { (0.010, 1.2) };
+        let from = shifted(date.unwrap_or(began), -DRAWN_EARLIEST_S);
+        let to = shifted(date.unwrap_or(end), DRAWN_LATEST_S);
+        let undated = eyes == Eyes::Now || (eyes == Eyes::Frame && date.is_none());
+        let (meters, degrees) = if undated { (0.002, 0.5) } else { (0.010, 1.2) };
         let near = |a: &Matrix34, b: &Matrix34| apart_m(a, b) <= meters && turned_deg(a, b) <= degrees;
         let mut heads: Vec<_> = self.kept.iter().filter(|k| k.generation == self.generation)
             .map(|k| (k.at, Some(k.head))).chain(self.read_heads.iter().copied()).filter(|(at, _)|
@@ -1894,7 +1894,7 @@ impl Reposition {
         let mut covered = lo.is_some() && hi.is_some();
         for (i, &(at, head)) in window.iter().enumerate() {
             let Some(head) = head else { covered = false; continue };
-            if (eyes == Eyes::Now && !near(&head, &m.head)) || window[..i].iter().filter_map(|p| p.1.as_ref()).any(|p| !near(&head, p)) {
+            if (undated && !near(&head, &m.head)) || window[..i].iter().filter_map(|p| p.1.as_ref()).any(|p| !near(&head, p)) {
                 return Err(HEAD_MOVED);
             }
             covered &= last.is_none_or(|t| at.duration_since(t) <= POSES_DENSE);
@@ -1974,7 +1974,10 @@ impl Reposition {
             return Err("the picture was asked for before the camera changed hands"); // i18n: not shown (diagnostics)
         }
         let by_clock = m.frame_time_s.and_then(|s| self.instant_of(s));
-        let Some(clock) = by_clock else { return self.dated_still(m, held) };
+        let Some(clock) = by_clock else {
+            self.check_eye_window(m, None)?;
+            return self.dated_still(m, held);
+        };
         if let Some((by_head, off, speed)) = self.head_moment(&m.head) {
             if speed >= LAG_LEARN_DEG_S && off <= 0.3 {
                 let lag = if by_head >= clock { by_head.saturating_duration_since(clock).as_secs_f32() } else { -clock.saturating_duration_since(by_head).as_secs_f32() };
@@ -1987,6 +1990,7 @@ impl Reposition {
             }
         }
         let at = shifted(clock, self.lag_s());
+        self.check_eye_window(m, Some(at))?;
         let Some(k) = self.moment(at) else { return Err("the picture's moment is not among the poses kept") }; // i18n: not shown (diagnostics)
         if turned_deg(&k.head, &m.head) > HEAD_MATCH_DEG {
             return Err("the head at the picture's moment is not the picture's head"); // i18n: not shown (diagnostics)
@@ -2132,11 +2136,9 @@ impl Reposition {
         if m.frame_index.is_some() && self.samples.iter().any(|s| s.frame_index == m.frame_index) {
             return Err("a compositor frame already measured: one frame is one vote"); // i18n: not shown (diagnostics)
         }
-        if let Err(why) = self.check_eye_window(m) {
-            self.head_moved |= why == HEAD_MOVED && m.generation == self.generation;
-            return Err(why);
-        }
-        let sample = self.oriented_sample(m, measuring.held)?;
+        let sample = self.oriented_sample(m, measuring.held).inspect_err(|&why| {
+            self.head_moved |= why == HEAD_MOVED;
+        })?;
         self.samples.push(sample);
         Ok(())
     }
@@ -2146,7 +2148,6 @@ impl Reposition {
         if m.frame_index.is_some() && keeper.samples.iter().any(|(.., s)| s.frame_index == m.frame_index) {
             return Err("a compositor frame already measured: one frame is one vote"); // i18n: not shown (diagnostics)
         }
-        self.check_eye_window(m)?;
         let sample = self.oriented_sample(m, held)?;
         keeper.samples.retain(|(.., s)| self.continuity_since.is_none_or(|t| s.at >= t));
         keeper.add(now, held, sample);

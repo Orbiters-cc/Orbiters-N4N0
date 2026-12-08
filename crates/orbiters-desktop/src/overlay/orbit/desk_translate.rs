@@ -1887,6 +1887,7 @@ mod tests {
             colours: Colours { background: [0; 3], text: [255; 3] },
             context: Vec::new(),
             first: 0.0,
+            first_shown_at: None,
             last_seen: 0.0,
             in_view: 0.0,
             moved_at: [0.0; 2],

@@ -2212,12 +2212,26 @@ impl Panel {
         matches!(self.page, Page::Typing | Page::Compose(_))
     }
 
+    /// The page's ground: its sheet's (the window's background, as every page of a sheet has it) where it lies on one and the look has one; its own
+    /// card everywhere else. `hole`: where a capture standing small is seen through the page.
+    fn ground(&self, p: &Painter, page: Rect, hole: Option<Rect>) {
+        if self.on_sheet && crate::overlay::orbit::panels::page_ground_shaped(p, 28.0, hole.map(|hole| (hole, HOLE_RADIUS))) {
+            return;
+        }
+        match hole {
+            Some(hole) => fill_around(p, page, 28.0, hole, HOLE_RADIUS, CARD),
+            None => {
+                p.rect_filled(page, CornerRadius::same(28), CARD);
+            }
+        }
+    }
+
     /// Draws the panel.
     pub fn draw(&self, p: &Painter, d: &Data, time: f64) {
         let page = Rect::from_min_size(Pos2::ZERO, vec2(WIDTH, HEIGHT));
         // The live view on the whole page: only it, and the button that brings it back to its frame.
         if let Some(live) = self.live.as_ref().filter(|l| l.full && !d.status.headset && self.page == Page::Detail && self.entry(d).is_some_and(|e| e.id == l.id)) {
-            p.rect_filled(page, CornerRadius::same(28), CARD);
+            self.ground(p, page, None);
             // Its world's name stays in view (round 18's judges: on the whole page nothing said what was looked at).
             draw_live(p, page, live, self.entry(d).map(|e| e.name.as_str()));
             let state = (self.hover == Some(Target::FullView), self.pressed == Some(Target::FullView));
@@ -2225,12 +2239,7 @@ impl Panel {
             return;
         }
         // A hole where a capture standing small is seen through, or the page whole.
-        match self.hole(d.status) {
-            Some(hole) => fill_around(p, page, 28.0, hole, HOLE_RADIUS, CARD),
-            None => {
-                p.rect_filled(page, CornerRadius::same(28), CARD);
-            }
-        }
+        self.ground(p, page, self.hole(d.status));
         let shown = ease_out((time - self.page_at) / PAGE_FADE);
         let targets = self.targets(d);
         let state = |t: Target| (self.hover == Some(t), self.pressed == Some(t));

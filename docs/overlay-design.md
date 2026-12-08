@@ -144,12 +144,14 @@ truly changes (a tab's pill), and then only that part.
 
 | Morph | In a headset | On a desktop | Time |
 | --- | --- | --- | --- |
-| Tile to page | the sheet grows out of the tile pressed: the overlay's own transform (scale 0.86 to 1 about the tile's centre) and alpha | the sheet's window slides 26 units from the tile's side and fades in (`SourceConstantAlpha`); a layered window is not scaled | 220 ms |
-| Tab to tab | the lit pill slides along the head to the new tab (the head band alone is painted, about a tenth of a megapixel a step); the page changes once, with the pill's arrival | the same | 180 ms |
-| Button to sheet, chip to panel | the child part comes out of the button that opened it: transform and alpha from the button's centre | slide and fade from the button | 200 ms |
+| Tile to page | the sheet grows out of the tile pressed: the overlay's own place and width (0.86 to 1 about the tile's middle) and alpha. Its page, its back and the pills over it are on one spring: one thing | the sheet's windows slide 26 units from the tile's side, all the same way, and fade in (`SourceConstantAlpha`); a layered window is not scaled | all but there in 170 ms, at rest within 19 frames at 72 Hz |
+| Tab to tab | the lit pill slides along the head to the new tab, its colour going from the one tool's to the other's; a tab is written in the pill's ink while it lies under it. The head alone is painted for it; the page changes once, as soon as it is painted | the same, the sheet's window handed whole at each step | 180 ms |
+| Button to sheet | the same morph as a tile's: whatever is pressed and opens a sheet is what the sheet comes out of (a card of All tools, a cell of the ring). A sheet nothing was pressed for (a request of the service's, a view taken back) comes as parts did before | the same | the same |
 | A part appearing with others | as today: a spring (320, 24) from 26 units, 22 ms apart | the same | under 300 ms |
 
-Easing: decelerating (a critically damped spring, or cubic out); never a bounce on something to read. **What never animates:** a
+Easing: decelerating (a critically damped spring for the sheet, stiffness 1936 and damping 88; cubic out for the pill); never a bounce on
+something to read: the sheet never goes past its place (tests `a_sheet_comes_out_of_what_opened_it_without_a_bounce_within_the_budget`,
+`a_sheet_comes_out_of_the_tile_pressed_as_one_thing`, `the_lit_tab_slides_along_the_head_and_only_the_head_is_painted_for_it`). **What never animates:** a
 button held holds still; pointing changes colours at once, with no fade; text never moves while it is read; the ground never moves.
 With Reduce motion everything above is a cut.
 
@@ -175,6 +177,49 @@ the loop; times in ms, megapixels are what was handed to SteamVR):
 | Open the ring | 13 pictures, 0.94 MP | lower (flat cells) |
 | Pictures kept (27 parts) | 63.9 MB | at most +5.0 MB, the one shared ground |
 | At rest | nothing painted, nothing handed over | the same |
+
+**Measured after slices 1 and 2** (the release build of commit 2ed5ba4c's sources, same bench, three runs, in the default look with the
+background on; the baseline was taken hours earlier on the same busy machine, so times within a few tenths are noise; counts and megapixels
+are exact):
+
+| Step | In a headset, before / after | On a desktop, before / after |
+| --- | --- | --- |
+| Open the Quick Menu's parts | 10 / 10 pictures, 0.37 / 0.37 MP | 10 / 10, 0.19 / 0.19 MP |
+| Point at each side tile | 34 / 34 pictures, 1.40 / 1.34 MP | 33 / 33, 0.75 / 0.67 MP |
+| Open All tools | 10 / 9 pictures, 1.94 / 1.87 MP; worker p50 3.11 / 5.28, p95 42.7 / 21.6 | 11 / 11, 2.15 / 2.15 MP; p50 3.36 / 3.26 |
+| Point at each tile of All tools | 44 / 44, 15.73 / 15.22 MP; p50 2.79 / 2.69, p95 7.67 / 4.74 | 37 / 38, 12.45 / 12.49 MP; p50 1.36 / 1.14 |
+| Scroll the gallery | 80.1 / 82.8 MP; p50 10.19 / 10.31, p95 27.3 / 12.0 | 80.1 / 80.9 MP; p50 7.15 / 6.36 |
+| Switch to Settings | p50 12.15 / 10.09 | p50 8.40 / 7.44 |
+| Switch to Instances | p50 5.41 / 5.21 | p50 5.15 / 3.36 |
+| Open the ring | 13 / 13 pictures, 0.94 / 0.94 MP | 12 / 12, 0.51 / 0.51 MP |
+| Every step of the script | worker 9773 / 8459 ms (-13.4 %), 797.5 / 804.8 MP (+0.9 %) | worker 8074 / 7341 ms (-9.1 %), 935.1 / 945.5 MP (+1.1 %) |
+| Pictures kept (27 parts) | 63.9 / 63.9 MB, plus the ground's 5.0 MB | 38.6 / 38.6 MB, plus the ground's 2.8 MB |
+
+One step is over its budget: All tools' first paint in a headset takes about 2 ms more on the worker (a page's first paint hands its
+context the ground's picture, 5 MB), off the loop, once an opening. Pointing, scrolling and switching are level or lower.
+
+**Measured after slices 3 and 4** (the release build of their sources, same bench and look, three runs; "before" is slices 1 and 2. In a
+headset both come from whole runs hours apart; on a desktop the two builds were run one after the other under the same load, since the
+machine was busy enough to move a whole run's times by a third):
+
+| Step | In a headset, before / after | On a desktop, before / after |
+| --- | --- | --- |
+| Open All tools (now out of its tile) | 9 / 10 pictures, 1.87 / 1.93 MP; worker p50 5.28 / 3.67 | 11 / 11, 2.15 / 2.15 MP; p50 3.81 / 3.45 |
+| Point at each tile of All tools | 44 / 44, 15.22 / 15.22 MP; p50 2.69 / 2.61 | 38 / 37, 12.49 / 12.47 MP; p50 1.51 / 1.31 |
+| Switch to Settings (the pill slides) | 2 / 9 pictures, 1.26 / 1.45 MP; slowest paint 12.3 / 9.2, a step of the pill 0.57 | 4 / 25, 1.37 / 15.33 MP; slowest 22.4 / 17.5, a step 0.42 |
+| Switch to Instances | 2 / 10, 1.26 / 1.46 MP; slowest 7.0 / 5.3 | 4 / 25, 1.37 / 15.32 MP |
+| Switch to Pictures (its pictures come in meanwhile) | 13 / 19, 4.13 / 7.14 MP | 18 / 41, 6.86 / 22.35 MP |
+| A page of N4N0's menu (Search), now on the ground | 2 / 2, 1.26 / 1.26 MP; p50 6.95 / 6.19 | 4 / 4, 1.36 / 1.36 MP; p50 10.74 / 8.93 |
+| Worlds in 3D's first page, now on the ground | 2 / 10, 1.26 / 1.51 MP; slowest 49.9 / 9.5 | 4 / 26, 1.37 / 16.03 MP |
+| Every step of the script | worker 8459 / 8172 ms (-3.4 %; -16.4 % from the baseline), 804.8 / 843.4 MP (+4.8 %) | worker 10838 / 9500 ms (-12.3 %), 879.6 / 1141.6 MP (+29.8 %) |
+| The loop, a tab switch, all its turns together | not higher: a turn's most 0.78 / 0.52 | 3.54 / 4.52 ms |
+
+The budget's "switch a page: one picture" is given up on purpose, for the pill's slide, and what it costs is this: in a headset seven or
+eight more hand-overs of the head's changed rows (about 0.03 MP each, the page's picture kept: `TabSlide::alone`); on a desktop the
+sheet's window whole at each step, some 21 times in 180 ms (14 MP a switch), since a layered window is handed whole. The bench counts
+those megapixels and the loop's own time (1 ms more a switch) but has no real window: what Windows takes to show them is not measured.
+Handing a window only its changed rows, or stepping the pill every other turn on a desktop, would cut it; neither is done. The sheet
+coming out of its tile paints nothing: it moves and sizes pictures that exist. No picture more is kept by either.
 
 How it is proved: the same bench, same script, before and after each slice, in the default look with the background on
 (`--appearance orbiters:nunito:pattern-waves:accent`); the numbers go in each slice's commit message. Uploads to the GPU are timed with
@@ -212,6 +257,11 @@ there is one settings file and one look.
 
 1. Tokens from the app's look, and the background under the sheets (this document, `ground.rs`, the row copy).
 2. Buttons and tiles: tonal and solid everywhere, the states above.
-3. Pages: the lists, N4N0's menu pages (`menu_ui`) and the Worlds panel on the same ground and tokens.
+3. Pages: the lists, N4N0's menu pages (`menu_ui`: the window's inks through `page_skin`, the sheet's ground through
+   `panels::menu_page`; the avatar's screen and the floating N4N0 menu keep their theme) and Worlds in 3D's page on the sheet's ground
+   (`Panel::ground`, three lines). The Worlds page's own cards still use the base inks: they follow once the gallery's scrolling work of
+   the same batch has landed (both change `worlds/panel.rs`).
 4. Motion: the morphs above.
-5. What is left: the camera's tools, pills, captions, the dashboard tab's leftovers.
+5. What is left: the camera's tools, pills, captions, the dashboard tab's leftovers. The camera's round buttons are left as they are on
+   purpose for now: they already are mid-tone discs in each tool's colour with a white glyph, which reads over any world behind them;
+   as solids with dark ink they would be the loudest thing in the view, beside VRChat's own camera.

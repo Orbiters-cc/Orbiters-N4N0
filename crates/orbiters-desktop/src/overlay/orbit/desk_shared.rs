@@ -128,7 +128,11 @@ pub(super) fn hit(panels: &Panels, p: Pos2) -> Option<(usize, Pos2)> {
 /// Where the panel's window goes (its top left corner, in the pixels `origin` is in) and its alpha as its spring has them: it comes from the menu's side.
 pub(super) fn spot(panel: &Panel, origin: Pos2) -> (Zone, [i32; 2], u8) {
     let Placed { rect, center, unit, .. } = panel.placed;
-    let way = panel.zone.ring().map_or((rect.center() - center).normalized(), |ring| zones::polar(1.0, ring.middle()));
+    // A sheet a press opened comes from the side of what was pressed, every part of it the same way; any other part from the menu's side.
+    let way = match panel.appear.morph() {
+        Some((morph, _)) => morph.way(),
+        None => panel.zone.ring().map_or((rect.center() - center).normalized(), |ring| zones::polar(1.0, ring.middle())),
+    };
     let at = origin + rect.min.to_vec2() + way * panel.outward() * unit;
     (panel.zone, [at.x.round() as i32, at.y.round() as i32], (panel.appear.alpha() * 255.0) as u8)
 }

@@ -871,6 +871,42 @@ pub struct Corner {
     pub armed: Option<Action>,
 }
 
+/// From tab to tab the lit pill slides along the head (docs/overlay-design.md, Motion): the two tabs' places in the head, their colours, and how far
+/// it has come, 0 to 1. Only the head is painted for it; the page changes once, when it is painted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TabSlide {
+    pub from: Rect,
+    pub to: Rect,
+    pub hues: [Color32; 2],
+    pub at: f32,
+    /// Said to the paint worker with a step of it, never kept: nothing else of the sheet is to be painted with this step, so the page's picture stays as it
+    /// was painted and the head alone is painted ([`super::page_painter`]).
+    pub alone: bool,
+}
+
+impl TabSlide {
+    /// Between the tab lit before and the one lit now, where the sheet's head has them. None where either has no tab there.
+    pub fn between(facts: &Facts, sheet_width: f32, before: Action, now: Action) -> Option<TabSlide> {
+        let tabs = head(facts, sheet_width).tabs;
+        let place = |action: Action| tabs.iter().find(|tab| tab.action == action).map(|tab| tab.rect);
+        Some(TabSlide { from: place(before)?, to: place(now)?, hues: [cell_tint(before), cell_tint(now)], at: 0.0, alone: false })
+    }
+
+    /// Where the pill is now and its colour: fast at first, slowing into its place, never past it.
+    pub fn now(&self) -> (Rect, Color32) {
+        let eased = 1.0 - (1.0 - self.at.clamp(0.0, 1.0)).powi(3);
+        (Rect::from_min_max(self.from.min.lerp(self.to.min, eased), self.from.max.lerp(self.to.max, eased)), theme::mix(self.hues[0], self.hues[1], eased))
+    }
+}
+
+/// The tab lit in the sheet's head, with a sheet up whose head has tabs: All tools' has none (its tiles lie right under it), so nothing slides from it or to it.
+pub fn lit_tab(facts: &Facts) -> Option<Action> {
+    if matches!(facts.sheet, None | Some(Sheet::All)) {
+        return None;
+    }
+    HEAD_TOOLS.iter().map(|tool| tool.0).find(|action| tab_lit(facts, *action))
+}
+
 /// What the panels show of Orbiters' state.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Facts {
@@ -1074,6 +1110,8 @@ pub struct Facts {
     /// What the sheet shows, and the page's name.
     pub sheet: Option<Sheet>,
     pub sheet_title: String,
+    /// The lit tab's pill on its way from the tab lit before, while it is.
+    pub tab_slide: Option<TabSlide>,
     /// Calls can be made here, a state chosen, a light set.
     /// What plays has a link to copy, and it was copied where a card can be dropped.
     pub can_copy_playing: bool,
@@ -4132,6 +4170,11 @@ pub fn paint(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, hover: Option<u
             }
             p.rect_filled(Rect::from_min_size(pos2(panel.left(), panel.top() + SHEET_HEAD - 2.0), vec2(panel.width(), 2.0)), 0.0, theme::alpha(band, 0.55));
             top_light(p, panel);
+            // The lit tab's pill on its way from the tab lit before: once, under every tab, each of which has the pill's ink while it lies under it.
+            if let Some(slide) = facts.tab_slide.filter(|_| !look::retro()) {
+                let (pill, hue) = slide.now();
+                p.rect_filled(pill, look::radius(pill.height() / 2.0), hue);
+            }
             // The lit tab says which page this is. All tools, which has no tabs, says its name; so does every page while its tabs are icons, when no status takes
             // that room (the same on every page: [`head_condensed`]).
             let head = head(facts, size.x);
@@ -4195,6 +4238,31 @@ pub fn paint(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, hover: Option<u
 }
 
 /// Draws a sheet's page (in N4N0's page's units): native to these menus, in VRChat's manner.
+/// A sheet's page on its part of the sheet's ground: the same picture goes on under the head, without a seam. False where the look has
+/// no background (or is the retro one): the caller fills its page.
+pub fn page_ground(p: &Painter) -> bool {
+    page_ground_shaped(p, 0.0, None)
+}
+
+/// The same with the page's corners rounded and, where a capture standing small is seen through the page, a hole left for it (and its corners' radius).
+pub fn page_ground_shaped(p: &Painter, radius: f32, hole: Option<(Rect, f32)>) -> bool {
+    let page = Rect::from_min_size(pos2(0.0, 0.0), vec2(1024.0, 576.0));
+    let part = Rect::from_min_size(pos2(0.0, SHEET_HEAD), page.size() * PAGE_TO_SHEET);
+    match hole {
+        Some((hole, hole_radius)) => super::ground::paint_around(p, page, radius, hole, hole_radius, part),
+        None => super::ground::paint(p, page, egui::CornerRadius::same(radius as u8), part),
+    }
+}
+
+/// One of N4N0's pages as a sheet shows it in Orbiters' own look: on the sheet's ground where there is one, on its card where not.
+pub fn menu_page(p: &Painter, view: &crate::overlay::menu_ui::View) {
+    if page_ground(p) {
+        crate::overlay::menu_ui::draw_on_ground(p, Pos2::ZERO, view);
+    } else {
+        crate::overlay::menu_ui::draw(p, Pos2::ZERO, view);
+    }
+}
+
 pub fn paint_sheet(p: &Painter, sheet: Sheet, facts: &Facts, hover: Option<usize>, pressed: Option<usize>) {
     #[cfg(windows)]
     if let Some(corpus) = super::paint_bench::take_page_fonts(p.ctx()) {
@@ -4202,8 +4270,7 @@ pub fn paint_sheet(p: &Painter, sheet: Sheet, facts: &Facts, hover: Option<usize
         for date in &corpus.1 { let _ = p.layout_no_wrap(date.clone(), look::font(15.0, weight::MEDIUM), Color32::WHITE); }
     }
     let page = Rect::from_min_size(pos2(0.0, 0.0), vec2(1024.0, 576.0));
-    // The page's part of its sheet's ground: the same picture goes on under the head, without a seam.
-    if !super::ground::paint(p, page, egui::CornerRadius::ZERO, Rect::from_min_size(pos2(0.0, SHEET_HEAD), page.size() * PAGE_TO_SHEET)) {
+    if !page_ground(p) {
         p.rect_filled(page, 0.0, look::opaque());
     }
     if sheet == Sheet::Pictures && facts.opened.is_none() && facts.gallery_set.is_none() {
@@ -5595,6 +5662,13 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                     p.rect_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, theme::alpha(tint, 0.8)), egui::StrokeKind::Inside);
                 } else if hovered || pressed {
                     p.rect_filled(rect, radius, look::tile_hover());
+                }
+            } else if let Some((pill, hue)) = facts.tab_slide.map(|slide| slide.now()) {
+                // The pill is on its way (the head drew it): what lies under it is written on it, the others as they are.
+                if pill.contains(rect.center()) {
+                    (tint, name_ink) = (look::on(hue), look::on(hue));
+                } else if hovered || pressed {
+                    p.rect_filled(rect, radius, look::tonal(tool_tint(item.action), look::tone(hovered, pressed)));
                 }
             } else if on {
                 // The page that is open: its tab is its colour, whole, as the tile that opened it is beside the Quick Menu.

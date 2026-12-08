@@ -760,6 +760,12 @@ pub fn clear_of_sheet(placed: Placed, sheet_up: bool) -> Placed {
 }
 
 /// [`clear_of_sheet`] with the page at its size chosen: a larger page pushes the side tiles out as far as it grows, so they stay beside it.
+/// `placed` at `size` times its own, about a point of its plane: what a sheet growing out of the tile pressed is on its way ([`super::Morph`]).
+pub fn grown_about(mut placed: Placed, about: egui::Pos2, size: f32) -> Placed {
+    placed.rect = egui::Rect::from_min_max(about + (placed.rect.min - about) * size, about + (placed.rect.max - about) * size);
+    placed
+}
+
 pub fn clear_of_sheet_at(mut placed: Placed, sheet_up: bool, page: f32) -> Placed {
     if Zone::WING.contains(&placed.zone) || matches!(placed.zone, Zone::QmCaption | Zone::QmStop | Zone::QmShare) {
         let side = if placed.rect.center().x < 0.0 { -1.0 } else { 1.0 };
@@ -4580,7 +4586,16 @@ impl OrbitVr {
                 let on = if sheet { self.takeover_plane.unwrap_or(plane) } else { plane };
                 let near = near(p.zone, sheet_up);
                 let placed = clear_of_sheet_at(p.placed, sheet_up, page);
-                let quad = if menu == Some(Around::Camera) && !sheet { on.camera_quad_facing(&placed, &head) } else { on.quad(&placed, -p.outward(), near) };
+                let quad = if menu == Some(Around::Camera) && !sheet {
+                    on.camera_quad_facing(&placed, &head)
+                } else if let Some((morph, size)) = p.appear.morph().filter(|_| sheet) {
+                    // A sheet a press opened grows out of what was pressed, in its plane: only its overlay's place and width change, never its picture.
+                    // Where it lies in a plane of its own (beside the wheel, by the camera), about its own middle, which is all that plane knows.
+                    let about = if self.takeover_plane.is_some() { morph.to + (placed.rect.min - p.placed.rect.min) } else { morph.from };
+                    on.quad(&grown_about(placed, about, size), 0.0, near)
+                } else {
+                    on.quad(&placed, -p.outward(), near)
+                };
                 (quad, p.placed)
             })
             .collect();

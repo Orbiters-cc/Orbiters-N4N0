@@ -3075,6 +3075,95 @@ fn review_slider_releases_round_trip_through_service_with_delayed_state() {
     assert_eq!(client.snapshot().settings.tracking.ms, before);
 }
 
+/// A sheet a press opens comes out of what was pressed (docs/overlay-design.md, Motion): its page, its back and the pills over it on one spring, from the
+/// middle of the tile towards the sheet's own; the side tiles are no part of it; it is at rest within the budget; from tab to tab nothing moves; and with
+/// Reduce motion it is a cut.
+#[test]
+fn a_sheet_comes_out_of_the_tile_pressed_as_one_thing() {
+    let opened = |reduce_motion: bool| {
+        let mut person = Person::new();
+        Arc::make_mut(&mut person.snap).settings.reduce_motion = reduce_motion;
+        person.around = Some(Around::QuickMenu);
+        // The side tiles at rest first (their own opening is other springs', one after the other).
+        person.turns(3);
+        for _ in 0..400 {
+            if person.panels.all().all(|p| p.appear.settled()) {
+                break;
+            }
+            person.turn();
+        }
+        assert!(person.panels.all().any(|p| Zone::WING.contains(&p.zone)) && person.panels.all().all(|p| p.appear.settled()), "the Quick Menu's parts came to rest");
+        let tile = person.panels.all().filter(|p| Zone::WING.contains(&p.zone)).find_map(|p| p.items.iter().find(|it| it.action == Action::Worlds).map(|it| p.placed.rect.min + it.rect.center().to_vec2() * p.placed.unit));
+        let tile = tile.expect("Worlds on the wing");
+        person.press(Action::Worlds);
+        (person, tile)
+    };
+    let (mut person, tile) = opened(false);
+    let page = person.panels.takeover.as_ref().expect("its page").appear;
+    let (morph, size) = page.morph().expect("on its way out of the tile");
+    assert_eq!(morph.from, tile, "from the middle of the tile pressed");
+    assert_eq!(Some(morph.to), person.panels.back_place.map(|back| back.rect.center()), "towards the sheet's middle");
+    assert!((super::MORPH_FROM..1.0).contains(&size), "smaller than itself on its way: {size}");
+    let own: Vec<_> = person.panels.all().filter(|p| matches!(p.zone, Zone::SheetBack | Zone::SheetCorner | Zone::SheetHint | Zone::SheetPeek)).map(|p| (p.zone, p.appear)).collect();
+    assert!(own.iter().any(|(zone, _)| *zone == Zone::SheetBack), "its back is there: {own:?}");
+    for (zone, appear) in &own {
+        assert_eq!(*appear, page, "{zone:?} comes on the page's spring: the sheet is one thing");
+    }
+    // The side tiles are no part of it: they stay where they are, as they were.
+    assert!(person.panels.all().filter(|p| Zone::WING.contains(&p.zone)).all(|p| p.appear.morph().is_none() && p.appear.settled()));
+    // Home within the budget (22 frames at 72 Hz), every part of it, and then nothing moves.
+    let turns = (22.0 / 72.0 / 0.011f32).ceil() as usize;
+    person.turns(turns);
+    assert!(person.panels.all().filter(|p| p.shown).all(|p| p.appear.settled() && p.appear.morph().is_none()), "at rest within the budget");
+    // Another page from there is the same sheet: nothing comes out of anything.
+    person.press(Action::Pictures);
+    assert!(person.panels.all().all(|p| p.appear.morph().is_none() && p.appear.settled()), "tab to tab the sheet stays where it is");
+    // With Reduce motion it is there at once. (One person at a time: the first goes before the next comes.)
+    drop(person);
+    let (person, _) = opened(true);
+    assert!(person.panels.sheet_open());
+    assert!(person.panels.all().all(|p| p.appear.morph().is_none() && p.appear.settled() && p.appear.alpha() == 1.0), "a cut");
+}
+
+/// From tab to tab the lit pill slides along the head: it starts at the old tab's place in the old tab's colour, only the head is painted for it (the page
+/// once, for its own change), it is home within the budget and then nothing is painted; with Reduce motion it is a cut.
+#[test]
+fn the_lit_tab_slides_along_the_head_and_only_the_head_is_painted_for_it() {
+    let mut person = Person::new();
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    person.press(Action::Worlds);
+    person.turns(40);
+    assert_eq!(person.panels.facts.tab_slide, None, "a sheet opening: its tab is lit where it is");
+    let width = person.panels.back_place.expect("the sheet's back").logical().x;
+    let place = |person: &Person, action: Action| super::panels::head(&person.panels.facts, width).tabs.iter().find(|tab| tab.action == action).map(|tab| tab.rect).expect("its tab");
+    let (from, to) = (place(&person, Action::Worlds), place(&person, Action::Pictures));
+    person.press(Action::Pictures);
+    assert_eq!(person.panels.facts.sheet, Some(Sheet::Pictures));
+    let slide = person.panels.facts.tab_slide.expect("the pill on its way");
+    assert_eq!((slide.from, slide.to), (from, to), "from the old tab's place to the new one's");
+    assert!(slide.at < 0.2 && slide.now().0.center().distance(from.center()) < from.center().distance(to.center()) * 0.5, "still near where it left: {slide:?}");
+    // Each turn of it paints the head; the page is not asked again for the pill.
+    let mut pages = 0;
+    let mut steps = 0;
+    while person.panels.facts.tab_slide.is_some() && steps < 100 {
+        let page_dirty = person.panels.takeover.as_ref().is_some_and(|p| p.dirty);
+        person.turn();
+        pages += page_dirty as usize;
+        steps += 1;
+    }
+    assert!(steps as f32 * 0.011 <= super::TAB_SLIDE + 0.03, "home in {steps} turns");
+    assert!(pages <= 2, "the page is painted for its own change, not for the pill: {pages} times in {steps} turns");
+    person.turns(3);
+    assert!(person.panels.all().filter(|p| p.shown).all(|p| !p.dirty), "and then nothing is painted");
+    // With Reduce motion: a cut.
+    Arc::make_mut(&mut person.snap).settings.reduce_motion = true;
+    person.turns(2);
+    person.press(Action::Worlds);
+    person.turn();
+    assert_eq!((person.panels.facts.sheet, person.panels.facts.tab_slide), (Some(Sheet::Worlds), None));
+}
+
 /// OWNER DECISION (Enzo, repeatedly; latest 2026-11-13: "I asked multiple time to make the side tiles on the quick menu stay even when a page is open"): a page opened
 /// from the Quick Menu leaves its side tiles where they are, every one, to see and to point at, whichever page, and pressing one goes on from there. 2026-11-11's F8
 /// had them go; that is overruled. Do not remove this test or weaken it: see AGENTS.md, "Owner decisions".

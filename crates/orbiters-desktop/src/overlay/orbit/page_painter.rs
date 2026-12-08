@@ -133,6 +133,14 @@ pub(super) struct Request {
     pub time: f64, pub language: orbiters_i18n::Language,
     pub scene: Scene, pub header: Option<PartSpec>, pub top: Option<u32>, pub pointer: Option<egui::Pos2>,
 }
+/// `request` takes the place of one that waits and was never painted: what that one had to paint of the page is still owed, so a step of the tab's pill
+/// that came after it is not painted alone ([`panels::TabSlide::alone`]).
+fn still_owes_the_page(waiting: Option<&Request>, request: &mut Request) {
+    let alone = |r: &Request| r.facts.tab_slide.is_some_and(|slide| slide.alone);
+    if waiting.is_some_and(|waiting| !alone(waiting)) {
+        if let Some(slide) = request.facts.tab_slide.as_mut() { slide.alone = false; }
+    }
+}
 #[derive(Clone)]
 pub(super) struct Frame {
     /// `pixels`: the page's picture, where it is not in the sheet's (`composed`), which is all that is kept of a page then: page and head beside it held the same sheet
@@ -209,6 +217,8 @@ struct Finished {
     style: Option<(orbiters_core::settings::OrbitSettings, Vec<egui::Rect>)>,
     /// What changed since a sheet was last made of it.
     since_sheet: Option<[u32; 4]>,
+    /// The page it is the picture of, where it is a sheet's page: the sheet's opening, which sheet, and what it shows pointed at and pressed.
+    of: Option<(u64, Sheet, Option<usize>, Option<usize>)>,
 }
 impl Finished {
     /// The canvas's last paint finished, `cut` to its shape where it changed. Returns the part that was (nothing: an empty one).
@@ -354,22 +364,30 @@ impl Engine {
             }).or(request.hover),
             Scene::Worlds(scene) => { scene.point(request.pointer); None }
         };
-        self.page.set_restyle_off(matches!(request.scene, Scene::Menu { .. }));
-        self.page.paint(request.time, |p| match &request.scene {
-            Scene::Native => panels::paint_sheet(p, request.sheet, &request.facts, hover, request.pressed),
-            Scene::Menu { menu, skin, retro, cover, pictures } => {
-                let picture = |id: &str| pictures.get(id).copied();
-                let view = super::View { menu, skin, picture: &picture, time: request.time, hover, pressed: request.pressed };
-                if *retro { super::menu_retro::draw(p, egui::Pos2::ZERO, &view); }
-                else { super::menu_ui::draw(p, egui::Pos2::ZERO, &view); }
-                panels::history_sheet::draw_on_menu(p, menu, hover, request.pressed);
-                if *cover { let title = menu.world_video.as_ref().map(|v| v.title.as_deref().map_or_else(|| v.url.clone(), panels::clean_title)); super::type_hint(p, title.as_deref()); }
-            }
-            Scene::Worlds(scene) => scene.draw(p),
-        });
-        let at = Instant::now();
-        self.page_finished.take(&self.page, px, px[0] as f32 / orbiters_n4n0_core::menu::layout::WIDTH as f32, request.facts.orbit, |pixels, changed| panels::cut_page_corners(pixels, px, changed));
-        super::super::record_phase(3, at.elapsed());
+        // A step of the lit tab's pill with nothing else of the sheet to paint ([`panels::TabSlide::alone`]): the page's picture is the one made here for this
+        // very page, and stays; the head alone is painted. Anything else, another page, another size, another thing pointed at or pressed (a frame never
+        // says its picture shows what it does not): the page as always.
+        let of = Some((request.epoch, request.sheet, hover, request.pressed));
+        let kept = request.facts.tab_slide.is_some_and(|slide| slide.alone) && self.page_finished.of == of && self.page_finished.pixels.len() == px[0] as usize * px[1] as usize * 4;
+        if !kept {
+            self.page.set_restyle_off(matches!(request.scene, Scene::Menu { .. }));
+            self.page.paint(request.time, |p| match &request.scene {
+                Scene::Native => panels::paint_sheet(p, request.sheet, &request.facts, hover, request.pressed),
+                Scene::Menu { menu, skin, retro, cover, pictures } => {
+                    let picture = |id: &str| pictures.get(id).copied();
+                    let view = super::View { menu, skin, picture: &picture, time: request.time, hover, pressed: request.pressed };
+                    if *retro { super::menu_retro::draw(p, egui::Pos2::ZERO, &view); }
+                    else { panels::menu_page(p, &view); }
+                    panels::history_sheet::draw_on_menu(p, menu, hover, request.pressed);
+                    if *cover { let title = menu.world_video.as_ref().map(|v| v.title.as_deref().map_or_else(|| v.url.clone(), panels::clean_title)); super::type_hint(p, title.as_deref()); }
+                }
+                Scene::Worlds(scene) => scene.draw(p),
+            });
+            let at = Instant::now();
+            self.page_finished.take(&self.page, px, px[0] as f32 / orbiters_n4n0_core::menu::layout::WIDTH as f32, request.facts.orbit, |pixels, changed| panels::cut_page_corners(pixels, px, changed));
+            super::super::record_phase(3, at.elapsed());
+            self.page_finished.of = of;
+        }
         let mut header = request.header.as_ref().map(|spec| {
             let (items, hover, pressed, changed) = self.draw_part(spec, &request.facts, request.time);
             Head { items, hover, pressed, changed: changed[0] < changed[2] && changed[1] < changed[3], pixels: None }
@@ -404,7 +422,7 @@ impl Audit {
 }
 impl Engine {
     fn mode(&mut self, parallel: bool) {
-        self.parallel = parallel; self.page.painter.set_parallel(parallel); self.page.painter.invalidate();
+        self.parallel = parallel; self.page.painter.set_parallel(parallel); self.page.painter.invalidate(); self.page_finished.of = None;
         for slot in self.parts.values_mut() { slot.canvas.painter.set_parallel(parallel); slot.canvas.painter.invalidate(); }
     }
 }
@@ -538,11 +556,12 @@ impl Painter {
         }).expect("CPU page painter thread");
         Self { shared, ctx }
     }
-    pub fn submit(&self, request: Request) {
+    pub fn submit(&self, mut request: Request) {
         let retired = {
             let mut s = self.shared.0.locked();
             if s.epoch.is_none() { s.epoch = Some(request.epoch); }
             if s.epoch != Some(request.epoch) { return; }
+            still_owes_the_page(s.request.as_ref(), &mut request);
             s.request.replace(request)
         };
         self.shared.1.notify_one(); drop(retired);
@@ -950,6 +969,53 @@ mod review_stage_lifetime {
 #[cfg(test)]
 mod let_go {
     use super::*;
+
+    /// From tab to tab only the head is painted: a step of the lit tab's pill said to be alone keeps the page's picture, whatever else the request knows; one
+    /// not alone, one with another thing pointed at, or one of another opening of the sheet paints the page; and a step that takes the place of a request
+    /// never painted is not alone.
+    #[test]
+    fn a_step_of_the_tabs_pill_alone_keeps_the_pages_picture() {
+        let head = super::super::Panels::paint_spec(&super::super::Panel::new(super::super::zones::in_units(Zone::SheetBack), 2.0, 0, false));
+        let px = [head.px[0], 792 * head.px[0] / 1408];
+        let mut engine = Engine::new(Canvas::zoomed(px[0], px[1], px[0] as f32 / orbiters_n4n0_core::menu::layout::WIDTH as f32).in_orbit_look(), false, std::sync::Weak::new());
+        let facts = Facts { sheet: Some(Sheet::All), ..Default::default() };
+        let top = head.px[1] - px[1];
+        let request = |facts: &Facts, epoch: u64, hover: Option<usize>| Request { px, epoch, sheet: Sheet::All, facts: facts.clone(), hover, pressed: None, time: 1.0, language: orbiters_i18n::Language::En, scene: Scene::Native, header: Some(head.clone()), top: Some(top), pointer: None };
+        let slide = |at: f32, alone: bool| panels::TabSlide { from: egui::Rect::from_min_size(egui::pos2(60.0, 4.0), egui::vec2(90.0, 36.0)), to: egui::Rect::from_min_size(egui::pos2(300.0, 4.0), egui::vec2(90.0, 36.0)), hues: [egui::Color32::from_rgb(80, 200, 255), egui::Color32::from_rgb(255, 120, 160)], at, alone };
+        panels::with_render_style(facts.orbit, || {
+            let (page, head_at_rest) = engine.page(request(&facts, 1, None)).apart.expect("the page and the head");
+            // The pill half way and, what the menus never send with a step alone, a fact its page would show otherwise: the page is not painted.
+            // (More tiles for All tools: a page that would be another picture.)
+            let more = Facts { can_light: true, can_states: true, ..facts.clone() };
+            let step = engine.page(request(&Facts { tab_slide: Some(slide(0.5, true)), ..more.clone() }, 1, None)).apart.expect("the page and the head");
+            assert!(step.0 == page, "the page's picture is kept");
+            assert!(step.1 != head_at_rest, "the head has the pill on its way");
+            // Not alone: the page is painted, with what it has to show now.
+            let whole = engine.page(request(&Facts { tab_slide: Some(slide(0.6, false)), ..more.clone() }, 1, None)).apart.expect("the page and the head");
+            assert!(whole.0 != page, "the page is painted when the step is not alone");
+            // Alone, and a tile pointed at meanwhile: painted, since the frame says what its picture shows.
+            let frame = engine.page(request(&Facts { tab_slide: Some(slide(0.7, true)), ..more.clone() }, 1, Some(0)));
+            assert_eq!(frame.hover, Some(0));
+            let pointed = frame.apart.expect("the page and the head");
+            assert!(pointed.0 != whole.0, "the tile pointed at is painted so");
+            // Another opening of the sheet: its page was never painted here, alone or not.
+            let other = engine.page(request(&Facts { tab_slide: Some(slide(0.8, true)), ..facts.clone() }, 2, None)).apart.expect("the page and the head");
+            assert!(other.0 == page && other.0 != pointed.0, "painted anew");
+        });
+        // A step that takes the place of a request never painted still owes that one's page.
+        let alone_of = |r: &Request| r.facts.tab_slide.map(|s| s.alone);
+        let full = request(&facts, 1, None);
+        let stepping = request(&Facts { tab_slide: Some(slide(0.5, true)), ..facts.clone() }, 1, None);
+        let mut next = stepping.clone();
+        still_owes_the_page(Some(&full), &mut next);
+        assert_eq!(alone_of(&next), Some(false));
+        let mut next = stepping.clone();
+        still_owes_the_page(Some(&stepping), &mut next);
+        assert_eq!(alone_of(&next), Some(true), "after a step alone, a step alone");
+        let mut next = stepping.clone();
+        still_owes_the_page(None, &mut next);
+        assert_eq!(alone_of(&next), Some(true), "nothing waits: as it was asked");
+    }
 
     /// DOV-1: a part the menus let go of gives back what the paint worker kept for it, and the last of them the page's and the sheet's buffers. One that is still there keeps its canvas.
     #[test]

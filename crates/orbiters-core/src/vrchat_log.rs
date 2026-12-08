@@ -528,7 +528,7 @@ fn parse_message(message: &str, stamp: &str) -> Option<LogEvent> {
         let name = name.trim();
         return (!name.is_empty()).then(|| LogEvent::EnteringRoom { name: name.to_string() });
     }
-    if matches!(rest, "Spawning players" | "Finished spawning players.") {
+    if matches!(rest, "Spawning players" | "Finished spawning players.") { // i18n: not shown (literal VRChat log messages)
         return Some(LogEvent::SpawningPlayers);
     }
     if rest == "OnLeftRoom" {

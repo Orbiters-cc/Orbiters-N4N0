@@ -759,15 +759,17 @@ mod live_tests {
         for (offset, expect) in [(0.0, true), (3_000.0, false)] {
             let mut seen = None;
             let mut out = ctx.run_ui(input(), |ui| {
-                egui::ScrollArea::vertical().max_height(300.0).vertical_scroll_offset(offset).show(ui, |ui| {
-                    // The Live card at the top of the page, other cards under it.
-                    let inner = egui::Rect::from_min_size(ui.cursor().min, vec2(400.0, 100_000.0));
-                    let mut section = ui.new_child(UiBuilder::new().max_rect(inner));
-                    section.add_space(80.0);
-                    let (plot, _) = section.allocate_exact_size(vec2(400.0, 200.0), Sense::hover());
-                    seen = Some((section.is_rect_visible(section.max_rect()), live_on_screen(&section, plot)));
-                    ui.add_space(6_000.0);
-                });
+                // Settings' own scroll, as it places the page: 300 points of it shown, the page moved up by the offset and
+                // clipped to what shows (not a scroll area of its own here: the N4N0 page has none, and its source says so).
+                let shown = egui::Rect::from_min_size(ui.cursor().min, vec2(400.0, 300.0));
+                let mut page = ui.new_child(UiBuilder::new().max_rect(egui::Rect::from_min_size(shown.min - vec2(0.0, offset), vec2(400.0, 106_000.0))));
+                page.set_clip_rect(shown);
+                // The Live card at the top of the page, other cards under it.
+                let inner = egui::Rect::from_min_size(page.cursor().min, vec2(400.0, 100_000.0));
+                let mut section = page.new_child(UiBuilder::new().max_rect(inner));
+                section.add_space(80.0);
+                let (plot, _) = section.allocate_exact_size(vec2(400.0, 200.0), Sense::hover());
+                seen = Some((section.is_rect_visible(section.max_rect()), live_on_screen(&section, plot)));
             });
             out.textures_delta.clear();
             let (section_said, graph_said) = seen.unwrap();

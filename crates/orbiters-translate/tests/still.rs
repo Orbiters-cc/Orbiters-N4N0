@@ -320,16 +320,24 @@ struct Recording(Arc<Mutex<Vec<Batch>>>);
 /// Placement fixtures prescribe their translations. Supply the inverse of those same
 /// fixture pairs when the worker checks them. The real model's round trips are measured separately.
 #[derive(Default)]
-struct FixtureTranslations<T>(T, std::collections::HashMap<String,String>);
+struct FixtureTranslations<T>(T, std::collections::HashMap<(String,String),std::collections::VecDeque<String>>);
 
 impl<T: Translator> Translator for FixtureTranslations<T> {
     fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
         if batch.target != "fr" {
-            return Ok(batch.lines.iter().map(|l| self.1.get(&l.text).expect("known fixture translation").clone()).collect());
+            return Ok(batch.lines.iter().map(|line| self.1.get_mut(&(batch.target.clone(),line.text.clone()))
+                .and_then(|sources| sources.pop_front()).expect("inverse of the fixture's forward call")).collect());
         }
         let out=self.0.translate(batch)?;
         for (line,answer) in batch.lines.iter().zip(&out) {
-            self.1.insert(answer.clone(),line.text.clone());
+            // Some placement fixtures deliberately give several rows the same short
+            // paint. Reverse calls retain source order within each language batch.
+            use unicode_segmentation::UnicodeSegmentation;
+            let source=line.source.as_deref().unwrap_or("en");
+            if source != "fr" && (1..=2).contains(&line.text.unicode_words().take(3).count())
+                && !orbiters_translate::core::same_text(&line.text,answer) {
+                self.1.entry((source.to_owned(),answer.clone())).or_default().push_back(line.text.clone());
+            }
         }
         Ok(out)
     }
@@ -1461,6 +1469,39 @@ fn near17i_short_and_long_labels_cover_the_word_and_clear_its_bullet() {
             assert!(poly.bounds()[2] > 1688.0, "long translation has room on the right");
         }
     }
+}
+
+/// Upgrade path from a real turn's forward-only cache, with the shipped model as
+/// the reverse translator and actual photographed words through both OCR passes.
+#[test]
+#[ignore = "requires the near17m forward cache, recorded board and installed local models"]
+fn photographed_short_labels_require_real_model_round_trips() {
+    let eyes = views(&geometry::IDENTITY).map(|view| EyeView { size: [3168.,3456.], ..view });
+    let (w,h,pixels) = recorded("near17i-bare-board.png");
+    let pair=Pair{views:eyes,pictures:[pipeline::rgba(w,h,&pixels);2],from:[[1480,1300],[690,1300]]};
+    let look=Look{pair,area:[1480,1300,w,h],shown:&[],zoom:None};
+    let (read,_)=engine().read_world(&look).unwrap();
+    let mut core=Core::new(None,Box::new(orbiters_translate::builtin::Builtin::load(2).unwrap()),Reader{target:"fr".into(),reads:vec![]});
+    let cache=std::env::temp_dir().join(format!("orbiters-board-roundtrip-{}.jsonl",std::process::id()));
+    std::fs::copy(std::env::var_os("ORBITERS_NEAR17M_CACHE").unwrap(),&cache).unwrap();
+    core.keep_cache(cache.clone());
+    let gaze=([0.;3],[0.,0.,-1.]);
+    core.follow(0.,&look,read.clone(),Default::default(),gaze);
+    let mut scene=core.follow(1.,&look,read,Default::default(),gaze);
+    let start=std::time::Instant::now();
+    loop {
+        if let Some(next)=core.poll(2.,gaze) { scene=next; }
+        if core.tracker.tracks.iter().all(|t| core.cached(&t.text).is_some()) { break; }
+        assert!(start.elapsed().as_secs()<120, "model did not finish the board");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let mut actual: Vec<_>=scene.quads.iter().map(|q|core.tracker.get(q.track).unwrap().text.clone()).collect();
+    actual.sort();
+    println!("Actual model, photographed board, near17m forwards: {actual:?}");
+    assert_eq!(actual,["Chairs","Rain"]);
+    assert_eq!(core.cached("Colliders").map(String::as_str),Some("Colliders"));
+    assert_eq!(core.cached("Respawn Pickups").map(String::as_str),Some("Respawn Pickups"));
+    std::fs::remove_file(cache).unwrap();
 }
 
 /// Run against the two photographed uncovered views registered to each rest by the

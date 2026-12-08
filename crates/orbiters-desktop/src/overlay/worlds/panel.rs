@@ -844,6 +844,8 @@ const VR_LIST_BOTTOM: f32 = 564.0;
 const VR_ROW: f32 = 156.0;
 /// The longest turn a list goes on by itself in one step: a loop that stalled longer does not fling it.
 const LIST_TURN_AT_MOST: f32 = 0.25;
+/// How long after the loop's last turn of the list a paint takes it on by itself: a canvas whose page no turn steps.
+const LIST_STEPPED_LATELY: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// One of them: its picture, what it is, and its name as large as the head's.
 fn vr_card(p: &Painter, rect: Rect, entry: &Entry, d: &Data, hover: bool, pressed: bool, selected: bool) {
@@ -1167,6 +1169,14 @@ impl Panel {
             self.vr_place(x);
         }
         x != was
+    }
+
+    /// At a paint `now`: the list's turn, only where no turn of the loop has stepped it lately (a page painted by a canvas of its own); under the overlay's turns it
+    /// goes on once a turn, as every sheet's list, and a paint changes nothing of where it is ([`Panel::step_list`]).
+    pub fn step_list_at_paint(&mut self, now: std::time::Instant) {
+        if self.list_turned.is_none_or(|at| now.saturating_duration_since(at) > LIST_STEPPED_LATELY) {
+            self.step_list(now);
+        }
     }
 
     /// The line the list has for `vr-test.log`, once.
@@ -3690,7 +3700,7 @@ mod tests {
                 }
                 panel.step_list(now);
                 for k in 1..=paints_per_turn {
-                    panel.step_list(now + std::time::Duration::from_secs_f64(turn * k as f64 / (paints_per_turn + 1) as f64));
+                    panel.step_list_at_paint(now + std::time::Duration::from_secs_f64(turn * k as f64 / (paints_per_turn + 1) as f64));
                 }
                 out.push(panel.vr_scroll);
             }
@@ -3699,7 +3709,7 @@ mod tests {
         let (rarely, often) = (flick(0), flick(3));
         assert!(rarely[20] > rarely[9] + 100.0, "{rarely:?}");
         for (n, (a, b)) in rarely.iter().zip(&often).enumerate() {
-            assert!((a - b).abs() < 1.0, "turn {n}: {a} painted at each turn, {b} painted thrice more");
+            assert_eq!(a, b, "turn {n}: painted at each turn, or thrice more");
         }
         // The wheel: a row a notch, gliding there; at its start it gives a little and comes back.
         panel.wheel(-2.0);
@@ -3780,7 +3790,7 @@ mod tests {
                 panel.step_list(now);
                 let gap = if panel.gliding() { 0.004 } else { 0.022 };
                 if panel.dirty && last_paint.is_none_or(|at| t - at >= gap - 1e-9) {
-                    panel.step_list(now);
+                    panel.step_list_at_paint(now);
                     panel.dirty = false;
                     last_paint = Some(t);
                     paints += 1;

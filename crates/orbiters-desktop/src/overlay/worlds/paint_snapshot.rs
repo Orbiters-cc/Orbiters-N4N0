@@ -97,8 +97,8 @@ impl Worlds {
         self.presented_paint = Some(picture);
     }
     pub(crate) fn prepare_paint(&mut self, _ctx: &egui::Context) -> PaintSnapshot {
-        // (the list goes on at each of the loop's turns; here it is where it is at this paint's time, nothing more if the turn just moved it)
-        self.panel.step_list(self.now());
+        // (the list goes on at each of the loop's turns; a canvas no turn steps takes it on here)
+        self.panel.step_list_at_paint(self.now());
         // How soon a flip of the carousel shows the next one's picture (`vr-test.log`).
         if let Some((id, at)) = self.flipped_at.take_if(|(id, _)| self.panel.selected == Some(*id)) {
             super::super::vr_log::line(&format!("carousel: {id}'s picture painted {} ms after the flip", at.elapsed().as_millis())); // i18n: not shown (a log's line)

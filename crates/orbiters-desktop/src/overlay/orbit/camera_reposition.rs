@@ -1845,7 +1845,7 @@ impl Reposition {
         self.direction_clears = self.direction_clears.wrapping_add(1);
     }
 
-    fn set_direction(&mut self, at: Instant, pose: Matrix34) {
+    pub(super) fn set_direction(&mut self, at: Instant, pose: Matrix34) {
         self.direction = Some((at, pose));
         self.direction_sets = self.direction_sets.wrapping_add(1);
     }
@@ -2177,7 +2177,9 @@ impl Reposition {
         if m.frame_index.is_some() && keeper.samples.iter().any(|(.., s)| s.frame_index == m.frame_index) {
             return Err("a compositor frame already measured: one frame is one vote"); // i18n: not shown (diagnostics)
         }
+        let before = (self.direction, self.direction_sets, self.direction_clears);
         let sample = self.oriented_sample(m, held)?;
+        self.roll_back_way_up(before);
         keeper.samples.retain(|(.., s)| self.continuity_since.is_none_or(|t| s.at >= t));
         keeper.add(now, held, sample);
         Ok(())
@@ -2520,6 +2522,27 @@ pub fn keep_wanted(offered: bool, translate: bool, page_up: bool, qr_looking: bo
     offered && (translate || page_up || qr_looking)
 }
 
+/// Keep measuring through the movement of setting the camera down.
+pub const AFTER_RELEASE: Duration = Duration::from_secs(2);
+
+#[derive(Default)]
+pub struct GrabWindow {
+    held: bool,
+    released: Option<Instant>,
+}
+
+impl GrabWindow {
+    pub fn active(&mut self, now: Instant, held: bool) -> bool {
+        if held {
+            self.released = None;
+        } else if self.held {
+            self.released = Some(now);
+        }
+        self.held = held;
+        held || self.released.is_some_and(|at| now.duration_since(at) < AFTER_RELEASE)
+    }
+}
+
 /// How often the [`Keeper`]'s reader looks: ten times a second at most.
 pub const KEEP_EVERY: Duration = Duration::from_millis(100);
 /// The measures it weighs: those of the last second and a half (a held camera's from the same hand only).
@@ -2544,11 +2567,13 @@ pub struct Keeper {
     /// Scale actually measured by stereo consensus, independent of whether the copy can be moved.
     pub measured_unit: Option<f32>,
     pub waiting_for_hand: bool,
+    pub oriented: Option<(Instant, Matrix34)>,
 }
 
 impl Keeper {
     pub fn clear(&mut self) {
         self.samples.clear();
+        self.oriented = None;
         self.confirmed = None;
         self.waiting_for_hand = false;
         self.measured_unit = None;
@@ -2573,6 +2598,22 @@ impl Keeper {
     /// in the room, while no near hand moved ([`Reposition::room_holds`]).
     pub fn decide(&mut self, rp: &Reposition, now: Instant, copy: &Matrix34, copy_unit: f32, held: Option<usize>) -> Option<(Matrix34, f32, Method, bool, Option<usize>)> {
         self.samples.retain(|(t, h, _)| now.saturating_duration_since(*t) <= KEEP_WINDOW && *h == held);
+        if self.samples.len() < KEEP_AGREEING { return None; }
+        let newest = self.samples.back()?.2;
+        // A still interval seen earlier cannot authorize a correction while the camera
+        // is moving now. Require the latest picture and cover the holding hand through application.
+        let current = |of: &[Sample], holder: Option<usize>| {
+            let a = newest_agreeing(of)?;
+            if a.votes.len() < KEEP_AGREEING || a.at != newest.at { return None; }
+            if let Some(h) = holder {
+                let mut last = newest.in_frame(Some(h))?;
+                last.moments.1 = last.moments.1.max(now);
+                if rp.steadiness(&last, Some(h)) != Steady::Still { return None; }
+            } else if rp.room_holds(&a.votes, now) != Steady::Room {
+                return None;
+            }
+            Some(a)
+        };
         let eligible: Vec<Sample> = self.samples.iter().map(|(.., s)| *s).filter(|s| matches!(rp.steadiness(s, held), Steady::Room | Steady::Still)).collect();
         let marks: Vec<Sample> = eligible.iter().filter(|s| s.method == Method::Marks).copied().collect();
         let said = rides(&marks);
@@ -2580,19 +2621,20 @@ impl Keeper {
         if self.waiting_for_hand { return None; }
         if let Some(to) = corrected_holder(said, held) {
             let of: Vec<Sample> = marks.iter().filter_map(|s| s.in_frame(to)).filter(|s| matches!(rp.steadiness(s, to), Steady::Room | Steady::Still)).collect();
-            if let Some(a) = agreeing(&of).filter(|a| a.votes.len() >= KEEP_AGREEING && (to.is_some() || rp.room_holds(&a.votes, now) == Steady::Room)) {
+            if let Some(a) = current(&of, to) {
                 self.samples.clear();
                 self.confirmed = Some((now, Method::Marks));
                 let stereo = a.stereo * 2 > a.votes.len();
                 self.measured_unit = stereo.then_some(a.unit);
                 return Some((a.panel, if stereo { a.unit } else { copy_unit }, Method::Marks, stereo, to));
             }
+            return None;
         }
         for method in [Method::Marks, Method::Outline] {
             let of: Vec<Sample> = eligible.iter().filter(|s| s.method == method).copied().collect();
-            let Some(a) = agreeing(&of) else { continue };
-            if a.votes.len() < KEEP_AGREEING || (held.is_none() && rp.room_holds(&a.votes, now) != Steady::Room) {
-                continue;
+            let Some(a) = current(&of, held) else { continue };
+            if a.votes.iter().all(|s| s.odd && s.method == Method::Marks) {
+                self.oriented = Some((a.at, a.panel));
             }
             self.confirmed = Some((now, method));
             let stereo = a.stereo * 2 > a.votes.len();
@@ -3153,6 +3195,7 @@ fn look(
             wide = true;
         }
         // The parts of each eye around what is looked for, as it would show now (the whole eye once, to learn its size).
+        if !now.every.is_zero() && whole.is_some() { last_look = Some(began); }
         let areas = whole.map(|size| -> [Option<[u32; 4]>; 2] {
             if wide {
                 return [Some([0, 0, size[0] as u32, size[1] as u32]); 2];
@@ -3335,7 +3378,7 @@ fn look(
                 let marks_n = [shots[0].marks.iter().flatten().count(), shots[1].marks.iter().flatten().count()];
                 let markers_n = [shots[0].markers.iter().flatten().count(), shots[1].markers.iter().flatten().count()];
                 // The flight record's: this look's eye crops round each mark's expected place, when it did not measure or missed a mark.
-                if let (Some((frame, unit)), true) = (believed, result.is_err() || marks_n.iter().any(|&n| n < MARKS)) {
+                if let (Some((frame, unit)), true) = (believed, now.trace_press.is_some() && (result.is_err() || marks_n.iter().any(|&n| n < MARKS))) {
                     let mut crops = Vec::new();
                     let mut predicted = Vec::new();
                     for (k, (picture, side)) in [(&left, "l"), (&right, "r")].into_iter().enumerate() {

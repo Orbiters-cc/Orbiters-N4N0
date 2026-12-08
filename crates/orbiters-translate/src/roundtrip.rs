@@ -79,13 +79,56 @@ fn agrees(original: &str, returned: &str, language: &str) -> bool {
     fn words(s: &str) -> Vec<String> {
         s.unicode_words().map(|w| w.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()).collect()
     }
-    let left = words(original);
-    let right = words(returned);
     let english = crate::language::primary(language) == "en";
-    let content = |s: &[String]| usize::from(english && s.len() > 1 && s[0] == "the");
-    let left = &left[content(&left)..];
-    let right = &right[content(&right)..];
-    !left.is_empty() && left.len() == right.len() && left.iter().zip(right).all(|(a, b)| a == b || english && (regular_plural(a, b) || regular_plural(b, a)))
+    let same = |left: Vec<String>, right: Vec<String>| {
+        let start = |s: &[String]| usize::from(english && s.len() > 1 && s[0] == "the");
+        let (left, right) = (&left[start(&left)..], &right[start(&right)..]);
+        !left.is_empty() && left.len() == right.len() && left.iter().zip(right).all(|(a, b)| a == b || english && (regular_form(a, b) || regular_form(b, a)))
+    };
+    if same(words(original), words(returned)) {
+        return true;
+    }
+    // A hyphen or apostrophe sometimes divides a token in one reading only.
+    let unpunctuated = |s: &str| {
+        s.split_whitespace()
+            .map(|w| w.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>())
+            .filter(|w| !w.is_empty())
+            .collect()
+    };
+    same(unpunctuated(original), unpunctuated(returned))
+}
+
+/// Regular English grammatical endings. Require the complete base; fuzzy
+/// prefixes would allow a new noun such as "collision" to confirm "colliders".
+fn regular_form(base: &str, form: &str) -> bool {
+    if regular_plural(base, form) {
+        return true;
+    }
+    if base.len() < 3 || !base.bytes().all(|c| c.is_ascii_lowercase()) {
+        return false;
+    }
+    if let Some(stem) = base.strip_suffix('e') {
+        return form.strip_suffix('d') == Some(base) || form.strip_suffix("ing") == Some(stem) || form.strip_suffix("ing") == Some(base);
+    }
+    if let Some(stem) = base.strip_suffix('y') {
+        if stem.ends_with(|c: char| !"aeiou".contains(c)) {
+            return form.strip_suffix("ied") == Some(stem) || form.strip_suffix("ing") == Some(base);
+        }
+    }
+    let letters = base.as_bytes();
+    let last = letters[letters.len() - 1];
+    let penultimate = letters[letters.len() - 2];
+    let stem = form.strip_suffix("ed").or_else(|| form.strip_suffix("ing"));
+    let vowels = b"aeiou";
+    if vowels.contains(&penultimate) && !b"aeiouwxy".contains(&last) && !vowels.contains(&letters[letters.len() - 3]) {
+        if stem.and_then(|s| s.strip_suffix(char::from(last))) == Some(base) {
+            return true;
+        }
+        if letters.iter().filter(|c| vowels.contains(c)).count() == 1 {
+            return false;
+        }
+    }
+    stem == Some(base)
 }
 
 /// Singular and regular plural, including consonant-y and sibilant endings.
@@ -115,18 +158,36 @@ mod tests {
         let path = std::env::var("ORBITERS_ROUNDTRIP_CASES").unwrap();
         let rows: Vec<[String; 4]> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         for [source, lang, forward, back] in rows {
-            let outcome = if crate::addresses::only(&source) { "address/code" }
-                else if !short(&source) { "outside guard" }
-                else if crate::core::same_text(&source, &forward) { "identical" }
-                else if lang != "fr" && agrees(&source, &back, &lang) { "keep" }
-                else { "reject" };
+            let outcome = if crate::addresses::only(&source) {
+                "address/code"
+            } else if !short(&source) {
+                "outside guard"
+            } else if crate::core::same_text(&source, &forward) {
+                "identical"
+            } else if lang != "fr" && agrees(&source, &back, &lang) {
+                "keep"
+            } else {
+                "reject"
+            };
             println!("MEASURED {}", serde_json::to_string(&[source, lang, forward, back, outcome.to_owned()]).unwrap());
         }
     }
 
     #[test]
     fn short_sources_require_the_same_meaningful_words() {
-        for (src, back) in [("Chairs", "chair"), ("Rain", "The rain!"), ("Pickups", "Pickup"), ("Cities", "city"), ("Boxes", "box"), ("Live Now", "Live now")] {
+        for (src, back) in [
+            ("Chairs", "chair"),
+            ("Rain", "The rain!"),
+            ("Pickups", "Pickup"),
+            ("Cities", "city"),
+            ("Boxes", "box"),
+            ("Live Now", "Live now"),
+            ("Board", "Boarding"),
+            ("Close", "Closed"),
+            ("carry", "carried"),
+            ("Stop", "Stopping"),
+            ("Pick-ups", "Pickups"),
+        ] {
             assert!(agrees(src, back, "en"));
         }
         for (src, back) in [
@@ -139,6 +200,7 @@ mod tests {
             ("Respawn Pickups", "The Pickups"),
             ("Open", "Open later"),
             ("04", "4"),
+            ("hop", "hoping"),
         ] {
             assert!(!agrees(src, back, "en"));
         }

@@ -3,16 +3,16 @@
 //!
 //! With smoothing off and Fast walk not asking, nothing of SteamVR's is patched. When the overlay asks, the host is hooked
 //! with smoothing still off; a pose reaches the fake host's original moved by exactly what the overlay wrote, with its
-//! speed, on any device; with smoothing on too, each does its own part. When the writer goes (a killed overlay), nothing is
-//! added any more, and `Cleanup` puts the table back.
+//! speed, on any device; with smoothing on too, each does its own part. The walk holds its position after the writer exits and starts fresh in a new driver session.
 #![cfg(target_os = "windows")]
 
-use driver_orbiters_smooth::openvr::{DriverPose, GetGenericInterfaceFn, Object, PoseUpdatedFn, Quaternion, HOST_POSE_UPDATED_SLOT};
+use driver_orbiters_smooth::openvr::{DriverPose, GetGenericInterfaceFn, Object, PoseUpdatedFn, Quaternion};
 use driver_orbiters_smooth::HmdDriverFactory;
 use orbiters_smooth::{Control, WalkLink, WalkNow, MAX_DEVICES};
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::Ordering;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicPtr;
 use std::time::Duration;
 
 static LAST_POSE: Mutex<Option<(u32, DriverPose)>> = Mutex::new(None);
@@ -20,7 +20,8 @@ static LAST_POSE: Mutex<Option<(u32, DriverPose)>> = Mutex::new(None);
 #[repr(C)]
 struct HostVtable {
     tracked_device_added: extern "system" fn(*mut c_void, *const c_char, i32, *mut c_void) -> bool,
-    pose_updated: PoseUpdatedFn,
+    // The test host allows this callback to be replaced during its lifetime.
+    pose_updated: AtomicPtr<c_void>,
 }
 
 extern "system" fn host_tracked_device_added(_this: *mut c_void, _serial: *const c_char, _class: i32, _driver: *mut c_void) -> bool {
@@ -33,7 +34,7 @@ extern "system" fn host_pose_updated(_this: *mut c_void, device: u32, pose: *con
     *LAST_POSE.lock().unwrap() = Some((device, pose));
 }
 
-static HOST_VTABLE: HostVtable = HostVtable { tracked_device_added: host_tracked_device_added, pose_updated: host_pose_updated };
+static HOST_VTABLE: HostVtable = HostVtable { tracked_device_added: host_tracked_device_added, pose_updated: AtomicPtr::new(host_pose_updated as *mut c_void) };
 
 #[repr(C)]
 struct ContextVtable {
@@ -64,8 +65,7 @@ struct ProviderVtable {
 }
 
 fn host_pose_entry() -> usize {
-    // SAFETY: the host object's first word is its table; slot 1 is the pose update.
-    unsafe { *(*(&HOST_OBJECT as *const _ as *const *const usize)).add(HOST_POSE_UPDATED_SLOT) }
+    HOST_VTABLE.pose_updated.load(Ordering::Acquire) as usize
 }
 
 fn send_pose(device: u32, pose: DriverPose) -> DriverPose {
@@ -152,14 +152,34 @@ fn the_walk_reaches_every_device_through_the_hook() {
     link.send(&WalkNow::default());
     assert_eq!(send_pose(0, pose).vec_world_from_driver_translation, [0.0; 3]);
 
-    // A killed overlay leaves its walk written, and is noticed: nothing is added any more.
-    link.send(&WalkNow { offset: [10.0, 0.0, -2.0], velocity: [0.0; 3] });
-    assert_eq!(send_pose(0, pose).vec_world_from_driver_translation, [10.0, 0.0, -2.0]);
+    // A killed overlay leaves one complete step. Its velocity expires, but every
+    // device continues to receive the same translation even after the writer check.
+    link.send(&moving);
     control.block().walk_pid.store(u32::MAX - 3, Ordering::Release);
     std::thread::sleep(WRITER_CHECK);
     frame();
-    assert_eq!(send_pose(0, pose).vec_world_from_driver_translation, [0.0; 3], "its writer is gone");
-
+    let carried = send_pose(0, pose);
+    assert!((carried.vec_world_from_driver_translation[0] - 10.2).abs() < 1e-5);
+    assert_eq!(carried.vec_velocity, [0.0; 3]);
+    drop(link);
+    let mut again = WalkLink::open_named(&name).unwrap();
+    again.set_wanted(false);
+    assert_eq!(send_pose(7, pose).vec_world_from_driver_translation, carried.vec_world_from_driver_translation);
+    assert_eq!(again.current().offset.map(f64::from), carried.vec_world_from_driver_translation);
     unsafe { (vtable.cleanup)(provider) };
     assert_eq!(host_pose_entry(), unhooked, "Cleanup put the host's original back");
+
+    // The tray and overlay still hold their mappings across SteamVR restarting.
+    assert_eq!(unsafe { (vtable.init)(provider, &CONTEXT_OBJECT as *const _ as *mut c_void) }, 0);
+    control.set_enabled(true);
+    frame();
+    assert_ne!(host_pose_entry(), unhooked);
+    again.send(&moving);
+    assert_eq!(send_pose(0, pose).vec_world_from_driver_translation, [0.0; 3], "old-session write");
+    again.sync_session();
+    assert_eq!(again.current(), WalkNow::default());
+    again.send(&WalkNow { offset: [1.0; 3], velocity: [0.0; 3] });
+    assert_eq!(send_pose(0, pose).vec_world_from_driver_translation, [1.0; 3]);
+    unsafe { (vtable.cleanup)(provider) };
+    assert_eq!(host_pose_entry(), unhooked);
 }

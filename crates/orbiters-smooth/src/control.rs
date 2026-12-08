@@ -154,7 +154,7 @@ pub struct Control {
 }
 
 impl Control {
-    /// Creates `Local\OrbitersSmoothTracking` (smoothing off, every strength 0), or opens it when another of the
+    /// Creates [`CONTROL_NAME`] (smoothing off, every strength 0), or opens it when another of the
     /// app's processes made it (keeping its settings), and makes this process its owner.
     pub fn open_or_create() -> io::Result<Control> {
         Self::open_or_create_named(CONTROL_NAME)
@@ -269,11 +269,12 @@ impl Control {
 /// The SteamVR overlay's side of the block: Fast walk's offset. The tray service owns the block and its settings; this
 /// writes only the walk's fields, so that the two processes never meet.
 pub struct WalkLink {
+    session: u32,
     mapping: Mapping,
 }
 
 impl WalkLink {
-    /// Opens the block the service made, with nothing carried, this process its writer. An error until the service made
+    /// Opens the block the service made, preserving the session?s carry, this process its writer. An error until the service made
     /// it (or everywhere but Windows, where the walk stays with the play space).
     pub fn open() -> io::Result<WalkLink> {
         Self::open_named(CONTROL_NAME)
@@ -287,8 +288,7 @@ impl WalkLink {
             if !mapping.block().is_valid() {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "the control block is not set up yet")); // i18n: not shown
             }
-            let link = WalkLink { mapping };
-            link.send(&WalkNow::default());
+            let link = WalkLink { session: mapping.block().walk_session(), mapping };
             link.mapping.block().walk_pid.store(crate::win::current_pid(), Ordering::Release);
             Ok(link)
         }
@@ -316,19 +316,27 @@ impl WalkLink {
         }
     }
 
+    /// Bind subsequent writes to the driver observed on this overlay frame.
+    pub fn sync_session(&mut self) -> u32 {
+        self.session = self.mapping.block().walk_session();
+        self.session
+    }
+
+    /// The translation a pose sees now, including the final bounded coast of a writer that quit.
+    pub fn current(&self) -> WalkNow {
+        #[cfg(windows)]
+        if let Some((walk, at)) = self.mapping.block().walk(self.session) {
+            return walk.after(crate::win::micros().saturating_sub(at));
+        }
+        WalkNow::default()
+    }
+
     /// Where the walk is now, and how fast it goes on.
     pub fn send(&self, walk: &WalkNow) {
         #[cfg(windows)]
-        self.mapping.block().write_walk(walk, crate::win::micros());
+        self.mapping.block().write_walk(self.session, walk, crate::win::micros());
         #[cfg(not(windows))]
         let _ = walk;
-    }
-}
-
-impl Drop for WalkLink {
-    /// Carried nowhere any more. A process killed outside does not get here: the driver sees it gone.
-    fn drop(&mut self) {
-        self.send(&WalkNow::default());
     }
 }
 
@@ -346,7 +354,7 @@ mod tests {
         let code = control.split("#[cfg(all(test, windows))]").next().unwrap();
         assert_eq!(code.matches("orbiters_i18n").count(), 1, "in `words` alone");
         assert!(!lib.contains("orbiters_i18n") && !win.contains("orbiters_i18n"));
-        assert_eq!(words(&io::Error::other(Refused::OtherVersion(7))), "the tracking smoothing control is in use by another version of Orbiters - N4N0 (layout 7, this one 1)");
+        assert_eq!(words(&io::Error::other(Refused::OtherVersion(7))), "the tracking smoothing control is in use by another version of Orbiters - N4N0 (layout 7, this one 2)");
         assert_eq!(words(&io::Error::other("what Windows said")), "what Windows said");
     }
 
@@ -492,16 +500,18 @@ mod tests {
         assert!(WalkLink::open_named(&name).is_err(), "before the service made the block");
         let control = Control::open_or_create_named(&name).unwrap();
         control.set_enabled(true);
+        control.block().begin_walk_session();
         let link = WalkLink::open_named(&name).unwrap();
         assert_eq!(control.block().walk_pid.load(Ordering::Relaxed), std::process::id());
         link.set_wanted(true);
         assert_eq!(control.block().walk_on.load(Ordering::Relaxed), 1);
         let walk = WalkNow { offset: [1.0, 0.0, 2.0], velocity: [3.0, 0.0, 0.0] };
         link.send(&walk);
-        assert_eq!(control.block().walk().unwrap().0, walk);
+        assert_eq!(control.block().walk(control.block().walk_session()).unwrap().0, walk);
         assert!(control.settings().enabled, "the service's own stays");
-        // Gone: nothing carried.
+        // Closing and reconnecting both preserve the last publication.
         drop(link);
-        assert!(control.block().walk().unwrap().0.is_zero());
+        let replacement = WalkLink::open_named(&name).unwrap();
+        assert_eq!(control.block().walk(replacement.session).unwrap().0, walk);
     }
 }

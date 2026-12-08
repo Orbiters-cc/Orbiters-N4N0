@@ -245,18 +245,16 @@ fn forwarded_pose(device: u32, pose: *const DriverPose) -> bool {
     true // bounded stack traversal; saturated forwarding passes through
 }
 
-/// What Fast walk adds now, for a pose hook: nothing unless the process writing it runs and it is not zero.
+/// What Fast walk adds now, for a pose hook: the last complete step, even after its writer exits.
 fn walk_now() -> Option<orbiters_smooth::WalkNow> {
-    if !STATE.walk_alive.load(Ordering::Relaxed) {
-        return None;
-    }
     let block = STATE.walk_block.load(Ordering::Relaxed);
     if block.is_null() {
         return None;
     }
     // SAFETY: a view leaked when it was made: it stays mapped until the process ends. Every field is atomic.
-    let (walk, at) = unsafe { &*block }.walk()?;
-    let now = walk.after(orbiters_smooth::win::micros().wrapping_sub(at));
+    let block = unsafe { &*block };
+    let (walk, at) = block.walk(block.walk_session())?;
+    let now = walk.after(orbiters_smooth::win::micros().saturating_sub(at));
     (!now.is_zero()).then_some(now)
 }
 
@@ -877,7 +875,10 @@ fn try_open_control(setup: &mut Setup) {
     setup.last_open_attempt_ms = tick_ms();
     let name = CONTROL_NAME_OVERRIDE.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| orbiters_smooth::win::wide(CONTROL_NAME));
     if let Ok(mapping) = Mapping::open(&name) {
-        let valid = mapping.block().is_valid();
+        if !mapping.block().is_valid() {
+            return;
+        }
+        mapping.block().begin_walk_session();
         // A second view for the pose hook, which cannot take the lock `control` is behind and may run during `Cleanup`:
         // never unmapped. One small view, once.
         if STATE.walk_block.load(Ordering::Acquire).is_null() {
@@ -887,9 +888,6 @@ fn try_open_control(setup: &mut Setup) {
             }
         }
         setup.control = Some(mapping);
-        if !valid {
-            log_line("Orbiters smoothing: the control block is of another version; smoothing stays off");
-        }
     }
 }
 
@@ -934,13 +932,13 @@ fn refresh_from_control(setup: &mut Setup) {
     }
     let alive = setup.owner.alive(block.owner_pid.load(Ordering::Acquire));
     let wanted = block.is_valid() && alive && settings.map(|s| s.enabled).unwrap_or(false);
-    // Fast walk has its own writer, the overlay: when that process goes, whatever it left is no longer added.
+    // Fast walk has its own writer, the overlay: when that process goes, its last step coasts to a stop and remains in this driver session.
     if now.saturating_sub(setup.last_walk_check_ms) >= WALK_WRITER_CHECK_MS {
         setup.last_walk_check_ms = now;
         let pid = block.walk_pid.load(Ordering::Acquire);
         let writer = block.is_valid() && pid != 0 && process_alive(pid);
         if STATE.walk_alive.swap(writer, Ordering::Release) && !writer {
-            log_line("Orbiters smoothing: the process writing Fast walk is gone, nothing is added to poses any more");
+            log_line("Orbiters smoothing: Fast walk writer ended; holding its last session offset after the bounded coast");
         }
     }
     let walk_wanted = block.walk_on.load(Ordering::Relaxed) != 0 && STATE.walk_alive.load(Ordering::Relaxed);

@@ -4,7 +4,7 @@
 //! jitter less. How strong it is comes per device index (0 leaves a device untouched).
 //!
 //! The app and the driver (inside `vrserver.exe`) share a small named memory, the [`ControlBlock`]
-//! (`Local\OrbitersSmoothTracking`): the app creates it with [`Control::open_or_create`] and writes whether smoothing
+//! ([`CONTROL_NAME`]): the app creates it with [`Control::open_or_create`] and writes whether smoothing
 //! is on and each device's strength; the driver opens it (again every second while it is missing), reads it without
 //! locks (a sequence counter, [`ControlBlock::settings`]) and answers with a heartbeat ([`Control::driver_heartbeat`]).
 //! The driver smooths nothing while the block is missing, off, of another version, or once the process that created
@@ -21,9 +21,8 @@
 //! Fast walk goes through the same driver: the SteamVR overlay writes how far it carried the person and how fast it
 //! carries them now ([`WalkLink`]), and the driver adds that to every device's pose, after the smoothing. Moving the poses
 //! rather than SteamVR's play space means another application's play space (OVR Advanced Settings' Space Drag and Turn)
-//! simply adds up with it: nobody overwrites anybody. The fields it uses are the block's first reserved ones, so the layout
-//! and [`VERSION`] stay: a SteamVR still running an older driver keeps smoothing, and says it cannot walk
-//! ([`DriverStatus::walk`]), until it is restarted.
+//! adds to the walk. The session owns the last published translation. Two slots keep it readable through
+//! an interrupted write, and a new driver session starts with neither slot belonging to it.
 
 use std::sync::atomic::{fence, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
@@ -41,11 +40,11 @@ pub use control::{Control, Mapping, Refused, WalkLink};
 pub use install::{install, installed, uninstall, AddOnState, Installation};
 
 /// The named memory the app creates and the driver opens (this Windows session's namespace).
-pub const CONTROL_NAME: &str = r"Local\OrbitersSmoothTracking";
+pub const CONTROL_NAME: &str = r"Local\OrbitersSmoothTrackingV2";
 /// [`ControlBlock::magic`], once the block is set up: "OSMT".
 pub const MAGIC: u32 = u32::from_le_bytes(*b"OSMT");
 /// The layout's version. The driver smooths nothing with a block of another version.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// SteamVR's device indices (`k_unMaxTrackedDeviceCount`).
 pub const MAX_DEVICES: usize = 64;
 /// A strength of 1 eases each pose over this time constant: a strength is a time constant in milliseconds over this.
@@ -79,16 +78,9 @@ pub struct ControlBlock {
     pub enabled: AtomicU32,
     /// Fast walk may go through the driver (1): it hooks SteamVR's poses for that too, while `walk_pid` runs.
     pub walk_on: AtomicU32,
-    /// The process writing the walk (the SteamVR overlay): when it is gone, so is the walk.
+    /// The process writing the walk (the SteamVR overlay): its exit ends input while the last translation stays in this SteamVR session.
     pub walk_pid: AtomicU32,
-    /// Odd while the overlay writes the walk.
-    pub walk_sequence: AtomicU32,
-    /// When it was written ([`crate::win::micros`], wrapping).
-    pub walk_at_us: AtomicU32,
-    /// How far the person was carried, metres in the raw tracking space, `f32` bits.
-    pub walk_offset: [AtomicU32; 3],
-    /// How fast they are carried now, metres a second in the raw tracking space, `f32` bits.
-    pub walk_velocity: [AtomicU32; 3],
+    walk_first: WalkSample,
     /// Each device index's strength, `f32` bits in `0.0..=1.0`.
     pub strengths: [AtomicU32; MAX_DEVICES],
     /// Bumped by the driver on each of SteamVR's frames.
@@ -109,6 +101,19 @@ pub struct ControlBlock {
     pub driver_walk: AtomicU32,
     /// The driver's version (its crate version), UTF-8, NUL padded.
     pub driver_version: [AtomicU8; 32],
+    walk_second: WalkSample,
+    /// Number of complete publications. The low bit selects the readable slot.
+    walk_sequence: AtomicU32,
+    /// Incremented on each driver start, even if the tray kept this mapping alive.
+    walk_session: AtomicU32,
+    sample_sessions: [AtomicU32; 2],
+}
+
+#[repr(C)]
+struct WalkSample {
+    at_us: AtomicU64,
+    offset: [AtomicU32; 3],
+    velocity: [AtomicU32; 3],
 }
 
 const _: () = assert!(std::mem::size_of::<ControlBlock>() == 448);
@@ -173,12 +178,10 @@ impl WalkNow {
     /// Where the walk is `age_us` microseconds after it was written: on at its speed for [`WALK_COAST_MS`], then held. A
     /// moving walk between two of the overlay's turns so reaches each device whenever its pose comes, as a tracker's at
     /// 100 a second would otherwise lag the headset by up to 12 cm at full speed.
-    pub fn after(&self, age_us: u32) -> WalkNow {
-        // A clock read just before the write: not yet.
-        let age = if age_us > u32::MAX / 2 { 0 } else { age_us };
-        let coast = WALK_COAST_MS * 1000;
-        let seconds = age.min(coast) as f32 / 1_000_000.0;
-        let velocity = if age >= coast { [0.0; 3] } else { self.velocity };
+    pub fn after(&self, age_us: u64) -> WalkNow {
+        let coast = u64::from(WALK_COAST_MS) * 1000;
+        let seconds = age_us.min(coast) as f32 / 1_000_000.0;
+        let velocity = if age_us >= coast { [0.0; 3] } else { self.velocity };
         WalkNow { offset: std::array::from_fn(|i| self.offset[i] + self.velocity[i] * seconds), velocity }
     }
 }
@@ -245,41 +248,54 @@ impl ControlBlock {
         self.sequence.store(start.wrapping_add(2), Ordering::Release);
     }
 
-    /// The walk as the overlay last wrote it (`None` while it writes, a few tries: the pose hook never waits, or numbers
-    /// that make no sense).
-    pub fn walk(&self) -> Option<(WalkNow, u32)> {
-        for _ in 0..4 {
-            let before = self.walk_sequence.load(Ordering::Acquire);
-            if before & 1 != 0 {
-                std::hint::spin_loop();
-                continue;
-            }
-            let read = |cells: &[AtomicU32; 3]| std::array::from_fn(|i| f32::from_bits(cells[i].load(Ordering::Relaxed)));
-            let walk = WalkNow { offset: read(&self.walk_offset), velocity: read(&self.walk_velocity) };
-            let at = self.walk_at_us.load(Ordering::Relaxed);
-            fence(Ordering::Acquire);
-            if self.walk_sequence.load(Ordering::Relaxed) == before {
-                return walk.offset.iter().chain(&walk.velocity).all(|v| v.is_finite()).then_some((walk, at));
-            }
-        }
-        None
+    pub fn walk_session(&self) -> u32 {
+        self.walk_session.load(Ordering::Acquire)
     }
 
-    /// Writes the walk. One writer only, the SteamVR overlay.
-    pub fn write_walk(&self, walk: &WalkNow, now_us: u32) {
-        let before = self.walk_sequence.load(Ordering::Relaxed);
-        // Whatever a writer that died left: odd until this write is done, then even.
-        let odd = before | 1;
-        self.walk_sequence.store(odd, Ordering::Relaxed);
+    /// The driver starts a new tracking space. Previous writers cannot publish into it.
+    pub fn begin_walk_session(&self) {
+        self.walk_session.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Read only a fully published step from this driver session. A writer killed
+    /// mid-step leaves the previous slot intact, including its coasting deadline.
+    pub fn walk(&self, session: u32) -> Option<(WalkNow, u64)> {
+        if session == 0 || session != self.walk_session() {
+            return None;
+        }
+        loop {
+            let seq = self.walk_sequence.load(Ordering::Acquire);
+            let slot = (seq & 1) as usize;
+            let sample = [&self.walk_first, &self.walk_second][slot];
+            let belongs = self.sample_sessions[slot].load(Ordering::Relaxed) == session;
+            let read = |cells: &[AtomicU32; 3]| std::array::from_fn(|i| f32::from_bits(cells[i].load(Ordering::Relaxed)));
+            let walk = WalkNow { offset: read(&sample.offset), velocity: read(&sample.velocity) };
+            let at = sample.at_us.load(Ordering::Relaxed);
+            fence(Ordering::Acquire);
+            if self.walk_sequence.load(Ordering::Relaxed) == seq {
+                return belongs.then_some((walk, at));
+            }
+        }
+    }
+
+    /// Single overlay writer. Fill the inactive slot before publishing it.
+    pub fn write_walk(&self, session: u32, walk: &WalkNow, now_us: u64) {
+        if session == 0 || session != self.walk_session() || !walk.offset.iter().chain(&walk.velocity).all(|v| v.is_finite()) {
+            return;
+        }
+        let next = self.walk_sequence.load(Ordering::Relaxed).wrapping_add(1);
+        let slot = (next & 1) as usize;
+        let sample = [&self.walk_first, &self.walk_second][slot];
         fence(Ordering::Release);
-        for (cell, v) in self.walk_offset.iter().zip(walk.offset) {
+        for (cell, v) in sample.offset.iter().zip(walk.offset) {
             cell.store(v.to_bits(), Ordering::Relaxed);
         }
-        for (cell, v) in self.walk_velocity.iter().zip(walk.velocity) {
+        for (cell, v) in sample.velocity.iter().zip(walk.velocity) {
             cell.store(v.to_bits(), Ordering::Relaxed);
         }
-        self.walk_at_us.store(now_us, Ordering::Relaxed);
-        self.walk_sequence.store(odd.wrapping_add(1), Ordering::Release);
+        sample.at_us.store(now_us, Ordering::Relaxed);
+        self.sample_sessions[slot].store(session, Ordering::Relaxed);
+        self.walk_sequence.store(next, Ordering::Release);
     }
 
     /// The driver's heartbeat, with what it reports. `tick_ms` is `GetTickCount64()`.
@@ -338,7 +354,7 @@ mod tests {
         assert_eq!(offset_of!(ControlBlock, sequence), 16);
         assert_eq!(offset_of!(ControlBlock, enabled), 20);
         assert_eq!(offset_of!(ControlBlock, walk_on), 24);
-        assert_eq!(offset_of!(ControlBlock, walk_velocity), 52);
+        assert_eq!(offset_of!(ControlBlock, walk_first), 32);
         assert_eq!(offset_of!(ControlBlock, strengths), 64);
         assert_eq!(offset_of!(ControlBlock, driver_heartbeat), 320);
         assert_eq!(offset_of!(ControlBlock, driver_tick_ms), 328);
@@ -367,10 +383,10 @@ mod tests {
         assert_eq!(walk.after(0), walk);
         let later = walk.after(10_000);
         assert!((later.offset[0] - 1.08).abs() < 1e-5 && later.velocity == walk.velocity, "{later:?}");
-        let held = walk.after(WALK_COAST_MS * 1000);
+        let held = walk.after(u64::from(WALK_COAST_MS) * 1000);
         assert!((held.offset[0] - 1.4).abs() < 1e-5 && held.velocity == [0.0; 3], "{held:?}");
         assert_eq!(walk.after(90_000_000).offset, held.offset, "however long");
-        assert_eq!(walk.after(u32::MAX - 5).offset, walk.offset, "a clock read just before the write");
+        assert_eq!(walk.after(1u64 << 32), held, "a killed writer never starts coasting again");
         assert!(WalkNow::default().is_zero() && !walk.is_zero());
     }
 
@@ -378,17 +394,20 @@ mod tests {
     fn the_walk_is_read_whole_or_not_at_all() {
         let block: Box<ControlBlock> = unsafe { Box::new(std::mem::zeroed()) };
         let walk = WalkNow { offset: [1.0, 2.0, 3.0], velocity: [4.0, 5.0, 6.0] };
-        block.write_walk(&walk, 77);
-        assert_eq!(block.walk(), Some((walk, 77)));
-        // Mid-write: the pose hook passes it by rather than wait.
-        block.walk_sequence.fetch_add(1, Ordering::Relaxed);
-        assert_eq!(block.walk(), None);
-        // A writer that died there: the next write takes over.
-        block.write_walk(&walk, 78);
-        assert_eq!(block.walk(), Some((walk, 78)));
-        assert_eq!(block.walk_sequence.load(Ordering::Relaxed) & 1, 0);
-        block.write_walk(&WalkNow { offset: [f32::NAN, 0.0, 0.0], velocity: [0.0; 3] }, 79);
-        assert_eq!(block.walk(), None, "numbers that make no sense");
+        block.begin_walk_session();
+        let session = block.walk_session();
+        block.write_walk(session, &walk, 77);
+        assert_eq!(block.walk(session), Some((walk, 77)));
+        // A process dies halfway through writing the inactive first slot.
+        block.walk_first.offset[1].store(90f32.to_bits(), Ordering::Relaxed);
+        assert_eq!(block.walk(session), Some((walk, 77)));
+        block.write_walk(session, &walk, 78);
+        assert_eq!(block.walk(session), Some((walk, 78)));
+        block.write_walk(session, &WalkNow { offset: [f32::NAN; 3], ..walk }, 79);
+        assert_eq!(block.walk(session), Some((walk, 78)), "invalid input preserves the last valid pose");
+        block.begin_walk_session();
+        block.write_walk(session, &walk, 80);
+        assert_eq!(block.walk(block.walk_session()), None, "a late old writer cannot replay into a new SteamVR session");
     }
 
     /// A driver older than Fast walk writes nothing to its field: the app can tell, with the block's layout unchanged.

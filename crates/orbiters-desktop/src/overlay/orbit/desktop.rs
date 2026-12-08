@@ -528,6 +528,10 @@ fn beat(meter: &mut crate::perf::TurnMeter, backend: &Ctl, turn: Instant) {
     if let Some(turns) = meter.take(Instant::now()) {
         backend.perf_turns(turns);
     }
+    // The N4N0 page's Live view: this loop's last second, only while it shows.
+    if let Some(live) = meter.take_live(Instant::now(), || backend.view().footprint.live) {
+        backend.perf_live(live);
+    }
 }
 
 /// Whether the camera's column is for this VRChat: the setting is on, and it is the person's own, not one an agent drives through the add-on.

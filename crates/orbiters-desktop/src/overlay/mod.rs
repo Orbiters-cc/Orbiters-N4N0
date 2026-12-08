@@ -1462,6 +1462,10 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             turns.holds = held_bytes(&t).into_iter().map(|(what, bytes)| (what.to_string(), crate::perf::megabytes(bytes))).collect();
             backend.perf_turns(turns);
         }
+        // The N4N0 page's Live view: this loop's last second, only while it shows.
+        if let Some(live) = meter.take_live(Instant::now(), || backend.view().footprint.live) {
+            backend.perf_live(live);
+        }
     }
 }
 

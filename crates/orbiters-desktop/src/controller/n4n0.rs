@@ -414,6 +414,17 @@ fn translation_watched() -> bool {
     TRANSLATION_WATCHED_UNTIL.load(std::sync::atomic::Ordering::Relaxed) > unix_ms()
 }
 
+/// Until when (Unix ms) the N4N0 page's Live view asked for its points ([`Controller::watch_live`]).
+static LIVE_WATCHED_UNTIL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The Live view shows (it asks every second while it does): a point a second, the graphics card with it (`crate::perf::live`).
+fn live_watched() -> bool {
+    LIVE_WATCHED_UNTIL.load(std::sync::atomic::Ordering::Relaxed) > unix_ms()
+}
+
+/// The loops' last seconds (the overlay's, the desktop panels'), while the Live view shows.
+static LIVE_LOOPS: std::sync::Mutex<crate::perf::live::Loops> = std::sync::Mutex::new(crate::perf::live::Loops::new());
+
 /// The whole computer now: its processor since `times` (the last look's, kept for the next), memory, graphics card.
 fn machine_now(times: &mut Option<(u64, u64)>, gpu: Option<&crate::perf::gpu::GpuNow>, gpu_missing: bool) -> crate::parts::footprint::Machine {
     let now = crate::perf::system_times();
@@ -432,6 +443,7 @@ fn machine_now(times: &mut Option<(u64, u64)>, gpu: Option<&crate::perf::gpu::Gp
         vram_used_mb: gpu.map(|g| g.vram_used_mb),
         watched: true,
         gpu_unavailable: gpu_missing,
+        ..Default::default()
     }
 }
 
@@ -446,6 +458,17 @@ impl Controller {
     /// every second while it shows.
     pub fn watch_translation(&self) {
         TRANSLATION_WATCHED_UNTIL.store(unix_ms() + 3_000, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The N4N0 page's Live view shows: the processes and the graphics card are read every second for the next three seconds,
+    /// each reading a point of the view, and the loops send their seconds; the view asks again every second while it shows.
+    pub fn watch_live(&self) {
+        LIVE_WATCHED_UNTIL.store(unix_ms() + 3_000, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// A loop's last second came (the overlay's, the desktop panels'), for the Live view's next point.
+    pub fn live_turns(&self, turns: crate::perf::live::LiveTurns) {
+        LIVE_LOOPS.locked().note(Instant::now(), turns);
     }
 }
 
@@ -517,14 +540,20 @@ impl Controller {
             let mut gpu_missing = false;
             let mut times: Option<(u64, u64)> = None;
             let (mut read, mut sent): (Option<Instant>, Option<Instant>) = (None, None);
+            // The Live view's points: their numbers, and the last few the window merges (`crate::perf::live`).
+            let (mut seq, mut tail): (u64, Vec<crate::perf::live::LivePoint>) = (0, Vec::new());
             let rest = ctl.rest("n4n0-resources", |s| {
                 let games = (s.vrchat.running, s.steamvr.running);
                 (games, Part::of(&s.capture), s.reconstruction.is_some(), Part::of(&s.reconstruct_queue), Part::of(&s.capture_shares), s.settings.world_performance)
             });
             while !ctl.n4n0.stopped() {
-                let fast = translation_watched();
+                let live = live_watched();
+                let fast = translation_watched() || live;
                 let shown = ctl.shown() || fast;
                 let watched = footprint_watched() || fast;
+                if !live {
+                    tail.clear();
+                }
                 if !watched && (gpu.is_some() || gpu_missing) {
                     gpu = None;
                     gpu_missing = false;
@@ -540,22 +569,31 @@ impl Controller {
                         gpu_missing = gpu.is_none();
                     }
                     let gpu_now = gpu.as_mut().and_then(|g| g.sample());
-                    if watched {
-                        let machine = machine_now(&mut times, gpu_now.as_ref(), gpu_missing);
-                        ctl.update(|s| s.footprint = machine);
-                    }
+                    let machine = watched.then(|| machine_now(&mut times, gpu_now.as_ref(), gpu_missing));
 
                     // What a processor did needs two looks: the second follows the first at the next turn.
                     let first = cfg!(windows) && before.as_ref().is_none_or(|(at, _)| at.elapsed() > 2 * every);
-                    if cfg!(windows) {
+                    let rows = if cfg!(windows) {
                         if first {
                             before = None;
                         }
-                        ctl.n4n0_resources_scanned(&mut before, gpu_now.as_ref());
+                        ctl.n4n0_resources_scanned(&mut before, gpu_now.as_ref())
                     } else {
-                        ctl.n4n0_resources(&mut system);
-                    }
+                        Some(ctl.n4n0_resources(&mut system))
+                    };
                     read = if first { None } else { Some(Instant::now()) };
+                    if let Some(mut machine) = machine {
+                        // The Live view: this reading is its next point, with the loop's last second.
+                        if let (true, Some(rows)) = (live, rows.as_ref()) {
+                            seq += 1;
+                            let turns = LIVE_LOOPS.locked().now(Instant::now());
+                            let point = crate::perf::live::point(seq, unix_ms(), rows, &machine, crate::footprint_view::cores(), turns.as_ref());
+                            crate::perf::live::push_tail(&mut tail, point);
+                        }
+                        machine.live = live;
+                        machine.tail = tail.clone();
+                        ctl.update(|s| s.footprint = machine);
+                    }
                 }
                 // Where the 3D captures N4N0's menu shows stand (their recording, 3D view and shares).
                 let captures = ctl.menu_captures_tick();
@@ -602,24 +640,29 @@ impl Controller {
     /// [`Controller::n4n0_resources`] from one `NtQuerySystemInformation` call (`perf::scan`) instead of sysinfo's refresh,
     /// which opened every process: 8 ms a look instead of 61 ms with 494 processes on Enzo's PC, every 3 s whether the
     /// page shows or not (N-friend-lag, `perf::tests::a_scan_costs_less_than_sysinfo_s_refresh`).
-    fn n4n0_resources_scanned(&self, before: &mut Option<(Instant, Vec<crate::perf::Raw>)>, gpu: Option<&crate::perf::gpu::GpuNow>) {
+    /// The rows it published (none at a first look, which only takes the scan to compare with).
+    fn n4n0_resources_scanned(&self, before: &mut Option<(Instant, Vec<crate::perf::Raw>)>, gpu: Option<&crate::perf::gpu::GpuNow>) -> Option<Vec<ProcessUsage>> {
         let now = Instant::now();
         let scan = crate::perf::scan();
-        let Some((then, old)) = before.replace((now, scan.clone())) else { return };
+        let (then, old) = before.replace((now, scan.clone()))?;
         let used = crate::perf::uses(&old, &scan, now.duration_since(then).as_secs_f32());
         let started = crate::children::running();
-        self.n4n0.set_resources(footprint(used.iter().map(|p| Seen { name: &p.name, pid: p.pid, cpu: p.cpu, memory: p.private_working_mb }), std::process::id(), &started, gpu));
+        let rows = footprint(used.iter().map(|p| Seen { name: &p.name, pid: p.pid, cpu: p.cpu, memory: p.private_working_mb }), std::process::id(), &started, gpu);
+        self.n4n0.set_resources(rows.clone());
+        Some(rows)
     }
 
     /// CPU and memory of Orbiters' processes and VRChat's (the N4N0 page's footprint).
-    fn n4n0_resources(&self, system: &mut sysinfo::System) {
+    fn n4n0_resources(&self, system: &mut sysinfo::System) -> Vec<ProcessUsage> {
         use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
         system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().without_tasks().with_cpu().with_memory());
         // sysinfo's memory is the resident set there (macOS and Linux have no private working set to ask for).
         let processes: Vec<(String, u32, f32, f32)> =
             system.processes().iter().map(|(pid, p)| (p.name().to_string_lossy().into_owned(), pid.as_u32(), p.cpu_usage(), p.memory() as f32 / (1024.0 * 1024.0))).collect();
         let started = crate::children::running();
-        self.n4n0.set_resources(footprint(processes.iter().map(|(n, pid, c, m)| Seen { name: n, pid: *pid, cpu: *c, memory: *m }), std::process::id(), &started, None));
+        let rows = footprint(processes.iter().map(|(n, pid, c, m)| Seen { name: n, pid: *pid, cpu: *c, memory: *m }), std::process::id(), &started, None);
+        self.n4n0.set_resources(rows.clone());
+        rows
     }
 }
 

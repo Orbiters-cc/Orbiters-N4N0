@@ -17,12 +17,35 @@ use orbiters_ui::widgets::{self, Button, Size, Variant};
 pub struct State {
     /// The avatar gun's card and its picker (`super::avatar_gun`).
     gun: super::avatar_gun::State,
+    /// The Live card: its five minutes and the view chosen.
+    live: Live,
+}
+
+/// The Live card (batch 1208): the points the service published, kept here for five minutes (`crate::perf::live`).
+#[derive(Default)]
+pub struct Live {
+    pub series: crate::perf::live::Series,
+    pub view: LiveView,
+}
+
+/// What the Live graph compares.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LiveView {
+    #[default]
+    FrameTime,
+    Processor,
+    GraphicsCard,
 }
 
 impl State {
     /// The avatar gun's card and picker (the screenshot review stages them).
     pub fn gun_mut(&mut self) -> &mut super::avatar_gun::State {
         &mut self.gun
+    }
+
+    /// The Live card (the screenshot review stages it).
+    pub fn live_mut(&mut self) -> &mut Live {
+        &mut self.live
     }
 
 }
@@ -74,10 +97,11 @@ fn friend_alerts(ui: &mut Ui, cx: &Cx) {
 /// wouldn't make sense or integrate well there from the current 'N4N0' tab will go in the settings tab"): what N4N0 knows of
 /// the avatar, calls under way, the avatar gun, saved videos, friend alerts, the footprint and the tests, under Settings' own
 /// cards, from `key` on; each card's English title and where it went join `cards`, as Settings' own do (its search and its
-/// lights find them by it, `settings_registry`).
-pub fn cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: usize, cards: &mut Vec<(&'static str, egui::Rect)>) {
+/// lights find them by it, `settings_registry`). The Footprint card's switches are Settings' own (`draft`): whether they changed.
+pub fn cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: usize, cards: &mut Vec<(&'static str, egui::Rect)>, draft: &mut orbiters_core::settings::Settings) -> bool {
     let snap = cx.snap;
     let n4n0 = &snap.n4n0;
+    let mut apply = false;
     {
         {
             let avatar_sub = avatar_line(snap);
@@ -286,7 +310,26 @@ pub fn cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: usize,
                     }
                     ui.add_space(8.0);
                 }
+                // Batch 1208: the two parts that hold the most, off from here to give their memory back now. Settings' own
+                // switches (Translation in VR's, Assistant's): the same setting, saved with the page.
+                widgets::separator(ui);
+                if orbiters_core::here::HERE.reads() {
+                    let about = crate::footprint_view::translation_switch(snap);
+                    widgets::field(ui, tr("Translation"), Some(&about), 48.0, |ui| {
+                        apply |= widgets::toggle(ui, "footprint-translation", &mut draft.translate.enabled);
+                    });
+                    widgets::separator(ui);
+                }
+                let about = crate::footprint_view::speech_switch(snap);
+                widgets::field(ui, tr("AI assistant"), Some(&about), 48.0, |ui| {
+                    apply |= widgets::toggle(ui, "footprint-assistant", &mut draft.n4n0.assistant);
+                });
+                ui.add_space(4.0);
             }));
+
+            // Beside the footprint: N4N0's frame time, processor and graphics card against VRChat's, every second (batch 1208).
+            let live = &mut state.live;
+            placed(m, cards, key + 10, mark("Live"), |ui| live_card(ui, cx, key + 10, live));
 
             let prop = n4n0.prop_sync.is_some();
             let testing_sub = match n4n0.prop_sync {
@@ -361,6 +404,98 @@ pub fn cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: usize,
             }));
         }
     }
+    apply
+}
+
+/// The Live card (batch 1208, Enzo: "see the frame time of N4N0, VRChat, and the comparison of the CPU / GPU live usage of the
+/// two in live in a graph"): one graph at a time, as the website's graph of a run (`super::live_chart`). While it shows, it
+/// asks the service for a point a second (`crate::perf::live`); the five minutes are kept here.
+fn live_card(ui: &mut Ui, cx: &Cx, index: usize, live: &mut Live) {
+    use super::live_chart::{self as chart, Graph, Line};
+    use crate::perf::live::SPAN_S;
+    let snap = cx.snap;
+    if snap.footprint.live {
+        live.series.merge(&snap.footprint.tail);
+    }
+    section(ui, cx, index, icons::CHART_LINE, tr("Live"), Some(tr("N4N0 beside VRChat, every second, over the last five minutes")), |ui| {
+        if ui.is_rect_visible(ui.max_rect()) {
+            watch_live(ui.ctx(), cx.ctl);
+        }
+        let options = [
+            widgets::SegOption::new(LiveView::FrameTime, tr("Frame time")),
+            widgets::SegOption::new(LiveView::Processor, tr("Processor")),
+            widgets::SegOption::new(LiveView::GraphicsCard, tr("Graphics card")),
+        ];
+        widgets::segmented(ui, "n4n0-live-view", &mut live.view, &options, true);
+        ui.add_space(12.0);
+        let points = live.series.points();
+        let times: Vec<u64> = points.iter().map(|p| p.at_ms).collect();
+        let of = |f: &dyn Fn(&crate::perf::live::LivePoint) -> Option<f32>| points.iter().map(f).collect::<Vec<_>>();
+        let span_ms = SPAN_S * 1000;
+        let (graph, about) = match live.view {
+            LiveView::FrameTime => {
+                let vr = points.iter().any(|p| p.vrchat.is_some());
+                let ours = points.iter().any(|p| p.n4n0_ms.is_some());
+                let mut lines = vec![Line { label: "N4N0", color: chart::N4N0, dashed: false, values: of(&|p| p.n4n0_ms) }];
+                let mut guide = None;
+                if vr {
+                    lines.push(Line { label: tr("VRChat · graphics card"), color: chart::VRCHAT, dashed: false, values: of(&|p| p.vrchat.map(|v| v.gpu_ms)) });
+                    lines.push(Line { label: tr("VRChat · processor"), color: chart::VRCHAT, dashed: true, values: of(&|p| p.vrchat.map(|v| v.cpu_ms)) });
+                    if let Some(budget) = points.iter().rev().find_map(|p| p.vrchat.map(|v| v.budget_ms)) {
+                        guide = Some((budget, orbiters_i18n::tr!("One refresh of the headset: {ms} ms", ms = format!("{budget:.1}"))));
+                    }
+                }
+                let about = if vr {
+                    tr("N4N0: the time its SteamVR overlay works on each of its frames. VRChat: what its graphics card and its processor take for each frame, from SteamVR's frame timing. Above the dashed line, a frame takes longer than one refresh of the headset.")
+                } else if ours {
+                    tr("N4N0: the time its panels beside VRChat's menus work on each of their frames. VRChat's frame time comes from SteamVR, in VR only: on the desktop nothing gives it without looking inside VRChat.")
+                } else {
+                    tr("N4N0's frame time is its SteamVR overlay's in VR, or its panels' beside VRChat's window on the desktop: neither runs now. VRChat's comes from SteamVR, in VR only.")
+                };
+                (Graph { unit: "ms", times, lines, guide, floor: 5.0, span_ms }, about.to_string())
+            }
+            LiveView::Processor => {
+                let lines = vec![
+                    Line { label: "N4N0", color: chart::N4N0, dashed: false, values: of(&|p| p.cpu[0]) },
+                    Line { label: "VRChat", color: chart::VRCHAT, dashed: false, values: of(&|p| p.cpu[1]) },
+                    Line { label: tr("Whole computer"), color: chart::WHOLE, dashed: false, values: of(&|p| p.cpu[2]) },
+                ];
+                (Graph { unit: "%", times, lines, guide: None, floor: 10.0, span_ms }, tr("Shares of the whole processor, all its cores together, as Task Manager counts them.").to_string())
+            }
+            LiveView::GraphicsCard => {
+                let lines = vec![
+                    Line { label: "N4N0", color: chart::N4N0, dashed: false, values: of(&|p| p.gpu[0]) },
+                    Line { label: "VRChat", color: chart::VRCHAT, dashed: false, values: of(&|p| p.gpu[1]) },
+                    Line { label: tr("Whole card"), color: chart::WHOLE, dashed: false, values: of(&|p| p.gpu[2]) },
+                ];
+                let mut about = tr("Shares of the graphics card: each program's busiest engine, as Task Manager's GPU column.").to_string();
+                if snap.footprint.gpu_unavailable {
+                    if let Some(why) = crate::footprint_view::gpu_note(snap) {
+                        about = format!("{about} {why}");
+                    }
+                }
+                (Graph { unit: "%", times, lines, guide: None, floor: 10.0, span_ms }, about)
+            }
+        };
+        chart::legend(ui, &graph);
+        ui.add_space(6.0);
+        chart::show(ui, egui::Id::unique("n4n0-live-graph"), &graph, 200.0, tr("Measuring every second…"));
+        ui.add_space(10.0);
+        note(ui, &about, theme::fg_3());
+        ui.add_space(8.0);
+    });
+}
+
+/// The Live card shows: a point a second from the service, asked every second while it does.
+fn watch_live(ctx: &egui::Context, ctl: &crate::backend::Ctl) {
+    let id = egui::Id::unique("live-watch-asked");
+    let now = ctx.input(|i| i.time);
+    let last = ctx.data(|d| d.get_temp::<f64>(id));
+    if last.is_none_or(|t| now - t >= 1.0 || now < t) {
+        ctx.data_mut(|d| d.insert_temp(id, now));
+        ctl.watch_live();
+    }
+    ctx.request_repaint_after(std::time::Duration::from_secs(1));
 }
 
 /// Card `key` (its English title `card`) in its column, noted where it went.

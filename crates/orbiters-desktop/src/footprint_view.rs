@@ -55,6 +55,58 @@ fn note_of(p: &orbiters_n4n0::status::ProcessUsage, snap: &Snapshot) -> Option<S
 /// What a cell says when that number cannot be given.
 pub const NONE: &str = "—";
 
+/// What stays of live translation in a process after Off (batch 1208, measured on a release build with
+/// `examples/translate_start --parallel --cycles 3`: 44 MB before On, 2.2 GB translating, 62-65 MB after each Off): ONNX Runtime's
+/// library and what it sets up once, which a process cannot unload; the rest goes back at once.
+pub const TRANSLATION_KEPT_MB: f32 = 20.0;
+/// The speech recogniser loaded in N4N0's ears (batch 1208, the release `orbiters-voice` measured: 28 MB with its VAD only, 700 MB
+/// with the recogniser, nothing once it ends).
+pub const SPEECH_LOADED_MB: f32 = 700.0;
+
+/// What the Translation switch beside the footprint says (batch 1208): what translation holds now, and what Off gives back.
+pub fn translation_switch(snap: &Snapshot) -> String {
+    let t = &snap.settings.translate;
+    let facts = crate::translate_words::TranslateFacts {
+        enabled: t.enabled,
+        provider: t.provider,
+        target: t.target.clone().unwrap_or_else(|| orbiters_i18n::language().tag().to_string()),
+        keep_english: t.keep_english,
+        agreed: t.orbiters_agreed,
+        show: t.show,
+        camera: t.camera,
+        status: (*snap.translate).clone(),
+        usage: (*snap.n4n0.resources).clone(),
+    };
+    let line = crate::translate_words::memory_line(&facts);
+    // The memory line, a sentence of its own (some of its texts end with their full stop, some do not).
+    let ended = if line.ends_with(['.', '。']) { line.clone() } else { format!("{line}.") };
+    if t.enabled {
+        return format!("{ended} {}", tr(mark("Off gives it back at once.")));
+    }
+    // Let go, and still going back to the system: said as measured.
+    let going = facts.status.model.as_ref().is_some_and(|m| m.held == crate::state::ModelHeld::Released) && line != tr(mark("Translation model: 0 MB · stopped"));
+    if going {
+        return ended;
+    }
+    orbiters_i18n::tr!(
+        "Off: nothing of it runs. A program that ran it keeps about {size} until it restarts: ONNX Runtime, which a program loads only once.",
+        size = mb(TRANSLATION_KEPT_MB)
+    )
+}
+
+/// What the AI assistant's switch beside the footprint says (batch 1208): what its speech recognition, N4N0's ears (a
+/// program of its own), holds now; Off ends that program, so all of it goes back.
+pub fn speech_switch(snap: &Snapshot) -> String {
+    let n = &snap.settings.n4n0;
+    let ears = snap.n4n0.resources.iter().find(|r| r.role == "voice worker"); // i18n: not shown (a process's role)
+    match ears {
+        Some(r) if r.memory_mb >= SPEECH_MODEL_MB => orbiters_i18n::tr!("Its speech recognition, N4N0's ears, holds {size} with the speech model loaded. Off ends it at once and gives all of it back.", size = mb(r.memory_mb)),
+        Some(r) => orbiters_i18n::tr!("Its speech recognition, N4N0's ears, holds {size}; the speech model ({model}) loads for the next sentence. Off ends it at once.", size = mb(r.memory_mb), model = mb(SPEECH_LOADED_MB)),
+        None if n.enabled && n.assistant => orbiters_i18n::tr!("Its speech recognition, N4N0's ears, runs while VRChat does: {model} once the speech model loads. Off, none of it runs.", model = mb(SPEECH_LOADED_MB)),
+        None => tr(mark("Off: no speech recognition runs and none of it is in memory. Nothing is transcribed and nothing goes to Orbiters.")).to_string(),
+    }
+}
+
 /// Memory in words: "179 MB", "1.0 GB".
 pub fn mb(mb: f32) -> String {
     if mb >= 1000.0 {
@@ -171,7 +223,7 @@ mod tests {
         assert_eq!(rows[1].note.as_deref(), Some("speech model in memory (it is let go after five idle minutes)"));
         assert_eq!((rows[1].ram.as_str(), rows[1].gpu.as_str(), rows[1].vram.as_str()), ("1.0 GB", "1 %", "12 MB"));
         assert_eq!(machine(&snap), None);
-        snap.footprint = crate::parts::footprint::Machine { cores: 16, cpu_percent: Some(23.0), memory_total_mb: Some(32_768.0), memory_used_mb: Some(18_432.0), gpu_percent: Some(61.0), vram_used_mb: Some(9000.0), watched: true, gpu_unavailable: false };
+        snap.footprint = crate::parts::footprint::Machine { cores: 16, cpu_percent: Some(23.0), memory_total_mb: Some(32_768.0), memory_used_mb: Some(18_432.0), gpu_percent: Some(61.0), vram_used_mb: Some(9000.0), watched: true, gpu_unavailable: false, ..Default::default() };
         assert_eq!(machine(&snap).as_deref(), Some("CPU 23 % of 16 cores · RAM 18.0 GB of 32.0 GB · GPU 61 % · GPU memory 8.8 GB"));
     }
 
@@ -196,5 +248,38 @@ mod tests {
         assert_eq!(notes(&snap), [Some("speech model not loaded: it loads for the next sentence".to_string())]);
         *snap.n4n0.resources = vec![ProcessUsage { gpu_shared_mb: Some(64.0), ..row("window", 300.0) }];
         assert_eq!(rows(&snap)[0].shared, "64 MB");
+    }
+
+    /// Batch 1208: the switches beside the footprint say what each part holds now, from what is measured, and what Off gives
+    /// back; translation off says the part no program can give back without restarting.
+    #[test]
+    fn the_switches_say_what_off_gives_back() {
+        use crate::state::{ModelHeld, TranslateModel, TranslateStatus};
+        use orbiters_n4n0::status::ProcessUsage;
+        let mut snap = Snapshot::new(Default::default());
+        let row = |role: &str, memory_mb: f32| ProcessUsage { name: role.into(), memory_mb, part: true, role: role.into(), ..Default::default() };
+        // The ears: loaded, idle, not running, off.
+        snap.settings.n4n0.enabled = true;
+        snap.settings.n4n0.assistant = true;
+        *snap.n4n0.resources = vec![row("voice worker", 712.0)];
+        assert_eq!(speech_switch(&snap), "Its speech recognition, N4N0's ears, holds 712 MB with the speech model loaded. Off ends it at once and gives all of it back.");
+        *snap.n4n0.resources = vec![row("voice worker", 28.0)];
+        assert_eq!(speech_switch(&snap), "Its speech recognition, N4N0's ears, holds 28 MB; the speech model (700 MB) loads for the next sentence. Off ends it at once.");
+        *snap.n4n0.resources = vec![];
+        assert_eq!(speech_switch(&snap), "Its speech recognition, N4N0's ears, runs while VRChat does: 700 MB once the speech model loads. Off, none of it runs.");
+        snap.settings.n4n0.assistant = false;
+        assert!(speech_switch(&snap).starts_with("Off: no speech recognition runs"));
+        // Translation: in memory, going back, gone.
+        snap.settings.translate.enabled = true;
+        snap.settings.translate.provider = orbiters_core::settings::TranslateProvider::ThisComputer;
+        *snap.n4n0.resources = vec![row("overlay", 2300.0)];
+        snap.translate.set(TranslateStatus { model: Some(TranslateModel { role: "overlay".into(), before_mb: Some(100.0), held: ModelHeld::InMemory }), ..Default::default() });
+        let on = translation_switch(&snap);
+        assert!(on.starts_with("Translation model: 2.1 GB in memory") && on.ends_with("Off gives it back at once."), "{on}");
+        snap.settings.translate.enabled = false;
+        snap.translate.set(TranslateStatus { model: Some(TranslateModel { role: "overlay".into(), before_mb: Some(100.0), held: ModelHeld::Released }), ..Default::default() });
+        assert_eq!(translation_switch(&snap), "Translation model: stopped, 2.1 GB still going back to the system.");
+        *snap.n4n0.resources = vec![row("overlay", 118.0)];
+        assert_eq!(translation_switch(&snap), "Off: nothing of it runs. A program that ran it keeps about 20 MB until it restarts: ONNX Runtime, which a program loads only once.");
     }
 }

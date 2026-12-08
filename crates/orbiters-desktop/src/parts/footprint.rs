@@ -20,4 +20,11 @@ pub struct Machine {
     pub watched: bool,
     /// Windows' graphics counters did not answer (or this is not Windows): the GPU figures cannot be given here.
     pub gpu_unavailable: bool,
+    /// The N4N0 page's Live view shows (batch 1208): this is measured every second, and the overlay's loop (or the desktop
+    /// panels') sends its last second of frames (`crate::perf::live`).
+    #[serde(default)]
+    pub live: bool,
+    /// The Live view's last points, newest last (`crate::perf::live::TAIL` of them): the window keeps the five minutes.
+    #[serde(default)]
+    pub tail: Vec<crate::perf::live::LivePoint>,
 }

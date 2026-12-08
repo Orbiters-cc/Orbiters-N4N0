@@ -1329,6 +1329,7 @@ pub struct Reposition {
     /// Poses SteamVR's history gave for moments a stalled turn left unseen ([`Reposition::fill`]), since the start.
     filled: u32,
     history: [HistoryTrust; 3],
+    pub(super) history_delta: [Option<[f32; 4]>; 3],
     /// Historical controller poses can certify a window, never supply a cached grip, head date or orientation.
     /// Both decision paths consult these again for every vote. Revocation restores the live-only decision.
     inserts: [VecDeque<(Instant, Matrix34, u32)>; 2],
@@ -1645,15 +1646,44 @@ impl Reposition {
     /// (unpredicted) at a moment, as its history gives that moment now, and as it says them now (turn14: history within 1.3 mm p90 of the
     /// sandbox script's own writes, 0-2 ms, back to 200 ms; 4 us an ask). Translation or rotation can establish trust.
     /// Missing history or a mismatch in either coordinate revokes that device, even during a stationary poll.
-    pub fn history_checked(&mut self, kept: [Option<Matrix34>; 3], past: [Option<Matrix34>; 3], newest: [Option<Matrix34>; 3]) -> Option<bool> {
+    pub fn history_checked(&mut self, kept: [Option<Matrix34>; 3], past: [Option<Matrix34>; 3], newest: [Option<Matrix34>; 3],
+        around: [[Option<Matrix34>; 3]; 2]) -> Option<bool> {
         let mut verdict = None;
         for k in 0..3 {
             let (Some(then), Some(now)) = (kept[k], newest[k]) else { continue };
-            let agrees = match past[k] {
-                None => false,
-                Some(p) if !(apart_m(&p, &then) <= HISTORY_NEAR_M && turned_deg(&p, &then) <= HISTORY_NEAR_DEG) => false,
-                Some(_) if apart_m(&then, &now) >= HISTORY_MOVED_M || turned_deg(&then, &now) >= HISTORY_MOVED_DEG => true,
-                Some(_) => continue,
+            // SteamVR's unpredicted poll can lag its timestamp by 7-10 ms. Measure speed locally
+            // on either side of the requested moment; an average over the whole check misses reversals.
+            let (mut meters, mut degrees) = (HISTORY_NEAR_M, HISTORY_NEAR_DEG);
+            if let Some(p) = past[k] {
+                for edge in around.iter().filter_map(|poses| poses[k]) {
+                    meters = meters.max(HISTORY_NEAR_M + apart_m(&p, &edge));
+                    degrees = degrees.max(HISTORY_NEAR_DEG + turned_deg(&p, &edge));
+                }
+            }
+            let delta = |p: Matrix34| (apart_m(&p, &then), turned_deg(&p, &then));
+            let error = past[k].map(delta);
+            self.history_delta[k] = error.map(|(m, d)| [m * 1000.0, d, meters * 1000.0, degrees]);
+            // An unpredicted poll can report a pose a few ms older than its stamp. If both
+            // neighboring queries resolve that it instead lies *ahead* of the answer, a shifted
+            // history must not consume the 10 ms allowance in the opposite direction.
+            let shifted_back = match (around[0][k].map(delta), error, around[1][k].map(delta)) {
+                (Some(a), Some(m), Some(b)) => {
+                    let ahead = |early, middle, late, base| early > middle + base && middle > late + base;
+                    ahead(a.0, m.0, b.0, HISTORY_NEAR_M) || ahead(a.1, m.1, b.1, HISTORY_NEAR_DEG)
+                }
+                _ => false,
+            };
+            let agrees = match error {
+                Some((m, d)) if m <= meters && d <= degrees && !shifted_back => {
+                    // Only grant a vote if today is distinguishable from the allowed historical answer.
+                    let travel = apart_m(&then, &now);
+                    let angle = turned_deg(&then, &now);
+                    let translated = travel >= HISTORY_MOVED_M && travel > meters;
+                    let rotated = angle >= HISTORY_MOVED_DEG && angle > degrees;
+                    if !translated && !rotated { continue; }
+                    true
+                }
+                _ => false,
             };
             let device = &mut self.history[k];
             device.agreed = if agrees { device.agreed.saturating_add(1) } else { 0 };

@@ -386,3 +386,45 @@ fn keeper_validates_ten_fresh_pictures_per_second_without_moving_an_aligned_pane
     assert_eq!(checks, 100);
     println!("100 fresh pictures over ten simulated seconds, {:.3} ms/s in overlay validation", cost.as_secs_f64() * 100.0);
 }
+
+#[test]
+fn aligned_grab_parks_both_readers_and_wakes_on_a_pass_release_or_drift() {
+    let now = Instant::now();
+    let mut reader = GrabReader::default();
+    let view = GrabView { held: Some(0), copy: identity(), unit: U4, head: identity(), hands: [Some(identity()), None] };
+    assert!(reader.looking(now, view));
+    reader.aligned(view);
+    let began = Instant::now();
+    let busy_turns = (1..=21600).filter(|turn|
+        reader.looking(now + Duration::from_secs_f64(*turn as f64 / 72.0), view)
+    ).count();
+    let elapsed = began.elapsed();
+    assert_eq!(busy_turns, 0, "five minutes at 72 Hz without another optical read or independent head poll");
+    println!("confirmed idle grab: {busy_turns} optical requests over 300 s, scheduling {:.4} ms/s", elapsed.as_secs_f64() * 1000.0 / 300.0);
+    let later = now + Duration::from_secs(301);
+    let changed = GrabView { copy: pos(0.03, 0.0, 0.0), ..view };
+    assert!(reader.looking(later, changed));
+    reader.aligned(changed);
+    let pass = GrabView { held: Some(1), hands: [None, Some(identity())], ..changed };
+    assert!(reader.looking(later, pass));
+    reader.aligned(pass);
+    let released = GrabView { held: None, ..pass };
+    assert!(reader.looking(later, released));
+    assert!(reader.looking(later + Duration::from_millis(1500), released));
+    reader.aligned(released);
+    let drifted = GrabView { copy: pos(0.06, 0.0, 0.0), ..released };
+    assert!(reader.looking(later + Duration::from_millis(1780), drifted));
+}
+
+#[test]
+fn an_obstructed_still_grab_retries_after_the_free_hand_moves() {
+    let now = Instant::now();
+    let mut reader = GrabReader::default();
+    let view = GrabView { held: Some(0), copy: identity(), unit: U4, head: identity(), hands: [Some(identity()); 2] };
+    assert!(reader.looking(now, view));
+    assert!(!reader.looking(now + GRAB_SEARCH_FOR, view));
+    let uncovered = GrabView { hands: [Some(identity()), Some(pos(0.04, 0.0, 0.0))], ..view };
+    assert!(reader.looking(now + GRAB_SEARCH_FOR * 2, uncovered));
+    assert!(!reader.looking(now + GRAB_SEARCH_FOR * 3, uncovered));
+    assert!(reader.looking(now + GRAB_SEARCH_FOR * 3 + GRAB_RETRY, uncovered));
+}

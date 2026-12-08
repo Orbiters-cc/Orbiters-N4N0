@@ -2183,13 +2183,18 @@ impl Reposition {
 
     /// One picture pair's measure for the [`Keeper`] (the copy held by `held`, or lying), dated as a press's.
     pub fn kept_measure(&mut self, keeper: &mut Keeper, now: Instant, m: &Measured, held: Option<usize>) -> Result<(), &'static str> {
+        if !keeper.grab_reader.accepts_exposure(m) {
+            return Err("the picture predates the current grab search"); // i18n: not shown (diagnostics)
+        }
         if m.frame_index.is_some() && keeper.samples.iter().any(|(.., s)| s.frame_index == m.frame_index) {
             return Err("a compositor frame already measured: one frame is one vote"); // i18n: not shown (diagnostics)
         }
         let before = (self.direction, self.direction_sets, self.direction_clears);
         let sample = self.oriented_sample(m, held)?;
         self.roll_back_way_up(before);
-        keeper.samples.retain(|(.., s)| self.continuity_since.is_none_or(|t| s.at >= t));
+        let since = keeper.grab_reader.since;
+        keeper.samples.retain(|(arrival, _, s)| self.continuity_since.is_none_or(|t| s.at >= t)
+            && since.is_none_or(|t| *arrival >= t));
         keeper.add(now, held, sample);
         Ok(())
     }
@@ -2577,6 +2582,72 @@ impl GrabWindow {
 
 /// How often the [`Keeper`]'s reader looks: ten times a second at most.
 pub const KEEP_EVERY: Duration = Duration::from_millis(100);
+/// A short burst after a grab, set-down or change, so the first three frames
+/// do not have to span two of the background keeper's 100 ms intervals.
+pub const GRAB_EVERY: Duration = Duration::from_millis(40);
+const GRAB_SEARCH_FOR: Duration = Duration::from_millis(850);
+const GRAB_RETRY: Duration = Duration::from_secs(8);
+
+#[derive(Clone, Copy, Debug)]
+pub struct GrabView {
+    pub held: Option<usize>,
+    /// The tools in the holder's frame, or in the room after release.
+    pub copy: Matrix34,
+    pub unit: f32,
+    pub head: Matrix34,
+    pub hands: [Option<Matrix34>; 2],
+}
+
+impl GrabView {
+    fn changed(&self, next: &Self, aligned: bool) -> bool {
+        let changed_hand = |h: usize| match (&self.hands[h], &next.hands[h]) {
+            (Some(a), Some(b)) => apart_m(a, b) > 0.015 || turned_deg(a, b) > 4.0,
+            (a, b) => a.is_some() != b.is_some(),
+        };
+        self.held != next.held || apart_m(&self.copy, &next.copy) > KEEP_MOVE_M
+            || turned_deg(&self.copy, &next.copy) > KEEP_MOVE_DEG
+            || width_m((self.unit - next.unit).abs()) * 0.5 > KEEP_MOVE_M
+            || self.held.is_some_and(changed_hand)
+            || (!aligned && (changed_hand(0) || changed_hand(1) || apart_m(&self.head, &next.head) > 0.015
+                || turned_deg(&self.head, &next.head) > 4.0))
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct GrabReader {
+    since: Option<Instant>,
+    parked: Option<(GrabView, Option<Instant>)>,
+}
+
+impl GrabReader {
+    /// An aligned grip needs no repeated eye read. An obstructed camera gets
+    /// another chance as soon as the view changes, or occasionally while still.
+    pub fn looking(&mut self, now: Instant, view: GrabView) -> bool {
+        if let Some((old, retry)) = self.parked {
+            if !old.changed(&view, retry.is_none()) && retry.is_none_or(|t| now < t) {
+                return false;
+            }
+            self.parked = None;
+            self.since = Some(now);
+        }
+        let since = *self.since.get_or_insert(now);
+        let search_for = if view.held.is_some() { GRAB_SEARCH_FOR } else { AFTER_RELEASE };
+        if now.duration_since(since) >= search_for {
+            self.parked = Some((view, Some(now + GRAB_RETRY)));
+            return false;
+        }
+        true
+    }
+
+    fn accepts_exposure(&self, m: &Measured) -> bool {
+        m.exposure.zip(self.since).is_none_or(|((_, began, _), since)| began >= since)
+    }
+
+    pub fn aligned(&mut self, view: GrabView) {
+        self.parked = Some((view, None));
+    }
+}
+
 /// The measures it weighs: those of the last second and a half (a held camera's from the same hand only).
 pub const KEEP_WINDOW: Duration = Duration::from_millis(1500);
 /// Measures that must agree before the tools move, and how far off the tools must be for it: less is noise, and moving for it is jitter.
@@ -2598,6 +2669,7 @@ pub struct Keeper {
     pub puts: u32,
     /// Scale actually measured by stereo consensus, independent of whether the copy can be moved.
     pub measured_unit: Option<f32>,
+    pub grab_reader: GrabReader,
     pub waiting_for_hand: bool,
     pub oriented: Option<(Instant, Matrix34)>,
 }
@@ -2608,6 +2680,7 @@ impl Keeper {
         self.oriented = None;
         self.confirmed = None;
         self.waiting_for_hand = false;
+        self.grab_reader = GrabReader::default();
         self.measured_unit = None;
     }
 
@@ -2664,7 +2737,14 @@ impl Keeper {
         let eligible: Vec<Sample> = self.samples.iter().map(|(.., s)| *s).filter(|s| matches!(rp.steadiness(s, held), Steady::Room | Steady::Still)).collect();
         let marks: Vec<Sample> = eligible.iter().filter(|s| s.method == Method::Marks).copied().collect();
         let said = rides(&marks);
-        self.waiting_for_hand = said == Rides::Unresolved && held.is_none();
+        // A release can follow a movement in this batch of pictures. The
+        // latest three may prove both nearby hands still through this turn.
+        let settled = || {
+            (held.is_none() && marks.last().is_some_and(|s| s.at == newest.at))
+                .then(|| rp.settled_room(&marks, now)).flatten()
+        };
+        let latest_room = if said == Rides::Unresolved && held.is_none() { settled() } else { None };
+        self.waiting_for_hand = said == Rides::Unresolved && held.is_none() && latest_room.is_none();
         if self.waiting_for_hand { return None; }
         if let Some(to) = corrected_holder(said, held) {
             let of: Vec<Sample> = marks.iter().filter_map(|s| s.in_frame(to)).filter(|s| matches!(rp.steadiness(s, to), Steady::Room | Steady::Still)).collect();
@@ -2679,7 +2759,10 @@ impl Keeper {
         }
         for method in [Method::Marks, Method::Outline] {
             let of: Vec<Sample> = eligible.iter().filter(|s| s.method == method).copied().collect();
-            let Some(a) = current(&of, held) else { continue };
+            let a = current(&of, held).or_else(|| {
+                if method == Method::Marks && held.is_none() { settled() } else { None }
+            });
+            let Some(a) = a else { continue };
             if a.votes.iter().all(|s| s.odd && s.method == Method::Marks) {
                 self.oriented = Some((a.at, a.panel));
             }
@@ -2785,6 +2868,7 @@ pub fn width_m(unit: f32) -> f32 {
 pub struct Aim {
     /// Capture every optical input for a sandbox press, including successful looks.
     pub trace_press: Option<u32>,
+    pub record_grab: bool,
     pub markers: Option<[[f32; 3]; 4]>,
     pub believed: Option<(Matrix34, f32)>,
     pub eyes: [Matrix34; 2],
@@ -2972,11 +3056,20 @@ impl Looker {
         let heads = Arc::new(Mutex::new(VecDeque::new()));
         let head_polls = heads.clone();
         let stop_heads = stop.clone();
+        let head_aim = aim.clone();
         let head_thread = std::thread::Builder::new().name("camera head polls".into()).spawn(move || { // i18n: not shown (thread name)
             use orbiters_core::locks::*;
             // Fresh HMD polls continue during overlay stalls and slow mirror reads.
             while !stop_heads.load(std::sync::atomic::Ordering::Relaxed) {
+                let current: Option<Aim> = *head_aim.locked();
+                let Some(current) = current else {
+                    std::thread::park();
+                    continue;
+                };
                 let head = headset.current();
+                if current.record_grab {
+                    crate::flight::push(crate::flight::Rec::GrabHead { t: crate::flight::now(), head });
+                }
                 let mut polls = head_polls.locked();
                 polls.push_back((Instant::now(), head));
                 while polls.len() > 256 { polls.pop_front(); }
@@ -2993,7 +3086,22 @@ impl Looker {
 
     pub fn aim(&self, aim: Aim) {
         use orbiters_core::locks::*;
-        *self.aim.locked() = Some(aim);
+        let waking = self.aim.locked().replace(aim).is_none();
+        if waking { self.wake_threads(); }
+    }
+
+    fn wake_threads(&self) {
+        for handle in [&self.head_thread, &self.thread].into_iter().flatten() {
+            handle.thread().unpark();
+        }
+    }
+
+    pub fn rest(&self) {
+        use orbiters_core::locks::*;
+        if self.aim.locked().take().is_some() {
+            self.out.locked().clear();
+            self.heads.locked().clear();
+        }
     }
 
     /// The looks since the last call.
@@ -3038,6 +3146,7 @@ impl Looker {
 
     pub fn stop(&self) {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.wake_threads();
     }
 
     pub fn finished(&self) -> bool {
@@ -3244,6 +3353,7 @@ fn look(
     let mut last_index = None;
     let mut pictures = Default::default();
     let mut searching_since = None;
+    let mut last_optical: Option<(Instant, u32, Matrix34, f32)> = None;
     let keep_timing = keep.is_some();
     let mut last_look: Option<Instant> = None;
     let mut looks = 0u32;
@@ -3255,8 +3365,9 @@ fn look(
     let mut last_wait = None;
     while !stop.load(Ordering::Relaxed) {
         let began = Instant::now();
-        let Some(now) = *aim.locked() else {
-            std::thread::sleep(Duration::from_millis(4));
+        let current = *aim.locked();
+        let Some(mut now) = current else {
+            std::thread::park();
             continue;
         };
         if last_look.is_some_and(|t| began.saturating_duration_since(t) < now.every) {
@@ -3264,6 +3375,13 @@ fn look(
             continue;
         }
         let started = *searching_since.get_or_insert(began);
+        if now.every == GRAB_EVERY {
+            if let Some((_, _, frame, unit)) = last_optical.filter(|(at, g, ..)| {
+                *g == now.generation && began.saturating_duration_since(*at) <= GRAB_EVERY * 4
+            }) {
+                now.believed = Some((frame, unit));
+            }
+        }
         if last_index.is_some() && source.frame_index() == last_index {
             std::thread::sleep(Duration::from_millis(2));
             continue;
@@ -3401,7 +3519,7 @@ fn look(
                 // the avatar received the parameter. Keep taking cheap local looks during that first round trip.
                 let can_search = shots.iter().any(|s| s.marks.iter().any(Option::is_some))
                     || began.duration_since(started) >= Duration::from_millis(80);
-                wide = can_search && now.believed.is_some() && (partial || (!known.way_up && shots.iter().all(|s| s.marks[ODD_MARK].is_none()))) && last_wide.is_none_or(|t| began.saturating_duration_since(t) >= if now.every.is_zero() { Duration::from_millis(100) } else { Duration::from_secs(1) });
+                wide = can_search && now.believed.is_some() && (partial || (!known.way_up && shots.iter().all(|s| s.marks[ODD_MARK].is_none()))) && last_wide.is_none_or(|t| began.saturating_duration_since(t) >= if now.every == KEEP_EVERY { Duration::from_secs(1) } else { Duration::from_millis(120) });
                 let found_ms = began.elapsed().as_secs_f32() * 1000.0 - read_ms;
                 // Both eyes of one compositor frame, when the reader says so.
                 shots[0].frame = index;
@@ -3409,12 +3527,21 @@ fn look(
                 let exposure = Some((by, began, read_at));
                 let result = measure_known(&shots[0], Some(&shots[1]), markers.as_ref().map(|m| &m[..]), now.eye_to_head, now.width_m, believed, known)
                     .map(|m| Measured { exposure, frame_time_s, frame_index: index, generation: now.generation, ..m });
+                if now.every == GRAB_EVERY {
+                    if let Ok(m) = &result {
+                        if m.method == Method::Marks && m.stereo && m.odd {
+                            // Even while a hand moves this is evidence of where to LOOK next.
+                            // The frame thread separately proves motion and dates every vote.
+                            last_optical = Some((read_at, now.generation, m.frame, m.unit));
+                        }
+                    }
+                }
                 let solved_ms = began.elapsed().as_secs_f32() * 1000.0 - read_ms - found_ms;
-                let trace = now.trace_press.map(|press| {
+                let trace = (now.trace_press.is_some() || now.record_grab).then(|| {
                     serde_json::json!({
                         "kind": "look", "ns": orbiters_core::clock::now_ns(), "read_ms": read_ms, "found_ms": found_ms, "solved_ms": solved_ms, "wide": was_wide,
                         "result": match &result { Ok(m) => serde_json::json!({"method": format!("{:?}", m.method), "stereo": m.stereo, "odd": m.odd, "frame": m.frame.m, "unit": m.unit, "rms_px": m.marker_rms_px, "head": m.head.m}), Err(e) => serde_json::json!(e) },
-                        "press": press, "frame_index": index, "frame_time_s": frame_time_s, "generation": now.generation,
+                        "press": now.trace_press, "frame_index": index, "frame_time_s": frame_time_s, "generation": now.generation,
                         "eye_frames": shots.each_ref().map(|s| s.frame), "eyes": shots.each_ref().map(|s| s.eye.m),
                         "eye_to_head": now.eye_to_head.map(|e| e.m), "whole": shots.each_ref().map(|s| s.size),
                         "projection": now.mirrors.map(|m| serde_json::json!({"from": m.from, "spans": m.spans})),

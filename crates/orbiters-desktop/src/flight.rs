@@ -92,6 +92,9 @@ impl Osc {
 pub enum Rec {
     Start { process: &'static str, note: String },
     Turn(Turn),
+    /// Test-room mark search, captured on the reader and serialized on the flight writer.
+    GrabLook { t: u64, optics: serde_json::Value, held: Option<usize>, refused: Option<&'static str> },
+    GrabHead { t: u64, head: Option<Matrix34> },
     /// An independent zero-horizon tracking poll, only when another overlay
     /// consumer already read it. The device index joins to the camera turn.
     Tracking { t: u64, index: usize, device: Device, sticks: Option<[[f32; 2]; 2]> },
@@ -582,6 +585,14 @@ fn num(v: f32) -> String {
 pub fn text(rec: &Rec, out: &mut String) {
     use std::fmt::Write as _;
     match rec {
+        Rec::GrabLook { t, optics, held, refused } => {
+            let _ = write!(out, "{}", serde_json::json!({"k":"grab-look","t":t,"optics":optics,"held":held,"refused":refused}));
+        }
+        Rec::GrabHead { t, head } => {
+            let _ = write!(out, "{{\"k\":\"grab-head\",\"t\":{t}");
+            write_pose(out, "p", head.as_ref());
+            out.push('}');
+        }
         Rec::Start { process, note } => {
             let _ = write!(out, "{{\"k\":\"start\",\"t\":{},\"proc\":\"{process}\",\"unix_ms\":{},\"note\":{}}}", now(), unix_ms(), json_text(note));
         }

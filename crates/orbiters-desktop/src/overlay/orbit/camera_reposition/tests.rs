@@ -1783,3 +1783,5 @@ fn grab_measurement_outlasts_release_and_restarts_on_the_next_pickup() {
     assert!(grab.active(release + AFTER_RELEASE * 2, false));
     assert!(!grab.active(release + AFTER_RELEASE * 3, false));
 }
+
+mod automatic;

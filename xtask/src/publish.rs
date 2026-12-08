@@ -447,6 +447,7 @@ pub fn github(version: &str, notes: &str, unsigned: bool) -> anyhow::Result<()> 
             body.push_str(" It is not code-signed yet: Windows SmartScreen warns about it (More info, then Run anyway).");
         }
     }
+    let body = without_mentions(&body);
     let notes_file = setup.with_file_name("github-notes.md");
     std::fs::write(&notes_file, &body)?;
     let exists = Command::new("gh").args(["release", "view", &tag, "--repo", GITHUB_REPO]).output().is_ok_and(|o| o.status.success());
@@ -485,9 +486,50 @@ fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
+/// GitHub turns every bare `@word` of a release's text into a link to the account of that name and lists that
+/// account on the release (2026-12-08: "@names" in nightly.14's notes put the stranger "NAMEs" on it). Release notes
+/// never mean to notify anyone, so each bare `@word` is written as code, which GitHub leaves alone. Text already in
+/// code, and an address (a letter or digit before the `@`), stay as they are.
+fn without_mentions(text: &str) -> String {
+    let name = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '/';
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut in_code = false;
+    let mut before: Option<char> = None;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '`' {
+            in_code = !in_code;
+        }
+        let starts_name = chars.peek().is_some_and(|n| n.is_ascii_alphanumeric());
+        if c == '@' && !in_code && starts_name && !before.is_some_and(|b| b.is_alphanumeric()) {
+            out.push_str("`@");
+            while let Some(n) = chars.peek().copied().filter(|n| name(*n)) {
+                out.push(n);
+                chars.next();
+            }
+            out.push('`');
+            before = Some('`');
+            continue;
+        }
+        out.push(c);
+        before = Some(c);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The owner, 2026-12-08: a stranger's account stood on nightly.14's release because its notes said "@names".
+    #[test]
+    fn release_notes_never_mention_an_account() {
+        assert_eq!(without_mentions("invites and @names are left alone."), "invites and `@names` are left alone.");
+        assert_eq!(without_mentions("@first, (@second) and @org/team"), "`@first`, (`@second`) and `@org/team`");
+        assert_eq!(without_mentions("already `@quoted` and ``` @fenced ```"), "already `@quoted` and ``` @fenced ```");
+        assert_eq!(without_mentions("write to someone@example.org at 5 @ 3"), "write to someone@example.org at 5 @ 3");
+        assert!(!without_mentions("a\n@b").replace("`@b`", "").contains('@'));
+    }
 
     /// The owner, 2026-12-03: nobody who has any build installed does anything by hand. Builds up to 0.3.13-dev.68 read
     /// stable.json alone; where it names no stable version (the development feed), each newer nightly is carried there,

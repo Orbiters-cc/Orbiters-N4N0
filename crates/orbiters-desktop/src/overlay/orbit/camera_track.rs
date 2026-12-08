@@ -790,19 +790,8 @@ fn gate_px(size: [f32; 2], mirror: &Mirror, h: [[f32; 3]; 3]) -> f32 {
     if diagonal.is_finite() { sharp.max(0.008 * diagonal) } else { sharp }
 }
 
-/// Perspective pose using the actual eye projection, with rigid-plane consistency rejection.
-pub fn perspective_pose(found: &Found, size: [f32;2], mirror: &Mirror, eye: &Matrix34, width: f32) -> Option<(Matrix34,f32)> {
-    perspective_fit(found,size,mirror,eye,width).ok()
-}
-
-/// [`perspective_pose`], saying why a sighting gives no pose: `camera_turn` logs it, so one read of `vr-test.log` explains silence.
-pub fn perspective_fit(found: &Found, size: [f32;2], mirror: &Mirror, eye: &Matrix34, width: f32) -> Result<(Matrix34,f32),&'static str> {
-    let h = found.perspective.ok_or("no perspective fit (glyphs only)")?; // i18n: not shown (diagnostics: why a camera look places no tools)
-    let h0=h;
-    let points: Vec<_> = [[-205.,-110.],[205.,-110.],[205.,110.],[-205.,110.],[0.,0.]].into_iter().map(|p| {
-        let q=project(h,p); let t=mirror.tangent(q[0]/size[0],q[1]/size[1]); (p,t)
-    }).collect();
-    let h=fit(&points).ok_or("tangent homography is singular")?; // i18n: not shown (diagnostics: why a camera look places no tools)
+/// A metric plane in eye coordinates from its panel-units to eye-tangents homography.
+pub(super) fn rigid_plane(h: [[f32; 3]; 3], width: f32) -> Result<(Matrix34, f32), &'static str> {
     let col = |k:usize| [h[0][k],-h[1][k],-h[2][k]];
     let norm = |v:[f32;3]| v.iter().map(|x|x*x).sum::<f32>().sqrt();
     let (a,b,t)=(col(0),col(1),col(2));
@@ -820,6 +809,23 @@ pub fn perspective_fit(found: &Found, size: [f32;2], mirror: &Mirror, eye: &Matr
     let position=t.map(|x|x*scale);
     if !(0.15..=4.).contains(&-position[2]) { return Err("depth outside 0.15 to 4 m"); } // i18n: not shown (diagnostics: why a camera look places no tools)
     let local=Matrix34 {m:std::array::from_fn(|i|[right[i],up[i],z[i],position[i]])};
+    Ok((local, unit))
+}
+
+/// Perspective pose using the actual eye projection, with rigid-plane consistency rejection.
+pub fn perspective_pose(found: &Found, size: [f32;2], mirror: &Mirror, eye: &Matrix34, width: f32) -> Option<(Matrix34,f32)> {
+    perspective_fit(found,size,mirror,eye,width).ok()
+}
+
+/// [`perspective_pose`], saying why a sighting gives no pose: `camera_turn` logs it, so one read of `vr-test.log` explains silence.
+pub fn perspective_fit(found: &Found, size: [f32;2], mirror: &Mirror, eye: &Matrix34, width: f32) -> Result<(Matrix34,f32),&'static str> {
+    let h = found.perspective.ok_or("no perspective fit (glyphs only)")?; // i18n: not shown (diagnostics: why a camera look places no tools)
+    let h0=h;
+    let points: Vec<_> = [[-205.,-110.],[205.,-110.],[205.,110.],[-205.,110.],[0.,0.]].into_iter().map(|p| {
+        let q=project(h,p); let t=mirror.tangent(q[0]/size[0],q[1]/size[1]); (p,t)
+    }).collect();
+    let h=fit(&points).ok_or("tangent homography is singular")?; // i18n: not shown (diagnostics: why a camera look places no tools)
+    let (local,unit)=rigid_plane(h,width)?;
     let identity=Matrix34 {m:[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.]]};
     let (local,_)=refine_plane(local,unit,&observations(found,size,*mirror,&identity),false).ok_or("rigid refinement left the eye's view")?; // i18n: not shown (diagnostics: why a camera look places no tools)
     let right=local.m.map(|r|r[0]);let up=local.m.map(|r|r[1]);let z=local.m.map(|r|r[2]);let position=local.m.map(|r|r[3]);

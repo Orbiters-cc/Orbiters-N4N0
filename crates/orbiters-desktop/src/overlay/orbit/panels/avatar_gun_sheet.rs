@@ -248,7 +248,7 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
     match f.loaded.as_ref().and_then(|(_, t)| *t) {
         Some(id) => squircle_picture(p, pic, radii, id, cover_uv_of(pic.size(), 4.0 / 3.0), Color32::WHITE),
         None => {
-            orbiters_ui::paint::fill_convex(p, &orbiters_ui::paint::squircle_points_corners(pic, radii), |_| look::TILE);
+            orbiters_ui::paint::fill_convex(p, &orbiters_ui::paint::squircle_points_corners(pic, radii), |_| look::tile());
             widgets::icon(p, pic.center(), icons::CROSSHAIR, 24.0, look::muted());
         }
     }
@@ -304,8 +304,8 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
             Laid::Grey(rect) => {
                 let rect = rect.translate(vec2(0.0, TOP - scroll));
                 let pic = Rect::from_min_size(rect.min, vec2(rect.width(), picture_h()));
-                orbiters_ui::paint::fill_convex(&list, &orbiters_ui::paint::squircle_points_corners(pic, [theme::squircle(14.0); 4]), |_| look::TILE);
-                list.rect_filled(Rect::from_min_size(pos2(rect.left() + 2.0, pic.bottom() + 11.0), vec2(rect.width() * 0.6, 10.0)), look::radius(5.0), look::TILE);
+                orbiters_ui::paint::fill_convex(&list, &orbiters_ui::paint::squircle_points_corners(pic, [theme::squircle(14.0); 4]), |_| look::tile());
+                list.rect_filled(Rect::from_min_size(pos2(rect.left() + 2.0, pic.bottom() + 11.0), vec2(rect.width() * 0.6, 10.0)), look::radius(5.0), look::tile());
             }
             Laid::Note(s, y) => {
                 let Some(section) = f.sections.get(s) else { continue };

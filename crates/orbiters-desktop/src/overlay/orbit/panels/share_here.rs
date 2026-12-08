@@ -150,7 +150,7 @@ pub fn draw(p: &Painter, item: &Item, tile: &ShareTile, hovered: bool, pressed: 
                     p.add(RectShape::filled(picture, look::radius(5.0), Color32::WHITE).with_texture(id, cover_uv(picture.size())));
                 }
                 None => {
-                    p.rect_filled(picture, look::radius(5.0), look::HEADER);
+                    p.rect_filled(picture, look::radius(5.0), look::header());
                     widgets::icon(p, picture.center(), icons::CUBE, 15.0, look::muted());
                 }
             }
@@ -180,15 +180,15 @@ pub fn draw(p: &Painter, item: &Item, tile: &ShareTile, hovered: bool, pressed: 
         }
         Look::ShareHereAsk => {
             // The first time only, as beside the camera: Cancel and Yes in the row; the wing's caption says what sharing publicly means.
-            p.rect_filled(rect, look::radius(look::TILE_RADIUS), look::PANEL);
+            p.rect_filled(rect, look::radius(look::TILE_RADIUS), look::panel());
             p.rect_stroke(rect.shrink(0.75), look::radius(look::TILE_RADIUS), Stroke::new(1.5, look::accent()), egui::StrokeKind::Middle);
         }
         Look::ShareHereClose => {
-            p.circle_filled(rect.center(), rect.width() / 2.0 - 1.0, if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE });
+            p.circle_filled(rect.center(), rect.width() / 2.0 - 1.0, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
             widgets::icon(p, rect.center(), icons::X, 14.0, if hovered { look::label() } else { look::muted() });
         }
         Look::ShareHereNo => {
-            p.rect_filled(rect, look::radius(10.0), if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE });
+            p.rect_filled(rect, look::radius(10.0), if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
             widgets::icon(p, rect.center(), icons::X, 16.0, look::label());
         }
         Look::ShareHereYes => {

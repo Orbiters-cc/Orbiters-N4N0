@@ -19,6 +19,7 @@ pub mod camera_web;
 pub mod vrchat_grip;
 pub mod detect;
 pub mod faces;
+pub mod ground;
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) mod desk_shared;
 #[cfg(windows)]
@@ -987,7 +988,7 @@ pub struct Panels {
     audio_outputs: Vec<orbiters_core::settings::AudioEndpoint>,
     audio_outputs_coming: Option<mpsc::Receiver<Vec<orbiters_core::settings::AudioEndpoint>>>,
     /// What was last taken as how the parts look.
-    style_seen: Option<(orbiters_core::settings::OrbitSettings, Option<String>, Option<orbiters_i18n::Language>, orbiters_i18n::Language, (u32, u32))>,
+    style_seen: Option<(orbiters_core::settings::OrbitSettings, Option<String>, Option<orbiters_i18n::Language>, orbiters_i18n::Language, (u32, u32), u64)>,
     /// A capture turning on the sheet, on the desktop: its view, its newest picture not painted yet, what it has been painted with, and the hand on it.
     sheet_view: Option<sheet_view::SheetView>,
     view_frame: Option<sheet_view::Frame>,
@@ -2741,7 +2742,7 @@ impl Panels {
         // What is chosen in Settings: from now on, all of it painted again. A colour held on the bar is what shows until it is let go.
         crate::language::follow(&snap.settings);
         crate::appearance::follow(&snap.settings, || {});
-        let style = (crate::appearance::orbit(&snap.settings), snap.settings.vr_audio.output.as_ref().map(|e| e.name.clone()), crate::language::chosen(&snap.settings), orbiters_i18n::language(), crate::appearance::drawn_in());
+        let style = (crate::appearance::orbit(&snap.settings), snap.settings.vr_audio.output.as_ref().map(|e| e.name.clone()), crate::language::chosen(&snap.settings), orbiters_i18n::language(), crate::appearance::drawn_in(), ground::generation());
         if self.style_seen.as_ref() != Some(&style) && self.hue_held.is_none() {
             panels::set_style(&style.0);
             self.style_seen = Some(style);
@@ -6286,14 +6287,14 @@ impl Stage {
 pub(crate) fn type_hint(p: &egui::Painter, playing: Option<&str>) {
     use orbiters_ui::{icons, theme, widgets};
     let area = egui::Rect::from_min_max(pos2(0.0, KEYS_TOP), pos2(layout::WIDTH as f32, layout::HEIGHT as f32));
-    p.rect_filled(area, 0.0, panels::look::OPAQUE);
+    p.rect_filled(area, 0.0, panels::look::opaque());
     widgets::icon(p, area.center() - vec2(0.0, 26.0), icons::KEYBOARD, 56.0, panels::look::label());
     p.text(area.center() + vec2(0.0, 24.0), egui::Align2::CENTER_CENTER, tr("Type on your keyboard"), theme::font(22.0, theme::weight::BOLD), panels::look::label());
     p.text(area.center() + vec2(0.0, 54.0), egui::Align2::CENTER_CENTER, tr("Enter searches"), theme::font(15.0, theme::weight::MEDIUM), panels::look::muted());
     // What the world's player has now, which is what a search here would replace.
     if let Some(title) = playing {
         let row = egui::Rect::from_center_size(pos2(area.center().x, area.bottom() - 42.0), vec2(area.width() - 96.0, 56.0));
-        p.rect_filled(row, theme::radius(10.0), panels::look::TILE);
+        p.rect_filled(row, theme::radius(10.0), panels::look::tile());
         widgets::icon(p, pos2(row.left() + 30.0, row.center().y), icons::MONITOR_PLAY, 26.0, panels::look::label());
         let font = theme::font(13.0, theme::weight::SEMIBOLD);
         p.text(pos2(row.left() + 56.0, row.center().y - 11.0), egui::Align2::LEFT_CENTER, tr("In this world's player"), font, panels::look::muted());

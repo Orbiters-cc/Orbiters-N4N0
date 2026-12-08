@@ -33,6 +33,8 @@ struct Texture {
     nearest_magnified: bool,
     nearest_minified: bool,
     wrap: TextureWrapMode,
+    /// Every texel of it hides what is under it: laid a texel a pixel, its rows are copied ([`Software::triangle_rows`]). Never so for the fonts' atlas.
+    opaque: bool,
     /// What it was before the picture look, while one is on and this is a picture.
     plain: Option<Arc<ColorImage>>,
 }
@@ -59,6 +61,7 @@ impl Texture {
 
     fn show(&mut self, image: Arc<ColorImage>) {
         [self.width, self.height] = image.size;
+        self.opaque = image.pixels.iter().all(|c| c.a() == 255);
         self.image = image;
         // Of another size from now on; everything is painted again ([`Software::set_picture_look`]).
         self.cells.clear();
@@ -80,6 +83,7 @@ impl Texture {
             return;
         }
         let n = image.size[0].min(self.width - px);
+        self.opaque = self.opaque && image.pixels.iter().all(|c| c.a() == 255);
         let cols = self.width.div_ceil(CELL);
         let texels = &mut Arc::make_mut(&mut self.image).pixels;
         for row in 0..image.size[1].min(self.height.saturating_sub(py)) {
@@ -311,6 +315,7 @@ impl Software {
                             nearest_magnified: d.options.magnification == TextureFilter::Nearest,
                             nearest_minified: d.options.minification == TextureFilter::Nearest,
                             wrap: d.options.wrap_mode,
+                            opaque: id != TextureId::default() && image.pixels.iter().all(|c| c.a() == 255),
                             plain: None,
                         };
                         if let Some(look) = self.picture_look.filter(|_| Texture::is_picture(id, image)) {
@@ -501,6 +506,18 @@ impl Software {
         let texels = |d: [f32; 2]| ((d[0] * texture.width as f32).powi(2) + (d[1] * texture.height as f32).powi(2)).sqrt();
         let minified = texels(duv).max(texels(duv_down)) > 1.0;
         let inside = |w: [f32; 3]| (0..3).all(|i| w[i] > 0.0 || (w[i] == 0.0 && tl[i]));
+        // A picture that hides what is under it, laid a texel a pixel and as it is (a sheet's ground): its rows are copied, nothing is worked out per pixel.
+        // A step off by less than this stays within a fifth of a texel over the widest run.
+        const STEP: f32 = 5e-5;
+        let (tw, th) = (texture.width as f32, texture.height as f32);
+        let copied = !flat_uv
+            && flat_color
+            && color[0] == [255.0; 4]
+            && texture.opaque
+            && (duv[0] * tw - 1.0).abs() < STEP
+            && (duv[1] * th).abs() < STEP
+            && (duv_down[0] * tw).abs() < STEP
+            && (duv_down[1] * th - 1.0).abs() < STEP;
         for y in min_y..max_y {
             let py = y as f32 + 0.5;
             let k = e.map(|(_, b, c)| b * py + c);
@@ -542,6 +559,25 @@ impl Software {
                     }
                 }
                 None => {
+                    if copied {
+                        // Where the run starts in the picture, worked out there and not stepped to: the same texels whatever part of the triangle is painted.
+                        let l = w_at(first).map(|w| w * inv_area);
+                        let at = [0, 1].map(|j| (uv[0][j] * l[0] + uv[1][j] * l[1] + uv[2][j] * l[2]) * [tw, th][j]);
+                        // Well inside a texel, both ways: the nearest one is not in doubt, and smoothing would give it too.
+                        let sure = |v: f32| v >= 0.0 && (0.2..=0.8).contains(&(v - v.floor()));
+                        if sure(at[0]) && sure(at[1]) && texture.wrap == TextureWrapMode::ClampToEdge && texture.width > 0 && texture.height > 0 {
+                            // Past its right edge and its foot, its last texel again, as a texture held to its edges gives (a picture a pixel narrower than
+                            // what it lies under).
+                            let (tx, ty) = (at[0] as usize, (at[1] as usize).min(texture.height - 1));
+                            let from = &texture.image.pixels[ty * texture.width..(ty + 1) * texture.width];
+                            let whole = row.len().min(texture.width.saturating_sub(tx));
+                            for (px, texel) in row[..whole].iter_mut().zip(&from[tx.min(texture.width)..]) {
+                                *px = texel.to_array();
+                            }
+                            row[whole..].fill(from[texture.width - 1].to_array());
+                            continue;
+                        }
+                    }
                     // Colour and texture coordinates are linear across the triangle: step them along the run.
                     // Start at the full primitive's sample: a damage clip must not change f32 accumulation.
                     let origin = if min_x == origin_min_x { first } else {
@@ -1005,6 +1041,57 @@ mod tests {
         assert!(img.as_chunks::<4>().0.contains(&[0, 255, 0, 255]));
     }
 
+    /// A picture laid a texel a pixel is copied: the very texels, the same as the stepped way gives, whatever part is painted again.
+    #[test]
+    fn a_picture_laid_a_texel_a_pixel_is_its_very_texels() {
+        let (w, h) = (300usize, 200usize);
+        let image = ColorImage::new([w, h], (0..w * h).map(|i| (i % w, i / w)).map(|(x, y)| Color32::from_rgb((x * 7 % 256) as u8, (y * 11 % 256) as u8, ((x + y) % 256) as u8)).collect());
+        let id = TextureId::User(7);
+        let mesh_frame = |sw: &mut Software, mesh: egui::Mesh| {
+            let prim = ClippedPrimitive { clip_rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(w as f32, 120.0)), primitive: Primitive::Mesh(mesh) };
+            sw.paint(&[prim], 1.0, Color32::BLACK).to_vec()
+        };
+        let quad = |uv: Rect, at: Rect| {
+            let mut mesh = egui::Mesh::with_texture(id);
+            mesh.add_rect_with_uv(at, uv, Color32::WHITE);
+            mesh
+        };
+        for options in [egui::TextureOptions::NEAREST, egui::TextureOptions::LINEAR] {
+            let mut sw = Software::new(w as u32, 120);
+            texture(&mut sw, id, egui::epaint::ImageDelta::full(image.clone(), options));
+            // The rows 40.. of the picture, as a page shows its part of a sheet's ground.
+            let uv = Rect::from_min_max(pos2(0.0, 40.0 / h as f32), pos2(1.0, 160.0 / h as f32));
+            let px = mesh_frame(&mut sw, quad(uv, Rect::from_min_size(pos2(0.0, 0.0), vec2(w as f32, 120.0))));
+            for (x, y) in [(0usize, 0usize), (1, 0), (299, 0), (150, 60), (0, 119), (299, 119), (37, 101)] {
+                assert_eq!(px[(y * w + x) * 4..][..4], image.pixels[(y + 40) * w + x].to_array(), "{x},{y} with {options:?}");
+            }
+            // The same picture with one corner's colour a shade off takes the stepped way: the same pixels to within the shade.
+            let mut stepped = Software::new(w as u32, 120);
+            texture(&mut stepped, id, egui::epaint::ImageDelta::full(image.clone(), egui::TextureOptions::NEAREST));
+            let mut mesh = quad(uv, Rect::from_min_size(pos2(0.0, 0.0), vec2(w as f32, 120.0)));
+            mesh.vertices[0].color = Color32::from_rgba_premultiplied(254, 254, 254, 255);
+            let slow = mesh_frame(&mut stepped, mesh);
+            assert!(px.iter().zip(&slow).all(|(a, b)| a.abs_diff(*b) <= 1), "copied and stepped rows differ by more than the shade");
+        }
+        // A picture a pixel narrower and a row shorter than what it lies under: its last texel again past its edges, as a texture held to its edges gives.
+        let mut wider = Software::new(w as u32 + 1, 61);
+        texture(&mut wider, id, egui::epaint::ImageDelta::full(image.clone(), egui::TextureOptions::NEAREST));
+        let at = Rect::from_min_size(pos2(0.0, 0.0), vec2(w as f32 + 1.0, 61.0));
+        let mut mesh = egui::Mesh::with_texture(id);
+        mesh.add_rect_with_uv(at, Rect::from_min_max(pos2(0.0, 140.0 / h as f32), pos2((w as f32 + 1.0) / w as f32, 201.0 / h as f32)), Color32::WHITE);
+        let prim = ClippedPrimitive { clip_rect: at, primitive: Primitive::Mesh(mesh) };
+        let px = wider.paint(&[prim], 1.0, Color32::BLACK).to_vec();
+        let got = |x: usize, y: usize| px[(y * (w + 1) + x) * 4..][..4].to_vec();
+        assert_eq!(got(w, 10), image.pixels[150 * w + w - 1].to_array(), "past its right edge");
+        assert_eq!(got(20, 60), image.pixels[199 * w + 20].to_array(), "past its foot");
+        assert_eq!(got(20, 59), image.pixels[199 * w + 20].to_array());
+        // Off the pixels' grid by half a texel, the nearest texel is in doubt: stepped, and still a picture.
+        let mut sw = Software::new(w as u32, 120);
+        texture(&mut sw, id, egui::epaint::ImageDelta::full(image.clone(), egui::TextureOptions::NEAREST));
+        let px = mesh_frame(&mut sw, quad(Rect::from_min_max(pos2(0.5 / w as f32, 0.0), pos2(1.0 + 0.5 / w as f32, 120.0 / h as f32)), Rect::from_min_size(pos2(0.0, 0.0), vec2(w as f32, 120.0))));
+        assert_eq!(px[(60 * w + 10) * 4 + 3], 255);
+    }
+
     #[test]
     fn wrap_modes() {
         let at = |mode, i| wrap(i, 4, mode);
@@ -1051,7 +1138,7 @@ mod tests {
     }
     #[test]
     fn review_triangle_redraw_is_independent_of_damage_clip() {
-        let texture = Texture { version: 1, cells: Vec::new(), width: 64, height: 64, image: Arc::new(ColorImage::new([64, 64], (0..4096).map(|n| Color32::from_rgb((n * 37 % 256) as u8, (n * 73 % 256) as u8, (n * 19 % 256) as u8)).collect())), nearest_magnified: false, nearest_minified: false, wrap: TextureWrapMode::ClampToEdge, plain: None };
+        let texture = Texture { version: 1, cells: Vec::new(), width: 64, height: 64, image: Arc::new(ColorImage::new([64, 64], (0..4096).map(|n| Color32::from_rgb((n * 37 % 256) as u8, (n * 73 % 256) as u8, (n * 19 % 256) as u8)).collect())), nearest_magnified: false, nearest_minified: false, wrap: TextureWrapMode::ClampToEdge, opaque: true, plain: None };
         let vertices = [
             Vertex { pos: pos2(3.3, 2.2), uv: pos2(0.0013, 0.0024), color: Color32::WHITE },
             Vertex { pos: pos2(510.8, 8.1), uv: pos2(0.982, 0.2), color: Color32::WHITE },

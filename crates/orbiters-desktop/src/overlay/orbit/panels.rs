@@ -55,6 +55,7 @@ use settings_sheet::hue_bar;
 /// Orbiters' colours, at a cool dark temperature that sits beside VRChat's teal without copying it.
 pub mod look {
     use egui::{Color32, CornerRadius, FontFamily, FontId};
+    use orbiters_ui::look::Oklch;
     use orbiters_ui::theme;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -157,16 +158,109 @@ pub mod look {
         theme::radius(if retro() { r.min(3.0) } else { r })
     }
 
-    /// A panel's fill: Orbiters' ink, a little cool.
-    pub const PANEL: Color32 = Color32::from_rgba_premultiplied(14, 18, 21, 248);
-    pub const OPAQUE: Color32 = Color32::from_rgb(14, 18, 21);
+    /// The surfaces, in the app's own look (Settings, Appearance): its ink ramp with its tint, one step lighter per level, as the
+    /// window's pages have them (`docs/overlay-design.md`). The retro look keeps the greys it was drawn for: its one pass makes
+    /// everything of one colour afterwards.
+    mod retro_ink {
+        use egui::Color32;
+        pub const PANEL: Color32 = Color32::from_rgba_premultiplied(14, 18, 21, 248);
+        pub const OPAQUE: Color32 = Color32::from_rgb(14, 18, 21);
+        pub const HEADER: Color32 = Color32::from_rgb(20, 25, 29);
+        pub const TILE: Color32 = Color32::from_rgb(29, 35, 40);
+        pub const TILE_HOVER: Color32 = Color32::from_rgb(38, 50, 54);
+        pub const TILE_DOWN: Color32 = Color32::from_rgb(50, 66, 70);
+        pub const ACCENT_SOFT: Color32 = Color32::from_rgb(20, 66, 46);
+        pub const CELL_NEAR: Color32 = Color32::from_rgb(40, 39, 50);
+        pub const CELL_FAR: Color32 = Color32::from_rgb(29, 28, 38);
+    }
+
+    /// A floating panel's fill (a pill, the strip): nearly solid, so that a bright world does not wash its words out.
+    pub fn panel() -> Color32 {
+        if retro() { retro_ink::PANEL } else { theme::alpha(theme::ink_900(), 248.0 / 255.0) }
+    }
+    /// The ground of what covers a page's worth (a sheet, the wing's backing): the window's page.
+    pub fn opaque() -> Color32 {
+        if retro() { retro_ink::OPAQUE } else { theme::ink_950() }
+    }
     /// A band at a panel's head.
-    pub const HEADER: Color32 = Color32::from_rgb(20, 25, 29);
-    /// A tile.
-    pub const TILE: Color32 = Color32::from_rgb(29, 35, 40);
-    pub const TILE_HOVER: Color32 = Color32::from_rgb(38, 50, 54);
-    pub const TILE_DOWN: Color32 = Color32::from_rgb(50, 66, 70);
-    pub const ACCENT_SOFT: Color32 = Color32::from_rgb(20, 66, 46);
+    pub fn header() -> Color32 {
+        if retro() { retro_ink::HEADER } else { theme::ink_850() }
+    }
+    /// A tile, at rest, pointed at and held.
+    pub fn tile() -> Color32 {
+        if retro() { retro_ink::TILE } else { theme::ink_800() }
+    }
+    pub fn tile_hover() -> Color32 {
+        if retro() { retro_ink::TILE_HOVER } else { theme::ink_700() }
+    }
+    pub fn tile_down() -> Color32 {
+        if retro() { retro_ink::TILE_DOWN } else { theme::ink_600() }
+    }
+    /// How deep a surface in a tool's colour is: at rest, under the pointer, held. Nothing of it moves or changes size between them: a button held stays where the
+    /// laser found it (docs/overlay-design.md, "States").
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Tone {
+        Rest,
+        Pointed,
+        Held,
+    }
+
+    pub fn tone(hovered: bool, pressed: bool) -> Tone {
+        if pressed {
+            Tone::Held
+        } else if hovered {
+            Tone::Pointed
+        } else {
+            Tone::Rest
+        }
+    }
+
+    /// A surface in a tool's colour (a card, a tile, a quiet button): its hue, as deep as the look's tiles so that white words read on it, with as much colour as
+    /// its depth holds. Worked out by lightness and hue (OKLCH), not mixed into a grey: amber stays amber and does not turn brown. What has no colour of its own
+    /// (the brand's mark) gives the look's plain tile, a step lighter under the pointer.
+    pub fn tonal(hue: Color32, tone: Tone) -> Color32 {
+        if retro() {
+            return theme::mix(tile(), hue, match tone { Tone::Rest => 0.16, Tone::Pointed => 0.24, Tone::Held => 0.30 });
+        }
+        let (k, base) = (Oklch::of(hue), Oklch::of(theme::ink_800()));
+        let (lift, most) = match tone {
+            Tone::Rest => (0.085, 0.075),
+            Tone::Pointed => (0.14, 0.1),
+            Tone::Held => (0.185, 0.11),
+        };
+        Oklch { l: base.l + lift, c: k.c.min(most), h: k.h }.color()
+    }
+
+    /// A tool's colour itself: the fill of a button that acts, and of what is on. Lighter under the pointer, deeper held.
+    pub fn solid(hue: Color32, tone: Tone) -> Color32 {
+        match tone {
+            Tone::Rest => hue,
+            Tone::Pointed => theme::mix(hue, Color32::WHITE, 0.16),
+            Tone::Held => theme::mix(hue, Color32::BLACK, 0.2),
+        }
+    }
+
+    /// What reads on a tool's colour ([`solid`]): the look's dark ink in its hue, or white, whichever reads better.
+    pub fn on(hue: Color32) -> Color32 {
+        let k = Oklch::of(hue);
+        let dark = Oklch { l: 0.185, c: (k.c * 0.2).min(0.03), h: k.h }.color();
+        if orbiters_ui::look::contrast(dark, hue) >= orbiters_ui::look::contrast(Color32::WHITE, hue) { dark } else { Color32::WHITE }
+    }
+
+    /// A tool's colour for its icon on its own surface ([`tonal`]): lifted until it reads there, its hue kept. A grey stays the grey it is: what is greyed
+    /// out is not lit.
+    pub fn bright(hue: Color32) -> Color32 {
+        let k = Oklch::of(hue);
+        if k.c < 0.03 {
+            return hue;
+        }
+        Oklch { l: k.l.max(0.84), c: k.c.min(0.13), h: k.h }.color()
+    }
+
+    /// The accent, quiet: under something chosen.
+    pub fn accent_soft() -> Color32 {
+        if retro() { retro_ink::ACCENT_SOFT } else { theme::mix(theme::ink_850(), accent(), 0.30) }
+    }
     /// Words, as the app's look has them (Settings, Appearance). The panels keep their own ink whatever its tint: they lie on
     /// VRChat's menus, where a greyer or a lighter one would read worse.
     pub fn label() -> Color32 {
@@ -176,10 +270,14 @@ pub mod look {
     pub fn muted() -> Color32 {
         theme::fg_2()
     }
-    /// A cell of the ring, near the wheel and at its outer edge: the tiles' surface, nearly flat (a dark-to-darker fall was VRChat's own wheel's, round 14's judges).
-    // Graphite, a little violet (round 15's judges, mockup-sonnet-2): neither VRChat's slate nor its teal.
-    pub const CELL_NEAR: Color32 = Color32::from_rgb(40, 39, 50);
-    pub const CELL_FAR: Color32 = Color32::from_rgb(29, 28, 38);
+    /// A cell of the ring, near the wheel and at its outer edge: the tiles' surface, nearly flat (a dark-to-darker fall was VRChat's own wheel's, round 14's judges),
+    /// in the look's own ink.
+    pub fn cell_near() -> Color32 {
+        if retro() { retro_ink::CELL_NEAR } else { theme::ink_750() }
+    }
+    pub fn cell_far() -> Color32 {
+        if retro() { retro_ink::CELL_FAR } else { theme::ink_800() }
+    }
     /// A panel's corners, as the app's cards and tiles have them.
     pub const RADIUS: f32 = orbiters_ui::theme::CARD_RADIUS * 0.8;
 
@@ -2142,11 +2240,11 @@ fn assistant_mark(p: &Painter, place: Rect, tile: Rect, on: bool, hovered: bool,
     };
     let radius = look::radius(pill.height() / 2.0);
     // Ringed in the tile's colour, as the badges are, so that it sits on the tile; white under a pointer.
-    p.rect_filled(pill.expand(1.5), look::radius(pill.height() / 2.0 + 1.5), if hovered || pressed { Color32::WHITE } else { look::TILE });
+    p.rect_filled(pill.expand(1.5), look::radius(pill.height() / 2.0 + 1.5), if hovered || pressed { Color32::WHITE } else { look::tile() });
     if on {
         p.rect_filled(pill, radius, look::accent());
     } else {
-        p.rect_filled(pill, radius, theme::mix(look::TILE, Color32::BLACK, 0.45));
+        p.rect_filled(pill, radius, theme::mix(look::tile(), Color32::BLACK, 0.45));
         p.rect_stroke(pill, radius, Stroke::new(1.2, theme::fg_4()), egui::StrokeKind::Inside);
     }
     widgets::icon(p, pill.center(), icons::POWER, pill.height() * 0.78, if on { look::on_accent() } else { theme::fg_4() });
@@ -2863,7 +2961,7 @@ fn paint_favorite(p: &Painter, look: Look, rect: Rect, facts: &Facts, hovered: b
             // On the page, of the page's own ground: no frame, a shadow under it.
             let radius = look::radius(18.0);
             p.rect_filled(rect.translate(vec2(0.0, 6.0)).expand(2.0), radius, Color32::from_black_alpha(70));
-            p.rect_filled(rect, radius, look::OPAQUE);
+            p.rect_filled(rect, radius, look::opaque());
             let font = look::font(16.5, weight::SEMIBOLD);
             let title = match visit.map(|v| &v.star) {
                 Some(VisitStar::On(list)) => tr!("In your favorites: {list}", list = list),
@@ -2882,7 +2980,7 @@ fn paint_favorite(p: &Painter, look: Look, rect: Rect, facts: &Facts, hovered: b
             let Some(list) = facts.favorite_lists.get(n) else { return };
             let full = list.full();
             let radius = look::radius(rect.height() / 2.0);
-            let fill = if full { theme::alpha(look::TILE, 0.55) } else if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE };
+            let fill = if full { theme::alpha(look::tile(), 0.55) } else if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() };
             p.rect_filled(rect, radius, fill);
             if hovered && !full {
                 p.rect_stroke(rect, radius, Stroke::new(1.5, look::accent()), egui::StrokeKind::Inside);
@@ -2897,7 +2995,7 @@ fn paint_favorite(p: &Painter, look: Look, rect: Rect, facts: &Facts, hovered: b
         }
         Look::FavoriteRemove => {
             let radius = look::radius(rect.height() / 2.0);
-            p.rect_filled(rect, radius, if pressed { theme::alpha(theme::DANGER, 0.45) } else if hovered { theme::alpha(theme::DANGER, 0.30) } else { look::TILE });
+            p.rect_filled(rect, radius, if pressed { theme::alpha(theme::DANGER, 0.45) } else if hovered { theme::alpha(theme::DANGER, 0.30) } else { look::tile() });
             let font = look::font(16.0, weight::SEMIBOLD);
             let list = match visit.map(|v| &v.star) { Some(VisitStar::On(list)) => list.clone(), _ => String::new() };
             let words = tr!("Remove from {list}", list = list);
@@ -3265,6 +3363,9 @@ fn tool_tint(action: Action) -> Color32 {
         Action::Page(Target::Light) | Action::Page(Target::Suggest) => theme::WARN,
         Action::QuitAll => theme::DANGER,
         Action::Social => theme::INDIGO,
+        // The accessories have colours of their own too (batch 1208: All tools' small tiles were grey beside its cards).
+        Action::PublicAvatars => theme::PURPLE,
+        Action::Translate => theme::CYAN,
         _ => theme::mark(),
     }
 }
@@ -3342,7 +3443,7 @@ fn hero_body(p: &Painter, body: Rect, action: Action, line: &str, facts: &Facts)
                 match visit.picture {
                     Some(id) => squircle_picture(p, tile, [theme::squircle(7.0); 4], id, cover_uv(tile.size()), Color32::WHITE),
                     None => {
-                        p.rect_filled(tile, look::radius(7.0), look::HEADER);
+                        p.rect_filled(tile, look::radius(7.0), look::header());
                         widgets::icon(p, tile.center(), icons::GLOBE, thumb.y * 0.6, look::muted());
                     }
                 }
@@ -3367,7 +3468,9 @@ fn hero_body(p: &Painter, body: Rect, action: Action, line: &str, facts: &Facts)
         Action::Page(Target::YouTube) => {
             // What is in this world's player, as itself where its picture is known; and at its foot where this leads, as large as a button is.
             let search = search_in(body);
-            p.rect_filled(search, look::radius(search.height() / 2.0), theme::mix(look::TILE, tool_tint(action), 0.6));
+            // The card's one action: its colour itself, its words in what reads on it.
+            let on_search = if look::retro() { look::label() } else { look::on(tool_tint(action)) };
+            p.rect_filled(search, look::radius(search.height() / 2.0), if look::retro() { theme::mix(look::tile(), tool_tint(action), 0.6) } else { tool_tint(action) });
             // Its icon and its words as one group inside the pill: where the whole of "Search YouTube" does not fit (French's "Rechercher sur YouTube" ran out of both
             // ends, IMG1), "Search" alone, as the card says YouTube over it.
             let room = search.width() - 28.0 - 24.0;
@@ -3376,8 +3479,8 @@ fn hero_body(p: &Painter, body: Rect, action: Action, line: &str, facts: &Facts)
             let (words, font) = fitted(p, words, 18.0, weight::SEMIBOLD, room, 15.5);
             let wide = p.layout_no_wrap(words.clone(), font.clone(), look::label()).size().x;
             let left = search.center().x - (wide + 28.0) / 2.0;
-            widgets::icon(p, pos2(left + 10.0, search.center().y), icons::MAGNIFYING_GLASS, 20.0, look::label());
-            p.text(pos2(left + 28.0, search.center().y), Align2::LEFT_CENTER, words, font, look::label());
+            widgets::icon(p, pos2(left + 10.0, search.center().y), icons::MAGNIFYING_GLASS, 20.0, on_search);
+            p.text(pos2(left + 28.0, search.center().y), Align2::LEFT_CENTER, words, font, on_search);
             let room = Rect::from_min_max(body.min, pos2(body.right(), search.top() - 6.0));
             // As many lines as the room above the pill holds, by what a line measures: three of 21 ran into the pill (IMG1, "ce monde").
             let line_high = p.layout_no_wrap("Ag".to_string(), look::font(18.0, weight::SEMIBOLD), look::label()).size().y; // i18n: not shown (measures a line's height)
@@ -3843,7 +3946,7 @@ const WHEEL_STEPPED_BACK: u8 = 150;
 fn ring_fill(p: &Painter, ring: Ring, center: Pos2, lift: f32, tint: Color32) {
     // Lit, a gradient of its colour, deep toward the wheel and fading outward (round 15's judges: not a flat solid fill).
     // Its own colour truly, toward the wheel (round 16's judges: Pictures read brown, not amber).
-    let (near, far) = (theme::mix(look::CELL_NEAR, tint, lift * 0.62), theme::mix(look::CELL_FAR, tint, lift * 0.22));
+    let (near, far) = (theme::mix(look::cell_near(), tint, lift * 0.62), theme::mix(look::cell_far(), tint, lift * 0.22));
     ring_mesh(p, ring, center, near, far);
     // A dark gutter along its inner edge, between it and VRChat's wheel.
     if !look::retro() {
@@ -3963,7 +4066,7 @@ pub fn paint(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, hover: Option<u
             // The name on a pill of its own, with what runs when it does.
             // Its Hide is a pill of its own beside it: the name is its mark then, and each has its room.
             let hide = facts.vr_close && facts.sheet.is_none();
-            p.rect_filled(if hide { Rect::from_min_max(panel.min, pos2(size.x - HIDE_TILES - 4.0, size.y)) } else { panel }, look::radius(size.y / 2.0), look::PANEL);
+            p.rect_filled(if hide { Rect::from_min_max(panel.min, pos2(size.x - HIDE_TILES - 4.0, size.y)) } else { panel }, look::radius(size.y / 2.0), look::panel());
             widgets::icon(p, pos2(19.0, size.y / 2.0), icons::N4N0_MARK, 16.0, look::label());
             if !hide {
                 text(p, pos2(32.0, size.y / 2.0), Align2::LEFT_CENTER, "Orbiters N4N0", 13.0, weight::SEMIBOLD, look::label());
@@ -3976,7 +4079,7 @@ pub fn paint(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, hover: Option<u
             }
         }
         Zone::QmStrip => {
-            p.rect_filled(panel, look::radius(look::RADIUS), look::PANEL);
+            p.rect_filled(panel, look::radius(look::RADIUS), look::panel());
             top_light(p, panel);
             // The mark over the beta's chip, in the strip's first column.
             widgets::icon(p, pos2(24.0, size.y / 2.0 - 9.0), icons::N4N0_MARK, 18.0, look::label());
@@ -3985,7 +4088,7 @@ pub fn paint(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, hover: Option<u
         }
         Zone::SheetHint => {
             // Over VRChat's tooltip for what the sheet hides, where one appears.
-            p.rect_filled(panel, look::radius(panel.height() / 2.0), look::OPAQUE);
+            p.rect_filled(panel, look::radius(panel.height() / 2.0), look::opaque());
             // What is pointed at; else how to use the sheet, which its head does not say (round 11's judges: the band said again what the head did).
             let words = match (facts.pointed.and_then(|a| caption(a, facts)), sheet_how(facts)) {
                 (Some((first, second)), _) => format!("{first}: {second}"),
@@ -3999,10 +4102,18 @@ pub fn paint(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, hover: Option<u
             // One silhouette for every sheet, whatever its page and its look: its head's top corners and its foot's are this one radius, and the page on it is cut to it
             // ([`page_mask`]). Enzo's IMG6: rounded here, square there.
             let radius = look::sheet_radius();
+            // Its ground is the window's background, where one is chosen: one picture across its head and its page ([`super::ground`]).
+            let part = Rect::from_min_size(Pos2::ZERO, vec2(super::ground::SHEET.x, super::ground::SHEET.x * panel.height() / panel.width().max(1.0)));
             match facts.sheet_hole {
-                Some(hole) => super::super::worlds::panel::fill_around(p, panel, radius, hole, HOLE_RADIUS, look::OPAQUE),
+                Some(hole) => {
+                    if !super::ground::paint_around(p, panel, radius, hole, HOLE_RADIUS, part) {
+                        super::super::worlds::panel::fill_around(p, panel, radius, hole, HOLE_RADIUS, look::opaque());
+                    }
+                }
                 None => {
-                    p.rect_filled(panel, theme::radius(radius), look::OPAQUE);
+                    if !super::ground::paint(p, panel, theme::radius(radius), part) {
+                        p.rect_filled(panel, theme::radius(radius), look::opaque());
+                    }
                 }
             }
             // Its head has the colour of what it is, as on All tools.
@@ -4077,7 +4188,7 @@ pub fn paint(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, hover: Option<u
         if let Some(sheet) = facts.sheet.filter(|s| matches!(s, Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::VideoHistory | Sheet::AvatarGun)) {
             if facts.gallery_scroll < max_scroll(sheet, facts) - 1.0 {
                 let foot = Rect::from_min_max(pos2(0.0, 576.0 - 56.0), pos2(1024.0 - SCROLL_BAR_GRAB, 576.0));
-                orbiters_ui::paint::fill_gradient(p, &[foot.left_top(), foot.right_top(), foot.right_bottom(), foot.left_bottom()], &orbiters_ui::paint::Gradient::vertical(foot, &[(0.0, Color32::TRANSPARENT), (1.0, look::OPAQUE)]));
+                orbiters_ui::paint::fill_gradient(p, &[foot.left_top(), foot.right_top(), foot.right_bottom(), foot.left_bottom()], &orbiters_ui::paint::Gradient::vertical(foot, &[(0.0, Color32::TRANSPARENT), (1.0, super::ground::mean())]));
             }
         }
     }
@@ -4091,10 +4202,13 @@ pub fn paint_sheet(p: &Painter, sheet: Sheet, facts: &Facts, hover: Option<usize
         for date in &corpus.1 { let _ = p.layout_no_wrap(date.clone(), look::font(15.0, weight::MEDIUM), Color32::WHITE); }
     }
     let page = Rect::from_min_size(pos2(0.0, 0.0), vec2(1024.0, 576.0));
-    p.rect_filled(page, 0.0, look::OPAQUE);
+    // The page's part of its sheet's ground: the same picture goes on under the head, without a seam.
+    if !super::ground::paint(p, page, egui::CornerRadius::ZERO, Rect::from_min_size(pos2(0.0, SHEET_HEAD), page.size() * PAGE_TO_SHEET)) {
+        p.rect_filled(page, 0.0, look::opaque());
+    }
     if sheet == Sheet::Pictures && facts.opened.is_none() && facts.gallery_set.is_none() {
         let track = filter_track();
-        p.rect_filled(track, look::radius(track.height() / 2.0), look::TILE);
+        p.rect_filled(track, look::radius(track.height() / 2.0), look::tile());
         p.text(pos2(track.left() - 10.0, track.center().y), Align2::RIGHT_CENTER, tr_ctx("gallery filter", "Show"), look::font(17.5, weight::MEDIUM), look::muted());
         let line = track.left() - 62.0;
         p.line_segment([pos2(line, track.top() + 6.0), pos2(line, track.bottom() - 6.0)], Stroke::new(1.5, Color32::from_white_alpha(44)));
@@ -4156,7 +4270,7 @@ pub fn paint_sheet(p: &Painter, sheet: Sheet, facts: &Facts, hover: Option<usize
 fn draw_talk_foot(p: &Painter, facts: &Facts) {
     if let Some(question) = &facts.talk_question {
         let card = talk_question_card(facts);
-        p.rect_filled(card, look::radius(look::TILE_RADIUS + 4.0), theme::mix(look::TILE, look::accent(), 0.10));
+        p.rect_filled(card, look::radius(look::TILE_RADIUS + 4.0), theme::mix(look::tile(), look::accent(), 0.10));
         p.rect_stroke(card, look::radius(look::TILE_RADIUS + 4.0), Stroke::new(1.5, theme::alpha(look::accent(), 0.55)), egui::StrokeKind::Inside);
         widgets::icon(p, pos2(card.left() + 28.0, card.top() + 28.0), icons::CHAT_TEARDROP_TEXT, 24.0, look::accent());
         text(p, pos2(card.left() + 50.0, card.top() + 28.0), Align2::LEFT_CENTER, tr("N4N0 asks"), 18.0, weight::BOLD, look::label());
@@ -4175,7 +4289,7 @@ fn draw_talk_foot(p: &Painter, facts: &Facts) {
         p.text(pos2(card.left() + 18.0, card.bottom() - 36.0), Align2::LEFT_CENTER, fit(p, words, &hint, card.width() - 36.0 - 2.0 * 170.0 - 12.0 - 12.0), hint, look::muted());
     } else if let Some(doing) = &facts.talk_doing {
         let strip = Rect::from_min_size(pos2(TALK_LEFT, TALK_FOOT - TALK_DOING_HEIGHT), vec2(TALK_WIDTH, TALK_DOING_HEIGHT));
-        p.rect_filled(strip, look::radius(strip.height() / 2.0), look::TILE);
+        p.rect_filled(strip, look::radius(strip.height() / 2.0), look::tile());
         p.circle_filled(pos2(strip.left() + 22.0, strip.center().y), 6.0, look::accent());
         let font = look::font(16.5, weight::SEMIBOLD);
         let words = tr!("Doing: {what}", what = doing);
@@ -4191,7 +4305,7 @@ fn draw_talk_log(p: &Painter, facts: &Facts) {
     for row in &facts.talk_log {
         if y + TALK_LOG_ROW >= TALK_TOP && y <= area.bottom() {
             let rect = Rect::from_min_size(pos2(TALK_LEFT, y), vec2(TALK_WIDTH, TALK_LOG_ROW));
-            clip.rect_filled(rect, look::radius(look::TILE_RADIUS), look::TILE);
+            clip.rect_filled(rect, look::radius(look::TILE_RADIUS), look::tile());
             let (glyph, ink) = match row.tone {
                 TalkTone::Done => (icons::CHECK, look::accent()),
                 TalkTone::Waiting => (icons::CLOCK, theme::mix(look::label(), look::accent(), 0.35)),
@@ -4240,7 +4354,7 @@ pub(super) fn draw_conversation(p: &Painter, facts: &Facts) {
         text(p, pos2(TALK_LEFT + 2.0, TALK_TOP + 112.0), Align2::LEFT_CENTER, tr("You could say"), 16.5, weight::MEDIUM, look::muted());
         for (i, (glyph, said)) in [(icons::PLAY, tr_latin("\u{201c}Pause the music\u{201d}")), (icons::CAMERA, tr_latin("\u{201c}Take a picture in five seconds\u{201d}")), (icons::LIGHTBULB, tr_latin("\u{201c}Turn your light on, in blue\u{201d}")), (icons::CHAT_TEARDROP_TEXT, tr_latin("\u{201c}Tell people I'll be back soon\u{201d}"))].into_iter().enumerate() {
             let row = Rect::from_min_size(pos2(TALK_LEFT, TALK_TOP + 134.0 + i as f32 * 70.0), vec2(TALK_WIDTH, 62.0));
-            p.rect_filled(row, look::radius(look::TILE_RADIUS + 2.0), look::TILE);
+            p.rect_filled(row, look::radius(look::TILE_RADIUS + 2.0), look::tile());
             widgets::icon(p, pos2(row.left() + 32.0, row.center().y), glyph, 26.0, look::muted());
             let font = look::font(20.0, weight::SEMIBOLD);
             p.text(pos2(row.left() + 60.0, row.center().y), Align2::LEFT_CENTER, fit(p, said, &font, row.width() - 72.0), font, look::label());
@@ -4257,7 +4371,7 @@ pub(super) fn draw_conversation(p: &Painter, facts: &Facts) {
             let size = galley.size() + vec2(28.0, 20.0);
             let x = if *person { TALK_LEFT + TALK_WIDTH - size.x } else { TALK_LEFT };
             let bubble = Rect::from_min_size(pos2(x, y), size);
-            clip.rect_filled(bubble, look::radius(14.0), if *person { theme::mix(look::TILE, look::accent(), 0.22) } else { look::TILE });
+            clip.rect_filled(bubble, look::radius(14.0), if *person { theme::mix(look::tile(), look::accent(), 0.22) } else { look::tile() });
             if facts.social.selected == Some(SocialSel::Answer(i)) {
                 clip.rect_stroke(bubble, look::radius(14.0), Stroke::new(2.0, look::accent()), egui::StrokeKind::Inside);
             }
@@ -4288,7 +4402,7 @@ pub(super) fn draw_conversation(p: &Painter, facts: &Facts) {
 /// A card under an answer (batch 1129 I): what it is and a line of it, read only; its button is an item ([`Look::TalkCard`]).
 fn draw_talk_card(p: &Painter, facts: &Facts, cited: &orbiters_n4n0::cited::Cited, card: Rect) {
     use orbiters_n4n0::cited::Cited;
-    p.rect_filled(card, look::radius(14.0), theme::mix(look::TILE, Color32::BLACK, 0.25));
+    p.rect_filled(card, look::radius(14.0), theme::mix(look::tile(), Color32::BLACK, 0.25));
     let (glyph, kind) = match cited {
         Cited::World { .. } => (icons::GLOBE_HEMISPHERE_WEST, tr("World")),
         Cited::Instance { .. } => (icons::USERS, tr("Instance")),
@@ -4313,20 +4427,14 @@ fn draw_talk_card(p: &Painter, facts: &Facts, cited: &orbiters_n4n0::cited::Cite
 /// picture under way.
 fn tile_back(p: &Painter, rect: Rect, hovered: bool, pressed: bool, selected: bool) {
     let fill = if pressed {
-        look::TILE_DOWN
+        look::tile_down()
     } else if hovered || selected {
-        look::TILE_HOVER
+        look::tile_hover()
     } else {
-        look::TILE
+        look::tile()
     };
     p.rect_filled(rect, look::radius(look::TILE_RADIUS), fill);
-    // A made thing, not a flat one (round 15's judges): light along its top edge, a hairline all round.
-    if !look::retro() {
-        p.line_segment([pos2(rect.left() + look::TILE_RADIUS, rect.top() + 0.75), pos2(rect.right() - look::TILE_RADIUS, rect.top() + 0.75)], Stroke::new(1.0, Color32::from_white_alpha(30)));
-        if !(hovered || selected) {
-            p.rect_stroke(rect.shrink(0.5), look::radius(look::TILE_RADIUS), Stroke::new(1.0, Color32::from_white_alpha(16)), egui::StrokeKind::Inside);
-        }
-    }
+    // Flat, as the window's cards are (batch 1208): its surface tells it from the ground, with no line along its top and none round it. Two shapes fewer a tile.
     if hovered || selected {
         let width = if selected { 2.0 } else { 1.5 };
         p.rect_stroke(rect.shrink(width / 2.0), look::radius(look::TILE_RADIUS), Stroke::new(width, look::accent()), egui::StrokeKind::Middle);
@@ -4342,7 +4450,7 @@ fn wing_backing(p: &Painter, zone: Zone, panel: Rect) {
         Zone::WingPlaying => egui::CornerRadius { sw: round, se: round, ..Default::default() },
         _ => egui::CornerRadius::ZERO,
     };
-    p.rect_filled(panel, if look::retro() { look::radius(0.0) } else { corners }, look::OPAQUE);
+    p.rect_filled(panel, if look::retro() { look::radius(0.0) } else { corners }, look::opaque());
 }
 
 /// A surface's top edge catches the light: a hairline that makes it read as an object on any world.
@@ -4473,7 +4581,7 @@ fn cell_icon(ring: Ring, center: Pos2) -> (Pos2, f32) {
 /// 3D, on an icon's lower corner: the name lies the other way.
 fn corner_badge(p: &Painter, icon_at: Pos2, icon_size: f32) {
     let b = Rect::from_center_size(icon_at + vec2(icon_size * 0.46, icon_size * 0.26), vec2(23.0, 15.0));
-    p.rect_filled(b.expand(1.5), look::radius(5.5), look::CELL_FAR);
+    p.rect_filled(b.expand(1.5), look::radius(5.5), look::cell_far());
     p.rect_filled(b, look::radius(4.5), look::accent());
     text(p, b.center(), Align2::CENTER_CENTER, "3D", 10.0, weight::BOLD, look::on_accent());
 }
@@ -4553,7 +4661,8 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let waiting = zone == Zone::WheelPictures && facts.picture_wait.is_some();
             let tint = cell_tint(if waiting { Action::Pictures } else { item.action });
             let parent = facts.bloomed == Some(zone) && !hovered;
-            ring_fill(p, ring, center, if pressed { 1.0 } else if hovered { 0.8 } else if waiting || parent { 0.5 } else { 0.0 }, tint);
+            // In its tool's colour at rest too, quietly (batch 1208): the ring is found by its colours before its names are read.
+            ring_fill(p, ring, center, if pressed { 1.0 } else if hovered { 0.8 } else if waiting || parent { 0.5 } else if look::retro() { 0.0 } else { 0.3 }, tint);
             ring_rim(p, ring, center, hovered || waiting || parent, tint);
             let label = if waiting { tr("Waiting for the camera") } else { label };
             // Its icon upright toward the wheel, its name bent along its outer edge.
@@ -4572,12 +4681,26 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         }
         Look::Tile { icon, label, badge: has_badge } => {
             let selected = is_selected(item, facts);
-            tile_back(p, rect, hovered, pressed, selected);
-            let ink = part_ink(item.action);
-            // Pointed or open, lit in its tool's colour, as the ring's pointed cell and the sheet's head are (rounds 18 and 19's judges: a green outline whatever the tool).
-            if (hovered || selected) && !look::retro() {
-                p.rect_filled(rect, look::radius(look::TILE_RADIUS), theme::alpha(ink, if pressed { 0.26 } else { 0.16 }));
-                p.rect_stroke(rect.shrink(0.75), look::radius(look::TILE_RADIUS), Stroke::new(2.0, ink), egui::StrokeKind::Middle);
+            let hue = tool_tint(item.action);
+            let mut ink = part_ink(item.action);
+            let mut name_ink = look::label();
+            if look::retro() {
+                tile_back(p, rect, hovered, pressed, selected);
+            } else {
+                // Each tile in its tool's colour, at rest too (batch 1208: colourful, never greyer): deeper under the pointer with its colour round it, and
+                // the colour itself, whole, when its page is the one open: which tile is on reads from across the room.
+                let (radius, tone) = (look::radius(look::TILE_RADIUS), look::tone(hovered, pressed));
+                // What has no colour of its own is lit in the accent.
+                let lit = cell_tint(item.action);
+                if selected {
+                    p.rect_filled(rect, radius, look::solid(lit, tone));
+                    (ink, name_ink) = (look::on(lit), look::on(lit));
+                } else {
+                    p.rect_filled(rect, radius, look::tonal(hue, tone));
+                }
+                if hovered {
+                    p.rect_stroke(rect.shrink(1.0), radius, Stroke::new(2.0, if selected { theme::mix(lit, Color32::WHITE, 0.65) } else { look::bright(lit) }), egui::StrokeKind::Middle);
+                }
             }
             let size = (rect.height() * 0.42).clamp(18.0, 32.0);
             let top = rect.center().y - (size + 3.0 + 11.0) / 2.0;
@@ -4595,18 +4718,24 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 s
             };
             let words = look::font(font_size, weight::SEMIBOLD);
-            p.text(pos2(rect.center().x, top + size + 3.0 + 5.5), Align2::CENTER_CENTER, label, words, look::label());
+            p.text(pos2(rect.center().x, top + size + 3.0 + 5.5), Align2::CENTER_CENTER, label, words, name_ink);
         }
         Look::Hero { icon, label, line, badge: has_badge, tint } => {
             let radius = look::radius(look::TILE_RADIUS + 4.0);
-            p.rect_filled(rect, radius, theme::mix(look::TILE, tint, if pressed { 0.30 } else if hovered { 0.24 } else { 0.16 }));
+            p.rect_filled(rect, radius, look::tonal(tint, look::tone(hovered, pressed)));
             if hovered {
-                p.rect_stroke(rect.shrink(1.0), radius, Stroke::new(2.0, tint), egui::StrokeKind::Middle);
+                p.rect_stroke(rect.shrink(1.0), radius, Stroke::new(2.0, look::bright(tint)), egui::StrokeKind::Middle);
             }
             // Its name beside its icon, and under them what it holds: real pictures and places wherever there are any.
             let chip = Rect::from_min_size(rect.min + vec2(14.0, 12.0), Vec2::splat(46.0));
-            p.rect_filled(chip, look::radius(13.0), theme::alpha(tint, 0.22));
-            widgets::icon(p, chip.center(), icon, 28.0, tint);
+            // Its mark on its colour itself, as the window's cards have their chips, only whole: the one saturated thing on the card, found before its name is read.
+            if look::retro() {
+                p.rect_filled(chip, look::radius(13.0), theme::alpha(tint, 0.22));
+                widgets::icon(p, chip.center(), icon, 28.0, tint);
+            } else {
+                p.rect_filled(chip, look::radius(13.0), tint);
+                widgets::icon(p, chip.center(), icon, 28.0, look::on(tint));
+            }
             if has_badge {
                 badge(p, chip.center(), 34.0, look::accent(), look::on_accent());
             }
@@ -4634,10 +4763,12 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let switch_room = if item.action == Action::Talk && facts.n4n0 { assistant_switch_rect(rect).width() + 2.0 } else { 0.0 };
             let tint = if item.action == Action::Talk && facts.n4n0 && facts.assistant_off { theme::fg_4() } else { tint };
             let radius = look::radius(look::TILE_RADIUS + 2.0);
-            p.rect_filled(rect, radius, theme::mix(look::TILE, tint, if pressed { 0.28 } else if hovered { 0.2 } else { 0.08 }));
+            p.rect_filled(rect, radius, look::tonal(tint, look::tone(hovered, pressed)));
             if hovered || on {
-                p.rect_stroke(rect.shrink(0.75), radius, Stroke::new(2.0, tint), egui::StrokeKind::Middle);
+                p.rect_stroke(rect.shrink(1.0), radius, Stroke::new(2.0, look::bright(tint)), egui::StrokeKind::Middle);
             }
+            // On its own colour's surface its mark is that colour lifted: the same hue, readable there.
+            let tint = if look::retro() { tint } else { look::bright(tint) };
             // Three rows of them (a headset's thirteen, with Translation): too low for an icon over a name, so its icon
             // before its name, on one line.
             if rect.height() < 70.0 {
@@ -4699,14 +4830,14 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::MicTile(i) => mic_sheet::draw_tile(p, rect, facts.mics.get(i), hovered, pressed),
         Look::MicName(voice) => draw_stepper_name(p, rect, icons::MICROPHONE, mic_sheet::chosen_name(facts, voice)),
         Look::MicsOpen => {
-            p.rect_filled(rect, look::radius(14.0), if hovered { look::TILE_HOVER } else { look::TILE });
+            p.rect_filled(rect, look::radius(14.0), if hovered { look::tile_hover() } else { look::tile() });
             widgets::icon(p, pos2(rect.left() + 30.0, rect.center().y), icons::MICROPHONE, 24.0, look::label());
             let font = look::font(19.0, weight::SEMIBOLD);
             p.text(pos2(rect.left() + 56.0, rect.center().y), Align2::LEFT_CENTER, fit(p, tr("Your microphones"), &font, rect.width() - 100.0), font, look::label());
             widgets::icon(p, pos2(rect.right() - 28.0, rect.center().y), icons::CARET_RIGHT, 22.0, look::label());
         }
         Look::BoosterOpen => {
-            p.rect_filled(rect, look::radius(14.0), if hovered { look::TILE_HOVER } else { look::TILE });
+            p.rect_filled(rect, look::radius(14.0), if hovered { look::tile_hover() } else { look::tile() });
             widgets::icon(p, pos2(rect.left() + 30.0, rect.center().y), icons::GAUGE, 24.0, look::label());
             let font = look::font(19.0, weight::SEMIBOLD);
             p.text(pos2(rect.left() + 56.0, rect.center().y), Align2::LEFT_CENTER, fit(p, tr("More frames, only what helps"), &font, rect.width() - 100.0), font, look::label());
@@ -4729,7 +4860,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             }
             let drawn = if pressed { rect.shrink(1.5) } else { rect };
             let radius = look::radius(drawn.height() / 2.0);
-            let (fill, ink) = if copy { (look::accent(), look::on_accent()) } else { (if hovered { look::TILE_HOVER } else { look::TILE }, look::label()) };
+            let (fill, ink) = if copy { (look::accent(), look::on_accent()) } else { (if hovered { look::tile_hover() } else { look::tile() }, look::label()) };
             p.rect_filled(drawn, radius, if copy && hovered { theme::mix(fill, Color32::WHITE, 0.12) } else { fill });
             if !copy {
                 p.rect_stroke(drawn, radius, Stroke::new(1.5, Color32::from_white_alpha(if hovered { 140 } else { 80 })), egui::StrokeKind::Inside);
@@ -4746,7 +4877,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::NowPlaying => {
             let tint = theme::VIOLET;
             let radius = look::radius(look::TILE_RADIUS + 4.0);
-            p.rect_filled(rect, radius, theme::mix(look::TILE, tint, 0.14));
+            p.rect_filled(rect, radius, look::tonal(tint, look::Tone::Rest));
             // Its picture a square, as large as leaves its row of controls whole.
             let side = playing_words_left(rect) - rect.left() - 24.0;
             let art = Rect::from_min_size(pos2(rect.left() + 12.0, rect.center().y - side / 2.0), Vec2::splat(side));
@@ -4831,7 +4962,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::AddKit => {
             // A quiet line at the end of what the row does, a link at its end: nothing on it shouts, the pictures under it lead.
             if hovered || pressed {
-                p.rect_filled(rect, look::radius(rect.height() / 2.0), if pressed { look::TILE_DOWN } else { look::TILE_HOVER });
+                p.rect_filled(rect, look::radius(rect.height() / 2.0), if pressed { look::tile_down() } else { look::tile_hover() });
             }
             widgets::icon(p, pos2(rect.left() + 18.0, rect.center().y), icons::LOCK_SIMPLE, 16.0, look::muted());
             let link_font = look::font(15.5, weight::SEMIBOLD);
@@ -4848,7 +4979,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let can_stop = live && !facts.rec_stopping;
             let (hovered, pressed) = (hovered && can_stop, pressed && can_stop);
             let tint = theme::REC;
-            p.rect_filled(rect, look::radius(rect.height() / 2.0), if pressed { theme::mix(look::TILE, tint, 0.5) } else if hovered { theme::mix(look::TILE, tint, 0.4) } else if live { theme::mix(look::TILE, tint, 0.3) } else { theme::alpha(look::TILE, 0.7) });
+            p.rect_filled(rect, look::radius(rect.height() / 2.0), if pressed { theme::mix(look::tile(), tint, 0.5) } else if hovered { theme::mix(look::tile(), tint, 0.4) } else if live { theme::mix(look::tile(), tint, 0.3) } else { theme::alpha(look::tile(), 0.7) });
             if hovered {
                 p.rect_stroke(rect.shrink(1.0), look::radius(rect.height() / 2.0), Stroke::new(1.5, tint), egui::StrokeKind::Middle);
             }
@@ -4856,7 +4987,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             if live {
                 p.rect_filled(Rect::from_center_size(at, Vec2::splat(15.0)), look::radius(3.0), Color32::WHITE);
             } else {
-                p.circle_filled(at, 8.5, theme::mix(tint, look::TILE, 0.35));
+                p.circle_filled(at, 8.5, theme::mix(tint, look::tile(), 0.35));
             }
             let room = rect.width() - 56.0;
             if live {
@@ -4878,7 +5009,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let stopping = facts.rec_stopping;
             let (hovered, pressed) = (hovered && !stopping, pressed && !stopping);
             let tint = theme::REC;
-            let fill = if stopping { theme::mix(look::TILE, tint, 0.25) } else if pressed { theme::mix(tint, Color32::BLACK, 0.25) } else if hovered { theme::mix(tint, Color32::WHITE, 0.1) } else { theme::mix(look::TILE, tint, 0.72) };
+            let fill = if stopping { theme::mix(look::tile(), tint, 0.25) } else if pressed { theme::mix(tint, Color32::BLACK, 0.25) } else if hovered { theme::mix(tint, Color32::WHITE, 0.1) } else { theme::mix(look::tile(), tint, 0.72) };
             let round = look::radius(rect.height() / 2.0);
             p.rect_filled(rect, round, fill);
             if hovered {
@@ -4949,7 +5080,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let tint = if mode == PhotoMode::People { theme::VIOLET } else { look::accent() };
             let chip = rect.shrink2(vec2(3.0, 5.0));
             let round = look::radius(chip.height() / 2.0);
-            p.rect_filled(chip, round, theme::mix(look::TILE, tint, if pressed { 0.5 } else if hovered { 0.38 } else { 0.22 }));
+            p.rect_filled(chip, round, theme::mix(look::tile(), tint, if pressed { 0.5 } else if hovered { 0.38 } else { 0.22 }));
             p.rect_stroke(chip, round, Stroke::new(if hovered { 1.5 } else { 1.0 }, theme::alpha(tint, if hovered { 0.95 } else { 0.6 })), egui::StrokeKind::Inside);
             // Its seconds, and three marks for 1, 4 and 8 s with this one lit: it goes round them.
             let words = format!("{} s", length_seconds(facts.length));
@@ -4967,7 +5098,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let chip = rect.shrink2(vec2(3.0, 3.0));
             let round = look::radius(chip.height() / 2.0);
             let fill = if facts.countdown.is_some() { 0.5 } else if pressed { 0.45 } else if hovered { 0.32 } else if on { 0.2 } else { 0.0 };
-            p.rect_filled(chip, round, theme::mix(look::TILE, tint, fill));
+            p.rect_filled(chip, round, theme::mix(look::tile(), tint, fill));
             p.rect_stroke(chip, round, Stroke::new(if hovered { 1.5 } else { 1.0 }, theme::alpha(if on { tint } else { Color32::WHITE }, if hovered { 0.95 } else if on { 0.6 } else { 0.25 })), egui::StrokeKind::Inside);
             let words = if on { format!("{} s", facts.timer) } else { tr_ctx("timer", "Off").to_string() };
             let font = look::font(12.0, weight::BOLD);
@@ -5055,7 +5186,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let (hovered, pressed) = (hovered && !busy, pressed && !busy);
             let tint = look::accent();
             let round = look::radius(rect.height() / 2.0);
-            let fill = if busy { look::TILE } else if pressed { theme::mix(tint, Color32::BLACK, 0.2) } else if hovered { theme::mix(tint, Color32::WHITE, 0.12) } else { tint };
+            let fill = if busy { look::tile() } else if pressed { theme::mix(tint, Color32::BLACK, 0.2) } else if hovered { theme::mix(tint, Color32::WHITE, 0.12) } else { tint };
             p.rect_filled(rect, round, fill);
             let ink = if busy { look::muted() } else { look::on_accent() };
             let words = match facts.camera.demo {
@@ -5079,9 +5210,9 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 (true, true, _) => theme::mix(tint, Color32::BLACK, 0.2),
                 (true, false, true) => theme::mix(tint, Color32::WHITE, 0.12),
                 (true, false, false) => tint,
-                (false, true, _) => look::TILE_DOWN,
-                (false, false, true) => look::TILE_HOVER,
-                (false, false, false) => look::TILE,
+                (false, true, _) => look::tile_down(),
+                (false, false, true) => look::tile_hover(),
+                (false, false, false) => look::tile(),
             };
             p.rect_filled(rect, round, fill);
             if hovered && !on {
@@ -5104,7 +5235,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::CameraLineUpReset => {
             // Quiet beside Done, as a page's second button is.
             let round = look::radius(rect.height() / 2.0);
-            p.rect_filled(rect, round, if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE });
+            p.rect_filled(rect, round, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
             if hovered {
                 p.rect_stroke(rect.shrink(0.75), round, Stroke::new(1.5, look::accent()), egui::StrokeKind::Middle);
             }
@@ -5145,7 +5276,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::WebTitle => {
             let Some(web) = &facts.camera.web else { return };
             let round = look::radius(rect.height() / 2.0);
-            p.rect_filled(rect, round, look::PANEL);
+            p.rect_filled(rect, round, look::panel());
             let (icon, ink) = match web.state {
                 WebState::Loading => (icons::CIRCLE_NOTCH, look::muted()),
                 // Shown while the rest of it still loads: the turning mark says so.
@@ -5160,7 +5291,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         }
         Look::WebButton { icon, label } => {
             let round = look::radius(rect.height() / 2.0);
-            p.rect_filled(rect, round, if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE });
+            p.rect_filled(rect, round, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
             if hovered {
                 p.rect_stroke(rect.shrink(0.75), round, Stroke::new(1.5, look::accent()), egui::StrokeKind::Middle);
             }
@@ -5179,7 +5310,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                     p.add(egui::epaint::RectShape::filled(rect, round, Color32::WHITE).with_texture(id, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))));
                 }
                 (WebState::Slow, _) => {
-                    p.rect_filled(rect, round, look::OPAQUE);
+                    p.rect_filled(rect, round, look::opaque());
                     let c = rect.center();
                     widgets::icon(p, c - vec2(0.0, 46.0), icons::CLOCK, 40.0, look::muted());
                     text(p, c, Align2::CENTER_CENTER, &fit(p, tr("This page is slow to open"), &look::font(17.0, weight::BOLD), rect.width() - 40.0), 17.0, weight::BOLD, look::label());
@@ -5188,7 +5319,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                     p.text(c + vec2(0.0, 78.0), Align2::CENTER_CENTER, fit(p, &web_host(&web.url), &small, rect.width() - 40.0), small, look::muted());
                 }
                 (WebState::Failed(_), _) => {
-                    p.rect_filled(rect, round, look::OPAQUE);
+                    p.rect_filled(rect, round, look::opaque());
                     let c = rect.center();
                     widgets::icon(p, c - vec2(0.0, 46.0), icons::WARNING_CIRCLE, 40.0, theme::WARN);
                     text(p, c, Align2::CENTER_CENTER, &fit(p, tr("This page could not open"), &look::font(17.0, weight::BOLD), rect.width() - 40.0), 17.0, weight::BOLD, look::label());
@@ -5197,7 +5328,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                     wrapped_center(p, c + vec2(0.0, 70.0), tr("Open in browser shows it on your computer."), rect.width() - 60.0);
                 }
                 _ => {
-                    p.rect_filled(rect, round, look::OPAQUE);
+                    p.rect_filled(rect, round, look::opaque());
                     let c = rect.center();
                     widgets::icon(p, c - vec2(0.0, 30.0), icons::CIRCLE_NOTCH, 34.0, look::muted());
                     text(p, c + vec2(0.0, 12.0), Align2::CENTER_CENTER, tr("Opening the page…"), 16.0, weight::SEMIBOLD, look::label());
@@ -5257,10 +5388,15 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 let (words, font) = fitted(p, if copied { tr("Copied") } else { tr("Copy link") }, 16.0, weight::BOLD, rect.width() - 24.0, 13.5);
                 clip.text(rect.center(), Align2::CENTER_CENTER, words, font, look::on_accent());
             } else {
-                clip.rect_filled(rect, radius, theme::alpha(look::accent(), 0.16));
-                clip.rect_stroke(rect.shrink(0.75), radius, Stroke::new(1.5, look::accent()), egui::StrokeKind::Middle);
+                // At rest in the accent, deep, as every row's own action is (docs/overlay-design.md, "Buttons"): one shape, no outline.
+                if look::retro() {
+                    clip.rect_filled(rect, radius, theme::alpha(look::accent(), 0.16));
+                    clip.rect_stroke(rect.shrink(0.75), radius, Stroke::new(1.5, look::accent()), egui::StrokeKind::Middle);
+                } else {
+                    clip.rect_filled(rect, radius, look::tonal(look::accent(), look::Tone::Rest));
+                }
                 let (words, font) = fitted(p, tr("Copy link"), 16.0, weight::BOLD, rect.width() - 24.0, 13.5);
-                clip.text(rect.center(), Align2::CENTER_CENTER, words, font, theme::mix(look::accent(), Color32::WHITE, 0.25));
+                clip.text(rect.center(), Align2::CENTER_CENTER, words, font, if look::retro() { theme::mix(look::accent(), Color32::WHITE, 0.25) } else { look::bright(look::accent()) });
             }
         }
         Look::Timeline => {
@@ -5289,7 +5425,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         }
         Look::SmallView => {
             let radius = look::radius(rect.height() / 2.0);
-            p.rect_filled(rect, radius, if hovered { look::TILE_HOVER } else { look::TILE });
+            p.rect_filled(rect, radius, if hovered { look::tile_hover() } else { look::tile() });
             // As wide as its longer words ([`head`]); cut only should a font not be the one measured.
             let font = head_pill_font(facts);
             let words = if facts.view_small { tr("Around you") } else { tr_ctx("view", "Small") };
@@ -5297,7 +5433,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         }
         Look::HideView => {
             let radius = look::radius(rect.height() / 2.0);
-            p.rect_filled(rect, radius, if hovered { look::ACCENT_SOFT } else { look::TILE });
+            p.rect_filled(rect, radius, if hovered { look::accent_soft() } else { look::tile() });
             p.rect_stroke(rect, radius, Stroke::new(1.5, look::accent()), egui::StrokeKind::Inside);
             let font = head_pill_font(facts);
             p.text(rect.center(), Align2::CENTER_CENTER, fit(p, tr("Hide 3D"), &font, rect.width() - HEAD_PILL_PAD), font, look::accent());
@@ -5307,7 +5443,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let radius = look::radius(rect.height() / 2.0);
             // Greyed where the avatar is known not to drop a card, as History's (batch 1129 D): pointed at, the caption says why.
             let can = !facts.drop_why.greyed();
-            clip.rect_filled(rect, radius, if !can { look::TILE } else if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE });
+            clip.rect_filled(rect, radius, if !can { look::tile() } else if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
             clip.rect_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, Color32::from_white_alpha(if can { 46 } else { 20 })), egui::StrokeKind::Middle);
             let (words, font) = fitted(p, tr("Drop in world"), 16.0, weight::SEMIBOLD, rect.width() - 24.0, 13.5);
             clip.text(rect.center(), Align2::CENTER_CENTER, words, font, if can { look::label() } else { theme::alpha(look::label(), 0.4) });
@@ -5325,7 +5461,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::Back => {
             // What was searched, as a field: it can be changed from here.
             let radius = look::radius(rect.height() / 2.0);
-            p.rect_filled(rect, radius, if hovered { look::TILE_HOVER } else { look::TILE });
+            p.rect_filled(rect, radius, if hovered { look::tile_hover() } else { look::tile() });
             p.rect_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, Color32::from_white_alpha(if hovered { 110 } else { 44 })), egui::StrokeKind::Inside);
             widgets::icon(p, pos2(rect.left() + 24.0, rect.center().y), icons::MAGNIFYING_GLASS, 21.0, look::label());
             let font = look::font(18.0, weight::SEMIBOLD);
@@ -5349,11 +5485,11 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 _ => None,
             };
             let (label, glyph, fill, ink) = match invite {
-                Some(InviteChip::Asking) => (tr("Sending…"), icons::PAPER_PLANE_TILT, theme::mix(look::OPAQUE, look::accent(), 0.3), look::label()),
+                Some(InviteChip::Asking) => (tr("Sending…"), icons::PAPER_PLANE_TILT, theme::mix(look::opaque(), look::accent(), 0.3), look::label()),
                 Some(InviteChip::Sent) => (tr("Invited"), icons::CHECK_CIRCLE, look::accent(), look::on_accent()),
-                Some(InviteChip::Failed) => (tr("Not sent"), icons::WARNING_CIRCLE, theme::mix(look::OPAQUE, theme::DANGER, 0.3), look::label()),
+                Some(InviteChip::Failed) => (tr("Not sent"), icons::WARNING_CIRCLE, theme::mix(look::opaque(), theme::DANGER, 0.3), look::label()),
                 None => {
-                    let fill = if !can { look::TILE } else if pressed { theme::mix(look::accent(), Color32::BLACK, 0.2) } else if hovered { look::TILE_HOVER } else { theme::mix(look::TILE, look::accent(), 0.35) };
+                    let fill = if !can { look::tile() } else if pressed { theme::mix(look::accent(), Color32::BLACK, 0.2) } else if hovered { look::tile_hover() } else { theme::mix(look::tile(), look::accent(), 0.35) };
                     (label, glyph, fill, if can { look::label() } else { look::muted() })
                 }
             };
@@ -5370,7 +5506,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         }
         Look::RetryTurn => {
             let (label, can) = facts.talk_retry.as_ref().map(|(_, l, c)| (l.as_str(), *c)).unwrap_or(("", false));
-            let fill = if !can { look::TILE } else if pressed { theme::mix(look::accent(), Color32::BLACK, 0.2) } else { look::accent() };
+            let fill = if !can { look::tile() } else if pressed { theme::mix(look::accent(), Color32::BLACK, 0.2) } else { look::accent() };
             p.rect_filled(rect, look::radius(rect.height() / 2.0), fill);
             if can && hovered && !pressed {
                 p.rect_stroke(rect, look::radius(rect.height() / 2.0), Stroke::new(2.0, Color32::from_white_alpha(120)), egui::StrokeKind::Inside);
@@ -5383,7 +5519,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             p.text(pos2(left + 28.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
         }
         Look::AskAnswer(yes) => {
-            let fill = if yes { if pressed { theme::mix(look::accent(), Color32::BLACK, 0.2) } else { look::accent() } } else if hovered { look::TILE_HOVER } else { look::TILE };
+            let fill = if yes { if pressed { theme::mix(look::accent(), Color32::BLACK, 0.2) } else { look::accent() } } else if hovered { look::tile_hover() } else { look::tile() };
             p.rect_filled(rect, look::radius(rect.height() / 2.0), fill);
             if yes && hovered && !pressed {
                 p.rect_stroke(rect, look::radius(rect.height() / 2.0), Stroke::new(2.0, Color32::from_white_alpha(120)), egui::StrokeKind::Inside);
@@ -5398,18 +5534,18 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::TalkButton => {
             // Ask N4N0's page's large microphone (batch 1202: the composer's prominent control on N4N0's conversation in Social): its
             // state in words beside it, green while it hears you, a press or a hold as before ([`Action::TalkToggle`]).
-            let rest = if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE };
+            let rest = if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() };
             let (fill, ink, first, second): (Color32, Color32, &str, &str) = match facts.talk {
                 TalkNow::Ready => (theme::mix(rest, look::accent(), 0.16), look::label(), tr("Press to talk"), tr("Press again when you are done")),
                 TalkNow::Waiting => (rest, look::accent(), tr("Listening for you"), tr("Just start talking")),
                 TalkNow::Listening(_) if facts.talk_auto => (look::accent(), look::on_accent(), tr("I hear you"), tr("It stops when you do")),
                 TalkNow::Listening(_) => (look::accent(), look::on_accent(), tr("Listening"), tr("Press when you are done")),
-                TalkNow::Finalizing => (theme::mix(look::TILE, look::accent(), 0.35), look::label(), tr("Heard you"), tr("Reading what you said")),
-                TalkNow::Thinking => (look::TILE, look::label(), tr("Thinking"), tr("N4N0 answers on the right")),
-                TalkNow::Paused => (look::TILE, look::label(), tr("N4N0 is answering"), tr("Then it listens again")),
+                TalkNow::Finalizing => (theme::mix(look::tile(), look::accent(), 0.35), look::label(), tr("Heard you"), tr("Reading what you said")),
+                TalkNow::Thinking => (look::tile(), look::label(), tr("Thinking"), tr("N4N0 answers on the right")),
+                TalkNow::Paused => (look::tile(), look::label(), tr("N4N0 is answering"), tr("Then it listens again")),
                 TalkNow::SignIn => (rest, look::label(), tr("Sign in to Orbiters"), tr("N4N0 answers as your account")),
                 TalkNow::Failed => (rest, theme::WARN, tr("The microphone stopped"), tr("Press to try again")),
-                TalkNow::Off(why) => (look::TILE, theme::fg_4(), tr("Not available"), tr(why)),
+                TalkNow::Off(why) => (look::tile(), theme::fg_4(), tr("Not available"), tr(why)),
                 TalkNow::AssistantOff => (rest, look::muted(), tr("Assistant off"), tr("Press to turn it on")),
             };
             let radius = look::radius(rect.height() / 2.0);
@@ -5451,24 +5587,34 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::HeadTab { icon, label, on, named, size } => {
             // One look on every page (Enzo, 2026-11-13): lit, the tool's colour under it and round it; pointed at, the hover's; else the head's band alone.
             let radius = look::radius(rect.height() / 2.0);
-            let tint = part_ink(item.action);
-            if on {
-                p.rect_filled(rect, radius, theme::alpha(tool_tint(item.action), 0.3));
-                p.rect_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, theme::alpha(tint, 0.8)), egui::StrokeKind::Inside);
+            let mut tint = part_ink(item.action);
+            let mut name_ink = if on { Color32::WHITE } else { look::label() };
+            if look::retro() {
+                if on {
+                    p.rect_filled(rect, radius, theme::alpha(tool_tint(item.action), 0.3));
+                    p.rect_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, theme::alpha(tint, 0.8)), egui::StrokeKind::Inside);
+                } else if hovered || pressed {
+                    p.rect_filled(rect, radius, look::tile_hover());
+                }
+            } else if on {
+                // The page that is open: its tab is its colour, whole, as the tile that opened it is beside the Quick Menu.
+                let lit = cell_tint(item.action);
+                p.rect_filled(rect, radius, look::solid(lit, look::tone(hovered, pressed)));
+                (tint, name_ink) = (look::on(lit), look::on(lit));
             } else if hovered || pressed {
-                p.rect_filled(rect, radius, look::TILE_HOVER);
+                p.rect_filled(rect, radius, look::tonal(tool_tint(item.action), look::tone(hovered, pressed)));
             }
             if named {
                 widgets::icon(p, pos2(rect.left() + TAB_LEAD / 2.0 + 1.0, rect.center().y), icon, 16.0, tint);
                 let font = head_tab_font(size, on);
-                p.text(pos2(rect.left() + TAB_LEAD, rect.center().y), Align2::LEFT_CENTER, fit(p, label, &font, rect.width() - TAB_LEAD - 4.0), font, if on { Color32::WHITE } else { look::label() });
+                p.text(pos2(rect.left() + TAB_LEAD, rect.center().y), Align2::LEFT_CENTER, fit(p, label, &font, rect.width() - TAB_LEAD - 4.0), font, name_ink);
             } else {
                 widgets::icon(p, rect.center(), icon, 18.0, tint);
             }
         }
         Look::Choice { icon, label, on } => {
             let radius = look::radius(14.0);
-            p.rect_filled(rect, radius, if on { look::accent() } else if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE });
+            p.rect_filled(rect, radius, if on { look::accent() } else if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
             let ink = if on { look::on_accent() } else { look::label() };
             let font = look::font(19.0, weight::SEMIBOLD);
             let wide = p.layout_no_wrap(label.to_string(), font.clone(), ink).size().x;
@@ -5517,7 +5663,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             // As the invites beside it: a round edge on the sheet's ground; filled amber when the world is a favorite.
             let live = matches!(visit.star, VisitStar::On(_) | VisitStar::Off);
             let radius = look::radius(rect.height() / 2.0);
-            let fill = if live && pressed { theme::mix(look::OPAQUE, look::accent(), 0.35) } else if live && hovered { look::TILE_HOVER } else { look::OPAQUE };
+            let fill = if live && pressed { theme::mix(look::opaque(), look::accent(), 0.35) } else if live && hovered { look::tile_hover() } else { look::opaque() };
             p.rect_filled(rect, radius, fill);
             p.rect_stroke(rect, radius, Stroke::new(1.5, if live && hovered { look::accent() } else { theme::ink_600() }), egui::StrokeKind::Inside);
             match &visit.star {
@@ -5543,7 +5689,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 // A small part of its picture spread across the row: its colours, and nothing that could be read.
                 let spread = Rect::from_center_size(pos2(0.5, 0.5), vec2(0.05, 0.05));
                 squircle_picture(p, rect, [theme::squircle(look::TILE_RADIUS); 4], id, spread, Color32::from_gray(70));
-                orbiters_ui::paint::fill_gradient(p, &points, &orbiters_ui::paint::Gradient::horizontal(rect, &[(0.0, theme::alpha(look::TILE, 0.6)), (0.5, theme::alpha(look::TILE, 0.9)), (1.0, theme::alpha(look::TILE, 0.96))]));
+                orbiters_ui::paint::fill_gradient(p, &points, &orbiters_ui::paint::Gradient::horizontal(rect, &[(0.0, theme::alpha(look::tile(), 0.6)), (0.5, theme::alpha(look::tile(), 0.9)), (1.0, theme::alpha(look::tile(), 0.96))]));
             }
             let picture = Rect::from_min_size(rect.min + vec2(6.0, 6.0), vec2((rect.height() - 12.0) * 16.0 / 9.0, rect.height() - 12.0));
             match visit.picture {
@@ -5552,7 +5698,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                     p.add(RectShape::filled(picture, look::radius(5.0), Color32::WHITE).with_texture(id, cover_uv(picture.size())));
                 }
                 None => {
-                    p.rect_filled(picture, look::radius(5.0), look::HEADER);
+                    p.rect_filled(picture, look::radius(5.0), look::header());
                     widgets::icon(p, picture.center(), icons::GLOBE_HEMISPHERE_WEST, 30.0, look::muted());
                 }
             }
@@ -5590,14 +5736,24 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let state = facts.invite_chip.as_ref().filter(|(at, _)| Some(at.as_str()) == visit_place).map(|(_, state)| *state);
             let radius = look::radius(rect.height() / 2.0);
             let (fill, ink, edge, words): (Color32, Color32, Color32, String) = match state {
-                Some(InviteChip::Asking) => (theme::mix(look::OPAQUE, look::accent(), 0.3), look::label(), look::accent(), tr("Sending…").to_string()),
+                Some(InviteChip::Asking) => (theme::mix(look::opaque(), look::accent(), 0.3), look::label(), look::accent(), tr("Sending…").to_string()),
                 Some(InviteChip::Sent) => (look::accent(), look::on_accent(), look::accent(), tr("Invited").to_string()),
-                Some(InviteChip::Failed) => (theme::mix(look::OPAQUE, theme::DANGER, 0.3), look::label(), theme::DANGER, tr("Not sent").to_string()),
+                Some(InviteChip::Failed) => (theme::mix(look::opaque(), theme::DANGER, 0.3), look::label(), theme::DANGER, tr("Not sent").to_string()),
                 // Only the first on offer is solid: a list of them would shout. Invited, solid, then says at once what it did.
                 // Round 8's judges: a first one solid said something nobody could read. All rest alike; what is pointed at lights.
                 None if false => (if pressed { theme::mix(look::accent(), Color32::BLACK, 0.25) } else if hovered { theme::mix(look::accent(), Color32::WHITE, 0.15) } else { look::accent() }, look::on_accent(), look::accent(), words),
-                None if primary => (if pressed { theme::mix(look::OPAQUE, look::accent(), 0.5) } else if hovered { theme::mix(look::OPAQUE, look::accent(), 0.3) } else { look::OPAQUE }, look::label(), look::accent(), words),
-                None => (if pressed { theme::mix(look::OPAQUE, look::accent(), 0.35) } else if hovered { look::TILE_HOVER } else { look::OPAQUE }, look::label(), if hovered { look::accent() } else { theme::ink_600() }, words),
+                None if primary && look::retro() => (if pressed { theme::mix(look::opaque(), look::accent(), 0.5) } else if hovered { theme::mix(look::opaque(), look::accent(), 0.3) } else { look::opaque() }, look::label(), look::accent(), words),
+                None if look::retro() => (if pressed { theme::mix(look::opaque(), look::accent(), 0.35) } else if hovered { look::tile_hover() } else { look::opaque() }, look::label(), if hovered { look::accent() } else { theme::ink_600() }, words),
+                // A row's own action, on every row of a list: in the accent, deep (tonal), not the accent itself, which down a whole list would shout
+                // (docs/overlay-design.md, "Buttons"). Pointed, its ring.
+                None if primary => {
+                    let fill = look::tonal(look::accent(), look::tone(hovered, pressed));
+                    (fill, look::bright(look::accent()), if hovered { look::bright(look::accent()) } else { fill }, words)
+                }
+                None => {
+                    let fill = if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::header() };
+                    (fill, look::label(), if hovered { look::accent() } else { fill }, words)
+                }
             };
             p.rect_filled(rect, radius, fill);
             p.rect_stroke(rect, radius, Stroke::new(1.5, edge), egui::StrokeKind::Inside);
@@ -5652,7 +5808,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                     keep_colour(p, art);
                     p.add(RectShape::filled(art, look::radius(4.0), Color32::WHITE).with_texture(id, cover_uv(art.size())));
                 } else {
-                    p.rect_filled(art, look::radius(4.0), look::HEADER);
+                    p.rect_filled(art, look::radius(4.0), look::header());
                 }
                 // Its play or pause plain on the picture, on a disc of its own; beside it what plays, and what a press does.
                 if !none {
@@ -5687,7 +5843,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let armed = facts.corner.armed == Some(Action::QuitAll);
             let radius = look::radius(rect.height() / 2.0);
             let red = theme::DANGER;
-            p.rect_filled(rect, radius, if armed { red } else if hovered { theme::mix(look::TILE, red, 0.3) } else { theme::mix(look::TILE, red, 0.14) });
+            p.rect_filled(rect, radius, if armed { red } else if hovered { theme::mix(look::tile(), red, 0.3) } else { theme::mix(look::tile(), red, 0.14) });
             p.rect_stroke(rect.shrink(0.75), radius, Stroke::new(1.5, red), egui::StrokeKind::Middle);
             // A round button with its power sign alone where the head has no room for its words.
             if rect.width() <= rect.height() + 1.0 {
@@ -5702,7 +5858,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         }
         Look::ServicePill | Look::MemoryPill => {
             let radius = look::radius(rect.height() / 2.0);
-            p.rect_filled(rect, radius, if hovered { look::TILE_HOVER } else { look::TILE });
+            p.rect_filled(rect, radius, if hovered { look::tile_hover() } else { look::tile() });
             let font = head_pill_font(facts);
             let lead = pos2(rect.left() + HEAD_PILL_PAD + 8.0, rect.center().y);
             let words = if matches!(item.look, Look::ServicePill) {
@@ -5717,7 +5873,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         }
         Look::PlayingChip => {
             let drawn = if pressed { rect.shrink(1.5) } else { rect };
-            let fill = if facts.playing_link_copied { look::accent() } else if hovered { look::TILE_HOVER } else { theme::mix(look::TILE, Color32::BLACK, 0.25) };
+            let fill = if facts.playing_link_copied { look::accent() } else if hovered { look::tile_hover() } else { theme::mix(look::tile(), Color32::BLACK, 0.25) };
             p.circle_filled(drawn.center(), drawn.width() / 2.0, fill);
             if hovered {
                 p.circle_stroke(drawn.center(), drawn.width() / 2.0 - 0.75, Stroke::new(1.5, Color32::WHITE));
@@ -5734,7 +5890,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 let (at, size) = cell_icon(ring, center);
                 widgets::icon(p, at, glyph, size * 0.8, Color32::WHITE);
             } else {
-                p.circle_filled(rect.center(), rect.width() / 2.0, if hovered { look::TILE_HOVER } else { look::TILE });
+                p.circle_filled(rect.center(), rect.width() / 2.0, if hovered { look::tile_hover() } else { look::tile() });
                 widgets::icon(p, rect.center(), glyph, rect.width() * 0.5, look::label());
             }
         }
@@ -5743,11 +5899,19 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let listening = matches!(facts.talk, TalkNow::Listening(_));
             // Switched off by the person: still a tile of the row, its microphone grey and struck through, said in words.
             let off = facts.n4n0 && facts.assistant_off;
-            tile_back(p, rect, hovered, pressed, listening);
             let ink = if listening { look::accent() } else if !facts.n4n0 || off { theme::fg_4() } else { part_ink(Action::Talk) };
-            if hovered && !look::retro() {
-                p.rect_filled(rect, look::radius(look::TILE_RADIUS), theme::alpha(ink, if pressed { 0.26 } else { 0.16 }));
-                p.rect_stroke(rect.shrink(0.75), look::radius(look::TILE_RADIUS), Stroke::new(2.0, ink), egui::StrokeKind::Middle);
+            // As its neighbours ([`Look::Tile`]): in its colour at rest, the colour itself while it listens, plain while the assistant is off.
+            let lit = listening && !look::retro();
+            let ink = if lit { look::on(look::accent()) } else { ink };
+            if look::retro() {
+                tile_back(p, rect, hovered, pressed, listening);
+            } else {
+                let (radius, tone) = (look::radius(look::TILE_RADIUS), look::tone(hovered, pressed));
+                let plain = !facts.n4n0 || off;
+                p.rect_filled(rect, radius, if lit { look::solid(look::accent(), tone) } else if plain { look::tonal(theme::fg_4(), tone) } else { look::tonal(look::accent(), tone) });
+                if hovered {
+                    p.rect_stroke(rect.shrink(1.0), radius, Stroke::new(2.0, if lit { theme::mix(look::accent(), Color32::WHITE, 0.65) } else if plain { look::accent() } else { look::bright(look::accent()) }), egui::StrokeKind::Middle);
+                }
             }
             let size = (rect.height() * 0.42).clamp(18.0, 32.0);
             let top = rect.center().y - (size + 3.0 + 11.0) / 2.0;
@@ -5757,7 +5921,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 // Struck through as the icon's own strokes are drawn, with a gap of the tile's colour on each side so that it reads as one mark.
                 let arm = size * 0.34;
                 let line = [at + vec2(-arm, -arm), at + vec2(arm, arm)];
-                p.line_segment(line, Stroke::new(size * 0.16, look::TILE));
+                p.line_segment(line, Stroke::new(size * 0.16, look::tile()));
                 p.line_segment(line, Stroke::new(size * 0.075, ink));
             }
             // Its name as the neighbours' are: the same size, smaller only as far as a language needs; "Assistant off" whole wherever it fits at the least size.
@@ -5775,7 +5939,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 font_size -= 0.5;
             }
             let words = look::font(font_size, weight::SEMIBOLD);
-            let tone = if listening { look::accent() } else if off { look::muted() } else if facts.n4n0 { look::label() } else { theme::fg_4() };
+            let tone = if lit { ink } else if listening { look::accent() } else if off { look::muted() } else if facts.n4n0 { look::label() } else { theme::fg_4() };
             p.text(pos2(rect.center().x, top + size + 3.0 + 5.5), Align2::CENTER_CENTER, label, words, tone);
         }
         Look::AssistantSwitch(tile) => assistant_mark(p, rect, tile, !facts.assistant_off, hovered, pressed),
@@ -5791,7 +5955,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                     p.add(RectShape::filled(art, look::radius(5.0), Color32::from_gray(140)).with_texture(id, cover_uv(art.size())));
                 }
                 None => {
-                    p.rect_filled(art, look::radius(5.0), look::HEADER);
+                    p.rect_filled(art, look::radius(5.0), look::header());
                 }
             }
             // Its play or pause as large as the strip's other icons (round 14's judges found it much smaller), on a disc that fills its picture.
@@ -5812,7 +5976,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::PeekWord => {
             // Where the head's button was, alone while VRChat's own menus are reached: its eye where the button's was, at its right end, what it does before it.
             let radius = look::radius(rect.height() / 2.0);
-            p.rect_filled(rect, radius, if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::PANEL });
+            p.rect_filled(rect, radius, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::panel() });
             p.rect_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, Color32::from_white_alpha(if hovered { 120 } else { 54 })), egui::StrokeKind::Inside);
             let (icon, words) = if facts.peek { (icons::EYE, tr("Show Orbiters")) } else { (icons::EYE_SLASH, tr("Hide Orbiters")) };
             let eye = pos2(rect.right() - rect.height() / 2.0, rect.center().y);
@@ -5824,14 +5988,14 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             }
         }
         Look::HeadPeek => {
-            p.circle_filled(rect.center(), rect.width() / 2.0, if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE });
+            p.circle_filled(rect.center(), rect.width() / 2.0, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
             widgets::icon(p, rect.center(), icons::EYE_SLASH, rect.width() * 0.5, look::label());
         }
         Look::HideWord => {
             // In a headset the wheel's Hide is the right end of its one head: the caption's ground, a line between them, round at its right.
             if zone == Zone::WheelHide && !facts.desktop && !facts.hidden {
                 let r = (rect.height() / 2.0) as u8;
-                p.rect_filled(rect, egui::CornerRadius { nw: 0, sw: 0, ne: r, se: r }, if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::PANEL });
+                p.rect_filled(rect, egui::CornerRadius { nw: 0, sw: 0, ne: r, se: r }, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::panel() });
                 p.line_segment([pos2(rect.left() + 0.5, rect.top() + 9.0), pos2(rect.left() + 0.5, rect.bottom() - 9.0)], Stroke::new(1.0, Color32::from_white_alpha(46)));
                 let font = look::font(14.0, weight::SEMIBOLD);
                 let words = tr("Hide");
@@ -5843,7 +6007,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             }
             // A real pill: it presses, and it says what goes, or what comes back.
             let radius = look::radius(rect.height() / 2.0);
-            p.rect_filled(rect, radius, if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE });
+            p.rect_filled(rect, radius, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
             p.rect_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, Color32::from_white_alpha(if hovered { 120 } else { 54 })), egui::StrokeKind::Inside);
             let words = match (zone == Zone::WheelHide, facts.hidden) {
                 (true, false) => tr("Hide ring"),
@@ -5865,11 +6029,11 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             p.text(pos2(left + 22.0, rect.center().y), Align2::LEFT_CENTER, words, font, look::label());
         }
         Look::HeadBack => {
-            p.circle_filled(rect.center(), rect.width() / 2.0, if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE });
+            p.circle_filled(rect.center(), rect.width() / 2.0, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
             widgets::icon(p, rect.center(), icons::ARROW_LEFT, rect.width() * 0.6, look::label());
         }
         Look::Close => {
-            p.circle_filled(rect.center(), rect.width() / 2.0, if hovered { look::TILE_HOVER } else { look::TILE });
+            p.circle_filled(rect.center(), rect.width() / 2.0, if hovered { look::tile_hover() } else { look::tile() });
             widgets::icon(p, rect.center(), icons::X, rect.width() * 0.55, look::label());
         }
         Look::Caption => draw_caption(p, zone, rect, facts),
@@ -5878,7 +6042,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::BigPicture(n) => draw_big_picture(p, rect, n, facts),
         Look::PlayButton => {
             let playing = facts.music.as_ref().is_some_and(|m| m.1);
-            let fill = if pressed { theme::mix(theme::VIOLET, Color32::BLACK, 0.2) } else if hovered { theme::mix(theme::VIOLET, Color32::WHITE, 0.12) } else { theme::mix(look::TILE, theme::VIOLET, 0.55) };
+            let fill = if pressed { theme::mix(theme::VIOLET, Color32::BLACK, 0.2) } else if hovered { theme::mix(theme::VIOLET, Color32::WHITE, 0.12) } else { theme::mix(look::tile(), theme::VIOLET, 0.55) };
             p.rect_filled(rect, look::radius(rect.height() / 2.0), fill);
             let words = if playing { tr_ctx("media", "Pause") } else { tr_ctx("media", "Play") };
             let font = look::font(17.0, weight::BOLD);
@@ -5913,7 +6077,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
         Look::Filter(filter) => {
             let on = facts.gallery_filter == filter;
             // As the world lists' choice is shown.
-            let fill = if on { Color32::WHITE } else if hovered { look::TILE_HOVER } else { theme::alpha(look::TILE, 0.7) };
+            let fill = if on { Color32::WHITE } else if hovered { look::tile_hover() } else { theme::alpha(look::tile(), 0.7) };
             p.rect_filled(rect, look::radius(rect.height() / 2.0), fill);
             let words = if filter == GalleryFilter::All { tr_ctx("gallery filter", "All") } else { tr("Only 3D") };
             p.text(rect.center(), Align2::CENTER_CENTER, words, look::font(15.0, weight::SEMIBOLD), if on { theme::ink_900() } else { look::label() });
@@ -5926,11 +6090,11 @@ fn camera_tile_back(p: &Painter, rect: Rect, hovered: bool, pressed: bool, lit: 
     let round = look::radius(look::TILE_RADIUS);
     match lit {
         Some(tint) => {
-            p.rect_filled(rect, round, theme::mix(look::TILE, tint, if pressed { 0.62 } else if hovered { 0.55 } else { 0.42 }));
+            p.rect_filled(rect, round, theme::mix(look::tile(), tint, if pressed { 0.62 } else if hovered { 0.55 } else { 0.42 }));
             p.rect_stroke(rect.shrink(0.75), round, Stroke::new(2.0, tint), egui::StrokeKind::Middle);
         }
         None if off => {
-            p.rect_filled(rect, round, theme::alpha(look::TILE, 0.82));
+            p.rect_filled(rect, round, theme::alpha(look::tile(), 0.82));
         }
         None => {
             tile_back(p, rect, hovered, pressed, false);
@@ -6141,7 +6305,7 @@ fn draw_camera_words(p: &Painter, rect: Rect, first: &str, second: &str, side: O
         None => rect.center().x - width / 2.0,
     };
     let pill = Rect::from_min_size(pos2(left, rect.top()), vec2(width, high));
-    p.rect_filled(pill, look::radius(look::RADIUS + 2.0), look::PANEL);
+    p.rect_filled(pill, look::radius(look::RADIUS + 2.0), look::panel());
     if second.is_empty() {
         p.text(pill.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, first, big, look::label());
         return;
@@ -6197,9 +6361,9 @@ fn picture_button(p: &Painter, zone: Zone, shape: Shaped, rect: Rect, mode: Phot
         let tint = if mode == PhotoMode::People { theme::VIOLET } else { look::accent() };
         let radius = look::radius(look::TILE_RADIUS + 2.0);
         if !lit && rect.height() < 60.0 {
-            p.rect_filled(rect, look::radius(rect.height() / 2.0), if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { theme::alpha(look::TILE, 0.7) });
+            p.rect_filled(rect, look::radius(rect.height() / 2.0), if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { theme::alpha(look::tile(), 0.7) });
         } else if !lit {
-            p.rect_filled(rect, radius, theme::mix(look::TILE, tint, if pressed { 0.28 } else if hovered { 0.22 } else if dim { 0.04 } else { 0.14 }));
+            p.rect_filled(rect, radius, theme::mix(look::tile(), tint, if pressed { 0.28 } else if hovered { 0.22 } else if dim { 0.04 } else { 0.14 }));
             if hovered {
                 p.rect_stroke(rect.shrink(1.0), radius, Stroke::new(1.5, tint), egui::StrokeKind::Middle);
             }
@@ -6245,7 +6409,7 @@ fn picture_button(p: &Painter, zone: Zone, shape: Shaped, rect: Rect, mode: Phot
         widgets::icon(p, at, glyph, 32.0, if dim { theme::fg_4() } else { tint });
         if facts.no_kit {
             let lock = at + vec2(18.0, 16.0);
-            p.circle_filled(lock, 12.0, look::OPAQUE);
+            p.circle_filled(lock, 12.0, look::opaque());
             widgets::icon(p, lock, icons::LOCK_SIMPLE, 15.0, theme::fg_2());
         } else {
             badge(p, at, 34.0, if dim { theme::ink_600() } else { look::accent() }, look::on_accent());
@@ -6279,7 +6443,7 @@ fn picture_button(p: &Painter, zone: Zone, shape: Shaped, rect: Rect, mode: Phot
     if facts.no_kit {
         let mid = ring.middle();
         let lock = center + zones::polar(ring.inner + 30.0, mid) + zones::polar(26.0, mid + 90.0);
-        p.circle_filled(lock, 11.5, look::OPAQUE);
+        p.circle_filled(lock, 11.5, look::opaque());
         p.circle_stroke(lock, 11.5, Stroke::new(1.5, theme::fg_3()));
         widgets::icon(p, lock, icons::LOCK_SIMPLE, 15.0, theme::fg());
     }
@@ -6464,9 +6628,9 @@ fn draw_tile_act(p: &Painter, rect: Rect, n: usize, act: TileAct, facts: &Facts,
     let fill = if lit {
         if pressed { theme::mix(look::accent(), Color32::BLACK, 0.2) } else { look::accent() }
     } else if pressed {
-        theme::alpha(look::TILE_DOWN, 0.96)
+        theme::alpha(look::tile_down(), 0.96)
     } else if hovered {
-        theme::alpha(look::TILE_HOVER, 0.96)
+        theme::alpha(look::tile_hover(), 0.96)
     } else {
         theme::alpha(theme::ink_900(), 0.86)
     };
@@ -6639,7 +6803,7 @@ pub fn beta_chip(p: &Painter, left_center: Pos2, size: f32) -> f32 {
     let w = galley.size().x + size * 1.3;
     let h = size + 9.0;
     let chip = Rect::from_min_size(pos2(left_center.x, left_center.y - h / 2.0), vec2(w, h));
-    p.rect_filled(chip, look::radius(h / 2.0), theme::mix(look::OPAQUE, look::accent(), 0.2));
+    p.rect_filled(chip, look::radius(h / 2.0), theme::mix(look::opaque(), look::accent(), 0.2));
     p.galley(chip.center() - galley.size() / 2.0, galley, look::accent());
     w
 }
@@ -6757,7 +6921,7 @@ pub fn wait_words(wait: orbiters_n4n0::status::PhotoWait, mode: Option<PhotoMode
 /// The wheel's head in a headset: all of its part, round at its left where Hide ends it at its right, its mark and then its words from the left.
 fn draw_wheel_head(p: &Painter, rect: Rect, first: &str, second: &str) {
     let r = (rect.height() / 2.0) as u8;
-    p.rect_filled(rect, egui::CornerRadius { nw: r, sw: r, ne: 0, se: 0 }, look::PANEL);
+    p.rect_filled(rect, egui::CornerRadius { nw: r, sw: r, ne: 0, se: 0 }, look::panel());
     widgets::icon(p, pos2(rect.left() + 26.0, rect.center().y), icons::N4N0_MARK, 20.0, look::label());
     // The beta's chip right after the mark: whose the ring is and what it is, whatever the head says.
     let chip = beta_chip(p, pos2(rect.left() + 44.0, rect.center().y), BETA_SIZE + 0.5);
@@ -6825,7 +6989,7 @@ fn draw_words_left(p: &Painter, rect: Rect, first: &str, second: &str, named: bo
     let (big, small, high) = words_left_layout(p, rect.width() - 20.0, rect.height(), first, second, named);
     let head = if named { WING_NAME_ROW } else { 0.0 };
     let pill = Rect::from_min_max(pos2(rect.left(), rect.bottom() - high), rect.max);
-    p.rect_filled(pill, look::radius(12.0), look::PANEL);
+    p.rect_filled(pill, look::radius(12.0), look::panel());
     if named {
         widgets::icon(p, pill.min + vec2(18.0, 16.0), icons::N4N0_MARK, 16.0, look::label());
         // "Orbiters" beside N4N0's mark, as the wheel's head has it: with the beta's chip, "Orbiters N4N0" is wider than the wing.
@@ -6845,7 +7009,7 @@ fn draw_wing_name(p: &Painter, rect: Rect) {
     let font = look::font(13.5, weight::SEMIBOLD);
     let name = p.layout_no_wrap("Orbiters".to_string(), font.clone(), look::label()).size().x;
     let pill = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 32.0), pos2((rect.left() + 32.0 + name + 8.0 + beta_chip_width(p, BETA_SIZE) + 10.0).min(rect.right()), rect.bottom()));
-    p.rect_filled(pill, look::radius(12.0), look::PANEL);
+    p.rect_filled(pill, look::radius(12.0), look::panel());
     widgets::icon(p, pos2(pill.left() + 18.0, pill.center().y), icons::N4N0_MARK, 16.0, look::label());
     let name = p.text(pos2(pill.left() + 32.0, pill.center().y), Align2::LEFT_CENTER, "Orbiters", font, look::label());
     beta_chip(p, pos2(name.right() + 8.0, pill.center().y), BETA_SIZE);
@@ -6860,7 +7024,7 @@ fn draw_words_with_art(p: &Painter, rect: Rect, first: &str, second: &str, art: 
     let width = wide(&first, &big).max(wide(&second, &small)) + 66.0;
     let left = if from_left { rect.left() } else { rect.center().x - width / 2.0 };
     let pill = Rect::from_min_size(pos2(left, rect.bottom() - 46.0), vec2(width, 46.0));
-    p.rect_filled(pill, look::radius(12.0), look::PANEL);
+    p.rect_filled(pill, look::radius(12.0), look::panel());
     let picture = Rect::from_min_size(pill.min + vec2(6.0, 6.0), Vec2::splat(34.0));
     keep_colour(p, picture);
     p.add(RectShape::filled(picture, look::radius(6.0), Color32::WHITE).with_texture(art, cover_uv(picture.size())));
@@ -6888,7 +7052,7 @@ fn draw_words_marked_to(p: &Painter, rect: Rect, first: &str, second: &str, mark
     let lead = if mark { 22.0 + chip } else { 0.0 };
     let size = vec2(width + lead, height);
     let pill = if right { Rect::from_center_size(pos2(rect.right() - size.x / 2.0, rect.center().y), size) } else { Rect::from_center_size(rect.center(), size) };
-    p.rect_filled(pill, look::radius(look::RADIUS + 2.0), look::PANEL);
+    p.rect_filled(pill, look::radius(look::RADIUS + 2.0), look::panel());
     let shift = vec2(lead / 2.0, 0.0);
     if mark {
         widgets::icon(p, pill.left_center() + vec2(16.0, 0.0), icons::N4N0_MARK, if second.is_empty() { 15.0 } else { 16.0 }, look::label());

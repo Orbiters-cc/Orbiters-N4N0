@@ -74,7 +74,7 @@ pub(super) fn draw_mics(p: &Painter, facts: &Facts) {
 pub(super) fn draw_tile(p: &Painter, rect: Rect, mic: Option<&MicTile>, hovered: bool, pressed: bool) {
     let Some(mic) = mic else { return };
     let radius = look::radius(14.0);
-    p.rect_filled(rect, radius, if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE });
+    p.rect_filled(rect, radius, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
     if mic.default {
         p.rect_stroke(rect.shrink(1.0), radius, Stroke::new(2.0, look::accent()), egui::StrokeKind::Inside);
     }

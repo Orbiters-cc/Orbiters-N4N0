@@ -9,7 +9,7 @@ use crate::appearance::PALETTES;
 use orbiters_core::appearance::{AppearanceSettings, Background};
 
 /// What `--appearance` says.
-pub(super) fn parse(text: &str) -> Option<AppearanceSettings> {
+pub(crate) fn parse(text: &str) -> Option<AppearanceSettings> {
     let mut parts = text.split(':');
     let mut a = AppearanceSettings::default();
     let palette = parts.next().unwrap_or_default();

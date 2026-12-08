@@ -608,7 +608,7 @@ fn draw_orb(p: &Painter, rect: Rect, orb: Orb, facts: &Facts, hovered: bool, pre
     let fill = if small {
         if pressed { theme::mix(d.chip, Color32::BLACK, 0.2) } else if hovered { theme::mix(d.chip, Color32::WHITE, 0.14) } else { d.chip }
     } else {
-        theme::mix(look::TILE, tint, if pressed { 0.32 } else if hovered { 0.6 } else if ring.is_some() { 0.55 } else { 0.45 })
+        theme::mix(look::tile(), tint, if pressed { 0.32 } else if hovered { 0.6 } else if ring.is_some() { 0.55 } else { 0.45 })
     };
     let fill = if off { theme::mix(fill, d.band, 0.5) } else { fill };
     p.circle_filled(c, radius, fade(fill));
@@ -630,7 +630,7 @@ fn draw_orb(p: &Painter, rect: Rect, orb: Orb, facts: &Facts, hovered: bool, pre
     }
     if off && matches!(orb, Orb::Picture(_)) {
         let at = c + vec2(radius * 0.72, -radius * 0.72);
-        p.circle_filled(at, 9.0, look::TILE);
+        p.circle_filled(at, 9.0, look::tile());
         widgets::icon(p, at, icons::LOCK_SIMPLE, 11.0, look::muted());
     }
     // Its name under it: the same gap under every button, the same size for every name; a disabled one's muted, whole (it says what it is).
@@ -806,7 +806,7 @@ fn draw_rec(p: &Painter, rect: Rect, facts: &Facts, hovered: bool, pressed: bool
     let stopping = facts.rec_stopping;
     let (hovered, pressed) = (hovered && !stopping, pressed && !stopping);
     let tint = theme::REC;
-    let fill = if stopping { theme::mix(look::TILE, tint, 0.25) } else if pressed { theme::mix(tint, Color32::BLACK, 0.25) } else if hovered { theme::mix(tint, Color32::WHITE, 0.1) } else { theme::mix(look::TILE, tint, 0.78) };
+    let fill = if stopping { theme::mix(look::tile(), tint, 0.25) } else if pressed { theme::mix(tint, Color32::BLACK, 0.25) } else if hovered { theme::mix(tint, Color32::WHITE, 0.1) } else { theme::mix(look::tile(), tint, 0.78) };
     let round = look::radius(rect.height() / 2.0);
     p.rect_filled(rect, round, fill);
     if hovered {

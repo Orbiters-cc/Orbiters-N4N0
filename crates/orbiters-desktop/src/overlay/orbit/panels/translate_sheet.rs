@@ -182,10 +182,10 @@ pub(super) fn draw_on(p: &Painter, rect: Rect, facts: &Facts, hovered: bool, pre
     let b = on_button(&facts.translate);
     let radius = look::radius(14.0);
     let (fill, ink, icon) = match b.tone {
-        OnTone::Off => (if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE }, look::label(), icons::GLOBE),
-        OnTone::Busy => (look::ACCENT_SOFT, look::label(), icons::HOURGLASS_MEDIUM),
+        OnTone::Off => (if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() }, look::label(), icons::GLOBE),
+        OnTone::Busy => (look::accent_soft(), look::label(), icons::HOURGLASS_MEDIUM),
         OnTone::On => (look::accent(), look::on_accent(), icons::GLOBE),
-        OnTone::Problem => (theme::mix(theme::WARN, look::TILE, 0.72), look::label(), icons::WARNING_CIRCLE),
+        OnTone::Problem => (theme::mix(theme::WARN, look::tile(), 0.72), look::label(), icons::WARNING_CIRCLE),
     };
     p.rect_filled(rect, radius, fill);
     if b.tone == OnTone::Problem {

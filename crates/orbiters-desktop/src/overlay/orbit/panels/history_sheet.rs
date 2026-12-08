@@ -158,7 +158,7 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
         Look::HistoryBack => {
             // As YouTube's results have their search: a field-like pill, here the way back to YouTube.
             let radius = look::radius(rect.height() / 2.0);
-            p.rect_filled(rect, radius, if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE });
+            p.rect_filled(rect, radius, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
             p.rect_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, Color32::from_white_alpha(if hovered { 110 } else { 44 })), egui::StrokeKind::Inside);
             widgets::icon(p, pos2(rect.left() + 26.0, rect.center().y), icons::ARROW_LEFT, 22.0, look::label());
             widgets::icon(p, pos2(rect.left() + 58.0, rect.center().y), icons::YOUTUBE_LOGO, 22.0, tool_tint(Action::Page(Target::YouTube)));
@@ -223,7 +223,7 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             // Greyed where the avatar is known not to drop a card: pointed at, the caption says why (not known yet, as it is).
             let can = !facts.drop_why.greyed();
             let radius = look::radius(rect.height() / 2.0);
-            list.rect_filled(rect, radius, if !can { look::TILE } else if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE });
+            list.rect_filled(rect, radius, if !can { look::tile() } else if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
             list.rect_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, Color32::from_white_alpha(if can { 46 } else { 20 })), egui::StrokeKind::Middle);
             let (words, font) = fitted(p, tr("Drop in world"), 16.0, weight::SEMIBOLD, rect.width() - 24.0, 13.5);
             list.text(rect.center(), Align2::CENTER_CENTER, words, font, if can { look::label() } else { theme::alpha(look::label(), 0.4) });
@@ -234,7 +234,7 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
 
 /// History's button: round as the menu's own Back it stands in for, the clock turning back, an outline that says it is pressable.
 pub fn draw_round_button(p: &Painter, rect: Rect, hovered: bool, pressed: bool) {
-    let fill = if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE };
+    let fill = if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() };
     p.circle_filled(rect.center(), rect.width() / 2.0, fill);
     p.circle_stroke(rect.center(), rect.width() / 2.0 - 0.75, Stroke::new(1.0, Color32::from_white_alpha(if hovered { 110 } else { 44 })));
     widgets::icon(p, rect.center(), icons::CLOCK_COUNTER_CLOCKWISE, rect.width() * 0.52, look::label());

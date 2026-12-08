@@ -1142,7 +1142,7 @@ fn draw_report(p: &Painter, view: &ReportView) {
     };
     caption(TALK_TOP + 62.0, tr("The message"));
     let quote = r(PANE_X, TALK_TOP + 72.0, PANE_R - PANE_X, 52.0);
-    p.rect_filled(quote, look::radius(12.0), look::TILE);
+    p.rect_filled(quote, look::radius(12.0), look::tile());
     let mut job = egui::text::LayoutJob::simple(format!("{} · {}", view.from_name, view.text), look::font(14.5, weight::MEDIUM), look::label(), quote.width() - 24.0);
     job.wrap.max_rows = 2;
     p.galley(quote.min + vec2(12.0, 8.0), p.layout_job(job), look::label());
@@ -1282,7 +1282,7 @@ fn face(p: &Painter, c: Pos2, radius: f32, key: SocialKey, name: &str, pictures:
     match key {
         SocialKey::N4n0 => crate::shared_marks::n4n0_face(p, c, radius),
         SocialKey::Room => {
-            p.circle_filled(c, radius, look::TILE_HOVER);
+            p.circle_filled(c, radius, look::tile_hover());
             widgets::icon(p, c, icons::USERS_THREE, radius, look::label());
         }
         SocialKey::Person(_) => match pictures.iter().find(|(k, ..)| *k == key) {
@@ -1290,7 +1290,7 @@ fn face(p: &Painter, c: Pos2, radius: f32, key: SocialKey, name: &str, pictures:
                 let rect = Rect::from_center_size(c, Vec2::splat(radius * 2.0));
                 let ia = size[0] as f32 / (size[1] as f32).max(1.0);
                 let (w, h) = if ia > 1.0 { (1.0 / ia, 1.0) } else { (1.0, ia) };
-                p.circle_filled(c, radius, look::TILE_HOVER);
+                p.circle_filled(c, radius, look::tile_hover());
                 orbiters_ui::paint::circle_texture(p, rect, *texture, Rect::from_center_size(pos2(0.5, 0.5), vec2(w, h)), Color32::WHITE);
             }
             None => {
@@ -1366,7 +1366,7 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
     let offset = talk_offset(facts);
     if composer(f) {
         let bar = r(PANE_X, BAR_TOP, PANE_R - PANE_X, BAR_H);
-        p.rect_filled(bar, look::radius(BAR_H / 2.0), look::TILE);
+        p.rect_filled(bar, look::radius(BAR_H / 2.0), look::tile());
         // What the last send came to, Sending…, Listening…, and how much more fits.
         let font = look::font(13.5, weight::SEMIBOLD);
         let (words, colour) = if f.copied {
@@ -1405,7 +1405,7 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
         let mut y = TALK_TOP - offset;
         for (world, line, together) in &f.visits {
             let row = r(PANE_X, y, TALK_R - PANE_X, VISIT_H);
-            clip.rect_filled(row, look::radius(12.0), look::TILE);
+            clip.rect_filled(row, look::radius(12.0), look::tile());
             widgets::icon(&clip, pos2(row.left() + 24.0, row.center().y), icons::GLOBE_HEMISPHERE_WEST, 20.0, if *together { look::accent() } else { look::muted() });
             let font = look::font(16.5, weight::SEMIBOLD);
             clip.text(pos2(row.left() + 48.0, row.center().y - 9.0), Align2::LEFT_CENTER, fit(p, world, &font, row.width() - 64.0), font, look::label());
@@ -1420,7 +1420,7 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
             y += 26.0;
             for (title, line) in &f.videos {
                 let row = r(PANE_X, y, TALK_R - PANE_X, VIDEO_H);
-                clip.rect_filled(row, look::radius(10.0), look::TILE);
+                clip.rect_filled(row, look::radius(10.0), look::tile());
                 widgets::icon(&clip, pos2(row.left() + 20.0, row.center().y), icons::FILM_STRIP, 16.0, look::muted());
                 let font = look::font(14.5, weight::SEMIBOLD);
                 clip.text(pos2(row.left() + 40.0, row.center().y), Align2::LEFT_CENTER, fit(p, title, &font, (row.width() - 60.0) * 0.55), font, look::label());
@@ -1465,7 +1465,7 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
         let words = fit(p, &l.words, &words_font, most - 58.0);
         let quote = (!l.quote.trim().is_empty()).then(|| fit(p, &format!("“{}”", l.quote.trim()), &quote_font, most - 58.0));
         let Some(b) = rects.get(n).copied().flatten() else { y += h; continue };
-        clip.rect_filled(b, look::radius(16.0), if l.out { theme::alpha(look::accent(), 0.22) } else { look::TILE });
+        clip.rect_filled(b, look::radius(16.0), if l.out { theme::alpha(look::accent(), 0.22) } else { look::tile() });
         if f.selected == Some(SocialSel::Line(n)) {
             clip.rect_stroke(b, look::radius(16.0), Stroke::new(2.0, look::accent()), egui::StrokeKind::Inside);
         }
@@ -1495,7 +1495,7 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
 pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed: bool) {
     let f = &facts.social;
     let idle = item.action == Action::Idle;
-    let fill = |lit: bool| if lit || pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE };
+    let fill = |lit: bool| if lit || pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() };
     match item.look {
         Look::SocialRow(i) => {
             let Some(row) = f.rows.get(i) else { return };
@@ -1508,7 +1508,7 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             let c = pos2(rect.left() + 31.0, rect.center().y);
             face(&p, c, 20.0, row.key, &row.name, &f.pictures);
             if let Some(colour) = row.dot {
-                dot(&p, c + vec2(14.5, 14.5), 4.5, colour, if row.lit { look::TILE_DOWN } else { look::TILE });
+                dot(&p, c + vec2(14.5, 14.5), 4.5, colour, if row.lit { look::tile_down() } else { look::tile() });
             }
             let x = rect.left() + 61.0;
             let font = look::font(16.0, weight::SEMIBOLD);
@@ -1536,7 +1536,7 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             let idle = idle || (which == SocialButton::Call && f.call_no.is_some());
             let lit = matches!(which, SocialButton::Conversation | SocialButton::Assistant(true) | SocialButton::Log(true, _));
             let ink = if idle { theme::alpha(look::muted(), 0.45) } else { look::label() };
-            p.rect_filled(rect, look::radius(rect.height() / 2.0), if idle { look::TILE } else { fill(lit) });
+            p.rect_filled(rect, look::radius(rect.height() / 2.0), if idle { look::tile() } else { fill(lit) });
             if rect.width() <= BUTTON_H + 1.0 {
                 widgets::icon(p, rect.center(), icon, 20.0, ink);
                 return;
@@ -1560,9 +1560,9 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             };
             let ink = if idle && !on { theme::alpha(look::muted(), 0.45) } else if on { look::label() } else { look::muted() };
             if on {
-                p.rect_filled(rect.shrink(2.0), look::radius(rect.height() / 2.0), look::TILE_DOWN);
+                p.rect_filled(rect.shrink(2.0), look::radius(rect.height() / 2.0), look::tile_down());
             } else if hovered && !idle {
-                p.rect_filled(rect.shrink(2.0), look::radius(rect.height() / 2.0), look::TILE_HOVER);
+                p.rect_filled(rect.shrink(2.0), look::radius(rect.height() / 2.0), look::tile_hover());
             }
             let font = look::font(14.0, weight::SEMIBOLD);
             let words = fit(p, words, &font, rect.width() - 40.0);
@@ -1575,10 +1575,10 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             let rect = item.rect;
             let writing = f.typing && !f.finding;
             if writing {
-                p.rect_filled(rect, look::radius(rect.height() / 2.0), look::TILE_DOWN);
+                p.rect_filled(rect, look::radius(rect.height() / 2.0), look::tile_down());
                 p.rect_stroke(rect, look::radius(rect.height() / 2.0), Stroke::new(1.5, theme::alpha(look::accent(), 0.7)), egui::StrokeKind::Inside);
             } else if hovered && !idle {
-                p.rect_filled(rect, look::radius(rect.height() / 2.0), look::TILE_HOVER);
+                p.rect_filled(rect, look::radius(rect.height() / 2.0), look::tile_hover());
             }
             let font = look::font(16.0, weight::MEDIUM);
             let room = rect.width() - 34.0;
@@ -1612,7 +1612,7 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
         Look::SocialFind => {
             let rect = item.rect;
             let radius = look::radius(rect.height() / 2.0);
-            p.rect_filled(rect, radius, if f.finding { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE });
+            p.rect_filled(rect, radius, if f.finding { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
             if f.finding {
                 p.rect_stroke(rect, radius, Stroke::new(1.5, theme::alpha(look::accent(), 0.7)), egui::StrokeKind::Inside);
             }
@@ -1636,7 +1636,7 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
         Look::SocialFindClear => {
             let rect = item.rect;
             if hovered || pressed {
-                p.circle_filled(rect.center(), rect.height() / 2.0 - 5.0, if pressed { look::TILE_HOVER } else { theme::alpha(look::TILE_HOVER, 0.8) });
+                p.circle_filled(rect.center(), rect.height() / 2.0 - 5.0, if pressed { look::tile_hover() } else { theme::alpha(look::tile_hover(), 0.8) });
             }
             widgets::icon(p, rect.center(), icons::X, 17.0, look::label());
         }
@@ -1646,7 +1646,7 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             if live {
                 p.circle_filled(rect.center(), rect.height() / 2.0, theme::alpha(look::accent(), 0.25));
             } else if hovered && !idle {
-                p.circle_filled(rect.center(), rect.height() / 2.0, look::TILE_HOVER);
+                p.circle_filled(rect.center(), rect.height() / 2.0, look::tile_hover());
             }
             let ink = if live { look::accent() } else if idle { theme::alpha(look::muted(), 0.45) } else { look::label() };
             widgets::icon(p, rect.center(), icons::MICROPHONE, 22.0, ink);
@@ -1654,7 +1654,7 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
         Look::SocialSend => {
             let rect = item.rect;
             let (fill, ink) = if idle {
-                (look::TILE_HOVER, theme::alpha(look::muted(), 0.6))
+                (look::tile_hover(), theme::alpha(look::muted(), 0.6))
             } else {
                 (if pressed { theme::mix(look::accent(), Color32::BLACK, 0.25) } else if hovered { theme::mix(look::accent(), Color32::WHITE, 0.15) } else { look::accent() }, look::on_accent())
             };
@@ -1669,14 +1669,14 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
         Look::SocialAttach => {
             let rect = item.rect;
             if hovered && !idle {
-                p.circle_filled(rect.center(), rect.height() / 2.0, look::TILE_HOVER);
+                p.circle_filled(rect.center(), rect.height() / 2.0, look::tile_hover());
             }
             let ink = if f.attached.is_some() { look::accent() } else if idle || !f.can_attach { theme::alpha(look::muted(), 0.45) } else { look::label() };
             widgets::icon(p, rect.center(), icons::IMAGE, 21.0, ink);
         }
         Look::SocialAttached => {
             let rect = item.rect;
-            p.rect_filled(rect, look::radius(rect.height() / 2.0), if hovered { look::TILE_HOVER } else { look::TILE_DOWN });
+            p.rect_filled(rect, look::radius(rect.height() / 2.0), if hovered { look::tile_hover() } else { look::tile_down() });
             let thumb = r(rect.left() + 5.0, rect.top() + 5.0, rect.height() - 10.0, rect.height() - 10.0);
             match f.attached_picture {
                 Some(t) => {
@@ -1693,7 +1693,7 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
         Look::SocialBubble(_) => {}
         Look::SocialAct(which) => {
             let rect = item.rect;
-            p.rect_filled(rect, look::radius(rect.height() / 2.0), if idle { look::TILE } else { fill(false) });
+            p.rect_filled(rect, look::radius(rect.height() / 2.0), if idle { look::tile() } else { fill(false) });
             let ink = if idle { theme::alpha(look::muted(), 0.45) } else if which == 1 { theme::WARN } else { look::label() };
             let (icon, words) = match which {
                 0 if f.copied => (icons::CHECK, tr("Copied")),
@@ -1729,7 +1729,7 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             let rect = item.rect;
             p.rect_filled(rect, look::radius(12.0), fill(false));
             let c = pos2(rect.left() + 24.0, rect.center().y);
-            p.rect_filled(Rect::from_center_size(c, vec2(22.0, 22.0)), look::radius(6.0), if view.include { look::accent() } else { look::TILE_DOWN });
+            p.rect_filled(Rect::from_center_size(c, vec2(22.0, 22.0)), look::radius(6.0), if view.include { look::accent() } else { look::tile_down() });
             if view.include {
                 widgets::icon(p, c, icons::CHECK, 16.0, look::on_accent());
             }
@@ -1739,7 +1739,7 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
         Look::SocialReportButton(send) => {
             let rect = item.rect;
             let (fill_c, ink) = match (send, idle) {
-                (true, true) => (look::TILE_HOVER, theme::alpha(look::muted(), 0.6)),
+                (true, true) => (look::tile_hover(), theme::alpha(look::muted(), 0.6)),
                 (true, false) => (if hovered || pressed { theme::mix(theme::WARN, Color32::WHITE, 0.12) } else { theme::WARN }, Color32::BLACK),
                 (false, _) => (fill(false), look::label()),
             };
@@ -1835,7 +1835,7 @@ pub fn wing_items(w: f32, h: f32, facts: &Facts) -> Vec<Item> {
 /// One part of the quick menu's row.
 pub fn draw_wing(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed: bool) {
     let rect = item.rect;
-    let fill = if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE };
+    let fill = if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() };
     match item.look {
         Look::WingSocialFace(i) => {
             let Some((key, name, _)) = facts.social.wing.get(i) else { return };
@@ -1858,7 +1858,7 @@ pub fn draw_wing(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
         }
         Look::WingSocialMic => {
             if hovered || pressed {
-                p.circle_filled(rect.center(), rect.height() / 2.0 - 2.0, if pressed { look::TILE_DOWN } else { look::TILE_HOVER });
+                p.circle_filled(rect.center(), rect.height() / 2.0 - 2.0, if pressed { look::tile_down() } else { look::tile_hover() });
             }
             widgets::icon(p, rect.center(), icons::MICROPHONE, rect.height() * 0.52, look::label());
         }
@@ -1896,9 +1896,9 @@ pub fn draw_tile(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             // As All tools' other tiles: its colour in its ground, its edge lit when pointed at.
             let tint = tool_tint(Action::Social);
             let radius = look::radius(look::TILE_RADIUS + 2.0);
-            p.rect_filled(rect, radius, theme::mix(look::TILE, tint, if pressed { 0.28 } else if hovered { 0.2 } else { 0.08 }));
+            p.rect_filled(rect, radius, look::tonal(tint, look::tone(hovered, pressed)));
             if hovered {
-                p.rect_stroke(rect.shrink(0.75), radius, Stroke::new(2.0, tint), egui::StrokeKind::Middle);
+                p.rect_stroke(rect.shrink(1.0), radius, Stroke::new(2.0, look::bright(tint)), egui::StrokeKind::Middle);
             }
             let badge = r(rect.left() + 14.0, rect.top() + 12.0, 32.0, 32.0);
             p.rect_filled(badge, look::radius(10.0), theme::alpha(tint, 0.2));

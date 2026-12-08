@@ -2919,10 +2919,11 @@ pub fn visits_shown(scroll: f32) -> std::ops::Range<usize> {
 /// Where a list comes to rest near `to`, its first row whole: a row's top, or its very end.
 pub fn snap_scroll(sheet: Sheet, facts: &Facts, to: f32) -> f32 {
     let max = max_scroll(sheet, facts);
+    // (every page's list's rule, Worlds' own too: [`crate::overlay::list_scroll::rest_on`])
+    let nearest = |tops: &mut dyn Iterator<Item = f32>| crate::overlay::list_scroll::rest_on(to, max, tops);
     if to >= max - 1.0 {
         return max.max(0.0);
     }
-    let nearest = |tops: &mut dyn Iterator<Item = f32>| tops.map(|t| t.min(max)).min_by(|a, b| (a - to).abs().total_cmp(&(b - to).abs())).unwrap_or(to);
     match sheet {
         Sheet::Pictures => nearest(&mut gallery_rects(facts).0.iter().map(|r| r.top())),
         Sheet::Instances => nearest(&mut (0..facts.worlds_visited.len()).map(|i| i as f32 * (VISIT_HEIGHT + VISIT_GAP))),

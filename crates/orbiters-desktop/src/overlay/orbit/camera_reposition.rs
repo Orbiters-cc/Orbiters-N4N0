@@ -2615,6 +2615,21 @@ impl Keeper {
         self.samples.push_back((now, held, sample));
     }
 
+    /// Aim the next small crops at a recent panel seen by both eyes. This only
+    /// chooses pixels to read. Every exposure is fitted and validated again.
+    pub fn marks_aim(&self, now: Instant, held: Option<usize>, hands: [Option<Matrix34>; 2]) -> Option<(Matrix34, f32)> {
+        let (seen, holder, sample) = self.samples.back()?;
+        if *holder != held || sample.method != Method::Marks || !sample.stereo || !sample.odd
+            || now.saturating_duration_since(*seen) > KEEP_EVERY * 3 {
+            return None;
+        }
+        let frame = match held {
+            Some(h) => then(&hands[h]?, &sample.panel),
+            None => sample.room,
+        };
+        Some((frame, sample.unit))
+    }
+
     /// A move [`Keeper::decide`] asked for was put (the holding hand was tracked): counted now, not when asked (Astra 2026-12-06).
     pub fn applied(&mut self) {
         self.puts += 1;

@@ -372,6 +372,15 @@ fn keeper_validates_ten_fresh_pictures_per_second_without_moving_an_aligned_pane
         cost += began.elapsed();
         assert!(put.is_none());
         checks += 1;
+        if checks == 1 {
+            let hands = [Some(pos(0.20, 0.0, 0.0)), None];
+            let (aim, _) = keeper.marks_aim(at + KEEP_EVERY, Some(0), hands).expect("one marked stereo frame guides the next crop");
+            assert!(apart_m(&aim, &then(&hands[0].unwrap(), &grip)) < 0.0001);
+            assert!(keeper.confirmed.is_none());
+            assert!(keeper.marks_aim(at, None, hands).is_none());
+            assert!(keeper.marks_aim(at, Some(0), [None; 2]).is_none());
+            assert!(keeper.marks_aim(at + KEEP_EVERY * 4, Some(0), hands).is_none());
+        }
         if checks >= KEEP_AGREEING { assert_eq!(keeper.confirmed, Some((at, Method::Marks))); }
     }
     assert_eq!(checks, 100);

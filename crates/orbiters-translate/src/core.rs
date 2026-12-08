@@ -634,6 +634,9 @@ impl Core {
         let shown_at = self.clock.elapsed().as_secs_f64();
         for q in &quads {
             if self.ever_shown.insert(q.track) {
+                if let Some(t) = self.tracker.tracks.iter_mut().find(|t| t.id == q.track) {
+                    t.first_shown_at = Some(now);
+                }
                 if let (Some(&(taken, read)), Some(t)) = (self.born.get(&q.track), self.tracker.get(q.track)) {
                     let arrived = self.arrived.get(&t.key).copied().unwrap_or(taken);
                     let to = geometry::sub(t.placed.centre(), gaze.0);

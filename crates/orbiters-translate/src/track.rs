@@ -117,6 +117,8 @@ pub struct Track {
     /// Last read: its words themselves (covered by its translation, unchanged surroundings keep it but are no sighting of the
     /// words: batch 1207 review, a board's letters changed under an unchanged border were kept for good).
     pub last_seen: f64,
+    /// Time of this identity's first painted quad, on the source check clock.
+    pub first_shown_at: Option<f64>,
     /// Earliest confirmed-uncovered miss since these words were last read. A delayed look supplies no evidence.
     pub first_failed_check: Option<f64>,
     /// Visible, unchanged source checks grow from 20 s to at most two minutes.
@@ -156,6 +158,13 @@ pub struct Track {
 }
 
 impl Track {
+    /// A neighbouring provisional reading cannot spend this row's first quiet
+    /// period, or bypass a longer wait after an inconclusive opening.
+    pub(crate) fn can_lend_cover(&self, now: f64) -> bool {
+        self.first_shown_at.is_some_and(|shown| now >= shown + SOURCE_RECHECK_S)
+            && now >= self.last_seen + SOURCE_RECHECK_S && now >= self.retry_after
+    }
+
     pub fn wants_peek(&self, now: f64) -> bool {
         now >= self.retry_after && (self.returned || (self.world_source && now >= self.last_seen + self.check_interval))
     }
@@ -516,6 +525,7 @@ impl Tracker {
                         // A new identity also discards its old painted translation while the new words are translated.
                         self.next += 1;
                         t.id = self.next;
+                        t.first_shown_at = None;
                         t.key = k.clone();
                         t.text = s.text.clone();
                         t.confidence = s.confidence;
@@ -588,6 +598,7 @@ impl Tracker {
                     context: s.context,
                     first: now,
                     last_seen: now,
+                    first_shown_at: None,
                     first_failed_check: None,
                     check_interval: SOURCE_RECHECK_S,
                     retry_after: now,
@@ -790,6 +801,19 @@ mod tests {
     }
     fn seen(text: &str, x: f32) -> Sighting {
         Sighting { text: text.into(), confidence: 0.9, placed: placed(x), ink_bounded: false, leading_room: 0.0, colours: Colours { background: [255; 3], text: [0; 3] }, context: vec![], in_eye: [x, 0.0, -2.0] }
+    }
+
+    #[test]
+    fn a_slow_first_translation_gets_twenty_visible_seconds_before_lending_its_cover() {
+        let mut tracker = Tracker::default();
+        tracker.world_reads = true;
+        for at in [0.,1.] { tracker.update(at,vec![seen("Gate",0.)],&|_| Seen::Open); }
+        let row = &mut tracker.tracks[0];
+        row.first_shown_at = Some(8.);
+        assert!(!row.can_lend_cover(27.99));
+        assert!(row.can_lend_cover(28.));
+        row.failed_world_opening(29.,[0.;3],true);
+        assert!(!row.can_lend_cover(30.));
     }
 
     #[test]

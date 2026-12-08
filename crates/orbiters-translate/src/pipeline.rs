@@ -145,7 +145,7 @@ pub fn source_checks(
     for face in shown {
         let Some(t) = face.track.and_then(|id| tracks.iter().find(|t| t.id == id)) else { continue };
         if !source_checkable(&t.placed, face, views, safe) { continue; }
-        if t.wants_peek_from(now,geometry::origin(&views[0].eye)) || (acquisition_cover == Some(t.id) && now >= t.retry_after) {
+        if t.wants_peek_from(now,geometry::origin(&views[0].eye)) || (acquisition_cover == Some(t.id) && t.can_lend_cover(now)) {
             ids.push(t.id);
         }
     }

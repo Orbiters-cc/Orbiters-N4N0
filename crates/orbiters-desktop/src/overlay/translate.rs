@@ -2011,8 +2011,8 @@ fn reading(
             let c = lock();
             for target in &targets {
                 if let Some(t) = c.tracker.get(target.id) {
-                    log.note(format_args!("request track {} source {:?} translated {:?} source pose {:?} crop {areas:?} interval {} last confirmed {:.3}", // i18n: not shown (recording diagnostics)
-                        t.id,t.text,c.cached(&t.text),t.placed,t.check_interval,t.last_seen));
+                    log.note(format_args!("request track {} source {:?} translated {:?} source pose {:?} crop {areas:?} interval {} last confirmed {:.3} first shown {:?} returned {} needs still {} next retry {:.3} focus and cover {:?}", // i18n: not shown (recording diagnostics)
+                        t.id,t.text,c.cached(&t.text),t.placed,t.check_interval,t.last_seen,t.first_shown_at,t.returned,t.needs_still,t.retry_after,focus.map(|p|(p.track,p.cover))));
                 }
             }
         }

@@ -2136,6 +2136,8 @@ impl Panels {
         }
         if let Some(sheet) = self.facts.sheet.filter(|_| self.facts.opened.is_none() && self.facts.sheet != Some(Sheet::Worlds)) {
             let max = panels::max_scroll(sheet, &self.facts);
+            // A throw under way gives way: the wheel's place is from where the list is now (verification of b1208, W2).
+            self.throw = 0.0;
             let (to, kick) = list_scroll::wheel(self.gallery_to, notches, max, self.elastic, |to| panels::snap_scroll(sheet, &self.facts, to));
             self.gallery_to = to;
             self.wheel_bounce = kick.unwrap_or(0.0);

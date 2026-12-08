@@ -551,7 +551,7 @@ pub struct Panel {
     wheel_bounce: f32,
     /// The worlds in view at the last paint, by id from the first of them, its index then, and what the list was (its section, order, search and filters): what keeps
     /// its place when the ordered results change under it ([`Panel::keep_place`]).
-    list_in_view: (Vec<u64>, usize, u64),
+    list_in_view: (Vec<(u64, String)>, usize, u64),
     list_turned: Option<std::time::Instant>,
     vr_most: std::cell::Cell<f32>,
     /// What a trackpad does to the list, on a Mac: past its ends it gives, and springs back, as every list of a sheet does ([`crate::overlay::elastic::Scroller`]); and the
@@ -1256,6 +1256,8 @@ impl Panel {
     /// The mouse's wheel, `notches` up positive: a row at a time, gliding there, and a little past its end and back, as every sheet's list ([`list_scroll::wheel`]).
     pub fn wheel(&mut self, notches: f32) {
         let span = self.list_span();
+        // A throw under way gives way: the wheel's place is from where the list is now (it went on and took the wheel's place as its own: verification of b1208, W2).
+        self.vr_throw = 0.0;
         let (to, kick) = list_scroll::wheel(self.list_to, notches, span.max, span.elastic, |to| self.list_rest(to));
         self.list_to = to;
         self.wheel_bounce = kick.unwrap_or(0.0);
@@ -1348,8 +1350,13 @@ impl Panel {
         let (was, from, was_key) = std::mem::take(&mut self.list_in_view);
         // At its top (or stretched past it) it stays at its top: what comes first shows first, as a list just opened has it.
         if was_key == key && row >= 1.0 && columns > 0 && self.vr_scroll > 0.5 {
-            let now_at = |id: u64| results.iter().position(|e| e.id == id);
-            if let Some((then, now)) = was.iter().enumerate().find_map(|(k, id)| now_at(*id).map(|now| (from + k, now))) {
+            // Each card in view in turn: the very card (its capture); else the same world under another id (a search's world, its capture come in, leads the list
+            // under the capture's id: verification of b1208, W3), not one another card in view still is (two captures of one world stay two); else the next card.
+            let kept: std::collections::HashSet<u64> = was.iter().map(|(id, _)| *id).filter(|id| results.iter().any(|e| e.id == *id)).collect();
+            let now_at = |(id, world): &(u64, String)| {
+                results.iter().position(|e| e.id == *id).or_else(|| results.iter().position(|e| !kept.contains(&e.id) && e.world_id.eq_ignore_ascii_case(world)))
+            };
+            if let Some((then, now)) = was.iter().enumerate().find_map(|(k, card)| now_at(card).map(|now| (from + k, now))) {
                 let shift = ((now / columns) as f32 - (then / columns) as f32) * row;
                 if shift != 0.0 {
                     self.vr_place(self.vr_scroll + shift);
@@ -1362,7 +1369,7 @@ impl Panel {
             }
         }
         let window = self.list_window(self.list_headset.get(), results.len());
-        self.list_in_view = (results[window.clone()].iter().map(|e| e.id).collect(), window.start, key);
+        self.list_in_view = (results[window.clone()].iter().map(|e| (e.id, e.world_id.clone())).collect(), window.start, key);
     }
 
     /// How far a list of `n` goes, with a row more when more are coming.
@@ -3806,6 +3813,65 @@ mod tests {
             assert!(past > 5.0 && past < 40.0, "from {from}: a little past ({past})");
             assert!(panel.vr_scroll == end && !panel.gliding(), "from {from}: back at rest at {end}, at {}", panel.vr_scroll);
         }
+        // Verification of b1208, W2 again: a wheel during a throw, against it, either way. The throw went on and took the wheel's place as its own (six notches up
+        // from 950 asked for 0; the next frame had it at 960.9, and there it went). Now the throw gives way, and the wheel's place is from where the list is.
+        for (from, throw, notches, end) in [(5.0 * row, 2000.0, 6.0, 0.0), (most - 5.0 * row, -2000.0, -6.0, most)] {
+            panel.list_at(from);
+            panel.step_list(at(t as f64 * turn));
+            panel.vr_throw = throw;
+            panel.step_list(at((t + 1) as f64 * turn));
+            assert!((panel.vr_scroll - from).abs() > 5.0, "thrown from {from}: at {}", panel.vr_scroll);
+            panel.wheel(notches);
+            for n in 2..300usize {
+                panel.step_list(at((t + n) as f64 * turn));
+            }
+            t += 300;
+            assert!(panel.vr_scroll == end && !panel.gliding(), "thrown from {from}, wheeled back: at {}, not {end}", panel.vr_scroll);
+        }
+    }
+
+    /// Verification of b1208, W3 again: a search's world is first listed under an id of its own; when its first capture comes in it leads the list as that capture,
+    /// under the capture's id. The world first in view is followed by its world then (it followed the card after it). Two captures of one world stay two.
+    #[test]
+    fn a_world_first_in_view_is_followed_when_its_capture_comes_in() {
+        let (status, feedback, facts) = (Status { headset: true, ..Default::default() }, FeedbackView::default(), HashMap::new());
+        // 120 worlds a search found, none captured yet: ids of their own.
+        let found: Vec<Entry> = many(120)
+            .into_iter()
+            .map(|mut e| {
+                e.capture = false;
+                e.id += 1_000_000;
+                e
+            })
+            .collect();
+        let mut panel = Panel { page: Page::Browse, moves: true, ..Default::default() };
+        panel.targets(&data(&found, &status, &feedback, &facts));
+        let (row, columns) = panel.list_step.get();
+        panel.list_at(10.0 * row + 37.0);
+        panel.keep_place(&data(&found, &status, &feedback, &facts));
+        let first = |panel: &Panel, entries: &[Entry]| {
+            let d = data(entries, &status, &feedback, &facts);
+            let results = panel.results(&d);
+            let i = (panel.vr_scroll / row).floor() as usize * columns;
+            (results[i..i + columns].iter().map(|e| e.world_id.clone()).collect::<Vec<_>>(), panel.vr_scroll - (panel.vr_scroll / row).floor() * row)
+        };
+        let world_41 = found[40].world_id.clone();
+        assert_eq!(first(&panel, &found).0[0], world_41);
+        // World 41's capture comes in: it leads the list under the capture's id, and its world's card goes.
+        let mut captured = vec![many(41).remove(40)];
+        captured.extend(found.iter().filter(|e| e.world_id != world_41).cloned());
+        panel.keep_place(&data(&captured, &status, &feedback, &facts));
+        let (worlds, within) = first(&panel, &captured);
+        assert!(worlds.contains(&world_41) && (within - 37.0).abs() < 1e-3, "world 41 is still in view: {worlds:?} {within}");
+        // Two captures of one world, both listed: the one in view is followed by its own id, not by the other's world.
+        let mut twice = captured.clone();
+        let mut other = twice[0].clone();
+        other.id = 77_777;
+        twice.insert(0, other);
+        panel.keep_place(&data(&twice, &status, &feedback, &facts));
+        let d = data(&twice, &status, &feedback, &facts);
+        let i = (panel.vr_scroll / row).floor() as usize * columns;
+        assert!(panel.results(&d)[i..i + columns].iter().any(|e| e.id == 41), "the capture in view, by its id");
     }
 
     /// Verification of b1208, W3: what is read in changes the results' order under the list (a page under Liked ranks five worlds above the one first in view; a

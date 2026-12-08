@@ -497,6 +497,8 @@ pub struct Coarse {
     pub frame: Option<Matrix34>,
     pub candidates: usize,
     pub three: bool,
+    /// Three corners plus a fourth, asymmetric disc identify exactly one search seed.
+    pub edge_seed: bool,
 }
 
 /// Mark-like discs kept for the whole-picture search at most: the likeliest by their size against the believed marks' (a busy world shows more).
@@ -532,6 +534,11 @@ pub fn coarse_search(part: Part, mirror: &Mirror, eye: &Matrix34, believed: (Mat
     // A quadrilateral missing a mark is taken only when no four close one, the likeliest of them first (as shaped as the believed one).
     const MISSING: f32 = 0.3;
     let mut best: Option<(f32, [[f32; 2]; 4], bool)> = None;
+    let mut edge_quad = None;
+    let mut edge_matches = 0;
+    let layout = marks::CENTRES;
+    let u = (layout[ODD_MARK][0] - layout[0][0]) / (layout[1][0] - layout[0][0]);
+    let v = (layout[ODD_MARK][1] - layout[0][1]) / (layout[3][1] - layout[0][1]);
     let n = all.len();
     for i in 0..n {
         for j in 0..n {
@@ -571,6 +578,16 @@ pub fn coarse_search(part: Part, mirror: &Mirror, eye: &Matrix34, believed: (Mat
                         }
                         _ => (MISSING + 0.1 * ratio.ln().abs() + 0.1 * (2.0 - cos(ab, top) - cos(ad, side)), true),
                     };
+                    // With a corner covered there are still four real discs. Check the
+                    // remaining disc at the asymmetric edge, without inventing a vote for
+                    // the missing corner. Two plausible labelings are never a seed.
+                    if let Some((edge, _)) = near.filter(|_| three && n == 4) {
+                        let predicted: [f32; 2] = std::array::from_fn(|axis| c[0][axis] + u * ab[axis] + v * ad[axis]);
+                        if (edge[0] - predicted[0]).hypot(edge[1] - predicted[1]) <= 0.18 * short {
+                            edge_matches += 1;
+                            edge_quad = Some(c);
+                        }
+                    }
                     if best.as_ref().is_none_or(|(e, ..)| error < *e) {
                         best = Some((error, c, three));
                     }
@@ -579,7 +596,9 @@ pub fn coarse_search(part: Part, mirror: &Mirror, eye: &Matrix34, believed: (Mat
         }
     }
     let Some((_, quad, three)) = best else { return Coarse { candidates, ..Default::default() } };
-    Coarse { frame: coarse_from_quad(quad, q, size, mirror, eye, frame, unit), candidates, three }
+    let edge_seed = three && edge_matches == 1;
+    let quad = if edge_seed { edge_quad.unwrap_or(quad) } else { quad };
+    Coarse { frame: coarse_from_quad(quad, q, size, mirror, eye, frame, unit), candidates, three, edge_seed }
 }
 
 /// The four corner marks of a prediction (marks 0 to 3).
@@ -3227,11 +3246,18 @@ fn look(
                             coarse_seen = Some(coarse);
                             // By four marks only: three put it 12-14 cm off on the sandbox's pictures, and the marks then found round there gave a
                             // wrong pose (24 mm, 21°: which three of a near-square's corners they are is ambiguous). Three are logged, not used.
-                            if let (Some(at), false) = (coarse.frame, coarse.three) {
+                            if let Some(at) = coarse.frame.filter(|_| !coarse.three || coarse.edge_seed) {
+                                let reread = [shot_of(left, now.mirrors[0], eyes[0], markers.as_ref(), Some((at, b.1))), shot_of(right, now.mirrors[1], eyes[1], markers.as_ref(), Some((at, b.1)))];
+                                // A new asymmetric seed must recover four real common discs,
+                                // including the fifth, in one stereo exposure before fitting.
+                                if coarse.edge_seed && (index.is_none() || !reread.iter().all(|s| s.marks[ODD_MARK].is_some())
+                                    || (0..MARKS).filter(|&i| reread.iter().all(|s| s.marks[i].is_some())).count() < 4) {
+                                    continue;
+                                }
                                 believed = Some((at, b.1));
                                 // Four corners found anywhere fit the panel upside down as well: the fifth mark must say its way up.
                                 known.way_up = false;
-                                shots = [shot_of(&left, now.mirrors[0], eyes[0], markers.as_ref(), believed), shot_of(&right, now.mirrors[1], eyes[1], markers.as_ref(), believed)];
+                                shots = reread;
                                 break;
                             }
                         }
@@ -3290,7 +3316,7 @@ fn look(
                     let ours = now.markers.as_ref().and_then(|m| corrected_eye(&shots[0], m).ok()).map(|(e, ..)| e);
                     // A whole-picture search says how many mark-like discs it saw and whether it found the panel by them (none at all: the marks
                     // were not drawn yet, or not in view; some: they closed no parallelogram like the believed panel's).
-                    let coarse_said = coarse_seen.map(|c| format!(" (whole-picture search: {} discs, {})", c.candidates, match (c.frame.is_some(), c.three) { (false, _) => "no panel", (true, false) => "the panel by four", (true, true) => "the panel by three" })).unwrap_or_default(); // i18n: not shown (diagnostics)
+                    let coarse_said = coarse_seen.map(|c| format!(" (whole-picture search: {} discs, {})", c.candidates, if c.edge_seed { "three corners and the fifth" } else { match (c.frame.is_some(), c.three) { (false, _) => "no panel", (true, false) => "the panel by four", (true, true) => "the panel by three" } })).unwrap_or_default(); // i18n: not shown (diagnostics)
                     super::super::vr_log::line(&format!("camera reposition: look {looks} ({}{coarse_said}), {}x{} px, read {read_ms:.0} ms, found {found_ms:.1} ms, solved {:.1} ms; eye by {by:?} (the frame's off our markers' by {}); marks {} / {}, markers {} / {}: {}", if now.every.is_zero() { "press" } else { "kept" }, left.width, left.height, began.elapsed().as_secs_f32() * 1000.0 - read_ms - found_ms, off(ours), shots[0].marks.iter().flatten().count(), shots[1].marks.iter().flatten().count(), shots[0].markers.iter().flatten().count(), shots[1].markers.iter().flatten().count(), match &result { Ok(m) => format!("{:?} at {:?} {}, rms {:.2} px", m.method, [m.frame.m[0][3], m.frame.m[1][3], m.frame.m[2][3]], if m.stereo { "stereo" } else { "fixed width" }, m.marker_rms_px), Err(e) => e.to_string() })); // i18n: not shown (diagnostics)
                 }
                 if result.is_ok() {

@@ -1,6 +1,7 @@
 //! `--only appearance`: Settings' Appearance (the default look, palettes, fonts, each background's still frame, the fonts of this
 //! computer as a made-up list, a small window), and pages of the app under another look. `--appearance
-//! <palette>[:<font>[:<background>]]` draws any scene in a look (`aurora:nunito:aero-shards`).
+//! <palette>[:<font>[:<background>[:<its colours>]]]` draws any scene in a look (`aurora:nunito:aero-shards`,
+//! `orbiters:nunito:pattern-waves:accent`).
 
 use super::{Page, Scenario};
 use crate::app::App;
@@ -18,6 +19,10 @@ pub(super) fn parse(text: &str) -> Option<AppearanceSettings> {
     a.font = parts.next().unwrap_or_default().to_string();
     if let Some(id) = parts.next().filter(|b| !b.is_empty()) {
         a.background = background(id)?;
+    }
+    // A fourth part: the colours the background is drawn in, as Settings names them in its file (`accent`, `aurora`...).
+    if let Some(colors) = parts.next().filter(|c| !c.is_empty()) {
+        a.background_colors = serde_json::from_value(serde_json::Value::String(colors.to_string())).ok()?;
     }
     Some(a)
 }
@@ -137,5 +142,20 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         "appearance-home-bg-picture",
     ] {
         add(name, Page::Home);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse;
+    use orbiters_core::appearance::{Background, BackgroundColors, ACCENT};
+
+    #[test]
+    fn a_look_names_its_background_s_colours_too() {
+        let a = parse("orbiters:nunito:pattern-waves:accent").unwrap();
+        assert_eq!((a.accent, a.font.as_str(), a.background, a.background_colors), (ACCENT, "nunito", Background::PatternWaves, BackgroundColors::Accent));
+        // Without the fourth part, the palette's own stay.
+        assert_eq!(parse("orbiters:nunito:pattern-waves").unwrap().background_colors, BackgroundColors::Own);
+        assert!(parse("orbiters:nunito:pattern-waves:no-such-colours").is_none());
     }
 }

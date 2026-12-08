@@ -18,6 +18,12 @@ use crate::motion::{
 const DT: f64 = 1.0 / 90.0;
 /// VRChat's smooth turn with the stick all the way (round 1-2: about 200 degrees a second), a little faster than the app's figure.
 const TURN_RATE: f32 = 3.8;
+
+/// How much of [`TURN_RATE`] VRChat turns at with the stick pushed this far: nothing to half a push, then in proportion (the
+/// sandbox: 0.5 nothing, 0.6 40 degrees a second, all the way about 200; batch 1206, 2026-12-06).
+fn vrchat_turn(stick: f32) -> f32 {
+    ((stick.abs() - 0.5) / 0.5).clamp(0.0, 1.0) * stick.signum()
+}
 const GRAVITY: f32 = 9.81;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -177,9 +183,9 @@ pub fn run_late(s: &Scenario, frame: Option<AnchorFrame>, body: Body, tuning: Tu
             let d = rotate(&yaw(w), dir_room);
             t_world = add(t_world, scale(d, DT as f32));
         }
-        if act.turn.abs() >= 0.7 {
+        if vrchat_turn(act.turn) != 0.0 {
             let before = world_of(w, t_world, eyes_room);
-            w += -act.turn.signum() * TURN_RATE * DT as f32;
+            w += -vrchat_turn(act.turn) * TURN_RATE * DT as f32;
             let after = world_of(w, t_world, eyes_room);
             t_world = add(t_world, sub(before, after));
         }
@@ -243,7 +249,8 @@ pub fn run_late(s: &Scenario, frame: Option<AnchorFrame>, body: Body, tuning: Tu
         // The anchor in VRChat this frame.
         if let Some(frame) = frame {
             let head_world = compose(&to_world, &head_room);
-            let eyes_w = origin(&head_world);
+            // The eyes receivers sit 2.8 cm before the headset's origin (measured in the sandbox, batch 1206).
+            let eyes_w = apply(&head_world, [0.0, 0.0, -crate::motion::RECEIVERS_AHEAD_M]);
             let (centre, turn) = match frame {
                 AnchorFrame::Body => (apply(&head_world, scale(bone_from_eyes, 1.0)), yaw(w + body_yaw)),
                 AnchorFrame::Eyes => (eyes_w, {
@@ -432,11 +439,30 @@ pub struct Real {
     pub old_service: bool,
     /// The anchor read at all (off: the sticks and VRChat's speeds alone).
     pub anchor: bool,
+    /// The fused estimate (batch 1206), else batch 1205's anchor.
+    pub fused: bool,
+    /// VRChat's tracking scale told at the start (batch 1206: the service reads it from VRChat's log).
+    pub scale_said: bool,
+    /// The scale said, against the true one (1: right; batch 1206's check of a wrong log line).
+    pub scale_said_off: f32,
+    /// How far before the headset's origin the eyes receivers sit (room metres; the sandbox measured
+    /// [`crate::motion::RECEIVERS_AHEAD_M`]; batch 1205's pinned runs keep 0, as they were simulated).
+    pub receivers_ahead: f32,
+    /// How far behind the eyes VRChat turns the world with the stick (world metres; the sandbox measured 0.13 for "M8c a"; 0:
+    /// about the eyes, as every run before batch 1206 had it).
+    pub pivot: f32,
+    /// The fused estimate's rest noise (position, yaw variances a second), else [`crate::fuse::Q_REST_M`]'s (batch 1206 sweep).
+    pub rest: Option<[f32; 2]>,
 }
 
 impl Real {
     pub fn his() -> Self {
-        Self { vrchat_hz: 72.0, reading_hz: 48.0, overlay_hz: 110.0, lead: 0.035, transport: 0.008, neck: [0.0, 0.10, -0.08], player_height: None, size: 1.0, swap: None, params_after: 0.0, old_service: false, anchor: true }
+        Self { vrchat_hz: 72.0, reading_hz: 48.0, overlay_hz: 110.0, lead: 0.035, transport: 0.008, neck: [0.0, 0.10, -0.08], player_height: None, size: 1.0, swap: None, params_after: 0.0, old_service: false, anchor: true, fused: true, scale_said: true, scale_said_off: 1.0, pivot: 0.0, receivers_ahead: crate::motion::RECEIVERS_AHEAD_M, rest: None }
+    }
+
+    /// His session as batch 1205's overlay read it: no scale said, the anchor's own estimate.
+    pub fn batch_1205() -> Self {
+        Self { fused: false, scale_said: false, receivers_ahead: 0.0, ..Self::his() }
     }
 }
 
@@ -458,6 +484,14 @@ pub struct RealErrors {
     pub lead: f32,
     /// The run as the overlay's "Record two minutes" writes it (`replay::Record`).
     pub records: Vec<crate::replay::Record>,
+    /// VRChat's turning centre as learnt (room metres right and back of the eyes).
+    pub pivot: Option<[f32; 2]>,
+    /// VRChat's scale was doubted at the end (the distances followed instead).
+    pub scale_doubted: bool,
+    /// The distances' last solve tried ([`crate::fuse::RangeScale::last`]) and how many were taken.
+    pub range: (Option<(f32, f32, f32, f32, usize)>, u32),
+    /// The check of VRChat's logged scale at the end, and the samples the distances were given.
+    pub scale_check: (crate::fuse::ScaleCheck, u64),
     /// Each turn: the time, what the sticks moved, what the anchor corrected (world translation in tracking space, metres), the
     /// drop count and whether it was held (to look into a run).
     pub parts: Vec<(f64, V3, V3, u32, bool)>,
@@ -503,8 +537,11 @@ fn turn_speed_deg(t: f64, neck: V3) -> f32 {
 pub fn run_real(r: &Real, seconds: f64) -> RealErrors {
     let frame = AnchorFrame::Eyes;
     let mut l = Locomotion::default();
-    l.tuning = Tuning { anchor: r.anchor, ..Tuning::default() };
+    l.tuning = Tuning { anchor: r.anchor, fused: r.fused, ..Tuning::default() };
     l.read_player_height(r.player_height);
+    if let Some(rest) = r.rest {
+        l.fused.rest = rest;
+    }
     let size = r.size;
     let (mut w, mut t_world) = (0.0f32, [0.0f32; 3]);
     let world_of = |w: f32, t: V3, p: V3| add(scale(rotate(&yaw(w), p), size), t);
@@ -523,6 +560,9 @@ pub fn run_real(r: &Real, seconds: f64) -> RealErrors {
     // The service: wanted held; being dropped anew; waiting for the new avatar's first reading (new service).
     let (mut dropping, mut awaiting): (bool, Option<f64>) = (false, None);
     let mut queue: Vec<(f64, String, f32)> = vec![(0.0, EYE_HEIGHT.into(), 1.6 * size)];
+    if r.scale_said {
+        queue.push((0.0, crate::motion::TRACKING_SCALE.into(), size * r.scale_said_off));
+    }
     // The service holds it as translation starts: sent to VRChat, told to the overlay.
     pending_hold.push((0.0, true));
     queue.push((0.0, ANCHOR_HOLD.into(), 1.0));
@@ -583,10 +623,12 @@ pub fn run_real(r: &Real, seconds: f64) -> RealErrors {
                 let d = rotate(&yaw(w), add(scale(rr, push[0]), scale(f, push[1])));
                 t_world = add(t_world, scale(d, vr_dt as f32));
             }
-            if act.turn.abs() >= 0.7 {
-                let before = world_of(w, t_world, eyes_room);
-                w += -act.turn.signum() * TURN_RATE * vr_dt as f32;
-                let after = world_of(w, t_world, eyes_room);
+            if vrchat_turn(act.turn) != 0.0 {
+                // About VRChat's turning centre, `pivot` world metres behind the eyes.
+                let centre = add(eyes_room, scale(crate::fuse::level_axes(&head_now).1, r.pivot / size));
+                let before = world_of(w, t_world, centre);
+                w += -vrchat_turn(act.turn) * TURN_RATE * vr_dt as f32;
+                let after = world_of(w, t_world, centre);
                 t_world = add(t_world, sub(before, after));
             }
             // VRChat's speeds: how the playspace carried the avatar through the world, the avatar's own axes (its body faces where
@@ -609,7 +651,7 @@ pub fn run_real(r: &Real, seconds: f64) -> RealErrors {
             let exists = worn_since.is_some_and(|s| now - s >= r.params_after);
             let head_vr = his_head(now + r.lead, r.neck);
             let head_world = compose(&to_world, &head_vr);
-            let centre = origin(&head_world);
+            let centre = apply(&head_world, [0.0, 0.0, -r.receivers_ahead]);
             let turn = {
                 let mut m = head_world;
                 for k in 0..3 {
@@ -714,6 +756,10 @@ pub fn run_real(r: &Real, seconds: f64) -> RealErrors {
     out.scale = l.anchor.scale;
     out.used = l.anchor.used;
     out.lead = l.anchor.lead;
+    out.pivot = l.pivot.offset;
+    out.scale_doubted = l.scale_check.doubted;
+    out.range = (l.fused.range.last, l.fused.range.solves);
+    out.scale_check = (l.scale_check.clone(), l.fused.range.added_total);
     out
 }
 
@@ -818,7 +864,7 @@ mod tests {
     fn his_looks_about_no_longer_move_the_world() {
         // (VRChat's head ahead of its frame, the avatar's size; the p95 at 2 m and the still world's drift allowed.)
         for (lead, size, p95_max, still_max) in [(0.035, 1.0, 150.0, 30.0), (0.0, 1.0, 150.0, 30.0), (0.06, 1.0, 300.0, 60.0), (0.035, 1.3, 150.0, 30.0)] {
-            let r = Real { lead, size, ..Real::his() };
+            let r = Real { lead, size, ..Real::batch_1205() };
             let e = run_real(&r, 25.0);
             let scale = e.scale.expect("learnt");
             assert!((scale - e.truth).abs() < 0.03 * e.truth, "lead {lead} size {size}: scale {scale}, truth {}", e.truth);
@@ -840,7 +886,7 @@ mod tests {
     #[test]
     fn an_avatar_without_n4n0_and_back_takes_the_anchor_again_at_once() {
         for params_after in [0.0, 0.5] {
-            let r = Real { swap: Some((14.0, 18.0)), params_after, ..Real::his() };
+            let r = Real { swap: Some((14.0, 18.0)), params_after, ..Real::batch_1205() };
             let e = run_real(&r, 30.0);
             let again = e.reacquired_after.expect("taken again");
             assert!((0.0..1.0).contains(&again), "params after {params_after} s: the anchor again {again} s after its parameters");
@@ -849,6 +895,102 @@ mod tests {
             assert!((e.scale.expect("learnt") - e.truth).abs() < 0.03 * e.truth);
             let idle = crate::replay::idle_drift(&e.records, &crate::replay::mapped_track(&e.records));
             assert!(idle.per_second() < 30.0, "params after {params_after} s: a still world moved {} mm a second", idle.per_second());
+        }
+    }
+
+    /// Batch 1206: VRChat turns the world about the player's root, 13 cm behind the eyes (measured in the sandbox). The fused
+    /// estimate learns that centre from the anchor during his turns and keeps the world as well as when VRChat turned it about
+    /// the eyes.
+    #[test]
+    fn fused_vrchat_s_turning_centre_behind_the_eyes_is_learnt() {
+        let p95 = |r: &Real| {
+            let e = run_real(r, 25.0);
+            let all: Vec<f32> = e.at_2m.iter().map(|(m, _)| *m).collect();
+            (stats(&all), e.pivot)
+        };
+        let (eyes, _) = p95(&Real::his());
+        let (behind, learnt) = p95(&Real { pivot: 0.13, ..Real::his() });
+        println!("fused, VRChat turning about the eyes: 2 m before the head median {:.0} p95 {:.0} max {:.0} mm", eyes.0, eyes.1, eyes.2);
+        println!("fused, VRChat turning 13 cm behind: median {:.0} p95 {:.0} max {:.0} mm, centre learnt {learnt:?}", behind.0, behind.1, behind.2);
+        // (His one half-second turn may not give enough quiet pairs: `fuse::tests::vrchat_s_turn_centre_is_found_behind_the_eyes`
+        // holds the learning itself.)
+        if let Some(o) = learnt {
+            assert!(o[0].abs() < 0.04 && (o[1] - 0.13).abs() < 0.04, "{o:?}");
+        }
+        assert!(behind.1 < eyes.1 + 30.0, "p95 {} against {}", behind.1, eyes.1);
+    }
+
+    /// Batch 1206, the fused anchor with VRChat's scale said (what the service now tells): his looks about, at VRChat's leads and
+    /// avatar sizes, keep a still world still and the world 2 m before him on its place while he walks and turns.
+    #[test]
+    fn fused_his_looks_about_and_walks_keep_the_world_in_place() {
+        // (VRChat's head ahead of its frame, the avatar's size; the still world's drift and the p95 at 2 m allowed. At 60 ms ahead
+        // batch 1205's estimate was held to 60 mm/s and 300 mm; the fused one measured 62 mm/s and 222 mm there: no better at a
+        // lead that large, which the sandbox (30 ms) did not show; unproven for the owner's headset. Measured at 35 ms ahead: 25.7
+        // mm/s and p95 94 mm at size 1, 23.3 and 72 at 1.3, 32.4 and 117 at 0.8; 20.1 and 36 at no lead.)
+        let mut failed = Vec::new();
+        for (lead, size, still_max, p95_max) in [(0.035, 1.0, 35.0, 150.0), (0.0, 1.0, 35.0, 150.0), (0.06, 1.0, 70.0, 250.0), (0.035, 1.3, 35.0, 150.0), (0.035, 0.8, 40.0, 150.0)] {
+            let r = Real { lead, size, ..Real::his() };
+            let e = run_real(&r, 25.0);
+            let scale = e.scale.expect("said");
+            let idle = crate::replay::idle_drift(&e.records, &crate::replay::mapped_track(&e.records));
+            let [all, ..] = real_stats(&e);
+            println!("fused lead {lead} size {size}: scale {scale} (truth {}), still world {:.1} mm/s over {:.1} s, 2 m before the head median {:.0} p95 {:.0} mm", e.truth, idle.per_second(), idle.seconds, all.0, all.1);
+            if (scale - e.truth).abs() > 0.001 * e.truth || idle.seconds < 10.0 || idle.per_second() > still_max || all.1 > p95_max {
+                failed.push(format!("lead {lead} size {size}"));
+            }
+        }
+        assert!(failed.is_empty(), "{failed:?}");
+    }
+
+    /// Batch 1206, once the rest noise really applied (`Fused::grow_to`): the still world and the p95 at 2 m for each rest
+    /// noise (mm and mrad a root second), across the leads and sizes above.
+    #[test]
+    #[ignore = "a sweep, printed"]
+    fn fused_rest_noise_sweep() {
+        for sd in [1.0f32, 0.5, 0.3, 0.2, 0.1, 0.05, 0.0] {
+            let q = (sd * 0.001).powi(2);
+            let mut line = format!("rest {sd:.2}:");
+            for (lead, size) in [(0.035, 1.0), (0.0, 1.0), (0.06, 1.0), (0.035, 1.3), (0.035, 0.8)] {
+                let e = run_real(&Real { lead, size, rest: Some([q, q]), ..Real::his() }, 25.0);
+                let idle = crate::replay::idle_drift(&e.records, &crate::replay::mapped_track(&e.records));
+                let [all, ..] = real_stats(&e);
+                line.push_str(&format!("  [{lead} {size}] {:.1} mm/s p95 {:.0}", idle.per_second(), all.1));
+            }
+            println!("{line}");
+        }
+    }
+
+    /// Batch 1206: a right tracking scale in VRChat's log is never doubted by the anchor's distances (the check of a wrong
+    /// one is on the real recording, see below).
+    #[test]
+    fn fused_a_right_logged_scale_is_never_doubted() {
+        // (An avatar 1.25 times his: the truth is not where the distances' solve would start without data; a minute and a
+        // half, as each strike needs a renewed window of still readings.)
+        let right = run_real(&Real { size: 1.25, ..Real::his() }, 90.0);
+        let wrong = run_real(&Real { size: 1.25, scale_said_off: 1.1, ..Real::his() }, 90.0);
+        let [r, ..] = real_stats(&right);
+        let [w, ..] = real_stats(&wrong);
+        println!("scale said right: median {:.0} p95 {:.0}; said 10 % off: median {:.0} p95 {:.0}, doubted {}, scale {:?} (truth {})", r.0, r.1, w.0, w.1, wrong.scale_doubted, wrong.scale, wrong.truth);
+        println!("scale distances' solves (k, rms, k's error, head spread, samples; taken): right {:?}, wrong {:?}", right.range, wrong.range);
+        // A right figure is never doubted. (Whether a wrong one is found is checked on the sandbox's real recording, replayed
+        // with a figure 10 % off: `replay::tests::sandbox_anchor_recordings_are_measured` with ORBITERS_ANCHOR_TRACKING_SCALE.
+        // This simulation's distances solve about 9 % off its truth, an artefact of its anchor not yet understood, where the
+        // real recording's came 0.4 % from VRChat's figure.)
+        println!("scale check: right {:?}, wrong {:?}", right.scale_check, wrong.scale_check);
+        assert!(!right.scale_doubted, "{:?}", right.range);
+    }
+
+    /// Batch 1206: the fused anchor through his avatar swap: the anchor taken again at once, nothing of the last wear compared.
+    #[test]
+    fn fused_an_avatar_without_n4n0_and_back_takes_the_anchor_again() {
+        for params_after in [0.0, 0.5] {
+            let e = run_real(&Real { swap: Some((14.0, 18.0)), params_after, ..Real::his() }, 30.0);
+            let again = e.reacquired_after.expect("taken again");
+            assert!((0.0..1.0).contains(&again), "params after {params_after} s: the anchor again {again} s after its parameters");
+            let after = stats(&e.after_swap);
+            println!("fused swap, params after {params_after} s: after coming back median {:.0} p95 {:.0} mm", after.0, after.1);
+            assert!(after.1 < 150.0, "params after {params_after} s: p95 {} mm after coming back", after.1);
         }
     }
 

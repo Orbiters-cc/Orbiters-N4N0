@@ -1359,7 +1359,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
     /// In the VR sandbox only (a debug build it started): a capture shown or hidden as a file asks (`worlds-show.txt` in its logs folder:
     /// part of a world's name, then `small` or `around`; or `hide`), for measuring a capture that stays in VRChat's world (batch 1130 M).
     fn sandbox_show(&mut self) {
-        if !cfg!(debug_assertions) || std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_none() {
+        if !crate::steamvr_start::sandbox_test_app() {
             return;
         }
         let Some(file) = std::env::var_os("ORBITERS_SANDBOX_LOGS").map(|d| std::path::PathBuf::from(d).join("worlds-show.txt")).filter(|f| f.is_file()) else { return };

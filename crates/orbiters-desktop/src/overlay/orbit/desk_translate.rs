@@ -32,6 +32,7 @@ use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
 use super::desktop::{client_in_frame, Gpu, PanelWindow};
 use crate::backend::Ctl;
+pub(crate) use crate::overlay::translate_flat::{screen_rect, view};
 use crate::overlay::translate::{self as vr_translate, LanFound, Nobody};
 use crate::state::{Snapshot, TranslateState, TranslateStatus};
 use egui::{pos2, Pos2, Rect, Vec2};
@@ -41,6 +42,7 @@ use orbiters_translate::desk_follow::{DeskFollower, LookRef, Target, ViewNow};
 use orbiters_translate::follow::Gray;
 use orbiters_translate::geometry::{self, EyeView, V3};
 use orbiters_translate::paint::Painted;
+#[cfg(test)]
 use orbiters_translate::place::Placed;
 use orbiters_translate::view_track::{self, Lens, Pose, FOV_DEFAULT_DEG};
 use std::collections::VecDeque;
@@ -96,28 +98,6 @@ const ZOOM_SIDE: u32 = 960;
 /// before (verify2-r15 S3).
 pub(crate) fn reads_window(settings: &TranslateSettings) -> bool {
     settings.enabled && settings.window_on && orbiters_core::here::HERE.window_text
-}
-
-/// The view a picture of `size` pixels is read through when nothing says where the view looks: an eye at the origin looking along -Z, VRChat's default field
-/// of view (degrees from top to bottom: one picture tells no distance, so it only sets how large letters are in degrees, which the reader's rules measure).
-pub(crate) fn view(size: [u32; 2]) -> EyeView {
-    Lens::new(size, FOV_DEFAULT_DEG).view(Pose::default())
-}
-
-/// Where a translation's quad lies in the picture it was read in, pixels of that picture: the box round its corners seen through [`view`]. `None` when it is
-/// not in front.
-pub(crate) fn screen_rect(quad: &Quad, size: [u32; 2]) -> Option<Rect> {
-    let v = view(size);
-    let corners = Placed { pose: quad.pose, width: quad.width, height: quad.height, measured: false, distance: 0.0 }.corners();
-    let points: Option<Vec<[f32; 2]>> = corners.iter().map(|c| v.project(*c)).collect();
-    let points = points?;
-    let (mut min, mut max) = (pos2(f32::MAX, f32::MAX), pos2(f32::MIN, f32::MIN));
-    for p in points {
-        min = min.min(pos2(p[0], p[1]));
-        max = max.max(pos2(p[0], p[1]));
-    }
-    let r = Rect::from_min_max(min, max);
-    (r.is_finite() && r.width() >= 2.0 && r.height() >= 2.0).then_some(r)
 }
 
 /// `p` (whole picture pixels, x, y, width, height) as percents of `size`.
@@ -955,7 +935,7 @@ fn follow_unless_stopped(
     stop: &AtomicBool,
     now: f64,
     look: &orbiters_translate::pipeline::Look,
-    lines: Vec<orbiters_translate::ocr::Line>,
+    lines: orbiters_translate::pipeline::ReadLines,
     timings: orbiters_translate::pipeline::Timings,
     gaze: ([f32; 3], [f32; 3]),
 ) -> Option<orbiters_translate::core::Scene> {
@@ -1570,6 +1550,7 @@ mod tests {
     use orbiters_translate::ocr::{Line, TextBox};
     use orbiters_translate::picture::{draw_text, Text};
     use orbiters_translate::pipeline::{Look, Timings};
+    use orbiters_translate::place::Placed;
     use orbiters_translate::provider::{Batch, Failure, Translator};
 
     struct Echo;
@@ -1610,7 +1591,7 @@ mod tests {
             let gaze = ([0.0; 3], [0.0, 0.0, -1.0]);
             let mut quads = Vec::new();
             for k in 0..400 {
-                let scene = core.follow(k as f64 * 0.05, &look, vec![line.clone()], Timings::default(), gaze);
+                let scene = core.follow(k as f64 * 0.05, &look, orbiters_translate::pipeline::ReadLines { complete: vec![line.clone()], ..Default::default() }, Timings::default(), gaze);
                 if !scene.quads.is_empty() {
                     quads = scene.quads;
                     break;
@@ -1647,7 +1628,7 @@ mod tests {
         let mut core = Core::new(None, Box::new(Counting(asked.clone())), Reader { target: "en".into(), reads: vec![] });
         let stop = AtomicBool::new(true);
         for k in 0..20 {
-            assert!(follow_unless_stopped(&mut core, &stop, k as f64 * 0.05, &look, vec![line.clone()], Timings::default(), ([0.0; 3], [0.0, 0.0, -1.0])).is_none());
+            assert!(follow_unless_stopped(&mut core, &stop, k as f64 * 0.05, &look, orbiters_translate::pipeline::ReadLines { complete: vec![line.clone()], ..Default::default() }, Timings::default(), ([0.0; 3], [0.0, 0.0, -1.0])).is_none());
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(*asked.lock().unwrap(), 0, "nothing asked after Off");
@@ -1655,7 +1636,7 @@ mod tests {
         // Still on, the same look is followed and asked for: the test sees what it says it does.
         stop.store(false, Ordering::Relaxed);
         for k in 0..200 {
-            let _ = follow_unless_stopped(&mut core, &stop, 2.0 + k as f64 * 0.05, &look, vec![line.clone()], Timings::default(), ([0.0; 3], [0.0, 0.0, -1.0]));
+            let _ = follow_unless_stopped(&mut core, &stop, 2.0 + k as f64 * 0.05, &look, orbiters_translate::pipeline::ReadLines { complete: vec![line.clone()], ..Default::default() }, Timings::default(), ([0.0; 3], [0.0, 0.0, -1.0]));
             if *asked.lock().unwrap() > 0 {
                 break;
             }
@@ -1754,8 +1735,8 @@ mod tests {
         let d = 2.0;
         let c = orbiters_translate::geometry::add(eye, orbiters_translate::geometry::scale(towards, d));
         let per_px = v.mirror.spans[1] * d / size[1] as f32;
-        let picture = Arc::new(Painted { width: rect.width() as u32, height: rect.height() as u32, rgba: vec![255; (rect.width() * rect.height() * 4.0) as usize], quad_width: rect.width() * per_px, quad_height: rect.height() * per_px });
-        Quad { track, pose: facing(c, towards), width: picture.quad_width, height: picture.quad_height, picture }
+        let picture = Arc::new(Painted { font_descent_px: 0., top_extra_px: 0, leading_px: 0, width: rect.width() as u32, height: rect.height() as u32, rgba: vec![255; (rect.width() * rect.height() * 4.0) as usize], quad_width: rect.width() * per_px, quad_height: rect.height() * per_px });
+        Quad { track, world_source: false, pose: facing(c, towards), width: picture.quad_width, height: picture.quad_height, picture }
     }
 
     /// A pose at `c` facing back along `towards` (the ray from the eye): as a line read there is placed.
@@ -1897,6 +1878,9 @@ mod tests {
         let mut core = Core::new(None, Box::new(Echo), Reader { target: "en".into(), reads: vec![] });
         let placed = Placed { pose: quad.pose, width: quad.width, height: quad.height, measured: false, distance: 2.0 };
         core.tracker.tracks.push(Followed {
+            source_strokes: None,
+            mirror_delay_step: 0,
+            inconclusive_opening: None,
             id: 9,
             text: "Flight Tool".into(),
             key: "flight tool".into(),
@@ -1905,12 +1889,25 @@ mod tests {
             colours: Colours { background: [0; 3], text: [255; 3] },
             context: Vec::new(),
             first: 0.0,
+            first_shown_at: None,
             last_seen: 0.0,
             in_view: 0.0,
             moved_at: [0.0; 2],
             in_eye: [0.0; 3],
             sightings: 2,
             misses: 3,
+            first_miss: 0.0,
+            born_moving: false,
+            returned: false,
+            first_failed_check: None,
+            check_interval: 10.0,
+            retry_after: 0.0,
+            retry_open: false,
+            pending_source: None,
+            unverified_peeks: 0,
+            world_source: false,
+            ink_bounded: false, leading_room: 0.0, letter_body: None,
+            needs_still: false,
         });
         let now = Rect::from_min_size(pos2(150.0, 340.0), egui::vec2(200.0, 40.0));
         // As a line of that size read there would be placed.

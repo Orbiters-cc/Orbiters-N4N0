@@ -1151,7 +1151,7 @@ pub fn needed(zone: Zone, facts: &Facts) -> bool {
         // While the timer counts, and while a picture of people flies (hold still); in a headset, where no page lies over the camera's top edge.
         Zone::CameraCount => count_shown(facts) && !facts.desktop && camera.web.is_none() && !camera.share.as_ref().is_some_and(|s| s.chooser.is_some()),
         Zone::CameraLineUp => camera.line_up == LineUp::On && !facts.desktop,
-        Zone::CameraPattern => camera.reposition == Some(super::camera_reposition::Shown::Measuring) && !facts.desktop,
+        Zone::CameraPattern => camera.reposition == Some(super::camera_reposition::Shown::Measuring) && !facts.desktop && super::camera_reposition::PATTERN_UP.load(std::sync::atomic::Ordering::Relaxed),
         Zone::CameraWebBar | Zone::CameraWeb => camera.web.is_some(),
         // One of the two places, by where the camera is.
         // Not while the demo avatar's button takes the line under VRChat's buttons (an avatar without the kit: no new
@@ -3604,6 +3604,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::CameraLineUpReset => (tr("Reset").into(), tr("Forgets your lining up for this avatar: the tools go back to where Orbiters measured VRChat's camera.").into()),
         Action::CameraLineUp if facts.camera.reposition.is_some() => (tr("Line up by hand").into(), tr("Move these tools onto VRChat's camera yourself. Kept for this avatar.").into()),
         Action::CameraLineUp => (tr("Line up with VRChat's camera").into(), tr("If these tools sit off VRChat's camera, put them on it once. Kept for this avatar.").into()),
+        Action::CameraReposition if facts.camera.reposition == Some(super::camera_reposition::Shown::NoMarks) => no_marks_words(),
         Action::CameraReposition if !super::camera_reposition::MEASURES => (tr("Reposition").into(), tr(camera_cluster::REPOSITION_NEEDS_UPDATE).into()),
         Action::CameraReposition => (tr("Reposition").into(), tr("Look at the camera and press: a pattern flashes on it, and these tools are put exactly on VRChat's camera.").into()),
         Action::WebOpen => (tr("Open in browser").into(), tr("This page in your computer's browser.").into()),
@@ -6017,14 +6018,32 @@ fn wrapped_center(p: &Painter, top: Pos2, words: &str, width: f32) {
 fn reposition_words(shown: super::camera_reposition::Shown) -> Option<(String, String)> {
     use super::camera_reposition::{Missed, Shown};
     Some(match shown {
-        Shown::Idle => return None,
-        Shown::Measuring => (tr("Repositioning…").into(), tr("Keep looking at the camera a moment.").into()),
-        Shown::Done { by_mm, .. } if by_mm < 2 => (tr("Repositioned").into(), tr("These tools were already on VRChat's camera.").into()),
-        Shown::Done { by_mm, .. } => (tr("Repositioned").into(), tr!("Moved {mm} mm onto VRChat's camera.", mm = by_mm)),
-        Shown::Missed(Missed::NotInView) => (tr("Look at the camera and press again").into(), tr("All of it, and a little around it, needs to be in view.").into()),
+        Shown::Idle | Shown::NoMarks => return None,
+        Shown::Missed(Missed::NoMarks) => no_marks_words(),
+        Shown::Missed(Missed::LocalHidden) => (
+            tr("Turn on Local User in VRChat's camera to reposition").into(),
+            tr("Your avatar's N4N0 draws the marks Reposition finds, and VRChat's camera leaves your avatar out while Local User is off.").into(),
+        ),
+        // Measuring and done: the pill alone says it ("Repositioning…", then "Repositioned" fading after about 2 s); the distance is in the
+        // log. A line here covered VRChat's Timed and Camera Mode buttons for seconds (batch 1207).
+        Shown::Measuring | Shown::Done { .. } => return None,
+        Shown::Missed(Missed::Recording) => (
+            tr("Reposition after the 3D picture or recording").into(),
+            tr("Your avatar's marks never go into a 3D picture or a recording, so Reposition waits for its end.").into(),
+        ),
+        Shown::Missed(Missed::NotDrawn) => (
+            tr("Upload your avatar again to reposition").into(),
+            tr("Upload the avatar again from the VRChat SDK panel in Unity (VRChat SDK menu, Show Control Panel).").into(),
+        ),
+        Shown::Missed(Missed::NoMarksSeen | Missed::NotInView) => (tr("Look at the camera and press again").into(), tr("All of it, and a little around it, needs to be in view.").into()),
         Shown::Missed(Missed::NotFound) => (tr("Look at the camera and press again").into(), tr("Orbiters could not see VRChat's camera well enough. Closer, or in better light, helps.").into()),
         Shown::Missed(Missed::Moving) => (tr("Hold the camera still and press again").into(), tr("It moved too much while Orbiters looked at it.").into()),
     })
+}
+
+/// An avatar without N4N0's camera marks: what Reposition needs, in one line, and how.
+fn no_marks_words() -> (String, String) {
+    (tr("Update N4N0 on your avatar to reposition").into(), tr("In Orbiters, My Avatar: update N4N0, then upload the avatar again.").into())
 }
 
 pub fn camera_words(facts: &Facts) -> Option<(String, String)> {
@@ -8177,7 +8196,7 @@ mod tests {
             for line_up in [LineUp::Offered, LineUp::Again] {
                 // Reposition can measure: no line under the camera at all. Until its pattern lands (`camera_reposition::MEASURES`) it cannot,
                 // and lining up by hand stays offered there.
-                for shown in [Shown::Idle, Shown::Measuring, Shown::Done { by_mm: 3, deg_tenths: 4 }] {
+                for shown in [Shown::Idle, Shown::Measuring, Shown::Done { by_mm: 3, deg_tenths: 4, by: super::super::camera_reposition::Method::Marks, fade: 0 }] {
                     assert_eq!(needed(Zone::CameraAct, &with(Some(shown), line_up, right)), !super::super::camera_reposition::MEASURES, "{shown:?}");
                 }
                 // It missed: lining up by hand, a round icon alone, nearest the camera.
@@ -8198,14 +8217,31 @@ mod tests {
             let on = items(Zone::CameraAct, size, &with(Some(Shown::Idle), LineUp::On, right));
             assert_eq!(on.iter().map(|i| i.action).collect::<Vec<_>>(), vec![Action::CameraLineUp, Action::CameraLineUpReset]);
         }
+        // The pattern zone only while our markers are up (a press by the avatar's marks alone shows none of ours).
+        use super::super::camera_reposition::PATTERN_UP;
+        PATTERN_UP.store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(!needed(Zone::CameraPattern, &with(Some(Shown::Idle), LineUp::Again, false)));
         assert!(needed(Zone::CameraPattern, &with(Some(Shown::Measuring), LineUp::Again, false)));
         assert!(!needed(Zone::CameraPattern, &Facts { desktop: true, ..with(Some(Shown::Measuring), LineUp::Again, false) }), "never on a screen");
+        PATTERN_UP.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert!(!needed(Zone::CameraPattern, &with(Some(Shown::Measuring), LineUp::Again, false)), "no markers of ours up");
         let said = |shown| camera_words(&with(Some(shown), LineUp::Again, false)).map(|w| w.0);
-        assert_eq!(said(Shown::Measuring), Some(tr("Repositioning…").to_string()));
-        assert_eq!(said(Shown::Done { by_mm: 14, deg_tenths: 21 }), Some(tr("Repositioned").to_string()));
+        // Measuring and done: the pill says it, nothing under the camera (batch 1207: the line covered VRChat's buttons; no millimetres).
+        let quiet = camera_words(&with(None, LineUp::Again, false)).map(|w| w.0);
+        assert_eq!(said(Shown::Measuring), quiet);
+        assert_eq!(said(Shown::Done { by_mm: 14, deg_tenths: 21, by: super::super::camera_reposition::Method::Marks, fade: 0 }), quiet);
+        assert_eq!(said(Shown::Missed(Missed::Recording)), Some(tr("Reposition after the 3D picture or recording").to_string()));
+        assert_eq!(said(Shown::Missed(Missed::NotDrawn)), Some(tr("Upload your avatar again to reposition").to_string()));
         assert_eq!(said(Shown::Missed(Missed::NotInView)), Some(tr("Look at the camera and press again").to_string()));
+        assert_eq!(said(Shown::Missed(Missed::NoMarksSeen)), Some(tr("Look at the camera and press again").to_string()));
         assert_eq!(said(Shown::Missed(Missed::Moving)), Some(tr("Hold the camera still and press again").to_string()));
+        assert_eq!(reposition_words(Shown::Missed(Missed::NoMarksSeen)), reposition_words(Shown::Missed(Missed::NotInView)));
+        // An avatar without N4N0's camera marks: the button says to update it; pointed at or pressed, the line says how. Nothing else meanwhile.
+        assert_eq!(said(Shown::NoMarks), camera_words(&with(None, LineUp::Again, false)).map(|w| w.0));
+        assert_eq!(said(Shown::Missed(Missed::NoMarks)), Some(tr("Update N4N0 on your avatar to reposition").to_string()));
+        let pointed_no_marks = Facts { pointed: Some(Action::CameraReposition), ..with(Some(Shown::NoMarks), LineUp::Again, false) };
+        assert_eq!(camera_words(&pointed_no_marks).map(|w| w.0), Some(tr("Update N4N0 on your avatar to reposition").to_string()));
+        assert_eq!(said(Shown::Missed(Missed::LocalHidden)), Some(tr("Turn on Local User in VRChat's camera to reposition").to_string()));
         assert_eq!(said(Shown::Idle), camera_words(&with(None, LineUp::Again, false)).map(|w| w.0), "idle: nothing of its own");
         let pointed = Facts { pointed: Some(Action::CameraReposition), ..with(Some(Shown::Idle), LineUp::Again, false) };
         assert_eq!(camera_words(&pointed).map(|w| w.0), Some(tr("Reposition").to_string()));
@@ -8552,8 +8588,16 @@ mod tests {
             ("left hand".into(), camera(&|c| c.tools_on = CameraToolsOn::LeftHand)),
             ("reposition".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Idle))),
             ("repositioning".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Measuring))),
-            ("repositioned".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Done { by_mm: 14, deg_tenths: 21 }))),
+            ("repositioned".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Done { by_mm: 14, deg_tenths: 21, by: super::super::camera_reposition::Method::Marks, fade: 0 }))),
             ("reposition missed".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Missed(super::super::camera_reposition::Missed::NotFound)))),
+            ("reposition no marks".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::NoMarks))),
+            ("reposition missed NotInView".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Missed(super::super::camera_reposition::Missed::NotInView)))),
+            ("reposition missed Moving".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Missed(super::super::camera_reposition::Missed::Moving)))),
+            ("reposition missed NoMarks".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Missed(super::super::camera_reposition::Missed::NoMarks)))),
+            ("reposition missed LocalHidden".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Missed(super::super::camera_reposition::Missed::LocalHidden)))),
+            ("reposition missed Recording".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Missed(super::super::camera_reposition::Missed::Recording)))),
+            ("reposition missed NotDrawn".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Missed(super::super::camera_reposition::Missed::NotDrawn)))),
+            ("reposition missed NoMarksSeen".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Missed(super::super::camera_reposition::Missed::NoMarksSeen)))),
             ("right hand".into(), camera(&|c| c.tools_on = CameraToolsOn::RightHand)),
         ];
         for state in [TranslateState::Starting, TranslateState::LoadingTranslator, TranslateState::Aim { camera: true }, TranslateState::Looking, TranslateState::Translating(2)] {
@@ -8587,7 +8631,7 @@ mod tests {
                             for (i, (text, rect)) in texts.iter().enumerate() {
                                 let ink = rect.shrink2(vec2(0.0, (rect.height() * 0.12).min(3.0)));
                                 let stage = crate::translate_words::camera_tile(&facts.translate).word;
-                                if text.ends_with('\u{2026}') && text.as_str() != tr("Stopping…") && text.as_str() != tr("Starting…") && *text != stage {
+                                if text.ends_with('\u{2026}') && text.as_str() != tr("Stopping…") && text.as_str() != tr("Starting…") && text.as_str() != tr("Repositioning…") && *text != stage {
                                     failures.push(format!("{at}: {text:?} is cut"));
                                 }
                                 if !part.contains_rect(ink) {

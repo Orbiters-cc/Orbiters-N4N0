@@ -136,16 +136,38 @@ impl EyeReader {
     /// again, so a reader looking several times a second at a whole eye (live translation: 44 MB an eye on a Quest Pro)
     /// allocates nothing after its first look.
     pub fn read_pair_into(&self,source:MirrorSource,areas:[Option<[u32;4]>;2],out:&mut [EyePicture;2]) -> Result<Option<u32>,String> {
-        let before=source.frame_index();
-        let left=self.mirror(source,Eye::Left)?;
-        let right=self.mirror(source,Eye::Right)?;
-        let staged=self.stage_kept(&left,areas[0],0).and_then(|left|self.stage_kept(&right,areas[1],1).map(|right|[left,right]));
-        let after=source.frame_index();
-        let [left,right]=staged?;
-        let [a,b]=out;
-        self.finish_into(left,a)?;
-        self.finish_into(right,b)?;
-        Ok(before.filter(|_|before==after))
+        self.copy_pair_into(source, areas, out, None)
+    }
+
+    /// Also bracket completion on the GPU. A peek needs the frame that supplied both copies.
+    pub fn read_peek_into(&self, source: MirrorSource, areas: [Option<[u32; 4]>; 2], out: &mut [EyePicture; 2], copied: &mut dyn FnMut(u32) -> bool) -> Result<Option<u32>, String> {
+        self.copy_pair_into(source, areas, out, Some(copied))
+    }
+
+    fn copy_pair_into(&self, source: MirrorSource, areas: [Option<[u32; 4]>; 2], out: &mut [EyePicture; 2], copied: Option<&mut dyn FnMut(u32) -> bool>) -> Result<Option<u32>, String> {
+        let before = source.frame_index();
+        let left = self.stage_kept(&self.mirror(source, Eye::Left)?, areas[0], 0)?;
+        let right = self.stage_kept(&self.mirror(source, Eye::Right)?, areas[1], 1)?;
+        if copied.is_some() {
+            // Both copies are on one immediate context. Mapping the second waits for both,
+            // without counting the later CPU row copies against the frame interval.
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            // SAFETY: this is our readable staging texture; a successful Map is paired with Unmap.
+            unsafe { self.context.Map(&right.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) }.map_err(|e| format!("Map: {e}"))?; // i18n: not shown (graphics error)
+            unsafe { self.context.Unmap(&right.staging, 0) };
+        }
+        let frame = before.filter(|id| Some(*id) == source.frame_index());
+        if let Some(accept) = copied {
+            // The caller can restore its overlay as soon as the GPU copy is sealed. CPU row
+            // conversion and inspection must not extend the dip on a slower machine.
+            if !frame.is_some_and(accept) {
+                return Ok(None);
+            }
+        }
+        let [a, b] = out;
+        self.finish_into(left, a)?;
+        self.finish_into(right, b)?;
+        Ok(frame)
     }
 
     fn stage_kept(&self, raw: &*mut c_void, area: Option<[u32; 4]>, slot: usize) -> Result<QueuedEye, String> {

@@ -103,8 +103,15 @@ pub fn capture_kit_in(vrchat: &[(String, OscValue)]) -> Option<bool> {
     let says = vrchat.iter().any(|(p, _)| p.starts_with(PARAMETERS_PREFIX));
     says.then(|| vrchat.iter().any(|(p, _)| p.strip_prefix(PARAMETERS_PREFIX) == Some(RECORD_PARAMETER)))
 }
+/// Whether the worn avatar's kit draws the camera marks, as VRChat's tree says: `None` when it says nothing of the avatar.
+pub fn capture_marks_in(vrchat: &[(String, OscValue)]) -> Option<bool> {
+    let says = vrchat.iter().any(|(p, _)| p.starts_with(PARAMETERS_PREFIX));
+    says.then(|| vrchat.iter().any(|(p, _)| p.strip_prefix(PARAMETERS_PREFIX) == Some(MARKS_PARAMETER)))
+}
 pub const DEPTH_FRAMES_PARAMETER: &str = crate::contracts::n4n0::params::CAPTURE_DEPTH;
-pub const CAPTURE_PARAMETERS: [&str; 9] = crate::contracts::n4n0::params::CAPTURE;
+pub const CAPTURE_PARAMETERS: [&str; 10] = crate::contracts::n4n0::params::CAPTURE;
+/// While on, the capture kit draws its camera marks into the handheld camera's frames (`Docs/camera-marks.md`); an avatar built before has none.
+pub const MARKS_PARAMETER: &str = crate::contracts::n4n0::params::CAPTURE_MARKS;
 /// Flipped while recording without the wearer: an avatar uploaded before it could be built has no such parameter.
 pub const HIDE_SELF_PARAMETER: &str = crate::contracts::n4n0::params::CAPTURE_HIDE_SELF;
 

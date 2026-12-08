@@ -74,10 +74,24 @@ impl MirrorSource {
 
     /// Latest compositor frame, for rejecting eye reads that straddle a frame boundary.
     pub fn frame_index(&self) -> Option<u32> {
+        self.frame_timing().map(|t| t.frame_index)
+    }
+
+    /// The latest compositor frame's timing, with the head pose the scene application drew it with (`hmd_pose`).
+    pub fn frame_timing(&self) -> Option<FrameTiming> {
         type F = unsafe extern "system" fn(*mut FrameTiming, u32) -> bool;
-        let mut timing=FrameTiming { size:std::mem::size_of::<FrameTiming>() as u32,..Default::default() };
+        let mut timing = FrameTiming { size: std::mem::size_of::<FrameTiming>() as u32, ..Default::default() };
         // SAFETY: IVRCompositor_029 entry 10 is GetFrameTiming. The caller retains the live Client.
-        unsafe { entry::<F>(self.table,10)(&mut timing,0) }.then_some(timing.frame_index)
+        unsafe { entry::<F>(self.table, 10)(&mut timing, 0) }.then_some(timing)
+    }
+
+    /// The timing of compositor frame `index`, among the last few: a picture read a frame late is still dated by the head it was drawn with.
+    pub fn frame_timing_of(&self, index: u32) -> Option<FrameTiming> {
+        type F = unsafe extern "system" fn(*mut FrameTiming, u32) -> u32;
+        let mut out = [FrameTiming { size: std::mem::size_of::<FrameTiming>() as u32, ..Default::default() }; 4];
+        // SAFETY: IVRCompositor_029 entry 11 is GetFrameTimings; each entry's m_nSize is set. The caller retains the live Client.
+        let n = unsafe { entry::<F>(self.table, 11)(out.as_mut_ptr(), out.len() as u32) } as usize;
+        out[..n.min(out.len())].iter().rev().find(|t| t.frame_index == index).copied()
     }
     /// See [`Compositor::mirror_d3d11`].
     ///

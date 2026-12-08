@@ -28,8 +28,20 @@ pub const FILES: [ModelFile; 4] = [
 
 /// M2M100's languages, in the order their tokens follow the vocabulary.
 const LANGUAGES: &[&str] = &[
-    "af", "am", "ar", "ast", "az", "ba", "be", "bg", "bn", "br", "bs", "ca", "ceb", "cs", "cy", "da", "de", "el", "en", "es", "et", "fa", "ff", "fi", "fr", "fy", "ga", "gd", "gl", "gu", "ha", "he", "hi", "hr", "ht", "hu", "hy", "id", "ig", "ilo", "is", "it", "ja", "jv", "ka", "kk", "km", "kn", "ko", "lb", "lg", "ln", "lo", "lt", "lv", "mg", "mk", "ml", "mn", "mr", "ms", "my", "ne", "nl", "no", "ns", "oc", "or", "pa", "pl", "ps", "pt", "ro", "ru", "sd", "si", "sk", "sl", "sq", "sr", "ss", "su", "sv", "sw", "ta", "th", "tl", "tn", "tr", "uk", "ur", "uz", "vi", "wo", "xh", "yi", "yo", "zh", "zu",
+    "af", "am", "ar", "ast", "az", "ba", "be", "bg", "bn", "br", "bs", "ca", "ceb", "cs", "cy", "da", "de", "el", "en", "es", "et", "fa", "ff", "fi", "fr", "fy", "ga", "gd", "gl", "gu", "ha", "he", "hi", "hr", "ht", "hu", "hy", "id", "ig", "ilo", "is", "it", "ja", "jv", "ka", "kk", "km", "kn", "ko", "lb", "lg", "ln", "lo", "lt", "lv", "mg", "mk", "ml", "mn", "mr", "ms", "my", "ne", "nl", "no", "ns", "oc", "or", "pa", "pl", "ps", "pt", "ro", "ru", "sd", "si", "sk", "sl", "so", "sq", "sr", "ss", "su", "sv", "sw", "ta", "th", "tl", "tn", "tr", "uk", "ur", "uz", "vi", "wo", "xh", "yi", "yo", "zh", "zu",
 ];
+/// Earlier cache files used a table that omitted Somali: source and target
+/// IDs from that slot through the last language were selected incorrectly.
+pub(crate) fn formerly_misrouted(tag: &str) -> bool {
+    let code = crate::language::primary(tag);
+    LANGUAGES.iter().rev().take_while(|&&lang| lang != "sl").any(|&lang| lang == code)
+}
+
+fn language_token(vocabulary_len: usize, tag: &str) -> Option<i64> {
+    let primary = crate::language::primary(tag);
+    LANGUAGES.iter().position(|code| *code == primary).map(|i| (vocabulary_len + i) as i64)
+}
+
 const EOS: i64 = 2;
 const UNK: i64 = 3;
 const PAD: i64 = 1;
@@ -174,11 +186,6 @@ impl Builtin {
         Ok(Self { encoder, decoder, pieces, ids, words, past, heads: 16, head_size: 64, steps: 0, stop: None })
     }
 
-    fn language(&self, tag: &str) -> Option<i64> {
-        let primary = crate::language::primary(tag);
-        LANGUAGES.iter().position(|l| *l == primary).map(|i| self.ids.len() as i64 + i as i64)
-    }
-
     /// One line, greedy.
     pub fn line(&mut self, text: &str, source: &str, target: &str) -> anyhow::Result<String> {
         let mut out = None;
@@ -242,15 +249,15 @@ impl Builtin {
     fn decode(&mut self, items: &[(&str, &str)], target: &str, done: &mut dyn FnMut(usize, String)) -> anyhow::Result<()> {
         use ort::value::Tensor;
         let e = |e: ort::Error| anyhow::anyhow!("{e}");
-        let Some(tgt) = self.language(target) else { anyhow::bail!("language not known to the model") }; // i18n: not shown (log detail)
+        let Some(tgt) = language_token(self.ids.len(), target) else { anyhow::bail!("language not known to the model") }; // i18n: not shown (log detail)
         if items.is_empty() {
             return Ok(());
         }
-        let english = self.language("en").unwrap_or(tgt);
+        let english = language_token(self.ids.len(), "en").unwrap_or(tgt);
         let inputs: Vec<Vec<i64>> = items
             .iter()
             .map(|(text, source)| {
-                let mut v = vec![self.language(source).unwrap_or(english)];
+                let mut v = vec![language_token(self.ids.len(), source).unwrap_or(english)];
                 v.extend(self.pieces.encode(text).iter().map(|p| *self.ids.get(p).unwrap_or(&UNK)));
                 v.truncate(MOST_TOKENS);
                 v.push(EOS);
@@ -504,6 +511,18 @@ impl Drop for Lazy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_language_uses_the_id_in_the_models_tokenizer() {
+        // Extracted from tokenizer.json added_tokens at the same Xenova revision
+        // as FILES (SHA-256 03d9e111731c2d71f39a2c2a88499743e4c251385d07f0384b4349a23ba54363).
+        let rows = include_str!("../testdata/m2m100-language-tokens.tsv");
+        assert_eq!(LANGUAGES.len(), rows.lines().count());
+        for row in rows.lines() {
+            let (id, tag) = row.split_once('\t').unwrap();
+            assert_eq!(language_token(128004,tag),Some(id.parse().unwrap()),"{tag}");
+        }
+    }
 
     #[test]
     fn pieces_merge_best_first() {

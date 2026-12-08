@@ -379,7 +379,7 @@ pub fn world_words(f: &TranslateFacts) -> Option<&'static str> {
         WorldFollow::Waiting => tr("World following: asking your avatar for N4N0's world anchor…"),
         WorldFollow::Eyes => tr("World following: N4N0's eyes anchor on your avatar."),
         WorldFollow::Head => tr("World following: N4N0's head anchor on your avatar. Upload it with a newer N4N0 for the eyes anchor."),
-        WorldFollow::NoAnchor => tr("World following: no N4N0 anchor on this avatar. Translations follow your sticks only, and drift as you move."),
+        WorldFollow::NoAnchor => tr("World following: no N4N0 anchor on this avatar, so translations follow your sticks only and drift as you move. Add N4N0 to the avatar with Toolkit to keep them in place."),
     })
 }
 

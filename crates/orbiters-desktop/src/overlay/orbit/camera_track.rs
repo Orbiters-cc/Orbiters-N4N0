@@ -631,7 +631,7 @@ fn outline_search(light: &Light, f: &Found, general:bool,gradient:bool) -> Optio
 }
 
 /// The panel in a picture of 4-byte pixels, whichever way round its colours are, or `None`.
-fn project(h: [[f32; 3]; 3], p: [f32; 2]) -> [f32; 2] {
+pub(super) fn project(h: [[f32; 3]; 3], p: [f32; 2]) -> [f32; 2] {
     let q = h.map(|r| r[0] * p[0] + r[1] * p[1] + r[2]);
     [q[0] / q[2], q[1] / q[2]]
 }
@@ -1530,7 +1530,7 @@ impl Follow {
         // Native age minus overlay age is the remaining error in THAT
         // submission, not in the newer value current when recognition finishes.
         let delay=(applied_delay+native_age-overlay_age).clamp(0.,0.2);
-        if cfg!(debug_assertions) && std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_some() {
+        if crate::steamvr_start::sandbox_test_app() {
             super::super::vr_log::line(&format!("camera relative clock fit: native_age={native_age}, overlay_age={overlay_age}, applied_delay={applied_delay}, target_delay={delay}, residual_px={error}, submission_residual_px={submission_error}")); // i18n: not shown (sandbox diagnostics)
         }
         self.scene_ages[self.scene_age_next]=delay;
@@ -2302,12 +2302,14 @@ mod tests {
         assert!(column_clear(&found,size,&mirror,&STILL,&pose,unit,Side::Left,0.));
         assert!(column_clear(&found,size,&mirror,&STILL,&pose,unit,Side::Right,0.));
         // Batch 1206: the buttons stand over the top edge and the words under VRChat's row; a fit 3 cm too low puts the buttons on the
-        // panel, one 6 cm too high the words.
+        // panel, one high enough the words (20 units onto the picture: about 6 cm when they stood at 166, more since they stand clear of
+        // the row's labels, `zones::VRCHAT_CAMERA_ROW`).
         let mut bad=pose;
         bad.m[1][3]-=0.03;
         assert!(!column_clear(&found,size,&mirror,&STILL,&bad,unit,Side::Right,0.));
         assert!(!column_clear(&found,size,&mirror,&STILL,&bad,unit,Side::Left,0.));
-        bad.m[1][3]+=0.09;
+        let words_top=super::super::zones::in_units(super::super::zones::Zone::CameraCaption).rect.top();
+        bad.m[1][3]+=0.03+(words_top-110.+20.)*unit;
         assert!(!column_clear(&found,size,&mirror,&STILL,&bad,unit,Side::Left,0.));
         assert!(!column_clear(&found,size,&mirror,&STILL,&bad,unit,Side::Right,0.));
     }

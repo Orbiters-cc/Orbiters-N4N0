@@ -35,6 +35,8 @@ pub fn primary(tag: &str) -> String {
 
 /// Whether a line read is worth sending to the translator for `target`, the person reading `reads` too (primary tags).
 pub fn needs_translating(text: &str, target: &str, reads: &[String]) -> bool {
+    let prose = crate::addresses::prose(text);
+    let text = prose.as_ref();
     let c = Counts::of(text);
     // Nothing to read: numbers, a time, symbols, one Latin or Cyrillic letter. One Chinese character or kana or Hangul
     // syllable is a word ("男", "出口"'s "口" alone on a door).

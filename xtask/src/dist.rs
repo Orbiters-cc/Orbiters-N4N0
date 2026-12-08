@@ -388,8 +388,20 @@ fn check_staged(stage: &Path, version: &str) -> anyhow::Result<()> {
     for name in files {
         let path = stage.join(&name);
         let bytes = std::fs::read(&path).with_context(|| format!("{} cannot be read", path.display()))?;
+        if name == "orbiters-desktop.exe" {
+            ensure_no_eye_patch_writer(&bytes)?;
+        }
         ensure_says_version(&path, &bytes, version)?;
     }
+    Ok(())
+}
+
+/// The recording writer opens this lock for every PNG. Check the actual executable that
+/// will be packed, including when a previously built file survived a failed replacement.
+fn ensure_no_eye_patch_writer(bytes: &[u8]) -> anyhow::Result<()> {
+    const WRITER_LOCK: &[u8] = b"source-checks.limit.lock";
+    anyhow::ensure!(!bytes.windows(WRITER_LOCK.len()).any(|w| w == WRITER_LOCK),
+        "the staged desktop executable contains the sandbox eye-patch writer");
     Ok(())
 }
 
@@ -451,6 +463,12 @@ fn find_signtool() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shipping_rejects_an_executable_with_the_sandbox_eye_patch_writer() {
+        assert!(super::ensure_no_eye_patch_writer(b"MZ default desktop").is_ok());
+        assert!(super::ensure_no_eye_patch_writer(b"MZ...source-checks.limit.lock...").is_err());
+    }
 
     #[test]
     fn the_product_version_is_read_from_a_version_resource() {

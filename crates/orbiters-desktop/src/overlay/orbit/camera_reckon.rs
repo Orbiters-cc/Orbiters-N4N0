@@ -63,6 +63,29 @@ pub const LYING_TAKE: TakeRule = TakeRule { point: [-0.1058, -0.0036, 0.0826], c
 /// ([`REPICK_AFTER_LET_GO`]): nearer than a lying take. Fitted on 294 presses around a held panel: 96.3 % (91.2 % left out), 97.3 % outside ±3 cm.
 pub const HELD_TAKE: TakeRule = TakeRule { point: [-0.0321, -0.0322, 0.0857], centre: [0.0, -0.0002, -0.0157], half: [0.1455, 0.0835, 0.0436], reach: 0.0676 };
 
+#[derive(Clone, Copy, Debug)]
+struct MissedTake {
+    receiver: Matrix34,
+    rule: TakeRule,
+    origin: TakeOrigin,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum TakeOrigin {
+    Room,
+    GiverAtEdge(Matrix34),
+    ReleaseToEdge(Matrix34),
+}
+
+impl MissedTake {
+    fn receiver_still(&self, now: &Matrix34) -> bool {
+        let d = sub(column(now, 3), column(&self.receiver, 3));
+        let rel = then(&undone(&self.receiver), now);
+        let trace = rel.m[0][0] + rel.m[1][1] + rel.m[2][2];
+        dot(d, d).sqrt() <= 0.02 && ((trace - 1.0) / 2.0).clamp(-1.0, 1.0).acos().to_degrees() <= 5.0
+    }
+}
+
 /// Whether `hand`'s grip (its controller at `pose`) takes the panel by `rule`.
 pub fn vrchat_takes(rule: &TakeRule, panel: &Matrix34, pose: &Matrix34, hand: usize, scale: f32) -> bool {
     // A pose SteamVR flags valid can still hold NaN or infinity: `max(0.0)` below would read NaN as "inside", and the panel would be
@@ -209,6 +232,12 @@ pub fn opening(head: &Matrix34, left: &Matrix34) -> Matrix34 {
 
 /// A correction smaller than this (metres) is left alone: two sightings that agree on so little are the picture's own noise.
 pub const CORRECTION_DEADBAND_M: f32 = 0.004;
+/// How far from VRChat's panel a world learnt after N4N0's marks measured the copy may say the copy is: the marks' own error and a little.
+pub const MEASURED_OFFSET_AT_MOST_M: f32 = 0.02;
+/// VRChat's world is learnt only from poses of the copy at this many places, each [`PLACE_APART_M`] from the others: at two still places
+/// the fit has two places for seven unknowns and any offset fits them (the sandbox, 2026-12-06: 1.3 mm residual with the copy 25 cm off).
+pub const PLACES_AT_LEAST: usize = 3;
+pub const PLACE_APART_M: f32 = 0.04;
 /// A sighting this soon after a hand took the panel or let it go says nothing of the offset (VRChat's own grab, and the picture's age, are in it).
 pub const SETTLE: std::time::Duration = std::time::Duration::from_millis(200);
 /// While held, the hand must have moved less than this over the [`STILL_OVER`] before a sighting (metres, degrees): the picture is older than the
@@ -488,6 +517,10 @@ pub struct Reckon {
     laid_by: Option<Fit>,
     /// When each hand last let go of it ([`REPICK_AFTER_LET_GO`]).
     let_go_at: [Option<std::time::Instant>; 2],
+    /// Each hand's grip press judged out of VRChat's reach, while its grip stays held: the hand's pose at the press and whether it was judged
+    /// a takeover of a held panel ([`HELD_TAKE`]) or a take of a lying one. Judged against where we believed the panel; a measure may show it
+    /// was in reach ([`Reckon::retake`]).
+    missed_take: [Option<MissedTake>; 2],
     /// The rules before batch 1201 G (a takeover from [`GRAB_REACH_M`], no same-frame repick), for replays measuring the change.
     #[cfg(test)]
     rules_before: bool,
@@ -690,6 +723,14 @@ impl Reckon {
         let (was_grips, was_triggers) = (self.grips, self.triggers);
         self.grips = grips;
         self.triggers = triggers;
+        for h in 0..2 {
+            if !grips[h] || self.missed_take[h].is_some_and(|edge| {
+                hands[h].is_none_or(|pose| !edge.receiver_still(&pose))
+                    || (matches!(edge.origin, TakeOrigin::GiverAtEdge(_)) && hands[1 - h].is_none())
+            }) {
+                self.missed_take[h] = None;
+            }
+        }
         let Some(at) = self.at else { return (None, happened) };
         let mut room = match self.held {
             Some(hand) => match hands[hand] {
@@ -718,6 +759,11 @@ impl Reckon {
                 happened.taken = Some(other);
                 happened.passed_from = Some(hand);
             } else if !grips[hand] {
+                if let Some(edge) = self.missed_take[other].as_mut() {
+                    if let (TakeOrigin::GiverAtEdge(giver), Some(release)) = (edge.origin, hands[hand]) {
+                        edge.origin = TakeOrigin::ReleaseToEdge(then(&giver, &undone(&release)));
+                    }
+                }
                 self.held = None;
                 self.at = Some(room);
                 self.let_go_at[hand] = Some(now);
@@ -736,7 +782,10 @@ impl Reckon {
                         happened.taken = Some(other);
                         happened.passed_from = Some(hand);
                     }
-                    None => happened.ignored = Some(other),
+                    None => {
+                        happened.ignored = Some(other);
+                        self.missed_take[other] = hands[other].zip(hands[hand]).map(|(receiver, giver)| MissedTake { receiver, rule: HELD_TAKE, origin: TakeOrigin::GiverAtEdge(giver) });
+                    }
                 }
             }
         } else {
@@ -764,6 +813,9 @@ impl Reckon {
                         happened.taken = Some(hand);
                         break;
                     }
+                    if !self.rules_before() {
+                        self.missed_take[hand] = hands[hand].map(|receiver| MissedTake { receiver, rule: if same_frame { HELD_TAKE } else { LYING_TAKE }, origin: TakeOrigin::Room });
+                    }
                 }
             }
         }
@@ -786,6 +838,9 @@ impl Reckon {
             *self = Self { grips, triggers, closed: true, ..Self::default() };
             return (None, happened);
         }
+        if happened.taken.is_some() {
+            self.missed_take = [None; 2];
+        }
         if happened.taken.is_some() || happened.let_go.is_some() {
             self.changed = Some(now);
         }
@@ -797,6 +852,31 @@ impl Reckon {
 impl Reckon {
     /// Put where VRChat's own camera says it is ([`Resync`]): held by `held` (whose pose then is `hand`), or lying, with its middle at `panel` in
     /// the room. A correction of who holds it and where, not of where it opens: nothing of it is kept for the avatar.
+    /// A measure puts the panel in no hand at `room` (Camera Reposition): whether a grip press we judged out of reach, against where we believed
+    /// the panel, reaches it where it is measured, that hand's grip held since and the hand still where it pressed (within 2 cm and 5°). Then
+    /// VRChat gave it that hand (turn11's press 44: the tools 37 mm off, the right hand's takeover judged 78 mm from the panel against a
+    /// 68 mm reach; from the measured panel, 59 mm). A hand that moved since would have carried it: not judged here.
+    pub fn retake(&self, room: &Matrix34, hands: [Option<Matrix34>; 2]) -> Option<usize> {
+        if self.held.is_some() || self.at.is_none() {
+            return None;
+        }
+        [1, 0].into_iter().find(|&h| {
+            let Some(edge) = self.missed_take[h].filter(|_| self.grips[h]) else { return false };
+            if !hands[h].is_some_and(|p| edge.receiver_still(&p)) {
+                return false;
+            }
+            // If the giver carried the panel to release, undo that travel. If the receiver
+            // already took it, the still receiver kept the panel where it is measured now.
+            let at_edge = match edge.origin {
+                TakeOrigin::GiverAtEdge(_) => return false,
+                TakeOrigin::Room => *room,
+                TakeOrigin::ReleaseToEdge(back) => then(&back, room),
+            };
+            let reaches = |panel| vrchat_takes(&edge.rule, panel, &edge.receiver, h, self.scale());
+            reaches(&at_edge) && reaches(room)
+        })
+    }
+
     pub fn put(&mut self, held: Option<usize>, panel: Matrix34, hand: Option<Matrix34>) {
         if self.at.is_none() {
             return;
@@ -812,6 +892,7 @@ impl Reckon {
                 self.at = Some(panel);
             }
         }
+        self.missed_take = [None; 2];
         self.last = Some(panel);
         self.changed = Some(std::time::Instant::now());
     }
@@ -961,6 +1042,18 @@ pub fn fit_world(pairs: &[(Matrix34, Matrix34)], places_only: bool) -> Option<(W
     best(&mut (-20..=20).map(|i| around + (i as f32 * 0.1).to_radians())).or(Some(coarse))
 }
 
+/// At how many places the copy was in `pairs`, each [`PLACE_APART_M`] from every other one counted.
+pub fn places_apart(pairs: &[(Matrix34, Matrix34)]) -> usize {
+    let mut kept: Vec<[f32; 3]> = Vec::new();
+    for (_, r) in pairs {
+        let p = column(r, 3);
+        if kept.iter().all(|k| dot(sub(p, *k), sub(p, *k)).sqrt() >= PLACE_APART_M) {
+            kept.push(p);
+        }
+    }
+    kept.len()
+}
+
 /// The copy's own offset from VRChat's panel a fit may find: where we laid it at the opening is off by centimetres, never this (batch 1207,
 /// sandbox: a copy turned about one axis only left the offset along that axis unknown, and a near-singular solve "learnt" 337 m with a 0 mm
 /// residual, which sent the camera's tools and translations hundreds of metres away for the rest of the session).
@@ -1093,6 +1186,13 @@ pub struct Resync {
     eye: Option<f32>,
     /// The hands when the last pose was matched (a teleport moves VRChat's pose with them still).
     last_hands: Option<(std::time::Instant, [Option<Matrix34>; 2])>,
+    /// N4N0's marks put the copy on VRChat's panel since the camera opened (Reposition, the keeper): the copy is right since, and a world
+    /// that says it is off is a wrong one.
+    measured: bool,
+    /// Worlds fitted and not learnt (each a fit of too few places).
+    pub unlearnt: u32,
+    /// The last of them: why, how far it would have moved the copy (m), and at how many places apart the copy was.
+    pub unlearnt_last: Option<(&'static str, f32, usize)>,
     /// Replays: the teleport rule off (to measure what it does).
     #[cfg(test)]
     pub no_jump: bool,
@@ -1117,6 +1217,7 @@ impl Resync {
     /// Reposition measured VRChat's panel and put the copy on it (batch 1206): how VRChat's world lies over the room is learnt anew from here
     /// (what was learnt is what let the copy drift), and no offset of the person's is kept against a measure.
     pub fn repositioned(&mut self) {
+        self.measured = true;
         self.world = None;
         self.pairs.clear();
         self.kept_offset = [0.0; 3];
@@ -1432,6 +1533,24 @@ impl Resync {
         if residual >= 0.004 {
             return None;
         }
+        // A low residual says nothing at fewer than three places apart (two places, seven unknowns: any offset fits): not learnt, for
+        // everyone, marks or not; more places will learn it.
+        let places = places_apart(&pairs);
+        if places < PLACES_AT_LEAST {
+            self.note(received, "unlearnt", dot(offset, offset).sqrt());
+            self.unlearnt += 1;
+            self.unlearnt_last = Some(("the copy at fewer than three places apart", dot(offset, offset).sqrt(), places)); // i18n: not shown (diagnostics)
+            return None;
+        }
+        // N4N0's marks put the copy on VRChat's panel: it is right, so a world that says it is centimetres off is a fit of too few places
+        // (the sandbox, 2026-12-06: a held camera at two still places fit to 1.3 mm with the copy 25 cm off; moved by it, the copy hid the
+        // marks from the next press). Not learnt; more places may learn it.
+        if self.measured && dot(offset, offset).sqrt() > MEASURED_OFFSET_AT_MOST_M {
+            self.note(received, "unlearnt", dot(offset, offset).sqrt());
+            self.unlearnt += 1;
+            self.unlearnt_last = Some(("N4N0's marks measured the copy", dot(offset, offset).sqrt(), places)); // i18n: not shown (diagnostics)
+            return None;
+        }
         self.world = Some(world);
         self.note(received, "learnt", residual);
         Some(Resynced::Learnt { offset, residual_m: residual })
@@ -1649,6 +1768,33 @@ mod tests {
         let (_, h) = reckon.tick([near(-1.0), near(0.0)], [true, false], [false; 2]);
         assert_eq!((h.taken, h.let_go, h.ignored), (None, Some(1), Some(0)));
         assert_eq!(reckon.held_hand(), None);
+    }
+
+    /// turn11's press 44 (2026-12-07): the tools 37 mm off VRChat's panel, the right hand pressed to take it over from the left; judged against
+    /// the believed panel it was out of reach, so the left's let-go left it "lying" while VRChat had given it the right hand. A measure of
+    /// the panel where it is re-judges that press: in reach, the grip held since and the hand still, it is the right hand's. Out of reach
+    /// of the measured panel too, the grip let go, or the hand moved since: nothing.
+    #[test]
+    fn a_takeover_judged_against_a_wrong_panel_is_judged_again_where_it_is_measured() {
+        let rot = |m: [[f32; 3]; 3], at: [f32; 3]| Matrix34 { m: [[m[0][0], m[0][1], m[0][2], at[0]], [m[1][0], m[1][1], m[1][2], at[1]], [m[2][0], m[2][1], m[2][2], at[2]]] };
+        let believed = rot([[0.70902878, -0.61025387, 0.35337126], [-0.00010740757, 0.50101209, 0.86543727], [-0.7051819, -0.6136589, 0.35516703]], [0.13452163, 1.2992171, -0.35223272]);
+        let measured = rot([[0.6844147, -0.63095874, 0.36533648], [0.000121163095, 0.50117946, 0.8653404], [-0.7290954, -0.5922084, 0.34309146]], [0.1597997, 1.3048419, -0.3535696]);
+        let hand = |x: f32, z: f32, at: [f32; 3]| rot([[0.9063078, -0.21130913, 0.36599815], [0.0, 0.8660254, 0.5], [-0.42261827, -0.4531539, 0.7848856]], [at[0] + x, at[1], at[2] + z]);
+        let (left, right) = (hand(0.0, 0.0, [0.12, 1.28, -0.28]), hand(0.0, 0.0, [0.20, 1.30, -0.30]));
+        let run = |grip_after: bool, right_after: Matrix34| {
+            let mut reckon = Reckon::lying_at(believed);
+            reckon.tick([Some(left), Some(right)], [false; 2], [false; 2]);
+            assert_eq!(reckon.tick([Some(left), Some(right)], [true, false], [false; 2]).1.taken, Some(0));
+            let (_, h) = reckon.tick([Some(left), Some(right)], [true, true], [false; 2]);
+            assert_eq!((h.taken, h.ignored), (None, Some(1)), "out of reach of the believed panel");
+            assert_eq!(reckon.tick([Some(left), Some(right)], [false, true], [false; 2]).1.let_go, Some(0));
+            reckon.tick([Some(left), Some(right_after)], [false, grip_after], [false; 2]);
+            assert_eq!(reckon.held_hand(), None);
+            (reckon.retake(&measured, [Some(left), Some(right_after)]), reckon.retake(&believed, [Some(left), Some(right_after)]))
+        };
+        assert_eq!(run(true, right), (Some(1), None));
+        assert_eq!(run(false, right), (None, None), "the grip let go since");
+        assert_eq!(run(true, hand(0.05, 0.0, [0.20, 1.30, -0.30])), (None, None), "the hand moved since");
     }
 
     /// The same-poll pass keeps nightly's re-grip guard (REGRIP_LOST, 40 ms): A lets go, B takes it, then B lets go and A presses again.
@@ -2519,6 +2665,83 @@ mod tests {
         let carried = |t: u64| moved_by([0.2 + 0.5 * (t as f32 / 1000.0).min(0.4), 1.3, -0.3]);
         let (said, held) = run(&carried, None);
         assert!(said.contains(&Resynced::Silence) && held.is_none(), "{said:?} {held:?}");
+    }
+
+    /// N4N0's marks put the copy on VRChat's panel: a world saying the copy is centimetres off is a fit of too few places, never learnt
+    /// (the sandbox, 2026-12-06: the copy moved 25 cm by one, and the next press found no marks); the same poses with no measure are.
+    #[test]
+    fn after_the_marks_measured_the_copy_a_world_that_moves_it_is_not_learnt() {
+        let world = World { yaw: 1.2, scale: 0.925, at: [-8.7, -0.22, -6.85] };
+        let offset = [0.06, 0.04, 0.24];
+        let clock = std::time::Instant::now();
+        let ms = |v: u64| clock + std::time::Duration::from_millis(v);
+        let run = |measured: bool| {
+            let mut reckon = Reckon::lying_at(facing([0.0, 1.2, -0.3], [0.0, 1.65, 0.0]));
+            let mut resync = Resync::default();
+            if measured {
+                resync.repositioned();
+            }
+            let mut learnt = None;
+            for i in 0..20u64 {
+                let a = i as f32 * 0.3;
+                let copy = then(&facing([0.2 * a.sin(), 1.2 + 0.1 * a.cos(), -0.3 + 0.05 * (2.0 * a).sin()], [0.0, 1.65, 0.0]), &rotation_about([0.3, 1.0, 0.2], 0.4 * a.sin()));
+                let t = 1000 + 50 * i;
+                resync.turn(ms(t), Some(copy), [None, None], [false, false], &Happened::default());
+                if let Some(r @ Resynced::Learnt { .. }) = resync.sample(ms(t) + OSC_POSE_LATE, osc_of(&world, &then(&copy, &moved_by(offset))), false, None, &mut reckon) {
+                    if learnt.is_none() {
+                        learnt = Some(r);
+                    }
+                }
+            }
+            (learnt, resync.world.is_some(), resync.unlearnt)
+        };
+        let (learnt, world_kept, _) = run(false);
+        assert!(matches!(learnt, Some(Resynced::Learnt { .. })) && world_kept, "{learnt:?}");
+        let (learnt, world_kept, unlearnt) = run(true);
+        assert!(learnt.is_none() && !world_kept && unlearnt > 0, "{learnt:?}");
+    }
+
+    /// A held camera still at two places (the sandbox, 2026-12-06: stopped twice after carries): VRChat's poses, a millimetre off the copy's
+    /// as its frame time makes them, fit a world to a millimetre with any offset, as two places leave the fit one unknown short (it put the
+    /// copy 25 cm off at 1.3 mm). Never learnt at fewer than three places apart, marks or not; learnt, and right, at the third.
+    #[test]
+    fn a_world_is_never_learnt_from_fewer_than_three_places_apart() {
+        let world = World { yaw: 1.2, scale: 0.925, at: [-8.7, -0.22, -6.85] };
+        let eye = [0.0, 1.65, 0.0];
+        let places = [
+            facing([0.20, 1.30, -0.30], eye),
+            then(&facing([0.05, 1.40, -0.35], eye), &rotation_about([0.3, 1.0, 0.2], 0.45)),
+            then(&facing([-0.10, 1.22, -0.28], eye), &rotation_about([1.0, 0.2, 0.0], -0.35)),
+        ];
+        let clock = std::time::Instant::now();
+        let ms = |v: u64| clock + std::time::Duration::from_millis(v);
+        let mut reckon = Reckon::lying_at(places[0]);
+        let mut resync = Resync { log_from: Some(clock), ..Resync::default() };
+        let mut learnt = None;
+        for i in 0..60u64 {
+            let (place, k) = ((i / 20) as usize, i as f32);
+            // The hand's tremor: half a millimetre and a tenth of a degree.
+            let copy = then(&places[place], &then(&moved_by([0.0005 * (1.3 * k).sin(), 0.0005 * (0.7 * k).cos(), 0.0]), &rotation_about([0.0, 1.0, 0.0], 0.0017 * (0.9 * k).sin())));
+            // VRChat's pose of it: a millimetre and a tenth of a degree off (its frame time against ours).
+            let mut osc = osc_of(&world, &copy);
+            for (n, by) in [0.001 * (2.1 * k).sin(), 0.001 * (1.7 * k).cos(), 0.0008 * (3.1 * k).sin(), 0.1 * (1.1 * k).sin(), 0.1 * (0.6 * k).cos(), 0.1 * (2.3 * k).sin()].into_iter().enumerate() {
+                osc[n] += by;
+            }
+            let t = 1000 + 50 * i;
+            resync.turn(ms(t), Some(copy), [None, None], [false, false], &Happened::default());
+            if let Some(Resynced::Learnt { offset, residual_m }) = resync.sample(ms(t) + OSC_POSE_LATE, osc, false, None, &mut reckon) {
+                if learnt.is_none() {
+                    learnt = Some((i, offset, residual_m));
+                }
+            }
+            assert!(place == 2 || resync.world.is_none(), "learnt at pose {i}, the copy at {} place(s)", place + 1);
+        }
+        let refused: Vec<f32> = resync.log.iter().filter(|(_, what, _)| *what == "unlearnt").map(|(_, _, by)| *by * 1000.0).collect();
+        eprintln!("two places: {} worlds refused, moving the copy {:.0}-{:.0} mm; then learnt {learnt:?}", refused.len(), refused.iter().copied().fold(f32::MAX, f32::min), refused.iter().copied().fold(0.0, f32::max));
+        assert!(!refused.is_empty() && resync.unlearnt as usize == refused.len(), "the two places' fits were met, and refused");
+        let (at, offset, _) = learnt.expect("learnt at the third place");
+        assert!(at >= 40, "learnt at pose {at}");
+        assert!(dot(offset, offset).sqrt() < 0.02, "the copy is right: offset {offset:?}");
     }
 
     /// Held still after a move: VRChat's last pose is exact, and the copy is put on it to the millimetre (it was 6 mm off, VRChat's frame time

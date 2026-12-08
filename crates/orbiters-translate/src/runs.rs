@@ -14,6 +14,10 @@ const GAP: f32 = 3.0;
 /// A run's box: its letters' height times this, and this much of a letter height before and after them.
 pub const RUN_HEIGHT: f32 = 1.5;
 const RUN_PAD: f32 = 0.45;
+/// The widest a letter is held (the steps it stays the recogniser's best guess), in letter heights. A letter is about as
+/// wide as it is high or less (W, a CJK square); batch 1207's near17g board had three slider bars, one above the other,
+/// read as one "三" held over 2.5 letter heights, at 100% in both eyes.
+pub(crate) const WIDEST_LETTER: f32 = 1.6;
 
 /// The letters' own height in a box the detector made larger by its "unclip" distance on every side (DB's
 /// `d = area × 1.5 / perimeter`, found back by halving: the larger the letters, the larger the box).
@@ -66,6 +70,9 @@ pub fn split(line: &Line) -> Vec<Line> {
     // one word or one CJK label are about a letter height apart or less; a pictogram or a panel's edge is several.
     let gap = GAP * h / length;
     let middle = |i: usize| (line.glyphs[i].1[0] + line.glyphs[i].1[1]) / 2.0;
+    // A letter held far wider than letters are is a shape the recogniser named (bars, a rule, a frame's edge): like an
+    // unsure letter it parts runs and never ends one, so alone it is no text.
+    let letter = |i: usize| letters_in(&line.glyphs[i].0) && (line.glyphs[i].1[1] - line.glyphs[i].1[0]) * length <= WIDEST_LETTER * h;
     // Runs of glyph indices.
     let mut runs: Vec<Vec<usize>> = Vec::new();
     let mut current: Vec<usize> = Vec::new();
@@ -73,7 +80,7 @@ pub fn split(line: &Line) -> Vec<Line> {
     for (i, (text, _, _)) in line.glyphs.iter().enumerate() {
         // Any letter, sure or not: a misread letter inside a word ("West Fxit") does not part it. Unsure letters are only
         // left out at a run's ends (below).
-        if letters_in(text) {
+        if letter(i) {
             if let Some(j) = last_letter {
                 if middle(i) - middle(j) > gap {
                     runs.push(std::mem::take(&mut current));
@@ -95,7 +102,7 @@ pub fn split(line: &Line) -> Vec<Line> {
     runs.into_iter()
         .filter_map(|run| {
             // Marks, and letters read without sureness (a pictogram's edge read as one), at its ends are not part of it.
-            let kept = |i: &&usize| letters_in(&line.glyphs[**i].0) && line.glyphs[**i].2 >= SURE_LETTER;
+            let kept = |i: &&usize| letter(**i) && line.glyphs[**i].2 >= SURE_LETTER;
             let first = *run.iter().find(kept)?;
             let last = *run.iter().rev().find(kept)?;
             let text: String = line.glyphs[first..=last].iter().map(|g| g.0.as_str()).collect::<String>().trim().to_string();
@@ -154,5 +161,20 @@ mod tests {
         let runs = split(&l);
         assert_eq!(runs.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), vec!["We st", "Ex"]);
         assert_eq!(split(&Line { glyphs: vec![], ..l.clone() }).len(), 1, "a line without letter places is kept whole");
+    }
+
+    /// near17g: three slider bars, one above the other, read as one "三" held along most of their length (2.5 letter
+    /// heights) and shown as "3". A letter that wide is a shape; the same glyph a letter wide is text, and a word beside
+    /// the shape stays.
+    #[test]
+    fn a_letter_held_far_wider_than_letters_are_is_no_text() {
+        let h = letter_height(&line(&[]).boxed);
+        let wide = WIDEST_LETTER * h / 1000.0;
+        let bars = line(&[("三", 0.10, 0.10 + 2.5 * h / 1000.0, 0.99)]);
+        assert!(split(&bars).is_empty(), "{:?}", split(&bars).iter().map(|r| &r.text).collect::<Vec<_>>());
+        let letter = line(&[("三", 0.45, 0.45 + 0.9 * h / 1000.0, 0.99)]);
+        assert_eq!(split(&letter).iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), vec!["三"]);
+        let beside = line(&[("三", 0.05, 0.05 + 2.0 * wide, 0.99), ("E", 0.60, 0.62, 0.99), ("x", 0.62, 0.64, 0.99)]);
+        assert_eq!(split(&beside).iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), vec!["Ex"]);
     }
 }

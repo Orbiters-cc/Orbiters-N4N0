@@ -1151,7 +1151,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             }
         }
         // In the VR sandbox only (a debug build it started): a press of the strip asked for by a file, for making reports of known cases.
-        if cfg!(debug_assertions) && mismatch_pressed.is_none() && std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_some() {
+        if mismatch_pressed.is_none() && crate::steamvr_start::sandbox_test_app() {
             if let Some(file) = std::env::var_os("ORBITERS_SANDBOX_LOGS").map(|d| std::path::PathBuf::from(d).join("mismatch-press.txt")).filter(|f| f.is_file()) {
                 let asked = std::fs::read_to_string(&file).unwrap_or_default();
                 let _ = std::fs::remove_file(&file);

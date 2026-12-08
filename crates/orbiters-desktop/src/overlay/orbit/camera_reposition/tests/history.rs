@@ -1,0 +1,312 @@
+//! 2026-12-07 (turn13's press 15): the overlay's own turns stall (at 72 Hz one frame missed is 27.8 ms, over `POSES_DENSE`), every vote
+//! whose window holds the stall is unknown, and the press used to end "hold still" on a drifting hand no vote could judge. SteamVR's pose
+//! history fills the stalled moments, once it is seen to answer for the past.
+
+use super::*;
+
+/// History seen answering for the past on a moving device, as the overlay's check finds it: three agreeing checks.
+fn trust(r: &mut Reposition) {
+    for _ in 0..HISTORY_TRUSTED_AFTER {
+        assert_eq!(r.history_checked([Some(identity()); 3], [Some(pos(0.0005, 0.0, 0.0)); 3], [Some(pos(0.03, 0.0, 0.0)); 3], [[None; 3]; 2]), Some(true));
+    }
+}
+
+#[test]
+fn history_is_trusted_only_once_seen_answering_for_the_past() {
+    let mut r = Reposition::default();
+    // Nothing moved: nothing to judge by.
+    assert_eq!(r.history_checked([Some(identity()), None, None], [Some(identity()), None, None], [Some(pos(0.001, 0.0, 0.0)), None, None], [[None; 3]; 2]), None);
+    // A runtime that answers the past with the present (the header promises now and the future only): never trusted.
+    for _ in 0..10 {
+        assert_eq!(r.history_checked([Some(pos(0.0, 0.0, 0.0)), None, None], [Some(pos(0.03, 0.0, 0.0)), None, None], [Some(pos(0.03, 0.0, 0.0)), None, None], [[None; 3]; 2]), Some(false));
+    }
+    assert!(r.history.iter().all(|d| !d.trusted()));
+    // Two agreeing, one not: the run starts again.
+    trust(&mut r);
+    assert!(r.history.iter().all(HistoryTrust::trusted));
+    assert_eq!(r.history_checked([None, Some(pos(0.0, 0.0, 0.0)), None], [None, Some(pos(0.02, 0.0, 0.0)), None], [None, Some(pos(0.03, 0.0, 0.0)), None], [[None; 3]; 2]), Some(false));
+    assert!(!r.history[1].trusted());
+    assert_eq!(r.history_record(), [(3, 10), (0, 1), (3, 0)]);
+}
+
+#[test]
+fn the_moments_a_stalled_turn_left_unseen() {
+    let t = Instant::now();
+    let ms = |v: u64| t + Duration::from_millis(v);
+    let mut r = Reposition::default();
+    r.turn(t, Some(identity()), [Some(identity()), None], Some(0), None, Duration::ZERO);
+    // Not asked before SteamVR's history is seen answering.
+    assert!(r.missing_moments(ms(50), ms(50)).is_empty());
+    trust(&mut r);
+    // A turn in time: none.
+    assert!(r.missing_moments(ms(25), ms(25)).is_empty());
+    // A 50 ms stall: four moments, 10 ms apart.
+    assert_eq!(r.missing_moments(ms(50), ms(50)), [10, 20, 30, 40].map(ms));
+    // 120 ms: those within SteamVR's 100 ms of history only.
+    assert_eq!(r.missing_moments(ms(120), ms(120)), (2..12).map(|i| ms(10 * i)).collect::<Vec<_>>());
+    // Over the gap a turn takes as an interruption: none.
+    assert!(r.missing_moments(ms(130), ms(130)).is_empty());
+    // A filled pose keeps order, holding and generation; one before the newest or with the holding hand untracked is not kept.
+    assert!(r.fill(ms(10), [Some(identity()), None]));
+    assert!(!r.fill(ms(10), [Some(identity()), None]));
+    assert!(!r.fill(ms(20), [None, Some(identity())]));
+    assert_eq!(r.filled(), 1);
+    assert_eq!(r.missing_moments(ms(50), ms(50)), [20, 30, 40].map(ms));
+}
+
+/// A press whose turns stall 50 ms in every 100 (each vote's 140 ms window holds a stall): with SteamVR's history, the votes are judged;
+/// without it, none is. Then "hold still" only on the kept poses' own evidence of a moving hand (1a): a still hand, "try again".
+#[test]
+fn a_press_with_stalled_turns_counts_its_votes() {
+    let t = Instant::now();
+    let grip = pos(0.0, 0.05, -0.4);
+    let run = |hand: &dyn Fn(f32) -> Matrix34, history: bool| {
+        let mut r = Reposition::default();
+        if history {
+            trust(&mut r);
+        }
+        r.press(t, then(&hand(0.0), &grip), U4, Some(0), true, false);
+        let mut decided = None;
+        let mut ms = 0u64;
+        while ms <= 1000 {
+            // The overlay stalls from 40 to 90 ms of every 100.
+            if !(41..90).contains(&(ms % 100)) {
+                let now = t + Duration::from_millis(ms);
+                for at in r.missing_moments(now, now) {
+                    let back = at.duration_since(t).as_secs_f32() * 1000.0;
+                    r.fill(at, [Some(hand(back)), None]);
+                }
+                r.turn(now, Some(identity()), [Some(hand(ms as f32)), None], Some(0), Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
+                // Pictures of 530-552 ms (windows 400-562 hold the stall of 440-490 and the start of 540-590), measured at the turn of 600 ms.
+                if ms == 600 {
+                    for at in [530u64, 541, 552] {
+                        let seen = then(&hand(at as f32), &grip);
+                        let _ = r.measured(&Measured { frame_index: Some(at as u32), frame_time_s: Some(1000.0 + at as f64 / 1000.0), ..marked_at(seen, identity()) });
+                    }
+                }
+                decided = decided.or(r.decide(now));
+            }
+            ms += 10;
+        }
+        (decided.or_else(|| r.decide(t + MEASURE_AT_MOST + Duration::from_millis(1))), r.filled(), r.tally.clone())
+    };
+    // Held still: placed by its three votes once the history fills the stalls; unjudged without.
+    match run(&|_| identity(), true) {
+        (Some(Outcome::Put { panel, pictures: 3, .. }), filled, _) => assert!(apart_m(&panel, &grip) < 0.001 && filled > 0, "{filled}"),
+        other => panic!("a still hand, stalls filled: {other:?}"),
+    }
+    let (unfilled, filled, tally) = run(&|_| identity(), false);
+    assert_eq!((unfilled, filled), (Some(Outcome::Missed(Missed::NotFound)), 0));
+    assert!(tally.is_some_and(|t| t.counted == 0 && t.unknown.iter().any(|(why, n)| why.contains("25 ms apart") && *n == 3)));
+    // Drifting 5 cm/s (7 mm over a vote's window, over AGREE_M): the filled votes moved; unfilled, no vote judged but the kept poses
+    // show the hand moving: "hold still" both ways.
+    let drift = |ms: f32| pos(0.05 * ms / 1000.0, 0.0, 0.0);
+    let (filled_drift, _, tally) = run(&drift, true);
+    assert_eq!(filled_drift, Some(Outcome::Missed(Missed::Moving)));
+    assert!(tally.is_some_and(|t| t.moved >= 3), "the filled votes are judged moved");
+    assert_eq!(run(&drift, false).0, Some(Outcome::Missed(Missed::Moving)));
+    // Drifting 1 cm/s (1.4 mm over a vote's window, under AGREE_M): still enough to place once filled; unfilled, "try again".
+    let slow = |ms: f32| pos(0.01 * ms / 1000.0, 0.0, 0.0);
+    assert!(matches!(run(&slow, true).0, Some(Outcome::Put { pictures: 3, .. })));
+    assert_eq!(run(&slow, false).0, Some(Outcome::Missed(Missed::NotFound)));
+}
+
+#[test]
+fn head_history_cannot_vouch_for_a_controller_and_rotation_can_revoke_it() {
+    let mut r = Reposition::default();
+    let t = Instant::now();
+    r.turn(t, Some(identity()), [Some(identity()); 2], Some(0), None, Duration::ZERO);
+    let rotated = with_rot(exp([0.0, 0.1, 0.0]), [0.0; 3]);
+    for _ in 0..HISTORY_TRUSTED_AFTER {
+        assert_eq!(r.history_checked([Some(identity()); 3], [Some(identity()), Some(rotated), None], [Some(rotated); 3], [[None; 3]; 2]), Some(false));
+    }
+    assert!(r.history[0].trusted());
+    assert!(r.missing_moments(t + Duration::from_millis(50), t + Duration::from_millis(50)).is_empty());
+    assert!(!r.fill(t + Duration::from_millis(10), [Some(identity()); 2]));
+    trust(&mut r);
+    // Matches the old translation exactly, but reports today's rotation.
+    r.history_checked([Some(identity()); 3], [Some(identity()), Some(rotated), Some(identity())], [Some(rotated); 3], [[None; 3]; 2]);
+    assert!(!r.history[1].trusted() && r.history[2].trusted());
+    assert!(r.fill(t + Duration::from_millis(10), [Some(identity()); 2]));
+    assert!(r.inserts[0].is_empty() && r.inserts[1].len() == 1);
+    // A stationary hand cannot prove historical support, but a wrong answer still disproves it.
+    r.history_checked([Some(identity()); 3], [Some(identity()), Some(identity()), Some(rotated)], [Some(identity()); 3], [[None; 3]; 2]);
+    assert!(r.inserts[1].is_empty() && !r.history[2].trusted());
+    trust(&mut r);
+    r.forget_history_device(1);
+    assert!(r.inserts[1].is_empty() && !r.history[2].trusted());
+}
+
+#[test]
+fn revoking_history_rejudges_existing_press_and_keeper_votes_against_live_polls() {
+    let t = Instant::now();
+    let at = |ms| t + Duration::from_millis(ms);
+    let grip = pos(0.0, 0.0, -0.3);
+    let hands = [Some(identity()), None];
+    let mut r = Reposition::default();
+    let mut keeper = Keeper::default();
+    trust(&mut r);
+    r.press(t, grip, U4, Some(0), true, false);
+    for ms in (0..=250).step_by(10).filter(|ms| !(91..140).contains(ms)) {
+        for moment in r.missing_moments(at(ms), at(ms)) {
+            assert!(r.fill(moment, hands));
+        }
+        r.turn(at(ms), Some(identity()), hands, Some(0), Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
+    }
+    for ms in [180, 190, 200] {
+        let m = Measured { frame_index: Some(ms), frame_time_s: Some(1000.0 + ms as f64 / 1000.0), ..marked_at(grip, identity()) };
+        r.measured(&m).unwrap();
+        r.kept_measure(&mut keeper, at(250), &m, Some(0)).unwrap();
+    }
+    let off = pos(0.02, 0.0, -0.3);
+    assert!(matches!(r.clone().decide(at(250)), Some(Outcome::Put { .. })));
+    assert!(keeper.clone().decide(&r, at(250), &off, U4, Some(0)).is_some());
+    let latest = pos(0.03, 0.0, 0.0);
+    r.history_checked([None, Some(identity()), None], [None, Some(latest), None], [None, Some(latest), None], [[None; 3]; 2]);
+    assert!(r.inserts[0].is_empty());
+    assert!(r.decide(at(250)).is_none());
+    assert!(keeper.decide(&r, at(250), &off, U4, Some(0)).is_none());
+    assert_eq!(r.decide(t + MEASURE_AT_MOST), Some(Outcome::Missed(Missed::NotFound)));
+    assert_eq!(r.tally().unwrap().counted, 0);
+}
+
+/// Reconstruct both reads from a known path. The earlier unpredicted poll lags its stamp
+/// by 7 ms, and the independent history answers at the requested time plus its own shift.
+fn checked_wave(path: impl Fn(f32) -> Matrix34, end_ms: u32) -> Reposition {
+    let mut r = Reposition::default();
+    let mut earned = false;
+    for ms in (80..=end_ms).step_by(65) {
+        let t = ms as f32;
+        let right = |time| [None, None, Some(path(time))];
+        let verdict = r.history_checked(right(t - 7.0), right(t), right(t + 65.0 - 7.0), [right(t - 10.0), right(t + 10.0)]);
+        assert_ne!(verdict, Some(false), "honest history at {ms} ms: {:?}", r.history_delta[2]);
+        assert!(!earned || r.history[2].trusted(), "trust lost at {ms} ms");
+        earned |= r.history[2].trusted();
+    }
+    assert!(earned && !r.history[0].trusted() && !r.history[1].trusted());
+    r
+}
+
+fn stalled_right_press(mut r: Reposition) {
+    let t = Instant::now();
+    let at = |ms| t + Duration::from_millis(ms);
+    let grip = pos(0.0, 0.05, -0.4);
+    let hands = [None, Some(identity())];
+    r.press(t, grip, U4, Some(1), true, false);
+    for ms in (0..=600).step_by(10) {
+        // The separate headset poll runs while the overlay is stalled.
+        r.read_heads.push_back((at(ms), Some(identity())));
+        if (41..90).contains(&(ms % 100)) { continue; }
+        for moment in r.missing_moments(at(ms), at(ms)) { assert!(r.fill(moment, hands)); }
+        r.turn(at(ms), Some(identity()), hands, Some(1), Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
+    }
+    for ms in [520, 535, 550] {
+        let m = Measured { exposure: Some((Eyes::Frame, at(600), at(600))), frame_index: Some(ms),
+            frame_time_s: Some(1000.0 + ms as f64 / 1000.0), ..marked_at(grip, identity()) };
+        r.measured(&m).unwrap();
+    }
+    assert!(r.filled() > 0);
+    assert!(matches!(r.decide(at(600)), Some(Outcome::Put { held: Some(1), panel, .. }) if apart_m(&panel, &grip) < 0.002));
+}
+
+#[test]
+fn waving_then_still_with_seven_ms_poll_lag_keeps_placing_through_stalls() {
+    // Translation peaks at 1.3 m/s, rotation at 230 degrees/s. Then both stop.
+    let pose = |ms: f32| {
+        let phase = (0.01 * ms.min(4000.0)).sin();
+        with_rot(exp([0.0, 0.4 * phase, 0.0]), [0.13 * phase, 0.0, 0.0])
+    };
+    stalled_right_press(checked_wave(pose, 5000));
+    if let Ok(file) = std::env::var("CAMERA_WAVE_RECORD") { replay_recorded_wave(file); }
+}
+
+#[test]
+fn shifted_and_latest_only_histories_fail_in_translation_and_in_rotation() {
+    for rotation in [false, true] {
+        let right = |ms: f32| {
+            let pose = if rotation { with_rot(exp([0.0, (0.22 * ms).to_radians(), 0.0]), [0.0; 3]) }
+                else { pos(0.0013 * ms, 0.0, 0.0) };
+            [None, None, Some(pose)]
+        };
+        for shift in [-15.0, 15.0, 84.0] {
+            let mut r = Reposition::default();
+            for ms in [0.0, 84.0, 168.0, 252.0] {
+                let t = ms + shift;
+                let around = if shift == 84.0 { [right(t); 2] } else { [right(t - 10.0), right(t + 10.0)] };
+                for poll_lag in [0.0, 7.0] {
+                    assert_eq!(r.history_checked(right(ms - poll_lag), right(t), right(ms + 84.0 - poll_lag), around), Some(false));
+                }
+            }
+            assert!(!r.history[2].trusted());
+        }
+    }
+}
+
+fn replay_recorded_wave(file: String) {
+    // Optional real trajectory in the same quantized XYZ + quaternion format as the flight record.
+    // The test above exercises the same check without an external recording.
+    let rows: Vec<(u64, [i32; 7])> = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    let points: Vec<_> = rows.iter().map(|(ns, v)| {
+        let [x, y, z, qx, qy, qz, qw] = v.map(|c| c as f32 / 10000.0);
+        let len = (qx*qx + qy*qy + qz*qz + qw*qw).sqrt();
+        let angle = 2.0 * (qw/len).clamp(-1.0, 1.0).acos();
+        let norm = (qx*qx + qy*qy + qz*qz).sqrt();
+        let w = if norm > 0.0 { [qx, qy, qz].map(|a| a * angle / norm) } else { [0.0; 3] };
+        ((ns - rows[0].0) as f32 * 1e-6, with_rot(exp(w), [x, y, z]))
+    }).collect();
+    let pose = |ms: f32| {
+        let i = points.partition_point(|p| p.0 < ms).clamp(1, points.len() - 1);
+        let (a, b) = (points[i-1], points[i]);
+        between(&a.1, &b.1, ((ms-a.0)/(b.0-a.0)).clamp(0.0, 1.0))
+    };
+    let end = points.last().unwrap().0 as u32 - 70;
+    println!("{} recorded right-hand polls, {} ms", points.len(), end);
+    let trusted = checked_wave(pose, end);
+    if let Ok(file) = std::env::var("CAMERA_STALLED_RECORD") { replay_still_pictures(&trusted, file); }
+    stalled_right_press(trusted);
+}
+
+/// Reuse the turn's optical solutions, frame dates and stalled poll schedule. The input file
+/// contains presses whose head and hands were identical at every recorded poll. Model the new
+/// independent HMD polls and the trusted historical replies at that stationary pose.
+fn replay_still_pictures(trusted: &Reposition, file: String) {
+    use serde_json::Value;
+    let data: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    let matrix = |v: &Value| Matrix34 { m: serde_json::from_value(v.clone()).unwrap() };
+    let reference = matrix(&data["reference"]);
+    for press in data["presses"].as_array().unwrap() {
+        let mut r = trusted.clone();
+        let start = Instant::now();
+        let head = matrix(&press["head"]);
+        let hands = [0, 1].map(|i| Some(matrix(&press["hands"][i])));
+        let hand = hands[1].unwrap();
+        let mut at = start;
+        let mut head_poll = start;
+        let mut outcome = None;
+        r.press(start, matrix(&press["copy"]), press["unit"].as_f64().unwrap() as f32, Some(1), true, false);
+        for event in press["events"].as_array().unwrap() {
+            if let Some(turn) = event["turn"].as_array() {
+                let elapsed = turn[0].as_u64().unwrap().saturating_sub(press["start_ns"].as_u64().unwrap());
+                at = start + Duration::from_nanos(elapsed);
+                let ahead = Duration::from_secs_f64(turn[1].as_f64().unwrap());
+                while head_poll <= at {
+                    r.read_heads.push_back((head_poll, Some(head)));
+                    head_poll += Duration::from_millis(8);
+                }
+                for moment in r.missing_moments(at + ahead, at) { r.fill(moment, hands); }
+                r.turn(at, Some(head), hands, Some(1), turn[2].as_f64(), ahead);
+            } else {
+                let look = &event["look"];
+                let m = Measured { exposure: Some((Eyes::Frame, at, at)), frame_index: Some(look[0].as_u64().unwrap() as u32),
+                    frame_time_s: look[1].as_f64(), unit: look[3].as_f64().unwrap() as f32, ..marked_at(matrix(&look[2]), matrix(&look[4])) };
+                let _ = r.measured(&m);
+            }
+            outcome = r.decide(at);
+            if outcome.is_some() { break; }
+        }
+        let Some(Outcome::Put { held: Some(1), panel, .. }) = outcome else { panic!("press {}: {outcome:?}", press["number"]) };
+        let error = apart_m(&then(&hand, &panel), &reference);
+        println!("recorded stalled press {} placed in {:.0} ms, {:.2} mm from still reference", press["number"], (at-start).as_secs_f32()*1000.0, error*1000.0);
+        assert!(r.filled() > 0 && error < 0.002 && at - start <= Duration::from_millis(900));
+    }
+}

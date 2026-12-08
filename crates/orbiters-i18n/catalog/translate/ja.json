@@ -144,7 +144,7 @@
   "World following: N4N0's eyes anchor on your avatar.": "ワールド追従：アバターの N4N0 目のアンカー。",
   "World following: N4N0's head anchor on your avatar. Upload it with a newer N4N0 for the eyes anchor.": "ワールド追従：アバターの N4N0 頭のアンカー。目のアンカーを使うには、新しい N4N0 でアップロードしてください。",
   "World following: asking your avatar for N4N0's world anchor…": "ワールド追従：アバターに N4N0 のワールドアンカーを問い合わせています…",
-  "World following: no N4N0 anchor on this avatar. Translations follow your sticks only, and drift as you move.": "ワールド追従：このアバターには N4N0 のアンカーがありません。翻訳はスティック操作だけに追従し、動くとずれていきます。",
+  "World following: no N4N0 anchor on this avatar, so translations follow your sticks only and drift as you move. Add N4N0 to the avatar with Toolkit to keep them in place.": "ワールド追従：このアバターには N4N0 のアンカーがないため、翻訳はスティック操作だけに追従し、動くとずれていきます。Toolkit でアバターに N4N0 を追加すると、その場に留まります。",
   "measuring…": "計測中…",
   "switch\u0004Off": "オフ",
   "switch\u0004On": "オン",

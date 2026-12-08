@@ -2549,6 +2549,11 @@ impl Panels {
     }
 
     /// Reposition was pressed since this was last asked.
+    /// A QR code's page is open over VRChat's camera.
+    pub(super) fn camera_page_up(&self) -> bool {
+        self.web.is_some()
+    }
+
     pub(super) fn take_reposition(&mut self) -> bool {
         std::mem::take(&mut self.reposition_asked)
     }

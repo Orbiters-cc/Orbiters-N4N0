@@ -53,6 +53,15 @@ fn record_to() -> Option<PathBuf> {
     logs.join("world-motion.on").is_file().then(|| logs.join("world-motion.jsonl"))
 }
 
+/// A build the VR sandbox started, with `anchor-batch-1205.on` in its logs folder: batch 1205's estimate of the world (each anchor
+/// reading against the one before, no VRChat scale) instead of the fused one, so one release build shows both, before and after
+/// (batch 1206). Never outside the sandbox.
+pub(super) fn sandbox_tuning() -> Option<orbiters_translate::motion::Tuning> {
+    std::env::var_os("ORBITERS_VR_SANDBOX_ROOT")?;
+    let logs = PathBuf::from(std::env::var_os("ORBITERS_SANDBOX_LOGS")?);
+    logs.join("anchor-batch-1205.on").is_file().then(orbiters_translate::motion::Tuning::batch_1205)
+}
+
 /// Whether the service is asked for VRChat's values and N4N0's world anchor is held: while a capture follows the world, while live
 /// translation reads the headset's view, and while a development build records.
 fn anchor_wanted(following: bool, translating: bool, recording: bool) -> bool {
@@ -68,6 +77,8 @@ struct Recorder {
 pub struct WorldMotion {
     clock: Instant,
     motion: Locomotion,
+    /// VRChat's tracking scale as last said (batch 1206), for a fresh estimate.
+    tracking_scale: Option<f32>,
     /// Following since the last time it was not.
     following: bool,
     steps: bool,
@@ -84,13 +95,15 @@ impl Default for WorldMotion {
 
 impl WorldMotion {
     pub fn new() -> Self {
-        let recorder = if cfg!(debug_assertions) { record_to() } else { None }.and_then(|path| {
+        // A development build, or any build the VR sandbox started (batch 1206: the owner's release builds are proven there).
+        let recordable = cfg!(debug_assertions) || std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_some();
+        let recorder = if recordable { record_to() } else { None }.and_then(|path| {
             let file = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|e| super::vr_log::line(&format!("the world motion recording could not be opened: {e}"))).ok()?; // i18n: not shown (a log's line)
             let mut marks = path.clone().into_os_string();
             marks.push(".mark");
             Some(Recorder { file: std::io::BufWriter::new(file), marks: PathBuf::from(marks), marks_read: None })
         });
-        let mut this = Self { clock: Instant::now(), motion: Locomotion::default(), following: false, steps: false, told: None, recorder };
+        let mut this = Self { clock: Instant::now(), motion: Locomotion::default(), following: false, steps: false, told: None, recorder, tracking_scale: None };
         if this.recorder.is_some() {
             this.begin();
             let start = Record::Start { t: 0.0, player_height: this.motion.player_height, steps: this.steps, desktop: false };
@@ -106,6 +119,12 @@ impl WorldMotion {
 
     fn begin(&mut self) {
         self.motion = Locomotion::default();
+        if let Some(tuning) = sandbox_tuning() {
+            self.motion.tuning = tuning;
+        }
+        if let Some(s) = self.tracking_scale {
+            self.motion.osc_value(0.0, orbiters_translate::motion::TRACKING_SCALE, s);
+        }
         self.motion.read_player_height(super::translate::vrchat_player_height());
         self.steps = super::worlds::view::vrchat_turns_in_steps().unwrap_or(false);
     }
@@ -141,6 +160,9 @@ impl WorldMotion {
                 self.write(&Record::Osc { t: at, n: name.clone(), v: *value });
             }
             self.motion.osc_value(at, name, *value);
+            if name == orbiters_translate::motion::TRACKING_SCALE {
+                self.tracking_scale = Some(*value);
+            }
         }
         if let Some(r) = self.recorder.as_mut() {
             if r.marks_read.is_none_or(|t| t.elapsed() >= Duration::from_millis(50)) {
@@ -162,6 +184,10 @@ impl WorldMotion {
             self.write(&Record::Turn { t: now, head, walk: input.walk, turn: input.turn, menu: input.menu_up, grip: input.grip });
         }
         let moved = self.motion.step(&input);
+        if self.recorder.is_some() {
+            // What this estimate shows (batch 1206: a live run's own, to set against replays of it).
+            self.write(&Record::Mapped { t: now, to_tracking: self.motion.to_tracking, follow: "world-motion".into() });
+        }
         (turn.following && moved != IDENTITY).then_some(moved)
     }
 }

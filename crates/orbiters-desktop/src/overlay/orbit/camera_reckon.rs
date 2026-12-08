@@ -734,7 +734,7 @@ impl Reckon {
     /// The live camera consumes menu-owned edges even if the menu closes before release.
     pub fn camera_step(&mut self, now: std::time::Instant, hands: [Option<Matrix34>; 2], grips: [bool; 2], triggers: [bool; 2], viewer: Option<[f32; 3]>, occupied: [bool; 2]) -> (Option<Matrix34>, Happened) {
         // A missed edge is also ineligible for a subsequent OSC holder guess.
-        if self.at.is_some() && (0..2).any(|h| grips[h] && !self.grips[h]) {
+        if self.at.is_some() && grips.contains(&true) {
             self.marks_control = true;
         }
         for h in 0..2 {
@@ -743,7 +743,7 @@ impl Reckon {
                 self.grips[h] = true;
                 self.missed_take[h] = None;
                 if self.held == Some(h) {
-                    if let Some(anchor) = self.pending_room.take() {
+                    if let Some(anchor) = self.pending_room.or(self.last) {
                         self.put(None, anchor, None);
                     }
                 }

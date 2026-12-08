@@ -95,6 +95,11 @@ fn a_stationary_measure_places_in_the_room_until_the_marks_identify_the_carrier(
     assert!(live.pending_anchor().is_none());
     let after = live.camera_step(now, hands, grip, [false; 2], None, [false; 2]).0.unwrap();
     assert!(super::super::camera_reposition::apart_m(&measured, &after) < 0.0001);
+    // An already confirmed controller that another panel takes loses transport
+    // at its last published position, even if it moved on this same poll.
+    let lost = live.camera_step(now, next, grip, [false; 2], None, [true, false]).0.unwrap();
+    assert_eq!(lost.m, after.m);
+    assert_eq!(live.held_hand(), None);
 }
 
 #[test]

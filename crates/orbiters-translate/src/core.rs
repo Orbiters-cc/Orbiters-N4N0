@@ -130,6 +130,8 @@ struct Request {
     target: String,
     keys: Vec<String>,
     batch: Batch,
+    world: bool,
+    forward: Vec<Option<String>>,
     asked: std::time::Instant,
 }
 
@@ -137,7 +139,7 @@ enum FromTranslator {
     /// Ready, after warming up this long.
     Warm(std::time::Duration),
     /// One line of a request translated (its key), before the others are.
-    Line(String, String, String),
+    Line(String, String, String, bool),
     /// The request done: how, how long it took, and how long its first line took.
     Answer(Request, Result<(), Failure>, std::time::Duration, Option<std::time::Duration>),
 }
@@ -186,10 +188,10 @@ impl TranslatorThread {
                     rested = false;
                     let t = std::time::Instant::now();
                     let mut first = None;
-                    let answer = crate::addresses::translate_each(translator.as_mut(),&r.batch, &mut |i, text| {
+                    let answer = crate::roundtrip::translate(translator.as_mut(),&r.batch,r.world,&r.forward, &mut |i, text| {
                         first.get_or_insert(t.elapsed());
                         if let Some(k) = r.keys.get(i) {
-                            let _ = give.send(FromTranslator::Line(r.target.clone(), k.clone(), text));
+                            let _ = give.send(FromTranslator::Line(r.target.clone(), k.clone(), text, r.world));
                         }
                     });
                     if give.send(FromTranslator::Answer(r, answer, t.elapsed(), first)).is_err() {
@@ -543,7 +545,7 @@ impl Core {
             if let std::collections::hash_map::Entry::Vacant(e) = self.born.entry(t.id) {
                 e.insert((now, read_at));
                 if self.no_cache {
-                    self.cache.remove(&self.reader.target, &t.key);
+                    self.cache.remove(&crate::roundtrip::cache_target(&self.reader.target,&t.key,t.world_source), &t.key);
                 }
             }
         }
@@ -577,8 +579,12 @@ impl Core {
                 break;
             }
             // A clearer read of a line shown asks for its translation anew: meanwhile the one shown stays.
-            let Some(translation) = self.cache.get(&target, &t.key).or_else(|| self.painted.get(&t.id).map(|p| &p.0)
-                .filter(|old| crate::addresses::valid_answer(&t.key, old))) else { continue };
+            let guarded = t.world_source && crate::roundtrip::short(&t.key);
+            let cache = crate::roundtrip::cache_target(&target,&t.key,t.world_source);
+            let Some(translation) = self.cache.get(&cache, &t.key).or_else(|| {
+                if guarded { return None; }
+                self.painted.get(&t.id).map(|p| &p.0).filter(|old| crate::addresses::valid_answer(&t.key,old))
+            }) else { continue };
             if same_text(translation, &t.text) {
                 continue;
             }
@@ -642,8 +648,8 @@ impl Core {
                 }
             }
         }
-        let waiting = self.in_flight.len() + self.tracker.tracks.iter().filter(|t| self.cache.get(&target, &t.key).is_none()).count().min(1);
-        if self.first_seen.is_none() && self.tracker.tracks.iter().any(|t| self.cache.get(&target, &t.key).is_none()) {
+        let waiting = self.in_flight.len() + self.tracker.tracks.iter().filter(|t| self.cache.get(&crate::roundtrip::cache_target(&target,&t.key,t.world_source), &t.key).is_none()).count().min(1);
+        if self.first_seen.is_none() && self.tracker.tracks.iter().any(|t| self.cache.get(&crate::roundtrip::cache_target(&target,&t.key,t.world_source), &t.key).is_none()) {
             self.first_seen = Some(std::time::Instant::now());
         }
         if !self.first_shown && !quads.is_empty() {
@@ -677,7 +683,7 @@ impl Core {
                     self.log.push(format!("translator ready after {:.0} ms of warming up", took.as_secs_f64() * 1000.0)); // i18n: not shown (a log's line)
                     continue;
                 }
-                FromTranslator::Line(target, key, text) => {
+                FromTranslator::Line(target, key, text, world) => {
                     // Shown now, before the rest of its batch.
                     self.answered += 1;
                     self.last_failure = None;
@@ -688,7 +694,7 @@ impl Core {
                     if target == self.reader.target {
                         self.arrived.insert(key.clone(), self.clock.elapsed().as_secs_f64());
                     }
-                    self.cache.put(&target, &key, text);
+                    self.cache.put(&crate::roundtrip::cache_target(&target,&key,world), &key, text);
                     self.cache_changed = true;
                     continue;
                 }
@@ -711,7 +717,7 @@ impl Core {
                 Ok(()) => self.last_failure = None,
                 Err(f) => {
                     for k in &request.keys {
-                        if self.cache.get(&request.target, k).is_none() {
+                        if self.cache.get(&crate::roundtrip::cache_target(&request.target,k,request.world), k).is_none() {
                             note_failed(&mut self.failed, (request.target.clone(), k.clone()), now);
                         }
                     }
@@ -734,7 +740,7 @@ impl Core {
             .tracker
             .tracks
             .iter()
-            .filter(|t| !crate::addresses::only(&t.key) && self.cache.get(&target, &t.key).is_none())
+            .filter(|t| !crate::addresses::only(&t.key) && self.cache.get(&crate::roundtrip::cache_target(&target,&t.key,t.world_source), &t.key).is_none())
             .filter(|t| !self.failed.get(&(target.clone(), t.key.clone())).is_some_and(|at| now - at < FAILED_RETRY_S))
             .map(|t| (self.gaze.map_or(0.0, |g| gaze_priority(t, g)) + if t.settled() { 0.0 } else { 0.1 }, t))
             .collect();
@@ -756,14 +762,19 @@ impl Core {
             self.in_flight.insert((target.clone(), k.clone()));
         }
         self.asked_at = Some(std::time::Instant::now());
-        if self.translator.send.send(Request { target, keys, batch, asked: std::time::Instant::now() }).is_err() {
+        let world=self.tracker.world_reads;
+        let forward=keys.iter().map(|k| if world && crate::roundtrip::short(k) {
+            self.cache.get(&target,k).cloned()
+        } else {None}).collect();
+        if self.translator.send.send(Request { target, keys, batch, world, forward, asked: std::time::Instant::now() }).is_err() {
             self.in_flight.clear();
         }
     }
 
     /// A translation already known.
     pub fn cached(&self, text: &str) -> Option<&String> {
-        self.cache.get(&self.reader.target, &crate::track::key(text))
+        let key = crate::track::key(text);
+        self.cache.get(&crate::roundtrip::cache_target(&self.reader.target,&key,self.tracker.world_reads), &key)
     }
 }
 
@@ -807,6 +818,11 @@ mod tests {
     use super::*;
     use crate::place::Placed;
     use crate::track::{Seen, Sighting};
+
+    // Geometry and retention fixtures start with these translations already approved.
+    fn known_world(core: &mut Core, text:&str, answer:String) {
+        core.cache.put(&crate::roundtrip::cache_target("fr",text,true),text,answer);
+    }
 
     struct Echo;
     impl Translator for Echo {
@@ -872,6 +888,37 @@ mod tests {
     }
 
     #[test]
+    fn short_world_labels_need_a_cached_round_trip_before_their_first_paint() {
+        struct Model(Arc<std::sync::Mutex<Vec<String>>>);
+        impl Translator for Model {
+            fn translate(&mut self, batch:&Batch)->Result<Vec<String>,Failure> {
+                Ok(batch.lines.iter().map(|l| {
+                    self.0.lock().unwrap().push(l.text.clone());
+                    match (batch.target.as_str(),l.text.as_str()) {
+                        ("en","Il est")=>"He is", ("fr","Chairs")=>"Chaise", ("en","Chaise")=>"chair",
+                        other=>panic!("unexpected {other:?}"),
+                    }.to_owned()
+                }).collect())
+            }
+        }
+        let calls=Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut core=Core::new(None,Box::new(Model(calls.clone())),Reader {target:"fr".into(),reads:vec![]});
+        core.tracker.world_reads=true;
+        core.cache.put("fr","Iwilignt","Il est".into());
+        for n in 0..100 {
+            core.tracker.update(n as f64,vec![line("Iwilignt",0.)],&|_|Seen::Open);
+            assert!(core.after_look(n as f64,gaze(0.),Default::default()).quads.is_empty());
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(core.cached("Iwilignt").map(String::as_str),Some("Iwilignt"));
+        assert_eq!(*calls.lock().unwrap(),["Il est"]);
+        core.tracker.forget_rows();
+        let correct=settle(&mut core,&||vec![line("Chairs",0.)],0.);
+        assert_eq!(correct.quads.len(),1);
+        assert_eq!(*calls.lock().unwrap(),["Il est","Chairs","Chaise"]);
+    }
+
+    #[test]
     fn protected_addresses_never_acquire_a_quad_and_the_worker_copies_one_inside_prose() {
         struct JustProse;
         impl Translator for JustProse {
@@ -925,7 +972,7 @@ mod tests {
                 core.tracker.world_reads = true;
                 let rows: Vec<_> = (0..count).map(|i| {
                     let text = format!("Source {i}");
-                    core.cache.put("fr", &text, format!("Label {i}"));
+                    known_world(&mut core, &text, format!("Label {i}"));
                     let mut row = line(&text, 0.);
                     row.placed.pose[0][3] = [-0.6, 0.0, 0.6][i % boards];
                     row.placed.pose[1][3] = (i / boards) as f32 * 0.025 - 0.45;
@@ -1033,7 +1080,7 @@ mod tests {
         let look = Look { pair: crate::place::Pair { pictures: [image;2], views: [eye;2], from: [[0;2];2] },
             area: [0,0,160,160], shown: &[], zoom: None };
         let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
-        core.cache.put("fr", "Door", "Porte".into());
+        known_world(&mut core, "Door", "Porte".into());
         let read = |s| pipeline::ReadLines { world: Some(vec![line(s,0.)]), ..Default::default() };
         for time in [0.,1.] { core.follow(time,&look,read("Door"),Default::default(),gaze(0.)); }
         let id = *core.shown.iter().next().unwrap();
@@ -1052,7 +1099,7 @@ mod tests {
         let picture = |on| if on { pipeline::rgba(800,800,&ink) } else { pipeline::rgba(800,800,&flat) };
         let look = |left,right| Look {pair:crate::place::Pair {pictures:[picture(left),picture(right)],views:[eye;2],from:[[0;2];2]},area:[0,0,800,800],shown:&[],zoom:None};
         let mut core = Core::new(None, Box::new(Echo), Reader { target:"fr".into(), reads:vec![] });
-        core.cache.put("fr", "Gate", "Porte".into());
+        known_world(&mut core, "Gate", "Porte".into());
         let source = |found| pipeline::ReadLines { world:Some(if found { vec![line("Gate",0.)] } else { vec![] }), ..Default::default() };
         for time in [0.,1.] { core.follow(time,&look(true,true),source(true),Default::default(),gaze(0.)); }
         let id = *core.shown.iter().next().unwrap();
@@ -1077,7 +1124,7 @@ mod tests {
         row.placed.pose[1][3]=0.;
         let mut core=Core::new(None,Box::new(Echo),Reader{target:"fr".into(),reads:vec![]});
         core.tracker.world_reads=true;
-        core.cache.put("fr","Platform","Quai".into());
+        known_world(&mut core,"Platform","Quai".into());
         for at in [0.,1.] { core.tracker.update(at,vec![row.clone()],&|_| Seen::Open); }
         let quad=core.after_look(1.,gaze(0.),Default::default()).quads.remove(0);
         let face=pipeline::Shown{track:Some(quad.track),pose:quad.pose,width:quad.width,height:quad.height};
@@ -1182,7 +1229,7 @@ mod tests {
             ("foreground over the closed menu", initial, true, true),
         ] {
             let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
-            core.cache.put("fr", "Menu", "Sommaire".into());
+            known_world(&mut core, "Menu", "Sommaire".into());
             let mut feed = |time, views, pixels: &[Vec<u8>; 2], found, ids: Vec<u64>| {
                 let look = Look {
                     pair: crate::place::Pair { pictures: [0, 1].map(|i| pipeline::rgba(W, H, &pixels[i])), views, from: [[0; 2]; 2] },
@@ -1217,7 +1264,7 @@ mod tests {
     fn an_occluded_world_source_cannot_cover_its_row_forever() {
         let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
         core.tracker.world_reads = true;
-        core.cache.put("fr", "Gate open", "Ouvert".into());
+        known_world(&mut core, "Gate open", "Ouvert".into());
         for at in [0., 1.] {
             core.tracker.update(at, vec![line("Gate open", 0.)], &|_| Seen::Open);
         }
@@ -1557,7 +1604,7 @@ mod stop_tests {
         let (started, dropped) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let thread = TranslatorThread::start(Box::new(Long { stop: None, started: started.clone(), dropped: dropped.clone() }));
         let batch = Batch { target: "en".into(), lines: vec![crate::provider::Item { text: "Bonjour".into(), source: None }] };
-        thread.send.send(Request { target: "en".into(), keys: vec!["bonjour".into()], batch, asked: std::time::Instant::now() }).unwrap();
+        thread.send.send(Request { target: "en".into(), keys: vec!["bonjour".into()], batch, world: false, forward:vec![], asked: std::time::Instant::now() }).unwrap();
         let t = std::time::Instant::now();
         while !started.load(Ordering::Relaxed) && t.elapsed() < std::time::Duration::from_secs(5) {
             std::thread::sleep(std::time::Duration::from_millis(5));

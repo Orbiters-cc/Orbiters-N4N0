@@ -316,6 +316,24 @@ fn a_server_without_schemas_and_a_model_that_drops_lines_still_translate() {
 
 /// A translator that writes down each batch, and knows the sign's lines (anything else comes back in brackets).
 struct Recording(Arc<Mutex<Vec<Batch>>>);
+/// Placement fixtures prescribe their translations. Supply the inverse of those same
+/// fixture pairs when the worker checks them. The real model's round trips are measured separately.
+#[derive(Default)]
+struct FixtureTranslations<T>(T, std::collections::HashMap<String,String>);
+
+impl<T: Translator> Translator for FixtureTranslations<T> {
+    fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
+        if batch.target != "fr" {
+            return Ok(batch.lines.iter().map(|l| self.1.get(&l.text).expect("known fixture translation").clone()).collect());
+        }
+        let out=self.0.translate(batch)?;
+        for (line,answer) in batch.lines.iter().zip(&out) {
+            self.1.insert(answer.clone(),line.text.clone());
+        }
+        Ok(out)
+    }
+}
+
 impl Translator for Recording {
     fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
         self.0.lock().unwrap().push(batch.clone());
@@ -959,7 +977,7 @@ fn the_cover_spans_the_visible_strokes_in_both_recorded_eyes(engine: &mut pipeli
             Ok(vec!["Brosses".into(); batch.lines.len()])
         }
     }
-    let mut core = Core::new(None, Box::new(French), Reader { target: "fr".into(), reads: vec![] });
+    let mut core = Core::new(None, Box::new(FixtureTranslations(French,Default::default())), Reader { target: "fr".into(), reads: vec![] });
     let gaze = ([0.; 3], [0., 0., -1.]);
     for now in [0., 0.5] {
         let one = pipeline::ReadLines { world: Some(vec![s.clone()]), ..Default::default() };
@@ -1086,7 +1104,7 @@ fn wide_and_offset_words_on_a_stationary_board(engine: &mut pipeline::Engine) {
         let size = [width, eye.height];
         let view = EyeView { size: size.map(|v| v as f32), ..views(&head_at(0.0, 0.0))[0] };
         let gaze = (geometry::origin(&view.eye), [0.0, 0.0, -1.0]);
-        let mut core = Core::new(None, Box::new(French), Reader { target: "fr".into(), reads: vec![] });
+        let mut core = Core::new(None, Box::new(FixtureTranslations(French,Default::default())), Reader { target: "fr".into(), reads: vec![] });
         let mut retry = None;
         for n in 1..=8 {
             let areas = pipeline::world_read_areas([size; 2], retry);
@@ -1136,7 +1154,7 @@ fn wide_and_offset_words_on_a_stationary_board(engine: &mut pipeline::Engine) {
     let (read, _) = engine.read_world(&look).unwrap();
     assert!(read.complete.is_empty() && !read.clipped.is_empty(), "physical edges cut this word: {read:?}");
     assert!(read.crop_requests.is_empty());
-    let mut core = Core::new(None, Box::new(French), Reader { target: "fr".into(), reads: vec![] });
+    let mut core = Core::new(None, Box::new(FixtureTranslations(French,Default::default())), Reader { target: "fr".into(), reads: vec![] });
     let mut retry = None;
     let mut attempts = 0;
     for n in 1..=12 {
@@ -1304,7 +1322,7 @@ fn registered_rows_cover_the_visible_blue_strokes_after_the_recorded_turn() {
             }
         })
         .collect();
-    let mut core = Core::new(None, Box::new(French), Reader { target: "fr".into(), reads: vec![] });
+    let mut core = Core::new(None, Box::new(FixtureTranslations(French,Default::default())), Reader { target: "fr".into(), reads: vec![] });
     core.tracker.eyes_registered = true;
     let gaze = (geometry::origin(&eye.eye), geometry::scale(geometry::axis(&eye.eye, 2), -1.));
     let feed = |v| pipeline::ReadLines { world: Some(v), ..Default::default() };
@@ -1377,7 +1395,7 @@ fn near17i_short_and_long_labels_cover_the_word_and_clear_its_bullet() {
     let look = Look { pair, area: [1480, 1300, w, h], shown: &[], zoom: None };
     let (read, _) = engine().read_world(&look).unwrap();
     let sources = read.world.unwrap();
-    let mut core = Core::new(None, Box::new(Words), Reader { target: "fr".into(), reads: vec![] });
+    let mut core = Core::new(None, Box::new(FixtureTranslations(Words,Default::default())), Reader { target: "fr".into(), reads: vec![] });
     let gaze = ([0.; 3], [0., 0., -1.]);
     let feed = |v| pipeline::ReadLines { world: Some(v), ..Default::default() };
     let total = sources.len();
@@ -1497,7 +1515,7 @@ fn replay_rest_sources(turns: &[&str]) {
             let origin = std::fs::read_to_string(folder.join(format!("{frame}.txt"))).unwrap();
             let origin: Vec<u32> = origin.split_whitespace().map(|v| v.parse().unwrap()).collect();
             let pictures = [0,1].map(|i| Picture::load_png(&folder.join(format!("{frame}-{i}.png"))).unwrap());
-            let mut core = Core::new(None, Box::new(Words(translations.clone())), Reader { target: "fr".into(), reads: vec![] });
+            let mut core = Core::new(None, Box::new(FixtureTranslations(Words(translations.clone()),Default::default())), Reader { target: "fr".into(), reads: vec![] });
             let gaze = ([0.; 3], [0., 0., -1.]);
             let mut scene = orbiters_translate::core::Scene::default();
             let mut original_address = None;

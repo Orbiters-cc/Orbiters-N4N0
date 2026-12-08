@@ -347,3 +347,29 @@ fn a_free_hand_can_settle_beside_the_panel_during_a_press() {
         assert_eq!(r.settled_room(&samples, at(490)).is_some(), !late_move);
     }
 }
+
+#[test]
+fn keeper_validates_ten_fresh_pictures_per_second_without_moving_an_aligned_panel() {
+    let t = Instant::now();
+    let mut rp = Reposition::default();
+    let mut keeper = Keeper::default();
+    let grip = pos(0.0, 0.0, -0.10);
+    let mut cost = Duration::ZERO;
+    let mut checks = 0;
+    for ms in (0..=10_200).step_by(10) {
+        let at = t + Duration::from_millis(ms);
+        let clock = 1000.0 + ms as f64 / 1000.0;
+        rp.turn(at, Some(identity()), [Some(identity()), None], Some(0), Some(clock), Duration::ZERO);
+        if ms < 300 || ms % 100 != 0 { continue; }
+        let m = Measured { frame_index: Some(ms as u32), frame_time_s: Some(clock - 0.025), unit: U4, ..marked_at(grip, identity()) };
+        let began = Instant::now();
+        rp.kept_measure(&mut keeper, at, &m, Some(0)).unwrap();
+        let put = keeper.decide(&rp, at, &grip, U4, Some(0));
+        cost += began.elapsed();
+        assert!(put.is_none());
+        checks += 1;
+        if checks >= KEEP_AGREEING { assert_eq!(keeper.confirmed, Some((at, Method::Marks))); }
+    }
+    assert_eq!(checks, 100);
+    println!("100 fresh pictures over ten simulated seconds, {:.3} ms/s in overlay validation", cost.as_secs_f64() * 100.0);
+}

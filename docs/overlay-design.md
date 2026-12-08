@@ -131,7 +131,13 @@ headset's two pixels a unit). A page and its sheet's back paint their parts of i
 shape is a row copy (`software.rs`: an opaque picture laid a texel a pixel is copied, nothing worked out per pixel), so a ground with a
 picture costs what the flat fill cost, and only where a tile changed. While it is being made, with no background chosen, with the
 retro look, or where no GPU could make it, the ground is `ink_950`. Changing the look keeps the last picture until the new one is
-there: a moment of the last waves, not a flash of ink.
+there: a moment of the last waves, not a flash of ink. A sheet at rest paints once for a new look, inside those 400 ms: what it asked
+for too early is kept as a time (`ground::Due`), and `ground::generation`, which the panels read every turn, counts a change once when
+that time has come, so the sheet paints again and the picture is made. No thread waits and no timer runs for it.
+
+**Under the tabs.** The picture runs under a sheet's head too, but there its pattern is taken to 35 % of itself, toward its own mean
+colour, in the one shape that already washes the head in the tool's colour (`look::HEAD_PATTERN`, `look::over`): the tabs' small names
+are read on something calm, and the head is still the page's ground going on. Nothing more is painted for it.
 
 ## Components
 
@@ -148,7 +154,8 @@ a point).
   whole list would shout. *Plain* (`tile`) for navigation and dismissal (Back, Close). Never two solid buttons side by side.
 - **Tabs** (one row, in the head): the open page's tab is a solid pill in its tool's colour with its name; the others are their icon
   (and name, where they fit) on the head's band, tonal when pointed.
-- **Head**: washed in the tool's colour over the ground's picture, a 2-unit line of the hue under it.
+- **Head**: washed in the tool's colour over the ground's picture, whose pattern is soft there ("Under the tabs"), a 2-unit line of
+  the hue under it.
 - **Slider**: a 30-unit bar to land a laser on; the set part solid accent; a white knob ringed in the dark ink; the value in words at
   its right in a column of its own. Pointed: the bar a step lighter.
 - **List row**: plain tile, pointed a step lighter with the ring; its picture at its left with the row's radius; its one action solid.
@@ -164,8 +171,8 @@ truly changes (a tab's pill), and then only that part.
 
 | Morph | In a headset | On a desktop | Time |
 | --- | --- | --- | --- |
-| Tile to page | the sheet grows out of the tile pressed: the overlay's own place and width (0.86 to 1 about the tile's middle) and alpha. Its page, its back and the pills over it are on one spring: one thing | the sheet's windows slide 26 units from the tile's side, all the same way, and fade in (`SourceConstantAlpha`); a layered window is not scaled | all but there in 170 ms, at rest within 19 frames at 72 Hz |
-| Tab to tab | the lit pill slides along the head to the new tab, its colour going from the one tool's to the other's; a tab is written in the pill's ink while it lies under it. The head alone is painted for it; the page changes once, as soon as it is painted | the same, the sheet's window handed whole at each step | 180 ms |
+| Tile to page | the sheet grows out of the tile pressed: the overlay's own place and width (0.86 to 1 about the tile's middle) and alpha. Its page, its back and the pills over it are on one spring: one thing. Each part's rectangle is made once a turn (`vr::lies_now`) and both the room's quad and the hand's come from it, so the picture and what a laser reaches on it stay one thing on the hand-mounted Quick Menu too | the sheet's windows slide 26 units from the tile's side, all the same way, and fade in (`SourceConstantAlpha`); a layered window is not scaled. The pointer is read where the window is seen, not where it is going (`desk_shared::off_its_place`) | all but there in 170 ms, at rest within 19 frames at 72 Hz |
+| Tab to tab | the lit pill slides along the head to the new tab, its colour going from the one tool's to the other's; a tab is written in the pill's ink while it lies under it. The head alone is painted for it; the page changes once, as soon as it is painted. Another tab pressed before it is home turns it from where it is, in the colour it has there | the same: a strip of the head to the back's window at each step, nothing to the page's | 180 ms |
 | Button to sheet | the same morph as a tile's: whatever is pressed and opens a sheet is what the sheet comes out of (a card of All tools, a cell of the ring). A sheet nothing was pressed for (a request of the service's, a view taken back) comes as parts did before | the same | the same |
 | A part appearing with others | as today: a spring (320, 24) from 26 units, 22 ms apart | the same | under 300 ms |
 
@@ -235,11 +242,31 @@ machine was busy enough to move a whole run's times by a third):
 | The loop, a tab switch, all its turns together | not higher: a turn's most 0.78 / 0.52 | 3.54 / 4.52 ms |
 
 The budget's "switch a page: one picture" is given up on purpose, for the pill's slide, and what it costs is this: in a headset seven or
-eight more hand-overs of the head's changed rows (about 0.03 MP each, the page's picture kept: `TabSlide::alone`); on a desktop the
-sheet's window whole at each step, some 21 times in 180 ms (14 MP a switch), since a layered window is handed whole. The bench counts
-those megapixels and the loop's own time (1 ms more a switch) but has no real window: what Windows takes to show them is not measured.
-Handing a window only its changed rows, or stepping the pill every other turn on a desktop, would cut it; neither is done. The sheet
-coming out of its tile paints nothing: it moves and sizes pictures that exist. No picture more is kept by either.
+eight more hand-overs of the head's changed rows (about 0.03 MP each, the page's picture kept: `TabSlide::alone`); on a desktop, since
+the review's fixes, the same strip of the head to the back's window at each step and nothing to the page's (table below; slices 3 and 4
+handed the sheet's two windows whole at each step, 14 MP a switch). The bench counts those megapixels and the loop's own time but has no
+real window: what Windows takes to show a layered window whose strip changed is not measured. The sheet coming out of its tile paints
+nothing: it moves and sizes pictures that exist. No picture more is kept by either.
+
+**Measured after the review's fixes** (a sheet's two desktop windows are handed only what they lack of its one picture:
+`Panels::rows_to_hand_on`, on `Change::to_hand_on` as SteamVR's texture already was; a strip's last painter tile reaches a few rows into
+the page, and those rows are compared with what the page shows and not handed over when they are the same. The bench on a desktop,
+three runs, a debug build on a busy machine: pictures and megapixels are exact counts, times are not given. "Before" is slices 3 and 4,
+"first" is 0.3.14-nightly.14):
+
+| Step on a desktop | Pictures first / before / now | Megapixels first / before / now |
+| --- | --- | --- |
+| Switch to Settings | 4 / 25 / 13 | 1.37 / 15.33 / 1.50 |
+| Switch to Instances | 4 / 25 / 13 | 1.37 / 15.32 / 1.50 |
+| Switch to Social | 3 / 24 / 12 | 1.36 / 15.32 / 1.45 |
+| Switch to Pictures (its pictures come in meanwhile) | 33 / 56 / 27 | 17.20 / 33.27 / 7.19 |
+| Worlds in 3D's first page | 4 / 26 / 13 | 1.37 / 16.03 / 1.51 |
+| Point at each tile of All tools | 38 / 37 / 37 | 12.49 / 12.47 / 2.32 |
+| Every step of the script | | 879.6 / 1141.6 / 366.4 (-58 % from the first) |
+
+A tab switch is nine pictures more than it first was, each a strip of the head (about 0.014 MP), for the same megapixels within a
+tenth. Pointing and the pictures' coming in fell as well: a part that changed in one place no longer hands its window whole. In a
+headset nothing changed by these fixes (SteamVR's one texture was already handed its changed rows); its bench was not run again.
 
 How it is proved: the same bench, same script, before and after each slice, in the default look with the background on
 (`--appearance orbiters:nunito:pattern-waves:accent`); the numbers go in each slice's commit message. Uploads to the GPU are timed with

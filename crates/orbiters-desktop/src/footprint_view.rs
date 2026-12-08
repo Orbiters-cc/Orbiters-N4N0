@@ -81,7 +81,12 @@ pub fn translation_switch(snap: &Snapshot) -> String {
     // The memory line, a sentence of its own (some of its texts end with their full stop, some do not).
     let ended = if line.ends_with(['.', '。']) { line.clone() } else { format!("{line}.") };
     if t.enabled {
-        return format!("{ended} {}", tr(mark("Off gives it back at once.")));
+        // Something of it in this computer's memory (its model loading or loaded here): Off gives it back. Stopped, or
+        // translated elsewhere, the line says there is nothing to give back.
+        let holds = t.provider == orbiters_core::settings::TranslateProvider::ThisComputer
+            && facts.status.server.is_none()
+            && facts.status.model.as_ref().is_some_and(|m| m.held != crate::state::ModelHeld::Released);
+        return if holds { format!("{ended} {}", tr(mark("Off gives it back at once."))) } else { ended };
     }
     // Let go, and still going back to the system: said as measured.
     let going = facts.status.model.as_ref().is_some_and(|m| m.held == crate::state::ModelHeld::Released) && line != tr(mark("Translation model: 0 MB · stopped"));
@@ -276,6 +281,10 @@ mod tests {
         snap.translate.set(TranslateStatus { model: Some(TranslateModel { role: "overlay".into(), before_mb: Some(100.0), held: ModelHeld::InMemory }), ..Default::default() });
         let on = translation_switch(&snap);
         assert!(on.starts_with("Translation model: 2.1 GB in memory") && on.ends_with("Off gives it back at once."), "{on}");
+        // On but not running (no VRChat to read): nothing to give back, and nothing said of it.
+        snap.translate.set(TranslateStatus::default());
+        assert_eq!(translation_switch(&snap), "Translation model: 0 MB · stopped.");
+        snap.translate.set(TranslateStatus { model: Some(TranslateModel { role: "overlay".into(), before_mb: Some(100.0), held: ModelHeld::InMemory }), ..Default::default() });
         snap.settings.translate.enabled = false;
         snap.translate.set(TranslateStatus { model: Some(TranslateModel { role: "overlay".into(), before_mb: Some(100.0), held: ModelHeld::Released }), ..Default::default() });
         assert_eq!(translation_switch(&snap), "Translation model: stopped, 2.1 GB still going back to the system.");

@@ -503,6 +503,44 @@ pub struct Coarse {
     pub edge_seed: bool,
 }
 
+/// A grab can rotate the actual panel far from the copy. The asymmetric
+/// convex pattern has five cyclic assignments when complete. With four
+/// discs also try each missing mark, including the fifth: four corners alone
+/// can never certify an orientation. The result only seeds a stereo reread.
+fn grab_pattern(discs: &[Marker], mirror: &Mirror, eye: &Matrix34, size: [f32; 2], unit: f32) -> Option<Matrix34> {
+    let n = discs.len();
+    if !(4..=MARKS).contains(&n) { return None; }
+    let middle: [f32; 2] = std::array::from_fn(|j| discs.iter().map(|d| d.at[j]).sum::<f32>() / n as f32);
+    let angle = |d: &Marker| (d.at[1] - middle[1]).atan2(d.at[0] - middle[0]);
+    let mut ordered = discs.to_vec();
+    ordered.sort_by(|a, b| angle(a).total_cmp(&angle(b)));
+    let layout = mark_units();
+    let mut found = None;
+    for missing in 0..=MARKS {
+        if (n == MARKS) != (missing == MARKS) { continue; }
+        let labels: Vec<_> = (0..MARKS).filter(|i| *i != missing).collect();
+        for start in 0..n {
+            let pairs: Vec<_> = labels.iter().enumerate().map(|(i, label)| {
+                let at = ordered[(start + i) % n].at;
+                (layout[*label], mirror.tangent(at[0] / size[0], at[1] / size[1]))
+            }).collect();
+            let Some(h) = camera_track::fit(&pairs) else { continue };
+            let Ok((local, _)) = camera_track::rigid_plane(h, width_m(unit)) else { continue };
+            let pose = then(eye, &local);
+            let fits = labels.iter().enumerate().all(|(i, label)| {
+                let disc = ordered[(start + i) % n];
+                project(eye, mirror, size, on_panel(&pose, unit, layout[*label])).is_some_and(|q|
+                    (q[0] - disc.at[0]).hypot(q[1] - disc.at[1]) <= (disc.radius_px * 0.5).max(1.0))
+            });
+            if fits {
+                if missing == ODD_MARK || found.is_some() { return None; }
+                found = Some(pose);
+            }
+        }
+    }
+    found
+}
+
 /// Mark-like discs kept for the whole-picture search at most: the likeliest by their size against the believed marks' (a busy world shows more).
 const COARSE_CANDIDATES_AT_MOST: usize = 24;
 
@@ -510,6 +548,10 @@ const COARSE_CANDIDATES_AT_MOST: usize = 24;
 /// the nominal case, round 3), the fourth where they say it is: `three` then, and only roughly (12-14 cm off on the sandbox's pictures, the
 /// corners they are ambiguous), so the reader does not measure from it.
 pub fn coarse_search(part: Part, mirror: &Mirror, eye: &Matrix34, believed: (Matrix34, f32)) -> Coarse {
+    search_discs(part, mirror, eye, believed, false)
+}
+
+fn search_discs(part: Part, mirror: &Mirror, eye: &Matrix34, believed: (Matrix34, f32), grabbing: bool) -> Coarse {
     let (frame, unit) = believed;
     let Part { rgba, width, height, from, size } = part;
     let Some((all_q, radius, _)) = marks_predicted(eye, mirror, size, &frame, unit) else { return Coarse::default() };
@@ -518,6 +560,12 @@ pub fn coarse_search(part: Part, mirror: &Mirror, eye: &Matrix34, believed: (Mat
     let centre = [from[0] + width as f32 / 2.0, from[1] + height as f32 / 2.0];
     let mut all = markers_within(Kind::N4n0, rgba, width, height, from, centre, width.max(height) as f32, radius);
     let candidates = all.len();
+    if grabbing {
+        if let Some(frame) = grab_pattern(&all, mirror, eye, size, unit) {
+            let missing = candidates == MARKS - 1;
+            return Coarse { frame: Some(frame), candidates, three: missing, edge_seed: missing };
+        }
+    }
     if all.len() < 3 {
         return Coarse { candidates, ..Default::default() };
     }
@@ -3480,11 +3528,11 @@ fn look(
                     && (0..MARKS).filter(|&i| shots.iter().all(|s| s.marks[i].is_some())).count() < 3;
                 let mut coarse_seen = None;
                 if let (true, Some(b)) = (wide, now.believed) {
-                    if partial {
+                    if partial || now.every == GRAB_EVERY {
                         // Either eye's whole picture (Astra 2026-12-06: the left eye's alone, a hand over it, never found marks the right one showed).
                         for (k, picture) in [(0, &left), (1, &right)] {
                             let part = Part { rgba: &picture.rgba, width: picture.width as usize, height: picture.height as usize, from: [picture.from[0] as f32, picture.from[1] as f32], size: [picture.whole[0] as f32, picture.whole[1] as f32] };
-                            let coarse = coarse_search(part, &now.mirrors[k], &eyes[k], b);
+                            let coarse = search_discs(part, &now.mirrors[k], &eyes[k], b, now.every == GRAB_EVERY);
                             coarse_seen = Some(coarse);
                             // By four marks only: three put it 12-14 cm off on the sandbox's pictures, and the marks then found round there gave a
                             // wrong pose (24 mm, 21°: which three of a near-square's corners they are is ambiguous). Three are logged, not used.
@@ -3528,6 +3576,9 @@ fn look(
                 let result = measure_known(&shots[0], Some(&shots[1]), markers.as_ref().map(|m| &m[..]), now.eye_to_head, now.width_m, believed, known)
                     .map(|m| Measured { exposure, frame_time_s, frame_index: index, generation: now.generation, ..m });
                 if now.every == GRAB_EVERY {
+                    if result.is_err() && can_search && last_wide.is_none_or(|t| began.saturating_duration_since(t) >= Duration::from_millis(120)) {
+                        wide = true;
+                    }
                     if let Ok(m) = &result {
                         if m.method == Method::Marks && m.stereo && m.odd {
                             // Even while a hand moves this is evidence of where to LOOK next.

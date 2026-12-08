@@ -60,7 +60,7 @@ mod worlds_overlay;
 mod quiet_prompt;
 mod chat_bar;
 mod settings_r21;
-mod appearance;
+pub(crate) mod appearance;
 mod avatar_gun;
 mod usage_live;
 mod public_avatars;
@@ -236,6 +236,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     }
     let _text_report = text_report;
     settings.consent_acknowledged = true;
+    // A scene's picture never depends on when a thread finished: a sheet's ground is made before it is painted on.
+    crate::overlay::orbit::ground::make_at_once(true);
     crate::appearance::follow(&settings, || {});
     crate::overlay::orbit::panels::set_style(&crate::appearance::orbit(&settings));
     std::fs::create_dir_all(&out)?;

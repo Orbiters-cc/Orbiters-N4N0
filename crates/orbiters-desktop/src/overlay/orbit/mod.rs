@@ -19,6 +19,7 @@ pub mod camera_web;
 pub mod vrchat_grip;
 pub mod detect;
 pub mod faces;
+pub mod ground;
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) mod desk_shared;
 #[cfg(windows)]
@@ -157,7 +158,33 @@ pub struct Appear {
     velocity: f32,
     /// Seconds before it starts.
     wait: f32,
+    /// What it comes out of, where it is a sheet a press opened ([`Appear::out_of`]).
+    morph: Option<Morph>,
 }
+
+/// A sheet coming out of what opened it (docs/overlay-design.md, Motion): the middle of the tile or button pressed and the sheet's own, both
+/// where the parts are placed. Every part of the sheet has the same, so the sheet moves as one thing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Morph {
+    pub from: Pos2,
+    pub to: Pos2,
+}
+
+impl Morph {
+    /// The way the sheet comes: from what opened it towards its own middle. Nowhere where they are one point.
+    pub fn way(&self) -> Vec2 {
+        let way = self.to - self.from;
+        if way.length() < 1e-3 { Vec2::ZERO } else { way.normalized() }
+    }
+}
+
+/// A morph's spring: critically damped, since a sheet is read and nothing to read bounces. All but there in 170 ms, at rest within 19 frames
+/// at 72 Hz (the budget is 22).
+const MORPH_SPRING: (f32, f32) = (1936.0, 88.0);
+/// How small a sheet starts in a headset, about what opened it.
+pub const MORPH_FROM: f32 = 0.86;
+/// How long the lit tab's pill takes from one tab to another, in seconds.
+pub const TAB_SLIDE: f32 = 0.18;
 
 /// The spring's stiffness and damping: settled in about 300 ms, about 6% past its place on the way.
 const SPRING: (f32, f32) = (320.0, 24.0);
@@ -169,10 +196,21 @@ const APPEAR_STAGGER: f32 = 0.022;
 impl Appear {
     pub fn new(order: usize, live: bool) -> Self {
         if live {
-            Self { position: 0.0, velocity: 0.0, wait: order as f32 * APPEAR_STAGGER }
+            Self { position: 0.0, velocity: 0.0, wait: order as f32 * APPEAR_STAGGER, morph: None }
         } else {
-            Self { position: 1.0, velocity: 0.0, wait: 0.0 }
+            Self { position: 1.0, velocity: 0.0, wait: 0.0, morph: None }
         }
+    }
+
+    /// A sheet's part coming out of what was pressed at `from`, the sheet's middle at `to`. Never with Reduce motion: that is [`Appear::new`], not live.
+    pub fn out_of(from: Pos2, to: Pos2) -> Self {
+        Self { position: 0.0, velocity: 0.0, wait: 0.0, morph: Some(Morph { from, to }) }
+    }
+
+    /// While it is on its way out of what opened it: that, and its size now against its own (from [`MORPH_FROM`] to 1).
+    pub fn morph(&self) -> Option<(Morph, f32)> {
+        let morph = self.morph.filter(|_| !self.settled())?;
+        Some((morph, MORPH_FROM + (1.0 - MORPH_FROM) * self.position.clamp(0.0, 1.0)))
     }
 
     pub fn step(&mut self, dt: f32) {
@@ -185,7 +223,8 @@ impl Appear {
         // Small steps: a turn can be long, and the spring must not blow up.
         while dt > 0.0 {
             let h = dt.min(0.004);
-            self.velocity += (SPRING.0 * (1.0 - self.position) - SPRING.1 * self.velocity) * h;
+            let (stiffness, damping) = if self.morph.is_some() { MORPH_SPRING } else { SPRING };
+            self.velocity += (stiffness * (1.0 - self.position) - damping * self.velocity) * h;
             self.position += self.velocity * h;
             dt -= h;
         }
@@ -904,7 +943,8 @@ struct Stage {
     retro: bool,
     /// What N4N0's pages on the sheet are drawn with: the accent chosen for these menus.
     skin: Skin,
-    skin_for: ([u8; 3], orbiters_i18n::Language),
+    /// (the accent, the language, the window's look as [`orbiters_ui::theme::generation`] counts it)
+    skin_for: ([u8; 3], orbiters_i18n::Language, u32),
     painter: page_painter::Painter,
     epoch: u64,
     cache: Vec<page_painter::Frame>,
@@ -928,6 +968,10 @@ pub(crate) fn page_skin(accent: [u8; 3]) -> Skin {
     let standard = Skin::current();
     let mut colors = orbiters_n4n0_core::menu::theme::Theme::MODERN.colors;
     colors.accent = accent;
+    // The window's look (Settings, Appearance), as every other page of a sheet has it: the sheets' ground for its card, a tile's depth for
+    // its tiles and fields, the window's text. The steps between them follow, as a theme's own do.
+    let rgb = |c: egui::Color32| [c.r(), c.g(), c.b()];
+    (colors.background, colors.surface, colors.text, colors.muted) = (rgb(panels::look::opaque()), rgb(panels::look::tile()), rgb(orbiters_ui::theme::fg()), rgb(orbiters_ui::theme::fg_3()));
     Skin { palette: menu_ui::Palette::new(&colors), retro: standard.retro.clone(), strings: standard.strings.clone() }
 }
 
@@ -942,7 +986,8 @@ mod page_skin_tests {
         assert_eq!(pink.palette.accent, egui::Color32::from_rgb(255, 90, 170));
         let standard = Skin::english();
         assert_eq!(pink.retro, standard.retro);
-        assert_eq!(pink.palette.card, standard.palette.card);
+        // In a sheet the page has the sheets' ground and the window's inks, where the avatar's screen keeps its theme's.
+        assert_eq!((pink.palette.card, pink.palette.surface, pink.palette.text), (panels::look::opaque(), panels::look::tile(), orbiters_ui::theme::fg()));
         assert_eq!(page_skin(DEFAULT_PAGE_ACCENT).palette.accent, standard.palette.accent, "as it was until one is chosen");
         let french = orbiters_i18n::in_language(orbiters_i18n::Language::Fr, || page_skin([1, 2, 3]));
         assert_eq!(french.strings.language(), "fr", "N4N0's pages speak the language chosen");
@@ -956,7 +1001,7 @@ impl Stage {
         let canvas = Canvas::zoomed(px[0], px[1], px[0] as f32 / layout::WIDTH as f32).in_orbit_look();
         let host = MenuHost::with_media(canvas.ctx().clone(), media.clone()).holding(orbiters_n4n0::MenuHolder::Panels);
         let worlds = with_worlds.then(|| Worlds::alone(canvas.ctx().clone()));
-        Self { remote_pictures: crate::worlds::Pictures::new(&canvas.ctx()).within(super::PICTURES_HOLD), async_pages: false, worker_phases: Default::default(), painter: page_painter::Painter::with_context(px, canvas.ctx().clone()), epoch: 0, cache: Vec::new(), retired: Vec::new(), sheet_picture: None, restore: false, presented: None, presented_scene: None, navigation: None, stale: false, canvas, host, worlds, px, retro: false, skin: page_skin(DEFAULT_PAGE_ACCENT), skin_for: (DEFAULT_PAGE_ACCENT, orbiters_i18n::language()) }
+        Self { remote_pictures: crate::worlds::Pictures::new(&canvas.ctx()).within(super::PICTURES_HOLD), async_pages: false, worker_phases: Default::default(), painter: page_painter::Painter::with_context(px, canvas.ctx().clone()), epoch: 0, cache: Vec::new(), retired: Vec::new(), sheet_picture: None, restore: false, presented: None, presented_scene: None, navigation: None, stale: false, canvas, host, worlds, px, retro: false, skin: page_skin(DEFAULT_PAGE_ACCENT), skin_for: (DEFAULT_PAGE_ACCENT, orbiters_i18n::language(), u32::MAX) }
     }
 }
 
@@ -988,7 +1033,7 @@ pub struct Panels {
     audio_outputs: Vec<orbiters_core::settings::AudioEndpoint>,
     audio_outputs_coming: Option<mpsc::Receiver<Vec<orbiters_core::settings::AudioEndpoint>>>,
     /// What was last taken as how the parts look.
-    style_seen: Option<(orbiters_core::settings::OrbitSettings, Option<String>, Option<orbiters_i18n::Language>, orbiters_i18n::Language, (u32, u32))>,
+    style_seen: Option<(orbiters_core::settings::OrbitSettings, Option<String>, Option<orbiters_i18n::Language>, orbiters_i18n::Language, (u32, u32), u64)>,
     /// A capture turning on the sheet, on the desktop: its view, its newest picture not painted yet, what it has been painted with, and the hand on it.
     sheet_view: Option<sheet_view::SheetView>,
     view_frame: Option<sheet_view::Frame>,
@@ -1113,6 +1158,10 @@ pub struct Panels {
     favorite_said: Option<u64>,
     /// The world whose star's list is up on the Instances sheet (batch 1206), by its id: it stays on that world as the rows come and go.
     favorite_choice: Option<String>,
+    /// The tab that was lit when the sheet was last painted: when another is, with the sheet still up, the pill slides there ([`panels::TabSlide`]).
+    tab_seen: Option<Action>,
+    /// The middle of what the press under way is on, where the parts are placed: a sheet it opens comes out of it ([`Morph`]). Only during that press.
+    pressed_at: Option<Pos2>,
     /// The worlds' own pictures, for the gallery's recordings that kept none (round 10's judges: half a screen of empty cards).
     gallery_world_pictures: HashMap<String, egui::TextureId>,
     /// The parts of menus that closed, one for a zone at most ([`Panels::rest`]).
@@ -1327,6 +1376,8 @@ impl Panels {
             visit_pictures: HashMap::new(),
             favorite_said: None,
             favorite_choice: None,
+            pressed_at: None,
+            tab_seen: None,
             gallery_world_pictures: HashMap::new(),
             open: None,
             recents: Recents::default(),
@@ -1715,7 +1766,15 @@ impl Panels {
                 } else {
                     // The first parts of an opening come in one after the other; one that joins them later is there at once.
                     let (order, live) = if first { (i, live) } else { (0, false) };
-                    list.push(self.part(placed, order, live));
+                    let mut part = self.part(placed, order, live);
+                    // A sheet coming out of what was pressed: its own parts (its back and head, the pills over it) come with its page, on the page's spring: one
+                    // thing, not a page landing on a back already there. A sheet nothing was pressed for comes as it did: these at once, its page on its spring.
+                    if matches!(placed.zone, Zone::SheetBack | Zone::SheetHint | Zone::SheetCorner | Zone::SheetPeek) {
+                        if let Some(page) = self.takeover.as_ref().filter(|page| page.appear.morph().is_some()) {
+                            part.appear = page.appear;
+                        }
+                    }
+                    list.push(part);
                 }
             }
             self.list = list;
@@ -1837,7 +1896,14 @@ impl Panels {
             }
         }
         if self.takeover.is_none() {
-            self.takeover = Some(self.part(place, 0, !snap.settings.reduce_motion));
+            let live = !snap.settings.reduce_motion;
+            let middle = self.back_place.map_or(place.rect.center(), |back| back.rect.center());
+            let mut page = self.part(place, 0, live);
+            // Opened by a press: the sheet comes out of the tile or the button pressed. Its own parts take the page's spring as they join it (`sync`).
+            if let Some(from) = self.pressed_at.filter(|_| live) {
+                page.appear = Appear::out_of(from, middle);
+            }
+            self.takeover = Some(page);
         }
         self.stage.host.dirty = true;
         // All tools says where you were lately, and shows what the world's player has.
@@ -2745,7 +2811,7 @@ impl Panels {
         // What is chosen in Settings: from now on, all of it painted again. A colour held on the bar is what shows until it is let go.
         crate::language::follow(&snap.settings);
         crate::appearance::follow(&snap.settings, || {});
-        let style = (crate::appearance::orbit(&snap.settings), snap.settings.vr_audio.output.as_ref().map(|e| e.name.clone()), crate::language::chosen(&snap.settings), orbiters_i18n::language(), crate::appearance::drawn_in());
+        let style = (crate::appearance::orbit(&snap.settings), snap.settings.vr_audio.output.as_ref().map(|e| e.name.clone()), crate::language::chosen(&snap.settings), orbiters_i18n::language(), crate::appearance::drawn_in(), ground::generation());
         if self.style_seen.as_ref() != Some(&style) && self.hue_held.is_none() {
             panels::set_style(&style.0);
             self.style_seen = Some(style);
@@ -3293,6 +3359,7 @@ impl Panels {
             pointed: self.facts.pointed,
             sheet: self.facts.sheet,
             sheet_title: self.facts.sheet_title.clone(),
+            tab_slide: self.facts.tab_slide,
         }
     }
 
@@ -3536,7 +3603,10 @@ impl Panels {
         // An action already earned and not yet run keeps the facts it was pressed on.
         self.keep_earned();
         self.pressed_facts = self.list.iter().chain(self.takeover.iter()).find(|p| p.hover.is_some()).and_then(|p| p.displayed.clone()).or_else(|| self.stage.presented.as_ref().map(|(_, facts, _)| facts.clone()));
+        self.pressed_at = None;
         let mut out = self.press_what(snap);
+        // Only what this press opened comes out of it: a sheet opened later (a request of the service's, a view taken back) comes as it did.
+        self.pressed_at = None;
         if self.drag.is_none() { self.pressed_facts = None; }
         // The button has the list now: whatever the trackpad was doing is over (a thumb resting on a MacBook's says so, and lifts seconds later).
         if self.drag.is_some() { self.scroller.taken(); }
@@ -3632,6 +3702,7 @@ impl Panels {
                 action = panel.items.get(i).map(|item| item.action);
                 look = panel.items.get(i).map(|item| item.look);
                 from = Some(panel.zone);
+                self.pressed_at = panel.items.get(i).map(|item| panel.placed.rect.min + item.rect.center().to_vec2() * panel.placed.unit);
                 break;
             }
         }
@@ -5195,6 +5266,16 @@ impl Panels {
         facts
     }
 
+    /// What a part showing the rows from `top` on of the sheet's one picture lacks of it, in its own pixels: all of it; or, where it holds the picture this
+    /// one was painted from (`holds`; None, nothing yet), only what changed since, and nothing where none of that is in its rows.
+    fn rows_to_hand_on(sheet: Option<&page_painter::CompleteSheet>, holds: Option<u64>, px: [u32; 2], top: u32) -> Option<[u32; 4]> {
+        let whole = [0, 0, px[0], px[1]];
+        let (Some(sheet), Some(holds)) = (sheet, holds) else { return Some(whole) };
+        let area = sheet.change.to_hand_on(holds, sheet.px)?;
+        let (from, to) = (area[1].max(top), area[3].min(top + px[1]));
+        (from < to && area[0] < area[2].min(px[0])).then(|| [area[0], from - top, area[2].min(px[0]), to - top])
+    }
+
     fn paint_spec(panel: &Panel) -> page_painter::PartSpec {
         page_painter::PartSpec { zone: panel.zone, token: panel.token, canvas_id: panel.canvas.id, ctx: panel.canvas.ctx().clone(), px: panel.px, logical: panel.logical, pointer: panel.pointer, pressed: panel.pressed.and_then(|i| panel.items.get(i)).map(|i| i.action) }
     }
@@ -5209,19 +5290,35 @@ impl Panels {
         let changed = !back.painted || match &header.pixels { Some(pixels) => !same_picture(true, back.shown_pixels.as_ref(), pixels), None => header.changed };
         // The sheet's one picture, which each of the two shows its rows of; or their own, where the page is not in its sheet yet.
         let sheet = frame.composed.as_ref();
+        // Of that one picture each is handed only what it lacks: a step of the lit tab's pill is a strip of the head, and nothing of the page. Handed whole
+        // at each step, a tab switch on a desktop was 15 megapixels to its two windows instead of 1.4 (review of 2b8b3f69).
+        let back_part = Self::rows_to_hand_on(sheet, back.painted.then_some(back.holds), back.px, 0).filter(|_| changed);
         back.shown_pixels = sheet.map(|c| c.pixels.clone()).or_else(|| header.pixels.clone());
         back.shown_rows = None;
-        back.holds = 0;
+        // Not shown this time, it no longer follows the sheet's picture step by step: whole the next time.
+        back.holds = sheet.filter(|_| back_part.is_some()).map_or(0, |c| c.change.number);
         back.items.clone_from(&header.items);
         back.hover = back.pointer.and_then(|p| panels::hit(&back.items, p)); back.pressed = pressed.and_then(|a| back.items.iter().position(|i| i.action == a));
         back.canvas.ran |= frame.header_spec.as_ref().is_some_and(|spec| spec.canvas_id == back.canvas.id);
         back.painted = true; back.again = false; back.dirty = header.hover != back.hover || header.pressed != back.pressed;
         back.displayed = Some(frame.facts.clone());
         super::record_phase(3, at.elapsed());
-        if changed { show(back, [0, 0, back.px[0], back.px[1]]); }
+        if let Some(part) = back_part { show(back, part); }
         let at = Instant::now();
         let page = self.takeover.as_mut().unwrap();
         let first = !page.painted;
+        // What changed is told in whole tiles of the painter, so a strip of the head's last tile reaches a few rows into the page, where nothing
+        // changed. So few rows are compared with what the page shows (some thousand pixels, never the page): the same, it is handed nothing.
+        let page_part = Self::rows_to_hand_on(sheet, page.painted.then_some(page.holds), page.px, sheet.map_or(0, |c| c.top)).filter(|part| {
+            let Some(sheet) = sheet.filter(|_| part[3] - part[1] <= COMPARED_ROWS) else { return true };
+            let (shown, row) = (page.pixels(), page.px[0] as usize * 4);
+            let new = sheet.pixels.get(sheet.top as usize * row..);
+            (part[1] as usize..part[3] as usize).any(|y| {
+                let run = y * row + part[0] as usize * 4..y * row + part[2] as usize * 4;
+                shown.get(run.clone()).is_none() || shown.get(run.clone()) != new.and_then(|new| new.get(run))
+            })
+        });
+        page.holds = sheet.map_or(0, |c| c.change.number);
         page.shown_pixels = sheet.map(|c| c.pixels.clone()).or_else(|| frame.pixels.clone());
         page.shown_rows = sheet.map(|c| { let row = c.px[0] as usize * 4; c.top as usize * row..(c.top + frame.px[1]) as usize * row });
         page.items.clone_from(&frame.items);
@@ -5233,7 +5330,7 @@ impl Panels {
         page.painted = true; page.again = false; page.dirty |= first || page.hover != frame.hover || page.pressed != frame.pressed;
         page.displayed = Some(frame.facts.clone());
         super::record_phase(3, at.elapsed());
-        show(page, [0, 0, page.px[0], page.px[1]]);
+        if let Some(part) = page_part { show(page, part); }
         if let (Some(worlds), page_painter::Scene::Worlds(scene)) = (&mut self.stage.worlds, &frame.scene) { worlds.present_paint(scene.clone()); }
         self.stage.canvas.ran = true;
         self.stage.presented = Some((self.stage.epoch, frame.facts.clone(), frame.time));
@@ -5351,17 +5448,20 @@ impl Panels {
         let Some(back) = self.list.iter().find(|p| p.zone == Zone::SheetBack) else { return };
         let top = self.takeover.as_ref().and_then(|page| vr::page_row(back, page));
         let header = Self::paint_spec(back);
-        let needs = self.takeover.as_ref().is_some_and(|p| p.dirty || !p.painted)
-            || self.list.iter().any(|p| p.zone == Zone::SheetBack && p.dirty)
+        // What the page itself has to paint, apart from its sheet's head.
+        let page_needs = self.takeover.as_ref().is_some_and(|p| p.dirty || !p.painted)
             || match sheet { Sheet::Menu => self.stage.host.dirty || self.stage.host.menu.listening || self.stage.host.menu.popping().is_some(), Sheet::Worlds => self.stage.worlds.as_ref().is_some_and(|w| w.wants_paint()), _ => self.stage.remote_pictures.loading() };
+        let needs = page_needs || self.list.iter().any(|p| p.zone == Zone::SheetBack && p.dirty);
         if !needs { return; }
         let mut facts = match sheet { Sheet::Menu | Sheet::Worlds => self.facts.clone(), _ => self.native_paint_facts(sheet, snap) };
+        // A step of the lit tab's pill with nothing of the page to paint: the worker keeps the page's picture and paints the head alone.
+        if let Some(slide) = facts.tab_slide.as_mut() { slide.alone = !page_needs; }
         let scene = match sheet {
             Sheet::Menu => {
                 let chosen = self.facts.orbit;
                 let retro_here = chosen.theme == MenuLook::Retro;
                 let retro = retro_here || snap.settings.n4n0.menu.look == MenuLook::Retro;
-                let skin_for = (chosen.accent, orbiters_i18n::language());
+                let skin_for = (chosen.accent, orbiters_i18n::language(), orbiters_ui::theme::generation());
                 if self.stage.skin_for != skin_for { self.stage.skin_for = skin_for; self.stage.skin = page_skin(chosen.accent); }
                 let pictures = self.stage.host.paint_pictures(retro && !retro_here);
                 let cover = self.facts.desktop && !self.show_keys && self.stage.host.menu.shows_keyboard();
@@ -5393,6 +5493,7 @@ impl Panels {
         for panel in &mut self.list {
             panel.acknowledged = None;
         }
+        self.follow_tab();
         if self.stage.async_pages { self.paint_async(snap, show); return; }
         let mut published = false;
         self.paint_serial(snap, |p, damage| { published |= p.zone == Zone::Takeover; show(p, damage); });
@@ -5471,7 +5572,7 @@ impl Panels {
             stage.retro = retro_now;
             stage.host.dirty = true;
         }
-        let skin_for = (chosen.accent, orbiters_i18n::language());
+        let skin_for = (chosen.accent, orbiters_i18n::language(), orbiters_ui::theme::generation());
         if skin_for != stage.skin_for {
             stage.skin_for = skin_for;
             stage.skin = page_skin(chosen.accent);
@@ -5548,7 +5649,7 @@ impl Panels {
                         if retro {
                             menu_retro::draw(p, pos2(0.0, 0.0), &view);
                         } else {
-                            menu_ui::draw(p, pos2(0.0, 0.0), &view);
+                            panels::menu_page(p, &view);
                         }
                         panels::history_sheet::draw_on_menu(p, &host.menu, hover, pressed);
                         if cover {
@@ -6184,8 +6285,47 @@ impl Panels {
         self.all().any(|p| p.dirty || !p.appear.settled()) || self.stage.host.dirty || (!self.is_empty() && self.stage.painter.busy())
     }
 
+    /// Before a paint: the tab lit now. Another than at the last paint, the sheet up at both: its pill starts from the old one's place, so that no
+    /// picture ever shows it arrived before it left. A sheet opening or closing, Reduce motion, the retro look, or a tab with no place: a cut.
+    fn follow_tab(&mut self) {
+        let lit = panels::lit_tab(&self.facts).filter(|_| self.takeover.is_some());
+        if lit == self.tab_seen {
+            return;
+        }
+        let before = std::mem::replace(&mut self.tab_seen, lit);
+        // Another tab pressed before the pill was home: it turns from where it is.
+        let on_its_way = self.facts.tab_slide;
+        let slide = match (before, lit, self.back_place) {
+            (Some(before), Some(now), Some(back)) if self.elastic && !panels::look::retro() => {
+                panels::TabSlide::between(&self.facts, back.logical().x, before, now).map(|slide| on_its_way.map_or(slide, |rolling| slide.from_where(&rolling)))
+            }
+            _ => None,
+        };
+        if slide != self.facts.tab_slide {
+            self.facts.tab_slide = slide;
+            self.dirty_head();
+        }
+    }
+
+    /// The pill's way along the head, a turn further: the head alone is painted for it.
+    fn step_tab(&mut self, dt: f32) {
+        let Some(slide) = self.facts.tab_slide.as_mut() else { return };
+        slide.at += dt / TAB_SLIDE;
+        if slide.at >= 1.0 {
+            self.facts.tab_slide = None;
+        }
+        self.dirty_head();
+    }
+
+    fn dirty_head(&mut self) {
+        for panel in self.list.iter_mut().filter(|p| p.zone == Zone::SheetBack) {
+            panel.dirty = true;
+        }
+    }
+
     /// Moves each part's spring on.
     pub fn step_springs(&mut self, dt: f32) {
+        self.step_tab(dt);
         let shown: Vec<bool> = self.list.iter().filter(|p| matches!(p.zone, Zone::QmCaption | Zone::WheelCaption | Zone::CameraCaption)).map(|p| self.caption_shown(&p.placed)).collect();
         for (panel, caption) in self.list.iter_mut().filter(|p| matches!(p.zone, Zone::QmCaption | Zone::WheelCaption | Zone::CameraCaption)).zip(shown) {
             panel.shown = caption && !self.peek;
@@ -6289,14 +6429,14 @@ impl Stage {
 pub(crate) fn type_hint(p: &egui::Painter, playing: Option<&str>) {
     use orbiters_ui::{icons, theme, widgets};
     let area = egui::Rect::from_min_max(pos2(0.0, KEYS_TOP), pos2(layout::WIDTH as f32, layout::HEIGHT as f32));
-    p.rect_filled(area, 0.0, panels::look::OPAQUE);
+    p.rect_filled(area, 0.0, panels::look::opaque());
     widgets::icon(p, area.center() - vec2(0.0, 26.0), icons::KEYBOARD, 56.0, panels::look::label());
     p.text(area.center() + vec2(0.0, 24.0), egui::Align2::CENTER_CENTER, tr("Type on your keyboard"), theme::font(22.0, theme::weight::BOLD), panels::look::label());
     p.text(area.center() + vec2(0.0, 54.0), egui::Align2::CENTER_CENTER, tr("Enter searches"), theme::font(15.0, theme::weight::MEDIUM), panels::look::muted());
     // What the world's player has now, which is what a search here would replace.
     if let Some(title) = playing {
         let row = egui::Rect::from_center_size(pos2(area.center().x, area.bottom() - 42.0), vec2(area.width() - 96.0, 56.0));
-        p.rect_filled(row, theme::radius(10.0), panels::look::TILE);
+        p.rect_filled(row, theme::radius(10.0), panels::look::tile());
         widgets::icon(p, pos2(row.left() + 30.0, row.center().y), icons::MONITOR_PLAY, 26.0, panels::look::label());
         let font = theme::font(13.0, theme::weight::SEMIBOLD);
         p.text(pos2(row.left() + 56.0, row.center().y - 11.0), egui::Align2::LEFT_CENTER, tr("In this world's player"), font, panels::look::muted());
@@ -6353,6 +6493,10 @@ impl Panels {
         }
     }
 }
+
+/// A strip of the sheet's picture no taller than this is compared with what a part shows before it is handed over ([`Panels::publish_page`]): two of
+/// the painter's tiles.
+const COMPARED_ROWS: u32 = 64;
 
 /// Whether a part's new picture is the very one already shown on it (the same pixels, handed back unchanged).
 fn same_picture(painted: bool, shown: Option<&page_painter::Pixels>, new: &page_painter::Pixels) -> bool {
@@ -7066,6 +7210,28 @@ mod tests {
         assert!(a.settled() && t < 0.8, "settled in {t} s");
         assert!(most > 1.0 && most < 1.12, "a little past its place: {most}");
         assert_eq!(a.position(), 1.0);
+    }
+
+    /// A sheet out of what opened it: no bounce on what is read, small at first about the press, home within the budget of 22 frames at 72 Hz.
+    #[test]
+    fn a_sheet_comes_out_of_what_opened_it_without_a_bounce_within_the_budget() {
+        for hz in [60.0, 72.0, 90.0, 120.0] {
+            let mut a = Appear::out_of(pos2(-300.0, 40.0), pos2(0.0, 0.0));
+            let (morph, size) = a.morph().expect("on its way");
+            assert_eq!((morph.from, size), (pos2(-300.0, 40.0), MORPH_FROM));
+            assert!((morph.way() - vec2(300.0, -40.0).normalized()).length() < 1e-5, "towards the sheet's middle");
+            let (mut most, mut frames, mut last) = (0.0f32, 0, 0.0f32);
+            while !a.settled() && frames < 200 {
+                a.step(1.0 / hz);
+                frames += 1;
+                assert!(a.position >= last - 1e-6, "{hz} Hz: never back");
+                (most, last) = (most.max(a.position), a.position);
+            }
+            assert!(frames as f32 / hz <= 22.0 / 72.0, "{hz} Hz: at rest after {frames} frames");
+            assert!(most <= 1.0, "{hz} Hz: never past its place: {most}");
+            assert_eq!((a.morph(), a.position(), a.alpha()), (None, 1.0, 1.0), "at rest it is a part as any other");
+        }
+        assert_eq!(Morph { from: pos2(3.0, 4.0), to: pos2(3.0, 4.0) }.way(), Vec2::ZERO, "pressed at the sheet's own middle: it only grows");
     }
 
     #[test]

@@ -838,18 +838,29 @@ fn a_kept_part_is_a_level_or_two_off_a_new_one_at_most_and_not_at_all_with_its_i
         }
         assert_eq!(person.panels.facts.sheet, Some(Sheet::Pictures));
         let (mut off, mut most, mut pixels) = (0usize, 0u8, 0usize);
+        // Which parts are off, and where on them: what a failure is found by.
+        let mut parts_off = Vec::new();
         for (kept, new) in person.panels.all().zip(fresh.all()) {
             assert_eq!((kept.zone, kept.px, kept.painted, kept.shown), (new.zone, new.px, new.painted, new.shown));
-            for (a, b) in kept.pixels().iter().zip(new.pixels()) {
+            let (mut here, mut within) = (0usize, [u32::MAX, u32::MAX, 0, 0]);
+            for (i, (a, b)) in kept.pixels().iter().zip(new.pixels()).enumerate() {
                 let apart = a.abs_diff(*b);
                 off += (apart > 0) as usize;
                 most = most.max(apart);
+                if apart > 0 {
+                    let (x, y) = ((i / 4) as u32 % kept.px[0], (i / 4) as u32 / kept.px[0]);
+                    here += 1;
+                    within = [within[0].min(x), within[1].min(y), within[2].max(x), within[3].max(y)];
+                }
+            }
+            if here > 0 {
+                parts_off.push(format!("{:?} ({} x {}): {here} bytes within {within:?}", kept.zone, kept.px[0], kept.px[1]));
             }
             pixels += kept.pixels().len();
         }
-        println!("interface anew {anew}: {off} of {pixels} bytes of the pictures differ, by {most} of 255 at most");
+        println!("interface anew {anew}: {off} of {pixels} bytes of the pictures differ, by {most} of 255 at most: {parts_off:?}");
         if anew {
-            assert_eq!((off, most), (0, 0), "made anew, every pixel is a new part's");
+            assert_eq!((off, most), (0, 0), "made anew, every pixel is a new part's: {parts_off:?}");
         } else {
             assert!(most <= 3, "kept, a letter's edge is {most} of 255 off a new part's");
             assert!(off * 500 <= pixels, "and {off} of {pixels} bytes are off at all");
@@ -3073,6 +3084,223 @@ fn review_slider_releases_round_trip_through_service_with_delayed_state() {
     client.patch_smoothing(serde_json::json!({"tracking":{"ms":"invalid"}}));
     assert!(until(|| client.snapshot().smoothing_revision == 6));
     assert_eq!(client.snapshot().settings.tracking.ms, before);
+}
+
+/// A sheet a press opens comes out of what was pressed (docs/overlay-design.md, Motion): its page, its back and the pills over it on one spring, from the
+/// middle of the tile towards the sheet's own; the side tiles are no part of it; it is at rest within the budget; from tab to tab nothing moves; and with
+/// Reduce motion it is a cut.
+#[test]
+fn a_sheet_comes_out_of_the_tile_pressed_as_one_thing() {
+    let opened = |reduce_motion: bool| {
+        let mut person = Person::new();
+        Arc::make_mut(&mut person.snap).settings.reduce_motion = reduce_motion;
+        person.around = Some(Around::QuickMenu);
+        // The side tiles at rest first (their own opening is other springs', one after the other).
+        person.turns(3);
+        for _ in 0..400 {
+            if person.panels.all().all(|p| p.appear.settled()) {
+                break;
+            }
+            person.turn();
+        }
+        assert!(person.panels.all().any(|p| Zone::WING.contains(&p.zone)) && person.panels.all().all(|p| p.appear.settled()), "the Quick Menu's parts came to rest");
+        let tile = person.panels.all().filter(|p| Zone::WING.contains(&p.zone)).find_map(|p| p.items.iter().find(|it| it.action == Action::Worlds).map(|it| p.placed.rect.min + it.rect.center().to_vec2() * p.placed.unit));
+        let tile = tile.expect("Worlds on the wing");
+        person.press(Action::Worlds);
+        (person, tile)
+    };
+    let (mut person, tile) = opened(false);
+    let page = person.panels.takeover.as_ref().expect("its page").appear;
+    let (morph, size) = page.morph().expect("on its way out of the tile");
+    assert_eq!(morph.from, tile, "from the middle of the tile pressed");
+    assert_eq!(Some(morph.to), person.panels.back_place.map(|back| back.rect.center()), "towards the sheet's middle");
+    assert!((super::MORPH_FROM..1.0).contains(&size), "smaller than itself on its way: {size}");
+    let own: Vec<_> = person.panels.all().filter(|p| matches!(p.zone, Zone::SheetBack | Zone::SheetCorner | Zone::SheetHint | Zone::SheetPeek)).map(|p| (p.zone, p.appear)).collect();
+    assert!(own.iter().any(|(zone, _)| *zone == Zone::SheetBack), "its back is there: {own:?}");
+    for (zone, appear) in &own {
+        assert_eq!(*appear, page, "{zone:?} comes on the page's spring: the sheet is one thing");
+    }
+    // The side tiles are no part of it: they stay where they are, as they were.
+    assert!(person.panels.all().filter(|p| Zone::WING.contains(&p.zone)).all(|p| p.appear.morph().is_none() && p.appear.settled()));
+    // Home within the budget (22 frames at 72 Hz), every part of it, and then nothing moves.
+    let turns = (22.0 / 72.0 / 0.011f32).ceil() as usize;
+    person.turns(turns);
+    assert!(person.panels.all().filter(|p| p.shown).all(|p| p.appear.settled() && p.appear.morph().is_none()), "at rest within the budget");
+    // Another page from there is the same sheet: nothing comes out of anything.
+    person.press(Action::Pictures);
+    assert!(person.panels.all().all(|p| p.appear.morph().is_none() && p.appear.settled()), "tab to tab the sheet stays where it is");
+    // With Reduce motion it is there at once. (One person at a time: the first goes before the next comes.)
+    drop(person);
+    let (person, _) = opened(true);
+    assert!(person.panels.sheet_open());
+    assert!(person.panels.all().all(|p| p.appear.morph().is_none() && p.appear.settled() && p.appear.alpha() == 1.0), "a cut");
+}
+
+/// Review of 2b8b3f69, on a desktop: while a sheet slides in from the tile pressed its window is up to 26 units from where it rests, and the pointer was
+/// read as if it were there already, so a press beside a control's edge went to its neighbour. A part on its way is pressed where it is seen: the point of
+/// the screen that shows a place of the page is that place, and the window's own corner is the page's corner.
+#[test]
+fn a_part_on_its_way_in_is_pressed_where_it_is_seen() {
+    use super::desk_shared::{hit, off_its_place, spot};
+    let mut person = Person::new();
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    for _ in 0..400 {
+        if person.panels.all().all(|p| p.appear.settled()) {
+            break;
+        }
+        person.turn();
+    }
+    person.press(Action::Worlds);
+    let page = person.panels.takeover.as_ref().expect("its page");
+    let off = off_its_place(page);
+    assert!(off.length() > 1.0, "still on its way, off its place by {off:?}");
+    let index = person.panels.all().count() - 1;
+    let rect = page.placed.rect;
+    let origin = egui::pos2(300.0, 200.0);
+    let (_, corner, _) = spot(page, origin);
+    for uv in [[0.5f32, 0.5], [0.02, 0.03], [0.97, 0.9]] {
+        // Where that place of the page shows on the screen now, from the window's own corner.
+        let seen = egui::pos2(corner[0] as f32, corner[1] as f32) + egui::vec2(uv[0], uv[1]) * rect.size() - origin.to_vec2();
+        let (on, at) = hit(&person.panels, seen).expect("on the page");
+        let wanted = page.to_logical(uv);
+        // The window lies on whole pixels: half a pixel of it at most.
+        assert!(on == index && (at - wanted).length() <= 0.75 * page.logical.x / rect.width(), "{uv:?}: read as {at:?} on part {on}, it shows {wanted:?} of part {index}");
+    }
+    // Inside where the page will rest, on the strip its window has not reached yet: not the page.
+    let along = |off: f32, from: f32, to: f32| if off > 0.01 { from + off * 0.5 } else if off < -0.01 { to + off * 0.5 } else { (from + to) * 0.5 };
+    let ahead = egui::pos2(along(off.x, rect.left(), rect.right()), along(off.y, rect.top(), rect.bottom()));
+    assert!(rect.contains(ahead) && hit(&person.panels, ahead).is_none_or(|(on, _)| on != index), "where the page is not yet, it is not pressed");
+    // At rest it is pressed where it rests.
+    person.turns(40);
+    let page = person.panels.takeover.as_ref().expect("its page");
+    assert_eq!(off_its_place(page), egui::Vec2::ZERO);
+    let (on, at) = hit(&person.panels, rect.center()).expect("on the page");
+    assert!(on == index && (at - page.to_logical([0.5, 0.5])).length() < 1e-2, "at rest: {at:?} on part {on}");
+}
+
+/// Review of 2b8b3f69: a third tab pressed while the pill is still on its way (within its 180 ms) had it jump to the tab it was going to, and slide from
+/// there. It turns from where it is, in the colour it has there.
+#[test]
+fn a_tab_pressed_while_the_pill_is_on_its_way_turns_it_from_where_it_is() {
+    let mut person = Person::new();
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    person.press(Action::Worlds);
+    person.turns(40);
+    let width = person.panels.back_place.expect("the sheet's back").logical().x;
+    let place = |person: &Person, action: Action| super::panels::head(&person.panels.facts, width).tabs.iter().find(|tab| tab.action == action).map(|tab| tab.rect).expect("its tab");
+    person.press(Action::Pictures);
+    person.turns(3);
+    let rolling = person.panels.facts.tab_slide.expect("the pill on its way");
+    assert!(rolling.at > 0.1 && rolling.at < 0.8, "well on its way, not home: {rolling:?}");
+    // The next tab, by its own press, taken in the very next turn: the pill has moved one turn further by then.
+    let snap = person.snap.clone();
+    let mut out = super::Pressed::default();
+    person.panels.act(Action::Page(Target::Instances), &snap, &mut out);
+    person.turn();
+    assert_eq!(person.panels.facts.sheet, Some(Sheet::Instances));
+    let turned = person.panels.facts.tab_slide.expect("on its way to the third tab");
+    let then = super::panels::TabSlide { at: rolling.at + 0.011 / super::TAB_SLIDE, ..rolling };
+    let (was_at, was_hue) = then.now();
+    assert!(turned.from.min.distance(was_at.min) < 0.01 && turned.from.max.distance(was_at.max) < 0.01, "from where it was: {:?}, it was at {was_at:?}", turned.from);
+    assert_eq!(turned.hues[0], was_hue, "in the colour it had there");
+    assert_eq!(turned.to, place(&person, Action::Page(Target::Instances)), "to the tab pressed");
+    assert!(turned.from.center().distance(place(&person, Action::Pictures).center()) > 4.0, "not from the tab it was going to: {:?}", turned.from);
+    // And it gets there, within the slide's time.
+    let mut steps = 0;
+    while person.panels.facts.tab_slide.is_some() && steps < 100 {
+        person.turn();
+        steps += 1;
+    }
+    assert!(steps as f32 * 0.011 <= super::TAB_SLIDE + 0.03, "home in {steps} turns");
+}
+
+/// Review of 2b8b3f69: for each step of the pill the sheet was handed whole, its head and its page, which on a desktop is two windows of 0.7 megapixels
+/// each time (15 megapixels a tab switch instead of 1.4). A step of the pill hands over a strip of the head and nothing of the page.
+#[test]
+fn a_step_of_the_tabs_pill_hands_over_a_strip_of_the_head() {
+    let mut person = Person::new();
+    person.panels.stage.async_pages = true;
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    person.press(Action::Page(Target::Instances));
+    person.turns_until_at_rest("the Instances sheet");
+    person.press(Action::Pictures);
+    assert!(person.panels.facts.tab_slide.is_some(), "the pill on its way");
+    // The head's rows of the back's picture, to the end of the painter's last tile over them (what changed is told in whole tiles of 32 pixels).
+    let back_tall = person.panels.back_place.expect("the back").logical().y;
+    let head_rows = |px: [u32; 2]| (super::panels::SHEET_HEAD / back_tall * px[1] as f32).ceil() as u32 + 32;
+    // Each turn, at the pace of a headset's frames, until the pill is home and the worker's last picture is shown: what is handed over of the sheet's
+    // two parts.
+    let (mut strips, mut beyond, mut pages, mut page_with_a_strip) = (Vec::new(), 0usize, 0usize, 0usize);
+    let began = Instant::now();
+    let mut quiet = 0;
+    while quiet < 12 {
+        assert!(began.elapsed() < Duration::from_secs(20), "the pill never came home");
+        std::thread::sleep(Duration::from_millis(if person.panels.facts.tab_slide.is_some() { 11 } else { 2 }));
+        let handed = turn_sized(&mut person.panels, &person.snap, person.around, person.library, 0.011, person.sheet_size);
+        quiet = if handed.is_empty() && person.panels.facts.tab_slide.is_none() && !person.panels.stage.painter.busy() { quiet + 1 } else { 0 };
+        let page = handed.iter().any(|(zone, ..)| *zone == Zone::Takeover);
+        pages += page as usize;
+        for (zone, px, area) in handed {
+            match zone {
+                Zone::SheetBack if area[3] > head_rows(px) => beyond += 1,
+                Zone::SheetBack => {
+                    strips.push((px, area));
+                    page_with_a_strip += page as usize;
+                }
+                _ => {}
+            }
+        }
+    }
+    // The page is handed over for its own changes (Instances to Pictures, its list and its pictures coming in), and the back beyond its head with them.
+    // A step of the pill alone is a strip of the head, and nothing of the page goes with it.
+    let said = format!("{} strips, the back beyond its head {beyond} times, the page {pages} times", strips.len());
+    assert!(strips.len() >= 2, "steps of the pill were handed over: {said}");
+    assert_eq!(page_with_a_strip, 0, "the page went with a strip of the head: {said}");
+    for (px, area) in &strips {
+        assert!((area[2] - area[0]) as u64 * (area[3] - area[1]) as u64 * 4 <= px[0] as u64 * px[1] as u64, "a quarter of the sheet at most: {area:?} of {px:?}");
+    }
+}
+
+/// From tab to tab the lit pill slides along the head: it starts at the old tab's place in the old tab's colour, only the head is painted for it (the page
+/// once, for its own change), it is home within the budget and then nothing is painted; with Reduce motion it is a cut.
+#[test]
+fn the_lit_tab_slides_along_the_head_and_only_the_head_is_painted_for_it() {
+    let mut person = Person::new();
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    person.press(Action::Worlds);
+    person.turns(40);
+    assert_eq!(person.panels.facts.tab_slide, None, "a sheet opening: its tab is lit where it is");
+    let width = person.panels.back_place.expect("the sheet's back").logical().x;
+    let place = |person: &Person, action: Action| super::panels::head(&person.panels.facts, width).tabs.iter().find(|tab| tab.action == action).map(|tab| tab.rect).expect("its tab");
+    let (from, to) = (place(&person, Action::Worlds), place(&person, Action::Pictures));
+    person.press(Action::Pictures);
+    assert_eq!(person.panels.facts.sheet, Some(Sheet::Pictures));
+    let slide = person.panels.facts.tab_slide.expect("the pill on its way");
+    assert_eq!((slide.from, slide.to), (from, to), "from the old tab's place to the new one's");
+    assert!(slide.at < 0.2 && slide.now().0.center().distance(from.center()) < from.center().distance(to.center()) * 0.5, "still near where it left: {slide:?}");
+    // Each turn of it paints the head; the page is not asked again for the pill.
+    let mut pages = 0;
+    let mut steps = 0;
+    while person.panels.facts.tab_slide.is_some() && steps < 100 {
+        let page_dirty = person.panels.takeover.as_ref().is_some_and(|p| p.dirty);
+        person.turn();
+        pages += page_dirty as usize;
+        steps += 1;
+    }
+    assert!(steps as f32 * 0.011 <= super::TAB_SLIDE + 0.03, "home in {steps} turns");
+    assert!(pages <= 2, "the page is painted for its own change, not for the pill: {pages} times in {steps} turns");
+    person.turns(3);
+    assert!(person.panels.all().filter(|p| p.shown).all(|p| !p.dirty), "and then nothing is painted");
+    // With Reduce motion: a cut.
+    Arc::make_mut(&mut person.snap).settings.reduce_motion = true;
+    person.turns(2);
+    person.press(Action::Worlds);
+    person.turn();
+    assert_eq!((person.panels.facts.sheet, person.panels.facts.tab_slide), (Some(Sheet::Worlds), None));
 }
 
 /// OWNER DECISION (Enzo, repeatedly; latest 2026-11-13: "I asked multiple time to make the side tiles on the quick menu stay even when a page is open"): a page opened

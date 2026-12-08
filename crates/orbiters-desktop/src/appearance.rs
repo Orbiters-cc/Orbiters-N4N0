@@ -145,7 +145,9 @@ pub fn backdrop(a: &AppearanceSettings) -> Backdrop {
 
 /// Takes up the colours and the font `settings` ask for in this process; `woken` once a font being read is there.
 pub fn follow(settings: &Settings, woken: impl FnOnce() + Send + 'static) {
-    theme::set_look(&look(&settings.appearance));
+    // The menus beside VRChat's lay the window's background under their sheets: their words are as readable over it as the window's are.
+    crate::overlay::orbit::ground::follow(&settings.appearance);
+    theme::set_look_over(&look(&settings.appearance), crate::overlay::orbit::ground::brightest());
     faces::choose(&settings.appearance.font, woken);
 }
 

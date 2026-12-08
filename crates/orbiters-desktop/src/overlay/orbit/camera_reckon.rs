@@ -940,6 +940,13 @@ impl Reckon {
         self.release_aim.filter(|(at, _)| at.elapsed() < super::camera_reposition::AFTER_RELEASE).map(|(_, p)| p)
     }
 
+    pub fn end_verification(&mut self) {
+        self.marks_control = false;
+        self.pending_room = None;
+        self.release_aim = None;
+        self.occupied_grip = [false; 2];
+    }
+
     pub fn pending_anchor(&self) -> Option<Matrix34> { self.pending_room }
 
     /// Simulate drift of the tools without changing pickup evidence.

@@ -420,6 +420,9 @@ pub static ENTRIES: &[Entry] = &[
     e("vr.camera-line-up", Vr, CARD_AROUND, mark("Lined up with VRChat's camera"), mark("Line the camera's tools up with VRChat's camera in VR, or go back to what Orbiters measured, for the avatar you wear."), mark("align calibrate offset camera tools corners reset avatar"))
         .gate(Gate::CameraTilesInVr)
         .needs("vr.camera", |s| (!s.settings.orbit.camera_tiles).then_some(mark("Shown when Around the camera is on"))).controls(&[mark("Line up in VR"), mark("Reset lining up")]),
+    e("vr.camera-auto-reposition", Vr, CARD_AROUND, mark("Automatically reposition on grab (experimental)"), mark("Check the camera marks while you hold the camera and for two seconds after you release it."), mark("detect pattern camera panel"))
+        .gate(Gate::CameraTilesInVr)
+        .needs("vr.camera", |s| (!s.settings.orbit.camera_tiles).then_some(mark("Shown when Around the camera is on"))).controls(&["orbit-camera-auto-reposition"]),
     e("vr.camera-find", Vr, CARD_AROUND, mark("Find the camera on screen"), mark("Also looks for the camera's panel in what VRChat shows and moves the tiles onto it. Off by default: it can put them in the wrong place. It keeps nothing it sees."), mark("detect pattern camera panel"))
         .gate(Gate::CameraTilesInVr)
         .needs("vr.camera", |s| (!s.settings.orbit.camera_tiles).then_some(mark("Shown when Around the camera is on"))).controls(&["orbit-camera-pattern"]),

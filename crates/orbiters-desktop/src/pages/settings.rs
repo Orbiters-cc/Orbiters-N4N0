@@ -1278,11 +1278,14 @@ fn headset_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> boo
                 apply |= widgets::slider(ui, "walk-strength", &mut draft.walk_boost.strength, 0.0..=1.0, 0.05, |v| format!("+{:.0} %", v * max));
             });
             widgets::separator(ui);
-            widgets::field(ui, tr("Through SteamVR's driver"), Some(tr("Moves every device rather than the play space, so OVR Advanced Settings' drag and turn add up with your walk. Turn it off only if Fast walk misbehaves.")), 48.0, |ui| {
+            widgets::field(ui, tr("Through SteamVR's driver"), Some(tr("Use the driver for new steps. Distance already in the play space can still be lost when OVR Advanced Settings moves it or Orbiters closes.")), 48.0, |ui| {
                 apply |= widgets::toggle(ui, "walk-through-driver", &mut draft.walk_boost.through_driver);
             });
-            // One thing to do, where it is seen: why the better way is not in use, while it is not.
-            if let Some(words) = cx.snap.steamvr.walk_path.and_then(crate::state::WalkPath::lesser_words) {
+        }
+        let path = cx.snap.steamvr.walk_path;
+        use crate::state::{WalkPath, WhyPlaySpace};
+        if draft.walk_boost.enabled || matches!(path, Some(WalkPath::PlaySpace(WhyPlaySpace::OldDriver | WhyPlaySpace::WaitingForHeadset | WhyPlaySpace::WaitingForSetup | WhyPlaySpace::WaitingForPreview))) {
+            if let Some(words) = path.and_then(crate::state::WalkPath::lesser_words) {
                 widgets::separator(ui);
                 widgets::field(ui, tr("Fast walk's lesser mode"), Some(tr(words)), 0.0, |_| {});
             }

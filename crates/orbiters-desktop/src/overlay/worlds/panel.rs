@@ -547,6 +547,11 @@ pub struct Panel {
     list_to: f32,
     drag: Option<list_scroll::Drag<Target>>,
     vr_throw: f32,
+    /// What its wheel run into an end gives it once it has glided there ([`list_scroll::glide`]).
+    wheel_bounce: f32,
+    /// The worlds in view at the last paint, by id from the first of them, its index then, and what the list was (its section, order, search and filters): what keeps
+    /// its place when the ordered results change under it ([`Panel::keep_place`]).
+    list_in_view: (Vec<u64>, usize, u64),
     list_turned: Option<std::time::Instant>,
     vr_most: std::cell::Cell<f32>,
     /// What a trackpad does to the list, on a Mac: past its ends it gives, and springs back, as every list of a sheet does ([`crate::overlay::elastic::Scroller`]); and the
@@ -1101,6 +1106,12 @@ impl Panel {
         self.vr_scroll
     }
 
+    /// How far its list goes and its row, as last measured, for the tests.
+    #[cfg(test)]
+    pub fn list_measure_for_test(&self) -> (f32, f32) {
+        (self.vr_most.get(), self.list_step.get().0)
+    }
+
     /// A trackpad's scroll on the list (a Mac), by `by` of its units (`now`, the event's time): with the fingers and macOS's momentum one to one; past its ends it gives
     /// as Apple's rubber band does, and let go there, or carried into an end by the momentum, it springs back from the speed it had. The button on the list (a drag)
     /// holds it: fingers resting on the trackpad meanwhile are nothing. As every sheet's list ([`crate::overlay::orbit::Panels::scroll_precise`]).
@@ -1162,7 +1173,7 @@ impl Panel {
             return false;
         }
         let (was, moving) = (self.vr_scroll, self.vr_throw != 0.0);
-        let (x, v, to) = list_scroll::step(was, self.vr_throw, self.list_to.clamp(0.0, span.max.max(0.0)), span.max, dt, span.elastic);
+        let (x, v, to) = list_scroll::glide(was, self.vr_throw, self.list_to.clamp(0.0, span.max.max(0.0)), span.max, dt, span.elastic, &mut self.wheel_bounce);
         self.vr_throw = v;
         self.list_to = if moving && v == 0.0 { self.list_rest(x) } else { to };
         if x != was {
@@ -1247,13 +1258,12 @@ impl Panel {
         let span = self.list_span();
         let (to, kick) = list_scroll::wheel(self.list_to, notches, span.max, span.elastic, |to| self.list_rest(to));
         self.list_to = to;
-        if let Some(kick) = kick {
-            self.vr_throw = kick;
-        }
+        self.wheel_bounce = kick.unwrap_or(0.0);
     }
 
     /// Back to the start of a list: another section, another search.
     fn to_the_top(&mut self) {
+        self.list_in_view = Default::default();
         self.results_page = 0;
         self.vr_scroll = 0.0;
         self.list_to = 0.0;
@@ -1313,6 +1323,46 @@ impl Panel {
             self.list_to = self.list_rest(x);
         }
         None
+    }
+
+    /// What list shows: its section, order, search and filters. Another is no list changing under the hand, and starts at its top.
+    fn list_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.section, self.sort, self.query.trim(), &self.labels, self.official, self.has_3d).hash(&mut h);
+        h.finish()
+    }
+
+    /// Before a paint: the list keeps the world first in view where it was on the page when the ordered results changed under it (a page read in under Liked or
+    /// Smoothest first ranks a world above it, a refreshed page replaces rows), thrown or held too; the first of those in view still listed, if that one went. It kept
+    /// its number of units down, and the worlds under the hand changed (verification of b1208, W3). Not at its top: that stays the top, and what ranks first
+    /// shows there. Then what is in view now, for the next.
+    pub fn keep_place(&mut self, d: &Data) {
+        let key = self.list_key();
+        if !self.vr_list_on(d.status) {
+            self.list_in_view = Default::default();
+            return;
+        }
+        let results = self.results(d);
+        let (row, columns) = self.list_step.get();
+        let (was, from, was_key) = std::mem::take(&mut self.list_in_view);
+        // At its top (or stretched past it) it stays at its top: what comes first shows first, as a list just opened has it.
+        if was_key == key && row >= 1.0 && columns > 0 && self.vr_scroll > 0.5 {
+            let now_at = |id: u64| results.iter().position(|e| e.id == id);
+            if let Some((then, now)) = was.iter().enumerate().find_map(|(k, id)| now_at(*id).map(|now| (from + k, now))) {
+                let shift = ((now / columns) as f32 - (then / columns) as f32) * row;
+                if shift != 0.0 {
+                    self.vr_place(self.vr_scroll + shift);
+                    self.list_to += shift;
+                    if let Some(drag) = self.drag.as_mut() {
+                        drag.scroll += shift;
+                        drag.last = drag.last.map(|(at, to)| (at, to + shift));
+                    }
+                }
+            }
+        }
+        let window = self.list_window(self.list_headset.get(), results.len());
+        self.list_in_view = (results[window.clone()].iter().map(|e| e.id).collect(), window.start, key);
     }
 
     /// How far a list of `n` goes, with a row more when more are coming.
@@ -3734,6 +3784,107 @@ mod tests {
             least = least.min(panel.vr_scroll);
         }
         assert!(least < -5.0 && panel.vr_scroll == 0.0 && !panel.gliding(), "{least} then {}", panel.vr_scroll);
+        // Verification of b1208, W2: one event of six notches from five rows away, up and then down past the other end: all the way there, gliding, and only
+        // then a little past it and back. Its give thrown at once stopped it short (294 units of 950).
+        let most = panel.vr_most.get();
+        let mut t = 620usize;
+        for (from, notches, end) in [(5.0 * row, 6.0, 0.0), (most - 5.0 * row, -6.0, most)] {
+            panel.list_at(from);
+            panel.step_list(at(t as f64 * turn));
+            panel.wheel(notches);
+            let (mut past, mut there) = (0.0f32, None);
+            for n in 1..300usize {
+                panel.step_list(at((t + n) as f64 * turn));
+                past = past.max(-panel.vr_scroll).max(panel.vr_scroll - most);
+                if there.is_none() && (panel.vr_scroll - end).abs() < 0.5 {
+                    there = Some(n);
+                    assert_eq!(past, 0.0, "from {from}: past its end before it got there");
+                }
+            }
+            t += 300;
+            assert!(there.is_some_and(|n| n < 72), "from {from}: at {end} within a second ({there:?}, at {})", panel.vr_scroll);
+            assert!(past > 5.0 && past < 40.0, "from {from}: a little past ({past})");
+            assert!(panel.vr_scroll == end && !panel.gliding(), "from {from}: back at rest at {end}, at {}", panel.vr_scroll);
+        }
+    }
+
+    /// Verification of b1208, W3: what is read in changes the results' order under the list (a page under Liked ranks five worlds above the one first in view; a
+    /// refreshed page replaces the row in view). The world first in view stays where it was on the page, thrown or not; another order or section starts at the top.
+    #[test]
+    fn the_world_in_view_keeps_its_place_when_results_change_under_it() {
+        let liked = |ids: &[u64]| -> Vec<Entry> {
+            let mut all = many(200);
+            all.retain(|e| ids.contains(&e.id));
+            for e in &mut all {
+                e.feedback.likes = 10_000 - e.id as u32;
+            }
+            all
+        };
+        let (status, feedback, facts) = (Status { headset: true, ..Default::default() }, FeedbackView::default(), HashMap::new());
+        let first: Vec<u64> = (1..=120).collect();
+        let entries = liked(&first);
+        let mut panel = Panel { page: Page::Browse, sort: Sort::Liked, moves: true, ..Default::default() };
+        panel.targets(&data(&entries, &status, &feedback, &facts));
+        let (row, columns) = panel.list_step.get();
+        assert_eq!(columns, 4);
+        // Ten rows down and a little: world 41 first in view, 37 units of its row above the list's top. Thrown on.
+        panel.list_at(10.0 * row + 37.0);
+        panel.keep_place(&data(&entries, &status, &feedback, &facts));
+        panel.vr_throw = 900.0;
+        let in_view = |panel: &Panel, entries: &[Entry]| {
+            let d = data(entries, &status, &feedback, &facts);
+            let results = panel.results(&d);
+            let i = (panel.vr_scroll / row).floor() as usize * columns;
+            (results[i..i + columns].iter().map(|e| e.id).collect::<Vec<_>>(), panel.vr_scroll - (panel.vr_scroll / row).floor() * row)
+        };
+        assert_eq!(in_view(&panel, &entries), (vec![41, 42, 43, 44], 37.0));
+        // Five worlds liked more than any come in (ids 0 and beyond the first page's, likes above them all): world 41 is now 46th, two rows on.
+        let mut more = liked(&first);
+        for (k, e) in many(205).into_iter().skip(200).enumerate() {
+            let mut e = e;
+            e.feedback.likes = 20_000 + k as u32;
+            more.push(e);
+        }
+        panel.keep_place(&data(&more, &status, &feedback, &facts));
+        let (ids, within) = in_view(&panel, &more);
+        assert!(ids.contains(&41) && (within - 37.0).abs() < 1e-3, "{ids:?} {within}");
+        assert_eq!((panel.vr_throw, panel.list_to), (900.0, panel.vr_scroll), "thrown on as it was");
+        // A refreshed page replaces the row in view (worlds 41 to 44 gone): the first of those in view still listed keeps its place.
+        let refreshed: Vec<Entry> = more.iter().filter(|e| !(41..=44).contains(&e.id)).cloned().collect();
+        let below = in_view(&panel, &more).0;
+        let next = (panel.vr_scroll / row).floor() as usize * columns + columns;
+        let d = data(&more, &status, &feedback, &facts);
+        let second_row: Vec<u64> = panel.results(&d)[next..next + columns].iter().map(|e| e.id).collect();
+        drop(d);
+        panel.keep_place(&data(&refreshed, &status, &feedback, &facts));
+        let (ids, within) = in_view(&panel, &refreshed);
+        let survivor = below.iter().chain(&second_row).find(|id| !(41..=44).contains(*id)).copied().unwrap();
+        assert!(ids.contains(&survivor) && (within - 37.0).abs() < 1e-3, "{survivor} in {ids:?}, {within}");
+        // Held by a hand: the list and the hand's hold on it go on from the world's new place (four more liked than any: a row).
+        panel.vr_throw = 0.0;
+        let pressed_at = panel.vr_scroll;
+        panel.vr_press(400.0, None);
+        panel.vr_drag(380.0, std::time::Instant::now());
+        let held = panel.vr_scroll;
+        assert_eq!(held, pressed_at + 20.0);
+        let mut top = refreshed.clone();
+        for (k, e) in many(209).into_iter().skip(205).enumerate() {
+            let mut e = e;
+            e.feedback.likes = 30_000 + k as u32;
+            top.push(e);
+        }
+        panel.keep_place(&data(&top, &status, &feedback, &facts));
+        assert_eq!((panel.vr_scroll, panel.drag.map(|d| d.scroll)), (held + row, Some(pressed_at + row)));
+        panel.vr_cancel();
+        // At its top, what ranks first shows first: four more liked than any come in, and the top stays.
+        panel.list_at(0.0);
+        panel.keep_place(&data(&top, &status, &feedback, &facts));
+        panel.keep_place(&data(&more, &status, &feedback, &facts));
+        assert_eq!(panel.vr_scroll, 0.0);
+        // Another order: its top, nothing kept from the last.
+        panel.press(Target::Sort(Sort::Newest), &data(&more, &status, &feedback, &facts), 1.0);
+        panel.keep_place(&data(&more, &status, &feedback, &facts));
+        assert_eq!(panel.vr_scroll, 0.0);
     }
 
     /// What a hand does to the headset's list in [`measured_a_flick_on_the_list_of_worlds`], turn by turn.
@@ -3772,7 +3923,7 @@ mod tests {
             let (mut frames, mut paints, mut repeats, mut steps) = (0usize, 0usize, 0usize, Vec::new());
             let mut let_go: Option<(f64, f32)> = None;
             let mut rest = None;
-            for n in 0..(hand.len() + (2.0 / turn) as usize) {
+            for n in 0..(hand.len() + (12.0 / turn) as usize) {
                 t = n as f64 * turn;
                 let now = t0 + std::time::Duration::from_secs_f64(t);
                 let was_true = panel.vr_scroll;
@@ -3813,8 +3964,9 @@ mod tests {
                         steps.push((shown - before).abs());
                     }
                 }
-                if rest.is_none() && let_go.is_some() && n >= hand.len() && !moving && panel.vr_throw == 0.0 {
+                if rest.is_none() && let_go.is_some() && n >= hand.len() && !moving && panel.vr_throw == 0.0 && !panel.gliding() {
                     rest = Some(t);
+                    break;
                 }
             }
             steps.sort_by(f32::total_cmp);

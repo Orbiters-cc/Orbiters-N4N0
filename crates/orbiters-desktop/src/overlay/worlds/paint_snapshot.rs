@@ -113,8 +113,14 @@ impl Worlds {
             }
             if let Some(live) = self.panel.live.as_mut() { live.picture = self.live_texture.as_ref().map(|t| t.id()); live.plate = frame.plate; }
         }
-        self.last_paint = Some(Instant::now());
+        self.last_paint = Some(self.now());
         let entries = self.entries(); let mut status = self.status();
+        // The world first in view keeps its place when what was read in changed the results' order under it (verification of b1208, W3).
+        {
+            let picked = self.picked().cloned();
+            let d = Data { entries: &entries, picked: picked.as_ref(), status: &status, feedback: &self.feedback, facts: &self.facts, thumb: &|_| None, picture: &|_, _| None, now: unix_now() };
+            self.panel.keep_place(&d);
+        }
         self.facts_pending = false;
         if let Some(fixture) = &self.paint_fixture {
             status.fetching = false; status.listing_error = None; status.list.loading = false; status.list.more = false; status.list.error = None;

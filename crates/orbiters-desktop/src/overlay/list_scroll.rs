@@ -82,7 +82,8 @@ impl<A: Copy> Drag<A> {
 }
 
 /// The wheel turned `notches` (up positive) on a list wheeled to `to` so far, from nought to `max`: where it glides to now, its rows' tops by `rest`; and, run into an
-/// end with `elastic` give, the throw that takes it a little past and back.
+/// end with `elastic` give, the throw that takes it a little past and back once it gets there ([`glide`]'s `bounce`). Thrown at once, it stopped where the throw
+/// ran out: six notches up from five rows down went 294 units of 950 (verification of b1208, W2).
 pub fn wheel(to: f32, notches: f32, max: f32, elastic: bool, rest: impl Fn(f32) -> f32) -> (f32, Option<f32>) {
     let wanted = to - notches * NOTCH;
     let within = wanted.clamp(0.0, max);
@@ -96,6 +97,21 @@ pub fn rest_on(to: f32, max: f32, tops: impl Iterator<Item = f32>) -> f32 {
         return max.max(0.0);
     }
     tops.map(|t| t.min(max)).min_by(|a, b| (a - to).abs().total_cmp(&(b - to).abs())).unwrap_or(to)
+}
+
+/// [`step`], and a wheel's `bounce` at its end ([`wheel`]) given once the list has glided there: what else moves it (a throw, a hand, a destination away from
+/// that end) forgets it.
+#[allow(clippy::too_many_arguments)]
+pub fn glide(x: f32, v: f32, to: f32, max: f32, dt: f32, elastic: bool, bounce: &mut f32) -> (f32, f32, f32) {
+    let at_its_end = if *bounce < 0.0 { to <= 0.0 } else { to >= max };
+    if v != 0.0 || !elastic || !at_its_end {
+        *bounce = 0.0;
+    }
+    let (x, v, to) = step(x, v, to, max, dt, elastic);
+    if *bounce != 0.0 && v == 0.0 && x == to {
+        return (x, std::mem::take(bounce), to);
+    }
+    (x, v, to)
 }
 
 /// A frame of a list let go: where it is `x`, how fast it goes `v`, and where its wheel sent it `to`, from nought to `max`.
@@ -175,5 +191,37 @@ mod tests {
         // Gliding there, not jumping: a frame of a 72 Hz display takes it a fifth of the way.
         let (x, v, _) = step(0.0, 0.0, 450.0, 1000.0, 1.0 / 72.0, true);
         assert!(x > 50.0 && x < 150.0 && v == 0.0, "{x}");
+    }
+
+    /// Verification of b1208, W2: one event of many notches from rows away, up or down, past an end: the list glides all the way to that end, and only then gives
+    /// a little past it and comes back. Its throw given at once stopped it short (294 units of 950).
+    #[test]
+    fn many_notches_at_once_glide_to_the_end_then_give() {
+        let row = 190.0;
+        let max = 20.0 * row;
+        let rows = |to: f32| rest_on(to, max, (0..=20).map(|i| i as f32 * row));
+        for (from, notches, end) in [(5.0 * row, 6.0, 0.0), (max - 5.0 * row, -6.0, max), (2.0 * row, 9.0, 0.0)] {
+            let (to, kick) = wheel(from, notches, max, true, rows);
+            assert_eq!((to, kick.map(f32::signum)), (end, Some(-notches.signum())), "from {from}");
+            let mut bounce = kick.unwrap();
+            let (mut x, mut v, mut to) = (from, 0.0, to);
+            let mut past = 0.0f32;
+            let mut arrived_at = None;
+            for frame in 0..400 {
+                (x, v, to) = glide(x, v, to, max, 1.0 / 72.0, true, &mut bounce);
+                past = past.max(-x).max(x - max);
+                if arrived_at.is_none() && (x - end).abs() < 0.5 {
+                    arrived_at = Some(frame);
+                    assert_eq!(past, 0.0, "nothing past the end before it got there");
+                }
+            }
+            assert!(arrived_at.is_some_and(|f| f < 72), "from {from}: there within a second ({arrived_at:?}, at {x})");
+            assert!(past > 5.0 && past < 40.0, "from {from}: a little past ({past})");
+            assert_eq!((x, v), (end, 0.0), "from {from}: back, at rest");
+        }
+        // A throw meanwhile forgets the bounce.
+        let mut bounce = -WHEEL_KICK;
+        let (_, v, _) = glide(300.0, 800.0, 0.0, max, 1.0 / 72.0, true, &mut bounce);
+        assert!(bounce == 0.0 && v > 0.0);
     }
 }

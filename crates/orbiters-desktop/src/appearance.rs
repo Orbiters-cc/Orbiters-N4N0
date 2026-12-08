@@ -590,6 +590,21 @@ mod tests {
         assert_eq!(distinct.len(), PALETTES.len());
     }
 
+    /// Verification of b1208, O2: the small grey words (the captions over Home's features, the status rows' names) where the waves' brightest dots pass behind
+    /// them, at Orbiters N4N0's look. Measured in the app's Home: (7, 55, 31) at a crest near the window's top, (13, 50, 31) under the page's heading; they read
+    /// 4.48:1 and 4.72:1 with the captions lightened for the waves' colour alone. They are at AA, as every word over a background is.
+    #[test]
+    fn the_quiet_words_of_orbiters_look_are_readable_over_its_brightest_dots() {
+        let a = AppearanceSettings::default();
+        let mut wallpaper = Wallpaper::default();
+        let (_, _, ground) = wallpaper.wanted(&a);
+        let t = look::Tokens::of(&look(&a)).over(ground);
+        for dot in [Color32::from_rgb(7, 55, 31), Color32::from_rgb(13, 50, 31)] {
+            assert!(look::contrast(t.fg_3, dot) >= look::AA, "{:?} on {dot:?}: {:.2}", t.fg_3, look::contrast(t.fg_3, dot));
+        }
+        assert!(look::contrast(t.fg_2, ground) >= look::AA);
+    }
+
     #[test]
     fn the_menus_beside_vrchat_s_follow_the_accent_until_they_have_their_own() {
         let mut s = Settings::default();

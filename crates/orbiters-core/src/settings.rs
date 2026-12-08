@@ -1482,7 +1482,41 @@ fn migrate_fields(value: &mut serde_json::Value) -> bool {
     }
     let rendered = cfg!(target_os = "macos") && saved_on_a_mac(fields) && fields.get_mut("launch").is_some_and(earlier_render_default);
     let held = fields.get_mut("orbit").is_some_and(earlier_wheel_hold);
-    moved || rendered || held
+    let look = fields.get_mut("appearance").is_some_and(earlier_appearance);
+    moved || rendered || held || look
+}
+
+/// Appearance saved before its version 2 (2026-12-08): every file wrote the whole look, chosen or not. One still at that version's
+/// own look (Orbiters' own face, no background, every colour Orbiters') was never changed, and takes today's (Nunito over Pattern
+/// waves in the accent: Enzo, "make the Nunito font, with the 'Pattern waves' background with green background colors be the
+/// default theme of orbiters N4N0"), once; any other look was chosen and stays. Either way it is version 2 from then on, so a look
+/// chosen later, the earlier one included, is never taken again. A file with no appearance at all reads today's defaults.
+fn earlier_appearance(appearance: &mut serde_json::Value) -> bool {
+    use crate::appearance::{self, AppearanceSettings, Background, BackgroundColors, InterfaceSize, Tint};
+    let Some(fields) = appearance.as_object_mut() else { return false };
+    let version = fields.get("version").and_then(serde_json::Value::as_u64).unwrap_or(1);
+    if version >= 2 {
+        return false;
+    }
+    // A field it did not write was at its default then (serde's default of that version).
+    let is = |name: &str, then: serde_json::Value| fields.get(name).is_none_or(|v| *v == then);
+    fn json<T: Serialize>(v: &T) -> serde_json::Value {
+        serde_json::to_value(v).unwrap_or_default()
+    }
+    let untouched = is("tint", json(&Tint::Zinc))
+        && is("accent", json(&appearance::ACCENT))
+        && is("font", serde_json::json!(""))
+        && is("size", json(&InterfaceSize::Default))
+        && is("background", json(&Background::None))
+        && is("background_colors", json(&BackgroundColors::Own));
+    if untouched {
+        let today = AppearanceSettings::default();
+        fields.insert("font".into(), today.font.into());
+        fields.insert("background".into(), json(&today.background));
+        fields.insert("background_colors".into(), json(&today.background_colors));
+    }
+    fields.insert("version".into(), appearance::VERSION.into());
+    true
 }
 
 /// VR's hold for VRChat's wheel saved while its default was a guess (0.40 s, batch 1129 C): every file said it, chosen or not, and it is
@@ -1521,6 +1555,11 @@ fn earlier_render_default(launch: &mut serde_json::Value) -> bool {
 const MIGRATED: &[&str] = &[
     // Batch 1130 L: the earlier default hold (400 ms, a guess) becomes VRChat's measured 240 ms once.
     "orbit.vr_wheel_hold_ms",
+    // 2026-12-08: appearance at version 1's own look becomes Nunito over Pattern waves in the accent, once, and every file version 2.
+    "appearance.version",
+    "appearance.font",
+    "appearance.background",
+    "appearance.background_colors",
 ];
 
 #[cfg(test)]
@@ -1582,6 +1621,53 @@ mod tests {
             assert_eq!(loaded.orbit.vr_wheel_hold_default, OrbitSettings::DEFAULT_WHEEL_HOLD_MS, "{saved}");
         }
         assert_eq!(OrbitSettings::default().wheel_hold(), std::time::Duration::from_millis(240));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Enzo, 2026-12-08: "make the Nunito font, with the 'Pattern waves' background with green background colors be the default theme of orbiters N4N0." A new
+    /// install has it; settings saved at the earlier look, never changed, take it once; a look chosen (a font, a background, its colours, the accent, the tint,
+    /// the size), before or after, stays, the earlier look itself chosen again included. The earlier versions' own files (`tests/old-settings`) take it.
+    #[test]
+    fn the_earlier_default_look_becomes_nunito_over_pattern_waves_once() {
+        use crate::appearance::{AppearanceSettings, Background, BackgroundColors, Tint, DEFAULT_BACKGROUND, DEFAULT_BACKGROUND_COLORS, DEFAULT_FONT};
+        let today = |a: &AppearanceSettings| (a.font.as_str(), a.background, a.background_colors) == (DEFAULT_FONT, DEFAULT_BACKGROUND, DEFAULT_BACKGROUND_COLORS);
+        assert_eq!((DEFAULT_FONT, DEFAULT_BACKGROUND, DEFAULT_BACKGROUND_COLORS), ("nunito", Background::PatternWaves, BackgroundColors::Accent));
+        assert_eq!(AppearanceSettings::default().accent, crate::appearance::ACCENT, "the background's colours are Orbiters green");
+        // A new install, and settings from before Appearance existed.
+        assert!(today(&Settings::default().appearance) && today(&Settings::parse("{}").0.appearance));
+        // Version 1's own look, as 0.3.13 wrote it: today's, once.
+        let earlier = r#"{"appearance": {"version": 1, "tint": "zinc", "accent": [0, 218, 109], "font": "", "size": "default", "background": "none", "background_colors": "own", "animate": false, "animate_while_playing": false, "picture": ""}}"#;
+        let (read, dropped, migrated) = Settings::parse(earlier);
+        assert!(dropped.is_empty() && migrated);
+        assert!(today(&read.appearance) && read.appearance.is_orbiters(), "{:?}", read.appearance);
+        assert!(!read.appearance.animate, "what was not part of the look stays");
+        // Saved again, it is version 2: Orbiters' own face and no background, chosen now, stay.
+        let mut chosen = read.clone();
+        (chosen.appearance.font, chosen.appearance.background, chosen.appearance.background_colors) = (String::new(), Background::None, BackgroundColors::Own);
+        let (again, _, migrated) = Settings::parse(&serde_json::to_string(&chosen).unwrap());
+        assert!(!migrated);
+        assert_eq!(again.appearance, chosen.appearance);
+        // Anything chosen in version 1 stays, with what was not chosen.
+        for (field, value) in [("font", serde_json::json!("montserrat")), ("background", serde_json::json!("leaf-shadow")), ("background_colors", serde_json::json!("ember")), ("tint", serde_json::json!("plum")), ("accent", serde_json::json!([1, 2, 3])), ("size", serde_json::json!("large"))] {
+            let mut text: serde_json::Value = serde_json::from_str(earlier).unwrap();
+            text["appearance"][field] = value;
+            let (read, dropped, migrated) = Settings::parse(&text.to_string());
+            assert!(dropped.is_empty(), "{field}: {dropped:?}");
+            assert!(migrated, "{field}: made version 2");
+            assert!(!today(&read.appearance), "{field}: {:?}", read.appearance);
+            assert_eq!(read.appearance.version, crate::appearance::VERSION);
+        }
+        let (plum, _, _) = Settings::parse(&earlier.replace(r#""tint": "zinc""#, r#""tint": "plum""#));
+        assert_eq!((plum.appearance.tint, plum.appearance.font.as_str(), plum.appearance.background), (Tint::Plum, "", Background::None));
+        // Through a load: written back at once as version 2, and read again unchanged.
+        let dir = std::env::temp_dir().join(format!("orbiters-settings-look-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, earlier).unwrap();
+        assert!(today(&Settings::load_from(&path).appearance));
+        let written: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(written["appearance"]["version"], 2);
+        assert!(!Settings::parse(&std::fs::read_to_string(&path).unwrap()).2, "nothing left to move");
         std::fs::remove_dir_all(&dir).ok();
     }
 

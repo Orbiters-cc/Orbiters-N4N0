@@ -19,6 +19,21 @@ impl WordLayout {
     pub fn signature(&self) -> [f32; 5] {
         [self.size, self.origin_y, self.width as f32, self.height as f32, self.top_extra as f32]
     }
+    /// The translated strokes on the source plane. The feather around a
+    /// neighbour covers background and cannot determine the type size.
+    pub fn ink_placement(&self, source: &crate::place::Placed) -> crate::place::Placed {
+        let bounds = self.galley.mesh_bounds;
+        let inset = super::ink_inset(self.width as f32, self.height as f32, self.leading as f32, self.galley.size().x, true);
+        let x = -0.5 * source.width + (inset + bounds.center().x) / self.px_per_m;
+        let y = 0.5 * source.height - (self.origin_y - self.top_extra as f32 + bounds.center().y) / self.px_per_m;
+        let mut ink = *source;
+        let centre = crate::geometry::apply(&source.pose, [x, y, 0.]);
+        for (row, value) in ink.pose.iter_mut().zip(centre) { row[3] = value; }
+        ink.width = bounds.width() / self.px_per_m;
+        ink.height = bounds.height() / self.px_per_m;
+        ink
+    }
+
     pub fn paint(self, painter: &mut Painter, colours: Colours) -> Painted {
         let [r, g, b] = text_colour(colours);
         let rgba = painter.draw(

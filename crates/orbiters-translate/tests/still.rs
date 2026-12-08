@@ -1422,6 +1422,10 @@ fn near17i_short_and_long_labels_cover_the_word_and_clear_its_bullet() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     let rain = scene.quads.iter().find(|q| core.tracker.get(q.track).unwrap().text == "Rain").unwrap();
+    for t in core.tracker.tracks.iter().filter(|t| matches!(t.text.as_str(), "Rain" | "Brushes")) {
+        let corners = t.placed.corners().map(|p| eyes[0].project(p).unwrap());
+        println!("{} source corners {corners:?}, measured letter {:?}", t.text, t.letter_body);
+    }
     let rc = Shown { pose: rain.pose, width: rain.width, height: rain.height, track: None }.corners().map(|p| eyes[0].project(p).unwrap());
     let rows: Vec<_> = rain
         .picture

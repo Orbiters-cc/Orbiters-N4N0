@@ -39,6 +39,11 @@ pub struct Painter {
     ctx: egui::Context,
 }
 
+fn ink_inset(width: f32, height: f32, leading: f32, text_width: f32, world: bool) -> f32 {
+    let edge = if world { 0.10 } else { 0.36 };
+    (height * edge).min((width - leading - text_width) * 0.5).max(0.)
+}
+
 fn world_box_pixels(width: f32, height: f32) -> f32 {
     // Reserve room for a translation to grow while retaining the whole source
     // aspect, even for a banner wider than the texture limit at 72 pixels high.
@@ -186,8 +191,7 @@ impl Painter {
             let p = ui.painter();
             // From the line's start, as the original was written (the box's padding before it), centred across.
             let centre = if centre_ink && galley.mesh_bounds.is_finite() { galley.mesh_bounds.center().y } else { galley.size().y * 0.5 };
-            let inset = if centre_ink { 0.10 } else { 0.36 };
-            let at = egui::pos2(leading + ((size.y * inset).min((size.x - leading - galley.size().x) / 2.0)).max(0.0), origin_y.unwrap_or(size.y * 0.5 - centre));
+            let at = egui::pos2(leading + ink_inset(size.x, size.y, leading, galley.size().x, centre_ink), origin_y.unwrap_or(size.y * 0.5 - centre));
             p.galley(at, galley.clone(), ink);
         });
         // A new painter has none of the fonts' atlas: the whole of it first (egui sends only what changed since its last

@@ -580,6 +580,7 @@ impl Core {
         }
         let target = self.reader.target.clone();
         let mut quads: Vec<Quad> = Vec::new();
+        let mut label_ink = Vec::new();
         let mut order: Vec<&Track> = self.tracker.tracks.iter().filter(|t| t.settled()).collect();
         let shown = &self.shown;
         let priority = |t: &Track| {
@@ -621,12 +622,20 @@ impl Core {
         for (id, world_source, translation, colours, mut placed, room, leading,source,bounded,body) in wanted {
             let layout = if world_source && bounded && (body.is_some() || placed.width>=placed.height) {
                 let Some(plan)=self.painter.world_word(source,&translation,body,placed.width,placed.height,room,leading,|lead,run| {
-                    let sources=self.tracker.tracks.iter().filter(|t|t.id!=id).map(|t|t.placed);
-                    let labels=quads.iter().map(|q|crate::place::Placed{pose:q.pose,width:q.width,height:q.height,..placed});
-                    vertical_room(&placed,lead,run,sources.chain(labels))
+                    let sources = self.tracker.tracks.iter().filter(|t| t.id != id).map(|t| {
+                        let mut ink = t.placed;
+                        // measure_ink symmetrically pads the original strokes
+                        // to RUN_HEIGHT; this background is free for a descender.
+                        if t.ink_bounded && t.letter_body.is_some() {
+                            ink.height /= crate::runs::RUN_HEIGHT;
+                        }
+                        ink
+                    });
+                    vertical_room(&placed, lead, run, sources.chain(label_ink.iter().copied()))
                 }) else { continue };
                 Some(plan)
             } else {None};
+            let glyphs = layout.as_ref().map(|plan| plan.ink_placement(&placed));
             let signature=layout.as_ref().map(crate::paint::WordLayout::signature);
             let aspect = placed.width / placed.height.max(1e-4);
             let fresh = match self.painted.get(&id) {
@@ -655,6 +664,7 @@ impl Core {
                 let offset=geometry::add(along,geometry::scale(geometry::axis(&placed.pose,1),dy));
                 for i in 0..3 { placed.pose[i][3] += offset[i]; }
             }
+            label_ink.push(glyphs.unwrap_or(crate::place::Placed { width, height, ..placed }));
             quads.push(Quad { track: id, world_source, pose: placed.pose, width, height, picture });
         }
         for q in &quads {

@@ -54,7 +54,7 @@ fn hand(xyz: [i32; 3]) -> Matrix34 {
 }
 
 #[test]
-fn wrist_grip_never_carries_the_tools_even_when_the_menu_is_unrecognised() {
+fn wrist_grip_stays_put_when_owned_and_rolls_back_when_unrecognised() {
     let start = Instant::now();
     for occupied in [false, true] {
         let mut live = Reckon::lying_at(origin());
@@ -68,8 +68,13 @@ fn wrist_grip_never_carries_the_tools_even_when_the_menu_is_unrecognised() {
             before.step_at(at, hands, grip, [false; 2]);
             let (shown, edge) = live.camera_step(at, hands, grip, [false; 2], None, [occupied, false]);
             candidates += usize::from(edge.taken.is_some());
-            assert_eq!(shown.unwrap().m, origin().m, "at {us} microseconds");
-            assert_eq!(live.where_now(hands).unwrap().m, origin().m);
+            let shown = shown.unwrap();
+            if occupied || us >= 604670 {
+                assert_eq!(shown.m, origin().m, "at {us} microseconds");
+            } else if (200000..400000).contains(&us) {
+                assert!(super::super::camera_reposition::apart_m(&shown, &origin()) > 0.02);
+            }
+            assert_eq!(live.where_now(hands).unwrap().m, shown.m);
         }
         let old = before.lying().unwrap();
         assert!((super::super::camera_reposition::apart_m(&old, &origin()) - 0.1972).abs() < 0.001);
@@ -79,7 +84,7 @@ fn wrist_grip_never_carries_the_tools_even_when_the_menu_is_unrecognised() {
 }
 
 #[test]
-fn a_stationary_measure_places_in_the_room_until_the_marks_identify_the_carrier() {
+fn a_stationary_measure_keeps_a_rollback_anchor_until_transport_is_confirmed() {
     let now = Instant::now();
     let mut live = Reckon::lying_at(origin());
     let hands = [Some(hand(WRIST[0].1)), None];
@@ -88,7 +93,9 @@ fn a_stationary_measure_places_in_the_room_until_the_marks_identify_the_carrier(
     let measured = then(&origin(), &moved_by([0.03, 0.0, 0.0]));
     live.put_marks(Some(0), measured, hands, None);
     let next = [Some(hand([-1800, 13800, -3900])), None];
-    assert_eq!(live.camera_step(now, next, grip, [false; 2], None, [false; 2]).0.unwrap().m, measured.m);
+    let tentative = live.camera_step(now, next, grip, [false; 2], None, [false; 2]).0.unwrap();
+    assert!(super::super::camera_reposition::apart_m(&tentative, &measured) > 0.19);
+    assert_eq!(live.pending_anchor().unwrap().m, measured.m);
     assert!(live.search_aim(next).is_some());
     let carried = live.search_aim(next).unwrap();
     live.put_marks(Some(0), carried, next, Some(0));
@@ -123,4 +130,75 @@ fn blocked_grip_stays_consumed_and_a_second_grip_cannot_steal_transport() {
     assert_eq!(live.held_hand(), None);
     live.camera_step(now, moved, [false; 2], [false; 2], None, [false; 2]);
     assert_eq!(live.camera_step(now, moved, [true; 2], [false; 2], None, [false; 2]).1.taken, None);
+}
+
+#[test]
+fn quick_release_does_not_commit_an_unverified_carry() {
+    let now = Instant::now();
+    let mut live = Reckon::lying_at(origin());
+    let hands = [Some(hand(WRIST[0].1)), None];
+    let moved = [Some(hand([-1800, 13800, -3900])), None];
+    live.camera_step(now, hands, [true, false], [false; 2], None, [false; 2]);
+    live.camera_step(now + Duration::from_millis(10), moved, [true, false], [false; 2], None, [false; 2]);
+    live.camera_step(now + Duration::from_millis(20), moved, [false; 2], [false; 2], None, [false; 2]);
+    let restored = live.camera_step(now + Duration::from_secs(1), moved, [false; 2], [false; 2], None, [false; 2]).0.unwrap();
+    assert_eq!(restored.m, origin().m);
+    assert!(live.rollback_from.is_some());
+}
+
+#[test]
+fn two_matching_camera_displacements_confirm_a_tentative_carry() {
+    let now = Instant::now();
+    let mut live = Reckon::lying_at(origin());
+    let mut hands = [Some(hand(WRIST[0].1)), None];
+    for (i, dz) in [0, 150, 320, 800].into_iter().enumerate() {
+        let mut xyz = WRIST[0].1;
+        xyz[2] += dz;
+        hands[0] = Some(hand(xyz));
+        let p = live.camera_step(now + Duration::from_millis(i as u64 * 40), hands, [true, false], [false; 2], None, [false; 2]).0.unwrap();
+        live.camera_motion([1. + dz as f32 * 0.0001, 2., 3., 0., 0., 0.], p);
+        assert_eq!(live.pending_anchor().is_some(), i < 2);
+    }
+    let p = live.camera_step(now + Duration::from_secs(1), hands, [true, false], [false; 2], None, [false; 2]).0.unwrap();
+    assert!(super::super::camera_reposition::apart_m(&p, &origin()) > 0.079);
+}
+
+#[test]
+#[ignore = "takes a reference trace from the nightly.14 grip model and recorded room flights"]
+fn default_carry_matches_nightly_on_recorded_flights() {
+    use std::{collections::BTreeMap, io::BufRead};
+    let file = std::fs::File::open(std::env::var("REPOSITION_CARRY_REFERENCE").unwrap()).unwrap();
+    let mut since = Instant::now();
+    let mut live = Reckon::default();
+    let mut group = String::new();
+    let mut totals = BTreeMap::<String, [usize; 3]>::new();
+    for line in std::io::BufReader::new(file).lines() {
+        let line = line.unwrap();
+        let fields: Vec<_> = line.split_whitespace().collect();
+        let pose = |i: usize| unpose(&fields[i].split(',').filter_map(|s| s.parse().ok()).collect::<Vec<_>>());
+        if fields[0] == "begin" {
+            group = fields[1].to_owned();
+            live = Reckon { scale: fields[2].parse().unwrap(), ..Reckon::lying_at(pose(3).unwrap()) };
+            totals.entry(group.clone()).or_default()[0] += 1;
+            since = Instant::now();
+            continue;
+        }
+        let now = since + Duration::from_nanos(fields[1].parse().unwrap());
+        let hands = [pose(4), pose(5)];
+        let grips = [fields[2] == "1", fields[3] == "1"];
+        let (shown, edge) = live.step_viewed_at(now, hands, grips, [false; 2], None);
+        let counts = totals.get_mut(&group).unwrap();
+        counts[1] += 1;
+        counts[2] += usize::from(edge.taken.is_some());
+        assert_eq!(live.held_hand().unwrap_or(2), fields[6].parse::<usize>().unwrap());
+        assert_eq!(edge.taken.unwrap_or(2), fields[7].parse::<usize>().unwrap());
+        for (v, want) in shown.unwrap().m.iter().flatten().zip(&fields[8..]) {
+            assert_eq!(v.to_bits(), want.parse::<u32>().unwrap(), "{group} at {}", fields[1]);
+        }
+    }
+    assert_eq!(totals.len(), 2);
+    for (group, [seq, polls, takes]) in totals {
+        assert!(seq > 0 && polls > seq && takes > 0);
+        println!("{group}: {seq} grip sequences, {polls} frames, {takes} takes; all holders and transform bits identical");
+    }
 }

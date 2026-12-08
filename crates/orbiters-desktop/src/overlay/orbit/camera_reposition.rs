@@ -2659,11 +2659,11 @@ pub struct GrabView {
 impl GrabView {
     fn changed(&self, next: &Self, aligned: bool) -> bool {
         let changed_hand = |h: usize| match (&self.hands[h], &next.hands[h]) {
-            (Some(a), Some(b)) => apart_m(a, b) > 0.015 || turned_deg(a, b) > 4.0,
+            (Some(a), Some(b)) => a.m != b.m && (apart_m(a, b) > 0.015 || turned_deg(a, b) > 4.0),
             (a, b) => a.is_some() != b.is_some(),
         };
-        self.held != next.held || apart_m(&self.copy, &next.copy) > KEEP_MOVE_M
-            || turned_deg(&self.copy, &next.copy) > KEEP_MOVE_DEG
+        self.held != next.held || (self.copy.m != next.copy.m && (apart_m(&self.copy, &next.copy) > KEEP_MOVE_M
+            || turned_deg(&self.copy, &next.copy) > KEEP_MOVE_DEG))
             || width_m((self.unit - next.unit).abs()) * 0.5 > KEEP_MOVE_M
             || self.held.is_some_and(changed_hand)
             || (!aligned && (changed_hand(0) || changed_hand(1) || apart_m(&self.head, &next.head) > 0.015
@@ -2696,6 +2696,8 @@ impl GrabReader {
         }
         true
     }
+
+    pub fn is_aligned(&self) -> bool { matches!(self.parked, Some((_, None))) }
 
     fn accepts_exposure(&self, m: &Measured) -> bool {
         m.exposure.zip(self.since).is_none_or(|((_, began, _), since)| began >= since)
@@ -2752,6 +2754,19 @@ impl Keeper {
 
     /// Aim the next small crops at a recent panel seen by both eyes. This only
     /// chooses pixels to read. Every exposure is fitted and validated again.
+    pub fn marks_ride_hand(&self, held: usize) -> bool {
+        let eligible = |(_, h, s): &&(Instant, Option<usize>, Sample)| {
+            *h == Some(held) && s.frame_index.is_some() && s.method == Method::Marks && s.odd && s.stereo
+        };
+        let mut frames = self.samples.iter().rev().take(6).filter(eligible);
+        let Some((_, _, latest)) = frames.next() else { return false };
+        // Three independent fits agree in the dated hand frame while the camera
+        // changes position in the room. This confirms following only.
+        frames.filter(|(_, _, old)| old.at < latest.at && apart_m(&latest.room, &old.room) > 0.020
+            && apart_m(&latest.panel, &old.panel) < AGREE_M && turned_deg(&latest.panel, &old.panel) < AGREE_DEG)
+            .take(2).count() == 2
+    }
+
     pub fn marks_aim(&self, now: Instant, held: Option<usize>, hands: [Option<Matrix34>; 2]) -> Option<(Matrix34, f32)> {
         let (seen, holder, sample) = self.samples.back()?;
         if *holder != held || sample.method != Method::Marks || !sample.stereo || !sample.odd

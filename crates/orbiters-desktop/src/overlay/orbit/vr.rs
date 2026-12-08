@@ -2102,7 +2102,7 @@ impl OrbitVr {
             self.camera_keep_lab = keep;
             super::super::vr_log::line(&format!("camera reposition: the lab turned keeping {}", if keep { "on" } else { "off" })); // i18n: not shown (diagnostics)
         }
-        let frame = match (lab, frame) {
+        let mut frame = match (lab, frame) {
             (Some(ask), Some(at)) if ask.by_mm != [0.0; 3] || ask.deg != [0.0; 3] => {
                 let held = self.camera_reckon.held_hand();
                 let moved = super::camera_reckon::then(&at, &rp::offset(ask.by_mm.map(|v| v / 1000.0), ask.deg));
@@ -2163,16 +2163,19 @@ impl OrbitVr {
                     eyes_now.is_some()
                 };
                 self.camera_reposition.press(now, at, unit_now, holder, in_view, markers);
-                self.retire_looker();
-                // The keeper (if it kept) starts again once the press is over.
-                self.camera_keeping = false;
                 let measuring = self.camera_reposition.is_measuring();
+                // During a grab the marks are already drawn and the mirror reader is warm.
+                // A manual press changes its aim and cadence this turn. Test-room presses
+                // request a new diagnostic image pair, which belongs to that press alone.
+                let reuse = measuring && self.camera_keeping && !sandbox && self.camera_looker.as_ref().is_some_and(|l| !l.finished());
+                if !reuse { self.retire_looker(); }
+                self.camera_keeping = false;
                 if measuring {
                     let mut trace = rp::PressTrace::new(self.camera_reposition.number());
                     let (now_ns, now_at) = (orbiters_core::clock::now_ns(), Instant::now());
                     trace.push(serde_json::json!({ "kind": "press", "ns": now_ns, "copy": at.m, "unit": unit_now, "holder": holder, "markers": markers, "local_user": self.camera_local_user, "known": [self.camera_reposition.known().width, self.camera_reposition.known().way_up], "generation": self.camera_reposition.generation(), "kept": self.camera_reposition.kept_record(now_at, now_ns) }));
                     self.camera_press_trace = Some(trace);
-                    if let Ok(compositor) = steamvr.compositor() {
+                    if let Some(compositor) = (!reuse).then(|| steamvr.compositor().ok()).flatten() {
                         // The sandbox's evidence: the first pair read with every marker, beside its eye pictures.
                         self.camera_looker = Some(rp::Looker::start(compositor.mirror_source(), steamvr.head_pose_source(), steamvr.dxgi_adapter_index(), rp::lab_shots(sandbox)));
                     }
@@ -2246,6 +2249,9 @@ impl OrbitVr {
                 }
                 let number = self.camera_reposition.number();
                 for look in looker.take(&mut self.camera_reposition, now + ahead) {
+                    // A keeper read in flight at the press still returns. Only reads
+                    // started for this press may vote in it.
+                    if self.camera_press_trace.is_some() && look.result.is_ok() && look.trace.is_none() { continue; }
                     self.camera_reposition.looked(look.marks, look.markers[0], look.panel);
                     if let (Some(trace), Some(line)) = (self.camera_press_trace.as_mut(), look.trace) {
                         trace.push(line);
@@ -2373,8 +2379,11 @@ impl OrbitVr {
                 return Some(plane);
             }
             rp::PATTERN_UP.store(false, std::sync::atomic::Ordering::Relaxed);
-            if decided.is_some() || self.camera_reposition.is_measuring() {
+            if self.camera_reposition.is_measuring() {
                 return self.camera_reckon.where_now(hands).or(frame).map(|f| self.reposition_eased(now, f));
+            }
+            if decided.is_some() {
+                frame = self.camera_reckon.where_now(hands).or(frame);
             }
         }
         rp::PATTERN_UP.store(false, std::sync::atomic::Ordering::Relaxed);

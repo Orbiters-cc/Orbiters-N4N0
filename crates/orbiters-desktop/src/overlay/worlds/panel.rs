@@ -3721,13 +3721,19 @@ mod tests {
         }
         assert!(glide[0] > 0.0 && glide[0] < row, "a glide, no jump: {glide:?}");
         assert_eq!(panel.vr_scroll, 2.0 * row);
-        panel.wheel(3.0);
+        // Back up two rows, to its start; a notch more there: a little past it, and back.
+        panel.wheel(2.0);
+        for n in 460..520usize {
+            panel.step_list(at(n as f64 * turn));
+        }
+        assert_eq!(panel.vr_scroll, 0.0);
+        panel.wheel(1.0);
         let mut least = f32::MAX;
-        for n in 460..560usize {
+        for n in 520..620usize {
             panel.step_list(at(n as f64 * turn));
             least = least.min(panel.vr_scroll);
         }
-        assert!(least < 0.0 && panel.vr_scroll == 0.0 && !panel.gliding(), "{least} then {}", panel.vr_scroll);
+        assert!(least < -5.0 && panel.vr_scroll == 0.0 && !panel.gliding(), "{least} then {}", panel.vr_scroll);
     }
 
     /// What a hand does to the headset's list in [`measured_a_flick_on_the_list_of_worlds`], turn by turn.

@@ -105,8 +105,14 @@ fn replay_turn9_press_records() {
         let unit = press["unit"].as_f64().unwrap() as f32;
         let held = press["holder"].as_u64().map(|h| h as usize);
         let (mut started, mut outcome, mut end) = (false, None, press_ns);
+        // Reader head polls are independent of overlay turns and carry no controllers or frame clock.
+        // Consume them in time order; an eye cannot be certified by a poll still in the future.
+        let mut heads = press["head_polls"].as_array().into_iter().flatten().peekable();
         for l in &lines[1..] {
             let ns = l["ns"].as_u64().unwrap_or(end);
+            while let Some(p) = heads.next_if(|p| p["ns"].as_u64().is_some_and(|t| t <= ns)) {
+                r.read_heads.push_back((at(p["ns"].as_u64().unwrap()), m34(&p["head"])));
+            }
             end = end.max(ns);
             match l["kind"].as_str() {
                 Some("turn") => {

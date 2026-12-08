@@ -1911,6 +1911,16 @@ impl Reposition {
         (s.is_finite() && s >= 0.0).then(|| *epoch + Duration::from_secs_f64(s))
     }
 
+    /// Hand off a solved picture when the poses needed by its drawing window can exist.
+    /// GPU readback can finish long after the dated frame, or before its lag-adjusted end.
+    /// A broken frame clock must not hold subsequent pictures behind it indefinitely.
+    fn ready_for_poses(&self, m: &Measured, pose_time: Instant) -> bool {
+        let Some((_, _, read_end)) = m.exposure else { return true };
+        let date = m.frame_time_s.and_then(|s| self.instant_of(s)).map(|t| shifted(t, self.lag_s()));
+        let window_end = shifted(date.unwrap_or(read_end), DRAWN_LATEST_S);
+        pose_time >= window_end || pose_time.saturating_duration_since(read_end) >= HISTORY_REACH
+    }
+
     /// The pictures' lag learnt so far (the median), seconds.
     pub fn lag_s(&self) -> f32 {
         if self.lag.is_empty() {
@@ -2886,7 +2896,7 @@ impl Looker {
             rp.read_heads.pop_front();
         }
         let mut out = self.out.locked();
-        let ready = out.iter().take_while(|l| l.result.as_ref().ok().and_then(|m| m.exposure).is_none_or(|(_, _, end)| shifted(end, DRAWN_LATEST_S) <= pose_time)).count();
+        let ready = out.iter().take_while(|l| l.result.as_ref().map_or(true, |m| rp.ready_for_poses(m, pose_time))).count();
         out.drain(..ready).collect()
     }
 
@@ -3094,6 +3104,8 @@ fn look(
     };
     let mut whole: Option<[f32; 2]> = None;
     let mut last_index = None;
+    let mut pictures = Default::default();
+    let mut searching_since = None;
     let keep_timing = keep.is_some();
     let mut last_look: Option<Instant> = None;
     let mut looks = 0u32;
@@ -3111,6 +3123,11 @@ fn look(
         };
         if last_look.is_some_and(|t| began.saturating_duration_since(t) < now.every) {
             std::thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+        let started = *searching_since.get_or_insert(began);
+        if last_index.is_some() && source.frame_index() == last_index {
+            std::thread::sleep(Duration::from_millis(2));
             continue;
         }
         if looks == 0 && last_look.is_none() && now.wide && now.believed.is_some() {
@@ -3143,8 +3160,9 @@ fn look(
         });
         // The first read only learns the eyes' size: a whole eye is millions of pixels.
         let tiny = Some([0, 0, 8, 8]);
-        match reader.read_pair(source, areas.unwrap_or([tiny, tiny])) {
-            Ok(([left, right], index)) => {
+        match reader.read_pair_into(source, areas.unwrap_or([tiny, tiny]), &mut pictures) {
+            Ok(index) => {
+                let [left, right] = &pictures;
                 let read_at = Instant::now();
                 let first = whole.is_none();
                 whole = Some([left.whole[0] as f32, left.whole[1] as f32]);
@@ -3229,7 +3247,11 @@ fn look(
                 }
                 // Kept wide while the marks are not where the press believes the panel (each look finds them anew on the whole picture).
                 let was_wide = wide;
-                wide = now.believed.is_some() && (partial || (!known.way_up && shots.iter().all(|s| s.marks[ODD_MARK].is_none()))) && (now.every.is_zero() || last_wide.is_none_or(|t| began.saturating_duration_since(t) >= Duration::from_secs(1)));
+                // A blank crop immediately after asking for marks is usually a frame drawn before
+                // the avatar received the parameter. Keep taking cheap local looks during that first round trip.
+                let can_search = shots.iter().any(|s| s.marks.iter().any(Option::is_some))
+                    || began.duration_since(started) >= Duration::from_millis(80);
+                wide = can_search && now.believed.is_some() && (partial || (!known.way_up && shots.iter().all(|s| s.marks[ODD_MARK].is_none()))) && last_wide.is_none_or(|t| began.saturating_duration_since(t) >= if now.every.is_zero() { Duration::from_millis(100) } else { Duration::from_secs(1) });
                 let found_ms = began.elapsed().as_secs_f32() * 1000.0 - read_ms;
                 // Both eyes of one compositor frame, when the reader says so.
                 shots[0].frame = index;

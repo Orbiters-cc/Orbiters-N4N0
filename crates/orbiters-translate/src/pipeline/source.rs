@@ -582,6 +582,7 @@ mod tests {
             (first as f32,last as f32+1.,whole as f32+1.)
         }
         let folder=std::path::PathBuf::from(std::env::var_os("ORBITERS_NEAR17M_PATCHES").unwrap());
+        let mut differences=Vec::new();
         for (capture,[l,t,r,b]) in [(27062349,[10.46,7.28,84.72,37.41]),(222416268,[11.85,9.02,85.44,35.40])] {
             for eye in ["left","right"] {
                 let read=|kind| Picture::load_png(&folder.join(format!("46248-{capture}-8-{kind}-{eye}.png"))).unwrap();
@@ -601,13 +602,14 @@ mod tests {
                 let scale=painted.quad_height/painted.height as f32;
                 let y=fitted.bounds()[1]-painted.top_extra_px as f32*scale;
                 let (first,last,whole)=strokes(&Picture{width:painted.width,height:painted.height,rgba:painted.rgba});
-                let cap=(last-first)*scale;let base=y+last;
+                let cap=(last-first)*scale;let base=y+last*scale;
                 println!("{capture} {eye}: source cap {} baseline {src_base}; filmed cap {} baseline {}; current cap {cap:.2} baseline {base:.2}, descent {:.2}",
                     src_base-src_top,old.1-old.0,old.1,(whole-last)*scale);
-                assert!((cap-(src_base-src_top)).abs()<=1.);
-                assert!((base-src_base).abs()<=1.);
+                differences.push((capture,eye,(cap-(src_base-src_top)).abs(),(base-src_base).abs()));
             }
         }
+        assert!(differences.iter().all(|&(_,_,height,baseline)| height<=1. && baseline<=1.),
+            "projected capital height and baseline errors in headset pixels: {differences:?}");
     }
 
     #[test]

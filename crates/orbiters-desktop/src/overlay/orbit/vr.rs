@@ -2249,13 +2249,13 @@ impl OrbitVr {
                 if let Some(aim_at) = aim_at {
                     // Start with the believed panel whenever it projects into view, including on the first press.
                     let wide = !marks_in_view(&aim_at.0);
-                    looker.aim(rp::Aim { trace_press: self.camera_press_trace.as_ref().map(|t| t.number), markers: frozen.map(|(p, u)| rp::markers_in_room(&p, u)), believed: Some(aim_at), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(aim_at.1), every: Duration::ZERO, wide, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
+                    looker.aim(rp::Aim { record_grab: false, trace_press: self.camera_press_trace.as_ref().map(|t| t.number), markers: frozen.map(|(p, u)| rp::markers_in_room(&p, u)), believed: Some(aim_at), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(aim_at.1), every: Duration::ZERO, wide, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
                 }
                 let number = self.camera_reposition.number();
                 for look in looker.take(&mut self.camera_reposition, now + ahead) {
                     // A keeper read in flight at the press still returns. Only reads
                     // started for this press may vote in it.
-                    if self.camera_press_trace.is_some() && look.result.is_ok() && look.trace.is_none() { continue; }
+                    if self.camera_press_trace.is_some() && look.trace.as_ref().and_then(|v| v["press"].as_u64()) != Some(number as u64) { continue; }
                     self.camera_reposition.looked(look.marks, look.markers[0], look.panel);
                     if let (Some(trace), Some(line)) = (self.camera_press_trace.as_mut(), look.trace) {
                         trace.push(line);
@@ -2427,13 +2427,29 @@ impl OrbitVr {
         if let (true, Some(at), Some(eyes)) = (keeping, frame, eyes_now) {
             let unit = self.camera_reckon.unit();
             let held = self.camera_reckon.held_hand();
+            let hand = held.and_then(|h| hands[h]);
+            let copy = match (held, hand) {
+                (Some(_), Some(hand)) => Some(super::camera_reckon::then(&super::camera_reckon::undone(&hand), &at)),
+                (Some(_), None) => None,
+                (None, _) => Some(at),
+            };
+            let grab_only = grab_window && !self.camera_keep_wanted && !self.camera_keep_lab;
+            let view = copy.zip(head).map(|(copy, head)| rp::GrabView { held, copy, unit, head, hands });
             let validating = Instant::now();
+            if grab_only && !view.is_some_and(|v| self.camera_keeper.grab_reader.looking(now, v)) {
+                if let Some(looker) = &self.camera_looker { looker.rest(); }
+                return frame.map(|f| self.reposition_eased(now, f));
+            }
+            let every = if grab_only { rp::GRAB_EVERY } else { rp::KEEP_EVERY };
             let mut fresh = false;
             if let Some(looker) = self.camera_looker.as_ref() {
                 let aim = self.camera_keeper.marks_aim(now, held, hands).unwrap_or((at, unit));
-                looker.aim(rp::Aim { trace_press: None, markers: None, believed: Some(aim), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(unit), every: rp::KEEP_EVERY, wide: false, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
+                looker.aim(rp::Aim { record_grab: sandbox && grab_only, trace_press: None, markers: None, believed: Some(aim), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(aim.1), every, wide: false, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
                 for look in looker.take(&mut self.camera_reposition, now + ahead) {
                     let kept = look.result.and_then(|m| self.camera_reposition.kept_measure(&mut self.camera_keeper, now, &m, held));
+                    if let Some(optics) = look.trace {
+                        crate::flight::push(crate::flight::Rec::GrabLook { t: crate::flight::now(), optics, held, refused: kept.err() });
+                    }
                     let tally = &mut self.camera_keep_tally;
                     match kept {
                         Ok(()) => { fresh = true; tally.0 += 1; }
@@ -2456,21 +2472,19 @@ impl OrbitVr {
                 }
             }
             if !fresh { return frame.map(|f| self.reposition_eased(now, f)); }
-            let hand = held.and_then(|h| hands[h]);
-            let copy = match (held, hand) {
-                (Some(_), Some(hand)) => Some(super::camera_reckon::then(&super::camera_reckon::undone(&hand), &at)),
-                (Some(_), None) => None,
-                (None, _) => Some(at),
-            };
             let validating = Instant::now();
             let decided = copy.map(|copy| self.camera_keeper.decide(&self.camera_reposition, now, &copy, unit, held));
             self.camera_keep_frame_time += validating.elapsed();
-            if matches!(decided, Some(None)) && self.camera_keeper.confirmed == Some((now, rp::Method::Marks))
-                && !self.camera_resync.on_marks() {
-                // Already aligned: the marks confirmed the origin without moving it.
-                self.camera_resync.repositioned();
-                self.camera_measuring.measured = true;
+            if matches!(decided, Some(None)) && self.camera_keeper.confirmed == Some((now, rp::Method::Marks)) {
+                if grab_only {
+                    if let Some(v) = view { self.camera_keeper.grab_reader.aligned(v); }
+                }
+                if !self.camera_resync.on_marks() {
+                    self.camera_resync.repositioned();
+                    self.camera_measuring.measured = true;
+                }
             }
+
             if let Some((at, panel)) = self.camera_keeper.oriented.take() {
                 self.camera_reposition.set_direction(at, panel);
             }
@@ -2496,6 +2510,11 @@ impl OrbitVr {
                     self.camera_reckon.shift([0.0; 3], Some(rp::width_m(kept_unit)));
                 }
                 self.camera_reckon.put(held, room, hand);
+                if grab_only && by == rp::Method::Marks {
+                    if let Some(v) = view {
+                        self.camera_keeper.grab_reader.aligned(rp::GrabView { held, copy: panel, unit: self.camera_reckon.unit(), ..v });
+                    }
+                }
                 self.camera_resync.repositioned();
                 self.camera_blend = None;
                 self.camera_measuring.measured = true;

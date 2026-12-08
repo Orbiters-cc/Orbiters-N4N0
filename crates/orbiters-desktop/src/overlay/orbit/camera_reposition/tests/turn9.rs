@@ -835,7 +835,7 @@ fn an_outvoted_keeper_picture_cannot_disprove_the_carrier_of_the_agreeing_three(
     assert!(keeper.decide(&rp, at(700), &pos(0.03, 0.0, -0.10), U4, None).is_none());
 }
 /// Read the retained press records chronologically. Replay both reader handoff rules on
-/// identical solved images. Use real turns only, with the recorded picture-to-pose clock
+/// identical recorded disc coordinates, solved with today's optical gates. Use real turns only, with the recorded picture-to-pose clock
 /// offset supplied by the offline scorer. Missing historical fills and HMD polls stay missing.
 #[test]
 #[ignore = "requires an external headset or test-room press recording"]
@@ -853,6 +853,16 @@ fn replay_recorded_drawing_windows() {
         let epoch = Instant::now();
         let time = |ns: u64| epoch + Duration::from_nanos(ns - origin);
         let start = time(press["ns"].as_u64().unwrap());
+        let images: Vec<_> = rows.iter().filter(|l| l["kind"] == "look").map(|l| {
+            let (mut shots, eye_to_head, believed) = look_inputs(l);
+            for (i, shot) in shots.iter_mut().enumerate() {
+                shot.markers = serde_json::from_value(l["markers"][i].clone()).unwrap();
+            }
+            let markers: Option<Vec<[f32; 3]>> = serde_json::from_value(l["markers_room"].clone()).unwrap();
+            let known = Known { width: l["known"][0].as_bool().unwrap(), way_up: l["known"][1].as_bool().unwrap() };
+            let measured = measure_known(&shots[0], Some(&shots[1]), markers.as_deref(), eye_to_head, l["width_m"].as_f64().unwrap() as f32, believed, known);
+            (l, measured.ok())
+        }).collect();
         for actual_window in [false, true] {
             let mut r = Reposition::default();
             let offset = press["replay_date_offset_s"].as_f64().unwrap() - origin as f64 * 1e-9;
@@ -861,7 +871,7 @@ fn replay_recorded_drawing_windows() {
                 r.turn(time(k["ns"].as_u64().unwrap()), m34(&k["head"]), [0,1].map(|i| m34(&k["hands"][i])), k["holder"].as_u64().map(|i| i as usize), None, Duration::ZERO);
             }
             r.press(start, m34(&press["copy"]).unwrap(), press["unit"].as_f64().unwrap() as f32, press["holder"].as_u64().map(|i| i as usize), true, false);
-            let mut looks = rows.iter().filter(|l| l["kind"] == "look").peekable();
+            let mut looks = images.iter().peekable();
             let mut votes = Vec::new();
             let mut result = None;
             let mut last = start;
@@ -870,17 +880,14 @@ fn replay_recorded_drawing_windows() {
                 let ahead = Duration::from_secs_f64(turn["prediction_s"].as_f64().unwrap());
                 r.turn(last, m34(&turn["head"]), [0,1].map(|i| m34(&turn["hands"][i])), turn["holder"].as_u64().map(|i| i as usize), None, ahead);
                 r.observe_frame(turn["frame_clock"][1].as_u64().map(|f| f as u32));
-                while let Some(&l) = looks.peek() {
+                while let Some(&&(l, measured)) = looks.peek() {
                     let done = time(l["ns"].as_u64().unwrap());
                     if done > last { break; }
-                    let v = &l["result"];
-                    if !v.is_object() || l["generation"] != turn["generation"] { looks.next(); continue; }
+                    let Some(measured) = measured.filter(|_| l["generation"] == turn["generation"]) else { looks.next(); continue };
                     let read_end = done - Duration::from_secs_f64((l["found_ms"].as_f64().unwrap()+l["solved_ms"].as_f64().unwrap()).max(0.0)*0.001);
                     let began = read_end - Duration::from_secs_f64(l["read_ms"].as_f64().unwrap()*0.001);
-                    let m = Measured { frame: m34(&v["frame"]).unwrap(), head: m34(&v["head"]).unwrap(), unit: v["unit"].as_f64().unwrap() as f32,
-                        method: Method::Marks, stereo: v["stereo"].as_bool().unwrap(), odd: v["odd"].as_bool().unwrap(), eye_off_deg: 0.0, marker_rms_px: 0.0,
-                        frame_time_s: l["frame_time_s"].as_f64(), frame_index: l["frame_index"].as_u64().map(|i| i as u32),
-                        generation: r.generation(), exposure: Some((if l["frame_time_s"].is_number() { Eyes::Frame } else { Eyes::Now }, began, read_end)) };
+                    let m = Measured { frame_time_s: l["frame_time_s"].as_f64(), frame_index: l["frame_index"].as_u64().map(|i| i as u32),
+                        generation: r.generation(), exposure: Some((if l["frame_time_s"].is_number() { Eyes::Frame } else { Eyes::Now }, began, read_end)), ..measured };
                     let ready = if actual_window { r.ready_for_poses(&m, last+ahead) } else { shifted(read_end, DRAWN_LATEST_S) <= last+ahead };
                     if !ready { break; }
                     looks.next();

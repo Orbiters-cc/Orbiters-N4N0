@@ -46,6 +46,7 @@ use orbiters_core::locks::*;
 use super::menu_ui::{self, Skin, View};
 use super::menu_retro;
 use super::elastic::{self, Dropped, Moved, Scroller, Span, Surface, Took};
+use super::list_scroll::{self, step as scroll_step};
 pub use super::elastic::Scrolled;
 use super::worlds::Worlds;
 use super::Canvas;
@@ -2130,12 +2131,12 @@ impl Panels {
         if let (Some(view), Some(_)) = (&self.sheet_view, self.facts.opened) {
             view.zoom(notches);
         }
-        if let Some(sheet) = self.facts.sheet.filter(|_| self.facts.opened.is_none()) {
+        if let Some(sheet) = self.facts.sheet.filter(|_| self.facts.opened.is_none() && self.facts.sheet != Some(Sheet::Worlds)) {
             let max = panels::max_scroll(sheet, &self.facts);
-            let to = self.gallery_to - notches * 180.0;
-            self.gallery_to = panels::snap_scroll(sheet, &self.facts, to.clamp(0.0, max));
-            if self.elastic && to != to.clamp(0.0, max) {
-                self.throw = (to - to.clamp(0.0, max)).signum() * WHEEL_KICK;
+            let (to, kick) = list_scroll::wheel(self.gallery_to, notches, max, self.elastic, |to| panels::snap_scroll(sheet, &self.facts, to));
+            self.gallery_to = to;
+            if let Some(kick) = kick {
+                self.throw = kick;
             }
         }
     }
@@ -6634,73 +6635,11 @@ const MEDIA_CATCHES_UP: Duration = Duration::from_millis(2500);
 /// How often the stick turns a page, held.
 const STICK_PAGES_EVERY: Duration = Duration::from_millis(420);
 
-/// How fast a list thrown slows down: by e every this fraction of a second's inverse.
-const THROW_SLOWS: f32 = 2.2;
-/// What a notch of the wheel at its end gives a list, its units a second: past it by 14 units, as before the spring became Apple's ([`elastic::spring`]).
-const WHEEL_KICK: f32 = 680.0;
-
 /// What a trackpad's points count for a picture's zoom, as a notch of a wheel, in the page's units (40 of the menu's, as before they were the page's).
 const PRECISE_PER_NOTCH: f32 = 40.0 * 1024.0 / 704.0;
 
-/// The fastest a list can be thrown, in its units a second.
-const MAX_THROW: f32 = 6000.0;
-
-/// A press on a list: it scrolls if the pointer moves, and presses what it was on if not.
-#[derive(Clone, Copy, Debug)]
-struct Drag {
-    from: Option<f32>,
-    scroll: f32,
-    action: Option<Action>,
-    moved: bool,
-    /// On the scroll bar, which goes where the pointer is rather than by how far it moved.
-    bar: bool,
-    /// How fast the list goes now, in its units a second, for throwing it; where it was last, and when.
-    speed: f32,
-    last: Option<(Instant, f32)>,
-}
-
-impl Drag {
-    /// How far the pointer goes before it is a drag and no press, in the page's units.
-    const SLOP: f32 = 12.0;
-
-    fn new(scroll: f32, action: Option<Action>, bar: bool) -> Self {
-        Self { from: None, scroll, action, moved: bar, bar, speed: 0.0, last: None }
-    }
-
-    /// The pointer at `y`: where the list goes, when it goes. Past its ends it follows less and less.
-    fn follow(&mut self, y: f32, max: f32, length: f32, elastic: bool, now: Instant) -> Option<f32> {
-        let from = *self.from.get_or_insert(y);
-        self.moved |= (y - from).abs() > Self::SLOP;
-        // (laid on a list past its end, from where it shows)
-        let wanted = if elastic { elastic::unband(self.scroll, max, length) } else { self.scroll } + from - y;
-        let to = self.moved.then(|| if elastic { elastic::band(wanted, max, length) } else { wanted.clamp(0.0, max) })?;
-        self.measure(to, now);
-        Some(to)
-    }
-
-    /// How fast it goes: the last moments' speed, as what counts in a throw is how it left the hand.
-    fn measure(&mut self, to: f32, now: Instant) {
-        if let Some((at, was)) = self.last {
-            let dt = now.duration_since(at).as_secs_f32();
-            if dt > 0.001 {
-                self.speed += ((to - was) / dt - self.speed) * (dt / 0.06).min(1.0);
-                self.last = Some((now, to));
-            }
-        } else {
-            self.last = Some((now, to));
-        }
-    }
-
-    /// What it was thrown at when let go, in its units a second: a hand at rest throws nothing.
-    fn throw(&self, now: Instant) -> f32 {
-        let fresh = self.last.is_some_and(|(at, _)| now.duration_since(at) < Duration::from_millis(120));
-        if !self.moved || self.bar || !fresh || self.speed.abs() < 200.0 {
-            0.0
-        } else {
-            self.speed.clamp(-MAX_THROW, MAX_THROW)
-        }
-    }
-}
+/// A press on a sheet's list: every page's list's ([`list_scroll::Drag`]), Worlds' own too.
+type Drag = list_scroll::Drag<Action>;
 
 /// The list a sheet's trackpad scrolls, by its name for `vr-test.log`: none on a page with no list.
 fn list_surface(sheet: Sheet) -> Option<Surface> {
@@ -6715,64 +6654,6 @@ fn list_surface(sheet: Sheet) -> Option<Surface> {
         _ => return None,
     };
     panels::scrolls(sheet).then_some(surface)
-}
-
-/// A frame of a list let go: where it is `x`, how fast it goes `v`, and where its wheel sent it `to`, from nought to `max`.
-/// Thrown, it slows, runs past its end and is pulled back, without going beyond it the other way. With no give, it stops
-/// there.
-fn scroll_step(mut x: f32, mut v: f32, mut to: f32, max: f32, dt: f32, elastic: bool) -> (f32, f32, f32) {
-    let within = |x: f32| x >= 0.0 && x <= max;
-    if !elastic {
-        if v != 0.0 {
-            to = (x + v * dt).clamp(0.0, max);
-            let stopped = to == 0.0 || to == max;
-            x = to;
-            v *= (-dt * THROW_SLOWS).exp();
-            if v.abs() < 30.0 || stopped {
-                v = 0.0;
-            }
-            return (x, v, to);
-        }
-        let off = to - x;
-        return (if off.abs() < 0.5 { to } else { x + off * (1.0 - (-dt * 18.0).exp()) }, 0.0, to.clamp(0.0, max));
-    }
-    if v == 0.0 && within(x) {
-        // Where its wheel sent it, or nowhere.
-        let off = to - x;
-        return (if off.abs() < 0.5 { to } else { x + off * (1.0 - (-dt * 18.0).exp()) }, 0.0, to.clamp(0.0, max));
-    }
-    // In small steps, so a slow frame does not fling it.
-    let steps = (dt / (1.0 / 240.0)).ceil().clamp(1.0, 16.0);
-    let h = dt / steps;
-    let end_then = |x: f32| if x < 0.0 { 0.0 } else { max };
-    for _ in 0..steps as u32 {
-        if within(x) {
-            v *= (-h * THROW_SLOWS).exp();
-            let next = x + v * h;
-            // What runs past its end goes on no faster than comes back in a moment.
-            if !within(next) {
-                v = v.clamp(-elastic::PAST_SPEED, elastic::PAST_SPEED);
-            }
-            x = next;
-            if within(x) && v.abs() < 30.0 {
-                v = 0.0;
-                break;
-            }
-        } else {
-            // Apple's: a critically damped spring, past it in proportion to its speed and home in about half a second; flung back in through its end, on into the list
-            // as a throw (every list's spring: [`elastic::home`]).
-            (x, v) = elastic::home(x, v, max, h);
-            if within(x) && v == 0.0 {
-                break;
-            }
-        }
-    }
-    // Barely past and barely moving: there.
-    if !within(x) && (x - end_then(x)).abs() < elastic::REST_WITHIN && v.abs() < elastic::REST_BELOW {
-        x = end_then(x);
-        v = 0.0;
-    }
-    (x, v, x.clamp(0.0, max))
 }
 
 /// How long what stopped a 3D picture stays said.

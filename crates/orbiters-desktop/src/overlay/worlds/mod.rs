@@ -807,7 +807,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         if let (Some((_, view)), Some(panel::Target::Hero)) = (&self.live, self.panel.hover) {
             view.zoom(notches);
         } else {
-            self.panel.scroll_by(-notches * 120.0);
+            self.panel.wheel(notches);
         }
     }
 
@@ -822,8 +822,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             }
         }
         // (a gesture's end goes to the list whatever is under the pointer: it may hold the list past its end)
-        let time = self.time();
-        self.panel.scroll_precise(-by, how, now, time);
+        self.panel.scroll_precise(-by, how, now);
         crate::overlay::elastic::Surface::Worlds
     }
 
@@ -835,8 +834,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
 
     /// The list's turn at each of the overlay's, whatever is painted ([`panel::Panel::step_list`]): its line for `vr-test.log` when it has one.
     pub fn step_list(&mut self, now: Instant) -> Option<String> {
-        let time = self.time();
-        self.panel.step_list(time, now);
+        self.panel.step_list(now);
         self.panel.take_scroll_line()
     }
 
@@ -971,7 +969,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             self.panel.dirty = true;
         }
         if let Some((_, y)) = at {
-            self.panel.vr_drag(y, self.time());
+            self.panel.vr_drag(y, self.now());
         }
         // A list being dragged is no press of what passes under the hand.
         let hover = if self.panel.vr_dragging() { None } else { hover };
@@ -997,7 +995,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         if let Some((_, y)) = self.live_pointer.filter(|at| self.panel.vr_list_on(&status) && self.panel.vr_list_holds(&status, at.0, at.1)) {
             if matches!(self.panel.hover, None | Some(panel::Target::Card(_))) {
                 self.panel.pressed = self.panel.hover;
-                self.panel.vr_press(y, self.panel.hover, time);
+                self.panel.vr_press(y, self.panel.hover);
                 return true;
             }
         }
@@ -1207,7 +1205,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         }
         // A press on the endless list that did not become a drag: it is a press after all.
         let time = self.time();
-        if let Some(target) = self.panel.vr_release(time) {
+        if let Some(target) = self.panel.vr_release(self.now()) {
             let entries = self.entries();
             let status = self.status();
             let picked = self.picked().cloned();
@@ -2482,7 +2480,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             vr::event::MOUSE_MOVE => {
                 let (x, y, _) = e.mouse();
                 let hover = self.panel.hit(&data(&self.feedback, &self.facts), x, height - y);
-                self.panel.vr_drag(height - y, time);
+                self.panel.vr_drag(height - y, self.now());
                 let hover = if self.panel.vr_dragging() { None } else { hover };
                 if hover != self.panel.hover {
                     self.panel.hover = hover;
@@ -2496,7 +2494,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
                 let hit = self.panel.hit(&d, x, height - y);
                 if self.panel.vr_list_on(&status) && self.panel.vr_list_holds(&status, x, height - y) && matches!(hit, None | Some(panel::Target::Card(_))) {
                     self.panel.pressed = hit;
-                    self.panel.vr_press(height - y, hit, time);
+                    self.panel.vr_press(height - y, hit);
                     return true;
                 }
                 let Some(target) = hit else { return false };
@@ -2508,7 +2506,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
                 true
             }
             vr::event::MOUSE_BUTTON_UP | vr::event::FOCUS_LEAVE => {
-                if let Some(target) = self.panel.vr_release(time).filter(|_| e.event_type == vr::event::MOUSE_BUTTON_UP) {
+                if let Some(target) = self.panel.vr_release(self.now()).filter(|_| e.event_type == vr::event::MOUSE_BUTTON_UP) {
                     let d = data(&self.feedback, &self.facts);
                     let actions = self.panel.press(target, &d, time);
                     self.keep_picked(&entries);

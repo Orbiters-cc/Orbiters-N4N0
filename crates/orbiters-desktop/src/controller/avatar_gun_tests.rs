@@ -72,7 +72,7 @@ impl Playing {
 fn leave(ctl: &Shared) {
     ctl.update(|s| {
         let mut world = (*s.vrchat.world).clone();
-        world.apply(&LogEvent::LeftRoom);
+        world.apply(&LogEvent::LeftRoom { at: None });
         s.vrchat.world.set(world);
     });
 }

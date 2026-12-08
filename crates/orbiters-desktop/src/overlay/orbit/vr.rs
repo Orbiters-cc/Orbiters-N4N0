@@ -134,6 +134,39 @@ struct Press {
 /// (sandbox, 2026-11-30, at 72 Hz: second presses 115 to 160 ms after the first's release opened it, 157 to 169 ms did not; the app's own edge times, a frame either way).
 pub const DOUBLE_TAP: Duration = Duration::from_millis(155);
 
+/// What VRChat's log said of it moving the player ([`MenuButtons::vrchat_moved_player`]), not yet judged.
+#[derive(Clone, Copy, Debug)]
+struct Move {
+    /// The second its line names, as instants of this clock: it happened at some moment within (VRChat's lines carry whole seconds).
+    from: Instant,
+    until: Instant,
+    /// A room left or joined (VRChat closes its menus for the load), not a seat's or a Respawn's line (which says less: a seat may leave its Quick Menu up).
+    room: bool,
+    /// When it was read here: one that cannot be told yet is judged again each turn, until [`MOVE_WAITS`] after this.
+    read: Instant,
+}
+
+/// How long a move VRChat's log said that cannot be told yet waits for what tells it (a click seen a turn late, a press let go) before it is let be.
+const MOVE_WAITS: Duration = Duration::from_secs(2);
+/// How far this clock's instants and the log's seconds may disagree (the log's stamp and the system clock against `Instant`).
+const LOG_SLACK: Duration = Duration::from_millis(150);
+/// A click on VRChat's Quick Menu moves the player (its Respawn, Go Home) at most this long after it: a frame or two of VRChat's, and the trigger's own
+/// click against its release.
+const CLICK_MOVES_WITHIN: Duration = Duration::from_millis(300);
+
+/// What a move VRChat's log said does to what is taken as open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MoveVerdict {
+    /// It closed VRChat's Quick Menu: ours go.
+    Close,
+    /// It came before the tap that closed ours: that tap found nothing of VRChat's up, and opened its Quick Menu on that hand.
+    Reopen(usize),
+    /// It says nothing of what is open now.
+    Nothing,
+    /// It cannot be told yet.
+    Wait,
+}
+
 /// One frame of VRChat's at the emulated headset's 72 Hz, where it was measured: two presses that begin within it are one to VRChat.
 pub const FRAME_72: Duration = Duration::from_micros(13_889);
 
@@ -171,6 +204,14 @@ pub struct MenuButtons {
     releases: u32,
     /// Why `open` is what it is: the rule that last changed it (for the menu mismatch reports, [`crate::mismatch`]).
     why: &'static str,
+    /// Moves VRChat's log said and that cannot be told yet ([`MenuButtons::vrchat_moved_player`]).
+    moves: [Option<Move>; 4],
+    /// When the press that opened the Quick Menu taken as open began.
+    qm_opened: Option<Instant>,
+    /// The last click VRChat got on its Quick Menu while it was taken as open (a trigger pulled on it, not on ours).
+    qm_click: Option<Instant>,
+    /// The last tap that closed the Quick Menu taken as open on its own hand, with nothing since: its hand, when it began, and when that Quick Menu had opened.
+    tap_closed: Option<(usize, Instant, Option<Instant>)>,
 }
 
 impl Default for MenuButtons {
@@ -192,6 +233,10 @@ impl Default for MenuButtons {
             said_by_person: false,
             releases: 0,
             why: "start",
+            moves: [None; 4],
+            qm_opened: None,
+            qm_click: None,
+            tap_closed: None,
         }
     }
 }
@@ -243,6 +288,7 @@ impl MenuButtons {
         self.presses = [None; 2];
         self.main_menu = false;
         self.last_short = None;
+        self.tap_closed = None;
         self.why = "reset";
     }
 
@@ -307,6 +353,8 @@ impl MenuButtons {
         }
         self.open = Open::QuickMenu(hand);
         self.second_wheel = false;
+        self.qm_opened = self.began;
+        self.qm_click = None;
         self.why = "the Quick Menu's tabs were seen in the eye's picture while it was taken as closed"; // i18n: not shown (a menu mismatch report's line)
     }
 
@@ -373,21 +421,121 @@ impl MenuButtons {
         }
     }
 
-    /// VRChat's log said it moved the player by itself in the second ending at `until` (a Respawn, Go Home, a join, a portal, a seat:
-    /// [`orbiters_core::vrchat_log::Moved`]). VRChat closes its Quick Menu then without the menu button (Enzo, 2026-12-08: "When I click the
-    /// button respawn in the quick menu it closes it but not the overlay menu"): what was taken as its Quick Menu goes, and our parts and page
-    /// with it. Not when a press began within or after that second (that press may be newer than the line, and its own rules stand, as in
-    /// [`MenuButtons::main_menu_said`]). A wheel stays: it lives on its held button, whose release closes it.
-    pub fn vrchat_moved_player(&mut self, until: Instant) {
-        let second = until.checked_sub(Duration::from_secs(1)).unwrap_or(until);
-        if self.began.is_some_and(|began| began > second) || self.pressing() {
+    /// VRChat's log said it moved the player by itself in the second ending at `until` (its lines carry whole seconds), read `now`: a room left or
+    /// joined (`room`: Go Home, a join, a rejoin, a portal) or its seated play mode set (a Respawn, a spawn, a seat). VRChat closes its Quick Menu at a
+    /// Respawn and for a load without the menu button, and says nothing of it (Enzo, 2026-12-08: "When I click the button respawn in the quick menu
+    /// it closes it but not the overlay menu"). Judged at once if it can be, else each turn while it waits ([`MenuButtons::judge`]): no change of
+    /// the log's counts is lost to a press under way or to a click seen a turn late.
+    pub fn vrchat_moved_player(&mut self, until: Instant, room: bool, now: Instant) {
+        let from = until.checked_sub(Duration::from_secs(1)).unwrap_or(until);
+        let fresh = Move { from, until, room, read: now };
+        // The oldest gives way when four wait at once.
+        let slot = self.moves.iter().position(Option::is_none).unwrap_or_else(|| {
+            self.moves.rotate_left(1);
+            self.moves.len() - 1
+        });
+        self.moves[slot] = Some(fresh);
+        self.settle_moves(now);
+    }
+
+    /// VRChat got a click on its Quick Menu, taken as open, at `at` (a trigger pulled on it, not on ours): what may have moved the player next.
+    pub fn quick_menu_clicked(&mut self, at: Instant) {
+        if matches!(self.open, Open::QuickMenu(_)) {
+            self.qm_click = Some(at);
+        }
+    }
+
+    /// Moves that wait, if any.
+    pub fn moves_waiting(&self) -> usize {
+        self.moves.iter().flatten().count()
+    }
+
+    /// Each waiting move judged against what is known now: acted on, let be, or kept for a later turn. Not while a press is under way: its
+    /// release changes what it is judged against.
+    fn settle_moves(&mut self, now: Instant) {
+        if self.pressing() {
             return;
         }
-        if matches!(self.open, Open::QuickMenu(_)) {
-            self.open = Open::Closed;
-            self.second_wheel = false;
-            self.last_short = None;
-            self.why = "VRChat's log said it moved the player (a Respawn, Go Home, a join, a seat): it closes its Quick Menu then"; // i18n: not shown (a menu mismatch report's line)
+        for slot in 0..self.moves.len() {
+            let Some(m) = self.moves[slot] else { continue };
+            let verdict = self.judge(&m);
+            self.moves[slot] = match verdict {
+                MoveVerdict::Wait if now.saturating_duration_since(m.read) < MOVE_WAITS => Some(m),
+                _ => None,
+            };
+            match verdict {
+                MoveVerdict::Close => {
+                    self.open = Open::Closed;
+                    self.second_wheel = false;
+                    self.last_short = None;
+                    self.tap_closed = None;
+                    self.why = if m.room {
+                        "VRChat's log said it left or joined a room (Go Home, a join, a portal) after the Quick Menu opened: it closes its menus for the load" // i18n: not shown (a menu mismatch report's line)
+                    } else {
+                        "VRChat's log said it placed the player anew right after a click on its Quick Menu (its Respawn): it closed that menu" // i18n: not shown (a menu mismatch report's line)
+                    };
+                }
+                MoveVerdict::Reopen(hand) => {
+                    self.open = Open::QuickMenu(hand);
+                    self.second_wheel = false;
+                    self.qm_opened = self.tap_closed.map(|(_, began, _)| began);
+                    self.tap_closed = None;
+                    self.why = "VRChat's log said it moved the player before the tap taken as closing its Quick Menu: that tap found nothing up and opened it"; // i18n: not shown (a menu mismatch report's line)
+                }
+                MoveVerdict::Nothing | MoveVerdict::Wait => {}
+            }
+        }
+    }
+
+    /// What a move of VRChat's does to what is taken as open, by when it happened (somewhere in its line's second), when the Quick Menu taken as open
+    /// opened, and the last click on it: a seat's line counts only after such a click (a seat may leave that menu up), a room's at any time after the
+    /// opening. A press within the line's second is told from the move by the click (which came before the move it caused) or not at all: then it waits.
+    fn judge(&self, m: &Move) -> MoveVerdict {
+        // The click that caused it: on the Quick Menu opened at `opened`, after that, and in the moment before its line's second ended.
+        let caused_by = |opened: Option<Instant>| self.qm_click.filter(|&c| opened.is_none_or(|o| c > o) && c + CLICK_MOVES_WITHIN + LOG_SLACK >= m.from && c <= m.until + LOG_SLACK);
+        match self.open {
+            Open::QuickMenu(_) => {
+                let opened = self.qm_opened;
+                if opened.is_some_and(|o| o >= m.until + LOG_SLACK) {
+                    // Opened after it: the press reopened what it had closed.
+                    return MoveVerdict::Nothing;
+                }
+                if caused_by(opened).is_some() {
+                    return MoveVerdict::Close;
+                }
+                if !m.room {
+                    // A seat's line with no click: a seat, its Quick Menu left up (or the click is seen a turn late).
+                    return MoveVerdict::Wait;
+                }
+                if opened.is_none_or(|o| o + LOG_SLACK <= m.from) {
+                    return MoveVerdict::Close;
+                }
+                // Opened within the room's second, no click on it: opened after the room was left, or left from it unseen.
+                MoveVerdict::Wait
+            }
+            Open::Closed if !self.main_menu => {
+                let Some((hand, tap, opened)) = self.tap_closed else { return MoveVerdict::Nothing };
+                if opened.is_some_and(|o| o >= m.until + LOG_SLACK) {
+                    return MoveVerdict::Nothing;
+                }
+                // When it happened at the latest: its line's second, or the moment after the click that caused it.
+                let latest = match caused_by(opened) {
+                    Some(c) => (c + CLICK_MOVES_WITHIN).min(m.until),
+                    None if m.room && opened.is_none_or(|o| o + LOG_SLACK <= m.from) => m.until,
+                    // A seat's line with no click, or a room left within the second the Quick Menu opened.
+                    None => return MoveVerdict::Wait,
+                };
+                if latest <= tap {
+                    MoveVerdict::Reopen(hand)
+                } else if m.from >= tap + LOG_SLACK {
+                    // After the tap: it had nothing to close.
+                    MoveVerdict::Nothing
+                } else {
+                    MoveVerdict::Wait
+                }
+            }
+            // A wheel lives on its held button, whose release closes it; VRChat's Main Menu has its own lines.
+            _ => MoveVerdict::Nothing,
         }
     }
 
@@ -421,6 +569,7 @@ impl MenuButtons {
     /// press is its own, as VRChat's are; what it does is VRChat's own rule for what it found up when it began ([`Found`]) and for what is up when it acts:
     /// nothing here makes VRChat do anything.
     pub fn step_read(&mut self, read: [ButtonRead; 2], now: Instant) -> Open {
+        let was = self.open;
         // Off in VRChat, a held button never opens its wheel: every press is the Quick Menu's.
         let wheel_at = if self.hold_opens_wheel { self.hold } else { Duration::MAX };
         // The one SteamVR has first, the right on a tie.
@@ -436,6 +585,7 @@ impl MenuButtons {
                     self.last = Some(hand);
                     self.began = Some(began);
                     self.said_by_person = false;
+                    self.tap_closed = None;
                 }
             }
         }
@@ -468,6 +618,12 @@ impl MenuButtons {
             self.presses[hand] = None;
         }
         self.down = read.map(|r| r.down);
+        // Opened now: what follows it is judged from this press (closed, the tap that closed it keeps when it had opened).
+        if matches!(self.open, Open::QuickMenu(_)) && !matches!(was, Open::QuickMenu(_)) {
+            self.qm_opened = self.began;
+            self.qm_click = None;
+        }
+        self.settle_moves(now);
         self.open
     }
 
@@ -515,7 +671,10 @@ impl MenuButtons {
             self.why = "short press on the other hand with a wheel open: VRChat closes the wheel and opens its Quick Menu on this hand"; // i18n: not shown (a menu mismatch report's line)
         } else {
             (self.open, self.why) = match self.open {
-                Open::QuickMenu(h) if h == hand => (Open::Closed, "short press on the Quick Menu's own hand: closed"), // i18n: not shown (a menu mismatch report's line)
+                Open::QuickMenu(h) if h == hand => {
+                    self.tap_closed = Some((hand, press.began, self.qm_opened));
+                    (Open::Closed, "short press on the Quick Menu's own hand: closed") // i18n: not shown (a menu mismatch report's line)
+                }
                 Open::QuickMenu(_) => (Open::QuickMenu(hand), "short press on the other hand: the Quick Menu moves to it"), // i18n: not shown (a menu mismatch report's line)
                 _ if self.main_menu => {
                     self.main_menu = false;
@@ -3732,8 +3891,9 @@ pub struct OrbitVr {
     camera_said_off: Option<Option<bool>>,
     /// The count of VRChat's Main Menu's changes its log said last ([`orbiters_core::vrchat_log::MainMenu::changes`]).
     main_menu_changes: Option<u64>,
-    /// The count of VRChat moving the player its log said last ([`orbiters_core::vrchat_log::Moved::changes`]).
+    /// The counts of VRChat leaving or joining a room, and of it placing the player anew, its log said last ([`orbiters_core::vrchat_log::Moved::changes`]).
     moved_changes: Option<u64>,
+    placed_changes: Option<u64>,
     aligning: Option<Aligning>,
     /// Each part on its spring.
     jelly: HashMap<Zone, Jelly>,
@@ -3942,6 +4102,7 @@ impl OrbitVr {
             camera_said_off: None,
             main_menu_changes: None,
             moved_changes: None,
+            placed_changes: None,
             aligning: None,
             jelly: HashMap::new(),
             camera_jelly: HashMap::new(),
@@ -4298,16 +4459,21 @@ impl OrbitVr {
             super::super::vr_log::line(&format!("buttons: VRChat's log says its Main Menu is {}, taken as {:?}", if said.up() { "up" } else { "closed" }, self.buttons.open())); // i18n: not shown (a log's line)
             self.buttons.main_menu_said(said.up(), until);
         }
-        // VRChat moved the player by itself (a Respawn from its Quick Menu, Go Home, a join, a seat): it closed its Quick Menu then, and ours go with it.
-        let moved = &cx.snap.vrchat.world.moved;
-        if self.moved_changes != Some(moved.changes) {
-            let first = self.moved_changes.is_none();
-            self.moved_changes = Some(moved.changes);
+        // VRChat moved the player by itself (Go Home, a join, a rejoin; a Respawn from its Quick Menu, a seat): what it did to its Quick Menu is judged
+        // by when (MenuButtons::judge), now or in a later turn.
+        let world = &cx.snap.vrchat.world;
+        for (said, room, seen) in [(&world.moved, true, &mut self.moved_changes), (&world.placed, false, &mut self.placed_changes)] {
+            if *seen == Some(said.changes) {
+                continue;
+            }
+            let first = seen.is_none();
+            *seen = Some(said.changes);
             if !first {
                 let was = self.buttons.open();
-                self.buttons.vrchat_moved_player(log_second_end(moved.at, now));
-                crate::mismatch::note("vrchat: moved the player (its log)", || format!("{was:?} -> {:?}", self.buttons.open())); // i18n: not shown (a menu mismatch report's line)
-                super::super::vr_log::line(&format!("buttons: VRChat's log says it moved the player (respawn, room left, seat): {was:?} -> {:?}", self.buttons.open())); // i18n: not shown (a log's line)
+                self.buttons.vrchat_moved_player(log_second_end(said.at, now), room, now);
+                let what = if room { "left or joined a room" } else { "set its seated play mode (a Respawn, a spawn, a seat)" }; // i18n: not shown (a log's line)
+                crate::mismatch::note("vrchat: moved the player (its log)", || format!("{what}: {was:?} -> {:?}, {} waiting", self.buttons.open(), self.buttons.moves_waiting())); // i18n: not shown (a menu mismatch report's line)
+                super::super::vr_log::line(&format!("buttons: VRChat's log says it {what}: {was:?} -> {:?} ({}), {} waiting", self.buttons.open(), self.buttons.why(), self.buttons.moves_waiting())); // i18n: not shown (a log's line)
             }
         }
         let read = if cx.input_read { cx.actions.orbit_menu_buttons(cx.steamvr) } else { [(false, 0.0); 2] };
@@ -5298,6 +5464,7 @@ impl OrbitVr {
                 if self.qm_clicks.step(self.block.blocked(), triggers, pointing) {
                     super::super::vr_log::line("quick menu: VRChat got a click: looking whether its Quick Menu is still there"); // i18n: not shown (a log's line)
                     self.qm_check.clicked(now);
+                    self.buttons.quick_menu_clicked(now);
                     // Someone is at VRChat's menu: not a menu forgotten (IDLE_OPEN).
                     self.pointing_since = now;
                 }
@@ -6337,38 +6504,110 @@ mod tests {
 
     /// Enzo, 2026-12-08 (0.3.14-nightly.14): "When I click the button respawn in the quick menu it closes it but not the overlay menu." His session: the
     /// Quick Menu opened by a tap, VRChat got a click at 02:47:44, its log wrote `Setting seated play mode: False` in that very second, every look at the eye's
-    /// picture said "row not in view", and ours stayed until his next press (which VRChat took as opening its menu again: out of step). VRChat moving the player
-    /// by itself (a Respawn, Go Home, a join, a seat) closes ours, the next tap opens both again.
+    /// picture said "row not in view", and ours stayed until his next press (which VRChat took as opening its menu again: out of step). A seat's line closes
+    /// ours only after a click on the Quick Menu (a seat may leave it up); a room left or joined closes it once it opened before.
     #[test]
     fn vrchat_moving_the_player_closes_the_quick_menus_parts() {
         let t0 = Instant::now();
         let mut b = fresh(t0);
         assert_eq!(run(&mut b, t0, &[(0, 100, 236)], 300), Open::QuickMenu(0));
         // The click on Respawn at 2.5 s; the log's line names that second and is read a little after it.
-        b.vrchat_moved_player(at(t0, 3000));
+        b.quick_menu_clicked(at(t0, 2500));
+        b.vrchat_moved_player(at(t0, 3000), false, at(t0, 3200));
         assert_eq!(b.open(), Open::Closed, "VRChat closed its Quick Menu: ours go");
-        assert!(b.why().contains("moved the player"), "{}", b.why());
+        assert!(b.why().contains("Respawn"), "{}", b.why());
         // The next tap opens it again, not taken as closing it.
-        assert_eq!(run(&mut b, t0, &[(0, 4000, 4100)], 4200), Open::QuickMenu(0));
-        // Closed and opened on the other hand the same way.
-        b.vrchat_moved_player(at(t0, 6000));
-        assert_eq!(run(&mut b, t0, &[(1, 7000, 7100)], 7200), Open::QuickMenu(1));
-        // A line older than the last press says nothing of what that press did (the Quick Menu reopened right after a respawn).
-        b.vrchat_moved_player(at(t0, 7000));
-        assert_eq!(b.open(), Open::QuickMenu(1), "a move from before that press");
-        // While a press is under way, its own release decides.
-        let mut b = fresh(t0);
-        assert_eq!(run(&mut b, t0, &[(1, 100, 200)], 300), Open::QuickMenu(1));
-        b.step([false, true], at(t0, 3000));
-        b.vrchat_moved_player(at(t0, 2500));
-        assert_eq!(b.step([false, false], at(t0, 3100)), Open::Closed, "the tap on the Quick Menu's own hand closes it, as VRChat does");
+        assert_eq!(run_span(&mut b, t0, &[(0, 4000, 4100)], 3300, 4200), Open::QuickMenu(0));
+        // A seat with VRChat's Quick Menu up: the same line, no click on the menu. Ours stay, and the line is let be once nothing tells it.
+        b.vrchat_moved_player(at(t0, 6000), false, at(t0, 6200));
+        assert_eq!((b.open(), b.moves_waiting()), (Open::QuickMenu(0), 1));
+        assert_eq!(run_span(&mut b, t0, &[], 6200, 8400), Open::QuickMenu(0), "a station: VRChat's Quick Menu stays up");
+        assert_eq!(b.moves_waiting(), 0);
+        // A click that came after the line's second did not cause it.
+        b.quick_menu_clicked(at(t0, 9500));
+        b.vrchat_moved_player(at(t0, 9000), false, at(t0, 9600));
+        assert_eq!(run_span(&mut b, t0, &[], 9600, 11800), Open::QuickMenu(0));
+        // Go Home: a room left after the Quick Menu opened closes it, click seen or not.
+        b.vrchat_moved_player(at(t0, 13000), true, at(t0, 13100));
+        assert_eq!(b.open(), Open::Closed);
+        assert!(b.why().contains("room"), "{}", b.why());
+        // The join that follows a room left (a rejoin) has nothing more to close, and a tap during the load opens the Quick Menu.
+        b.vrchat_moved_player(at(t0, 14000), true, at(t0, 14100));
+        assert_eq!(run_span(&mut b, t0, &[(1, 15000, 15100)], 14100, 15200), Open::QuickMenu(1));
+        // The world's arrival, a spawn's seated line with no click, leaves it.
+        b.vrchat_moved_player(at(t0, 19000), false, at(t0, 19100));
+        assert_eq!(run_span(&mut b, t0, &[], 19100, 21300), Open::QuickMenu(1));
+        // A rejoin's lines older than that tap say nothing of it.
+        b.vrchat_moved_player(at(t0, 14800), true, at(t0, 21400));
+        assert_eq!((b.open(), b.moves_waiting()), (Open::QuickMenu(1), 0), "a room from before the tap that opened it");
         // A wheel lives on its held button: a move does not take it.
         let mut b = fresh(t0);
         b.step([true, false], at(t0, 100));
         assert_eq!(b.step([true, false], at(t0, 100) + HOLD + Duration::from_millis(50)), Open::Wheel(0));
         assert_eq!(b.step([false, false], at(t0, 100) + HOLD + Duration::from_millis(100)), Open::Wheel(0), "let go: it stays");
-        b.vrchat_moved_player(at(t0, 100) + HOLD + Duration::from_millis(2000));
+        b.vrchat_moved_player(at(t0, 3000), true, at(t0, 3100));
         assert_eq!(b.open(), Open::Wheel(0));
+    }
+
+    /// The fast Respawn (verification of b1208, R2): the Quick Menu opened and its Respawn clicked within one second of the clock's, the line of that second
+    /// read after. The line cannot tell the move from the press; the click on the Quick Menu, after the press and before the move, can.
+    #[test]
+    fn a_respawn_within_the_second_the_quick_menu_opened_closes_it() {
+        let t0 = Instant::now();
+        for room in [false, true] {
+            let mut b = fresh(t0);
+            assert_eq!(run(&mut b, t0, &[(0, 1100, 1180)], 1250), Open::QuickMenu(0));
+            b.quick_menu_clicked(at(t0, 1700));
+            b.vrchat_moved_player(at(t0, 2000), room, at(t0, 2300));
+            assert_eq!(b.open(), Open::Closed, "Respawn or Go Home clicked 0.6 s after the opening tap, room {room}");
+            assert_eq!(b.moves_waiting(), 0);
+        }
+        // With no click seen, a room left in that second may be older than the tap that opened the Quick Menu (opened during the load): it waits, and is let be.
+        let mut b = fresh(t0);
+        assert_eq!(run(&mut b, t0, &[(0, 1100, 1180)], 1250), Open::QuickMenu(0));
+        b.vrchat_moved_player(at(t0, 2000), true, at(t0, 2300));
+        assert_eq!(b.moves_waiting(), 1, "kept, not lost");
+        // ... and a click seen a turn late still tells it.
+        b.quick_menu_clicked(at(t0, 1800));
+        assert_eq!(run_span(&mut b, t0, &[], 2300, 2400), Open::Closed);
+        // Read while the menu button is held: judged at its release, against what that release did.
+        let mut b = fresh(t0);
+        assert_eq!(run(&mut b, t0, &[(1, 100, 200)], 300), Open::QuickMenu(1));
+        b.quick_menu_clicked(at(t0, 1500));
+        b.step([false, true], at(t0, 3000));
+        b.vrchat_moved_player(at(t0, 2000), false, at(t0, 3050));
+        assert_eq!((b.open(), b.moves_waiting()), (Open::QuickMenu(1), 1), "the press under way is judged first");
+        assert_eq!(b.step([false, false], at(t0, 3100)), Open::QuickMenu(1), "the Respawn had closed VRChat's menu: that tap opened it again");
+        assert!(b.why().contains("before the tap"), "{}", b.why());
+    }
+
+    /// The Respawn's line read after the tap that followed it (verification of b1208, R2, the other order): the tap was taken as closing the Quick Menu,
+    /// VRChat had nothing up then and opened it. Once the line tells, ours open again.
+    #[test]
+    fn a_respawn_read_after_the_next_tap_reopens_the_quick_menu() {
+        let t0 = Instant::now();
+        for tap in [3500, 2900] {
+            let mut b = fresh(t0);
+            assert_eq!(run(&mut b, t0, &[(0, 100, 180)], 250), Open::QuickMenu(0));
+            b.quick_menu_clicked(at(t0, 2300));
+            assert_eq!(run_span(&mut b, t0, &[(0, tap, tap + 80)], 250, tap + 200), Open::Closed, "taken as closing it");
+            b.vrchat_moved_player(at(t0, 3000), false, at(t0, tap + 700));
+            assert_eq!(b.open(), Open::QuickMenu(0), "the Respawn at 2.3 s closed VRChat's, the tap at {tap} ms opened it");
+            // The next tap closes both.
+            assert_eq!(run_span(&mut b, t0, &[(0, tap + 1000, tap + 1080)], tap + 800, tap + 1200), Open::Closed);
+        }
+        // Read before the tap: closed at once, the tap opens it.
+        let mut b = fresh(t0);
+        assert_eq!(run(&mut b, t0, &[(0, 100, 180)], 250), Open::QuickMenu(0));
+        b.quick_menu_clicked(at(t0, 2300));
+        b.vrchat_moved_player(at(t0, 3000), false, at(t0, 3100));
+        assert_eq!(run_span(&mut b, t0, &[(0, 3500, 3580)], 3100, 3700), Open::QuickMenu(0));
+        // A tap that closed the Quick Menu before a move that came later: the move had nothing to close.
+        let mut b = fresh(t0);
+        assert_eq!(run(&mut b, t0, &[(0, 100, 180)], 250), Open::QuickMenu(0));
+        assert_eq!(run_span(&mut b, t0, &[(0, 1000, 1080)], 250, 1200), Open::Closed);
+        b.vrchat_moved_player(at(t0, 3000), true, at(t0, 3100));
+        assert_eq!(b.open(), Open::Closed);
     }
 
     #[test]

@@ -138,7 +138,7 @@ impl WorldFeedbackRuntime {
                     }
                     self.joined = Some(world);
                 }
-                LogEvent::LeftRoom => {
+                LogEvent::LeftRoom { .. } => {
                     self.joined = None;
                     self.world.selected = None;
                     changed = true;

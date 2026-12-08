@@ -289,9 +289,9 @@ mod tests {
     /// Batch 1206: of the lines VRChat writes at an avatar's load (several, the last one right), the latest scale is told.
     #[test]
     fn the_latest_tracking_scale_of_vrchat_s_log_is_the_one_told() {
-        let events = [LogEvent::TrackingScale { millionths: 1_043_738 }, LogEvent::LeftRoom, LogEvent::TrackingScale { millionths: 1_063_266 }];
+        let events = [LogEvent::TrackingScale { millionths: 1_043_738 }, LogEvent::LeftRoom { at: None }, LogEvent::TrackingScale { millionths: 1_063_266 }];
         assert_eq!(tracking_scale(&events), Some(1.063266));
-        assert_eq!(tracking_scale(&[LogEvent::LeftRoom]), None);
+        assert_eq!(tracking_scale(&[LogEvent::LeftRoom { at: None }]), None);
     }
 
     /// A reading near its edge drops the anchor anew, once, and only while it is held.

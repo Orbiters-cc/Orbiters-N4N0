@@ -1963,8 +1963,8 @@ impl OrbitVr {
         self.camera_measure();
         let now = Instant::now();
         let viewer = head.as_ref().map(space::position);
-        let (frame, happened) = if self.camera_auto_reposition && self.camera_keep_offered && !self.camera_lining {
-            let menu = self.buttons.open() != Open::Closed || self.buttons.main_menu();
+        let (frame, happened) = if self.camera_auto_reposition && (self.camera_keep_offered || self.camera_lining) {
+            let menu = self.camera_lining || self.buttons.open() != Open::Closed || self.buttons.main_menu();
             let blocked = self.grip_block.blocked();
             let occupied = std::array::from_fn(|h| menu || blocked[h] || self.standalone.held() == Some(h));
             if held.is_some_and(|h| occupied[h] && grips[h]) {

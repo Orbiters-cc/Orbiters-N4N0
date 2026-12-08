@@ -202,3 +202,50 @@ fn default_carry_matches_nightly_on_recorded_flights() {
         println!("{group}: {seq} grip sequences, {polls} frames, {takes} takes; all holders and transform bits identical");
     }
 }
+
+#[test]
+#[ignore = "takes the room's recorded rel4 grips and received OSC packets"]
+fn tentative_carry_replays_the_rel4_camera_packets() {
+    use serde_json::Value;
+    let input = std::fs::read(std::env::var("REPOSITION_CARRY_PACKETS").unwrap()).unwrap();
+    let runs: Vec<Value> = serde_json::from_slice(&input).unwrap();
+    let pose = |v: &Value| v.as_array().and_then(|a| unpose(&a.iter().map(|n| n.as_i64().unwrap() as i32).collect::<Vec<_>>()));
+    let start = Instant::now();
+    for r in runs {
+        let name = r["name"].as_str().unwrap();
+        let anchor = pose(&r["room"]).unwrap();
+        let mut live = Reckon { scale: r["scale"].as_f64().unwrap() as f32, ..Reckon::lying_at(anchor) };
+        let mut history = Resync::default();
+        let mut taken = None;
+        let mut confirmed = None;
+        let mut rolled = false;
+        let mut travelled = 0.0f32;
+        for row in r["stream"].as_array().unwrap() {
+            let at = start + Duration::from_nanos(row["t"].as_u64().unwrap());
+            if row["osc"].is_array() {
+                let received = start + Duration::from_nanos(row["received"].as_u64().unwrap());
+                if let Some(predicted) = history.pickup_prediction(received) {
+                    let pending = live.pending_anchor().is_some();
+                    live.camera_motion(std::array::from_fn(|i| row["osc"][i].as_f64().unwrap() as f32), predicted);
+                    if pending && live.pending_anchor().is_none() {
+                        confirmed = taken.map(|t| at.duration_since(t).as_millis());
+                    }
+                }
+            } else {
+                let hands = [pose(&row["l"]), pose(&row["r"])];
+                let g = std::array::from_fn(|i| row["g"][i].as_u64() == Some(1));
+                // No menu mask: the recorded stationary negatives must recover even without it.
+                let (p, edge) = live.camera_step(at, hands, g, [false; 2], None, [false; 2]);
+                history.turn(at, p, hands, g, &edge);
+                if edge.taken.is_some() { taken = Some(at); }
+                travelled = travelled.max(super::super::camera_reposition::apart_m(&p.unwrap(), &anchor));
+                rolled |= live.rollback_from.take().is_some();
+            }
+        }
+        let end = super::super::camera_reposition::apart_m(&live.last.unwrap(), &anchor);
+        println!("{name}: taken {}, OSC confirmation {confirmed:?} ms, rollback {rolled}, max {:.1} mm, end {:.1} mm", taken.is_some(), travelled * 1000., end * 1000.);
+        if name.starts_with("wrong-left-wrist") || name.starts_with("wrong-air") || name == "wrong-outside grip 2" {
+            assert!(confirmed.is_none() && end < 0.005);
+        }
+    }
+}

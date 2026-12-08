@@ -909,7 +909,9 @@ unsafe fn revalidate_host_hooks(setup: &Setup) {
     let prior = STATE.attached_mask.swap(mask, Ordering::AcqRel);
     STATE.hooks_installed.store(mask.count_ones(), Ordering::Relaxed);
     if prior & !mask != 0 {
-        log_line("Orbiters smoothing: live pose hook detached or obscured; that interface is passive until directly reachable");
+        let lost = prior & !mask;
+        let offset = walk_now().unwrap_or_default().offset;
+        log_line(&format!("Orbiters smoothing: live pose hook detached or obscured (mask {lost:#x}); devices on that interface can lose Fast walk offset {offset:?} m in one step, including while Fast walk is off"));
     }
 }
 

@@ -166,6 +166,18 @@ fn the_walk_reaches_every_device_through_the_hook() {
     again.set_wanted(false);
     assert_eq!(send_pose(7, pose).vec_world_from_driver_translation, carried.vec_world_from_driver_translation);
     assert_eq!(again.current().offset.map(f64::from), carried.vec_world_from_driver_translation);
+    // A held driver translation moves into a standing preview within one overlay turn.
+    // Compare the independently observed head poses, using a quarter-turned room.
+    let before = send_pose(0, pose);
+    let offset = again.current().offset.map(f64::from);
+    again.send(&WalkNow::default());
+    let after = send_pose(0, pose);
+    let in_room = |p: DriverPose, origin: [f64; 3]| {
+        let v = [0, 1, 2].map(|i| p.vec_position[i] + p.vec_world_from_driver_translation[i] - origin[i]);
+        [v[2], v[1], -v[0]]
+    };
+    assert_eq!(in_room(before, [0.0; 3]), in_room(after, offset.map(|v| -v)));
+    assert_eq!(after.vec_world_from_driver_translation, [0.0; 3]);
     unsafe { (vtable.cleanup)(provider) };
     assert_eq!(host_pose_entry(), unhooked, "Cleanup put the host's original back");
 

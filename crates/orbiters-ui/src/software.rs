@@ -509,6 +509,8 @@ impl Software {
         // A picture that hides what is under it, laid a texel a pixel and as it is (a sheet's ground): its rows are copied, nothing is worked out per pixel.
         // A step off by less than this stays within a fifth of a texel over the widest run.
         const STEP: f32 = 5e-5;
+        // A smoothed picture read this near a texel's middle is that texel to within half a shade, whatever lies beside it.
+        const CENTRED: f32 = 1.5e-3;
         let (tw, th) = (texture.width as f32, texture.height as f32);
         let copied = !flat_uv
             && flat_color
@@ -563,9 +565,20 @@ impl Software {
                         // Where the run starts in the picture, worked out there and not stepped to: the same texels whatever part of the triangle is painted.
                         let l = w_at(first).map(|w| w * inv_area);
                         let at = [0, 1].map(|j| (uv[0][j] * l[0] + uv[1][j] * l[1] + uv[2][j] * l[2]) * [tw, th][j]);
-                        // Well inside a texel, both ways: the nearest one is not in doubt, and smoothing would give it too.
+                        // Well inside a texel, both ways: the nearest one is not in doubt. A smoothed picture gives a texel as it is only read at its very
+                        // middle (a quarter of a texel off, it is a quarter its neighbour's): its rows are copied there alone, at both ends of the run, and
+                        // worked out everywhere else.
                         let sure = |v: f32| v >= 0.0 && (0.2..=0.8).contains(&(v - v.floor()));
-                        if sure(at[0]) && sure(at[1]) && texture.wrap == TextureWrapMode::ClampToEdge && texture.width > 0 && texture.height > 0 {
+                        let centred = |v: f32| v >= 0.0 && (v - v.floor() - 0.5).abs() <= CENTRED;
+                        let smoothed = !(texture.nearest_magnified && texture.nearest_minified);
+                        let as_it_is = if smoothed {
+                            let end = w_at(last).map(|w| w * inv_area);
+                            let at_end = [0, 1].map(|j| (uv[0][j] * end[0] + uv[1][j] * end[1] + uv[2][j] * end[2]) * [tw, th][j]);
+                            centred(at[0]) && centred(at[1]) && centred(at_end[0]) && centred(at_end[1])
+                        } else {
+                            sure(at[0]) && sure(at[1])
+                        };
+                        if as_it_is && texture.wrap == TextureWrapMode::ClampToEdge && texture.width > 0 && texture.height > 0 {
                             // Past its right edge and its foot, its last texel again, as a texture held to its edges gives (a picture a pixel narrower than
                             // what it lies under).
                             let (tx, ty) = (at[0] as usize, (at[1] as usize).min(texture.height - 1));
@@ -1073,6 +1086,19 @@ mod tests {
             let slow = mesh_frame(&mut stepped, mesh);
             assert!(px.iter().zip(&slow).all(|(a, b)| a.abs_diff(*b) <= 1), "copied and stepped rows differ by more than the shade");
         }
+        // A smoothed picture a quarter of a texel off is not its texels: each pixel is three quarters one texel and a quarter the next, as it always was.
+        let edge = ColorImage::new([4, 2], [0u8, 0, 255, 255, 0, 0, 255, 255].map(Color32::from_gray).to_vec());
+        let shifted = |options: egui::TextureOptions, by: f32| {
+            let mut sw = Software::new(4, 2);
+            texture(&mut sw, id, egui::epaint::ImageDelta::full(edge.clone(), options));
+            let mut mesh = egui::Mesh::with_texture(id);
+            mesh.add_rect_with_uv(Rect::from_min_size(pos2(0.0, 0.0), vec2(4.0, 2.0)), Rect::from_min_max(pos2(by / 4.0, 0.0), pos2(1.0 + by / 4.0, 1.0)), Color32::WHITE);
+            let px = sw.paint(&[ClippedPrimitive { clip_rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(4.0, 2.0)), primitive: Primitive::Mesh(mesh) }], 1.0, Color32::BLACK).to_vec();
+            [px[0], px[4], px[8], px[12]]
+        };
+        assert_eq!(shifted(egui::TextureOptions::LINEAR, 0.25), [0, 64, 255, 255], "a quarter toward the white texel: a quarter of it");
+        assert_eq!(shifted(egui::TextureOptions::LINEAR, 0.0), [0, 0, 255, 255], "at its texels' middles: the texels");
+        assert_eq!(shifted(egui::TextureOptions::NEAREST, 0.25), [0, 0, 255, 255], "the nearest texel, off its middle too");
         // A picture a pixel narrower and a row shorter than what it lies under: its last texel again past its edges, as a texture held to its edges gives.
         let mut wider = Software::new(w as u32 + 1, 61);
         texture(&mut wider, id, egui::epaint::ImageDelta::full(image.clone(), egui::TextureOptions::NEAREST));

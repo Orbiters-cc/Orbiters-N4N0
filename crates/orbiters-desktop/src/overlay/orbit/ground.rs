@@ -62,12 +62,58 @@ struct State {
     at_once: bool,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { look: None, asked: Vec::new(), made: Vec::new(), making: None, failed: Vec::new(), at_once: false });
+impl State {
+    const fn new() -> Self {
+        State { look: None, asked: Vec::new(), made: Vec::new(), making: None, failed: Vec::new(), at_once: false }
+    }
+}
+
+static STATE: Mutex<State> = Mutex::new(State::new());
 /// Counts what changed in the pictures there are: what is painted over one is out of date once this differs.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// The picture a sheet waits for while its look or its size may still be changing.
+static DUE: Due = Due::new();
 
+/// What is painted over a picture is out of date once this differs: another picture is kept, or one waited for may be made now. Watched each turn by what
+/// paints the sheets, which then paints them again, and so asks for the picture again.
 pub fn generation() -> u64 {
+    if DUE.pending() && DUE.ripe(ms(Instant::now())) {
+        GENERATION.fetch_add(1, Ordering::Relaxed);
+    }
     GENERATION.load(Ordering::Relaxed)
+}
+
+/// From when a picture waited for may be made, so that it is asked for again then. A sheet at rest paints once for a new look, inside the time a look has
+/// to stay the same ([`SETTLE`]), gets the last look's picture, and nothing painted it again: the new background came only with the next hover (review of
+/// 2b8b3f69). No thread and no timer: a time, read by what already looks each turn ([`generation`]).
+struct Due(AtomicU64);
+
+impl Due {
+    const fn new() -> Self {
+        Due(AtomicU64::new(0))
+    }
+
+    /// Asked again from `at` on (milliseconds, [`ms`]). The earliest of what waits: what comes later is waited for again when that one is asked for.
+    fn wait(&self, at: u64) {
+        let at = at.max(1);
+        let _ = self.0.try_update(Ordering::Relaxed, Ordering::Relaxed, |due| (due == 0 || at < due).then_some(at));
+    }
+
+    fn pending(&self) -> bool {
+        self.0.load(Ordering::Relaxed) != 0
+    }
+
+    /// Whether its time has come: said once, and then nothing waits.
+    fn ripe(&self, now: u64) -> bool {
+        let due = self.0.load(Ordering::Relaxed);
+        due != 0 && now >= due && self.0.compare_exchange(due, 0, Ordering::Relaxed, Ordering::Relaxed).is_ok()
+    }
+}
+
+/// `at` in milliseconds of this process's own count, never 0.
+fn ms(at: Instant) -> u64 {
+    static FROM: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    at.saturating_duration_since(*FROM.get_or_init(Instant::now)).as_millis() as u64 + 1
 }
 
 /// Whether a look has a picture behind its pages at all.
@@ -182,25 +228,36 @@ fn keep(state: &mut State, made: Made) {
     GENERATION.fetch_add(1, Ordering::Relaxed);
 }
 
-/// The picture for a sheet `px` big, if it is there; asks for it otherwise (made on a thread of its own once the look and the size have settled), and gives what there
-/// is meanwhile: another size's, or the last look's.
-#[cfg(not(test))]
-fn wanted(px: [u32; 2]) -> Option<Arc<Made>> {
-    let mut state = STATE.locked();
-    let (look, look_since) = state.look.clone().filter(|(look, _)| pictured(look))?;
+/// What is to be done about the picture a sheet asked for.
+#[derive(Debug, PartialEq)]
+enum Step {
+    /// It is there, cannot be, or is being made.
+    Nothing,
+    /// Made now, where it is asked for (the screenshots and the bench).
+    MakeHere(Key),
+    /// Made on a thread of its own.
+    Make(Key),
+    /// The look or the size may still be changing: asked for again from then on ([`Due`]).
+    Wait(Instant),
+}
+
+/// A sheet `px` big asks for its picture at `now`: the one there is (its own, or meanwhile another size's or the last look's), and what is to be done for
+/// its own. The first one as soon as the look has settled; a look or a size that keeps changing (a colour dragged in Settings, a window being sized) only
+/// once it has stopped for [`SETTLE`].
+fn asked(state: &mut State, px: [u32; 2], now: Instant) -> (Option<Arc<Made>>, Step) {
+    let Some((look, look_since)) = state.look.clone().filter(|(look, _)| pictured(look)) else { return (None, Step::Nothing) };
     let key = (look, px);
     if let Some(at) = state.made.iter().position(|m| m.of == key) {
         // The last one used first: what is let go of when a third size comes is the one no sheet asks for.
         let made = state.made.remove(at);
         state.made.insert(0, made.clone());
-        return Some(made);
+        return (Some(made), Step::Nothing);
     }
     let stand_in = state.made.first().cloned();
     if px[0] < LEAST || px[1] < LEAST || state.failed.contains(&key) {
-        return stand_in;
+        return (stand_in, Step::Nothing);
     }
-    let now = Instant::now();
-    state.asked.retain(|(_, _, last)| now.duration_since(*last) < ASKED_FOR);
+    state.asked.retain(|(_, _, last)| now.saturating_duration_since(*last) < ASKED_FOR);
     let since = match state.asked.iter_mut().find(|(asked, ..)| *asked == px) {
         Some((_, since, last)) => {
             *last = now;
@@ -212,39 +269,61 @@ fn wanted(px: [u32; 2]) -> Option<Arc<Made>> {
         }
     };
     if state.at_once {
-        drop(state);
-        let made = make(&key);
-        let mut state = STATE.locked();
-        match made {
-            Ok(made) => keep(&mut state, made),
-            Err(e) => {
-                crate::overlay::vr_log::line(&format!("orbit ground: the background could not be made, the sheets show the page's ink: {e:#}")); // i18n: not shown (a log's line)
-                state.failed.push(key);
-            }
-        }
-        return state.made.first().cloned();
+        return (stand_in, Step::MakeHere(key));
     }
-    // The first one at once; a look or a size that keeps changing only once it has stopped.
     let first = stand_in.is_none() && state.asked.len() == 1;
-    let settled = now.duration_since(look_since) >= SETTLE && (first || now.duration_since(since) >= SETTLE);
-    if settled && state.making.is_none() {
-        state.making = Some(key.clone());
-        let spawned = std::thread::Builder::new().name("orbit ground".into()).spawn(move || { // i18n: not shown (a thread's name)
+    let from = if first { look_since } else { look_since.max(since) } + SETTLE;
+    if now < from {
+        return (stand_in, Step::Wait(from));
+    }
+    if state.making.is_some() {
+        return (stand_in, Step::Nothing);
+    }
+    state.making = Some(key.clone());
+    (stand_in, Step::Make(key))
+}
+
+/// The picture for a sheet `px` big, if it is there; asks for it otherwise (made on a thread of its own once the look and the size have settled), and gives what there
+/// is meanwhile: another size's, or the last look's.
+#[cfg(not(test))]
+fn wanted(px: [u32; 2]) -> Option<Arc<Made>> {
+    let mut state = STATE.locked();
+    let (stand_in, step) = asked(&mut state, px, Instant::now());
+    let failed = |state: &mut State, key: Key, e: anyhow::Error| {
+        crate::overlay::vr_log::line(&format!("orbit ground: the background could not be made, the sheets show the page's ink: {e:#}")); // i18n: not shown (a log's line)
+        state.failed.push(key);
+    };
+    match step {
+        Step::Nothing => {}
+        Step::Wait(from) => DUE.wait(ms(from)),
+        Step::MakeHere(key) => {
+            drop(state);
             let made = make(&key);
             let mut state = STATE.locked();
-            state.making = None;
             match made {
-                // The look may have changed meanwhile: only the picture of the look there is now is kept.
-                Ok(made) if state.look.as_ref().is_some_and(|(look, _)| *look == made.of.0) => keep(&mut state, made),
-                Ok(_) => {}
-                Err(e) => {
-                    crate::overlay::vr_log::line(&format!("orbit ground: the background could not be made, the sheets show the page's ink: {e:#}")); // i18n: not shown (a log's line)
-                    state.failed.push(key);
-                }
+                Ok(made) => keep(&mut state, made),
+                Err(e) => failed(&mut state, key, e),
             }
-        });
-        if spawned.is_err() {
-            state.making = None;
+            return state.made.first().cloned();
+        }
+        Step::Make(key) => {
+            let spawned = std::thread::Builder::new().name("orbit ground".into()).spawn(move || { // i18n: not shown (a thread's name)
+                let made = make(&key);
+                let mut state = STATE.locked();
+                state.making = None;
+                match made {
+                    // The look may have changed meanwhile: only the picture of the look there is now is kept.
+                    Ok(made) if state.look.as_ref().is_some_and(|(look, _)| *look == made.of.0) => keep(&mut state, made),
+                    // The new look's was asked for while this one was being made, and was not started: it is asked for again.
+                    Ok(_) => {
+                        GENERATION.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Err(e) => failed(&mut state, key, e),
+                }
+            });
+            if spawned.is_err() {
+                state.making = None;
+            }
         }
     }
     stand_in
@@ -364,6 +443,18 @@ pub fn paint_around(p: &Painter, rect: Rect, radius: f32, hole: Rect, hole_radiu
 mod tests {
     use super::*;
 
+    impl PartialEq for Made {
+        fn eq(&self, other: &Self) -> bool {
+            self.number == other.number
+        }
+    }
+
+    impl std::fmt::Debug for Made {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "picture {} of {:?}", self.number, self.of.1)
+        }
+    }
+
     fn picture(w: usize, h: usize) -> ColorImage {
         ColorImage::new([w, h], (0..w * h).map(|i| Color32::from_rgb((i % w % 251) as u8, (i / w % 241) as u8, 7)).collect())
     }
@@ -442,6 +533,54 @@ mod tests {
             assert_eq!(back[1], (back[0] as f32 * 445.5 / 704.0).round() as u32);
         }
         assert_eq!(size_for(1408.0, 704.0), [1408, 891], "a headset's two pixels a unit");
+    }
+
+    /// Review of 2b8b3f69: another background chosen with a sheet open and the pointer still. The sheet paints once for the new look, inside the time
+    /// a look has to stay the same, over the last look's picture, and nothing asked again: the old background stayed until a hover. What is asked for
+    /// too early now says from when, that time is kept, and what watches the pictures each turn is told once when it has come; asked again then, the
+    /// picture is made.
+    #[test]
+    fn a_picture_asked_for_too_early_is_asked_for_again_when_its_time_has_come() {
+        let px = [704, 446];
+        let waves = AppearanceSettings { background: Background::PatternWaves, ..Default::default() };
+        let other = AppearanceSettings { accent: [1, 2, 3], ..waves.clone() };
+        let began = Instant::now();
+        let ms_in = |n: u64| began + Duration::from_millis(n);
+        let mut state = State::new();
+        // The first picture of all: as soon as the look has been the same for a while.
+        state.look = Some((waves.clone(), began));
+        assert_eq!(asked(&mut state, px, ms_in(10)), (None, Step::Wait(began + SETTLE)));
+        assert_eq!(asked(&mut state, px, began + SETTLE), (None, Step::Make((waves.clone(), px))));
+        assert_eq!(asked(&mut state, px, began + SETTLE), (None, Step::Nothing), "being made: not twice");
+        let image = picture(8, 8);
+        let made = Arc::new(Made { of: (waves.clone(), px), mean: mean_of(&image), image: Arc::new(image), brightest: None, number: next_number() });
+        (state.making, state.made) = (None, vec![made.clone()]);
+        assert_eq!(asked(&mut state, px, ms_in(1000)), (Some(made.clone()), Step::Nothing));
+        // Another look, the sheet at rest: its one paint comes a few milliseconds later. The last look's picture meanwhile, and from when to ask again.
+        let changed = ms_in(5000);
+        state.look = Some((other.clone(), changed));
+        let painted = changed + Duration::from_millis(12);
+        assert_eq!(asked(&mut state, px, painted), (Some(made.clone()), Step::Wait(painted + SETTLE)));
+        // That time is kept, said once when it has come, and never before.
+        let due = Due::new();
+        assert!(!due.pending());
+        due.wait(5400);
+        due.wait(5900);
+        assert!(due.pending() && !due.ripe(5399), "not before its time");
+        assert!(due.ripe(5400), "the earliest of what waits");
+        assert!(!due.ripe(5401) && !due.pending(), "once");
+        // Asked again then, by the paint that brought: made.
+        assert_eq!(asked(&mut state, px, painted + SETTLE), (Some(made.clone()), Step::Make((other.clone(), px))));
+        // A size that keeps changing is not made for: each waits from when it was first asked for, and the one still asked for at its time is made.
+        state.making = None;
+        let sizing = ms_in(9000);
+        assert_eq!(asked(&mut state, [800, 506], sizing).1, Step::Wait(sizing + SETTLE));
+        assert_eq!(asked(&mut state, [802, 508], sizing + Duration::from_millis(100)).1, Step::Wait(sizing + Duration::from_millis(100) + SETTLE));
+        assert_eq!(asked(&mut state, [802, 508], sizing + Duration::from_millis(500)).1, Step::Make((other, [802, 508])));
+        // With no background there is nothing to wait for.
+        state.look = Some((AppearanceSettings { background: Background::None, ..Default::default() }, began));
+        assert_eq!(asked(&mut state, px, ms_in(20_000)), (None, Step::Nothing));
+        assert!(ms(began) >= 1, "a time is never the nothing-waits mark");
     }
 
     #[test]

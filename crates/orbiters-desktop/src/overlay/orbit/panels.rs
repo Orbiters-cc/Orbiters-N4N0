@@ -287,6 +287,15 @@ pub mod look {
         if retro() { 3.0 } else { (RADIUS + 2.0).round() }
     }
     pub const TILE_RADIUS: f32 = orbiters_ui::theme::TILE_RADIUS * 0.8;
+    /// How much of the ground's pattern is left under a sheet's head, where the tabs' names are read.
+    pub const HEAD_PATTERN: f32 = 0.35;
+
+    /// `top` laid over `under`, as one colour (both as egui keeps them, alpha in).
+    pub fn over(under: Color32, top: Color32) -> Color32 {
+        let keep = 255 - top.a() as u32;
+        let lay = |under: u8, top: u8| (top as u32 + (under as u32 * keep + 127) / 255).min(255) as u8;
+        Color32::from_rgba_premultiplied(lay(under.r(), top.r()), lay(under.g(), top.g()), lay(under.b(), top.b()), lay(under.a(), top.a()))
+    }
     /// A row's corners (a friend, an instance, a world in a list), and a card's (All tools' large tiles, a popup): the tile's, a little rounder as they are larger.
     pub const ROW_RADIUS: f32 = TILE_RADIUS + 2.0;
     pub const CARD_RADIUS: f32 = TILE_RADIUS + 4.0;
@@ -949,6 +958,13 @@ impl TabSlide {
         let tabs = head(facts, sheet_width).tabs;
         let place = |action: Action| tabs.iter().find(|tab| tab.action == action).map(|tab| tab.rect);
         Some(TabSlide { from: place(before)?, to: place(now)?, hues: [cell_tint(before), cell_tint(now)], at: 0.0, alone: false })
+    }
+
+    /// From where `rolling`, not home yet, has the pill now, in the colour it has there: a third tab pressed within the slide's time. From the tab it was
+    /// going to, the pill jumped there first (review of 2b8b3f69).
+    pub fn from_where(self, rolling: &TabSlide) -> TabSlide {
+        let (from, hue) = rolling.now();
+        TabSlide { from, hues: [hue, self.hues[1]], ..self }
     }
 
     /// Where the pill is now and its colour: fast at first, slowing into its place, never past it.
@@ -4225,7 +4241,11 @@ pub fn paint(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, hover: Option<u
                 let points = super::retro::cut_corners(head_band, egui::CornerRadius { nw: 1, ne: 1, sw: 0, se: 0 }, super::retro::SHEET_CUT);
                 p.add(Shape::convex_polygon(points, head_fill, Stroke::NONE));
             } else {
-                p.rect_filled(head_band, egui::CornerRadius { nw: round, ne: round, sw: 0, se: 0 }, head_fill);
+                // The pattern runs under the head too, and under the tabs' small names it was as strong as under the page (review of 2b8b3f69: in the
+                // default look its dots competed with "Worlds" to "Ask"). There it is taken most of the way to its own mean, in the one shape that
+                // already washes the head: still the page's ground going on, and something calm to read on. Nothing more is painted for it.
+                let calm = theme::alpha(super::ground::mean(), 1.0 - look::HEAD_PATTERN);
+                p.rect_filled(head_band, egui::CornerRadius { nw: round, ne: round, sw: 0, se: 0 }, look::over(calm, head_fill));
             }
             p.rect_filled(Rect::from_min_size(pos2(panel.left(), panel.top() + SHEET_HEAD - 2.0), vec2(panel.width(), 2.0)), 0.0, theme::alpha(band, 0.55));
             top_light(p, panel);
@@ -9055,6 +9075,38 @@ mod usage_pill_tests {
 }
 
 #[cfg(test)]
+mod head_tests {
+    use super::*;
+
+    /// Review of 2b8b3f69: in the default look the background's dots ran under the tabs as strongly as under the page, and the small names on them were
+    /// harder to read than on the solid band there was before. Under a sheet's head the pattern is soft, less than half what it is under the page, and
+    /// still there: the head is the page's ground going on, not a band laid over it.
+    #[test]
+    fn the_grounds_pattern_is_soft_under_a_sheets_head() {
+        let (w, h) = (704usize, 446usize);
+        // Hard stripes eight pixels wide: no background is harder on words.
+        let stripes = egui::ColorImage::new([w, h], (0..w * h).map(|i| Color32::from_gray(if i % w / 8 % 2 == 0 { 30 } else { 190 })).collect());
+        let facts = Facts { sheet: Some(Sheet::Settings), sheet_title: "Settings".into(), ..Facts::default() };
+        let px = super::super::ground::with_picture(stripes, || {
+            let mut canvas = crate::overlay::Canvas::zoomed(w as u32, h as u32, 1.0);
+            canvas.paint(0.0, |p| paint(p, Zone::SheetBack, vec2(w as f32, h as f32), &facts, None, None)).to_vec()
+        });
+        // Between the darkest and the brightest along a row, clear of the corners: at the head's top edge above its tabs, and under the page.
+        let swing = |y: usize| {
+            let row: Vec<u8> = (120..600).map(|x| px[(y * w + x) * 4 + 1]).collect();
+            *row.iter().max().unwrap() as i32 - *row.iter().min().unwrap() as i32
+        };
+        let (head, page) = (swing(3), swing(SHEET_HEAD as usize + 80));
+        assert!(page >= 150, "the picture as it is under the page: {page}");
+        assert!(head * 5 <= page * 2, "soft under the tabs: {head} of {page}");
+        assert!(head * 8 >= page, "and still the same ground: {head} of {page}");
+        // One colour over another is what painting the one, then the other gives.
+        assert_eq!(look::over(Color32::from_rgb(100, 50, 0), Color32::from_rgba_premultiplied(20, 40, 60, 51)), Color32::from_rgb(100, 80, 60));
+        assert_eq!(look::over(Color32::from_rgb(9, 9, 9), Color32::TRANSPARENT), Color32::from_rgb(9, 9, 9));
+    }
+}
+
+#[cfg(test)]
 mod squircle_tests {
     use super::*;
 
@@ -9103,6 +9155,30 @@ mod squircle_tests {
         with_render_style(retro, || {
             assert!(painted(|p| p.tile_filled(tile, look::radius(look::TILE_RADIUS), white)) == painted(|p| { p.rect_filled(tile, look::radius(look::TILE_RADIUS), white); }));
         });
+    }
+
+    /// A part kept from an earlier opening paints only the tiles of its picture that changed, over what it showed. A squircle is a fan of long thin
+    /// triangles from its middle, which those tiles cut anywhere: painted so, piece by piece, it is the very picture a new part paints whole. (A kept
+    /// part's picture was once 3 of 255 off a new one's under a loaded machine, in `a_kept_part_is_a_level_or_two_off_a_new_one...`: not from here.)
+    #[test]
+    fn a_squircle_painted_again_on_a_kept_part_is_a_new_parts() {
+        let stroke = Stroke::new(2.0, Color32::from_rgb(0, 220, 110));
+        let first = |p: &Painter| {
+            p.tile_filled(Rect::from_min_size(pos2(8.0, 8.0), vec2(150.0, 100.0)), look::radius(look::CARD_RADIUS), Color32::from_rgb(40, 20, 90));
+        };
+        let then = |p: &Painter| {
+            p.tile_filled(Rect::from_min_size(pos2(8.0, 8.0), vec2(150.0, 100.0)), look::radius(look::CARD_RADIUS), Color32::from_rgb(40, 20, 90));
+            let tile = Rect::from_min_size(pos2(21.3, 17.6), vec2(84.0, 60.0));
+            p.tile_filled(tile, look::radius(look::TILE_RADIUS), Color32::from_rgba_unmultiplied(0, 220, 110, 96));
+            p.tile_stroke(tile, look::radius(look::TILE_RADIUS), stroke, egui::StrokeKind::Inside);
+            p.tile_filled(Rect::from_min_size(pos2(60.0, 84.0), vec2(90.0, 20.0)), egui::CornerRadius { nw: 0, ne: 0, sw: 9, se: 9 }, Color32::from_rgba_unmultiplied(255, 255, 255, 40));
+        };
+        let new = painted(then);
+        let mut kept = crate::overlay::Canvas::zoomed(336, 242, 2.0);
+        kept.paint(0.0, |p| first(p));
+        assert!(kept.paint(0.0, |p| then(p)) == new.as_slice(), "over what it showed: a new part's picture");
+        kept.paint(0.0, |p| first(p));
+        assert!(kept.paint(0.0, |p| then(p)) == new.as_slice(), "and again, back from the other");
     }
 
     /// On a screen the Quick Menu's back runs beside its corner tiles: the same curve, wider by the backing round them, so no round corner shows round a tile's.

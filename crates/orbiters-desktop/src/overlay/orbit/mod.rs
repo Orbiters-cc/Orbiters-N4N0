@@ -5263,6 +5263,16 @@ impl Panels {
         facts
     }
 
+    /// What a part showing the rows from `top` on of the sheet's one picture lacks of it, in its own pixels: all of it; or, where it holds the picture this
+    /// one was painted from (`holds`; None, nothing yet), only what changed since, and nothing where none of that is in its rows.
+    fn rows_to_hand_on(sheet: Option<&page_painter::CompleteSheet>, holds: Option<u64>, px: [u32; 2], top: u32) -> Option<[u32; 4]> {
+        let whole = [0, 0, px[0], px[1]];
+        let (Some(sheet), Some(holds)) = (sheet, holds) else { return Some(whole) };
+        let area = sheet.change.to_hand_on(holds, sheet.px)?;
+        let (from, to) = (area[1].max(top), area[3].min(top + px[1]));
+        (from < to && area[0] < area[2].min(px[0])).then(|| [area[0], from - top, area[2].min(px[0]), to - top])
+    }
+
     fn paint_spec(panel: &Panel) -> page_painter::PartSpec {
         page_painter::PartSpec { zone: panel.zone, token: panel.token, canvas_id: panel.canvas.id, ctx: panel.canvas.ctx().clone(), px: panel.px, logical: panel.logical, pointer: panel.pointer, pressed: panel.pressed.and_then(|i| panel.items.get(i)).map(|i| i.action) }
     }
@@ -5277,19 +5287,35 @@ impl Panels {
         let changed = !back.painted || match &header.pixels { Some(pixels) => !same_picture(true, back.shown_pixels.as_ref(), pixels), None => header.changed };
         // The sheet's one picture, which each of the two shows its rows of; or their own, where the page is not in its sheet yet.
         let sheet = frame.composed.as_ref();
+        // Of that one picture each is handed only what it lacks: a step of the lit tab's pill is a strip of the head, and nothing of the page. Handed whole
+        // at each step, a tab switch on a desktop was 15 megapixels to its two windows instead of 1.4 (review of 2b8b3f69).
+        let back_part = Self::rows_to_hand_on(sheet, back.painted.then_some(back.holds), back.px, 0).filter(|_| changed);
         back.shown_pixels = sheet.map(|c| c.pixels.clone()).or_else(|| header.pixels.clone());
         back.shown_rows = None;
-        back.holds = 0;
+        // Not shown this time, it no longer follows the sheet's picture step by step: whole the next time.
+        back.holds = sheet.filter(|_| back_part.is_some()).map_or(0, |c| c.change.number);
         back.items.clone_from(&header.items);
         back.hover = back.pointer.and_then(|p| panels::hit(&back.items, p)); back.pressed = pressed.and_then(|a| back.items.iter().position(|i| i.action == a));
         back.canvas.ran |= frame.header_spec.as_ref().is_some_and(|spec| spec.canvas_id == back.canvas.id);
         back.painted = true; back.again = false; back.dirty = header.hover != back.hover || header.pressed != back.pressed;
         back.displayed = Some(frame.facts.clone());
         super::record_phase(3, at.elapsed());
-        if changed { show(back, [0, 0, back.px[0], back.px[1]]); }
+        if let Some(part) = back_part { show(back, part); }
         let at = Instant::now();
         let page = self.takeover.as_mut().unwrap();
         let first = !page.painted;
+        // What changed is told in whole tiles of the painter, so a strip of the head's last tile reaches a few rows into the page, where nothing
+        // changed. So few rows are compared with what the page shows (some thousand pixels, never the page): the same, it is handed nothing.
+        let page_part = Self::rows_to_hand_on(sheet, page.painted.then_some(page.holds), page.px, sheet.map_or(0, |c| c.top)).filter(|part| {
+            let Some(sheet) = sheet.filter(|_| part[3] - part[1] <= COMPARED_ROWS) else { return true };
+            let (shown, row) = (page.pixels(), page.px[0] as usize * 4);
+            let new = sheet.pixels.get(sheet.top as usize * row..);
+            (part[1] as usize..part[3] as usize).any(|y| {
+                let run = y * row + part[0] as usize * 4..y * row + part[2] as usize * 4;
+                shown.get(run.clone()).is_none() || shown.get(run.clone()) != new.and_then(|new| new.get(run))
+            })
+        });
+        page.holds = sheet.map_or(0, |c| c.change.number);
         page.shown_pixels = sheet.map(|c| c.pixels.clone()).or_else(|| frame.pixels.clone());
         page.shown_rows = sheet.map(|c| { let row = c.px[0] as usize * 4; c.top as usize * row..(c.top + frame.px[1]) as usize * row });
         page.items.clone_from(&frame.items);
@@ -5301,7 +5327,7 @@ impl Panels {
         page.painted = true; page.again = false; page.dirty |= first || page.hover != frame.hover || page.pressed != frame.pressed;
         page.displayed = Some(frame.facts.clone());
         super::record_phase(3, at.elapsed());
-        show(page, [0, 0, page.px[0], page.px[1]]);
+        if let Some(part) = page_part { show(page, part); }
         if let (Some(worlds), page_painter::Scene::Worlds(scene)) = (&mut self.stage.worlds, &frame.scene) { worlds.present_paint(scene.clone()); }
         self.stage.canvas.ran = true;
         self.stage.presented = Some((self.stage.epoch, frame.facts.clone(), frame.time));
@@ -6264,8 +6290,12 @@ impl Panels {
             return;
         }
         let before = std::mem::replace(&mut self.tab_seen, lit);
+        // Another tab pressed before the pill was home: it turns from where it is.
+        let on_its_way = self.facts.tab_slide;
         let slide = match (before, lit, self.back_place) {
-            (Some(before), Some(now), Some(back)) if self.elastic && !panels::look::retro() => panels::TabSlide::between(&self.facts, back.logical().x, before, now),
+            (Some(before), Some(now), Some(back)) if self.elastic && !panels::look::retro() => {
+                panels::TabSlide::between(&self.facts, back.logical().x, before, now).map(|slide| on_its_way.map_or(slide, |rolling| slide.from_where(&rolling)))
+            }
             _ => None,
         };
         if slide != self.facts.tab_slide {
@@ -6460,6 +6490,10 @@ impl Panels {
         }
     }
 }
+
+/// A strip of the sheet's picture no taller than this is compared with what a part shows before it is handed over ([`Panels::publish_page`]): two of
+/// the painter's tiles.
+const COMPARED_ROWS: u32 = 64;
 
 /// Whether a part's new picture is the very one already shown on it (the same pixels, handed back unchanged).
 fn same_picture(painted: bool, shown: Option<&page_painter::Pixels>, new: &page_painter::Pixels) -> bool {

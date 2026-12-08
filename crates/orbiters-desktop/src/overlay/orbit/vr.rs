@@ -383,7 +383,8 @@ impl MenuButtons {
     /// ([`MenuButtons::quick_menu_activated`]), before the line was read and at most [`CLICK_TO_LINE`] (and the clocks' slack) before its second;
     /// each click counts once. The move is taken [`CLICK_TO_LINE`] after it, within its second: a press in that time is taken as before it, one
     /// later as after it. A seated line with no such click (a seat, a spawn; a Respawn by a controller binding, unseen) changes nothing. A room's
-    /// line always closes it: at its click (Go Home), else at the start of its second, a press within that second taken as after it. That loses
+    /// line always closes it, at the start of its second, a press within that second taken as after it; a click is no evidence for it (an
+    /// ordinary tab clicked on a menu opened during a join is not the join, batch 1208 re-check of 113847bf). That loses
     /// least: wrong, ours show over nothing, which "Menu should be off" clears; the other way round VRChat's menu would be up with ours closed, which
     /// only a look at the eye's picture could put right, and those do not see it in Enzo's headset (batch 1208).
     ///
@@ -391,16 +392,14 @@ impl MenuButtons {
     /// the presses after it did. Says when it was taken to happen, `None` when it was not taken (no such click; older than [`KEPT_FOR_MOVES`]).
     pub fn vrchat_moved_player(&mut self, until: Instant, room: bool, now: Instant) -> Option<Instant> {
         let from = until.checked_sub(Duration::from_secs(1)).unwrap_or(until);
-        let click = self.activations.iter().rev().copied().find(|&(c, hand)| {
-            c <= now && c + CLICK_TO_LINE + LOG_SLACK >= from && c <= until + LOG_SLACK && self.open_at(c) == Open::QuickMenu(hand)
-        });
-        let at = match click {
-            Some(click) => {
-                self.activations.retain(|&a| a != click);
-                (click.0 + CLICK_TO_LINE).clamp(from, until)
-            }
-            None if room => from,
-            None => return None,
+        let at = if room {
+            from
+        } else {
+            let click = self.activations.iter().rev().copied().find(|&(c, hand)| {
+                c <= now && c + CLICK_TO_LINE + LOG_SLACK >= from && c <= until + LOG_SLACK && self.open_at(c) == Open::QuickMenu(hand)
+            })?;
+            self.activations.retain(|&a| a != click);
+            (click.0 + CLICK_TO_LINE).clamp(from, until)
         };
         if now.checked_sub(KEPT_FOR_MOVES).is_some_and(|kept| at < kept) {
             return None;
@@ -6679,13 +6678,11 @@ mod tests {
     #[test]
     fn a_respawn_within_the_second_the_quick_menu_opened_closes_it() {
         let t0 = Instant::now();
-        for room in [false, true] {
-            let mut b = fresh(t0);
-            assert_eq!(run(&mut b, t0, &[(0, 1100, 1180)], 1250), Open::QuickMenu(0));
-            click(&mut b, t0, 1700);
-            assert!(line(&mut b, t0, 1000, room, 2300).is_some());
-            assert_eq!(b.open(), Open::Closed, "Respawn or Go Home clicked 0.6 s after the opening tap, room {room}");
-        }
+        let mut b = fresh(t0);
+        assert_eq!(run(&mut b, t0, &[(0, 1100, 1180)], 1250), Open::QuickMenu(0));
+        click(&mut b, t0, 1700);
+        assert!(line(&mut b, t0, 1000, false, 2300).is_some());
+        assert_eq!(b.open(), Open::Closed, "Respawn clicked 0.6 s after the opening tap");
         // A room left in the second of the tap that opened the Quick Menu, no click: the tap is taken as after it ("Menu should be off" clears it if not).
         let mut b = fresh(t0);
         assert_eq!(run(&mut b, t0, &[(0, 1100, 1180)], 1250), Open::QuickMenu(0));
@@ -6837,12 +6834,14 @@ mod tests {
         assert_eq!(line(&mut b, t0, 1000, false, 3200), Some(at(t0, 1400)));
         assert_eq!(line(&mut b, t0, 2000, false, 3200), Some(at(t0, 2400)), "the second click counts: the first move's place shows its menu was up then");
         assert_eq!(b.open(), Open::QuickMenu(0));
-        // Go Home clicked at 1.3, a tap at 1.6 in the room line's second: the room is taken at its click, the tap after it opens VRChat's menu again.
+        // A join (second 2) with the Quick Menu opened at 2.25 during it and an ordinary tab of it clicked at 2.75, read at 3.2: the join is placed at the
+        // start of its second, the click is not its evidence, and our parts stay open with VRChat's menu (re-check of 113847bf).
         let mut b = fresh(t0);
-        assert_eq!(run(&mut b, t0, &[(0, 100, 180), (0, 1600, 1680)], 2200), Open::Closed);
-        click(&mut b, t0, 1300);
-        assert_eq!(line(&mut b, t0, 1000, true, 2200), Some(at(t0, 1400)));
+        assert_eq!(run_span(&mut b, t0, &[(0, 2250, 2330)], 0, 3200), Open::QuickMenu(0));
+        click(&mut b, t0, 2750);
+        assert_eq!(line(&mut b, t0, 2000, true, 3200), Some(at(t0, 2000)));
         assert_eq!(b.open(), Open::QuickMenu(0));
+        assert_eq!(b.activations(), 1, "the click is left for a seated line");
         // A room left (second 1) and a Respawn (click 2.3, second 2), taps at 2.1 and 2.6 between them, read together at 3.2: open.
         let mut b = fresh(t0);
         assert_eq!(run(&mut b, t0, &[(0, 100, 180), (0, 2100, 2180), (0, 2600, 2680)], 3200), Open::QuickMenu(0));

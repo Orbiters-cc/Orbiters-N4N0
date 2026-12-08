@@ -2425,6 +2425,7 @@ impl OrbitVr {
             self.camera_looker_retry = (None, Duration::ZERO);
         }
         if let (true, Some(at), Some(eyes)) = (keeping, frame, eyes_now) {
+            let validating = Instant::now();
             let unit = self.camera_reckon.unit();
             let held = self.camera_reckon.held_hand();
             let hand = held.and_then(|h| hands[h]);
@@ -2435,29 +2436,29 @@ impl OrbitVr {
             };
             let grab_only = grab_window && !self.camera_keep_wanted && !self.camera_keep_lab;
             let view = copy.zip(head).map(|(copy, head)| rp::GrabView { held, copy, unit, head, hands });
-            let validating = Instant::now();
-            if grab_only && !view.is_some_and(|v| self.camera_keeper.grab_reader.looking(now, v)) {
-                if let Some(looker) = &self.camera_looker { looker.rest(); }
-                return frame.map(|f| self.reposition_eased(now, f));
-            }
+            let looking = !grab_only || view.is_some_and(|v| self.camera_keeper.grab_reader.looking(now, v));
             let every = if grab_only { rp::GRAB_EVERY } else { rp::KEEP_EVERY };
             let mut fresh = false;
             if let Some(looker) = self.camera_looker.as_ref() {
-                let aim = self.camera_keeper.marks_aim(now, held, hands).unwrap_or((at, unit));
-                looker.aim(rp::Aim { record_grab: sandbox && grab_only, trace_press: None, markers: None, believed: Some(aim), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(aim.1), every, wide: false, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
-                for look in looker.take(&mut self.camera_reposition, now + ahead) {
-                    let kept = look.result.and_then(|m| self.camera_reposition.kept_measure(&mut self.camera_keeper, now, &m, held));
-                    if let Some(optics) = look.trace {
-                        crate::flight::push(crate::flight::Rec::GrabLook { t: crate::flight::now(), optics, held, refused: kept.err() });
-                    }
-                    let tally = &mut self.camera_keep_tally;
-                    match kept {
-                        Ok(()) => { fresh = true; tally.0 += 1; }
-                        Err(why) => {
-                            tally.1 += 1;
-                            tally.2 = Some(why);
+                if looking {
+                    let aim = self.camera_keeper.marks_aim(now, held, hands).unwrap_or((at, unit));
+                    looker.aim(rp::Aim { record_grab: sandbox && grab_only, trace_press: None, markers: None, believed: Some(aim), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(aim.1), every, wide: false, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
+                    for look in looker.take(&mut self.camera_reposition, now + ahead) {
+                        let kept = look.result.and_then(|m| self.camera_reposition.kept_measure(&mut self.camera_keeper, now, &m, held));
+                        if let Some(optics) = look.trace {
+                            crate::flight::push(crate::flight::Rec::GrabLook { t: crate::flight::now(), optics, held, refused: kept.err() });
+                        }
+                        let tally = &mut self.camera_keep_tally;
+                        match kept {
+                            Ok(()) => { fresh = true; tally.0 += 1; }
+                            Err(why) => {
+                                tally.1 += 1;
+                                tally.2 = Some(why);
+                            }
                         }
                     }
+                } else {
+                    looker.rest();
                 }
                 self.camera_keep_frame_time += validating.elapsed();
                 // Readback, disc finding and the optical fit are on the reader. Measure the
@@ -2468,7 +2469,7 @@ impl OrbitVr {
                     let since = self.camera_keep_interval.replace(now).unwrap_or(now);
                     let frame_ms_s = std::mem::take(&mut self.camera_keep_frame_time).as_secs_f32() * 1000.0 / now.duration_since(since).as_secs_f32();
                     let why = why.or(self.camera_keeper.waiting_for_hand.then_some(rp::HANDS_UNRESOLVED));
-                    super::super::vr_log::line(&format!("camera keeper: {ok} measures kept, {not} not ({why:?}), held {held:?}, head turning {:?}°/s, looks read in {:.0} ms and found in {:.1} ms ({n}), checks on the overlay {frame_ms_s:.2} ms/s", self.camera_reposition.head_turning(), cost[0], cost[1])); // i18n: not shown (diagnostics)
+                    super::super::vr_log::line(&format!("camera keeper: {ok} measures kept, {not} not ({why:?}), held {held:?}, head turning {:?}°/s, looks read in {:.0} ms and found in {:.1} ms ({n}), checks on the overlay {frame_ms_s:.2} ms/s, reading {looking}", self.camera_reposition.head_turning(), cost[0], cost[1])); // i18n: not shown (diagnostics)
                 }
             }
             if !fresh { return frame.map(|f| self.reposition_eased(now, f)); }

@@ -148,22 +148,28 @@ fn measure_ink(pair: &Pair, b: &TextBox, colours: Colours, wider: bool,
         // Use an individual letter only when separated ink bands and OCR give the
         // same count. Joined lettering uses the entire source run in the painter.
         let mut bands = Vec::new();
-        let mut i=x0;
-        while i<x1 {
-            let begin=i;
-            while i<x1 && xs[i]>0 { i+=1; }
-            if i>begin {
-                let mut ink_rows=(y0..y1).filter(|&j| samples[j*nx+begin..j*nx+i].contains(&true));
-                if let Some(y)=ink_rows.next() { bands.push((y,ink_rows.last().unwrap_or(y)+1)); }
+        let mut i = x0;
+        while i < x1 {
+            let begin = i;
+            while i < x1 && xs[i] > 0 { i += 1; }
+            if i > begin {
+                let mut ink_rows = (y0..y1).filter(|&j| samples[j * nx + begin..j * nx + i].contains(&true));
+                if let Some(y) = ink_rows.next() {
+                    bands.push((y, ink_rows.last().unwrap_or(y) + 1));
+                }
             }
-            while i<x1 && xs[i]==0 { i+=1; }
+            while i < x1 && xs[i] == 0 { i += 1; }
         }
-        let chars=word.chars().filter(|c| !c.is_whitespace());
-        if chars.clone().count()==bands.len() {
-            if let Some((letter,(y,z)))=chars.zip(bands).filter(|(c,_)|c.is_alphabetic())
-                .max_by_key(|(c,(y,z))|(c.is_uppercase(),z-y)) {
-                let fraction=|j| ((v(j)-(first-top))/(end-first+2.*top)).clamp(0.,1.);
-                *body=Some(crate::track::LetterBody{letter:Some(letter),top:fraction(y),bottom:fraction(z)});
+        let chars = word.chars().filter(|c| !c.is_whitespace());
+        if chars.clone().count() == bands.len() {
+            // Prefer a capital, otherwise the highest ascender or x-height.
+            // At the same top choose the letter ending nearest the top: an
+            // adjacent descender must not set the baseline of a lowercase row.
+            let reference = chars.zip(bands).filter(|(c, _)| c.is_alphabetic())
+                .min_by_key(|(c, (y, z))| (!c.is_uppercase(), *y, *z));
+            if let Some((letter, (y, z))) = reference {
+                let fraction = |j| ((v(j) - (first - top)) / (end - first + 2. * top)).clamp(0., 1.);
+                *body = Some(crate::track::LetterBody { letter: Some(letter), top: fraction(y), bottom: fraction(z) });
             }
         }
     }
@@ -688,6 +694,28 @@ mod tests {
         // as a fully detected row. The next line is separated by six empty pixels.
         assert!((58.0..=62.0).contains(&fitted.thickness()), "{fitted:?}");
         assert!((fitted.centre()[1] - 61.).abs() < 1.);
+    }
+
+    #[test]
+    fn lowercase_body_comes_from_the_ascender_or_x_height_above_the_baseline() {
+        let view = EyeView { eye: IDENTITY, mirror: Mirror::whole_eye([-1., 1., -1., 1.]), size: [80.; 2] };
+        let row = TextBox { corners: [[20., 25.], [56., 25.], [56., 49.], [20., 49.]], score: 1., vertical: false };
+        for (text, ascender, expected) in [("pay", false, 'a'), ("ply", true, 'l')] {
+            let pixels: Vec<_> = (0..6400).flat_map(|i| {
+                let (x, y) = (i % 80, i / 80);
+                let descending = ((21..30).contains(&x) || (46..55).contains(&x)) && (30..51).contains(&y);
+                let body = (34..42).contains(&x) && ((if ascender { 24 } else { 30 })..44).contains(&y);
+                [if descending || body { 255 } else { 0 }; 4]
+            }).collect();
+            let picture = super::super::rgba(80, 80, &pixels);
+            let pair = Pair { pictures: [picture; 2], from: [[0; 2]; 2], views: [view; 2] };
+            let mut witness = None;
+            let source = measure_ink(&pair, &row, Colours { background: [0; 3], text: [255; 3] }, false, text, &mut witness);
+            let witness = witness.unwrap();
+            assert_eq!(witness.letter, Some(expected));
+            let baseline = source.bounds()[1] + witness.bottom * source.thickness();
+            assert!((baseline - 44.).abs() <= 1., "{text}: {baseline}");
+        }
     }
 
     #[test]

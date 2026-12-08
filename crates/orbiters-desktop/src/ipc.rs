@@ -376,6 +376,8 @@ pub enum ToService {
     /// The Translation page shows (window or overlay): the processes are measured every second while these keep coming,
     /// for its model's memory line (batch 1203).
     WatchTranslation,
+    /// The N4N0 page's Live view shows: a point a second while these keep coming (every second), `crate::perf::live`.
+    WatchLive,
     /// VRChat's caches: measured, or cleaned while VRChat is closed (batch 1201 C).
     VrchatCache {
         ask: VrchatCacheAsk,
@@ -420,6 +422,10 @@ pub enum ToService {
     /// A loop's last ten seconds, for the performance self-check (`perf`).
     PerfTurns {
         turns: Box<crate::perf::ProcessTurns>,
+    },
+    /// A loop's last second, while the N4N0 page's Live view shows (`perf::live`).
+    PerfLive {
+        turns: crate::perf::live::LiveTurns,
     },
     /// The window asks for a Performance report (`send`: Orbiters gets the last one made), or mutes the self-check's hint.
     PerfReport {

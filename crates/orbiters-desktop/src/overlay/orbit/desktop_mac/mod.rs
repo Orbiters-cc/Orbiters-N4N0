@@ -1171,6 +1171,11 @@ impl Desk {
         if let Some(turns) = self.meter.take(Instant::now()) {
             self.backend.perf_turns(turns);
         }
+        // The N4N0 page's Live view: this loop's last second, only while it shows.
+        let backend = &self.backend;
+        if let Some(live) = self.meter.take_live(Instant::now(), || backend.view().footprint.live) {
+            self.backend.perf_live(live);
+        }
         Next::Wait(wait.saturating_sub(began.elapsed()))
     }
 

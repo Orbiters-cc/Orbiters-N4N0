@@ -15,6 +15,7 @@
 
 mod facts;
 pub mod gpu;
+pub mod live;
 pub mod own;
 pub mod report;
 #[cfg(test)]
@@ -118,6 +119,8 @@ pub struct TurnMeter {
     frames: Vec<Frame>,
     refresh_hz: Option<f32>,
     headset: Option<String>,
+    /// The current second, for the N4N0 page's Live view ([`live`]): fed by the same calls.
+    live: live::LiveMeter,
 }
 
 impl TurnMeter {
@@ -125,7 +128,7 @@ impl TurnMeter {
     const FRAMES_KEPT: usize = 2000;
 
     pub fn new(process: &'static str, now: Instant) -> Self {
-        Self { process, since: now, turns: 0, busy: Duration::ZERO, longest: Duration::ZERO, slow: 0, parts: [Duration::ZERO; Part::ALL.len()], uploads: uploads_now(), frames: Vec::new(), refresh_hz: None, headset: None }
+        Self { process, since: now, turns: 0, busy: Duration::ZERO, longest: Duration::ZERO, slow: 0, parts: [Duration::ZERO; Part::ALL.len()], uploads: uploads_now(), frames: Vec::new(), refresh_hz: None, headset: None, live: live::LiveMeter::new(now) }
     }
 
     /// The headset's model, as SteamVR names it.
@@ -140,6 +143,7 @@ impl TurnMeter {
 
     /// A turn ended, its work having taken `took` (its wait not counted).
     pub fn turn(&mut self, took: Duration) {
+        self.live.turn(took);
         self.turns += 1;
         self.busy += took;
         self.longest = self.longest.max(took);
@@ -150,6 +154,7 @@ impl TurnMeter {
 
     /// VRChat's frames the compositor showed since the last turn.
     pub fn frames(&mut self, fresh: &[Frame], refresh_hz: Option<f32>) {
+        self.live.frames(fresh, refresh_hz);
         if refresh_hz.is_some() {
             self.refresh_hz = refresh_hz;
         }
@@ -185,8 +190,15 @@ impl TurnMeter {
             vrchat,
             holds: Vec::new(),
         };
-        *self = Self { refresh_hz: self.refresh_hz, headset: self.headset.take(), ..Self::new(self.process, now) };
+        let live = std::mem::replace(&mut self.live, live::LiveMeter::new(now));
+        *self = Self { refresh_hz: self.refresh_hz, headset: self.headset.take(), live, ..Self::new(self.process, now) };
         Some(out)
+    }
+
+    /// The last second, for the Live view, once a second while it shows (`wanted`, asked once a second: the service said so,
+    /// [`crate::parts::footprint::Machine::live`]); nothing while it does not.
+    pub fn take_live(&mut self, now: Instant, wanted: impl FnOnce() -> bool) -> Option<live::LiveTurns> {
+        self.live.take(self.process, now, wanted)
     }
 }
 

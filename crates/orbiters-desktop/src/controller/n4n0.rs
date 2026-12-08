@@ -325,10 +325,13 @@ pub(crate) struct Seen<'a> {
 /// driver every program shares, and read some 2.5 times the private one for the window (measured: 229 MB against 73).
 ///
 /// Round 5: with `gpu` (a footprint panel shows), each row also says its share of the graphics card and its memory there.
-fn footprint<'a>(processes: impl Iterator<Item = Seen<'a>>, own: u32, started: &[(u32, &str)], gpu: Option<&crate::perf::gpu::GpuNow>) -> Vec<ProcessUsage> {
+///
+/// Batch 1208: also the graphics card shown beside VRChat ([`crate::perf::gpu::GpuNow::shown`]: the one VRChat renders on) and
+/// the shares there of N4N0's processes and of VRChat's, for the Live view; and how many VRChats run (their figures added).
+fn footprint<'a>(processes: impl Iterator<Item = Seen<'a>>, own: u32, started: &[(u32, &str)], gpu: Option<&crate::perf::gpu::GpuNow>) -> Footprint {
     /// Each kind of process of ours as the footprint names it, in its order, and the role [`crate::children::start`] gave it
     /// (none: this process, the service); what is not here is a helper.
-    const PARTS: [&str; 8] = [
+    const PARTS: [&str; 9] = [
         mark("Window"),
         mark("Background service"),
         mark("SteamVR overlay"),
@@ -337,8 +340,9 @@ fn footprint<'a>(processes: impl Iterator<Item = Seen<'a>>, own: u32, started: &
         mark("N4N0's ears"),
         mark("Calls"),
         mark("Reconstruction"),
+        mark("Bridge add-on"),
     ];
-    const ROLES: [&str; 8] = [
+    const ROLES: [&str; 9] = [
         "window",
         "",
         "overlay",
@@ -347,6 +351,7 @@ fn footprint<'a>(processes: impl Iterator<Item = Seen<'a>>, own: u32, started: &
         "voice worker", // i18n: not shown (a process's role, as children::start names it)
         "call worker", // i18n: not shown (a process's role, as children::start names it)
         "reconstruction",
+        crate::addon::run::ROLE,
     ];
     let mut ours: Vec<(usize, u32, f32, f32)> = Vec::new();
     let mut vrchat: Vec<(u32, f32, f32)> = Vec::new();
@@ -388,9 +393,23 @@ fn footprint<'a>(processes: impl Iterator<Item = Seen<'a>>, own: u32, started: &
     if !vrchat.is_empty() {
         let (cpu, memory) = vrchat.iter().fold((0.0f32, 0.0f32), |(c, m), p| (c + p.1, m + p.2));
         let pids: Vec<u32> = vrchat.iter().map(|p| p.0).collect();
-        usage.push(row("VRChat".to_string(), "vrchat", cpu, memory, false, &pids));
+        // Several (a second account's, a test's): their figures together, and said.
+        let name = if vrchat.len() > 1 { orbiters_i18n::tr!("VRChat ({count} together)", count = vrchat.len()) } else { "VRChat".to_string() };
+        usage.push(row(name, "vrchat", cpu, memory, false, &pids));
     }
-    usage
+    let ours: Vec<u32> = ours.iter().map(|p| p.1).collect();
+    let vrchats: Vec<u32> = vrchat.iter().map(|p| p.0).collect();
+    Footprint { rows: usage, card: gpu.and_then(|g| g.shown(&vrchats, &ours)), vrchats: vrchat.len() }
+}
+
+/// What a reading of the processes gives ([`footprint`]).
+#[derive(Clone, Debug, Default)]
+struct Footprint {
+    rows: Vec<ProcessUsage>,
+    /// The graphics card shown beside VRChat, and the shares there (with the counters only).
+    card: Option<crate::perf::gpu::ShownCard>,
+    /// VRChat's processes running.
+    vrchats: usize,
 }
 
 /// Until when (Unix ms) a footprint panel asked for the graphics card and the whole computer ([`Controller::watch_footprint`]).
@@ -414,6 +433,17 @@ fn translation_watched() -> bool {
     TRANSLATION_WATCHED_UNTIL.load(std::sync::atomic::Ordering::Relaxed) > unix_ms()
 }
 
+/// Until when (Unix ms) the N4N0 page's Live view asked for its points ([`Controller::watch_live`]).
+static LIVE_WATCHED_UNTIL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The Live view shows (it asks every second while it does): a point a second, the graphics card with it (`crate::perf::live`).
+fn live_watched() -> bool {
+    LIVE_WATCHED_UNTIL.load(std::sync::atomic::Ordering::Relaxed) > unix_ms()
+}
+
+/// The loops' last seconds (the overlay's, the desktop panels'), while the Live view shows.
+static LIVE_LOOPS: std::sync::Mutex<crate::perf::live::Loops> = std::sync::Mutex::new(crate::perf::live::Loops::new());
+
 /// The whole computer now: its processor since `times` (the last look's, kept for the next), memory, graphics card.
 fn machine_now(times: &mut Option<(u64, u64)>, gpu: Option<&crate::perf::gpu::GpuNow>, gpu_missing: bool) -> crate::parts::footprint::Machine {
     let now = crate::perf::system_times();
@@ -432,6 +462,7 @@ fn machine_now(times: &mut Option<(u64, u64)>, gpu: Option<&crate::perf::gpu::Gp
         vram_used_mb: gpu.map(|g| g.vram_used_mb),
         watched: true,
         gpu_unavailable: gpu_missing,
+        ..Default::default()
     }
 }
 
@@ -446,6 +477,17 @@ impl Controller {
     /// every second while it shows.
     pub fn watch_translation(&self) {
         TRANSLATION_WATCHED_UNTIL.store(unix_ms() + 3_000, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The N4N0 page's Live view shows: the processes and the graphics card are read every second for the next three seconds,
+    /// each reading a point of the view, and the loops send their seconds; the view asks again every second while it shows.
+    pub fn watch_live(&self) {
+        LIVE_WATCHED_UNTIL.store(unix_ms() + 3_000, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// A loop's last second came (the overlay's, the desktop panels'), for the Live view's next point.
+    pub fn live_turns(&self, turns: crate::perf::live::LiveTurns) {
+        LIVE_LOOPS.locked().note(Instant::now(), turns);
     }
 }
 
@@ -517,14 +559,20 @@ impl Controller {
             let mut gpu_missing = false;
             let mut times: Option<(u64, u64)> = None;
             let (mut read, mut sent): (Option<Instant>, Option<Instant>) = (None, None);
+            // The Live view's points: their numbers, and the last few the window merges (`crate::perf::live`).
+            let (mut seq, mut tail): (u64, Vec<crate::perf::live::LivePoint>) = (0, Vec::new());
             let rest = ctl.rest("n4n0-resources", |s| {
                 let games = (s.vrchat.running, s.steamvr.running);
                 (games, Part::of(&s.capture), s.reconstruction.is_some(), Part::of(&s.reconstruct_queue), Part::of(&s.capture_shares), s.settings.world_performance)
             });
             while !ctl.n4n0.stopped() {
-                let fast = translation_watched();
+                let live = live_watched();
+                let fast = translation_watched() || live;
                 let shown = ctl.shown() || fast;
                 let watched = footprint_watched() || fast;
+                if !live {
+                    tail.clear();
+                }
                 if !watched && (gpu.is_some() || gpu_missing) {
                     gpu = None;
                     gpu_missing = false;
@@ -540,22 +588,43 @@ impl Controller {
                         gpu_missing = gpu.is_none();
                     }
                     let gpu_now = gpu.as_mut().and_then(|g| g.sample());
-                    if watched {
-                        let machine = machine_now(&mut times, gpu_now.as_ref(), gpu_missing);
-                        ctl.update(|s| s.footprint = machine);
-                    }
+                    let machine = watched.then(|| machine_now(&mut times, gpu_now.as_ref(), gpu_missing));
 
                     // What a processor did needs two looks: the second follows the first at the next turn.
                     let first = cfg!(windows) && before.as_ref().is_none_or(|(at, _)| at.elapsed() > 2 * every);
-                    if cfg!(windows) {
+                    let read_now = if cfg!(windows) {
                         if first {
                             before = None;
                         }
-                        ctl.n4n0_resources_scanned(&mut before, gpu_now.as_ref());
+                        ctl.n4n0_resources_scanned(&mut before, gpu_now.as_ref())
                     } else {
-                        ctl.n4n0_resources(&mut system);
-                    }
+                        Some(ctl.n4n0_resources(&mut system))
+                    };
                     read = if first { None } else { Some(Instant::now()) };
+                    if let Some(mut machine) = machine {
+                        if let Some(read) = read_now.as_ref() {
+                            // The whole card is the one shown beside VRChat, named (two cards are never added together).
+                            if let Some(card) = &read.card {
+                                machine.gpu_percent = Some(card.whole);
+                                machine.vram_used_mb = card.vram_mb.or(machine.vram_used_mb);
+                                machine.gpu_card = card.name.clone();
+                                machine.gpu_card_of_vrchat = card.of_vrchat;
+                            }
+                            machine.vrchats = read.vrchats as u16;
+                        }
+                        // The Live view: this reading is its next point, with the loop's last second.
+                        if let (true, Some(read)) = (live, read_now.as_ref()) {
+                            seq += 1;
+                            let turns = LIVE_LOOPS.locked().now(Instant::now());
+                            let point = crate::perf::live::point(seq, unix_ms(), &read.rows, &machine, crate::footprint_view::cores(), turns.as_ref(), read.card.as_ref(), every.as_millis() as u32);
+                            crate::perf::live::push_tail(&mut tail, point);
+                        }
+                        // How often a point comes (every second, or every 15 s beside a game on a Mac): the graph's gaps go by it.
+                        machine.live_every_ms = every.as_millis() as u32;
+                        machine.live = live;
+                        machine.tail = tail.clone();
+                        ctl.update(|s| s.footprint = machine);
+                    }
                 }
                 // Where the 3D captures N4N0's menu shows stand (their recording, 3D view and shares).
                 let captures = ctl.menu_captures_tick();
@@ -602,24 +671,29 @@ impl Controller {
     /// [`Controller::n4n0_resources`] from one `NtQuerySystemInformation` call (`perf::scan`) instead of sysinfo's refresh,
     /// which opened every process: 8 ms a look instead of 61 ms with 494 processes on Enzo's PC, every 3 s whether the
     /// page shows or not (N-friend-lag, `perf::tests::a_scan_costs_less_than_sysinfo_s_refresh`).
-    fn n4n0_resources_scanned(&self, before: &mut Option<(Instant, Vec<crate::perf::Raw>)>, gpu: Option<&crate::perf::gpu::GpuNow>) {
+    /// What it published (none at a first look, which only takes the scan to compare with).
+    fn n4n0_resources_scanned(&self, before: &mut Option<(Instant, Vec<crate::perf::Raw>)>, gpu: Option<&crate::perf::gpu::GpuNow>) -> Option<Footprint> {
         let now = Instant::now();
         let scan = crate::perf::scan();
-        let Some((then, old)) = before.replace((now, scan.clone())) else { return };
+        let (then, old) = before.replace((now, scan.clone()))?;
         let used = crate::perf::uses(&old, &scan, now.duration_since(then).as_secs_f32());
         let started = crate::children::running();
-        self.n4n0.set_resources(footprint(used.iter().map(|p| Seen { name: &p.name, pid: p.pid, cpu: p.cpu, memory: p.private_working_mb }), std::process::id(), &started, gpu));
+        let read = footprint(used.iter().map(|p| Seen { name: &p.name, pid: p.pid, cpu: p.cpu, memory: p.private_working_mb }), std::process::id(), &started, gpu);
+        self.n4n0.set_resources(read.rows.clone());
+        Some(read)
     }
 
     /// CPU and memory of Orbiters' processes and VRChat's (the N4N0 page's footprint).
-    fn n4n0_resources(&self, system: &mut sysinfo::System) {
+    fn n4n0_resources(&self, system: &mut sysinfo::System) -> Footprint {
         use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
         system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().without_tasks().with_cpu().with_memory());
         // sysinfo's memory is the resident set there (macOS and Linux have no private working set to ask for).
         let processes: Vec<(String, u32, f32, f32)> =
             system.processes().iter().map(|(pid, p)| (p.name().to_string_lossy().into_owned(), pid.as_u32(), p.cpu_usage(), p.memory() as f32 / (1024.0 * 1024.0))).collect();
         let started = crate::children::running();
-        self.n4n0.set_resources(footprint(processes.iter().map(|(n, pid, c, m)| Seen { name: n, pid: *pid, cpu: *c, memory: *m }), std::process::id(), &started, None));
+        let read = footprint(processes.iter().map(|(n, pid, c, m)| Seen { name: n, pid: *pid, cpu: *c, memory: *m }), std::process::id(), &started, None);
+        self.n4n0.set_resources(read.rows.clone());
+        read
     }
 }
 
@@ -721,7 +795,7 @@ mod footprint_tests {
             Seen { name: "VRChat.exe", pid: 20, cpu: 60.0, memory: 7000.0 },
             Seen { name: "other.exe", pid: 21, cpu: 99.0, memory: 1.0 },
         ];
-        let rows = super::footprint(seen.into_iter(), 10, &[(11, "window"), (12, "capture worker"), (13, "input guard")], None);
+        let rows = super::footprint(seen.into_iter(), 10, &[(11, "window"), (12, "capture worker"), (13, "input guard")], None).rows;
         let got: Vec<(String, f32, f32, bool)> = rows.iter().map(|r| (r.name.clone(), r.cpu_percent, r.memory_mb, r.part)).collect();
         assert_eq!(
             got,
@@ -748,8 +822,18 @@ mod footprint_tests {
             Seen { name: "VRChat.exe", pid: 20, cpu: 60.0, memory: 7000.0 },
         ];
         let started = [(11, "window"), (14, "voice worker")];
-        let gpu = crate::perf::gpu::GpuNow { system: 70.0, vram_used_mb: 9000.0, by_pid: [(11, (3.0, 120.0)), (14, (0.5, 10.0)), (20, (55.0, 5000.0))].into_iter().collect(), ..Default::default() };
-        let rows = super::footprint(seen().into_iter(), 10, &started, Some(&gpu));
+        let card = "luid_0x00000000_0x0000BBBB_phys_0";
+        let engine = |pid: u32, percent: f32| (pid, format!("{card}_eng_0"), percent);
+        let gpu = crate::perf::gpu::GpuNow {
+            system: 70.0,
+            vram_used_mb: 9000.0,
+            by_pid: [(11, (3.0, 120.0)), (14, (0.5, 10.0)), (20, (55.0, 5000.0))].into_iter().collect(),
+            engines: vec![engine(11, 3.0), engine(14, 0.5), engine(20, 55.0)],
+            memory: vec![(20, card.to_string(), 5000.0)],
+            ..Default::default()
+        };
+        let read = super::footprint(seen().into_iter(), 10, &started, Some(&gpu));
+        let rows = read.rows;
         let got: Vec<(&str, &str, Option<f32>, Option<f32>)> = rows.iter().map(|r| (r.name.as_str(), r.role.as_str(), r.gpu_percent, r.gpu_mb)).collect();
         assert_eq!(
             got,
@@ -761,7 +845,8 @@ mod footprint_tests {
                 ("VRChat", "vrchat", Some(55.0), Some(5000.0)),
             ]
         );
-        assert!(super::footprint(seen().into_iter(), 10, &started, None).iter().all(|r| r.gpu_percent.is_none() && r.gpu_mb.is_none()));
+        assert_eq!(read.card.map(|c| (c.ours, c.vrchat, c.whole)), Some((Some(3.5), Some(55.0), 58.5)));
+        assert!(super::footprint(seen().into_iter(), 10, &started, None).rows.iter().all(|r| r.gpu_percent.is_none() && r.gpu_mb.is_none()));
     }
 
     /// A panel's ask keeps the graphics card measured for six seconds, no longer.
@@ -786,7 +871,7 @@ mod footprint_tests {
         let mine = used.iter().find(|p| p.pid == std::process::id()).expect("this process");
         assert!(me.private_working > 0 && me.private_working <= me.working, "{} of {}", me.private_working, me.working);
         assert_eq!(mine.private_working_mb, crate::perf::megabytes(me.private_working));
-        let rows = super::footprint(used.iter().map(|p| Seen { name: &p.name, pid: p.pid, cpu: p.cpu, memory: p.private_working_mb }), std::process::id(), &[], None);
+        let rows = super::footprint(used.iter().map(|p| Seen { name: &p.name, pid: p.pid, cpu: p.cpu, memory: p.private_working_mb }), std::process::id(), &[], None).rows;
         assert_eq!(rows[0].memory_mb, mine.private_working_mb);
     }
 }

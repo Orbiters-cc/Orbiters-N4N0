@@ -363,7 +363,10 @@ impl N4n0 {
                 drop(rt);
                 // Its end waits a moment for the worker: not under the lock.
                 drop(handle);
-                self.voice_status(|v| v.running = false);
+                self.voice_status(|v| {
+                    v.running = false;
+                    v.recognizer_loaded = false;
+                });
             }
             return None;
         }
@@ -579,6 +582,7 @@ impl N4n0 {
                     v.error = None;
                 });
             }
+            VoiceEvent::Recognizer { loaded } => self.voice_status(|v| v.recognizer_loaded = loaded),
             VoiceEvent::Mic { .. } => {}
             VoiceEvent::Speech { active } => {
                 if self.voice.locked().current.is_some() { self.voice_status(|v| v.speech = active); }
@@ -698,6 +702,7 @@ impl N4n0 {
         }
         self.voice_status(|v| {
             v.running = false;
+            v.recognizer_loaded = false;
             v.automatic = false;
             v.finalizing = false;
             v.provisional = None;

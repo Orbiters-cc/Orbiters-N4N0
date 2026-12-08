@@ -1073,6 +1073,28 @@ fn controls_that_keep_a_choice_are_settings() {
     assert!(registry::search("agree orbiters", &HERE).iter().any(|f| f.entry.id == "translate.orbiters-agreement"));
 }
 
+/// Batch 1208: the Footprint card's switches are Settings' own, not a second state: pressed there, they save the very values
+/// Translation in VR's switch and the AI assistant's do (what the overlay and N4N0's ears follow to let their memory go).
+#[test]
+fn the_footprint_s_switches_save_settings_own_values() {
+    let mut h = Harness::new();
+    h.size = vec2(1280.0, 4000.0);
+    let defaults = Settings::default();
+    let mut rows = vec![("AI assistant", "/n4n0/assistant", defaults.n4n0.assistant)];
+    if orbiters_core::here::HERE.reads() {
+        rows.push(("Translation", "/translate/enabled", defaults.translate.enabled));
+    }
+    for (label, path, was) in rows {
+        h.open("n4n0");
+        h.recorder.patches.lock().unwrap().clear();
+        let row = h.row(label);
+        assert!(h.state.seen.iter().any(|(card, l, _)| *card == "Footprint" && l == label), "{label} is the Footprint card's");
+        h.press(pos2(row.right() - 22.0, row.center().y));
+        let value = h.patches().iter().find_map(|p| p.pointer(path).cloned());
+        assert_eq!(value, Some(serde_json::Value::Bool(!was)), "{label}: {:?}", h.patches());
+    }
+}
+
 /// Any control put inside a registered row needs its own entry: beside the row's own switch, in a row with only a button,
 /// in a status row, a button that is no known action, or the row's own key a second time.
 #[test]

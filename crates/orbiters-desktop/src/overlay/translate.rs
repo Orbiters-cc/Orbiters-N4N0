@@ -440,6 +440,8 @@ pub struct TranslateHost {
     model: ModelTrack,
     model_seen: Option<crate::state::TranslateModel>,
     load: FrameLoad,
+    /// Since when On has waited for the last reader to finish ([`Self::last_still_ending`]).
+    ending_since: Option<Instant>,
 }
 
 impl Default for TranslateHost {
@@ -486,6 +488,7 @@ impl Default for TranslateHost {
             model: ModelTrack::default(),
             model_seen: None,
             load: FrameLoad::default(),
+            ending_since: None,
         }
     }
 }
@@ -596,7 +599,14 @@ impl TranslateHost {
             self.report(cx.backend, status);
             return;
         }
+        if self.thread.is_none() && self.last_still_ending(now) {
+            // Turned on again while the last reader finishes: it goes first (one model in memory at a time).
+            let status = TranslateStatus { state: TranslateState::Starting, ending: true, model: self.model_seen.clone(), ..Default::default() };
+            self.report(cx.backend, status);
+            return;
+        }
         if self.thread.is_none() {
+            self.ending_since = None;
             self.start(cx.steamvr);
             self.motion = Locomotion::default();
             self.fused_logged = (0, 0, (0.0, 0.0));
@@ -968,7 +978,18 @@ impl TranslateHost {
         if let Some(seen) = self.model.try_now(ROLE) {
             self.model_seen = seen;
         }
-        TranslateStatus { model: self.model_seen.clone(), ..Default::default() }
+        TranslateStatus { model: self.model_seen.clone(), ending: !self.retired.0.is_empty(), ..Default::default() }
+    }
+
+    /// Whether the reader turned off last is still finishing: its thread in a look, or its model not let go yet (batch 1208:
+    /// Off then On at once started a second reader, and a second model of about 1 GB, beside the first). See [`last_reader_waits`].
+    fn last_still_ending(&mut self, now: Instant) -> bool {
+        self.retired.reap();
+        if let Some(seen) = self.model.try_now(ROLE) {
+            self.model_seen = seen;
+        }
+        let holds = self.model_seen.as_ref().is_some_and(|m| m.held != crate::state::ModelHeld::Released);
+        last_reader_waits(!self.retired.0.is_empty(), holds, &mut self.ending_since, now)
     }
 
     /// The scene's quads onto the pooled overlays: a line keeps its overlay while it shows.
@@ -1302,6 +1323,26 @@ pub(crate) fn note(line: &str) {
 /// measures it every two seconds and the thread paces itself by it).
 fn fresh_shared(load: FrameLoad) -> Shared {
     Shared { load, status: TranslateStatus { state: TranslateState::Starting, ..Default::default() }, ..Default::default() }
+}
+
+/// The longest On waits for the reader turned off last to finish ([`TranslateHost::last_still_ending`]): a look and a decoder
+/// step take well under a second, a model still loading 2-4 s.
+pub(crate) const ENDING_WAIT_MOST: Duration = Duration::from_secs(20);
+
+/// Whether On waits for the reader turned off last (the VR overlay's and the desktop's alike, batch 1208): always while its
+/// thread runs, as that thread may own a model of about 1 GB and a second reader would load another beside it (the page says
+/// "Stopping" meanwhile). Once it has ended, its model's watch may still say held: waited for [`ENDING_WAIT_MOST`] at most from
+/// then (a watch that never says let go does not keep translation off for good), `since` keeping when that wait began.
+pub(crate) fn last_reader_waits(alive: bool, holds: bool, since: &mut Option<Instant>, now: Instant) -> bool {
+    if alive {
+        *since = None;
+        return true;
+    }
+    if !holds {
+        *since = None;
+        return false;
+    }
+    now.duration_since(*since.get_or_insert(now)) < ENDING_WAIT_MOST
 }
 
 /// Reading threads turned off and not yet joined.
@@ -2785,6 +2826,71 @@ mod tests {
 
     /// Off while the built-in model is still loading (the camera tile's Stop a moment after it was pressed): the page is told what
     /// the model's watch last said, never waited for.
+    /// Batch 1208: On again at once after Off started a second reader, and a second model of about 1 GB, while the first was still
+    /// in its look. The next reader now waits until the last has ended and its model said let go (never past the bound), and Off
+    /// says the last one is still ending meanwhile.
+    #[test]
+    fn on_again_waits_for_the_last_reader_and_its_model() {
+        use orbiters_translate::builtin::{Lazy, ModelWatch};
+        let mut host = TranslateHost::default();
+        let watch = ModelWatch::default();
+        host.model = ModelTrack { watch: Some(watch.clone()), before_mb: Some(120.0) };
+        // A reader in its look, its translator (the model's holder) dropped when it ends.
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let lazy = Lazy::new(1, watch.clone());
+        host.retired.push(std::thread::spawn(move || {
+            let _lazy = lazy;
+            let _ = wait.recv();
+        }));
+        assert!(host.turn_off().ending, "Off says the last reader is still ending");
+        let t0 = Instant::now();
+        assert!(host.last_still_ending(t0), "On waits for it");
+        go.send(()).unwrap();
+        let began = Instant::now();
+        while !host.retired.0.iter().all(|t| t.is_finished()) && began.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Ended, its translator gone: its watch says let go (it never loaded), and the next reader may start.
+        assert_eq!(watch.now(), orbiters_translate::builtin::Held::Released);
+        assert!(!host.last_still_ending(t0 + Duration::from_millis(10)));
+        assert!(!host.turn_off().ending);
+        // A model said loading with no reader left (its watch never let go): waited for, but not for good.
+        let stuck = ModelWatch::default();
+        host.model = ModelTrack { watch: Some(stuck), before_mb: None };
+        let t1 = Instant::now();
+        assert!(host.last_still_ending(t1));
+        assert!(!host.last_still_ending(t1 + ENDING_WAIT_MOST + Duration::from_millis(1)), "a watch that never lets go does not keep translation off");
+    }
+
+    /// Re-check of batch 1208: a reader still running (its model owned) 20 s after On let a second reader start beside it. It is
+    /// now waited for as long as it runs; the bound counts only from its end.
+    #[test]
+    fn a_reader_still_running_is_waited_for_past_the_bound() {
+        let mut since = None;
+        let t0 = Instant::now();
+        assert!(last_reader_waits(true, true, &mut since, t0));
+        assert!(last_reader_waits(true, true, &mut since, t0 + ENDING_WAIT_MOST * 3), "never two readers");
+        // Ended at last, its watch not yet let go: the bound starts now, not at On.
+        let ended = t0 + ENDING_WAIT_MOST * 3 + Duration::from_millis(1);
+        assert!(last_reader_waits(false, true, &mut since, ended));
+        assert!(last_reader_waits(false, true, &mut since, ended + ENDING_WAIT_MOST - Duration::from_millis(1)));
+        assert!(!last_reader_waits(false, true, &mut since, ended + ENDING_WAIT_MOST));
+        assert!(!last_reader_waits(false, false, &mut since, ended));
+        assert_eq!(since, None);
+        // The VR host: a reader that outlives the bound still holds On back.
+        let mut host = TranslateHost::default();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        host.retired.push(std::thread::spawn(move || {
+            let _ = wait.recv();
+        }));
+        let t1 = Instant::now();
+        assert!(host.last_still_ending(t1));
+        assert!(host.last_still_ending(t1 + ENDING_WAIT_MOST * 2));
+        go.send(()).unwrap();
+        host.retired.join_all();
+        assert!(!host.last_still_ending(t1 + ENDING_WAIT_MOST * 2));
+    }
+
     #[test]
     fn off_while_the_model_loads_says_it_as_last_seen() {
         let mut host = TranslateHost::default();

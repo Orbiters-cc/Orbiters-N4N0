@@ -124,6 +124,10 @@ pub struct TranslateStatus {
     /// let go, and after, so the page can show its memory going back to nothing.
     #[serde(default)]
     pub model: Option<TranslateModel>,
+    /// A reader turned off a moment ago is still finishing (its look, its model being let go): Off is not done yet, and On
+    /// waits for it, so that two models are never in memory at once (batch 1208).
+    #[serde(default)]
+    pub ending: bool,
 }
 
 /// How live translation in VR follows VRChat's world (walking, turning and jumping with the sticks).

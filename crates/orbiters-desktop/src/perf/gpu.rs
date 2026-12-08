@@ -6,62 +6,198 @@
 
 use std::collections::HashMap;
 
-/// The graphics card over the last interval: percentages of its time (Task Manager's way: per process, its busiest kind of engine;
-/// for the whole card, the busiest kind of engine of all processes together), dedicated memory in MB.
+/// The graphics cards over the last interval: percentages of an engine's time (Task Manager's way: for a process, or several
+/// together, the busiest engine, their uses of each engine added first; for a card, the busiest engine of all processes
+/// together), dedicated memory in MB. An engine is one of one card's (`luid_…_phys_0_eng_3`): engines of the same kind on two
+/// cards, or two engines of one, are never added together (batch 1208, verification L1: 40 % of the Intel UHD 770 and 50 % of
+/// the RTX 4080 read 90 %).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GpuNow {
+    /// The busiest engine of the card shown ([`GpuNow::shown`] chooses it; the busiest card's when nothing is known).
     pub system: f32,
+    /// Dedicated memory in use on that card.
     pub vram_used_mb: f32,
-    /// By process id: (percent, dedicated MB).
+    /// By process id: (percent: its busiest engine of all cards, dedicated MB of all cards).
     pub by_pid: HashMap<u32, (f32, f32)>,
     /// By process id: shared GPU memory (the computer's memory the graphics card uses for it), MB (round 7 of batch 1201 C).
     pub shared_by_pid: HashMap<u32, f32>,
+    /// Each process's use of each engine: (pid, engine, percent); the engine's card is its [`card_of`].
+    pub engines: Vec<(u32, String, f32)>,
+    /// Each process's dedicated memory on each card: (pid, card, MB).
+    pub memory: Vec<(u32, String, f32)>,
+    /// Each card's dedicated memory in use, MB.
+    pub cards_mb: Vec<(String, f32)>,
+    /// The cards' names (DXGI's), by card.
+    pub names: Vec<(String, String)>,
+}
+
+/// The card shown beside VRChat: which, and the shares of N4N0's processes, of VRChat's and of all on it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShownCard {
+    /// Which card: `luid_0x…_0x…_phys_0` (two cards of the same name still differ).
+    pub id: String,
+    /// It is VRChat's: VRChat runs and holds its graphics memory there. Otherwise it is N4N0's, or the busiest, and never said
+    /// to be VRChat's (re-check of batch 1208: before VRChat started, the Intel card was called "VRChat's render card").
+    pub of_vrchat: bool,
+    /// Its name ("NVIDIA GeForce RTX 4080"), when DXGI gave one.
+    pub name: Option<String>,
+    pub ours: Option<f32>,
+    pub vrchat: Option<f32>,
+    pub whole: f32,
+    /// Its dedicated memory in use, MB.
+    pub vram_mb: Option<f32>,
 }
 
 impl GpuNow {
-    /// The use of these processes together: percents added (capped at 100), memory added.
+    /// The use of these processes together: on each engine their uses added, the busiest engine (of every card), capped at
+    /// 100; memory added.
     pub fn of(&self, pids: &[u32]) -> (f32, f32) {
-        let (mut gpu, mut mb) = (0.0f32, 0.0f32);
-        for pid in pids {
-            if let Some((g, m)) = self.by_pid.get(pid) {
-                gpu += g;
-                mb += m;
-            }
-        }
-        (gpu.min(100.0), mb)
+        let mb = pids.iter().filter_map(|p| self.by_pid.get(p)).map(|(_, m)| m).sum();
+        (busiest(self.engines.iter().filter(|(p, _, _)| pids.contains(p)), None), mb)
+    }
+
+    /// As [`Self::of`], on one card only.
+    pub fn of_on(&self, pids: &[u32], card: &str) -> f32 {
+        busiest(self.engines.iter().filter(|(p, _, _)| pids.contains(p)), Some(card))
+    }
+
+    /// The busiest engine of `card`, all processes together.
+    pub fn card(&self, card: &str) -> f32 {
+        busiest(self.engines.iter(), Some(card))
     }
 
     /// The shared GPU memory of these processes together, MB.
     pub fn shared_of(&self, pids: &[u32]) -> f32 {
         pids.iter().filter_map(|p| self.shared_by_pid.get(p)).sum()
     }
+
+    /// The card VRChat renders on (where it holds the most dedicated memory: steadier than its busiest engine), else N4N0's,
+    /// else the card with the most in use; none without a card.
+    /// Whether it is VRChat's comes with it.
+    pub fn shown_card(&self, vrchat: &[u32], ours: &[u32]) -> Option<(String, bool)> {
+        let most_of = |pids: &[u32]| {
+            let mut per: HashMap<&str, f32> = HashMap::new();
+            for (p, card, mb) in &self.memory {
+                if pids.contains(p) {
+                    *per.entry(card.as_str()).or_default() += mb;
+                }
+            }
+            per.into_iter().filter(|(_, mb)| *mb > 0.0).max_by(|a, b| a.1.total_cmp(&b.1)).map(|(c, _)| c.to_string())
+        };
+        most_of(vrchat).map(|c| (c, true)).or_else(|| most_of(ours).or_else(|| self.cards_mb.iter().max_by(|a, b| a.1.total_cmp(&b.1)).map(|(c, _)| c.clone())).map(|c| (c, false)))
+    }
+
+    /// The card shown beside VRChat ([`Self::shown_card`]) and the shares there.
+    pub fn shown(&self, vrchat: &[u32], ours: &[u32]) -> Option<ShownCard> {
+        let (card, of_vrchat) = self.shown_card(vrchat, ours)?;
+        Some(ShownCard {
+            id: card.clone(),
+            of_vrchat,
+            name: self.names.iter().find(|(c, _)| *c == card).map(|(_, n)| n.clone()),
+            ours: (!ours.is_empty()).then(|| self.of_on(ours, &card)),
+            vrchat: (!vrchat.is_empty()).then(|| self.of_on(vrchat, &card)),
+            whole: self.card(&card),
+            vram_mb: self.cards_mb.iter().find(|(c, _)| *c == card).map(|(_, mb)| *mb),
+        })
+    }
 }
 
-/// `pid_1234_luid_0x0_0x1_phys_0_eng_0_engtype_3D` → (1234, "3D"); a memory instance has no engine kind.
-pub fn instance(name: &str) -> Option<(u32, &str)> {
+/// The busiest engine of these uses (on `card` only, when given): each engine's uses added, capped at 100.
+fn busiest<'a>(uses: impl Iterator<Item = &'a (u32, String, f32)>, card: Option<&str>) -> f32 {
+    let mut per: HashMap<&str, f32> = HashMap::new();
+    for (_, engine, v) in uses {
+        if card.is_none_or(|c| card_of(engine) == c) {
+            *per.entry(engine.as_str()).or_default() += v;
+        }
+    }
+    per.values().copied().fold(0.0, f32::max).min(100.0)
+}
+
+/// An instance of the counters: `pid_1234_luid_0x00000000_0x0000D1E8_phys_0_eng_3_engtype_3D` → (1234, its engine
+/// `luid_0x00000000_0x0000D1E8_phys_0_eng_3`, "3D"); a memory instance (`…_phys_0`) has its card for engine and no kind.
+pub fn instance(name: &str) -> Option<(u32, &str, &str)> {
     let rest = name.strip_prefix("pid_")?;
-    let pid = rest.split('_').next()?.parse().ok()?;
-    let kind = name.rsplit_once("engtype_").map_or("", |(_, k)| k);
-    Some((pid, kind))
+    let (pid, rest) = rest.split_once('_')?;
+    let pid = pid.parse().ok()?;
+    let (engine, kind) = rest.rsplit_once("_engtype_").unwrap_or((rest, ""));
+    engine.starts_with("luid_").then_some((pid, engine, kind))
 }
 
-/// Sums engine readings (instance name, percent) into [`GpuNow`]'s percentages.
-pub fn engines(readings: &[(String, f64)]) -> (f32, HashMap<u32, f32>) {
-    // (pid, kind) → percent; kind → percent of all processes.
-    let mut per: HashMap<(u32, String), f64> = HashMap::new();
-    let mut kinds: HashMap<String, f64> = HashMap::new();
+/// An engine's card, `luid_0x00000000_0x0000D1E8_phys_0` (a card is a LUID and its physical index).
+pub fn card_of(engine: &str) -> &str {
+    engine.find("_eng_").map_or(engine, |at| &engine[..at])
+}
+
+/// The engine readings (instance name, percent) per process and engine: `None` when there are none, a failed or empty read
+/// (a gap in the graph, never a measured zero).
+pub fn engines(readings: &[(String, f64)]) -> Option<Vec<(u32, String, f32)>> {
+    let mut out: Vec<(u32, String, f32)> = Vec::new();
     for (name, value) in readings {
-        let Some((pid, kind)) = instance(name) else { continue };
-        *per.entry((pid, kind.to_string())).or_default() += value;
-        *kinds.entry(kind.to_string()).or_default() += value;
+        let Some((pid, engine, _)) = instance(name) else { continue };
+        match out.iter_mut().find(|(p, e, _)| *p == pid && e == engine) {
+            Some(e) => e.2 += *value as f32,
+            None => out.push((pid, engine.to_string(), *value as f32)),
+        }
     }
-    let mut by_pid: HashMap<u32, f32> = HashMap::new();
-    for ((pid, _), v) in per {
-        let e = by_pid.entry(pid).or_default();
-        *e = e.max(v.min(100.0) as f32);
+    (!out.is_empty()).then_some(out)
+}
+
+/// What one sample read, put together ([`Gpu::sample`]; apart from it for the tests): the engines, each process's dedicated
+/// and shared memory by card, each card's in use, the cards' names.
+pub fn now_of(engines: Vec<(u32, String, f32)>, process_memory: &[(String, f64)], shared: &[(String, f64)], adapters: &[(String, f64)], names: &[(String, String)]) -> GpuNow {
+    let mut by_pid: HashMap<u32, (f32, f32)> = HashMap::new();
+    let mut pids: Vec<u32> = engines.iter().map(|(p, _, _)| *p).collect();
+    pids.sort_unstable();
+    pids.dedup();
+    let mut now = GpuNow { engines, names: names.to_vec(), ..Default::default() };
+    for pid in pids {
+        by_pid.insert(pid, (now.of(&[pid]).0, 0.0));
     }
-    let system = kinds.values().copied().fold(0.0f64, f64::max).min(100.0) as f32;
-    (system, by_pid)
+    for (name, bytes) in process_memory {
+        if let Some((pid, card, _)) = instance(name) {
+            let mb = (*bytes / 1048576.0) as f32;
+            by_pid.entry(pid).or_default().1 += mb;
+            now.memory.push((pid, card_of(card).to_string(), mb));
+        }
+    }
+    for (name, bytes) in shared {
+        if let Some((pid, _, _)) = instance(name) {
+            *now.shared_by_pid.entry(pid).or_default() += (*bytes / 1048576.0) as f32;
+        }
+    }
+    // `luid_0x00000000_0x0000D1E8_phys_0` (the adapter's instance has no process).
+    for (name, bytes) in adapters {
+        let card = card_of(name).to_string();
+        let mb = (*bytes / 1048576.0) as f32;
+        match now.cards_mb.iter_mut().find(|(c, _)| *c == card) {
+            Some(c) => c.1 += mb,
+            None => now.cards_mb.push((card, mb)),
+        }
+    }
+    now.by_pid = by_pid;
+    // Without a process to go by: the card with the most in use (the one games use).
+    let card = now.shown_card(&[], &[]).map(|(c, _)| c);
+    now.system = card.as_deref().map_or(0.0, |c| now.card(c));
+    now.vram_used_mb = card.as_deref().and_then(|c| now.cards_mb.iter().find(|(k, _)| k == c)).map_or(0.0, |(_, mb)| *mb);
+    now
+}
+
+/// The graphics cards' names by card (`luid_0x…_0x…_phys_0`), from DXGI: what the Live view says it shows.
+#[cfg(windows)]
+fn card_names() -> Vec<(String, String)> {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+    // SAFETY: a factory made here; each adapter and its description read and dropped here.
+    let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else { return Vec::new() };
+    let mut out = Vec::new();
+    for i in 0..16u32 {
+        let Ok(adapter) = (unsafe { factory.EnumAdapters1(i) }) else { break };
+        let Ok(desc) = (unsafe { adapter.GetDesc1() }) else { continue };
+        let end = desc.Description.iter().position(|c| *c == 0).unwrap_or(desc.Description.len());
+        let name = String::from_utf16_lossy(&desc.Description[..end]).trim().to_string();
+        let card = format!("luid_0x{:08X}_0x{:08X}_phys_0", desc.AdapterLuid.HighPart as u32, desc.AdapterLuid.LowPart);
+        out.push((card, name));
+    }
+    out
 }
 
 #[cfg(windows)]
@@ -72,6 +208,8 @@ pub struct Gpu {
     shared_memory: windows::Win32::System::Performance::PDH_HCOUNTER,
     adapter_memory: windows::Win32::System::Performance::PDH_HCOUNTER,
     primed: bool,
+    /// The cards' names, read once.
+    names: Vec<(String, String)>,
 }
 
 // SAFETY: the query's handles are used by one thread at a time (behind the owner's `&mut`).
@@ -102,7 +240,7 @@ impl Gpu {
                 PdhCloseQuery(query);
                 return None;
             }
-            Some(Self { query, engine, process_memory, shared_memory, adapter_memory, primed: false })
+            Some(Self { query, engine, process_memory, shared_memory, adapter_memory, primed: false, names: card_names() })
         }
     }
 
@@ -143,21 +281,9 @@ impl Gpu {
         if !std::mem::replace(&mut self.primed, true) {
             return None;
         }
-        let (system, by_pid_gpu) = engines(&self.read(self.engine));
-        let mut by_pid: HashMap<u32, (f32, f32)> = by_pid_gpu.into_iter().map(|(p, g)| (p, (g, 0.0))).collect();
-        for (name, bytes) in self.read(self.process_memory) {
-            if let Some((pid, _)) = instance(&name) {
-                by_pid.entry(pid).or_default().1 += (bytes / 1048576.0) as f32;
-            }
-        }
-        let vram_used_mb = self.read(self.adapter_memory).iter().map(|(_, b)| (*b / 1048576.0) as f32).fold(0.0, f32::max);
-        let mut shared_by_pid: HashMap<u32, f32> = HashMap::new();
-        for (name, bytes) in self.read(self.shared_memory) {
-            if let Some((pid, _)) = instance(&name) {
-                *shared_by_pid.entry(pid).or_default() += (bytes / 1048576.0) as f32;
-            }
-        }
-        Some(GpuNow { system, vram_used_mb, by_pid, shared_by_pid })
+        // A failed or empty read of the engines is no reading (a gap), never a measured zero.
+        let engines = engines(&self.read(self.engine))?;
+        Some(now_of(engines, &self.read(self.process_memory), &self.read(self.shared_memory), &self.read(self.adapter_memory), &self.names))
     }
 }
 
@@ -191,22 +317,62 @@ mod tests {
 
     #[test]
     fn engine_instances_add_up_as_task_manager_shows_them() {
-        assert_eq!(instance("pid_1234_luid_0x00000000_0x0000D1E8_phys_0_eng_0_engtype_3D"), Some((1234, "3D")));
-        assert_eq!(instance("pid_88_luid_0x00000000_0x0000D1E8_phys_0"), Some((88, "")));
+        assert_eq!(instance("pid_1234_luid_0x00000000_0x0000D1E8_phys_0_eng_0_engtype_3D"), Some((1234, "luid_0x00000000_0x0000D1E8_phys_0_eng_0", "3D")));
+        assert_eq!(instance("pid_88_luid_0x00000000_0x0000D1E8_phys_0"), Some((88, "luid_0x00000000_0x0000D1E8_phys_0", "")));
         assert_eq!(instance("luid_0x0_phys_0"), None);
+        assert_eq!(card_of("luid_0x00000000_0x0000D1E8_phys_0_eng_3"), "luid_0x00000000_0x0000D1E8_phys_0");
         let r = |n: &str, v: f64| (n.to_string(), v);
-        let (system, by_pid) = engines(&[
+        let engines = engines(&[
             r("pid_1_luid_a_phys_0_eng_0_engtype_3D", 40.0),
             r("pid_1_luid_a_phys_0_eng_1_engtype_3D", 5.0),
             r("pid_1_luid_a_phys_0_eng_2_engtype_Copy", 60.0),
             r("pid_2_luid_a_phys_0_eng_0_engtype_3D", 30.0),
-        ]);
-        // A process: its busiest kind of engine (Copy 60 over 3D 45). The card: the busiest kind of all (3D 75 over Copy 60).
-        assert_eq!(by_pid[&1], 60.0);
-        assert_eq!(by_pid[&2], 30.0);
-        assert_eq!(system, 75.0);
-        let now = GpuNow { system, vram_used_mb: 0.0, by_pid: [(1, (60.0, 100.0)), (2, (30.0, 50.0))].into_iter().collect(), ..Default::default() };
-        assert_eq!(now.of(&[1, 2, 3]), (90.0, 150.0));
+            r("pid_2_luid_a_phys_0_eng_1_engtype_3D", 8.0),
+        ])
+        .unwrap();
+        let now = now_of(engines, &[r("pid_1_luid_a_phys_0", 100.0 * 1048576.0), r("pid_2_luid_a_phys_0", 50.0 * 1048576.0)], &[], &[r("luid_a_phys_0", 150.0 * 1048576.0)], &[]);
+        // A process: its busiest engine (Copy 60 over 3D engine 0's 40; two 3D engines never added together).
+        assert_eq!(now.by_pid[&1], (60.0, 100.0));
+        assert_eq!(now.by_pid[&2], (30.0, 50.0));
+        // The card: the busiest engine of all (3D engine 0: 40 + 30), not the kinds added (3D 83).
+        assert_eq!(now.system, 70.0);
+        // Processes together: each engine's uses added first, then the busiest (70 on engine 0), not their busiest added (90).
+        assert_eq!(now.of(&[1, 2, 3]), (70.0, 150.0));
+        // Nothing read: a gap, not a zero.
+        assert_eq!(super::engines(&[]), None);
+    }
+
+    /// Batch 1208, verification L1: this computer has two cards (an Intel UHD 770 and an RTX 4080), and the app's window may be
+    /// on either. Their engines are never added together: the card shown is the one VRChat renders on, by name, and N4N0's
+    /// share is its share there.
+    #[test]
+    fn two_cards_are_never_added_together() {
+        let r = |n: &str, v: f64| (n.to_string(), v);
+        let (intel, nvidia) = ("luid_0x00000000_0x0000AAAA_phys_0", "luid_0x00000000_0x0000BBBB_phys_0");
+        let at = |card: &str, rest: &str| format!("{card}_{rest}");
+        let engines = engines(&[
+            // N4N0's window (pid 10) on the Intel card, its overlay (pid 11) on the RTX; VRChat (pid 20) on the RTX.
+            r(&format!("pid_10_{}", at(intel, "eng_0_engtype_3D")), 40.0),
+            r(&format!("pid_11_{}", at(nvidia, "eng_0_engtype_3D")), 4.0),
+            r(&format!("pid_20_{}", at(nvidia, "eng_0_engtype_3D")), 46.0),
+            r(&format!("pid_20_{}", at(nvidia, "eng_5_engtype_Copy")), 10.0),
+        ])
+        .unwrap();
+        let mb = |pid: u32, card: &str, mb: f64| r(&format!("pid_{pid}_{card}"), mb * 1048576.0);
+        let names = vec![(intel.to_string(), "Intel(R) UHD Graphics 770".to_string()), (nvidia.to_string(), "NVIDIA GeForce RTX 4080".to_string())];
+        let now = now_of(engines, &[mb(10, intel, 80.0), mb(11, nvidia, 120.0), mb(20, nvidia, 5000.0)], &[], &[r(intel, 300.0 * 1048576.0), r(nvidia, 9000.0 * 1048576.0)], &names);
+        // Never 90 (the two cards' 3D engines added): the RTX's busiest engine.
+        assert_eq!(now.system, 50.0);
+        let shown = now.shown(&[20], &[10, 11]).unwrap();
+        assert_eq!(shown, ShownCard { id: nvidia.into(), of_vrchat: true, name: Some("NVIDIA GeForce RTX 4080".into()), ours: Some(4.0), vrchat: Some(46.0), whole: 50.0, vram_mb: Some(9000.0) });
+        // N4N0 over all its cards (the Footprint's column, Task Manager's): its busiest engine of either, not 44.
+        assert_eq!(now.of(&[10, 11]).0, 40.0);
+        // VRChat not running: the card N4N0 holds the most memory on, never said to be VRChat's.
+        let before = now.shown(&[], &[10, 11]).unwrap();
+        assert_eq!((before.name.as_deref(), before.of_vrchat), (Some("NVIDIA GeForce RTX 4080"), false));
+        assert_eq!(now.shown(&[], &[10]).unwrap(), ShownCard { id: intel.into(), of_vrchat: false, name: Some("Intel(R) UHD Graphics 770".into()), ours: Some(40.0), vrchat: None, whole: 40.0, vram_mb: Some(300.0) });
+        // VRChat started but holds no graphics memory yet: still not called its card.
+        assert!(!now.shown(&[99], &[10]).unwrap().of_vrchat);
     }
 
     /// Windows' counters on this computer: the query opens and gives a second reading (ignored: needs a GPU's counters).

@@ -59,6 +59,9 @@ pub const SANDBOX_ROOT: &str = "ORBITERS_SANDBOX_ROOT";
 /// Starts `program`, its folder its own. Its standard input and output are the two pipes: made for it, inherited by it alone, named
 /// nowhere, and closed here but for this end. On Windows it is made suspended, found to be the very file, put in the service's job
 /// (which Windows ends with the service, even one killed: the add-on never outlives the app) and only then let run.
+/// Its role among the app's programs ([`crate::children::running`]).
+pub const ROLE: &str = "bridge add-on"; // i18n: not shown (a process's role)
+
 pub fn start(program: &Path, folder: &Path) -> std::io::Result<Running> {
     launch(program, &[], folder)
 }
@@ -86,6 +89,8 @@ fn launch(program: &Path, args: &[&str], folder: &Path) -> std::io::Result<Runni
         child.end();
         return Err(std::io::ErrorKind::Other.into());
     }
+    // Counted with the app's programs (the N4N0 page's footprint, batch 1208).
+    crate::children::count(&child, ROLE);
     Ok(Running { from: Box::new(from), out: Box::new(out), program: Box::new(child) })
 }
 

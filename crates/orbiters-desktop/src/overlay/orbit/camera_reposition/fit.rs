@@ -12,7 +12,7 @@ const CENTRE_PX: f64 = 0.15;
 const EYE_BIAS_PX: f64 = 0.17320508075688773;
 
 const MAX_ANGLE: f64 = 2.0;
-const MAX_POSITION: f64 = 0.006;
+const MAX_POSITION: f64 = 0.005;
 
 pub(super) struct Fit {
     frame: Matrix34,
@@ -52,7 +52,7 @@ impl Fit {
         if !(degrees <= MAX_ANGLE && metres <= MAX_POSITION) {
             #[cfg(test)]
             eprintln!("mark fit uncertainty: {:.2} deg, {:.2} mm, pixel RMS {:.3}, panel {:?}, width {:.1} mm", degrees, metres * 1000.0, self.rms, self.frame.m, width_m(self.unit) * 1000.0);
-            return Err("pixel uncertainty exceeds 2 degrees or 6 mm: waiting for more spread or another eye"); // i18n: not shown (diagnostics)
+            return Err("pixel uncertainty exceeds 2 degrees or 5 mm: waiting for more spread or another eye"); // i18n: not shown (diagnostics)
         }
         Ok((self.frame, self.unit, self.rms))
     }

@@ -306,6 +306,6 @@ fn turn8_a_coherent_stereo_pair_cannot_be_overruled_by_an_incorrect_old_width() 
     let shots = pair().map(|eye| shot5(eye, real, &[0, 1, 2, 3, 4], false, Some(40)));
     let m = measure_known(&shots[0], Some(&shots[1]), None, pair(), width_m(U4) * 1.05, Some((real, U4)), Known { width: true, way_up: true });
     if let Ok(pose) = m {
-        assert!(apart_m(&pose.frame, &real) < 0.006, "old width overruled the true binocular depth");
+        assert!(apart_m(&pose.frame, &real) < 0.005, "old width overruled the true binocular depth");
     }
 }

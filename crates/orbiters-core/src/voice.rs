@@ -158,6 +158,12 @@ pub enum VoiceEvent {
         #[serde(default)]
         listen: u64,
     },
+    /// The speech recogniser (about 700 MB) was read into memory (`loaded`), or let go: after five idle minutes, or when it
+    /// could not load. [`VoiceEvent::Ready`] comes earlier, once the voice detector alone is loaded (batch 1208: the
+    /// footprint's switch says what Off gives back from this, not from the worker's size).
+    Recognizer {
+        loaded: bool,
+    },
     /// The model download's progress (0 to 1).
     Installing {
         fraction: f32,

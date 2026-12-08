@@ -1,0 +1,5 @@
+# Units and names that read the same in every language.
+ms
+%
+N4N0
+VRChat

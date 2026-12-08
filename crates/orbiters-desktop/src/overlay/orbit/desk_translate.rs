@@ -655,6 +655,8 @@ pub struct Host {
     placed_look: u64,
     placed_view: Option<EyeView>,
     follower: Option<std::thread::JoinHandle<()>>,
+    /// Since when On has waited for the last reader to finish.
+    ending_since: Option<Instant>,
     /// How far ahead translations were put, and how far behind the follower's frames were, for the log.
     timing: PresentTally,
 }
@@ -690,7 +692,7 @@ impl Host {
             self.labels.clear();
             // The model is let go once the thread ends (within a look and a decoder step): the page sees it go (batch 1203).
             let model = self.shared.locked().model.now(ROLE);
-            self.report(backend, TranslateStatus { model, ..Default::default() });
+            self.report(backend, TranslateStatus { model, ending: !self.retired.is_empty(), ..Default::default() });
             return;
         }
         if !self.remote_set {
@@ -700,6 +702,14 @@ impl Host {
             self.remote_set = true;
         }
         if self.thread.is_none() {
+            // Turned on again while the last reader finishes (its look, its model): it goes first, so that two models are never in
+            // memory at once (batch 1208): see [`vr_translate::last_reader_waits`].
+            let model = self.shared.locked().model.now(ROLE);
+            let holds = model.as_ref().is_some_and(|m| m.held != crate::state::ModelHeld::Released);
+            if vr_translate::last_reader_waits(!self.retired.is_empty(), holds, &mut self.ending_since, Instant::now()) {
+                self.report(backend, TranslateStatus { state: TranslateState::Starting, ending: true, model, ..Default::default() });
+                return;
+            }
             self.start();
         }
         let now = Instant::now();

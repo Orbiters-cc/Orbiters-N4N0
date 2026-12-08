@@ -59,6 +59,11 @@ pub struct TakeRule {
 /// random turns of the hand up to 60°: agrees with VRChat on 94.9 % of them (92.0 % on tries left out of the fit), 97.8 % outside a ±3 cm band
 /// about the reach. VRChat's own collider is not seen from outside; the rest is the re-sync's ([`Resync`]).
 pub const LYING_TAKE: TakeRule = TakeRule { point: [-0.1058, -0.0036, 0.0826], centre: [0.0, 0.0023, -0.0022], half: [0.1455, 0.0835, 0.0233], reach: 0.147 };
+/// Rel4's two accepted 275 mm approaches were 238.4–238.9 mm from this box.
+const OPTICAL_LYING_TAKE: TakeRule = TakeRule { reach: 0.245, ..LYING_TAKE };
+/// A single grip may transport provisionally until the hand's movement has lacked evidence this long.
+const VERIFY_MOTION: std::time::Duration = std::time::Duration::from_millis(450);
+
 /// The other hand's grip taking it over from the hand that holds it, and any grip in the same VRChat frame as the other hand's let-go
 /// ([`REPICK_AFTER_LET_GO`]): nearer than a lying take. Fitted on 294 presses around a held panel: 96.3 % (91.2 % left out), 97.3 % outside ±3 cm.
 pub const HELD_TAKE: TakeRule = TakeRule { point: [-0.0321, -0.0322, 0.0857], centre: [0.0, -0.0002, -0.0157], half: [0.1455, 0.0835, 0.0436], reach: 0.0676 };
@@ -503,6 +508,18 @@ pub struct Reckon {
     /// A hand took it since it opened.
     taken_since_open: bool,
     held: Option<usize>,
+    /// Last stationary reference to restore if this candidate carries only the tools.
+    pending_room: Option<Matrix34>,
+    moved_since: Option<std::time::Instant>,
+    /// First pair and last accepted packet displacement. OSC and hand have different coordinate frames.
+    witness: Option<(Matrix34, Matrix34, f32, f32)>,
+    /// Where the tools were before undoing a provisional carry, for the display easing.
+    pub rollback_from: Option<Matrix34>,
+    release_aim: Option<(std::time::Instant, Matrix34)>,
+    /// A delayed OSC settle or outline must not overwrite an optical pickup.
+    pub marks_control: bool,
+    /// A grip owned by a different UI stays consumed through its release.
+    occupied_grip: [bool; 2],
     /// Where it was last shown, in the room.
     last: Option<Matrix34>,
     grips: [bool; 2],
@@ -527,6 +544,10 @@ pub struct Reckon {
     /// Tests' own clock ([`Reckon::tick`]).
     #[cfg(test)]
     ticked: Option<std::time::Instant>,
+}
+
+fn departed(a: &Matrix34, b: &Matrix34) -> bool {
+    super::camera_reposition::apart_m(a, b) > 0.005 || super::camera_reposition::turned_deg(a, b) > 2.0
 }
 
 impl Reckon {
@@ -573,6 +594,7 @@ impl Reckon {
         let step = moved_by(by);
         self.at = Some(then(&at, &step));
         self.last = self.last.map(|last| then(&last, &step));
+        self.pending_room = self.pending_room.map(|room| then(&room, &step));
         self.shifted = add(self.shifted, by);
         if let Some(width) = width_m.filter(|w| (FIT_WIDTHS_M[0]..=FIT_WIDTHS_M[1]).contains(w)) {
             self.scale = width / PANEL_WIDTH_M;
@@ -719,6 +741,31 @@ impl Reckon {
 
     /// The head pose and hands sampled for this same frame determine which X is visible.
     pub fn step_viewed_at(&mut self, now: std::time::Instant, hands: [Option<Matrix34>; 2], grips: [bool; 2], triggers: [bool; 2], viewer: Option<[f32; 3]>) -> (Option<Matrix34>, Happened) {
+        self.step_grips(now, hands, grips, triggers, viewer, false)
+    }
+
+    /// The live camera consumes menu-owned edges even if the menu closes before release.
+    pub fn camera_step(&mut self, now: std::time::Instant, hands: [Option<Matrix34>; 2], grips: [bool; 2], triggers: [bool; 2], viewer: Option<[f32; 3]>, occupied: [bool; 2]) -> (Option<Matrix34>, Happened) {
+        // A missed edge is also ineligible for a subsequent OSC holder guess.
+        if self.at.is_some() && grips.contains(&true) {
+            self.marks_control = true;
+        }
+        for h in 0..2 {
+            self.occupied_grip[h] = grips[h] && (occupied[h] || self.occupied_grip[h]);
+            if occupied[h] && grips[h] {
+                self.grips[h] = true;
+                self.missed_take[h] = None;
+                if self.held == Some(h) {
+                    if let Some(anchor) = self.pending_room.or(self.last) {
+                        self.reject_carry(anchor, self.last.unwrap_or(anchor));
+                    }
+                }
+            }
+        }
+        self.step_grips(now, hands, grips, triggers, viewer, true)
+    }
+
+    fn step_grips(&mut self, now: std::time::Instant, hands: [Option<Matrix34>; 2], grips: [bool; 2], triggers: [bool; 2], viewer: Option<[f32; 3]>, verify: bool) -> (Option<Matrix34>, Happened) {
         let mut happened = Happened::default();
         let (was_grips, was_triggers) = (self.grips, self.triggers);
         self.grips = grips;
@@ -732,28 +779,37 @@ impl Reckon {
             }
         }
         let Some(at) = self.at else { return (None, happened) };
-        let mut room = match self.held {
-            Some(hand) => match hands[hand] {
+        let pinned = self.pending_room.filter(|_| self.grips == [true; 2]);
+        let mut room = match (pinned, self.held) {
+            (Some(anchor), _) => anchor,
+            (None, Some(hand)) => match hands[hand] {
                 Some(pose) => then(&pose, &at),
                 // Out of tracking for a moment: where it last was, still held.
+                None if verify && self.pending_room.is_some() => self.last.unwrap_or(at),
                 None => return (self.last, happened),
             },
-            None => at,
+            (None, None) => at,
         };
         if let Some(hand) = self.held {
             let other = 1 - hand;
             let pressed = grips[other] && !was_grips[other];
+            // Before the first measured stop a genuine carry can already have
+            // reached the other hand. Either endpoint may start a new search.
+            let take_at = |pose: &Matrix34| {
+                if vrchat_takes(&HELD_TAKE, &room, pose, other, self.scale()) { Some(room) }
+                else { self.search_aim(hands).filter(|crop| vrchat_takes(&HELD_TAKE, crop, pose, other, self.scale())) }
+            };
             // The receiver pressed in the release poll. VRChat uses the held panel's reach here, just as on a press one poll after release,
             // and the same re-grip guard: a hand that let go of it less than REGRIP_LOST ago does not get it back by pressing again.
             let regrip = self.let_go_at[other].is_some_and(|at| now.saturating_duration_since(at) < REGRIP_LOST);
             let receiver = if !grips[hand] && pressed && !self.rules_before() && !regrip {
-                hands[other].filter(|pose| vrchat_takes(&HELD_TAKE, &room, pose, other, self.scale()))
+                hands[other].and_then(|pose| Some((pose, take_at(&pose)?)))
             } else {
                 None
             };
-            if let Some(pose) = receiver {
+            if let Some((pose, target)) = receiver {
                 self.held = Some(other);
-                self.at = Some(then(&undone(&pose), &room));
+                self.at = Some(then(&undone(&pose), &target));
                 // The giver let go in this poll: its own quick re-grip is judged from now, as after any let-go.
                 self.let_go_at[hand] = Some(now);
                 happened.taken = Some(other);
@@ -775,10 +831,14 @@ impl Reckon {
                 // The other hand takes it over while this one still holds it (Enzo, 2026-11-16, in his headset), from nearer than a lying panel is
                 // taken ([`HELD_TAKE`], measured 2026-12-02). This hand's grip, still held, is no new press: it gets it back only by letting go and
                 // pressing again. Out of that reach, the press does nothing.
-                match hands[other].filter(|pose| if self.rules_before() { within_grab_scaled(&room, pose, other, self.scale()) } else { vrchat_takes(&HELD_TAKE, &room, pose, other, self.scale()) }) {
-                    Some(pose) => {
+                let target = hands[other].and_then(|pose| {
+                    if self.rules_before() { within_grab_scaled(&room, &pose, other, self.scale()).then_some((pose, room)) }
+                    else { Some((pose, take_at(&pose)?)) }
+                });
+                match target {
+                    Some((pose, target)) => {
                         self.held = Some(other);
-                        self.at = Some(then(&undone(&pose), &room));
+                        self.at = Some(then(&undone(&pose), &target));
                         happened.taken = Some(other);
                         happened.passed_from = Some(hand);
                     }
@@ -805,7 +865,8 @@ impl Reckon {
                         happened.ignored = Some(hand);
                         continue;
                     }
-                    let reaches = |pose: &Matrix34| if self.rules_before() { within_grab_scaled(&room, pose, hand, self.scale()) } else { vrchat_takes(if same_frame { &HELD_TAKE } else { &LYING_TAKE }, &room, pose, hand, self.scale()) };
+                    let lying = if verify { OPTICAL_LYING_TAKE } else { LYING_TAKE };
+                    let reaches = |pose: &Matrix34| if self.rules_before() { within_grab_scaled(&room, pose, hand, self.scale()) } else { vrchat_takes(if same_frame { &HELD_TAKE } else { &lying }, &room, pose, hand, self.scale()) };
                     if let Some(pose) = hands[hand].filter(|pose| reaches(pose)) {
                         self.taken_since_open = true;
                         self.held = Some(hand);
@@ -814,16 +875,43 @@ impl Reckon {
                         break;
                     }
                     if !self.rules_before() {
-                        self.missed_take[hand] = hands[hand].map(|receiver| MissedTake { receiver, rule: if same_frame { HELD_TAKE } else { LYING_TAKE }, origin: TakeOrigin::Room });
+                        self.missed_take[hand] = hands[hand].map(|receiver| MissedTake { receiver, rule: if same_frame { HELD_TAKE } else { lying }, origin: TakeOrigin::Room });
                     }
                 }
             }
         }
-        room = match (self.held, self.at) {
-            (Some(hand), Some(at)) => hands[hand].map_or(room, |pose| then(&pose, &at)),
-            (_, Some(at)) => at,
+        if verify && happened.taken.is_some() {
+            self.pending_room.get_or_insert(room);
+            self.witness = None;
+            self.marks_control = true;
+            self.release_aim = None;
+        } else if let Some(h) = happened.let_go {
+            if let Some(anchor) = self.pending_room.take() {
+                self.release_aim = hands[h].map(|pose| (now, then(&pose, &at)));
+                self.at = Some(anchor);
+                self.moved_since = None;
+                self.witness = None;
+            }
+        }
+        let pinned = self.pending_room.filter(|_| self.grips == [true; 2]);
+        room = match (pinned, self.held, self.at) {
+            (Some(anchor), _, _) => anchor,
+            (None, Some(hand), Some(at)) => hands[hand].map_or(room, |pose| then(&pose, &at)),
+            (None, _, Some(at)) => at,
             _ => room,
         };
+        if let Some(anchor) = self.pending_room {
+            if departed(&anchor, &room) {
+                let since = *self.moved_since.get_or_insert(now);
+                if now.saturating_duration_since(since) >= VERIFY_MOTION {
+                    self.reject_carry(anchor, anchor);
+                }
+            } else {
+                self.moved_since = None;
+            }
+            // An unconfirmed hand is an optical/OSC prediction only.
+            room = anchor;
+        }
         let unit = self.unit();
         for hand in 0..2 {
             if triggers[hand] && !was_triggers[hand] && self.held != Some(hand) {
@@ -877,6 +965,96 @@ impl Reckon {
         })
     }
 
+    pub fn search_aim(&self, hands: [Option<Matrix34>; 2]) -> Option<Matrix34> {
+        if self.pending_room.is_some() {
+            return Some(then(&hands[self.held?]?, &self.at?));
+        }
+        self.release_aim.filter(|(at, _)| at.elapsed() < super::camera_reposition::AFTER_RELEASE).map(|(_, p)| p)
+    }
+
+    fn reject_carry(&mut self, anchor: Matrix34, from: Matrix34) {
+        if let Some(h) = self.held { self.occupied_grip[h] = self.grips[h]; }
+        self.put(None, anchor, None);
+        self.rollback_from = Some(from);
+    }
+
+    pub fn confirmed_transport(&mut self) {
+        if self.grips != [true; 2] {
+            self.pending_room = None;
+            self.moved_since = None;
+            self.witness = None;
+        }
+    }
+
+    /// Two increasing displacements in the live UDP stream must match the predicted
+    /// travel. Only distances/angles are comparable before the world transform is learnt.
+    /// This confirms a grip, never places or orients the tools.
+    pub fn camera_motion(&mut self, received: std::time::Instant, packet: [f32; 6], predicted: Matrix34, world_scale: f32) {
+        use super::camera_reposition::{apart_m, turned_deg};
+        if self.pending_room.is_none() || self.held.is_none() || self.grips == [true; 2]
+            || packet == [0.0; 6] || !packet.iter().all(|v| v.is_finite()) { return; }
+        let camera = unity_pose(packet);
+        let (first, hand, last_m, last_deg) = self.witness.get_or_insert((camera, predicted, 0.0, 0.0));
+        let travel = apart_m(first, &camera) / world_scale;
+        let rotation = turned_deg(first, &camera);
+        let by_hand = apart_m(hand, &predicted);
+        let by_turn = turned_deg(hand, &predicted);
+        let matched = (travel - by_hand).abs() <= 0.010 + travel * 0.25 && (rotation - by_turn).abs() <= 6.0;
+        if matched && (travel > 0.012 && by_hand > 0.008 && travel > *last_m + 0.003 || rotation > 5.0 && by_turn > 3.0 && rotation > *last_deg + 1.0) {
+            if *last_m > 0.0 || *last_deg > 0.0 {
+                self.confirmed_transport();
+            } else {
+                // One short extension only. A slowly carried panel can need
+                // another few frames to travel the second independent distance.
+                self.moved_since = Some(received);
+                *last_m = travel;
+                *last_deg = rotation;
+            }
+        }
+    }
+
+    pub fn end_verification(&mut self) {
+        self.moved_since = None;
+        self.witness = None;
+        if let Some((anchor, from)) = self.pending_room.zip(self.last) {
+            self.reject_carry(anchor, from);
+        }
+        self.marks_control = false;
+        self.pending_room = None;
+        self.release_aim = None;
+        self.occupied_grip = [false; 2];
+    }
+
+    pub fn pending_anchor(&self) -> Option<Matrix34> { self.pending_room }
+
+    /// Simulate drift of the tools without changing pickup evidence.
+    pub fn move_copy(&mut self, room: Matrix34, hands: [Option<Matrix34>; 2]) {
+        let pending = self.pending_room.is_some();
+        self.put(self.held, room, self.held.and_then(|h| hands[h]));
+        if pending { self.pending_room = Some(room); }
+    }
+
+    /// A stationary hand beside a stationary camera cannot establish transport.
+    /// Only a measured panel moving rigidly with this hand authorizes following it.
+    pub fn put_marks(&mut self, held: Option<usize>, room: Matrix34, hands: [Option<Matrix34>; 2], carrier: Option<usize>) {
+        // A consensus at the old stationary position contradicts a hand that
+        // has carried our copy away. Retire that grip until its release.
+        if self.held.is_some() && self.moved_since.is_some() && carrier != self.held {
+            if let Some(anchor) = self.pending_room {
+                if !departed(&anchor, &room) && self.last.is_some_and(|p| departed(&p, &room)) {
+                    self.reject_carry(room, self.last.unwrap());
+                    return;
+                }
+            }
+        }
+        let next = held.filter(|&h| self.grips[h] && !self.occupied_grip[h]);
+        let ambiguous = self.grips == [true; 2] && hands.iter().any(Option::is_none);
+        let follows = next.is_some() && ((next == carrier && !ambiguous) || (next == self.held && self.pending_room.is_none()));
+        self.put(next, room, next.and_then(|h| hands[h]));
+        self.pending_room = self.held.filter(|_| !follows).map(|_| room);
+        self.marks_control = true;
+    }
+
     pub fn put(&mut self, held: Option<usize>, panel: Matrix34, hand: Option<Matrix34>) {
         if self.at.is_none() {
             return;
@@ -893,6 +1071,10 @@ impl Reckon {
             }
         }
         self.missed_take = [None; 2];
+        self.pending_room = None;
+        self.moved_since = None;
+        self.witness = None;
+        self.release_aim = None;
         self.last = Some(panel);
         self.changed = Some(std::time::Instant::now());
     }
@@ -915,6 +1097,7 @@ impl Reckon {
 
     /// Where it is now in the room with the hands as they are (after a [`Reckon::put`]).
     pub fn where_now(&self, hands: [Option<Matrix34>; 2]) -> Option<Matrix34> {
+        if let Some(anchor) = self.pending_room { return Some(anchor); }
         match (self.held, self.at) {
             (Some(h), Some(at)) => hands[h].map(|pose| then(&pose, &at)).or(self.last),
             (Some(_), None) => None,
@@ -1226,6 +1409,23 @@ impl Resync {
         self.settled_exactly = false;
     }
 
+    /// Once the marks registered this opening, other observations may track the
+    /// camera, but its optical origin is already known.
+    pub fn on_marks(&self) -> bool { self.measured }
+
+    /// Preserve a registered origin when learning how the OSC camera maps into the
+    /// room. The offset is still used to follow its motion, including a handoff.
+    pub fn apply_learnt_offset(&mut self, offset: [f32; 3], by_person: bool) -> bool {
+        let distance = dot(offset, offset).sqrt();
+        if !distance.is_finite() || distance < CORRECTION_DEADBAND_M { return false; }
+        if by_person || self.measured {
+            self.keep_offset(offset);
+            return false;
+        }
+        self.shifted();
+        true
+    }
+
     /// The person lined the tools up by hand: the copy keeps its `offset` from VRChat's pose (in its frame) rather than being put on it.
     pub fn keep_offset(&mut self, offset: [f32; 3]) {
         self.kept_offset = offset;
@@ -1242,6 +1442,14 @@ impl Resync {
         while self.turns.front().is_some_and(|t| at.saturating_duration_since(t.at) > std::time::Duration::from_secs(2)) {
             self.turns.pop_front();
         }
+    }
+
+    /// Hand-predicted panel at the time VRChat made this camera packet.
+    pub fn pickup_prediction(&self, received: std::time::Instant) -> Option<Matrix34> {
+        if self.moving_until.is_some_and(|until| received <= until) { return None; }
+        let when = received.checked_sub(OSC_POSE_LATE)?;
+        let turn = self.at(when)?;
+        (when.saturating_duration_since(turn.at) <= MATCH_SPREAD).then_some(turn.panel).flatten()
     }
 
     /// VRChat's world may be moving under the room until `until` (its locomotion: VRChat's own `Velocity*`/`AngularY`, or a stick pushed): its
@@ -1618,6 +1826,8 @@ impl Reckon {
 
 #[cfg(test)]
 mod close_replay;
+#[cfg(test)]
+mod grip_replay;
 #[cfg(test)]
 mod line_up_replay;
 

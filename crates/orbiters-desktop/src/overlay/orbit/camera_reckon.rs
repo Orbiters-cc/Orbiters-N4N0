@@ -509,6 +509,8 @@ pub struct Reckon {
     release_aim: Option<(std::time::Instant, Matrix34)>,
     /// A delayed OSC settle or outline must not overwrite an optical pickup.
     pub marks_control: bool,
+    /// A grip owned by a different UI stays consumed through its release.
+    occupied_grip: [bool; 2],
     /// Where it was last shown, in the room.
     last: Option<Matrix34>,
     grips: [bool; 2],
@@ -736,6 +738,7 @@ impl Reckon {
             self.marks_control = true;
         }
         for h in 0..2 {
+            self.occupied_grip[h] = grips[h] && (occupied[h] || self.occupied_grip[h]);
             if occupied[h] && grips[h] {
                 self.grips[h] = true;
                 self.missed_take[h] = None;
@@ -775,17 +778,23 @@ impl Reckon {
         if let Some(hand) = self.held {
             let other = 1 - hand;
             let pressed = grips[other] && !was_grips[other];
+            // Before the first measured stop a genuine carry can already have
+            // reached the other hand. Either endpoint may start a new search.
+            let take_at = |pose: &Matrix34| {
+                if vrchat_takes(&HELD_TAKE, &room, pose, other, self.scale()) { Some(room) }
+                else { self.search_aim(hands).filter(|crop| vrchat_takes(&HELD_TAKE, crop, pose, other, self.scale())) }
+            };
             // The receiver pressed in the release poll. VRChat uses the held panel's reach here, just as on a press one poll after release,
             // and the same re-grip guard: a hand that let go of it less than REGRIP_LOST ago does not get it back by pressing again.
             let regrip = self.let_go_at[other].is_some_and(|at| now.saturating_duration_since(at) < REGRIP_LOST);
             let receiver = if !grips[hand] && pressed && !self.rules_before() && !regrip {
-                hands[other].filter(|pose| vrchat_takes(&HELD_TAKE, &room, pose, other, self.scale()))
+                hands[other].and_then(|pose| Some((pose, take_at(&pose)?)))
             } else {
                 None
             };
-            if let Some(pose) = receiver {
+            if let Some((pose, target)) = receiver {
                 self.held = Some(other);
-                self.at = Some(then(&undone(&pose), &room));
+                self.at = Some(then(&undone(&pose), &target));
                 // The giver let go in this poll: its own quick re-grip is judged from now, as after any let-go.
                 self.let_go_at[hand] = Some(now);
                 happened.taken = Some(other);
@@ -807,10 +816,14 @@ impl Reckon {
                 // The other hand takes it over while this one still holds it (Enzo, 2026-11-16, in his headset), from nearer than a lying panel is
                 // taken ([`HELD_TAKE`], measured 2026-12-02). This hand's grip, still held, is no new press: it gets it back only by letting go and
                 // pressing again. Out of that reach, the press does nothing.
-                match hands[other].filter(|pose| if self.rules_before() { within_grab_scaled(&room, pose, other, self.scale()) } else { vrchat_takes(&HELD_TAKE, &room, pose, other, self.scale()) }) {
-                    Some(pose) => {
+                let target = hands[other].and_then(|pose| {
+                    if self.rules_before() { within_grab_scaled(&room, &pose, other, self.scale()).then_some((pose, room)) }
+                    else { Some((pose, take_at(&pose)?)) }
+                });
+                match target {
+                    Some((pose, target)) => {
                         self.held = Some(other);
-                        self.at = Some(then(&undone(&pose), &room));
+                        self.at = Some(then(&undone(&pose), &target));
                         happened.taken = Some(other);
                         happened.passed_from = Some(hand);
                     }
@@ -939,7 +952,7 @@ impl Reckon {
     /// A stationary hand beside a stationary camera cannot establish transport.
     /// Only a measured panel moving rigidly with this hand authorizes following it.
     pub fn put_marks(&mut self, held: Option<usize>, room: Matrix34, hands: [Option<Matrix34>; 2], carrier: Option<usize>) {
-        let next = held.filter(|&h| self.grips[h]);
+        let next = held.filter(|&h| self.grips[h] && !self.occupied_grip[h]);
         let ambiguous = self.grips == [true; 2] && hands.iter().any(Option::is_none);
         let follows = next.is_some() && ((next == carrier && !ambiguous) || (next == self.held && self.pending_room.is_none()));
         self.put(next, room, next.and_then(|h| hands[h]));

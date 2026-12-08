@@ -105,6 +105,8 @@ fn blocked_grip_stays_consumed_and_a_second_grip_cannot_steal_transport() {
     let step = |r: &mut Reckon, grips, occupied| r.camera_step(now, hands, grips, [false; 2], None, occupied).1;
     assert_eq!(step(&mut live, [true; 2], [true; 2]).taken, None);
     assert_eq!(step(&mut live, [true; 2], [false; 2]).taken, None);
+    live.put_marks(Some(1), origin(), hands, Some(1));
+    assert_eq!(live.held_hand(), None, "a later optical batch cannot rebind a menu-owned grip");
     step(&mut live, [false; 2], [false; 2]);
     assert_eq!(step(&mut live, [true; 2], [false; 2]).taken, Some(1));
     assert_eq!(live.pending_anchor().unwrap().m, origin().m);

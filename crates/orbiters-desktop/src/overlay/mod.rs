@@ -785,7 +785,7 @@ impl Drop for Teardown<'_> {
         self.tab.hidden(self.backend);
         // Always: the menu may have closed on this turn's effects after its state was reported, unheard yet.
         self.backend.n4n0(N4n0Command::MenuState { open: false, dictation: false, keyboard: false });
-        self.walk.reset(self.steamvr);
+        self.walk.stop(Instant::now());
         self.menu.destroy(self.overlay);
         self.coverage.destroy(self.overlay);
         self.quit_veil.destroy(self.overlay);

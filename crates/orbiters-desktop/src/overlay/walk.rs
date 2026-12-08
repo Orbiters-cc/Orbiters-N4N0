@@ -24,9 +24,11 @@
 //! started, and a carry rebased onto a setup that had it already threw the person by it. So only what a person does
 //! ends a carry, at once, the play space going back to SteamVR's own setup (their new one): a recenter, a seated reset
 //! (not one just after the boost's own preview, which may be its echo), a room setup, another tracking universe. The
-//! play space also goes back when VRChat loads another world (the avatar respawns anyway), when VRChat closes and when
-//! the overlay ends, however it ends; a process killed outside leaves nothing behind either, as SteamVR goes back to
-//! the saved chaperone once the process previewing one is gone.
+//! active preview is also released when VRChat reports another world. A missing world is inconclusive. A switch-off
+//! holds the visible preview. SteamVR can still discard it when its owner exits.
+//! On the driver path a switch-off holds the current raw translation and zeroes velocity. The driver owns that
+//! position until the tracking session ends, including across overlay exit and reconnect. There is no live inverse
+//! step or saved room calibration on this path.
 //!
 //! SteamVR's working copy belongs to each application, and the preview that shows is whichever application showed one
 //! last. OVR Advanced Settings shows its own at every step of its Space Drag and Space Turn: the play space as it knows
@@ -394,6 +396,10 @@ pub trait DriverLink {
     fn want(&mut self, on: bool);
     /// Where the walk is, and how fast it goes on.
     fn send(&mut self, walk: &WalkNow);
+    /// Identify the current SteamVR session before reusing a local integrator.
+    fn sync_session(&mut self) -> u32;
+    /// What a device sees at this instant. Stand-ins advance their clock by the time since the last frame.
+    fn current(&self, elapsed: Duration) -> WalkNow;
     /// Poses it moved so far, for the log.
     fn walked(&mut self) -> u32 {
         0
@@ -462,6 +468,15 @@ impl DriverLink for SmoothLink {
         }
     }
 
+    fn sync_session(&mut self) -> u32 {
+        self.open();
+        self.link.as_mut().map_or(0, WalkLink::sync_session)
+    }
+
+    fn current(&self, _elapsed: Duration) -> WalkNow {
+        self.link.as_ref().map_or_else(WalkNow::default, WalkLink::current)
+    }
+
     fn walked(&mut self) -> u32 {
         self.link.as_ref().and_then(WalkLink::driver).map_or(0, |status| status.walked)
     }
@@ -470,6 +485,8 @@ impl DriverLink for SmoothLink {
 /// The walk through the driver.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Through {
+    /// Translation already held when this run began. Ending this run can only release its own steps.
+    origin: [f32; 3],
     /// Where it put everyone, in the raw tracking space.
     offset: [f32; 3],
     /// How fast it goes, in the standing universe.
@@ -689,6 +706,9 @@ pub struct WalkBoost {
     driver: Option<Box<dyn DriverLink>>,
     /// The walk through it, while it has carried anyone.
     through: Option<Through>,
+    driver_session: u32,
+    /// A preview retained on disable. A newly available driver can add fresh steps above it.
+    held_preview: bool,
     /// Where the standing universe last sat: the walk turns with it.
     standing: Option<Matrix34>,
     /// The driver did not move every device: not asked again until the overlay starts over.
@@ -731,6 +751,8 @@ impl WalkBoost {
             log: Log::default(),
             driver: None,
             through: None,
+            driver_session: 0,
+            held_preview: false,
             standing: None,
             refused: false,
             proof: None,
@@ -801,12 +823,25 @@ impl WalkBoost {
     /// Nobody carried through the driver any more.
     fn end_through(&mut self, why: &str) {
         if let Some(through) = self.through.take() {
-            let walked = length(&through.offset);
-            let o = through.offset;
-            self.log.say(format!("through the driver: back by {walked:.2} m: {why}; offset [{:.3}, {:.3}, {:.3}] taken back, the driver adds nothing now", o[0], o[1], o[2])); // i18n: not shown (the walk's log)
+            let delta = [0, 1, 2].map(|i| through.offset[i] - through.origin[i]);
+            let walked = length(&delta);
+            self.log.say(format!("{why}: {walked:.2} m of active driver carry released, offset {:?} m retained", through.origin)); // i18n: not shown (walk log)
             if let Some(driver) = self.driver.as_mut() {
-                driver.send(&WalkNow::default());
+                driver.send(&WalkNow { offset: through.origin, velocity: [0.0; 3] });
             }
+        }
+        self.proof = None;
+        self.boost = 0.0;
+        self.moving = false;
+    }
+
+    /// Stop at the position currently visible to a device, including the fraction
+    /// of the last step already predicted since the overlay published it.
+    fn hold_driver(&mut self, elapsed: Duration, why: &str) {
+        if let (Some(_), Some(driver)) = (self.through.take(), self.driver.as_mut()) {
+            let at = driver.current(elapsed);
+            driver.send(&WalkNow { offset: at.offset, velocity: [0.0; 3] });
+            self.log.say(format!("{why}: driver offset {:?} m held ({:.2} m), velocity zero", at.offset, length(&at.offset))); // i18n: not shown (walk log)
         }
         self.proof = None;
         self.boost = 0.0;
@@ -892,6 +927,7 @@ impl WalkBoost {
             let (carried, back) = (length(&carried.offset), distance(&carried.base.standing, &live));
             self.log.say(format!("another application showed its own play space: {carried:.2} m walked are gone, it is {back:.2} m from where the walk began")); // i18n: not shown (the walk's log)
             self.carried = None;
+            self.held_preview = false;
             self.shown.clear();
             self.taken_at = Some(now);
             self.other_showing = true;
@@ -946,54 +982,90 @@ impl WalkBoost {
         frame: impl FnOnce() -> Option<Matrix34>,
         now: Instant,
     ) {
-        let mut dt = self.last.map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32());
+        let elapsed = self.last.map_or(Duration::ZERO, |last| now.saturating_duration_since(last));
+        let real_dt = elapsed.as_secs_f32().min(MAX_STEP_S);
+        let mut dt = elapsed.as_secs_f32();
         if let (Some(frame), true) = (self.frame, dt > 0.0) {
             // Whole frames: the loop waits for each of the compositor's frames while walking, give or take a little.
             let f = frame.as_secs_f32();
             dt = (dt / f).round().max(1.0) * f;
         }
-        let real_dt = self.last.map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32()).min(MAX_STEP_S);
         let dt = dt.min(MAX_STEP_S);
         self.last = Some(now);
         self.moving = false;
-        if self.place.as_deref() != m.place {
-            // Another world or instance (or VRChat closed): the play space goes back while the avatar respawns.
-            self.place = m.place.map(str::to_string);
-            self.say_put_back("another world, or VRChat closed"); // i18n: not shown (the walk's log)
-            self.put_back(play);
-            self.end_through("another world, or VRChat closed"); // i18n: not shown (the walk's log)
+        let session = self.driver.as_mut().map_or(0, |driver| driver.sync_session());
+        if self.driver_session != session {
+            if self.driver_session != 0 {
+                // SteamVR dropped its previous client previews when that session ended.
+                self.carried = None;
+                self.held_preview = false;
+                self.showing = false;
+                self.shown.clear();
+                self.other_app = None;
+                self.other_showing = false;
+                self.reading = Reading::Unproven(None);
+            }
+            self.driver_session = session;
+            self.refused = false;
+            self.standing = None;
+            self.through = None;
+            self.proof = None;
+            self.proven = false;
         }
-        // Turned off: whatever was carried goes back now, whichever way it went (batch 1203: off left the play space where the
-        // walk had carried it until the next world, and through the driver the walk was only paused, so turning it on again
-        // threw the person by the whole old walk at once).
-        if !m.settings.enabled && (self.carried.is_some() || self.through.is_some()) {
-            self.say_put_back("turned off"); // i18n: not shown (the walk's log)
-            self.put_back(play);
-            self.end_through("turned off"); // i18n: not shown (the walk's log)
+        let seen = (m.settings.enabled, m.settings.strength);
+        let switched_off = !m.settings.enabled && self.seen.is_some_and(|s| s.0);
+        if self.seen.is_some_and(|s| s != seen) {
+            self.changed = Some(now);
         }
+        self.seen = Some(seen);
+        self.watch_others(play, now);
         let path = self.choose_path(m.settings);
         if path != self.path {
             self.path = path;
             self.log.say(format!("the walk goes {path:?}")); // i18n: not shown (the walk's log)
         }
-        // One way at a time: what the other one carried goes back as this one takes over.
+        if !m.settings.enabled {
+            if switched_off {
+                if let Some(c) = &self.carried {
+                    self.held_preview = true;
+                    self.log.say(format!("turned off: play space offset {:?} m held ({:.2} m), preview left in place", c.offset, length(&c.offset))); // i18n: not shown (walk log)
+                } else if self.through.is_none() {
+                    let offset = self.driver.as_ref().map_or([0.0; 3], |d| d.current(elapsed).offset);
+                    self.log.say(format!("turned off: no active carry, driver offset {offset:?} m left in place")); // i18n: not shown (walk log)
+                }
+                self.hold_driver(elapsed, "turned off"); // i18n: not shown (walk log)
+                self.run = None;
+            }
+            self.gate.carries(now, false, m.motion.as_ref());
+            // A place notification can arrive in the same frame as the switch.
+            // Never use it to unwind the carry on this or a later off frame.
+            if self.place.as_deref() != m.place {
+                self.place = m.place.map(str::to_owned);
+            }
+            return;
+        }
+        // A missing place can mean the app is quitting or its telemetry dropped.
+        // Neither establishes a new spawn. Keep the last known place across that gap.
+        if let Some(place) = m.place.filter(|p| Some(*p) != self.place.as_deref()) {
+            self.place = Some(place.to_owned());
+            if !self.held_preview {
+                self.say_put_back("another world"); // i18n: not shown (walk log)
+                self.put_back(play);
+            }
+            self.end_through("another world"); // i18n: not shown (walk log)
+        }
+        // Switch active transports. A preview parked at switch-off stays underneath any new driver steps.
         if path == WalkPath::Driver {
-            if self.carried.is_some() {
+            if self.carried.is_some() && !self.held_preview {
                 self.say_put_back("now through the driver"); // i18n: not shown (the walk's log)
                 self.put_back(play);
             }
         } else if self.through.is_some() {
             self.end_through("now through the play space"); // i18n: not shown (the walk's log)
         }
-        let seen = (m.settings.enabled, m.settings.strength);
-        if self.seen.is_some_and(|s| s != seen) {
-            self.changed = Some(now);
-        }
-        self.seen = Some(seen);
         let advanced = if path == WalkPath::Driver {
             self.advance_through(play, m, stick, frame, real_dt, now)
         } else {
-            self.watch_others(play, now);
             self.advance(play, m, stick, frame, dt, now)
         };
         match advanced {
@@ -1079,7 +1151,10 @@ impl WalkBoost {
         if idle && goal == [0.0; 3] {
             return wanted.map(drop);
         }
-        let mut through = self.through.unwrap_or_default();
+        let mut through = self.through.unwrap_or_else(|| {
+            let origin = self.driver.as_ref().map_or([0.0; 3], |d| d.current(Duration::from_secs_f32(dt)).offset);
+            Through { origin, offset: origin, ..Through::default() }
+        });
         let before = through;
         for (o, v) in through.offset.iter_mut().zip(through.velocity_raw) {
             *o += v * dt;
@@ -1181,6 +1256,7 @@ impl WalkBoost {
             }
             self.shown.clear();
             self.shown.push_back((now, base.standing));
+            self.held_preview = false;
             self.carried = Some(Carried { base, offset: [0.0; 3], over_other });
         }
         let carried = self.carried.as_mut().expect("set above");
@@ -1206,16 +1282,11 @@ impl WalkBoost {
         }
     }
 
-    /// Puts the play space back where it was.
-    pub fn reset(&mut self, steamvr: &vr::Client) {
-        match steamvr.chaperone_setup() {
-            Ok(mut setup) => {
-                self.say_put_back("the overlay ends"); // i18n: not shown (the walk's log)
-                self.put_back(&mut setup);
-                self.end_through("the overlay ends"); // i18n: not shown (the walk's log)
-            }
-            // Nothing can be put back without the interface (SteamVR drops the preview with this process).
-            Err(_) => self.carried = None,
+    /// The driver outlives the overlay. SteamVR owns a client's preview and drops it on disconnect.
+    pub fn stop(&mut self, now: Instant) {
+        self.hold_driver(self.last.map_or(Duration::ZERO, |t| now.saturating_duration_since(t)), "overlay ended"); // i18n: not shown (walk log)
+        if let Some(c) = &self.carried {
+            self.log.say(format!("overlay ended: leaving preview {:?} m to SteamVR on disconnect", c.offset)); // i18n: not shown (walk log)
         }
     }
 
@@ -1226,6 +1297,7 @@ impl WalkBoost {
         self.moving = false;
         self.boost = 0.0;
         self.shown.clear();
+        self.held_preview = false;
         if let Some(carried) = self.carried.take() {
             self.showing = false;
             if carried.over_other {
@@ -1247,6 +1319,7 @@ impl WalkBoost {
         self.boost = 0.0;
         self.shown.clear();
         self.carried = None;
+        self.held_preview = false;
         self.other_app = None;
         self.other_showing = false;
         if std::mem::take(&mut self.showing) {
@@ -1299,7 +1372,10 @@ impl WalkBoost {
     /// until the next push showed the carry again).
     pub fn play_space_event_in(&mut self, play: &mut dyn PlaySpace, event: PlaySpaceEvent, now: Instant) {
         if self.path == WalkPath::Driver {
-            return self.play_space_event_through(play, event, now);
+            self.play_space_event_through(play, event, now);
+            if !self.held_preview {
+                return;
+            }
         }
         let own_echo = self.shown_at.is_some_and(|t| now.saturating_duration_since(t) < OWN_EVENTS);
         match event {
@@ -1592,46 +1668,58 @@ mod tests {
         from + steps * 10
     }
 
-    /// The reset Enzo met (2026-10-26): SteamVR raises play-space events for the boost's own previews, for other
-    /// applications connecting, and when anything saves a setup. The boost reverted the working copy to look at
-    /// them; when the preview follows the working copy that put the play space back where the walk started, and
-    /// left it there until the next push showed the carry again (the position reset, then thrown forward). Now no
-    /// such event touches the play space, under any of SteamVR's possible behaviours, while walking or standing.
-    /// Batch 1203 ("the fast walk button got stuck on"): turning it off puts back what was carried, at once, whichever way it went;
-    /// turning it on again starts from where the person is, never with the old walk added back. A press counted twice comes out as
-    /// one (overlay/orbit), and a new SteamVR session starts with it off unless kept on (settings).
+    /// Turn off while moving. Both tracking paths hold the position at the switch
+    /// through idle frames, an external room transform and the next enable.
     #[test]
-    fn turning_it_off_puts_the_play_space_back_and_on_again_adds_nothing_old() {
+    fn turning_it_off_holds_the_visible_position_and_resumes_from_there() {
         let t0 = Instant::now();
         let at = |ms: u64| t0 + Duration::from_millis(ms);
-        // Through the play space.
-        let (s, mut room, mut walk) = (settings(), Room::new(Matrix34::IDENTITY), boost());
-        let end = walk_for(&mut walk, &mut room, &s, t0, 0, 50);
-        assert!(room.preview.is_some() && length(&carried_by(&room)) > 0.5, "carried");
+        let s = settings();
         let off = WalkBoostSettings { enabled: false, ..s.clone() };
-        walk.step(&mut room, &moment(&off, None), || FORWARD, || Some(yaw(0.0)), at(end + 10));
-        assert!(room.preview.is_none() && room.working == room.saved, "off: back where the carry began");
-        assert!(walk.log.said.iter().any(|l| l.contains("turned off")));
-        // On again, stick at rest: nothing moves, nothing old comes back.
-        walk.step(&mut room, &moment(&s, None), || Some([0.0, 0.0]), || Some(yaw(0.0)), at(end + 20));
-        assert!(room.preview.is_none() && !walk.moving());
-        // Through the driver.
+        for semantics in EVERY_SEMANTICS {
+            let (mut room, mut walk) = (Room::with(semantics), boost());
+            let end = walk_for(&mut walk, &mut room, &s, t0, 0, 50);
+            let visible = room.live().clone();
+            assert!(length(&carried_by(&room)) > 0.5);
+            let writes = (room.shows, room.hides, room.reverts);
+            walk.step(&mut room, &moment(&off, None), || FORWARD, || Some(yaw(0.0)), at(end + 10));
+            walk.step(&mut room, &moment(&s, None), || None, || None, at(end + 20));
+            assert_eq!(room.live(), &visible);
+            assert_eq!((room.shows, room.hides, room.reverts), writes);
+            assert!(walk.log.said.iter().any(|l| l.contains("turned off: play space offset")));
+            walk.step(&mut room, &moment(&off, None), || None, || None, at(end + 40));
+            room.other_app_shows([9.0, 0.0, 1.0]);
+            let theirs = room.live().clone();
+            walk.step(&mut room, &moment(&off, None), || None, || None, at(end + 400));
+            walk.step(&mut room, &moment(&s, None), || None, || None, at(end + 500));
+            assert_eq!(room.live(), &theirs);
+            assert_eq!((room.shows, room.hides, room.reverts), writes);
+            walk.step(&mut room, &moment(&s, None), || FORWARD, || Some(yaw(0.0)), at(end + 3000));
+            let displacement = distance(&room.live().standing, &theirs.standing);
+            assert!((displacement - 0.2).abs() < 1e-4, "{semantics:?}: only a new step from the external preview");
+        }
+
         let fake = Fake::new();
         let mut walk = through_driver(&fake);
         let mut rig = Rig::new(Matrix34::IDENTITY, &fake);
-        let walking = Moment { motion: Some(Motion { speed: 4.0, speed_at_ms: Some(1), ..Motion::default() }), ..moment(&s, None) };
         for i in 0..=100u64 {
-            let head = rig.head_frame(0.0);
-            walk.step(&mut rig, &walking, || FORWARD, || Some(head), at(i * 10));
+            walk.step(&mut rig, &moment(&s, None), || FORWARD, || Some(yaw(0.0)), at(i * 10));
         }
-        assert_eq!(walk.path, WalkPath::Driver);
-        assert!(length(&fake.at(Duration::ZERO).offset) > 0.5, "the driver adds the walk");
-        let head = rig.head_frame(0.0);
-        walk.step(&mut rig, &moment(&off, None), || FORWARD, || Some(head), at(1_010));
-        assert!(fake.at(Duration::ZERO).is_zero(), "off: the driver adds nothing, the old walk taken back");
-        let head = rig.head_frame(0.0);
-        walk.step(&mut rig, &moment(&s, None), || Some([0.0, 0.0]), || Some(head), at(1_020));
-        assert!(fake.at(Duration::from_millis(100)).is_zero(), "on again: nothing of the old walk is added");
+        let visible = fake.at(Duration::from_millis(10)).offset;
+        assert!(length(&visible) > 0.5);
+        walk.step(&mut rig, &moment(&off, None), || FORWARD, || Some(yaw(0.0)), at(1010));
+        assert_eq!(fake.at(Duration::from_secs(5)), WalkNow { offset: visible, velocity: [0.0; 3] });
+        assert!(walk.log.said.iter().any(|l| l.contains("turned off: driver offset") && l.contains("velocity zero")));
+        rig.other_app_moves(placed(34.0, [3.0, 0.0, -1.0]));
+        let head = rig.head_standing();
+        // Both the existing and a replacement overlay resume without adding the retained offset twice.
+        for mut overlay in [walk, through_driver(&fake)] {
+            overlay.step(&mut rig, &moment(&s, None), || None, || None, at(2000));
+            assert_eq!(rig.head_standing(), head);
+            overlay.step(&mut rig, &moment(&s, None), || FORWARD, || Some(yaw(0.0)), at(4000));
+            assert_eq!(fake.at(Duration::ZERO).offset, visible);
+            overlay.step(&mut rig, &moment(&off, None), || None, || None, at(4000));
+        }
         // Fresh install: off; a new session turns it off unless kept on.
         assert!(!WalkBoostSettings::default().enabled && !WalkBoostSettings::default().keep_on);
         assert!(WalkBoostSettings { enabled: true, ..Default::default() }.off_at_start());
@@ -2002,9 +2090,46 @@ mod tests {
         }
     }
 
+    #[test]
+    fn quitting_mid_step_holds_the_driver_and_a_restart_cannot_replay_it() {
+        let fake = Fake::new();
+        let s = settings();
+        let mut rig = Rig::new(Matrix34::IDENTITY, &fake);
+        let mut walk = through_driver(&fake);
+        let start = Instant::now();
+        let tick = |ms| start + Duration::from_millis(ms);
+        let step = |walk: &mut WalkBoost, rig: &mut Rig, ms| {
+            walk.step(rig, &moment(&s, Some("world")), || FORWARD, || Some(yaw(0.0)), tick(ms));
+        };
+        for frame in 0..=50 {
+            step(&mut walk, &mut rig, frame * 10);
+        }
+        let at_disconnect = fake.at(Duration::from_millis(4)).offset;
+        walk.step(&mut rig, &Moment { walking_allowed: false, ..moment(&s, None) }, || None, || None, tick(504));
+        assert_eq!(fake.at(Duration::ZERO).offset, at_disconnect, "losing the place on quit cannot unwind the carry");
+        let visible = fake.at(Duration::from_millis(2)).offset;
+        walk.stop(tick(506));
+        assert_eq!(fake.at(Duration::from_secs(60)), WalkNow { offset: visible, velocity: [0.0; 3] });
+        let mut walk = through_driver(&fake);
+        step(&mut walk, &mut rig, 700);
+        step(&mut walk, &mut rig, 710);
+        assert_eq!(fake.at(Duration::ZERO).offset, visible);
+        step(&mut walk, &mut rig, 720);
+        let delta = length(&minus(fake.at(Duration::ZERO).offset, visible));
+        assert!(delta > 0.0 && delta < 0.01, "only the fresh step: {delta}");
+        {
+            let mut driver = fake.0.lock().unwrap();
+            driver.session += 1;
+            driver.written = WalkNow::default();
+        }
+        step(&mut walk, &mut rig, 730);
+        assert_eq!(fake.at(Duration::ZERO).offset, [0.0; 3], "same overlay, new runtime");
+    }
+
     /// The driver as a test sees it: what it was last written, and what it would add at each moment.
     #[derive(Default)]
     struct FakeDriver {
+        session: u32,
         state: Option<DriverState>,
         wanted: bool,
         written: WalkNow,
@@ -2024,6 +2149,12 @@ mod tests {
         fn want(&mut self, on: bool) {
             self.0.lock().unwrap().wanted = on;
         }
+        fn sync_session(&mut self) -> u32 {
+            self.0.lock().unwrap().session
+        }
+        fn current(&self, elapsed: Duration) -> WalkNow {
+            self.at(elapsed)
+        }
         fn send(&mut self, walk: &WalkNow) {
             let mut d = self.0.lock().unwrap();
             d.written = *walk;
@@ -2038,7 +2169,7 @@ mod tests {
 
         /// What the driver adds to a pose at `now`, written at the last `at`.
         fn at(&self, age: Duration) -> WalkNow {
-            self.0.lock().unwrap().written.after(age.as_micros() as u32)
+            self.0.lock().unwrap().written.after(age.as_micros() as u64)
         }
 
         fn set(&self, state: DriverState) {
@@ -2868,14 +2999,13 @@ mod tests {
         for (now, then) in rig.body().iter().zip(&body) {
             assert!(length(&minus(*now, *then)) < 1e-3, "{now:?} {then:?}");
         }
-        assert!(walk.log.said.iter().any(|l| l.contains("taken back, the driver adds nothing now")), "{:?}", walk.log.said);
+        assert!(walk.log.said.iter().any(|l| l.contains("active driver carry released, offset [0.0, 0.0, 0.0] m retained")), "{:?}", walk.log.said);
     }
 
-    /// The overlay dying in the middle of a walk (killed, crashed) leaves nothing: nothing of the walk is ever saved (the play
-    /// space is only previewed, and SteamVR drops a preview with its process; the driver adds nothing once its writer is gone,
-    /// `ffi_walk.rs`), so the next start finds SteamVR's setup as it was before the walk and walks from there.
+    /// Limitation of the preview transport with mixed tracking systems: when the owning client dies,
+    /// SteamVR drops its preview. The saved calibration and relative tracking remain intact.
     #[test]
-    fn a_crash_in_the_middle_leaves_both_universes_as_they_were() {
+    fn a_preview_owner_crash_drops_the_preview_but_preserves_the_saved_room() {
         for semantics in EVERY_SEMANTICS {
             let fake = Fake::new();
             let s = settings();

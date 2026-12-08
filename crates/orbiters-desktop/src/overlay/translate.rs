@@ -77,6 +77,7 @@ const NO_ANCHOR_AFTER: Duration = Duration::from_secs(4);
 // `translation-record-<time>.jsonl` there (`orbiters_translate::replay::Record`, as the world motion's recordings), and the file goes.
 use crate::translate_words::RECORD_FLAG;
 const RECORD_FOR: Duration = Duration::from_secs(120);
+mod record_marker;
 
 /// A recording of a real session (batch 1130 M round 11): every turn's head and sticks, every value VRChat said, the world's
 /// mapping to the play space as worked out, and where each translation was placed.
@@ -86,6 +87,7 @@ struct SessionRecord {
     file: std::io::BufWriter<std::fs::File>,
     began: Instant,
     flag: std::path::PathBuf,
+    marker: record_marker::Generation,
     placed: std::collections::HashMap<u64, (M34, f32)>,
 }
 
@@ -1018,7 +1020,7 @@ impl TranslateHost {
         if self.record.is_none() && self.record_checked.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1)) {
             self.record_checked = Some(now);
             let flag = orbiters_core::paths::logs_dir().join(RECORD_FLAG);
-            if flag.is_file() {
+            if let Some(marker) = record_marker::claim(&flag) {
                 let name = format!("translation-record-{}.jsonl", orbiters_core::now_utc_iso().replace([':', '.'], "-"));
                 let path = orbiters_core::paths::logs_dir().join(&name);
                 match std::fs::File::create(&path) {
@@ -1027,7 +1029,7 @@ impl TranslateHost {
                         let mut r = SessionRecord {
                             #[cfg(feature = "sandbox-eye-recording")]
                             eye_window: Arc::new(now + RECORD_FOR),
-                            file: std::io::BufWriter::new(file), began: now, flag, placed: Default::default() };
+                            file: std::io::BufWriter::new(file), began: now, flag, marker, placed: Default::default() };
                         r.write(&Record::Start { t: 0.0, player_height: self.motion.player_height, steps: self.turn_in_steps, desktop: false });
                         #[cfg(feature = "sandbox-eye-recording")]
                         { self.shared.locked().eye_window = Arc::downgrade(&r.eye_window); }
@@ -1035,7 +1037,7 @@ impl TranslateHost {
                     }
                     Err(e) => {
                         note(&format!("the recording could not be made: {e}")); // i18n: not shown (a log's line)
-                        let _ = std::fs::remove_file(&flag);
+                        marker.finish(&flag);
                     }
                 }
             }
@@ -1077,7 +1079,7 @@ impl TranslateHost {
             let t = r.t(Instant::now());
             r.write(&orbiters_translate::replay::Record::Mark { t, text: why.into() });
             let _ = r.file.flush();
-            let _ = std::fs::remove_file(&r.flag);
+            r.marker.finish(&r.flag);
             note(&format!("the recording ended ({why})")); // i18n: not shown (a log's line)
         }
     }

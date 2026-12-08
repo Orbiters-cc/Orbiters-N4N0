@@ -360,6 +360,12 @@ impl Tracker {
             && geometry::dot(delta, geometry::axis(&t.placed.pose, 0)).abs() + 0.5 * p.height.min(t.placed.height) < 0.5 * (p.width + t.placed.width)
     }
 
+    /// A remembered spelling can adjudicate a fresh near-match in the same footprint
+    /// after a miss. Dormant rows remain ineligible for display and scheduled checks.
+    pub(crate) fn known_rows(&self) -> impl Iterator<Item = &Track> {
+        self.tracks.iter().chain(&self.dormant)
+    }
+
     pub(crate) fn forget_rows(&mut self) {
         self.tracks.clear();
         self.dormant.clear();
@@ -1367,6 +1373,18 @@ mod tests {
         assert!(tracker.tracks.is_empty());
         tracker.update(96., vec![seen("Pickups", 0.)], &|_| Seen::Open);
         assert!(tracker.get(id).unwrap().settled() && tracker.get(id).unwrap().last_seen == 96.);
+    }
+
+    #[test]
+    fn archived_words_can_check_a_spelling_but_a_verified_change_replaces_them() {
+        let mut tracker = Tracker { world_reads: true, ..Tracker::default() };
+        for time in [0., 1.] { tracker.update(time, vec![seen("Gate", 0.)], &|_| Seen::Open); }
+        for time in [5., 6.5, 8.] { tracker.update(time, vec![], &|_| Seen::Open); }
+        assert!(tracker.tracks.is_empty());
+        assert_eq!(tracker.known_rows().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["Gate"]);
+        for time in [10., 11.5] { tracker.update(time, vec![seen("Late", 0.)], &|_| Seen::Open); }
+        assert_eq!(tracker.known_rows().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["Late"]);
+        assert!(tracker.tracks[0].settled());
     }
 
     #[test]

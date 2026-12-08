@@ -1629,7 +1629,7 @@ fn replay_rest_sources(turns: &[&str]) {
                     }
                 }
                 if turn == "url" && (step < 2 || !opened.is_empty()) { engine.record_stereo = Some(Vec::new()); }
-                let (read,mut timings) = engine.read_known_rows(&look,&settled,focus.map(|p| p.placed),&pipeline::exposed_spellings(&core.tracker.tracks,&look,&opened)).unwrap();
+                let (read,mut timings) = engine.read_known_rows(&look,&settled,focus.map(|p| p.placed),&pipeline::exposed_spellings(&core.tracker,&look,&opened)).unwrap();
                 if let Some(raw) = engine.record_stereo.take() {
                     let whole: Vec<_> = read.complete.iter().map(|l| (&l.text,l.boxed.bounds())).collect();
                     let accepted: Vec<_> = read.world.iter().flatten().map(|s| (&s.text,s.confidence)).collect();
@@ -1688,7 +1688,7 @@ fn independent_stereo_frames_retire_a_caption_until_its_new_words_hold() {
             let (read,mut timings) = if deliberate {
                 engine.read_checked_rows(&look,&settled,None)
             } else {
-                engine.read_known_rows(&look,&[],None,&pipeline::exposed_spellings(&core.tracker.tracks,&look,&[]))
+                engine.read_known_rows(&look,&[],None,&pipeline::exposed_spellings(&core.tracker,&look,&[]))
             }.unwrap();
             assert!(read.world.as_ref().unwrap().iter().any(|s| s.text == *word), "independent stereo reading of {word}");
             if i == 2 && deliberate { timings.verified_rows = original.into_iter().collect(); }

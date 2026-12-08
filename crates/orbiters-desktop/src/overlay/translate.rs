@@ -2124,7 +2124,7 @@ fn reading(
                 let (settled,exposed) = {
                     let c = lock();
                     (opened.iter().filter_map(|id| c.tracker.get(*id).map(|t| (t.placed,t.key.clone()))).collect::<Vec<_>>(),
-                     orbiters_translate::pipeline::exposed_spellings(&c.tracker.tracks,&look,&opened))
+                     orbiters_translate::pipeline::exposed_spellings(&c.tracker,&look,&opened))
                 };
                 let focus = focus.filter(|p| p.cover.is_none_or(|id| opened.contains(&id))).map(|p| p.placed);
                 #[cfg(feature = "sandbox-eye-recording")]

@@ -156,9 +156,9 @@ pub fn source_checks(
 /// A label whose source needs no translation leaves its letters visible. A weaker
 /// near-spelling of that known row must pass the same whole-span adjudication as a
 /// deliberate opening. This list never asks for a capture, hide or detector retry.
-pub fn exposed_spellings(tracks: &[Track], look: &Look, opened: &[u64]) -> Vec<(Placed,String)> {
+pub fn exposed_spellings(tracker: &crate::track::Tracker, look: &Look, opened: &[u64]) -> Vec<(Placed,String)> {
     let area=[edge::intersect(look.area,edge::capture(&look.pair,0)),edge::capture(&look.pair,1)];
-    tracks.iter().filter(|t| t.world_source && t.settled() && !opened.contains(&t.id)
+    tracker.known_rows().filter(|t| t.world_source && t.settled() && !opened.contains(&t.id)
         && !look.shown.iter().any(|face| face.track==Some(t.id))
         && whole_source(&t.placed,&look.pair.views,area))
         .map(|t|(t.placed,t.key.clone())).collect()

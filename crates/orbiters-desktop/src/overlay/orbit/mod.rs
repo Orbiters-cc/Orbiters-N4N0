@@ -1029,6 +1029,8 @@ pub struct Panels {
     elastic: bool,
     /// How fast the list was thrown, in its units a second.
     throw: f32,
+    /// What the wheel run into an end gives the list once it has glided there ([`list_scroll::glide`]).
+    wheel_bounce: f32,
     /// What a trackpad does to the sheet's list ([`Panels::scroll_precise`], [`elastic::Scroller`]: the same as Worlds' own list's), and the sheet it is on. Each scroll
     /// is told in numbers to `vr-test.log`, where a person's own hands are to be read, when a Mac's overlay asks for it.
     scroller: Scroller,
@@ -1297,6 +1299,7 @@ impl Panels {
             local_asked: Vec::new(),
             elastic: true,
             throw: 0.0,
+            wheel_bounce: 0.0,
             scroller: Scroller::default(),
             trackpad_sheet: None,
             trace_scrolls: false,
@@ -2135,9 +2138,7 @@ impl Panels {
             let max = panels::max_scroll(sheet, &self.facts);
             let (to, kick) = list_scroll::wheel(self.gallery_to, notches, max, self.elastic, |to| panels::snap_scroll(sheet, &self.facts, to));
             self.gallery_to = to;
-            if let Some(kick) = kick {
-                self.throw = kick;
-            }
+            self.wheel_bounce = kick.unwrap_or(0.0);
         }
     }
 
@@ -6229,7 +6230,7 @@ impl Panels {
         if free {
             let was = self.facts.gallery_scroll;
             let moving = self.throw != 0.0;
-            (self.facts.gallery_scroll, self.throw, self.gallery_to) = scroll_step(was, self.throw, self.gallery_to, max, dt, self.elastic);
+            (self.facts.gallery_scroll, self.throw, self.gallery_to) = list_scroll::glide(was, self.throw, self.gallery_to, max, dt, self.elastic, &mut self.wheel_bounce);
             // Come to rest: with its first row whole.
             if moving && self.throw == 0.0 {
                 if let Some(sheet) = self.facts.sheet {

@@ -2893,12 +2893,20 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         }
     }
 
+    /// A turn of a canvas of its own (N4N0's menu, the pane beside a small view: [`crate::overlay::menu`]) at `now`: its list goes on, whatever else is
+    /// painted, and whether the panel is to be painted now. The list went on only at a paint there, and a paint came only when something else changed:
+    /// a throw let go with every picture loaded stood where the hand left it (verification of b1208, W1).
+    pub fn turn_wants_paint(&mut self, now: Instant) -> bool {
+        let _ = self.step_list(now);
+        self.wants_paint()
+    }
+
     /// Whether the panel should be painted now (something changed or moves), at most 45 times a second.
     pub fn wants_paint(&self) -> bool {
         // The CPU replay draws at frozen time with acknowledged local pictures.
         // A real-time caret/fade tick must not keep that settled fixture busy.
         if self.paint_fixture.is_some() { return self.hole_changed || self.panel.dirty || self.facts_pending; }
-        let since = self.last_paint.map(|t| t.elapsed());
+        let since = self.last_paint.map(|t| self.now().saturating_duration_since(t));
         // (while a trackpad's scroll or its spring moves the list, at each of the display's frames)
         let due = since.is_none_or(|t| t >= Duration::from_millis(if self.panel.gliding() { 4 } else { 22 }));
         let facts = self.facts_pending && since.is_none_or(|t| t >= FACTS_EVERY);
@@ -3674,5 +3682,75 @@ mod carousel_tests {
         let hole = worlds.small_hole().expect("its hole");
         assert_eq!(worlds.stick_spot(hole.center().x, hole.center().y), Some(panel::StickSpot::InCapture));
         assert_eq!(worlds.stick_spot(200.0, 300.0), None);
+    }
+}
+
+#[cfg(test)]
+mod own_canvas_tests {
+    use super::*;
+
+    /// Verification of b1208, W1: Worlds on a canvas of its own (N4N0's menu, the pane beside a small view: `overlay/menu.rs`) is painted only when
+    /// [`Worlds::wants_paint`] says so, and painting clears what changed. Its list went on only at a paint: a fling let go with every picture in and nothing else
+    /// moving stood where the hand left it. Each of that canvas's turns ([`Worlds::turn_wants_paint`]) takes the list on now: the fling travels and comes to rest.
+    #[test]
+    fn a_fling_on_a_canvas_of_its_own_travels_and_comes_to_rest() {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let mut worlds = Worlds::alone(ctx.clone());
+        let previews: Vec<String> = (1..=120u64)
+            .map(|i| format!(r#"{{"slot":{i},"key":{i},"id":{i},"worldId":"wrld_00000000-0000-4000-8000-{i:012}","name":"World {i}","author":"a","uploader":"b","view":{{"position":[0,1,0],"target":[0,1,1]}}}}"#))
+            .collect();
+        worlds.listing_for_test(catalog::parse(&format!(r#"{{"previews":[{}],"feedback":{{}}}}"#, previews.join(","))).unwrap());
+        worlds.relay_to(Status { headset: true, ..Default::default() });
+        worlds.open = true;
+        let t0 = Instant::now();
+        let turn = Duration::from_micros(13_889);
+        let mut at = t0;
+        // The canvas's turn: the list's, then a paint when it is wanted. What changed is cleared by the paint.
+        let mut turn_of = |worlds: &mut Worlds, at: Instant| -> bool {
+            worlds.clock_for_test(at);
+            let wanted = worlds.turn_wants_paint(at);
+            if wanted {
+                let _ = worlds.prepare_paint(&ctx);
+            }
+            wanted
+        };
+        // Shown, measured, its first fades over: nothing left to paint.
+        let _ = worlds.target_for_test(Target::Field);
+        for _ in 0..300 {
+            at += turn;
+            turn_of(&mut worlds, at);
+        }
+        assert!(!worlds.wants_paint(), "settled: {:?}", worlds.status());
+        let (most, row) = worlds.panel.list_measure_for_test();
+        assert!(most > 2000.0 && row > 100.0, "{most} {row}");
+        // A fling: pressed on the list, 8 frames of 30 units up, let go moving.
+        worlds.hover_alone(Some((300.0, 500.0)));
+        assert!(worlds.press_alone());
+        for i in 1..=8 {
+            at += turn;
+            worlds.clock_for_test(at);
+            worlds.hover_alone(Some((300.0, 500.0 - 30.0 * i as f32)));
+            turn_of(&mut worlds, at);
+        }
+        let let_go = worlds.list_scroll_for_test();
+        worlds.release_alone();
+        let (mut paints, mut rest) = (0, None);
+        for n in 0..(5 * 72) {
+            at += turn;
+            if turn_of(&mut worlds, at) {
+                paints += 1;
+            }
+            if rest.is_none() && !worlds.panel.gliding() {
+                rest = Some(n);
+            }
+        }
+        let carried = worlds.list_scroll_for_test() - let_go;
+        assert!(carried > 200.0, "the fling carried it on: {carried} units");
+        assert!(paints > 20, "painted as it went: {paints}");
+        assert!(rest.is_some_and(|n| n < 4 * 72), "at rest within 4 s: {rest:?}");
+        let x = worlds.list_scroll_for_test();
+        assert!((x / row - (x / row).round()).abs() < 1e-3, "at rest with a row whole at the top: {x} ({row} a row)");
+        assert!(!worlds.wants_paint());
     }
 }

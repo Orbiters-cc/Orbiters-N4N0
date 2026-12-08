@@ -93,7 +93,7 @@ fn cycle(scene: &Scene, parallel: bool) -> anyhow::Result<()> {
     stage("text reader loaded", t);
     let look = |engine: &mut orbiters_translate::pipeline::Engine| {
         let pair = orbiters_translate::place::Pair { pictures: [scene.left.view(), scene.left.view()], from: [[0, 0]; 2], views: [scene.view, scene.view] };
-        engine.read(&orbiters_translate::pipeline::Look { pair, area: scene.area, shown: &[], zoom: None }).map(|r| r.0)
+        engine.read(&orbiters_translate::pipeline::Look { pair, area: scene.area, shown: &[], zoom: None }).map(|r| r.0.complete)
     };
     let t = Instant::now();
     let found = look(&mut engine)?;

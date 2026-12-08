@@ -51,6 +51,28 @@ pub(crate) struct Label {
     pub picture: Arc<Painted>,
 }
 
+/// The view a picture of `size` pixels is read through when nothing says where the view looks: an eye at the origin looking along -Z, VRChat's default field
+/// of view (degrees from top to bottom: one picture tells no distance, so it only sets how large letters are in degrees, which the reader's rules measure).
+pub(crate) fn view(size: [u32; 2]) -> EyeView {
+    Lens::new(size, FOV_DEFAULT_DEG).view(Pose::default())
+}
+
+/// Where a translation's quad lies in the picture it was read in, pixels of that picture: the box round its corners seen through [`view`]. `None` when it is
+/// not in front.
+pub(crate) fn screen_rect(quad: &Quad, size: [u32; 2]) -> Option<Rect> {
+    let v = view(size);
+    let corners = Placed { pose: quad.pose, width: quad.width, height: quad.height, measured: false, distance: 0.0 }.corners();
+    let points: Option<Vec<[f32; 2]>> = corners.iter().map(|c| v.project(*c)).collect();
+    let points = points?;
+    let (mut min, mut max) = (pos2(f32::MAX, f32::MAX), pos2(f32::MIN, f32::MIN));
+    for p in points {
+        min = min.min(pos2(p[0], p[1]));
+        max = max.max(pos2(p[0], p[1]));
+    }
+    let r = Rect::from_min_max(min, max);
+    (r.is_finite() && r.width() >= 2.0 && r.height() >= 2.0).then_some(r)
+}
+
 /// What a look at a flat picture reads: all of it, and every other look its middle at its own scale too.
 pub(crate) fn look<'a>(rgba: &'a [u8], size: [u32; 2], zoom_now: bool) -> Look<'a> {
     let v = view(size);
@@ -285,7 +307,7 @@ mod tests {
     use super::*;
 
     fn painted(colour: [u8; 4], w: u32, h: u32) -> Arc<Painted> {
-        Arc::new(Painted { width: w, height: h, rgba: colour.iter().copied().cycle().take((w * h * 4) as usize).collect(), quad_width: 0.1, quad_height: 0.02 })
+        Arc::new(Painted { font_descent_px: 0., top_extra_px: 0, leading_px: 0, width: w, height: h, rgba: colour.iter().copied().cycle().take((w * h * 4) as usize).collect(), quad_width: 0.1, quad_height: 0.02 })
     }
 
     fn label(track: u64, x: f32, y: f32, w: f32, h: f32) -> Label {

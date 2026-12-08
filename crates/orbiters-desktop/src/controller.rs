@@ -2308,7 +2308,7 @@ impl Controller {
         let mut locomotion: Vec<(String, f32)> = Vec::new();
         let translating = self.view().settings.translate.enabled
             || self.world_motion.load(Ordering::Relaxed)
-            || (cfg!(debug_assertions) && (std::env::var_os("ORBITERS_TRANSLATE_ON").is_some() || std::env::var_os("ORBITERS_TRANSLATE_ON_FILE").is_some()));
+            || ((cfg!(debug_assertions) || std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_some()) && (std::env::var_os("ORBITERS_TRANSLATE_ON").is_some() || std::env::var_os("ORBITERS_TRANSLATE_ON_FILE").is_some()));
         for event in events.drain(..) {
             if translating {
                 match &event {
@@ -4088,6 +4088,7 @@ fn spawn_watchers(ctl: Shared) {
                 // after VRChat closes; only a running VRChat is in a world. Until the log is read to its end, the world
                 // it names may be one left long ago: it is neither shown nor given to a session.
                 let events = log.poll();
+                ctl.world_anchor_log(&events);
                 if let Some((name, from, to)) = log.last_read() {
                     history_changed |= history.follow(name, from, to, &events);
                 }

@@ -5872,9 +5872,11 @@ dependencies = [
  "orbiters-ui",
  "ort",
  "png",
+ "regex",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "unicode-segmentation",
  "ureq 3.4.2",
 ]
 

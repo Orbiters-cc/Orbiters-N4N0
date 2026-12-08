@@ -269,10 +269,20 @@ pub struct Cache {
 
 impl Cache {
     const MOST: usize = 4000;
+    // Older entries carry no provider identity. Recompute just the language pairs
+    // for which that unidentified provider could have used the wrong M2M100 ID.
+    const CORRECTED_IDS: &str = "m2m100-100/";
+    fn needs_corrected_ids(target: &str, source: &str) -> bool {
+        crate::builtin::formerly_misrouted(target.rsplit('/').next().unwrap_or(target))
+            || crate::language::guess(&crate::addresses::prose(source)).is_some_and(crate::builtin::formerly_misrouted)
+    }
+
     pub fn get(&self, target: &str, text: &str) -> Option<&String> {
         self.map.get(target)?.get(text)
     }
     pub fn put(&mut self, target: &str, text: &str, translation: String) {
+        // This also validates cached translations written before addresses were protected.
+        if crate::addresses::only(text) || !crate::addresses::valid_answer(text,&translation) { return; }
         let texts = self.map.entry(target.to_string()).or_default();
         if texts.insert(text.to_string(), translation).is_none() {
             self.order.push_back((target.to_string(), text.to_string()));
@@ -308,7 +318,11 @@ impl Cache {
         if let Ok(text) = std::fs::read_to_string(path) {
             for line in text.lines() {
                 if let Ok((target, source, translation)) = serde_json::from_str::<(String, String, String)>(line) {
-                    cache.put(&target, &source, translation);
+                    if let Some(stamped) = target.strip_prefix(Self::CORRECTED_IDS) {
+                        cache.put(stamped, &source, translation);
+                    } else if !Self::needs_corrected_ids(&target, &source) {
+                        cache.put(&target, &source, translation);
+                    }
                 }
             }
         }
@@ -320,7 +334,10 @@ impl Cache {
         let mut out = String::new();
         for (target, text) in &self.order {
             if let Some(t) = self.get(target, text) {
-                out.push_str(&serde_json::to_string(&(target, text, t)).unwrap_or_default());
+                let stored_target = if Self::needs_corrected_ids(target,text) {
+                    std::borrow::Cow::Owned(format!("{}{target}",Self::CORRECTED_IDS))
+                } else { std::borrow::Cow::Borrowed(target.as_str()) };
+                out.push_str(&serde_json::to_string(&(stored_target, text, t)).unwrap_or_default());
                 out.push('\n');
             }
         }
@@ -339,6 +356,26 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_legacy_pairs_with_shifted_model_tokens_are_read_again() {
+        let path=std::env::temp_dir().join(format!("orbiters-model-token-map-{}.jsonl",std::process::id()));
+        std::fs::write(&path,concat!(
+            "[\"zh\",\"Rain\",\"old answer\"]\n",
+            "[\"world-roundtrip-v1/fr\",\"出口\",\"old answer\"]\n",
+            "[\"fr\",\"Rain\",\"La pluie\"]\n")).unwrap();
+        let mut c=Cache::load(&path);
+        assert!(c.get("zh","Rain").is_none());
+        assert!(c.get("world-roundtrip-v1/fr","出口").is_none());
+        assert_eq!(c.get("fr","Rain").map(String::as_str),Some("La pluie"));
+        c.put("zh","Rain","雨".into());
+        c.put("world-roundtrip-v1/fr","出口","Sortie".into());
+        c.save(&path).unwrap();
+        let c=Cache::load(&path);
+        assert_eq!(c.get("zh","Rain").map(String::as_str),Some("雨"));
+        assert_eq!(c.get("world-roundtrip-v1/fr","出口").map(String::as_str),Some("Sortie"));
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn the_cache_keeps_exact_texts_by_language_and_lets_the_oldest_go() {

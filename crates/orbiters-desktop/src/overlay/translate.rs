@@ -25,12 +25,21 @@
 
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
+#[cfg(windows)]
+#[cfg(feature = "sandbox-eye-recording")]
+mod check_record;
+// The default test build reserves this name. Compiling in the writer would redefine the module.
+#[cfg(all(windows, test, not(feature = "sandbox-eye-recording")))]
+mod check_record {}
+mod peek;
+mod quiet;
+
 use super::Presenter;
 use crate::backend::Ctl;
 use crate::state::{Snapshot, TranslateState, TranslateStatus, WorldFollow};
 use orbiters_core::settings::{TranslateProvider, TranslateSettings, TranslateShow};
 use orbiters_openvr::{self as vr, overlay_flag, Matrix34};
-use orbiters_translate::core::{Activity, Core, Reader, Scene, MOST_SHOWN};
+use orbiters_translate::core::{Activity, Core, Reader, Scene, MOST_WORLD_SHOWN};
 use orbiters_translate::geometry::M34;
 use orbiters_translate::motion::{self, Locomotion};
 use orbiters_translate::paint::Painted;
@@ -46,6 +55,9 @@ use std::time::{Duration, Instant};
 const SORT_ORDER: u32 = 6;
 /// How long a translation takes to appear and to go.
 const FADE: Duration = Duration::from_millis(180);
+/// Maximum time spent waiting for proof of a hide before restoring the overlay and trying another look.
+// near17k: 154/155 proved copies took 2–4 indices after acknowledgement, one took 5.
+const PEEK_BUDGET: Duration = Duration::from_millis(85);
 /// How old the compositor's mirror picture is when read, against the head poses recorded (the camera tiles' measure).
 const EYE_AGE: Duration = Duration::from_millis(15);
 /// A look's area wider than this (pixels) is read again, in part, at its own scale.
@@ -65,13 +77,17 @@ const NO_ANCHOR_AFTER: Duration = Duration::from_secs(4);
 // `translation-record-<time>.jsonl` there (`orbiters_translate::replay::Record`, as the world motion's recordings), and the file goes.
 use crate::translate_words::RECORD_FLAG;
 const RECORD_FOR: Duration = Duration::from_secs(120);
+mod record_marker;
 
 /// A recording of a real session (batch 1130 M round 11): every turn's head and sticks, every value VRChat said, the world's
 /// mapping to the play space as worked out, and where each translation was placed.
 struct SessionRecord {
+    #[cfg(feature = "sandbox-eye-recording")]
+    eye_window: Arc<Instant>,
     file: std::io::BufWriter<std::fs::File>,
     began: Instant,
     flag: std::path::PathBuf,
+    marker: record_marker::Generation,
     placed: std::collections::HashMap<u64, (M34, f32)>,
 }
 
@@ -97,6 +113,18 @@ fn world_follow(held_for: Option<Duration>, heard: bool, frame: motion::AnchorFr
         (Some(held), false, _) if held >= NO_ANCHOR_AFTER => WorldFollow::NoAnchor,
         (Some(_), false, _) => WorldFollow::Waiting,
     }
+}
+
+/// Turned away from, a line is kept this long while N4N0's eyes anchor holds the world (seconds), as on the desktop: looking back
+/// finds it where it was, translated, on the first frame its words are in view again.
+const ANCHORED_AWAY_S: f64 = 60.0;
+
+/// How long the reader keeps a line out of view (`None`: [`orbiters_translate::track::OUT_OF_VIEW_S`]). Batch 1206, the near sign:
+/// looking away 9 s and back (a person's most common gesture) lost every label, and each came back only when read anew, 4.5 to 7 s
+/// later, at the same place within 3 to 8 cm; the eyes anchor had kept their places. Without it (no anchor, the first one at the
+/// head, nothing read yet) the sticks alone may have slid the world, and a line kept long would be off its words: 6 s, as before.
+fn away_for(follow: WorldFollow) -> Option<f64> {
+    (follow == WorldFollow::Eyes).then_some(ANCHORED_AWAY_S)
 }
 
 fn follow_name(f: WorldFollow) -> &'static str {
@@ -216,6 +244,8 @@ fn camera_panel(now: Instant) -> Option<Pane> {
 /// What the overlay's turn and the reading thread share.
 #[derive(Default)]
 struct Shared {
+    #[cfg(feature = "sandbox-eye-recording")]
+    eye_window: std::sync::Weak<Instant>,
     /// Head poses (anchor space: [`Locomotion::anchor`]) by time, the last two seconds.
     heads: VecDeque<(Instant, M34)>,
     /// The same in standing space, for the held screen (batch 1206): it and the eyes reading through it are where SteamVR has them, and
@@ -225,6 +255,9 @@ struct Shared {
     /// they last moved it.
     moved: [f32; 2],
     moved_at: Option<Instant>,
+    anchor_error: [f32; 2],
+    /// Physical registration time on the same clock as the mirror copy.
+    eyes_anchor_at: Option<Instant>,
     /// Lines found again elsewhere than the anchors had them: by how much (anchor space), for the walking speed to learn.
     corrections: Vec<(orbiters_translate::geometry::V3, Option<f32>)>,
     /// SteamVR's eye-to-head transforms and projection tangents (left, right).
@@ -238,11 +271,21 @@ struct Shared {
     steady: bool,
     /// The translations shown now, to mask them out of what is read.
     shown: Vec<Shown>,
+    /// How the turn follows VRChat's world now: how long the reader keeps a line turned away from ([`away_for`]).
+    world: WorldFollow,
     settings: Option<(TranslateSettings, String)>,
     /// VRChat's frames over the last two seconds.
     load: FrameLoad,
     /// What the thread found: the latest scene, and what it is doing.
     scene: Option<Scene>,
+    /// The world's registration as the overlay's estimate has it ([`motion::Locomotion::registration`]), and the last one the
+    /// thread has cleared its lines for: until it has, its scenes are of the lines placed before, and none is shown.
+    registration: u32,
+    registration_cleared: u32,
+    /// Lines back on screen, drawn at once but not yet confirmed ([`orbiters_translate::track::Track::returned`]): their
+    /// frame and overlay state for the due labels in one reading crop.
+    peek: peek::Peek,
+    quiet_checks: quiet::QuietChecks,
     status: TranslateStatus,
     /// The built-in translator's model, when it is the one translating (batch 1203).
     model: ModelTrack,
@@ -301,6 +344,7 @@ fn matrix(m: &M34) -> Matrix34 {
 }
 
 struct Slot {
+    world_source: bool,
     handle: vr::OverlayHandle,
     track: Option<u64>,
     picture: Option<Arc<Painted>>,
@@ -313,6 +357,8 @@ struct Slot {
     visible: bool,
     /// Not seen through the pane translation looks through: faded out, kept for when it is again.
     outside: bool,
+    /// Hidden for the reading thread's look at the words under it ([`Shared::peek`]).
+    peeked: Option<peek::Opening>,
 }
 
 /// The translations over VRChat's camera's screen: one overlay, its picture the camera's translations alone (clear elsewhere).
@@ -349,8 +395,17 @@ pub struct TranslateHost {
     turn_in_steps: bool,
     /// The anchor-to-tracking transform the overlays were last placed with.
     placed_with: M34,
+    /// The world's registration the shown lines were placed in ([`motion::Locomotion::registration`]).
+    registration_seen: u32,
     /// OSC speeds taken since the last line in translate.log.
     osc_count: u32,
+    /// VRChat's tracking scale as last said (batch 1206), for a fresh estimate.
+    tracking_scale: Option<f32>,
+    /// The fused anchor's references and movers, and its last correction, as last written to translate.log (batch 1206: each
+    /// decision of the anchor is a line, so a failed try can be told from the log).
+    fused_logged: (u64, u64, (f32, f32)),
+    /// The scale check's verdicts already logged ([`orbiters_translate::fuse::ScaleCheck::changes`]).
+    scale_logged: u32,
     motion_logged: Option<Instant>,
     /// Development builds: `ORBITERS_TRANSLATE_NO_MOTION` leaves translations in tracking space as before 0.3.5-dev.49
     /// (sticks not followed, lines found again elsewhere measured and logged but not moved), to measure the difference.
@@ -406,7 +461,11 @@ impl Default for TranslateHost {
             clock: Instant::now(),
             turn_in_steps: false,
             placed_with: orbiters_translate::geometry::IDENTITY,
+            registration_seen: 0,
             osc_count: 0,
+            tracking_scale: None,
+            fused_logged: (0, 0, (0.0, 0.0)),
+            scale_logged: 0,
             motion_logged: None,
             no_motion: cfg!(debug_assertions) && std::env::var_os("ORBITERS_TRANSLATE_NO_MOTION").is_some(),
             log_osc: cfg!(debug_assertions) && std::env::var_os("ORBITERS_TRANSLATE_LOG_TEXT").is_some(),
@@ -515,8 +574,10 @@ impl TranslateHost {
         // A development build in the VR sandbox may be told to translate by the environment, its settings untouched (the
         // sandbox restores the person's own afterwards): `ORBITERS_TRANSLATE_ON=1`, or `ORBITERS_TRANSLATE_ON_FILE` naming
         // a file whose presence turns it on (to measure the same scene with it on and off).
-        let measuring = cfg!(debug_assertions) && std::env::var_os("ORBITERS_TRANSLATE_ON_FILE").is_some();
-        let forced = cfg!(debug_assertions)
+        // (A release build too, when the VR sandbox started it: batch 1206's release-profile proofs.)
+        let sandboxed = cfg!(debug_assertions) || std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_some();
+        let measuring = sandboxed && std::env::var_os("ORBITERS_TRANSLATE_ON_FILE").is_some();
+        let forced = sandboxed
             && (std::env::var_os("ORBITERS_TRANSLATE_ON").is_some() || std::env::var_os("ORBITERS_TRANSLATE_ON_FILE").is_some_and(|f| std::path::Path::new(&f).exists()));
         let now = Instant::now();
         // VRChat's camera with its Translate tile on: read from the press, the reader stopping with the tile (batch 1206).
@@ -538,7 +599,16 @@ impl TranslateHost {
         if self.thread.is_none() {
             self.start(cx.steamvr);
             self.motion = Locomotion::default();
+            self.fused_logged = (0, 0, (0.0, 0.0));
+            self.scale_logged = 0;
+            if let Some(tuning) = super::world_motion::sandbox_tuning() {
+                note("world following: the VR sandbox asked for batch 1205's anchor estimate (anchor-batch-1205.on)"); // i18n: not shown (a log's line)
+                self.motion.tuning = tuning;
+            }
             self.motion.read_player_height(vrchat_player_height());
+            if let Some(s) = self.tracking_scale {
+                self.motion.osc_value(0.0, motion::TRACKING_SCALE, s);
+            }
             self.turn_in_steps = super::worlds::view::vrchat_turns_in_steps().unwrap_or(false);
             self.placed_with = self.motion.to_tracking;
         }
@@ -552,6 +622,9 @@ impl TranslateHost {
         for (at, name, value) in cx.locomotion.iter() {
             let (at, value) = (at.saturating_duration_since(self.clock).as_secs_f64(), *value);
             self.motion.osc_value(at, name, value);
+            if name == motion::TRACKING_SCALE {
+                self.tracking_scale = Some(value);
+            }
             if self.log_osc && value != 0.0 {
                 note(&format!("osc {name} {value:.3} at {at:.3}")); // i18n: not shown (a log's line)
             }
@@ -570,6 +643,16 @@ impl TranslateHost {
             });
         }
         self.log_motion();
+        // The world's registration lost (a teleport, a respawn, another scale: batch 1207 review): what is shown was placed in a
+        // frame nothing carries over. It goes at once, and the lines are placed again from what is seen (their translations kept).
+        if self.motion.registration != self.registration_seen {
+            self.registration_seen = self.motion.registration;
+            for slot in &mut self.slots {
+                slot.to = 0.0;
+                slot.alpha = slot.alpha.min(f32::MIN_POSITIVE);
+            }
+            note("the world's registration was lost (a let-go of the anchor within its reach, or another scale): the lines shown are hidden and read again"); // i18n: not shown (a log's line)
+        }
         // How the world is followed: N4N0's anchor asked for (held, as the service says as it tells the avatar, or another avatar
         // worn since it was), readings come or not. A drop anew (a moment let go) changes nothing of it; another avatar starts it
         // again from nothing read (batch 1205: the last avatar's anchor was still said after an avatar without one was put on).
@@ -662,6 +745,11 @@ impl TranslateHost {
                 s.moved_at = Some(now);
             }
             s.moved = self.motion.total;
+            let position = self.motion.fused.pos.iter().map(|p| p.xx).fold(0.0f64, f64::max);
+            s.eyes_anchor_at = if follow == WorldFollow::Eyes && held && self.motion.fused.reference.is_some() {
+                self.motion.fused.last_at.map(|t| self.clock + Duration::from_secs_f64(t.max(0.0)))
+            } else { None };
+            s.anchor_error = [position.sqrt() as f32, self.motion.fused.yaw.xx.sqrt() as f32];
             // Lines found again elsewhere: how far the walk was misjudged, in tracking space, to learn the speed from.
             for (by, turned) in std::mem::take(&mut s.corrections) {
                 let by = orbiters_translate::geometry::rotate(&self.motion.to_tracking, by);
@@ -686,7 +774,9 @@ impl TranslateHost {
             s.paused = covered;
             s.settings = Some((settings.clone(), target(&cx.snap.settings)));
             s.load = self.load;
-            (s.scene.take(), s.status.clone(), s.model.clone(), s.flat.clone(), s.flat_stale, s.flat_shift)
+            s.registration = self.motion.registration;
+            let cleared = s.registration_cleared == self.motion.registration;
+            (s.scene.take().filter(|_| cleared), s.status.clone(), s.model.clone(), s.flat.clone(), s.flat_stale, s.flat_shift)
         });
         let scene = match exchanged {
             Some((scene, status, model, flat, stale, shift)) => {
@@ -758,16 +848,36 @@ impl TranslateHost {
         }
         self.animate(cx.overlay, cx.presenter, dt);
         let shown: Vec<Shown> =
-            self.slots.iter().filter(|s| s.visible && s.track.is_some()).map(|s| Shown { pose: s.pose, width: s.width, height: s.picture.as_ref().map_or(0.0, |p| p.quad_height), track: s.track }).collect();
+            self.slots.iter().filter(|s| s.visible && s.track.is_some()).map(|s| Shown { pose: s.pose, width: s.width, height: s.picture.as_ref().map_or(0.0, |p| s.width * p.height as f32 / p.width as f32), track: s.track }).collect();
         let shown_now = match through {
             Through::World => self.slots.iter().filter(|s| s.visible && s.to > 0.5).count() as u32,
             Through::Screen => screen.shown.unwrap_or(0),
             Through::Camera => camera_shown.unwrap_or(0),
         };
         // What the turn shows, masked out of what is read, and for the reading thread's log line too (never waited for either).
+        let mut restored = Vec::new();
         if let Some(mut s) = self.shared.try_locked() {
+            if through != Through::World || covered || s.registration != self.motion.registration || turn_speed(&s.heads) > FAST_TURN {
+                s.peek.restore();
+            }
+            let head = self.motion.anchor(&m34(&poses[0].device_to_absolute));
+            let views = s.eyes.filter(|_| through == Through::World && !covered && poses[0].pose_is_valid).map(|(eyes,raw)| [0,1].map(|k|
+                orbiters_translate::geometry::EyeView {eye:orbiters_translate::geometry::compose(&head,&eyes[k]),
+                    mirror:orbiters_translate::geometry::Mirror::whole_eye(raw[k]),size:[1000.;2]}));
+            let speed = turn_speed(&s.heads).max(orbiters_translate::geometry::norm(poses[0].angular_velocity).to_degrees());
+            let Shared {peek,quiet_checks,..} = &mut *s;
+            quiet_checks.observe(now,self.motion.registration,views,&shown,speed);
+            peek.apply(cx.overlay, cx.steamvr, &mut self.slots, &self.motion, &shown, quiet_checks, &mut restored);
             s.shown = shown;
             s.status.shown = shown_now;
+            s.world = follow;
+        } else {
+            // The render turn owns the handles. It can restore an expired hide even if
+            // the reading thread is stalled inside a driver call or owns the shared lock.
+            peek::restore_overdue(cx.overlay, &mut self.slots, &mut restored);
+        }
+        if !restored.is_empty() {
+            note(&format!("source-check {} OpenVR hide request to show request (check, track, ms) {restored:?}",std::process::id())); // i18n: not shown
         }
         self.record_placed(now);
         let recording_s = self.record.as_ref().map(|r| RECORD_FOR.saturating_sub(now.saturating_duration_since(r.began)).as_secs() as u32);
@@ -863,23 +973,26 @@ impl TranslateHost {
 
     /// The scene's quads onto the pooled overlays: a line keeps its overlay while it shows.
     fn place(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, scene: &Scene) {
-        let wanted: Vec<_> = scene.quads.iter().take(MOST_SHOWN).collect();
+        let wanted: Vec<_> = scene.quads.iter().take(MOST_WORLD_SHOWN).collect();
         // Lines no longer wanted fade out.
         for slot in &mut self.slots {
             if slot.track.is_some_and(|t| !wanted.iter().any(|q| q.track == t)) {
                 slot.to = 0.0;
+                if slot.world_source {
+                    slot.alpha = slot.alpha.min(f32::MIN_POSITIVE);
+                }
             }
         }
         for q in wanted {
             let at = self.slots.iter().position(|s| s.track == Some(q.track)).or_else(|| self.slots.iter().position(|s| s.to == 0.0 && s.alpha <= 0.0)).or_else(|| {
-                (self.slots.len() < MOST_SHOWN).then_some(()).and_then(|()| {
+                (self.slots.len() < MOST_WORLD_SHOWN).then_some(()).and_then(|()| {
                     let i = self.slots.len();
                     // SteamVR's slots all taken (`overlay::slots`): no line for now, asked again on the next one (a 0 kept here was a line lost for good).
                     let handle = super::slots::create(overlay, &format!("{}.translate.{i}", super::KEY), "Orbiters translation").ok()?; // i18n: not shown (a name for SteamVR)
                     // Straight alpha (paint.rs says why): the flag stays off.
                     let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, false);
                     let _ = overlay.set_sort_order(handle, SORT_ORDER);
-                    self.slots.push(Slot { handle, track: None, picture: None, pose: q.pose, width: q.width, alpha: 0.0, to: 0.0, visible: false, outside: false });
+                    self.slots.push(Slot { handle, world_source: false, track: None, picture: None, pose: q.pose, width: q.width, alpha: 0.0, to: 0.0, visible: false, outside: false, peeked: None });
                     Some(i)
                 })
             });
@@ -890,7 +1003,7 @@ impl TranslateHost {
                 let Ok(handle) = super::slots::create(overlay, &format!("{}.translate.{i}", super::KEY), "Orbiters translation") else { continue }; // i18n: not shown (a name for SteamVR)
                 let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, false);
                 let _ = overlay.set_sort_order(handle, SORT_ORDER);
-                *slot = Slot { handle, track: None, picture: None, pose: q.pose, width: q.width, alpha: 0.0, to: 0.0, visible: false, outside: false };
+                *slot = Slot { handle, world_source: false, track: None, picture: None, pose: q.pose, width: q.width, alpha: 0.0, to: 0.0, visible: false, outside: false, peeked: None };
             }
             let new_line = slot.track != Some(q.track);
             if new_line || !slot.picture.as_ref().is_some_and(|p| Arc::ptr_eq(p, &q.picture)) {
@@ -901,6 +1014,7 @@ impl TranslateHost {
             if new_line {
                 slot.alpha = 0.0;
             }
+            slot.world_source = q.world_source;
             slot.track = Some(q.track);
             slot.to = 1.0;
             if new_line || slot.pose != q.pose || slot.width != q.width {
@@ -919,19 +1033,24 @@ impl TranslateHost {
         if self.record.is_none() && self.record_checked.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1)) {
             self.record_checked = Some(now);
             let flag = orbiters_core::paths::logs_dir().join(RECORD_FLAG);
-            if flag.is_file() {
+            if let Some(marker) = record_marker::claim(&flag) {
                 let name = format!("translation-record-{}.jsonl", orbiters_core::now_utc_iso().replace([':', '.'], "-"));
                 let path = orbiters_core::paths::logs_dir().join(&name);
                 match std::fs::File::create(&path) {
                     Ok(file) => {
                         note(&format!("recording how translations follow the world for {} s to {name}", RECORD_FOR.as_secs())); // i18n: not shown (a log's line)
-                        let mut r = SessionRecord { file: std::io::BufWriter::new(file), began: now, flag, placed: Default::default() };
+                        let mut r = SessionRecord {
+                            #[cfg(feature = "sandbox-eye-recording")]
+                            eye_window: Arc::new(now + RECORD_FOR),
+                            file: std::io::BufWriter::new(file), began: now, flag, marker, placed: Default::default() };
                         r.write(&Record::Start { t: 0.0, player_height: self.motion.player_height, steps: self.turn_in_steps, desktop: false });
+                        #[cfg(feature = "sandbox-eye-recording")]
+                        { self.shared.locked().eye_window = Arc::downgrade(&r.eye_window); }
                         self.record = Some(r);
                     }
                     Err(e) => {
                         note(&format!("the recording could not be made: {e}")); // i18n: not shown (a log's line)
-                        let _ = std::fs::remove_file(&flag);
+                        marker.finish(&flag);
                     }
                 }
             }
@@ -973,13 +1092,58 @@ impl TranslateHost {
             let t = r.t(Instant::now());
             r.write(&orbiters_translate::replay::Record::Mark { t, text: why.into() });
             let _ = r.file.flush();
-            let _ = std::fs::remove_file(&r.flag);
+            r.marker.finish(&r.flag);
             note(&format!("the recording ended ({why})")); // i18n: not shown (a log's line)
         }
     }
 
+    /// Each decision of the fused anchor as it is taken: a new reference (the anchor dropped anew), a world that moved by itself,
+    /// a correction too large to ease (shown at once), with what it was decided on.
+    fn log_anchor_decisions(&mut self) {
+        let check = &self.motion.scale_check;
+        if check.changes != self.scale_logged {
+            self.scale_logged = check.changes;
+            let (vrchat, theirs) = check.last.unzip();
+            let verdict = if check.doubted {
+                "the anchor's distances keep disagreeing with VRChat's log: following the distances" // i18n: not shown (a log's line)
+            } else {
+                "VRChat's logged scale followed again" // i18n: not shown (a log's line)
+            };
+            note(&format!("world scale: {verdict}; VRChat's log {vrchat:?}, the distances' {theirs:?}, now {:.3}", self.motion.world_scale())); // i18n: not shown (a log's line)
+        }
+        let f = &self.motion.fused;
+        let (references, movers, fix) = self.fused_logged;
+        let snapped = f.last_fix != fix && (f.last_fix.0.abs() > orbiters_translate::fuse::SNAP_RAD || f.last_fix.1 > orbiters_translate::fuse::SNAP_M);
+        if f.references == references && f.movers == movers && !snapped {
+            self.fused_logged.2 = f.last_fix;
+            return;
+        }
+        let what = if f.movers != movers {
+            "the world moved by itself (readings far beyond their noise three times running), the estimate follows the anchor" // i18n: not shown (a log's line)
+        } else if f.references != references {
+            "the anchor was dropped anew, its first reading is its own reference" // i18n: not shown (a log's line)
+        } else {
+            "a correction too large to ease is shown at once" // i18n: not shown (a log's line)
+        };
+        note(&format!(
+            "world following: {what}; correction {:.2} deg {:.0} mm, references {}, movers {}, readings used {}, scale {:.3} (VRChat's {:?}, from distances {:?}), readings' head {:.0} ms after they came, head turned {:.1} rad", // i18n: not shown (a log's line)
+            f.last_fix.0.to_degrees(),
+            1000.0 * f.last_fix.1,
+            f.references,
+            f.movers,
+            self.motion.anchor.used,
+            self.motion.world_scale(),
+            self.motion.vrchat_scale,
+            f.range.k.map(|k| 1.0 / k),
+            1000.0 * self.motion.anchor.lead,
+            self.motion.anchor.lead_turned,
+        ));
+        self.fused_logged = (f.references, f.movers, f.last_fix);
+    }
+
     /// Every ten seconds while the sticks moved the player: how, for translate.log.
     fn log_motion(&mut self) {
+        self.log_anchor_decisions();
         let due = self.motion_logged.is_none_or(|t| t.elapsed() >= Duration::from_secs(10));
         if !due {
             return;
@@ -987,12 +1151,14 @@ impl TranslateHost {
         let moved = self.motion.total;
         if self.motion_logged.is_some() && (moved[0] > 0.0 || moved[1] > 0.0 || self.osc_count > 0) {
             note(&format!(
-                "sticks moved the player {:.1} m and {:.0} degrees in all; {} OSC speeds in 10 s, last {:?}; world scale {:.2}, walking speed x{:.2}, turning speed x{:.2}, turning in steps {}; anchor scale {:?} learnt {}, readings' head {:.0} ms after they came (head turned {:.1} rad to learn it), {} readings used", // i18n: not shown (a log's line)
+                "sticks moved the player {:.1} m and {:.0} degrees in all; {} OSC speeds in 10 s, last {:?}; world scale {:.2} (VRChat's {:?}, from distances {:?}), walking speed x{:.2}, turning speed x{:.2}, turning in steps {}; anchor scale {:?} learnt {}, readings' head {:.0} ms after they came (head turned {:.1} rad to learn it), {} readings used; fused {} on {} references, {} movers, largest correction {:.2} deg {:.0} mm", // i18n: not shown (a log's line)
                 moved[0],
                 moved[1].to_degrees(),
                 self.osc_count,
                 self.motion.osc.velocity.map(|(v, _)| v),
                 self.motion.world_scale(),
+                self.motion.vrchat_scale,
+                self.motion.fused.range.k.map(|k| 1.0 / k),
                 self.motion.gain,
                 self.motion.turn_gain,
                 self.turn_in_steps,
@@ -1000,8 +1166,14 @@ impl TranslateHost {
                 self.motion.anchor.learnt,
                 1000.0 * self.motion.anchor.lead,
                 self.motion.anchor.lead_turned,
-                self.motion.anchor.used
+                self.motion.anchor.used,
+                self.motion.fused.updates,
+                self.motion.fused.references,
+                self.motion.fused.movers,
+                self.motion.fused.most_fix.0.to_degrees(),
+                1000.0 * self.motion.fused.most_fix.1
             ));
+            self.motion.fused.most_fix = (0.0, 0.0);
         }
         self.osc_count = 0;
         self.motion_logged = Some(Instant::now());
@@ -1014,7 +1186,7 @@ impl TranslateHost {
         for slot in &mut self.slots {
             // Outside the pane: faded out, its line kept.
             let to = if slot.outside { 0.0 } else { slot.to };
-            if slot.alpha == to && slot.visible == (to > 0.0) {
+            if slot.peeked.is_some() || slot.alpha == to && slot.visible == (to > 0.0) {
                 continue;
             }
             slot.alpha = if to > slot.alpha { (slot.alpha + step).min(to) } else { (slot.alpha - step).max(to) };
@@ -1078,6 +1250,7 @@ impl TranslateHost {
 
     fn fade_all(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, dt: f32) {
         for slot in &mut self.slots {
+            slot.peeked = None;
             slot.to = 0.0;
         }
         self.animate(overlay, presenter, dt.max(FADE.as_secs_f32()));
@@ -1158,7 +1331,13 @@ impl Retired {
 }
 
 fn set_status(shared: &Mutex<Shared>, state: TranslateState) {
-    shared.locked().status.state = state;
+    let mut s = shared.locked();
+    // Each change of kind goes to translate.log (a download's progress only once): batch 1207's near17d run never said
+    // "reading started" and left no trace of why (a download, a reader that could not start, no headset view).
+    if std::mem::discriminant(&s.status.state) != std::mem::discriminant(&state) {
+        note(&format!("state: {state:?}")); // i18n: not shown (a log's line)
+    }
+    s.status.state = state;
 }
 
 /// Lowers this thread's priority: reading text must never take time from VRChat.
@@ -1364,6 +1543,7 @@ pub(crate) fn failure_state(f: &Failure) -> TranslateState {
 fn run(shared: &Mutex<Shared>, stop: &AtomicBool, from: (Option<vr::compositor::MirrorSource>, Option<u32>)) {
     use orbiters_openvr::mirror::EyeReader;
     lower_priority();
+    note(&format!("reading thread: starting (headset view {}, models missing {})", if from.0.is_some() { "found" } else { "none" }, orbiters_translate::models::missing().len())); // i18n: not shown (a log's line)
     // The process's memory before anything of translation is in it: the model's share is told from it (batch 1203).
     shared.locked().model.before_mb = own_memory_mb();
     // The models first (a download the first time).
@@ -1420,6 +1600,9 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool, from: (Option<vr::compositor::
     let started = Instant::now();
     core.clock = started;
     core.log_text = cfg!(debug_assertions) && std::env::var_os("ORBITERS_TRANSLATE_LOG_TEXT").is_some();
+    // The VR sandbox's test turns (it sets both, and its logs folder is never the person's own: sandbox.py's app
+    // action) name what each shown line read, so films can be checked against the log. A person's run sets neither.
+    core.log_shown_text = ["ORBITERS_VR_SANDBOX_ROOT", "ORBITERS_SANDBOX_LOGS"].iter().all(|v| std::env::var_os(v).is_some_and(|s| !s.is_empty()));
     core.tracker.hold_anchors = cfg!(debug_assertions) && std::env::var_os("ORBITERS_TRANSLATE_NO_MOTION").is_some();
     // Development builds measuring the translator itself on texts seen before: `ORBITERS_TRANSLATE_NO_CACHE`.
     core.no_cache = cfg!(debug_assertions) && std::env::var_os("ORBITERS_TRANSLATE_NO_CACHE").is_some();
@@ -1474,11 +1657,11 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool, from: (Option<vr::compositor::
     core.locked().save_cache(true);
 }
 
-/// Where translations are kept between sessions (a development build in the VR sandbox keeps them in its logs folder:
+/// Where translations are kept between sessions (a build the VR sandbox started keeps them in its logs folder:
 /// a test build never writes the person's own files).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn kept_translations() -> std::path::PathBuf {
-    if cfg!(debug_assertions) {
+    if cfg!(debug_assertions) || std::env::var_os("ORBITERS_VR_SANDBOX_ROOT").is_some() {
         if let Some(dir) = std::env::var_os("ORBITERS_SANDBOX_LOGS").filter(|d| !d.is_empty()) {
             return std::path::PathBuf::from(dir).join("translations.jsonl");
         }
@@ -1546,6 +1729,29 @@ pub(crate) fn pace_for(cost: Duration, busy: bool, idle: bool) -> Duration {
     }
 }
 
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct WorldLooks {
+    retry_area: Option<[u32; 4]>,
+    quiet: Option<M34>,
+    zoom_next: bool,
+}
+
+#[cfg(any(windows, test))]
+impl WorldLooks {
+    fn zoom(&mut self, wide_peek: bool, width: u32) -> bool {
+        if self.retry_area.is_some() || wide_peek || width <= ZOOM_FROM { return false; }
+        let due = self.zoom_next;
+        self.zoom_next = !due;
+        due
+    }
+
+    fn finished(&mut self, head: M34, new_lines: bool, retry: Option<[u32; 4]>) {
+        self.retry_area = retry;
+        self.quiet = (!new_lines && retry.is_none()).then_some(head);
+    }
+}
+
 /// The reading loop of [`run`].
 #[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
@@ -1584,21 +1790,38 @@ fn reading(
     note(&format!("reading started; translator: {}", if translator_state.is_none() { "ready" } else { "none yet" })); // i18n: not shown (a log's line)
     // The eyes' size, known after a first look (Quest Pro through Virtual Desktop: 3168 x 3456); until then, whole.
     let mut whole_size = [u32::MAX / 2; 2];
+    let mut world_looks = WorldLooks::default();
     let mut game_busy = false;
     // The head stopped turning (or a menu went): text just came into view, and is looked at at once.
     let mut held_back = false;
-    // The last look found no new line, and the head then (anchor space).
-    let mut quiet: Option<M34> = None;
+    // The world's registration the thread's lines were placed in ([`Shared::registration`]).
+    let mut registration_done = 0u32;
+    let mut peek_retry_logged = None;
     // VRChat's camera's picture and the held screen's, read flat (batch 1205).
     let mut flat = FlatRead::default();
     while !stop.load(Ordering::Relaxed) {
-        let (heads, eyes, paused, shown, now_settings, moved, moved_at) = {
+        let (heads, eyes, paused, shown, now_settings, moved, moved_at, world, registration, anchor_error) = {
             let s = shared.locked();
-            (s.heads.clone(), s.eyes, s.paused, s.shown.clone(), s.settings.clone(), s.moved, s.moved_at)
+            (s.heads.clone(), s.eyes, s.paused, s.shown.clone(), s.settings.clone(), s.moved, s.moved_at, s.world, s.registration, s.anchor_error)
         };
+        // The world's registration lost: no line placed before is kept (its translation is, in the cache).
+        if registration != registration_done {
+            world_looks = WorldLooks::default();
+            registration_done = registration;
+            {
+                let mut c = lock();
+                let snap = c.tracker.snap;
+                c.forget_lines(snap);
+            }
+            let mut s = shared.locked();
+            s.scene = None;
+            s.registration_cleared = registration;
+        }
         {
             let mut c = lock();
+            c.tracker.away_s = away_for(world);
             c.tracker.moved = moved;
+            c.tracker.anchor_error = anchor_error;
             // VRChat shows the sticks' motion a little later than they are read: a look up to 0.4 s after they moved
             // the player does not re-anchor.
             c.tracker.moving = moved_at.is_some_and(|t| t.elapsed() < Duration::from_millis(400));
@@ -1683,6 +1906,7 @@ fn reading(
             (s.through, s.steady, s.panes.back().map(|(_, p)| *p), if s.through == Through::Screen { s.heads_standing.clone() } else { VecDeque::new() })
         };
         if through_now != Through::World {
+            world_looks = WorldLooks::default();
             if flat.kind != Some(through_now) {
                 lock().forget_lines(true);
                 *flat_base.locked() = None;
@@ -1718,7 +1942,7 @@ fn reading(
             flat = FlatRead::default();
         }
         // Nothing new last time and the head still since: a slower pace until something changes.
-        let idle = match (quiet, heads.back()) {
+        let idle = match (world_looks.quiet, heads.back()) {
             (Some(then), Some((_, now))) => {
                 let turned = orbiters_translate::geometry::dot(orbiters_translate::geometry::axis(&then, 2), orbiters_translate::geometry::axis(now, 2)).clamp(-1.0, 1.0).acos().to_degrees();
                 let walked = orbiters_translate::geometry::norm(orbiters_translate::geometry::sub(orbiters_translate::geometry::origin(&then), orbiters_translate::geometry::origin(now)));
@@ -1746,8 +1970,9 @@ fn reading(
             continue;
         };
         let through = shared.locked().through;
+        let sizes = [whole_size, if pictures[1].whole.contains(&0) { whole_size } else { pictures[1].whole }];
         let areas = match through {
-            Through::World => Some([pct(whole_size, [15, 15, 70, 70]), pct(whole_size, [3, 15, 82, 70])]),
+            Through::World => Some(orbiters_translate::pipeline::world_read_areas(sizes, world_looks.retry_area)),
             // Read flat above (the held screen, VRChat's camera).
             Through::Screen | Through::Camera => None,
         };
@@ -1766,26 +1991,125 @@ fn reading(
         looks += 1;
         // The middle of each eye, where things are looked at: 70 % of it each way, in the left eye that is read; the
         // right eye's part is wider, as what is near shows further to the left there.
+        let now = started.elapsed().as_secs_f64();
+        let (targets, focus) = heads.back().map(|(_, head)| {
+            let views = [0, 1].map(|k| EyeView { eye: compose(head, &eye_to_head[k]), mirror: Mirror::whole_eye(raw[k]), size: sizes[k].map(|v| v as f32) });
+            let c = lock();
+            let (ids, focus) = orbiters_translate::pipeline::source_checks(&c.tracker.tracks, &shown, &views, areas, now);
+            let candidates: Vec<_> = shown.iter().filter_map(|s| {
+                let id = s.track?;
+                if !ids.contains(&id) { return None; }
+                let t = c.tracker.get(id)?;
+                Some((*s,id,t.placed,t.mirror_delay_step,c.source_paint(id)?))
+            }).collect();
+            drop(c);
+            let targets = candidates.into_iter().filter_map(|(face,id,source,delay_step,paint)| {
+                let footprints = peek::footprints(&face,&paint,&views)?;
+                peek::can_prove(&paint,footprints).then(|| peek::Target { id, source, delay_step, paint, footprints,
+                    did_hide: Arc::default(), bounds: peek::bounds(&face,&views[0]), right_bounds: peek::bounds(&face,&views[1]) })
+            }).collect::<Vec<_>>();
+            let selected = shared.locked().quiet_checks.select(Instant::now(),targets.iter().map(|t|t.id));
+            let targets = selected.into_iter().filter_map(|id|targets.iter().find(|t|t.id==id).cloned()).collect::<Vec<_>>();
+            (targets, focus)
+        }).unwrap_or_default();
         let began = Instant::now();
-        let read = reader.read_pair_into(source, [Some(areas[0]), Some(areas[1])], &mut pictures);
-        if let Err(e) = read {
-            set_status(shared, TranslateState::Problem { key: orbiters_i18n::mark("SteamVR does not show the headset's view.").into(), detail: Some(e) });
-            std::thread::sleep(Duration::from_secs(1));
-            continue;
+        let crops = [Some(areas[0]), Some(areas[1])];
+        #[cfg(feature = "sandbox-eye-recording")]
+        let recording_window = shared.locked().eye_window.clone();
+        #[cfg(feature = "sandbox-eye-recording")]
+        let evidence_dir = (!targets.is_empty() && check_record::active(&recording_window)).then(check_record::directory).flatten();
+        #[cfg(feature = "sandbox-eye-recording")]
+        let record = evidence_dir.as_deref().map(|dir|
+            check_record::Record { dir, window: recording_window, number: started.elapsed().as_micros() as u64 });
+        #[cfg(feature = "sandbox-eye-recording")]
+        if let Some(log) = &record {
+            let c = lock();
+            for target in &targets {
+                if let Some(t) = c.tracker.get(target.id) {
+                    log.note(format_args!("request track {} source {:?} translated {:?} source pose {:?} crop {areas:?} interval {} last confirmed {:.3} first shown {:?} returned {} needs still {} next retry {:.3} focus and cover {:?}", // i18n: not shown (recording diagnostics)
+                        t.id,t.text,c.cached(&t.text),t.placed,t.check_interval,t.last_seen,t.first_shown_at,t.returned,t.needs_still,t.retry_after,focus.map(|p|(p.track,p.cover))));
+                }
+            }
         }
-        let pictures_ms = began.elapsed().as_secs_f32() * 1000.0;
-        let taken = began.checked_sub(EYE_AGE).unwrap_or(began);
-        let Some(head) = head_at(&heads, taken) else { continue };
-        let whole = [pictures[0].whole[0] as f32, pictures[0].whole[1] as f32];
-        let views = [0, 1].map(|k| EyeView { eye: compose(&head, &eye_to_head[k]), mirror: Mirror::whole_eye(raw[k]), size: whole });
-        let known = whole_size[0] < u32::MAX / 4;
-        whole_size = pictures[0].whole;
-        // The part read, in the whole eye's pixels (the whole eye at a first look, its size not known before).
-        let area = match through {
-            Through::World => pct(whole_size, [15, 15, 70, 70]),
-            _ if known => areas[0],
-            _ => [0, 0, whole_size[0], whole_size[1]],
+        let mut attempted_rows = Vec::new();
+        let verified = if targets.is_empty() { None } else {
+            peek::capture(&targets, &mut attempted_rows, #[cfg(feature = "sandbox-eye-recording")] record.as_ref(), registration, shared, stop, source, reader, crops, &mut pictures, eye_to_head, raw)
         };
+        let opened = verified.as_ref().map(|f| f.verified.clone()).unwrap_or_default();
+        #[cfg(feature = "sandbox-eye-recording")]
+        if let Some(log) = &record {
+            log.note(format_args!("rows with eligible GPU copy attempts {attempted_rows:?}, sealed frame {:?}, independently proved {opened:?}, ordinary fallback {}", // i18n: not shown (recording diagnostics)
+                verified.as_ref().map(|f| f.index), verified.is_none()));
+        }
+        if targets.iter().any(|t| !opened.contains(&t.id)) {
+            let mut c = lock();
+            let s = shared.locked();
+            if s.registration != registration || s.through != Through::World || s.paused || turn_speed(&s.heads) > FAST_TURN { continue; }
+            let head = s.heads.back().map(|(_, h)| *h);
+            let current = s.shown.clone();
+            drop(s);
+            let Some(head) = head else { continue };
+            let views = [0,1].map(|k| EyeView { eye: compose(&head, &eye_to_head[k]), mirror: Mirror::whole_eye(raw[k]), size: sizes[k].map(|v| v as f32) });
+            for t in targets.iter().filter(|t| t.did_hide.load(Ordering::Relaxed) && !opened.contains(&t.id) && current.iter().any(|face|
+                face.track == Some(t.id) && orbiters_translate::pipeline::source_checkable(&t.source, face, &views, areas))) {
+                let now = started.elapsed().as_secs_f64();
+                if let Some(row) = c.tracker.tracks.iter_mut().find(|row| row.id == t.id) {
+                    // A hide that never reached an eligible GPU copy consumes a blink, but
+                    // supplies no evidence that the mirror needs a longer delay.
+                    row.failed_world_opening(now,orbiters_translate::geometry::origin(&views[0].eye),attempted_rows.contains(&t.id));
+                }
+            }
+            if peek_retry_logged.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(5)) {
+                note(&format!("proved {} of {} requested source openings; keeping the others masked", opened.len(), targets.len())); // i18n: not shown
+                peek_retry_logged = Some(Instant::now());
+            }
+        }
+        let (head, taken, mut capture_masks) = if let Some(f) = verified {
+            (f.head, f.at, f.shown)
+        } else {
+            // An ordinary look can still read other signs. Include every label in the mask even if
+            // the compositor has yet to put it back after an inconclusive peek.
+            let at = Instant::now();
+            let timing = source.frame_timing();
+            let frame = match reader.read_pair_into(source, crops, &mut pictures) {
+                Ok(frame) => frame,
+                Err(e) => {
+                    set_status(shared, TranslateState::Problem { key: orbiters_i18n::mark("SteamVR does not show the headset's view.").into(), detail: Some(e) });
+                    std::thread::sleep(Duration::from_secs(1));
+                    continue;
+                }
+            };
+            let taken = at.checked_sub(EYE_AGE).unwrap_or(at);
+            let s = shared.locked();
+            let Some(head) = head_at(&s.heads, taken) else { continue };
+            // Use the compositor's render pose whenever the copy has that frame's
+            // index. Keep the standing-to-world registration at capture time.
+            let head = frame.and_then(|id| timing.filter(|t| t.frame_index == id && t.hmd_pose.pose_is_valid))
+                .and_then(|t| head_at(&s.heads_standing, taken).map(|p| render_head(head, p, m34(&t.hmd_pose.device_to_absolute))))
+                .unwrap_or(head);
+            (head, taken, s.shown.clone())
+        };
+        // A slot can retire or move while the mirror is copied. Protect both
+        // sampled outlines, excluding only the specific, independently proved hides.
+        for face in &shown {
+            if face.track.is_some_and(|id| opened.contains(&id)) { continue; }
+            if !capture_masks.contains(face) { capture_masks.push(*face); }
+        }
+        let (eyes_registered, capture_motion) = {
+            let s = shared.locked();
+            if s.registration != registration || s.through != Through::World || s.paused { continue; }
+            let registered = s.eyes_anchor_at.is_some_and(|at| at.max(taken) - at.min(taken) <= Duration::from_secs_f64(motion::ANCHOR_TIMELINE_S));
+            // near17i H10: the board in the eye was about 40 ms behind the submitted overlays.
+            // Compare history with history: the verified render pose can have a prediction lead of its own.
+            let previous = taken.checked_sub(Duration::from_millis(45)).and_then(|t| head_at(&s.heads, t));
+            let motion = previous.zip(head_at(&s.heads, taken)).map(|(old, new)| compose(&new, &orbiters_translate::geometry::inverse(&old)));
+            (registered, motion)
+        };
+        let pictures_ms = began.elapsed().as_secs_f32() * 1000.0;
+        let views = [0, 1].map(|k| EyeView { eye: compose(&head, &eye_to_head[k]), mirror: Mirror::whole_eye(raw[k]), size: pictures[k].whole.map(|v| v as f32) });
+        whole_size = pictures[0].whole;
+        let sizes = [whole_size, pictures[1].whole];
+        let area = orbiters_translate::pipeline::world_read_areas(sizes, world_looks.retry_area)[0];
         let pair = Pair {
             pictures: [0, 1].map(|k| orbiters_translate::ocr::Rgba { width: pictures[k].width, height: pictures[k].height, pixels: &pictures[k].rgba }),
             from: [pictures[0].from, pictures[1].from],
@@ -1794,8 +2118,9 @@ fn reading(
         let gaze = (orbiters_translate::geometry::origin(&head), orbiters_translate::geometry::scale(orbiters_translate::geometry::axis(&head, 2), -1.0));
         // A large eye's area is scaled down for the detector (a Quest Pro's middle 2218 px to 960): every other look also
         // reads 960 px about where the head looks at their own scale, for small text there (tests/bench.rs,
-        // smallest_readable_letters).
-        let zoom = (through == Through::World && area[2] > ZOOM_FROM && looks % 2 == 0)
+        // smallest_readable_letters). A crop retry replaces the scheduled pass, including
+        // its optional zoom. The detector keeps its usual maximum input size.
+        let zoom = world_looks.zoom(!opened.is_empty(), area[2])
             .then(|| views[0].project(orbiters_translate::geometry::add(gaze.0, orbiters_translate::geometry::scale(gaze.1, 2.0))))
             .flatten()
             .map(|c| {
@@ -1804,12 +2129,24 @@ fn reading(
                 let y = (c[1] as i64 - side as i64 / 2).clamp(area[1] as i64, (area[1] + area[3] - side) as i64) as u32;
                 [x, y, side, side]
             });
-        let look = Look { pair, area, shown: &shown, zoom };
+        let look = Look { pair, area, shown: &capture_masks, zoom };
         // Read with the text reader out of the core: what the translator gives meanwhile shows.
         let engine = lock().engine.take();
         let step = match engine {
             Some(mut engine) => {
-                let read = engine.read(&look);
+                let (settled,exposed) = {
+                    let c = lock();
+                    (opened.iter().filter_map(|id| c.tracker.get(*id).map(|t| (t.placed,t.key.clone()))).collect::<Vec<_>>(),
+                     orbiters_translate::pipeline::exposed_spellings(&c.tracker,&look,&opened))
+                };
+                let focus = focus.filter(|p| p.cover.is_none_or(|id| opened.contains(&id))).map(|p| p.placed);
+                #[cfg(feature = "sandbox-eye-recording")]
+                { engine.record_stereo = record.as_ref().map(|_| Vec::new()); }
+                let read = engine.read_known_rows(&look,&settled,focus,&exposed);
+                #[cfg(feature = "sandbox-eye-recording")]
+                if let Some((log, pairs)) = record.as_ref().zip(engine.record_stereo.take()) {
+                    log.note(format_args!("stereo candidates (left bounds, word, confidence, right word, confidence, decision) {pairs:?}")); // i18n: not shown (recording diagnostics)
+                }
                 lock().engine = Some(engine);
                 read
             }
@@ -1819,14 +2156,43 @@ fn reading(
         if stop.load(Ordering::Relaxed) {
             break;
         }
-        let now = started.elapsed().as_secs_f64() - began.elapsed().as_secs_f64() - EYE_AGE.as_secs_f64();
-        let step = step.map(|(lines, timings)| {
+        let now = taken.saturating_duration_since(started).as_secs_f64();
+        let step = step.map(|(lines, mut timings)| {
+            // A returned label has its own verified read. An ordinary crop retry
+            // can admit only the original cut sources, even when it opens a whole eye.
+            timings.crop_retry = world_looks.retry_area.is_some();
+            timings.focused_row = focus.filter(|p| p.cover.is_none_or(|id| opened.contains(&id))).map(|p| p.track);
+            timings.verified_rows = opened;
             let mut c = lock();
+            if let Some(t) = timings.focused_row.and_then(|id| c.tracker.tracks.iter_mut().find(|t| t.id == id)) {
+                t.attempted_focus(now);
+            }
             let before = c.tracker.tracks.iter().map(|t| t.id).max().unwrap_or(0);
+            c.tracker.eyes_registered = eyes_registered;
+            c.tracker.capture_motion = capture_motion;
+            #[cfg(feature = "sandbox-eye-recording")]
+            if let Some(log) = &record {
+                let left: Vec<_> = lines.complete.iter().map(|l| (&l.text,l.confidence,l.boxed.bounds())).collect();
+                let stereo: Vec<_> = lines.world.iter().flatten().map(|s| (&s.text,s.confidence,s.placed.centre())).collect();
+                log.note(format_args!("capture {:.3} raw left {left:?} accepted stereo {stereo:?} independently uncovered {:?}",now,timings.verified_rows)); // i18n: not shown (recording diagnostics)
+            }
             let scene = c.follow(now, &look, lines, timings, gaze);
+            #[cfg(feature = "sandbox-eye-recording")]
+            if let Some(log) = &record {
+                for target in &targets {
+                    let state = c.tracker.get(target.id).map(|t| (&t.text,t.last_seen,t.first_failed_check,t.misses,t.retry_after));
+                    log.note(format_args!("track {} after OCR (word, last confirmed, first blank, misses, retry) {state:?}, submitted {}",target.id,scene.quads.iter().any(|q| q.track == target.id))); // i18n: not shown (recording diagnostics)
+                }
+            }
             let new_lines = c.tracker.tracks.iter().any(|t| t.id > before);
             take_logs(&mut c);
-            (scene, new_lines, first_line(&c), c.warm())
+            let result = (scene.timings.clone(), scene.lines, scene.activity.clone(), scene.waiting_s, new_lines, first_line(&c), c.warm());
+            let mut s = shared.locked();
+            if s.registration == registration && !s.paused && s.through == Through::World {
+                if let Some(by) = scene.moved { s.corrections.push((by, scene.turned)); }
+                s.scene = Some(scene);
+            }
+            result
         });
         cost = began.elapsed();
         costs.push_back(cost.as_secs_f32() * 1000.0);
@@ -1835,21 +2201,18 @@ fn reading(
         }
         let mut s = shared.locked();
         match step {
-            Ok((scene, new_lines, first, warm)) => {
-                quiet = (!new_lines).then_some(head);
+            Ok((timings, lines, activity, waiting_s, new_lines, first, warm)) => {
+                world_looks.finished(head, new_lines, timings.retry_area);
                 s.status.looks += 1;
                 if s.status.first_line.is_none() {
                     s.status.first_line = first;
                 }
-                let t = &scene.timings;
+                let t = &timings;
                 for (p, v) in parts.iter_mut().zip([pictures_ms, t.detect, t.read, t.place]) {
                     *p += v;
                 }
-                if let Some(by) = scene.moved {
-                    s.corrections.push((by, scene.turned));
-                }
                 let fetch = fetching.locked().clone();
-                s.status.state = match (&translator_state, &scene.activity) {
+                s.status.state = match (&translator_state, &activity) {
                     (Some(TranslateState::NoLocalTranslator), _) if matches!(fetch, Some((_, _, None))) => {
                         let (done, total, _) = fetch.unwrap_or_default();
                         TranslateState::DownloadingTranslator { done, total }
@@ -1858,15 +2221,14 @@ fn reading(
                         key: orbiters_i18n::mark("The built-in translator could not be downloaded.").into(),
                         detail: fetch.and_then(|f| f.2).and_then(|r| r.err()),
                     },
-                    _ => look_state(&translator_state, &s.model, warm, &scene.activity),
+                    _ => look_state(&translator_state, &s.model, warm, &activity),
                 };
-                s.status.lines = scene.lines as u32;
+                s.status.lines = lines as u32;
                 s.status.look_ms = Some((costs.iter().sum::<f32>() / costs.len() as f32).round() as u32);
                 s.status.server = lan.found.as_ref().map(|f| f.0.clone());
                 s.status.models = lan.found.as_ref().map(|f| f.1.clone()).unwrap_or_default();
-                s.status.waited_s = scene.waiting_s.map(|w| w as u32);
+                s.status.waited_s = waiting_s.map(|w| w as u32);
                 s.status.small_model = lan.model.clone().filter(|m| provider::too_small(m));
-                s.scene = Some(scene);
             }
             Err(e) => s.status.state = TranslateState::Problem { key: orbiters_i18n::mark("The text reader could not start.").into(), detail: Some(e.to_string()) },
         }
@@ -2180,7 +2542,7 @@ impl FlatRead {
             // showed on it (batch 1207, sandbox: "Pens", "Colliders"... read and translated, nothing shown after each let-go). VRChat's
             // camera reads again on its own and keeps the rule.
             if through == Through::Screen {
-                let _ = c.follow(now, &look, lines.clone(), timings, ([0.0; 3], [0.0, 0.0, -1.0]));
+                let _ = c.follow(now, &look, lines.clone(), timings.clone(), ([0.0; 3], [0.0, 0.0, -1.0]));
             }
             let scene = c.follow(now + 0.001, &look, lines, timings, ([0.0; 3], [0.0, 0.0, -1.0]));
             take_logs(&mut c);
@@ -2248,14 +2610,6 @@ impl Translator for Nobody {
     }
 }
 
-/// A part of an eye of `size`, in percents of it (x, y, width, height).
-fn pct(size: [u32; 2], p: [u32; 4]) -> [u32; 4] {
-    if size[0] >= u32::MAX / 4 {
-        return [0, 0, size[0], size[1]];
-    }
-    [size[0] * p[0] / 100, size[1] * p[1] / 100, size[0] * p[2] / 100, size[1] * p[3] / 100]
-}
-
 /// The person's real height as VRChat has it (Settings, Tracking & IK, Player Height, metres): with the avatar's eye
 /// height, how much larger than the room the world is.
 #[cfg(windows)]
@@ -2286,6 +2640,11 @@ fn head_at(heads: &VecDeque<(Instant, M34)>, at: Instant) -> Option<M34> {
     heads.iter().min_by_key(|(t, _)| if *t > at { *t - at } else { at - *t }).map(|(_, m)| *m)
 }
 
+fn render_head(anchor_sample: M34, standing_sample: M34, render_standing: M34) -> M34 {
+    use orbiters_translate::geometry::{compose, inverse};
+    compose(&compose(&anchor_sample, &inverse(&standing_sample)), &render_standing)
+}
+
 /// How fast the head turned over the last tenth of a second, degrees a second.
 fn turn_speed(heads: &VecDeque<(Instant, M34)>) -> f32 {
     let Some((last_t, last)) = heads.back() else { return 0.0 };
@@ -2297,6 +2656,15 @@ fn turn_speed(heads: &VecDeque<(Instant, M34)>) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_stamped_ordinary_look_uses_its_render_head_in_the_captured_world() {
+        use orbiters_translate::geometry::{compose, rotation};
+        let world = rotation([0.,1.,0.], 0.6, [1.3,-0.1,0.2]);
+        let sample = rotation([0.,1.,0.], 0.2, [0.1,1.65,0.]);
+        let rendered = rotation([0.,1.,0.], 0.26, [0.13,1.65,0.]);
+        let got = super::render_head(compose(&world,&sample), sample, rendered);
+        assert!(got.iter().flatten().zip(compose(&world,&rendered).iter().flatten()).all(|(a,b)| (a-b).abs()<1e-5));
+    }
     /// Batch 1206, Enzo: "if the translation was off, it doesn't turn it on" and "after closing the camera it opened the handed translation,
     /// which I never asked for". The tile reads from its press with Translation off and with no panel found yet; once VRChat says its camera
     /// closed (or VRChat is gone) it reads no more, and with Translation off nothing else is read: no held screen opens.
@@ -2485,6 +2853,41 @@ mod tests {
     }
 
     #[test]
+    fn a_known_wide_sign_leaves_ordinary_looks_quiet_and_zoom_keeps_its_turn() {
+        use orbiters_translate::geometry::{EyeView, Mirror, IDENTITY};
+        use orbiters_translate::ocr::{Line, TextBox};
+        use orbiters_translate::pipeline::{rgba, world_read_areas, Look, ReadLines};
+        use orbiters_translate::place::Pair;
+
+        let size = [2300, 100];
+        let view = EyeView { eye: IDENTITY, mirror: Mirror::whole_eye([-1.0, 1.0, -1.0, 1.0]), size: size.map(|v| v as f32) };
+        let pixels = vec![48; (size[0] * size[1] * 4) as usize];
+        let eye = rgba(size[0], size[1], &pixels);
+        let mut core = Core::new(None, Box::new(Nobody), Reader { target: "fr".into(), reads: vec![] });
+        let mut looks = WorldLooks::default();
+        let mut zoomed = Vec::new();
+        for n in 1..=12 {
+            let area = world_read_areas([size; 2], looks.retry_area)[0];
+            let ordinary = looks.retry_area.is_none();
+            if looks.zoom(false, area[2]) { zoomed.push(n); }
+            if n > 4 {
+                assert!(ordinary && looks.quiet == Some(IDENTITY), "the ordinary crop and idle pace must resume on look {n}");
+            }
+            // The true word spans x=200..2100. The regular crop always cuts both ends.
+            let x = 200.0_f32.max(area[0] as f32);
+            let end = 2100.0_f32.min((area[0] + area[2]) as f32);
+            let boxed = TextBox { corners: [[x, 43.0], [end, 43.0], [end, 56.0], [x, 56.0]], score: 1.0, vertical: false };
+            let line = Line { boxed, text: "Welcome".into(), confidence: 1.0, reader: orbiters_translate::ocr::Reader::Main, glyphs: vec![] };
+            let look = Look { pair: Pair { pictures: [eye; 2], from: [[0; 2]; 2], views: [view; 2] }, area, shown: &[], zoom: None };
+            let before = core.tracker.tracks.len();
+            let scene = core.follow(n as f64, &look, ReadLines { complete: vec![line], ..Default::default() }, Default::default(), ([0.0; 3], [0.0, 0.0, -1.0]));
+            looks.finished(IDENTITY, core.tracker.tracks.len() > before, scene.timings.retry_area);
+            if n == 2 { assert_eq!(core.tracker.tracks.len(), 1, "the whole source is first read on look two"); }
+        }
+        assert_eq!(zoomed, [3, 6, 8, 10, 12], "two wider looks do not take a turn away from zoom");
+    }
+
+    #[test]
     fn the_chains_are_summed_up_for_the_log() {
         use orbiters_translate::core::Chain;
         assert_eq!(chains_line(&[]), None);
@@ -2504,6 +2907,17 @@ mod tests {
         assert_eq!(world_follow(Some(s(5)), false, AnchorFrame::Body), WorldFollow::NoAnchor, "held, nothing ever read");
         assert_eq!(world_follow(Some(s(5)), true, AnchorFrame::Eyes), WorldFollow::Eyes);
         assert_eq!(world_follow(Some(s(0)), true, AnchorFrame::Body), WorldFollow::Head);
+    }
+
+    /// Batch 1206, the near sign: a line turned away from is kept a minute while the eyes anchor holds the world (looking back finds
+    /// it on its words at once), and only the old 6 s otherwise (the sticks alone may have slid the world meanwhile). What the
+    /// tracker does with it: `orbiters_translate::track`'s `a_line_out_of_view_is_kept_as_long_as_asked`.
+    #[test]
+    fn a_line_turned_away_from_is_kept_a_minute_only_while_the_eyes_anchor_holds() {
+        assert_eq!(away_for(WorldFollow::Eyes), Some(ANCHORED_AWAY_S));
+        for other in [WorldFollow::Unknown, WorldFollow::Waiting, WorldFollow::Head, WorldFollow::NoAnchor] {
+            assert_eq!(away_for(other), None, "{other:?}");
+        }
     }
 
     /// Batch 1205: after an avatar change the path said is the new avatar's, from nothing: waiting, then "no anchor" when it reads

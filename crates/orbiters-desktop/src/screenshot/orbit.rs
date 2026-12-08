@@ -2714,7 +2714,7 @@ fn r15_translations(out: &Path) -> anyhow::Result<()> {
     let mut core = Core::new(None, Box::new(Signs), Reader { target: "en".into(), reads: vec!["en".into()] });
     let mut quads = Vec::new();
     for k in 0..400 {
-        let scene = core.follow(k as f64 * 0.05, &look, lines.clone(), Default::default(), ([0.0; 3], [0.0, 0.0, -1.0]));
+        let scene = core.follow(k as f64 * 0.05, &look, orbiters_translate::pipeline::ReadLines { complete: lines.clone(), ..Default::default() }, Default::default(), ([0.0; 3], [0.0, 0.0, -1.0]));
         if scene.quads.len() == lines.len() {
             quads = scene.quads;
             break;

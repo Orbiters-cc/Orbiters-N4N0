@@ -9,6 +9,10 @@ publish.workspace = true
 name = "orbiters-desktop"
 path = "src/main.rs"
 
+[features]
+default = []
+sandbox-eye-recording = []
+
 [dependencies]
 parking_lot = "0.12"
 orbiters-home = { workspace = true }

@@ -14,6 +14,8 @@ use std::sync::Arc;
 
 /// Translations shown at once, at most: the most central and nearest lines first.
 pub const MOST_SHOWN: usize = 20;
+/// World overlays are allocated on demand from SteamVR’s shared pool.
+pub const MOST_WORLD_SHOWN: usize = 40;
 /// Lines asked for in one request, the most central first. Small, so that a line looked at never waits behind a long
 /// batch: Enzo's log of 2026-11-14 had batches of 24 lines taking 21 s on the built-in translator, and the line he looked
 /// at waited for the whole batch and for its own after it. The built-in translator reads them together in one pass
@@ -29,10 +31,73 @@ pub struct Reader {
     pub reads: Vec<String>,
 }
 
+/// How long a label may be (metres from its source's start, along it) before it covers the next line on its row: the
+/// start of the nearest line after the source's middle that overlaps its row on the same surface, less a small gap.
+/// Infinite with no such line (the painter caps a label's growth itself).
+fn room_after<'a>(p: &crate::place::Placed, others: impl Iterator<Item = &'a crate::place::Placed>) -> f32 {
+    let (x, y, z) = (geometry::axis(&p.pose, 0), geometry::axis(&p.pose, 1), geometry::axis(&p.pose, 2));
+    let c = p.centre();
+    let (half_w, half_h) = (0.5 * p.width, 0.5 * p.height);
+    let mut room = f32::INFINITY;
+    for o in others {
+        let mut span = [f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY];
+        let mut depth = 0.0f32;
+        for corner in o.corners() {
+            let v = geometry::sub(corner, c);
+            let (a, b) = (geometry::dot(v, x), geometry::dot(v, y));
+            span = [span[0].min(a), span[1].max(a), span[2].min(b), span[3].max(b)];
+            depth = depth.max(geometry::dot(v, z).abs());
+        }
+        // Not on this row (a fifth of its height overlapping is a neighbour's descenders), not on its surface, or not
+        // after it.
+        if span[3] <= -half_h + 0.2 * p.height || span[2] >= half_h - 0.2 * p.height || depth > 0.3 || span[0] <= 0.0 {
+            continue;
+        }
+        room = room.min(span[0] + half_w - 0.1 * p.height);
+    }
+    room.max(p.width)
+}
+
+/// Distances from the top and bottom of the source box to other rows on
+/// the same surface. Include earlier allocated labels and every source.
+fn vertical_room(p: &crate::place::Placed, leading: f32, run: f32,
+    obstacles: impl Iterator<Item=crate::place::Placed>) -> [f32;2] {
+    let inv=geometry::inverse(&p.pose);
+    let mut room=[f32::INFINITY;2];
+    let start=-p.width*0.5;
+    for o in obstacles {
+        let local=o.corners().map(|v|geometry::apply(&inv,v));
+        if local.iter().any(|v|v[2].abs()>0.3)
+            || local.iter().all(|v|v[0]<=start-leading) || local.iter().all(|v|v[0]>=start+run) { continue; }
+        let ymin=local.iter().map(|v|v[1]).fold(f32::INFINITY,f32::min);
+        let ymax=local.iter().map(|v|v[1]).fold(f32::NEG_INFINITY,f32::max);
+        if ymin+ymax > p.height { room[0]=room[0].min(ymin-p.height*0.5); }
+        if ymin+ymax < -p.height { room[1]=room[1].min(-ymax-p.height*0.5); }
+    }
+    room
+}
+
+/// Include the observed leading-edge error and the painter's feather in the cover.
+/// The source used for OCR, stereo and track identity remains the measured rectangle.
+fn world_cover(mut p: crate::place::Placed, others: &[Track], id: u64) -> (crate::place::Placed, f32) {
+    if p.width < p.height { return (p, p.width); }
+    let neighbours = || others.iter().filter(|o| o.id != id).map(|o| &o.placed);
+    let room = room_after(&p, neighbours());
+    let mut reversed = p;
+    for row in &mut reversed.pose { row[0] = -row[0]; }
+    // near17h left 6.4-8.4 px exposed on 40-50 px high covers. Allow 0.24
+    // heights of registration error plus the texture's 0.06-height fade.
+    let leading = (room_after(&reversed, neighbours()) - p.width).min(0.30 * p.height);
+    for row in &mut p.pose { row[3] -= 0.5 * leading * row[0]; }
+    p.width += leading;
+    (p, room + leading)
+}
+
 /// A translation to show: where (the original line's place in the room), how large, and its picture.
 #[derive(Clone, Debug)]
 pub struct Quad {
     pub track: u64,
+    pub world_source: bool,
     pub pose: geometry::M34,
     pub width: f32,
     pub height: f32,
@@ -84,6 +149,8 @@ struct Request {
     target: String,
     keys: Vec<String>,
     batch: Batch,
+    world: bool,
+    forward: Vec<Option<String>>,
     asked: std::time::Instant,
 }
 
@@ -91,7 +158,7 @@ enum FromTranslator {
     /// Ready, after warming up this long.
     Warm(std::time::Duration),
     /// One line of a request translated (its key), before the others are.
-    Line(String, String, String),
+    Line(String, String, String, bool),
     /// The request done: how, how long it took, and how long its first line took.
     Answer(Request, Result<(), Failure>, std::time::Duration, Option<std::time::Duration>),
 }
@@ -140,10 +207,10 @@ impl TranslatorThread {
                     rested = false;
                     let t = std::time::Instant::now();
                     let mut first = None;
-                    let answer = translator.translate_each(&r.batch, &mut |i, text| {
+                    let answer = crate::roundtrip::translate(translator.as_mut(),&r.batch,r.world,&r.forward, &mut |i, text| {
                         first.get_or_insert(t.elapsed());
                         if let Some(k) = r.keys.get(i) {
-                            let _ = give.send(FromTranslator::Line(r.target.clone(), k.clone(), text));
+                            let _ = give.send(FromTranslator::Line(r.target.clone(), k.clone(), text, r.world));
                         }
                     });
                     if give.send(FromTranslator::Answer(r, answer, t.elapsed(), first)).is_err() {
@@ -175,8 +242,10 @@ fn note_failed(failed: &mut HashMap<(String, String), f64>, key: (String, String
 }
 
 pub struct Core {
+    address_rows: Vec<crate::addresses::AddressRow>,
     pub engine: Option<Engine>,
     pub tracker: Tracker,
+    crop_retries: pipeline::CropRetries,
     cache: Cache,
     painter: Painter,
     translator: TranslatorThread,
@@ -184,7 +253,8 @@ pub struct Core {
     /// Lines the translator failed on, and when: asked again after a while.
     failed: HashMap<(String, String), f64>,
     last_failure: Option<Failure>,
-    painted: HashMap<u64, (String, Colours, Arc<Painted>)>,
+    /// Each line's painted translation: its text, colours, picture, and the source's aspect and room it was painted for.
+    painted: HashMap<u64, (String, Colours, Arc<Painted>, (f32, f32, f32), Option<[f32;5]>)>,
     pub reader: Reader,
     /// The translator has warmed up.
     warm: bool,
@@ -197,6 +267,9 @@ pub struct Core {
     pub log: Vec<String>,
     /// Also what was read and translated (development builds only: the text seen in VR is the person's).
     pub log_text: bool,
+    /// The source text in each "showing world line" acceptance line only (the VR sandbox's test turns, whose logs stay in
+    /// the sandbox): films are checked against what was shown.
+    pub log_shown_text: bool,
     /// Answers taken from the translator so far.
     answered: u64,
     /// The lines shown by the last scene: they keep their place among the [`MOST_SHOWN`] while they are about as central
@@ -230,6 +303,8 @@ impl Core {
         Self {
             engine,
             tracker: Tracker::default(),
+            address_rows: Vec::new(),
+            crop_retries: pipeline::CropRetries::default(),
             cache: Cache::default(),
             painter: Painter::default(),
             translator: TranslatorThread::start(translator),
@@ -244,6 +319,7 @@ impl Core {
             first_shown: false,
             log: Vec::new(),
             log_text: false,
+            log_shown_text: false,
             answered: 0,
             shown: HashSet::new(),
             clock: std::time::Instant::now(),
@@ -301,12 +377,14 @@ impl Core {
     /// camera's, the held screen's) and no place of one means anything in the other. `snap`: the new kind is a flat picture, places exact
     /// ([`Tracker::snap`]). Lines go on being numbered from the last.
     pub fn forget_lines(&mut self, snap: bool) {
-        self.tracker.tracks.clear();
+        self.tracker.forget_rows();
+        self.crop_retries = Default::default();
         self.tracker.head_locked.clear();
         self.tracker.snap = snap;
         self.shown.clear();
         self.painted.clear();
         self.born.clear();
+        self.address_rows.clear();
         self.ever_shown.clear();
         self.read_at = None;
     }
@@ -319,6 +397,12 @@ impl Core {
         }
     }
 
+    /// Current texture for a worker-side check of the actual submitted paint. The overlay checks
+    /// the identity of this allocation and the projected footprint again before it hides a handle.
+    pub fn source_paint(&self, id: u64) -> Option<Arc<Painted>> {
+        self.painted.get(&id).map(|(_,_,paint,_,_)| Arc::clone(paint))
+    }
+
     /// One look: read, place, follow, ask, paint. `gaze` is where the head looks now (origin, direction), to choose
     /// which translations to show when there are too many.
     pub fn step(&mut self, now: f64, look: &Look, gaze: (V3, V3)) -> anyhow::Result<Scene> {
@@ -329,17 +413,104 @@ impl Core {
 
     /// The part of a step after the text is read (the caller may read with the engine taken out of the core, so that
     /// translations arriving meanwhile show): place, follow, ask, paint. `now` is when the look's picture was taken.
-    pub fn follow(&mut self, now: f64, look: &Look, lines: Vec<crate::ocr::Line>, timings: Timings, gaze: (V3, V3)) -> Scene {
+    pub fn follow(&mut self, now: f64, look: &Look, read: pipeline::ReadLines, mut timings: Timings, gaze: (V3, V3)) -> Scene {
+        let pipeline::ReadLines { complete: lines, mut clipped, mut crop_requests, world } = read;
         let read_at = self.clock.elapsed().as_secs_f64();
         let t = std::time::Instant::now();
         if self.log_text {
             self.log.push(format!("read: {:?}", lines.iter().map(|l| (l.text.as_str(), (l.confidence * 100.0).round())).collect::<Vec<_>>())); // i18n: not shown (a log's line)
         }
-        let lines: Vec<_> = lines.into_iter().filter(|l| language::needs_translating(&l.text, &self.reader.target, &self.reader.reads)).collect();
-        let sightings = pipeline::sightings(look, &lines);
+        let needed = |s: &str| language::needs_translating(s, &self.reader.target, &self.reader.reads);
+        self.tracker.world_reads = world.is_some();
+        let mut sightings = if let Some(verified) = world {
+            crate::addresses::exclude_fragments(&mut self.address_rows, now, look, &lines, verified)
+        } else {
+            let lines: Vec<_> = lines.into_iter().filter(|l| needed(&l.text)).collect();
+            pipeline::place_lines(look, &lines, &mut clipped, &mut crop_requests)
+        };
+        if timings.crop_retry {
+            let uncovered: Vec<_> = timings.verified_rows.iter().copied().chain(timings.focused_row).filter_map(|id| self.tracker.get(id)).collect();
+            sightings.retain(|s| self.crop_retries.wanted(&s.placed) || uncovered.iter().any(|t|
+                geometry::norm(geometry::sub(t.placed.centre(), s.placed.centre())) < 0.5 * t.placed.height.max(s.placed.height)
+                || self.tracker.same_uncovered_row(t, s) || crate::track::occupies_row(&t.placed, &s.placed)));
+            crop_requests.retain(|r| self.crop_retries.continuation(&look.pair.views[0], r));
+            self.log.push(format!("crop retry {:?}: {} stereo-verified target lines, {} still cut", look.area, sightings.len(), crop_requests.len())); // i18n: not shown (a log line)
+        }
         self.tracker.head = Some(gaze.0);
+        self.tracker.verified_rows.clone_from(&timings.verified_rows);
         let locked = self.tracker.head_locked.len();
-        let followed = self.tracker.update(now, sightings, &|track: &Track| pipeline::seen(look, track));
+        // Why a shown line's label went (near17g: "Pens" was found again three times in its first minute, each time two
+        // looks unlabelled, and nothing said why its line had ended).
+        let verified_rows: Vec<_> = if self.tracker.world_reads { sightings.iter().map(|s| s.placed).collect() } else { Vec::new() };
+        let inconclusive: Vec<_> = timings.verified_rows.iter().filter_map(|id| self.tracker.get(*id))
+            .filter(|t| !verified_rows.iter().any(|p| crate::track::occupies_row(&t.placed,p))
+                && !pipeline::source_gone(look, t, true)).map(|t| t.id).collect();
+        let seen = |track: &Track| {
+            let targeted = timings.verified_rows.contains(&track.id);
+            if inconclusive.contains(&track.id) { return crate::track::Seen::Masked; }
+            if timings.crop_retry && !targeted && !self.crop_retries.wanted(&track.placed) {
+                match pipeline::seen(look, track, &clipped) {
+                    crate::track::Seen::Away => crate::track::Seen::Away,
+                    _ => crate::track::Seen::Masked,
+                }
+            } else if targeted && verified_rows.iter().any(|p| crate::track::occupies_row(&track.placed,p)) {
+                // A whole, independently verified detection supersedes an overlapping
+                // cut from the other detector pass. Keep every overlay and eye-edge check.
+                pipeline::seen(look, track, &[])
+            } else {
+                let view = pipeline::seen(look, track, &clipped);
+                if view == crate::track::Seen::Open && !targeted && track.world_source && (
+                    look.shown.iter().any(|s| s.track == Some(track.id)) ||
+                    (self.ever_shown.contains(&track.id) && !verified_rows.iter().any(|p| crate::track::occupies_row(&track.placed,p))
+                        && !pipeline::source_gone(look,track,false))
+                ) {
+                    // A correction can shift the predicted source away from its own still-submitted cover.
+                    // An ordinary look cannot count as having opened that label.
+                    crate::track::Seen::Masked
+                } else { view }
+            }
+        };
+        let shown_before: Vec<_> = self.tracker.tracks.iter().filter(|t| self.ever_shown.contains(&t.id))
+            .map(|t| (t.id, t.last_seen, t.in_view, t.sightings, t.misses, t.unverified_peeks, seen(t))).collect();
+        // Keep verified words the owner already reads as negative evidence on the corrected
+        // geometry, without ever asking for a translation of them.
+        let confirmed: Vec<_> = if self.tracker.world_reads {
+            sightings.iter().map(|s| (crate::track::key(&s.text),s.placed)).collect()
+        } else { Vec::new() };
+        let (wanted, other) = sightings.into_iter().partition::<Vec<_>, _>(|s| needed(&s.text));
+        let followed = self.tracker.update_with_other_words(now, wanted, &other, &seen);
+        for t in self.tracker.tracks.iter_mut().filter(|t| t.world_source && t.settled() && t.last_seen == now
+            && (t.source_strokes.is_none() || timings.verified_rows.contains(&t.id))) {
+            if let Some((_,placed)) = confirmed.iter().filter(|(k,p)| *k == t.key && crate::track::occupies_row(&t.placed,p))
+                .min_by(|(_,a),(_,b)| geometry::norm(geometry::sub(a.centre(),t.placed.centre()))
+                    .total_cmp(&geometry::norm(geometry::sub(b.centre(),t.placed.centre())))) {
+                if let Some(reference) = pipeline::SourceStrokes::read(look,placed) {
+                    t.source_strokes = Some(Box::new(reference));
+                }
+            }
+        }
+        for id in &inconclusive {
+            if let Some(t) = self.tracker.tracks.iter_mut().find(|t| t.id == *id) {
+                t.first_failed_check = None;
+                t.inconclusive(now,geometry::origin(&look.pair.views[0].eye));
+            }
+        }
+        for (id, last_seen, in_view, sightings, misses, peeks, view) in shown_before {
+            if view == (crate::track::Seen::Covered { changed: true }) {
+                if let Some(t) = self.tracker.tracks.iter_mut().find(|t| t.id == id) {
+                    if let Some(ring) = pipeline::context(look,&t.placed) { t.context = ring; }
+                }
+            }
+            if self.tracker.get(id).is_none() {
+                self.log.push(format!( // i18n: not shown (a log line)
+                    "shown line {id} ended at this look ({view:?}): before this update, read {:.1} s ago, in view {:.1} s ago, {sightings} sightings, {misses} misses, {peeks} unverified peeks",
+                    now - last_seen, now - in_view));
+            }
+        }
+        timings.retry_area = self.crop_retries.next(&look.pair.views[0], &crop_requests, &self.tracker.tracks, now);
+        if let Some(next) = timings.retry_area {
+            self.log.push(format!("crop edge: requesting {:?} for the next look ({} cut detections)", next, crop_requests.len())); // i18n: not shown (a log line)
+        }
         if self.log_text {
             let at = |t: &Track| t.placed.centre().map(|v| (v * 100.0).round() / 100.0);
             self.log.push(format!("followed: {:?}", self.tracker.tracks.iter().map(|t| (t.text.as_str(), at(t), t.placed.measured, t.sightings)).collect::<Vec<_>>())); // i18n: not shown (a log's line)
@@ -356,14 +527,32 @@ impl Core {
             ));
         }
         self.read_at = Some(read_at);
-        let mut timings = timings;
-        timings.place = t.elapsed().as_secs_f32() * 1000.0;
+        timings.place += t.elapsed().as_secs_f32() * 1000.0;
         let mut scene = self.after_look(now, gaze, timings);
         if !followed.held && (followed.moved.is_some() || followed.turned.is_some()) {
             scene.moved = Some(followed.moved.unwrap_or_default());
             scene.turned = followed.turned;
         }
         scene
+    }
+
+    /// An inconclusive world hide schedules a retry. Only a completed, uncovered observation can disprove a world row. The other reading modes retain their two-attempt rule.
+    pub fn unverified_peek(&mut self, id: u64, now: f64) -> Option<Scene> {
+        let gaze = self.gaze?;
+        let track = self.tracker.tracks.iter_mut().find(|t| t.id == id && (t.world_source || t.returned))?;
+        track.retry_after = now + 3.0;
+        track.retry_open = false;
+        if track.world_source {
+            track.failed_world_opening(now,gaze.0,true);
+            // Proof of a hide is a prerequisite for examining the words beneath it.
+            return None;
+        }
+        track.unverified_peeks += 1;
+        if track.unverified_peeks < 2 {
+            return None;
+        }
+        self.tracker.remove(id);
+        Some(self.after_look(now, gaze, Timings::default()))
     }
 
     /// The part of a step after the lines are followed: ask, collect, paint, choose. Tests call it after feeding the
@@ -375,7 +564,7 @@ impl Core {
             if let std::collections::hash_map::Entry::Vacant(e) = self.born.entry(t.id) {
                 e.insert((now, read_at));
                 if self.no_cache {
-                    self.cache.remove(&self.reader.target, &t.key);
+                    self.cache.remove(&crate::roundtrip::cache_target(&self.reader.target,&t.key,t.world_source), &t.key);
                 }
             }
         }
@@ -390,7 +579,8 @@ impl Core {
             self.arrived.retain(|k, _| keys.contains(k));
         }
         let target = self.reader.target.clone();
-        let mut quads = Vec::new();
+        let mut quads: Vec<Quad> = Vec::new();
+        let mut label_ink = Vec::new();
         let mut order: Vec<&Track> = self.tracker.tracks.iter().filter(|t| t.settled()).collect();
         let shown = &self.shown;
         let priority = |t: &Track| {
@@ -404,42 +594,107 @@ impl Core {
         order.sort_by(|a, b| priority(a).total_cmp(&priority(b)));
         let mut wanted = Vec::new();
         for t in order {
-            if wanted.len() >= MOST_SHOWN {
+            if crate::addresses::only(&t.key) { continue; }
+            if wanted.len() >= if self.tracker.world_reads { MOST_WORLD_SHOWN } else { MOST_SHOWN } {
                 break;
             }
             // A clearer read of a line shown asks for its translation anew: meanwhile the one shown stays.
-            let Some(translation) = self.cache.get(&target, &t.key).or_else(|| self.painted.get(&t.id).map(|p| &p.0)) else { continue };
+            let guarded = t.world_source && crate::roundtrip::short(&t.key);
+            let cache = crate::roundtrip::cache_target(&target,&t.key,t.world_source);
+            let Some(translation) = self.cache.get(&cache, &t.key).or_else(|| {
+                if guarded { return None; }
+                self.painted.get(&t.id).map(|p| &p.0).filter(|old| crate::addresses::valid_answer(&t.key,old))
+            }) else { continue };
             if same_text(translation, &t.text) {
                 continue;
             }
-            wanted.push((t.id, translation.clone(), t.colours, t.placed));
+            let (cover, room) = if self.tracker.world_reads {
+                if t.ink_bounded {
+                    (t.placed, room_after(&t.placed, self.tracker.tracks.iter().filter(|o| o.id != t.id).map(|o| &o.placed)))
+                } else {
+                    world_cover(t.placed, &self.tracker.tracks, t.id)
+                }
+            } else {
+                (t.placed, t.placed.width)
+            };
+            wanted.push((t.id, t.world_source, translation.clone(), t.colours, cover, room, t.leading_room, &t.text,t.ink_bounded,t.letter_body));
         }
-        for (id, translation, colours, placed) in wanted {
+        for (id, world_source, translation, colours, mut placed, room, leading,source,bounded,body) in wanted {
+            let layout = if world_source && bounded && (body.is_some() || placed.width>=placed.height) {
+                let Some(plan)=self.painter.world_word(source,&translation,body,placed.width,placed.height,room,leading,|lead,run| {
+                    let sources = self.tracker.tracks.iter().filter(|t| t.id != id).map(|t| {
+                        let mut ink = t.placed;
+                        // measure_ink symmetrically pads the original strokes
+                        // to RUN_HEIGHT; this background is free for a descender.
+                        if t.ink_bounded && t.letter_body.is_some() {
+                            ink.height /= crate::runs::RUN_HEIGHT;
+                        }
+                        ink
+                    });
+                    vertical_room(&placed, lead, run, sources.chain(label_ink.iter().copied()))
+                }) else { continue };
+                Some(plan)
+            } else {None};
+            let glyphs = layout.as_ref().map(|plan| plan.ink_placement(&placed));
+            let signature=layout.as_ref().map(crate::paint::WordLayout::signature);
+            let aspect = placed.width / placed.height.max(1e-4);
             let fresh = match self.painted.get(&id) {
-                Some((text, c, _)) => text != &translation || colours_far(*c, colours),
+                Some((text, c, _, (was_aspect, was_room, was_leading), prev)) => *prev != signature || text != &translation || colours_far(*c, colours)
+                    || self.tracker.world_reads && ((aspect - was_aspect).abs() > 0.04 * aspect
+                        || leading != *was_leading || (room - was_room).abs() > 0.1 * placed.height),
                 None => true,
             };
             if fresh {
-                let painted = Arc::new(self.painter.paint(&translation, colours, placed.width, placed.height));
-                self.painted.insert(id, (translation.clone(), colours, painted));
+                let painted = Arc::new(if let Some(layout)=layout { layout.paint(&mut self.painter,colours) } else if self.tracker.world_reads {
+                    self.painter.paint_world(&translation, colours, placed.width, placed.height, room, leading)
+                } else {
+                    self.painter.paint(&translation, colours, placed.width, placed.height)
+                });
+                self.painted.insert(id, (translation.clone(), colours, painted, (aspect, room, leading),signature));
             }
             let picture = self.painted[&id].2.clone();
-            quads.push(Quad { track: id, pose: placed.pose, width: picture.quad_width, height: picture.quad_height, picture });
+            let [width, height] = if self.tracker.world_reads { picture.world_size(placed.width, placed.height) } else { [picture.quad_width, picture.quad_height] };
+            if self.tracker.world_reads && (signature.is_some() || placed.width >= placed.height) {
+                // A longer label starts where its words start and runs on after them (into the room [`room_after`]
+                // found free), never back over what comes before them on the row (a bullet, an icon).
+                let along = geometry::scale(geometry::axis(&placed.pose, 0), 0.5 * (width - placed.width) - width * picture.leading_px as f32 / picture.width as f32);
+                let dy=if signature.is_some() {
+                    picture.top_extra_px as f32 * height / picture.height as f32 - 0.5*(height-placed.height)
+                } else {0.};
+                let offset=geometry::add(along,geometry::scale(geometry::axis(&placed.pose,1),dy));
+                for i in 0..3 { placed.pose[i][3] += offset[i]; }
+            }
+            label_ink.push(glyphs.unwrap_or(crate::place::Placed { width, height, ..placed }));
+            quads.push(Quad { track: id, world_source, pose: placed.pose, width, height, picture });
+        }
+        for q in &quads {
+            if !self.shown.contains(&q.track) && self.ever_shown.contains(&q.track) {
+                self.log.push(format!("showing known line {} again", q.track)); // i18n: not shown (a log line)
+            }
         }
         self.shown = quads.iter().map(|q| q.track).collect();
         let shown_at = self.clock.elapsed().as_secs_f64();
         for q in &quads {
             if self.ever_shown.insert(q.track) {
+                if let Some(t) = self.tracker.tracks.iter_mut().find(|t| t.id == q.track) {
+                    t.first_shown_at = Some(now);
+                }
                 if let (Some(&(taken, read)), Some(t)) = (self.born.get(&q.track), self.tracker.get(q.track)) {
                     let arrived = self.arrived.get(&t.key).copied().unwrap_or(taken);
                     let to = geometry::sub(t.placed.centre(), gaze.0);
                     let off_deg = geometry::dot(geometry::scale(to, 1.0 / geometry::norm(to).max(0.01)), gaze.1).clamp(-1.0, 1.0).acos().to_degrees();
+                    if self.tracker.world_reads {
+                        let source = if self.log_text || self.log_shown_text { format!(" {:?}", t.text) } else { String::new() };
+                        self.log.push(format!("showing world line {}{} after {} agreeing sightings, best two-eye OCR {:.0}%, depth {:.2} m ({}), source {:.3} x {:.3} m, quad {:.3} x {:.3} m", // i18n: not shown (a log line)
+                            t.id, source, t.sightings, t.confidence * 100.0, t.placed.distance, if t.placed.measured { "stereo disparity" } else { "plane verified in other eye" },
+                            t.placed.width, t.placed.height, q.width, q.height));
+                    }
                     self.chains.push(Chain { read: (read - taken) as f32, translated: (arrived - taken) as f32, shown: (shown_at - taken) as f32, known: arrived <= taken, off_deg });
                 }
             }
         }
-        let waiting = self.in_flight.len() + self.tracker.tracks.iter().filter(|t| self.cache.get(&target, &t.key).is_none()).count().min(1);
-        if self.first_seen.is_none() && self.tracker.tracks.iter().any(|t| self.cache.get(&target, &t.key).is_none()) {
+        let waiting = self.in_flight.len() + self.tracker.tracks.iter().filter(|t| self.cache.get(&crate::roundtrip::cache_target(&target,&t.key,t.world_source), &t.key).is_none()).count().min(1);
+        if self.first_seen.is_none() && self.tracker.tracks.iter().any(|t| self.cache.get(&crate::roundtrip::cache_target(&target,&t.key,t.world_source), &t.key).is_none()) {
             self.first_seen = Some(std::time::Instant::now());
         }
         if !self.first_shown && !quads.is_empty() {
@@ -473,7 +728,7 @@ impl Core {
                     self.log.push(format!("translator ready after {:.0} ms of warming up", took.as_secs_f64() * 1000.0)); // i18n: not shown (a log's line)
                     continue;
                 }
-                FromTranslator::Line(target, key, text) => {
+                FromTranslator::Line(target, key, text, world) => {
                     // Shown now, before the rest of its batch.
                     self.answered += 1;
                     self.last_failure = None;
@@ -484,7 +739,7 @@ impl Core {
                     if target == self.reader.target {
                         self.arrived.insert(key.clone(), self.clock.elapsed().as_secs_f64());
                     }
-                    self.cache.put(&target, &key, text);
+                    self.cache.put(&crate::roundtrip::cache_target(&target,&key,world), &key, text);
                     self.cache_changed = true;
                     continue;
                 }
@@ -507,7 +762,7 @@ impl Core {
                 Ok(()) => self.last_failure = None,
                 Err(f) => {
                     for k in &request.keys {
-                        if self.cache.get(&request.target, k).is_none() {
+                        if self.cache.get(&crate::roundtrip::cache_target(&request.target,k,request.world), k).is_none() {
                             note_failed(&mut self.failed, (request.target.clone(), k.clone()), now);
                         }
                     }
@@ -530,7 +785,10 @@ impl Core {
             .tracker
             .tracks
             .iter()
-            .filter(|t| self.cache.get(&target, &t.key).is_none())
+            // A single character can be a whole word. Require two complete stereo
+            // readings before spending a translation on it.
+            .filter(|t| !t.world_source || t.settled() || t.key.chars().filter(|c| c.is_alphabetic()).take(2).count() == 2)
+            .filter(|t| !crate::addresses::only(&t.key) && self.cache.get(&crate::roundtrip::cache_target(&target,&t.key,t.world_source), &t.key).is_none())
             .filter(|t| !self.failed.get(&(target.clone(), t.key.clone())).is_some_and(|at| now - at < FAILED_RETRY_S))
             .map(|t| (self.gaze.map_or(0.0, |g| gaze_priority(t, g)) + if t.settled() { 0.0 } else { 0.1 }, t))
             .collect();
@@ -547,19 +805,24 @@ impl Core {
         if keys.is_empty() {
             return;
         }
-        let batch = Batch { target: target.clone(), lines: keys.iter().map(|k| Item { text: k.clone(), source: language::guess(k).map(str::to_string) }).collect() };
+        let batch = Batch { target: target.clone(), lines: keys.iter().map(|k| Item { text: k.clone(), source: language::guess(&crate::addresses::prose(k)).map(str::to_string) }).collect() };
         for k in &keys {
             self.in_flight.insert((target.clone(), k.clone()));
         }
         self.asked_at = Some(std::time::Instant::now());
-        if self.translator.send.send(Request { target, keys, batch, asked: std::time::Instant::now() }).is_err() {
+        let world=self.tracker.world_reads;
+        let forward=keys.iter().map(|k| if world && crate::roundtrip::short(k) {
+            self.cache.get(&target,k).cloned()
+        } else {None}).collect();
+        if self.translator.send.send(Request { target, keys, batch, world, forward, asked: std::time::Instant::now() }).is_err() {
             self.in_flight.clear();
         }
     }
 
     /// A translation already known.
     pub fn cached(&self, text: &str) -> Option<&String> {
-        self.cache.get(&self.reader.target, &crate::track::key(text))
+        let key = crate::track::key(text);
+        self.cache.get(&crate::roundtrip::cache_target(&self.reader.target,&key,self.tracker.world_reads), &key)
     }
 }
 
@@ -604,6 +867,11 @@ mod tests {
     use crate::place::Placed;
     use crate::track::{Seen, Sighting};
 
+    // Geometry and retention fixtures start with these translations already approved.
+    fn known_world(core: &mut Core, text:&str, answer:String) {
+        core.cache.put(&crate::roundtrip::cache_target("fr",text,true),text,answer);
+    }
+
     struct Echo;
     impl Translator for Echo {
         fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
@@ -618,7 +886,7 @@ mod tests {
         pose[0][3] = 3.0 * a.sin();
         pose[1][3] = 1.6;
         pose[2][3] = -3.0 * a.cos();
-        Sighting { text: text.into(), confidence: 0.95, placed: Placed { pose, width: 0.3, height: 0.06, measured: true, distance: 3.0 }, colours: Colours { background: [250; 3], text: [0; 3] }, context: vec![], in_eye: [0.0; 3] }
+        Sighting { text: text.into(), confidence: 0.95, placed: Placed { pose, width: 0.3, height: 0.06, measured: true, distance: 3.0 }, ink_bounded: false, leading_room: 0.0, letter_body: None, colours: Colours { background: [250; 3], text: [0; 3] }, context: vec![], in_eye: [0.0; 3] }
     }
 
     fn gaze(degrees: f32) -> (V3, V3) {
@@ -668,9 +936,90 @@ mod tests {
     }
 
     #[test]
+    fn room_below_includes_a_label_reaching_sideways_over_the_descender() {
+        let mut source=line("Road",0.).placed;
+        source.pose=crate::geometry::IDENTITY;
+        source.width=0.3;source.height=0.1;
+        let mut next=source;
+        next.pose[0][3]=0.5;
+        next.pose[1][3]=-0.13;
+        assert!(vertical_room(&source,0.,0.4,[next].into_iter())[1].is_infinite());
+        let mut label=next;label.width=0.72;
+        assert!((vertical_room(&source,0.,0.4,[next,label].into_iter())[1]-0.03).abs()<1e-5);
+    }
+
+    #[test]
+    fn short_world_labels_need_a_cached_round_trip_before_their_first_paint() {
+        struct Model(Arc<std::sync::Mutex<Vec<String>>>);
+        impl Translator for Model {
+            fn translate(&mut self, batch:&Batch)->Result<Vec<String>,Failure> {
+                Ok(batch.lines.iter().map(|l| {
+                    self.0.lock().unwrap().push(l.text.clone());
+                    match (batch.target.as_str(),l.text.as_str()) {
+                        ("en","Il est")=>"He is", ("fr","Chairs")=>"Chaise", ("en","Chaise")=>"chair",
+                        other=>panic!("unexpected {other:?}"),
+                    }.to_owned()
+                }).collect())
+            }
+        }
+        let calls=Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut core=Core::new(None,Box::new(Model(calls.clone())),Reader {target:"fr".into(),reads:vec![]});
+        core.tracker.world_reads=true;
+        core.cache.put("fr","Iwilignt","Il est".into());
+        for n in 0..100 {
+            core.tracker.update(n as f64,vec![line("Iwilignt",0.)],&|_|Seen::Open);
+            assert!(core.after_look(n as f64,gaze(0.),Default::default()).quads.is_empty());
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(core.cached("Iwilignt").map(String::as_str),Some("Iwilignt"));
+        assert_eq!(*calls.lock().unwrap(),["Il est"]);
+        core.tracker.forget_rows();
+        let correct=settle(&mut core,&||vec![line("Chairs",0.)],0.);
+        assert_eq!(correct.quads.len(),1);
+        assert_eq!(*calls.lock().unwrap(),["Il est","Chairs","Chaise"]);
+    }
+
+    #[test]
+    fn one_letter_waits_for_two_whole_stereo_observations_before_translation() {
+        let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
+        core.tracker.world_reads = true;
+        core.tracker.update(0., vec![line("日",0.)], &|_| Seen::Open);
+        core.ask(0.);
+        assert!(core.in_flight.is_empty());
+        core.tracker.update(1., vec![line("日",0.)], &|_| Seen::Open);
+        core.ask(1.);
+        assert_eq!(core.in_flight.len(), 1);
+    }
+
+    #[test]
+    fn protected_addresses_never_acquire_a_quad_and_the_worker_copies_one_inside_prose() {
+        struct JustProse;
+        impl Translator for JustProse {
+            fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
+                Ok(batch.lines.iter().map(|line| match line.text.as_str() {
+                    "Find us at" => "Retrouvez-nous sur".to_owned(),
+                    other => panic!("a protected token reached the provider: {other}"),
+                }).collect())
+            }
+        }
+        let mut core = Core::new(None, Box::new(JustProse), Reader { target: "fr".into(), reads: vec![] });
+        let bare = ["discord.gg/gnbxTvOB7g", "twitter.com/team", "patreon.com/creator", "@name", "ZX9-4Q"];
+        for i in 0..3 {
+            core.tracker.update(i as f64, bare.iter().enumerate().map(|(i,s)| line(s, 5. * i as f32)).collect(), &|_| Seen::Open);
+            assert!(core.after_look(i as f64, gaze(0.), Default::default()).quads.is_empty());
+            assert!(core.in_flight.is_empty() && core.cache.len()==0);
+        }
+        core.tracker = Tracker::default();
+        let text = "Find us at discord.gg/gnbxTvOB7g";
+        let scene = settle(&mut core, &|| vec![line(text, 0.)], 0.);
+        assert_eq!(scene.quads.len(),1);
+        assert_eq!(core.cached(text).map(String::as_str), Some("Retrouvez-nous sur discord.gg/gnbxTvOB7g"));
+    }
+
+    #[test]
     fn a_little_head_movement_does_not_swap_the_translations_shown() {
         // More lines than are shown (in one batch, so that all come at once), one every 3 degrees.
-        let texts: Vec<String> = (0..22).map(|i| format!("線{i}")).collect();
+        let texts: Vec<String> = (0..22).map(|i| format!("線 {i}")).collect();
         let lines = || texts.iter().enumerate().map(|(i, t)| line(t, i as f32 * 3.0 - 31.5)).collect::<Vec<_>>();
         let mut core = Core::new(None, Box::new(Echo), Reader { target: "en".into(), reads: vec![] });
         let first = settle(&mut core, &lines, 0.0);
@@ -687,6 +1036,50 @@ mod tests {
     }
 
     #[test]
+    fn still_boards_share_a_check_per_crop_and_keep_every_shown_row_for_five_minutes() {
+        use crate::geometry::{EyeView, Mirror, IDENTITY};
+        let eye = EyeView { eye: IDENTITY, mirror: Mirror::whole_eye([-1.,1.,-1.,1.]), size: [3200.,3200.] };
+        for count in [1,20,40] {
+            for boards in [1,3] {
+                let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
+                core.tracker.world_reads = true;
+                let rows: Vec<_> = (0..count).map(|i| {
+                    let text = format!("Source {i}");
+                    known_world(&mut core, &text, format!("Label {i}"));
+                    let mut row = line(&text, 0.);
+                    row.placed.pose[0][3] = [-0.6, 0.0, 0.6][i % boards];
+                    row.placed.pose[1][3] = (i / boards) as f32 * 0.025 - 0.45;
+                    row.placed.width = 0.12;
+                    row.placed.height = 0.018;
+                    row
+                }).collect();
+                for at in [0.,1.] { core.tracker.update(at, rows.clone(), &|_| Seen::Open); }
+                let mut scene = core.after_look(1., gaze(0.), Default::default());
+                assert_eq!(scene.quads.len(), count);
+                let ids: HashSet<_> = scene.quads.iter().map(|q| q.track).collect();
+                let mut checks = vec![0; boards];
+                for tick in 1..=200 {
+                    let now = 1. + 1.5 * tick as f64;
+                    let board = (tick-1) % boards;
+                    let centre = eye.project(rows[board.min(count-1)].placed.centre()).unwrap()[0];
+                    let area = if board >= count { [0,0,100,3200] } else { [(centre-120.) as u32,0,240,3200] };
+                    let shown: Vec<_> = scene.quads.iter().map(|q| pipeline::Shown { track: Some(q.track), pose: q.pose, width: q.width, height: q.height }).collect();
+                    let (opened, focus) = pipeline::source_checks(&core.tracker.tracks, &shown, &[eye;2], [area;2], now);
+                    assert!(focus.is_none());
+                    let read: Vec<_> = rows.iter().enumerate().filter(|(i,_)| i % boards == board && !opened.is_empty()).map(|(_,r)| r.clone()).collect();
+                    assert_eq!(opened.len(), read.len());
+                    checks[board] += usize::from(!opened.is_empty());
+                    core.tracker.verified_rows.clone_from(&opened);
+                    core.tracker.update(now, read, &|t| if opened.contains(&t.id) { Seen::Open } else { Seen::Covered { changed:false } });
+                    scene = core.after_look(now, gaze(0.), Default::default());
+                    assert_eq!(scene.quads.iter().map(|q| q.track).collect::<HashSet<_>>(), ids);
+                }
+                for (i,n) in checks.iter().enumerate() { assert_eq!(*n, if i < count { 4 } else { 0 }, "{count} rows, {boards} crops"); }
+            }
+        }
+    }
+
+    #[test]
     fn a_clearer_read_keeps_the_translation_shown_until_its_own_comes() {
         let mut core = Core::new(None, Box::new(Echo), Reader { target: "en".into(), reads: vec![] });
         let first = settle(&mut core, &|| vec![line("出口はこちら", 0.0)], 0.0);
@@ -699,6 +1092,334 @@ mod tests {
         assert_eq!(core.tracker.tracks[0].text, "出口はこちらです");
         let scene = core.after_look(5.0, gaze(0.0), Default::default());
         assert!(scene.quads.iter().any(|q| q.track == id), "no gap while the new translation is on its way");
+    }
+
+    #[test]
+    fn a_partial_read_leaves_the_known_translation_on_its_words() {
+        use crate::geometry::{EyeView, Mirror, IDENTITY};
+        use crate::ocr::{Line, TextBox};
+        use crate::place::Pair;
+
+        let pixels = vec![48; 80 * 80 * 4];
+        let picture = pipeline::rgba(80, 80, &pixels);
+        let view = EyeView { eye: IDENTITY, mirror: Mirror::whole_eye([-1.0, 1.0, -1.0, 1.0]), size: [80.0; 2] };
+        let mut look = Look { pair: Pair { pictures: [picture; 2], from: [[0; 2]; 2], views: [view; 2] }, area: [0, 0, 80, 80], shown: &[], zoom: None };
+        let read = |text: &str, x: f32| pipeline::ReadLines {
+            complete: vec![Line {
+                text: text.into(), boxed: TextBox { corners: [[x, 30.0], [60.0, 30.0], [60.0, 50.0], [x, 50.0]], score: 1.0, vertical: false },
+                confidence: 1.0, reader: crate::ocr::Reader::Main, glyphs: vec![],
+            }],
+            ..Default::default()
+        };
+        let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
+        core.cache.put("fr", "Colliders", "Collisions".into());
+        look.area = [35, 0, 45, 80];
+        for t in [0.0, 0.4] {
+            let scene = core.follow(t, &look, read("liders", 35.0), Default::default(), gaze(0.0));
+            assert!(scene.quads.is_empty() && core.tracker.tracks.is_empty() && core.in_flight.is_empty());
+            assert_eq!(scene.timings.retry_area, Some([0, 0, 80, 80]), "a cut in the read can be recovered with the head still");
+        }
+        look.area = [0, 0, 80, 80];
+        core.follow(1.0, &look, read("Colliders", 20.0), Default::default(), gaze(0.0));
+        let first = core.follow(1.4, &look, read("Colliders", 20.0), Default::default(), gaze(0.0));
+        assert_eq!(first.quads.len(), 1);
+        assert!(first.timings.retry_area.is_none());
+        let original = &first.quads[0];
+        look.area = [35, 0, 45, 80];
+        for t in [2.0, 5.0, 30.0] {
+            let scene = core.follow(t, &look, read("liders", 35.0), Default::default(), gaze(0.0));
+            assert!(scene.timings.retry_area.is_none(), "a clipped read over an established line leaves the next look free");
+            assert_eq!(scene.quads.len(), 1);
+            assert_eq!((scene.quads[0].track, scene.quads[0].pose), (original.track, original.pose));
+            assert!(Arc::ptr_eq(&scene.quads[0].picture, &original.picture));
+            assert_eq!(core.tracker.get(original.track).unwrap().misses, 0);
+            assert!(core.in_flight.is_empty());
+        }
+        let mut both = read("liders", 35.0);
+        let mut next_row = both.complete[0].clone();
+        for corner in &mut next_row.boxed.corners { corner[1] += 24.0; }
+        both.complete.push(next_row);
+        let scene = core.follow(31.0, &look, both, Default::default(), gaze(0.0));
+        assert_eq!(scene.timings.retry_area, Some([0, 0, 80, 80]), "another clipped row beside the known one still gets read");
+        assert_eq!(scene.quads[0].track, original.track);
+    }
+
+    #[test]
+    fn a_verified_number_retires_the_old_words_without_requesting_a_translation() {
+        use crate::geometry::{EyeView, Mirror, IDENTITY};
+        let pixels = vec![48; 160 * 160 * 4];
+        let image = pipeline::rgba(160,160,&pixels);
+        let eye = EyeView { eye: IDENTITY, mirror: Mirror::whole_eye([-1.,1.,-1.,1.]), size: [160.;2] };
+        let look = Look { pair: crate::place::Pair { pictures: [image;2], views: [eye;2], from: [[0;2];2] },
+            area: [0,0,160,160], shown: &[], zoom: None };
+        let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
+        known_world(&mut core, "Door", "Porte".into());
+        let read = |s| pipeline::ReadLines { world: Some(vec![line(s,0.)]), ..Default::default() };
+        for time in [0.,1.] { core.follow(time,&look,read("Door"),Default::default(),gaze(0.)); }
+        let id = *core.shown.iter().next().unwrap();
+        let scene = core.follow(11., &look, read("12:30"), Timings { verified_rows: vec![id], ..Default::default() }, gaze(0.));
+        assert!(scene.quads.is_empty() && core.tracker.tracks.is_empty());
+        assert!(!core.in_flight.iter().any(|(_, k)| k == "12:30"));
+    }
+
+    #[test]
+    fn unreadable_ink_in_either_eye_is_not_a_blank_source_check() {
+        use crate::geometry::{EyeView, Mirror, IDENTITY};
+        let eye = EyeView { eye: IDENTITY, mirror: Mirror::whole_eye([-1.,1.,-1.,1.]), size: [800.;2] };
+        let flat = vec![48; 800*800*4];
+        let mut ink = flat.clone();
+        for row in (0..800).step_by(2) { ink[row*800*4..(row+1)*800*4].fill(200); }
+        let picture = |on| if on { pipeline::rgba(800,800,&ink) } else { pipeline::rgba(800,800,&flat) };
+        let look = |left,right| Look {pair:crate::place::Pair {pictures:[picture(left),picture(right)],views:[eye;2],from:[[0;2];2]},area:[0,0,800,800],shown:&[],zoom:None};
+        let mut core = Core::new(None, Box::new(Echo), Reader { target:"fr".into(), reads:vec![] });
+        known_world(&mut core, "Gate", "Porte".into());
+        let source = |found| pipeline::ReadLines { world:Some(if found { vec![line("Gate",0.)] } else { vec![] }), ..Default::default() };
+        for time in [0.,1.] { core.follow(time,&look(true,true),source(true),Default::default(),gaze(0.)); }
+        let id = *core.shown.iter().next().unwrap();
+        let check = || Timings { verified_rows:vec![id], ..Default::default() };
+        for (at,l,r) in [(12.,true,false),(25.,false,true),(150.,true,true)] {
+            let scene = core.follow(at,&look(l,r),source(false),check(),gaze(0.));
+            assert_eq!(scene.quads[0].track,id);
+            assert!(core.tracker.get(id).unwrap().first_failed_check.is_none());
+        }
+        for at in [153.,157.,161.] {
+            assert_eq!(core.follow(at,&look(true,true),source(false),Default::default(),gaze(0.)).quads[0].track,id);
+        }
+        assert_eq!(core.follow(170.,&look(false,false),source(false),check(),gaze(0.)).quads[0].track,id);
+        assert!(core.follow(173.,&look(false,false),source(false),check(),gaze(0.)).quads.is_empty());
+    }
+
+    #[test]
+    fn a_settled_near_word_has_no_hides_when_too_small_and_bounds_inconclusive_openings() {
+        use crate::geometry::{EyeView, Mirror, IDENTITY};
+        let eye=EyeView{eye:IDENTITY, mirror:Mirror::whole_eye([-1.,1.,-1.,1.]),size:[1200.;2]};
+        let mut row=line("Platform",0.);
+        row.placed.pose[1][3]=0.;
+        let mut core=Core::new(None,Box::new(Echo),Reader{target:"fr".into(),reads:vec![]});
+        core.tracker.world_reads=true;
+        known_world(&mut core,"Platform","Quai".into());
+        for at in [0.,1.] { core.tracker.update(at,vec![row.clone()],&|_| Seen::Open); }
+        let quad=core.after_look(1.,gaze(0.),Default::default()).quads.remove(0);
+        let face=pipeline::Shown{track:Some(quad.track),pose:quad.pose,width:quad.width,height:quad.height};
+        let area=[[0,0,1200,1200];2];
+        let ids=|core:&Core,v:EyeView,now| pipeline::source_checks(&core.tracker.tracks,&[face],&[v;2],area,now).0;
+        let mut far=eye;
+        far.eye[2][3]=8.;
+        assert!(pipeline::projected_size(face.corners(),&far).unwrap()[1]<8.);
+        for sec in 2..=301 {
+            assert!(ids(&core,far,sec as f64).is_empty());
+            assert!(core.tracker.get(quad.track).is_some());
+        }
+        let mut opened=Vec::new();
+        for sec in 302..=601 {
+            let at=sec as f64;
+            if !ids(&core,eye,at).is_empty() {
+                opened.push(sec);
+                let track=core.tracker.tracks.iter_mut().find(|t|t.id==quad.track).unwrap();
+                // Both kinds of inconclusive opening are physically visible. An unstamped
+                // copy cannot teach a mirror delay. Reading texture cannot renew the source.
+                match opened.len() {
+                    1 => track.failed_world_opening(at,geometry::origin(&eye.eye),true),
+                    2 => track.failed_world_opening(at,geometry::origin(&eye.eye),false),
+                    _ => track.inconclusive(at,geometry::origin(&eye.eye)),
+                }
+            }
+        }
+        assert_eq!(opened,[302,322,362,442,562]);
+        let track=core.tracker.get(quad.track).unwrap();
+        assert_eq!((track.last_seen,track.mirror_delay_step),(1.,1));
+        assert!(ids(&core,eye,601.).is_empty());
+        let mut nearer=eye;
+        nearer.eye[2][3]=-0.9;
+        assert_eq!(ids(&core,nearer,601.),[quad.track]);
+        core.tracker.verified_rows=vec![quad.track];
+        core.tracker.update(601.,vec![row],&|_|Seen::Open);
+        let track=core.tracker.get(quad.track).unwrap();
+        assert!(track.inconclusive_opening.is_none());
+        assert_eq!(track.mirror_delay_step,1,"reuse the successful delay at the next check");
+    }
+
+    #[test]
+    fn registered_source_strokes_distinguish_removal_from_low_contrast_scale_and_occlusion() {
+        use crate::geometry::{EyeView, Mirror, IDENTITY};
+        const W: u32 = 640;
+        const H: u32 = 256;
+        let mut row = line("Menu", 0.);
+        row.placed.pose = IDENTITY;
+        row.placed.pose[2][3] = -2.;
+        row.placed.width = 0.85;
+        row.placed.height = 0.19;
+        row.placed.distance = 2.;
+        let text = [[17, 27, 21, 21, 17, 17, 17], [31, 16, 16, 30, 16, 16, 31], [17, 25, 25, 21, 19, 19, 17], [17, 17, 17, 17, 17, 17, 14]];
+        let eyes = |back: f32, yaw: f32| {
+            [-0.032, 0.032].map(|x| {
+                let mut eye = geometry::rotation([0., 1., 0.], yaw, [0.; 3]);
+                eye[0][3] = x;
+                eye[2][3] = back;
+                EyeView { eye, mirror: Mirror::whole_eye([-0.5, 0.5, -0.2, 0.2]), size: [W as f32, H as f32] }
+            })
+        };
+        // Render both eyes independently. Behind the text is a textured plane at 3.5 m.
+        // The hand is in front at 1.1 m and has a different disparity in each eye.
+        let render = |views: [EyeView; 2], closed: bool, hand: bool| {
+            views.map(|eye| {
+                let mut pixels = vec![255; (W * H * 4) as usize];
+                for y in 0..H {
+                    for x in 0..W {
+                        let (o, r) = eye.ray([x as f32 + 0.5, y as f32 + 0.5]);
+                        let at = |depth: f32| geometry::add(o, geometry::scale(r, (-depth - o[2]) / r[2]));
+                        let [sx, sy, _] = at(2.);
+                        let (u, v) = (sx / row.placed.width + 0.5, 0.5 - sy / row.placed.height);
+                        let [bx, by, _] = at(3.5);
+                        let grain = |x: f32, y: f32| {
+                            ((x * 91. + (y * 67.).sin() * 2.).sin() * 22. + (y * 113. + (x * 41.).cos() * 2.).sin() * 19. + (x * 54. + y * 49.).cos() * 14.)
+                                as i32
+                        };
+                        let mut level = (121 + grain(bx, by)) as u8;
+                        if !closed && (0.0..1.).contains(&u) && (0.0..1.).contains(&v) {
+                            let col = (u * 24.) as usize;
+                            let ink = col % 6 < 5 && text[col / 6][(v * 7.) as usize] & (16 >> (col % 6)) != 0;
+                            level = if ink { 106 } else { 112 };
+                        }
+                        let [hx, hy, _] = at(1.1);
+                        if hand && hx < 0. && hy.abs() < 0.15 {
+                            level = (155 + grain(hx, hy)) as u8;
+                        }
+                        let i = ((y * W + x) * 4) as usize;
+                        pixels[i..i + 3].fill(level);
+                    }
+                }
+                pixels
+            })
+        };
+        let initial = eyes(0., 0.);
+        let source = render(initial, false, false);
+        for (case, views, closed, hand) in [
+            ("textured menu closure", initial, true, false),
+            ("unchanged six-level ink", initial, false, false),
+            ("one step back and rotated", eyes(0.55, 0.045), false, false),
+            ("half covered", initial, false, true),
+            ("foreground over the closed menu", initial, true, true),
+        ] {
+            let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
+            known_world(&mut core, "Menu", "Sommaire".into());
+            let mut feed = |time, views, pixels: &[Vec<u8>; 2], found, ids: Vec<u64>| {
+                let look = Look {
+                    pair: crate::place::Pair { pictures: [0, 1].map(|i| pipeline::rgba(W, H, &pixels[i])), views, from: [[0; 2]; 2] },
+                    area: [0, 0, W, H],
+                    shown: &[],
+                    zoom: None,
+                };
+                core.follow(
+                    time,
+                    &look,
+                    pipeline::ReadLines { world: Some(if found { vec![row.clone()] } else { vec![] }), ..Default::default() },
+                    Timings { verified_rows: ids, ..Default::default() },
+                    gaze(0.),
+                )
+            };
+            feed(0., initial, &source, true, vec![]);
+            let id = feed(1., initial, &source, true, vec![]).quads[0].track;
+            let current = render(views, closed, hand);
+            assert_eq!(feed(11., views, &current, false, vec![id]).quads[0].track, id, "{case}");
+            let second = feed(14., views, &current, false, vec![id]);
+            if closed && !hand {
+                assert!(second.quads.is_empty(), "{case}");
+            } else {
+                assert_eq!(second.quads[0].track, id, "{case}");
+                let track = core.tracker.get(id).unwrap();
+                assert!(track.source_strokes.is_some() && track.first_failed_check.is_none(), "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_occluded_world_source_cannot_cover_its_row_forever() {
+        let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
+        core.tracker.world_reads = true;
+        known_world(&mut core, "Gate open", "Ouvert".into());
+        for at in [0., 1.] {
+            core.tracker.update(at, vec![line("Gate open", 0.)], &|_| Seen::Open);
+        }
+        let id = core.after_look(1., gaze(0.), Default::default()).quads[0].track;
+        for at in 2..25 {
+            core.tracker.update(at as f64, vec![], &|_| Seen::Covered { changed: false });
+        }
+        // A busy reader and a clipped view cannot disprove a displayed source.
+        let _ = core.poll(250., gaze(0.));
+        assert_eq!(core.after_look(250., gaze(0.), Default::default()).quads[0].track, id);
+        core.tracker.verified_rows = vec![id];
+        core.tracker.update(251., vec![], &|_| Seen::Open);
+        core.tracker.verified_rows.clear();
+        core.tracker.update(300., vec![], &|_| Seen::Covered { changed: false });
+        assert_eq!(core.after_look(300., gaze(0.), Default::default()).quads[0].track, id);
+        assert_eq!(core.tracker.get(id).unwrap().last_seen, 1.);
+        core.tracker.verified_rows = vec![id];
+        core.tracker.update(301., vec![], &|_| Seen::Open);
+        let scene = core.after_look(301., gaze(0.), Default::default());
+        assert!(scene.quads.is_empty());
+        for at in [302., 370.] {
+            core.tracker.update(at, vec![], &|_| Seen::Away);
+            assert!(core.after_look(at, gaze(0.), Default::default()).quads.is_empty());
+        }
+        core.tracker.update(371., vec![line("Gate open", 0.)], &|_| Seen::Open);
+        assert_eq!(core.after_look(371., gaze(0.), Default::default()).quads[0].track, id);
+    }
+
+    #[test]
+    fn a_never_verified_peek_withdraws_only_that_line_until_its_words_are_read_again() {
+        let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
+        core.tracker.away_s = Some(60.0);
+        for (text, translation) in [("Exit", "Sortie"), ("Lift", "Ascenseur")] {
+            core.cache.put("fr", text, translation.into());
+        }
+        core.tracker.update(0.0, vec![line("Exit", 0.0), line("Lift", 15.0)], &|_| Seen::Open);
+        assert_eq!(core.after_look(0.0, gaze(0.0), Default::default()).quads.len(), 2);
+        let id = core.tracker.tracks[0].id;
+        let neighbour = core.tracker.tracks[1].id;
+        core.tracker.update(16.0, vec![], &|_| Seen::Away);
+
+        assert!(core.unverified_peek(id, 16.4).is_none());
+        core.tracker.update(16.4, vec![], &|_| Seen::Masked);
+        let remaining = core.unverified_peek(id, 16.8).expect("second failed peek withdraws the stale label");
+        assert_eq!(remaining.quads.len(), 1);
+        assert_eq!(remaining.quads[0].track, neighbour);
+        for look in 0..30 {
+            core.tracker.update(17.0 + f64::from(look) * 0.4, vec![], &|_| Seen::Masked);
+            assert!(core.tracker.get(id).is_none(), "nothing to peek again, even if the mirror never verifies");
+        }
+
+        core.tracker.update(30.0, vec![line("Exit", 0.0)], &|_| Seen::Open);
+        let fresh = core.tracker.tracks.iter().find(|t| t.text == "Exit").unwrap();
+        assert_ne!(fresh.id, id);
+        assert!(!fresh.returned);
+        let new_id = fresh.id;
+        assert!(core.after_look(30.0, gaze(0.0), Default::default()).quads.iter().any(|q| q.track == new_id));
+    }
+
+    #[test]
+    fn a_changed_gate_never_uses_its_previous_translation_while_waiting() {
+        let (mut core, go, asked, _) = stepped();
+        core.tracker.away_s = Some(60.0);
+        let mut now = 0.0;
+        core.tracker.update(now, vec![line("Gate 12", 0.0)], &|_| Seen::Open);
+        go.send(()).unwrap();
+        until("first label painted", &mut now, |t| !core.after_look(t, gaze(0.0), Default::default()).quads.is_empty());
+        let old_id = core.tracker.tracks[0].id;
+        now += 16.0;
+        core.tracker.update(now, vec![], &|_| Seen::Away);
+        for _ in 0..2 {
+            now += 0.3;
+            core.tracker.update(now, vec![line("Gate 13", 0.0)], &|_| Seen::Open);
+        }
+        let changed = core.after_look(now, gaze(0.0), Default::default());
+        assert!(changed.quads.is_empty());
+        until("new source requested", &mut now, |t| {
+            core.after_look(t, gaze(0.0), Default::default());
+            asked.lock().unwrap().iter().flatten().any(|text| text == "Gate 13")
+        });
+        go.send(()).unwrap();
+        until("replacement painted", &mut now, |t| core.after_look(t, gaze(0.0), Default::default()).quads.iter().any(|q| q.track != old_id));
     }
 
     /// A translator that hands out a line each time the test lets it (`go`), and says which lines it was asked for, in order.
@@ -758,13 +1479,13 @@ mod tests {
     #[test]
     fn the_line_looked_at_is_translated_first_and_shows_at_once() {
         let (mut core, go, asked, handed) = stepped();
-        let texts: Vec<String> = (0..40).map(|i| format!("線{i}")).collect();
-        // Lines from 60 degrees left to 57 right; the head looks at the one 21 degrees right ("線27").
+        let texts: Vec<String> = (0..40).map(|i| format!("線 {i}")).collect();
+        // Lines from 60 degrees left to 57 right; the head looks at the one 21 degrees right ("線 27").
         let lines = || texts.iter().enumerate().map(|(i, t)| line(t, i as f32 * 3.0 - 60.0)).collect::<Vec<_>>();
         core.tracker.update(0.0, lines(), &|_| Seen::Open);
         let shown = |core: &mut Core, t: f64| {
             let scene = core.after_look(t, gaze(21.0), Default::default());
-            scene.quads.iter().any(|q| core.tracker.get(q.track).is_some_and(|t| t.text == "線27"))
+            scene.quads.iter().any(|q| core.tracker.get(q.track).is_some_and(|t| t.text == "線 27"))
         };
         let mut t = 0.0;
         until("the first batch asked for", &mut t, |t| {
@@ -773,8 +1494,8 @@ mod tests {
         });
         let first = asked.lock().unwrap()[0].clone();
         assert!(first.len() > 1 && first.len() <= MOST_IN_BATCH, "a small batch: {first:?}");
-        assert_eq!(first[0], "線27", "the line looked at is asked for first: {first:?}");
-        for near in ["線26", "線28"] {
+        assert_eq!(first[0], "線 27", "the line looked at is asked for first: {first:?}");
+        for near in ["線 26", "線 28"] {
             assert!(first.contains(&near.to_string()), "its neighbours come with it: {first:?}");
         }
         // One line translated: the translator waits for the next word, so whatever this machine's speed, the line looked at
@@ -795,7 +1516,7 @@ mod tests {
     #[test]
     fn a_line_turned_to_goes_before_those_waiting() {
         let (mut core, go, asked, _) = stepped();
-        let texts: Vec<String> = (0..30).map(|i| format!("札{i}")).collect();
+        let texts: Vec<String> = (0..30).map(|i| format!("札 {i}")).collect();
         let lines = || texts.iter().enumerate().map(|(i, t)| line(t, i as f32 * 4.0 - 60.0)).collect::<Vec<_>>();
         core.tracker.update(0.0, lines(), &|_| Seen::Open);
         let mut t = 0.0;
@@ -810,13 +1531,13 @@ mod tests {
             core.after_look(t, gaze(56.0), Default::default());
         }
         drop(go);
-        until("札29 translated", &mut t, |t| {
+        until("札 29 translated", &mut t, |t| {
             core.after_look(t, gaze(56.0), Default::default());
-            core.cached("札29").is_some()
+            core.cached("札 29").is_some()
         });
         let asked = asked.lock().unwrap().clone();
-        assert!(asked[0].contains(&"札0".to_string()), "{asked:?}");
-        assert_eq!(asked[1][0], "札29", "the line turned to is next: {asked:?}");
+        assert!(asked[0].contains(&"札 0".to_string()), "{asked:?}");
+        assert_eq!(asked[1][0], "札 29", "the line turned to is next: {asked:?}");
     }
 
     /// The chain's times are measured from the picture: read, translated, shown. A line translated before shows at once.
@@ -838,6 +1559,48 @@ mod tests {
         assert_eq!(scene.quads.len(), 1);
         let chains = std::mem::take(&mut core.chains);
         assert!(chains.len() == 1 && chains[0].known, "{chains:?}");
+    }
+
+    /// The room a label may take runs to the next line on its row: lines above or below, behind, or before it do not count.
+    #[test]
+    fn a_labels_room_ends_at_the_next_line_on_its_row() {
+        let at = |x: f32, y: f32, z: f32, width: f32| {
+            let mut pose = geometry::IDENTITY;
+            pose[0][3] = x;
+            pose[1][3] = y;
+            pose[2][3] = z;
+            crate::place::Placed { pose, width, height: 0.1, measured: true, distance: -z }
+        };
+        let pens = at(-0.66, 1.6, -4.3, 0.24);
+        assert_eq!(room_after(&pens, std::iter::empty()), f32::INFINITY);
+        let row_below = at(-0.6, 1.48, -4.3, 0.42);
+        let bullet_before = at(-0.9, 1.6, -4.3, 0.05);
+        let behind = at(-0.3, 1.6, -5.0, 0.3);
+        assert_eq!(room_after(&pens, [&row_below, &bullet_before, &behind].into_iter()), f32::INFINITY);
+        // A column of text starting 30 cm after the word's start.
+        let next = at(-0.78 + 0.30 + 0.15, 1.6, -4.3, 0.3);
+        let room = room_after(&pens, [&row_below, &next].into_iter());
+        assert!((room - (0.30 - 0.01)).abs() < 1e-4, "{room}");
+        // Right against it: never less than the word itself.
+        let touching = at(-0.66 + 0.12 + 0.05, 1.6, -4.3, 0.1);
+        assert_eq!(room_after(&pens, std::iter::once(&touching)), 0.24);
+    }
+
+    #[test]
+    fn the_opaque_cover_reaches_the_recorded_leading_strokes_and_preserves_the_far_edge() {
+        let mut p = line("Station", 0.).placed;
+        // Projected in pixels along each row of the near17h H9 before frame.
+        for (height, left, ink) in [(44., 1568.8, 1561.), (43., 1567.4, 1561.),
+            (50., 1569.7, 1562.), (41., 1567.4, 1559.)] {
+            p.width = 150.;
+            p.height = height;
+            p.pose[0][3] = left + p.width * 0.5;
+            let (cover, _) = world_cover(p, &[], 0);
+            let edge = cover.centre()[0] - cover.width * 0.5;
+            assert!(edge + 0.06 * height < ink);
+            assert!((edge + cover.width - (left + p.width)).abs() < 0.001);
+            assert_eq!(cover.height, height);
+        }
     }
 
     #[test]
@@ -864,8 +1627,12 @@ mod tests {
         next.tracker.update(0.3, vec![line("西口", 0.0)], &|_| Seen::Open);
         assert_eq!(next.after_look(0.3, gaze(0.0), Default::default()).quads.len(), 1);
         // A damaged line is skipped, the rest read.
-        std::fs::write(&path, "not json\n[\"fr\",\"東口\",\"Sortie est\"]\n").unwrap();
+        next.cache.put("fr", "東口", "Sortie est".into());
+        next.cache.save(&path).unwrap();
+        let valid = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("not json\n{valid}[\"fr\",\"East\",\"Est\"]\n")).unwrap();
         let c = Cache::load(&path);
+        assert_eq!(c.get("fr", "East").map(String::as_str), Some("Est"));
         assert_eq!(c.get("fr", "東口").map(String::as_str), Some("Sortie est"));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -914,7 +1681,7 @@ mod stop_tests {
         let (started, dropped) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let thread = TranslatorThread::start(Box::new(Long { stop: None, started: started.clone(), dropped: dropped.clone() }));
         let batch = Batch { target: "en".into(), lines: vec![crate::provider::Item { text: "Bonjour".into(), source: None }] };
-        thread.send.send(Request { target: "en".into(), keys: vec!["bonjour".into()], batch, asked: std::time::Instant::now() }).unwrap();
+        thread.send.send(Request { target: "en".into(), keys: vec!["bonjour".into()], batch, world: false, forward:vec![], asked: std::time::Instant::now() }).unwrap();
         let t = std::time::Instant::now();
         while !started.load(Ordering::Relaxed) && t.elapsed() < std::time::Duration::from_secs(5) {
             std::thread::sleep(std::time::Duration::from_millis(5));

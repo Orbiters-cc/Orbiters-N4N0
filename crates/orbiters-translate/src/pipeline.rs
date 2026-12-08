@@ -3,10 +3,33 @@
 //! surrounded the lines already shown. Pure of SteamVR: the tests feed it still pictures.
 
 use crate::geometry::{self, add, scale, EyeView, M34, V3};
-use crate::ocr::{det_size, DetInput, Detector, Line, Polygon, Reader, Recogniser, Rgba};
+use crate::ocr::{det_size, DetInput, Detector, Line, Polygon, Reader, Recogniser, Rgba, TextBox};
 use crate::place::{self, Pair, Placed};
 use crate::track::{Colours, Seen, Sighting, Track};
 use std::time::Instant;
+mod edge;
+mod retry;
+mod source;
+mod strokes;
+pub use strokes::SourceStrokes;
+pub use edge::whole_source;
+pub(crate) use retry::CropRetries;
+pub use retry::CropRequest;
+
+/// Usually read the middle 70% of the left eye, with extra disparity room on the right.
+/// A crop-boundary retry replaces that pass and takes the right eye whole for stereo placement.
+pub fn world_read_areas(sizes: [[u32; 2]; 2], retry: Option<[u32; 4]>) -> [[u32; 4]; 2] {
+    let eyes = sizes.map(|[w, h]| [0, 0, w, h]);
+    if let Some(area) = retry {
+        return [edge::intersect(area, eyes[0]), eyes[1]];
+    }
+    [0, 1].map(|k| {
+        let [w, h] = sizes[k];
+        if w >= u32::MAX / 4 { return eyes[k]; } // First capture, before SteamVR supplied the dimensions.
+        let (x, width) = if k == 0 { (15, 70) } else { (3, 82) };
+        [w * x / 100, h * 15 / 100, w * width / 100, h * 70 / 100]
+    })
+}
 
 /// One of our own overlays as it was when the pictures were taken: what to mask out of them.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,6 +53,117 @@ impl Shown {
     }
 }
 
+/// A neighbouring cover that reaches into the recognition padding around the source.
+/// Only a scheduling hint: its mask still applies until the capture proves its absence.
+pub fn adjoining_cover(target: &Placed, own: u64, shown: &[Shown], view: &EyeView) -> Option<u64> {
+    let source = Shown { track: Some(own), pose: target.pose, width: target.width, height: target.height };
+    let p = source.outline(view)?.bounds();
+    let height = p[3] - p[1];
+    shown.iter().filter_map(|s| {
+        let id = s.track?;
+        if id == own { return None; }
+        let b = s.outline(view)?.bounds();
+        let overlap = p[2].min(b[2]) - p[0].max(b[0]);
+        if overlap <= 0. { return None; }
+        // The right-eye recognition crop extends 22% of the row height above and below it.
+        let gap = (p[1] - b[3]).max(b[1] - p[3]);
+        (gap < 0.22 * height).then_some((id, gap))
+    }).min_by(|a,b| a.1.total_cmp(&b.1)).map(|(id,_)| id)
+}
+
+#[derive(Clone, Copy)]
+pub struct PendingSource {
+    pub track: u64,
+    pub placed: Placed,
+    /// The neighbouring cover whose absence must be verified before reading this row.
+    pub cover: Option<u64>,
+}
+
+/// A neighbouring cover can block both the independent second reading of a new row and
+/// a fresh reading of an expired one. Only request a row whose whole source is in view.
+pub fn pending_source(
+    tracks: &[Track], shown: &[Shown], views: &[EyeView; 2], areas: [[u32; 4]; 2], now: f64,
+) -> Option<PendingSource> {
+    let t = tracks.iter()
+        .filter(|t| t.world_source && now >= t.retry_after && whole_source(&t.placed, views, areas)
+            && if t.settled() { now >= t.last_seen + 24.0 && !shown.iter().any(|s| s.track == Some(t.id)) }
+               else { now - t.last_seen <= crate::track::PROVISIONAL_S })
+        .min_by(|a, b| a.retry_after.total_cmp(&b.retry_after).then(a.id.cmp(&b.id)))?;
+    Some(PendingSource {
+        track: t.id,
+        placed: t.placed,
+        cover: adjoining_cover(&t.placed, t.id, shown, &views[0]),
+    })
+}
+
+/// Minimum perpendicular width and height in the projected quadrilateral, measured at
+/// both ends of each edge. Shared with the actual paint-absence test.
+pub fn projected_size(corners: [V3;4], view: &EyeView) -> Option<[f32;2]> {
+    let [Some(a),Some(b),Some(c),Some(d)] = corners.map(|p| view.project(p)) else { return None };
+    let altitude = |origin: [f32;2], x: [f32;2], y: [f32;2]| {
+        let (x,y) = ([x[0]-origin[0],x[1]-origin[1]],[y[0]-origin[0],y[1]-origin[1]]);
+        (x[0]*y[1]-x[1]*y[0]).abs()/y[0].hypot(y[1]).max(0.001)
+    };
+    Some([altitude(a,b,d).min(altitude(c,d,b)).min(altitude(b,a,c)).min(altitude(d,c,a)),
+        altitude(a,d,b).min(altitude(c,b,d)).min(altitude(b,c,a)).min(altitude(d,a,c))])
+}
+
+/// Native-detail rereading needs its context on all sides; clipping that patch made a
+/// central URL inconclusive even when its ink and submitted overlay just fitted.
+fn native_patch(bounds: [f32;4]) -> [f32;4] {
+    let [x,y,z,t]=bounds;
+    let pad=(t-y).min(z-x).max(16.);
+    [x-pad,y-pad,z+pad,t+pad]
+}
+
+/// Keep both the source and its paint inside the normal reading region of both eyes,
+/// even on a widened crop retry. The extra space in the right eye is for disparity.
+pub fn source_checkable(source: &Placed, face: &Shown, views: &[EyeView; 2], areas: [[u32;4];2]) -> bool {
+    let ordinary = world_read_areas(views.map(|v| v.size.map(|x| x as u32)), None);
+    let safe = [0,1].map(|k| edge::intersect(areas[k], ordinary[k]));
+    let patch_fits = (0..2).all(|k| {
+        let [Some(a),Some(b),Some(c),Some(d)] = source.corners().map(|p| views[k].project(p)) else { return false };
+        let [x,y,z,t]=native_patch(Polygon(vec![a,b,c,d]).bounds());
+        edge::inside(safe[k],[x,y]) && edge::inside(safe[k],[z,t])
+    });
+    patch_fits && whole_source(source, views, safe) && views.iter().all(|v| [source.corners(),face.corners()].into_iter()
+        .all(|corners| projected_size(corners,v).is_some_and(|size| size.iter().all(|&d| d >= 8.))))
+        && (0..2).all(|k| face.corners().into_iter()
+        .all(|p| views[k].project(p).is_some_and(|px| edge::inside(safe[k], px))))
+}
+
+/// Select one crop's source checks. Every returned ID is an actual check target:
+/// a blocking cover can be checked early to let a new neighbouring row settle.
+pub fn source_checks(
+    tracks: &[Track], shown: &[Shown], views: &[EyeView; 2], areas: [[u32; 4]; 2], now: f64,
+) -> (Vec<u64>, Option<PendingSource>) {
+    let ordinary = world_read_areas(views.map(|v| v.size.map(|x| x as u32)), None);
+    let safe = [0,1].map(|k| edge::intersect(areas[k], ordinary[k]));
+    let pending = pending_source(tracks, shown, views, safe, now);
+    let acquisition_cover = pending.filter(|p| tracks.iter().any(|t| t.id == p.track && !t.settled())).and_then(|p| p.cover);
+    let mut ids = Vec::new();
+    for face in shown {
+        let Some(t) = face.track.and_then(|id| tracks.iter().find(|t| t.id == id)) else { continue };
+        if !source_checkable(&t.placed, face, views, safe) { continue; }
+        if t.wants_peek_from(now,geometry::origin(&views[0].eye)) || (acquisition_cover == Some(t.id) && t.can_lend_cover(now)) {
+            ids.push(t.id);
+        }
+    }
+    let focus = pending.filter(|p| p.cover.is_none_or(|id| ids.contains(&id)));
+    (ids, focus)
+}
+
+/// A label whose source needs no translation leaves its letters visible. A weaker
+/// near-spelling of that known row must pass the same whole-span adjudication as a
+/// deliberate opening. This list never asks for a capture, hide or detector retry.
+pub fn exposed_spellings(tracker: &crate::track::Tracker, look: &Look, opened: &[u64]) -> Vec<(Placed,String)> {
+    let area=[edge::intersect(look.area,edge::capture(&look.pair,0)),edge::capture(&look.pair,1)];
+    tracker.known_rows().filter(|t| t.world_source && t.settled() && !opened.contains(&t.id)
+        && !look.shown.iter().any(|face| face.track==Some(t.id))
+        && whole_source(&t.placed,&look.pair.views,area))
+        .map(|t|(t.placed,t.key.clone())).collect()
+}
+
 /// A look: the pair of pictures, the part of the left eye to read (whole-eye pixels: x, y, width, height) and our overlays.
 pub struct Look<'a> {
     pub pair: Pair<'a>,
@@ -40,8 +174,8 @@ pub struct Look<'a> {
     pub zoom: Option<[u32; 4]>,
 }
 
-/// What a look cost, milliseconds.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// What a look ran, the milliseconds it cost, and any missing area to acquire next.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Timings {
     pub detect: f32,
     pub read: f32,
@@ -49,10 +183,31 @@ pub struct Timings {
     pub lines: usize,
     /// The look read its zoomed part too.
     pub zoomed: bool,
+    /// This capture was widened specifically for the last look's incomplete sources.
+    pub crop_retry: bool,
+    /// A target independently uncovered during a widened capture, if any.
+    pub verified_rows: Vec<u64>,
+    pub focused_row: Option<u64>,
+    /// Whole-eye coordinates to capture and read on the next look when a software crop cut a line.
+    pub retry_area: Option<[u32; 4]>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ReadLines {
+    /// Recognised source lines from complete left-eye detections; placement checks the other eye.
+    pub complete: Vec<Line>,
+    /// Bounds of incomplete detections in whole-eye pixels, retained as evidence for known lines.
+    pub clipped: Vec<TextBox>,
+    /// Software crop cuts, kept individually until compared with the tracked sources.
+    pub crop_requests: Vec<CropRequest>,
+    /// Stereo-checked placements for a world look. Flat pictures have their own placement policy.
+    pub world: Option<Vec<Sighting>>,
 }
 
 /// The text reader's models, loaded.
 pub struct Engine {
+    /// Filled only during an explicitly recorded sandbox check, including rejected opposite-eye reads.
+    pub record_stereo: Option<Vec<([f32; 4], String, f32, String, f32, &'static str)>>,
     pub detector: Detector,
     pub main: Recogniser,
     pub korean: Option<Recogniser>,
@@ -66,6 +221,19 @@ const SURE: f32 = 0.85;
 /// Lines read with less confidence than this are dropped.
 const LEAST: f32 = 0.6;
 
+/// A targeted pass can use a different depth for the same photographed letters.
+/// Keep one sighting per left detection and preserve an existing measured disparity.
+fn add_focused_read(world: &mut Vec<Sighting>, confirmed: Sighting, view: &EyeView) {
+    let middle = view.project(confirmed.placed.centre());
+    let same_input = |s: &Sighting| s.text == confirmed.text && middle.is_some_and(|m| {
+        let corners: Option<Vec<_>> = s.placed.corners().map(|p| view.project(p)).into_iter().collect();
+        corners.is_some_and(|p| Polygon(p).contains(m))
+    });
+    if world.iter().any(|s| s.placed.measured && same_input(s)) { return; }
+    world.retain(|s| !same_input(s));
+    world.push(confirmed);
+}
+
 impl Engine {
     /// The models from [`crate::models::folder`], each on `threads` threads.
     pub fn load(threads: usize) -> anyhow::Result<Self> {
@@ -76,50 +244,213 @@ impl Engine {
             main: rec(&MAIN, Reader::Main)?,
             korean: rec(&KOREAN, Reader::Korean).ok(),
             cyrillic: rec(&CYRILLIC, Reader::Cyrillic).ok(),
+            record_stereo: None,
             detail: 960,
         })
     }
 
     /// The lines of text in the look's part of the left eye, our overlays left out.
-    pub fn read(&mut self, look: &Look) -> anyhow::Result<(Vec<Line>, Timings)> {
-        let mut timings = Timings::default();
-        let left = look.pair.pictures[0];
+    pub fn read(&mut self, look: &Look) -> anyhow::Result<(ReadLines, Timings)> {
+        self.read_look(look, None)
+    }
+
+    /// The world reader can recapture outside a detector pass on its next scheduled look.
+    pub fn read_world(&mut self, look: &Look) -> anyhow::Result<(ReadLines, Timings)> {
+        let (mut read, mut timings) = self.read_look(look, Some(look.pair.views[0].size.map(|v| v as u32)))?;
+        let start = Instant::now();
+        let placed = placements(look, &read.complete, &mut read.clipped, &mut read.crop_requests);
+        read.world = Some(source::verify(self, look, placed)?);
+        timings.place += start.elapsed().as_secs_f32() * 1000.0;
+        Ok((read, timings))
+    }
+
+    /// If the full-frame detector missed the verified opening, give this row a native-detail
+    /// pass. Both passes use the captured stereo pair and the same overlay masks. A local
+    /// detection still has to pass all the word, crop-edge, depth and other-eye checks.
+    pub fn read_world_at(&mut self, look: &Look, target: &Placed) -> anyhow::Result<(ReadLines, Timings)> {
+        self.read_world_rows(look, std::slice::from_ref(target))
+    }
+
+    /// One shared crop detection, then recover only missing verified rows from the same pixels.
+    pub fn read_world_rows(&mut self, look: &Look, targets: &[Placed]) -> anyhow::Result<(ReadLines, Timings)> {
+        let (mut read, mut timings) = self.read_world(look)?;
+        for target in targets {
+            self.complete_row(look, target, &mut read, &mut timings)?;
+        }
+        Ok((read, timings))
+    }
+
+    /// An isolated fragment or a near-identical spelling can disagree with the remaining
+    /// letters of a settled row. Check the proposed replacement on the same pair before it votes.
+    pub fn read_checked_rows(&mut self, look: &Look, settled: &[(Placed,String)], focus: Option<Placed>) -> anyhow::Result<(ReadLines, Timings)> {
+        self.read_known_rows(look,settled,focus,&[])
+    }
+
+    /// The exposed rows contribute spelling evidence only. They never add a local detector pass.
+    pub fn read_known_rows(&mut self, look: &Look, settled: &[(Placed,String)], focus: Option<Placed>, exposed: &[(Placed,String)]) -> anyhow::Result<(ReadLines, Timings)> {
+        let targets: Vec<_> = settled.iter().map(|(p,_)| *p).chain(focus).collect();
+        let (mut read,mut timings) = self.read_world_rows(look,&targets)?;
+        let began = Instant::now();
+        let world = read.world.as_mut().unwrap();
+        for (old,key) in settled.iter().chain(exposed) {
+            let pieces: Vec<_> = world.iter().filter(|s| crate::track::occupies_row(old,&s.placed)).collect();
+            if pieces.is_empty() || pieces.iter().any(|s| crate::track::key(&s.text) == *key) { continue; }
+            // A detector can split a line at punctuation and verify only its suffix on
+            // the old plane. Check shortened candidates across the original extent.
+            let shortened = pieces.iter().any(|s| s.placed.width + old.height < old.width);
+            if !shortened && !pieces.iter().any(|s| key.contains(&s.text) || crate::track::alike(key,&s.text) >= 0.75) { continue; }
+            let widest = pieces.iter().max_by(|a,b| a.placed.width.total_cmp(&b.placed.width)).unwrap();
+            let axis = geometry::axis(&widest.placed.pose,0);
+            let one_span = pieces.iter().all(|s| geometry::dot(geometry::sub(s.placed.centre(),widest.placed.centre()),axis).abs() <= 0.5*widest.placed.width);
+            let span = if one_span && widest.placed.width > old.width + old.height { widest.placed } else { *old };
+            let Some(middle) = look.pair.views[0].project(span.centre()) else { continue };
+            let nearest = read.complete.iter().min_by(|a,b| {
+                let dist = |l: &Line| { let p = l.boxed.centre(); (p[0]-middle[0]).hypot(p[1]-middle[1]) };
+                dist(a).total_cmp(&dist(b))
+            });
+            let reader = nearest.map_or(Reader::Main,|l| l.reader);
+            let vertical = nearest.is_some_and(|l| l.boxed.vertical);
+            let whole = if one_span { Some((**widest).clone()) } else {
+                source::read_span(self,look,&span,reader,vertical)?
+            };
+            world.retain(|s| !crate::track::occupies_row(old,&s.placed));
+            if let Some(word) = whole {
+                let spelling = crate::track::key(&word.text);
+                if spelling == *key || source::corroborates(self,look,&span,reader,vertical,&spelling)? {
+                    world.push(word);
+                    continue;
+                }
+            }
+            // Recognising two different spellings on different crops of the very same
+            // pixels is inconclusive. Keep that measurement from becoming a blank vote.
+            let projected: Option<Vec<_>>=old.corners().into_iter().map(|p| look.pair.views[0].project(p)).collect();
+            if let Some(corners)=projected.and_then(|v| v.try_into().ok()) {
+                read.clipped.push(TextBox{corners,score:1.,vertical});
+            }
+        }
+        timings.read += began.elapsed().as_secs_f32()*1000.;
+        Ok((read,timings))
+    }
+
+    fn complete_row(&mut self, look: &Look, target: &Placed, read: &mut ReadLines, timings: &mut Timings) -> anyhow::Result<()> {
+        let world = read.world.as_mut().unwrap();
+        if world.iter().any(|s| crate::track::occupies_row(target, &s.placed)) { return Ok(()); }
+        // A sparse look at a covered board can fit a different depth to the only long
+        // word. Its previous plane is another hypothesis, subject to all the same pixel,
+        // crop, disparity and two-eye word checks before it can count.
+        if target.measured {
+            let plane = place::Plane { point: target.centre(), normal: geometry::axis(&target.pose, 2) };
+            let area = edge::intersect(look.area, edge::capture(&look.pair,0));
+            let candidates = read.complete.iter().filter_map(|line| {
+                if !line.boxed.corners.iter().all(|&p| edge::inside(area,p)) { return None; }
+                let p = place::on_plane(&look.pair.views[0], &line.boxed, &plane, true)?;
+                (crate::track::occupies_row(target,&p) && edge::fits_right(&look.pair,&line.boxed,&p)).then_some((line,p))
+            }).collect();
+            let start = Instant::now();
+            for confirmed in source::verify(self, look, candidates)? {
+                add_focused_read(world, confirmed, &look.pair.views[0]);
+            }
+            timings.place += start.elapsed().as_secs_f32() * 1000.;
+            if world.iter().any(|s| crate::track::occupies_row(target,&s.placed)) { return Ok(()); }
+        }
+        let [Some(a), Some(b), Some(c), Some(d)] = target.corners().map(|p| look.pair.views[0].project(p)) else { return Ok(()) };
+        let [x,y,z,t] = native_patch(Polygon(vec![a,b,c,d]).bounds());
+        let x0=x.max(0.) as u32;
+        let y0=y.max(0.) as u32;
+        let area=edge::intersect(look.area,[x0,y0,(z.ceil() as u32).saturating_sub(x0),(t.ceil() as u32).saturating_sub(y0)]);
+        if area[2] < 2 || area[3] < 2 || area == look.area { return Ok(()); }
+        let pair = Pair { views: look.pair.views, pictures: look.pair.pictures, from: look.pair.from };
+        let local = Look { pair, area, shown: look.shown, zoom: None };
+        let (retry, cost) = self.read_world(&local)?;
+        timings.detect += cost.detect;
+        timings.read += cost.read;
+        timings.place += cost.place;
+        for confirmed in retry.world.into_iter().flatten().filter(|s| crate::track::occupies_row(target, &s.placed)) {
+            add_focused_read(world, confirmed, &look.pair.views[0]);
+        }
+        Ok(())
+    }
+
+    fn read_look(&mut self, look: &Look, whole: Option<[u32; 2]>) -> anyhow::Result<(ReadLines, Timings)> {
         let from = look.pair.from[0];
         // In the picture's own pixels (it may be a part of the eye).
-        let area = [look.area[0].saturating_sub(from[0]), look.area[1].saturating_sub(from[1]), look.area[2].min(left.width), look.area[3].min(left.height)];
         let hidden: Vec<Polygon> = look
             .shown
             .iter()
             .filter_map(|s| s.outline(&look.pair.views[0]))
             .map(|p| Polygon(p.0.iter().map(|q| [q[0] - from[0] as f32, q[1] - from[1] as f32]).collect()))
             .collect();
+        self.read_passes(look.pair.pictures[0], from, whole, look.area, look.zoom, &hidden)
+    }
+
+    /// [`Engine::read`] with our overlays' outlines given in the picture's own pixels (`hidden`); `area` and `zoom` in the
+    /// whole eye's, the picture taken at `from` in it.
+    pub fn read_masked(&mut self, left: Rgba, from: [u32; 2], area: [u32; 4], zoom: Option<[u32; 4]>, hidden: &[Polygon]) -> anyhow::Result<(ReadLines, Timings)> {
+        self.read_passes(left, from, None, area, zoom, hidden)
+    }
+
+    fn read_passes(&mut self, left: Rgba, from: [u32; 2], whole: Option<[u32; 2]>, area: [u32; 4], zoom: Option<[u32; 4]>, hidden: &[Polygon]) -> anyhow::Result<(ReadLines, Timings)> {
+        let mut timings = Timings::default();
+        let captured = [from[0], from[1], left.width, left.height];
+        let local = |r| {
+            let [x, y, w, h] = edge::intersect(r, captured);
+            [x - from[0], y - from[1], w, h]
+        };
+        let area = local(area);
+        if area[2] == 0 || area[3] == 0 { return Ok((ReadLines::default(), timings)); }
+        let hidden = hidden.to_vec();
+        // What the detector and the recogniser read: the picture with our overlays filled with what surrounds them. With only
+        // the detector's input greyed, a box's own margin reached into one beside its line, and the recogniser read our letters
+        // with the line's (batch 1206 near board: "Colliders" with our "Les lois" drawn over its last letter read
+        // "ColliderSLes lois", translated and drawn as "Collider avec la loi", which no read could ever confirm or remove).
+        // Grey blocks on a dark board also read as shapes to the detector: "Pens", "Chairs" and "Ambience" beside them were
+        // lost or cut (the recorded board, `tests/still.rs`); filled with their surroundings they are not there at all.
+        let blanked = (!hidden.is_empty()).then(|| blank(left, &hidden));
+        let reading = blanked.as_deref().map_or(left, |pixels| Rgba { width: left.width, height: left.height, pixels });
         let t = Instant::now();
-        let boxes = self.detector.detect(&DetInput { picture: left, area, size: det_size(area, self.detail), hidden: &hidden })?;
-        // A line partly under one of our overlays is not read: it would read our own letters.
-        let mut boxes = boxes;
-        if let Some(z) = look.zoom {
-            let z = [z[0].saturating_sub(from[0]), z[1].saturating_sub(from[1]), z[2], z[3]];
-            if z[0] + z[2] <= left.width && z[1] + z[3] <= left.height {
-                let near = self.detector.detect(&DetInput { picture: left, area: z, size: det_size(z, self.detail), hidden: &hidden })?;
+        let mut boxes = self.detector.detect(&DetInput { picture: reading, area, size: det_size(area, self.detail), hidden: &[] })?;
+        let known: Vec<_> = boxes.iter().map(|b| b.bounds()).collect();
+        let mut clipped = Vec::new();
+        let mut crop_requests = Vec::new();
+        let mut complete = |b: &TextBox, pass, zoom| {
+            // Only its middle identifies our own overlay. The detector pads a word's
+            // corners, which can run into a neighbouring overlay that was blanked.
+            if hidden.iter().any(|h| h.contains(b.centre())) { return false; }
+            if whole.is_some() && source::masked_row(b, &hidden) {
+                clipped.push(b.clone());
+                return false;
+            }
+            if let Some(area) = whole.and_then(|size| edge::retry_at_crop(b, pass, from, size, zoom)) {
+                crop_requests.push(CropRequest::new(b, from, area));
+                clipped.push(b.clone());
+                false
+            } else if (whole.is_some() && !edge::whole_box(b,pass)) || edge::cuts_ink(reading, pass, b) {
+                clipped.push(b.clone());
+                false
+            } else { true }
+        };
+        boxes.retain(|b| complete(b, area, false));
+        if let Some(z) = zoom {
+            let z = local(z);
+            if z[2] != 0 && z[3] != 0 {
+                let near = self.detector.detect(&DetInput { picture: reading, area: z, size: det_size(z, self.detail), hidden: &[] })?;
                 // Lines the main pass found already are kept from it; what only the closer look found is added.
-                let known: Vec<[f32; 4]> = boxes.iter().map(|b| b.bounds()).collect();
                 boxes.extend(near.into_iter().filter(|b| {
                     let c = b.centre();
-                    !known.iter().any(|k| c[0] >= k[0] && c[0] <= k[2] && c[1] >= k[1] && c[1] <= k[3])
+                    !known.iter().any(|k| c[0] >= k[0] && c[0] <= k[2] && c[1] >= k[1] && c[1] <= k[3]) && complete(b, z, true)
                 }));
                 timings.zoomed = true;
             }
         }
-        let boxes: Vec<_> = boxes.into_iter().filter(|b| !b.corners.iter().chain([&b.centre()]).any(|c| hidden.iter().any(|h| h.contains(*c)))).collect();
         timings.detect = t.elapsed().as_secs_f32() * 1000.0;
         let t = Instant::now();
-        let mut lines = self.main.read(left, &boxes)?;
+        let mut lines = self.main.read(reading, &boxes)?;
         let unsure: Vec<usize> = (0..lines.len()).filter(|&i| asks_others(&lines[i])).collect();
         if !unsure.is_empty() {
             let unsure_boxes: Vec<_> = unsure.iter().map(|&i| lines[i].boxed.clone()).collect();
             for other in [self.korean.as_mut(), self.cyrillic.as_mut()].into_iter().flatten() {
                 let reader = other.reader;
-                for (k, l) in other.read(left, &unsure_boxes)?.into_iter().enumerate() {
+                for (k, l) in other.read(reading, &unsure_boxes)?.into_iter().enumerate() {
                     let i = unsure[k];
                     // A reader for one script reads any other as look-alike letters of its own ("o6po noxanoBaTb" for
                     // "Добро пожаловать", and sure of it): its read counts only in its own script.
@@ -134,14 +465,82 @@ impl Engine {
         lines.retain(|l| l.confidence >= LEAST && !l.text.trim().is_empty());
         timings.read = t.elapsed().as_secs_f32() * 1000.0;
         timings.lines = lines.len();
-        // Back to whole-eye pixels.
+        // The parent detector box passed the ink check. The recogniser's padding can still run
+        // past the clear border of a complete word. Keep only the visible extent for projection.
         for l in &mut lines {
-            for c in &mut l.boxed.corners {
+            for p in &mut l.boxed.corners {
+                for i in 0..2 {
+                    if area[i + 2] >= 2 {
+                        p[i] = p[i].clamp((area[i] + 1) as f32, (area[i] + area[i + 2] - 1) as f32);
+                    }
+                }
+            }
+        }
+        // Back to whole-eye pixels.
+        for b in lines.iter_mut().map(|l| &mut l.boxed).chain(&mut clipped) {
+            for c in &mut b.corners {
                 *c = [c[0] + from[0] as f32, c[1] + from[1] as f32];
             }
         }
-        Ok((lines, timings))
+        Ok((ReadLines { complete: lines, clipped, crop_requests, world: None }, timings))
     }
+}
+
+/// `picture`'s pixels with each of `hidden` (its own pixels) filled with the median colour of a ring just outside it: what
+/// the surface around our overlay is, so that a box reaching into one reads nothing there (a flat grey patch on a dark
+/// sign can read as a letter).
+pub fn blank(picture: Rgba, hidden: &[Polygon]) -> Vec<u8> {
+    let mut out = picture.pixels.to_vec();
+    let (w, h) = (picture.width as i32, picture.height as i32);
+    let at = |x: i32, y: i32| {
+        let i = ((y * w + x) * 4) as usize;
+        [picture.pixels[i], picture.pixels[i + 1], picture.pixels[i + 2]]
+    };
+    for poly in hidden {
+        let b = poly.bounds();
+        if !b.iter().all(|v| v.is_finite()) {
+            continue;
+        }
+        let (x0, y0, x1, y1) = ((b[0].floor() as i32).max(0), (b[1].floor() as i32).max(0), (b[2].ceil() as i32).min(w - 1), (b[3].ceil() as i32).min(h - 1));
+        if x0 > x1 || y0 > y1 {
+            continue;
+        }
+        let mut ring: Vec<[u8; 3]> = Vec::new();
+        let (rx0, ry0, rx1, ry1) = (x0 - 3, y0 - 3, x1 + 3, y1 + 3);
+        let inside = |x: i32, y: i32| x >= 0 && y >= 0 && x < w && y < h;
+        for x in (rx0..=rx1).step_by(2) {
+            for y in [ry0, ry1] {
+                if inside(x, y) {
+                    ring.push(at(x, y));
+                }
+            }
+        }
+        for y in (ry0..=ry1).step_by(2) {
+            for x in [rx0, rx1] {
+                if inside(x, y) {
+                    ring.push(at(x, y));
+                }
+            }
+        }
+        let fill: [u8; 3] = if ring.is_empty() {
+            [128; 3]
+        } else {
+            std::array::from_fn(|c| {
+                let mut v: Vec<u8> = ring.iter().map(|p| p[c]).collect();
+                v.sort_unstable();
+                v[v.len() / 2]
+            })
+        };
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                if poly.contains([x as f32 + 0.5, y as f32 + 0.5]) {
+                    let i = ((y * w + x) * 4) as usize;
+                    out[i..i + 3].copy_from_slice(&fill);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Whether the main reader's `line` is given to the other readers: not when it is sure, nor (N4N-14) when no read of theirs would
@@ -166,21 +565,56 @@ fn own_script(reader: Reader, text: &str) -> bool {
 }
 
 /// The lines of a look placed in the room, with their colours and surroundings.
-pub fn sightings(look: &Look, lines: &[Line]) -> Vec<Sighting> {
+pub fn sightings(look: &Look, lines: &[Line], clipped: &mut Vec<TextBox>) -> Vec<Sighting> {
+    place_lines(look, lines, clipped, &mut Vec::new())
+}
+
+pub(crate) fn place_lines(look: &Look, lines: &[Line], clipped: &mut Vec<TextBox>, requests: &mut Vec<CropRequest>) -> Vec<Sighting> {
+    placements(look, lines, clipped, requests).into_iter().map(|(l, p)| sighting(look, l, p, colours(&look.pair, &l.boxed))).collect()
+}
+
+fn placements<'a>(look: &Look, lines: &'a [Line], clipped: &mut Vec<TextBox>, requests: &mut Vec<CropRequest>) -> Vec<(&'a Line, Placed)> {
+    let area = edge::intersect(look.area, edge::capture(&look.pair, 0));
+    let lines: Vec<_> = lines.iter().filter(|l| {
+        let whole = l.boxed.corners.iter().all(|&p| edge::inside(area, p));
+        if !whole {
+            clipped.push(l.boxed.clone());
+            if let Some(next) = edge::retry_at_crop(&l.boxed, area, [0; 2], look.pair.views[0].size.map(|v| v as u32), false) {
+                requests.push(CropRequest::new(&l.boxed, [0; 2], next));
+            }
+        }
+        whole
+    }).collect();
     let found: Vec<place::Found> = lines.iter().map(|l| place::measure(&look.pair, &l.boxed)).collect();
     let placed = place::place_all(&look.pair.views[0], &found);
     lines
-        .iter()
+        .into_iter()
         .zip(placed)
-        .map(|(l, p)| Sighting {
-            text: l.text.clone(),
-            confidence: l.confidence,
-            colours: colours(&look.pair, &l.boxed),
-            context: context(&look.pair, &p).unwrap_or_default(),
-            in_eye: geometry::apply(&geometry::inverse(&look.pair.views[0].eye), p.centre()),
-            placed: p,
+        .filter_map(|(l, p)| {
+            if !edge::fits_right(&look.pair, &l.boxed, &p) {
+                clipped.push(l.boxed.clone());
+                let [w, h] = look.pair.views[1].size;
+                if edge::capture(&look.pair, 1) != [0, 0, w as u32, h as u32] {
+                    // The other eye can still supply more disparity evidence. Retake it whole.
+                    requests.push(CropRequest::new(&l.boxed, [0; 2], area));
+                }
+                return None;
+            }
+            Some((l, p))
         })
         .collect()
+}
+
+fn sighting(look: &Look, l: &Line, p: Placed, colours: Colours) -> Sighting {
+    Sighting {
+        text: l.text.clone(),
+        confidence: l.confidence,
+        ink_bounded: false, leading_room: 0.0, letter_body: None,
+        colours,
+        context: context(look, &p).unwrap_or_default(),
+        in_eye: geometry::apply(&geometry::inverse(&look.pair.views[0].eye), p.centre()),
+        placed: p,
+    }
 }
 
 /// The background and text colours of a line in the left eye: the median of a ring just outside its box, and the
@@ -221,7 +655,9 @@ pub fn colours(pair: &Pair, b: &crate::ocr::TextBox) -> Colours {
 
 /// Grey samples of the left eye on a ring around a placed line, outside any translation drawn over it (which may be up
 /// to [`crate::paint`]'s longer and taller box). `None` when part of it is outside the picture.
-pub fn context(pair: &Pair, placed: &Placed) -> Option<Vec<f32>> {
+pub fn context(look: &Look, placed: &Placed) -> Option<Vec<f32>> {
+    let pair = &look.pair;
+    let masks: Vec<_> = look.shown.iter().filter_map(|s| s.outline(&pair.views[0])).collect();
     let ring = Placed { width: placed.width * 2.0 + 0.02, height: placed.height * 2.2 + 0.02, ..*placed };
     let [tl, tr, br, bl] = ring.corners();
     let mut out = Vec::with_capacity(64);
@@ -234,6 +670,10 @@ pub fn context(pair: &Pair, placed: &Placed) -> Option<Vec<f32>> {
             if x < 0.0 || y < 0.0 || x >= p.width as f32 || y >= p.height as f32 {
                 return None;
             }
+            if masks.iter().any(|m| m.contains(px)) {
+                out.push(f32::NAN);
+                continue;
+            }
             let s = p.sample(x, y);
             out.push(0.299 * s[0] + 0.587 * s[1] + 0.114 * s[2]);
         }
@@ -241,36 +681,95 @@ pub fn context(pair: &Pair, placed: &Placed) -> Option<Vec<f32>> {
     Some(out)
 }
 
+/// A missed recognition on a textured row is inconclusive. Require an actually
+/// empty source footprint in *both* images before counting such a check as absence.
+pub(crate) fn empty_source(look: &Look, placed: &Placed, max_range: u8) -> bool {
+    (0..2).all(|k| {
+        let corners: Option<Vec<_>> = placed.corners().iter().map(|&p| look.pair.views[k].project(p)).collect();
+        let Some(corners) = corners else { return false };
+        if !corners.iter().all(|&p| edge::inside(edge::capture(&look.pair,k), p)) { return false; }
+        let poly = Polygon(corners);
+        if look.shown.iter().filter_map(|s| s.outline(&look.pair.views[k])).any(|cover| source::overlaps(&poly.0, &cover.0)) { return false; }
+        let [x,y,z,b] = poly.bounds();
+        let pic = look.pair.pictures[k];
+        let [ox,oy] = look.pair.from[k];
+        let (mut lo,mut hi) = ([255u8;3],[0u8;3]);
+        let mut samples = 0;
+        for row in y.floor() as u32..b.ceil() as u32 {
+            for col in x.floor() as u32..z.ceil() as u32 {
+                if !poly.contains([col as f32 + 0.5,row as f32 + 0.5]) { continue; }
+                let i = (((row-oy)*pic.width + col-ox)*4) as usize;
+                for c in 0..3 {
+                    lo[c] = lo[c].min(pic.pixels[i+c]);
+                    hi[c] = hi[c].max(pic.pixels[i+c]);
+                    if hi[c] - lo[c] > max_range { return false; }
+                }
+                samples += 1;
+            }
+        }
+        samples >= 8*8
+    })
+}
+
+/// World-source withdrawal requires independent evidence from the source plane. An ordinary
+/// masked look cannot use a texture change; only a deliberately proved clean pair can do that.
+pub(crate) fn source_gone(look: &Look, track: &Track, checked: bool) -> bool {
+    // Without a usable stroke reference, a low-contrast glyph could itself pass the old
+    // nine-level blank test. Only a genuinely constant footprint can vote in that case.
+    let flat = empty_source(look, &track.placed, if track.source_strokes.is_some() {9} else {0});
+    if !flat && !checked { return false; }
+    match &track.source_strokes {
+        Some(reference) => reference.absent(look,&track.placed,flat),
+        None => flat,
+    }
+}
+
 /// Whether two context rings differ: by their mean change once the overall brightness is taken out.
 pub fn context_changed(before: &[f32], now: &[f32]) -> bool {
     if before.len() != now.len() || before.is_empty() {
         return false;
     }
-    let n = before.len() as f32;
-    let shift = (now.iter().sum::<f32>() - before.iter().sum::<f32>()) / n;
-    let diff = before.iter().zip(now).map(|(a, b)| (b - a - shift).abs()).sum::<f32>() / n;
+    let common = || before.iter().zip(now).filter(|(a,b)| a.is_finite() && b.is_finite());
+    let n = common().count() as f32;
+    if n == 0. { return false; }
+    let shift = common().map(|(a,b)| b-a).sum::<f32>() / n;
+    let diff = common().map(|(a,b)| (b-a-shift).abs()).sum::<f32>() / n;
     diff > 28.0 || shift.abs() > 60.0
 }
 
 /// What a look could tell of a followed line: open when its middle is in the part read and nothing of ours covers it,
 /// covered when its own translation does (its surroundings then compared), at the edge when on screen but not read,
 /// away when off the screen.
-pub fn seen(look: &Look, track: &Track) -> Seen {
+pub fn seen(look: &Look, track: &Track, clipped: &[TextBox]) -> Seen {
     let view = &look.pair.views[0];
     let Some(c) = view.project(track.placed.centre()) else { return Seen::Away };
-    if c[0] < 0.0 || c[1] < 0.0 || c[0] > view.size[0] || c[1] > view.size[1] {
-        return Seen::Away;
-    }
-    let a = look.area;
-    if c[0] < a[0] as f32 || c[1] < a[1] as f32 || c[0] > (a[0] + a[2]) as f32 || c[1] > (a[1] + a[3]) as f32 {
-        // On screen, outside the part read.
-        return Seen::Edge;
+    let a = edge::intersect(look.area, edge::capture(&look.pair, 0));
+    let whole = edge::whole_source(&track.placed, &look.pair.views, [a, edge::capture(&look.pair, 1)]);
+    if !whole || !clipped.is_empty() {
+        let partial = if track.settled() { Seen::Masked } else { Seen::Edge };
+        let corners = track.placed.corners().map(|p| view.project(p));
+        if let [Some(tl), Some(tr), Some(br), Some(bl)] = corners {
+            let bounds = Polygon(vec![tl, tr, br, bl]).bounds();
+            let overlaps = |r: [f32; 4]| bounds[0] < r[2] && r[0] < bounds[2] && bounds[1] < r[3] && r[1] < bounds[3];
+            if !overlaps([0.0, 0.0, view.size[0], view.size[1]]) { return Seen::Away; }
+            if !overlaps([a[0] as f32, a[1] as f32, (a[0] + a[2]) as f32, (a[1] + a[3]) as f32]) {
+                // In the periphery, outside the capture. A source crossing the picture edge
+                // is still partly visible even when the captured middle contains none of it.
+                let full_eye = [0, 0, view.size[0] as u32, view.size[1] as u32];
+                return if [tl, tr, br, bl].iter().all(|&p| edge::inside(full_eye, p)) { Seen::Edge } else { partial };
+            }
+            if clipped.iter().any(|b| overlaps(b.bounds())) { return partial; }
+        }
+        if !whole { return partial; }
     }
     for s in look.shown {
         if let Some(outline) = s.outline(view) {
             if outline.contains(c) {
                 return if s.track == Some(track.id) {
-                    let changed = context(&look.pair, &track.placed).is_some_and(|now| context_changed(&track.context, &now));
+                    if track.returned && track.inconclusive_opening.is_none() {
+                        return Seen::Masked;
+                    }
+                    let changed = context(look, &track.placed).is_some_and(|now| context_changed(&track.context, &now));
                     Seen::Covered { changed }
                 } else {
                     // Under another translation: on screen, nothing to tell.
@@ -296,6 +795,14 @@ pub fn rgba(width: u32, height: u32, pixels: &[u8]) -> Rgba<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neighbouring_paint_cannot_reset_an_unchanged_sources_check_interval() {
+        let hidden = f32::NAN;
+        assert!(!context_changed(&[12.,hidden,230.,14.], &[13.,240.,hidden,14.]));
+        assert!(context_changed(&[12.,hidden,230.,14.], &[91.,240.,hidden,95.]));
+        assert!(!context_changed(&[12.,hidden], &[hidden,240.]));
+    }
 
     /// N4N-14: the other readers read only what they may replace.
     #[test]

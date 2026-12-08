@@ -147,7 +147,7 @@ fn translations_stay_put_while_the_head_moves() {
         let sightings = placed
             .into_iter()
             .enumerate()
-            .map(|(i, p)| orbiters_translate::track::Sighting { text: LINES[i].into(), confidence: 0.99, placed: p, colours: orbiters_translate::track::Colours { background: [235, 228, 210], text: [20; 3] }, context: vec![], in_eye: [0.0; 3] })
+            .map(|(i, p)| orbiters_translate::track::Sighting { text: LINES[i].into(), confidence: 0.99, placed: p, ink_bounded: false, leading_room: 0.0, letter_body: None, colours: orbiters_translate::track::Colours { background: [235, 228, 210], text: [20; 3] }, context: vec![], in_eye: [0.0; 3] })
             .collect();
         tracker.update(k as f64 * 0.5, sightings, &|_| Seen::Open);
         assert_eq!(tracker.tracks.len(), LINES.len(), "look {k}: one track a line, no duplicates");
@@ -175,29 +175,45 @@ fn our_own_translations_are_masked_and_known_as_covered() {
     assert!(outline.contains(b.centre()) && b.corners.iter().all(|c| outline.contains(*c)), "the whole line is under its translation's outline");
     let look = Look { pair, area: [0, 0, SIZE[0], SIZE[1]], shown: &shown, zoom: None };
     let mut track = orbiters_translate::track::Track {
+        source_strokes: None,
+        mirror_delay_step: 0,
+        inconclusive_opening: None,
         id: 1,
         text: LINES[0].into(),
         key: LINES[0].into(),
         confidence: 1.0,
         placed,
         colours: orbiters_translate::track::Colours { background: [235, 228, 210], text: [20; 3] },
-        context: pipeline::context(&look.pair, &placed).unwrap(),
+        context: pipeline::context(&look, &placed).unwrap(),
         first: 0.0,
+        first_shown_at: None,
         last_seen: 0.0,
         in_view: 0.0,
         moved_at: [0.0; 2],
         in_eye: [0.0; 3],
         sightings: 2,
         misses: 0,
+        first_miss: 0.,
+        born_moving: false,
+        returned: false,
+        first_failed_check: None,
+        check_interval: 10.0,
+        retry_after: 0.0,
+        retry_open: false,
+        pending_source: None,
+        unverified_peeks: 0,
+        world_source: false,
+        ink_bounded: false, leading_room: 0.0, letter_body: None,
+        needs_still: false,
     };
-    assert_eq!(pipeline::seen(&look, &track), Seen::Covered { changed: false });
+    assert_eq!(pipeline::seen(&look, &track, &[]), Seen::Covered { changed: false });
     track.id = 2;
-    assert_eq!(pipeline::seen(&look, &track), Seen::Edge, "under another overlay of ours: on screen, nothing can be told");
+    assert_eq!(pipeline::seen(&look, &track, &[]), Seen::Edge, "under another overlay of ours: on screen, nothing can be told");
     // The sign gone (the same look without it): its surroundings changed.
     let empty = [render_eye(&views[0], SIZE, &plain_room, &[]), render_eye(&views[1], SIZE, &plain_room, &[])];
     track.id = 1;
     let look = Look { pair: Pair { pictures: [empty[0].view(), empty[1].view()], from: [[0, 0]; 2], views }, area: [0, 0, SIZE[0], SIZE[1]], shown: &shown, zoom: None };
-    assert_eq!(pipeline::seen(&look, &track), Seen::Covered { changed: true });
+    assert_eq!(pipeline::seen(&look, &track, &[]), Seen::Covered { changed: true });
 }
 
 #[test]
@@ -301,6 +317,32 @@ fn a_server_without_schemas_and_a_model_that_drops_lines_still_translate() {
 
 /// A translator that writes down each batch, and knows the sign's lines (anything else comes back in brackets).
 struct Recording(Arc<Mutex<Vec<Batch>>>);
+/// Placement fixtures prescribe their translations. Supply the inverse of those same
+/// fixture pairs when the worker checks them. The real model's round trips are measured separately.
+#[derive(Default)]
+struct FixtureTranslations<T>(T, std::collections::HashMap<(String,String),std::collections::VecDeque<String>>);
+
+impl<T: Translator> Translator for FixtureTranslations<T> {
+    fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
+        if batch.target != "fr" {
+            return Ok(batch.lines.iter().map(|line| self.1.get_mut(&(batch.target.clone(),line.text.clone()))
+                .and_then(|sources| sources.pop_front()).expect("inverse of the fixture's forward call")).collect());
+        }
+        let out=self.0.translate(batch)?;
+        for (line,answer) in batch.lines.iter().zip(&out) {
+            // Some placement fixtures deliberately give several rows the same short
+            // paint. Reverse calls retain source order within each language batch.
+            use unicode_segmentation::UnicodeSegmentation;
+            let source=line.source.as_deref().unwrap_or("en");
+            if source != "fr" && (1..=2).contains(&line.text.unicode_words().take(3).count())
+                && !orbiters_translate::core::same_text(&line.text,answer) {
+                self.1.entry((source.to_owned(),answer.clone())).or_default().push_back(line.text.clone());
+            }
+        }
+        Ok(out)
+    }
+}
+
 impl Translator for Recording {
     fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
         self.0.lock().unwrap().push(batch.clone());
@@ -331,7 +373,7 @@ fn lines_are_asked_once_in_a_batch_and_painted_once_translated() {
         let sightings = placed
             .iter()
             .enumerate()
-            .map(|(i, p)| orbiters_translate::track::Sighting { text: LINES[i].into(), confidence: 0.99, placed: *p, colours: orbiters_translate::track::Colours { background: [235, 228, 210], text: [20; 3] }, context: vec![], in_eye: [0.0; 3] })
+            .map(|(i, p)| orbiters_translate::track::Sighting { text: LINES[i].into(), confidence: 0.99, placed: *p, ink_bounded: false, leading_room: 0.0, letter_body: None, colours: orbiters_translate::track::Colours { background: [235, 228, 210], text: [20; 3] }, context: vec![], in_eye: [0.0; 3] })
             .collect();
         core.tracker.update(k as f64 * 0.1, sightings, &|_| Seen::Open);
         let s = core.after_look(k as f64 * 0.1, gaze, Default::default());
@@ -372,11 +414,17 @@ fn five_scripts_are_read_at_an_angle_and_placed() {
         let pictures = render(&views, std::slice::from_ref(&sign));
         let look = Look { pair: pair(&pictures, views), area: [243, 270, 1134, 1260], shown: &[], zoom: None };
         let (lines, timings) = engine.read(&look).unwrap();
+        let lines = lines.complete;
         println!("{distance} m, yaw {yaw}: {lines:?} {timings:?}", lines = lines.iter().map(|l| (&l.text, l.confidence)).collect::<Vec<_>>());
         for want in LINES {
             assert!(lines.iter().any(|l| l.text.replace(' ', "") == want.replace(' ', "")), "{want} read at {distance} m, yaw {yaw}: {:?}", lines.iter().map(|l| &l.text).collect::<Vec<_>>());
         }
-        let sightings = pipeline::sightings(&look, &lines);
+        let verified = engine.read_world(&look).unwrap().0.world.unwrap();
+        for want in LINES {
+            assert!(verified.iter().any(|s| s.text.replace(' ', "") == want.replace(' ', "")),
+                "{want} must pass the two-eye check at {distance} m, yaw {yaw}: {:?}", verified.iter().map(|s| &s.text).collect::<Vec<_>>());
+        }
+        let sightings = pipeline::sightings(&look, &lines, &mut Vec::new());
         for (l, s) in lines.iter().zip(&sightings) {
             let i = LINES.iter().position(|w| w.replace(' ', "") == l.text.replace(' ', "")).unwrap();
             let off = norm(sub(s.placed.centre(), line_centre(&sign, i)));
@@ -399,6 +447,7 @@ fn our_own_translation_is_not_read_again() {
     let shown = [Shown { pose: placed.pose, width: placed.width, height: placed.height, track: Some(1) }];
     let look = Look { pair: p, area: [0, 0, SIZE[0], SIZE[1]], shown: &shown, zoom: None };
     let (lines, _) = engine.read(&look).unwrap();
+    let lines = lines.complete;
     assert!(!lines.iter().any(|l| l.text.contains("出口")), "{:?}", lines.iter().map(|l| &l.text).collect::<Vec<_>>());
     assert!(lines.iter().any(|l| l.text.contains("欢迎")), "the rest is read");
 }
@@ -467,7 +516,7 @@ fn read_fixture(engine: &mut pipeline::Engine, picture: &orbiters_translate::pic
     let view = views(&head_at(0.0, 0.0))[0];
     let view = EyeView { size: [p.width as f32, p.height as f32], ..view };
     let look = Look { pair: Pair { pictures: [p.view(), p.view()], from: [[0, 0]; 2], views: [view, view] }, area: [0, 0, p.width, p.height], shown: &[], zoom: None };
-    engine.read(&look).unwrap().0
+    engine.read(&look).unwrap().0.complete
 }
 
 /// The two posters of the station the first sandbox run did not translate: what is read of them at the sandbox's eye
@@ -530,6 +579,27 @@ const PICTOGRAM_COLUMNS: (f32, f32) = (198.0, 236.0);
 /// Lines read together in one pass of the built-in translator give what each gives alone, in not much more time than
 /// the longest alone (on the processor a step's time is the reading of the weights). Prints the times at 2 and 4
 /// threads, for one line and for 1, 3, 6 and 8 together.
+/// near17g: M2M100 gave "Twilight" and "Brushes" back unchanged (so nothing was drawn) and "Pens" as "Pensée". What it
+/// gives for a board's single words as written, in lower case, and with the source guessed as the app does.
+#[test]
+#[ignore]
+fn the_built_in_translator_on_a_boards_single_words() {
+    use orbiters_translate::builtin::Builtin;
+    let mut b = Builtin::load_with(4, false).unwrap();
+    b.warm_up();
+    for word in ["Pens", "Colliders", "Chairs", "Pickups", "Respawn Pickups", "Twilight", "Rain", "Brushes", "Ambience", "Info"] {
+        let guess = orbiters_translate::language::guess(word).unwrap_or("en");
+        let lower = word.to_lowercase();
+        println!(
+            "{word:>16} (guess {guess}): as guessed {:?}, en {:?}, lower {:?}, sentence {:?}",
+            b.line(word, guess, "fr").unwrap(),
+            b.line(word, "en", "fr").unwrap(),
+            b.line(&lower, "en", "fr").unwrap(),
+            b.line(&format!("{word}."), "en", "fr").unwrap()
+        );
+    }
+}
+
 #[test]
 #[ignore]
 fn the_built_in_translator_translates_lines_together() {
@@ -728,6 +798,7 @@ fn through_the_frame_only_the_sign_aimed_at_is_read() {
     let area = frame.read_area(&views[0]).unwrap();
     let look = Look { pair: pair(&pictures, views), area, shown: &[], zoom: None };
     let (lines, timings) = engine.read(&look).unwrap();
+    let lines = lines.complete;
     println!("through the frame {area:?}: {:?} {timings:?}", lines.iter().map(|l| (&l.text, l.confidence)).collect::<Vec<_>>());
     assert!(lines.iter().any(|l| l.text.replace(' ', "") == LINES[2].replace(' ', "")), "the line aimed at is read");
     assert!(!lines.iter().any(|l| l.text.contains("Second")), "the sign beside is not");
@@ -747,13 +818,890 @@ fn what_vrchat_s_camera_shows_is_read_and_laid_on_it() {
     let area = pane.read_area(&views[0]).expect("the panel is in view");
     let look = Look { pair: pair(&pictures, views), area, shown: &[], zoom: None };
     let (lines, timings) = engine.read(&look).unwrap();
+    let lines = lines.complete;
     println!("on the camera {area:?}: {:?} {timings:?}", lines.iter().map(|l| (&l.text, l.confidence)).collect::<Vec<_>>());
     assert!(lines.len() >= 3, "most lines of the viewfinder are read");
     let eye = geometry::origin(&views[0].eye);
-    for s in pipeline::sightings(&look, &lines) {
+    for s in pipeline::sightings(&look, &lines, &mut Vec::new()) {
         let at = s.placed.centre();
         let off = dot(sub(at, geometry::origin(&panel.pose)), geometry::axis(&panel.pose, 2)).abs();
         assert!(off < 0.03, "{} lies on the panel: {off:.3} m off it", s.text);
         assert!(pane.sees(eye, at, 0.02), "{} shows through it", s.text);
+    }
+}
+
+/// A PNG of `tests/data` as RGBA.
+fn recorded(name: &str) -> (u32, u32, Vec<u8>) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(name);
+    let decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&path).expect("the recorded picture")));
+    let mut reader = decoder.read_info().unwrap();
+    let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut buf).unwrap();
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => buf[..info.buffer_size()].to_vec(),
+        png::ColorType::Rgb => buf[..info.buffer_size()].chunks(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        other => panic!("{other:?}"),
+    };
+    (info.width, info.height, rgba)
+}
+
+/// A recorded half-size eye picture of `tests/data` read as the app reads the whole eye (twice the size), with our labels
+/// (`labels`, rectangles of the half-size picture) masked as the app masks them (a little larger than they are), and with
+/// nothing masked: the texts read each way.
+fn read_recorded(engine: &mut pipeline::Engine, name: &str, labels: &[(u32, u32, u32, u32)]) -> (Vec<String>, Vec<String>) {
+    let (w0, h0, half) = recorded(name);
+    // The sandbox filmed the eye at half its size (1584 x 1728 of 3168 x 3456); the app reads it whole: back to that.
+    let small = orbiters_translate::ocr::Rgba { width: w0, height: h0, pixels: &half };
+    let (w, h) = (2 * w0, 2 * h0);
+    let pixels: Vec<u8> = (0..h)
+        .flat_map(|y| (0..w).map(move |x| (x, y)))
+        .flat_map(|(x, y)| {
+            let c = small.sample(x as f32 / 2.0 + 0.25, y as f32 / 2.0 + 0.25);
+            [c[0].round() as u8, c[1].round() as u8, c[2].round() as u8, 255]
+        })
+        .collect();
+    let picture = orbiters_translate::ocr::Rgba { width: w, height: h, pixels: &pixels };
+    let hidden: Vec<orbiters_translate::ocr::Polygon> = labels
+        .iter()
+        .map(|&(x0, y0, x1, y1)| {
+            let (x0, y0, x1, y1) = (2.0 * x0 as f32 - 6.0, 2.0 * y0 as f32 - 6.0, 2.0 * x1 as f32 + 6.0, 2.0 * y1 as f32 + 6.0);
+            orbiters_translate::ocr::Polygon(vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]])
+        })
+        .collect();
+    let texts = |lines: Vec<orbiters_translate::ocr::Line>| lines.into_iter().map(|l| l.text).collect::<Vec<_>>();
+    let masked = texts(engine.read_masked(picture, [0, 0], [0, 0, w, h], None, &hidden).unwrap().0.complete);
+    let plain = texts(engine.read_masked(picture, [0, 0], [0, 0, w, h], None, &[]).unwrap().0.complete);
+    println!("{name}: read with our labels masked {masked:?}; with nothing masked {plain:?}");
+    (masked, plain)
+}
+
+/// Batch 1206's near board in VRChat, the VR sandbox's fused runs (the left eye as the sandbox filmed it, our labels
+/// drawn). r0: our "Les lois" lies over the last letter of "Colliders". Read with only the detector's input masked, the
+/// recogniser read our letters with the line's, "ColliderSLes lois", drawn as "Collider avec la loi". r1, a minute later at
+/// rest: that stray, a twin "Chaise", a "3" (the sliders once read as 三) and "Bien" beside the board, with no word under
+/// them. Our labels must never be read; the board's words still are.
+#[test]
+#[ignore]
+fn on_the_recorded_board_our_own_labels_are_never_read() {
+    let mut engine = engine();
+    // r0's labels: Les lois, Icups, NN, Pickupes, Le WILLI, Prise de vitesse, NFU, discours, par patreon.com/sumeru,
+    // Twitter.com/Souris de la Résidence.
+    let r0 = [
+        (183, 121, 227, 139),
+        (79, 181, 122, 197),
+        (158, 207, 181, 221),
+        (237, 212, 298, 230),
+        (79, 233, 148, 251),
+        (75, 290, 161, 307),
+        (511, 92, 535, 107),
+        (513, 139, 553, 151),
+        (512, 157, 599, 172),
+        (508, 179, 600, 193),
+    ];
+    let (masked, plain) = read_recorded(&mut engine, "near-board-fused-r0.png", &r0);
+    for ours in ["Les", "lois", "Icups", "WILLI", "vitesse", "Pickupes", "NN", "NFU", "patreon", "Souris"] {
+        assert!(!masked.iter().any(|t| t.contains(ours)), "our own {ours:?} read: {masked:?}");
+    }
+    assert!(masked.iter().any(|t| t.starts_with("Collider") && !t.contains("Les")), "the line our label lay over is read alone: {masked:?}");
+    for word in ["Pens", "Chairs", "Rain", "Ambience"] {
+        assert!(masked.iter().any(|t| t.contains(word)), "{word} read: {masked:?}");
+    }
+    // Unmasked, our labels are read: the picture does hold our letters (the test would pass on an empty one).
+    assert!(plain.iter().any(|t| t.contains("WILLI") || t.contains("vitesse")), "{plain:?}");
+    // r1's labels: Collision, Chaise, Pickup, Réspons, Pickup (on Respawn Pickups), Collider avec la loi, Chaise (twin), NFU,
+    // discours, Twitter.cc, 3, …a de la Résidence, Bien.
+    let r1 = [
+        (86, 100, 125, 111),
+        (83, 121, 114, 131),
+        (83, 141, 115, 150),
+        (80, 160, 122, 171),
+        (172, 148, 203, 157),
+        (278, 102, 330, 111),
+        (286, 120, 306, 127),
+        (348, 85, 364, 93),
+        (350, 121, 366, 126),
+        (345, 154, 372, 160),
+        (387, 102, 403, 145),
+        (403, 148, 433, 155),
+        (300, 211, 309, 216),
+    ];
+    let (masked, plain) = read_recorded(&mut engine, "near-board-fused-r1.png", &r1);
+    for ours in ["Collision", "Chaise", "Réspons", "avec", "NFU", "Résidence", "Bien", "3"] {
+        assert!(!masked.iter().any(|t| t.contains(ours)), "our own {ours:?} read: {masked:?}");
+    }
+    for word in ["Rain", "Ambience"] {
+        assert!(masked.iter().any(|t| t.contains(word)), "{word} read: {masked:?}");
+    }
+    assert!(plain.iter().any(|t| t.contains("Chaise") || t.contains("Collision")), "{plain:?}");
+
+    // Both later captures have the translations already painted over the original letters.
+    // Replay the legible lettering from each, moving the crop across a stroke and back.
+    // On the parent build these cuts produced "es" and "der" as independent source words.
+    for (name, word, clear, cut, row) in [
+        ("near-board-edge-check0.png", "Les", 360, 490, 250.0),
+        ("near-board-edge-check1.png", "Le Lider", 370, 716, 160.0),
+    ] {
+        let (w, h, pixels) = recorded(name);
+        let recorded = Picture { width: w, height: h, rgba: pixels };
+        for x in [cut, clear] {
+            // Make this the eye's actual outer edge: there are no pixels to recover beyond it.
+            let picture = recorded.crop([x, 0, w - x, h]);
+            let view = EyeView { size: [(w - x) as f32, h as f32], ..views(&head_at(0.0, 0.0))[0] };
+            let look = Look { pair: Pair { pictures: [picture.view(); 2], from: [[0; 2]; 2], views: [view; 2] }, area: [0, 0, w - x, h], shown: &[], zoom: None };
+            let (mut read, _) = engine.read_world(&look).unwrap();
+            assert!(read.crop_requests.is_empty());
+            let found = pipeline::sightings(&look, &read.complete, &mut read.clipped);
+            if x == cut {
+                let on_word = |b: &orbiters_translate::ocr::TextBox| {
+                    let [_, top, _, bottom] = b.bounds();
+                    top <= row && bottom >= row
+                };
+                assert!(read.clipped.iter().any(on_word), "{name} cut through the recorded lettering");
+                assert!(read.complete.iter().all(|l| !on_word(&l.boxed)), "{name}: {:?}", read.complete);
+            } else {
+                assert!(found.iter().any(|s| s.text == word), "{name}: whole word beside the border: {found:?}");
+            }
+        }
+    }
+    wide_and_offset_words_on_a_stationary_board(&mut engine);
+    recorded_resting_board(&mut engine);
+    the_cover_spans_the_visible_strokes_in_both_recorded_eyes(&mut engine);
+}
+
+/// Near17c's original stereo PNGs. The bare Brushes row is about 136 x 34 pixels
+/// in both eyes. The night build's labels occupy rows above and below it.
+fn the_cover_spans_the_visible_strokes_in_both_recorded_eyes(engine: &mut pipeline::Engine) {
+    let eyes = views(&geometry::IDENTITY).map(|view| EyeView { size: [3168., 3456.], ..view });
+    let (w, h, left) = recorded("near17c-board-left.png");
+    let (_, _, right) = recorded("near17c-board-right.png");
+    let from = [[1480, 1320], [690, 1320]];
+    let pair = Pair { views: eyes, pictures: [pipeline::rgba(w, h, &left), pipeline::rgba(w, h, &right)], from };
+    let look = Look { pair, area: [1480, 1320, w, h], zoom: None, shown: &[] };
+    let (read, _) = engine.read_world(&look).unwrap();
+    let sources = read.world.unwrap();
+    let s = sources.iter().find(|s| s.text == "Brushes").unwrap_or_else(|| panic!("bare word, real stereo: {sources:?}, left {:?}", read.complete));
+    struct French;
+    impl Translator for French {
+        fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
+            Ok(vec!["Brosses".into(); batch.lines.len()])
+        }
+    }
+    let mut core = Core::new(None, Box::new(FixtureTranslations(French,Default::default())), Reader { target: "fr".into(), reads: vec![] });
+    let gaze = ([0.; 3], [0., 0., -1.]);
+    for now in [0., 0.5] {
+        let one = pipeline::ReadLines { world: Some(vec![s.clone()]), ..Default::default() };
+        core.follow(now, &look, one, Default::default(), gaze);
+    }
+    let one = pipeline::ReadLines { world: Some(vec![s.clone()]), ..Default::default() };
+    let mut scene = core.follow(1., &look, one, Default::default(), gaze);
+    let wait = std::time::Instant::now();
+    while scene.quads.is_empty() && wait.elapsed().as_secs() < 3 {
+        if let Some(update) = core.poll(1., gaze) {
+            scene = update;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let q = &scene.quads[0];
+    let quad = Shown { pose: q.pose, width: q.width, height: q.height, track: None };
+    for (i, pixels) in [&left, &right].into_iter().enumerate() {
+        let outline = orbiters_translate::ocr::Polygon(quad.corners().map(|p| eyes[i].project(p).unwrap()).into());
+        let mut ink = 0;
+        let mut covered = 0;
+        for y in 365..407 {
+            for x in 96..252 {
+                let j = ((y * w + x) * 4) as usize;
+                if pixels[j + 2] > 63 && pixels[j + 1] > 29 {
+                    ink += 1;
+                    covered += u32::from(outline.contains([(x + from[i][0]) as f32, (y + from[i][1]) as f32]));
+                }
+            }
+        }
+        assert!(ink > 300 && covered * 100 >= ink * 98, "eye {i}: only {covered}/{ink} source pixels covered, outline {outline:?}");
+        let mut rows = q
+            .picture
+            .rgba
+            .chunks_exact(q.picture.width as usize * 4)
+            .enumerate()
+            .filter(|(_, r)| r.chunks_exact(4).any(|p| p[0] > 180 && p[3] > 200))
+            .map(|(i, _)| i);
+        let first = rows.next().unwrap();
+        let fraction = (rows.last().unwrap() - first + 1) as f32 / q.picture.height as f32;
+        let c = &outline.0;
+        let ink_height = fraction * ((c[0][0] - c[3][0]).hypot(c[0][1] - c[3][1]));
+        assert!((25.0..=39.0).contains(&ink_height), "eye {i}: {ink_height} px of translated strokes for a 34 px source");
+    }
+}
+
+/// Near17b saved the composited left eye at two times. Here its known board crop
+/// is rendered at 2 m into the run's asymmetric eye projections; its right-eye
+/// pixels are synthetic. Occluding that eye must prevent a world placement.
+fn recorded_resting_board(engine: &mut pipeline::Engine) {
+    for (name, labels) in [
+        (
+            "near17-rest-before.png",
+            &[
+                (145, 96, 217, 126),
+                (137, 148, 222, 179),
+                (151, 178, 205, 224),
+                (145, 226, 210, 257),
+                (132, 281, 253, 323),
+                (124, 378, 259, 416),
+                (398, 389, 445, 469),
+                (499, 392, 552, 468),
+            ][..],
+        ),
+        (
+            "near17-rest-after.png",
+            &[(113, 102, 190, 135), (111, 148, 212, 182), (113, 195, 192, 229), (229, 241, 255, 262), (111, 286, 254, 325), (101, 379, 189, 417)][..],
+        ),
+    ] {
+        let (w, h, pixels) = recorded(name);
+        let eyes = views(&geometry::IDENTITY).map(|view| EyeView { size: [3168., 3456.], ..view });
+        let view = eyes[0];
+        let disparity = ((RIGHT_RAW[0] - LEFT_RAW[0] + IPD / 2.0) * view.pixels_per_radian()).round() as u32;
+        let from = [[1360, 1290], [1360 - disparity, 1290]];
+        let pair = Pair { pictures: [pipeline::rgba(w, h, &pixels); 2], from, views: eyes };
+        let shown: Vec<_> = labels
+            .iter()
+            .map(|&(x0, y0, x1, y1)| {
+                let b = TextBox {
+                    corners: [[x0 as f32, y0 as f32], [x1 as f32, y0 as f32], [x1 as f32, y1 as f32], [x0 as f32, y1 as f32]],
+                    score: 1.0,
+                    vertical: false,
+                };
+                let b = TextBox { corners: b.corners.map(|[x, y]| [x + 1360., y + 1290.]), ..b };
+                let p = place::on_plane(&view, &b, &place::Plane { point: [0., 0., -2.], normal: [0., 0., 1.] }, true).unwrap();
+                Shown { pose: p.pose, width: p.width, height: p.height, track: None }
+            })
+            .collect();
+        let mut look = Look { pair, area: [1360, 1290, w, h], shown: &shown, zoom: None };
+        let (read, _) = engine.read_world(&look).unwrap();
+        let words: Vec<_> = read.world.unwrap().into_iter().map(|s| s.text).collect();
+        println!("{name}: raw {:?}, accepted {words:?}", read.complete.iter().map(|l| (&l.text, l.boxed.bounds())).collect::<Vec<_>>());
+        assert!(words.iter().any(|s| s == "Twilight" || s == "Brushes"), "the real dark blue text is still readable");
+        assert!(
+            words.iter().all(|s| ["Twilight", "Brushes", "Pickups", "Pens", "Chairs", "Rain", "Ambience", "Colliders"].contains(&s.as_str())),
+            "{name}: {words:?}"
+        );
+        let blank = vec![48; pixels.len()];
+        look.pair.pictures[1] = pipeline::rgba(w, h, &blank);
+        assert!(engine.read_world(&look).unwrap().0.world.unwrap().is_empty(), "a source seen only by the left eye is withheld");
+    }
+    let (w, h, pixels) = recorded("near17-rest-beam.png");
+    let view = EyeView { size: [w as f32, h as f32], ..views(&head_at(0.0, 0.0))[0] };
+    let look =
+        Look { pair: Pair { pictures: [pipeline::rgba(w, h, &pixels); 2], from: [[0; 2]; 2], views: [view; 2] }, area: [0, 0, w, h], shown: &[], zoom: None };
+    assert!(engine.read_world(&look).unwrap().0.world.unwrap().is_empty(), "the uncovered beam contains no words to anchor");
+}
+
+/// Read physical crops of an unchanged picture with the real detector and recogniser.
+/// The two views put the same word across both software edges, or across just the left.
+fn wide_and_offset_words_on_a_stationary_board(engine: &mut pipeline::Engine) {
+    struct French;
+    impl Translator for French {
+        fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
+            assert!(batch.lines.iter().all(|l| l.text == "Welcome"), "a fragment reached translation: {batch:?}");
+            Ok(vec!["Bienvenue".to_owned(); batch.lines.len()])
+        }
+    }
+    let board = draw_text(1800, 300, [245; 3], &[Text { text: "Welcome".into(), at: [300.0, 85.0], size: 96.0, colour: [12; 3] }]);
+    let ink: Vec<_> = (0..board.width).filter(|&x| (0..board.height).any(|y| board.pixel(x, y)[0] < 100)).collect();
+    let start = ink[0];
+    let length = ink.last().unwrap() - start + 1;
+    for (width, inset) in [(length * 5 / 4, length / 8), (length * 3, length / 6)] {
+        let eye = board.crop([start - inset, 0, width, board.height]);
+        let size = [width, eye.height];
+        let view = EyeView { size: size.map(|v| v as f32), ..views(&head_at(0.0, 0.0))[0] };
+        let gaze = (geometry::origin(&view.eye), [0.0, 0.0, -1.0]);
+        let mut core = Core::new(None, Box::new(FixtureTranslations(French,Default::default())), Reader { target: "fr".into(), reads: vec![] });
+        let mut retry = None;
+        for n in 1..=8 {
+            let areas = pipeline::world_read_areas([size; 2], retry);
+            let crops = areas.map(|a| eye.crop(a));
+            let pair = Pair { pictures: [crops[0].view(), crops[1].view()], from: areas.map(|a| [a[0], a[1]]), views: [view; 2] };
+            let look = Look { pair, area: areas[0], shown: &[], zoom: None };
+            let (read, mut timing) = engine.read_world(&look).unwrap();
+            timing.crop_retry = retry.is_some();
+            if n > 4 {
+                assert!(retry.is_none() && !read.clipped.is_empty(), "the known sign stays across the ordinary crop on look {n}");
+            }
+            println!("stationary word, eye {size:?}, look {n}, read {:?}: detection {:.1} ms, recognition {:.1} ms", areas[0], timing.detect, timing.read);
+            if n == 1 {
+                assert!(read.complete.is_empty() && !read.crop_requests.is_empty(), "first look: {read:?}, {timing:?}");
+            }
+            if n == 2 {
+                assert!(read.complete.iter().any(|l| l.text == "Welcome"), "wider read: {read:?}");
+                let expected_width = if width > length * 2 { width * 70 / 100 } else { width };
+                assert_eq!(areas[0][2], expected_width, "a short word needs only a shifted crop");
+            }
+            let mut scene = core.follow(n as f64, &look, read, timing, gaze);
+            retry = scene.timings.retry_area;
+            if n == 4 {
+                // Poll the provider without taking another look: the original four-look display bound.
+                let wait = std::time::Instant::now();
+                while scene.quads.is_empty() && wait.elapsed() < std::time::Duration::from_secs(3) {
+                    if let Some(update) = core.poll(4.0, gaze) { scene = update; }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                assert_eq!(core.cached("Welcome").map(String::as_str), Some("Bienvenue"));
+            }
+            if n >= 4 {
+                assert_eq!(scene.quads.len(), 1, "same head, four looks including the second sighting");
+                assert!(retry.is_none(), "an established sign must leave the next look free");
+                assert!(core.tracker.tracks.len() == 1 && core.tracker.tracks[0].settled());
+            }
+        }
+    }
+    // Both physical borders now cross printed strokes. Reading the widest possible
+    // picture can never make this word whole.
+    let left = ink[ink.len() / 5];
+    let right = ink[ink.len() * 4 / 5];
+    let eye = board.crop([left, 0, right - left + 1, board.height]);
+    let size = [eye.width, eye.height];
+    let view = EyeView { size: size.map(|v| v as f32), ..views(&head_at(0.0, 0.0))[0] };
+    let look = Look { pair: Pair { pictures: [eye.view(); 2], from: [[0; 2]; 2], views: [view; 2] }, area: [0, 0, eye.width, eye.height], shown: &[], zoom: None };
+    let (read, _) = engine.read_world(&look).unwrap();
+    assert!(read.complete.is_empty() && !read.clipped.is_empty(), "physical edges cut this word: {read:?}");
+    assert!(read.crop_requests.is_empty());
+    let mut core = Core::new(None, Box::new(FixtureTranslations(French,Default::default())), Reader { target: "fr".into(), reads: vec![] });
+    let mut retry = None;
+    let mut attempts = 0;
+    for n in 1..=12 {
+        attempts += usize::from(retry.is_some());
+        let areas = pipeline::world_read_areas([size; 2], retry);
+        let crops = areas.map(|a| eye.crop(a));
+        let pair = Pair { pictures: [crops[0].view(), crops[1].view()], from: areas.map(|a| [a[0], a[1]]), views: [view; 2] };
+        let look = Look { pair, area: areas[0], shown: &[], zoom: None };
+        let (read, timing) = engine.read_world(&look).unwrap();
+        let scene = core.follow(n as f64, &look, read, timing, ([0.0; 3], [0.0, 0.0, -1.0]));
+        assert!(scene.quads.is_empty() && core.tracker.tracks.is_empty());
+        retry = scene.timings.retry_area;
+    }
+    assert_eq!(attempts, 2, "a stationary word cut by the eye gets two attempts to recover");
+}
+
+#[test]
+fn our_labels_are_blanked_with_what_surrounds_them_for_the_reader() {
+    // A dark sign with one of our white labels on it: blanked, the label's place is the sign's colour, the rest untouched.
+    let (w, h) = (40u32, 20u32);
+    let (sign, ours) = ([20u8, 30, 60], [250u8, 250, 250]);
+    let mut pixels = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            let c = if (10..30).contains(&x) && (5..15).contains(&y) { ours } else { sign };
+            pixels.extend([c[0], c[1], c[2], 255]);
+        }
+    }
+    let picture = orbiters_translate::ocr::Rgba { width: w, height: h, pixels: &pixels };
+    let outline = orbiters_translate::ocr::Polygon(vec![[9.0, 4.0], [31.0, 4.0], [31.0, 16.0], [9.0, 16.0]]);
+    let out = pipeline::blank(picture, &[outline]);
+    assert!(out.chunks(4).all(|p| p[..3] == sign), "nothing of our label is left");
+    assert_eq!(pipeline::blank(picture, &[]), pixels, "nothing hidden, nothing changed");
+}
+
+#[test]
+#[ignore]
+fn near17h_stereo_board() {
+    let mut engine = engine();
+    let eyes = views(&geometry::IDENTITY).map(|view| EyeView { size: [3168., 3456.], ..view });
+    let (w, h, left) = recorded("near17h-board-left.png");
+    let (_, _, right) = recorded("near17h-board-right.png");
+    let from = [[1310, 1260], [520, 1260]];
+    let pair = Pair { views: eyes, pictures: [pipeline::rgba(w, h, &left), pipeline::rgba(w, h, &right)], from };
+    let look = Look { pair, area: [1310, 1260, w, h], zoom: None, shown: &[] };
+    // The nightly build had already painted these seven rows when it saved
+    // this pair. Mask their real locations as the overlay does on a look.
+    let plane = place::Plane { point: [0., 0., -4.3], normal: [0., 0., 1.] };
+    let shown: Vec<_> = [(102., 144.), (146., 188.), (190., 232.), (235., 280.), (281., 323.), (370., 413.), (458., 504.)]
+        .into_iter()
+        .map(|(top, bottom)| {
+            let (l, r) = (1310. + 175., 1310. + 332.);
+            let (t, b) = (1260. + top, 1260. + bottom);
+            let b = TextBox { corners: [[l, t], [r, t], [r, b], [l, b]], vertical: false, score: 1. };
+            let p = place::on_plane(&eyes[0], &b, &plane, true).unwrap();
+            Shown { track: None, width: p.width, height: p.height, pose: p.pose }
+        })
+        .collect();
+    let look = Look { shown: &shown, ..look };
+    let (read, _) = engine.read_world(&look).unwrap();
+    let mut words: Vec<_> = read.world.unwrap().into_iter().map(|s| s.text).collect();
+    println!("recorded near17h, with the nightly overlays masked: {words:?}");
+    words.sort();
+    assert_eq!(words, ["Brushes", "Twilight"]);
+}
+
+#[test]
+#[ignore]
+fn short_printed_signs_pass_world_verification() {
+    let mut engine = engine();
+    let display = draw_text(
+        640,
+        570,
+        [235; 3],
+        &["三", "東", "Go", "出口"]
+            .iter()
+            .enumerate()
+            .map(|(i, text)| Text { text: text.to_string(), at: [200., 30. + 120. * i as f32], size: 74., colour: [24; 3] })
+            .collect::<Vec<_>>(),
+    );
+    let eyes = views(&geometry::IDENTITY).map(|view| EyeView { size: [3168., 3456.], ..view });
+    let from = [[1450, 1300], [660, 1300]];
+    let look =
+        Look { pair: Pair { pictures: [display.view(); 2], views: eyes, from }, area: [1450, 1300, display.width, display.height], zoom: None, shown: &[] };
+    let (read, _) = engine.read_world(&look).unwrap();
+    let words: Vec<_> = read.world.unwrap().into_iter().map(|s| s.text).collect();
+    println!("printed signs {words:?}, left {:?}", read.complete.iter().map(|l| &l.text).collect::<Vec<_>>());
+    for word in ["三", "東", "Go", "出口"] {
+        assert!(words.iter().any(|w| w == word), "{word}: {words:?}");
+    }
+}
+
+/// Replay the acceptance and the later common displacement against H9 frame 005.
+/// The capture saved only this eye; its pixels are the independent ink witness.
+/// Poses are the first submitted quads. Remove the old painter's rightward
+/// extension to recover each stereo source before passing it to the core.
+#[test]
+fn registered_rows_cover_the_visible_blue_strokes_after_the_recorded_turn() {
+    struct French;
+    impl Translator for French {
+        fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
+            Ok(batch
+                .lines
+                .iter()
+                .map(|l| {
+                    match l.text.as_str() {
+                        "Respawn Pickups" => "Les Pickups",
+                        "Colliders" => "Collision",
+                        "Ambience" => "Ambition",
+                        _ => unreachable!(),
+                    }
+                    .to_owned()
+                })
+                .collect())
+        }
+    }
+    let eye = EyeView {
+        mirror: Mirror::whole_eye(LEFT_RAW),
+        size: [3168., 3456.],
+        eye: [[0.9887322, -0.0026144, -0.1496719, -0.0051182], [0., 0.9998475, -0.0174647, 1.6497798], [0.1496947, 0.017268, 0.9885814, -0.0835155]],
+    };
+    let (w, h, pixels) = recorded("near17h-rest-after-left.png");
+    let pair = Pair { pictures: [pipeline::rgba(w, h, &pixels); 2], from: [[1410, 1340]; 2], views: [eye; 2] };
+    let look = Look { pair, area: [1410, 1340, w, h], shown: &[], zoom: None };
+    let rows = [
+        (
+            "Respawn Pickups",
+            0.830,
+            0.148,
+            0.83156145,
+            [[0.9990934, 0.0080946, 0.0417959, -0.2137077], [-0.0092428, 0.9995832, 0.0273521, 1.1117593], [-0.0415571, -0.0277136, 0.9987517, -4.3184304]],
+            [1520, 1565, 1820, 1600],
+        ),
+        (
+            "Colliders",
+            0.419,
+            0.131,
+            0.51247525,
+            [[0.9975271, 0.0430491, 0.0555573, -0.378711], [-0.0438852, 0.9989397, 0.0139169, 1.476874], [-0.0548993, -0.0163207, 0.9983585, -4.3202477]],
+            [1520, 1437, 1690, 1471],
+        ),
+        (
+            "Ambience",
+            0.490,
+            0.119,
+            0.49819162,
+            [[0.9992881, 0.0203637, 0.0317603, -0.3828355], [-0.0216578, 0.9989265, 0.0409511, 0.6429031], [-0.0308923, -0.0416098, 0.9986563, -4.296371]],
+            [1520, 1748, 1705, 1783],
+        ),
+    ];
+    let sources: Vec<_> = rows
+        .iter()
+        .map(|&(word, width, height, quad, mut pose, _)| {
+            for row in &mut pose {
+                row[3] -= row[0] * 0.5 * (quad - width);
+            }
+            orbiters_translate::track::Sighting {
+                text: word.into(),
+                confidence: 1.,
+                ink_bounded: false, leading_room: 0.0, letter_body: None,
+                colours: orbiters_translate::track::Colours { background: [3, 20, 45], text: [4, 55, 91] },
+                context: vec![],
+                in_eye: geometry::origin(&pose),
+                placed: place::Placed { pose, width, height, distance: 4.35, measured: true },
+            }
+        })
+        .collect();
+    let mut core = Core::new(None, Box::new(FixtureTranslations(French,Default::default())), Reader { target: "fr".into(), reads: vec![] });
+    core.tracker.eyes_registered = true;
+    let gaze = (geometry::origin(&eye.eye), geometry::scale(geometry::axis(&eye.eye, 2), -1.));
+    let feed = |v| pipeline::ReadLines { world: Some(v), ..Default::default() };
+    for at in [0., 1.] {
+        core.follow(at, &look, feed(sources.clone()), Default::default(), gaze);
+    }
+    core.tracker.moved = [1.8, 7.7];
+    let mut displaced = sources[1..].to_vec();
+    for s in &mut displaced {
+        s.placed.pose[0][3] += 0.162;
+        s.placed.pose[1][3] -= 0.177;
+    }
+    let mut scene = core.follow(2., &look, feed(displaced), Default::default(), gaze);
+    assert!(scene.moved.is_none());
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while scene.quads.len() != 3 && std::time::Instant::now() < until {
+        if let Some(update) = core.poll(2., gaze) {
+            scene = update;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(scene.quads.len(), 3);
+    for &(word, _, _, _, _, [x0, y0, x1, y1]) in &rows {
+        let q = scene.quads.iter().find(|q| core.tracker.get(q.track).unwrap().text == word).unwrap();
+        let quad = Shown { track: None, pose: q.pose, width: q.width, height: q.height };
+        let outline = orbiters_translate::ocr::Polygon(quad.corners().map(|p| eye.project(p).unwrap()).into());
+        let (mut ink, mut covered) = (0, 0);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let i = (((y - 1340) * w + x - 1410) * 4) as usize;
+                let [r, g, b] = [pixels[i], pixels[i + 1], pixels[i + 2]].map(u16::from);
+                if b > 55 && b > r + 28 && g > 23 && 2 * b > 3 * g {
+                    ink += 1;
+                    covered += usize::from(outline.contains([x as f32, y as f32]));
+                }
+            }
+        }
+        println!("H9 after 005 {word}: {covered}/{ink} visible blue stroke pixels within the submitted quad");
+        assert!(ink > 1000 && covered == ink, "{word}: {covered}/{ink}");
+    }
+}
+
+/// The unlabelled near17i H12 clip2 photograph projected onto H9's board.
+/// The second eye here is reconstructed at a known disparity.
+#[test]
+#[ignore = "requires ORBITERS_TRANSLATE_MODELS"]
+fn near17i_short_and_long_labels_cover_the_word_and_clear_its_bullet() {
+    struct Words;
+    impl Translator for Words {
+        fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
+            Ok(batch
+                .lines
+                .iter()
+                .map(|line| {
+                    if line.text == "Pens" {
+                        "A considerably longer word"
+                    } else if line.text == "Rain" {
+                        "La pluie"
+                    } else {
+                        "A"
+                    }
+                    .to_owned()
+                })
+                .collect())
+        }
+    }
+    let eyes = views(&geometry::IDENTITY).map(|view| EyeView { size: [3168., 3456.], ..view });
+    let (w, h, pixels) = recorded("near17i-bare-board.png");
+    let pair = Pair { views: eyes, pictures: [pipeline::rgba(w, h, &pixels); 2], from: [[1480, 1300], [690, 1300]] };
+    let look = Look { pair, area: [1480, 1300, w, h], shown: &[], zoom: None };
+    let (read, _) = engine().read_world(&look).unwrap();
+    let sources = read.world.unwrap();
+    let mut core = Core::new(None, Box::new(FixtureTranslations(Words,Default::default())), Reader { target: "fr".into(), reads: vec![] });
+    let gaze = ([0.; 3], [0., 0., -1.]);
+    let feed = |v| pipeline::ReadLines { world: Some(v), ..Default::default() };
+    let total = sources.len();
+    println!("{total} stereo-verified board rows in the layout");
+    assert!(sources.iter().any(|s| s.text == "Twilight") && sources.iter().any(|s| s.text == "Brushes"));
+    for now in [0., 1.] {
+        core.follow(now, &look, feed(sources.clone()), Default::default(), gaze);
+    }
+    let mut scene = core.follow(2., &look, feed(sources), Default::default(), gaze);
+    let began = std::time::Instant::now();
+    while scene.quads.len() < total && began.elapsed().as_secs() < 3 {
+        if let Some(update) = core.poll(2., gaze) {
+            scene = update;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let rain = scene.quads.iter().find(|q| core.tracker.get(q.track).unwrap().text == "Rain").unwrap();
+    for t in core.tracker.tracks.iter().filter(|t| matches!(t.text.as_str(), "Rain" | "Brushes")) {
+        let corners = t.placed.corners().map(|p| eyes[0].project(p).unwrap());
+        println!("{} source corners {corners:?}, measured letter {:?}", t.text, t.letter_body);
+    }
+    let rc = Shown { pose: rain.pose, width: rain.width, height: rain.height, track: None }.corners().map(|p| eyes[0].project(p).unwrap());
+    let rows: Vec<_> = rain
+        .picture
+        .rgba
+        .chunks_exact(rain.picture.width as usize * 4)
+        .enumerate()
+        .filter(|(_, r)| r.chunks_exact(4).any(|p| p[0] > 160 && p[3] > 200))
+        .map(|(i, _)| i)
+        .collect();
+    let scale=(rc[0][1] - rc[3][1]).abs()/rain.picture.height as f32;
+    let has_ink=|x,y| {let i=((y*rain.picture.width+x)*4) as usize;rain.picture.rgba[i]>160 && rain.picture.rgba[i+3]>200};
+    let col=|x| (0..rain.picture.height).any(|y|has_ink(x,y));
+    let first=(0..rain.picture.width).find(|&x|col(x)).unwrap();
+    let end=(first..rain.picture.width).find(|&x|!col(x)).unwrap();
+    let cap:Vec<_>=(0..rain.picture.height).filter(|&y|(first..end).any(|x|has_ink(x,y))).collect();
+    let height=(cap.last().unwrap()-cap[0]+1) as f32*scale;
+    let full=(rows.last().unwrap()-rows[0]+1) as f32*scale;
+    let descent=(rows.last().unwrap().saturating_sub(*cap.last().unwrap() as usize)) as f32*scale;
+    println!("La pluie capital {height:.2} px, full ink {full:.2} px, font descent {descent:.2} px, quad {:.1} px wide",(rc[1][0]-rc[0][0]).abs());
+    assert!((28.0..=32.0).contains(&height),"the bare Rain capital is 30 px at H9: {height}");
+    let max_descent=rain.picture.font_descent_px*scale;
+    println!("Face descent allowance {max_descent:.2} px");
+    assert!(full<=30.+max_descent && descent>0. && descent<=max_descent,
+        "whole ink must fit the original 30 px plus the independently measured font descent");
+    for (name, [x0, y0, x1, y1]) in [("Pens", [1607, 1384, 1688, 1417]), ("Ambience", [1599, 1744, 1772, 1781])] {
+        let q = scene.quads.iter().find(|q| core.tracker.get(q.track).unwrap().text == name).unwrap();
+        let face = Shown { track: None, pose: q.pose, width: q.width, height: q.height };
+        let poly = orbiters_translate::ocr::Polygon(face.corners().map(|p| eyes[0].project(p).unwrap()).into());
+        let inv = geometry::inverse(&q.pose);
+        let source = core.tracker.get(q.track).unwrap().placed.corners().map(|p| eyes[0].project(p).unwrap());
+        println!("{name} fitted source {source:?}");
+        let mut minimum_alpha = u8::MAX;
+        let mut ink = 0;
+        let mut covered = 0;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let at = ((y - 1300) * w + x - 1480) as usize * 4;
+                if pixels[at + 2] > 65 && pixels[at + 1] > 30 {
+                    let pixel = [x as f32 + 0.5, y as f32 + 0.5];
+                    let (origin, ray) = eyes[0].ray(pixel);
+                    let d = geometry::ray_plane(origin, ray, geometry::origin(&q.pose), geometry::axis(&q.pose, 2)).unwrap();
+                    let local = geometry::apply(&inv, geometry::add(origin, geometry::scale(ray, d)));
+                    let texel = |fraction: f32, size: u32| (fraction * size as f32).clamp(0.0, size as f32 - 1.0) as usize;
+                    let tx = texel(0.5 + local[0] / q.width, q.picture.width);
+                    let ty = texel(0.5 - local[1] / q.height, q.picture.height);
+                    minimum_alpha = minimum_alpha.min(q.picture.rgba[(ty * q.picture.width as usize + tx) * 4 + 3]);
+                    ink += 1;
+                    covered += usize::from(poly.contains([x as f32, y as f32]));
+                }
+            }
+        }
+        println!("{name}: {covered}/{ink} source pixels, minimum cover alpha {minimum_alpha}, cover {:?}", poly.bounds());
+        assert!(ink > 70 && covered == ink);
+        assert_eq!(minimum_alpha, 255, "all measured source strokes have opaque cover");
+        if name == "Pens" {
+            assert!(poly.bounds()[0] > 1565.0, "cover overlaps the photographed bullet");
+            assert!(poly.bounds()[2] > 1688.0, "long translation has room on the right");
+        }
+    }
+}
+
+/// Upgrade path from a real turn's forward-only cache, with the shipped model as
+/// the reverse translator and actual photographed words through both OCR passes.
+#[test]
+#[ignore = "requires the near17m forward cache, recorded board and installed local models"]
+fn photographed_short_labels_require_real_model_round_trips() {
+    let eyes = views(&geometry::IDENTITY).map(|view| EyeView { size: [3168.,3456.], ..view });
+    let (w,h,pixels) = recorded("near17i-bare-board.png");
+    let pair=Pair{views:eyes,pictures:[pipeline::rgba(w,h,&pixels);2],from:[[1480,1300],[690,1300]]};
+    let look=Look{pair,area:[1480,1300,w,h],shown:&[],zoom:None};
+    let (read,_)=engine().read_world(&look).unwrap();
+    let mut core=Core::new(None,Box::new(orbiters_translate::builtin::Builtin::load(2).unwrap()),Reader{target:"fr".into(),reads:vec![]});
+    let cache=std::env::temp_dir().join(format!("orbiters-board-roundtrip-{}.jsonl",std::process::id()));
+    std::fs::copy(std::env::var_os("ORBITERS_NEAR17M_CACHE").unwrap(),&cache).unwrap();
+    core.keep_cache(cache.clone());
+    let gaze=([0.;3],[0.,0.,-1.]);
+    core.follow(0.,&look,read.clone(),Default::default(),gaze);
+    let mut scene=core.follow(1.,&look,read,Default::default(),gaze);
+    let start=std::time::Instant::now();
+    loop {
+        if let Some(next)=core.poll(2.,gaze) { scene=next; }
+        if core.tracker.tracks.iter().all(|t| core.cached(&t.text).is_some()) { break; }
+        assert!(start.elapsed().as_secs()<120, "model did not finish the board");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let mut actual: Vec<_>=scene.quads.iter().map(|q|core.tracker.get(q.track).unwrap().text.clone()).collect();
+    actual.sort();
+    println!("Actual model, photographed board, near17m forwards: {actual:?}");
+    assert_eq!(actual,["Chairs","Rain"]);
+    assert_eq!(core.cached("Colliders").map(String::as_str),Some("Colliders"));
+    assert_eq!(core.cached("Respawn Pickups").map(String::as_str),Some("Respawn Pickups"));
+    std::fs::remove_file(cache).unwrap();
+}
+
+/// Run against the two photographed uncovered views registered to each rest by the
+/// offline harness. Origins are whole-eye pixels; the other eye uses the measured board
+/// disparity. The capture protocol itself needs a compositor and is outside this replay.
+#[test]
+#[ignore = "requires ORBITERS_ANCHOR_REPLAY and the OCR models"]
+fn recorded_rest_source_confirmation_replay() {
+    let mut turns = vec!["g","h","i","j"];
+    if std::env::var_os("ORBITERS_ANCHOR_REPLAY_K").is_some() { turns.push("k"); }
+    replay_rest_sources(&turns);
+}
+
+#[test]
+#[ignore = "requires ORBITERS_ANCHOR_REPLAY_K with the photographed URL crops and provider cache"]
+fn recorded_social_source_confirmations() {
+    replay_rest_sources(&["url"]);
+}
+
+fn replay_rest_sources(turns: &[&str]) {
+    struct Words(std::collections::HashMap<String,String>);
+    impl Translator for Words {
+        fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
+            Ok(batch.lines.iter().map(|l| self.0.get(&l.text).cloned().unwrap_or_else(|| match l.text.as_str() {
+                "Pens" => "Pensée", "Rain" => "La pluie", "Colliders" => "Collision", "Ambience" => "Ambition",
+                "Chairs" => "Chaise", "Respawn Pickups" => "Les Pickups", "Pickups" => "Pickup", word => word,
+            }.to_owned())).collect())
+        }
+    }
+    let earlier = std::env::var_os("ORBITERS_ANCHOR_REPLAY").map(std::path::PathBuf::from);
+    let eyes = views(&geometry::IDENTITY).map(|view| EyeView { size: [3168., 3456.], ..view });
+    let mut engine = engine();
+    let mut failures = vec![];
+    let latest = std::env::var_os("ORBITERS_ANCHOR_REPLAY_K").map(std::path::PathBuf::from);
+    for &turn in turns {
+        let recorded_provider = matches!(turn,"k"|"url");
+        let folder = if recorded_provider { latest.as_ref() } else { earlier.as_ref() }.expect("missing recorded source directory");
+        let mut translations = std::collections::HashMap::new();
+        if recorded_provider {
+            let cache = std::fs::read_to_string(folder.join("translations.jsonl")).unwrap();
+            for entry in cache.lines() {
+                let [language,source,translation]: [String;3] = serde_json::from_str(entry).unwrap();
+                if language == "fr" { translations.insert(source,translation); }
+            }
+        }
+        let (frames,expected): (&[&str],&[&str]) = if turn == "url" {
+            (&["before","h11","clip0","clip1"], &[])
+        } else {
+            (&["before","after"], &["Ambience","Chairs","Colliders","Pens","Pickups","Rain","Respawn Pickups"])
+        };
+        for rest in frames {
+            let frame = format!("{turn}-{rest}");
+            let origin = std::fs::read_to_string(folder.join(format!("{frame}.txt"))).unwrap();
+            let origin: Vec<u32> = origin.split_whitespace().map(|v| v.parse().unwrap()).collect();
+            let pictures = [0,1].map(|i| Picture::load_png(&folder.join(format!("{frame}-{i}.png"))).unwrap());
+            let mut core = Core::new(None, Box::new(FixtureTranslations(Words(translations.clone()),Default::default())), Reader { target: "fr".into(), reads: vec![] });
+            let gaze = ([0.; 3], [0., 0., -1.]);
+            let mut scene = orbiters_translate::core::Scene::default();
+            let mut original_address = None;
+            // The earlier film started with an already submitted URL (IDs 84, 97, 110 and 118).
+            // Recreate its two logged agreeing reads on that frame's measured printed surface.
+            if turn == "url" {
+                core.tracker.eyes_registered = true;
+                let ink = std::fs::read_to_string(folder.join(format!("{frame}-ink.txt"))).unwrap();
+                let xy: Vec<f32> = ink.split_whitespace().map(|n| n.parse().unwrap()).collect();
+                let boxed = TextBox { corners: std::array::from_fn(|i| [xy[i*2],xy[i*2+1]]), score:1., vertical:false };
+                let source = place::on_plane(&eyes[0],&boxed,&place::Plane { point:[0.,0.,-4.2],normal:[0.,0.,1.] },true).unwrap();
+                let photo = pictures[0].view();
+                let pair = Pair { views:eyes,pictures:[photo;2],from:[[origin[0],origin[1]],[origin[0]-790,origin[1]]] };
+                let look = Look { pair,area:[origin[0],origin[1],photo.width,photo.height],shown:&[],zoom:None };
+                let row = orbiters_translate::track::Sighting { text: "twitter.com/SumeruVRC".into(), confidence:1., placed:source,
+                    colours:pipeline::colours(&look.pair,&boxed), ink_bounded:true, leading_room:0., letter_body:None,
+                    context:pipeline::context(&look,&source).unwrap_or_default(),in_eye:source.centre() };
+                for now in [0.,1.5,3.] {
+                    scene = core.follow(now,&look,pipeline::ReadLines { world:Some(vec![row.clone()]), ..Default::default() }, Default::default(),gaze);
+                }
+                assert!(scene.quads.is_empty(),"a verified address must never acquire a label");
+                assert!(core.cached(&row.text).is_none());
+                original_address = Some((source,row.text));
+
+            }
+            let mut unique = std::collections::BTreeSet::new();
+            unique.extend(scene.quads.iter().map(|q| q.track));
+            let mut ended = 0;
+            let mut checks = 0;
+            let mut first_full = None;
+            for step in 0..28 {
+                let now = 1.5 * step as f64 + if turn == "url" { 4.5 } else { 0. };
+                let image = pictures[step % 2].view();
+                let mut shown: Vec<_> = scene.quads.iter().map(|q| Shown {
+                    track: Some(q.track), pose: q.pose, width: q.width, height: q.height
+                }).collect();
+                let areas = [origin[0],origin[0]-790].map(|x| [x,origin[1],image.width,image.height]);
+                let (opened, focus) = pipeline::source_checks(&core.tracker.tracks, &shown, &eyes, areas, now);
+                if let Some(row) = focus { core.tracker.tracks.iter_mut().find(|t| t.id == row.track).unwrap().attempted_focus(now); }
+                shown.retain(|s| !s.track.is_some_and(|id| opened.contains(&id)));
+                let pair = Pair { views: eyes, pictures: [image; 2], from: [[origin[0],origin[1]],[origin[0]-790,origin[1]]] };
+                let look = Look { pair, area: [origin[0],origin[1],image.width,image.height], shown: &shown, zoom: None };
+                if !opened.is_empty() { checks += 1; }
+                let settled: Vec<_> = opened.iter().filter_map(|id| core.tracker.get(*id).map(|t| (t.placed,t.key.clone()))).collect();
+                if step < 2 {
+                    if let Some(original) = &original_address {
+                        // Retain the prior regression for native whole-span adjudication on the
+                        // photographed row; the active scene now leaves the address uncovered.
+                        let (probe,cost) = engine.read_checked_rows(&look,std::slice::from_ref(original),None).unwrap();
+                        let checked = core.follow(now,&look,probe,cost,gaze);
+                        assert!(checked.quads.is_empty() && core.tracker.tracks.is_empty(),
+                            "a disputed fragment of the known address reached the tracker in {frame}");
+                    }
+                }
+                if turn == "url" && (step < 2 || !opened.is_empty()) { engine.record_stereo = Some(Vec::new()); }
+                let (read,mut timings) = engine.read_known_rows(&look,&settled,focus.map(|p| p.placed),&pipeline::exposed_spellings(&core.tracker,&look,&opened)).unwrap();
+                if let Some(raw) = engine.record_stereo.take() {
+                    let whole: Vec<_> = read.complete.iter().map(|l| (&l.text,l.boxed.bounds())).collect();
+                    let accepted: Vec<_> = read.world.iter().flatten().map(|s| (&s.text,s.confidence)).collect();
+                    println!("{frame} exposure {step} left {whole:?}, stereo {raw:?}, accepted {accepted:?}, clipped {}", read.clipped.len());
+                }
+                timings.verified_rows = opened;
+                timings.focused_row = focus.map(|p| p.track);
+                let next = core.follow(now, &look, read, timings, gaze);
+                for q in &scene.quads {
+                    if !next.quads.iter().any(|n| n.track == q.track) { println!("{frame} at {now} lost track {}: {:?}",q.track,core.tracker.get(q.track).map(|t| (&t.key,t.last_seen,t.returned,t.misses))); }
+                }
+                ended += scene.quads.iter().filter(|q| !next.quads.iter().any(|n| n.track == q.track)).count();
+                unique.extend(next.quads.iter().map(|q| q.track));
+                if next.quads.len() == expected.len() { first_full.get_or_insert(now); }
+                scene = next;
+            }
+            let labels: Vec<_> = scene.quads.iter().map(|q| {
+                let t = core.tracker.get(q.track).unwrap();
+                let face = Shown { track: Some(t.id), pose: q.pose, width: q.width, height: q.height };
+                let corners = face.corners().map(|p| eyes[0].project(p).unwrap());
+                println!("{frame} projected {} {corners:?} texture {} {}", t.text, q.picture.width, q.picture.height);
+                (t.text.as_str(), q.picture.leading_px as f32 * q.width / q.picture.width as f32 / t.placed.height)
+            }).collect();
+            println!("{frame} unique shown {} ended {ended} verified openings {checks} first full {first_full:?} final {labels:?}",unique.len());
+            if original_address.is_some() {
+                assert_eq!((checks,ended,unique.len()),(0,0,0),"no address may blink, show, or churn: {frame}");
+            }
+            let mut actual: Vec<_> = labels.iter().map(|(text,_)| *text).collect();
+            actual.sort_unstable();
+            if actual != expected || unique.len() != expected.len() || ended > 0 { failures.push(frame); }
+        }
+    }
+    assert!(failures.is_empty(), "missing or interrupted board rows at {failures:?}");
+}
+
+#[test]
+#[ignore = "requires ORBITERS_TRANSLATE_MODELS"]
+fn independent_stereo_frames_retire_a_caption_until_its_new_words_hold() {
+    for deliberate in [true,false] {
+    for words in [
+        ["Gate open","Gate open","Gate closed","Try again","Waterfall","Waterfall"],
+        ["Platform 1","Platform 1","Platform 2","Platform 3","Platform 4","Platform 4"],
+        ["Gate open","Gate open","Gate","Platform","Exit","Exit"],
+    ] {
+        let mut engine = engine();
+        let mut core = Core::new(None, Box::new(Recording(Default::default())), Reader { target: "fr".into(), reads: vec![] });
+        let mut original = None;
+        for (i,word) in words.iter().enumerate() {
+            let eyes = views(&head_at(0.001 * i as f32,0.)).map(|view| EyeView { size: [800.;2], ..view });
+            let picture = draw_text(640,180,[235,228,210], &[Text { text: word.to_string(), at: [35.,32.], size: 78., colour: [20;3] }]);
+            let sign = Sign { picture, pose: head_at(0.,0.), width: 1.5 };
+            let sign = Sign { pose: compose(&sign.pose, &orbiters_translate::motion::moved_by([0.,0.,-2.])), ..sign };
+            let pictures = eyes.map(|v| render_eye(&v,[800;2],&plain_room,std::slice::from_ref(&sign)));
+            let look = Look { pair: pair(&pictures,eyes), area: [0,0,800,800], shown: &[], zoom: None };
+            let settled: Vec<_> = original.and_then(|id| core.tracker.get(id)).map(|t| (t.placed,t.key.clone())).into_iter().collect();
+            let (read,mut timings) = if deliberate {
+                engine.read_checked_rows(&look,&settled,None)
+            } else {
+                engine.read_known_rows(&look,&[],None,&pipeline::exposed_spellings(&core.tracker,&look,&[]))
+            }.unwrap();
+            assert!(read.world.as_ref().unwrap().iter().any(|s| s.text == *word), "independent stereo reading of {word}");
+            if i == 2 && deliberate { timings.verified_rows = original.into_iter().collect(); }
+            let now = [0.,1.,11.,12.,13.,14.][i];
+            let scene = core.follow(now,&look,read,timings,([0.,1.6,0.],[0.,0.,-1.]));
+            let tr = core.tracker.tracks.iter().find(|t| t.text == *word).unwrap();
+            assert_eq!(tr.settled(),i == 1 || i == 5);
+            if i == 1 { original = Some(tr.id); }
+            if i >= 2 {
+                assert!(core.tracker.get(original.unwrap()).is_none());
+                assert!(scene.quads.iter().all(|q| Some(q.track) != original));
+            }
+        }
+    }
     }
 }

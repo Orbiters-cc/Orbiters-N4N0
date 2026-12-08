@@ -39,6 +39,10 @@ pub enum LogEvent {
     /// One of VRChat's menu pages appearing or going (`VP MainMenuWorlds OnPageShown()`, `VP MainMenuWorlds OnPageHidden()`),
     /// with the line's time (Unix seconds). Only the page's name is kept: what may follow it (`?id=usr_…`) is not.
     MenuPage { page: String, shown: bool, at: Option<u64> },
+    /// `[VRCTrackingManager] [IK Debug Log] Changed player height... tracking scale:<s> eye height:<h>`, written at each avatar
+    /// load and height change: VRChat's world metres a room metre for the local player, in millionths (batch 1206: N4N0's world
+    /// anchor reads the room with it; measured in the VR sandbox, a head move of 8 cm read 8.5 world cm with 1.063 said).
+    TrackingScale { millionths: u32 },
 }
 
 /// VRChat's Main Menu (the large one, opened from its Quick Menu, by a double press of the menu button or by a binding of its
@@ -315,7 +319,7 @@ impl WorldState {
                 self.avatars.insert(player, avatar);
             }
             LogEvent::Video { url, at } => self.last_video = Some(VideoSeen { url: url.clone(), at: *at }),
-            LogEvent::WorldLine { .. } => {}
+            LogEvent::WorldLine { .. } | LogEvent::TrackingScale { .. } => {}
             LogEvent::MenuPage { page, shown, at } => {
                 if page.starts_with("MainMenu") {
                     self.main_menu.page(page, *shown, *at);
@@ -432,6 +436,16 @@ const VIDEO: &[u8] = b"[Video Playback] Attempting to resolve URL '";
 const WORLD_LINE: &[u8] = orbiters_contracts::world_feedback::MARKER.as_bytes();
 
 const MENU_PAGE: &[u8] = b"VP ";
+const TRACKING_SCALE: &[u8] = b"[VRCTrackingManager] [IK Debug Log] Changed player height";
+
+/// [`LogEvent::TrackingScale`] from its line's message.
+fn tracking_scale(message: &[u8]) -> Option<LogEvent> {
+    let text = std::str::from_utf8(message).ok()?;
+    const KEY: &str = "tracking scale:"; // i18n: not shown (the words of VRChat's log line)
+    let rest = &text[text.find(KEY)? + KEY.len()..];
+    let number: f64 = rest.split_whitespace().next()?.parse().ok()?;
+    (number.is_finite() && (0.01..100.0).contains(&number)).then(|| LogEvent::TrackingScale { millionths: (number * 1e6).round() as u32 })
+}
 
 /// `VP <page> OnPageShown()` and its kin ([`LogEvent::MenuPage`]): a page shows from `OnPageAboutToShow()` (it slides in from then) and
 /// is gone at `OnPageHidden()`. VRChat writes them at its level `Warning`, which a log at its default level keeps.
@@ -466,6 +480,9 @@ pub(crate) fn parse_bytes(line: &[u8]) -> Option<LogEvent> {
     let message = &line[start..];
     if message.starts_with(MENU_PAGE) {
         return menu_page(message, line);
+    }
+    if message.starts_with(TRACKING_SCALE) {
+        return tracking_scale(message);
     }
     if !message.starts_with(BEHAVIOUR) && !message.starts_with(VIDEO) && !message.starts_with(WORLD_LINE) {
         return None;
@@ -925,6 +942,16 @@ fn read_at(file: &File, at: u64, into: &mut [u8]) -> std::io::Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Batch 1206: VRChat's tracking scale, as the owner's log of 2026-12-05 and the sandbox's say it.
+    #[test]
+    fn vrchat_s_tracking_scale_is_read() {
+        let line = "2026.12.05 19:02:12 Debug      -  [VRCTrackingManager] [IK Debug Log] Changed player height... tracking scale:1.063266 eye height:1.624643";
+        assert_eq!(parse_line(line), Some(LogEvent::TrackingScale { millionths: 1_063_266 }));
+        assert_eq!(parse_line("2026.12.05 19:02:12 Debug      -  [VRCTrackingManager] [IK Debug Log] Changed player height... tracking scale:nope"), None);
+        // Said by a world script, not VRChat: not at the message's start.
+        assert_eq!(parse_line("2026.12.05 19:02:12 Debug      -  [Udon] [VRCTrackingManager] [IK Debug Log] Changed player height... tracking scale:3"), None);
+    }
 
     const WORLD_A: &str = "wrld_99123966-6b37-4b5b-9f3c-0a1b2c3d4e5f";
     const WORLD_B: &str = "wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b";

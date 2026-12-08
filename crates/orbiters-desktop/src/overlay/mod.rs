@@ -906,7 +906,10 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     // A frame of the headset, the longest wait for the compositor's next one (its advice).
     let frame_ms = steamvr.float_property(0, vr::prop::DISPLAY_FREQUENCY).filter(|hz| *hz > 1.0).map_or(11, |hz| (1000.0 / hz).ceil() as u32).clamp(4, 50);
     // The performance self-check: what each part of the turn costs, sent to the service every ten seconds (`perf`).
-    let refresh_hz = steamvr.float_property(0, vr::prop::DISPLAY_FREQUENCY).filter(|hz| *hz > 1.0);
+    // Read again every few seconds (batch 1208, verification L5): a headset's rate changes with its settings (72, 90, 120 Hz), and
+    // the Live view's headset line is drawn from it, never from a guess.
+    let mut refresh_hz = steamvr.float_property(0, vr::prop::DISPLAY_FREQUENCY).filter(|hz| *hz > 1.0);
+    let mut refresh_read = Instant::now();
     let mut meter = crate::perf::TurnMeter::new("overlay", Instant::now());
     meter.headset(steamvr.string_property(0, vr::prop::MODEL_NUMBER));
     crate::flight::start("overlay", format!("display rate {refresh_hz:?} Hz")); // i18n: not shown (flight recorder)
@@ -1038,6 +1041,10 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         meter.add(crate::perf::Part::SteamVr, part);
         part = Instant::now();
         let chunk = frames.update(&steamvr, vrchat_scene);
+        if refresh_read.elapsed() >= Duration::from_secs(5) {
+            refresh_read = Instant::now();
+            refresh_hz = steamvr.float_property(0, vr::prop::DISPLAY_FREQUENCY).filter(|hz| *hz > 1.0).or(refresh_hz);
+        }
         meter.frames(frames.fresh(), refresh_hz);
         if snap.settings.world_performance || snap.settings.n4n0.enabled {
             if let Some(chunk) = chunk {

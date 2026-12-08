@@ -62,7 +62,24 @@ pub fn start(cmd: &mut Command, what: &'static str, tie: Tie) -> std::io::Result
 /// The programs of the app this process started that still run, by their process number and role (the N4N0 page's
 /// footprint names Orbiters' processes by them).
 pub fn running() -> Vec<(u32, &'static str)> {
-    APP.running()
+    let mut all = APP.running();
+    all.extend(COUNTED.running());
+    all
+}
+
+/// Programs of the app started elsewhere than [`start`]: the bridge add-on, which `addon::run` starts suspended and puts in
+/// the service's job itself. Counted by [`running`] for the footprint (batch 1208, verification L3: N4N0's total left it out),
+/// never ended from here (their owner ends them).
+static COUNTED: Family = Family::new();
+
+/// Counts `child` as one of the app's programs, as `what` ([`running`]), while it runs.
+pub fn count(child: &Child, what: &'static str) {
+    let mut family = COUNTED.0.locked();
+    family.known.retain(Known::alive);
+    match Known::of(child, what) {
+        Ok(known) => family.known.push(known),
+        Err(e) => log_warn!("{what} (process {}) is not counted in the footprint: {e}", child.id(), what = what, e = e), // i18n: not shown (a log's line)
+    }
 }
 
 /// From now on nothing of the app is started ([`start`] refuses). Whether it was already so.

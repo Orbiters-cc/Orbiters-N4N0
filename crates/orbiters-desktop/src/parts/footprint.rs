@@ -13,7 +13,8 @@ pub struct Machine {
     /// Physical memory: in all and in use, MB.
     pub memory_total_mb: Option<f32>,
     pub memory_used_mb: Option<f32>,
-    /// The graphics card busy (its busiest kind of engine, percent) and its dedicated memory in use (MB).
+    /// The graphics card busy (its busiest engine, percent: the card VRChat renders on, [`Machine::gpu_card`]) and its
+    /// dedicated memory in use (MB).
     pub gpu_percent: Option<f32>,
     pub vram_used_mb: Option<f32>,
     /// A panel asks for these (they are measured now).
@@ -27,4 +28,13 @@ pub struct Machine {
     /// The Live view's last points, newest last (`crate::perf::live::TAIL` of them): the window keeps the five minutes.
     #[serde(default)]
     pub tail: Vec<crate::perf::live::LivePoint>,
+    /// How often the Live view's points come, ms: a second, or 15 s beside a game on a Mac (the sampler's cost kept there).
+    #[serde(default)]
+    pub live_every_ms: u32,
+    /// The graphics card `gpu_percent` is of, by name: the one VRChat renders on (a computer may have two, batch 1208).
+    #[serde(default)]
+    pub gpu_card: Option<String>,
+    /// VRChat's processes running: their figures are added together when there are several.
+    #[serde(default)]
+    pub vrchats: u16,
 }

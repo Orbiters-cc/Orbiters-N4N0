@@ -648,6 +648,7 @@ impl Worker {
             Ok(recognizer) => {
                 eprintln!("voice: speech recogniser loaded in {} ms", took.as_millis());
                 self.recognizer = Recognizer::Ready(Arc::new(Mutex::new(recognizer)));
+                emit(&VoiceEvent::Recognizer { loaded: true });
                 self.used_at = Instant::now();
                 while let Some(s) = self.waiting.pop_front() {
                     self.decode(s);
@@ -656,6 +657,7 @@ impl Worker {
             Err(e) => {
                 // Tried again at the next sentence.
                 self.recognizer = Recognizer::Unloaded;
+                emit(&VoiceEvent::Recognizer { loaded: false });
                 let message = orbiters_i18n::tr!("N4N0's speech recogniser did not load: {error}", error = e);
                 emit(&VoiceEvent::Error { message });
                 while let Some(s) = self.waiting.pop_front() {
@@ -918,6 +920,9 @@ impl Worker {
             };
             if idle >= IDLE_UNLOAD || tight {
                 // About 700 MB back to VRChat until the next sentence.
+                if matches!(self.recognizer, Recognizer::Ready(_)) {
+                    emit(&VoiceEvent::Recognizer { loaded: false });
+                }
                 self.recognizer = Recognizer::Unloaded;
                 eprintln!("voice: speech recogniser let go after {} s idle{}", idle.as_secs(), if tight { ", memory tight" } else { "" });
             }

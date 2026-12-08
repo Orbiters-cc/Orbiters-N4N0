@@ -1,6 +1,6 @@
 //! `usage-live-*` scenes (batch 1208): Settings › N4N0 companion's Footprint card with its Translation and AI assistant
 //! switches (on, holding their memory; off, given back), and the Live card's three graphs over five made-up minutes (in VR,
-//! on the desktop, before its first second). Made-up figures only.
+//! on the desktop, before its first second, reopened on old readings). Made-up figures only.
 
 use super::{Page, Scenario};
 use crate::app::App;
@@ -10,8 +10,10 @@ use crate::state::{ModelHeld, TranslateModel, TranslateStatus, TranslateState};
 
 /// The scenes' five minutes: N4N0 light beside a VRChat that works hard, a heavier world loaded at about two minutes ago,
 /// and in VR the headset's 90 Hz refresh. Smooth made-up waves, the same on every run.
-fn points(vr: bool, seconds: u64) -> Vec<LivePoint> {
-    let start = 1_765_200_000_000u64;
+fn points(vr: bool, seconds: u64, age_ms: u64) -> Vec<LivePoint> {
+    // Ending `age_ms` before now (the card draws points at their real ages against the clock).
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+    let start = now.saturating_sub(age_ms + seconds * 1000) + 600;
     (0..seconds)
         .map(|i| {
             let t = i as f32;
@@ -40,22 +42,24 @@ fn points(vr: bool, seconds: u64) -> Vec<LivePoint> {
                 vrchat: vr.then(|| {
                     let gpu_ms = 7.4 + 0.9 * wave(41.0, 2.0) + 2.6 * heavy + 0.7 * jitter(6);
                     let cpu_ms = 5.2 + 0.7 * wave(37.0, 0.0) + 1.4 * heavy + 0.5 * jitter(7);
-                    LiveFrames { frame_ms: gpu_ms.max(cpu_ms), cpu_ms, gpu_ms, fps: 90.0, budget_ms: 1000.0 / 90.0 }
+                    LiveFrames { frame_ms: gpu_ms.max(cpu_ms), cpu_ms, gpu_ms, fps: 90.0, budget_ms: Some(1000.0 / 90.0) }
                 }),
             }
         })
         .collect()
 }
 
-/// A scene's graph, and how much of it there is (`None`: not a Live scene).
-fn staged(name: &str) -> Option<(LiveView, bool, u64)> {
+/// A scene's graph, how much of it there is, and how old its newest point is, ms (`None`: not a Live scene).
+fn staged(name: &str) -> Option<(LiveView, bool, u64, u64)> {
     Some(match name {
-        "usage-live-vr" | "usage-live-vr-hover" => (LiveView::FrameTime, true, 300),
-        "usage-live-desktop" => (LiveView::FrameTime, false, 300),
-        "usage-live-processor" | "usage-live-processor-hover" => (LiveView::Processor, true, 300),
-        "usage-live-graphics" => (LiveView::GraphicsCard, true, 300),
-        "usage-live-young" => (LiveView::Processor, true, 40),
-        "usage-live-empty" => (LiveView::FrameTime, true, 0),
+        "usage-live-vr" | "usage-live-vr-hover" => (LiveView::FrameTime, true, 300, 0),
+        "usage-live-desktop" => (LiveView::FrameTime, false, 300, 0),
+        "usage-live-processor" | "usage-live-processor-hover" => (LiveView::Processor, true, 300, 0),
+        "usage-live-graphics" => (LiveView::GraphicsCard, true, 300, 0),
+        "usage-live-young" => (LiveView::Processor, true, 40, 0),
+        "usage-live-empty" => (LiveView::FrameTime, true, 0, 0),
+        // Reopened two minutes after it closed: three minutes of readings, the newest two minutes old.
+        "usage-live-stale" => (LiveView::FrameTime, true, 180, 120_000),
         _ => return None,
     })
 }
@@ -67,12 +71,12 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str) {
         app.open_settings("n4n0.footprint-assistant", t);
         return;
     }
-    let Some((view, vr, seconds)) = staged(name) else { return };
+    let Some((view, vr, seconds, age_ms)) = staged(name) else { return };
     app.open_settings("n4n0.live", t);
     let live = app.n4n0_mut().live_mut();
     live.view = view;
     live.series.clear();
-    live.series.merge(&points(vr, seconds));
+    live.series.merge(&points(vr, seconds, age_ms));
 }
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
@@ -93,6 +97,11 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     };
     // On: the speech worker holding its model, translation running in the overlay with its model in memory.
     let mut base = base;
+    base.n4n0.voice.running = true;
+    base.n4n0.voice.recognizer_loaded = true;
+    // Two cards in this computer: the one VRChat renders on is named.
+    base.footprint.gpu_card = Some("NVIDIA GeForce RTX 4080".into());
+    base.footprint.vrchats = 1;
     base.translate.set(TranslateStatus { state: TranslateState::Translating(2), model: Some(TranslateModel { role: "overlay".into(), before_mb: Some(212.0), held: ModelHeld::InMemory }), ..Default::default() });
     scenarios.push(scene("usage-live-footprint", base.clone(), None));
     // Off: no speech worker, no translation; what a program keeps of ONNX Runtime said.
@@ -102,8 +111,18 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     off.n4n0.voice.running = false;
     off.n4n0.resources.retain(|r| r.role != "voice worker");
     off.translate.set(TranslateStatus::default());
-    scenarios.push(scene("usage-live-footprint-off", off, None));
-    for name in ["usage-live-vr", "usage-live-desktop", "usage-live-processor", "usage-live-graphics", "usage-live-young", "usage-live-empty"] {
+    scenarios.push(scene("usage-live-footprint-off", off.clone(), None));
+    // Just turned off: the reader still in its look, its model not let go yet; the ears being ended.
+    let mut stopping = off.clone();
+    stopping.translate.set(TranslateStatus { ending: true, model: Some(TranslateModel { role: "overlay".into(), before_mb: Some(212.0), held: ModelHeld::InMemory }), ..Default::default() });
+    stopping.n4n0.resources = base.n4n0.resources.clone();
+    scenarios.push(scene("usage-live-footprint-stopping", stopping, None));
+    // The assistant off while its speech models download: the download goes on, its Cancel beside the switch.
+    let mut downloading = off;
+    downloading.n4n0.voice.downloading = Some(0.42);
+    downloading.n4n0.voice.installed = false;
+    scenarios.push(scene("usage-live-footprint-downloading", downloading, None));
+    for name in ["usage-live-vr", "usage-live-desktop", "usage-live-processor", "usage-live-graphics", "usage-live-young", "usage-live-empty", "usage-live-stale"] {
         scenarios.push(scene(name, base.clone(), None));
     }
     // The values under the pointer, a little over two minutes ago (the heavier world just loaded).

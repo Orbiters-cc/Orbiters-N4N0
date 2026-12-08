@@ -38,8 +38,8 @@ pub struct LiveFrames {
     pub gpu_ms: f32,
     /// Distinct frames a second.
     pub fps: f32,
-    /// One refresh of the headset.
-    pub budget_ms: f32,
+    /// One refresh of the headset, when SteamVR said its rate (no line is drawn from a guess).
+    pub budget_ms: Option<f32>,
 }
 
 /// A loop's last second (`overlay`: VR; `orbit-desktop`: the panels over VRChat's window).
@@ -63,6 +63,9 @@ pub struct LiveMeter {
     longest: Duration,
     frames: Vec<Frame>,
     refresh_hz: Option<f32>,
+    /// Someone looked at the last second's end: this second is measured. Otherwise the loop's calls only return (batch 1208,
+    /// verification L2: closed, the view cost a count a turn and a copy of up to 400 of VRChat's frames a second).
+    on: bool,
 }
 
 impl LiveMeter {
@@ -70,10 +73,13 @@ impl LiveMeter {
     const FRAMES_KEPT: usize = 400;
 
     pub fn new(now: Instant) -> Self {
-        Self { since: now, turns: 0, busy: Duration::ZERO, longest: Duration::ZERO, frames: Vec::new(), refresh_hz: None }
+        Self { since: now, turns: 0, busy: Duration::ZERO, longest: Duration::ZERO, frames: Vec::new(), refresh_hz: None, on: false }
     }
 
     pub fn turn(&mut self, took: Duration) {
+        if !self.on {
+            return;
+        }
         self.turns += 1;
         self.busy += took;
         self.longest = self.longest.max(took);
@@ -83,25 +89,30 @@ impl LiveMeter {
         if refresh_hz.is_some() {
             self.refresh_hz = refresh_hz;
         }
+        if !self.on {
+            return;
+        }
         let room = Self::FRAMES_KEPT.saturating_sub(self.frames.len());
         self.frames.extend(fresh.iter().take(room).copied());
     }
 
-    /// The second that ended, once [`EVERY`] has passed, when someone looks (`wanted`, asked only then); otherwise what was
-    /// measured is let go at each second, so that nothing grows while nobody looks.
+    /// The second that ended, once [`EVERY`] has passed, when someone looks (`wanted`, asked once a second). Whether the next
+    /// second is measured goes by the same answer: while nobody looks, a turn costs a test of a flag and nothing is kept.
     pub fn take(&mut self, process: &str, now: Instant, wanted: impl FnOnce() -> bool) -> Option<LiveTurns> {
         let seconds = now.saturating_duration_since(self.since).as_secs_f32();
         if seconds < EVERY.as_secs_f32() {
             return None;
         }
-        let out = (self.turns > 0 && wanted()).then(|| {
+        let on = wanted();
+        let out = (on && self.on && self.turns > 0).then(|| {
+            // The summary's own pace figures need a rate; the headset's line is drawn only from one SteamVR said.
             let hz = self.refresh_hz.unwrap_or(90.0);
             let vrchat = summarize(&self.frames, hz).map(|s| LiveFrames {
                 frame_ms: s.interval.median,
                 cpu_ms: s.app_cpu.median,
                 gpu_ms: s.app_gpu.median,
                 fps: s.real_fps,
-                budget_ms: orbiters_booster::frames::budget_ms(hz),
+                budget_ms: self.refresh_hz.map(orbiters_booster::frames::budget_ms),
             });
             LiveTurns {
                 process: process.to_string(),
@@ -113,7 +124,7 @@ impl LiveMeter {
         });
         let hz = self.refresh_hz;
         self.frames.clear();
-        *self = Self { frames: std::mem::take(&mut self.frames), refresh_hz: hz, ..Self::new(now) };
+        *self = Self { frames: std::mem::take(&mut self.frames), refresh_hz: hz, on, ..Self::new(now) };
         out
     }
 }
@@ -133,7 +144,8 @@ pub struct LivePoint {
     pub at_ms: u64,
     /// Processor, percent of the whole: N4N0's processes together, VRChat, the whole computer.
     pub cpu: [Option<f32>; 3],
-    /// Graphics card, percent (each its busiest engine, as Task Manager's column): N4N0, VRChat, the whole card.
+    /// Graphics card, percent, on the card VRChat renders on (`Machine::gpu_card`): N4N0's processes and VRChat's (each
+    /// engine's uses added, then the busiest, as Task Manager's column), and that card's busiest engine.
     pub gpu: [Option<f32>; 3],
     /// N4N0's frame time: the mean work of a turn of the overlay's loop (VR) or of the desktop panels', and its longest.
     pub n4n0_ms: Option<f32>,
@@ -163,9 +175,10 @@ impl Loops {
     }
 }
 
-/// A point from a reading of the processes (`rows`: the footprint's, `cpu_percent` of one core), the whole computer, and
-/// the loop's last second.
-pub fn point(seq: u64, at_ms: u64, rows: &[orbiters_n4n0::status::ProcessUsage], machine: &crate::parts::footprint::Machine, cores: f32, turns: Option<&LiveTurns>) -> LivePoint {
+/// A point from a reading of the processes (`rows`: the footprint's, `cpu_percent` of one core), the whole computer, the
+/// loop's last second, and the graphics card shown (`card`: the one VRChat renders on, N4N0's and VRChat's shares there; none
+/// read, none said).
+pub fn point(seq: u64, at_ms: u64, rows: &[orbiters_n4n0::status::ProcessUsage], machine: &crate::parts::footprint::Machine, cores: f32, turns: Option<&LiveTurns>, card: Option<&super::gpu::ShownCard>) -> LivePoint {
     let cores = cores.max(1.0);
     let of = |role: &str| rows.iter().find(|r| r.role == role && !r.part);
     let (ours, vrchat) = (of("orbiters"), of("vrchat")); // i18n: not shown (processes' roles)
@@ -173,7 +186,7 @@ pub fn point(seq: u64, at_ms: u64, rows: &[orbiters_n4n0::status::ProcessUsage],
         seq,
         at_ms,
         cpu: [ours.map(|r| round2(r.cpu_percent / cores)), vrchat.map(|r| round2(r.cpu_percent / cores)), machine.cpu_percent.map(round2)],
-        gpu: [ours.and_then(|r| r.gpu_percent), vrchat.and_then(|r| r.gpu_percent), machine.gpu_percent],
+        gpu: card.map_or([None; 3], |c| [c.ours.filter(|_| ours.is_some()), c.vrchat.filter(|_| vrchat.is_some()), Some(c.whole)]),
         n4n0_ms: turns.map(|t| t.work_ms),
         n4n0_max_ms: turns.map(|t| t.work_max_ms),
         vrchat: turns.and_then(|t| t.vrchat).filter(|_| vrchat.is_some()),
@@ -271,15 +284,16 @@ mod tests {
         let row = |role: &str, cpu: f32, gpu: Option<f32>, part: bool| ProcessUsage { name: role.into(), role: role.into(), cpu_percent: cpu, gpu_percent: gpu, part, ..Default::default() };
         let rows = vec![row("orbiters", 32.0, Some(3.0), false), row("overlay", 20.0, Some(2.0), true), row("vrchat", 480.0, Some(71.0), false)];
         let machine = crate::parts::footprint::Machine { cpu_percent: Some(41.0), gpu_percent: Some(88.0), watched: true, ..Default::default() };
-        let frames = LiveFrames { frame_ms: 13.9, cpu_ms: 9.0, gpu_ms: 11.5, fps: 72.0, budget_ms: 13.9 };
+        let frames = LiveFrames { frame_ms: 13.9, cpu_ms: 9.0, gpu_ms: 11.5, fps: 72.0, budget_ms: Some(13.9) };
+        let card = super::super::gpu::ShownCard { name: Some("NVIDIA GeForce RTX 4080".into()), ours: Some(3.0), vrchat: Some(71.0), whole: 88.0, vram_mb: None };
         let turns = LiveTurns { process: "overlay".into(), work_ms: 1.4, work_max_ms: 3.0, turns_per_s: 72.0, vrchat: Some(frames) };
-        let p = point(7, 5, &rows, &machine, 16.0, Some(&turns));
+        let p = point(7, 5, &rows, &machine, 16.0, Some(&turns), Some(&card));
         assert_eq!(p.cpu, [Some(2.0), Some(30.0), Some(41.0)]);
         assert_eq!(p.gpu, [Some(3.0), Some(71.0), Some(88.0)]);
         assert_eq!((p.n4n0_ms, p.n4n0_max_ms, p.vrchat), (Some(1.4), Some(3.0), Some(frames)));
-        let p = point(8, 6, &rows[..2], &machine, 16.0, Some(&turns));
+        let p = point(8, 6, &rows[..2], &machine, 16.0, Some(&turns), Some(&card));
         assert_eq!((p.cpu[1], p.vrchat), (None, None), "VRChat closed: none of its figures");
-        let p = point(9, 7, &[], &Default::default(), 16.0, None);
+        let p = point(9, 7, &[], &Default::default(), 16.0, None, None);
         assert_eq!(p, LivePoint { seq: 9, at_ms: 7, ..Default::default() }, "nothing measured: nothing said");
     }
 
@@ -288,30 +302,53 @@ mod tests {
     fn a_loop_s_second_is_sent_only_while_the_view_shows() {
         let t0 = Instant::now();
         let mut m = LiveMeter::new(t0);
-        for ms in [1, 2, 3, 6] {
-            m.turn(Duration::from_millis(ms));
-        }
         let frames: Vec<Frame> = (0..72)
             .map(|i| Frame { index: i, time_s: i as f64 / 72.0, presents: 1, interval_ms: 13.9, pre_submit_gpu_ms: 9.0, post_submit_gpu_ms: 1.0, poses_ready_ms: 1.0, frame_ready_ms: 8.0, ..Default::default() })
             .collect();
+        // Nobody looked yet: nothing counted or kept, nothing sent; the answer at the second's end starts the next.
+        m.turn(Duration::from_millis(2));
         m.frames(&frames, Some(72.0));
+        assert_eq!((m.turns, m.frames.len()), (0, 0), "closed, a turn costs nothing");
         assert_eq!(m.take("overlay", t0 + Duration::from_millis(500), || panic!("asked before the second")), None, "not a second yet");
+        assert_eq!(m.take("overlay", t0 + Duration::from_secs(1), || true), None, "the view just opened: the next second is measured");
+        let t0 = t0 + Duration::from_secs(1);
+        for ms in [1, 2, 3, 6] {
+            m.turn(Duration::from_millis(ms));
+        }
+        m.frames(&frames, Some(72.0));
         let got = m.take("overlay", t0 + Duration::from_secs(1), || true).expect("a second");
         assert_eq!((got.work_ms, got.work_max_ms, got.turns_per_s), (3.0, 6.0, 4.0));
         let v = got.vrchat.expect("VRChat's frames");
         assert_eq!((v.frame_ms, v.cpu_ms, v.gpu_ms), (13.9, 7.0, 10.0));
-        assert!((v.budget_ms - 13.89).abs() < 0.01 && (v.fps - 72.0).abs() < 1.5, "{v:?}");
+        assert!((v.budget_ms.unwrap() - 13.89).abs() < 0.01 && (v.fps - 72.0).abs() < 1.5, "{v:?}");
         // The next second starts empty, with the headset's rate kept.
         m.turn(Duration::from_millis(2));
         m.frames(&frames[..2], None);
         let next = m.take("overlay", t0 + Duration::from_secs(2), || true).unwrap();
         assert_eq!(next.turns_per_s, 1.0);
-        assert!((next.vrchat.unwrap().budget_ms - 13.89).abs() < 0.01);
-        // Nobody looks: nothing sent, nothing kept.
+        assert!((next.vrchat.unwrap().budget_ms.unwrap() - 13.89).abs() < 0.01);
+        // Nobody looks any more: nothing sent, and from the next second nothing counted or kept.
+        m.turn(Duration::from_millis(2));
+        assert_eq!(m.take("overlay", t0 + Duration::from_secs(3), || false), None);
         m.turn(Duration::from_millis(2));
         m.frames(&frames, None);
-        assert_eq!(m.take("overlay", t0 + Duration::from_secs(3), || false), None);
         assert_eq!((m.turns, m.frames.len()), (0, 0));
+    }
+
+    /// Batch 1208, verification L5: SteamVR never said the headset's rate (its read failed): VRChat's frames are still timed,
+    /// but no headset line is drawn from a guess of 90 Hz.
+    #[test]
+    fn no_headset_line_without_its_rate() {
+        let t0 = Instant::now();
+        let mut m = LiveMeter::new(t0);
+        assert_eq!(m.take("overlay", t0 + Duration::from_secs(1), || true), None);
+        let frames: Vec<Frame> = (0..72)
+            .map(|i| Frame { index: i, time_s: i as f64 / 72.0, presents: 1, interval_ms: 13.9, pre_submit_gpu_ms: 9.0, post_submit_gpu_ms: 1.0, poses_ready_ms: 1.0, frame_ready_ms: 8.0, ..Default::default() })
+            .collect();
+        m.turn(Duration::from_millis(1));
+        m.frames(&frames, None);
+        let v = m.take("overlay", t0 + Duration::from_secs(2), || true).unwrap().vrchat.unwrap();
+        assert_eq!((v.gpu_ms, v.budget_ms), (10.0, None));
     }
 
     /// The overlay's second comes before the desktop panels'; one that stopped sending is gone.

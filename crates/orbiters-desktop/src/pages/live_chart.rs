@@ -2,26 +2,46 @@
 //! `PerfRunChart.jsx`): N4N0 blue, VRChat orange, the whole computer grey, the same in every view; a legend above; a grid of
 //! a few round values, the unit beside them; and under the pointer, a line through the second pointed at with every
 //! series' value there. Here the legend also says each series' value now, so that the two programs compare at a glance.
+//! The whole computer is also drawn apart by its stroke (dotted, thinner), not by its colour alone (batch 1208, verification
+//! L7: its grey and VRChat's orange are close in light and for colour-blind eyes).
 
 use egui::{pos2, vec2, Align2, Color32, Id, Rect, Sense, Shape, Stroke, Ui};
 use orbiters_i18n::tr;
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets;
 
-/// The website's colours for the two programs and the whole computer.
+/// The website's colours for the two programs.
 pub const N4N0: Color32 = Color32::from_rgb(0x39, 0x87, 0xe5);
 pub const VRCHAT: Color32 = Color32::from_rgb(0xd9, 0x59, 0x26);
-pub const WHOLE: Color32 = Color32::from_rgb(0x8b, 0x8b, 0x94);
 
-/// Two points further apart than this (ms) are not joined: nothing was measured between them.
-const GAP_MS: u64 = 2_500;
+/// The whole computer's grey: lighter than VRChat's orange on a dark page, darker on a light one, so that the two differ in
+/// lightness too (and the line is dotted besides).
+pub fn whole(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(0xc4, 0xc4, 0xcc)
+    } else {
+        Color32::from_rgb(0x4a, 0x4a, 0x54)
+    }
+}
+
+/// How a line is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stroke2 {
+    Solid,
+    /// A second measure of the same program.
+    Dashed,
+    /// The whole computer (or card): thinner, dotted.
+    Dotted,
+}
+
+/// Two points further apart than this many of the cadence are not joined: nothing was measured between them.
+const GAP_CADENCES: f32 = 2.5;
 
 /// One line of the graph.
 pub struct Line<'a> {
     pub label: &'a str,
     pub color: Color32,
-    /// Drawn dashed: a second measure of the same program.
-    pub dashed: bool,
+    pub stroke: Stroke2,
     /// One value a point (`None`: not measured then).
     pub values: Vec<Option<f32>>,
 }
@@ -34,8 +54,26 @@ pub struct Graph<'a> {
     pub lines: Vec<Line<'a>>,
     pub guide: Option<(f32, String)>,
     pub floor: f32,
-    /// How much time it spans, ms (the newest point at its right).
+    /// How much time it spans, ms, and its right edge: now (ms since 1970). Points sit at their real ages: a reading kept from
+    /// before the card closed is drawn as old as it is (batch 1208, verification L4).
     pub span_ms: u64,
+    pub now_ms: u64,
+    /// How often a point comes, ms: two points further apart than [`GAP_CADENCES`] of it are not joined.
+    pub every_ms: u64,
+    /// The newest point is fresh (within that gap of now): only then does the legend say values "now".
+    pub fresh: bool,
+}
+
+/// How often points came: the median time between the last ones, ms (a second while nothing says otherwise).
+pub fn cadence(times: &[u64]) -> u64 {
+    let mut steps: Vec<u64> = times.windows(2).rev().take(20).map(|w| w[1].saturating_sub(w[0])).filter(|d| *d > 0).collect();
+    steps.sort_unstable();
+    steps.get(steps.len() / 2).copied().unwrap_or(1_000).max(1_000)
+}
+
+/// The longest time between two joined points, for a cadence.
+pub fn gap_ms(every_ms: u64) -> u64 {
+    (every_ms.max(1_000) as f32 * GAP_CADENCES) as u64
 }
 
 /// A value in its unit, as the legend and the pointer say it.
@@ -59,11 +97,11 @@ pub fn scale(highest: f32, floor: f32) -> (f32, f32) {
 }
 
 /// The runs of points to join, as index ranges: broken where a value is missing or the time between two points is a gap.
-pub fn runs(times: &[u64], values: &[Option<f32>]) -> Vec<std::ops::Range<usize>> {
+pub fn runs(times: &[u64], values: &[Option<f32>], gap: u64) -> Vec<std::ops::Range<usize>> {
     let mut out = Vec::new();
     let mut start: Option<usize> = None;
     for i in 0..times.len().min(values.len()) {
-        let joined = i > 0 && times[i].saturating_sub(times[i - 1]) <= GAP_MS;
+        let joined = i > 0 && times[i].saturating_sub(times[i - 1]) <= gap;
         if values[i].is_none() {
             if let Some(s) = start.take() {
                 out.push(s..i);
@@ -81,14 +119,33 @@ pub fn runs(times: &[u64], values: &[Option<f32>]) -> Vec<std::ops::Range<usize>
     out
 }
 
-/// The legend: a dot (a dash for a dashed line) and each line's name, with its value now.
+/// A line's mark in the legend and under the pointer, centred on `c`.
+fn mark(p: &egui::Painter, c: egui::Pos2, color: Color32, stroke: Stroke2) {
+    match stroke {
+        Stroke2::Solid => {
+            p.circle_filled(c, 4.5, color);
+        }
+        Stroke2::Dashed => {
+            p.add(Shape::dashed_line(&[c - vec2(5.0, 0.0), c + vec2(6.0, 0.0)], Stroke::new(2.0, color), 3.0, 2.0));
+        }
+        Stroke2::Dotted => {
+            for k in 0..3 {
+                p.circle_filled(c + vec2(-4.0 + 4.5 * k as f32, 0.0), 1.4, color);
+            }
+        }
+    }
+}
+
+/// The legend: each line's mark and name, with its value now (only while the newest point is fresh: a reading from before
+/// is never said as now).
 pub fn legend(ui: &mut Ui, graph: &Graph) {
     let width = ui.available_width();
-    let items: Vec<(Color32, bool, String)> = graph
+    let guide_color = theme::fg_3();
+    let items: Vec<(Color32, Stroke2, String)> = graph
         .lines
         .iter()
-        .map(|l| (l.color, l.dashed, format!("{}  {}", l.label, value(l.values.last().copied().flatten(), graph.unit))))
-        .chain(graph.guide.as_ref().map(|(_, label)| (WHOLE, true, label.clone())))
+        .map(|l| (l.color, l.stroke, format!("{}  {}", l.label, value(l.values.last().copied().flatten().filter(|_| graph.fresh), graph.unit))))
+        .chain(graph.guide.as_ref().map(|(_, label)| (guide_color, Stroke2::Dashed, label.clone())))
         .collect();
     // Laid out in rows as wide as the card.
     let galleys: Vec<_> = items.iter().map(|(_, _, t)| ui.painter().layout_job(Txt::new(t, 12.5).color(theme::fg_2()).job(f32::INFINITY))).collect();
@@ -108,13 +165,8 @@ pub fn legend(ui: &mut Ui, graph: &Graph) {
         let p = ui.painter();
         let mut x = r.left();
         for i in row {
-            let (color, dashed, _) = items[i];
-            let c = pos2(x + 5.0, r.center().y);
-            if dashed {
-                p.add(Shape::dashed_line(&[c - vec2(5.0, 0.0), c + vec2(6.0, 0.0)], Stroke::new(2.0, color), 3.0, 2.0));
-            } else {
-                p.circle_filled(c, 4.5, color);
-            }
+            let (color, stroke, _) = items[i];
+            mark(p, pos2(x + 5.0, r.center().y), color, stroke);
             let g = galleys[i].clone();
             let w = g.size().x;
             p.galley(pos2(x + 18.0, r.center().y - g.size().y / 2.0), g, theme::fg_2());
@@ -124,7 +176,8 @@ pub fn legend(ui: &mut Ui, graph: &Graph) {
 }
 
 /// The graph itself, `height` tall, with the values under the pointer. `empty` is said in its middle while it has no point.
-pub fn show(ui: &mut Ui, id: Id, graph: &Graph, height: f32, empty: &str) {
+/// Its rectangle: whether it is on the screen (scrolled to) is what keeps the readings coming.
+pub fn show(ui: &mut Ui, id: Id, graph: &Graph, height: f32, empty: &str) -> Rect {
     let (outer, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let p = ui.painter().clone();
     let label = |t: String| Txt::new(t, 11.0).color(theme::fg_3()).mono();
@@ -143,48 +196,66 @@ pub fn show(ui: &mut Ui, id: Id, graph: &Graph, height: f32, empty: &str) {
         widgets::text(&p, pos2(plot.left() - 8.0, y), Align2::RIGHT_CENTER, &label(tick(v, step)));
         v += step;
     }
-    let newest = graph.times.last().copied().unwrap_or(0);
+    let now = graph.now_ms;
     let span = graph.span_ms.max(1) as f32;
-    let x_of = |t: u64| plot.right() - newest.saturating_sub(t) as f32 / span * plot.width();
-    // The times: now at the right, a minute apart.
+    let x_of = |t: u64| plot.right() - now.saturating_sub(t) as f32 / span * plot.width();
+    // The times: now at the right, a minute apart; one that would touch its neighbour is left out (a longer language), the
+    // oldest kept.
     let minutes = (graph.span_ms / 60_000).max(1);
-    let every = if plot.width() < 360.0 { 2 } else { 1 };
-    for m in (0..=minutes).step_by(every) {
+    let mut placed: Vec<(f32, f32, std::sync::Arc<egui::Galley>)> = Vec::new();
+    for m in 0..=minutes {
         let x = plot.right() - (m * 60_000) as f32 / span * plot.width();
         let words = if m == 0 { tr("now").to_string() } else { orbiters_i18n::tr!("{minutes} min ago", minutes = m) };
-        let anchor = if m == 0 { Align2::RIGHT_CENTER } else if m == minutes { Align2::LEFT_CENTER } else { Align2::CENTER_CENTER };
-        widgets::text(&p, pos2(x, plot.bottom() + 11.0), anchor, &Txt::new(words, 11.0).color(theme::fg_3()));
+        let g = p.layout_job(Txt::new(words, 11.0).color(theme::fg_3()).job(f32::INFINITY));
+        let w = g.size().x;
+        let left = if m == 0 { x - w } else if m == minutes { x } else { x - w / 2.0 };
+        let clear = |placed: &Vec<(f32, f32, std::sync::Arc<egui::Galley>)>| placed.last().is_none_or(|(l, _, _)| left + w + 10.0 <= *l);
+        if !clear(&placed) {
+            if m != minutes {
+                continue;
+            }
+            placed.pop();
+        }
+        placed.push((left, w, g));
+    }
+    for (left, _, g) in placed {
+        let h = g.size().y;
+        p.galley(pos2(left, plot.bottom() + 11.0 - h / 2.0), g, theme::fg_3());
     }
     if let Some((level, _)) = &graph.guide {
         let y = y_of(*level);
-        p.add(Shape::dashed_line(&[pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(1.2, theme::alpha(WHOLE, 0.8)), 5.0, 4.0));
+        p.add(Shape::dashed_line(&[pos2(plot.left(), y), pos2(plot.right(), y)], Stroke::new(1.2, theme::alpha(theme::fg_3(), 0.9)), 5.0, 4.0));
     }
     if graph.times.is_empty() {
         widgets::text(&p, plot.center(), Align2::CENTER_CENTER, &Txt::new(empty, 12.5).color(theme::fg_3()));
-        return;
+        return outer;
     }
-    let shown = |i: usize| newest.saturating_sub(graph.times[i]) <= graph.span_ms;
+    let shown = |i: usize| now.saturating_sub(graph.times[i]) <= graph.span_ms;
     let clip = p.with_clip_rect(plot.expand2(vec2(0.0, 3.0)));
+    let gap = gap_ms(graph.every_ms);
     for line in &graph.lines {
-        for run in runs(&graph.times, &line.values) {
+        for run in runs(&graph.times, &line.values, gap) {
             let points: Vec<egui::Pos2> = run.filter(|i| shown(*i)).filter_map(|i| line.values[i].map(|v| pos2(x_of(graph.times[i]), y_of(v)))).collect();
-            match points.len() {
-                0 => {}
-                1 => {
+            match (points.len(), line.stroke) {
+                (0, _) => {}
+                (1, _) => {
                     clip.circle_filled(points[0], 1.6, line.color);
                 }
-                _ if line.dashed => {
+                (_, Stroke2::Dashed) => {
                     clip.add(Shape::dashed_line(&points, Stroke::new(1.6, line.color), 4.0, 3.0));
                 }
-                _ => {
+                (_, Stroke2::Dotted) => {
+                    clip.add(Shape::dashed_line(&points, Stroke::new(1.3, line.color), 1.6, 2.4));
+                }
+                (_, Stroke2::Solid) => {
                     clip.add(Shape::line(points, Stroke::new(2.0, line.color)));
                 }
             }
         }
     }
     // Under the pointer: the second nearest it, every value there.
-    let Some(pointer) = response.hover_pos().filter(|at| plot.expand2(vec2(0.0, 8.0)).contains(*at)) else { return };
-    let Some(i) = (0..graph.times.len()).filter(|i| shown(*i)).min_by(|a, b| (x_of(graph.times[*a]) - pointer.x).abs().total_cmp(&(x_of(graph.times[*b]) - pointer.x).abs())) else { return };
+    let Some(pointer) = response.hover_pos().filter(|at| plot.expand2(vec2(0.0, 8.0)).contains(*at)) else { return outer };
+    let Some(i) = (0..graph.times.len()).filter(|i| shown(*i)).min_by(|a, b| (x_of(graph.times[*a]) - pointer.x).abs().total_cmp(&(x_of(graph.times[*b]) - pointer.x).abs())) else { return outer };
     let x = x_of(graph.times[i]);
     p.line_segment([pos2(x, plot.top()), pos2(x, plot.bottom())], Stroke::new(1.0, theme::alpha(theme::fg(), 0.25)));
     for line in &graph.lines {
@@ -192,11 +263,12 @@ pub fn show(ui: &mut Ui, id: Id, graph: &Graph, height: f32, empty: &str) {
             p.circle(pos2(x, y_of(v)), 4.0, line.color, Stroke::new(2.0, theme::surface_strong()));
         }
     }
-    let ago = newest.saturating_sub(graph.times[i]) / 1000;
+    let ago = now.saturating_sub(graph.times[i]) / 1000;
     let title = if ago == 0 { tr("now").to_string() } else { orbiters_i18n::tr!("{seconds} s ago", seconds = ago) };
-    let mut rows: Vec<(Option<(Color32, bool)>, String, String)> = vec![(None, title, String::new())];
-    rows.extend(graph.lines.iter().map(|l| (Some((l.color, l.dashed)), l.label.to_string(), value(l.values[i], graph.unit))));
+    let mut rows: Vec<(Option<(Color32, Stroke2)>, String, String)> = vec![(None, title, String::new())];
+    rows.extend(graph.lines.iter().map(|l| (Some((l.color, l.stroke)), l.label.to_string(), value(l.values[i], graph.unit))));
     tooltip(ui, id, pointer, plot, &rows);
+    outer
 }
 
 /// A number of the scale: as round as its step.
@@ -209,7 +281,7 @@ fn tick(v: f32, step: f32) -> String {
 }
 
 /// The values under the pointer, in a raised box beside it (over the card's edge if it must, never off the window).
-fn tooltip(ui: &Ui, id: Id, pointer: egui::Pos2, plot: Rect, rows: &[(Option<(Color32, bool)>, String, String)]) {
+fn tooltip(ui: &Ui, id: Id, pointer: egui::Pos2, plot: Rect, rows: &[(Option<(Color32, Stroke2)>, String, String)]) {
     let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, id.with("live-tip")));
     let names: Vec<_> = rows.iter().map(|(c, t, _)| p.layout_job(Txt::new(t, 12.0).color(if c.is_some() { theme::fg_2() } else { theme::fg() }).weight(if c.is_some() { weight::REGULAR } else { weight::SEMIBOLD }).job(f32::INFINITY))).collect();
     let values: Vec<_> = rows.iter().map(|(_, _, v)| p.layout_job(Txt::new(v, 12.0).color(theme::fg()).mono().job(f32::INFINITY))).collect();
@@ -228,15 +300,11 @@ fn tooltip(ui: &Ui, id: Id, pointer: egui::Pos2, plot: Rect, rows: &[(Option<(Co
     p.rect_filled(r.translate(vec2(0.0, 2.0)), theme::radius(10.0), theme::black(0.25));
     p.rect_filled(r, theme::radius(10.0), theme::surface_strong());
     p.rect_stroke(r, theme::radius(10.0), theme::hairline(), egui::StrokeKind::Inside);
-    for (k, ((mark, _, _), (name, val))) in rows.iter().zip(names.into_iter().zip(values)).enumerate() {
+    for (k, ((mark_of, _, _), (name, val))) in rows.iter().zip(names.into_iter().zip(values)).enumerate() {
         let y = r.top() + 8.0 + k as f32 * row_h + row_h / 2.0;
         let mut x = r.left() + 12.0;
-        if let Some((color, dashed)) = mark {
-            if *dashed {
-                p.add(Shape::dashed_line(&[pos2(x, y), pos2(x + 10.0, y)], Stroke::new(2.0, *color), 3.0, 2.0));
-            } else {
-                p.circle_filled(pos2(x + 4.0, y), 4.0, *color);
-            }
+        if let Some((color, stroke)) = mark_of {
+            mark(&p, pos2(x + 4.0, y), *color, *stroke);
             x += 14.0;
         }
         p.galley(pos2(x, y - name.size().y / 2.0), name, theme::fg_2());
@@ -266,8 +334,20 @@ mod tests {
     fn lines_break_at_gaps() {
         let times = [0, 1000, 2000, 3000, 9000, 10000, 11000];
         let values = [Some(1.0), Some(2.0), None, Some(3.0), Some(4.0), Some(5.0), Some(6.0)];
-        assert_eq!(runs(&times, &values), vec![0..2, 3..4, 4..7]);
-        assert_eq!(runs(&[], &[]), Vec::<std::ops::Range<usize>>::new());
+        assert_eq!(runs(&times, &values, gap_ms(1_000)), vec![0..2, 3..4, 4..7]);
+        assert_eq!(runs(&[], &[], gap_ms(1_000)), Vec::<std::ops::Range<usize>>::new());
+    }
+
+    /// Batch 1208, verification L6: beside a game a Mac reads every 15 s; its points are joined at that cadence, not broken
+    /// after 2.5 s, and the cadence is told from the points themselves.
+    #[test]
+    fn the_gap_follows_the_cadence() {
+        let times: Vec<u64> = (0..10).map(|k| 1_000_000 + k * 15_000).collect();
+        let values = vec![Some(1.0); 10];
+        assert_eq!(cadence(&times), 15_000);
+        assert_eq!(runs(&times, &values, gap_ms(cadence(&times))), vec![0..10]);
+        assert_eq!(runs(&times, &values, gap_ms(1_000)).len(), 10, "at a second's cadence every point would stand alone");
+        assert_eq!(cadence(&[5_000]), 1_000);
     }
 
     #[test]

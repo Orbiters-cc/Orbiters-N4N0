@@ -886,8 +886,21 @@ fn replay_recorded_drawing_windows() {
             if recover { r.history[0].agreed = HISTORY_TRUSTED_AFTER; r.history[2].agreed = HISTORY_TRUSTED_AFTER; }
             let offset = press["replay_date_offset_s"].as_f64().unwrap() - origin as f64 * 1e-9;
             r.clock = Some((epoch, VecDeque::from([offset])));
+            let fill_fixed_rig = |r: &mut Reposition, now, pose_time, row: &Value| {
+                if recover {
+                    let hands = [0,1].map(|i| m34(&row["hands"][i]));
+                    for at in r.missing_moments(pose_time, now) {
+                        r.historical_head(at, now, m34(&row["head"]));
+                        r.fill(at, hands);
+                    }
+                }
+            };
             for k in press["kept"].as_array().unwrap().iter().filter(|k| k["generation"] == press["generation"]) {
-                r.turn(time(k["ns"].as_u64().unwrap()), m34(&k["head"]), [0,1].map(|i| m34(&k["hands"][i])), k["holder"].as_u64().map(|i| i as usize), None, Duration::ZERO);
+                // The live hand-history sampler is already active before the
+                // button. The first marked frame can cover this earlier time.
+                let at = time(k["ns"].as_u64().unwrap());
+                fill_fixed_rig(&mut r, at, at, k);
+                r.turn(at, m34(&k["head"]), [0,1].map(|i| m34(&k["hands"][i])), k["holder"].as_u64().map(|i| i as usize), None, Duration::ZERO);
             }
             r.press(start, m34(&press["copy"]).unwrap(), press["unit"].as_f64().unwrap() as f32, press["holder"].as_u64().map(|i| i as usize), true, false);
             let mut looks = images.iter().peekable();
@@ -897,13 +910,7 @@ fn replay_recorded_drawing_windows() {
             for turn in rows.iter().filter(|l| l["kind"] == "turn") {
                 last = time(turn["ns"].as_u64().unwrap());
                 let ahead = Duration::from_secs_f64(turn["prediction_s"].as_f64().unwrap());
-                if recover {
-                    let hands = [0,1].map(|i| m34(&turn["hands"][i]));
-                    for at in r.missing_moments(last + ahead, last) {
-                        r.historical_head(at, last, m34(&turn["head"]));
-                        r.fill(at, hands);
-                    }
-                }
+                fill_fixed_rig(&mut r, last, last + ahead, turn);
                 r.turn(last, m34(&turn["head"]), [0,1].map(|i| m34(&turn["hands"][i])), turn["holder"].as_u64().map(|i| i as usize), None, ahead);
                 if recover { r.cover_head_gaps(last, |_| m34(&turn["head"])); }
                 r.observe_frame(turn["frame_clock"][1].as_u64().map(|f| f as u32));
@@ -939,7 +946,7 @@ fn replay_recorded_drawing_windows() {
                 if result.is_some() { break; }
             }
             if recover {
-                assert!(matches!(result, Some(Outcome::Put { held: Some(1), .. })), "{number} on verified fixed history: {result:?}");
+                assert!(matches!(result, Some(Outcome::Put { held: Some(1), .. })), "{number} on verified fixed history: {result:?}, votes {votes:?}, {:?}", r.tally);
             }
             let label = if recover { "HISTORY" } else if use_certificates { "WINDOW" } else { "SPARSE" };
             println!("{label} {number} {actual_window} {:?} {:?} {} {result:?}", votes.first(), votes.get(2), (last-start).as_millis());

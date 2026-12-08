@@ -481,8 +481,11 @@ fn live_card(ui: &mut Ui, cx: &Cx, index: usize, live: &mut Live) {
         ui.add_space(6.0);
         chart::show(ui, egui::Id::unique("n4n0-live-graph"), &graph, 200.0, tr("Measuring every second…"));
         ui.add_space(10.0);
-        note(ui, &about, theme::fg_3());
-        ui.add_space(8.0);
+        // Before its first second nothing is known of what runs: the graph says it is measuring, and that is all.
+        if !points.is_empty() {
+            note(ui, &about, theme::fg_3());
+            ui.add_space(8.0);
+        }
     });
 }
 

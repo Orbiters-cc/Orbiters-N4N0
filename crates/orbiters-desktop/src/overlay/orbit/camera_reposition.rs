@@ -3170,6 +3170,32 @@ fn opposite_edge(
     None
 }
 
+/// The optional test-room PNGs share a bounded writer. Never stall capture or
+/// create another pair of full-size eye buffers just to encode a diagnostic.
+fn save_lab_pictures(folder: std::path::PathBuf, eyes: [orbiters_openvr::mirror::EyePicture; 2], info: serde_json::Value) {
+    use std::sync::{mpsc, OnceLock};
+    type Pair = (std::path::PathBuf, [orbiters_openvr::mirror::EyePicture; 2], serde_json::Value);
+    static WRITER: OnceLock<mpsc::SyncSender<Pair>> = OnceLock::new();
+    let writer = WRITER.get_or_init(|| {
+        let (send, receive) = mpsc::sync_channel::<Pair>(1);
+        let _ = std::thread::Builder::new().name("camera look PNGs".into()).spawn(move || { // i18n: not shown (thread name)
+            for (folder, eyes, info) in receive {
+                for (mut picture, side) in eyes.into_iter().zip(["left", "right"]) {
+                    picture.rgba.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+                    if let Some(image) = image::RgbaImage::from_raw(picture.width, picture.height, picture.rgba) {
+                        let _ = image.save(folder.join(format!("reposition-read-{side}.png")));
+                    }
+                }
+                let _ = std::fs::write(folder.join("reposition-read.json"), info.to_string());
+            }
+        });
+        send
+    });
+    if writer.try_send((folder, eyes, info)).is_err() {
+        super::super::vr_log::line("camera reposition: diagnostic picture writer unavailable or busy; skipped this pair"); // i18n: not shown (diagnostics)
+    }
+}
+
 fn look(
     source: orbiters_openvr::compositor::MirrorSource,
     adapter: Option<u32>,
@@ -3394,19 +3420,6 @@ fn look(
                     let coarse_said = coarse_seen.map(|c| format!(" (whole-picture search: {} discs, {})", c.candidates, if c.edge_seed { "three corners and the fifth" } else { match (c.frame.is_some(), c.three) { (false, _) => "no panel", (true, false) => "the panel by four", (true, true) => "the panel by three" } })).unwrap_or_default(); // i18n: not shown (diagnostics)
                     super::super::vr_log::line(&format!("camera reposition: look {looks} ({}{coarse_said}), {}x{} px, read {read_ms:.0} ms, found {found_ms:.1} ms, solved {:.1} ms; eye by {by:?} (the frame's off our markers' by {}); marks {} / {}, markers {} / {}: {}", if now.every.is_zero() { "press" } else { "kept" }, left.width, left.height, began.elapsed().as_secs_f32() * 1000.0 - read_ms - found_ms, off(ours), shots[0].marks.iter().flatten().count(), shots[1].marks.iter().flatten().count(), shots[0].markers.iter().flatten().count(), shots[1].markers.iter().flatten().count(), match &result { Ok(m) => format!("{:?} at {:?} {}, rms {:.2} px", m.method, [m.frame.m[0][3], m.frame.m[1][3], m.frame.m[2][3]], if m.stereo { "stereo" } else { "fixed width" }, m.marker_rms_px), Err(e) => e.to_string() })); // i18n: not shown (diagnostics)
                 }
-                if result.is_ok() {
-                    if let Some(folder) = keep.take() {
-                        for (picture, side) in [(&left, "left"), (&right, "right")] {
-                            let mut rgba = picture.rgba.clone();
-                            rgba.chunks_exact_mut(4).for_each(|p| p[3] = 255);
-                            if let Some(image) = image::RgbaImage::from_raw(picture.width, picture.height, rgba) {
-                                let _ = image.save(folder.join(format!("reposition-read-{side}.png")));
-                            }
-                        }
-                        let info = serde_json::json!({ "from": [left.from, right.from], "whole": left.whole, "markers": [shots[0].markers, shots[1].markers], "marks": [shots[0].marks, shots[1].marks], "panel_found": [shots[0].panel.is_some(), shots[1].panel.is_some()] });
-                        let _ = std::fs::write(folder.join("reposition-read.json"), info.to_string());
-                    }
-                }
                 let marks_n = [shots[0].marks.iter().flatten().count(), shots[1].marks.iter().flatten().count()];
                 let markers_n = [shots[0].markers.iter().flatten().count(), shots[1].markers.iter().flatten().count()];
                 // The flight record's: this look's eye crops round each mark's expected place, when it did not measure or missed a mark.
@@ -3438,6 +3451,12 @@ fn look(
                     *failed.locked() = Some(FailedLook { crops, info });
                 }
                 out.locked().push(Look { result, marks: marks_n, markers: markers_n, frame_index: index, panel: shots[0].panel.is_some(), trace });
+                if result.is_ok() {
+                    if let Some(folder) = keep.take() {
+                        let info = serde_json::json!({ "from": [left.from, right.from], "whole": left.whole, "markers": [shots[0].markers, shots[1].markers], "marks": [shots[0].marks, shots[1].marks], "panel_found": [shots[0].panel.is_some(), shots[1].panel.is_some()] });
+                        save_lab_pictures(folder, std::mem::take(buffers), info);
+                    }
+                }
             }
             Err(error) => {
                 super::super::vr_log::line(&format!("camera reposition: the eyes cannot be read: {error}")); // i18n: not shown (diagnostics)

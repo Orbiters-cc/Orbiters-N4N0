@@ -2240,8 +2240,8 @@ impl OrbitVr {
                     None => self.camera_reposition.carried_aim(hands).or(copy),
                 };
                 if let Some(aim_at) = aim_at {
-                    // Search the whole eyes first if there is no optical seed or its predicted crop misses the view.
-                    let wide = (!self.camera_measuring.measured || !marks_in_view(&aim_at.0)) && self.camera_reposition.latest_marks().is_none();
+                    // Start with the believed panel whenever it projects into view, including on the first press.
+                    let wide = !marks_in_view(&aim_at.0);
                     looker.aim(rp::Aim { trace_press: self.camera_press_trace.as_ref().map(|t| t.number), markers: frozen.map(|(p, u)| rp::markers_in_room(&p, u)), believed: Some(aim_at), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(aim_at.1), every: Duration::ZERO, wide, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
                 }
                 let number = self.camera_reposition.number();

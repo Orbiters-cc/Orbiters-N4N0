@@ -310,3 +310,20 @@ fn replay_still_pictures(trusted: &Reposition, file: String) {
         assert!(r.filled() > 0 && error < 0.002 && at - start <= Duration::from_millis(900));
     }
 }
+
+#[test]
+fn the_drawing_window_can_finish_before_or_after_readback() {
+    let t = Instant::now();
+    let at = |ms| t + Duration::from_millis(ms);
+    let mut r = Reposition::default();
+    r.turn(t, Some(identity()), [None; 2], None, Some(1000.0), Duration::ZERO);
+    let mut m = Measured { frame_time_s: Some(1000.100), exposure: Some((Eyes::Frame, at(125), at(215))),
+        ..marked_at(identity(), identity()) };
+    assert!(r.ready_for_poses(&m, at(215)));
+    r.lag.push_back(0.043);
+    m.exposure = Some((Eyes::Frame, at(103), at(106)));
+    assert!(!r.ready_for_poses(&m, at(130)));
+    assert!(r.ready_for_poses(&m, at(154)));
+    m.frame_time_s = None;
+    assert!(!r.ready_for_poses(&m, at(115)));
+}

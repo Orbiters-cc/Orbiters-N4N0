@@ -1212,10 +1212,11 @@ fn appearance_is_chosen_in_one_press_and_put_back_in_one() {
     applied(&mut h);
     assert!(!crate::appearance::ACCENTS.contains(&h.snap.settings.appearance.accent));
     // A font, a background, then its colors and its motion.
-    let at = tile(&h, "appearance-font", 3);
+    // (Nunito, the fourth, is Orbiters' own look since 2026-12-08: Montserrat, the fifth, is a change.)
+    let at = tile(&h, "appearance-font", 4);
     h.press(at.center());
     applied(&mut h);
-    assert_eq!(h.snap.settings.appearance.font, "nunito");
+    assert_eq!(h.snap.settings.appearance.font, "montserrat");
     let at = tile(&h, "appearance-background", 1);
     h.press(at.center());
     applied(&mut h);

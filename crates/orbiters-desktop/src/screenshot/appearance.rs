@@ -16,9 +16,14 @@ pub(super) fn parse(text: &str) -> Option<AppearanceSettings> {
     if !palette.is_empty() {
         PALETTES.iter().find(|p| p.name.eq_ignore_ascii_case(palette))?.apply(&mut a);
     }
-    a.font = parts.next().unwrap_or_default().to_string();
+    // No font named: the look's own (Nunito); named empty (`aurora::`), Orbiters' own face.
+    if let Some(font) = parts.next() {
+        a.font = font.to_string();
+    }
+    // A background named: drawn in the palette's own colours unless a fourth part names others (the default look's are the accent's).
     if let Some(id) = parts.next().filter(|b| !b.is_empty()) {
         a.background = background(id)?;
+        a.background_colors = orbiters_core::appearance::BackgroundColors::Own;
     }
     // A fourth part: the colours the background is drawn in, as Settings names them in its file (`accent`, `aurora`...).
     if let Some(colors) = parts.next().filter(|c| !c.is_empty()) {
@@ -70,6 +75,10 @@ fn look_of(name: &str) -> Option<AppearanceSettings> {
         if a.background == Background::Picture {
             a.picture = sample_picture()?;
         }
+    }
+    // The look before 2026-12-08: Orbiters' own face, no background (still one press away in Appearance).
+    if rest == "page-plain" {
+        (a.font, a.background, a.background_colors) = (String::new(), Background::None, orbiters_core::appearance::BackgroundColors::Own);
     }
     if rest == "dark-accent" {
         a.accent = [0x23, 0x2a, 0x78];
@@ -125,6 +134,8 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         // Batch 1129 E3: Neon Glyphs, a picture of one's own.
         "appearance-bg-neon-glyphs",
         "appearance-bg-picture",
+        // 2026-12-08: Nunito over Pattern waves is the default look; the look before it, chosen.
+        "appearance-page-plain",
     ] {
         add(name, Page::Settings);
     }

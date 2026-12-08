@@ -245,7 +245,7 @@ fn ip_addresses_are_masked() {
         "build 10.0.22631.4602",
         "orbiters_desktop::controller::shares failed",
         "on 127.0.0.1:4100 and ::1",
-        "0.0.0.0",
+        "0.0.0.0", // network: not a socket (a redaction fixture's text)
     ] {
         assert_eq!(masked(text), text);
     }

@@ -986,8 +986,6 @@ pub struct Facts {
     pub can_call: bool,
     /// Calls are not open to this Orbiters account (N4N0 calls): Call stays on All tools, greyed out, "Coming soon".
     pub calls_soon: bool,
-    /// The worn avatar's N4N0 has its mirror (batch 1202 round 3: out of N4N0's play-space menu, into All tools).
-    pub can_mirror: bool,
     pub can_states: bool,
     pub can_light: bool,
     /// In VR, a close on the sheet and the wing.
@@ -1762,7 +1760,8 @@ pub fn playing_link_chip(tile: Rect, facts: &Facts) -> Option<Rect> {
 /// All tools' accessories, and only what can work here. Social is not among them: it is the live tile beside them ([`social_sheet::tile_items`]).
 /// Enzo, 2026-12-02, crossed out of the grid: Ask N4N0 (the head's Ask tab on every other page, Social's N4N0 conversation and the quick
 /// menu's row), Call (N4N0's own menu, and asking N4N0), VRChat cache (Home's card, which SteamVR's dashboard shows), FPS booster
-/// (Settings here, as in the window, and asking N4N0) and Open Orbiters (the tray; SteamVR's dashboard is Home).
+/// (Settings here, as in the window, and asking N4N0) and Open Orbiters (the tray; SteamVR's dashboard is Home). Enzo, 2026-12-08: Mirror
+/// ("I don't see what it does and nothing happens when you click on it. You can remove it"); N4N0's own menu on the avatar keeps its mirror page.
 fn accessories(facts: &Facts) -> Vec<(Action, &'static str, &'static str)> {
     let mut small: Vec<(Action, &'static str, &'static str)> = Vec::new();
     if facts.can_states {
@@ -1770,10 +1769,6 @@ fn accessories(facts: &Facts) -> Vec<(Action, &'static str, &'static str)> {
     }
     if facts.can_light {
         small.push((Action::Page(Target::Light), icons::LIGHTBULB, tr_ctx("lamp", "Light")));
-    }
-    // The mirror, which only N4N0's play-space menu had (batch 1202 round 3: that menu is no longer opened), where the avatar has it.
-    if facts.can_mirror && !facts.desktop {
-        small.push((Action::Page(Target::Mirror), icons::FLIP_HORIZONTAL, tr("Mirror")));
     }
     if !facts.desktop {
         small.push((Action::FastWalk, icons::PERSON_SIMPLE_RUN, tr("Fast walk")));
@@ -2924,10 +2919,11 @@ pub fn visits_shown(scroll: f32) -> std::ops::Range<usize> {
 /// Where a list comes to rest near `to`, its first row whole: a row's top, or its very end.
 pub fn snap_scroll(sheet: Sheet, facts: &Facts, to: f32) -> f32 {
     let max = max_scroll(sheet, facts);
+    // (every page's list's rule, Worlds' own too: [`crate::overlay::list_scroll::rest_on`])
+    let nearest = |tops: &mut dyn Iterator<Item = f32>| crate::overlay::list_scroll::rest_on(to, max, tops);
     if to >= max - 1.0 {
         return max.max(0.0);
     }
-    let nearest = |tops: &mut dyn Iterator<Item = f32>| tops.map(|t| t.min(max)).min_by(|a, b| (a - to).abs().total_cmp(&(b - to).abs())).unwrap_or(to);
     match sheet {
         Sheet::Pictures => nearest(&mut gallery_rects(facts).0.iter().map(|r| r.top())),
         Sheet::Instances => nearest(&mut (0..facts.worlds_visited.len()).map(|i| i as f32 * (VISIT_HEIGHT + VISIT_GAP))),
@@ -7039,6 +7035,23 @@ mod tests {
             }
             // Something is painted: the pill.
             assert!(pixels.chunks_exact(4).any(|p| p[3] > 200), "the pill shows");
+        }
+    }
+
+    /// Enzo, 2026-12-08: "There is a button 'Mirror' in the 'All tools' page. I don't see what it does and nothing happens when you click on it. You can remove
+    /// it." All tools offers no mirror, in a headset or on a screen, whatever else the avatar's N4N0 has; its accessories are what they were around it.
+    #[test]
+    fn all_tools_offers_no_mirror() {
+        for desktop in [false, true] {
+            let facts = Facts { desktop, can_states: true, can_light: true, sheet: Some(Sheet::All), ..facts() };
+            let small = accessories(&facts);
+            assert!(!small.iter().any(|(action, _, _)| matches!(action, Action::Page(Target::Mirror))), "{desktop}");
+            let pages: Vec<Action> = small.iter().map(|(a, _, _)| *a).take(2).collect();
+            assert_eq!(pages, vec![Action::Page(Target::States), Action::Page(Target::Light)], "{desktop}");
+            if !desktop {
+                assert_eq!(small[2].0, Action::FastWalk, "Fast walk follows Light, where Mirror stood");
+            }
+            assert!(!sheet_items(Sheet::All, &facts).iter().any(|i| i.action == Action::Page(Target::Mirror)), "{desktop}");
         }
     }
 

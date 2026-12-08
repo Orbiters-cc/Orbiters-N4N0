@@ -4446,3 +4446,57 @@ fn a_test_s_menus_hear_nothing_of_this_computer() {
     assert!(!Arc::ptr_eq(&person.panels.media, &other.media), "and one no other test stands in on");
     assert!(person.panels.media.reading().1.media.is_none(), "nothing plays");
 }
+
+/// Verification of b1208, W2, on a sheet's list (Instances' here; YouTube's results and every sheet's have the same code, `overlay/list_scroll.rs`): one event of
+/// many notches from rows away takes it all the way to its end, gliding, and only there a little past it and back; down too. A throw given at once stopped short.
+#[test]
+fn many_notches_at_once_take_a_sheets_list_to_its_end() {
+    use orbiters_n4n0_core::menu::InstanceRow;
+    let world = |i: usize| format!("wrld_00000000-0000-4000-8000-{i:012}");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let mut person = Person::new();
+    person.on_a_clock();
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    person.press(Action::Page(Target::Instances));
+    person.turns(2);
+    assert_eq!(person.panels.facts.sheet, Some(Sheet::Instances));
+    let rows: Vec<InstanceRow> = (0..60).map(|i| InstanceRow { location: format!("{}:1234{i}~region(eu)", world(i)), world: format!("World {i}"), at: now - i as u64 * 3600 }).collect();
+    person.panels.stage.host.menu.set_instances(rows, true, "");
+    person.turns(2);
+    let max = super::panels::max_scroll(Sheet::Instances, &person.panels.facts);
+    assert!(max > 1500.0, "{max}");
+    // Some rows down, at rest.
+    person.panels.wheel(-6.0);
+    person.turns(240);
+    let from = person.panels.facts.gallery_scroll;
+    assert!(from > 500.0 && from < max - 500.0 && person.panels.throw == 0.0, "{from} of {max}");
+    for (notches, end) in [(40.0, 0.0), (-80.0, max)] {
+        person.panels.wheel(notches);
+        let (mut past, mut there) = (0.0f32, None);
+        for n in 0..300 {
+            person.turn();
+            let x = person.panels.facts.gallery_scroll;
+            past = past.max(-x).max(x - max);
+            if there.is_none() && (x - end).abs() < 0.5 {
+                there = Some(n);
+                assert_eq!(past, 0.0, "{notches} notches: past its end before it got there");
+            }
+        }
+        assert!(there.is_some_and(|n| n < 125), "{notches} notches: at {end} within a second ({there:?}, at {})", person.panels.facts.gallery_scroll);
+        assert!(past > 3.0 && past < 40.0, "{notches} notches: a little past ({past})");
+        assert_eq!((person.panels.facts.gallery_scroll, person.panels.throw), (end, 0.0), "{notches} notches: back, at rest");
+    }
+    // A wheel during a throw, against it, either way: the throw gives way (it went on and took the wheel's place as its own).
+    for (throw, notches, end) in [(2500.0, 40.0, 0.0), (-2500.0, -80.0, max)] {
+        let mid = (max / 2.0).round();
+        (person.panels.facts.gallery_scroll, person.panels.gallery_to, person.panels.throw) = (mid, mid, throw);
+        person.turn();
+        assert!((person.panels.facts.gallery_scroll - mid).abs() > 5.0 && person.panels.throw != 0.0, "thrown");
+        person.panels.wheel(notches);
+        for _ in 0..300 {
+            person.turn();
+        }
+        assert_eq!((person.panels.facts.gallery_scroll, person.panels.throw), (end, 0.0), "thrown at {throw}, {notches} notches against it");
+    }
+}

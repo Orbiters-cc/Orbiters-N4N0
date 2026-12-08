@@ -2752,8 +2752,6 @@ impl Keeper {
         self.samples.push_back((now, held, sample));
     }
 
-    /// Aim the next small crops at a recent panel seen by both eyes. This only
-    /// chooses pixels to read. Every exposure is fitted and validated again.
     pub fn marks_ride_hand(&self, held: usize) -> bool {
         let eligible = |(_, h, s): &&(Instant, Option<usize>, Sample)| {
             *h == Some(held) && s.frame_index.is_some() && s.method == Method::Marks && s.odd && s.stereo
@@ -2767,6 +2765,8 @@ impl Keeper {
             .take(2).count() == 2
     }
 
+    /// Aim the next small crops at a recent panel seen by both eyes. This only
+    /// chooses pixels to read. Every exposure is fitted and validated again.
     pub fn marks_aim(&self, now: Instant, held: Option<usize>, hands: [Option<Matrix34>; 2]) -> Option<(Matrix34, f32)> {
         let (seen, holder, sample) = self.samples.back()?;
         if *holder != held || sample.method != Method::Marks || !sample.stereo || !sample.odd

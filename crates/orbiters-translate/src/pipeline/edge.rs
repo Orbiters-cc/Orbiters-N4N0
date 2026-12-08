@@ -16,6 +16,12 @@ pub(super) fn capture(pair: &Pair, eye: usize) -> [u32; 4] {
     intersect([0, 0, w as u32, h as u32], [x, y, p.width, p.height])
 }
 
+/// World sources need an observed margin. Uniform pixels along the boundary do
+/// not establish what lies beyond a cut detector or physical eye.
+pub(super) fn whole_box(b: &TextBox, area: [u32;4]) -> bool {
+    b.corners.iter().all(|&p| inside(area,p))
+}
+
 /// Leave the outermost pixel centre free. A whole word with one clear pixel fits.
 pub(super) fn inside(area: [u32; 4], p: [f32; 2]) -> bool {
     (0..2).all(|i| p[i] > area[i] as f32 + 0.5 && p[i] < area[i].saturating_add(area[i + 2]) as f32 - 0.5)
@@ -206,6 +212,16 @@ mod tests {
         let b = rect(1420.0, 850.0, 1508.0, 880.0);
         let retry = retry_at_crop(&b, pass, from, size, true);
         assert_eq!(retry, Some([1470, 1110, 960, 960]));
+    }
+
+    #[test]
+    fn a_world_source_touching_any_crop_edge_waits_for_a_whole_view() {
+        let crop=[10,20,80,40];
+        assert!(whole_box(&rect(11.,21.,89.,59.),crop));
+        for b in [rect(10.5,23.,39.,55.),rect(43.,23.,89.5,55.),rect(43.,20.5,68.,55.),rect(43.,24.,68.,59.5)] {
+            assert!(!whole_box(&b,crop));
+            assert!(whole_box(&b,[0,0,120,100]));
+        }
     }
 
     #[test]

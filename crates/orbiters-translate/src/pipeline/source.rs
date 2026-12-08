@@ -498,6 +498,11 @@ pub(super) fn verify(engine: &mut Engine, look: &Look, placed: Vec<(&Line, Place
                 }
                 let plane = crate::place::Plane { point: placed.centre(), normal: geometry::axis(&placed.pose, 2) };
                 let Some(fit) = crate::place::on_plane(&pair.views[0], &cover, &plane, placed.measured) else { outcome("source plane"); continue };
+                let left=edge::intersect(look.area,edge::capture(pair,0));
+                if !edge::whole_box(&cover,left) || !other_eye(pair,&cover,&fit)
+                    .is_some_and(|b| edge::whole_box(&b,edge::capture(pair,1))) {
+                    outcome("source touches crop edge"); continue;
+                }
                 if !source_fits(pair, &cover, &fit) { outcome("source projection or depth"); continue; }
                 if !letters_span_cover(line, placed, &fit) { outcome("glyph run does not explain ink"); continue; }
                 let (text, confidence) = whole_word(model, look, line, other, placed, &cover)?;

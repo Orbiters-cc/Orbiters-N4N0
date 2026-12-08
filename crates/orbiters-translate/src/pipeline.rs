@@ -424,7 +424,7 @@ impl Engine {
                 crop_requests.push(CropRequest::new(b, from, area));
                 clipped.push(b.clone());
                 false
-            } else if edge::cuts_ink(reading, pass, b) {
+            } else if (whole.is_some() && !edge::whole_box(b,pass)) || edge::cuts_ink(reading, pass, b) {
                 clipped.push(b.clone());
                 false
             } else { true }

@@ -740,6 +740,9 @@ impl Core {
             .tracker
             .tracks
             .iter()
+            // A single character can be a whole word. Require two complete stereo
+            // readings before spending a translation on it.
+            .filter(|t| !t.world_source || t.settled() || t.key.chars().filter(|c| c.is_alphabetic()).take(2).count() == 2)
             .filter(|t| !crate::addresses::only(&t.key) && self.cache.get(&crate::roundtrip::cache_target(&target,&t.key,t.world_source), &t.key).is_none())
             .filter(|t| !self.failed.get(&(target.clone(), t.key.clone())).is_some_and(|at| now - at < FAILED_RETRY_S))
             .map(|t| (self.gaze.map_or(0.0, |g| gaze_priority(t, g)) + if t.settled() { 0.0 } else { 0.1 }, t))
@@ -916,6 +919,18 @@ mod tests {
         let correct=settle(&mut core,&||vec![line("Chairs",0.)],0.);
         assert_eq!(correct.quads.len(),1);
         assert_eq!(*calls.lock().unwrap(),["Il est","Chairs","Chaise"]);
+    }
+
+    #[test]
+    fn one_letter_waits_for_two_whole_stereo_observations_before_translation() {
+        let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
+        core.tracker.world_reads = true;
+        core.tracker.update(0., vec![line("日",0.)], &|_| Seen::Open);
+        core.ask(0.);
+        assert!(core.in_flight.is_empty());
+        core.tracker.update(1., vec![line("日",0.)], &|_| Seen::Open);
+        core.ask(1.);
+        assert_eq!(core.in_flight.len(), 1);
     }
 
     #[test]

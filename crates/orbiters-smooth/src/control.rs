@@ -65,7 +65,7 @@ impl Mapping {
             }
             // SAFETY: right after the call that set it.
             let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
-            Self::map(handle, !existed)
+            Self::map(handle, !existed, FILE_MAP_READ | FILE_MAP_WRITE)
         }
         #[cfg(not(windows))]
         {
@@ -88,7 +88,7 @@ impl Mapping {
             if handle == 0 {
                 return Err(io::Error::last_os_error());
             }
-            Self::map(handle, false)
+            Self::map(handle, false, FILE_MAP_READ | FILE_MAP_WRITE)
         }
         #[cfg(not(windows))]
         {
@@ -97,7 +97,7 @@ impl Mapping {
     }
 
     #[cfg(windows)]
-    fn map(handle: crate::win::HANDLE, created: bool) -> io::Result<Mapping> {
+    fn map(handle: crate::win::HANDLE, created: bool, access: u32) -> io::Result<Mapping> {
         use crate::win::*;
         let close = |e: io::Error| {
             // SAFETY: the handle opened by the caller, closed once here on failure.
@@ -105,7 +105,7 @@ impl Mapping {
             e
         };
         // SAFETY: a valid mapping handle; the whole mapping is mapped.
-        let view = unsafe { MapViewOfFile(handle, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, 0) };
+        let view = unsafe { MapViewOfFile(handle, access, 0, 0, 0) };
         if view.is_null() {
             return Err(close(io::Error::last_os_error()));
         }
@@ -142,6 +142,19 @@ impl Drop for Mapping {
             crate::win::CloseHandle(self.handle);
         }
     }
+}
+
+#[cfg(windows)]
+fn previous_driver(block: &ControlBlock, pid: u32, now: u64) -> bool {
+    let tick = block.driver_tick_ms.load(Ordering::Acquire);
+    block.magic.load(Ordering::Acquire) == MAGIC
+        && block.version.load(Ordering::Relaxed) == 1
+        && block.size.load(Ordering::Relaxed) == 448
+        && pid != 0
+        && block.driver_pid.load(Ordering::Relaxed) == pid
+        && block.driver_heartbeat.load(Ordering::Relaxed) != 0
+        && tick > 0
+        && now.checked_sub(tick).is_some_and(|age| age <= crate::HEARTBEAT_TIMEOUT_MS)
 }
 
 /// The app's side of the control block: what smoothing does, and whether the driver runs.
@@ -246,6 +259,18 @@ impl Control {
         Settings { enabled: block.enabled.load(Ordering::Relaxed) != 0, strengths }
     }
 
+    /// Identify the previously shipped driver in the current vrserver. Only its
+    /// unchanged header and heartbeat fields are read, never its settings or walk.
+    #[cfg(windows)]
+    pub fn previous_driver_running(pid: u32) -> bool {
+        use crate::win::*;
+        let name = wide(r"Local\OrbitersSmoothTracking");
+        // SAFETY: NUL-terminated name, read access only.
+        let handle = unsafe { OpenFileMappingW(FILE_MAP_READ, 0, name.as_ptr()) };
+        handle != 0 && Mapping::map(handle, false, FILE_MAP_READ)
+            .is_ok_and(|view| previous_driver(view.block(), pid, tick_ms()))
+    }
+
     /// The driver, while it runs: its heartbeat moved in the last [`crate::HEARTBEAT_TIMEOUT_MS`]. `None` when SteamVR
     /// is not running, did not load the driver (not installed, installed after SteamVR started, or turned off by
     /// Safe Mode), or the driver is of a version that does not know this block.
@@ -274,7 +299,7 @@ pub struct WalkLink {
 }
 
 impl WalkLink {
-    /// Opens the block the service made, preserving the session?s carry, this process its writer. An error until the service made
+    /// Opens the block the service made, preserving the session's carry, this process its writer. An error until the service made
     /// it (or everywhere but Windows, where the walk stays with the play space).
     pub fn open() -> io::Result<WalkLink> {
         Self::open_named(CONTROL_NAME)
@@ -346,6 +371,23 @@ mod tests {
     use crate::{win, DriverReport};
     use std::sync::atomic::{AtomicBool, AtomicU32};
     use std::sync::Arc;
+
+    #[test]
+    fn only_a_fresh_previous_layout_heartbeat_from_this_vrserver_means_restart() {
+        // SAFETY: zero is a valid initial value for each shared atomic field.
+        let block: ControlBlock = unsafe { std::mem::zeroed() };
+        block.magic.store(MAGIC, Ordering::Release);
+        block.version.store(1, Ordering::Relaxed);
+        block.size.store(448, Ordering::Relaxed);
+        block.driver_pid.store(81, Ordering::Relaxed);
+        block.driver_heartbeat.store(1, Ordering::Relaxed);
+        block.driver_tick_ms.store(1000, Ordering::Release);
+        assert!(previous_driver(&block, 81, 1100));
+        assert!(!previous_driver(&block, 82, 1100));
+        assert!(!previous_driver(&block, 81, 1001 + crate::HEARTBEAT_TIMEOUT_MS));
+        block.version.store(VERSION, Ordering::Relaxed);
+        assert!(!previous_driver(&block, 81, 1100));
+    }
 
     /// VRR-47: one translated text in what the driver is made of put the app's whole catalogue, and a JSON reader, inside SteamVR. Only [`words`], which the driver never calls, has any.
     #[test]

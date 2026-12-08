@@ -299,7 +299,16 @@ impl Service {
             steamvr_pid: snap.steamvr.pid,
             overlay: snap.steamvr.overlay,
         };
-        let note = self.smoothing.locked().keep(&world);
+        let mut smoothing = self.smoothing.locked();
+        let was_previous = smoothing.previous_loaded;
+        let note = smoothing.keep(&world);
+        if was_previous != smoothing.previous_loaded {
+            use crate::state::{WalkPath, WhyPlaySpace};
+            if matches!(self.ctl.view().steamvr.walk_path, Some(WalkPath::PlaySpace(WhyPlaySpace::OldDriver | WhyPlaySpace::NotRunning))) {
+                self.ctl.set_walk_path(crate::tracking::walk_path_said(WalkPath::PlaySpace(WhyPlaySpace::NotRunning), smoothing.previous_loaded));
+            }
+        }
+        drop(smoothing);
         self.ctl.set_tracking_note(note);
     }
 
@@ -752,7 +761,7 @@ impl Service {
             ToService::PerfTurns { turns } => crate::perf::keeper().locked().turns(*turns),
             ToService::PerfReport { command } => ctl.perf(command),
             ToService::Booster { command } => ctl.booster_command(command),
-            ToService::WalkPath { path } => ctl.set_walk_path(crate::tracking::walk_path_said(path)),
+            ToService::WalkPath { path } => ctl.set_walk_path(crate::tracking::walk_path_said(path, self.smoothing.locked().previous_loaded)),
             // Which Talk button is held matters: the service lets it go when that window or overlay goes away.
             ToService::N4n0 { command: N4n0Command::Talk { down, stamp, press } } => {
                 if role == Role::Overlay {

@@ -130,6 +130,7 @@
   "Recording": "録画中",
   "Recording without your avatar, as Local User is off in VRChat's camera: it is hidden on your side while this records, and comes back after. Others still see you.": "VRChatのカメラでLocal Userがオフになっているため、アバターなしで録画しています。録画中は自分の画面でだけアバターが非表示になり、終わると元に戻ります。ほかの人にはアバターが見えています。",
   "Removed.": "削除しました。",
+  "The updated tracking driver is installed. Restart SteamVR to use it.": "更新されたトラッキングドライバーがインストールされました。SteamVR を再起動すると使用できます。",
   "Restart SteamVR once for the better Fast walk.": "より良い早歩きには、SteamVRを一度再起動してください。",
   "Restart SteamVR once for the better Fast walk. Until then it moves the play space, so OVR Advanced Settings' drag and turn put you back.": "より良い早歩きを使うには、SteamVRを一度再起動してください。それまではプレイスペースを動かすため、OVR Advanced Settingsのドラッグや回転で元の位置に戻ります。",
   "Running": "起動中",

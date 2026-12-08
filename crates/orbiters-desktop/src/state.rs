@@ -601,7 +601,8 @@ impl WalkPath {
         use orbiters_i18n::mark;
         match self {
             WalkPath::Driver | WalkPath::PlaySpace(WhyPlaySpace::Setting) => None,
-            WalkPath::PlaySpace(WhyPlaySpace::NotRunning | WhyPlaySpace::OldDriver) => Some(mark("Restart SteamVR once for the better Fast walk.")),
+            WalkPath::PlaySpace(WhyPlaySpace::OldDriver) => Some(mark("The updated tracking driver is installed. Restart SteamVR to use it.")),
+            WalkPath::PlaySpace(WhyPlaySpace::NotRunning) => Some(mark("Restart SteamVR once for the better Fast walk.")),
             WalkPath::PlaySpace(WhyPlaySpace::SafeMode | WhyPlaySpace::TurnedOff) => Some(mark("Turn orbiters_smooth on in SteamVR for the better Fast walk.")),
             WalkPath::PlaySpace(WhyPlaySpace::Refused) => Some(mark("The driver could not carry your devices here.")),
             WalkPath::PlaySpace(WhyPlaySpace::OtherTrackingSystem) => Some(mark("Fast walk moves the play space to keep your trackers aligned.")),
@@ -613,7 +614,8 @@ impl WalkPath {
         use orbiters_i18n::mark;
         match self {
             WalkPath::Driver | WalkPath::PlaySpace(WhyPlaySpace::Setting) => None,
-            WalkPath::PlaySpace(WhyPlaySpace::NotRunning | WhyPlaySpace::OldDriver) => {
+            WalkPath::PlaySpace(WhyPlaySpace::OldDriver) => Some(mark("The updated tracking driver is installed. Restart SteamVR to use it.")),
+            WalkPath::PlaySpace(WhyPlaySpace::NotRunning) => {
                 Some(mark("Restart SteamVR once for the better Fast walk. Until then it moves the play space, so OVR Advanced Settings' drag and turn put you back."))
             }
             WalkPath::PlaySpace(WhyPlaySpace::SafeMode) => {
@@ -1356,6 +1358,8 @@ mod tests {
             assert!(path.lesser_words().is_none() && path.lesser_short().is_none(), "{path:?}");
         }
         let restart = WalkPath::PlaySpace(OldDriver).lesser_short().unwrap();
+        assert_ne!(Some(restart), WalkPath::PlaySpace(NotRunning).lesser_short());
+        assert_eq!(Some(restart), WalkPath::PlaySpace(OldDriver).lesser_words());
         assert!(restart.contains("Restart SteamVR"), "one step: {restart}");
     }
 }

@@ -130,6 +130,7 @@
   "Recording": "Grabando",
   "Recording without your avatar, as Local User is off in VRChat's camera: it is hidden on your side while this records, and comes back after. Others still see you.": "Grabando sin tu avatar, porque Local User está desactivado en la cámara de VRChat: se oculta de tu lado mientras graba y vuelve después. Los demás te siguen viendo.",
   "Removed.": "Quitado.",
+  "The updated tracking driver is installed. Restart SteamVR to use it.": "El controlador de seguimiento se ha actualizado. Reinicia SteamVR para usarlo.",
   "Restart SteamVR once for the better Fast walk.": "Reinicia SteamVR una vez para el mejor Paso rápido.",
   "Restart SteamVR once for the better Fast walk. Until then it moves the play space, so OVR Advanced Settings' drag and turn put you back.": "Reinicia SteamVR una vez para usar el mejor Paso rápido. Hasta entonces mueve el espacio de juego, así que el arrastre y el giro de OVR Advanced Settings te devuelven atrás.",
   "Running": "En ejecución",

@@ -1281,8 +1281,10 @@ fn headset_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> boo
             widgets::field(ui, tr("Through SteamVR's driver"), Some(tr("Moves every device rather than the play space, so OVR Advanced Settings' drag and turn add up with your walk. Turn it off only if Fast walk misbehaves.")), 48.0, |ui| {
                 apply |= widgets::toggle(ui, "walk-through-driver", &mut draft.walk_boost.through_driver);
             });
-            // One thing to do, where it is seen: why the better way is not in use, while it is not.
-            if let Some(words) = cx.snap.steamvr.walk_path.and_then(crate::state::WalkPath::lesser_words) {
+        }
+        let path = cx.snap.steamvr.walk_path;
+        if draft.walk_boost.enabled || path == Some(crate::state::WalkPath::PlaySpace(crate::state::WhyPlaySpace::OldDriver)) {
+            if let Some(words) = path.and_then(crate::state::WalkPath::lesser_words) {
                 widgets::separator(ui);
                 widgets::field(ui, tr("Fast walk's lesser mode"), Some(tr(words)), 0.0, |_| {});
             }

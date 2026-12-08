@@ -56,4 +56,5 @@ The contract on cost (`crate::appearance::Motion`, `Wallpaper`; tests beside the
 
 Measure with `orbiters-desktop --gpu-bench backgrounds [--gpu integrated|graphics-card]` (each scene's passes, timestamps), and
 `--gpu-bench live --backdrop <id>` for the window. `--gpu-bench backgrounds --pictures <folder>` saves each scene alone and as it
-lies behind a page. Screenshots: `--only appearance`, and `--appearance <palette>[:<font>[:<background>]]` on any scene.
+lies behind a page. Screenshots: `--only appearance`, and `--appearance <palette>[:<font>[:<background>[:<its colours>]]]` on any scene
+(`orbiters:nunito:pattern-waves:accent`).

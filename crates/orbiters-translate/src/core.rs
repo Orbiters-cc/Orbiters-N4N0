@@ -1572,8 +1572,12 @@ mod tests {
         next.tracker.update(0.3, vec![line("西口", 0.0)], &|_| Seen::Open);
         assert_eq!(next.after_look(0.3, gaze(0.0), Default::default()).quads.len(), 1);
         // A damaged line is skipped, the rest read.
-        std::fs::write(&path, "not json\n[\"fr\",\"東口\",\"Sortie est\"]\n").unwrap();
+        next.cache.put("fr", "東口", "Sortie est".into());
+        next.cache.save(&path).unwrap();
+        let valid = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("not json\n{valid}[\"fr\",\"East\",\"Est\"]\n")).unwrap();
         let c = Cache::load(&path);
+        assert_eq!(c.get("fr", "East").map(String::as_str), Some("Est"));
         assert_eq!(c.get("fr", "東口").map(String::as_str), Some("Sortie est"));
         let _ = std::fs::remove_dir_all(&dir);
     }

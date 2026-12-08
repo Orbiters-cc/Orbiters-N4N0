@@ -1366,6 +1366,8 @@ const LAG_LEARN_DEG_S: f32 = 25.0;
 /// rule.
 #[derive(Clone, Debug, Default)]
 pub struct Reposition {
+    /// During an unverified pickup a carried orientation alone cannot resolve four corners.
+    pub pending_anchor: Option<Matrix34>,
     measuring: Option<Measuring>,
     samples: Vec<Sample>,
     /// Measures left aside because the holding hand moved (undated pictures only).
@@ -2160,6 +2162,14 @@ impl Reposition {
 
     fn oriented_sample(&mut self, m: &Measured, held: Option<usize>) -> Result<Sample, &'static str> {
         let mut s = self.dated(m, held)?;
+        if let Some(anchor) = self.pending_anchor {
+            if m.method != Method::Marks {
+                return Err("waiting for the camera marks to confirm the pickup"); // i18n: not shown (diagnostics)
+            }
+            if !s.odd && turned_deg(&s.room, &anchor) > LYING_SAME_DEG {
+                return Err("the unconfirmed grip cannot orient four corners: waiting for the fifth mark"); // i18n: not shown (diagnostics)
+            }
+        }
         if m.method == Method::Marks {
             if self.tracking_lost {
                 return Err("waiting for headset and holding controller tracking"); // i18n: not shown (diagnostics)
@@ -2438,10 +2448,10 @@ impl Reposition {
         };
         // In the room only while no hand near it moved since its pictures' moments (an unknown holder stays unknown).
         let room = match &chosen {
-            Some(a) if held.is_none() => self.room_holds(&a.votes, now),
+            Some(a) if held.is_none() || self.pending_anchor.is_some() => self.room_holds(&a.votes, now),
             _ => Steady::Room,
         };
-        let chosen = if room == Steady::Room { chosen } else { self.settled_room(&marks, now) };
+        let chosen = if room == Steady::Room { chosen } else if held.is_none() { self.settled_room(&marks, now) } else { None };
         if let Some(a) = chosen.filter(|_| held.is_some() || said != Rides::Unresolved) {
             self.measuring = None;
             if held != m.held {
@@ -2633,7 +2643,7 @@ pub const KEEP_EVERY: Duration = Duration::from_millis(100);
 /// A short burst after a grab, set-down or change, so the first three frames
 /// do not have to span two of the background keeper's 100 ms intervals.
 pub const GRAB_EVERY: Duration = Duration::from_millis(40);
-const GRAB_SEARCH_FOR: Duration = Duration::from_millis(850);
+const GRAB_SEARCH_FOR: Duration = Duration::from_secs(2);
 const GRAB_RETRY: Duration = Duration::from_secs(8);
 
 #[derive(Clone, Copy, Debug)]
@@ -2718,6 +2728,8 @@ pub struct Keeper {
     /// Scale actually measured by stereo consensus, independent of whether the copy can be moved.
     pub measured_unit: Option<f32>,
     pub grab_reader: GrabReader,
+    pub carrier: Option<usize>,
+    previous_mark: Option<Sample>,
     pub waiting_for_hand: bool,
     pub oriented: Option<(Instant, Matrix34)>,
 }
@@ -2729,6 +2741,8 @@ impl Keeper {
         self.confirmed = None;
         self.waiting_for_hand = false;
         self.grab_reader = GrabReader::default();
+        self.carrier = None;
+        self.previous_mark = None;
         self.measured_unit = None;
     }
 
@@ -2773,6 +2787,7 @@ impl Keeper {
         let current = |of: &[Sample], holder: Option<usize>| {
             let a = newest_agreeing(of)?;
             if a.votes.len() < KEEP_AGREEING || a.at != newest.at { return None; }
+            if rp.pending_anchor.is_some() && rp.room_holds(&a.votes, now) != Steady::Room { return None; }
             if let Some(h) = holder {
                 let mut last = newest.in_frame(Some(h))?;
                 last.moments.1 = last.moments.1.max(now);
@@ -2785,6 +2800,17 @@ impl Keeper {
         let eligible: Vec<Sample> = self.samples.iter().map(|(.., s)| *s).filter(|s| matches!(rp.steadiness(s, held), Steady::Room | Steady::Still)).collect();
         let marks: Vec<Sample> = eligible.iter().filter(|s| s.method == Method::Marks).copied().collect();
         let said = rides(&marks);
+        // A certified observation survives parking. The next settled pictures
+        // can establish transport even when the reader slept during the carry.
+        let transport = match self.previous_mark {
+            Some(previous) if marks.first().is_some_and(|first| previous.at < first.at) => {
+                let mut span = vec![previous];
+                span.extend(marks.iter().copied());
+                rides(&span)
+            }
+            _ => said,
+        };
+        self.carrier = match transport { Rides::Hand(h) => Some(h), _ => None };
         // A release can follow a movement in this batch of pictures. The
         // latest three may prove both nearby hands still through this turn.
         let settled = || {
@@ -2799,6 +2825,7 @@ impl Keeper {
             if let Some(a) = current(&of, to) {
                 self.samples.clear();
                 self.confirmed = Some((now, Method::Marks));
+                self.previous_mark = Some(newest);
                 let stereo = a.stereo * 2 > a.votes.len();
                 self.measured_unit = stereo.then_some(a.unit);
                 return Some((a.panel, if stereo { a.unit } else { copy_unit }, Method::Marks, stereo, to));
@@ -2815,6 +2842,7 @@ impl Keeper {
                 self.oriented = Some((a.at, a.panel));
             }
             self.confirmed = Some((now, method));
+            if method == Method::Marks { self.previous_mark = Some(newest); }
             let stereo = a.stereo * 2 > a.votes.len();
             if method == Method::Marks {
                 self.measured_unit = stereo.then_some(a.unit);

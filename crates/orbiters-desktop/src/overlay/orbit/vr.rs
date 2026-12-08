@@ -1961,7 +1961,13 @@ impl OrbitVr {
         let samples = if input_read { actions.camera_trigger_samples(steamvr) } else { [None; 2] };
         let triggers = std::array::from_fn(|h| self.camera_triggers[h].scene_press(samples[h]));
         self.camera_measure();
-        let (frame, happened) = self.camera_reckon.step_viewed_at(Instant::now(), hands, grips, triggers, head.as_ref().map(space::position));
+        let menu = self.buttons.open() != Open::Closed || self.buttons.main_menu() || self.camera_lining;
+        let blocked = self.grip_block.blocked();
+        let occupied = std::array::from_fn(|h| menu || blocked[h] || self.standalone.held() == Some(h));
+        if self.camera_reckon.pending_anchor().is_some() && held.is_some_and(|h| occupied[h]) {
+            self.camera_grab_window = Default::default();
+        }
+        let (frame, happened) = self.camera_reckon.camera_step(Instant::now(), hands, grips, triggers, head.as_ref().map(space::position), occupied);
         let stepped = frame;
         let frame = if self.camera_lining { frame } else { self.camera_resync_turn(frame, hands, grips, &happened) };
         let frame = self.camera_reposition_turn(steamvr, head, hands, grips, frame, sandbox, prediction);
@@ -2080,6 +2086,7 @@ impl OrbitVr {
                 super::super::vr_log::line(&format!("camera reposition: a stalled turn's {} moments asked of SteamVR's history, {kept} kept ({} in all)", missing.len(), self.camera_reposition.filled())); // i18n: not shown (diagnostics)
             }
         }
+        self.camera_reposition.pending_anchor = self.camera_reckon.pending_anchor();
         let interrupted = self.camera_reposition.turn(now, head, hands, self.camera_reckon.held_hand(), frame_clock.map(|v| v.0), ahead);
         self.camera_history_turns = self.camera_history_turns.wrapping_add(1);
         if self.camera_history_turns % 6 == 0 {
@@ -2108,9 +2115,8 @@ impl OrbitVr {
         }
         let mut frame = match (lab, frame) {
             (Some(ask), Some(at)) if ask.by_mm != [0.0; 3] || ask.deg != [0.0; 3] => {
-                let held = self.camera_reckon.held_hand();
                 let moved = super::camera_reckon::then(&at, &rp::offset(ask.by_mm.map(|v| v / 1000.0), ask.deg));
-                self.camera_reckon.put(held, moved, held.and_then(|h| hands[h]));
+                self.camera_reckon.move_copy(moved, hands);
                 super::super::vr_log::line(&format!("camera reposition: the lab moved the copy by {:?} mm and {:?}°", ask.by_mm, ask.deg)); // i18n: not shown (diagnostics)
                 Some(moved)
             }
@@ -2244,7 +2250,7 @@ impl OrbitVr {
                 let aim_at = match self.camera_reposition.latest_marks() {
                     Some((panel, u, None)) => Some((panel, u)),
                     Some((panel, u, Some(h))) => hands[h].map(|hand| (super::camera_reckon::then(&hand, &panel), u)).or(copy),
-                    None => self.camera_reposition.carried_aim(hands).or(copy),
+                    None => self.camera_reposition.carried_aim(hands).or_else(|| self.camera_reckon.search_aim(hands).map(|p| (p, unit_now))).or(copy),
                 };
                 if let Some(aim_at) = aim_at {
                     // Start with the believed panel whenever it projects into view, including on the first press.
@@ -2327,7 +2333,7 @@ impl OrbitVr {
                         // Exactly there, at its measured width. Nothing is kept for the avatar's next openings: what drifted since this
                         // opening is not where the camera opens (the sandbox, 2026-12-05: kept, an injected drift became the next opening's).
                         self.camera_reckon.shift([0.0; 3], Some(rp::width_m(measured_unit)));
-                        self.camera_reckon.put(held, room, held.and_then(|h| hands[h]));
+                        self.camera_reckon.put_marks(held, room, hands, match rides { rp::Rides::Hand(h) => Some(h), _ => None });
                         self.camera_resync.repositioned();
                         self.camera_blend = None;
                         self.camera_measuring.measured = true;
@@ -2441,10 +2447,15 @@ impl OrbitVr {
             let mut fresh = false;
             if let Some(looker) = self.camera_looker.as_ref() {
                 if looking {
-                    let aim = self.camera_keeper.marks_aim(now, held, hands).unwrap_or((at, unit));
+                    let aim = self.camera_keeper.marks_aim(now, held, hands).unwrap_or_else(|| (self.camera_reckon.search_aim(hands).unwrap_or(at), unit));
                     looker.aim(rp::Aim { record_grab: sandbox && grab_only, trace_press: None, markers: None, believed: Some(aim), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(aim.1), every, wide: false, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
                     for look in looker.take(&mut self.camera_reposition, now + ahead) {
-                        let kept = look.result.and_then(|m| self.camera_reposition.kept_measure(&mut self.camera_keeper, now, &m, held));
+                        let kept = look.result.and_then(|m| {
+                            if self.camera_reckon.marks_control && m.method != rp::Method::Marks {
+                                return Err("only the camera marks can confirm this placement"); // i18n: not shown (diagnostics)
+                            }
+                            self.camera_reposition.kept_measure(&mut self.camera_keeper, now, &m, held)
+                        });
                         if let Some(optics) = look.trace {
                             crate::flight::push(crate::flight::Rec::GrabLook { t: crate::flight::now(), optics, held, refused: kept.err() });
                         }
@@ -2477,6 +2488,9 @@ impl OrbitVr {
             let decided = copy.map(|copy| self.camera_keeper.decide(&self.camera_reposition, now, &copy, unit, held));
             self.camera_keep_frame_time += validating.elapsed();
             if matches!(decided, Some(None)) && self.camera_keeper.confirmed == Some((now, rp::Method::Marks)) {
+                if self.camera_reckon.pending_anchor().is_some() {
+                    self.camera_reckon.put_marks(held, at, hands, self.camera_keeper.carrier);
+                }
                 if grab_only {
                     if let Some(v) = view { self.camera_keeper.grab_reader.aligned(v); }
                 }
@@ -2510,7 +2524,7 @@ impl OrbitVr {
                 if stereo {
                     self.camera_reckon.shift([0.0; 3], Some(rp::width_m(kept_unit)));
                 }
-                self.camera_reckon.put(held, room, hand);
+                self.camera_reckon.put_marks(held, room, hands, self.camera_keeper.carrier);
                 if grab_only && by == rp::Method::Marks {
                     if let Some(v) = view {
                         self.camera_keeper.grab_reader.aligned(rp::GrabView { held, copy: panel, unit: self.camera_reckon.unit(), ..v });
@@ -2653,8 +2667,11 @@ impl OrbitVr {
             let received = now.checked_sub(Duration::from_nanos(consumed.saturating_sub(ns))).unwrap_or(now);
             crate::flight::push(crate::flight::Rec::CameraPose { t: consumed, received: ns, pose, smooth: options.smooth, level: options.level });
             self.camera_session.vrchat(now, received, pose, options.smooth, options.level);
-            done.extend(self.camera_resync.heard(received, pose, options, &mut self.camera_reckon));
+            if !self.camera_reckon.marks_control {
+                done.extend(self.camera_resync.heard(received, pose, options, &mut self.camera_reckon));
+            }
         }
+        if self.camera_reckon.marks_control { return frame; }
         done.extend(self.camera_resync.settle(now, &mut self.camera_reckon));
         // i18n: not shown (a record's fields)
         for what in &done {
@@ -2739,7 +2756,7 @@ impl OrbitVr {
     fn camera_measure(&mut self) {
         let Some(seen) = self.camera_stereo_sighting.take() else { return };
         let m = &self.camera_measuring;
-        if !m.reads_outline(seen.at, self.camera_lining, self.camera_resync.on_marks()) {
+        if self.camera_reckon.marks_control || !m.reads_outline(seen.at, self.camera_lining, self.camera_resync.on_marks()) {
             return;
         }
         if m.by_person {

@@ -1756,9 +1756,13 @@ pub(crate) mod stack {
             match above() {
                 // VRChat itself topmost (verify-r15): ours in its band, right under what covers it there, else on top of that band.
                 Some(game) if topmost(game) => {
-                    let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
                     if let Some(cover) = over(game) {
+                        // With a system hard-error dialog up, Windows can move an already-topmost panel just below the dialog
+                        // despite accepting our insert-after. Enter the game's topmost band at the cover instead.
+                        let _ = SetWindowPos(hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags);
                         let _ = SetWindowPos(hwnd, Some(cover), 0, 0, 0, 0, flags);
+                    } else {
+                        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
                     }
                 }
                 Some(game) => match over(game) {
@@ -3846,6 +3850,30 @@ mod tests {
     #[test]
     fn ours_stay_under_a_topmost_cover_of_a_topmost_vrchat() {
         let _alone = windows_alone();
+        use windows::core::{HSTRING, Owned};
+        use windows::Win32::System::StationsAndDesktops::{
+            CreateDesktopW, SetThreadDesktop, DESKTOP_CREATEWINDOW, DESKTOP_ENUMERATE, DESKTOP_READOBJECTS, DESKTOP_WRITEOBJECTS, HDESK,
+        };
+
+        // A system error dialog on the input desktop can override even a successful SetWindowPos.
+        // Give these three windows their own real z-order for the duration of this test.
+        let name = HSTRING::from(format!("OrbitersTopmostCover-{}", uuid::Uuid::new_v4()));
+        let access = DESKTOP_CREATEWINDOW.0 | DESKTOP_ENUMERATE.0 | DESKTOP_READOBJECTS.0 | DESKTOP_WRITEOBJECTS.0;
+        // SAFETY: this test owns the new desktop until its window thread has exited.
+        let desktop = unsafe { Owned::new(CreateDesktopW(&name, None, None, Default::default(), access, None).expect("create test desktop")) };
+        let handle = (*desktop).0 as usize;
+        let result = std::thread::spawn(move || {
+            // SAFETY: the desktop handle is process-wide. This new thread has no windows or hooks yet.
+            unsafe { SetThreadDesktop(HDESK(handle as *mut _)) }.expect("attach test window thread");
+            check_topmost_cover_order();
+        })
+        .join();
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    fn check_topmost_cover_order() {
         let client = vec2(320.0, 180.0);
         let at = off_screen(client);
         // SAFETY: a plain query.
@@ -3863,11 +3891,48 @@ mod tests {
         ours.place(at, 255);
         assert_eq!(order(&[cover.0, ours.hwnd, game.0]), [cover.0, ours.hwnd, game.0], "under the cover, right above VRChat");
         assert!(stack::holds(game.0, &[ours.hwnd]));
+        check_system_dialog_placement(at, client, game.0, cover.0, ours.hwnd);
         stack::set(None);
         // SAFETY: a plain query.
         assert_eq!(unsafe { GetForegroundWindow() }, front, "nothing took the keyboard");
         assert!(!pointer::takes_now(game.0 .0 as isize), "VRChat not in front: the hook keeps nothing");
         assert!(!pointer::takes_now(0));
+    }
+
+    // Model the observed system dialog without generating a real OS error: while our panel is already topmost,
+    // a nominally successful insert after the cover lands directly under the dialog. Only the test panel is subclassed.
+    fn check_system_dialog_placement(at: POINT, client: Vec2, game: HWND, cover: HWND, panel: HWND) {
+        use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+        use windows::Win32::UI::WindowsAndMessaging::{SWP_NOMOVE, WINDOWPOS, WM_WINDOWPOSCHANGING};
+
+        unsafe extern "system" fn redirect(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, cover: usize, dialog: usize) -> LRESULT {
+            if msg == WM_WINDOWPOSCHANGING {
+                // SAFETY: this message supplies the mutable WINDOWPOS for the duration of the callback.
+                let pos = unsafe { &mut *(l.0 as *mut WINDOWPOS) };
+                if pos.hwndInsertAfter.0 as usize == cover && stack::topmost(hwnd) {
+                    pos.hwndInsertAfter = HWND(dialog as *mut _);
+                }
+            }
+            // SAFETY: forward the same message on the panel's window thread.
+            unsafe { DefSubclassProc(hwnd, msg, w, l) }
+        }
+
+        let dialog = StandIn::new(at, client);
+        let flags = SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        // SAFETY: all handles are live on this thread. The callback keeps only HWND values and is removed before we assert.
+        let (before, after) = unsafe {
+            SetWindowPos(dialog.0, Some(HWND_TOPMOST), 0, 0, 0, 0, flags).expect("topmost dialog");
+            assert!(SetWindowSubclass(panel, Some(redirect), cover.0 as usize, dialog.0.0 as usize).as_bool());
+            SetWindowPos(panel, Some(cover), 0, 0, 0, 0, flags).expect("Windows accepted the redirected move");
+            let before = order(&[dialog.0, cover, panel, game]);
+            stack::lay(panel);
+            let after = order(&[dialog.0, cover, panel, game]);
+            assert!(RemoveWindowSubclass(panel, Some(redirect), cover.0 as usize).as_bool());
+            (before, after)
+        };
+        assert_eq!(before, [dialog.0, panel, cover, game], "the dialog redirected the insert-after");
+        assert_eq!(after, [dialog.0, cover, panel, game], "the cover and the system dialog both stay above ours");
+        assert!(stack::topmost(panel) && stack::holds(game, &[panel]));
     }
 
     /// verify-r15: a window at rest is not given to Windows again; moved, faded or repainted it is.

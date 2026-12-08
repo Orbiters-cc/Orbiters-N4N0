@@ -324,6 +324,10 @@ fn the_drawing_window_can_finish_before_or_after_readback() {
     m.exposure = Some((Eyes::Frame, at(103), at(106)));
     assert!(!r.ready_for_poses(&m, at(130)));
     assert!(r.ready_for_poses(&m, at(154)));
+    r.read_heads.push_back((at(125), Some(identity())));
+    assert!(!r.ready_for_poses(&m, at(155)), "a predicted pose is ahead of the independent head polls");
+    r.read_heads.push_back((at(154), Some(identity())));
+    assert!(r.ready_for_poses(&m, at(177)));
     m.frame_time_s = None;
     assert!(!r.ready_for_poses(&m, at(115)));
 }

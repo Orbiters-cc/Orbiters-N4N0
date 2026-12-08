@@ -2103,16 +2103,19 @@ impl Controller {
     pub fn follow_worn_kit(self: &Shared) {
         let epoch=self.kit_epoch.locked().clone();
         let running = self.view().vrchat.running;
-        let (kit, marks) = if running {
+        let (kit, marks, marks_lit) = if running {
             let tree = self.vrchat_avatar_values().1;
-            (orbiters_core::osc::capture_kit_in(&tree), orbiters_core::osc::capture_marks_in(&tree))
-        } else { (None, None) };
+            let lit = tree.iter().any(|(path, value)| path.strip_prefix(PARAMETERS_PREFIX) == Some(orbiters_core::osc::MARKS_PARAMETER)
+                && matches!(value, OscValue::Bool(true)));
+            (orbiters_core::osc::capture_kit_in(&tree), orbiters_core::osc::capture_marks_in(&tree), lit)
+        } else { (None, None, false) };
         self.apply_kit_observation_kept(&epoch,kit,marks,running);
         // The camera's Local User mask, for Reposition: off, the camera does not show the avatar's marks.
         let local = if running { self.local_user() } else { None };
         self.update_if(|s| { let changed = s.camera_local_user != local; s.camera_local_user = local; changed });
-        // The marks are asked for again now and then while wanted: one lost packet, or VRChat's OSC turned off and on, must not leave them off.
-        if self.camera_marks.load(Ordering::Acquire) && running { self.send_camera_marks(true); }
+        // Reassert the desired state if a lost OSC packet left the avatar lit after release.
+        let wanted = self.camera_marks.load(Ordering::Acquire);
+        if running && (wanted || marks_lit) { self.send_camera_marks(wanted); }
         if self.view().camera_open_said.is_none() {
             let route = self.camera_route.load(Ordering::Acquire);
             let camera = self.camera_values().into_iter().find_map(|(p,v)| match v {

@@ -1627,6 +1627,8 @@ mod tests {
         assert!(saved.orbit.camera_tiles && !saved.orbit.camera_pattern);
         let on: Settings = serde_json::from_value(serde_json::json!({ "orbit": { "camera_pattern": true } })).unwrap();
         assert!(on.orbit.camera_pattern);
+        let enabled: Settings = serde_json::from_value(serde_json::json!({ "orbit": { "camera_auto_reposition": true } })).unwrap();
+        assert!(serde_json::to_value(enabled.orbit).unwrap().get("camera_auto_reposition").is_none());
     }
 
     /// Enzo's saved settings: `levels` became milliseconds, and each smooths exactly as it did (strength × 120 ms).

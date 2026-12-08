@@ -310,3 +310,147 @@ fn replay_still_pictures(trusted: &Reposition, file: String) {
         assert!(r.filled() > 0 && error < 0.002 && at - start <= Duration::from_millis(900));
     }
 }
+
+#[test]
+fn the_drawing_window_can_finish_before_or_after_readback() {
+    let t = Instant::now();
+    let at = |ms| t + Duration::from_millis(ms);
+    let mut r = Reposition::default();
+    r.turn(t, Some(identity()), [None; 2], None, Some(1000.0), Duration::ZERO);
+    let mut m = Measured { frame_time_s: Some(1000.100), exposure: Some((Eyes::Frame, at(125), at(215))),
+        ..marked_at(identity(), identity()) };
+    assert!(r.ready_for_poses(&m, at(215)));
+    r.lag.push_back(0.043);
+    m.exposure = Some((Eyes::Frame, at(103), at(106)));
+    assert!(!r.ready_for_poses(&m, at(130)));
+    assert!(r.ready_for_poses(&m, at(154)));
+    r.read_heads.push_back((at(125), Some(identity())));
+    assert!(!r.ready_for_poses(&m, at(155)), "a predicted pose is ahead of the independent head polls");
+    r.read_heads.push_back((at(154), Some(identity())));
+    assert!(r.ready_for_poses(&m, at(177)));
+    m.frame_time_s = None;
+    assert!(!r.ready_for_poses(&m, at(115)));
+}
+
+#[test]
+fn a_free_hand_can_settle_beside_the_panel_during_a_press() {
+    let t = Instant::now();
+    let at = |ms| t + Duration::from_millis(ms);
+    let room = pos(0.0, 0.0, -0.3);
+    for late_move in [false, true] {
+        let mut r = Reposition::default();
+        for ms in (0..=500).step_by(10) {
+            let moved = ms >= 90 && (!late_move || ms < 470);
+            let near = pos(if moved { 0.02 } else { 0.0 }, 0.0, -0.25);
+            r.turn(at(ms), Some(identity()), [Some(near), Some(pos(1.0, 0.0, 0.0))], None, None, Duration::ZERO);
+        }
+        let samples: Vec<_> = [200, 400, 420, 440].map(|ms| Sample {
+            panel: room, room, unit: U4, at: at(ms), moments: (at(ms-130), at(ms+10)), method: Method::Marks, stereo: true,
+            hand: None, hands: [None; 2], odd: true, way_up: "", frame_index: Some(ms as u32),
+        }).into();
+        assert_eq!(r.settled_room(&samples, at(490)).is_some(), !late_move);
+    }
+}
+
+#[test]
+fn keeper_validates_ten_fresh_pictures_per_second_without_moving_an_aligned_panel() {
+    let t = Instant::now();
+    let mut rp = Reposition::default();
+    let mut keeper = Keeper::default();
+    let grip = pos(0.0, 0.0, -0.10);
+    let mut cost = Duration::ZERO;
+    let mut checks = 0;
+    for ms in (0..=10_200).step_by(10) {
+        let at = t + Duration::from_millis(ms);
+        let clock = 1000.0 + ms as f64 / 1000.0;
+        rp.turn(at, Some(identity()), [Some(identity()), None], Some(0), Some(clock), Duration::ZERO);
+        if ms < 300 || ms % 100 != 0 { continue; }
+        let m = Measured { frame_index: Some(ms as u32), frame_time_s: Some(clock - 0.025), unit: U4, ..marked_at(grip, identity()) };
+        let began = Instant::now();
+        rp.kept_measure(&mut keeper, at, &m, Some(0)).unwrap();
+        let put = keeper.decide(&rp, at, &grip, U4, Some(0));
+        cost += began.elapsed();
+        assert!(put.is_none());
+        checks += 1;
+        if checks == 1 {
+            let hands = [Some(pos(0.20, 0.0, 0.0)), None];
+            let (aim, _) = keeper.marks_aim(at + KEEP_EVERY, Some(0), hands).expect("one marked stereo frame guides the next crop");
+            assert!(apart_m(&aim, &then(&hands[0].unwrap(), &grip)) < 0.0001);
+            assert!(keeper.confirmed.is_none());
+            assert!(keeper.marks_aim(at, None, hands).is_none());
+            assert!(keeper.marks_aim(at, Some(0), [None; 2]).is_none());
+            assert!(keeper.marks_aim(at + KEEP_EVERY * 4, Some(0), hands).is_none());
+        }
+        if checks >= KEEP_AGREEING { assert_eq!(keeper.confirmed, Some((at, Method::Marks))); }
+    }
+    assert_eq!(checks, 100);
+    println!("100 fresh pictures over ten simulated seconds, {:.3} ms/s in overlay validation", cost.as_secs_f64() * 100.0);
+}
+
+#[test]
+fn aligned_grab_parks_both_readers_and_wakes_on_a_pass_release_or_drift() {
+    let now = Instant::now();
+    let mut reader = GrabReader::default();
+    let view = GrabView { held: Some(0), copy: identity(), unit: U4, head: identity(), hands: [Some(identity()), None] };
+    assert!(reader.looking(now, view));
+    reader.aligned(view);
+    let began = Instant::now();
+    let busy_turns = (1..=21600).filter(|turn|
+        reader.looking(now + Duration::from_secs_f64(*turn as f64 / 72.0), view)
+    ).count();
+    let elapsed = began.elapsed();
+    assert_eq!(busy_turns, 0, "five minutes at 72 Hz without another optical read or independent head poll");
+    println!("confirmed idle grab: {busy_turns} optical requests over 300 s, scheduling {:.4} ms/s", elapsed.as_secs_f64() * 1000.0 / 300.0);
+    let later = now + Duration::from_secs(301);
+    let changed = GrabView { copy: pos(0.03, 0.0, 0.0), ..view };
+    assert!(reader.looking(later, changed));
+    reader.aligned(changed);
+    let pass = GrabView { held: Some(1), hands: [None, Some(identity())], ..changed };
+    assert!(reader.looking(later, pass));
+    reader.aligned(pass);
+    let released = GrabView { held: None, ..pass };
+    assert!(reader.looking(later, released));
+    assert!(reader.looking(later + Duration::from_millis(1500), released));
+    reader.aligned(released);
+    let drifted = GrabView { copy: pos(0.06, 0.0, 0.0), ..released };
+    assert!(reader.looking(later + Duration::from_millis(1780), drifted));
+}
+
+#[test]
+fn an_obstructed_still_grab_retries_after_the_free_hand_moves() {
+    let now = Instant::now();
+    let mut reader = GrabReader::default();
+    let view = GrabView { held: Some(0), copy: identity(), unit: U4, head: identity(), hands: [Some(identity()); 2] };
+    assert!(reader.looking(now, view));
+    assert!(!reader.looking(now + GRAB_SEARCH_FOR, view));
+    let uncovered = GrabView { hands: [Some(identity()), Some(pos(0.04, 0.0, 0.0))], ..view };
+    assert!(reader.looking(now + GRAB_SEARCH_FOR * 2, uncovered));
+    assert!(!reader.looking(now + GRAB_SEARCH_FOR * 3, uncovered));
+    assert!(reader.looking(now + GRAB_SEARCH_FOR * 3 + GRAB_RETRY, uncovered));
+}
+
+#[test]
+fn thirty_ms_stall_every_five_turns_uses_verified_head_history_and_detects_a_returning_head() {
+    let epoch = Instant::now();
+    for (trusted, excursion, expected) in [(false, false, Err(HEAD_UNCOVERED)), (true, false, Ok(())), (true, true, Err(HEAD_MOVED))] {
+        let mut r = Reposition::default();
+        r.history[0].agreed = if trusted { HISTORY_TRUSTED_AFTER } else { 0 };
+        let mut elapsed = Duration::ZERO;
+        let mut excursion_at = None;
+        for i in 0..15 {
+            elapsed += Duration::from_millis(if i % 5 == 4 { 11 + 30 } else { 11 });
+            let now = epoch + elapsed;
+            r.turn(now, Some(identity()), [None; 2], None, None, Duration::ZERO);
+            if i == 9 { excursion_at = Some(now - Duration::from_millis(21)); }
+            r.cover_head_gaps(now, |at| {
+                assert!(trusted && at <= now && now.duration_since(at) <= HISTORY_REACH);
+                Some(if excursion && excursion_at.is_some_and(|t| at.max(t).duration_since(at.min(t)) <= Duration::from_millis(4)) {
+                    pos(0.030, 0.0, 0.0)
+                } else { identity() })
+            });
+        }
+        let date = epoch + elapsed - Duration::from_millis(15);
+        let m = Measured { exposure: Some((Eyes::Frame, date, date)), ..marked_at(identity(), identity()) };
+        assert_eq!(r.check_eye_window(&m, Some(date)), expected);
+    }
+}

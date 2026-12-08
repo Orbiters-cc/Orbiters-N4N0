@@ -131,7 +131,7 @@ fn the_fifth_disc_on_the_opposite_edge_recovers_a_half_turn_from_pixels() {
     let (seed, mut shots) = opposite_edge(parts, &near, None, (guess, unit)).expect("other edge contains the fifth disc");
     for s in &mut shots { s.frame = Some(8); }
     let measured = measure_known(&shots[0], Some(&shots[1]), None, eyes(), width_m(unit), Some((seed, unit)), Known::default()).unwrap();
-    assert!(measured.odd && turned_deg(&measured.frame, &real) < 2.0 && apart_m(&measured.frame, &real) < 0.006);
+    assert!(measured.odd && turned_deg(&measured.frame, &real) < 2.0 && apart_m(&measured.frame, &real) < 0.005);
 }
 
 #[test]
@@ -144,7 +144,7 @@ fn common_disparity_bias_is_not_five_independent_depth_observations() {
     assert!(measure_known(&shots[0], Some(&shots[1]), None, pair(), width_m(U4), Some((real, U4)), Known::default()).is_err());
     let known = Known { width: true, way_up: false };
     let fixed = measure_known(&shots[0], Some(&shots[1]), None, pair(), width_m(U4), Some((real, U4)), known).expect("known width still places using both eyes");
-    assert!(!fixed.stereo && apart_m(&fixed.frame, &real) < 0.006 && turned_deg(&fixed.frame, &real) < 2.0);
+    assert!(!fixed.stereo && apart_m(&fixed.frame, &real) < 0.005 && turned_deg(&fixed.frame, &real) < 2.0);
 
 }
 

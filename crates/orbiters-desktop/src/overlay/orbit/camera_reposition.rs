@@ -1921,7 +1921,7 @@ impl Reposition {
             covered &= last.is_none_or(|t| at.duration_since(t) <= POSES_DENSE);
             last = Some(at);
         }
-        if covered { Ok(()) } else { Err("head tracking did not cover the picture's drawing window") } // i18n: not shown (diagnostics)
+        if covered { Ok(()) } else { Err(HEAD_UNCOVERED) }
     }
 
     /// Our clock's moment of SteamVR's clock time `sys`.
@@ -1939,7 +1939,14 @@ impl Reposition {
         let Some((_, _, read_end)) = m.exposure else { return true };
         let date = m.frame_time_s.and_then(|s| self.instant_of(s)).map(|t| shifted(t, self.lag_s()));
         let window_end = shifted(date.unwrap_or(read_end), DRAWN_LATEST_S);
-        pose_time >= window_end || pose_time.saturating_duration_since(read_end) >= HISTORY_REACH
+        if pose_time.saturating_duration_since(read_end) >= HISTORY_REACH { return true; }
+        if pose_time < window_end { return false; }
+        // The overlay's predicted pose may already be beyond the end although the
+        // real HMD poll that fills the gap up to it has not happened yet.
+        if self.read_heads.back().is_some_and(|(t, _)| *t < window_end) {
+            return self.check_eye_window(m, date) != Err(HEAD_UNCOVERED);
+        }
+        true
     }
 
     /// The pictures' lag learnt so far (the median), seconds.
@@ -2524,6 +2531,7 @@ fn newest_agreeing(samples: &[Sample]) -> Option<Agreed> {
 
 /// A vote whose earliest drawing moment is older than every pose kept ([`Reposition::steadiness`]).
 const UNKNOWN_EARLIER: &str = "no poses kept from its earliest drawing moment"; // i18n: not shown (diagnostics)
+const HEAD_UNCOVERED: &str = "head tracking did not cover the picture's drawing window"; // i18n: not shown (diagnostics)
 
 /// What a vote's moment says of it ([`Reposition::steadiness`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

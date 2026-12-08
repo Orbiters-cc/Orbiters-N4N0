@@ -51,14 +51,20 @@ fn letters_span_cover(line: &Line, read: &Placed, cover: &Placed) -> bool {
 /// visible strokes (especially after an adjacent overlay was blanked). Size the
 /// actual cover from those strokes. Sample in line coordinates so rotated text
 /// keeps its baseline. If the surface has no distinguishable ink, keep the OCR box.
+#[cfg(test)]
 fn ink_box(pair: &Pair, b: &TextBox, colours: Colours) -> TextBox {
-    measure_ink(pair, b, colours, false)
+    measure_ink(pair, b, colours, false, "", &mut None)
 }
 
-fn measure_ink(pair: &Pair, b: &TextBox, colours: Colours, wider: bool) -> TextBox {
+fn measure_ink(pair: &Pair, b: &TextBox, colours: Colours, wider: bool,
+    word: &str, body: &mut Option<crate::track::LetterBody>) -> TextBox {
     // When the connected strokes reach the first search boundary, find their actual
     // end before sizing the cover. The seed remains the original OCR row, so scanning
     // farther across an empty gap cannot annex a neighbouring line.
+    if !word.is_empty() && !b.vertical {
+        let inset=0.5*(1.-1./crate::runs::RUN_HEIGHT);
+        *body=Some(crate::track::LetterBody{letter:None,top:inset,bottom:1.-inset});
+    }
     let cross_pad = if wider { 1.0 } else { 0.3 };
     let cross_span = 1.0 + 2.0 * cross_pad;
     let h = b.thickness().max(1.0);
@@ -111,7 +117,7 @@ fn measure_ink(pair: &Pair, b: &TextBox, colours: Colours, wider: bool) -> TextB
         }
         Some((first, end))
     };
-    let on_search_edge = || if wider { b.clone() } else { measure_ink(pair, b, colours, true) };
+    let mut on_search_edge = || if wider { b.clone() } else { measure_ink(pair, b, colours, true, word, body) };
     let Some((y0, y1)) = extent(&ys, &v) else { return b.clone() };
     if y0 == 0 || y1 == ny { return on_search_edge(); }
     let mut xs = vec![0usize; nx];
@@ -138,6 +144,29 @@ fn measure_ink(pair: &Pair, b: &TextBox, colours: Colours, wider: bool) -> TextB
     let left = xs[..x0].iter().rposition(|&n| n > 0).map_or(u(x0) - side, |i| (u(x0) - side).max(middle(i + 1)));
     let right = xs[x1..].iter().position(|&n| n > 0).map_or(u(x1) + side, |i| (u(x1) + side).min(middle(x1 + i - 1)));
     let top = 0.5 * (crate::runs::RUN_HEIGHT - 1.0) * ink_h / h;
+    if !word.is_empty() && !b.vertical {
+        // Use an individual letter only when separated ink bands and OCR give the
+        // same count. Joined lettering uses the entire source run in the painter.
+        let mut bands = Vec::new();
+        let mut i=x0;
+        while i<x1 {
+            let begin=i;
+            while i<x1 && xs[i]>0 { i+=1; }
+            if i>begin {
+                let mut ink_rows=(y0..y1).filter(|&j| samples[j*nx+begin..j*nx+i].contains(&true));
+                if let Some(y)=ink_rows.next() { bands.push((y,ink_rows.last().unwrap_or(y)+1)); }
+            }
+            while i<x1 && xs[i]==0 { i+=1; }
+        }
+        let chars=word.chars().filter(|c| !c.is_whitespace());
+        if chars.clone().count()==bands.len() {
+            if let Some((letter,(y,z)))=chars.zip(bands).filter(|(c,_)|c.is_alphabetic())
+                .max_by_key(|(c,(y,z))|(c.is_uppercase(),z-y)) {
+                let fraction=|j| ((v(j)-(first-top))/(end-first+2.*top)).clamp(0.,1.);
+                *body=Some(crate::track::LetterBody{letter:Some(letter),top:fraction(y),bottom:fraction(z)});
+            }
+        }
+    }
     let corners = [[left, first - top], [right, first - top], [right, end + top], [left, end + top]].map(|p| in_box(b, p));
     TextBox { corners, ..b.clone() }
 }
@@ -490,7 +519,8 @@ pub(super) fn verify(engine: &mut Engine, look: &Look, placed: Vec<(&Line, Place
             let [other] = runs.as_slice() else { outcome("right glyph runs"); continue };
             if other.confidence >= super::LEAST && crate::track::key(&other.text) == crate::track::key(&line.text) {
                 let colours = super::colours(pair, &line.boxed);
-                let cover = ink_box(pair, &line.boxed, colours);
+                let mut body=None;
+                let cover = measure_ink(pair, &line.boxed, colours, false, &line.text, &mut body);
                 if continuing_ink(pair.pictures[0], pair.from[0], &cover, colours) {
                     if let Some(other_cover) = other_eye(pair, &cover, placed) {
                         if continuing_ink(pair.pictures[1], pair.from[1], &other_cover, colours) { outcome("continuing ink"); continue; }
@@ -507,6 +537,7 @@ pub(super) fn verify(engine: &mut Engine, look: &Look, placed: Vec<(&Line, Place
                 if !letters_span_cover(line, placed, &fit) { outcome("glyph run does not explain ink"); continue; }
                 let (text, confidence) = whole_word(model, look, line, other, placed, &cover)?;
                 let mut s = sighting(look, line, fit, colours);
+                if text == line.text { s.letter_body = body; }
                 s.text = text;
                 // This is the rectangle already fitted to the visible source. Its ink
                 // margins include the paint feather. A further blind left translation
@@ -528,6 +559,56 @@ pub(super) fn verify(engine: &mut Engine, look: &Look, placed: Vec<(&Line, Place
 mod tests {
     use super::*;
     use crate::geometry::{rotation, EyeView, Mirror, IDENTITY};
+
+    #[test]
+    #[ignore = "requires near17m stereo source and paint patches"]
+    fn near17m_source_capital_and_baseline_set_the_translated_capital() {
+        use crate::picture::Picture;
+        // First contiguous occupied x band is the initial capital in these paired photographs.
+        fn strokes(pic:&Picture) -> (f32,f32,f32) {
+            let bg:[i32;3]=std::array::from_fn(|k|{
+                let mut v:Vec<_>=pic.rgba.chunks_exact(4).map(|p|p[k]).collect();
+                let mid=v.len()/2;i32::from(*v.select_nth_unstable(mid).1)
+            });
+            let delta=|p:&[u8]|(0..3).map(|k|(i32::from(p[k])-bg[k]).pow(2)).sum::<i32>();
+            let peak=pic.rgba.chunks_exact(4).map(delta).max().unwrap();
+            let ink=|x,y| 4*delta(&pic.pixel(x,y))>=peak;
+            let col=|x| (0..pic.height).any(|y|ink(x,y));
+            let x=(0..pic.width).find(|&x|col(x)).unwrap();
+            let end=(x..pic.width).find(|&x|!col(x)).unwrap_or(pic.width);
+            let mut rows=(0..pic.height).filter(|&y|(x..end).any(|x|ink(x,y)));
+            let first=rows.next().unwrap();let last=rows.last().unwrap_or(first);
+            let whole=(0..pic.height).rfind(|&y|(0..pic.width).any(|x|ink(x,y))).unwrap();
+            (first as f32,last as f32+1.,whole as f32+1.)
+        }
+        let folder=std::path::PathBuf::from(std::env::var_os("ORBITERS_NEAR17M_PATCHES").unwrap());
+        for (capture,[l,t,r,b]) in [(27062349,[10.46,7.28,84.72,37.41]),(222416268,[11.85,9.02,85.44,35.40])] {
+            for eye in ["left","right"] {
+                let read=|kind| Picture::load_png(&folder.join(format!("46248-{capture}-8-{kind}-{eye}.png"))).unwrap();
+                let image=read("after");
+                let (src_top,src_base,_)=strokes(&image);
+                let old=strokes(&read("before"));
+                let view=EyeView{eye:IDENTITY,mirror:Mirror::whole_eye([-1.,1.,-1.,1.]),size:[image.width as f32,image.height as f32]};
+                let pair=Pair{pictures:[image.view();2],from:[[0,0];2],views:[view;2]};
+                let rect=TextBox{score:1.,vertical:false,corners:[[l,t],[r,t],[r,b],[l,b]]};
+                let colours=super::super::colours(&pair,&rect);
+                let mut body=None;
+                let fitted=measure_ink(&pair,&rect,colours,false,"Rain",&mut body);
+                assert_eq!(body.unwrap().letter,Some('R'));
+                let mut painter=crate::paint::Painter::default();
+                let plan=painter.world_word("Rain","La pluie",body,fitted.length(),fitted.thickness(),f32::INFINITY,0.,|_,_|[f32::INFINITY;2]).unwrap();
+                let painted=plan.paint(&mut painter,colours);
+                let scale=painted.quad_height/painted.height as f32;
+                let y=fitted.bounds()[1]-painted.top_extra_px as f32*scale;
+                let (first,last,whole)=strokes(&Picture{width:painted.width,height:painted.height,rgba:painted.rgba});
+                let cap=(last-first)*scale;let base=y+last;
+                println!("{capture} {eye}: source cap {} baseline {src_base}; filmed cap {} baseline {}; current cap {cap:.2} baseline {base:.2}, descent {:.2}",
+                    src_base-src_top,old.1-old.0,old.1,(whole-last)*scale);
+                assert!((cap-(src_base-src_top)).abs()<=1.);
+                assert!((base-src_base).abs()<=1.);
+            }
+        }
+    }
 
     #[test]
     #[ignore = "requires ORBITERS_ANCHOR_WORD_PHOTOS and ORBITERS_TRANSLATE_MODELS"]

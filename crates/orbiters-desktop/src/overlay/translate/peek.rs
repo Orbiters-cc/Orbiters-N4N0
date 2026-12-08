@@ -577,7 +577,7 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        let paint = Painted { leading_px: 0, width: 64, height: 64, rgba: pixels(true), quad_width: 1.0, quad_height: 1.0 };
+        let paint = Painted { font_descent_px: 0., top_extra_px: 0, leading_px: 0, width: 64, height: 64, rgba: pixels(true), quad_width: 1.0, quad_height: 1.0 };
         let eye = Rgba { pixels: &paint.rgba, width: 64, height: 64 };
         assert!(!uncovered(&face, &paint, &view, [31, 31], eye), "a delayed mirror still showing our label");
         let footprints=footprints(&face,&paint,&[view;2]).unwrap();

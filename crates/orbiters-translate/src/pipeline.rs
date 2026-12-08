@@ -609,7 +609,7 @@ fn sighting(look: &Look, l: &Line, p: Placed, colours: Colours) -> Sighting {
     Sighting {
         text: l.text.clone(),
         confidence: l.confidence,
-        ink_bounded: false, leading_room: 0.0,
+        ink_bounded: false, leading_room: 0.0, letter_body: None,
         colours,
         context: context(look, &p).unwrap_or_default(),
         in_eye: geometry::apply(&geometry::inverse(&look.pair.views[0].eye), p.centre()),

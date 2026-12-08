@@ -147,7 +147,7 @@ fn translations_stay_put_while_the_head_moves() {
         let sightings = placed
             .into_iter()
             .enumerate()
-            .map(|(i, p)| orbiters_translate::track::Sighting { text: LINES[i].into(), confidence: 0.99, placed: p, ink_bounded: false, leading_room: 0.0, colours: orbiters_translate::track::Colours { background: [235, 228, 210], text: [20; 3] }, context: vec![], in_eye: [0.0; 3] })
+            .map(|(i, p)| orbiters_translate::track::Sighting { text: LINES[i].into(), confidence: 0.99, placed: p, ink_bounded: false, leading_room: 0.0, letter_body: None, colours: orbiters_translate::track::Colours { background: [235, 228, 210], text: [20; 3] }, context: vec![], in_eye: [0.0; 3] })
             .collect();
         tracker.update(k as f64 * 0.5, sightings, &|_| Seen::Open);
         assert_eq!(tracker.tracks.len(), LINES.len(), "look {k}: one track a line, no duplicates");
@@ -203,7 +203,7 @@ fn our_own_translations_are_masked_and_known_as_covered() {
         pending_source: None,
         unverified_peeks: 0,
         world_source: false,
-        ink_bounded: false, leading_room: 0.0,
+        ink_bounded: false, leading_room: 0.0, letter_body: None,
         needs_still: false,
     };
     assert_eq!(pipeline::seen(&look, &track, &[]), Seen::Covered { changed: false });
@@ -373,7 +373,7 @@ fn lines_are_asked_once_in_a_batch_and_painted_once_translated() {
         let sightings = placed
             .iter()
             .enumerate()
-            .map(|(i, p)| orbiters_translate::track::Sighting { text: LINES[i].into(), confidence: 0.99, placed: *p, ink_bounded: false, leading_room: 0.0, colours: orbiters_translate::track::Colours { background: [235, 228, 210], text: [20; 3] }, context: vec![], in_eye: [0.0; 3] })
+            .map(|(i, p)| orbiters_translate::track::Sighting { text: LINES[i].into(), confidence: 0.99, placed: *p, ink_bounded: false, leading_room: 0.0, letter_body: None, colours: orbiters_translate::track::Colours { background: [235, 228, 210], text: [20; 3] }, context: vec![], in_eye: [0.0; 3] })
             .collect();
         core.tracker.update(k as f64 * 0.1, sightings, &|_| Seen::Open);
         let s = core.after_look(k as f64 * 0.1, gaze, Default::default());
@@ -1323,7 +1323,7 @@ fn registered_rows_cover_the_visible_blue_strokes_after_the_recorded_turn() {
             orbiters_translate::track::Sighting {
                 text: word.into(),
                 confidence: 1.,
-                ink_bounded: false, leading_room: 0.0,
+                ink_bounded: false, leading_room: 0.0, letter_body: None,
                 colours: orbiters_translate::track::Colours { background: [3, 20, 45], text: [4, 55, 91] },
                 context: vec![],
                 in_eye: geometry::origin(&pose),
@@ -1431,9 +1431,21 @@ fn near17i_short_and_long_labels_cover_the_word_and_clear_its_bullet() {
         .filter(|(_, r)| r.chunks_exact(4).any(|p| p[0] > 160 && p[3] > 200))
         .map(|(i, _)| i)
         .collect();
-    let height = (rows.last().unwrap() - rows[0] + 1) as f32 / rain.picture.height as f32 * (rc[0][1] - rc[3][1]).abs();
-    println!("La pluie ink {height:.2} px, quad {:.1} px wide", (rc[1][0] - rc[0][0]).abs());
-    assert!((28.0..=32.0).contains(&height), "the bare Rain strokes occupy 30 px at H9: {height}");
+    let scale=(rc[0][1] - rc[3][1]).abs()/rain.picture.height as f32;
+    let has_ink=|x,y| {let i=((y*rain.picture.width+x)*4) as usize;rain.picture.rgba[i]>160 && rain.picture.rgba[i+3]>200};
+    let col=|x| (0..rain.picture.height).any(|y|has_ink(x,y));
+    let first=(0..rain.picture.width).find(|&x|col(x)).unwrap();
+    let end=(first..rain.picture.width).find(|&x|!col(x)).unwrap();
+    let cap:Vec<_>=(0..rain.picture.height).filter(|&y|(first..end).any(|x|has_ink(x,y))).collect();
+    let height=(cap.last().unwrap()-cap[0]+1) as f32*scale;
+    let full=(rows.last().unwrap()-rows[0]+1) as f32*scale;
+    let descent=(rows.last().unwrap().saturating_sub(*cap.last().unwrap() as usize)) as f32*scale;
+    println!("La pluie capital {height:.2} px, full ink {full:.2} px, font descent {descent:.2} px, quad {:.1} px wide",(rc[1][0]-rc[0][0]).abs());
+    assert!((28.0..=32.0).contains(&height),"the bare Rain capital is 30 px at H9: {height}");
+    let max_descent=rain.picture.font_descent_px*scale;
+    println!("Face descent allowance {max_descent:.2} px");
+    assert!(full<=30.+max_descent && descent>0. && descent<=max_descent,
+        "whole ink must fit the original 30 px plus the independently measured font descent");
     for (name, [x0, y0, x1, y1]) in [("Pens", [1607, 1384, 1688, 1417]), ("Ambience", [1599, 1744, 1772, 1781])] {
         let q = scene.quads.iter().find(|q| core.tracker.get(q.track).unwrap().text == name).unwrap();
         let face = Shown { track: None, pose: q.pose, width: q.width, height: q.height };
@@ -1573,7 +1585,7 @@ fn replay_rest_sources(turns: &[&str]) {
                 let pair = Pair { views:eyes,pictures:[photo;2],from:[[origin[0],origin[1]],[origin[0]-790,origin[1]]] };
                 let look = Look { pair,area:[origin[0],origin[1],photo.width,photo.height],shown:&[],zoom:None };
                 let row = orbiters_translate::track::Sighting { text: "twitter.com/SumeruVRC".into(), confidence:1., placed:source,
-                    colours:pipeline::colours(&look.pair,&boxed), ink_bounded:true, leading_room:0.,
+                    colours:pipeline::colours(&look.pair,&boxed), ink_bounded:true, leading_room:0., letter_body:None,
                     context:pipeline::context(&look,&source).unwrap_or_default(),in_eye:source.centre() };
                 for now in [0.,1.5,3.] {
                     scene = core.follow(now,&look,pipeline::ReadLines { world:Some(vec![row.clone()]), ..Default::default() }, Default::default(),gaze);

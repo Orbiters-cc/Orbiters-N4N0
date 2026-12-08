@@ -48,6 +48,16 @@ pub struct Colours {
     pub text: [u8; 3],
 }
 
+/// A letter whose upper and lower ink edges were independently visible along
+/// the read run, in fractions of the fitted source rectangle from its top.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LetterBody {
+    /// An isolated optical glyph, or the whole run when the strokes join.
+    pub letter: Option<char>,
+    pub top: f32,
+    pub bottom: f32,
+}
+
 /// A line read in one look and placed in the room.
 #[derive(Clone, Debug)]
 pub struct Sighting {
@@ -59,6 +69,7 @@ pub struct Sighting {
     pub ink_bounded: bool,
     /// Clear space measured immediately before the word, in metres. Only its background cover can use it.
     pub leading_room: f32,
+    pub letter_body: Option<LetterBody>,
     /// Grey samples of a ring around the line, to tell later whether its surroundings changed.
     pub context: Vec<f32>,
     /// Its middle in the eye's own space (where it is before the eye, whichever way the head looks).
@@ -153,6 +164,7 @@ pub struct Track {
     pub ink_bounded: bool,
     /// Clear space measured immediately before the word, in metres. Only its background cover can use it.
     pub leading_room: f32,
+    pub letter_body: Option<LetterBody>,
     /// A fast capture confirmed the words but needs a quiet look for their pose.
     pub needs_still: bool,
 }
@@ -552,6 +564,7 @@ impl Tracker {
                         t.placed = blend(&t.placed, &s.placed, follow);
                         t.ink_bounded = s.ink_bounded;
                         t.leading_room = s.leading_room;
+                        t.letter_body = s.letter_body;
                     }
                     t.needs_still = moving_read;
                     if s.confidence > t.confidence && t.key != k {
@@ -613,6 +626,7 @@ impl Tracker {
                     world_source: self.world_reads,
                     ink_bounded: s.ink_bounded,
                     leading_room: s.leading_room,
+                    letter_body: s.letter_body,
                     needs_still: self.world_reads && uncertain(&s.placed),
                     returned: false,
                     pending_source: None,
@@ -800,7 +814,7 @@ mod tests {
         Placed { pose, width: 0.5, height: 0.08, measured: true, distance: 2.0 }
     }
     fn seen(text: &str, x: f32) -> Sighting {
-        Sighting { text: text.into(), confidence: 0.9, placed: placed(x), ink_bounded: false, leading_room: 0.0, colours: Colours { background: [255; 3], text: [0; 3] }, context: vec![], in_eye: [x, 0.0, -2.0] }
+        Sighting { text: text.into(), confidence: 0.9, placed: placed(x), ink_bounded: false, leading_room: 0.0, letter_body: None, colours: Colours { background: [255; 3], text: [0; 3] }, context: vec![], in_eye: [x, 0.0, -2.0] }
     }
 
     #[test]
@@ -1221,7 +1235,7 @@ mod tests {
             pose[i][3] = p[i];
         }
         let distance = geometry::norm(p);
-        Sighting { text: text.into(), confidence: 0.9, placed: Placed { pose, width: 0.5, height: 0.08, measured: true, distance }, ink_bounded: false, leading_room: 0.0, colours: Colours { background: [255; 3], text: [0; 3] }, context: vec![], in_eye: p }
+        Sighting { text: text.into(), confidence: 0.9, placed: Placed { pose, width: 0.5, height: 0.08, measured: true, distance }, ink_bounded: false, leading_room: 0.0, letter_body: None, colours: Colours { background: [255; 3], text: [0; 3] }, context: vec![], in_eye: p }
     }
 
     #[test]

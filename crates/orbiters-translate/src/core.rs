@@ -58,6 +58,25 @@ fn room_after<'a>(p: &crate::place::Placed, others: impl Iterator<Item = &'a cra
     room.max(p.width)
 }
 
+/// Distances from the top and bottom of the source box to other rows on
+/// the same surface. Include earlier allocated labels and every source.
+fn vertical_room(p: &crate::place::Placed, leading: f32, run: f32,
+    obstacles: impl Iterator<Item=crate::place::Placed>) -> [f32;2] {
+    let inv=geometry::inverse(&p.pose);
+    let mut room=[f32::INFINITY;2];
+    let start=-p.width*0.5;
+    for o in obstacles {
+        let local=o.corners().map(|v|geometry::apply(&inv,v));
+        if local.iter().any(|v|v[2].abs()>0.3)
+            || local.iter().all(|v|v[0]<=start-leading) || local.iter().all(|v|v[0]>=start+run) { continue; }
+        let ymin=local.iter().map(|v|v[1]).fold(f32::INFINITY,f32::min);
+        let ymax=local.iter().map(|v|v[1]).fold(f32::NEG_INFINITY,f32::max);
+        if ymin+ymax > p.height { room[0]=room[0].min(ymin-p.height*0.5); }
+        if ymin+ymax < -p.height { room[1]=room[1].min(-ymax-p.height*0.5); }
+    }
+    room
+}
+
 /// Include the observed leading-edge error and the painter's feather in the cover.
 /// The source used for OCR, stereo and track identity remains the measured rectangle.
 fn world_cover(mut p: crate::place::Placed, others: &[Track], id: u64) -> (crate::place::Placed, f32) {
@@ -235,7 +254,7 @@ pub struct Core {
     failed: HashMap<(String, String), f64>,
     last_failure: Option<Failure>,
     /// Each line's painted translation: its text, colours, picture, and the source's aspect and room it was painted for.
-    painted: HashMap<u64, (String, Colours, Arc<Painted>, (f32, f32, f32))>,
+    painted: HashMap<u64, (String, Colours, Arc<Painted>, (f32, f32, f32), Option<[f32;5]>)>,
     pub reader: Reader,
     /// The translator has warmed up.
     warm: bool,
@@ -381,7 +400,7 @@ impl Core {
     /// Current texture for a worker-side check of the actual submitted paint. The overlay checks
     /// the identity of this allocation and the projected footprint again before it hides a handle.
     pub fn source_paint(&self, id: u64) -> Option<Arc<Painted>> {
-        self.painted.get(&id).map(|(_,_,paint,_)| Arc::clone(paint))
+        self.painted.get(&id).map(|(_,_,paint,_,_)| Arc::clone(paint))
     }
 
     /// One look: read, place, follow, ask, paint. `gaze` is where the head looks now (origin, direction), to choose
@@ -560,7 +579,7 @@ impl Core {
             self.arrived.retain(|k, _| keys.contains(k));
         }
         let target = self.reader.target.clone();
-        let mut quads = Vec::new();
+        let mut quads: Vec<Quad> = Vec::new();
         let mut order: Vec<&Track> = self.tracker.tracks.iter().filter(|t| t.settled()).collect();
         let shown = &self.shown;
         let priority = |t: &Track| {
@@ -597,31 +616,44 @@ impl Core {
             } else {
                 (t.placed, t.placed.width)
             };
-            wanted.push((t.id, t.world_source, translation.clone(), t.colours, cover, room, t.leading_room));
+            wanted.push((t.id, t.world_source, translation.clone(), t.colours, cover, room, t.leading_room, &t.text,t.ink_bounded,t.letter_body));
         }
-        for (id, world_source, translation, colours, mut placed, room, leading) in wanted {
+        for (id, world_source, translation, colours, mut placed, room, leading,source,bounded,body) in wanted {
+            let layout = if world_source && bounded && (body.is_some() || placed.width>=placed.height) {
+                let Some(plan)=self.painter.world_word(source,&translation,body,placed.width,placed.height,room,leading,|lead,run| {
+                    let sources=self.tracker.tracks.iter().filter(|t|t.id!=id).map(|t|t.placed);
+                    let labels=quads.iter().map(|q|crate::place::Placed{pose:q.pose,width:q.width,height:q.height,..placed});
+                    vertical_room(&placed,lead,run,sources.chain(labels))
+                }) else { continue };
+                Some(plan)
+            } else {None};
+            let signature=layout.as_ref().map(crate::paint::WordLayout::signature);
             let aspect = placed.width / placed.height.max(1e-4);
             let fresh = match self.painted.get(&id) {
-                Some((text, c, _, (was_aspect, was_room, was_leading))) => text != &translation || colours_far(*c, colours)
+                Some((text, c, _, (was_aspect, was_room, was_leading), prev)) => *prev != signature || text != &translation || colours_far(*c, colours)
                     || self.tracker.world_reads && ((aspect - was_aspect).abs() > 0.04 * aspect
                         || leading != *was_leading || (room - was_room).abs() > 0.1 * placed.height),
                 None => true,
             };
             if fresh {
-                let painted = Arc::new(if self.tracker.world_reads {
+                let painted = Arc::new(if let Some(layout)=layout { layout.paint(&mut self.painter,colours) } else if self.tracker.world_reads {
                     self.painter.paint_world(&translation, colours, placed.width, placed.height, room, leading)
                 } else {
                     self.painter.paint(&translation, colours, placed.width, placed.height)
                 });
-                self.painted.insert(id, (translation.clone(), colours, painted, (aspect, room, leading)));
+                self.painted.insert(id, (translation.clone(), colours, painted, (aspect, room, leading),signature));
             }
             let picture = self.painted[&id].2.clone();
             let [width, height] = if self.tracker.world_reads { picture.world_size(placed.width, placed.height) } else { [picture.quad_width, picture.quad_height] };
-            if self.tracker.world_reads && placed.width >= placed.height {
+            if self.tracker.world_reads && (signature.is_some() || placed.width >= placed.height) {
                 // A longer label starts where its words start and runs on after them (into the room [`room_after`]
                 // found free), never back over what comes before them on the row (a bullet, an icon).
                 let along = geometry::scale(geometry::axis(&placed.pose, 0), 0.5 * (width - placed.width) - width * picture.leading_px as f32 / picture.width as f32);
-                for i in 0..3 { placed.pose[i][3] += along[i]; }
+                let dy=if signature.is_some() {
+                    picture.top_extra_px as f32 * height / picture.height as f32 - 0.5*(height-placed.height)
+                } else {0.};
+                let offset=geometry::add(along,geometry::scale(geometry::axis(&placed.pose,1),dy));
+                for i in 0..3 { placed.pose[i][3] += offset[i]; }
             }
             quads.push(Quad { track: id, world_source, pose: placed.pose, width, height, picture });
         }
@@ -844,7 +876,7 @@ mod tests {
         pose[0][3] = 3.0 * a.sin();
         pose[1][3] = 1.6;
         pose[2][3] = -3.0 * a.cos();
-        Sighting { text: text.into(), confidence: 0.95, placed: Placed { pose, width: 0.3, height: 0.06, measured: true, distance: 3.0 }, ink_bounded: false, leading_room: 0.0, colours: Colours { background: [250; 3], text: [0; 3] }, context: vec![], in_eye: [0.0; 3] }
+        Sighting { text: text.into(), confidence: 0.95, placed: Placed { pose, width: 0.3, height: 0.06, measured: true, distance: 3.0 }, ink_bounded: false, leading_room: 0.0, letter_body: None, colours: Colours { background: [250; 3], text: [0; 3] }, context: vec![], in_eye: [0.0; 3] }
     }
 
     fn gaze(degrees: f32) -> (V3, V3) {
@@ -891,6 +923,19 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         panic!("never translated");
+    }
+
+    #[test]
+    fn room_below_includes_a_label_reaching_sideways_over_the_descender() {
+        let mut source=line("Road",0.).placed;
+        source.pose=crate::geometry::IDENTITY;
+        source.width=0.3;source.height=0.1;
+        let mut next=source;
+        next.pose[0][3]=0.5;
+        next.pose[1][3]=-0.13;
+        assert!(vertical_room(&source,0.,0.4,[next].into_iter())[1].is_infinite());
+        let mut label=next;label.width=0.72;
+        assert!((vertical_room(&source,0.,0.4,[next,label].into_iter())[1]-0.03).abs()<1e-5);
     }
 
     #[test]

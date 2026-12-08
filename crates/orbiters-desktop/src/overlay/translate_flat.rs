@@ -285,7 +285,7 @@ mod tests {
     use super::*;
 
     fn painted(colour: [u8; 4], w: u32, h: u32) -> Arc<Painted> {
-        Arc::new(Painted { leading_px: 0, width: w, height: h, rgba: colour.iter().copied().cycle().take((w * h * 4) as usize).collect(), quad_width: 0.1, quad_height: 0.02 })
+        Arc::new(Painted { font_descent_px: 0., top_extra_px: 0, leading_px: 0, width: w, height: h, rgba: colour.iter().copied().cycle().take((w * h * 4) as usize).collect(), quad_width: 0.1, quad_height: 0.02 })
     }
 
     fn label(track: u64, x: f32, y: f32, w: f32, h: f32) -> Label {

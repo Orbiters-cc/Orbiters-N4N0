@@ -3,12 +3,18 @@
 //! the original letters and fitted into its box: smaller letters first, then a longer box, then two lines.
 
 use crate::track::Colours;
+mod word;
+pub(crate) use word::WordLayout;
 
 /// A translation ready for its overlay: RGBA with straight (not premultiplied) alpha, and the size its quad takes in the room (a box made longer
 /// or taller than the original's when the translation needed room), metres.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Painted {
     pub leading_px: u32,
+    /// Number of texture rows above the measured source rectangle.
+    pub top_extra_px: u32,
+    /// Natural descent of the resolved face at the chosen world font size.
+    pub font_descent_px: f32,
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
@@ -44,7 +50,7 @@ impl Painted {
     /// and derives height from texture aspect, so both limits need one uniform scale.
     pub(crate) fn world_size(&self, width: f32, height: f32) -> [f32; 2] {
         let pixel = (height / world_box_pixels(width, height)).max(width / self.width as f32).max(height / self.height as f32)
-            .min(if width >= height { f32::INFINITY } else { width * LONGER / self.width as f32 }).min(height * WORLD_ROWS / self.height as f32);
+            .min(if self.font_descent_px>0. || width >= height { f32::INFINITY } else { width * LONGER / self.width as f32 }).min(height * WORLD_ROWS / self.height as f32);
         [self.width as f32 * pixel, self.height as f32 * pixel]
     }
 }
@@ -131,8 +137,8 @@ impl Painter {
             let leading_px = (leading * px_per_m).floor().min((MOST_PIXELS - quad_w.ceil()).max(0.));
             let w = (quad_w.ceil() + leading_px).min(MOST_PIXELS) as u32;
             let h = quad_h.ceil() as u32;
-            let rgba = self.draw(w, h, colours.background, &galley, ink32, true, leading_px);
-            return Painted { leading_px: leading_px as u32, width: w, height: h, rgba, quad_width: w as f32 / px_per_m, quad_height: h as f32 / px_per_m };
+            let rgba = self.draw(w, h, colours.background, &galley, ink32, true, leading_px, None);
+            return Painted { font_descent_px: 0., top_extra_px: 0, leading_px: leading_px as u32, width: w, height: h, rgba, quad_width: w as f32 / px_per_m, quad_height: h as f32 / px_per_m };
         }
         if world_letters.is_some() && !fits(&galley, quad_w, quad_h) {
             // Text in the world keeps its words' height and runs on into the free room after them; its letters shrink
@@ -167,11 +173,11 @@ impl Painter {
             }
         }
         let (w, h) = (quad_w.min(MOST_PIXELS).ceil() as u32, quad_h.ceil() as u32);
-        let rgba = self.draw(w, h, colours.background, &galley, ink32, world_letters.is_some(), 0.);
-        Painted { leading_px: 0, width: w, height: h, rgba, quad_width: w as f32 / px_per_m, quad_height: h as f32 / px_per_m }
+        let rgba = self.draw(w, h, colours.background, &galley, ink32, world_letters.is_some(), 0., None);
+        Painted { font_descent_px: 0., top_extra_px: 0, leading_px: 0, width: w, height: h, rgba, quad_width: w as f32 / px_per_m, quad_height: h as f32 / px_per_m }
     }
 
-    fn draw(&mut self, w: u32, h: u32, background: [u8; 3], galley: &std::sync::Arc<egui::Galley>, ink: egui::Color32, centre_ink: bool, leading: f32) -> Vec<u8> {
+    fn draw(&mut self, w: u32, h: u32, background: [u8; 3], galley: &std::sync::Arc<egui::Galley>, ink: egui::Color32, centre_ink: bool, leading: f32, origin_y: Option<f32>) -> Vec<u8> {
         let mut painter = orbiters_ui::software::Software::new(w, h);
         let size = egui::vec2(w as f32, h as f32);
         let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
@@ -181,7 +187,7 @@ impl Painter {
             // From the line's start, as the original was written (the box's padding before it), centred across.
             let centre = if centre_ink && galley.mesh_bounds.is_finite() { galley.mesh_bounds.center().y } else { galley.size().y * 0.5 };
             let inset = if centre_ink { 0.10 } else { 0.36 };
-            let at = egui::pos2(leading + ((size.y * inset).min((size.x - leading - galley.size().x) / 2.0)).max(0.0), size.y * 0.5 - centre);
+            let at = egui::pos2(leading + ((size.y * inset).min((size.x - leading - galley.size().x) / 2.0)).max(0.0), origin_y.unwrap_or(size.y * 0.5 - centre));
             p.galley(at, galley.clone(), ink);
         });
         // A new painter has none of the fonts' atlas: the whole of it first (egui sends only what changed since its last
@@ -313,7 +319,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires the recorded near17m before/after stereo patches"]
-    fn near17m_rain_matches_its_source_word_height_in_both_eyes_at_rest() {
+    fn near17m_rain_records_the_previous_whole_ink_fit_in_both_eyes_at_rest() {
         use crate::picture::Picture;
         // A half-contrast stroke relative to the median background. The same
         // definition applies to white translated ink and the source's blue ink.
@@ -340,19 +346,6 @@ mod tests {
             }
             assert_eq!(ink_height(&load("submitted-paint")),48);
         }
-        let (w,h)=(0.20366332,0.11576893);
-        let mut painter=Painter::default();
-        let colours=Colours{background:[1,18,42],text:[250;3]};
-        // The film submitted a 0.357 m quad with no neighbouring ink inside it.
-        // Give today's font exactly that much room and compare its full raster
-        // with what the same font produces with unlimited room.
-        let free=painter.paint_world("La pluie",colours,w,h,f32::INFINITY,0.);
-        let at_rest=painter.paint_world("La pluie",colours,w,h,0.357,0.);
-        let [qw,qh]=at_rest.world_size(w,h);
-        assert!(qw>w && (qh-h).abs()<0.0001);
-        assert_eq!(at_rest,free);
-        let rows=ink_height(&Picture{width:free.width,height:free.height,rgba:free.rgba});
-        println!("current font at filmed room and unlimited room: {rows} half-contrast rows");
 
     }
 

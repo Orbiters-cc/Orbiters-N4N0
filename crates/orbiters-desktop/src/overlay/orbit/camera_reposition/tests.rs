@@ -325,7 +325,7 @@ fn plane() -> Matrix34 {
 }
 
 fn measured_at(frame: Matrix34, head: Matrix34) -> Measured {
-    Measured { fallback_window: None, frame, unit: 0.3 / 410.0, head, stereo: true, marker_rms_px: 0.3, eye_off_deg: 1.0, method: Method::Marks, frame_time_s: None, frame_index: None, generation: 0, odd: true }
+    Measured { exposure: None, frame, unit: 0.3 / 410.0, head, stereo: true, marker_rms_px: 0.3, eye_off_deg: 1.0, method: Method::Marks, frame_time_s: None, frame_index: None, generation: 0, odd: true }
 }
 
 #[test]
@@ -1418,7 +1418,7 @@ fn carried(lead_ms: f32, both: bool, ahead: Duration) -> (Option<usize>, Matrix3
     }
     for ms in [160u32, 200, 240] {
         let frame = then(&hand(ms as f32), &real_local);
-        let m = Measured { fallback_window: None, frame, head: pos(0.0, 0.0, 0.0), method: Method::Marks, unit: U4, stereo: true, marker_rms_px: 0.0, eye_off_deg: 0.0, frame_index: Some(ms), frame_time_s: Some(1000.0 + ms as f64 / 1000.0), generation: 0, odd: true };
+        let m = Measured { exposure: None, frame, head: pos(0.0, 0.0, 0.0), method: Method::Marks, unit: U4, stereo: true, marker_rms_px: 0.0, eye_off_deg: 0.0, frame_index: Some(ms), frame_time_s: Some(1000.0 + ms as f64 / 1000.0), generation: 0, odd: true };
         r.measured(&m).unwrap();
     }
     let Some(Outcome::Put { held, panel, .. }) = r.decide(t + Duration::from_millis(400)) else { panic!("no put") };
@@ -1496,7 +1496,7 @@ fn a_picture_asked_before_a_release_never_votes_after_it() {
     let asked = r.generation();
     let release = t + Duration::from_millis(200);
     r.turn(release, Some(pos(0.0, 0.0, 0.0)), [None, Some(new)], None, None, Duration::ZERO);
-    let at = |frame: Matrix34, generation: u32| Measured { fallback_window: None, frame, head: pos(0.0, 0.0, 0.0), method: Method::Marks, unit: U4, stereo: true, marker_rms_px: 0.0, eye_off_deg: 0.0, frame_index: None, frame_time_s: None, generation, odd: true };
+    let at = |frame: Matrix34, generation: u32| Measured { exposure: None, frame, head: pos(0.0, 0.0, 0.0), method: Method::Marks, unit: U4, stereo: true, marker_rms_px: 0.0, eye_off_deg: 0.0, frame_index: None, frame_time_s: None, generation, odd: true };
     for _ in 0..3 {
         assert!(r.measured(&at(old, asked)).is_err());
     }
@@ -1689,7 +1689,7 @@ fn fallback_eyes_require_a_still_head_for_both_press_and_keeper() {
         if [200, 220, 240, 500, 520, 540].contains(&ms) {
             let leaned = ms < 300;
             let m = Measured {
-                fallback_window: Some((at(ms - 140), at(ms))),
+                exposure: Some((Eyes::Now, at(ms - 10), at(ms - 10))),
                 frame_index: Some(ms as u32),
                 ..marked_at(if leaned { biased } else { panel }, head(ms - 10))
             };
@@ -1704,4 +1704,60 @@ fn fallback_eyes_require_a_still_head_for_both_press_and_keeper() {
     assert!(matches!(rp.decide(at(600)), Some(Outcome::Put { panel: p, .. }) if apart_m(&p, &panel) < 0.002));
     let kept = keeper.decide(&rp, at(600), &biased, U4, None).expect("still pictures correct the tools");
     assert!(apart_m(&kept.0, &panel) < 0.002);
+}
+
+#[test]
+fn dated_eyes_refuse_a_fast_lean_and_accept_sway_and_recovery() {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let panel = pos(0.0, 0.0, -0.4);
+    for eyes in [Eyes::Frame, Eyes::Markers] {
+        for (speed, stop_ms) in [(0.2, 1000), (0.2, 350), (0.015, 1000)] {
+            let mut r = Reposition::default();
+            let mut keeper = Keeper::default();
+            let feet = |ms: u64| speed * ms.min(stop_ms) as f32 / 1000.0;
+            r.press(start, panel, U4, None, true, false);
+            let mut placed = None;
+            let mut kept = None;
+            for ms in (0..=900).step_by(10) {
+                r.turn(at(ms), Some(pos(feet(ms), 0.0, 0.0)), [None; 2], None, Some(1000.0 + ms as f64 / 1000.0), Duration::ZERO);
+                if ms >= 200 && ms % 40 == 0 {
+                    let date = ms - 20;
+                    let error = feet(date) - feet(date - 25);
+                    let m = Measured {
+                        exposure: Some((eyes, at(ms), at(ms))), frame_index: Some(ms as u32),
+                        frame_time_s: Some(1000.0 + date as f64 / 1000.0),
+                        ..marked_at(pos(error, 0.0, -0.4), pos(feet(date), 0.0, 0.0))
+                    };
+                    let _ = r.measured(&m);
+                    let _ = r.kept_measure(&mut keeper, at(ms), &m, None);
+                    kept = kept.or_else(|| keeper.decide(&r, at(ms), &pos(0.03, 0.0, -0.4), U4, None));
+                }
+                placed = placed.or_else(|| r.decide(at(ms)));
+            }
+            if speed > 0.1 && stop_ms > 900 {
+                assert_eq!(placed.or_else(|| r.decide(start + MEASURE_AT_MOST)), Some(Outcome::Missed(Missed::Moving)));
+                assert!(kept.is_none());
+            } else {
+                assert!(matches!(placed, Some(Outcome::Put { panel: p, .. }) if apart_m(&p, &panel) <= 0.002));
+                assert!(kept.is_some_and(|(p, ..)| apart_m(&p, &panel) <= 0.002));
+            }
+        }
+    }
+}
+
+#[test]
+fn head_polls_cover_an_overlay_stall_and_detect_a_turn_and_return_inside_it() {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let mut rp = Reposition::default();
+    for ms in (0..=200).step_by(10).filter(|ms| !(91..150).contains(ms)) {
+        rp.turn(at(ms), Some(identity()), [None; 2], None, None, Duration::ZERO);
+    }
+    let picture = Measured { exposure: Some((Eyes::Markers, at(175), at(175))), ..marked_at(plane(), identity()) };
+    assert!(rp.check_eye_window(&picture).is_err());
+    for ms in (100..150).step_by(10) { rp.read_heads.push_back((at(ms), Some(identity()))); }
+    assert!(rp.check_eye_window(&picture).is_ok());
+    rp.read_heads[2].1 = Some(with_rot(exp([0.0, 1.3f32.to_radians(), 0.0]), [0.0; 3]));
+    assert_eq!(rp.check_eye_window(&picture), Err(HEAD_MOVED));
 }

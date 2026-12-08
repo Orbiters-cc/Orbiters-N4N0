@@ -125,6 +125,7 @@ const NEAR_HAND_M: f32 = 0.35;
 /// margin: from 130 ms before the dating to 10 ms after.
 const DRAWN_EARLIEST_S: f32 = 0.130;
 const DRAWN_LATEST_S: f32 = 0.010;
+const HEAD_MOVED: &str = "the head moved over the picture's drawing window"; // i18n: not shown (diagnostics)
 /// The hand a held vote is put in: as it was at the middle of the measured range (88 ms before the dating). The vote counts only while
 /// every kept pose of its window keeps the panel within [`AGREE_M`] / [`AGREE_DEG`] of where this one puts it: whatever the true drawing
 /// moment in the window, the vote is that near ([`Reposition::steadiness`]). A camera held still passes; a moving one is told to hold still.
@@ -739,8 +740,8 @@ pub struct Measured {
     /// SteamVR's clock time of the compositor frame the pictures are of (`FrameTiming::system_time_s`), and its index, when SteamVR said: the
     /// picture's moment, by which the holding hand is found as it was then ([`Reposition::turn`] keeps the two clocks' offset).
     pub frame_time_s: Option<f64>,
-    /// When current eyes supplied an undated solve, the exposure interval to certify against head tracking.
-    fallback_window: Option<(Instant, Instant)>,
+    /// Where the optical solve got its eyes, and the interval in which the pictures were read.
+    exposure: Option<(Eyes, Instant, Instant)>,
     pub frame_index: Option<u32>,
     /// The camera's holding as it was when the look was asked for ([`Reposition::generation`]): a picture asked for before the camera changed
     /// hands is never taken after (Astra 2026-12-06, round 3: three such, queued, put the panel back where the hand had carried it from).
@@ -921,7 +922,7 @@ pub fn measure_known(
                 "N4N0's corner marks say the panel is farther from where it was than the way up believed can be trusted for" // i18n: not shown (diagnostics)
             });
         }
-        return Ok(Measured { frame, unit, head, stereo, marker_rms_px: rms, eye_off_deg: left_off, method: Method::Marks, fallback_window: None, frame_time_s: None, frame_index: None, generation: 0, odd });
+        return Ok(Measured { frame, unit, head, stereo, marker_rms_px: rms, eye_off_deg: left_off, method: Method::Marks, exposure: None, frame_time_s: None, frame_index: None, generation: 0, odd });
     }
     // Without the avatar's help: VRChat's outline, which only our markers' correction makes exact.
     if markers.is_none() {
@@ -947,11 +948,11 @@ pub fn measure_known(
         let inverse = undone(&left_eye);
         let eyes = [Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]] }, then(&inverse, &eye)];
         if let Ok((frame, unit, _)) = camera_track::stereo_fit(&found, &found_right, [left.size, shot.size], [left.mirror, shot.mirror], eyes, &left_eye) {
-            return Ok(Measured { frame, unit, head, stereo: true, marker_rms_px: left_rms, eye_off_deg: left_off, method: Method::Outline, fallback_window: None, frame_time_s: None, frame_index: None, generation: 0, odd: false });
+            return Ok(Measured { frame, unit, head, stereo: true, marker_rms_px: left_rms, eye_off_deg: left_off, method: Method::Outline, exposure: None, frame_time_s: None, frame_index: None, generation: 0, odd: false });
         }
     }
     let (frame, unit) = camera_track::perspective_fit(&found, left.size, &left.mirror, &left_eye, width_m)?;
-    Ok(Measured { frame, unit, head, stereo: false, marker_rms_px: left_rms, eye_off_deg: left_off, method: Method::Outline, fallback_window: None, frame_time_s: None, frame_index: None, generation: 0, odd: false })
+    Ok(Measured { frame, unit, head, stereo: false, marker_rms_px: left_rms, eye_off_deg: left_off, method: Method::Outline, exposure: None, frame_time_s: None, frame_index: None, generation: 0, odd: false })
 }
 
 mod fit;
@@ -1300,6 +1301,9 @@ pub struct Reposition {
     samples: Vec<Sample>,
     /// Measures left aside because the holding hand moved (undated pictures only).
     moving: u32,
+    head_moved: bool,
+    /// Direct headset polls taken by the reader while the overlay thread can be stalled.
+    read_heads: VecDeque<(Instant, Option<Matrix34>)>,
     /// The heads and hands of the last second, to find the hand at a picture's moment.
     kept: VecDeque<Kept>,
     said: Option<(Instant, Shown)>,
@@ -1489,6 +1493,7 @@ impl Reposition {
     fn start(&mut self, now: Instant, frame: Matrix34, unit: f32, held: Option<usize>, in_view: bool, markers: bool, burst: bool) {
         self.samples.clear();
         self.moving = 0;
+        self.head_moved = false;
         self.tally = None;
         self.looks = Looks::default();
         self.number += 1;
@@ -1838,18 +1843,34 @@ impl Reposition {
         Some(turned_deg(&k0.head, &k1.head) / k1.at.saturating_duration_since(k0.at).as_secs_f32().max(1e-3))
     }
 
-    /// Every possible exposure must have essentially the same head pose as the eye used to solve.
-    /// Compare pairs as well: a lean out and back can leave identical endpoints.
-    fn fallback_head_still(&self, from: Instant, to: Instant, used: &Matrix34) -> bool {
-        let Some(first) = self.kept.iter().rposition(|k| k.at <= from) else { return false };
-        let Some(last) = self.kept.iter().position(|k| k.at >= to) else { return false };
-        let near = |a: &Matrix34, b: &Matrix34| apart_m(a, b) < 0.002 && turned_deg(a, b) < 0.5;
-        (first..=last).all(|i| {
-            let k = &self.kept[i];
-            k.generation == self.generation && near(&k.head, used)
-                && (i == first || k.at.duration_since(self.kept[i - 1].at) <= POSES_DENSE)
-                && self.kept.range(first..i).all(|p| near(&k.head, &p.head))
-        })
+    /// Even the compositor frame's head has dating error. Compare the entire drawing window,
+    /// including an excursion that returned to its starting pose before the last poll.
+    fn check_eye_window(&self, m: &Measured) -> Result<(), &'static str> {
+        let Some((eyes, began, end)) = m.exposure else { return Ok(()) };
+        let clock = m.frame_time_s.and_then(|s| self.instant_of(s)).map(|at| shifted(at, self.lag_s()));
+        let from = shifted(clock.unwrap_or(began), -DRAWN_EARLIEST_S);
+        let to = shifted(clock.unwrap_or(end), DRAWN_LATEST_S);
+        let (meters, degrees) = if eyes == Eyes::Now { (0.002, 0.5) } else { (0.010, 1.2) };
+        let near = |a: &Matrix34, b: &Matrix34| apart_m(a, b) <= meters && turned_deg(a, b) <= degrees;
+        let mut heads: Vec<_> = self.kept.iter().filter(|k| k.generation == self.generation)
+            .map(|k| (k.at, Some(k.head))).chain(self.read_heads.iter().copied()).filter(|(at, _)|
+                at.saturating_duration_since(to) <= POSES_DENSE && from.saturating_duration_since(*at) <= POSES_DENSE).collect();
+        heads.sort_unstable_by_key(|p| p.0);
+        let lo = heads.iter().rposition(|p| p.0 <= from);
+        let hi = heads.iter().position(|p| p.0 >= to);
+        // Judge observed movement even if another part of the window was not covered.
+        let window = &heads[lo.unwrap_or(0)..hi.map_or(heads.len(), |i| i + 1)];
+        let mut last = None;
+        let mut covered = lo.is_some() && hi.is_some();
+        for (i, &(at, head)) in window.iter().enumerate() {
+            let Some(head) = head else { covered = false; continue };
+            if (eyes == Eyes::Now && !near(&head, &m.head)) || window[..i].iter().filter_map(|p| p.1.as_ref()).any(|p| !near(&head, p)) {
+                return Err(HEAD_MOVED);
+            }
+            covered &= last.is_none_or(|t| at.duration_since(t) <= POSES_DENSE);
+            last = Some(at);
+        }
+        if covered { Ok(()) } else { Err("head tracking did not cover the picture's drawing window") } // i18n: not shown (diagnostics)
     }
 
     /// Our clock's moment of SteamVR's clock time `sys`.
@@ -1921,9 +1942,6 @@ impl Reposition {
         // (Astra 2026-12-06: three undated pictures from before a release voted the old place into the room).
         if m.generation != self.generation {
             return Err("the picture was asked for before the camera changed hands"); // i18n: not shown (diagnostics)
-        }
-        if m.fallback_window.is_some_and(|(from, to)| !self.fallback_head_still(from, to, &m.head)) {
-            return Err("the undated eye was not still throughout the possible exposure"); // i18n: not shown (diagnostics)
         }
         let by_clock = m.frame_time_s.and_then(|s| self.instant_of(s));
         let Some(clock) = by_clock else { return self.dated_still(m, held) };
@@ -2084,6 +2102,10 @@ impl Reposition {
         if m.frame_index.is_some() && self.samples.iter().any(|s| s.frame_index == m.frame_index) {
             return Err("a compositor frame already measured: one frame is one vote"); // i18n: not shown (diagnostics)
         }
+        if let Err(why) = self.check_eye_window(m) {
+            self.head_moved |= why == HEAD_MOVED && m.generation == self.generation;
+            return Err(why);
+        }
         let sample = self.oriented_sample(m, measuring.held)?;
         self.samples.push(sample);
         Ok(())
@@ -2094,6 +2116,7 @@ impl Reposition {
         if m.frame_index.is_some() && keeper.samples.iter().any(|(.., s)| s.frame_index == m.frame_index) {
             return Err("a compositor frame already measured: one frame is one vote"); // i18n: not shown (diagnostics)
         }
+        self.check_eye_window(m)?;
         let sample = self.oriented_sample(m, held)?;
         keeper.samples.retain(|(.., s)| self.continuity_since.is_none_or(|t| s.at >= t));
         keeper.add(now, held, sample);
@@ -2306,7 +2329,7 @@ impl Reposition {
             // (the orchestrator, 2026-12-07: Moving needs positive motion evidence).
             let none_judged = tally.counted == 0 && fast == 0 && !tally.unknown.is_empty();
             let moved = if none_judged { carried || room_moved } else { (self.moving > 0 && self.samples.len() < 2) || fast > 0 || carried || room_moved };
-            let why = if moved { Missed::Moving } else { Missed::NotFound };
+            let why = if moved || self.head_moved { Missed::Moving } else { Missed::NotFound };
             if !m.burst {
                 self.said = Some((now, Shown::Missed(why)));
             }
@@ -2777,6 +2800,8 @@ pub enum Eyes {
 
 /// when SteamVR allows), only around what it looks for, and measures each pair. The pictures go no further than the reading of them.
 pub struct Looker {
+    head_thread: Option<std::thread::JoinHandle<()>>,
+    heads: std::sync::Arc<std::sync::Mutex<VecDeque<(Instant, Option<Matrix34>)>>>,
     aim: std::sync::Arc<std::sync::Mutex<Option<Aim>>>,
     out: std::sync::Arc<std::sync::Mutex<Vec<Look>>>,
     /// The last look that did not measure (or found fewer than four marks on an eye): what the flight record keeps of a press that missed.
@@ -2789,17 +2814,32 @@ pub struct Looker {
 
 impl Looker {
     /// `keep`: a folder where the first pair read with every marker found is saved (the sandbox's evidence), else nothing is written.
-    pub fn start(source: orbiters_openvr::compositor::MirrorSource, adapter: Option<u32>, keep: Option<std::path::PathBuf>) -> Self {
+    pub fn start(source: orbiters_openvr::compositor::MirrorSource, headset: orbiters_openvr::HeadPoseSource, adapter: Option<u32>, keep: Option<std::path::PathBuf>) -> Self {
         use std::sync::{atomic::AtomicBool, Arc, Mutex};
         let (aim, out, stop) = (Arc::new(Mutex::new(None)), Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicBool::new(false)));
         let costs = Arc::new(Mutex::new(VecDeque::new()));
         let failed = Arc::new(Mutex::new(None));
         let (a, o, st, c, f) = (aim.clone(), out.clone(), stop.clone(), costs.clone(), failed.clone());
+        let heads = Arc::new(Mutex::new(VecDeque::new()));
+        let head_polls = heads.clone();
+        let stop_heads = stop.clone();
+        let head_thread = std::thread::Builder::new().name("camera head polls".into()).spawn(move || { // i18n: not shown (thread name)
+            use orbiters_core::locks::*;
+            // Fresh HMD polls continue during overlay stalls and slow mirror reads.
+            while !stop_heads.load(std::sync::atomic::Ordering::Relaxed) {
+                let head = headset.current();
+                let mut polls = head_polls.locked();
+                polls.push_back((Instant::now(), head));
+                while polls.len() > 256 { polls.pop_front(); }
+                drop(polls);
+                std::thread::sleep(Duration::from_millis(8));
+            }
+        }).ok();
         let thread = std::thread::Builder::new()
             .name("camera reposition".into()) // i18n: not shown (thread name)
             .spawn(move || look(source, adapter, &a, &o, &st, keep, &c, &f))
             .ok();
-        Self { aim, out, failed, stop, thread, costs }
+        Self { aim, out, failed, stop, thread, costs, heads, head_thread }
     }
 
     pub fn aim(&self, aim: Aim) {
@@ -2808,10 +2848,14 @@ impl Looker {
     }
 
     /// The looks since the last call.
-    pub fn take(&self, pose_time: Instant) -> Vec<Look> {
+    pub fn take(&self, rp: &mut Reposition, pose_time: Instant) -> Vec<Look> {
         use orbiters_core::locks::*;
+        rp.read_heads.extend(self.heads.locked().drain(..));
+        while rp.read_heads.front().is_some_and(|p| pose_time.saturating_duration_since(p.0) > HEADS_KEPT_FOR) {
+            rp.read_heads.pop_front();
+        }
         let mut out = self.out.locked();
-        let ready = out.iter().take_while(|l| l.result.as_ref().ok().and_then(|m| m.fallback_window).is_none_or(|(_, end)| end <= pose_time)).count();
+        let ready = out.iter().take_while(|l| l.result.as_ref().ok().and_then(|m| m.exposure).is_none_or(|(_, _, end)| shifted(end, DRAWN_LATEST_S) <= pose_time)).count();
         out.drain(..ready).collect()
     }
 
@@ -2854,7 +2898,7 @@ impl Looker {
     /// Only at teardown (before the borrowed SteamVR client dies), or after [`Looker::finished`].
     pub fn finish(&mut self) {
         self.stop();
-        if let Some(thread) = self.thread.take() {
+        for thread in [self.thread.take(), self.head_thread.take()].into_iter().flatten() {
             let _ = thread.join();
         }
     }
@@ -2862,7 +2906,7 @@ impl Looker {
 
 impl Drop for Looker {
     fn drop(&mut self) {
-        self.stop();
+        self.finish();
     }
 }
 
@@ -3159,9 +3203,9 @@ fn look(
                 // Both eyes of one compositor frame, when the reader says so.
                 shots[0].frame = index;
                 shots[1].frame = index;
-                let fallback_window = (by == Eyes::Now).then(|| (shifted(began, -DRAWN_EARLIEST_S), shifted(read_at, DRAWN_LATEST_S)));
+                let exposure = Some((by, began, read_at));
                 let result = measure_known(&shots[0], Some(&shots[1]), markers.as_ref().map(|m| &m[..]), now.eye_to_head, now.width_m, believed, known)
-                    .map(|m| Measured { fallback_window, frame_time_s, frame_index: index, generation: now.generation, ..m });
+                    .map(|m| Measured { exposure, frame_time_s, frame_index: index, generation: now.generation, ..m });
                 let solved_ms = began.elapsed().as_secs_f32() * 1000.0 - read_ms - found_ms;
                 let trace = now.trace_press.map(|press| {
                     serde_json::json!({

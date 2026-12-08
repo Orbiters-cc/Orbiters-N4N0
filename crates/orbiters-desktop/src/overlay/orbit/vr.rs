@@ -2174,7 +2174,7 @@ impl OrbitVr {
                     self.camera_press_trace = Some(trace);
                     if let Ok(compositor) = steamvr.compositor() {
                         // The sandbox's evidence: the first pair read with every marker, beside its eye pictures.
-                        self.camera_looker = Some(rp::Looker::start(compositor.mirror_source(), steamvr.dxgi_adapter_index(), rp::lab_shots(sandbox)));
+                        self.camera_looker = Some(rp::Looker::start(compositor.mirror_source(), steamvr.head_pose_source(), steamvr.dxgi_adapter_index(), rp::lab_shots(sandbox)));
                     }
                 }
                 super::super::vr_log::line(&format!("camera reposition: press {} {} ({}), N4N0's marks asked for, our markers {}, the copy at {:?} (unit {:.6}), head turning {:?}°/s, Local User said {:?}", self.camera_reposition.number(), if measuring { "measuring" } else { "the camera is not in view" }, match holder { Some(0) => "in the left hand", Some(_) => "in the right hand", None => "lying" }, if markers { "shown" } else { "not shown" }, [at.m[0][3], at.m[1][3], at.m[2][3]], unit_now, self.camera_reposition.head_turning(), self.camera_local_user)); // i18n: not shown (diagnostics)
@@ -2200,7 +2200,7 @@ impl OrbitVr {
                         self.retire_looker();
                         self.camera_keeping = false;
                         if let Ok(compositor) = steamvr.compositor() {
-                            self.camera_looker = Some(rp::Looker::start(compositor.mirror_source(), steamvr.dxgi_adapter_index(), None));
+                            self.camera_looker = Some(rp::Looker::start(compositor.mirror_source(), steamvr.head_pose_source(), steamvr.dxgi_adapter_index(), None));
                         }
                         super::super::vr_log::line(&format!("camera reposition: burst {} measuring ({}), the copy at {:?}", self.camera_reposition.number(), match holder { Some(0) => "in the left hand", Some(_) => "in the right hand", None => "lying" }, [at.m[0][3], at.m[1][3], at.m[2][3]])); // i18n: not shown (diagnostics)
                     }
@@ -2245,7 +2245,7 @@ impl OrbitVr {
                     looker.aim(rp::Aim { trace_press: self.camera_press_trace.as_ref().map(|t| t.number), markers: frozen.map(|(p, u)| rp::markers_in_room(&p, u)), believed: Some(aim_at), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(aim_at.1), every: Duration::ZERO, wide, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
                 }
                 let number = self.camera_reposition.number();
-                for look in looker.take(now + ahead) {
+                for look in looker.take(&mut self.camera_reposition, now + ahead) {
                     self.camera_reposition.looked(look.marks, look.markers[0], look.panel);
                     if let (Some(trace), Some(line)) = (self.camera_press_trace.as_mut(), look.trace) {
                         trace.push(line);
@@ -2386,7 +2386,7 @@ impl OrbitVr {
             self.retire_looker();
             if keeping {
                 if let Ok(compositor) = steamvr.compositor() {
-                    self.camera_looker = Some(rp::Looker::start(compositor.mirror_source(), steamvr.dxgi_adapter_index(), rp::lab_shots(sandbox)));
+                    self.camera_looker = Some(rp::Looker::start(compositor.mirror_source(), steamvr.head_pose_source(), steamvr.dxgi_adapter_index(), rp::lab_shots(sandbox)));
                 }
             }
             super::super::vr_log::line(&format!("camera reposition: {} by N4N0's marks", if keeping { "kept on VRChat's panel" } else { "no longer kept" })); // i18n: not shown (diagnostics)
@@ -2398,7 +2398,7 @@ impl OrbitVr {
             if next.is_none_or(|t| now >= t) {
                 self.retire_looker();
                 if let Ok(compositor) = steamvr.compositor() {
-                    self.camera_looker = Some(rp::Looker::start(compositor.mirror_source(), steamvr.dxgi_adapter_index(), None));
+                    self.camera_looker = Some(rp::Looker::start(compositor.mirror_source(), steamvr.head_pose_source(), steamvr.dxgi_adapter_index(), None));
                 }
                 let wait = if next.is_none() { Duration::from_secs(2) } else { (wait * 2).min(Duration::from_secs(30)) };
                 self.camera_looker_retry = (Some(now + wait), wait);
@@ -2412,7 +2412,7 @@ impl OrbitVr {
             let held = self.camera_reckon.held_hand();
             if let Some(looker) = self.camera_looker.as_ref() {
                 looker.aim(rp::Aim { trace_press: None, markers: None, believed: Some((at, unit)), eyes, eye_to_head, mirrors, width_m: self.camera_reposition.width_or(unit), every: rp::KEEP_EVERY, wide: false, known: self.camera_reposition.known(), generation: self.camera_reposition.generation() });
-                for look in looker.take(now + ahead) {
+                for look in looker.take(&mut self.camera_reposition, now + ahead) {
                     let kept = look.result.and_then(|m| self.camera_reposition.kept_measure(&mut self.camera_keeper, now, &m, held));
                     let tally = &mut self.camera_keep_tally;
                     match kept {

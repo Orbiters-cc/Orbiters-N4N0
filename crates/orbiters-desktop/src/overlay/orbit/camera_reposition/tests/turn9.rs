@@ -126,7 +126,7 @@ fn replay_turn9_press_records() {
                     let width = r.width_or(believed.map_or(unit, |b| b.1));
                     r.looked(shots.each_ref().map(|s| s.marks.iter().flatten().count()), 0, false);
                     let measured = measure_known(&shots[0], Some(&shots[1]), None, eye_to_head, width, believed, r.known())
-                        .map(|m| Measured { frame_time_s: l["frame_time_s"].as_f64(), frame_index: l["frame_index"].as_u64().map(|v| v as u32), generation: r.generation(), ..m });
+                        .map(|m| Measured { exposure: Some((if l["frame_time_s"].is_number() { Eyes::Frame } else { Eyes::Now }, at(ns), at(ns))), frame_time_s: l["frame_time_s"].as_f64(), frame_index: l["frame_index"].as_u64().map(|v| v as u32), generation: r.generation(), ..m });
                     let vote = measured.and_then(|m| r.measured(&m));
                     println!("REPLAY9-LOOK {number} {:?}", vote.err());
                     outcome = r.decide(at(ns));

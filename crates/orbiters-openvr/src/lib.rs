@@ -577,8 +577,30 @@ impl SettingsHandle {
     }
 }
 
+/// Polls only device zero. Client teardown waits for an in-flight call and closes the handle.
+pub struct HeadPoseSource {
+    system: *const usize,
+    connected: std::sync::Arc<std::sync::Mutex<bool>>,
+}
+
+// SAFETY: the OpenVR system table may be called on any thread; connected fences Cleanup.
+unsafe impl Send for HeadPoseSource {}
+
+impl HeadPoseSource {
+    pub fn current(&self) -> Option<Matrix34> {
+        let connected = self.connected.lock().ok()?;
+        if !*connected || self.system.is_null() { return None; }
+        type F = unsafe extern "system" fn(i32, f32, *mut Pose, u32);
+        let mut head = Pose::default();
+        // SAFETY: IVRSystem_026 entry 12, device zero is the HMD. The guard keeps the table alive.
+        unsafe { entry::<F>(self.system, 12)(Universe::Standing as i32, 0.0, &mut head, 1) };
+        head.pose_is_valid.then_some(head.device_to_absolute)
+    }
+}
+
 /// A connection to SteamVR. Dropping it disconnects (`IVRClientCore::Cleanup`) and unloads the client.
 pub struct Client {
+    connected: std::sync::Arc<std::sync::Mutex<bool>>,
     core: *mut c_void,
     system: *const usize,
     overlay: Option<*const usize>,
@@ -642,6 +664,7 @@ impl Client {
         }
         let mut client = Client {
             core,
+            connected: std::sync::Arc::new(std::sync::Mutex::new(true)),
             system: std::ptr::null(),
             overlay: None,
             input_table: OnceCell::new(),
@@ -778,6 +801,10 @@ impl Client {
         type F = unsafe extern "system" fn(i32, f32, *mut Pose, u32);
         // SAFETY: IVRSystem_026 entry 12 is GetDeviceToAbsoluteTrackingPose.
         unsafe { entry::<F>(self.system, 12)(universe as i32, 0.0, out.as_mut_ptr(), MAX_DEVICES as u32) }
+    }
+
+    pub fn head_pose_source(&self) -> HeadPoseSource {
+        HeadPoseSource { system: self.system, connected: self.connected.clone() }
     }
 
     /// Poses of all devices as SteamVR predicts them `seconds` from now (when a picture made now lights the displays).
@@ -965,6 +992,7 @@ impl Client {
 
 impl Drop for Client {
     fn drop(&mut self) {
+        *self.connected.lock().unwrap_or_else(|e| e.into_inner()) = false;
         // SAFETY: live core; nothing uses the interfaces afterwards.
         unsafe { (Self::vtbl(self.core).cleanup)(self.core) }
     }
@@ -1319,6 +1347,7 @@ mod tests {
             assert_eq!(unsafe { init(core, kind as i32, c"".as_ptr()) }, 0);
             Ok(Client {
                 core,
+                connected: std::sync::Arc::new(std::sync::Mutex::new(true)),
                 system: std::ptr::null(),
                 overlay: None,
                 input_table: OnceCell::new(),

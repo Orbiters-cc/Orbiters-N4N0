@@ -2246,7 +2246,7 @@ impl OrbitVr {
             self.camera_reposition.cover_head_gaps(now, |at| {
                 let asked = Instant::now();
                 if asked.saturating_duration_since(at) > rp::HISTORY_REACH { return None; }
-                let mut sample = [Pose::default()];
+                let mut sample = [Pose::default(); MAX_DEVICES];
                 steamvr.predicted_poses(Universe::Standing, signed_s(at, asked), &mut sample);
                 sample[0].pose_is_valid.then_some(sample[0].device_to_absolute)
             });

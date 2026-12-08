@@ -44,7 +44,6 @@ use orbiters_translate::geometry::{self, EyeView, V3};
 use orbiters_translate::paint::Painted;
 #[cfg(test)]
 use orbiters_translate::place::Placed;
-pub(crate) use crate::overlay::translate_flat::{screen_rect, view};
 use orbiters_translate::view_track::{self, Lens, Pose, FOV_DEFAULT_DEG};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};

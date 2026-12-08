@@ -45,6 +45,11 @@ pub enum LogEvent {
     /// load and height change: VRChat's world metres a room metre for the local player, in millionths (batch 1206: N4N0's world
     /// anchor reads the room with it; measured in the VR sandbox, a head move of 8 cm read 8.5 world cm with 1.063 said).
     TrackingScale { millionths: u32 },
+    /// `[VRCTrackingManager] [IK Debug Log] Setting seated play mode: <True|False>`, with the line's time (Unix seconds): VRChat
+    /// places the local player anew. Written at each arrival in an instance (right after `Sending … bytes of instance metadata`),
+    /// alone at a Respawn (Enzo's log of 2026-12-08: `03:47:44`, the second VRChat got his click on its Quick Menu's Respawn,
+    /// which closed that menu), and when a seat takes or lets go of the player.
+    Placed { at: Option<u64> },
 }
 
 /// VRChat's Main Menu (the large one, opened from its Quick Menu, by a double press of the menu button or by a binding of its
@@ -88,6 +93,25 @@ impl MainMenu {
             self.at = at;
             self.changes += 1;
         }
+    }
+}
+
+/// VRChat moving the local player by itself, as its log says ([`LogEvent::Placed`]: a spawn, a Respawn, a seat; [`LogEvent::LeftRoom`]:
+/// Go Home, a join, a portal). VRChat closes its Quick Menu then, and says nothing of it: what follows its menus closes theirs on a change
+/// of `changes` (Enzo, 2026-12-08: "When I click the button respawn in the quick menu it closes it but not the overlay menu").
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Moved {
+    /// When it last happened, as its line says (Unix seconds).
+    pub at: Option<u64>,
+    /// How many times it happened in this log.
+    pub changes: u64,
+}
+
+impl Moved {
+    /// `at`: its line's time, `None` when the line has none (then what follows takes it as now).
+    fn happened(&mut self, at: Option<u64>) {
+        self.at = at;
+        self.changes += 1;
     }
 }
 
@@ -274,6 +298,9 @@ pub struct WorldState {
     /// VRChat's Main Menu, as the log last said ([`MainMenu`]).
     #[serde(default)]
     pub main_menu: MainMenu,
+    /// VRChat moved the local player by itself, as the log last said ([`Moved`]): its Quick Menu closed then.
+    #[serde(default)]
+    pub moved: Moved,
 }
 
 impl WorldState {
@@ -305,8 +332,10 @@ impl WorldState {
                 self.avatars.clear();
                 // VRChat closes its menus for the load (its pages' "hidden" come just before, not always all of them).
                 self.main_menu.gone(None);
+                self.moved.happened(None);
             }
             LogEvent::SpawningPlayers => self.spawn_started = true,
+            LogEvent::Placed { at } => self.moved.happened(*at),
             LogEvent::LocalPlayer { name } => {
                 self.local_player = Some(name.clone());
                 // Said for each instance joined: the local player is in this one now.
@@ -445,6 +474,7 @@ const WORLD_LINE: &[u8] = orbiters_contracts::world_feedback::MARKER.as_bytes();
 
 const MENU_PAGE: &[u8] = b"VP ";
 const TRACKING_SCALE: &[u8] = b"[VRCTrackingManager] [IK Debug Log] Changed player height";
+const PLACED: &[u8] = b"[VRCTrackingManager] [IK Debug Log] Setting seated play mode: ";
 
 /// [`LogEvent::TrackingScale`] from its line's message.
 fn tracking_scale(message: &[u8]) -> Option<LogEvent> {
@@ -491,6 +521,11 @@ pub(crate) fn parse_bytes(line: &[u8]) -> Option<LogEvent> {
     }
     if message.starts_with(TRACKING_SCALE) {
         return tracking_scale(message);
+    }
+    if let Some(mode) = message.strip_prefix(PLACED) {
+        let said = matches!(mode.trim_ascii_end(), b"True" | b"False");
+        let stamp = std::str::from_utf8(line.get(..19)?).ok()?;
+        return said.then(|| LogEvent::Placed { at: crate::visited::log_time(stamp) });
     }
     if !message.starts_with(BEHAVIOUR) && !message.starts_with(VIDEO) && !message.starts_with(WORLD_LINE) {
         return None;
@@ -1107,6 +1142,30 @@ mod tests {
         assert_eq!(parse_line("VP MainMenuWorlds OnPageShown()"), None);
         assert_eq!(parse_line(&line("VP MainMenuWorlds Start()")), None);
         assert_eq!(parse_line(&line("VP Main Menu OnPageShown()")), None);
+    }
+
+    /// Enzo, 2026-12-08: "When I click the button respawn in the quick menu it closes it but not the overlay menu." VRChat names no
+    /// Quick Menu closing; what it writes when it places the player anew (his log: alone, in the second of his click on Respawn) and
+    /// when the room is left (Go Home, a join, a portal) counts as VRChat moving the player, with the line's time.
+    #[test]
+    fn a_respawn_or_a_room_left_is_vrchat_moving_the_player() {
+        let respawn = "2026.12.08 03:47:44 Debug      -  [VRCTrackingManager] [IK Debug Log] Setting seated play mode: False";
+        let mut world = WorldState::default();
+        assert_eq!(world.moved.changes, 0);
+        let placed = parse_line(respawn).unwrap();
+        assert_eq!(placed, LogEvent::Placed { at: crate::visited::log_time("2026.12.08 03:47:44") });
+        world.apply(&placed);
+        assert_eq!((world.moved.changes, world.moved.at), (1, crate::visited::log_time("2026.12.08 03:47:44")));
+        // A seat takes the player: the same line, True.
+        world.apply(&parse_line(&line("[VRCTrackingManager] [IK Debug Log] Setting seated play mode: True")).unwrap());
+        assert_eq!(world.moved.changes, 2);
+        // Leaving the room (Go Home, a join): moved too, with no time of its own (taken as now).
+        world.apply(&LogEvent::LeftRoom);
+        assert_eq!((world.moved.changes, world.moved.at), (3, None));
+        // The tracking lines around it, another word, or a script's line: nothing.
+        assert_eq!(parse_line(&line("[VRCTrackingManager] [IK Debug Log] Setting controller (ignoreTrackers: True) visibility: True")), None);
+        assert_eq!(parse_line(&line("[VRCTrackingManager] [IK Debug Log] Setting seated play mode: maybe")), None);
+        assert_eq!(parse_line("[VRCTrackingManager] [IK Debug Log] Setting seated play mode: False"), None);
     }
 
     #[test]

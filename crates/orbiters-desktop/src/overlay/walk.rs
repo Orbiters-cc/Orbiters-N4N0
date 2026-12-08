@@ -92,9 +92,10 @@ const SAME_SETUP: f32 = 1e-3;
 const OWN_EVENTS: Duration = Duration::from_millis(1000);
 /// Two readings of where a universe sits this close (metres, and rotation terms) are the same place. Another
 /// application's show further off than this is a jump a person sees; one closer changes nothing they would notice.
-const HANDOFF_NOTICE_AFTER: Duration = Duration::from_secs(1);
 const SAME_PLACE: f32 = 0.02;
 const SAME_TURN: f32 = 0.01;
+/// Give a transient missing pose a chance to recover before changing the settings card.
+const HANDOFF_NOTICE_AFTER: Duration = Duration::from_secs(1);
 /// What the boost showed may be what every application sees this late.
 const SHOWN_LATE: Duration = Duration::from_secs(1);
 /// After another application moved the play space, the boost waits until it has not for this long: both showing in
@@ -998,6 +999,9 @@ impl WalkBoost {
         }
         let Ok(mut setup) = steamvr.chaperone_setup() else {
             if self.needs_handoff() {
+                if let Some(driver) = self.driver.as_mut() {
+                    driver.sync_session();
+                }
                 let elapsed = self.last.map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
                 self.hold_driver(elapsed, "waiting for the play space"); // i18n: not shown (walk log)
                 if self.driver.as_ref().is_some_and(|d| d.current(elapsed).offset != [0.0; 3]) {
@@ -1160,7 +1164,12 @@ impl WalkBoost {
     fn observe_world(&mut self, play: &mut dyn PlaySpace, m: &Moment, elapsed: Duration) {
         // An absent game or a missing log is not a departure. OnLeftRoom keeps
         // the known place and clears both flags in the same service snapshot.
-        if !m.game_running || (m.place.is_none() && self.place.is_none()) {
+        if !m.game_running {
+            self.place = None;
+            self.load_release = LoadRelease::Watching;
+            return;
+        }
+        if m.place.is_none() && self.place.is_none() {
             return;
         }
         let changed = m.place.is_some_and(|p| self.place.as_deref() != Some(p));
@@ -3377,6 +3386,32 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn loading_mid_handoff_releases_the_remaining_driver_and_only_our_preview_steps() {
+        let fake = Fake::new();
+        let mut walk = through_driver(&fake);
+        let mut rig = TwoSystems::new(Matrix34::IDENTITY, calibration(), &fake);
+        rig.room.semantics = Semantics::SnapshotRevertSaved;
+        rig.room.other_app_shows([0.38, 0.0, -0.15]);
+        let external = rig.room.live().clone();
+        let room_head = rig.standing(0);
+        fake.send_initial([18.0, 0.0, 0.0]);
+        walk.set_tracking_systems(rig.systems());
+        let off = WalkBoostSettings { enabled: false, ..settings() };
+        let start = Instant::now();
+        for frame in 0..15 {
+            walk.step(&mut rig, &moment(&off, Some("old")), || None, || None, start + Duration::from_millis(frame * 14));
+        }
+        assert!(fake.at(Duration::ZERO).offset[0] > 16.0 && walk.carried.as_ref().unwrap().offset[0] > 1.0);
+        let loading = Moment { in_world: false, arrived: false, walking_allowed: false, ..moment(&off, Some("old")) };
+        walk.step(&mut rig, &loading, || None, || None, start + Duration::from_secs(1));
+        assert!(fake.at(Duration::ZERO).is_zero() && walk.carried.is_none());
+        assert!(close(rig.standing(0), room_head) && rig.room.live().close_to(&external));
+        let shows = rig.room.shows;
+        walk.step(&mut rig, &loading, || None, || None, start + Duration::from_secs(2));
+        assert_eq!(rig.room.shows, shows);
     }
 
     #[test]

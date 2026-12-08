@@ -66,7 +66,7 @@ pub(super) fn draw_page(p: &Painter, facts: &Facts) {
     // The day's graphs, side by side.
     for (i, kind) in MetricKind::ALL.iter().enumerate() {
         let rect = graph_rect(i);
-        p.rect_filled(rect, look::radius(14.0), look::TILE);
+        p.tile_filled(rect, look::radius(14.0), look::tile());
         let title = look::font(15.0, weight::SEMIBOLD);
         let m = d.metric(*kind);
         // The overlay's font has no narrow no-break space: a plain one groups the thousands.
@@ -169,9 +169,9 @@ pub(super) fn draw_item(p: &Painter, item: &Item, hovered: bool, pressed: bool) 
     let (fill, ink) = if retry {
         (if pressed { theme::mix(look::accent(), Color32::BLACK, 0.25) } else if hovered { theme::mix(look::accent(), Color32::WHITE, 0.15) } else { look::accent() }, look::on_accent())
     } else {
-        (if pressed { look::TILE_DOWN } else if hovered { look::TILE_HOVER } else { look::TILE }, look::label())
+        (if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() }, look::label())
     };
-    p.rect_filled(rect, radius, fill);
+    p.tile_filled(rect, radius, fill);
     let (icon, words) = if retry { (icons::ARROW_CLOCKWISE, tr("Retry")) } else { (icons::ARROW_SQUARE_OUT, tr("Open on your computer")) };
     let (words, font) = fitted(p, words, 17.0, weight::BOLD, rect.width() - 64.0, 13.5);
     let wide = p.layout_no_wrap(words.clone(), font.clone(), ink).size().x;

@@ -37,6 +37,8 @@ use std::time::{Duration, Instant};
 const CLIENT: Vec2 = vec2(1920.0, 1080.0);
 /// How many pictures the made-up gallery holds: several pages of it, so that it scrolls.
 static RETRO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// `--appearance`: the look of Settings, Appearance the menus are measured in (the window's background under the sheets with it).
+static APPEARANCE: std::sync::OnceLock<orbiters_core::appearance::AppearanceSettings> = std::sync::OnceLock::new();
 static GALLERY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(60);
 
 const FONT_FIXTURE: &str = "orbit-paint-bench-header-font-fixture";
@@ -271,11 +273,13 @@ impl Rig {
     fn new(mode: Mode, scratch: &Path, log: Option<(std::fs::File, PathBuf)>) -> Self {
         let mut settings = Settings { sessions_dir: scratch.join("sessions"), picture_folders: Vec::new(), ..Settings::default() };
         if RETRO.load(std::sync::atomic::Ordering::Relaxed) { settings.orbit.theme = orbiters_core::settings::MenuLook::Retro; }
+        if let Some(appearance) = APPEARANCE.get() { settings.appearance = appearance.clone(); }
         let mut snap = crate::screenshot::idle_snapshot(&settings, &[]);
         // In a headset SteamVR runs; on the desktop it does not, which is what the parts go by.
         snap.steamvr.running = mode == Mode::Vr;
         snap.steamvr.overlay = mode == Mode::Vr;
         let mut panels = Panels::new(Arc::new(crate::screenshot::Still), if mode == Mode::Vr { 2.0 } else { 1.0 }, true);
+        if mode != Mode::Vr { panels = panels.in_windows(); }
         let page_fonts = log.as_ref().map(|_| {
             // Only the untimed visual replay. The full fixture corpus prevents skipped
             // intermediate scroll rows from changing the date/title glyph allocations.
@@ -1033,6 +1037,11 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let only = value("--only");
     let upload = args.iter().any(|a| a == "--upload");
     RETRO.store(args.iter().any(|a| a == "--retro"), std::sync::atomic::Ordering::Relaxed);
+    if let Some(look) = value("--appearance") {
+        let _ = APPEARANCE.set(crate::screenshot::appearance::parse(&look).context("--appearance <palette>[:<font>[:<background>[:<colours>]]]")?); // i18n: not shown (a developer's benchmark command)
+    }
+    // What is timed never waits for a thread: a sheet's ground is there before the first turn that paints on it.
+    super::ground::make_at_once(true);
     let synchronous = args.iter().any(|a| a == "--sync");
     let fonts_anew = args.iter().any(|a| a == "--fonts-anew");
     let out = value("--out").map(PathBuf::from);
@@ -1068,6 +1077,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             let (parts, pictures, atlases) = memory(&rig.panels);
             use std::fmt::Write as _;
             let _ = writeln!(report, "\n{}: {parts} parts at the end of the script hold {:.1} MB of pictures and {:.1} MB of font atlases.", mode.name(), pictures as f64 / 1e6, atlases as f64 / 1e6);
+            let _ = writeln!(report, "{}: the sheets' ground (the window's background, one picture for them all) holds {:.1} MB.", mode.name(), super::ground::held_bytes() as f64 / 1e6);
             let (kept, bytes) = rig.panels.resting();
             let _ = writeln!(report, "{}: {kept} parts of menus that closed are kept at the end of the script, holding {:.1} MB; most at once in the script {} parts, {:.1} MB.", mode.name(), bytes as f64 / 1e6, rig.most_kept.0, rig.most_kept.1 as f64 / 1e6);
             for note in &rig.notes {

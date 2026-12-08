@@ -4,7 +4,7 @@
 use orbiters_core::app_log::OrLog as _;
 use super::zones::{self, Around, Placed, Zone};
 use super::{Panel, Panels};
-use egui::Pos2;
+use egui::{Pos2, Vec2};
 use orbiters_i18n::mark;
 use std::sync::Arc;
 
@@ -108,28 +108,42 @@ impl Hints {
 /// Which panel the point (window pixels) is on: its index in [`Panels::all`] and where in it in its units. The takeover in front first. While the button holds a list
 /// of the page ([`Panels::holds_list`]), the page wherever the pointer is, off it and over the other parts too, in its units beyond its edges: the list goes on with the
 /// pointer as on an iPhone, and is let go only by the button (Enzo, with his own hands: "if I drag it by keeping the mouse pressed, it abruptly stops").
+/// A part on its way in is pressed where its window is seen ([`off_its_place`]), not where it is going: measured from where it rests, a press beside a
+/// control's edge while a sheet slid in went to its neighbour, or to nothing (review of 2b8b3f69).
 pub(super) fn hit(panels: &Panels, p: Pos2) -> Option<(usize, Pos2)> {
     let all: Vec<&Panel> = panels.all().collect();
+    let on = |panel: &Panel| {
+        let p = p - off_its_place(panel);
+        let uv = (p - panel.placed.rect.min) / panel.placed.rect.size();
+        (p, panel.to_logical([uv.x, uv.y]))
+    };
     if panels.holds_list() {
         if let Some((i, page)) = all.iter().enumerate().next_back().filter(|(_, page)| page.zone == Zone::Takeover && page.shown) {
-            let uv = (p - page.placed.rect.min) / page.placed.rect.size();
-            return Some((i, page.to_logical([uv.x, uv.y])));
+            return Some((i, on(page).1));
         }
     }
     (0..all.len()).rev().find_map(|i| {
         let panel = all[i];
-        (panel.shown && panel.placed.contains(p)).then(|| {
-            let uv = (p - panel.placed.rect.min) / panel.placed.rect.size();
-            (i, panel.to_logical([uv.x, uv.y]))
-        })
+        let (p, logical) = on(panel);
+        (panel.shown && panel.placed.contains(p)).then_some((i, logical))
     })
 }
 
-/// Where the panel's window goes (its top left corner, in the pixels `origin` is in) and its alpha as its spring has them: it comes from the menu's side.
-pub(super) fn spot(panel: &Panel, origin: Pos2) -> (Zone, [i32; 2], u8) {
+/// How far the panel's window is from where it rests, as its spring has it, in the pixels its place is in: it comes from the menu's side. What places the
+/// window and what reads the pointer on it both go by this.
+pub(super) fn off_its_place(panel: &Panel) -> Vec2 {
     let Placed { rect, center, unit, .. } = panel.placed;
-    let way = panel.zone.ring().map_or((rect.center() - center).normalized(), |ring| zones::polar(1.0, ring.middle()));
-    let at = origin + rect.min.to_vec2() + way * panel.outward() * unit;
+    // A sheet a press opened comes from the side of what was pressed, every part of it the same way; any other part from the menu's side.
+    let way = match panel.appear.morph() {
+        Some((morph, _)) => morph.way(),
+        None => panel.zone.ring().map_or((rect.center() - center).normalized(), |ring| zones::polar(1.0, ring.middle())),
+    };
+    way * panel.outward() * unit
+}
+
+/// Where the panel's window goes (its top left corner, in the pixels `origin` is in) and its alpha as its spring has them ([`off_its_place`]).
+pub(super) fn spot(panel: &Panel, origin: Pos2) -> (Zone, [i32; 2], u8) {
+    let at = origin + panel.placed.rect.min.to_vec2() + off_its_place(panel);
     (panel.zone, [at.x.round() as i32, at.y.round() as i32], (panel.appear.alpha() * 255.0) as u8)
 }
 

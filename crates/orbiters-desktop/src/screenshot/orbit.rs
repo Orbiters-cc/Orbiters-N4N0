@@ -1626,7 +1626,7 @@ fn page_scene(name: &str, out: &Path, chosen: &orbiters_core::settings::OrbitSet
     };
     let view = menu_ui::View { menu: &menu, hover: None, pressed: None, picture: &picture, time: 0.4, skin: &skin };
     for _ in 0..2 {
-        canvas.paint(0.4, |p| if retro { menu_retro::draw(p, egui::pos2(0.0, 0.0), &view) } else { menu_ui::draw(p, egui::pos2(0.0, 0.0), &view) });
+        canvas.paint(0.4, |p| if retro { menu_retro::draw(p, egui::pos2(0.0, 0.0), &view) } else { panels::menu_page(p, &view) });
     }
     *n.get_mut() = 0;
     let from = canvas.pixels().to_vec();
@@ -2936,7 +2936,7 @@ fn youtube_search_picture(facts: &Facts, history_pointed: bool, px: [u32; 2]) ->
     for _ in 0..2 {
         canvas.paint(0.4, |p| {
             let view = crate::overlay::menu_ui::View { menu: &menu, hover: None, pressed: None, picture: &none, time: 0.4, skin: &skin };
-            crate::overlay::menu_ui::draw(p, pos2(0.0, 0.0), &view);
+            panels::menu_page(p, &view);
             let hover = history_pointed.then_some(panels::history_sheet::ON_MENU);
             panels::history_sheet::draw_on_menu(p, &menu, hover, None);
             if facts.desktop {

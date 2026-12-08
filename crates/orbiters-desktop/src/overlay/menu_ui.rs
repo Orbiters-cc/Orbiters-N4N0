@@ -629,11 +629,14 @@ fn n4n0_face(p: &Painter, center: Pos2, radius: f32, pal: &Palette) {
 }
 
 /// The card, the page's pictures and its fixed labels.
-/// `overlay`: what only the overlay has is drawn too ([`layout::overlay_only_text`]).
-fn backdrop(p: &Painter, origin: Pos2, layout: &Layout, listening: Option<f64>, skin: &Skin, overlay: bool) {
+/// `overlay`: what only the overlay has is drawn too ([`layout::overlay_only_text`]). `carded`: false where the page lies on a ground
+/// already painted ([`draw_on_ground`]).
+fn backdrop(p: &Painter, origin: Pos2, layout: &Layout, listening: Option<f64>, skin: &Skin, overlay: bool, carded: bool) {
     let pal = &skin.palette;
-    let card = Rect::from_min_size(origin, vec2(layout::WIDTH as f32, layout::HEIGHT as f32));
-    p.rect_filled(card, theme::radius(layout::CARD_RADIUS as f32), pal.card);
+    if carded {
+        let card = Rect::from_min_size(origin, vec2(layout::WIDTH as f32, layout::HEIGHT as f32));
+        p.rect_filled(card, theme::radius(layout::CARD_RADIUS as f32), pal.card);
+    }
     // What N4N0 says has a place of its own on the seven-tile Home: a panel as a tile's, N4N0 at its top left.
     for b in &layout.boxes {
         let r = rect(*b, origin);
@@ -675,7 +678,7 @@ pub fn draw_screen_like(p: &Painter, origin: Pos2, menu: &orbiters_n4n0_core::me
 
 /// Everything on a page that never changes: what the avatar's screen has as the page's picture.
 pub fn draw_chrome(p: &Painter, origin: Pos2, layout: &Layout, skin: &Skin) {
-    backdrop(p, origin, layout, None, skin, false);
+    backdrop(p, origin, layout, None, skin, false, true);
     for e in layout.elements.iter().filter(|e| !layout::overlay_only(e.target)) {
         element(p, e, origin, skin);
     }
@@ -808,11 +811,21 @@ pub fn app_icon(p: &Painter, rect: Rect) {
 
 /// The whole page as the overlay shows it.
 pub fn draw(p: &Painter, origin: Pos2, view: &View) {
+    draw_page(p, origin, view, true);
+}
+
+/// The same on a ground already painted (a sheet's, in the overlay: the window's background): its card is left out, and nothing else
+/// changes. What greys an element out is still the card's colour, which the skin gives as the ground's.
+pub fn draw_on_ground(p: &Painter, origin: Pos2, view: &View) {
+    draw_page(p, origin, view, false);
+}
+
+fn draw_page(p: &Painter, origin: Pos2, view: &View, carded: bool) {
     let (menu, skin) = (view.menu, view.skin);
     let pal = &skin.palette;
     let page = ScreenPage::of(menu);
     let layout = layout::cached(page);
-    backdrop(p, origin, layout, menu.listening.then_some(view.time), skin, menu.mismatch_buttons.is_some());
+    backdrop(p, origin, layout, menu.listening.then_some(view.time), skin, menu.mismatch_buttons.is_some(), carded);
     for (i, e) in layout.elements.iter().enumerate() {
         let state = layout::state(menu, e);
         if state.hidden {

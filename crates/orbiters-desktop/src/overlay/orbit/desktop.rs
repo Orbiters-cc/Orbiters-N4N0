@@ -80,7 +80,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     crate::usage::forward(backend.clone());
     let mut game = Game::default();
     let mut windows = Windows::default();
-    let mut panels = Panels::new(backend.clone(), 1.0, true);
+    let mut panels = Panels::new(backend.clone(), 1.0, true).in_windows();
     let mut watcher = Watcher::default();
     // The capture and its looks, off this thread: nothing here waits for the GPU.
     let looker = Looker::start();

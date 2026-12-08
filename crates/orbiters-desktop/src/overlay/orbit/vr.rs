@@ -1009,6 +1009,29 @@ pub fn clear_of_sheet(placed: Placed, sheet_up: bool) -> Placed {
     clear_of_sheet_at(placed, sheet_up, 1.0)
 }
 
+/// `placed` at `size` times its own, about a point of its plane: what a sheet growing out of the tile pressed is on its way ([`super::Morph`]).
+pub fn grown_about(mut placed: Placed, about: egui::Pos2, size: f32) -> Placed {
+    placed.rect = egui::Rect::from_min_max(about + (placed.rect.min - about) * size, about + (placed.rect.max - about) * size);
+    placed
+}
+
+/// Where a part lies in its plane this turn, and how far back toward the plane's centre its spring has it (`outward`, [`super::Panel::outward`]). A sheet a
+/// press opened grows out of what was pressed instead, every part of it about that one point and none of it on the old spring. This one rectangle is what
+/// is told to SteamVR and what a laser reaches, in the room and on a hand: made twice, the hand's had the sheet at its full size about its own middle
+/// while its width shrank, and the page's target and the picture holding its rows scaled about different points (review of 2b8b3f69).
+/// `own_plane`: the sheet lies in a plane of its own (beside the wheel, by the camera), which knows only its own middle.
+pub fn lies_now(at_rest: Placed, appear: &super::Appear, outward: f32, sheet_up: bool, page: f32, own_plane: bool) -> (Placed, f32) {
+    let placed = clear_of_sheet_at(at_rest, sheet_up, page);
+    let sheet = matches!(at_rest.zone, Zone::Takeover | Zone::SheetBack | Zone::SheetPeek | Zone::SheetCorner);
+    match appear.morph().filter(|_| sheet) {
+        Some((morph, size)) => {
+            let about = if own_plane { morph.to + (placed.rect.min - at_rest.rect.min) } else { morph.from };
+            (grown_about(placed, about, size), 0.0)
+        }
+        None => (placed, -outward),
+    }
+}
+
 /// [`clear_of_sheet`] with the page at its size chosen: a larger page pushes the side tiles out as far as it grows, so they stay beside it.
 pub fn clear_of_sheet_at(mut placed: Placed, sheet_up: bool, page: f32) -> Placed {
     if Zone::WING.contains(&placed.zone) || matches!(placed.zone, Zone::QmCaption | Zone::QmStop | Zone::QmShare) {
@@ -5005,10 +5028,14 @@ impl OrbitVr {
         }
         let sheet_up = self.panels.takeover.is_some();
         let camera_now = self.camera_plane_now;
+        // Each part's rectangle in its plane this turn, once: the room's quad and the hand's are both made from it.
+        let own_plane = self.takeover_plane.is_some();
+        let lies: Vec<(Placed, f32)> = self.panels.all().map(|p| lies_now(p.placed, &p.appear, p.outward(), sheet_up, page, own_plane)).collect();
         let mut quads: Vec<(Quad, Placed)> = self
             .panels
             .all()
-            .map(|p| {
+            .zip(&lies)
+            .map(|(p, (lies, back))| {
                 let sheet = matches!(p.zone, Zone::Takeover | Zone::SheetBack | Zone::SheetPeek | Zone::SheetCorner);
                 // The camera's parts lie in the fitted panel's own plane, with no depth (camera-core); the page a code opened stood up on its top
                 // edge; the cluster above a hand on that hand's plane (batch 1206).
@@ -5017,8 +5044,12 @@ impl OrbitVr {
                 }
                 let on = if sheet { self.takeover_plane.unwrap_or(plane) } else { plane };
                 let near = near(p.zone, sheet_up);
-                let placed = clear_of_sheet_at(p.placed, sheet_up, page);
-                let quad = if menu == Some(Around::Camera) && !sheet { on.camera_quad_facing(&placed, &head) } else { on.quad(&placed, -p.outward(), near) };
+                let quad = if menu == Some(Around::Camera) && !sheet {
+                    on.camera_quad_facing(&clear_of_sheet_at(p.placed, sheet_up, page), &head)
+                } else {
+                    // A sheet a press opened grows out of what was pressed, in its plane: only its overlay's place and width change, never its picture.
+                    on.quad(lies, *back, near)
+                };
                 (quad, p.placed)
             })
             .collect();
@@ -5062,7 +5093,8 @@ impl OrbitVr {
             .panels
             .all()
             .zip(&quads)
-            .map(|(p, (quad, _))| {
+            .zip(&lies)
+            .map(|((p, (quad, _)), (lies, back))| {
                 if camera_now.is_some() && Zone::CAMERA.contains(&p.zone) {
                     return camera_placing(p.zone, &p.placed, quad, springy, camera_unit, camera_jelly, camera_flights, seconds, dt, camera_aimed, over_panel, camera_now.as_ref().zip(eye_positions));
                 }
@@ -5073,7 +5105,7 @@ impl OrbitVr {
                 }
                 let (Some((sharp, smooth)), Some((frame, unit))) = (hand_shown, on_this_hand) else { return Placing::Room };
                 let near = near(p.zone, sheet_up);
-                let on_hand = Plane { frame, unit }.quad(&clear_of_sheet_at(p.placed, sheet_up, page), -p.outward(), near).transform;
+                let on_hand = Plane { frame, unit }.quad(lies, *back, near).transform;
                 // What lies in front of VRChat's menu keeps with it. What lies around it can dance (Enzo).
                 if springy && !sheet {
                     let target = space::compose(&sharp, &on_hand);
@@ -5742,6 +5774,51 @@ impl OrbitVr {
 
 #[cfg(test)]
 mod tests {
+    /// Review of 2b8b3f69: on the hand-mounted Quick Menu a sheet out of a tile was told to SteamVR at its full size's place, on the old spring, with a
+    /// shrunk width, and its page's laser target scaled about another point than the picture holding the page's rows. Every part of the sheet is one
+    /// rectangle a turn, grown about the tile pressed, and the hand's quad and the room's are made from it: the page keeps its place on its back all the way.
+    #[test]
+    fn a_sheet_out_of_a_tile_is_one_rectangle_in_the_room_and_on_a_hand() {
+        use super::{clear_of_sheet_at, lies_now, Plane, Zone};
+        use crate::overlay::orbit::zones;
+        let (back, page) = (zones::in_units(Zone::SheetBack), zones::in_units(Zone::Takeover));
+        let tile = egui::pos2(-430.0, 70.0);
+        let mut appear = crate::overlay::orbit::Appear::out_of(tile, back.rect.center());
+        appear.step(0.022);
+        let (_, size) = appear.morph().expect("on its way");
+        assert!(size > crate::overlay::orbit::MORPH_FROM && size < 0.999, "between the tile and its place: {size}");
+        // A spring's way out that a part of a morphing sheet must not take.
+        let outward = -17.0;
+        let near = |a: egui::Vec2, b: egui::Vec2| (a - b).length() < 1e-3;
+        let mut grown = Vec::new();
+        for part in [back, page] {
+            let rest = clear_of_sheet_at(part, true, 1.0);
+            let (lies, depth) = lies_now(part, &appear, outward, true, 1.0, false);
+            assert_eq!(depth, 0.0, "{:?}: nothing of the old spring", part.zone);
+            assert!(near(lies.rect.min - tile, (rest.rect.min - tile) * size) && near(lies.rect.max - tile, (rest.rect.max - tile) * size), "{:?}: every point as far from the tile as its size says", part.zone);
+            grown.push((rest, lies));
+        }
+        let ((back_rest, back_now), (page_rest, page_now)) = (grown[0], grown[1]);
+        assert!(near(page_now.rect.min - back_now.rect.min, (page_rest.rect.min - back_rest.rect.min) * size), "the page lies on its rows of the back's picture");
+        // The room's plane and a hand's give the same quad of it, each in its own frame: its middle where the rectangle's is, its width the rectangle's.
+        let mut frame = super::Matrix34::IDENTITY;
+        frame.m[0][3] = 0.3;
+        for plane in [Plane { frame: super::Matrix34::IDENTITY, unit: 0.001 }, Plane { frame, unit: 0.0012 }] {
+            let (b, p) = (plane.quad(&back_now, 0.0, 0.0), plane.quad(&page_now, 0.0, 0.0));
+            let between = [p.transform.m[0][3] - b.transform.m[0][3], p.transform.m[1][3] - b.transform.m[1][3]];
+            let wanted = (page_now.rect.center() - back_now.rect.center()) * plane.unit;
+            assert!((between[0] - wanted.x).abs() < 1e-6 && (between[1] + wanted.y).abs() < 1e-6, "{between:?} against {wanted:?}");
+            assert!((p.width / b.width - page_rest.rect.width() / back_rest.rect.width()).abs() < 1e-5, "both as much smaller");
+        }
+        // In a plane of its own it grows about its own middle; at rest it is where it rests, on its spring's last step.
+        let (own, _) = lies_now(back, &appear, outward, true, 1.0, true);
+        assert!(near(own.rect.center() - egui::Pos2::ZERO, back_rest.rect.center() - egui::Pos2::ZERO));
+        let rested = crate::overlay::orbit::Appear::new(0, false);
+        assert_eq!(lies_now(page, &rested, 0.0, true, 1.0, false), (page_rest, 0.0));
+        let side = zones::in_units(Zone::WING[0]);
+        assert_eq!(lies_now(side, &appear, outward, true, 1.0, false), (clear_of_sheet_at(side, true, 1.0), -outward), "a side tile is no part of it");
+    }
+
     #[test]
     fn camera_reposition_keeps_a_confirmed_panel_from_the_outline_and_learnt_offset() {
         use super::super::camera_reckon::Resync;

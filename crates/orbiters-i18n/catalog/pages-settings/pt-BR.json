@@ -191,7 +191,7 @@
   "Measured every few seconds while Orbiters runs.": "Medido a cada poucos segundos enquanto o Orbiters está em execução.",
   "Medium": "Médio",
   "Microphone": "Microfone",
-  "Moves every device rather than the play space, so OVR Advanced Settings' drag and turn add up with your walk. Turn it off only if Fast walk misbehaves.": "Move cada dispositivo em vez do espaço de jogo, então o arrastar e o girar do OVR Advanced Settings se somam à sua caminhada. Desative só se o Andar rápido der problema.",
+  "Use the driver for new steps. Distance already in the play space can still be lost when OVR Advanced Settings moves it or Orbiters closes.": "Use o driver para os próximos passos. A distância já percorrida pelo espaço de jogo pode ser perdida se o OVR Advanced Settings o mover ou se o Orbiters fechar.",
   "Mute": "Silenciar",
   "Mute VRChat while I hold Talk": "Silenciar o VRChat enquanto eu seguro Falar",
   "N4N0 asks before it does this. Say or type no to leave it.": "N4N0 pergunta antes de fazer isso. Diga ou digite não para deixar como está.",

@@ -1049,7 +1049,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             let wants = t.booster.update(&steamvr, &backend, &snap, frames.fresh(), vrchat_scene, dashboard, panel_3d);
             t.menu.worlds.view.set_light_for_booster(wants.panels_light);
         }
-        let place = snap.vrchat.running.then(|| snap.vrchat.world.instance.clone()).flatten();
+        let world = &snap.vrchat.world;
+        let place = world.world_id.as_deref().zip(world.instance.as_deref()).filter(|_| snap.vrchat.running).map(|(world, instance)| format!("{world}:{instance}"));
         // Every action set at once, then what reads them; a failed read leaves the last frame's states, not to be
         // taken for new ones (a press counted twice, a stick still pushed).
         meter.add(crate::perf::Part::Frames, part);
@@ -1060,6 +1061,10 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             settings: &snap.settings.walk_boost,
             walking_allowed: vrchat_scene && !dashboard,
             place: place.as_deref(),
+            game_running: snap.vrchat.running,
+            spawn_started: world.spawn_started,
+            in_world: world.in_world,
+            arrived: world.arrived,
             held: t.menu.host.menu.open,
             away: snap.n4n0.afk,
             // VRChat's InStation, Seated and VelocityMagnitude tell whether it walks the avatar; without them (VRChat

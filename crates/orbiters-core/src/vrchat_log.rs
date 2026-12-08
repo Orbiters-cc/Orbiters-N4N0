@@ -22,6 +22,8 @@ pub enum LogEvent {
     JoinedRoom { name: String },
     /// `[Behaviour] OnLeftRoom`
     LeftRoom,
+    /// VRChat started placing players, before the local PlayerAPI necessarily exists.
+    SpawningPlayers,
     /// `[Behaviour] Initialized PlayerAPI "<name>" is local`
     LocalPlayer { name: String },
     /// `[Behaviour] OnPlayerJoined <name> (usr_…)` (the local player too)
@@ -266,6 +268,9 @@ pub struct WorldState {
     /// instance is only being joined (loading, spawning).
     #[serde(default)]
     pub arrived: bool,
+    /// VRChat has started spawning players in this join. Its local-player message can follow seconds later.
+    #[serde(default)]
+    pub spawn_started: bool,
     /// VRChat's Main Menu, as the log last said ([`MainMenu`]).
     #[serde(default)]
     pub main_menu: MainMenu,
@@ -282,6 +287,7 @@ impl WorldState {
                 self.instance = Some(instance.clone());
                 self.in_world = true;
                 self.arrived = false;
+                self.spawn_started = false;
                 // Everyone in the new instance, the local player included, joins again.
                 self.players.clear();
                 self.avatars.clear();
@@ -294,11 +300,13 @@ impl WorldState {
             LogEvent::LeftRoom => {
                 self.in_world = false;
                 self.arrived = false;
+                self.spawn_started = false;
                 self.players.clear();
                 self.avatars.clear();
                 // VRChat closes its menus for the load (its pages' "hidden" come just before, not always all of them).
                 self.main_menu.gone(None);
             }
+            LogEvent::SpawningPlayers => self.spawn_started = true,
             LogEvent::LocalPlayer { name } => {
                 self.local_player = Some(name.clone());
                 // Said for each instance joined: the local player is in this one now.
@@ -519,6 +527,9 @@ fn parse_message(message: &str, stamp: &str) -> Option<LogEvent> {
     if let Some(name) = rest.strip_prefix("Entering Room: ") {
         let name = name.trim();
         return (!name.is_empty()).then(|| LogEvent::EnteringRoom { name: name.to_string() });
+    }
+    if matches!(rest, "Spawning players" | "Finished spawning players.") {
+        return Some(LogEvent::SpawningPlayers);
     }
     if rest == "OnLeftRoom" {
         return Some(LogEvent::LeftRoom);
@@ -944,6 +955,19 @@ mod tests {
     use super::*;
 
     /// Batch 1206: VRChat's tracking scale, as the owner's log of 2026-12-05 and the sandbox's say it.
+    #[test]
+    fn spawning_in_the_same_poll_as_join_closes_the_loading_window_before_player_api() {
+        let join = "2026.12.08 03:30:07 Log        -  [Behaviour] Joining wrld_00000000-0000-0000-0000-000000000001:123";
+        let spawn = "2026.12.08 03:30:15 Log        -  [Behaviour] Spawning players";
+        let mut world = WorldState::default();
+        for line in [join, spawn] { world.apply(&parse_line(line).unwrap()); }
+        assert!(world.in_world && world.spawn_started && !world.arrived);
+        world.apply(&LogEvent::LeftRoom);
+        assert!(!world.spawn_started && !world.in_world);
+        world.apply(&parse_line(join).unwrap());
+        assert!(!world.spawn_started && world.in_world);
+    }
+
     #[test]
     fn vrchat_s_tracking_scale_is_read() {
         let line = "2026.12.05 19:02:12 Debug      -  [VRCTrackingManager] [IK Debug Log] Changed player height... tracking scale:1.063266 eye height:1.624643";

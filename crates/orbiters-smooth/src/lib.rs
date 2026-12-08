@@ -57,6 +57,20 @@ pub const WALK_COAST_MS: u32 = 50;
 /// [`ControlBlock::driver_walk`]'s first bit: this driver moves poses for Fast walk. Its other bits count the poses it moved.
 pub const DRIVER_WALKS: u32 = 1;
 
+/// Maximum translation that can appear twice if a pose is read between the two
+/// independent publications during a driver-to-preview handoff.
+pub const HANDOFF_SLICE_M: f32 = 0.09;
+
+/// The raw translation moved to the preview this frame and what stays on the driver.
+pub fn handoff_slice(raw: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    let length = raw[0].hypot(raw[1]).hypot(raw[2]);
+    if length <= HANDOFF_SLICE_M {
+        return (raw, [0.0; 3]);
+    }
+    let remaining = raw.map(|x| x - x * (HANDOFF_SLICE_M / length));
+    ([0, 1, 2].map(|i| raw[i] - remaining[i]), remaining)
+}
+
 /// The memory shared by the app and the driver. Every field is an atomic: two processes read and write it at once.
 ///
 /// The app writes the first part (`magic` last, once the rest is set up); the settings (`enabled`, `strengths`) are

@@ -451,7 +451,7 @@ pub static ENTRIES: &[Entry] = &[
     e("vr.walk-strength", Vr, CARD_HEADSET, mark("Strength"), mark("How much faster than VRChat's own walking."), mark("fast walk speed faster boost"))
         .gate(Gate::SteamVr)
         .needs("vr.walk", |s| (!s.settings.walk_boost.enabled).then_some(mark("Shown when Walk boost is on"))).controls(&["walk-strength"]),
-    e("vr.walk-driver", Vr, CARD_HEADSET, mark("Through SteamVR's driver"), mark("Moves every device rather than the play space, so OVR Advanced Settings' drag and turn add up with your walk. Turn it off only if Fast walk misbehaves."), mark("driver OVR Advanced Settings play space"))
+    e("vr.walk-driver", Vr, CARD_HEADSET, mark("Through SteamVR's driver"), mark("Use the driver for new steps. Distance already in the play space can still be lost when OVR Advanced Settings moves it or Orbiters closes."), mark("driver OVR Advanced Settings play space"))
         .gate(Gate::SteamVr)
         .needs("vr.walk", |s| (!s.settings.walk_boost.enabled).then_some(mark("Shown when Walk boost is on"))).controls(&["walk-through-driver"]),
     e("vr.audio-output", Vr, mark("When SteamVR starts"), mark("Output in VR"), mark("The speakers or headphones Windows makes every app's default when SteamVR starts, set again over its first seconds as Virtual Desktop and SteamVR put their own."), mark("headphones speakers sound audio device")).gate(Gate::VrSound).controls(&["vr-audio-output", mark("Test"), mark("Playing…")]),

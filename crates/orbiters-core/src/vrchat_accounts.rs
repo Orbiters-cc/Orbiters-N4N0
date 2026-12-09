@@ -943,7 +943,17 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let writer = Connection::open(&path).unwrap();
         writer.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE items (id INTEGER); INSERT INTO items VALUES (1); BEGIN; INSERT INTO items VALUES (2)").unwrap();
-        let source_bytes = || [path.clone(), sidecar(&path, "-wal"), sidecar(&path, "-shm")].map(|p| std::fs::read(p).unwrap());
+        let source_bytes = || {
+            use std::io::{Read, Seek, SeekFrom};
+            let mut index = std::fs::File::open(sidecar(&path, "-shm")).unwrap();
+            // SQLite reserves bytes 120..=128 for OS locks, not data. Windows refuses a read
+            // across a writer's lock. The WAL-index headers, read marks and all frames are tested.
+            let mut bytes = vec![0; 120];
+            index.read_exact(&mut bytes).unwrap();
+            index.seek(SeekFrom::Start(129)).unwrap();
+            index.read_to_end(&mut bytes).unwrap();
+            [std::fs::read(&path).unwrap(), std::fs::read(sidecar(&path, "-wal")).unwrap(), bytes]
+        };
         let before = source_bytes();
         let other_process = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "vrchat_accounts::tests::reads_committed_wal_frames_while_the_writer_runs", "--test-threads=6"])

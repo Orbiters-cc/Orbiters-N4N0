@@ -85,6 +85,8 @@ const FOLLOW_SLOTS: usize = 16;
 const CAMERA_KEEP: Duration = Duration::from_secs(30);
 /// Turned away from, a line is kept this long (seconds): turning back finds it, translated.
 const AWAY_S: f64 = 60.0;
+/// Maximum time a visible cover stays shown without a fresh OCR read or high-confidence optical NCC hit.
+const UNCONFIRMED_VISIBLE_S: f32 = 6.0;
 /// The view turning faster than this (radians a second) is a turn; slower than [`STILL`] after one, a look is read at once.
 const TURNING: f32 = 0.5;
 const STILL: f32 = 0.08;
@@ -554,6 +556,8 @@ impl Drop for Grab {
 
 /// What the loop and the reading thread share.
 struct Shared {
+    /// Incremented on world/instance/window/hide transitions so late OCR or optical frames from a former scene are dropped.
+    view_generation: u64,
     /// VRChat's window and the part of its client area read (its size, and its corner in the client area), while it is on the screen; `None` otherwise. With
     /// VRChat's process, asked again before a capture starts.
     window: Option<(isize, [u32; 2], [u32; 2])>,
@@ -595,6 +599,7 @@ struct Shared {
 impl Default for Shared {
     fn default() -> Self {
         Self {
+            view_generation: 0,
             window: None,
             camera: false,
             pid: 0,
@@ -677,6 +682,13 @@ struct Shown<W> {
     ever_shown: bool,
     /// True while rotated off the client viewport (kept alive in world space during the grace period).
     away: bool,
+    /// Seconds elapsed since this track was last genuinely read by OCR (independent of optical hits).
+    since_read: f32,
+    /// Seconds elapsed while visible on screen with neither a genuine OCR read nor a fresh high-confidence NCC hit.
+    visible_unconfirmed: f32,
+    /// Set when walking occurred while this anchor was off-screen or when visible confirmation expired;
+    /// requires a fresh OCR read before showing again.
+    needs_reconfirm: bool,
 }
 
 /// Cover counts produced by [`Labels::animate`].
@@ -713,12 +725,15 @@ pub struct Host {
     /// How long the state reported has lasted.
     stage: vr_translate::StageClock,
     remote_set: bool,
+    /// Last observed VRChat scene identity `(world_id, instance, in_world, pid, moves_count)`.
+    place: Option<(Option<String>, Option<String>, bool, Option<u32>, u64)>,
     /// VRChat's window, and the part read (size, corner), the translations shown were placed in.
     placed_in: Option<(isize, [u32; 2], [u32; 2])>,
     /// When VRChat's camera panel was last read with its Translate tile on: the reader stays loaded a while after it closed, as in a headset.
     camera_seen: Option<Instant>,
     /// The look the translations shown come from, and the view it was taken with.
     placed_look: u64,
+    last_hidden: bool,
     placed_view: Option<EyeView>,
     follower: Option<std::thread::JoinHandle<()>>,
     /// Since when On has waited for the last reader to finish.
@@ -747,6 +762,8 @@ pub struct MenuGate {
     pub n4n0_menu_open: bool,
     /// The desktop menu watcher transitioned from watching/open back to resting.
     pub menu_settled: bool,
+    /// The player is walking / translating (WASD/arrows or OSC avatar speed > 0).
+    pub walking: bool,
 }
 
 /// Where VRChat's window is this turn, for [`Host::update`].
@@ -783,6 +800,10 @@ impl Host {
             self.report(backend, TranslateStatus { model, ending: !self.retired.is_empty(), ..Default::default() });
             return;
         }
+        let world = &snap.vrchat.world;
+        let place_now = (world.world_id.clone(), world.instance.clone(), world.in_world, snap.vrchat.pid, world.moves.count);
+        let place_changed = self.place.as_ref().is_some_and(|prev| *prev != place_now);
+        self.place = Some(place_now);
         if !self.remote_set {
             // Orbiters' translation service through the desktop service, which holds the account's credential (as the VR overlay does).
             let backend = backend.clone();
@@ -826,8 +847,20 @@ impl Host {
         // Flight recorder (off by default): controlled by existing diagnostics switches (Record two minutes or Beta feedback).
         self.update_flight(snap, now_in.map(|(_, c, _)| c).unwrap_or([0, 0]), t_now);
 
-        let (scene, moving, mut status, seen, fusion, gate_ctx, counters, opt_cap_ms, opt_trk_ms) = {
+        let hide = covered || on.is_none() || (picture.is_none() && !whole);
+        let (scene, look_ref, moving, mut status, seen, fusion, gate_ctx, counters, opt_cap_ms, opt_trk_ms) = {
             let mut s = self.shared.locked();
+            if place_changed || now_in != self.placed_in || hide != self.last_hidden {
+                s.view_generation = s.view_generation.wrapping_add(1);
+                s.scene = None;
+                s.look = None;
+                s.seen = None;
+                s.poses.clear();
+                s.targets.1.clear();
+                self.placed_view = None;
+                self.placed_look = 0;
+            }
+            self.last_hidden = hide;
             s.window = now_in;
             s.camera = picture.is_some();
             s.pid = on.map_or(0, |o| o.pid);
@@ -835,6 +868,7 @@ impl Host {
             s.settings = Some((snap.settings.translate.clone(), vr_translate::target(&snap.settings)));
             (
                 s.scene.take(),
+                s.look.clone(),
                 s.moving,
                 TranslateStatus { model: s.model.now(ROLE), ..s.status.clone() },
                 s.seen.clone(),
@@ -852,17 +886,19 @@ impl Host {
         } else {
             gate_ctx.set_window(0, [0; 4]);
         }
+        if gate_in.walking {
+            self.labels.walked();
+        }
         if gate_in.menu_settled {
             gate_ctx.confirmed_menu_settled();
         }
         gate_ctx.set_menus(gate_in.vrchat_menu_open || covered, gate_in.n4n0_menu_open, picture.is_some(), !self.labels.shown.is_empty());
 
-        // A menu over the view, another window, another size, the camera's picture or the window: what showed was for a view that may not be there when it comes
-        // back (verify-r15).
-        let hide = covered || on.is_none() || (picture.is_none() && !whole);
-        if hide || now_in != self.placed_in {
+        // A menu over the view, another window, another size, a world/instance change, the camera's picture or the window:
+        // what showed was for a view that may not be there when it comes back (verify-r15).
+        if hide || place_changed || now_in != self.placed_in {
             self.labels.clear();
-            if now_in != self.placed_in {
+            if place_changed || now_in != self.placed_in {
                 fusion.locked().reset_view();
             } else if hide {
                 fusion.locked().pause();
@@ -871,6 +907,9 @@ impl Host {
         }
         if let Some((scene, view, look)) = scene.filter(|_| !hide) {
             self.labels.place(&scene.quads, &view);
+            if let Some(l) = look_ref.as_ref().filter(|l| l.no == look && look != self.placed_look) {
+                self.labels.confirm_read(&l.read);
+            }
             self.placed_look = look;
             self.placed_view = Some(view);
         }
@@ -1063,6 +1102,11 @@ impl Host {
     }
 
     fn stop_thread(&mut self) {
+        self.last_turn = None;
+        self.placed_view = None;
+        self.placed_look = 0;
+        self.placed_in = None;
+        self.last_hidden = false;
         let fusion = self.shared.locked().fusion.clone();
         let (gen, cal) = {
             let fu = fusion.locked();
@@ -1272,6 +1316,9 @@ impl<W: Surface> Labels<W> {
                             to: 1.0,
                             ever_shown: was.ever_shown,
                             away: was.away,
+                            since_read: was.since_read,
+                            visible_unconfirmed: was.visible_unconfirmed,
+                            needs_reconfirm: was.needs_reconfirm,
                         };
                     }
                 }
@@ -1290,6 +1337,9 @@ impl<W: Surface> Labels<W> {
                             to: 1.0,
                             ever_shown: false,
                             away: false,
+                            since_read: 0.0,
+                            visible_unconfirmed: 0.0,
+                            needs_reconfirm: false,
                         });
                     }
                 }
@@ -1297,17 +1347,41 @@ impl<W: Surface> Labels<W> {
         }
     }
 
-    /// True while any visible cover is mid-fade.
+    /// Marks tracks actually read by a fresh OCR pass as confirmed, resetting both independent age timers
+    /// and allowing anchors invalidated by walking or visibility timeout to show again.
+    fn confirm_read(&mut self, read: &[u64]) {
+        for s in &mut self.shown {
+            if read.contains(&s.track) {
+                s.since_read = 0.0;
+                s.visible_unconfirmed = 0.0;
+                s.needs_reconfirm = false;
+            }
+        }
+    }
+
+    /// Invalidates off-screen anchors when the player walked, because a pure direction anchor no longer
+    /// matches a translated viewpoint and must be re-checked by OCR before returning at full opacity.
+    fn walked(&mut self) {
+        for s in self.shown.iter_mut().filter(|s| s.away) {
+            s.needs_reconfirm = true;
+        }
+    }
+
+    /// True while any active visible cover is mid-fade.
     fn animating(&self) -> bool {
-        self.shown.iter().any(|s| !s.away && (s.alpha - s.to).abs() > 1e-3)
+        self.shown
+            .iter()
+            .any(|s| !s.away && !s.needs_reconfirm && s.since_read < AWAY_S as f32 && s.visible_unconfirmed < UNCONFIRMED_VISIBLE_S && (s.alpha - s.to).abs() > 1e-3)
     }
 
     /// Projects every active cover through the latency-matched fused view `(pose, lens)`, refining each
     /// anchor smoothly from optical per-line parallax when confirmed, clipping at the client edges
-    /// instead of dropping, and keeping covers alive across look-away/look-back within the grace period.
+    /// instead of dropping, and keeping covers alive across ordinary look-away/look-back within the
+    /// grace period.
     ///
-    /// Covers are NEVER dropped because per-line NCC missed during motion; they only fade out when
-    /// `s.to == 0.0` (a fresh still reading showed the text gone or changed) or `hide == true` (menu).
+    /// Isolated per-line NCC misses during motion do not drop a cover, but both the last genuine OCR
+    /// read (`AWAY_S`) and visible confirmation (`UNCONFIRMED_VISIBLE_S`) are timed independently so
+    /// stale or walked-past anchors expire cleanly.
     fn animate_fused(
         &mut self,
         dt: f32,
@@ -1327,7 +1401,16 @@ impl<W: Surface> Labels<W> {
                 s.window.take_down();
                 continue;
             }
-            let (projected, lens_f) = match live {
+            s.since_read += dt;
+            if s.since_read >= AWAY_S as f32 {
+                s.to = 0.0;
+                s.alpha = 0.0;
+                s.away = false;
+                s.shown_dir = None;
+                s.window.take_down();
+                continue;
+            }
+            let projected = match live {
                 Some((pose, lens, opt)) => {
                     // Smoothly absorb unambiguous per-line NCC parallax (walking WASD) without ever jumping
                     // or letting low-contrast / clipped matches drag a cover onto an adjacent row.
@@ -1338,6 +1421,7 @@ impl<W: Surface> Labels<W> {
                                     && l.seen_at.is_some_and(|st| (v.t - st).abs() < 0.25)
                                     && l.score >= 0.86;
                                 if fresh_hit {
+                                    s.visible_unconfirmed = 0.0;
                                     let shift_rad = geometry::dot(s.dir, l.dir).clamp(-1.0, 1.0).acos();
                                     if shift_rad < 0.07 {
                                         let k = (dt / 0.12).clamp(0.05, 0.30);
@@ -1348,18 +1432,30 @@ impl<W: Surface> Labels<W> {
                             }
                         }
                     }
-                    (lens.project(&pose.rows(), s.dir), lens.f())
+                    lens.project(&pose.rows(), s.dir)
                 }
                 None => {
                     if moving {
-                        (None, fallback.map_or(1000.0, EyeView::pixels_per_radian))
+                        None
                     } else {
-                        (fallback.and_then(|view| view.project(s.dir)), fallback.map_or(1000.0, EyeView::pixels_per_radian))
+                        fallback.and_then(|view| view.project(s.dir))
                     }
                 }
             };
             let clipped = projected.and_then(|c| clip_cover_to_client(c, s.px, client));
-            let _ = lens_f;
+            if clipped.is_some() {
+                s.visible_unconfirmed += dt;
+                if s.visible_unconfirmed >= UNCONFIRMED_VISIBLE_S {
+                    s.needs_reconfirm = true;
+                }
+                if s.needs_reconfirm {
+                    s.alpha = 0.0;
+                    s.away = false;
+                    s.shown_dir = None;
+                    s.window.take_down();
+                    continue;
+                }
+            }
             if let (Some(o), Some(cr)) = (origin, clipped) {
                 if s.away && s.ever_shown && s.to > 0.0 {
                     // Returned into view within the grace period: restore immediately at full opacity before OCR.
@@ -1388,6 +1484,7 @@ impl<W: Surface> Labels<W> {
                 // Anchor rotated off-screen (or behind camera, or no fallback while moving): hide its window
                 // cleanly, keeping the anchor alive in world space while `s.to > 0.0`.
                 s.window.take_down();
+                s.shown_dir = None;
                 if live.is_none() && moving {
                     let step = dt / FADE.as_secs_f32();
                     s.alpha = (s.alpha - step).max(0.0);
@@ -1398,7 +1495,6 @@ impl<W: Surface> Labels<W> {
                 } else {
                     s.alpha = 0.0;
                     s.away = false;
-                    s.shown_dir = None;
                 }
             }
         }
@@ -1482,6 +1578,27 @@ fn follow_unless_stopped(
     Some(core.follow(now, look, lines, timings, gaze))
 }
 
+/// Publishes an OCR scene (and optional look reference) into `shared` ONLY if `view_generation`
+/// still matches the `epoch` captured before reading began, rejecting late results from a former scene.
+fn publish_scene_if_current(
+    shared: &Mutex<Shared>,
+    epoch: u64,
+    scene: orbiters_translate::core::Scene,
+    view: EyeView,
+    look_no: u64,
+    look_ref: Option<Arc<LookRef>>,
+) -> bool {
+    let mut s = shared.locked();
+    if s.view_generation != epoch {
+        return false;
+    }
+    if let Some(l) = look_ref {
+        s.look = Some(l);
+    }
+    s.scene = Some((scene, view, look_no));
+    true
+}
+
 /// Converts a WGC frame's `SystemRelativeTime` and its QPC arrival timestamp into a coherent frame
 /// display timestamp on the QPC clock, plus capture age (milliseconds).
 fn frame_show_time(sys_time: f64, arrival_qpc: f64) -> (f64, f32) {
@@ -1505,11 +1622,18 @@ fn follow_run(shared: &Mutex<Shared>, stop: &AtomicBool) {
     let mut tally = FollowTally::default();
     let mut last_t = f64::MIN;
     let mut prev_show_t: Option<f64> = None;
+    let mut generation: Option<u64> = None;
     while !stop.load(Ordering::Relaxed) {
-        let (window, paused, pid, camera, targets, look, fusion, flight) = {
+        let (window, paused, pid, camera, targets, look, fusion, flight, epoch) = {
             let s = shared.locked();
-            (s.window, s.paused, s.pid, s.camera, s.targets.clone(), s.look.clone(), s.fusion.clone(), s.flight.clone())
+            (s.window, s.paused, s.pid, s.camera, s.targets.clone(), s.look.clone(), s.fusion.clone(), s.flight.clone(), s.view_generation)
         };
+        if generation != Some(epoch) {
+            follower = None;
+            prev_show_t = None;
+            last_t = f64::MIN;
+            generation = Some(epoch);
+        }
         let Some((hwnd, client, offset)) = window else {
             follower = None;
             prev_show_t = None;
@@ -1590,7 +1714,12 @@ fn follow_run(shared: &Mutex<Shared>, stop: &AtomicBool) {
         // Feed optical delta into MouseViewFusion (calibration + slow drift correction + non-mouse rotation).
         let (opt_update, auth_pose, auth_lens, fast_turn, dpc_now, lag_ms_now, fov_now) = if !camera {
             let t_now = timing::seconds();
+            let guard = shared.locked();
+            if guard.view_generation != epoch {
+                continue;
+            }
             let mut fu = fusion.locked();
+            drop(guard);
             let u = match prev_show_t {
                 Some(pt) if t_show > pt => fu.on_optical(pt, t_show, opt_delta, step.sure, Some(opt_lens.fov_v.to_degrees())),
                 _ => Default::default(),
@@ -1636,6 +1765,9 @@ fn follow_run(shared: &Mutex<Shared>, stop: &AtomicBool) {
             });
         }
         let mut s = shared.locked();
+        if s.view_generation != epoch {
+            continue;
+        }
         s.opt_capture_ms = capture_ms;
         s.opt_track_ms = step_ms;
         s.poses.push_back((now.t, now.pose));
@@ -1929,6 +2061,7 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
     let mut looked = 0u64;
     let mut cost = Duration::from_millis(300);
     let mut last_look: Option<Instant> = None;
+    let mut read_frame_time: Option<f64> = None;
     let mut last_signature: Option<Instant> = None;
     // Whether the view moved since the last look ([`Motion`]), for when the follower does not follow it.
     let mut motion = Motion::default();
@@ -1942,12 +2075,22 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
     let mut rate = LookRate::default();
     // The size of the part read (the window's client area, or VRChat's camera panel's picture).
     let mut read_part: Option<[u32; 2]> = None;
+    let mut generation: Option<u64> = None;
     vr_translate::note("desktop reading started"); // i18n: not shown (a log's line)
     while !stop.load(Ordering::Relaxed) {
-        let (window, paused, now_settings, pid, camera) = {
+        let (window, paused, now_settings, pid, camera, epoch) = {
             let s = shared.locked();
-            (s.window, s.paused, s.settings.clone(), s.pid, s.camera)
+            (s.window, s.paused, s.settings.clone(), s.pid, s.camera, s.view_generation)
         };
+        if generation != Some(epoch) {
+            core.tracker.tracks.clear();
+            last_view = None;
+            last_look = None;
+            read_frame_time = None;
+            motion.reset();
+            turned = false;
+            generation = Some(epoch);
+        }
         core.save_cache(false);
         // Settings changed: another translator, another language.
         if let Some((s, t)) = now_settings {
@@ -1996,9 +2139,8 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
         let follows = shared.locked().seen.as_ref().is_some_and(|(v, at)| at.elapsed() < FOLLOW_FRESH && v.step.sure);
         if let Some(scene) = core.poll(started.elapsed().as_secs_f64(), ([0.0; 3], last_pose.forward())).filter(|_| follows || !motion.needs_look()) {
             if let Some(view) = last_view {
-                let mut s = shared.locked();
-                let look = s.look.as_ref().map_or(0, |l| l.no);
-                s.scene = Some((scene, view, look));
+                let look = shared.locked().look.as_ref().map_or(0, |l| l.no);
+                let _ = publish_scene_if_current(shared, epoch, scene, view, look, None);
             }
         }
         vr_translate::take_logs(&mut core);
@@ -2073,7 +2215,7 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
         let settled = turned && speed.is_some_and(|v| v < STILL);
         let pace = vr_translate::pace_for(cost, false, quiet);
         let due = settled || motion.needs_look() || last_look.is_none_or(|t| t.elapsed() >= pace);
-        let blocked = blurred || (!tracked && motion.moving());
+        let blocked = read_frame_time == Some(g.time) || blurred || (!tracked && motion.moving());
         if blocked || !due {
             rate.moving += u32::from(blocked);
             if blurred && due {
@@ -2092,34 +2234,19 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
             std::thread::sleep(Duration::from_millis(30));
             continue;
         };
-        // Protect active covers while the view is moving slowly (so blurred reads never delete them), and hold
-        // NCC-confirmed walking positions on still looks without hiding a genuine text disappearance.
+        // Hold only optically-confirmed line positions on looks; never blanket-refresh unconfirmed targets.
         let moving_look = speed_val > STILL;
         let held: Vec<(u64, V3)> = {
             let s = shared.locked();
-            let mut out: Vec<(u64, V3)> = s
-                .seen
+            s.seen
                 .as_ref()
                 .filter(|(_, at)| at.elapsed() < FOLLOW_FRESH)
-                .map(|(v, _)| {
-                    v.lines
-                        .iter()
-                        .filter(|l| moving_look || l.shows(v.t))
-                        .map(|l| (l.track, l.dir))
-                        .collect()
-                })
-                .unwrap_or_default();
-            if moving_look {
-                for t in &s.targets.1 {
-                    if !out.iter().any(|(id, _)| *id == t.track) {
-                        out.push((t.track, t.dir));
-                    }
-                }
-            }
-            out
+                .map(|(v, _)| v.lines.iter().filter(|l| l.shows(v.t)).map(|l| (l.track, l.dir)).collect())
+                .unwrap_or_default()
         };
         motion.looked(motion.last_sample().or_else(|| g.signature(client)));
         last_look = Some(began);
+        read_frame_time = Some(g.time);
         looks += 1;
         let pose = pose.unwrap_or_else(|| shared.locked().poses.back().map_or(Pose::default(), |p| p.1));
         let lens = Lens::new(client, fov.unwrap_or(FOV_DEFAULT_DEG));
@@ -2142,7 +2269,12 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
         cost = began.elapsed();
         rate.look(cost, moving_look);
         rate.note_every(Duration::from_secs(10));
-        let mut s = shared.locked();
+        {
+            let s = shared.locked();
+            if s.view_generation != epoch {
+                continue;
+            }
+        }
         match read {
             Ok((lines, timings)) => {
                 held_where_followed(&mut core, &held, now);
@@ -2150,12 +2282,23 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
                 // Turned off during the read: what it found is never followed, nor asked for (verify-r15 B7).
                 let Some(scene) = follow_unless_stopped(&mut core, stop, now, &look, lines, timings, gaze) else { break };
                 quiet = !core.tracker.tracks.iter().any(|t| t.id > before);
+                looked += 1;
+                let quads_len = scene.quads.len() as u32;
+                let lines_count = scene.lines as u32;
+                let activity = scene.activity.clone();
+                let waiting_s = scene.waiting_s;
+                let read_ids: Vec<u64> = core.tracker.tracks.iter().filter(|t| t.last_seen == now).map(|t| t.id).collect();
+                let look_ref = Arc::new(LookRef { no: looked, gray: Gray::from_rgba(&rgba, client[0] * 4, client[0], client[1]), read: read_ids, pose, lens });
+                if !publish_scene_if_current(shared, epoch, scene, view, looked, Some(look_ref)) {
+                    continue;
+                }
+                let mut s = shared.locked();
                 if let Some(fl) = &s.flight {
                     fl.push(FlightRec::Look {
                         t: timing::seconds(),
                         cost_ms: cost.as_millis() as u32,
                         speed: speed_val,
-                        quads: scene.quads.len() as u32,
+                        quads: quads_len,
                         tracks: core.tracker.tracks.len() as u32,
                         skipped_blur: false,
                     });
@@ -2165,7 +2308,7 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
                     s.status.first_line = vr_translate::first_line(&core);
                 }
                 let fetch = fetching.locked().clone();
-                s.status.state = match (&translator_state, &scene.activity) {
+                s.status.state = match (&translator_state, &activity) {
                     (Some(TranslateState::NoLocalTranslator), _) if matches!(fetch, Some((_, _, None))) => {
                         let (done, total, _) = fetch.unwrap_or_default();
                         TranslateState::DownloadingTranslator { done, total }
@@ -2174,23 +2317,23 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
                         key: orbiters_i18n::mark("The built-in translator could not be downloaded.").into(),
                         detail: fetch.and_then(|f| f.2).and_then(|r| r.err()),
                     },
-                    _ => vr_translate::look_state(&translator_state, &s.model, core.warm(), &scene.activity),
+                    _ => vr_translate::look_state(&translator_state, &s.model, core.warm(), &activity),
                 };
-                s.status.lines = scene.lines as u32;
+                s.status.lines = lines_count;
                 s.status.look_ms = Some(cost.as_millis() as u32);
                 s.status.server = lan.found.as_ref().map(|f| f.0.clone());
                 s.status.models = lan.found.as_ref().map(|f| f.1.clone()).unwrap_or_default();
-                s.status.waited_s = scene.waiting_s.map(|w| w as u32);
+                s.status.waited_s = waiting_s.map(|w| w as u32);
                 s.status.small_model = lan.model.clone().filter(|m| orbiters_translate::provider::too_small(m));
-                // The look's picture, in grey, for the follower: each line shown is taken from it and found again in newer frames.
-                looked += 1;
-                let read = core.tracker.tracks.iter().filter(|t| t.last_seen == now).map(|t| t.id).collect();
-                s.look = Some(Arc::new(LookRef { no: looked, gray: Gray::from_rgba(&rgba, client[0] * 4, client[0], client[1]), read, pose, lens }));
-                s.scene = Some((scene, view, looked));
                 last_view = Some(view);
                 last_pose = pose;
             }
-            Err(e) => s.status.state = TranslateState::Problem { key: orbiters_i18n::mark("The text reader could not start.").into(), detail: Some(e.to_string()) },
+            Err(e) => {
+                let mut s = shared.locked();
+                if s.view_generation == epoch {
+                    s.status.state = TranslateState::Problem { key: orbiters_i18n::mark("The text reader could not start.").into(), detail: Some(e.to_string()) };
+                }
+            }
         }
     }
     core.save_cache(true);
@@ -2725,6 +2868,74 @@ mod tests {
             labels.animate_fused(0.1, false, false, Some((Pose::default(), lens, None)), Some(&v), Some(Pos2::ZERO), size);
         }
         assert!(labels.shown.iter().all(|l| l.window.at.is_none()), "obsolete board still shown after a minute");
+    }
+
+    #[test]
+    fn review_visible_board_expires_without_ocr_even_with_optical_hits() {
+        let size = [960, 540];
+        let lens = Lens::new(size, FOV_DEFAULT_DEG);
+        let v = lens.view(Pose::default());
+        let mut labels: Labels<Canvas> = Labels::default();
+        labels.place(&[quad_over(1, Rect::from_min_size(pos2(400., 250.), egui::vec2(80., 30.)), size)], &v);
+        let dir = labels.shown[0].dir;
+        // Without OCR or optical evidence, visible board expires promptly (~6 s).
+        for _ in 0..70 {
+            labels.animate_fused(0.1, false, false, Some((Pose::default(), lens, None)), Some(&v), Some(Pos2::ZERO), size);
+        }
+        assert!(labels.shown.iter().all(|l| l.window.at.is_none()), "unconfirmed visible board did not expire");
+
+        // Even with continuous optical NCC hits, a board without a genuine OCR read expires at AWAY_S (60 s).
+        let mut labels2: Labels<Canvas> = Labels::default();
+        labels2.place(&[quad_over(2, Rect::from_min_size(pos2(400., 250.), egui::vec2(80., 30.)), size)], &v);
+        for k in 1..=610 {
+            let t = k as f64 * 0.1;
+            let opt = seen_at(size, t, Pose::default(), [0.0; 2], &[(2, dir, Some(t))]);
+            labels2.animate_fused(0.1, false, false, Some((Pose::default(), lens, Some(&opt))), Some(&v), Some(Pos2::ZERO), size);
+        }
+        assert!(labels2.shown.is_empty(), "NCC-only board must still expire without genuine OCR");
+    }
+
+    #[test]
+    fn review_walking_while_offscreen_requires_new_read_before_showing() {
+        let size = [960, 540];
+        let lens = Lens::new(size, FOV_DEFAULT_DEG);
+        let front = Pose::default();
+        let away = Pose { yaw: 2.2, pitch: 0.0 };
+        let v = lens.view(front);
+        let mut labels: Labels<Canvas> = Labels::default();
+        labels.place(&[quad_over(1, Rect::from_min_size(pos2(400., 250.), egui::vec2(80., 30.)), size)], &v);
+        let draw = |labels: &mut Labels<Canvas>, pose| labels.animate_fused(0.25, false, false, Some((pose, lens, None)), Some(&v), Some(Pos2::ZERO), size);
+        assert_eq!(draw(&mut labels, front).shown, 1);
+        assert_eq!(draw(&mut labels, away).away, 1);
+        // Player walked while board was out of sight: looking back must NOT show at old angle before OCR confirms.
+        labels.walked();
+        assert_eq!(draw(&mut labels, front).shown, 0);
+        // Once fresh OCR reads the board again, it displays normally.
+        labels.confirm_read(&[1]);
+        assert_eq!(draw(&mut labels, front).shown, 1);
+    }
+
+    #[test]
+    fn review_late_ocr_after_instance_transition_is_rejected() {
+        let size = [960, 540];
+        let lens = Lens::new(size, FOV_DEFAULT_DEG);
+        let v = lens.view(Pose::default());
+        let shared = Mutex::new(Shared::default());
+        let epoch_before = shared.locked().view_generation;
+        // Instance / world transition bumps view_generation.
+        shared.locked().view_generation = epoch_before.wrapping_add(1);
+        let make_scene = || orbiters_translate::core::Scene {
+            quads: vec![quad_over(99, Rect::from_min_size(pos2(400., 250.), egui::vec2(80., 30.)), size)],
+            lines: 1,
+            activity: Activity::Looking,
+            waiting_s: None,
+        };
+        assert!(!publish_scene_if_current(&shared, epoch_before, make_scene(), v, 1, None));
+        assert!(shared.locked().scene.is_none(), "stale OCR result leaked into new scene");
+        // Current-epoch OCR result is accepted.
+        let epoch_now = shared.locked().view_generation;
+        assert!(publish_scene_if_current(&shared, epoch_now, make_scene(), v, 2, None));
+        assert!(shared.locked().scene.is_some());
     }
 
     #[test]
@@ -3375,6 +3586,9 @@ mod tests {
             }
             if let Some((s, v, no)) = scene.take().filter(|_| !up) {
                 labels.place(&s.quads, &v);
+                if let Some(l) = look.as_ref().filter(|l| l.no == no && no != placed_look) {
+                    labels.confirm_read(&l.read);
+                }
                 placed_look = no;
                 placed_view = Some(v);
             }

@@ -433,10 +433,18 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         // Over a menu of VRChat's or of ours nothing is read and no translation shows (the menus cover the view).
         // Updated after `watcher.tick` and `panels` so raw-mouse gating reflects this turn's exact menu state.
         let covered = menu_up || snap.vrchat.world.main_menu.up() || (!panels.is_empty() && camera_shown.is_none());
+        let walking_keys = keyboard
+            && !panels.typing()
+            && super::desk_translate::reads_window(&snap.settings.translate)
+            && [0x57_i32, 0x41, 0x53, 0x44, 0x26, 0x28, 0x25, 0x27]
+                .into_iter()
+                .any(|vk| unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000 != 0);
+        let walking_osc = snap.vrchat.motion.is_some_and(|m| m.speed > 0.1);
         let gate_input = super::desk_translate::MenuGate {
             vrchat_menu_open: watching || wheel_coming_seen || snap.vrchat.world.main_menu.up(),
             n4n0_menu_open: !panels.is_empty() || panels.typing() || pointer.active(),
             menu_settled,
+            walking: walking_keys || walking_osc,
         };
         translations.update(
             &snap,

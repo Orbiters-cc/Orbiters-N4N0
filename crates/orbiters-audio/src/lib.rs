@@ -253,7 +253,12 @@ mod imp {
         mut packet: impl FnMut(&Packet<'_>) -> anyhow::Result<()>,
     ) -> anyhow::Result<(String, Ended)> {
         unsafe {
+            struct Apartment;
+            impl Drop for Apartment {
+                fn drop(&mut self) { unsafe { windows::Win32::System::Com::CoUninitialize() } }
+            }
             CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+            let _apartment = Apartment;
             // The default microphone, followed: its enumerator and the id it had when opened.
             let mut follow: Option<(IMMDeviceEnumerator, Option<String>)> = None;
             let (client, name, rate, channels, loopback) = match source {

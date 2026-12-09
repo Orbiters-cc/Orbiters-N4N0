@@ -20,10 +20,8 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Media::MediaFoundation::*;
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
-/// Number of NV12 textures in the GPU ring buffer so the hardware encoder can pipeline frames without stalling.
-const NV12_RING: usize = 4;
 
 /// Encoder configuration.
 #[derive(Clone, Debug)]
@@ -50,15 +48,18 @@ pub struct EncodeStats {
 }
 
 /// RAII guard for `MFStartup` / `MFShutdown`.
-pub(crate) struct MfGuard;
+pub(crate) struct MfGuard(std::marker::PhantomData<std::rc::Rc<()>>);
 
 impl MfGuard {
     pub(crate) fn init() -> anyhow::Result<Self> {
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).context("MFStartup")?; // i18n: not shown
+            CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+            if let Err(e) = MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET) {
+                CoUninitialize();
+                return Err(e).context("MFStartup");
+            } // i18n: not shown
         }
-        Ok(Self)
+        Ok(Self(std::marker::PhantomData))
     }
 }
 
@@ -66,6 +67,7 @@ impl Drop for MfGuard {
     fn drop(&mut self) {
         unsafe {
             let _ = MFShutdown();
+            CoUninitialize();
         }
     }
 }
@@ -127,8 +129,6 @@ struct GpuConverter {
     src_h: u32,
     out_w: u32,
     out_h: u32,
-    nv12_ring: Vec<(ID3D11Texture2D, ID3D11VideoProcessorOutputView)>,
-    ring_idx: usize,
     /// Optional typed copy texture when the input texture has a typeless format (e.g. Spout `R8G8B8A8_TYPELESS`).
     typed_copy: Option<(ID3D11Texture2D, DXGI_FORMAT, u32, u32)>,
     frame_index: u32,
@@ -151,33 +151,11 @@ impl GpuConverter {
         let enumerator = unsafe { video_device.CreateVideoProcessorEnumerator(&content_desc) }.context("CreateVideoProcessorEnumerator")?; // i18n: not shown
         let processor = unsafe { video_device.CreateVideoProcessor(&enumerator, 0) }.context("CreateVideoProcessor")?; // i18n: not shown
 
-        let tex_desc = D3D11_TEXTURE2D_DESC {
-            Width: out_w,
-            Height: out_h,
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: DXGI_FORMAT_NV12,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            Usage: D3D11_USAGE_DEFAULT,
-            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
-            CPUAccessFlags: 0,
-            MiscFlags: 0,
-        };
-        let mut nv12_ring = Vec::with_capacity(NV12_RING);
-        for _ in 0..NV12_RING {
-            let mut tex = None;
-            unsafe { device.CreateTexture2D(&tex_desc, None, Some(&mut tex)) }.context("CreateTexture2D NV12")?; // i18n: not shown
-            let tex = tex.ok_or_else(|| anyhow!("CreateTexture2D NV12 returned None"))?; // i18n: not shown
-            let view_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
-                ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
-                Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
-                    Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
-                },
-            };
-            let mut view = None;
-            unsafe { video_device.CreateVideoProcessorOutputView(&tex, &enumerator, &view_desc, Some(&mut view)) }.context("CreateVideoProcessorOutputView")?; // i18n: not shown
-            let view = view.ok_or_else(|| anyhow!("CreateVideoProcessorOutputView returned None"))?; // i18n: not shown
-            nv12_ring.push((tex, view));
+        let colors: ID3D11VideoContext1 = video_context.cast()?;
+        use windows::Win32::Graphics::Dxgi::Common::{DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709};
+        unsafe {
+            colors.VideoProcessorSetStreamColorSpace1(&processor, 0, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+            colors.VideoProcessorSetOutputColorSpace1(&processor, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709);
         }
 
         Ok(Self {
@@ -191,11 +169,40 @@ impl GpuConverter {
             src_h,
             out_w,
             out_h,
-            nv12_ring,
-            ring_idx: 0,
             typed_copy: None,
             frame_index: 0,
         })
+    }
+
+    // WriteSample can return while the encoder still owns the surface. Its COM reference
+    // controls the lifetime of each submitted picture.
+    fn output_surface(&self) -> anyhow::Result<(ID3D11Texture2D, ID3D11VideoProcessorOutputView)> {
+        let tex_desc = D3D11_TEXTURE2D_DESC {
+            Width: self.out_w,
+            Height: self.out_h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_NV12,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+            let mut tex = None;
+            unsafe { self.device.CreateTexture2D(&tex_desc, None, Some(&mut tex)) }.context("CreateTexture2D NV12")?; // i18n: not shown
+            let tex = tex.ok_or_else(|| anyhow!("CreateTexture2D NV12 returned None"))?; // i18n: not shown
+            let view_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
+                ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
+                Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
+                    Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
+                },
+            };
+            let mut view = None;
+            unsafe { self.video_device.CreateVideoProcessorOutputView(&tex, &self.enumerator, &view_desc, Some(&mut view)) }.context("CreateVideoProcessorOutputView")?; // i18n: not shown
+            let view = view.ok_or_else(|| anyhow!("CreateVideoProcessorOutputView returned None"))?; // i18n: not shown
+            Ok((tex, view))
+
     }
 
     fn ensure_typed(&mut self, src: &ID3D11Texture2D, desc: &D3D11_TEXTURE2D_DESC) -> anyhow::Result<ID3D11Texture2D> {
@@ -257,9 +264,7 @@ impl GpuConverter {
         };
         let dst_rect = RECT { left: 0, top: 0, right: self.out_w as i32, bottom: self.out_h as i32 };
 
-        let (out_tex, out_view) = &self.nv12_ring[self.ring_idx];
-        self.ring_idx = (self.ring_idx + 1) % self.nv12_ring.len();
-        let out_tex = out_tex.clone();
+        let (out_tex, out_view) = self.output_surface()?;
 
         unsafe {
             self.video_context.VideoProcessorSetStreamSourceRect(&self.processor, 0, true, Some(&src_rect));
@@ -278,7 +283,7 @@ impl GpuConverter {
                 pInputSurfaceRight: ManuallyDrop::new(None),
                 ppFutureSurfacesRight: std::ptr::null_mut(),
             }];
-            let blt = self.video_context.VideoProcessorBlt(&self.processor, out_view, self.frame_index, &streams);
+            let blt = self.video_context.VideoProcessorBlt(&self.processor, &out_view, self.frame_index, &streams);
             // Release our owned input view COM reference inside ManuallyDrop.
             ManuallyDrop::drop(&mut streams[0].pInputSurface);
             ManuallyDrop::drop(&mut streams[0].pInputSurfaceRight);
@@ -292,7 +297,6 @@ impl GpuConverter {
 
 /// Media Foundation H.264 + AAC writer.
 pub struct MfEncoder {
-    _mf: MfGuard,
     writer: IMFSinkWriter,
     video_stream: u32,
     audio_stream: Option<u32>,
@@ -306,12 +310,15 @@ pub struct MfEncoder {
     hardware_encoder: bool,
     fragmented: bool,
     finalized: bool,
+    _mf: MfGuard, // Drop after the writer and its D3D objects.
 }
 
 impl MfEncoder {
     /// Opens an MP4 sink writer at `config.path`, preferring GPU hardware H.264 + Fragmented MP4.
     /// If `d3d` is supplied, Media Foundation shares that D3D11 device for zero-copy GPU encoding.
     pub fn open(config: EncoderConfig, d3d: Option<(ID3D11Device, ID3D11DeviceContext)>) -> anyhow::Result<Self> {
+        anyhow::ensure!(config.out_width >= 2 && config.out_height >= 2 && config.out_width % 2 == 0 && config.out_height % 2 == 0
+            && u64::from(config.out_width) * u64::from(config.out_height) <= 7680 * 4320 && config.fps > 0, "invalid encoder dimensions or frame rate");
         let mf = MfGuard::init()?;
         if let Some(parent) = config.path.parent() {
             std::fs::create_dir_all(parent).with_context(|| format!("create folder {}", parent.display()))?; // i18n: not shown
@@ -367,7 +374,6 @@ impl MfEncoder {
             MFCreateAttributes(&mut attrs, 8).context("MFCreateAttributes")?; // i18n: not shown
             let attrs = attrs.ok_or_else(|| anyhow!("MFCreateAttributes returned None"))?; // i18n: not shown
             attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
-            attrs.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)?;
             attrs.SetUINT32(&MF_LOW_LATENCY, 1)?;
             if fragmented {
                 attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_FMPEG4)?;
@@ -398,6 +404,10 @@ impl MfEncoder {
             video_out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
             video_out.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
             video_out.SetUINT32(&MF_MT_AVG_BITRATE, config.bitrate_bps)?;
+            video_out.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
+            video_out.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
+            video_out.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
+            video_out.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
             video_out.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
             video_out.SetUINT64(&MF_MT_FRAME_SIZE, pack_u64(config.out_width, config.out_height))?;
             video_out.SetUINT64(&MF_MT_FRAME_RATE, pack_u64(config.fps, 1))?;
@@ -409,6 +419,10 @@ impl MfEncoder {
             let video_in = MFCreateMediaType()?;
             video_in.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
             video_in.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+            video_in.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
+            video_in.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
+            video_in.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
+            video_in.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
             video_in.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
             video_in.SetUINT64(&MF_MT_FRAME_SIZE, pack_u64(config.out_width, config.out_height))?;
             video_in.SetUINT64(&MF_MT_FRAME_RATE, pack_u64(config.fps, 1))?;
@@ -680,6 +694,7 @@ pub fn create_synthetic_bgra_texture(device: &ID3D11Device, width: u32, height: 
         CPUAccessFlags: 0,
         MiscFlags: 0,
     };
+    anyhow::ensure!(width > 0 && height > 0 && u64::from(width) * u64::from(height) <= bgra.len() as u64 / 4, "incomplete BGRA frame");
     let init = D3D11_SUBRESOURCE_DATA {
         pSysMem: bgra.as_ptr().cast(),
         SysMemPitch: width * 4,

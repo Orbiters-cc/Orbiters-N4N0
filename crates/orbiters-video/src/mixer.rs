@@ -103,6 +103,13 @@ impl AudioMixer {
     pub fn drain_until(&mut self, now_ns: u64, lead_ns: u64) -> Vec<PcmChunk> {
         let target_ns = now_ns.saturating_sub(self.epoch_ns).saturating_sub(lead_ns);
         let target_frames = ((target_ns as u128 * SAMPLE_RATE as u128) / 1_000_000_000) as u64;
+        // After suspend or an encoder stall, skip the missing interval on the shared
+        // clock. Never materialize minutes of silence or delay Stop to replay them.
+        let horizon = self.max_ahead_frames as u64;
+        if target_frames.saturating_sub(self.emitted_frames) > horizon {
+            self.emitted_frames = (target_frames - horizon) / CHUNK_FRAMES as u64 * CHUNK_FRAMES as u64;
+            self.buf.clear();
+        }
         let mut chunks = Vec::new();
         while self.emitted_frames + CHUNK_FRAMES as u64 <= target_frames {
             let pts_100ns = (self.emitted_frames as i128 * 10_000_000 / SAMPLE_RATE as i128) as i64;
@@ -146,6 +153,14 @@ fn soft_clip(x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waking_after_an_hour_keeps_both_memory_and_timestamps_bounded() {
+        let mut mixer = AudioMixer::new(0);
+        let chunks = mixer.drain_until(3_600_000_000_000, 0);
+        assert!(chunks.len() <= 100);
+        assert_eq!(chunks.last().unwrap().pts_100ns + CHUNK_DURATION_100NS, 36_000_000_000);
+    }
 
     #[test]
     fn mixer_fills_silence_gaps_and_mixes_stereo_plus_mono_mic() {

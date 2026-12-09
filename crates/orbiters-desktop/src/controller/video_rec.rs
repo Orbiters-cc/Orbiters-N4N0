@@ -935,6 +935,7 @@ mod tests {
                     "{label}: must switch to Stream mode (2), got {sent:?}"
                 );
             }
+            ctl.on_osc(vec![(CAMERA_MODE.into(), vec![OscValue::Int(2)])], orbiters_core::clock::now_ns());
             ctl.release_camera_stream(STREAM_OWNER_VIDEO);
             let restored = recv_osc(&vrchat, Duration::from_millis(250));
             assert_eq!(

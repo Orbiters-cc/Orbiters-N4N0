@@ -254,7 +254,9 @@ impl State {
         }
         let id = egui::Id::unique("gallery-picture-folders");
         let width = 480.0_f32.min(ui.ctx().content_rect().width() - 32.0);
-        let base = Rect::from_min_size(egui::pos2((anchor.right() - width).max(16.0), anchor.bottom() + 8.0), egui::vec2(width, 350.0));
+        let max_h = (ui.ctx().content_rect().bottom() - anchor.bottom() - 24.0).max(320.0);
+        let height = 416.0_f32.min(max_h);
+        let base = Rect::from_min_size(egui::pos2((anchor.right() - width).max(16.0), anchor.bottom() + 8.0), egui::vec2(width, height));
         let pop = orbiters_ui::popup::popover(ui.ctx(), id, anchor, base, self.open);
         if self.closing && pop.gone {
             self.closing = false;

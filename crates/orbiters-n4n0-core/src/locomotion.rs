@@ -311,7 +311,7 @@ pub struct HeightSpec {
 }
 
 impl HeightSpec {
-    /// Converts a measured offset to the target?s control range. GoGo only accepts a raw copy.
+    /// Converts a measured offset to the target's control range. GoGo only accepts a raw copy.
     fn meters_to_raw(&self, meters: f32, pose: &PoseDef) -> Option<(f32, Option<Limitation>)> {
         let scale = pose.height_scale.unwrap_or(1.0);
         let min = self.curve.first()?[1] * scale;
@@ -443,7 +443,7 @@ pub enum PoseSelector {
 #[derive(Clone, Debug, Deserialize)]
 pub struct PoseDef {
     pub id: String,
-    /// Per-pose travel of a normalized height blend (Nirvash blends from the clip?s own floor to RootT.y = 4).
+    /// Per-pose travel of a normalized height blend (Nirvash blends from the clip's own floor to RootT.y = 4).
     #[serde(default)]
     pub height_scale: Option<f32>,
     pub clip: String,

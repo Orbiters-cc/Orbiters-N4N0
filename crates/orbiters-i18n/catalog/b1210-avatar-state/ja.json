@@ -5,7 +5,7 @@
   "GoGoLoco WetCat Nirvash locomotion height float carry avatar change": "GoGoLoco WetCat Nirvash ロコモーション 高さ フロート 引き継ぎ アバター変更",
   "Include avatar pose": "アバターのポーズを含める",
   "Keep my pose when I change avatar": "アバター変更時にポーズを引き継ぐ",
-  "Matches the closest supported pose. Height carries between GoGo Loco avatars, or between WetCat and Nirvash when their controls allow it.": "?????????????????????????GoGo Loco??????????WetCat?Nirvash??????????????????????????????????",
+  "Matches the closest supported pose. Height carries between GoGo Loco avatars, or between WetCat and Nirvash when their controls allow it.": "切り替え先で使える最も近いポーズを再現します。高さは、GoGo Loco 同士で引き継げます。WetCat または Nirvash を使うアバター同士でも、双方が高さ調整に対応していれば引き継げます。",
   "No locomotion pose was saved with it": "ロコモーションのポーズは保存されていません",
   "No supported locomotion system found on this avatar": "対応するロコモーションシステムがこのアバターで見つかりません",
   "Pose across avatars": "アバター間のポーズ引き継ぎ",

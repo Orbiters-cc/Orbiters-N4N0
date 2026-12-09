@@ -127,5 +127,6 @@
   "Could not read frames after looping.": "Não foi possível ler quadros após reiniciar o loop.",
   "HDR video is shown without tone mapping; colours may look flat.": "Vídeos HDR são exibidos sem mapeamento de tons; as cores podem parecer lavadas.",
   "Video names cannot include folder separators or reserved device names.": "O nome do vídeo não pode conter separadores de pasta nem nomes reservados do sistema.",
-  "Could not save video details: {error}": "Não foi possível salvar os detalhes do vídeo: {error}"
+  "Could not save video details: {error}": "Não foi possível salvar os detalhes do vídeo: {error}",
+  "Videos folder · Not made yet": "Pasta de vídeos · Ainda não criada"
 }

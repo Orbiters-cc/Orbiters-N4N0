@@ -127,5 +127,6 @@
   "Could not read frames after looping.": "ループ再生後にフレームを読み込めませんでした。",
   "HDR video is shown without tone mapping; colours may look flat.": "HDR動画はトーンマッピングなしで表示されるため、色が薄く見える場合があります。",
   "Video names cannot include folder separators or reserved device names.": "動画名にフォルダ区切り文字やシステムの予約名は使用できません。",
-  "Could not save video details: {error}": "動画の詳細を保存できませんでした: {error}"
+  "Could not save video details: {error}": "動画の詳細を保存できませんでした: {error}",
+  "Videos folder · Not made yet": "動画フォルダ · 未作成"
 }

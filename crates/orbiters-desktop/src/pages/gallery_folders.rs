@@ -26,29 +26,40 @@ enum FolderKind {
 struct FolderEntry {
     path: PathBuf,
     online: bool,
+    /// True when the folder itself does not exist yet but its parent/drive is reachable (awaiting first recording).
+    not_created_yet: bool,
     kind: FolderKind,
 }
 
-/// Builds the scanned folders list for Photos & captures: VRChat's built-in picture folder(s),
-/// the built-in Videos folder (created if missing, non-removable), and any extra user-added folders
-/// deduplicated against both built-in locations.
-fn build_folder_entries(extra: &[PathBuf], videos_dir: Option<&Path>) -> Vec<FolderEntry> {
+fn folder_availability(path: &Path) -> (bool, bool) {
+    if std::fs::read_dir(path).is_ok() {
+        return (true, false);
+    }
+    if path.exists() {
+        return (false, false);
+    }
+    let parent_ok = path.ancestors().skip(1).find(|p| p.exists()).is_some_and(|p| std::fs::read_dir(p).is_ok());
+    (false, parent_ok)
+}
+
+/// Builds the scanned folders list for Photos & captures in a strictly read-only pass (never creates directories):
+/// built-in VRChat picture folders, the configured built-in Videos folder (non-removable), and any extra user-added
+/// folders deduplicated against both built-in locations.
+fn build_folder_entries_with(built_in_pictures: &[PathBuf], extra: &[PathBuf], videos_dir: Option<&Path>) -> Vec<FolderEntry> {
     let mut out: Vec<FolderEntry> = Vec::new();
-    for p in orbiters_core::visited::screenshot_dirs() {
-        let online = std::fs::read_dir(&p).is_ok();
-        out.push(FolderEntry { path: p, online, kind: FolderKind::BuiltInPictures });
+    for p in built_in_pictures {
+        let (online, not_created_yet) = folder_availability(p);
+        out.push(FolderEntry { path: p.clone(), online, not_created_yet, kind: FolderKind::BuiltInPictures });
     }
     if let Some(vdir) = videos_dir {
         if !vdir.as_os_str().is_empty() {
-            if !vdir.exists() {
-                let _ = std::fs::create_dir_all(vdir);
-            }
-            let online = std::fs::read_dir(vdir).is_ok();
+            let (online, not_created_yet) = folder_availability(vdir);
             if let Some(existing) = out.iter_mut().find(|e| same_folder(&e.path, vdir)) {
                 existing.online = online;
+                existing.not_created_yet = not_created_yet;
                 existing.kind = FolderKind::BuiltInVideos;
             } else {
-                out.push(FolderEntry { path: vdir.to_path_buf(), online, kind: FolderKind::BuiltInVideos });
+                out.push(FolderEntry { path: vdir.to_path_buf(), online, not_created_yet, kind: FolderKind::BuiltInVideos });
             }
         }
     }
@@ -56,10 +67,14 @@ fn build_folder_entries(extra: &[PathBuf], videos_dir: Option<&Path>) -> Vec<Fol
         if p.as_os_str().is_empty() || out.iter().any(|e| same_folder(&e.path, p)) {
             continue;
         }
-        let online = std::fs::read_dir(p).is_ok();
-        out.push(FolderEntry { path: p.clone(), online, kind: FolderKind::UserAdded });
+        let (online, not_created_yet) = folder_availability(p);
+        out.push(FolderEntry { path: p.clone(), online, not_created_yet, kind: FolderKind::UserAdded });
     }
     out
+}
+
+fn build_folder_entries(extra: &[PathBuf], videos_dir: Option<&Path>) -> Vec<FolderEntry> {
+    build_folder_entries_with(&orbiters_core::visited::screenshot_dirs(), extra, videos_dir)
 }
 
 /// The button's label (Enzo, 2026-10-30: "Manage folders", it was "Folders").
@@ -127,9 +142,9 @@ impl State {
         self.open = true;
         self.fixture = true;
         self.folders = vec![
-            FolderEntry { path: PathBuf::from("C:/Users/Member/Pictures/VRChat"), online: true, kind: FolderKind::BuiltInPictures },
-            FolderEntry { path: PathBuf::from("C:/Users/Member/Videos/VRChat"), online: true, kind: FolderKind::BuiltInVideos },
-            FolderEntry { path: PathBuf::from("I:/VRChat pics"), online: false, kind: FolderKind::UserAdded },
+            FolderEntry { path: PathBuf::from("C:/Users/Member/Pictures/VRChat"), online: true, not_created_yet: false, kind: FolderKind::BuiltInPictures },
+            FolderEntry { path: PathBuf::from("C:/Users/Member/Videos/VRChat"), online: true, not_created_yet: false, kind: FolderKind::BuiltInVideos },
+            FolderEntry { path: PathBuf::from("I:/VRChat pics"), online: false, not_created_yet: false, kind: FolderKind::UserAdded },
         ];
     }
 
@@ -309,6 +324,8 @@ impl State {
                                 FolderKind::BuiltInVideos => {
                                     if entry.online {
                                         tr("Videos folder · Available")
+                                    } else if entry.not_created_yet {
+                                        tr("Videos folder · Not made yet")
                                     } else {
                                         tr("Videos folder · Offline")
                                     }
@@ -656,33 +673,43 @@ mod tests {
     }
 
     /// Item B: The configured Videos folder is always included as a non-removable built-in folder,
-    /// created if missing, deduplicated if the user added it by hand, and follows Settings changes at once.
+    /// inspected read-only (never created by opening Manage folders), deduplicated if added manually,
+    /// and follows Settings changes at once. Uses injected source folders so real user folders are never touched.
     #[test]
-    fn videos_folder_is_always_included_created_if_missing_non_removable_and_deduplicated() {
+    fn videos_folder_is_always_included_read_only_non_removable_and_deduplicated() {
         let root = std::env::temp_dir().join(format!("orbiters-videos-folder-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
+        let pictures = root.join("Pictures");
         let videos_a = root.join("VideosA");
         let videos_b = root.join("VideosB");
         let archive = root.join("Archive");
+        std::fs::create_dir_all(&pictures).unwrap();
         std::fs::create_dir_all(&archive).unwrap();
         assert!(!videos_a.exists());
 
-        // Passing the same folder manually in `picture_folders` (even with different slashes/trailing slash) must NOT duplicate it.
+        // Passing the same absent folder manually in `picture_folders` (even with different slashes/trailing slash)
+        // must NOT duplicate it and must NOT create the directory on disk.
         let manual_dup = PathBuf::from(format!("{}/", videos_a.to_string_lossy().replace('\\', "/")));
-        let entries = build_folder_entries(&[manual_dup, archive.clone()], Some(&videos_a));
-        assert!(videos_a.is_dir(), "missing videos folder must be created automatically");
+        let entries = build_folder_entries_with(&[pictures.clone()], &[manual_dup, archive.clone()], Some(&videos_a));
+        assert!(!videos_a.exists(), "status check must be strictly read-only and never create directories");
         let video_rows: Vec<_> = entries.iter().filter(|e| same_folder(&e.path, &videos_a)).collect();
         assert_eq!(video_rows.len(), 1, "must not duplicate manually added videos folder: {entries:?}");
         assert_eq!(video_rows[0].kind, FolderKind::BuiltInVideos, "videos folder must stay non-removable");
-        assert!(video_rows[0].online);
+        assert!(!video_rows[0].online);
+        assert!(video_rows[0].not_created_yet, "absent folder under existing drive is awaiting first recording");
         let archive_rows: Vec<_> = entries.iter().filter(|e| same_folder(&e.path, &archive)).collect();
         assert_eq!(archive_rows.len(), 1);
         assert_eq!(archive_rows[0].kind, FolderKind::UserAdded);
 
-        // Changing Settings -> Video recording -> Videos folder updates immediately to the new path.
-        let entries_b = build_folder_entries(&[archive], Some(&videos_b));
-        assert!(videos_b.is_dir(), "new videos folder must be created if missing");
-        assert!(entries_b.iter().any(|e| e.kind == FolderKind::BuiltInVideos && same_folder(&e.path, &videos_b)));
+        // Once recording creates the folder, status becomes online.
+        std::fs::create_dir_all(&videos_a).unwrap();
+        let entries_online = build_folder_entries_with(&[pictures.clone()], &[archive.clone()], Some(&videos_a));
+        assert!(entries_online.iter().any(|e| e.kind == FolderKind::BuiltInVideos && e.online && !e.not_created_yet));
+
+        // Changing Settings -> Video recording -> Videos folder replaces the built-in row live without creating the new dir.
+        let entries_b = build_folder_entries_with(&[pictures], &[archive], Some(&videos_b));
+        assert!(!videos_b.exists(), "changing videos folder setting must not create dir during status check");
+        assert!(entries_b.iter().any(|e| e.kind == FolderKind::BuiltInVideos && same_folder(&e.path, &videos_b) && !e.online));
         assert!(!entries_b.iter().any(|e| same_folder(&e.path, &videos_a)));
 
         let _ = std::fs::remove_dir_all(&root);

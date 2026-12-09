@@ -20,21 +20,21 @@ pub fn probe_mp4(path: &Path) -> anyhow::Result<Mp4Info> {
     unsafe {
         let mut attrs = None;
         MFCreateAttributes(&mut attrs, 2)?;
-        let attrs = attrs.ok_or_else(|| anyhow!("MFCreateAttributes returned None"))?;
+        let attrs = attrs.ok_or_else(|| anyhow!("MFCreateAttributes returned None"))?; // i18n: not shown
         attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)?;
         let url = HSTRING::from(path.as_os_str());
-        let reader = MFCreateSourceReaderFromURL(&url, Some(&attrs)).with_context(|| format!("open {}", path.display()))?;
+        let reader = MFCreateSourceReaderFromURL(&url, Some(&attrs)).with_context(|| format!("open {}", path.display()))?; // i18n: not shown
 
         let v_stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
         let a_stream = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
-        let native_video = reader.GetNativeMediaType(v_stream, 0).context("no video stream")?;
+        let native_video = reader.GetNativeMediaType(v_stream, 0).context("no video stream")?; // i18n: not shown
         let (width, height) = unpack_u64(native_video.GetUINT64(&MF_MT_FRAME_SIZE).unwrap_or(0));
 
         // Request decoded RGB32 video so we prove every frame actually decodes.
         let dec_video = MFCreateMediaType()?;
         dec_video.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
         dec_video.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
-        reader.SetCurrentMediaType(v_stream, None, &dec_video).context("configure video decoder")?;
+        reader.SetCurrentMediaType(v_stream, None, &dec_video).context("configure video decoder")?; // i18n: not shown
 
         let has_audio = reader.GetNativeMediaType(a_stream, 0).is_ok();
         if has_audio {
@@ -115,16 +115,16 @@ pub fn extract_thumbnail(path: &Path, max_width: u32) -> anyhow::Result<(u32, u3
     unsafe {
         let mut attrs = None;
         MFCreateAttributes(&mut attrs, 2)?;
-        let attrs = attrs.ok_or_else(|| anyhow!("MFCreateAttributes returned None"))?;
+        let attrs = attrs.ok_or_else(|| anyhow!("MFCreateAttributes returned None"))?; // i18n: not shown
         attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)?;
         let url = HSTRING::from(path.as_os_str());
-        let reader = MFCreateSourceReaderFromURL(&url, Some(&attrs)).with_context(|| format!("open {}", path.display()))?;
+        let reader = MFCreateSourceReaderFromURL(&url, Some(&attrs)).with_context(|| format!("open {}", path.display()))?; // i18n: not shown
         let v_stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 
         let dec_video = MFCreateMediaType()?;
         dec_video.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
         dec_video.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
-        reader.SetCurrentMediaType(v_stream, None, &dec_video).context("SetCurrentMediaType RGB32")?;
+        reader.SetCurrentMediaType(v_stream, None, &dec_video).context("SetCurrentMediaType RGB32")?; // i18n: not shown
 
         let cur = reader.GetCurrentMediaType(v_stream)?;
         let (w, h) = unpack_u64(cur.GetUINT64(&MF_MT_FRAME_SIZE)?);
@@ -171,6 +171,6 @@ pub fn extract_thumbnail(path: &Path, max_width: u32) -> anyhow::Result<(u32, u3
             buffer.Unlock()?;
             return Ok((tw, th, rgba));
         }
-        Err(anyhow!("no video frame decoded"))
+        Err(anyhow!("no video frame decoded")) // i18n: not shown
     }
 }

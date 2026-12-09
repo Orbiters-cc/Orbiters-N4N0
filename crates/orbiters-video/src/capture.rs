@@ -71,21 +71,21 @@ struct WgcSource {
 
 impl WgcSource {
     fn open() -> anyhow::Result<Self> {
-        let window = unsafe { FindWindowW(w!("UnityWndClass"), w!("VRChat")) }.map_err(|_| anyhow!("VRChat window not found"))?;
+        let window = unsafe { FindWindowW(w!("UnityWndClass"), w!("VRChat")) }.map_err(|_| anyhow!("VRChat window not found"))?; // i18n: not shown
         let (device, context) = create_video_device()?;
-        let dxgi: IDXGIDevice = device.cast().context("IDXGIDevice")?;
-        let winrt: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }.and_then(|d| d.cast()).context("CreateDirect3D11DeviceFromDXGIDevice")?;
-        let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().context("IGraphicsCaptureItemInterop")?;
-        let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(window) }.context("CreateForWindow")?;
-        let size = item.Size().context("GraphicsCaptureItem::Size")?;
+        let dxgi: IDXGIDevice = device.cast().context("IDXGIDevice")?; // i18n: not shown
+        let winrt: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }.and_then(|d| d.cast()).context("CreateDirect3D11DeviceFromDXGIDevice")?; // i18n: not shown
+        let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().context("IGraphicsCaptureItemInterop")?; // i18n: not shown
+        let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(window) }.context("CreateForWindow")?; // i18n: not shown
+        let size = item.Size().context("GraphicsCaptureItem::Size")?; // i18n: not shown
         if size.Width < 2 || size.Height < 2 {
-            anyhow::bail!("VRChat window is minimized or empty");
+            anyhow::bail!("VRChat window is minimized or empty"); // i18n: not shown
         }
-        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size).context("CreateFreeThreaded")?;
-        let session = pool.CreateCaptureSession(&item).context("CreateCaptureSession")?;
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size).context("CreateFreeThreaded")?; // i18n: not shown
+        let session = pool.CreateCaptureSession(&item).context("CreateCaptureSession")?; // i18n: not shown
         let _ = session.SetIsCursorCaptureEnabled(false);
         let _ = session.SetIsBorderRequired(false);
-        session.StartCapture().context("StartCapture")?;
+        session.StartCapture().context("StartCapture")?; // i18n: not shown
         Ok(Self {
             window,
             device,
@@ -283,7 +283,7 @@ pub(crate) fn run_recording(
     source_slot: Arc<Mutex<Option<RecordSource>>>,
     ready_tx: std::sync::mpsc::SyncSender<Result<RecordSource, String>>,
 ) -> anyhow::Result<RecordResult> {
-    let dir = config.output_path.parent().ok_or_else(|| anyhow!("invalid output path"))?;
+    let dir = config.output_path.parent().ok_or_else(|| anyhow!("invalid output path"))?; // i18n: not shown
     std::fs::create_dir_all(dir)?;
     check_disk_space(dir)?;
 
@@ -494,7 +494,7 @@ pub(crate) fn run_recording(
 fn open_source(config: &RecordConfig) -> anyhow::Result<(VideoSource, u32, u32, (ID3D11Device, ID3D11DeviceContext), RecordSource)> {
     // Priority 1: VRChat Stream Camera via Spout (works identically in VR and Desktop, never records a distorted eye).
     if let Some(name) = find_vrchat_spout_sender(&config.spout_sender) {
-        let mut receiver = orbiters_spout::Receiver::new().context("Spout receiver")?;
+        let mut receiver = orbiters_spout::Receiver::new().context("Spout receiver")?; // i18n: not shown
         if let Ok(info) = receiver.connect(&name) {
             let is_float16 = info.format == orbiters_spout::formats::R16G16B16A16_FLOAT;
             let dev = receiver.device().clone();

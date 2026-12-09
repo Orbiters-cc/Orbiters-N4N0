@@ -56,7 +56,7 @@ impl MfGuard {
     pub(crate) fn init() -> anyhow::Result<Self> {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).context("MFStartup")?;
+            MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).context("MFStartup")?; // i18n: not shown
         }
         Ok(Self)
     }
@@ -97,11 +97,11 @@ pub fn create_video_device() -> anyhow::Result<(ID3D11Device, ID3D11DeviceContex
                 None,
                 Some(&mut context),
             )
-            .context("D3D11CreateDevice")?;
+            .context("D3D11CreateDevice")?; // i18n: not shown
         }
     }
-    let device = device.ok_or_else(|| anyhow!("D3D11CreateDevice returned no device"))?;
-    let context = context.ok_or_else(|| anyhow!("D3D11CreateDevice returned no context"))?;
+    let device = device.ok_or_else(|| anyhow!("D3D11CreateDevice returned no device"))?; // i18n: not shown
+    let context = context.ok_or_else(|| anyhow!("D3D11CreateDevice returned no context"))?; // i18n: not shown
     enable_multithread(&device);
     Ok((device, context))
 }
@@ -136,8 +136,8 @@ struct GpuConverter {
 
 impl GpuConverter {
     fn new(device: ID3D11Device, context: ID3D11DeviceContext, src_w: u32, src_h: u32, out_w: u32, out_h: u32) -> anyhow::Result<Self> {
-        let video_device: ID3D11VideoDevice = device.cast().context("ID3D11VideoDevice")?;
-        let video_context: ID3D11VideoContext = context.cast().context("ID3D11VideoContext")?;
+        let video_device: ID3D11VideoDevice = device.cast().context("ID3D11VideoDevice")?; // i18n: not shown
+        let video_context: ID3D11VideoContext = context.cast().context("ID3D11VideoContext")?; // i18n: not shown
         let content_desc = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
             InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
             InputFrameRate: windows::Win32::Graphics::Dxgi::Common::DXGI_RATIONAL { Numerator: 60, Denominator: 1 },
@@ -148,8 +148,8 @@ impl GpuConverter {
             OutputHeight: out_h,
             Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
         };
-        let enumerator = unsafe { video_device.CreateVideoProcessorEnumerator(&content_desc) }.context("CreateVideoProcessorEnumerator")?;
-        let processor = unsafe { video_device.CreateVideoProcessor(&enumerator, 0) }.context("CreateVideoProcessor")?;
+        let enumerator = unsafe { video_device.CreateVideoProcessorEnumerator(&content_desc) }.context("CreateVideoProcessorEnumerator")?; // i18n: not shown
+        let processor = unsafe { video_device.CreateVideoProcessor(&enumerator, 0) }.context("CreateVideoProcessor")?; // i18n: not shown
 
         let tex_desc = D3D11_TEXTURE2D_DESC {
             Width: out_w,
@@ -166,8 +166,8 @@ impl GpuConverter {
         let mut nv12_ring = Vec::with_capacity(NV12_RING);
         for _ in 0..NV12_RING {
             let mut tex = None;
-            unsafe { device.CreateTexture2D(&tex_desc, None, Some(&mut tex)) }.context("CreateTexture2D NV12")?;
-            let tex = tex.ok_or_else(|| anyhow!("CreateTexture2D NV12 returned None"))?;
+            unsafe { device.CreateTexture2D(&tex_desc, None, Some(&mut tex)) }.context("CreateTexture2D NV12")?; // i18n: not shown
+            let tex = tex.ok_or_else(|| anyhow!("CreateTexture2D NV12 returned None"))?; // i18n: not shown
             let view_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
                 ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
                 Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
@@ -175,8 +175,8 @@ impl GpuConverter {
                 },
             };
             let mut view = None;
-            unsafe { video_device.CreateVideoProcessorOutputView(&tex, &enumerator, &view_desc, Some(&mut view)) }.context("CreateVideoProcessorOutputView")?;
-            let view = view.ok_or_else(|| anyhow!("CreateVideoProcessorOutputView returned None"))?;
+            unsafe { video_device.CreateVideoProcessorOutputView(&tex, &enumerator, &view_desc, Some(&mut view)) }.context("CreateVideoProcessorOutputView")?; // i18n: not shown
+            let view = view.ok_or_else(|| anyhow!("CreateVideoProcessorOutputView returned None"))?; // i18n: not shown
             nv12_ring.push((tex, view));
         }
 
@@ -223,8 +223,8 @@ impl GpuConverter {
                 MiscFlags: 0,
             };
             let mut tex = None;
-            unsafe { self.device.CreateTexture2D(&td, None, Some(&mut tex)) }.context("CreateTexture2D typed")?;
-            let tex = tex.ok_or_else(|| anyhow!("CreateTexture2D typed returned None"))?;
+            unsafe { self.device.CreateTexture2D(&td, None, Some(&mut tex)) }.context("CreateTexture2D typed")?; // i18n: not shown
+            let tex = tex.ok_or_else(|| anyhow!("CreateTexture2D typed returned None"))?; // i18n: not shown
             self.typed_copy = Some((tex, fmt, desc.Width, desc.Height));
         }
         let dst = self.typed_copy.as_ref().unwrap().0.clone();
@@ -246,8 +246,8 @@ impl GpuConverter {
             },
         };
         let mut in_view = None;
-        unsafe { self.video_device.CreateVideoProcessorInputView(&typed, &self.enumerator, &in_desc, Some(&mut in_view)) }.context("CreateVideoProcessorInputView")?;
-        let in_view = in_view.ok_or_else(|| anyhow!("CreateVideoProcessorInputView returned None"))?;
+        unsafe { self.video_device.CreateVideoProcessorInputView(&typed, &self.enumerator, &in_desc, Some(&mut in_view)) }.context("CreateVideoProcessorInputView")?; // i18n: not shown
+        let in_view = in_view.ok_or_else(|| anyhow!("CreateVideoProcessorInputView returned None"))?; // i18n: not shown
 
         let src_rect = RECT {
             left: crop.x as i32,
@@ -282,7 +282,7 @@ impl GpuConverter {
             // Release our owned input view COM reference inside ManuallyDrop.
             ManuallyDrop::drop(&mut streams[0].pInputSurface);
             ManuallyDrop::drop(&mut streams[0].pInputSurfaceRight);
-            blt.context("VideoProcessorBlt")?;
+            blt.context("VideoProcessorBlt")?; // i18n: not shown
             self.context.Flush();
         }
         self.frame_index = self.frame_index.wrapping_add(1);
@@ -314,7 +314,7 @@ impl MfEncoder {
     pub fn open(config: EncoderConfig, d3d: Option<(ID3D11Device, ID3D11DeviceContext)>) -> anyhow::Result<Self> {
         let mf = MfGuard::init()?;
         if let Some(parent) = config.path.parent() {
-            std::fs::create_dir_all(parent).with_context(|| format!("create folder {}", parent.display()))?;
+            std::fs::create_dir_all(parent).with_context(|| format!("create folder {}", parent.display()))?; // i18n: not shown
         }
         let d3d = match d3d {
             Some((dev, ctx)) => {
@@ -354,7 +354,7 @@ impl MfEncoder {
                 Err(e) => last_err = Some(e),
             }
         }
-        Err(last_err.unwrap_or_else(|| anyhow!("could not open Media Foundation encoder")))
+        Err(last_err.unwrap_or_else(|| anyhow!("could not open Media Foundation encoder"))) // i18n: not shown
     }
 
     fn try_open(
@@ -364,8 +364,8 @@ impl MfEncoder {
     ) -> anyhow::Result<(IMFSinkWriter, u32, Option<u32>, Option<IMFDXGIDeviceManager>, bool)> {
         unsafe {
             let mut attrs = None;
-            MFCreateAttributes(&mut attrs, 8).context("MFCreateAttributes")?;
-            let attrs = attrs.ok_or_else(|| anyhow!("MFCreateAttributes returned None"))?;
+            MFCreateAttributes(&mut attrs, 8).context("MFCreateAttributes")?; // i18n: not shown
+            let attrs = attrs.ok_or_else(|| anyhow!("MFCreateAttributes returned None"))?; // i18n: not shown
             attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
             attrs.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)?;
             attrs.SetUINT32(&MF_LOW_LATENCY, 1)?;
@@ -391,7 +391,7 @@ impl MfEncoder {
             }
 
             let url = HSTRING::from(config.path.as_os_str());
-            let writer = MFCreateSinkWriterFromURL(&url, None, Some(&attrs)).context("MFCreateSinkWriterFromURL")?;
+            let writer = MFCreateSinkWriterFromURL(&url, None, Some(&attrs)).context("MFCreateSinkWriterFromURL")?; // i18n: not shown
 
             // Output H.264 stream
             let video_out = MFCreateMediaType()?;
@@ -403,7 +403,7 @@ impl MfEncoder {
             video_out.SetUINT64(&MF_MT_FRAME_RATE, pack_u64(config.fps, 1))?;
             video_out.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_u64(1, 1))?;
             video_out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Main.0 as u32)?;
-            let video_stream = writer.AddStream(&video_out).context("AddStream H.264")?;
+            let video_stream = writer.AddStream(&video_out).context("AddStream H.264")?; // i18n: not shown
 
             // Input NV12 stream
             let video_in = MFCreateMediaType()?;
@@ -414,7 +414,7 @@ impl MfEncoder {
             video_in.SetUINT64(&MF_MT_FRAME_RATE, pack_u64(config.fps, 1))?;
             video_in.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack_u64(1, 1))?;
             video_in.SetUINT32(&MF_MT_DEFAULT_STRIDE, config.out_width)?;
-            writer.SetInputMediaType(video_stream, &video_in, None).context("SetInputMediaType NV12")?;
+            writer.SetInputMediaType(video_stream, &video_in, None).context("SetInputMediaType NV12")?; // i18n: not shown
 
             // Optional AAC audio stream (48 kHz stereo, 192 kbps)
             let audio_stream = if config.with_audio {
@@ -427,7 +427,7 @@ impl MfEncoder {
                 audio_out.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24_000)?;
                 audio_out.SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0)?;
                 audio_out.SetUINT32(&MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, 0x29)?;
-                let idx = writer.AddStream(&audio_out).context("AddStream AAC")?;
+                let idx = writer.AddStream(&audio_out).context("AddStream AAC")?; // i18n: not shown
 
                 let audio_in = MFCreateMediaType()?;
                 audio_in.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
@@ -438,13 +438,13 @@ impl MfEncoder {
                 audio_in.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, CHANNELS as u32 * 2)?;
                 audio_in.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, SAMPLE_RATE * CHANNELS as u32 * 2)?;
                 audio_in.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1)?;
-                writer.SetInputMediaType(idx, &audio_in, None).context("SetInputMediaType PCM")?;
+                writer.SetInputMediaType(idx, &audio_in, None).context("SetInputMediaType PCM")?; // i18n: not shown
                 Some(idx)
             } else {
                 None
             };
 
-            writer.BeginWriting().context("BeginWriting")?;
+            writer.BeginWriting().context("BeginWriting")?; // i18n: not shown
 
             // Detect whether Media Foundation instantiated a hardware H.264 MFT.
             let hardware_encoder = detect_hardware_mft(&writer, video_stream, dxgi_manager.is_some());
@@ -475,18 +475,18 @@ impl MfEncoder {
             }
         }
         let Some(conv) = self.converter.as_mut() else {
-            return Err(anyhow!("GPU video processor unavailable"));
+            return Err(anyhow!("GPU video processor unavailable")); // i18n: not shown
         };
         let nv12 = conv.convert(texture, crop)?;
         unsafe {
-            let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &nv12, 0, false).context("MFCreateDXGISurfaceBuffer")?;
+            let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &nv12, 0, false).context("MFCreateDXGISurfaceBuffer")?; // i18n: not shown
             let len = buffer.cast::<IMF2DBuffer>().and_then(|b2| b2.GetContiguousLength()).unwrap_or(self.config.out_width * self.config.out_height * 3 / 2);
             buffer.SetCurrentLength(len)?;
             let sample = MFCreateSample()?;
             sample.AddBuffer(&buffer)?;
             sample.SetSampleTime(pts_100ns)?;
             sample.SetSampleDuration(duration_100ns)?;
-            self.writer.WriteSample(self.video_stream, &sample).context("WriteSample video (GPU)")?;
+            self.writer.WriteSample(self.video_stream, &sample).context("WriteSample video (GPU)")?; // i18n: not shown
         }
         self.video_frames += 1;
         Ok(())
@@ -512,7 +512,7 @@ impl MfEncoder {
         }
         rgba_crop_scale_to_nv12(pixels, src_w, src_h, stride, bgra, crop, ow as u32, oh as u32, &mut self.cpu_nv12);
         unsafe {
-            let buffer = MFCreateMemoryBuffer(nv12_len as u32).context("MFCreateMemoryBuffer video")?;
+            let buffer = MFCreateMemoryBuffer(nv12_len as u32).context("MFCreateMemoryBuffer video")?; // i18n: not shown
             let mut ptr = std::ptr::null_mut();
             buffer.Lock(&mut ptr, None, None)?;
             std::ptr::copy_nonoverlapping(self.cpu_nv12.as_ptr(), ptr, nv12_len);
@@ -522,7 +522,7 @@ impl MfEncoder {
             sample.AddBuffer(&buffer)?;
             sample.SetSampleTime(pts_100ns)?;
             sample.SetSampleDuration(duration_100ns)?;
-            self.writer.WriteSample(self.video_stream, &sample).context("WriteSample video (CPU)")?;
+            self.writer.WriteSample(self.video_stream, &sample).context("WriteSample video (CPU)")?; // i18n: not shown
         }
         self.video_frames += 1;
         Ok(())
@@ -535,7 +535,7 @@ impl MfEncoder {
             return Ok(());
         }
         unsafe {
-            let buffer = MFCreateMemoryBuffer(pcm_bytes.len() as u32).context("MFCreateMemoryBuffer audio")?;
+            let buffer = MFCreateMemoryBuffer(pcm_bytes.len() as u32).context("MFCreateMemoryBuffer audio")?; // i18n: not shown
             let mut ptr = std::ptr::null_mut();
             buffer.Lock(&mut ptr, None, None)?;
             std::ptr::copy_nonoverlapping(pcm_bytes.as_ptr(), ptr, pcm_bytes.len());
@@ -545,7 +545,7 @@ impl MfEncoder {
             sample.AddBuffer(&buffer)?;
             sample.SetSampleTime(pts_100ns)?;
             sample.SetSampleDuration(duration_100ns)?;
-            self.writer.WriteSample(stream, &sample).context("WriteSample audio")?;
+            self.writer.WriteSample(stream, &sample).context("WriteSample audio")?; // i18n: not shown
         }
         self.audio_samples += (pcm_bytes.len() / 4) as u64;
         Ok(())
@@ -555,7 +555,7 @@ impl MfEncoder {
     pub fn finalize(mut self) -> anyhow::Result<EncodeStats> {
         self.finalized = true;
         unsafe {
-            self.writer.Finalize().context("IMFSinkWriter::Finalize")?;
+            self.writer.Finalize().context("IMFSinkWriter::Finalize")?; // i18n: not shown
         }
         Ok(EncodeStats {
             path: self.config.path.clone(),
@@ -686,8 +686,8 @@ pub fn create_synthetic_bgra_texture(device: &ID3D11Device, width: u32, height: 
         SysMemSlicePitch: 0,
     };
     let mut tex = None;
-    unsafe { device.CreateTexture2D(&desc, Some(&init), Some(&mut tex)) }.context("CreateTexture2D synthetic")?;
-    tex.ok_or_else(|| anyhow!("CreateTexture2D synthetic returned None"))
+    unsafe { device.CreateTexture2D(&desc, Some(&init), Some(&mut tex)) }.context("CreateTexture2D synthetic")?; // i18n: not shown
+    tex.ok_or_else(|| anyhow!("CreateTexture2D synthetic returned None")) // i18n: not shown
 }
 
 /// Checks if a file exists and starts with a valid ISO BMFF (`ftyp`) box.

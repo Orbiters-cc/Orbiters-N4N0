@@ -916,7 +916,7 @@ impl Receiver {
             self.context.Flush();
         }
         conn.unlock();
-        let tex: ID3D11Texture2D = conn.snapshot.cast().map_err(|e| platform("cast snapshot", e))?;
+        let tex: ID3D11Texture2D = conn.snapshot.cast().map_err(|e| platform("cast snapshot", e))?; // i18n: not shown
         Ok(Some((tex, conn.info.clone())))
     }
 

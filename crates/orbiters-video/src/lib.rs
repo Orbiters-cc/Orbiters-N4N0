@@ -244,12 +244,12 @@ impl RecordingControl {
 }
 
 /// Runs on the controller's joinable worker. Progress follows submitted video frames.
-pub fn record(config: RecordConfig, control: Arc<RecordingControl>, progress: impl FnMut(RecordProgress<'_>)) -> anyhow::Result<RecordResult> {
+pub fn record(config: RecordConfig, control: Arc<RecordingControl>, progress: impl FnMut(RecordProgress<'_>), warn_system_audio: impl FnOnce() + Send + 'static) -> anyhow::Result<RecordResult> {
     #[cfg(windows)]
-    return capture::run_recording(config, control, progress);
+    return capture::run_recording(config, control, progress, warn_system_audio);
     #[cfg(not(windows))]
     {
-        let _ = (config, control, progress);
+        let _ = (config, control, progress, warn_system_audio);
         anyhow::bail!("{}", tr("Quick video recording is only available on Windows for now."))
     }
 }

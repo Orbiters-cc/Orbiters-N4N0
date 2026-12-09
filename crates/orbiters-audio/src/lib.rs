@@ -42,12 +42,12 @@ pub fn is_process_loopback_unsupported(err: &anyhow::Error) -> bool {
 
 /// Windows HRESULTs returned by `ActivateAudioInterfaceAsync` / `GetActivateResult` when process loopback is unsupported.
 #[cfg(any(windows, test))]
-pub(crate) fn is_unsupported_loopback_hresult(hr: i32) -> bool {
+pub(crate) fn is_unsupported_loopback_hresult(hr: i32, build: Option<u32>) -> bool {
     const E_NOTIMPL_HR: i32 = 0x8000_4001u32 as i32;
     const E_NOINTERFACE_HR: i32 = 0x8000_4002u32 as i32;
     const E_INVALIDARG_HR: i32 = 0x8007_0057u32 as i32;
     const HRESULT_FROM_ERROR_NOT_SUPPORTED: i32 = 0x8007_0032u32 as i32;
-    matches!(hr, E_NOTIMPL_HR | E_NOINTERFACE_HR | E_INVALIDARG_HR | HRESULT_FROM_ERROR_NOT_SUPPORTED)
+    build.is_some_and(|b| b < 20348) && matches!(hr, E_NOTIMPL_HR | E_NOINTERFACE_HR | E_INVALIDARG_HR | HRESULT_FROM_ERROR_NOT_SUPPORTED)
 }
 
 /// A capture device, for the settings.
@@ -242,7 +242,7 @@ mod imp {
             let handler: IActivateAudioInterfaceCompletionHandler = Activated(tx).into();
             let map_unsupported = |e: windows::core::Error| -> anyhow::Error {
                 let code = e.code().0;
-                if super::is_unsupported_loopback_hresult(code) {
+                if super::is_unsupported_loopback_hresult(code, orbiters_core::diagnostics::send::windows_version().map(|(_, _, build)| build)) {
                     anyhow::Error::new(super::ProcessLoopbackUnsupported { hresult: code })
                 } else {
                     e.into()
@@ -253,7 +253,7 @@ mod imp {
             rx.recv_timeout(Duration::from_secs(5)).map_err(|_| anyhow::anyhow!("{}", orbiters_i18n::tr("process loopback did not activate")))?;
             let mut result = HRESULT(0);
             let mut unknown = None;
-            operation.GetActivateResult(&mut result, &mut unknown).map_err(map_unsupported)?;
+            operation.GetActivateResult(&mut result, &mut unknown)?;
             result.ok().map_err(map_unsupported)?;
             Ok(unknown.ok_or_else(|| anyhow::anyhow!("{}", orbiters_i18n::tr("no audio client")))?.cast()?)
         }
@@ -642,10 +642,13 @@ mod tests {
         assert!(is_process_loopback_unsupported(&unsupported));
         assert!(is_process_loopback_unsupported(&unsupported.context("wrapped")));
         assert!(!is_process_loopback_unsupported(&anyhow::anyhow!("device unplugged")));
-        assert!(is_unsupported_loopback_hresult(0x8000_4001u32 as i32)); // E_NOTIMPL
-        assert!(is_unsupported_loopback_hresult(0x8007_0032u32 as i32)); // ERROR_NOT_SUPPORTED
-        assert!(is_unsupported_loopback_hresult(0x8007_0057u32 as i32)); // E_INVALIDARG
-        assert!(!is_unsupported_loopback_hresult(0x8889_0004u32 as i32)); // AUDCLNT_E_DEVICE_INVALIDATED
+        assert!(is_unsupported_loopback_hresult(0x8000_4001u32 as i32, Some(19045))); // E_NOTIMPL
+        assert!(is_unsupported_loopback_hresult(0x8007_0032u32 as i32, Some(19045))); // ERROR_NOT_SUPPORTED
+        assert!(is_unsupported_loopback_hresult(0x8007_0057u32 as i32, Some(19045))); // E_INVALIDARG
+        assert!(!is_unsupported_loopback_hresult(0x8889_0004u32 as i32, Some(19045))); // AUDCLNT_E_DEVICE_INVALIDATED
+        for build in [None, Some(20348), Some(26100)] {
+            assert!(!is_unsupported_loopback_hresult(0x8007_0057u32 as i32, build));
+        }
     }
 
     #[cfg(windows)]

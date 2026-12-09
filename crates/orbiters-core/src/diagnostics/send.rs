@@ -393,32 +393,38 @@ pub fn outcome(status: Option<u16>) -> Outcome {
     }
 }
 
+/// Native Windows version, including the build where process audio loopback became available.
+#[cfg(windows)]
+pub fn windows_version() -> Option<(u32, u32, u32)> {
+    #[repr(C)]
+    struct OsVersionInfoW {
+        size: u32,
+        major: u32,
+        minor: u32,
+        build: u32,
+        platform: u32,
+        service_pack: [u16; 128],
+    }
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn RtlGetVersion(info: *mut OsVersionInfoW) -> i32;
+    }
+    let mut info = OsVersionInfoW { size: std::mem::size_of::<OsVersionInfoW>() as u32, major: 0, minor: 0, build: 0, platform: 0, service_pack: [0; 128] };
+    // SAFETY: a structure of ours with its size set, as RtlGetVersion asks.
+    (unsafe { RtlGetVersion(&mut info) } == 0).then_some((info.major, info.minor, info.build))
+}
+
 /// The system's name and version: `Windows 11 (10.0.22631)`, `macOS 15.1`, `Linux (Ubuntu 24.04 LTS)`.
 pub fn os_description() -> String {
     #[cfg(windows)]
     {
-        #[repr(C)]
-        struct OsVersionInfoW {
-            size: u32,
-            major: u32,
-            minor: u32,
-            build: u32,
-            platform: u32,
-            service_pack: [u16; 128],
-        }
-        #[link(name = "ntdll")]
-        extern "system" {
-            fn RtlGetVersion(info: *mut OsVersionInfoW) -> i32;
-        }
-        let mut info = OsVersionInfoW { size: std::mem::size_of::<OsVersionInfoW>() as u32, major: 0, minor: 0, build: 0, platform: 0, service_pack: [0; 128] };
-        // SAFETY: a structure of ours with its size set, as RtlGetVersion asks.
-        if unsafe { RtlGetVersion(&mut info) } == 0 {
-            let name = match (info.major, info.build) {
+        if let Some((major, minor, build)) = windows_version() {
+            let name = match (major, build) {
                 (10, b) if b >= 22000 => "Windows 11".to_string(),
                 (10, _) => "Windows 10".to_string(),
                 (major, _) => format!("Windows {major}"),
             };
-            return format!("{name} ({}.{}.{})", info.major, info.minor, info.build);
+            return format!("{name} ({major}.{minor}.{build})");
         }
         "Windows".into()
     }

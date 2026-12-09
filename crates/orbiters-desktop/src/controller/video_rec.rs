@@ -312,15 +312,8 @@ impl Controller {
                     }
                 }
 
-                let mut notified_audio_fallback = false;
+                let audio_ctl = ctl.clone();
                 let result = orbiters_video::record(config, control.clone(), |p| {
-                    if p.audio_system_fallback && !notified_audio_fallback {
-                        notified_audio_fallback = true;
-                        ctl.notify(
-                            NoticeKind::Warning,
-                            tr("Per-app audio isn't available on this Windows version: other apps' sound will be in the video."),
-                        );
-                    }
                     ctl.update(|s| {
                         if !control.stopped() && s.video_rec.state != VideoRecState::Stopping {
                             s.video_rec.state = VideoRecState::Recording;
@@ -330,6 +323,8 @@ impl Controller {
                             s.video_rec.audio_system_fallback = p.audio_system_fallback;
                         }
                     });
+                }, move || {
+                    audio_ctl.notify(NoticeKind::Warning, tr("Per-app audio isn't available on this Windows version: other apps' sound will be in the video."));
                 })?;
                 // Restore VRChat's camera immediately after capture ends (before thumbnail extraction).
                 if stream_guard.active {
@@ -351,12 +346,6 @@ impl Controller {
                 });
                 ctl.bump_library();
                 use orbiters_video::StopReason;
-                if result.audio_system_fallback && !notified_audio_fallback {
-                    ctl.notify(
-                        NoticeKind::Warning,
-                        tr("Per-app audio isn't available on this Windows version: other apps' sound will be in the video."),
-                    );
-                }
                 if result.audio_incomplete {
                     ctl.notify(NoticeKind::Warning, tr("Some requested audio was unavailable during this recording."));
                 }

@@ -15,7 +15,9 @@ use orbiters_core::video::{output_dimensions, target_bitrate_bps, CropRect, Fram
 use orbiters_i18n::tr;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::Arc;
+#[cfg(test)]
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use windows::core::{Interface, BOOL};
 use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
@@ -47,17 +49,17 @@ struct Audio {
     packets: crossbeam_channel::Receiver<AudioPacket>,
     stop: Arc<AtomicBool>,
     workers: Vec<std::thread::JoinHandle<anyhow::Result<()>>>,
-    system_fallback: bool,
+    system_fallback: Arc<AtomicBool>,
 }
 
 impl Audio {
-    fn open(config: &RecordConfig, control: &Arc<RecordingControl>) -> anyhow::Result<Self> {
+    fn open(config: &RecordConfig, control: &Arc<RecordingControl>, warn_system_audio: impl FnOnce() + Send + 'static) -> anyhow::Result<Self> {
         let (tx, packets) = crossbeam_channel::bounded(32);
-        let mut audio = Self { packets, stop: Arc::new(AtomicBool::new(false)), workers: Vec::new(), system_fallback: false };
+        let mut audio = Self { packets, stop: Arc::new(AtomicBool::new(false)), workers: Vec::new(), system_fallback: Arc::default() };
 
         // Game audio: try VRChat per-process loopback first; fall back to system output loopback ONLY
         // when this Windows version does not support per-process loopback.
-        let (init_tx, init_rx) = mpsc::sync_channel::<Result<bool, ()>>(1);
+        let system_fallback = audio.system_fallback.clone();
         {
             let tx = tx.clone();
             let stop = audio.stop.clone();
@@ -65,20 +67,12 @@ impl Audio {
             let pid = config.vrchat_pid;
             audio.workers.push(std::thread::Builder::new().name("video-audio-game".into()).spawn(move || {
                 let opts = AudioOptions { rate: Some(SAMPLE_RATE), ..Default::default() };
-                let mut init_tx = Some(init_tx);
-                let run_source = |source: &AudioSource, fallback: bool, init_tx: &mut Option<mpsc::SyncSender<Result<bool, ()>>>| {
-                    let mut opened = false;
-                    let res = orbiters_audio::capture_packets(
+                let run_source = |source: &AudioSource, mut ready: Box<dyn FnMut()>| {
+                    orbiters_audio::capture_packets(
                         source,
                         &opts,
                         &stop,
-                        |_, _| {
-                            opened = true;
-                            if let Some(ch) = init_tx.take() {
-                                let _ = ch.try_send(Ok(fallback));
-                            }
-                            Ok(())
-                        },
+                        |_, _| { ready(); Ok(()) },
                         |p| {
                             if !control.visible(now_ns()) {
                                 return Ok(());
@@ -90,23 +84,22 @@ impl Audio {
                             }
                             Ok(())
                         },
-                    );
-                    (opened, res)
+                    )
                 };
-
-                let (opened, first) = run_source(&AudioSource::Process(pid), false, &mut init_tx);
-                let final_res = match first {
-                    Ok((_, ended)) => Ok(ended),
-                    Err(err) if !opened && should_fallback_to_system_audio(&err) => {
-                        let (_, second) = run_source(&AudioSource::SystemLoopback, true, &mut init_tx);
-                        second.map(|(_, ended)| ended)
+                let result = run_source(&AudioSource::Process(pid), Box::new(|| {}));
+                let (_, ended) = match result {
+                    Err(err) if should_fallback_to_system_audio(&err) => {
+                        let mut warn = Some(warn_system_audio);
+                        run_source(&AudioSource::SystemLoopback, Box::new(move || {
+                            if let Some(warn) = warn.take() {
+                                warn();
+                                system_fallback.store(true, Ordering::Release);
+                            }
+                        }))
                     }
-                    Err(err) => Err(err),
-                };
-                if let Some(ch) = init_tx.take() {
-                    let _ = ch.try_send(Err(()));
-                }
-                match final_res? {
+                    other => other,
+                }?;
+                match ended {
                     orbiters_audio::Ended::Lost(why) | orbiters_audio::Ended::Refused(why) => anyhow::bail!("{why}"),
                     _ => Ok(()),
                 }
@@ -143,10 +136,6 @@ impl Audio {
             })?);
         }
 
-        // Wait briefly for game audio activation so the caller knows immediately if OS fallback happened.
-        if let Ok(Ok(fallback)) = init_rx.recv_timeout(Duration::from_secs(2)) {
-            audio.system_fallback = fallback;
-        }
         Ok(audio)
     }
 }
@@ -406,15 +395,16 @@ pub(crate) fn run_recording(
     config: RecordConfig,
     control: Arc<RecordingControl>,
     progress: impl FnMut(RecordProgress<'_>),
+    warn_system_audio: impl FnOnce() + Send + 'static,
 ) -> anyhow::Result<RecordResult> {
     match config.target {
         VideoTarget::SpoutCamera => {
             let senders = orbiters_spout::list_senders();
             let name = orbiters_core::video::camera_sender(senders.iter().map(String::as_str), &config.spout_sender)
                 .ok_or_else(|| anyhow!("{}", tr("In VRChat's camera, choose Stream mode and enable Spout Stream, then press Video again.")))?;
-            record_sender(&config, &control, name, progress)
+            record_sender(&config, &control, name, progress, warn_system_audio)
         }
-        VideoTarget::DesktopWindow { hwnd } => record_window(&config, &control, hwnd, progress),
+        VideoTarget::DesktopWindow { hwnd } => record_window(&config, &control, hwnd, progress, warn_system_audio),
     }
 }
 
@@ -423,6 +413,7 @@ fn record_sender(
     control: &Arc<RecordingControl>,
     name: &str,
     mut progress: impl FnMut(RecordProgress<'_>),
+    warn_system_audio: impl FnOnce() + Send + 'static,
 ) -> anyhow::Result<RecordResult> {
     let dir = &config.settings.dir;
     std::fs::create_dir_all(dir).with_context(|| dir.display().to_string())?;
@@ -452,8 +443,7 @@ fn record_sender(
         let mut encoder = encoder?;
         let epoch = now_ns();
         anyhow::ensure!(control.visible(epoch), "{}", tr("Video recording already stopped."));
-        let mut audio = Audio::open(config, control)?;
-        let audio_system_fallback = audio.system_fallback;
+        let mut audio = Audio::open(config, control, warn_system_audio)?;
         let mut mixer = AudioMixer::new(epoch);
         let mut last_disk = Instant::now();
         let mut next_slot = 0;
@@ -524,7 +514,7 @@ fn record_sender(
             last_end = epoch + ((pts + duration) as u64) * 100;
             let seconds = (now - epoch) / 1_000_000_000;
             if reported != Some(seconds) {
-                progress(RecordProgress { path: &path, source: name, seconds, audio_system_fallback });
+                progress(RecordProgress { path: &path, source: name, seconds, audio_system_fallback: audio.system_fallback.load(Ordering::Acquire) });
                 reported = Some(seconds);
             }
             if let Some(i) = audio.workers.iter().position(|w| w.is_finished()) {
@@ -579,7 +569,7 @@ fn record_sender(
             audio_tracks: audio_count,
             stopped_reason: reason,
             audio_incomplete: lost_audio,
-            audio_system_fallback,
+            audio_system_fallback: audio.system_fallback.load(Ordering::Acquire),
         })
     })();
     if result.is_err() && !submitted {
@@ -593,6 +583,7 @@ fn record_window(
     control: &Arc<RecordingControl>,
     explicit_hwnd: Option<isize>,
     mut progress: impl FnMut(RecordProgress<'_>),
+    warn_system_audio: impl FnOnce() + Send + 'static,
 ) -> anyhow::Result<RecordResult> {
     let _winrt = WinRtGuard::init();
     let dir = &config.settings.dir;
@@ -633,8 +624,7 @@ fn record_window(
         let mut encoder = encoder?;
         let epoch = now_ns();
         anyhow::ensure!(control.visible(epoch), "{}", tr("Video recording already stopped."));
-        let mut audio = Audio::open(config, control)?;
-        let audio_system_fallback = audio.system_fallback;
+        let mut audio = Audio::open(config, control, warn_system_audio)?;
         let mut mixer = AudioMixer::new(epoch);
         let mut last_disk = Instant::now();
         let mut next_slot = 0u64;
@@ -710,7 +700,7 @@ fn record_window(
             last_end = epoch + ((pts + duration) as u64) * 100;
             let seconds = (now - epoch) / 1_000_000_000;
             if reported != Some(seconds) {
-                progress(RecordProgress { path: &path, source: source_name, seconds, audio_system_fallback });
+                progress(RecordProgress { path: &path, source: source_name, seconds, audio_system_fallback: audio.system_fallback.load(Ordering::Acquire) });
                 reported = Some(seconds);
             }
             if let Some(i) = audio.workers.iter().position(|w| w.is_finished()) {
@@ -771,7 +761,7 @@ fn record_window(
             audio_tracks: audio_count,
             stopped_reason: reason,
             audio_incomplete: lost_audio,
-            audio_system_fallback,
+            audio_system_fallback: audio.system_fallback.load(Ordering::Acquire),
         })
     })();
     if result.is_err() && !submitted {
@@ -867,7 +857,7 @@ mod tests {
                 } else {
                     delivered.store(true, Ordering::Release);
                 }
-            });
+            }, || {});
             delivered.store(true, Ordering::Release);
             refresh.join().unwrap();
             result.unwrap()
@@ -1078,7 +1068,7 @@ mod tests {
             let r = record_window(&config, &control, Some(target_raw), |_| {
                 let mut g = first_frame_at.lock().unwrap();
                 g.get_or_insert_with(Instant::now);
-            });
+            }, || {});
             done.store(true, Ordering::Release);
             refresh.join().unwrap();
             r

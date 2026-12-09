@@ -1,0 +1,635 @@
+//! Sequence-based OSC carry driver imitating VRChat menu controls: ordered steps with minimum hold times,
+//! read-back condition waits, bounded retries, final verification, user-takeover abort, and neutral rollback.
+
+use super::trace::{TraceEvent, TraceKind, TraceParam};
+use super::{osc_as_f32, PosePlan, ScheduledMessage};
+use orbiters_core::osc::OscValue;
+use std::collections::{BTreeMap, VecDeque};
+use std::time::{Duration, Instant};
+
+/// Grace period after the final step to allow the last VRChat echo to arrive before failing verification.
+const VERIFY_GRACE_MS: u64 = 450;
+/// Window during which an incoming OSC echo matching our own write is treated as our echo, not manual input.
+const ECHO_WINDOW: Duration = Duration::from_millis(2000);
+
+/// A read-back condition that VRChat's echoed OSC parameter state should satisfy.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ReadbackCond {
+    /// Parameter equals `value` (for floats, within `tol`).
+    Equals { param: String, value: OscValue, tol: f32 },
+    /// Any one of the inner conditions is satisfied.
+    AnyOf(Vec<ReadbackCond>),
+}
+
+impl ReadbackCond {
+    pub fn eq_int(param: impl Into<String>, value: i32) -> Self {
+        Self::Equals { param: param.into(), value: OscValue::Int(value), tol: 0.0 }
+    }
+
+    pub fn eq_bool(param: impl Into<String>, value: bool) -> Self {
+        Self::Equals { param: param.into(), value: OscValue::Bool(value), tol: 0.0 }
+    }
+
+    pub fn eq_float(param: impl Into<String>, value: f32, tol: f32) -> Self {
+        Self::Equals { param: param.into(), value: OscValue::Float(value), tol }
+    }
+
+    pub fn is_satisfied(&self, observed: &BTreeMap<String, OscValue>) -> bool {
+        match self {
+            ReadbackCond::Equals { param, value, tol } => {
+                let Some(actual) = observed.get(param) else {
+                    return false;
+                };
+                values_match(actual, value, *tol)
+            }
+            ReadbackCond::AnyOf(list) => list.iter().any(|c| c.is_satisfied(observed)),
+        }
+    }
+}
+
+pub(crate) fn values_match(actual: &OscValue, expected: &OscValue, tol: f32) -> bool {
+    match (actual, expected) {
+        (OscValue::Bool(a), OscValue::Bool(b)) => a == b,
+        (OscValue::Int(a), OscValue::Int(b)) => a == b,
+        (OscValue::Float(a), OscValue::Float(b)) => (a - b).abs() <= tol.max(1e-4),
+        (OscValue::Int(a), OscValue::Float(b)) => ((*a as f32) - b).abs() <= tol.max(1e-4),
+        (OscValue::Float(a), OscValue::Int(b)) => (a - (*b as f32)).abs() <= tol.max(1e-4),
+        (OscValue::Bool(a), OscValue::Int(b)) => (*a as i32) == *b,
+        (OscValue::Int(a), OscValue::Bool(b)) => (*a != 0) == *b,
+        _ => actual == expected,
+    }
+}
+
+/// One ordered menu-emulation step emitted by the carry driver.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CarryStep {
+    pub label: String,
+    /// OSC writes emitted when this step starts (and re-emitted on retry).
+    pub sends: Vec<(String, OscValue)>,
+    /// If this step holds a momentary Button or RadialPuppet down, record it here so abort releases it cleanly.
+    pub holds_button: Option<(String, OscValue)>,
+    /// Minimum duration in ms to hold/settle before moving on (even if read-back echoes immediately).
+    pub min_hold_ms: u64,
+    /// Optional read-back condition that must be observed before advancing.
+    pub expect: Option<ReadbackCond>,
+    /// Maximum wait (beyond `min_hold_ms`) for `expect` before retrying.
+    pub expect_timeout_ms: u64,
+    /// Maximum retries for this step on read-back timeout.
+    pub max_retries: u8,
+}
+
+/// Terminal outcome emitted once when a carry sequence finishes or fails.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DriverOutcome {
+    /// Target state verified via read-back.
+    Verified { target_system_name: String },
+    /// Aborted because the player took over or switched avatars.
+    Aborted { reason: String },
+    /// Retries or final verification failed; rollback to neutral was initiated (report once as a notice).
+    Failed { target_system_name: String, reason: String },
+}
+
+/// Output of one [`PosePlayback::step_with_events`] call.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DriverTick {
+    pub messages: Vec<ScheduledMessage>,
+    pub outcome: Option<DriverOutcome>,
+    pub traces: Vec<TraceEvent>,
+}
+
+#[derive(Clone, Debug)]
+struct ActiveRun {
+    target_system_id: String,
+    target_system_name: String,
+    pose_id: String,
+    exact: bool,
+    steps: Vec<CarryStep>,
+    verify: Vec<ReadbackCond>,
+    rollback: Vec<CarryStep>,
+    step_idx: usize,
+    step_sent: bool,
+    step_started_at: Instant,
+    started_at: Instant,
+    attempt: u8,
+    verify_since: Option<Instant>,
+    rolling_back: bool,
+    held: Option<(String, OscValue)>,
+    emote_param: Option<String>,
+    entry_float: Option<f32>,
+    entry_radial: Option<f32>,
+    stationary_target: bool,
+    /// Parameters we sent recently, so their OSC echo is recognised as ours rather than user input.
+    sent_recently: BTreeMap<String, (OscValue, Instant)>,
+    /// Latest known values on the target avatar (seed + live echoes).
+    observed: BTreeMap<String, OscValue>,
+    /// Planned parameter names we still intend to write in upcoming steps.
+    planned_params: std::collections::BTreeSet<String>,
+}
+
+/// Executes a planned pose-carry sequence with hold times, read-back waits, retries,
+/// verification, abort on user takeover, and neutral rollback on failure.
+#[derive(Clone, Debug, Default)]
+pub struct PosePlayback {
+    run: Option<ActiveRun>,
+    /// Release message queued if an active run was aborted while holding a button down.
+    pending_release: VecDeque<ScheduledMessage>,
+    release_due: Option<Instant>,
+    pending_traces: Vec<TraceEvent>,
+}
+
+impl PosePlayback {
+    /// Starts executing `plan` using `initial_values` as the already-known live values on the target avatar.
+    pub fn start_with_values(
+        &mut self,
+        plan: &PosePlan,
+        initial_values: &BTreeMap<String, OscValue>,
+        now: Instant,
+    ) {
+        self.pending_release.clear();
+        self.release_due = None;
+        let steps = if !plan.steps.is_empty() {
+            plan.steps.clone()
+        } else {
+            steps_from_scheduled_messages(&plan.messages)
+        };
+        if steps.is_empty() {
+            self.run = None;
+            return;
+        }
+        let mut planned_params = std::collections::BTreeSet::new();
+        for s in &steps {
+            for (p, _) in &s.sends {
+                planned_params.insert(p.clone());
+            }
+        }
+        let mut trace = TraceEvent::new(TraceKind::Plan);
+        trace.target_system = Some(plan.target_system_id.clone());
+        trace.pose_id = Some(plan.target_pose_id.clone());
+        trace.exact = Some(plan.exact);
+        trace.step = Some(format!("{} steps", steps.len()));
+        self.pending_traces.push(trace);
+
+        self.run = Some(ActiveRun {
+            target_system_id: plan.target_system_id.clone(),
+            target_system_name: plan.target_system_name.clone(),
+            pose_id: plan.target_pose_id.clone(),
+            exact: plan.exact,
+            steps,
+            verify: plan.verify.clone(),
+            rollback: plan.rollback.clone(),
+            step_idx: 0,
+            step_sent: false,
+            step_started_at: now,
+            started_at: now,
+            attempt: 0,
+            verify_since: None,
+            rolling_back: false,
+            held: None,
+            emote_param: plan.emote_param.clone(),
+            entry_float: plan.entry_float,
+            entry_radial: plan.entry_radial,
+            stationary_target: plan.stationary_target,
+            sent_recently: BTreeMap::new(),
+            observed: initial_values.clone(),
+            planned_params,
+        });
+    }
+
+    /// Convenience starter when no initial value map is supplied.
+    pub fn start(&mut self, plan: &PosePlan, now: Instant) {
+        self.start_with_values(plan, &BTreeMap::new(), now);
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.run.is_some() || !self.pending_release.is_empty()
+    }
+
+    pub fn next_due(&self) -> Option<Instant> {
+        if let Some(due) = self.release_due {
+            return Some(due);
+        }
+        let run = self.run.as_ref()?;
+        if let Some(vs) = run.verify_since {
+            return Some(vs + Duration::from_millis(VERIFY_GRACE_MS));
+        }
+        let step = run.steps.get(run.step_idx)?;
+        if !run.step_sent {
+            return Some(run.step_started_at);
+        }
+        let hold_end = run.step_started_at + Duration::from_millis(step.min_hold_ms);
+        if run.rolling_back {
+            return Some(hold_end);
+        }
+        match &step.expect {
+            None => Some(hold_end),
+            Some(cond) => {
+                if cond.is_satisfied(&run.observed) {
+                    Some(hold_end)
+                } else {
+                    Some(hold_end + Duration::from_millis(step.expect_timeout_ms))
+                }
+            }
+        }
+    }
+
+    /// Aborts any active sequence. If a momentary button is currently held down by us (and the player didn't
+    /// take ownership of that same button), queues one clean release message (`0` or `false`).
+    pub fn cancel(&mut self, taken: Option<&str>) {
+        self.abort_with_reason(taken, "cancelled", Instant::now());
+    }
+
+    fn abort_with_reason(&mut self, taken: Option<&str>, reason: &str, now: Instant) {
+        let Some(run) = self.run.take() else {
+            return;
+        };
+        if !run.rolling_back {
+            let mut trace = TraceEvent::new(TraceKind::Aborted);
+            trace.target_system = Some(run.target_system_id);
+            trace.pose_id = Some(run.pose_id);
+            trace.reason = Some(reason.to_string());
+            self.pending_traces.push(trace);
+        }
+        if let Some((btn_param, btn_val)) = run.held {
+            if taken != Some(btn_param.as_str()) {
+                let release_val = match btn_val {
+                    OscValue::Bool(_) => OscValue::Bool(false),
+                    OscValue::Float(_) => OscValue::Float(0.0),
+                    _ => OscValue::Int(0),
+                };
+                self.pending_release.clear();
+                self.pending_release.push_back(ScheduledMessage {
+                    delay_ms: 0,
+                    param: btn_param,
+                    value: release_val,
+                });
+                self.release_due = Some(now);
+            }
+        }
+    }
+
+    /// Feeds an incoming OSC parameter value from VRChat into the active driver.
+    /// Updates read-back state and aborts immediately if the player took manual control.
+    pub fn observe(&mut self, name: &str, value: &OscValue) {
+        self.observe_at(name, value, Instant::now());
+    }
+
+    pub fn observe_at(&mut self, name: &str, value: &OscValue, now: Instant) {
+        let Some(run) = self.run.as_mut() else {
+            return;
+        };
+        run.observed.insert(name.to_string(), value.clone());
+        if run.rolling_back {
+            return;
+        }
+
+        // Ignore our own recent writes echoing back from VRChat.
+        if let Some((sent_val, sent_at)) = run.sent_recently.get(name) {
+            if now.saturating_duration_since(*sent_at) <= ECHO_WINDOW
+                && values_match(value, sent_val, 0.025)
+            {
+                return;
+            }
+        }
+        // Ignore the currently held button value echoing back.
+        if run.held.as_ref().is_some_and(|(p, v)| p == name && values_match(value, v, 0.01)) {
+            return;
+        }
+
+        let is_emote = name == "VRCEmote"
+            || name == "Go/VRCEmote"
+            || run.emote_param.as_deref() == Some(name);
+        if is_emote {
+            if !value.truthy() {
+                return;
+            }
+            self.abort_with_reason(Some(name), "user_emote_input", now);
+            return;
+        }
+        if name.ends_with("FloatReapply") || name.ends_with("FloatReset") {
+            if !value.truthy() {
+                return;
+            }
+            self.abort_with_reason(Some(name), "user_float_reapply", now);
+            return;
+        }
+        if name == "Go/Float" || name == "Go/Height" || name.ends_with("LocoFloat") || name == "PlaySpace" {
+            // Entering a GoGo Loco pose writes its own floor baseline via Float Driver (0.0..=0.255 across all
+            // versions, including custom/1.8.3 slots that differ from 1.8.6). Allow that echo before we send height.
+            let in_pose_entry = run
+                .steps
+                .get(run.step_idx)
+                .is_some_and(|s| s.label.starts_with("emote_") || s.label == "persistent_prefs" || s.label == "extra_params");
+            if name == "Go/Float"
+                && !run.sent_recently.contains_key(name)
+                && (in_pose_entry
+                    || osc_as_f32(Some(value))
+                        .zip(run.entry_float)
+                        .is_some_and(|(v, base)| (v - base).abs() < 0.02))
+                && osc_as_f32(Some(value)).is_some_and(|v| (-0.01..=0.26).contains(&v))
+            {
+                return;
+            }
+            // Entering a GoGo Loco pose or startup init may briefly echo 0.0 or 0.25 before our height step runs.
+            if (name == "Go/Float" || name.ends_with("LocoFloat"))
+                && osc_as_f32(Some(value)).is_some_and(|v| v.abs() < 0.005 || (v - 0.25).abs() < 0.01)
+                && run.step_idx == 0
+            {
+                return;
+            }
+            if run.planned_params.contains(name) {
+                self.abort_with_reason(None, "user_height_input", now);
+            }
+            return;
+        }
+        if name == "Go/PoseRadial" {
+            // Left Init / Timer Regulator overwrites Go/PoseRadial on pose entry before our custom radial step runs.
+            let in_pose_entry = run
+                .steps
+                .get(run.step_idx)
+                .is_some_and(|s| s.label.starts_with("emote_") || s.label == "persistent_prefs" || s.label == "extra_params");
+            if (!run.sent_recently.contains_key(name) && in_pose_entry)
+                || osc_as_f32(Some(value))
+                    .zip(run.entry_radial)
+                    .is_some_and(|(v, def)| (v - def).abs() < 0.02)
+            {
+                return;
+            }
+            if run.planned_params.contains(name) {
+                self.abort_with_reason(None, "user_radial_input", now);
+            }
+            return;
+        }
+        if matches!(name, "Go/Stationary" | "LocoFix/Stationary" | "Stationary")
+            && run.planned_params.contains(name)
+            && value.truthy() != run.stationary_target
+        {
+            self.abort_with_reason(None, "user_stationary_input", now);
+            return;
+        }
+        if name == "VelocityMagnitude"
+            && !run.stationary_target
+            && osc_as_f32(Some(value)).is_some_and(|v| v > 0.25)
+        {
+            self.abort_with_reason(None, "user_moved", now);
+            return;
+        }
+        if matches!(name, "SittingAnim" | "ResetPose" | "LocoFix/VRPoseMode") && value.truthy() {
+            self.abort_with_reason(None, "user_pose_control", now);
+        }
+    }
+
+    /// Advances the driver and returns only the OSC messages due now (compatibility wrapper).
+    pub fn step(&mut self, now: Instant) -> Vec<ScheduledMessage> {
+        self.step_with_events(now).messages
+    }
+
+    /// Advances the driver at `now`, emitting due OSC messages, traces, and any terminal outcome.
+    pub fn step_with_events(&mut self, now: Instant) -> DriverTick {
+        let mut tick = DriverTick::default();
+        tick.traces.append(&mut self.pending_traces);
+
+        if let Some(due) = self.release_due {
+            if due <= now {
+                if let Some(msg) = self.pending_release.pop_front() {
+                    tick.messages.push(msg);
+                }
+                self.release_due = if self.pending_release.is_empty() { None } else { Some(now) };
+            }
+            return tick;
+        }
+
+        let Some(run) = self.run.as_mut() else {
+            return tick;
+        };
+
+        // Final verification phase after all normal steps completed.
+        if let Some(verify_since) = run.verify_since {
+            let verified = run.verify.iter().all(|c| c.is_satisfied(&run.observed));
+            if verified {
+                let elapsed_ms = now.saturating_duration_since(run.started_at).as_millis() as u64;
+                let mut tr = TraceEvent::new(TraceKind::Verified);
+                tr.target_system = Some(run.target_system_id.clone());
+                tr.pose_id = Some(run.pose_id.clone());
+                tr.exact = Some(run.exact);
+                tr.elapsed_ms = Some(elapsed_ms);
+                tick.traces.push(tr);
+                tick.outcome = Some(DriverOutcome::Verified {
+                    target_system_name: run.target_system_name.clone(),
+                });
+                self.run = None;
+                return tick;
+            }
+            if now.saturating_duration_since(verify_since) >= Duration::from_millis(VERIFY_GRACE_MS) {
+                let reason = "readback_verification_mismatch".to_string();
+                return self.begin_rollback(now, reason, tick);
+            }
+            return tick;
+        }
+
+        let Some(step) = run.steps.get(run.step_idx).cloned() else {
+            if run.rolling_back {
+                self.run = None;
+                return tick;
+            }
+            run.verify_since = Some(now);
+            return self.step_with_events(now);
+        };
+
+        if !run.step_sent {
+            run.step_sent = true;
+            run.step_started_at = now;
+            run.held = step.holds_button.clone();
+            let mut tr = TraceEvent::new(TraceKind::StepSend);
+            tr.target_system = Some(run.target_system_id.clone());
+            tr.pose_id = Some(run.pose_id.clone());
+            tr.step = Some(step.label.clone());
+            tr.attempt = Some(run.attempt);
+            tr.elapsed_ms = Some(now.saturating_duration_since(run.started_at).as_millis() as u64);
+            for (p, v) in &step.sends {
+                run.sent_recently.insert(p.clone(), (v.clone(), now));
+                tr.params.push(TraceParam::from_osc(p, v));
+                tick.messages.push(ScheduledMessage {
+                    delay_ms: 0,
+                    param: p.clone(),
+                    value: v.clone(),
+                });
+            }
+            tick.traces.push(tr);
+            return tick;
+        }
+
+        let elapsed_ms = now.saturating_duration_since(run.step_started_at).as_millis() as u64;
+        if elapsed_ms < step.min_hold_ms {
+            return tick;
+        }
+
+        if run.rolling_back {
+            run.step_idx += 1;
+            run.step_sent = false;
+            if run.step_idx >= run.steps.len() {
+                self.run = None;
+            } else {
+                // Immediately send the next rollback step if we're already at its time.
+                return self.step_with_events(now);
+            }
+            return tick;
+        }
+
+        let cond_ok = step.expect.as_ref().is_none_or(|c| c.is_satisfied(&run.observed));
+        if cond_ok {
+            run.step_idx += 1;
+            run.step_sent = false;
+            run.attempt = 0;
+            if run.step_idx >= run.steps.len() {
+                if run.verify.is_empty() || run.verify.iter().all(|c| c.is_satisfied(&run.observed)) {
+                    let total_ms = now.saturating_duration_since(run.started_at).as_millis() as u64;
+                    let mut tr = TraceEvent::new(TraceKind::Verified);
+                    tr.target_system = Some(run.target_system_id.clone());
+                    tr.pose_id = Some(run.pose_id.clone());
+                    tr.exact = Some(run.exact);
+                    tr.elapsed_ms = Some(total_ms);
+                    tick.traces.push(tr);
+                    tick.outcome = Some(DriverOutcome::Verified {
+                        target_system_name: run.target_system_name.clone(),
+                    });
+                    self.run = None;
+                } else {
+                    run.verify_since = Some(now);
+                }
+            } else {
+                // Advance into the next step immediately on this tick.
+                let next = self.step_with_events(now);
+                tick.messages.extend(next.messages);
+                tick.traces.extend(next.traces);
+                if next.outcome.is_some() {
+                    tick.outcome = next.outcome;
+                }
+            }
+            return tick;
+        }
+
+        // Condition not yet satisfied: check timeout.
+        if elapsed_ms >= step.min_hold_ms.saturating_add(step.expect_timeout_ms) {
+            if run.attempt < step.max_retries {
+                run.attempt += 1;
+                run.step_started_at = now;
+                let mut tr = TraceEvent::new(TraceKind::StepRetry);
+                tr.target_system = Some(run.target_system_id.clone());
+                tr.pose_id = Some(run.pose_id.clone());
+                tr.step = Some(step.label.clone());
+                tr.attempt = Some(run.attempt);
+                tr.elapsed_ms = Some(now.saturating_duration_since(run.started_at).as_millis() as u64);
+                for (p, v) in &step.sends {
+                    run.sent_recently.insert(p.clone(), (v.clone(), now));
+                    tr.params.push(TraceParam::from_osc(p, v));
+                    tick.messages.push(ScheduledMessage {
+                        delay_ms: 0,
+                        param: p.clone(),
+                        value: v.clone(),
+                    });
+                }
+                tick.traces.push(tr);
+                return tick;
+            }
+            let reason = format!("step_{}_readback_timeout", step.label);
+            return self.begin_rollback(now, reason, tick);
+        }
+
+        tick
+    }
+
+    fn begin_rollback(&mut self, now: Instant, reason: String, mut tick: DriverTick) -> DriverTick {
+        let Some(run) = self.run.as_mut() else {
+            return tick;
+        };
+        let target_name = run.target_system_name.clone();
+        let mut tr = TraceEvent::new(TraceKind::FailedRollback);
+        tr.target_system = Some(run.target_system_id.clone());
+        tr.pose_id = Some(run.pose_id.clone());
+        tr.elapsed_ms = Some(now.saturating_duration_since(run.started_at).as_millis() as u64);
+        tr.reason = Some(reason.clone());
+        tick.traces.push(tr);
+        tick.outcome = Some(DriverOutcome::Failed {
+            target_system_name: target_name,
+            reason,
+        });
+
+        let mut rb_steps = std::mem::take(&mut run.rollback);
+        // If we were holding a button down and rollback doesn't already release it first, release it.
+        if let Some((btn_param, btn_val)) = run.held.take() {
+            let already = rb_steps
+                .first()
+                .is_some_and(|s| s.sends.iter().any(|(p, _)| p == &btn_param));
+            if !already {
+                let release_val = match btn_val {
+                    OscValue::Bool(_) => OscValue::Bool(false),
+                    OscValue::Float(_) => OscValue::Float(0.0),
+                    _ => OscValue::Int(0),
+                };
+                rb_steps.insert(
+                    0,
+                    CarryStep {
+                        label: "release_held".into(),
+                        sends: vec![(btn_param, release_val)],
+                        holds_button: None,
+                        min_hold_ms: 50,
+                        expect: None,
+                        expect_timeout_ms: 0,
+                        max_retries: 0,
+                    },
+                );
+            }
+        }
+        if rb_steps.is_empty() {
+            self.run = None;
+            return tick;
+        }
+        run.steps = rb_steps;
+        run.verify.clear();
+        run.verify_since = None;
+        run.rolling_back = true;
+        run.step_idx = 0;
+        run.step_sent = false;
+        run.step_started_at = now;
+        let next = self.step_with_events(now);
+        tick.messages.extend(next.messages);
+        tick.traces.extend(next.traces);
+        tick
+    }
+}
+
+/// Converts legacy flat `ScheduledMessage` lists into timed [`CarryStep`] groups.
+fn steps_from_scheduled_messages(messages: &[ScheduledMessage]) -> Vec<CarryStep> {
+    if messages.is_empty() {
+        return Vec::new();
+    }
+    let mut sorted = messages.to_vec();
+    sorted.sort_by_key(|m| m.delay_ms);
+    let mut groups: Vec<(u64, Vec<(String, OscValue)>)> = Vec::new();
+    for m in sorted {
+        if let Some(last) = groups.last_mut().filter(|(d, _)| *d == m.delay_ms) {
+            last.1.push((m.param, m.value));
+        } else {
+            groups.push((m.delay_ms, vec![(m.param, m.value)]));
+        }
+    }
+    let mut steps = Vec::with_capacity(groups.len());
+    for (idx, (delay, sends)) in groups.iter().enumerate() {
+        let next_delay = groups.get(idx + 1).map(|(d, _)| *d);
+        let min_hold_ms = next_delay.map_or(0, |nd| nd.saturating_sub(*delay));
+        let holds_button = sends
+            .iter()
+            .find(|(p, v)| (p == "VRCEmote" || p == "Go/VRCEmote" || p.ends_with("FloatReapply")) && v.truthy())
+            .cloned();
+        steps.push(CarryStep {
+            label: format!("group_{idx}"),
+            sends: sends.clone(),
+            holds_button,
+            min_hold_ms,
+            expect: None,
+            expect_timeout_ms: 0,
+            max_retries: 0,
+        });
+    }
+    steps
+}

@@ -64,9 +64,25 @@ fn main() -> anyhow::Result<()> {
         [size[0] / 2 - side / 2, size[1] / 2 - side / 2, side, side]
     });
     let look = Look { pair: Pair { pictures: [rgba, rgba], from: [[0, 0]; 2], views: [v, v] }, area, shown: &[], zoom };
-    let t = Instant::now();
-    let (read, timings) = engine.read(&look)?;
-    println!("Engine::read in {:.0} ms ({timings:?})", t.elapsed().as_secs_f64() * 1000.0);
+    // What measuring the letters' strokes costs a look (batch 1209), against the whole read: medians of five.
+    let median = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    let ink_ms = median((0..5).map(|_| {
+        let t = Instant::now();
+        let n = boxes.iter().filter(|b| orbiters_translate::runs::measure(rgba, b).is_some()).count();
+        std::hint::black_box(n);
+        t.elapsed().as_secs_f64() * 1000.0
+    }).collect());
+    let mut last = None;
+    let read_ms = median((0..5).map(|_| {
+        let t = Instant::now();
+        last = Some(engine.read(&look).unwrap());
+        t.elapsed().as_secs_f64() * 1000.0
+    }).collect());
+    let (read, timings) = last.unwrap();
+    println!("Engine::read median {read_ms:.0} ms ({timings:?}); measuring the strokes of {} boxes {ink_ms:.1} ms", boxes.len());
     let mut out = picture.clone();
     for b in &boxes {
         outline(&mut out, b, [255, 40, 40]);

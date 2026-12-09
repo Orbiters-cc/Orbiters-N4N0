@@ -220,6 +220,8 @@ pub struct Engine {
 const SURE: f32 = 0.85;
 /// Lines read with less confidence than this are dropped.
 const LEAST: f32 = 0.6;
+/// On a flat picture, lines of three letters or fewer read with less confidence than this are dropped.
+const SHORT_SURE: f32 = 0.85;
 
 /// A targeted pass can use a different depth for the same photographed letters.
 /// Keep one sighting per left detection and preserve an existing measured disparity.
@@ -463,6 +465,11 @@ impl Engine {
         // Only what is text: a line over an arrow, a word and a pictogram becomes the word, its box measured on its strokes.
         let mut lines: Vec<Line> = lines.iter().flat_map(|l| crate::runs::split_seen(l, reading)).collect();
         lines.retain(|l| l.confidence >= LEAST && !l.text.trim().is_empty());
+        if whole.is_none() {
+            // A flat picture has no other eye to confirm a read: a short one must be sure (batch 1209, a board at an angle with
+            // letters 6 px high: "ンE7" at 66%, "カフ" at 80% for "カフェ部屋・チル部屋モデル", each painted over a part of its line).
+            lines.retain(|l| l.text.chars().filter(|c| c.is_alphanumeric()).count() > 3 || l.confidence >= SHORT_SURE);
+        }
         timings.read = t.elapsed().as_secs_f32() * 1000.0;
         timings.lines = lines.len();
         // The parent detector box passed the ink check. The recogniser's padding can still run

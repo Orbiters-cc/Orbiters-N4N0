@@ -231,6 +231,15 @@ fn split_with(line: &Line, ink: Option<&Ink>) -> Vec<Line> {
             let kept = |i: &&usize| letter(**i) && line.glyphs[**i].2 >= SURE_LETTER;
             let mut first = *run.iter().find(kept)?;
             let mut last = *run.iter().rev().find(kept)?;
+            // Letters of the run itself read without sureness at its ends: one may be an icon beside the words (a board's
+            // title after its people pictogram); more, or a third of its letters, is the line read wrong there (batch 1209: a
+            // small line at an angle read "作溢行" for "ワールド設計・制作進行", and its cover hid a third of it). Better no
+            // translation than a part of the line covered with a part of its meaning.
+            let unsure = run.iter().filter(|&&i| (i < first || i > last) && letter(i)).count();
+            let letters = run.iter().filter(|&&i| letter(i)).count();
+            if unsure >= 2 || 3 * unsure >= letters.max(1) && unsure > 0 && letters <= 3 {
+                return None;
+            }
             // The marks right before its first letter and after its last are its own ("#" of a hashtag, "！", "〜").
             while let Some(&i) = run.iter().rev().find(|&&i| i < first && visible(i)) {
                 if letter(i) || !joins(&line.glyphs[i].0) || middle(first) - middle(i) > gap || line.glyphs[i].2 < SURE_LETTER {
@@ -326,5 +335,58 @@ mod tests {
         assert_eq!(split(&letter).iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), vec!["三"]);
         let beside = line(&[("三", 0.05, 0.05 + 2.0 * wide, 0.99), ("E", 0.60, 0.62, 0.99), ("x", 0.62, 0.64, 0.99)]);
         assert_eq!(split(&beside).iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), vec!["Ex"]);
+    }
+
+    /// A board's line drawn light on dark, and a box round it as PP-OCR's detector makes it at about 0.6 x (batch 1209: letters
+    /// 15 px high in a box 25 px thick, a few pixels of margin at either end), with each letter read where it is drawn.
+    fn drawn(text: &str, size: f32) -> (crate::picture::Picture, Line, [f32; 4]) {
+        let pic = crate::picture::draw_text(40 + (size * text.chars().count() as f32 * 1.1) as u32, (size * 3.0) as u32, [72, 60, 49], &[crate::picture::Text { text: text.into(), at: [20.0, size], size, colour: [242, 236, 226] }]);
+        // The strokes' bounds.
+        let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+        for y in 0..pic.height {
+            for x in 0..pic.width {
+                if pic.pixel(x, y)[0] > 150 {
+                    (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
+                }
+            }
+        }
+        let (bx0, bx1, by0, by1) = (x0 as f32 - 4.0, x1 as f32 + 4.0, y0 as f32 - 5.0, y1 as f32 + 5.0);
+        let boxed = TextBox { corners: [[bx0, by0], [bx1, by0], [bx1, by1], [bx0, by1]], score: 0.9, vertical: false };
+        let n = text.chars().count() as f32;
+        // CTC's narrow peaks, about each letter's middle.
+        let glyphs = text.chars().enumerate().map(|(i, c)| {
+            let middle = (x0 as f32 + (i as f32 + 0.5) / n * (x1 - x0) as f32 - bx0) / (bx1 - bx0);
+            (c.to_string(), [middle - 0.01, middle + 0.01], 0.99)
+        }).collect();
+        (pic, Line { boxed, text: text.into(), confidence: 0.99, reader: Reader::Main, glyphs }, [x0 as f32, y0 as f32, x1 as f32, y1 as f32])
+    }
+
+    /// Batch 1209, Enzo's staff-credits board: "カフェ部屋・チル部屋モデル" and "企画·運営" were cut at their dots and translated
+    /// as two pieces, and every cover was too thin and too short for the strokes it was to hide.
+    #[test]
+    fn a_line_measured_in_its_picture_is_one_run_whose_cover_reaches_its_strokes() {
+        for (text, size) in [("カフェ部屋・チル部屋モデル", 14.0), ("企画·運営", 12.0), ("ご要望・ご感想をお待ちしてます！", 17.0), ("スタッフクレジット", 40.0)] {
+            let (pic, line, ink) = drawn(text, size);
+            let runs = split_seen(&line, pic.view());
+            assert_eq!(runs.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), vec![text], "{text} is one run");
+            let b = runs[0].boxed.bounds();
+            assert!(b[0] <= ink[0] && b[2] >= ink[2], "{text}: the cover {b:?} reaches both ends of the strokes {ink:?}");
+            assert!(b[1] <= ink[1] && b[3] >= ink[3], "{text}: the cover {b:?} is as tall as the strokes {ink:?}");
+            // And not much more than the letters: a quarter of a letter above and below, a little at the ends.
+            let h = ink[3] - ink[1];
+            assert!(b[3] - b[1] <= 1.7 * h && b[2] - b[0] <= ink[2] - ink[0] + 1.0 * h, "{text}: {b:?} round {ink:?}");
+            let measured = measure(pic.view(), &line.boxed).unwrap();
+            assert!((measured.height - h).abs() <= 0.15 * h + 1.0, "{text}: letters {} px high measured, {h} drawn", measured.height);
+        }
+    }
+
+    /// Unsure letters at a run's end: one (an icon beside a title) leaves the run; two are the line misread, and no part of it is
+    /// covered.
+    #[test]
+    fn a_run_misread_at_its_end_is_left_alone() {
+        let icon = line(&[("S", 0.02, 0.04, 0.3), ("ス", 0.10, 0.12, 0.99), ("タ", 0.16, 0.18, 0.99), ("ッ", 0.22, 0.24, 0.99), ("フ", 0.28, 0.30, 0.99)]);
+        assert_eq!(split(&icon).iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), vec!["スタッフ"]);
+        let misread = line(&[("U", 0.10, 0.12, 0.4), ("夹", 0.16, 0.18, 0.3), ("ワ", 0.22, 0.24, 0.99), ("ー", 0.28, 0.30, 0.99), ("ル", 0.34, 0.36, 0.99), ("ド", 0.40, 0.42, 0.99)]);
+        assert!(split(&misread).is_empty(), "{:?}", split(&misread).iter().map(|r| &r.text).collect::<Vec<_>>());
     }
 }

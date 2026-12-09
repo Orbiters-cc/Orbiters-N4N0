@@ -217,6 +217,8 @@ fn main() -> anyhow::Result<()> {
         after.save_png(&out.join(format!("{}-after.png", s.name)))?;
         // Each line scored by its own letters' pixels.
         let (mut readable, mut full, mut half, mut untouched, mut wrong) = (0, 0, 0, 0, 0);
+        // The same counts for lines whose letters are at least 8 px high (smaller, a person hardly reads them either).
+        let mut big = [0usize; 4];
         println!("== {} ({} x {}): {} quads, {} lines followed, reading {:.0} ms a look", s.name, size[0], size[1], scene.quads.len(), scene.lines, read_ms / reads as f64);
         for (i, (text, _, letters, _)) in LINES.iter().enumerate() {
             let m = &line_masks[i];
@@ -240,24 +242,30 @@ fn main() -> anyhow::Result<()> {
                 .map(|(_, t)| t)
                 .collect();
             let needs = orbiters_translate::language::needs_translating(text, "en", &[]);
+            let tall = y1 + 1 - y0 >= 8;
             let verdict = if !needs {
                 if covered > 0.02 { wrong += 1; "WRONGLY COVERED" } else { "left (right)" }
             } else {
                 readable += 1;
+                big[0] += usize::from(tall);
                 if covered >= 0.97 && on.len() == 1 && similar(on[0], text) >= 0.8 {
                     full += 1;
+                    big[1] += usize::from(tall);
                     "FULL"
                 } else if covered <= 0.02 {
                     untouched += 1;
+                    big[3] += usize::from(tall);
                     "untouched"
                 } else {
                     half += 1;
+                    big[2] += usize::from(tall);
                     "HALF"
                 }
             };
             println!("  {:<34} {:>4.0}px (ink {}..{} x {}..{}) covered {:>5.1}% by {:?}: {verdict}", text, letters * scale, x0, x1, y0, y1, covered * 100.0, on);
         }
         println!("  -> {readable} to translate: {full} full, {half} half covered, {untouched} untouched; {wrong} lines to leave touched");
+        println!("  -> of them {} with letters 8 px or more: {} full, {} half covered, {} untouched", big[0], big[1], big[2], big[3]);
         let asked = asked.lock().unwrap();
         println!("  asked the translator: {:?}", *asked);
         if args.iter().any(|a| a == "--tracks") {

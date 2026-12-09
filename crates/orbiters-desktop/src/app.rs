@@ -396,7 +396,7 @@ impl App {
                 }
                 Notice::VideoSaved { path, duration_s, interrupted } => {
                     let msg = if interrupted {
-                        tr!("Video saved ({seconds} s) before recording ended.", seconds = duration_s)
+                        tr!("Recording ended early. Saved {seconds} s of video.", seconds = duration_s)
                     } else {
                         tr!("Video saved ({seconds} s).", seconds = duration_s)
                     };

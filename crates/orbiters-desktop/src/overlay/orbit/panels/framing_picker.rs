@@ -280,6 +280,7 @@ pub fn draw_guide(p: &Painter, rect: Rect, guide: FramingGuide, source_aspect: f
     if !guide.is_active() || !rect.is_positive() {
         return;
     }
+    let rect = picture_rect(rect, source_aspect);
     let [x0, y0, x1, y1] = guide.normalized_crop(source_aspect);
     let crop = Rect::from_min_max(
         pos2(rect.left() + x0 * rect.width(), rect.top() + y0 * rect.height()),
@@ -316,5 +317,24 @@ pub fn draw_guide(p: &Painter, rect: Rect, guide: FramingGuide, source_aspect: f
     ] {
         let pts = vec![corner + vec2(0.0, dy * arm), corner, corner + vec2(dx * arm, 0.0)];
         p.add(Shape::line(pts, Stroke::new(2.2, Color32::from_white_alpha(245))));
+    }
+}
+
+/// Fit the camera picture inside its measured viewfinder when the stream and the
+/// viewfinder have different aspects. The toolbar lies outside the viewfinder.
+fn picture_rect(viewfinder: Rect, aspect: f32) -> Rect {
+    if !aspect.is_finite() || aspect <= 0.0 { return viewfinder; }
+    let h = viewfinder.height().min(viewfinder.width() / aspect);
+    Rect::from_center_size(viewfinder.center(), vec2(h * aspect, h))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn square_stream_inside_a_wide_viewfinder_has_a_square_guide() {
+        let panel = r(12., 34., 640., 360.);
+        assert_eq!(picture_rect(panel, 1.), r(152., 34., 360., 360.));
+        assert_eq!(picture_rect(panel, 16./9.), panel);
     }
 }

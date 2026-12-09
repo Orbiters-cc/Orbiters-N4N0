@@ -915,11 +915,26 @@ mod tests {
 
     #[test]
     fn reads_committed_wal_frames_while_the_writer_runs() {
-        let dir = std::env::temp_dir().join(format!("orbiters-wal-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        const READER: &str = "ORBITERS_TEST_VRCX0_WAL_READER";
+        let child = std::env::var(READER).ok().and_then(|s| uuid::Uuid::parse_str(&s).ok());
+        let id = child.unwrap_or_else(uuid::Uuid::new_v4);
+        let dir = std::env::temp_dir().join(format!("orbiters-wal-{id}"));
         let path = dir.join("VRCX-0.sqlite3");
+        if child.is_some() {
+            let ro = open(&path).unwrap();
+            assert_eq!(ro.query_row("SELECT count(*) FROM items", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+            return;
+        }
+        std::fs::create_dir(&dir).unwrap();
         let writer = Connection::open(&path).unwrap();
         writer.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE items (id INTEGER); INSERT INTO items VALUES (1); BEGIN; INSERT INTO items VALUES (2)").unwrap();
+        let source_bytes = || [path.clone(), sidecar(&path, "-wal"), sidecar(&path, "-shm")].map(|p| std::fs::read(p).unwrap());
+        let before = source_bytes();
+        let other_process = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "vrchat_accounts::tests::reads_committed_wal_frames_while_the_writer_runs", "--test-threads=1"])
+            .env(READER, id.to_string()).status().unwrap();
+        assert!(other_process.success());
+        assert!(before == source_bytes(), "even the live WAL index must remain byte-for-byte unchanged");
         let ro = open(&path).unwrap();
         let count = || ro.query_row("SELECT count(*) FROM items", [], |r| r.get::<_, i64>(0)).unwrap();
         assert_eq!(count(), 1);

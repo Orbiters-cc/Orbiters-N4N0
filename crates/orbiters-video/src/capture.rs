@@ -251,39 +251,74 @@ mod tests {
 
     #[test]
     fn lost_indicator_finalizes_the_published_clip_with_a_paused_odd_sized_camera() {
-        let name = format!("Orbiters-Video-Test-{}", std::process::id());
+        verify_interrupted_recording(false);
+    }
+
+    #[test]
+    fn closing_the_recorded_process_finalizes_while_the_sender_and_indicator_stay_up() {
+        verify_interrupted_recording(true);
+    }
+
+    fn verify_interrupted_recording(close_process: bool) {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        // A private child waits on its own input. Closing the pipe exits it normally.
+        let mut game = close_process.then(|| {
+            Command::new("cmd.exe")
+                .args(["/d", "/q"])
+                .creation_flags(0x0800_0000)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap()
+        });
+        let name = format!("Orbiters-Video-Test-{}-{}", std::process::id(), now_ns());
         let mut sender = orbiters_spout::Sender::new(&name, 321, 181).unwrap();
         sender.send_rgba(&vec![128; 321 * 181 * 4]).unwrap();
         let dir = std::env::temp_dir().join(format!("{name}-{}", now_ns()));
         let config = RecordConfig {
             world_name: "Test/Camera".into(),
             settings: VideoSettings { dir: dir.clone(), crop_to_guide: true, framing: FramingGuide::Ratio1x1, fps: VideoFps::Fps30, ..Default::default() },
-            vrchat_pid: std::process::id(),
+            vrchat_pid: game.as_ref().map_or_else(std::process::id, |c| c.id()),
             spout_sender: name.clone(),
             mic_id: None,
         };
         let control = Arc::new(RecordingControl::default());
         let delivered = Arc::new(AtomicBool::new(false));
-        // Keep the indicator alive through hardware setup, then simulate losing the overlay process.
+        // Keep the indicator alive through setup. A deadline also bounds a failed exit detector.
         let result = std::thread::scope(|scope| {
             let beat = &control;
             let done = &delivered;
             let refresh = scope.spawn(move || {
-                let until = Instant::now() + Duration::from_secs(8);
+                let until = Instant::now() + Duration::from_secs(20);
                 while !done.load(Ordering::Acquire) && Instant::now() < until {
                     beat.shown(now_ns());
                     std::thread::sleep(Duration::from_millis(50));
                 }
             });
             control.shown(now_ns());
-            let result = record_sender(&config, &control, &name, |partial, _, _| {
+            let result = record_sender(&config, &control, &name, |partial, _, seconds| {
                 assert!(!crate::is_finished_video(partial));
-                delivered.store(true, Ordering::Release);
+                if let Some(game) = game.as_mut() {
+                    if seconds >= 1 {
+                        drop(game.stdin.take());
+                    }
+                } else {
+                    delivered.store(true, Ordering::Release);
+                }
             });
             delivered.store(true, Ordering::Release);
             refresh.join().unwrap();
             result.unwrap()
         });
+        if let Some(mut game) = game {
+            drop(game.stdin.take());
+            assert!(game.wait().unwrap().success());
+            assert_eq!(result.stopped_reason, StopReason::VrchatClosed);
+        } else {
+            assert_eq!(result.stopped_reason, StopReason::User);
+        }
         let info = crate::probe_mp4(&result.path).unwrap();
         assert_eq!((info.width, info.height), (180, 180));
         assert_eq!(info.video_frames, result.frames);

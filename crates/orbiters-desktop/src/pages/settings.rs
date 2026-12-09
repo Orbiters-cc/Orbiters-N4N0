@@ -2332,6 +2332,10 @@ fn orbit_camera(ui: &mut egui::Ui, snap: &Snapshot, orbit: &mut orbiters_core::s
     }
     if orbit.camera_tiles && headset {
         widgets::separator(ui);
+        widgets::field(ui, tr("Reposition on grab"), Some(tr("When you pick up VRChat's camera, the tools follow it once it is seen moving with your hand, then line up on its marks. A grip that doesn't pick it up never moves them.")), 48.0, |ui| {
+            *apply |= widgets::toggle(ui, "orbit-camera-grab-reposition", &mut orbit.camera_grab_reposition);
+        });
+        widgets::separator(ui);
         camera_line_up(ui, snap);
     }
     if let Some(why) = snap.orbit.camera_note.as_ref().filter(|_| orbit.camera_tiles) {

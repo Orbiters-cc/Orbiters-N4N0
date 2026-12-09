@@ -646,5 +646,7 @@
   "Update channel": "Canal de mise à jour",
   "{about} (the default for now)": "{about} (le choix par défaut pour l’instant)",
   "Install Stable {stable} now": "Installer Stable {stable} maintenant",
-  "This build ({version}) is newer than Stable ({stable}): it stays until Stable catches up, or Stable {stable} can be installed now in its place.": "Cette version ({version}) est plus récente que Stable ({stable}) : elle reste jusqu’à ce que Stable la rattrape, ou tu peux installer Stable {stable} maintenant à sa place."
+  "This build ({version}) is newer than Stable ({stable}): it stays until Stable catches up, or Stable {stable} can be installed now in its place.": "Cette version ({version}) est plus récente que Stable ({stable}) : elle reste jusqu’à ce que Stable la rattrape, ou tu peux installer Stable {stable} maintenant à sa place.",
+  "Reposition on grab": "Repositionner à la prise en main",
+  "When you pick up VRChat's camera, the tools follow it once it is seen moving with your hand, then line up on its marks. A grip that doesn't pick it up never moves them.": "Quand tu prends la caméra de VRChat, les outils la suivent dès qu’on la voit bouger avec ta main, puis s’alignent sur ses repères. Une prise qui ne la saisit pas ne les déplace jamais."
 }

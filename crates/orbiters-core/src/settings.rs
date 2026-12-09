@@ -521,6 +521,10 @@ pub struct OrbitSettings {
     /// with no picture read: where the panel opens by the left hand, the hand that grabs it, its X pressed (Enzo, 2026-11-13: the looking
     /// "seems to work pretty shit", make it an option, off by default).
     pub camera_pattern: bool,
+    /// Reposition on grab (b1209): a grip that picks VRChat's camera up re-aligns the tools on it, once VRChat's own camera poses or the
+    /// avatar's marks show the camera going with that hand; any other grip moves nothing. A new name: rel5's test opt-in
+    /// (`camera_auto_reposition`) is not read back.
+    pub camera_grab_reposition: bool,
     /// What shows around the person, or small in the room, stays in VRChat's world as the player walks, turns, jumps or is moved
     /// there (`overlay::world_motion`; before batch 2026-11-30 only the turning stick turned it). The name is the setting's from then.
     pub immersive_turn: bool,
@@ -660,7 +664,7 @@ impl OrbitSettings {
 
 impl Default for OrbitSettings {
     fn default() -> Self {
-        Self { camera_tiles: true, camera_pattern: false, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, display: MenuDisplay::AvatarScreen, wheel: true, quick_menu: true, vr_size: 1.0, page_size_vr: 1.0, page_size_desktop: 1.0, vr_motion: VrMotion::Springy, camera_tools_on: CameraToolsOn::Camera, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0, vr_wheel_hold_ms: Self::DEFAULT_WHEEL_HOLD_MS, vr_wheel_hold_default: Self::DEFAULT_WHEEL_HOLD_MS }
+        Self { camera_tiles: true, camera_pattern: false, camera_grab_reposition: false, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, display: MenuDisplay::AvatarScreen, wheel: true, quick_menu: true, vr_size: 1.0, page_size_vr: 1.0, page_size_desktop: 1.0, vr_motion: VrMotion::Springy, camera_tools_on: CameraToolsOn::Camera, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0, vr_wheel_hold_ms: Self::DEFAULT_WHEEL_HOLD_MS, vr_wheel_hold_default: Self::DEFAULT_WHEEL_HOLD_MS }
     }
 }
 
@@ -1715,6 +1719,10 @@ mod tests {
         assert!(on.orbit.camera_pattern);
         let enabled: Settings = serde_json::from_value(serde_json::json!({ "orbit": { "camera_auto_reposition": true } })).unwrap();
         assert!(serde_json::to_value(enabled.orbit).unwrap().get("camera_auto_reposition").is_none());
+        // Reposition on grab: off unless turned on, and rel5's test opt-in does not turn it on.
+        assert!(!OrbitSettings::default().camera_grab_reposition && !enabled.orbit.camera_grab_reposition && !saved.orbit.camera_grab_reposition);
+        let grab: Settings = serde_json::from_value(serde_json::json!({ "orbit": { "camera_grab_reposition": true } })).unwrap();
+        assert!(grab.orbit.camera_grab_reposition);
     }
 
     /// Enzo's saved settings: `levels` became milliseconds, and each smooths exactly as it did (strength × 120 ms).

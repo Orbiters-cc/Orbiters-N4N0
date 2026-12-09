@@ -1165,12 +1165,20 @@ mod tests {
             target: VideoTarget::SpoutCamera,
         };
         let control = Arc::new(RecordingControl::default());
+        let started = Arc::new(AtomicBool::new(false));
         let stop_feeder = Arc::new(AtomicBool::new(false));
         let result = std::thread::scope(|scope| {
             let beat = &control;
+            let live = &started;
             let done = &stop_feeder;
             let feeder = scope.spawn(move || {
-                // Keep indicator alive while publishing: 0.4s @ ~90Hz, 0.4s @ ~45Hz, 0.4s @ ~144Hz, 1.0s static hold.
+                // Keep indicator alive while encoder & audio open, before starting the timed rate sequence.
+                let wait_until = Instant::now() + Duration::from_secs(15);
+                while !live.load(Ordering::Acquire) && !done.load(Ordering::Acquire) && Instant::now() < wait_until {
+                    beat.shown(now_ns());
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                // Publish: 0.4s @ ~90Hz, 0.4s @ ~45Hz, 0.4s @ ~144Hz, then 1.0s static hold.
                 let mut frame_n = 1u8;
                 let mut push_for = |dur: Duration, interval: Duration| {
                     let until = Instant::now() + dur;
@@ -1193,7 +1201,9 @@ mod tests {
                 beat.stop();
             });
             control.shown(now_ns());
-            let r = record_sender(&config, &control, &name, |_| {}, || {});
+            let r = record_sender(&config, &control, &name, |_| {
+                started.store(true, Ordering::Release);
+            }, || {});
             stop_feeder.store(true, Ordering::Release);
             feeder.join().unwrap();
             r

@@ -5,8 +5,6 @@
 //! `orbiters-desktop`). Uses only built-in Windows OS components via the `windows` crate — no GPL codecs.
 //! On non-Windows platforms, compiles cleanly as a stub.
 
-use std::sync::Arc;
-
 /// Output sink receiving decoded interleaved stereo 48 kHz f32 audio samples from [`VideoPlayer`].
 pub trait AudioSink: Send + Sync {
     fn push(&self, stereo_48khz_f32: &[f32]);
@@ -165,7 +163,9 @@ pub(crate) trait MediaBackend: Send {
 #[cfg(any(windows, test))]
 mod engine {
     use super::{AudioSink, DecodedFrame, MediaBackend, PlayerState, RawVideoFrame};
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    #[cfg(test)]
+    use std::sync::atomic::AtomicU64;
     use std::sync::{mpsc, Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
 
@@ -494,10 +494,11 @@ mod engine {
         }
 
         let mut serial = 0u64;
+        let fallback_fps = info.fps.max(1.0);
         let mut publish = |frame: RawVideoFrame, playing: bool, looping: bool, ended: bool, dur_hint: f64| -> (f64, f64) {
             serial += 1;
             let pts_s = frame.pts_s;
-            let fdur = if frame.duration_s > 0.0 { frame.duration_s } else { 1.0 / info.fps.max(1.0) };
+            let fdur = if frame.duration_s > 0.0 { frame.duration_s } else { 1.0 / fallback_fps };
             let end_s = pts_s + fdur;
             let w = frame.width;
             let h = frame.height;
@@ -1132,7 +1133,7 @@ mod imp {
     use crate::encoder::MfGuard;
     use anyhow::{anyhow, Context};
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::Ordering;
     use std::sync::Arc;
     use std::time::Duration;
     use windows::core::{GUID, HSTRING};
@@ -1266,7 +1267,6 @@ mod imp {
     }
 
     struct MfReader {
-        _mf: MfGuard,
         reader: IMFSourceReader,
         v_stream: u32,
         a_stream: u32,
@@ -1278,6 +1278,7 @@ mod imp {
         notice: Option<String>,
         bottom_up: bool,
         row_stride: usize,
+        _mf: MfGuard, // Must drop AFTER reader so MFShutdown/CoUninitialize run after COM release.
     }
 
     // SAFETY: MfReader is created and used exclusively on the single dedicated video-player worker thread.
@@ -1362,7 +1363,6 @@ mod imp {
                     .unwrap_or(0);
 
                 Ok(Self {
-                    _mf: mf,
                     reader,
                     v_stream,
                     a_stream,
@@ -1374,6 +1374,7 @@ mod imp {
                     notice,
                     bottom_up: default_stride < 0,
                     row_stride: default_stride.unsigned_abs() as usize,
+                    _mf: mf,
                 })
             }
         }
@@ -1550,7 +1551,7 @@ mod tests {
     use super::*;
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-    use std::sync::{Condvar, Mutex};
+    use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
 
     struct MockSink {

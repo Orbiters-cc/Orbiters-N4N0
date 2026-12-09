@@ -176,7 +176,7 @@ pub struct RecordingCancelledError;
 
 impl std::fmt::Display for RecordingCancelledError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("recording cancelled before first frame")
+        f.write_str("recording cancelled before first frame") // i18n: not shown
     }
 }
 

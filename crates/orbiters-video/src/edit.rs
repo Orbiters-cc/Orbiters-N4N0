@@ -20,7 +20,7 @@ pub struct EditCancelledError;
 
 impl std::fmt::Display for EditCancelledError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("video export cancelled")
+        f.write_str("video export cancelled") // i18n: not shown
     }
 }
 
@@ -338,7 +338,7 @@ mod imp {
                     }
                     check_cancelled(cancel)?;
                     if hooks.fail_publish {
-                        anyhow::bail!("simulated publish failure");
+                        anyhow::bail!("simulated publish failure"); // i18n: not shown
                     }
                     let path = publish_video(guard.path(), &base)?;
                     let _ = guard.disarm();
@@ -393,7 +393,7 @@ mod imp {
         }
         check_cancelled(cancel)?;
         if hooks.fail_publish {
-            anyhow::bail!("simulated publish failure");
+            anyhow::bail!("simulated publish failure"); // i18n: not shown
         }
         let path = publish_video(guard.path(), &base)?;
         let _ = guard.disarm();
@@ -446,9 +446,7 @@ mod imp {
             }
 
             // Probe the first clean-point video sample BEFORE opening the writer to verify exact keyframe alignment!
-            let mut first_sample = None;
-            let mut first_ts = 0i64;
-            loop {
+            let (first_ts, first_sample) = loop {
                 check_cancelled(cancel)?;
                 let mut flags = 0u32;
                 let mut ts = 0i64;
@@ -468,11 +466,8 @@ mod imp {
                 if ts >= end_100ns - BOUNDARY_EPS_100NS {
                     return Ok(StreamCopyOutcome::NotKeyframeAligned);
                 }
-                first_ts = ts;
-                first_sample = Some(sample);
-                break;
-            }
-            let first_sample = first_sample.ok_or_else(|| anyhow!("no keyframe"))?; // i18n: not shown
+                break (ts, sample);
+            };
 
             let mut attrs = None;
             MFCreateAttributes(&mut attrs, 2)?;
@@ -543,7 +538,7 @@ mod imp {
                     }
                     let Some(sample) = sample else { continue };
                     if hooks.fail_audio_packet_index == Some(a_pkt_idx) {
-                        anyhow::bail!("simulated audio packet failure at {a_pkt_idx}");
+                        anyhow::bail!("simulated audio packet failure at {a_pkt_idx}"); // i18n: not shown
                     }
                     a_pkt_idx += 1;
                     if ts < actual_base - BOUNDARY_EPS_100NS {
@@ -779,7 +774,7 @@ mod imp {
                     }
                     let Some(sample) = sample else { continue };
                     if hooks.fail_audio_packet_index == Some(a_pkt_idx) {
-                        anyhow::bail!("simulated audio packet failure at {a_pkt_idx}");
+                        anyhow::bail!("simulated audio packet failure at {a_pkt_idx}"); // i18n: not shown
                     }
                     a_pkt_idx += 1;
                     if ts >= audio_win_end {

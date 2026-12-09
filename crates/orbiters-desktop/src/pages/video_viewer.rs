@@ -442,7 +442,7 @@ impl VideoViewer {
         if desired.is_empty() || self.fixture {
             return;
         }
-        let cur_stem = self.path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        let cur_stem = self.path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
         if desired == cur_stem {
             return;
         }
@@ -547,7 +547,7 @@ impl VideoViewer {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context, outcome: &mut ViewerOutcome) {
-        let typing = ctx.wants_keyboard_input() || ctx.memory(|m| m.focused().is_some()) || self.renaming;
+        let typing = ctx.egui_wants_keyboard_input() || ctx.memory(|m| m.focused().is_some()) || self.renaming;
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             if self.renaming {
                 self.renaming = false;

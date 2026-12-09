@@ -178,27 +178,27 @@ impl Clicks {
     }
 }
 
-/// The pointer over ours on the desktop: VRChat's own rounded arrowhead (pointing up-left, gentle concave tail,
-/// bold dark outline, soft outer shadow, tip hotspot), filled with the accent chosen in Settings › Appearance.
+/// The pointer over ours on the desktop: VRChat's own rounded dart arrowhead (pointing up-left, soft V-notch tail,
+/// thin dark accent-tinted edge, soft outer glow, tip hotspot), filled with the accent chosen in Settings › Appearance.
 pub(crate) mod arrow {
     use egui::{pos2, Color32, Pos2};
 
     /// Canonical design box side length (units). At 100 % DPI Windows renders at 32 px (`scale = 32 / BOX`),
-    /// matching VRChat's ~26 px fill and ~31 px outlined cursor on screen.
+    /// matching VRChat's ~25 px fill and ~31 px cursor with soft glow on screen.
     pub(crate) const BOX: f32 = 24.0;
 
     /// Tip hotspot in the 24-unit design box (outer apex of the rounded arrowhead tip).
     pub(crate) const TIP: Pos2 = pos2(2.0, 2.0);
 
-    const TIP_CENTER: [f32; 2] = [4.3, 4.3];
-    const WING_RIGHT: [f32; 2] = [19.5, 10.1];
-    const WING_DOWN: [f32; 2] = [10.1, 19.5];
-    const CORNER_RADIUS: f32 = 1.55;
-    const TAIL_CENTER: [f32; 2] = [25.2, 25.2];
-    const TAIL_RADIUS: f32 = 15.6;
-    const TAIL_BLEND: f32 = 1.2;
-    const OUTLINE_WIDTH: f32 = 1.75;
-    const SHADOW_REACH: f32 = 1.25;
+    const TIP_CENTER: [f32; 2] = [4.1, 4.1];
+    const WING_RIGHT: [f32; 2] = [19.4, 9.8];
+    const WING_DOWN: [f32; 2] = [9.8, 19.4];
+    const NOTCH_CENTER: [f32; 2] = [13.2, 13.2];
+    const CORNER_RADIUS: f32 = 1.25;
+    const NOTCH_BLEND: f32 = 1.8;
+    const INNER_FEATHER: f32 = 0.30;
+    const EDGE_WIDTH: f32 = 1.05;
+    const GLOW_REACH: f32 = 2.0;
 
     #[inline]
     fn dot(a: [f32; 2], b: [f32; 2]) -> f32 {
@@ -235,30 +235,38 @@ pub(crate) mod arrow {
     }
 
     #[inline]
-    fn smax(a: f32, b: f32, k: f32) -> f32 {
+    fn smin(a: f32, b: f32, k: f32) -> f32 {
         let h = (k - (a - b).abs()).max(0.0) / k;
-        a.max(b) + h * h * k * 0.25
+        a.min(b) - h * h * k * 0.25
     }
 
-    /// Signed distance to VRChat's rounded arrowhead fill in 24-unit design space (`<= 0` inside accent fill).
+    #[inline]
+    fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+        let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    /// Signed distance to VRChat's rounded dart arrowhead fill in 24-unit design space (`<= 0` inside accent fill):
+    /// smooth union of the two symmetric wing triangles sharing the tip-to-notch diagonal.
     #[inline]
     fn sdf(p: [f32; 2]) -> f32 {
-        let d_tri = sd_triangle(p, TIP_CENTER, WING_RIGHT, WING_DOWN) - CORNER_RADIUS;
-        let to_tail = sub(p, TAIL_CENTER);
-        let d_cut = TAIL_RADIUS - (to_tail[0] * to_tail[0] + to_tail[1] * to_tail[1]).sqrt();
-        smax(d_tri, d_cut, TAIL_BLEND)
+        let d_upper = sd_triangle(p, TIP_CENTER, WING_RIGHT, NOTCH_CENTER) - CORNER_RADIUS;
+        let d_lower = sd_triangle(p, TIP_CENTER, NOTCH_CENTER, WING_DOWN) - CORNER_RADIUS;
+        smin(d_upper, d_lower, NOTCH_BLEND)
     }
 
     /// The arrow in a square of `px` pixels at `scale` (`1.0`: the 24-unit box), RGBA premultiplied.
-    /// Rendered via 4x4 supersampled analytical SDF for razor-sharp rounded corners, dark outline, and soft shadow.
+    /// Rendered via 4x4 supersampled analytical SDF for VRChat's exact dart silhouette, thin dark accent-tinted edge,
+    /// and soft outer glow.
     pub(crate) fn picture(px: u32, scale: f32, colour: Color32) -> Vec<u8> {
         let n = px as usize;
         let mut out = vec![0u8; n * n * 4];
         let inv_scale = 1.0 / scale.max(0.01);
         let fill = [colour.r() as f32 / 255.0, colour.g() as f32 / 255.0, colour.b() as f32 / 255.0];
-        let outline_rgb = [14.0 / 255.0, 18.0 / 255.0, 24.0 / 255.0];
-        const OUTLINE_ALPHA: f32 = 0.94;
-        const SHADOW_ALPHA: f32 = 0.34;
+        // VRChat's dark edge is a deep tint of the cursor's own accent colour (~17% brightness), not flat black.
+        let edge_rgb = [fill[0] * 0.17, fill[1] * 0.17, fill[2] * 0.17];
+        let glow_rgb = [fill[0] * 0.14, fill[1] * 0.14, fill[2] * 0.14];
+        const EDGE_OUTER_ALPHA: f32 = 0.88;
         const OFFSETS: [f32; 4] = [0.125, 0.375, 0.625, 0.875];
         for y in 0..n {
             for x in 0..n {
@@ -268,24 +276,33 @@ pub(crate) mod arrow {
                     for &ox in &OFFSETS {
                         let ux = (x as f32 + ox) * inv_scale;
                         let d = sdf([ux, uy]);
-                        if d <= 0.0 {
+                        if d <= -INNER_FEATHER {
                             acc[0] += fill[0];
                             acc[1] += fill[1];
                             acc[2] += fill[2];
                             acc[3] += 1.0;
-                        } else if d <= OUTLINE_WIDTH {
-                            acc[0] += outline_rgb[0] * OUTLINE_ALPHA;
-                            acc[1] += outline_rgb[1] * OUTLINE_ALPHA;
-                            acc[2] += outline_rgb[2] * OUTLINE_ALPHA;
-                            acc[3] += OUTLINE_ALPHA;
-                        } else {
-                            // Soft outer drop shadow, slightly shifted downward as in VRChat's cursor.
-                            let ds = sdf([ux, uy - 0.25]) - OUTLINE_WIDTH;
-                            if ds < SHADOW_REACH {
-                                let t = (1.0 - (ds.max(0.0) / SHADOW_REACH)).clamp(0.0, 1.0);
-                                let a = SHADOW_ALPHA * t * t * (3.0 - 2.0 * t);
-                                acc[3] += a;
-                            }
+                        } else if d <= INNER_FEATHER {
+                            let t = smoothstep(-INNER_FEATHER, INNER_FEATHER, d);
+                            let inv_t = 1.0 - t;
+                            acc[0] += fill[0] * inv_t + edge_rgb[0] * t;
+                            acc[1] += fill[1] * inv_t + edge_rgb[1] * t;
+                            acc[2] += fill[2] * inv_t + edge_rgb[2] * t;
+                            acc[3] += 1.0;
+                        } else if d <= EDGE_WIDTH {
+                            let t = ((d - INNER_FEATHER) / (EDGE_WIDTH - INNER_FEATHER)).clamp(0.0, 1.0);
+                            let a = 1.0 - (1.0 - EDGE_OUTER_ALPHA) * t * t;
+                            acc[0] += edge_rgb[0] * a;
+                            acc[1] += edge_rgb[1] * a;
+                            acc[2] += edge_rgb[2] * a;
+                            acc[3] += a;
+                        } else if d < EDGE_WIDTH + GLOW_REACH {
+                            // Soft outer glow fading smoothly from the thin dark rim with no hard step.
+                            let t = ((d - EDGE_WIDTH) / GLOW_REACH).clamp(0.0, 1.0);
+                            let a = EDGE_OUTER_ALPHA * (1.0 - t).powf(2.4);
+                            acc[0] += glow_rgb[0] * a;
+                            acc[1] += glow_rgb[1] * a;
+                            acc[2] += glow_rgb[2] * a;
+                            acc[3] += a;
                         }
                     }
                 }
@@ -551,10 +568,14 @@ mod alt_pointer_tests {
         assert_eq!(at(&b, 14, 14), [100, 222, 195, 255]);
         assert_eq!(at(&a, 20, 12), [237, 145, 190, 255], "right wing filled");
         assert_eq!(at(&a, 12, 20), [237, 145, 190, 255], "down wing filled");
-        // Tip area has dark outline at the apex and transparent outside corners / behind concave tail.
+        // Tip area has dark accent-tinted edge at the apex and transparent outside corners / behind concave tail.
         let tip_px = at(&a, 3, 3);
-        assert!(tip_px[3] > 180 && tip_px[0] < 40, "dark outline near tip: {tip_px:?}");
-        for (x, y) in [(24, 24), (31, 0), (0, 31), (31, 31)] {
+        assert!(tip_px[3] > 160 && tip_px[0] < 60, "dark tinted edge near tip: {tip_px:?}");
+        // Edge is tinted by the accent rather than flat black (pink's edge is redder than green's).
+        let pink_edge = at(&a, 3, 3);
+        let green_edge = at(&b, 3, 3);
+        assert!(pink_edge[0] > green_edge[0] && green_edge[1] > pink_edge[1], "accent-tinted rim: pink={pink_edge:?} green={green_edge:?}");
+        for (x, y) in [(25, 25), (31, 0), (0, 31), (31, 31)] {
             assert_eq!(at(&a, x, y)[3], 0, "transparent outside at {x},{y}");
         }
     }

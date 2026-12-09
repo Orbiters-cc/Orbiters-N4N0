@@ -7861,8 +7861,9 @@ mod tests {
         assert!(!is_selected(tile, &vr), "off: not lit");
         assert!(is_selected(tile, &Facts { fast_walk: true, ..vr.clone() }), "on: lit");
         assert!(caption(Action::FastWalk, &vr).is_some_and(|c| c.1.contains("Walk faster")));
-        // Ask N4N0 is one press away on the head's tabs of every other page (Enzo took it out of All tools, 2026-12-02).
-        assert!(items(Zone::SheetBack, Zone::SheetBack.units().size(), &Facts { sheet: Some(Sheet::Pictures), ..vr.clone() }).iter().any(|i| i.action == Action::Talk));
+        // The head's tabs carry Socials (B1210: Ask replaced by Socials, with N4N0 pinned at top of Socials), and the Quick Menu's Social wing keeps the Ask microphone.
+        assert!(items(Zone::SheetBack, Zone::SheetBack.units().size(), &Facts { sheet: Some(Sheet::Pictures), ..vr.clone() }).iter().any(|i| i.action == Action::Social));
+        assert!(items(Zone::WingSocial, Zone::WingSocial.units().size(), &vr).iter().any(|i| i.action == Action::Talk));
         // The desktop keeps Ask N4N0 there.
         let desk = Facts { desktop: true, ..facts() };
         assert!(items(Zone::WingTalk, vec2(78.0, 80.0), &desk).iter().any(|i| i.action == Action::Talk));

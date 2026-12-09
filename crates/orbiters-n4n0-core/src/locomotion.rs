@@ -1,12 +1,11 @@
 //! Data-driven locomotion pose engine for carrying avatar pose and vertical position across avatar switches.
 //!
 //! All system definitions (detection rules, parameter names, pose clips, variant similarity scores, and height curves)
-//! come from `locomotion-systems.json`, shipped with the app and optionally overridden from `<config>/locomotion-systems.json`.
+//! come from `locomotion-systems.json`, shipped with the app.
 
 use orbiters_core::osc::OscValue;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -14,15 +13,6 @@ const SHIPPED_JSON: &str = include_str!("../locomotion-systems.json");
 
 /// Maximum time we wait for a newly switched avatar's parameter list to arrive.
 pub const PARAM_WAIT_TIMEOUT: Duration = Duration::from_secs(20);
-/// Window after applying a pose during which we re-apply if VRChat resets parameters back to defaults.
-pub const SETTLE_WINDOW: Duration = Duration::from_secs(6);
-/// Grace window after sending our own OSC writes so late echoes don't look like overrides.
-pub const ECHO_GRACE: Duration = Duration::from_millis(600);
-/// Minimum gap between re-apply attempts during the settle window.
-pub const REAPPLY_COOLDOWN: Duration = Duration::from_millis(700);
-/// Maximum re-apply attempts after the initial apply.
-pub const MAX_REAPPLIES: u8 = 3;
-
 /// Coarse posture category: matched first when translating poses between different systems.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -137,9 +127,76 @@ pub struct PosePlan {
     pub target_pose_id: String,
     pub exact: bool,
     pub messages: Vec<ScheduledMessage>,
-    /// Persistent parameters we expect VRChat to hold after apply (used to detect VRChat default resets).
-    pub expected_persistent: BTreeMap<String, OscValue>,
     pub limitations: Vec<Limitation>,
+}
+
+/// Plays at most one group per step. A late step must still leave a frame between a press and release.
+#[derive(Clone, Debug, Default)]
+pub struct PosePlayback {
+    remaining: std::collections::VecDeque<ScheduledMessage>,
+    due: Option<Instant>,
+    held: Option<(String, OscValue)>,
+    entry_float: Option<f32>,
+}
+
+impl PosePlayback {
+    pub fn start(&mut self, plan: &PosePlan, now: Instant) {
+        let mut messages = plan.messages.clone();
+        messages.sort_by_key(|m| m.delay_ms);
+        self.due = messages.first().map(|m| now + Duration::from_millis(m.delay_ms));
+        self.remaining = messages.into();
+        self.held = None;
+        self.entry_float = Catalog::shipped().system(&plan.target_system_id)
+            .and_then(|system| system.poses.iter().find(|p| p.id == plan.target_pose_id))
+            .and_then(|p| match p.selector { PoseSelector::Emote { default_float, .. } => default_float, _ => None });
+    }
+
+    pub fn next_due(&self) -> Option<Instant> {
+        self.due
+    }
+
+    /// Keep only the release of a button we already pressed, unless the player now owns that button.
+    pub fn cancel(&mut self, taken: Option<&str>) {
+        self.remaining.retain(|m| self.held.as_ref().is_some_and(|(name, _)| name == &m.param && Some(name.as_str()) != taken && !m.value.truthy()));
+        self.remaining.truncate(1);
+        if self.remaining.is_empty() {
+            self.due = None;
+            self.held = None;
+        }
+    }
+
+    pub fn observe(&mut self, name: &str, value: &OscValue) {
+        if self.due.is_none() { return; }
+        if name == "VRCEmote" || name.ends_with("FloatReapply") {
+            if self.held.as_ref().is_some_and(|(p, v)| p == name && v == value) || !value.truthy() { return; }
+            self.cancel(Some(name));
+        } else if name == "Go/Float" || name == "Go/Height" {
+            // Entering a pose writes its own floor value. Any other adjustment during that
+            // gap belongs to the player. Keep only the release of a button already down.
+            if self.remaining.iter().any(|m| m.param == name)
+                && !(name == "Go/Float" && osc_as_f32(Some(value)).zip(self.entry_float).is_some_and(|(v, baseline)| (v - baseline).abs() < 0.01)) {
+                self.cancel(None);
+            }
+        } else if (name == "VelocityMagnitude" && osc_as_f32(Some(value)).is_some_and(|v| v > 0.25))
+            || matches!(name, "SittingAnim" | "ResetPose" | "LocoFix/VRPoseMode") {
+            self.cancel(None);
+        }
+    }
+
+    pub fn step(&mut self, now: Instant) -> Vec<ScheduledMessage> {
+        if !self.due.is_some_and(|t| t <= now) { return Vec::new(); }
+        let Some(delay) = self.remaining.front().map(|m| m.delay_ms) else { return Vec::new() };
+        let mut out = Vec::new();
+        while self.remaining.front().is_some_and(|m| m.delay_ms == delay) {
+            let m = self.remaining.pop_front().unwrap();
+            if m.param == "VRCEmote" || m.param.ends_with("FloatReapply") {
+                self.held = m.value.truthy().then(|| (m.param.clone(), m.value.clone()));
+            }
+            out.push(m);
+        }
+        self.due = self.remaining.front().map(|m| now + Duration::from_millis(m.delay_ms - delay));
+        out
+    }
 }
 
 /// Unobtainable or partially-covered locomotion system entry in the data file.
@@ -179,7 +236,7 @@ struct RawSystemDef {
     #[serde(default)]
     poses_ref: Option<String>,
     #[serde(default)]
-    extra_poses: Vec<PoseDef>,
+    emote_baselines: BTreeMap<i32, f32>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -240,66 +297,34 @@ fn default_upright_prone() -> f32 {
 pub struct HeightSpec {
     pub param: String,
     pub neutral_raw: f32,
-    pub min_m: f32,
-    pub max_m: f32,
+    /// Empty when the controller scales height per avatar. Only the raw setting can be carried then.
+    #[serde(default)]
     pub curve: Vec<[f32; 2]>,
     #[serde(default)]
     pub high_param: Option<String>,
     #[serde(default)]
     pub high_threshold_raw: Option<f32>,
     #[serde(default)]
-    pub high_max_m: Option<f32>,
-    #[serde(default)]
     pub reapply_param: Option<String>,
     #[serde(default)]
     pub reset_param: Option<String>,
-    #[serde(default)]
-    pub apply_emote: Option<i32>,
 }
 
 impl HeightSpec {
-    /// Converts a raw system float (and optional extended height float) into metres using the controller's curve.
-    pub fn raw_to_meters(&self, raw: f32, high_raw: Option<f32>) -> f32 {
-        let base = eval_curve(&self.curve, raw);
-        let extra = match (high_raw, self.high_threshold_raw, self.high_max_m) {
-            (Some(h), Some(thresh), Some(max_h)) if raw > thresh && h > 0.001 => h.clamp(0.0, 1.0) * max_h,
-            _ => 0.0,
+    /// Converts a measured offset to the target?s control range. GoGo only accepts a raw copy.
+    fn meters_to_raw(&self, meters: f32, pose: &PoseDef) -> Option<(f32, Option<Limitation>)> {
+        let scale = pose.height_scale.unwrap_or(1.0);
+        let min = self.curve.first()?[1] * scale;
+        let max = self.curve.last()?[1] * scale;
+        let applied = meters.clamp(min, max);
+        let limitation = if meters < min && min == 0.0 {
+            Some(Limitation::BelowFloorUnsupported)
+        } else if applied != meters {
+            Some(Limitation::HeightClamped { requested_m: meters, applied_m: applied })
+        } else {
+            None
         };
-        base + extra
-    }
-
-    /// Converts metres into the target system's raw float (and optional extended height float).
-    pub fn meters_to_raw(&self, meters: f32, has_high: bool) -> (f32, Option<f32>, Option<Limitation>) {
-        if meters < self.min_m - 0.01 {
-            let lim = if self.min_m >= 0.0 {
-                Limitation::BelowFloorUnsupported
-            } else {
-                Limitation::HeightClamped { requested_m: meters, applied_m: self.min_m }
-            };
-            return (invert_curve(&self.curve, self.min_m), None, Some(lim));
-        }
-        if meters > self.max_m + 0.01 {
-            if has_high {
-                if let Some(high_max) = self.high_max_m {
-                    let excess = (meters - self.max_m).clamp(0.0, high_max);
-                    let high_raw = (excess / high_max).clamp(0.0, 1.0);
-                    let applied = self.max_m + excess;
-                    let lim = if (applied - meters).abs() > 0.05 {
-                        Some(Limitation::HeightClamped { requested_m: meters, applied_m: applied })
-                    } else {
-                        None
-                    };
-                    return (invert_curve(&self.curve, self.max_m), Some(high_raw), lim);
-                }
-            }
-            return (
-                invert_curve(&self.curve, self.max_m),
-                None,
-                Some(Limitation::HeightClamped { requested_m: meters, applied_m: self.max_m }),
-            );
-        }
-        let clamped = meters.clamp(self.min_m, self.max_m);
-        (invert_curve(&self.curve, clamped), has_high.then_some(0.0), None)
+        Some((invert_curve(&self.curve, applied / scale), limitation))
     }
 }
 
@@ -352,6 +377,15 @@ pub struct ParamDef {
 }
 
 impl ParamDef {
+    fn accepts(&self, value: &OscValue) -> bool {
+        match (self.param_type, value) {
+            (ParamType::Float, OscValue::Float(f)) => f.is_finite()
+                && (!matches!(self.role, ParamRole::FloatHeight | ParamRole::FloatHeightHigh) || (0.0..=1.0).contains(f)),
+            (ParamType::Int, OscValue::Int(_)) | (ParamType::Bool, OscValue::Bool(_)) => true,
+            _ => false,
+        }
+    }
+
     pub fn default_osc(&self) -> OscValue {
         match self.param_type {
             ParamType::Bool => OscValue::Bool(self.default.as_bool().unwrap_or(false)),
@@ -409,6 +443,9 @@ pub enum PoseSelector {
 #[derive(Clone, Debug, Deserialize)]
 pub struct PoseDef {
     pub id: String,
+    /// Per-pose travel of a normalized height blend (Nirvash blends from the clip?s own floor to RootT.y = 4).
+    #[serde(default)]
+    pub height_scale: Option<f32>,
     pub clip: String,
     pub label: String,
     pub kind: PoseKind,
@@ -448,21 +485,6 @@ impl SystemDef {
         self.parameters.iter().find(|p| p.name == name)
     }
 
-    pub fn is_default_value(&self, name: &str, value: &OscValue) -> bool {
-        let Some(def) = self.param_by_name(name) else { return false };
-        if osc_approx_eq(&def.default_osc(), value) {
-            return true;
-        }
-        // GoGo Loco's Go/Float defaults to 0.0 in ExpressionParameters and 0.25 in the neutral standing driver.
-        if def.role == ParamRole::FloatHeight {
-            if let (Some(h), OscValue::Float(v)) = (&self.height, value) {
-                if (*v - h.neutral_raw).abs() < 0.015 {
-                    return true;
-                }
-            }
-        }
-        false
-    }
 }
 
 /// Complete catalog of locomotion systems loaded from `locomotion-systems.json`.
@@ -480,18 +502,6 @@ impl Catalog {
     /// Returns the shipped locomotion catalog embedded in the binary.
     pub fn shipped() -> &'static Catalog {
         SHIPPED.get_or_init(|| Self::from_json(SHIPPED_JSON).expect("shipped locomotion-systems.json must be valid")) // i18n: not shown
-    }
-
-    /// Loads an override table from `path` if present and valid, otherwise falls back to the shipped table.
-    pub fn load_or_shipped(path: Option<&Path>) -> Catalog {
-        if let Some(p) = path {
-            if let Ok(text) = std::fs::read_to_string(p) {
-                if let Ok(cat) = Self::from_json(&text) {
-                    return cat;
-                }
-            }
-        }
-        Self::shipped().clone()
     }
 
     /// Parses a locomotion catalog from JSON text.
@@ -513,7 +523,13 @@ impl Catalog {
             } else {
                 Vec::new()
             };
-            poses.extend(sys.extra_poses);
+            for pose in &mut poses {
+                if let PoseSelector::Emote { value, default_float, .. } = &mut pose.selector {
+                    if let Some(baseline) = sys.emote_baselines.get(value) {
+                        *default_float = Some(*baseline);
+                    }
+                }
+            }
             for p in &sys.parameters {
                 all_param_names.insert(p.name.clone());
             }
@@ -542,8 +558,14 @@ impl Catalog {
         self.systems.iter().find(|s| s.id == id)
     }
 
+    /// Only correctly typed controls can identify a package or receive its writes.
+    pub fn matches_parameter_type(&self, name: &str, value: &OscValue) -> bool {
+        self.systems.iter().filter_map(|s| s.param_by_name(name)).any(|p| p.accepts(value))
+    }
+
     /// Detects the most specific supported locomotion system matching an avatar's parameter names.
     pub fn detect(&self, params: &BTreeSet<String>) -> Option<DetectedSystem> {
+        let mut found = None;
         for sys in &self.systems {
             if !sys.detect.required.iter().all(|r| params.contains(r)) {
                 continue;
@@ -555,7 +577,8 @@ impl Catalog {
                 continue;
             }
             let has_float = sys.height.as_ref().is_some_and(|h| params.contains(&h.param));
-            return Some(DetectedSystem {
+            if found.is_some() { return None; }
+            found = Some(DetectedSystem {
                 id: sys.id.clone(),
                 family: sys.family.clone(),
                 name: sys.name.clone(),
@@ -563,7 +586,7 @@ impl Catalog {
                 has_float,
             });
         }
-        None
+        found
     }
 
     /// Similarity between two pose variants in `[0.0, 1.0]`.
@@ -572,6 +595,10 @@ impl Catalog {
             return 1.0;
         }
         self.similarity.get(&(a.to_string(), b.to_string())).copied().unwrap_or(0.15)
+    }
+
+    pub fn is_known_control(&self, name: &str) -> bool {
+        self.all_param_names.contains(name)
     }
 
     /// Whether `name` is a known locomotion pose parameter belonging to any supported system.
@@ -591,7 +618,7 @@ impl Catalog {
         let raw_params: BTreeMap<String, OscValue> = sys
             .parameters
             .iter()
-            .filter_map(|p| values.get(&p.name).map(|v| (p.name.clone(), v.clone())))
+            .filter_map(|p| values.get(&p.name).filter(|v| p.accepts(v)).map(|v| (p.name.clone(), v.clone())))
             .collect();
 
         let stationary = read_bool_role(sys, values, ParamRole::Stationary).unwrap_or(false);
@@ -615,10 +642,14 @@ impl Catalog {
             SystemMode::Gogoloco => {
                 // Check live VRCEmote first, then remembered momentary pose emote.
                 let live_emote = osc_as_i32(values.get("VRCEmote")).filter(|&v| v != 0);
-                let candidate_emote = live_emote.or(last_pose_emote);
+                let candidate_emote = match live_emote {
+                    Some(code) if Some(code) != sys.behavior.float_emote && Some(code) != sys.behavior.reset_float_emote => Some(code),
+                    _ => last_pose_emote,
+                };
                 let emote_pose = candidate_emote.and_then(|code| {
                     sys.poses.iter().find(|p| matches!(p.selector, PoseSelector::Emote { value, .. } if value == code))
                 });
+                if candidate_emote.is_some() && emote_pose.is_none() { return None; }
                 if let Some(p) = emote_pose {
                     if let PoseSelector::Emote { value, default_float, .. } = p.selector {
                         active_emote = Some(value);
@@ -655,43 +686,24 @@ impl Catalog {
                     PostureSlot::Crouch => ("LocoFix/DesktopCrouchPose", "LocoFix/VRCrouchPose"),
                     PostureSlot::Prone => ("LocoFix/DesktopPronePose", "LocoFix/VRPronePose"),
                 };
-                let slot_val = if vr_mode {
-                    osc_as_i32(values.get(vr_param)).or_else(|| osc_as_i32(values.get(desk_param))).unwrap_or(0)
-                } else {
-                    osc_as_i32(values.get(desk_param)).or_else(|| osc_as_i32(values.get(vr_param))).unwrap_or(0)
-                };
-                sys.poses
-                    .iter()
-                    .find(|p| matches!(p.selector, PoseSelector::LocofixV7Slot { posture: po, value, stationary: st, .. } if po == posture && value == slot_val && st == stationary))
-                    .or_else(|| {
-                        sys.poses.iter().find(|p| matches!(p.selector, PoseSelector::LocofixV7Slot { posture: po, value, .. } if po == posture && value == slot_val))
-                    })
-                    .or_else(|| sys.poses.iter().find(|p| matches!(p.selector, PoseSelector::LocofixV7Slot { posture: po, .. } if po == posture)))
+                let slot_val = osc_as_i32(values.get(if vr_mode { vr_param } else { desk_param }))?;
+                sys.poses.iter().find(|p| matches!(p.selector, PoseSelector::LocofixV7Slot { posture: po, value, stationary: st, .. }
+                    if po == posture && value == slot_val && (st == stationary || posture == PostureSlot::Stand)))
             }
             SystemMode::LocofixV6 => {
-                let raw_idx = osc_as_f32(values.get("LocoPoseFloat")).unwrap_or(0.0);
-                // Quantize to nearest 0.125 step.
-                let quantized = (raw_idx * 8.0).round() / 8.0;
-                sys.poses
-                    .iter()
-                    .find(|p| matches!(p.selector, PoseSelector::LocofixV6Slot { posture: po, value, stationary: st, .. } if po == posture && (value - quantized).abs() < 0.04 && st == stationary))
-                    .or_else(|| {
-                        sys.poses.iter().find(|p| matches!(p.selector, PoseSelector::LocofixV6Slot { posture: po, value, .. } if po == posture && (value - quantized).abs() < 0.04))
-                    })
-                    .or_else(|| sys.poses.iter().find(|p| matches!(p.selector, PoseSelector::LocofixV6Slot { posture: po, .. } if po == posture)))
+                let raw = osc_as_f32(values.get("LocoPoseFloat"))?;
+                sys.poses.iter().find(|p| matches!(p.selector, PoseSelector::LocofixV6Slot { posture: po, value, stationary: st, .. }
+                    if po == posture && (value - raw).abs() < 0.04 && (st == stationary || posture == PostureSlot::Stand)))
             }
             SystemMode::Nirvash => {
                 let code = osc_as_i32(values.get("SittingAnim")).unwrap_or(0);
-                sys.poses
-                    .iter()
-                    .find(|p| matches!(p.selector, PoseSelector::IntToggle { value, .. } if value == code))
-                    .or_else(|| sys.poses.first())
+                sys.poses.iter().find(|p| matches!(p.selector, PoseSelector::IntToggle { value, .. } if value == code))
             }
         };
 
         let (pose_id, kind, variant, facing) = match matched_pose {
-            Some(p) => (Some(p.id.clone()), p.kind, p.variant.clone(), p.facing),
-            None => (None, PoseKind::Stand, "stand_default".to_string(), Facing::Forward),
+            Some(p) if !p.vr_only || vr_mode => (Some(p.id.clone()), p.kind, p.variant.clone(), p.facing),
+            _ => return None,
         };
 
         // Compute vertical offset in metres relative to the pose's floor baseline.
@@ -701,9 +713,9 @@ impl Catalog {
         let mut height_custom = false;
 
         if let Some(ref h) = sys.height {
-            if let Some(rf) = osc_as_f32(values.get(&h.param)) {
+            if let Some(rf) = osc_as_f32(raw_params.get(&h.param)) {
                 raw_float = Some(rf);
-                let rh = h.high_param.as_ref().and_then(|hp| osc_as_f32(values.get(hp)));
+                let rh = h.high_param.as_ref().and_then(|hp| osc_as_f32(raw_params.get(hp)));
                 raw_height = rh;
 
                 // On GoGo Loco, Go/Float defaults to 0.0 before any pose/float is ever used, and 0.25 once initialized.
@@ -716,10 +728,12 @@ impl Catalog {
                     let base_raw = pose_default_float.unwrap_or(h.neutral_raw);
                     let high_active = rh.unwrap_or(0.0) > 0.005 && rf > h.high_threshold_raw.unwrap_or(1.0);
                     if (rf - base_raw).abs() >= 0.015 || high_active {
-                        let current_m = h.raw_to_meters(rf, rh);
-                        let base_m = h.raw_to_meters(base_raw, None);
-                        height_offset_m = current_m - base_m;
-                        height_custom = height_offset_m.abs() >= 0.03;
+                        if h.curve.is_empty() {
+                            height_custom = true;
+                        } else {
+                            height_offset_m = (eval_curve(&h.curve, rf) - eval_curve(&h.curve, base_raw)) * matched_pose.and_then(|p| p.height_scale).unwrap_or(1.0);
+                            height_custom = height_offset_m.abs() >= 0.03;
+                        }
                     }
                 }
             }
@@ -759,21 +773,35 @@ impl Catalog {
         vr_mode: bool,
     ) -> Option<PosePlan> {
         let target = self.system(target_system_id)?;
-        let can_write = |name: &str| target_available_params.is_empty() || target_available_params.contains(name);
+        let can_write = |name: &str| target_available_params.contains(name);
+        if target_available_params.is_empty() { return None; }
 
         // Exact same-system or same GoGo Loco family path.
         if let Some(ref origin) = pose.exact {
-            if origin.system_id == target.id || (origin.family == target.family && origin.family == "gogoloco") {
+            let supported = origin.active_emote.is_none_or(|code| target.poses.iter().any(|p| matches!(p.selector, PoseSelector::Emote {value, ..} if value == code)));
+            if supported && (origin.system_id == target.id || (origin.family == target.family && origin.family == "gogoloco")) {
                 return Some(self.plan_exact(target, &can_write, pose, origin));
             }
         }
 
+        if pose.exact.is_some() && pose.kind == PoseKind::Stand && pose.variant == "stand_default" && (target.family == "nirvash" || target.family == "gogoloco" || pose.exact.as_ref().is_some_and(|o| o.family == "gogoloco")) {
+            return None;
+        }
         // Cross-system matching: kind first, then variant similarity, facing, stationary.
         let mut limitations = Vec::new();
+        // GoGo scales its float by the avatar's eye height. Raw values are reproducible inside
+        // the family; its extended-height control is never synthesized for another controller.
+        let carry_height = (pose.height_custom || pose.exact.as_ref().is_some_and(|o| o.raw_float.is_some())) && target.behavior.mode != SystemMode::Gogoloco
+            && !pose.exact.as_ref().is_some_and(|origin| origin.family == "gogoloco");
         let compatible: Vec<&PoseDef> = target
             .poses
             .iter()
             .filter(|p| (!p.vr_only || vr_mode) && (!p.desktop_only || !vr_mode))
+            .filter(|p| match &p.selector {
+                PoseSelector::Emote { param, .. } | PoseSelector::IdleSlot { param, .. } | PoseSelector::IntToggle { param, .. }
+                    | PoseSelector::LocofixV6Slot { param, .. } => can_write(param),
+                PoseSelector::LocofixV7Slot { desktop_param, vr_param, .. } => can_write(if vr_mode { vr_param } else { desktop_param }),
+            })
             .collect();
 
         let (chosen_kind, candidates): (PoseKind, Vec<&PoseDef>) = {
@@ -804,7 +832,6 @@ impl Catalog {
             })?;
 
         let mut messages = Vec::new();
-        let mut expected_persistent = BTreeMap::new();
         let pulse_ms = target.behavior.pulse_ms;
 
         macro_rules! push_persistent {
@@ -812,8 +839,7 @@ impl Catalog {
                 let param_name: &str = $param;
                 if can_write(param_name) {
                     let val = $val;
-                    messages.push(ScheduledMessage { delay_ms: $delay_ms, param: param_name.to_string(), value: val.clone() });
-                    expected_persistent.insert(param_name.to_string(), val);
+                    messages.push(ScheduledMessage { delay_ms: $delay_ms, param: param_name.to_string(), value: val });
                 }
             }};
         }
@@ -824,17 +850,13 @@ impl Catalog {
                 push_persistent!(0, "Go/Locomotion", OscValue::Bool(pose.no_locomotion));
 
                 let mut emote_pulsed = false;
-                let mut target_default_float = target.height.as_ref().map(|h| h.neutral_raw).unwrap_or(0.25);
 
                 match &chosen.selector {
-                    PoseSelector::Emote { param, value, default_float } => {
+                    PoseSelector::Emote { param, value, .. } => {
                         if can_write(param) {
                             messages.push(ScheduledMessage { delay_ms: 0, param: param.clone(), value: OscValue::Int(*value) });
                             messages.push(ScheduledMessage { delay_ms: pulse_ms, param: param.clone(), value: OscValue::Int(0) });
                             emote_pulsed = true;
-                        }
-                        if let Some(df) = default_float {
-                            target_default_float = *df;
                         }
                     }
                     PoseSelector::IdleSlot { posture, param, value, mirror_param } => {
@@ -852,42 +874,15 @@ impl Catalog {
                 if pose.mirrored && emote_pulsed {
                     limitations.push(Limitation::PoseMirrorLocal);
                 }
-
-                if pose.height_custom {
-                    if let Some(ref h) = target.height {
-                        if can_write(&h.param) {
-                            let has_high = h.high_param.as_deref().is_some_and(&can_write);
-                            let base_m = h.raw_to_meters(target_default_float, None);
-                            let (raw_f, high_f, lim) = h.meters_to_raw(base_m + pose.height_offset_m, has_high);
-                            if let Some(l) = lim {
-                                limitations.push(l);
-                            }
-                            let delay = if emote_pulsed { target.behavior.post_pose_float_delay_ms } else { 0 };
-                            if let Some(apply_emote) = h.apply_emote {
-                                if can_write("VRCEmote") {
-                                    messages.push(ScheduledMessage { delay_ms: delay, param: "VRCEmote".into(), value: OscValue::Int(apply_emote) });
-                                }
-                            }
-                            push_persistent!(delay, &h.param, OscValue::Float(raw_f));
-                            if let (Some(hp), Some(hf)) = (&h.high_param, high_f) {
-                                push_persistent!(delay, hp, OscValue::Float(hf));
-                            }
-                            if h.apply_emote.is_some() && can_write("VRCEmote") {
-                                messages.push(ScheduledMessage { delay_ms: delay + pulse_ms, param: "VRCEmote".into(), value: OscValue::Int(0) });
-                            }
-                        }
-                    }
-                }
             }
             SystemMode::LocofixV7 => {
-                let effective_stationary = chosen.stationary_only || pose.stationary;
+                let effective_stationary = chosen.stationary_only || (chosen.kind == PoseKind::Stand && pose.stationary);
                 push_persistent!(0, "LocoFix/Stationary", OscValue::Bool(effective_stationary));
-                push_persistent!(0, "LocoFix/DesktopDisLocomotion", OscValue::Bool(pose.no_locomotion));
-                push_persistent!(0, "LocoFix/VRDisLocomotion", OscValue::Bool(pose.no_locomotion));
+                let locomotion = if vr_mode { "LocoFix/VRDisLocomotion" } else { "LocoFix/DesktopDisLocomotion" };
+                push_persistent!(0, locomotion, OscValue::Bool(pose.no_locomotion));
 
                 if let PoseSelector::LocofixV7Slot { posture, desktop_param, vr_param, value, .. } = &chosen.selector {
-                    push_persistent!(0, desktop_param, OscValue::Int(*value));
-                    push_persistent!(0, vr_param, OscValue::Int(*value));
+                    push_persistent!(0, if vr_mode { vr_param } else { desktop_param }, OscValue::Int(*value));
                     if vr_mode {
                         let mode_val = match posture {
                             PostureSlot::Stand => target.behavior.vr_pose_mode_stand.unwrap_or(1),
@@ -900,10 +895,10 @@ impl Catalog {
                     }
                 }
 
-                if pose.height_custom {
+                if carry_height {
                     if let Some(ref h) = target.height {
                         if can_write(&h.param) {
-                            let (raw_f, _, lim) = h.meters_to_raw(pose.height_offset_m, false);
+                            let (raw_f, lim) = h.meters_to_raw(pose.height_offset_m, chosen)?;
                             if let Some(l) = lim {
                                 limitations.push(l);
                             }
@@ -919,7 +914,7 @@ impl Catalog {
                 }
             }
             SystemMode::LocofixV6 => {
-                let effective_stationary = chosen.stationary_only || pose.stationary;
+                let effective_stationary = chosen.stationary_only || (chosen.kind == PoseKind::Stand && pose.stationary);
                 push_persistent!(0, "LocoStationary", OscValue::Bool(effective_stationary));
                 push_persistent!(0, "DisLoco", OscValue::Bool(pose.no_locomotion));
 
@@ -930,10 +925,10 @@ impl Catalog {
                     }
                 }
 
-                if pose.height_custom {
+                if carry_height {
                     if let Some(ref h) = target.height {
                         if can_write(&h.param) {
-                            let (raw_f, _, lim) = h.meters_to_raw(pose.height_offset_m, false);
+                            let (raw_f, lim) = h.meters_to_raw(pose.height_offset_m, chosen)?;
                             if let Some(l) = lim {
                                 limitations.push(l);
                             }
@@ -956,12 +951,12 @@ impl Catalog {
                 }
                 // Nirvash Locomotion is inverted: false = stationary, true = locomotion enabled.
                 push_persistent!(0, "Locomotion", OscValue::Bool(!pose.stationary)); // i18n: not shown
-                push_persistent!(0, "PoseSpace", OscValue::Bool(pose.pose_space));
+                // PoseSpace controls whether the view moves. Keep the target avatar?s preference.
 
-                if pose.height_custom {
+                if carry_height {
                     if let Some(ref h) = target.height {
                         if can_write(&h.param) {
-                            let (raw_f, _, lim) = h.meters_to_raw(pose.height_offset_m, false);
+                            let (raw_f, lim) = h.meters_to_raw(pose.height_offset_m, chosen)?;
                             if let Some(l) = lim {
                                 limitations.push(l);
                             }
@@ -978,7 +973,6 @@ impl Catalog {
             target_pose_id: chosen.id.clone(),
             exact: false,
             messages,
-            expected_persistent,
             limitations,
         })
     }
@@ -991,7 +985,6 @@ impl Catalog {
         origin: &ExactOrigin,
     ) -> PosePlan {
         let mut messages = Vec::new();
-        let mut expected_persistent = BTreeMap::new();
         let mut limitations = Vec::new();
         let pulse_ms = target.behavior.pulse_ms;
 
@@ -999,13 +992,12 @@ impl Catalog {
             SystemMode::Gogoloco => {
                 // Send all persistent non-emote, non-float parameters present on both source and target.
                 for p in &target.parameters {
-                    if matches!(p.role, ParamRole::PoseEmote | ParamRole::FloatHeight | ParamRole::FloatHeightHigh) {
+                    if matches!(p.role, ParamRole::PoseEmote | ParamRole::FloatHeight | ParamRole::FloatHeightHigh | ParamRole::Other) && !matches!(p.name.as_str(), "Go/PuppetX" | "Go/PuppetY" | "Go/PoseRadial") {
                         continue;
                     }
                     if let Some(val) = origin.raw_params.get(&p.name) {
                         if can_write(&p.name) {
                             messages.push(ScheduledMessage { delay_ms: 0, param: p.name.clone(), value: val.clone() });
-                            expected_persistent.insert(p.name.clone(), val.clone());
                         }
                     }
                 }
@@ -1023,7 +1015,8 @@ impl Catalog {
                 // Apply exact Go/Float (and Go/Height) after pose entry if height was custom.
                 if pose.height_custom {
                     if let Some(rf) = origin.raw_float {
-                        if can_write("Go/Float") {
+                        let high_may_engage = target.height.as_ref().is_some_and(|h| h.high_param.is_some() && rf > h.high_threshold_raw.unwrap_or(1.0));
+                        if can_write("Go/Float") && (!high_may_engage || can_write("Go/Height")) {
                             let delay = if emote_pulsed { target.behavior.post_pose_float_delay_ms } else { 0 };
                             if let Some(apply_emote) = target.behavior.float_emote {
                                 if can_write("VRCEmote") {
@@ -1031,12 +1024,9 @@ impl Catalog {
                                 }
                             }
                             messages.push(ScheduledMessage { delay_ms: delay, param: "Go/Float".into(), value: OscValue::Float(rf) });
-                            expected_persistent.insert("Go/Float".into(), OscValue::Float(rf));
-                            if let Some(rh) = origin.raw_height {
-                                if can_write("Go/Height") {
+                            if can_write("Go/Height") {
+                                let rh = if rf > target.height.as_ref().and_then(|h| h.high_threshold_raw).unwrap_or(1.0) { origin.raw_height.unwrap_or(0.0) } else { 0.0 };
                                     messages.push(ScheduledMessage { delay_ms: delay, param: "Go/Height".into(), value: OscValue::Float(rh) });
-                                    expected_persistent.insert("Go/Height".into(), OscValue::Float(rh));
-                                }
                             }
                             if target.behavior.float_emote.is_some() && can_write("VRCEmote") {
                                 messages.push(ScheduledMessage { delay_ms: delay + pulse_ms, param: "VRCEmote".into(), value: OscValue::Int(0) });
@@ -1048,7 +1038,7 @@ impl Catalog {
             SystemMode::LocofixV7 | SystemMode::LocofixV6 => {
                 let mut sent_float = false;
                 for p in &target.parameters {
-                    if matches!(p.role, ParamRole::FloatReapply | ParamRole::FloatReset) {
+                    if matches!(p.role, ParamRole::FloatReapply | ParamRole::FloatReset | ParamRole::Other | ParamRole::NoLocomotionFbt) {
                         continue;
                     }
                     if let Some(val) = origin.raw_params.get(&p.name) {
@@ -1057,11 +1047,10 @@ impl Catalog {
                                 sent_float = true;
                             }
                             messages.push(ScheduledMessage { delay_ms: 0, param: p.name.clone(), value: val.clone() });
-                            expected_persistent.insert(p.name.clone(), val.clone());
                         }
                     }
                 }
-                if pose.height_custom {
+                if pose.height_custom || sent_float {
                     if sent_float {
                         if let Some(reapply) = target.height.as_ref().and_then(|h| h.reapply_param.as_deref()) {
                             if can_write(reapply) {
@@ -1082,7 +1071,6 @@ impl Catalog {
                     if let Some(val) = origin.raw_params.get(&p.name) {
                         if can_write(&p.name) {
                             messages.push(ScheduledMessage { delay_ms: 0, param: p.name.clone(), value: val.clone() });
-                            expected_persistent.insert(p.name.clone(), val.clone());
                         }
                     }
                 }
@@ -1095,7 +1083,6 @@ impl Catalog {
             target_pose_id: origin.pose_id.clone().unwrap_or_else(|| "exact".into()),
             exact: true,
             messages,
-            expected_persistent,
             limitations,
         }
     }
@@ -1106,55 +1093,9 @@ pub fn is_pose_parameter(name: &str) -> bool {
     Catalog::shipped().is_pose_parameter(name)
 }
 
-/// Checks if a parameter name should be fed into [`PoseCarryMachine::observe_parameter`].
+/// Checks if a parameter name should be fed into [`PoseCarryMachine::on_incoming_parameter`].
 pub fn is_watched_parameter(name: &str) -> bool {
     is_pose_parameter(name) || matches!(name, "Upright" | "VRMode" | "VelocityMagnitude" | "Seated" | "Grounded") // i18n: not shown
-}
-
-/// Parses a VRChat LocalLow avatar OSC config JSON (`<LocalLow>/VRChat/VRChat/OSC/<usr>/Avatars/<avtr>.json`)
-/// and extracts the set of writable/present parameter names.
-pub fn parse_osc_config_json(text: &str) -> Option<BTreeSet<String>> {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let value: serde_json::Value = serde_json::from_str(text).ok()?;
-    let params = value.get("parameters")?.as_array()?;
-    let mut names = BTreeSet::new();
-    for entry in params {
-        if let Some(name) = entry.get("name").and_then(|n| n.as_str()).filter(|n| !n.is_empty()) {
-            names.insert(name.to_string());
-        } else if let Some(addr) = entry.get("input").and_then(|i| i.get("address")).and_then(|a| a.as_str()) {
-            if let Some(name) = addr.strip_prefix("/avatar/parameters/").filter(|n| !n.is_empty()) {
-                names.insert(name.to_string());
-            }
-        }
-    }
-    (!names.is_empty()).then_some(names)
-}
-
-/// Looks up an avatar's OSC config file under `<vrchat_root>/OSC/<usr_*>/Avatars/<avatar_id>.json`.
-/// Only reads under `vrchat_root`; never scans outside it.
-pub fn read_osc_config_params(vrchat_root: &Path, avatar_id: &str) -> Option<BTreeSet<String>> {
-    if avatar_id.is_empty() || avatar_id.contains('/') || avatar_id.contains('\\') || avatar_id.contains("..") {
-        return None;
-    }
-    let osc_dir = vrchat_root.join("OSC");
-    let entries = std::fs::read_dir(&osc_dir).ok()?;
-    let filename = format!("{avatar_id}.json");
-    let mut best: Option<(std::time::SystemTime, BTreeSet<String>)> = None;
-    for entry in entries.flatten() {
-        let candidate = entry.path().join("Avatars").join(&filename); // i18n: not shown
-        if !candidate.is_file() {
-            continue;
-        }
-        let mtime = std::fs::metadata(&candidate).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
-        if let Ok(text) = std::fs::read_to_string(&candidate) {
-            if let Some(names) = parse_osc_config_json(&text) {
-                if best.as_ref().is_none_or(|(prev, _)| mtime >= *prev) {
-                    best = Some((mtime, names));
-                }
-            }
-        }
-    }
-    best.map(|(_, names)| names)
 }
 
 /// Actions returned by [`PoseCarryMachine`] for the runtime to execute.
@@ -1163,45 +1104,30 @@ pub enum CarryAction {
     None,
     /// Apply the planned pose messages to VRChat.
     Apply(PosePlan),
-    /// Re-apply the planned pose after VRChat reset a parameter back to its default during settle.
-    Reapply(PosePlan),
     /// The target avatar has no supported locomotion system.
     UnsupportedTarget,
-    /// The person changed their own pose or moved after the switch; stop fighting them.
-    CancelledByUser,
-    /// Settle window completed or timed out cleanly.
+    /// The wait for the target expired.
     Done,
 }
 
 #[derive(Clone, Debug)]
 struct PendingCarry {
-    source_system: DetectedSystem,
     pose: NeutralPose,
     target_avatar: String,
     started_at: Instant,
 }
 
 #[derive(Clone, Debug)]
-struct SettlingState {
-    avatar: String,
-    plan: PosePlan,
-    applied_at: Instant,
-    last_send: Instant,
-    reapplies: u8,
-}
-
-#[derive(Clone, Debug)]
 enum CarryPhase {
     Idle,
     WaitingForParams(PendingCarry),
-    Settling(SettlingState),
 }
 
 /// Deterministic state machine for live pose tracking, delayed avatar parameter arrival,
-/// VRChat default-reset re-application, and yielding immediately to user input.
+/// one-shot transfer and cancellation when the player takes over.
 #[derive(Clone, Debug)]
 pub struct PoseCarryMachine {
-    catalog: Catalog,
+    catalog: &'static Catalog,
     current_avatar: Option<String>,
     current_system: Option<DetectedSystem>,
     values: BTreeMap<String, OscValue>,
@@ -1217,7 +1143,7 @@ impl Default for PoseCarryMachine {
 }
 
 impl PoseCarryMachine {
-    pub fn new(catalog: Catalog) -> Self {
+    fn new(catalog: &'static Catalog) -> Self {
         Self {
             catalog,
             current_avatar: None,
@@ -1230,11 +1156,11 @@ impl PoseCarryMachine {
     }
 
     pub fn shipped() -> Self {
-        Self::new(Catalog::shipped().clone())
+        Self::new(Catalog::shipped())
     }
 
     pub fn catalog(&self) -> &Catalog {
-        &self.catalog
+        self.catalog
     }
 
     pub fn current_system(&self) -> Option<&DetectedSystem> {
@@ -1245,16 +1171,19 @@ impl PoseCarryMachine {
         self.last_pose_emote
     }
 
+    pub fn cancel(&mut self) {
+        self.phase = CarryPhase::Idle;
+    }
+
     pub fn is_active(&self) -> bool {
         !matches!(self.phase, CarryPhase::Idle)
     }
 
-    /// Next deadline when [`Self::tick`] will expire waiting or settling.
+    /// Deadline for the next avatar to identify its controls.
     pub fn next_due(&self) -> Option<Instant> {
         match &self.phase {
             CarryPhase::Idle => None,
             CarryPhase::WaitingForParams(p) => Some(p.started_at + PARAM_WAIT_TIMEOUT),
-            CarryPhase::Settling(s) => Some(s.applied_at + SETTLE_WINDOW),
         }
     }
 
@@ -1266,22 +1195,18 @@ impl PoseCarryMachine {
 
     /// Called when VRChat switches to `new_avatar_id` (via `/avatar/change` or log).
     pub fn on_avatar_switch(&mut self, new_avatar_id: &str, keep_pose: bool, now: Instant) {
-        if self.current_avatar.as_deref() == Some(new_avatar_id) {
-            return;
-        }
+        let changed = self.current_avatar.as_deref() != Some(new_avatar_id);
         // Snapshot the outgoing pose before resetting live state.
-        let pending = if keep_pose {
+        let pending = if changed && keep_pose {
             match &self.phase {
                 // Rapid A -> B -> C switch: preserve the original pose from A if B never finished settling.
                 CarryPhase::WaitingForParams(prev) => Some(PendingCarry {
-                    source_system: prev.source_system.clone(),
                     pose: prev.pose.clone(),
                     target_avatar: new_avatar_id.to_string(),
                     started_at: now,
                 }),
                 _ => self.current_system.clone().and_then(|sys| {
-                    self.catalog.read_pose(&sys.id, &self.values, self.last_pose_emote, self.vr_mode).map(|pose| PendingCarry {
-                        source_system: sys,
+                    self.catalog.read_pose(&sys.id, &self.values, self.last_pose_emote, self.vr_mode).filter(|pose| pose.kind != PoseKind::Stand || (sys.family != "nirvash" && (pose.height_custom || pose.variant != "stand_default"))).map(|pose| PendingCarry {
                         pose,
                         target_avatar: new_avatar_id.to_string(),
                         started_at: now,
@@ -1294,6 +1219,7 @@ impl PoseCarryMachine {
 
         self.current_avatar = Some(new_avatar_id.to_string());
         self.current_system = None;
+        self.vr_mode = false;
         self.last_pose_emote = None;
         self.values.clear();
         self.phase = match pending {
@@ -1302,7 +1228,7 @@ impl PoseCarryMachine {
         };
     }
 
-    /// Called once the avatar's parameter list (from OSCQuery or LocalLow OSC config) and current values arrive.
+    /// Called with the confirmed avatar, writable matched parameters, and the same query?s values.
     pub fn on_avatar_parameters(
         &mut self,
         avatar_id: Option<&str>,
@@ -1310,35 +1236,28 @@ impl PoseCarryMachine {
         values: &BTreeMap<String, OscValue>,
         now: Instant,
     ) -> CarryAction {
-        if let Some(id) = avatar_id {
-            if self.current_avatar.is_none() {
-                self.current_avatar = Some(id.to_string());
-            } else if self.current_avatar.as_deref() != Some(id) {
-                return CarryAction::None;
-            }
+        let Some(id) = avatar_id else { return CarryAction::None };
+        if self.current_avatar.is_none() {
+            self.current_avatar = Some(id.to_string());
+        } else if self.current_avatar.as_deref() != Some(id) {
+            return CarryAction::None;
         }
 
         for (k, v) in values {
-            if is_watched_parameter(k) {
+            if param_names.contains(k) || matches!(k.as_str(), "VRMode" | "Upright" | "VelocityMagnitude") { // i18n: not shown (OSC parameters)
                 self.update_live_value(k, v);
             }
         }
 
         let detected = self.catalog.detect(param_names);
-        if detected.is_some() || !param_names.is_empty() {
-            self.current_system = detected.clone();
-        }
+        self.current_system = detected.clone();
 
         let pending = match &self.phase {
             CarryPhase::WaitingForParams(p) => p.clone(),
             _ => return CarryAction::None,
         };
 
-        if let Some(id) = avatar_id {
-            if id != pending.target_avatar {
-                return CarryAction::None;
-            }
-        }
+        if id != pending.target_avatar { return CarryAction::None; }
 
         if now.saturating_duration_since(pending.started_at) >= PARAM_WAIT_TIMEOUT {
             self.phase = CarryPhase::Idle;
@@ -1355,145 +1274,38 @@ impl PoseCarryMachine {
             return CarryAction::UnsupportedTarget;
         };
 
+        if target.family == "gogoloco" && values.get("VRCEmote").is_some_and(OscValue::truthy) {
+            self.cancel();
+            return CarryAction::None;
+        }
+
         let Some(plan) = self.catalog.plan_pose(&target.id, param_names, &pending.pose, self.vr_mode) else {
             self.phase = CarryPhase::Idle;
             return CarryAction::UnsupportedTarget;
         };
 
-        // Remember active emote if our plan sends one, so a subsequent switch remembers it too.
-        if let Some(msg) = plan.messages.iter().find(|m| m.param == "VRCEmote" && matches!(m.value, OscValue::Int(c) if (212..=253).contains(&c))) {
-            if let OscValue::Int(code) = msg.value {
-                self.last_pose_emote = Some(code);
-            }
-        }
-
-        self.phase = CarryPhase::Settling(SettlingState {
-            avatar: pending.target_avatar,
-            plan: plan.clone(),
-            applied_at: now,
-            last_send: now,
-            reapplies: 0,
-        });
-        let _ = pending.source_system;
+        self.phase = CarryPhase::Idle;
         CarryAction::Apply(plan)
     }
 
     /// Called whenever VRChat sends an incoming `/avatar/parameters/<name>` OSC message.
-    pub fn on_incoming_parameter(&mut self, name: &str, value: &OscValue, now: Instant) -> CarryAction {
+    pub fn on_incoming_parameter(&mut self, name: &str, value: &OscValue, _now: Instant) -> CarryAction {
         if !is_watched_parameter(name) {
             return CarryAction::None;
         }
-        self.update_live_value(name, value);
-
-        let settling = match &mut self.phase {
-            CarryPhase::Settling(s) => s,
-            _ => return CarryAction::None,
-        };
-
-        if now.saturating_duration_since(settling.applied_at) >= SETTLE_WINDOW {
-            self.phase = CarryPhase::Idle;
-            return CarryAction::Done;
+        if matches!(self.phase, CarryPhase::WaitingForParams(_))
+            && ((matches!(name, "VRCEmote" | "SittingAnim" | "LocoFix/VRPoseMode" | "ResetPose") && value.truthy())
+                || (name == "VelocityMagnitude" && osc_as_f32(Some(value)).is_some_and(|v| v > 0.25))) {
+            self.cancel();
         }
-
-        let in_echo_grace = now.saturating_duration_since(settling.last_send) < ECHO_GRACE;
-
-        // Moving away after grace window means the person took control.
-        if name == "VelocityMagnitude" {
-            if let Some(speed) = osc_as_f32(Some(value)) {
-                if speed > 0.35 && !in_echo_grace {
-                    self.phase = CarryPhase::Idle;
-                    return CarryAction::CancelledByUser;
-                }
-            }
-            return CarryAction::None;
-        }
-
-        let Some(target_sys) = self.catalog.system(&settling.plan.target_system_id) else {
-            return CarryAction::None;
-        };
-
-        // Ignore parameters not belonging to the target locomotion system.
-        let Some(param_def) = target_sys.param_by_name(name) else {
-            return CarryAction::None;
-        };
-
-        // Momentary pose reset or a different pose emote picked by the person: stop immediately.
-        if param_def.role == ParamRole::PoseEmote {
-            if let Some(code) = osc_as_i32(Some(value)) {
-                if code == 0 {
-                    return CarryAction::None;
-                }
-                if target_sys.behavior.reset_emote == Some(code) {
-                    self.phase = CarryPhase::Idle;
-                    return CarryAction::CancelledByUser;
-                }
-                let planned_emote = settling
-                    .plan
-                    .messages
-                    .iter()
-                    .find(|m| m.param == name && matches!(m.value, OscValue::Int(c) if c != 0))
-                    .and_then(|m| osc_as_i32(Some(&m.value)));
-                let planned_float_emote = target_sys.behavior.float_emote;
-                if Some(code) != planned_emote && Some(code) != planned_float_emote {
-                    self.phase = CarryPhase::Idle;
-                    return CarryAction::CancelledByUser;
-                }
-            }
-            return CarryAction::None;
-        }
-
-        if matches!(param_def.role, ParamRole::FloatReapply | ParamRole::FloatReset | ParamRole::ResetPose) {
-            if param_def.role == ParamRole::ResetPose && matches!(value, OscValue::Bool(true)) {
-                self.phase = CarryPhase::Idle;
-                return CarryAction::CancelledByUser;
-            }
-            return CarryAction::None;
-        }
-
-        // Check against the persistent value we applied.
-        let Some(expected) = settling.plan.expected_persistent.get(name) else {
-            // User changed a locomotion parameter we didn't touch (after echo grace) -> respect the user.
-            if !in_echo_grace && !target_sys.is_default_value(name, value) {
-                self.phase = CarryPhase::Idle;
-                return CarryAction::CancelledByUser;
-            }
-            return CarryAction::None;
-        };
-
-        if osc_approx_eq(expected, value) {
-            return CarryAction::None;
-        }
-
-        // Value differs from what we applied.
-        if in_echo_grace {
-            return CarryAction::None;
-        }
-
-        // Did VRChat revert this parameter back to its default?
-        if target_sys.is_default_value(name, value) {
-            if settling.reapplies < MAX_REAPPLIES && now.saturating_duration_since(settling.last_send) >= REAPPLY_COOLDOWN {
-                settling.reapplies += 1;
-                settling.last_send = now;
-                let plan = settling.plan.clone();
-                return CarryAction::Reapply(plan);
-            }
-            return CarryAction::None;
-        }
-
-        // Non-default value different from ours: the person chose a new pose/height themselves.
-        self.phase = CarryPhase::Idle;
-        CarryAction::CancelledByUser
+        if self.current_system.is_some() { self.update_live_value(name, value); }
+        CarryAction::None
     }
 
-    /// Periodic tick to expire waiting / settling phases cleanly.
+    /// Expire a switch whose target never identified its controls.
     pub fn tick(&mut self, now: Instant) -> CarryAction {
         match &self.phase {
             CarryPhase::WaitingForParams(p) if now.saturating_duration_since(p.started_at) >= PARAM_WAIT_TIMEOUT => {
-                self.phase = CarryPhase::Idle;
-                CarryAction::Done
-            }
-            CarryPhase::Settling(s) if now.saturating_duration_since(s.applied_at) >= SETTLE_WINDOW => {
-                let _ = &s.avatar;
                 self.phase = CarryPhase::Idle;
                 CarryAction::Done
             }
@@ -1509,9 +1321,9 @@ impl PoseCarryMachine {
         }
         if name == "VRCEmote" {
             if let Some(code) = osc_as_i32(Some(value)) {
-                if (212..=253).contains(&code) && code != 214 {
+                if (227..=253).contains(&code) {
                     self.last_pose_emote = Some(code);
-                } else if code == 255 {
+                } else if !matches!(code, 0 | 125 | 126) {
                     self.last_pose_emote = None;
                 }
             }
@@ -1661,20 +1473,15 @@ fn osc_as_bool(v: Option<&OscValue>) -> Option<bool> {
     }
 }
 
-fn osc_approx_eq(a: &OscValue, b: &OscValue) -> bool {
-    match (a, b) {
-        (OscValue::Bool(x), OscValue::Bool(y)) => x == y,
-        (OscValue::Int(x), OscValue::Int(y)) => x == y,
-        (OscValue::Float(x), OscValue::Float(y)) => (x - y).abs() < 0.015,
-        (OscValue::Int(x), OscValue::Float(y)) | (OscValue::Float(y), OscValue::Int(x)) => (*x as f32 - y).abs() < 0.05,
-        (OscValue::Bool(x), OscValue::Int(y)) | (OscValue::Int(y), OscValue::Bool(x)) => *x == (*y != 0),
-        _ => false,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl PosePlan {
+        fn last_value(&self, name: &str) -> Option<&OscValue> {
+            self.messages.iter().rev().find(|m| m.param == name).map(|m| &m.value)
+        }
+    }
 
     fn set(names: &[&str]) -> BTreeSet<String> {
         names.iter().map(|s| s.to_string()).collect()
@@ -1745,24 +1552,70 @@ mod tests {
     }
 
     #[test]
-    fn parses_vrchat_osc_config_json_and_reads_from_temp_dir() {
-        let json = "\u{feff}{\"id\":\"avtr_test_1\",\"name\":\"Demo\",\"parameters\":[\
-            {\"name\":\"SittingAnim\",\"input\":{\"address\":\"/avatar/parameters/SittingAnim\",\"type\":\"Int\"}},\
-            {\"name\":\"PlaySpace\",\"input\":{\"address\":\"/avatar/parameters/PlaySpace\",\"type\":\"Float\"}},\
-            {\"name\":\"Locomotion\",\"input\":{\"address\":\"/avatar/parameters/Locomotion\",\"type\":\"Bool\"}}\
-        ]}";
-        let names = parse_osc_config_json(json).unwrap();
-        assert_eq!(Catalog::shipped().detect(&names).unwrap().id, "nirvash_laydown_v10");
+    fn ambiguous_avatars_and_neutral_standing_do_not_trigger_a_pose() {
+        let now = Instant::now();
+        let mut m = PoseCarryMachine::shipped();
+        let cat = Catalog::shipped();
+        assert!(cat.detect(&set(&["VRCEmote", "Go/Clothing"])).is_none());
+        assert!(cat.detect(&set(&["SittingAnim", "Locomotion"])).is_none());
+        assert!(cat.detect(&gogo_186_params().union(&nirvash_v10_params()).cloned().collect()).is_none());
+        for (src, values) in [(gogo_186_params(), BTreeMap::from([("Go/Float".into(), OscValue::Float(0.25))])),
+            (nirvash_v10_params(), BTreeMap::from([("SittingAnim".into(), OscValue::Int(0)), ("PlaySpace".into(), OscValue::Float(1.0))]))] {
+            m.on_avatar_switch("source", true, now);
+            m.on_avatar_parameters(Some("source"), &src, &values, now);
+            m.on_avatar_switch("target", true, now);
+            assert_eq!(m.on_avatar_parameters(Some("target"), &gogo_186_params(), &BTreeMap::new(), now), CarryAction::None);
+        }
+        let vals = BTreeMap::from([("VRCEmote".into(), OscValue::Int(212))]);
+        assert!(cat.read_pose("gogoloco_1_8_3", &vals, None, true).is_none());
+    }
 
-        let root = std::env::temp_dir().join(format!("orbiters-loco-osc-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let av_dir = root.join("OSC").join("usr_123").join("Avatars");
-        std::fs::create_dir_all(&av_dir).unwrap();
-        std::fs::write(av_dir.join("avtr_test_1.json"), json).unwrap();
-        let read = read_osc_config_params(&root, "avtr_test_1").unwrap();
-        assert_eq!(read, names);
-        assert!(read_osc_config_params(&root, "../escape").is_none());
-        let _ = std::fs::remove_dir_all(&root);
+    #[test]
+    fn wetcat_stationary_side_lie_and_empty_slots_follow_the_blend_tree() {
+        let cat = Catalog::shipped();
+        let mut vals = BTreeMap::from([("LocoFix/VRPoseMode".into(), OscValue::Int(3)),
+            ("LocoFix/Stationary".into(), OscValue::Bool(true)), ("LocoFix/VRPronePose".into(), OscValue::Int(2))]);
+        let pose = cat.read_pose("locofix_v7", &vals, None, true).unwrap();
+        let mapped = cat.plan_pose("nirvash_laydown_v10", &nirvash_v10_params(), &pose, false).unwrap();
+        assert_eq!(mapped.last_value("SittingAnim"), Some(&OscValue::Int(2)));
+        vals.insert("LocoFix/VRPronePose".into(), OscValue::Int(6));
+        assert!(cat.read_pose("locofix_v7", &vals, None, true).is_none());
+    }
+
+    #[test]
+    fn driver_baselines_dormant_high_float_and_non_pose_controls() {
+        let cat = Catalog::shipped();
+        for (system, floor) in [("gogoloco_1_8_6", 0.026), ("gogoloco_1_8_3", 0.025)] {
+            let vals = BTreeMap::from([("Go/Float".into(), OscValue::Float(floor))]);
+            assert!(!cat.read_pose(system, &vals, Some(243), true).unwrap().height_custom);
+        }
+        let vals = BTreeMap::from([("Go/Float".into(), OscValue::Float(0.17)), ("Go/Height".into(), OscValue::Float(1.0)),
+            ("Go/Dash".into(), OscValue::Bool(true)), ("Go/Station/Chair".into(), OscValue::Bool(true))]);
+        let pose = cat.read_pose("gogoloco_1_8_6_beyond", &vals, Some(243), true).unwrap();
+        let plan = cat.plan_pose("gogoloco_1_8_6_beyond", &gogo_186_beyond_params(), &pose, true).unwrap();
+        assert_eq!(plan.last_value("Go/Height"), Some(&OscValue::Float(0.0)));
+        assert!(!plan.messages.iter().any(|m| matches!(m.param.as_str(), "Go/Dash" | "Go/Station/Chair")));
+        assert!(cat.plan_pose("gogoloco_1_8_6", &BTreeSet::new(), &pose, true).is_none());
+        let mut playback = PosePlayback::default();
+        let now = Instant::now();
+        playback.start(&plan, now);
+        let late = now + Duration::from_secs(2);
+        let sent = playback.step(late);
+        assert!(sent.iter().any(|m| m.value == OscValue::Int(243)));
+        assert!(!sent.iter().any(|m| m.param == "Go/Float"));
+        let mut adjusted = playback.clone();
+        adjusted.observe("Go/Float", &OscValue::Float(0.026));
+        adjusted.observe("Go/Float", &OscValue::Float(0.55));
+        assert!(adjusted.step(late + Duration::from_secs(1)).iter().all(|m| m.param == "VRCEmote" && m.value == OscValue::Int(0)));
+        assert!(adjusted.next_due().is_none());
+        let mut disabled = playback.clone();
+        disabled.cancel(None);
+        let release = disabled.step(late + Duration::from_secs(1));
+        assert_eq!(release.len(), 1);
+        assert_eq!((&release[0].param[..], &release[0].value), ("VRCEmote", &OscValue::Int(0)));
+        assert!(disabled.next_due().is_none());
+        playback.observe("VRCEmote", &OscValue::Int(255));
+        assert!(playback.step(late + Duration::from_secs(1)).is_empty());
     }
 
     #[test]
@@ -1792,8 +1645,8 @@ mod tests {
         assert!(plan.messages.iter().any(|m| m.delay_ms == 300 && m.param == "VRCEmote" && m.value == OscValue::Int(125)));
         assert!(plan.messages.iter().any(|m| m.delay_ms == 300 && m.param == "Go/Float" && m.value == OscValue::Float(0.50)));
         assert!(plan.messages.iter().any(|m| m.delay_ms == 450 && m.param == "VRCEmote" && m.value == OscValue::Int(0)));
-        assert_eq!(plan.expected_persistent.get("Go/Stationary"), Some(&OscValue::Bool(true)));
-        assert_eq!(plan.expected_persistent.get("Go/StandIdleMirror"), Some(&OscValue::Bool(true)));
+        assert_eq!(plan.last_value("Go/Stationary"), Some(&OscValue::Bool(true)));
+        assert_eq!(plan.last_value("Go/StandIdleMirror"), Some(&OscValue::Bool(true)));
 
         // 2. WetCat Locomotion 7.0: VR prone stationary lay-on-back + custom float 0.45.
         let v7_vals = BTreeMap::from([
@@ -1807,9 +1660,9 @@ mod tests {
         assert_eq!(neutral_v7.variant, "lie_back_relax");
         let plan_v7 = cat.plan_pose("locofix_v7", &locofix_v7_params(), &neutral_v7, true).unwrap();
         assert!(plan_v7.exact);
-        assert_eq!(plan_v7.expected_persistent.get("LocoFix/VRPoseMode"), Some(&OscValue::Int(3)));
-        assert_eq!(plan_v7.expected_persistent.get("LocoFix/VRPronePose"), Some(&OscValue::Int(0)));
-        assert_eq!(plan_v7.expected_persistent.get("LocoFix/LocoFloat"), Some(&OscValue::Float(0.45)));
+        assert_eq!(plan_v7.last_value("LocoFix/VRPoseMode"), Some(&OscValue::Int(3)));
+        assert_eq!(plan_v7.last_value("LocoFix/VRPronePose"), Some(&OscValue::Int(0)));
+        assert_eq!(plan_v7.last_value("LocoFix/LocoFloat"), Some(&OscValue::Float(0.45)));
         assert!(plan_v7.messages.iter().any(|m| m.param == "LocoFix/LocoFloatReapply" && m.value == OscValue::Bool(true)));
         assert!(plan_v7.messages.iter().any(|m| m.delay_ms == 150 && m.param == "LocoFix/LocoFloatReapply" && m.value == OscValue::Bool(false)));
 
@@ -1824,8 +1677,8 @@ mod tests {
         assert_eq!(neutral_v6.kind, PoseKind::Sit);
         let plan_v6 = cat.plan_pose("locofix_v6", &locofix_v6_params(), &neutral_v6, false).unwrap();
         assert!(plan_v6.exact);
-        assert_eq!(plan_v6.expected_persistent.get("LocoPoseFloat"), Some(&OscValue::Float(0.375)));
-        assert_eq!(plan_v6.expected_persistent.get("LocoFloat"), Some(&OscValue::Float(0.5)));
+        assert_eq!(plan_v6.last_value("LocoPoseFloat"), Some(&OscValue::Float(0.375)));
+        assert_eq!(plan_v6.last_value("LocoFloat"), Some(&OscValue::Float(0.5)));
 
         // 4. Nirvash v10: SittingAnim = 52 (sit crossed legs) + PlaySpace = 0.5 + stationary (Locomotion = false).
         let nirv_vals = BTreeMap::from([
@@ -1839,9 +1692,9 @@ mod tests {
         assert!(neutral_n.stationary, "Nirvash Locomotion=false means stationary");
         let plan_n = cat.plan_pose("nirvash_laydown_v10", &nirvash_v10_params(), &neutral_n, false).unwrap();
         assert!(plan_n.exact);
-        assert_eq!(plan_n.expected_persistent.get("SittingAnim"), Some(&OscValue::Int(52)));
-        assert_eq!(plan_n.expected_persistent.get("PlaySpace"), Some(&OscValue::Float(0.5)));
-        assert_eq!(plan_n.expected_persistent.get("Locomotion"), Some(&OscValue::Bool(false)));
+        assert_eq!(plan_n.last_value("SittingAnim"), Some(&OscValue::Int(52)));
+        assert_eq!(plan_n.last_value("PlaySpace"), Some(&OscValue::Float(0.5)));
+        assert_eq!(plan_n.last_value("Locomotion"), Some(&OscValue::Bool(false)));
     }
 
     #[test]
@@ -1910,9 +1763,9 @@ mod tests {
 
         // Convert to Nirvash (0..1 => 0..3.7 m): +2.0 m => ~0.5405, and Meditate Sit => Sitting Legs Crossed (52).
         let to_nirv = cat.plan_pose("nirvash_laydown_v10", &nirvash_v10_params(), &neutral, true).unwrap();
-        assert_eq!(to_nirv.expected_persistent.get("SittingAnim"), Some(&OscValue::Int(52)));
-        let Some(OscValue::Float(ps)) = to_nirv.expected_persistent.get("PlaySpace") else { panic!("missing PlaySpace") };
-        assert!((ps - (2.0 / 3.7)).abs() < 0.02, "expected ~0.54, got {ps}");
+        assert_eq!(to_nirv.last_value("SittingAnim"), Some(&OscValue::Int(52)));
+        let Some(OscValue::Float(ps)) = to_nirv.last_value("PlaySpace") else { panic!("missing PlaySpace") };
+        assert!((ps - (2.0 / 3.71436593)).abs() < 0.02, "expected ~0.54, got {ps}");
 
         // Negative height (-0.8 m) into Nirvash clamps at 0.0 and notes BelowFloorUnsupported.
         let below = NeutralPose {
@@ -1928,7 +1781,7 @@ mod tests {
             exact: None,
         };
         let clamped = cat.plan_pose("nirvash_laydown_v10", &nirvash_v10_params(), &below, false).unwrap();
-        assert_eq!(clamped.expected_persistent.get("PlaySpace"), Some(&OscValue::Float(0.0)));
+        assert_eq!(clamped.last_value("PlaySpace"), Some(&OscValue::Float(0.0)));
         assert!(clamped.limitations.contains(&Limitation::BelowFloorUnsupported));
     }
 
@@ -1960,24 +1813,13 @@ mod tests {
         let t2 = t1 + Duration::from_secs(2);
         let action = m.on_avatar_parameters(Some("avtr_b"), &nirvash_v10_params(), &BTreeMap::new(), t2);
         let CarryAction::Apply(plan) = action else { panic!("expected Apply, got {action:?}") };
-        assert_eq!(plan.expected_persistent.get("SittingAnim"), Some(&OscValue::Int(52)));
+        assert_eq!(plan.last_value("SittingAnim"), Some(&OscValue::Int(52)));
 
-        // Within echo grace (<600ms), VRChat echoing default 0 does NOT trigger reapply yet.
-        assert_eq!(m.on_incoming_parameter("SittingAnim", &OscValue::Int(0), t2 + Duration::from_millis(200)), CarryAction::None);
-
-        // After echo grace (800ms), VRChat resets SittingAnim back to default 0 -> Reapply!
-        let t3 = t2 + Duration::from_millis(800);
-        let reapply = m.on_incoming_parameter("SittingAnim", &OscValue::Int(0), t3);
-        assert!(matches!(reapply, CarryAction::Reapply(_)), "expected Reapply, got {reapply:?}");
-
-        // Now after grace, the PERSON chooses a different pose (SittingAnim = 53) -> CancelledByUser immediately!
-        let t4 = t3 + Duration::from_millis(900);
-        let cancelled = m.on_incoming_parameter("SittingAnim", &OscValue::Int(53), t4);
-        assert_eq!(cancelled, CarryAction::CancelledByUser);
-        assert!(!m.is_active(), "must stop fighting the person");
-
-        // Subsequent default reset does nothing because carry is done.
-        assert_eq!(m.on_incoming_parameter("SittingAnim", &OscValue::Int(0), t4 + Duration::from_secs(1)), CarryAction::None);
+        // An intentional return to the default is indistinguishable from a controller reset.
+        for ms in [50, 800, 1700] {
+            assert_eq!(m.on_incoming_parameter("SittingAnim", &OscValue::Int(0), t2 + Duration::from_millis(ms)), CarryAction::None);
+            assert!(!m.is_active());
+        }
     }
 
     #[test]

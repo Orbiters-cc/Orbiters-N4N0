@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "notes": "Shipped locomotion parameter tables for Orbiters - N4N0 pose carrying. Every entry comes directly from extracted Unity packages or verified public repositories; unobtainable systems are listed in gaps rather than guessed.",
+  "notes": "Shipped locomotion parameter tables for Orbiters - N4N0 pose carrying. Cross-system matches approximate clip posture. Lastation-only emotes cannot be distinguished from other uses of the same numbers.",
   "variant_similarity": [
     ["stand_default", "stand_wide", 0.85],
     ["stand_default", "stand_bored", 0.80],
@@ -86,9 +86,9 @@
       "id": "gogoloco_1_8_6_beyond",
       "family": "gogoloco",
       "name": "GoGo Loco 1.8.6 Beyond",
-      "source": "GoLoco.v.1.8.6w.unitypackage (Franada, GoAllBeyondParameters.asset)",
+      "source": "GoLoco.v.1.8.6w.unitypackage (Franada, GoBeyondParameters.asset)",
       "detect": {
-        "required": ["Go/Float", "Go/StandType", "Go/Station/Chair"],
+        "required": ["Go/Float", "VRCEmote", "Go/Stationary", "Go/StandType", "Go/Station/Chair"],
         "any_of": ["Go/StandIdleMirror", "Go/CrouchIdleMirror", "Go/ProneIdleMirror", "Go/Dash"],
         "forbidden": []
       },
@@ -105,13 +105,8 @@
       "height": {
         "param": "Go/Float",
         "neutral_raw": 0.25,
-        "min_m": -1.4,
-        "max_m": 6.25,
-        "curve": [[0.0, -1.4], [0.25, 0.0], [1.0, 6.25]],
         "high_param": "Go/Height",
-        "high_threshold_raw": 0.251,
-        "high_max_m": 50.0,
-        "apply_emote": 125
+        "high_threshold_raw": 0.251
       },
       "unwritable": ["pose_mirror", "desktop_posture_upright"],
       "parameters": [
@@ -143,9 +138,9 @@
       "id": "gogoloco_1_8_6",
       "family": "gogoloco",
       "name": "GoGo Loco 1.8.6",
-      "source": "GoLoco.v.1.8.6w.unitypackage (Franada, GoAllParameters.asset) & azukitiger/vrc-prefabs GoGo Loco Simplified 1.8.6",
+      "source": "GoLoco.v.1.8.6w.unitypackage (Franada, GoAllParameters.asset); Simplified requires 1.8.6 and is recognized only when the same signature is present",
       "detect": {
-        "required": ["Go/Float"],
+        "required": ["Go/Float", "VRCEmote", "Go/Stationary", "Go/StandIdle"],
         "any_of": ["Go/StandType", "Go/StandIdleMirror", "Go/CrouchIdleMirror", "Go/ProneIdleMirror"],
         "forbidden": ["Go/Station/Chair"]
       },
@@ -162,13 +157,8 @@
       "height": {
         "param": "Go/Float",
         "neutral_raw": 0.25,
-        "min_m": -1.4,
-        "max_m": 6.25,
-        "curve": [[0.0, -1.4], [0.25, 0.0], [1.0, 6.25]],
         "high_param": "Go/Height",
-        "high_threshold_raw": 0.251,
-        "high_max_m": 50.0,
-        "apply_emote": 125
+        "high_threshold_raw": 0.251
       },
       "unwritable": ["pose_mirror", "desktop_posture_upright"],
       "parameters": [
@@ -204,29 +194,29 @@
 
         { "id": "prone_0", "clip": "go_prone_default.anim", "label": "Prone idle", "kind": "prone", "variant": "prone_flat", "facing": "down", "selector": { "kind": "idle_slot", "posture": "prone", "param": "Go/ProneIdle", "value": 0, "mirror_param": "Go/ProneIdleMirror" } },
 
-        { "id": "emote_227", "clip": "go_sit_back.anim", "label": "Sit leaning back", "kind": "sit", "variant": "sit_lean_back", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 227, "default_float": 0.19 } },
-        { "id": "emote_228", "clip": "go_sit_one_leg_cross.anim", "label": "Sit one leg crossed", "kind": "sit", "variant": "sit_one_leg_cross", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 228, "default_float": 0.19 } },
-        { "id": "emote_229", "clip": "go_side_sit.anim", "label": "Floor side sit", "kind": "sit", "variant": "sit_side", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 229, "default_float": 0.11 } },
-        { "id": "emote_230", "clip": "go_cross_one_leg_side.anim", "label": "Floor cross one leg side", "kind": "sit", "variant": "sit_side", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 230, "default_float": 0.11 } },
-        { "id": "emote_231", "clip": "go_cross_one_leg.anim", "label": "Floor cross one leg", "kind": "sit", "variant": "sit_one_leg_cross", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 231, "default_float": 0.11 } },
+        { "id": "emote_227", "clip": "go_sit_back.anim", "label": "Sit leaning back", "kind": "sit", "variant": "sit_lean_back", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 227, "default_float": 0.13 } },
+        { "id": "emote_228", "clip": "go_sit_one_leg_cross.anim", "label": "Sit one leg crossed", "kind": "sit", "variant": "sit_one_leg_cross", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 228, "default_float": 0.205 } },
+        { "id": "emote_229", "clip": "go_side_sit.anim", "label": "Floor side sit", "kind": "sit", "variant": "sit_side", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 229, "default_float": 0.12 } },
+        { "id": "emote_230", "clip": "go_cross_one_leg_side.anim", "label": "Floor cross one leg side", "kind": "sit", "variant": "sit_side", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 230, "default_float": 0.12 } },
+        { "id": "emote_231", "clip": "go_cross_one_leg.anim", "label": "Floor cross one leg", "kind": "sit", "variant": "sit_one_leg_cross", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 231, "default_float": 0.12 } },
         { "id": "emote_232", "clip": "go_short_sitting.anim", "label": "Floor short sit", "kind": "sit", "variant": "sit_legs_down", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 232, "default_float": 0.11 } },
-        { "id": "emote_233", "clip": "go_w_sitting_up.anim", "label": "Floor W-sit upright", "kind": "sit", "variant": "sit_w", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 233, "default_float": 0.11 } },
+        { "id": "emote_233", "clip": "go_w_sitting_up.anim", "label": "Floor W-sit upright", "kind": "sit", "variant": "sit_w", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 233, "default_float": 0.15 } },
         { "id": "emote_234", "clip": "go_prone_long_up.anim", "label": "Prone propped up", "kind": "prone", "variant": "prone_propped", "facing": "down", "selector": { "kind": "emote", "param": "VRCEmote", "value": 234, "default_float": 0.06 } },
         { "id": "emote_235", "clip": "go_laydown_side_legs_forward.anim", "label": "Lay on side legs forward", "kind": "lie", "variant": "lie_side_legs_forward", "facing": "left", "selector": { "kind": "emote", "param": "VRCEmote", "value": 235, "default_float": 0.08 } },
         { "id": "emote_236", "clip": "go_laydown_hip_lift.anim", "label": "Lay on back hips lifted", "kind": "lie", "variant": "lie_back_hip_lift", "facing": "up", "selector": { "kind": "emote", "param": "VRCEmote", "value": 236, "default_float": 0.06 } },
-        { "id": "emote_237", "clip": "go_laydown_long_relax_asymmetric.anim", "label": "Lay on back relaxed asymmetric", "kind": "lie", "variant": "lie_back_relax", "facing": "up", "selector": { "kind": "emote", "param": "VRCEmote", "value": 237, "default_float": 0.06 } },
-        { "id": "emote_238", "clip": "go_sit_layback_one_leg_sided.anim", "label": "Sit leaned back one leg", "kind": "sit", "variant": "sit_lean_back", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 238, "default_float": 0.19 } },
-        { "id": "emote_239", "clip": "go_prone_long.anim", "label": "Prone flat", "kind": "prone", "variant": "prone_flat", "facing": "down", "selector": { "kind": "emote", "param": "VRCEmote", "value": 239, "default_float": 0.06 } },
+        { "id": "emote_237", "clip": "go_laydown_long_relax_asymmetric.anim", "label": "Lay on back relaxed asymmetric", "kind": "lie", "variant": "lie_back_relax", "facing": "up", "selector": { "kind": "emote", "param": "VRCEmote", "value": 237, "default_float": 0.04 } },
+        { "id": "emote_238", "clip": "go_sit_layback_one_leg_sided.anim", "label": "Sit leaned back one leg", "kind": "sit", "variant": "sit_lean_back", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 238, "default_float": 0.165 } },
+        { "id": "emote_239", "clip": "go_prone_long.anim", "label": "Prone flat", "kind": "prone", "variant": "prone_flat", "facing": "down", "selector": { "kind": "emote", "param": "VRCEmote", "value": 239, "default_float": 0.03 } },
         { "id": "emote_240", "clip": "go_prone_all_4_split.anim", "label": "All fours", "kind": "kneel", "variant": "kneel_all4", "facing": "down", "selector": { "kind": "emote", "param": "VRCEmote", "value": 240, "default_float": 0.08 } },
-        { "id": "emote_241", "clip": "go_laydown_chill_motion.anim", "label": "Lay on back chill", "kind": "lie", "variant": "lie_back", "facing": "up", "selector": { "kind": "emote", "param": "VRCEmote", "value": 241, "default_float": 0.06 } },
-        { "id": "emote_242", "clip": "go_laydown_relax(ByGireison).anim", "label": "Lay on back relaxed", "kind": "lie", "variant": "lie_back_relax", "facing": "up", "selector": { "kind": "emote", "param": "VRCEmote", "value": 242, "default_float": 0.06 } },
-        { "id": "emote_243", "clip": "go_laydown_side.anim", "label": "Lay on side", "kind": "lie", "variant": "lie_side", "facing": "left", "selector": { "kind": "emote", "param": "VRCEmote", "value": 243, "default_float": 0.08 } },
+        { "id": "emote_241", "clip": "go_laydown_chill_motion.anim", "label": "Lay on back chill", "kind": "lie", "variant": "lie_back", "facing": "up", "selector": { "kind": "emote", "param": "VRCEmote", "value": 241, "default_float": 0.08 } },
+        { "id": "emote_242", "clip": "go_laydown_relax(ByGireison).anim", "label": "Lay on back relaxed", "kind": "lie", "variant": "lie_back_relax", "facing": "up", "selector": { "kind": "emote", "param": "VRCEmote", "value": 242, "default_float": 0.04 } },
+        { "id": "emote_243", "clip": "go_laydown_side.anim", "label": "Lay on side", "kind": "lie", "variant": "lie_side", "facing": "left", "selector": { "kind": "emote", "param": "VRCEmote", "value": 243, "default_float": 0.026 } },
         { "id": "emote_244", "clip": "go_long_sitting_motion.anim", "label": "Sit legs forward", "kind": "sit", "variant": "sit_legs_forward", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 244, "default_float": 0.11 } },
-        { "id": "emote_245", "clip": "go_w_sitting.anim", "label": "Floor W-sit", "kind": "sit", "variant": "sit_w", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 245, "default_float": 0.11 } },
-        { "id": "emote_246", "clip": "go_cross_leg.anim", "label": "Sit crossed legs", "kind": "sit", "variant": "sit_crossed", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 246, "default_float": 0.11 } },
-        { "id": "emote_247", "clip": "go_squat.anim", "label": "Squat", "kind": "crouch", "variant": "crouch_squat", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 247, "default_float": 0.174 } },
-        { "id": "emote_248", "clip": "go_sit_crossed_legs_relax.anim", "label": "Sit crossed legs relaxed", "kind": "sit", "variant": "sit_crossed_relax", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 248, "default_float": 0.19 } },
-        { "id": "emote_249", "clip": "go_sit_side(ByWetCat).anim", "label": "Sit sideways", "kind": "sit", "variant": "sit_side", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 249, "default_float": 0.19 } },
+        { "id": "emote_245", "clip": "go_w_sitting.anim", "label": "Floor W-sit", "kind": "sit", "variant": "sit_w", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 245, "default_float": 0.13 } },
+        { "id": "emote_246", "clip": "go_cross_leg.anim", "label": "Sit crossed legs", "kind": "sit", "variant": "sit_crossed", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 246, "default_float": 0.117 } },
+        { "id": "emote_247", "clip": "go_squat.anim", "label": "Squat", "kind": "crouch", "variant": "crouch_squat", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 247, "default_float": 0.15 } },
+        { "id": "emote_248", "clip": "go_sit_crossed_legs_relax.anim", "label": "Sit crossed legs relaxed", "kind": "sit", "variant": "sit_crossed_relax", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 248, "default_float": 0.17 } },
+        { "id": "emote_249", "clip": "go_sit_side(ByWetCat).anim", "label": "Sit sideways", "kind": "sit", "variant": "sit_side", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 249, "default_float": 0.21 } },
         { "id": "emote_250", "clip": "go_sit_knees_apart_to_in.anim", "label": "Sit knees apart/in", "kind": "sit", "variant": "sit_chair", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 250, "default_float": 0.19 } },
         { "id": "emote_251", "clip": "go_sit_side_ankle_lock(ByGireison).anim", "label": "Sit side ankle lock", "kind": "sit", "variant": "sit_side", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 251, "default_float": 0.19 } },
         { "id": "emote_252", "clip": "go_sit_crossed_leg.anim", "label": "Sit crossed leg", "kind": "sit", "variant": "sit_one_leg_cross", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 252, "default_float": 0.19 } },
@@ -239,7 +229,7 @@
       "name": "GoGo Loco 1.8.3 / Lastation",
       "source": "NSFW.Locomotion-v1.8.3-NSFW-1.1.1-Full(.-u2019).unitypackage (Lastation) & Franada/goloco v1.8.3",
       "detect": {
-        "required": ["Go/Float", "Go/StandIdle", "Go/CrouchIdle", "Go/ProneIdle"],
+        "required": ["Go/Float", "VRCEmote", "Go/Stationary", "Go/StandIdle", "Go/CrouchIdle", "Go/ProneIdle"],
         "any_of": [],
         "forbidden": ["Go/StandType", "Go/StandIdleMirror", "Go/Station/Chair"]
       },
@@ -256,13 +246,8 @@
       "height": {
         "param": "Go/Float",
         "neutral_raw": 0.25,
-        "min_m": -1.4,
-        "max_m": 6.25,
-        "curve": [[0.0, -1.4], [0.25, 0.0], [1.0, 6.25]],
         "high_param": "Go/Height",
-        "high_threshold_raw": 0.251,
-        "high_max_m": 50.0,
-        "apply_emote": 125
+        "high_threshold_raw": 0.251
       },
       "unwritable": ["pose_mirror", "desktop_posture_upright"],
       "parameters": [
@@ -281,22 +266,7 @@
         { "name": "Go/Height", "param_type": "float", "default": 0.0, "synced": false, "role": "float_height_high" }
       ],
       "poses_ref": "gogoloco_1_8_6",
-      "extra_poses": [
-        { "id": "lastation_212", "clip": "WallFuck (Pose)", "label": "Standing lean", "kind": "stand", "variant": "stand_wall", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 212, "default_float": 0.25 } },
-        { "id": "lastation_213", "clip": "Spooning (Pose)", "label": "Lay on side", "kind": "lie", "variant": "lie_side", "facing": "left", "selector": { "kind": "emote", "param": "VRCEmote", "value": 213, "default_float": 0.08 } },
-        { "id": "lastation_215", "clip": "Spit Roast (Pose)", "label": "All fours", "kind": "kneel", "variant": "kneel_all4", "facing": "down", "selector": { "kind": "emote", "param": "VRCEmote", "value": 215, "default_float": 0.08 } },
-        { "id": "lastation_216", "clip": "Ride (Pose)", "label": "Kneel / sit", "kind": "kneel", "variant": "kneel_upright", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 216, "default_float": 0.14 } },
-        { "id": "lastation_217", "clip": "Present Butt (Pose)", "label": "All fours", "kind": "kneel", "variant": "kneel_all4", "facing": "down", "selector": { "kind": "emote", "param": "VRCEmote", "value": 217, "default_float": 0.08 } },
-        { "id": "lastation_218", "clip": "Missonary (Pose)", "label": "Lay on back", "kind": "lie", "variant": "lie_back", "facing": "up", "selector": { "kind": "emote", "param": "VRCEmote", "value": 218, "default_float": 0.06 } },
-        { "id": "lastation_219", "clip": "Mating Press (Pose)", "label": "Lay on back hips lifted", "kind": "lie", "variant": "lie_back_hip_lift", "facing": "up", "selector": { "kind": "emote", "param": "VRCEmote", "value": 219, "default_float": 0.06 } },
-        { "id": "lastation_220", "clip": "Masturbation (Pose)", "label": "Lay on back relaxed", "kind": "lie", "variant": "lie_back_relax", "facing": "up", "selector": { "kind": "emote", "param": "VRCEmote", "value": 220, "default_float": 0.06 } },
-        { "id": "lastation_221", "clip": "Kitty BlowJob (Pose)", "label": "Kneel upright", "kind": "kneel", "variant": "kneel_upright", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 221, "default_float": 0.14 } },
-        { "id": "lastation_222", "clip": "Jack-O-Crouch_Pose", "label": "Low crouch", "kind": "crouch", "variant": "crouch_cute", "facing": "down", "selector": { "kind": "emote", "param": "VRCEmote", "value": 222, "default_float": 0.08 } },
-        { "id": "lastation_223", "clip": "Hugging Missionary (Pose)", "label": "Lay on back", "kind": "lie", "variant": "lie_back", "facing": "up", "selector": { "kind": "emote", "param": "VRCEmote", "value": 223, "default_float": 0.06 } },
-        { "id": "lastation_224", "clip": "Doggy Alt (Pose)", "label": "All fours", "kind": "kneel", "variant": "kneel_all4", "facing": "down", "selector": { "kind": "emote", "param": "VRCEmote", "value": 224, "default_float": 0.08 } },
-        { "id": "lastation_225", "clip": "Doggy (Pose)", "label": "All fours", "kind": "kneel", "variant": "kneel_all4", "facing": "down", "selector": { "kind": "emote", "param": "VRCEmote", "value": 225, "default_float": 0.08 } },
-        { "id": "lastation_226", "clip": "Dildo Riding (Pose)", "label": "Kneel / sit", "kind": "sit", "variant": "sit_w", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 226, "default_float": 0.11 } }
-      ]
+      "emote_baselines": {"227": 0.12, "228": 0.195, "229": 0.11, "230": 0.11, "231": 0.11, "232": 0.1, "233": 0.14, "234": 0.05, "235": 0.07, "236": 0.055, "237": 0.03, "238": 0.155, "239": 0.02, "240": 0.05, "241": 0.06, "242": 0.03, "243": 0.025, "244": 0.1, "245": 0.12, "246": 0.107, "247": 0.14, "248": 0.16, "249": 0.2, "250": 0.18, "251": 0.18, "252": 0.18, "253": 0.18}
     },
     {
       "id": "gogoloco_broke",
@@ -304,8 +274,8 @@
       "name": "GoGo Loco Lite",
       "source": "github.com/Franada/goloco (GoBrokeParameters.asset)",
       "detect": {
-        "required": ["Go/Float", "Go/Stationary"],
-        "any_of": ["Go/CrouchIdle", "Go/ProneIdle", "Go/ScaleFloat", "Go/Locomotion"],
+        "required": ["Go/Float", "VRCEmote", "Go/Stationary", "Go/ScaleFloat"],
+        "any_of": ["Go/CrouchIdle", "Go/ProneIdle"],
         "forbidden": ["Go/StandIdle", "Go/StandType", "Go/Station/Chair"]
       },
       "behavior": {
@@ -320,11 +290,7 @@
       },
       "height": {
         "param": "Go/Float",
-        "neutral_raw": 0.25,
-        "min_m": -1.4,
-        "max_m": 6.25,
-        "curve": [[0.0, -1.4], [0.25, 0.0], [1.0, 6.25]],
-        "apply_emote": 125
+        "neutral_raw": 0.25
       },
       "unwritable": ["pose_mirror", "desktop_posture_upright"],
       "parameters": [
@@ -337,7 +303,8 @@
         { "name": "Go/ProneIdle", "param_type": "int", "default": 0, "synced": false, "role": "prone_idle" },
         { "name": "Go/ScaleFloat", "param_type": "float", "default": 0.25, "synced": false, "role": "other" }
       ],
-      "poses_ref": "gogoloco_1_8_6"
+      "poses_ref": "gogoloco_1_8_6",
+      "emote_baselines": {"227": 0.12, "228": 0.195, "229": 0.11, "230": 0.11, "231": 0.11, "232": 0.1, "233": 0.14, "234": 0.05, "235": 0.07, "236": 0.055, "237": 0.03, "238": 0.155, "239": 0.02, "240": 0.05, "241": 0.06, "242": 0.03, "243": 0.025, "244": 0.1, "245": 0.12, "246": 0.107, "247": 0.14, "248": 0.16, "249": 0.2, "250": 0.18, "251": 0.18, "252": 0.18, "253": 0.18}
     },
     {
       "id": "locofix_v7",
@@ -361,8 +328,6 @@
       "height": {
         "param": "LocoFix/LocoFloat",
         "neutral_raw": 0.25,
-        "min_m": -1.0,
-        "max_m": 9.0,
         "curve": [[0.0, -1.0], [0.25, 0.0], [0.5, 2.0], [1.0, 9.0]],
         "reapply_param": "LocoFix/LocoFloatReapply",
         "reset_param": "LocoFix/LocoFloatReset"
@@ -402,6 +367,7 @@
         { "id": "stat_crouch_0", "clip": "crouchsit-leanedback-stationary(ByGireison).anim", "label": "Sit leaned back (stationary)", "kind": "sit", "variant": "sit_lean_back", "facing": "forward", "stationary_only": true, "selector": { "kind": "locofix_v7_slot", "posture": "crouch", "desktop_param": "LocoFix/DesktopCrouchPose", "vr_param": "LocoFix/VRCrouchPose", "value": 0, "stationary": true } },
         { "id": "stat_crouch_1", "clip": "crouchside-stationaty(ByGireison).anim", "label": "Side sit (stationary)", "kind": "sit", "variant": "sit_side", "facing": "forward", "stationary_only": true, "selector": { "kind": "locofix_v7_slot", "posture": "crouch", "desktop_param": "LocoFix/DesktopCrouchPose", "vr_param": "LocoFix/VRCrouchPose", "value": 1, "stationary": true } },
         { "id": "stat_crouch_3", "clip": "Meditate Sit(ByPeep).anim", "label": "Meditate sit (stationary)", "kind": "sit", "variant": "sit_meditate", "facing": "forward", "stationary_only": true, "selector": { "kind": "locofix_v7_slot", "posture": "crouch", "desktop_param": "LocoFix/DesktopCrouchPose", "vr_param": "LocoFix/VRCrouchPose", "value": 3, "stationary": true } },
+        {"id": "stat_crouch_2", "clip": "crouchside-stationaty(ByGireison).anim", "label": "Side sit (stationary)", "kind": "sit", "variant": "sit_side", "facing": "forward", "stationary_only": true, "selector": {"kind": "locofix_v7_slot", "posture": "crouch", "desktop_param": "LocoFix/DesktopCrouchPose", "vr_param": "LocoFix/VRCrouchPose", "value": 2, "stationary": true}},
 
         { "id": "prone_0", "clip": "Side Prone(ByPeep).anim", "label": "Side prone", "kind": "prone", "variant": "prone_side", "facing": "left", "selector": { "kind": "locofix_v7_slot", "posture": "prone", "desktop_param": "LocoFix/DesktopPronePose", "vr_param": "LocoFix/VRPronePose", "value": 0, "stationary": false } },
         { "id": "prone_1", "clip": "prone_idle2(byGireison).anim", "label": "Prone propped", "kind": "prone", "variant": "prone_propped", "facing": "down", "selector": { "kind": "locofix_v7_slot", "posture": "prone", "desktop_param": "LocoFix/DesktopPronePose", "vr_param": "LocoFix/VRPronePose", "value": 1, "stationary": false } },
@@ -410,7 +376,10 @@
         { "id": "prone_4", "clip": "SitPose(ByWetCat)Free.anim", "label": "Sit pose free", "kind": "sit", "variant": "sit_legs_forward", "facing": "forward", "selector": { "kind": "locofix_v7_slot", "posture": "prone", "desktop_param": "LocoFix/DesktopPronePose", "vr_param": "LocoFix/VRPronePose", "value": 4, "stationary": false } },
 
         { "id": "stat_prone_0", "clip": "laydown-back-stationary(ByGireison).anim", "label": "Lay on back (stationary)", "kind": "lie", "variant": "lie_back_relax", "facing": "up", "stationary_only": true, "selector": { "kind": "locofix_v7_slot", "posture": "prone", "desktop_param": "LocoFix/DesktopPronePose", "vr_param": "LocoFix/VRPronePose", "value": 0, "stationary": true } },
-        { "id": "stat_prone_1", "clip": "laydown-side-stationary(ByGireison).anim", "label": "Lay on side (stationary)", "kind": "lie", "variant": "lie_side", "facing": "left", "stationary_only": true, "selector": { "kind": "locofix_v7_slot", "posture": "prone", "desktop_param": "LocoFix/DesktopPronePose", "vr_param": "LocoFix/VRPronePose", "value": 1, "stationary": true } }
+        { "id": "stat_prone_1", "clip": "laydown-side-stationary(ByGireison).anim", "label": "Lay on side (stationary)", "kind": "lie", "variant": "lie_side", "facing": "left", "stationary_only": true, "selector": { "kind": "locofix_v7_slot", "posture": "prone", "desktop_param": "LocoFix/DesktopPronePose", "vr_param": "LocoFix/VRPronePose", "value": 1, "stationary": true } },
+        {"id": "stat_prone_2", "clip": "laydown-side-stationary(ByGireison).anim", "label": "Lay on side (stationary)", "kind": "lie", "variant": "lie_side", "facing": "left", "stationary_only": true, "selector": {"kind": "locofix_v7_slot", "posture": "prone", "desktop_param": "LocoFix/DesktopPronePose", "vr_param": "LocoFix/VRPronePose", "value": 2, "stationary": true}},
+        {"id": "stat_prone_3", "clip": "Side Prone(ByPeep).anim", "label": "Side prone", "kind": "prone", "variant": "prone_side", "facing": "left", "selector": {"kind": "locofix_v7_slot", "posture": "prone", "desktop_param": "LocoFix/DesktopPronePose", "vr_param": "LocoFix/VRPronePose", "value": 3, "stationary": true}, "stationary_only": true},
+        {"id": "stat_prone_4", "clip": "Side Prone(ByPeep).anim", "label": "Side prone", "kind": "prone", "variant": "prone_side", "facing": "left", "selector": {"kind": "locofix_v7_slot", "posture": "prone", "desktop_param": "LocoFix/DesktopPronePose", "vr_param": "LocoFix/VRPronePose", "value": 4, "stationary": true}, "stationary_only": true}
       ]
     },
     {
@@ -432,8 +401,6 @@
       "height": {
         "param": "LocoFloat",
         "neutral_raw": 0.25,
-        "min_m": -1.0,
-        "max_m": 9.0,
         "curve": [[0.0, -1.0], [0.25, 0.0], [0.5, 2.0], [1.0, 9.0]],
         "reapply_param": "LocoFloatReapply"
       },
@@ -461,6 +428,7 @@
         { "id": "stat_crouch_0", "clip": "crouchsit-leanedback-stationary(ByGireison).anim", "label": "Sit leaned back (stationary)", "kind": "sit", "variant": "sit_lean_back", "facing": "forward", "stationary_only": true, "selector": { "kind": "locofix_v6_slot", "posture": "crouch", "param": "LocoPoseFloat", "value": 0.0, "stationary": true } },
         { "id": "stat_crouch_1", "clip": "crouchside-stationaty(ByGireison).anim", "label": "Side sit (stationary)", "kind": "sit", "variant": "sit_side", "facing": "forward", "stationary_only": true, "selector": { "kind": "locofix_v6_slot", "posture": "crouch", "param": "LocoPoseFloat", "value": 0.125, "stationary": true } },
         { "id": "stat_crouch_3", "clip": "Meditate Sit(ByPeep).anim", "label": "Meditate sit (stationary)", "kind": "sit", "variant": "sit_meditate", "facing": "forward", "stationary_only": true, "selector": { "kind": "locofix_v6_slot", "posture": "crouch", "param": "LocoPoseFloat", "value": 0.375, "stationary": true } },
+        {"id": "stat_crouch_2", "clip": "crouchside-stationaty(ByGireison).anim", "label": "Side sit (stationary)", "kind": "sit", "variant": "sit_side", "facing": "forward", "stationary_only": true, "selector": {"kind": "locofix_v6_slot", "posture": "crouch", "param": "LocoPoseFloat", "value": 0.25, "stationary": true}},
 
         { "id": "prone_0", "clip": "Side Prone(ByPeep).anim", "label": "Side prone", "kind": "prone", "variant": "prone_side", "facing": "left", "selector": { "kind": "locofix_v6_slot", "posture": "prone", "param": "LocoPoseFloat", "value": 0.0, "stationary": false } },
         { "id": "prone_1", "clip": "prone_idle2(byGireison).anim", "label": "Prone propped", "kind": "prone", "variant": "prone_propped", "facing": "down", "selector": { "kind": "locofix_v6_slot", "posture": "prone", "param": "LocoPoseFloat", "value": 0.125, "stationary": false } },
@@ -469,7 +437,10 @@
         { "id": "prone_4", "clip": "SitPose(ByWetCat)Free.anim", "label": "Sit pose free", "kind": "sit", "variant": "sit_legs_forward", "facing": "forward", "selector": { "kind": "locofix_v6_slot", "posture": "prone", "param": "LocoPoseFloat", "value": 0.5, "stationary": false } },
 
         { "id": "stat_prone_0", "clip": "laydown-back-stationary(ByGireison).anim", "label": "Lay on back (stationary)", "kind": "lie", "variant": "lie_back_relax", "facing": "up", "stationary_only": true, "selector": { "kind": "locofix_v6_slot", "posture": "prone", "param": "LocoPoseFloat", "value": 0.0, "stationary": true } },
-        { "id": "stat_prone_1", "clip": "laydown-side-stationary(ByGireison).anim", "label": "Lay on side (stationary)", "kind": "lie", "variant": "lie_side", "facing": "left", "stationary_only": true, "selector": { "kind": "locofix_v6_slot", "posture": "prone", "param": "LocoPoseFloat", "value": 0.125, "stationary": true } }
+        { "id": "stat_prone_1", "clip": "laydown-side-stationary(ByGireison).anim", "label": "Lay on side (stationary)", "kind": "lie", "variant": "lie_side", "facing": "left", "stationary_only": true, "selector": { "kind": "locofix_v6_slot", "posture": "prone", "param": "LocoPoseFloat", "value": 0.125, "stationary": true } },
+        {"id": "stat_prone_2", "clip": "laydown-side-stationary(ByGireison).anim", "label": "Lay on side (stationary)", "kind": "lie", "variant": "lie_side", "facing": "left", "stationary_only": true, "selector": {"kind": "locofix_v6_slot", "posture": "prone", "param": "LocoPoseFloat", "value": 0.25, "stationary": true}},
+        {"id": "stat_prone_3", "clip": "Side Prone(ByPeep).anim", "label": "Side prone", "kind": "prone", "variant": "prone_side", "facing": "left", "selector": {"kind": "locofix_v6_slot", "posture": "prone", "param": "LocoPoseFloat", "value": 0.375, "stationary": true}, "stationary_only": true},
+        {"id": "stat_prone_4", "clip": "Side Prone(ByPeep).anim", "label": "Side prone", "kind": "prone", "variant": "prone_side", "facing": "left", "selector": {"kind": "locofix_v6_slot", "posture": "prone", "param": "LocoPoseFloat", "value": 0.5, "stationary": true}, "stationary_only": true}
       ]
     },
     {
@@ -478,8 +449,8 @@
       "name": "Nirvash Lay/Sitting v10",
       "source": "Laydown.Animation-Action-v10.-.Multi.-.Nirvash.unitypackage (Nirvash)",
       "detect": {
-        "required": ["SittingAnim"],
-        "any_of": ["PlaySpace", "PoseSpace", "ResetPose", "Locomotion"],
+        "required": ["SittingAnim", "PlaySpace", "PoseSpace", "ResetPose", "Locomotion"],
+        "any_of": [],
         "forbidden": []
       },
       "behavior": {
@@ -491,9 +462,7 @@
       "height": {
         "param": "PlaySpace",
         "neutral_raw": 0.0,
-        "min_m": 0.0,
-        "max_m": 3.7,
-        "curve": [[0.0, 0.0], [1.0, 3.7]]
+        "curve": [[0.0, 0.0], [1.0, 1.0]]
       },
       "unwritable": ["below_floor_height"],
       "parameters": [
@@ -505,17 +474,17 @@
       ],
       "poses": [
         { "id": "idle_0", "clip": "Idle", "label": "Standing / idle", "kind": "stand", "variant": "stand_default", "facing": "forward", "selector": { "kind": "int_toggle", "param": "SittingAnim", "value": 0 } },
-        { "id": "lay_1", "clip": "Lay_Down - Feet closer.anim", "label": "Lay on back", "kind": "lie", "variant": "lie_back", "facing": "up", "selector": { "kind": "int_toggle", "param": "SittingAnim", "value": 1 } },
-        { "id": "lay_2", "clip": "Laying on side - Left.anim", "label": "Lay on left side", "kind": "lie", "variant": "lie_side", "facing": "left", "selector": { "kind": "int_toggle", "param": "SittingAnim", "value": 2 } },
-        { "id": "lay_3", "clip": "Laying on Side - Right.anim", "label": "Lay on right side", "kind": "lie", "variant": "lie_side", "facing": "right", "selector": { "kind": "int_toggle", "param": "SittingAnim", "value": 3 } },
-        { "id": "lay_4", "clip": "Sleeping Left.anim", "label": "Sleeping left (VR)", "kind": "lie", "variant": "lie_side_sleep", "facing": "left", "vr_only": true, "selector": { "kind": "int_toggle", "param": "SittingAnim", "value": 4 } },
-        { "id": "lay_5", "clip": "Sleeping Right.anim", "label": "Sleeping right (VR)", "kind": "lie", "variant": "lie_side_sleep", "facing": "right", "vr_only": true, "selector": { "kind": "int_toggle", "param": "SittingAnim", "value": 5 } },
-        { "id": "lay_6", "clip": "Laying on side - Left - Offset.anim", "label": "Lay on left side (VR)", "kind": "lie", "variant": "lie_side", "facing": "left", "vr_only": true, "selector": { "kind": "int_toggle", "param": "SittingAnim", "value": 6 } },
-        { "id": "lay_7", "clip": "Laying on Side - Right - Offset.anim", "label": "Lay on right side (VR)", "kind": "lie", "variant": "lie_side", "facing": "right", "vr_only": true, "selector": { "kind": "int_toggle", "param": "SittingAnim", "value": 7 } },
-        { "id": "sit_51", "clip": "Sitting Idle.anim", "label": "Sit idle", "kind": "sit", "variant": "sit_chair", "facing": "forward", "selector": { "kind": "int_toggle", "param": "SittingAnim", "value": 51 } },
-        { "id": "sit_52", "clip": "Sitting Pose Legs Crossed.anim", "label": "Sit crossed legs", "kind": "sit", "variant": "sit_crossed", "facing": "forward", "selector": { "kind": "int_toggle", "param": "SittingAnim", "value": 52 } },
-        { "id": "sit_53", "clip": "Sitting Pose Legs forward.anim", "label": "Sit legs forward", "kind": "sit", "variant": "sit_legs_forward", "facing": "forward", "selector": { "kind": "int_toggle", "param": "SittingAnim", "value": 53 } },
-        { "id": "sit_54", "clip": "Sitting Legs Down.anim", "label": "Sit legs down", "kind": "sit", "variant": "sit_legs_down", "facing": "forward", "selector": { "kind": "int_toggle", "param": "SittingAnim", "value": 54 } }
+        { "id": "lay_1", "height_scale": 3.87, "clip": "Lay_Down - Feet closer.anim", "label": "Lay on back", "kind": "lie", "variant": "lie_back", "facing": "up", "selector": { "kind": "int_toggle", "param": "SittingAnim", "value": 1 } },
+        { "id": "lay_2", "height_scale": 3.78981137, "clip": "Laying on side - Left.anim", "label": "Lay on left side", "kind": "lie", "variant": "lie_side", "facing": "left", "selector": { "kind": "int_toggle", "param": "SittingAnim", "value": 2 } },
+        { "id": "lay_3", "height_scale": 3.78981137, "clip": "Laying on Side - Right.anim", "label": "Lay on right side", "kind": "lie", "variant": "lie_side", "facing": "right", "selector": { "kind": "int_toggle", "param": "SittingAnim", "value": 3 } },
+        { "id": "lay_4", "height_scale": 3.8450775, "clip": "Sleeping Left.anim", "label": "Sleeping left (VR)", "kind": "lie", "variant": "lie_side_sleep", "facing": "left", "vr_only": true, "selector": { "kind": "int_toggle", "param": "SittingAnim", "value": 4 } },
+        { "id": "lay_5", "height_scale": 3.8450775, "clip": "Sleeping Right.anim", "label": "Sleeping right (VR)", "kind": "lie", "variant": "lie_side_sleep", "facing": "right", "vr_only": true, "selector": { "kind": "int_toggle", "param": "SittingAnim", "value": 5 } },
+        { "id": "lay_6", "height_scale": 3.78981137, "clip": "Laying on side - Left - Offset.anim", "label": "Lay on left side (VR)", "kind": "lie", "variant": "lie_side", "facing": "left", "vr_only": true, "selector": { "kind": "int_toggle", "param": "SittingAnim", "value": 6 } },
+        { "id": "lay_7", "height_scale": 3.78981137, "clip": "Laying on Side - Right - Offset.anim", "label": "Lay on right side (VR)", "kind": "lie", "variant": "lie_side", "facing": "right", "vr_only": true, "selector": { "kind": "int_toggle", "param": "SittingAnim", "value": 7 } },
+        { "id": "sit_51", "height_scale": 3.67, "clip": "Sitting Idle.anim", "label": "Sit idle", "kind": "sit", "variant": "sit_chair", "facing": "forward", "selector": { "kind": "int_toggle", "param": "SittingAnim", "value": 51 } },
+        { "id": "sit_52", "height_scale": 3.71436593, "clip": "Sitting Pose Legs Crossed.anim", "label": "Sit crossed legs", "kind": "sit", "variant": "sit_crossed", "facing": "forward", "selector": { "kind": "int_toggle", "param": "SittingAnim", "value": 52 } },
+        { "id": "sit_53", "height_scale": 3.70219648, "clip": "Sitting Pose Legs forward.anim", "label": "Sit legs forward", "kind": "sit", "variant": "sit_legs_forward", "facing": "forward", "selector": { "kind": "int_toggle", "param": "SittingAnim", "value": 53 } },
+        { "id": "sit_54", "height_scale": 3.71492034, "clip": "Sitting Legs Down.anim", "label": "Sit legs down", "kind": "sit", "variant": "sit_legs_down", "facing": "forward", "selector": { "kind": "int_toggle", "param": "SittingAnim", "value": 54 } }
       ]
     }
   ],
@@ -524,13 +493,13 @@
       "id": "gireison_standalone",
       "name": "Gireison's Locomotion (standalone)",
       "status": "partly_covered_via_locofix",
-      "reason": "Gireison co-authored WetCat's LocomotionFix 6.0 and 7.0 (most animations are ByGireison). No separate standalone package with distinct parameter names was available locally or publicly."
+      "reason": "Gireison co-authored WetCat's LocomotionFix 6.0 and 7.0 (most animations are ByGireison). No standalone controller was supplied or verified."
     },
     {
       "id": "penguinloco",
-      "name": "PenguinLoco (GRAMSHIFT)",
+      "name": "PenguinLoco",
       "status": "not_obtained",
-      "reason": "Commercial BOOTH walking/running toggle prefab (1-bit Bool toggle, no sit/lie/height poses). Exact OSC parameter name is not publicly documented without the package and is not guessed."
+      "reason": "No package or controller was verified. No OSC mapping is enabled."
     }
   ]
 }

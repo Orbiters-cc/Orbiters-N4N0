@@ -2306,9 +2306,7 @@ fn vrchat_qr(ui: &mut Ui, qr: &crate::controller::vrchat_login::QrLogin, command
                 Some(exp) => {
                     let rem = if exp > 1_000_000_000 {
                         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-                        if anim::is_live(ui.ctx()) {
-                            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
-                        }
+                        anim::working_read(ui.ctx());
                         (exp - now).max(0)
                     } else {
                         exp.max(0)

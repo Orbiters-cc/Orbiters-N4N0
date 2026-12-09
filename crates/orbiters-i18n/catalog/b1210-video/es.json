@@ -60,5 +60,15 @@
   "Some requested audio was unavailable during this recording.": "Parte del audio seleccionado no se pudo grabar.",
   "Video recording needs a single running VRChat game.": "Para grabar vídeo debe haber una sola sesión de VRChat abierta.",
   "Unsupported video size or frame rate.": "La resolución o la frecuencia de imagen no es compatible.",
-  "The camera stream changed.": "Cambió la señal de la cámara."
+  "The camera stream changed.": "Cambió la señal de la cámara.",
+  "VRChat's window was not found.": "No se encontró la ventana de VRChat.",
+  "Open VRChat's camera first to record a video.": "Abre primero la cámara de VRChat para grabar un vídeo.",
+  "Switched VRChat's camera to Stream for this recording.": "Se cambió la cámara de VRChat al modo Stream para esta grabación.",
+  "Per-app audio isn't available on this Windows version: other apps' sound will be in the video.": "El audio por aplicación no está disponible en esta versión de Windows: el sonido de otras aplicaciones se grabará en el vídeo.",
+  "Recording · {time} · press to stop": "Grabando · {time} · pulsa para detener",
+  "Stop · {time}": "Detener · {time}",
+  "Records VRChat's window to your Videos folder.": "Graba la ventana de VRChat en tu carpeta de Vídeos.",
+  "Recording VRChat's window. Press to save.": "Grabando la ventana de VRChat. Pulsa para guardar.",
+  "Record a quick MP4 video from VRChat's camera.": "Graba un vídeo MP4 rápido desde la cámara de VRChat.",
+  "Quick MP4 video recording from VRChat's camera or desktop window.": "Grabación rápida de vídeo MP4 desde la cámara o la ventana de VRChat."
 }

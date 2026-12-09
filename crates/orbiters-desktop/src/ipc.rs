@@ -1657,6 +1657,9 @@ pub(crate) mod tests {
             path: Some(PathBuf::from("C:/Videos/sample.mp4")),
             source: Some("VRCSender1".into()),
             error: None,
+            window_mode: true,
+            switched_stream: true,
+            audio_system_fallback: true,
         };
         s
     }

@@ -1,40 +1,126 @@
-//! Records the already-published VRChat camera with its process audio and optional microphone.
-use crate::encoder::{enable_multithread, EncoderConfig, MfEncoder};
+//! Records VRChat's Stream Camera (Spout) or, on desktop with no camera open, VRChat's single window
+//! client area (Windows Graphics Capture), with VRChat per-process WASAPI audio (guarded fallback to
+//! default output only when per-process loopback is unsupported on this Windows version) and optional mic.
+
+use crate::encoder::{create_video_device, enable_multithread, EncoderConfig, MfEncoder};
 use crate::mixer::{AudioMixer, AudioPacket, SAMPLE_RATE};
-use crate::{check_disk_space, reserve_video, video_base, RecordConfig, RecordResult, RecordSource, RecordingControl, StopReason, MIN_LIVE_FREE_BYTES};
+use crate::{
+    check_disk_space, letterbox_rect, reserve_video, video_base, RecordConfig, RecordProgress, RecordResult, RecordSource, RecordingControl, StopReason,
+    VideoTarget, MIN_LIVE_FREE_BYTES,
+};
 use anyhow::{anyhow, Context};
 use orbiters_audio::{AudioSource, Options as AudioOptions};
 use orbiters_core::clock::now_ns;
-use orbiters_core::video::{output_dimensions, target_bitrate_bps};
+use orbiters_core::video::{output_dimensions, target_bitrate_bps, CropRect, FramingGuide};
 use orbiters_i18n::tr;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{HANDLE, WAIT_TIMEOUT};
+use windows::core::{Interface, BOOL};
+use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
+use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
+use windows::Graphics::DirectX::DirectXPixelFormat;
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, POINT, RECT, WAIT_TIMEOUT};
+use windows::Win32::Graphics::Direct3D11::{
+    ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ,
+    D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
+};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
+use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
+use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetClassNameW, GetClientRect, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+};
+
+/// Decides whether an error opening per-process audio should fall back to Windows' default output loopback.
+/// Only returns `true` when Windows explicitly reports per-process loopback is unsupported on this OS version.
+pub(crate) fn should_fallback_to_system_audio(err: &anyhow::Error) -> bool {
+    orbiters_audio::is_process_loopback_unsupported(err)
+}
 
 struct Audio {
     packets: crossbeam_channel::Receiver<AudioPacket>,
     stop: Arc<AtomicBool>,
     workers: Vec<std::thread::JoinHandle<anyhow::Result<()>>>,
+    system_fallback: bool,
 }
 
 impl Audio {
     fn open(config: &RecordConfig, control: &Arc<RecordingControl>) -> anyhow::Result<Self> {
         let (tx, packets) = crossbeam_channel::bounded(32);
-        let mut audio = Self { packets, stop: Arc::new(AtomicBool::new(false)), workers: Vec::new() };
-        let mic = config.settings.record_mic.then(|| AudioSource::Mic(config.mic_id.clone()));
-        for source in std::iter::once(AudioSource::Process(config.vrchat_pid)).chain(mic) {
+        let mut audio = Self { packets, stop: Arc::new(AtomicBool::new(false)), workers: Vec::new(), system_fallback: false };
+
+        // Game audio: try VRChat per-process loopback first; fall back to system output loopback ONLY
+        // when this Windows version does not support per-process loopback.
+        let (init_tx, init_rx) = mpsc::sync_channel::<Result<bool, ()>>(1);
+        {
             let tx = tx.clone();
             let stop = audio.stop.clone();
             let control = control.clone();
-            audio.workers.push(std::thread::Builder::new().name("video-audio".into()).spawn(move || {
+            let pid = config.vrchat_pid;
+            audio.workers.push(std::thread::Builder::new().name("video-audio-game".into()).spawn(move || {
                 let opts = AudioOptions { rate: Some(SAMPLE_RATE), ..Default::default() };
-                let channels = if matches!(source, AudioSource::Mic(_)) { 1 } else { 2 };
+                let mut init_tx = Some(init_tx);
+                let run_source = |source: &AudioSource, fallback: bool, init_tx: &mut Option<mpsc::SyncSender<Result<bool, ()>>>| {
+                    let mut opened = false;
+                    let res = orbiters_audio::capture_packets(
+                        source,
+                        &opts,
+                        &stop,
+                        |_, _| {
+                            opened = true;
+                            if let Some(ch) = init_tx.take() {
+                                let _ = ch.try_send(Ok(fallback));
+                            }
+                            Ok(())
+                        },
+                        |p| {
+                            if !control.visible(now_ns()) {
+                                return Ok(());
+                            }
+                            if !p.timestamp_error {
+                                if let Some(samples) = p.samples {
+                                    let _ = tx.try_send(AudioPacket { at_ns: p.at_ns, samples: samples.to_vec(), channels: 2, frames: p.frames });
+                                }
+                            }
+                            Ok(())
+                        },
+                    );
+                    (opened, res)
+                };
+
+                let (opened, first) = run_source(&AudioSource::Process(pid), false, &mut init_tx);
+                let final_res = match first {
+                    Ok((_, ended)) => Ok(ended),
+                    Err(err) if !opened && should_fallback_to_system_audio(&err) => {
+                        let (_, second) = run_source(&AudioSource::SystemLoopback, true, &mut init_tx);
+                        second.map(|(_, ended)| ended)
+                    }
+                    Err(err) => Err(err),
+                };
+                if let Some(ch) = init_tx.take() {
+                    let _ = ch.try_send(Err(()));
+                }
+                match final_res? {
+                    orbiters_audio::Ended::Lost(why) | orbiters_audio::Ended::Refused(why) => anyhow::bail!("{why}"),
+                    _ => Ok(()),
+                }
+            })?);
+        }
+
+        if let Some(mic) = config.settings.record_mic.then(|| AudioSource::Mic(config.mic_id.clone())) {
+            let tx = tx.clone();
+            let stop = audio.stop.clone();
+            let control = control.clone();
+            audio.workers.push(std::thread::Builder::new().name("video-audio-mic".into()).spawn(move || {
+                let opts = AudioOptions { rate: Some(SAMPLE_RATE), ..Default::default() };
                 let (_, ended) = orbiters_audio::capture_packets(
-                    &source,
+                    &mic,
                     &opts,
                     &stop,
                     |_, _| Ok(()),
@@ -44,7 +130,7 @@ impl Audio {
                         }
                         if !p.timestamp_error {
                             if let Some(samples) = p.samples {
-                                let _ = tx.try_send(AudioPacket { at_ns: p.at_ns, samples: samples.to_vec(), channels, frames: p.frames });
+                                let _ = tx.try_send(AudioPacket { at_ns: p.at_ns, samples: samples.to_vec(), channels: 1, frames: p.frames });
                             }
                         }
                         Ok(())
@@ -55,6 +141,11 @@ impl Audio {
                     _ => Ok(()),
                 }
             })?);
+        }
+
+        // Wait briefly for game audio activation so the caller knows immediately if OS fallback happened.
+        if let Ok(Ok(fallback)) = init_rx.recv_timeout(Duration::from_secs(2)) {
+            audio.system_fallback = fallback;
         }
         Ok(audio)
     }
@@ -69,18 +160,269 @@ impl Drop for Audio {
     }
 }
 
-pub(crate) fn run_recording(config: RecordConfig, control: Arc<RecordingControl>, progress: impl FnMut(&Path, &str, u64)) -> anyhow::Result<RecordResult> {
-    let senders = orbiters_spout::list_senders();
-    let name = orbiters_core::video::camera_sender(senders.iter().map(String::as_str), &config.spout_sender)
-        .ok_or_else(|| anyhow!("{}", tr("In VRChat's camera, choose Stream mode and enable Spout Stream, then press Video again.")))?;
-    record_sender(&config, &control, name, progress)
+/// RAII WinRT MTA guard for single-window Windows Graphics Capture.
+struct WinRtGuard(bool);
+
+impl WinRtGuard {
+    fn init() -> Self {
+        Self(unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok())
+    }
+}
+
+impl Drop for WinRtGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { RoUninitialize() };
+        }
+    }
+}
+
+/// Verifies `hwnd` is a live window owned by `pid` (never captures another process's window or the screen).
+fn verify_target_window(hwnd: HWND, pid: u32) -> anyhow::Result<HWND> {
+    if hwnd.0.is_null() || !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+        anyhow::bail!("{}", tr("VRChat's window was not found."));
+    }
+    let mut wpid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut wpid)) };
+    anyhow::ensure!(wpid == pid, "{}", tr("VRChat's window was not found."));
+    Ok(hwnd)
+}
+
+/// Finds VRChat's main `UnityWndClass` window owned exclusively by `pid`.
+fn find_vrchat_window(pid: u32) -> anyhow::Result<HWND> {
+    struct Search {
+        pid: u32,
+        best_visible: Option<(HWND, u64)>,
+        fallback: Option<HWND>,
+    }
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let search = unsafe { &mut *(lparam.0 as *mut Search) };
+        let mut wpid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut wpid)) };
+        if wpid != search.pid {
+            return BOOL(1);
+        }
+        let mut class = [0u16; 64];
+        let len = unsafe { GetClassNameW(hwnd, &mut class) } as usize;
+        if len == 0 || String::from_utf16_lossy(&class[..len]) != "UnityWndClass" {
+            return BOOL(1);
+        }
+        if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            return BOOL(1);
+        }
+        if search.fallback.is_none() {
+            search.fallback = Some(hwnd);
+        }
+        if !unsafe { IsIconic(hwnd) }.as_bool() {
+            let mut rect = RECT::default();
+            if unsafe { GetClientRect(hwnd, &mut rect) }.is_ok() {
+                let area = (rect.right - rect.left).max(0) as u64 * (rect.bottom - rect.top).max(0) as u64;
+                if area > 0 && search.best_visible.is_none_or(|(_, best)| area > best) {
+                    search.best_visible = Some((hwnd, area));
+                }
+            }
+        }
+        BOOL(1)
+    }
+
+    let mut search = Search { pid, best_visible: None, fallback: None };
+    let _ = unsafe { EnumWindows(Some(enum_proc), LPARAM(&mut search as *mut Search as isize)) };
+    let hwnd = search.best_visible.map(|(h, _)| h).or(search.fallback).ok_or_else(|| anyhow!("{}", tr("VRChat's window was not found.")))?;
+    verify_target_window(hwnd, pid)
+}
+
+/// Computes the client area of `hwnd` inside a WGC frame of `(frame_w, frame_h)` pixels.
+/// Returns `None` while the window is minimized or has zero client area.
+fn client_crop_in_frame(hwnd: HWND, frame_w: u32, frame_h: u32) -> Option<CropRect> {
+    if unsafe { IsIconic(hwnd) }.as_bool() || frame_w < 2 || frame_h < 2 {
+        return None;
+    }
+    let mut client = RECT::default();
+    if unsafe { GetClientRect(hwnd, &mut client) }.is_err() {
+        return None;
+    }
+    let cw = (client.right - client.left).max(0) as u32;
+    let ch = (client.bottom - client.top).max(0) as u32;
+    if cw < 2 || ch < 2 {
+        return None;
+    }
+    let mut corner = POINT::default();
+    let mut bounds = RECT::default();
+    let have_corner = unsafe { ClientToScreen(hwnd, &mut corner) }.as_bool();
+    let have_bounds = unsafe {
+        DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &mut bounds as *mut RECT as *mut _, std::mem::size_of::<RECT>() as u32).is_ok()
+            || GetWindowRect(hwnd, &mut bounds).is_ok()
+    };
+    let (dx, dy) = if have_corner && have_bounds {
+        ((corner.x - bounds.left).max(0) as u32, (corner.y - bounds.top).max(0) as u32)
+    } else {
+        (0, 0)
+    };
+    let x = dx.min(frame_w.saturating_sub(2));
+    let y = dy.min(frame_h.saturating_sub(2));
+    let width = cw.min(frame_w.saturating_sub(x));
+    let height = ch.min(frame_h.saturating_sub(y));
+    (width >= 2 && height >= 2).then_some(CropRect { x, y, width, height })
+}
+
+/// Applies an optional framing guide crop centered inside `client`.
+fn apply_guide_in_rect(client: CropRect, guide: FramingGuide, crop_to_guide: bool) -> CropRect {
+    if !crop_to_guide || !guide.is_active() {
+        return client;
+    }
+    let inner = guide.pixel_crop(client.width, client.height);
+    CropRect {
+        x: client.x + inner.x,
+        y: client.y + inner.y,
+        width: inner.width.min(client.width.saturating_sub(inner.x)),
+        height: inner.height.min(client.height.saturating_sub(inner.y)),
+    }
+}
+
+/// Single-window Windows Graphics Capture session on a shared D3D11 device.
+struct WgcWindowCapture {
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    winrt: IDirect3DDevice,
+    pool: Direct3D11CaptureFramePool,
+    _session: GraphicsCaptureSession,
+    _item: GraphicsCaptureItem,
+    size: (i32, i32),
+    snapshot: Option<(ID3D11Texture2D, u32, u32, windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT)>,
+    staging: Option<(ID3D11Texture2D, u32, u32, windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT)>,
+}
+
+impl WgcWindowCapture {
+    fn open(hwnd: HWND, device: ID3D11Device, context: ID3D11DeviceContext) -> anyhow::Result<Self> {
+        let dxgi: IDXGIDevice = device.cast().context("IDXGIDevice")?; // i18n: not shown
+        let winrt: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }
+            .and_then(|d| d.cast())
+            .context("CreateDirect3D11DeviceFromDXGIDevice")?; // i18n: not shown
+        let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().context("IGraphicsCaptureItemInterop")?; // i18n: not shown
+        let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(hwnd) }.context("CreateForWindow")?; // i18n: not shown
+        let size = item.Size().context("GraphicsCaptureItem::Size")?; // i18n: not shown
+        anyhow::ensure!(size.Width >= 2 && size.Height >= 2, "{}", tr("VRChat's window did not deliver a frame. Make sure it is not minimized."));
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size)
+            .context("CreateFreeThreaded")?; // i18n: not shown
+        let session = pool.CreateCaptureSession(&item).context("CreateCaptureSession")?; // i18n: not shown
+        let _ = session.SetIsCursorCaptureEnabled(false);
+        let _ = session.SetIsBorderRequired(false);
+        session.StartCapture().context("StartCapture")?; // i18n: not shown
+        Ok(Self { device, context, winrt, pool, _session: session, _item: item, size: (size.Width, size.Height), snapshot: None, staging: None })
+    }
+
+    /// Drains the frame pool, handles resize/monitor-DPI pool recreation, and copies the newest frame
+    /// into our own GPU texture so the WGC pool surface is returned immediately.
+    fn grab_latest(&mut self) -> Option<(ID3D11Texture2D, u32, u32)> {
+        let mut newest = None;
+        while let Ok(frame) = self.pool.TryGetNextFrame() {
+            newest = Some(frame);
+        }
+        let frame = newest?;
+        let content = frame.ContentSize().ok()?;
+        let resized = (content.Width, content.Height) != self.size;
+        if resized && content.Width >= 2 && content.Height >= 2 {
+            self.size = (content.Width, content.Height);
+            let _ = self.pool.Recreate(&self.winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, content);
+        }
+        let surface = frame.Surface().ok()?;
+        let access: IDirect3DDxgiInterfaceAccess = surface.cast().ok()?;
+        let src: ID3D11Texture2D = unsafe { access.GetInterface() }.ok()?;
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { src.GetDesc(&mut desc) };
+        let valid_w = desc.Width.min(content.Width.max(0) as u32);
+        let valid_h = desc.Height.min(content.Height.max(0) as u32);
+        if valid_w < 2 || valid_h < 2 {
+            return None;
+        }
+        let need_new = self
+            .snapshot
+            .as_ref()
+            .is_none_or(|(_, w, h, f)| *w != desc.Width || *h != desc.Height || *f != desc.Format);
+        if need_new {
+            let copy_desc = D3D11_TEXTURE2D_DESC {
+                Width: desc.Width,
+                Height: desc.Height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: desc.Format,
+                SampleDesc: desc.SampleDesc,
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32 | D3D11_BIND_RENDER_TARGET.0 as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let mut tex = None;
+            unsafe { self.device.CreateTexture2D(&copy_desc, None, Some(&mut tex)) }.ok()?;
+            self.snapshot = Some((tex?, desc.Width, desc.Height, desc.Format));
+        }
+        let dst = self.snapshot.as_ref()?.0.clone();
+        unsafe {
+            self.context.CopyResource(&dst, &src);
+        }
+        Some((dst, valid_w, valid_h))
+    }
+
+    /// Reads `tex` to CPU BGRA pixels when the GPU video processor is unavailable for this texture size/driver.
+    fn read_bgra(&mut self, tex: &ID3D11Texture2D, mut f: impl FnMut(&[u8], u32, u32, usize) -> anyhow::Result<()>) -> anyhow::Result<()> {
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { tex.GetDesc(&mut desc) };
+        let need_new = self
+            .staging
+            .as_ref()
+            .is_none_or(|(_, w, h, fmt)| *w != desc.Width || *h != desc.Height || *fmt != desc.Format);
+        if need_new {
+            let sd = D3D11_TEXTURE2D_DESC {
+                Width: desc.Width,
+                Height: desc.Height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: desc.Format,
+                SampleDesc: desc.SampleDesc,
+                Usage: D3D11_USAGE_STAGING,
+                BindFlags: 0,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                MiscFlags: 0,
+            };
+            let mut st = None;
+            unsafe { self.device.CreateTexture2D(&sd, None, Some(&mut st)) }.context("CreateTexture2D staging")?; // i18n: not shown
+            self.staging = Some((st.ok_or_else(|| anyhow!("staging texture None"))?, desc.Width, desc.Height, desc.Format)); // i18n: not shown
+        }
+        let st = self.staging.as_ref().unwrap().0.clone();
+        unsafe {
+            self.context.CopyResource(&st, tex);
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            self.context.Map(&st, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).context("Map staging")?; // i18n: not shown
+            let row_pitch = mapped.RowPitch as usize;
+            let slice = std::slice::from_raw_parts(mapped.pData.cast::<u8>(), row_pitch * desc.Height as usize);
+            let res = f(slice, desc.Width, desc.Height, row_pitch);
+            self.context.Unmap(&st, 0);
+            res
+        }
+    }
+}
+
+pub(crate) fn run_recording(
+    config: RecordConfig,
+    control: Arc<RecordingControl>,
+    progress: impl FnMut(RecordProgress<'_>),
+) -> anyhow::Result<RecordResult> {
+    match config.target {
+        VideoTarget::SpoutCamera => {
+            let senders = orbiters_spout::list_senders();
+            let name = orbiters_core::video::camera_sender(senders.iter().map(String::as_str), &config.spout_sender)
+                .ok_or_else(|| anyhow!("{}", tr("In VRChat's camera, choose Stream mode and enable Spout Stream, then press Video again.")))?;
+            record_sender(&config, &control, name, progress)
+        }
+        VideoTarget::DesktopWindow { hwnd } => record_window(&config, &control, hwnd, progress),
+    }
 }
 
 fn record_sender(
     config: &RecordConfig,
     control: &Arc<RecordingControl>,
     name: &str,
-    mut progress: impl FnMut(&Path, &str, u64),
+    mut progress: impl FnMut(RecordProgress<'_>),
 ) -> anyhow::Result<RecordResult> {
     let dir = &config.settings.dir;
     std::fs::create_dir_all(dir).with_context(|| dir.display().to_string())?;
@@ -111,6 +453,7 @@ fn record_sender(
         let epoch = now_ns();
         anyhow::ensure!(control.visible(epoch), "{}", tr("Video recording already stopped."));
         let mut audio = Audio::open(config, control)?;
+        let audio_system_fallback = audio.system_fallback;
         let mut mixer = AudioMixer::new(epoch);
         let mut last_disk = Instant::now();
         let mut next_slot = 0;
@@ -181,7 +524,7 @@ fn record_sender(
             last_end = epoch + ((pts + duration) as u64) * 100;
             let seconds = (now - epoch) / 1_000_000_000;
             if reported != Some(seconds) {
-                progress(&path, name, seconds);
+                progress(RecordProgress { path: &path, source: name, seconds, audio_system_fallback });
                 reported = Some(seconds);
             }
             if let Some(i) = audio.workers.iter().position(|w| w.is_finished()) {
@@ -236,6 +579,199 @@ fn record_sender(
             audio_tracks: audio_count,
             stopped_reason: reason,
             audio_incomplete: lost_audio,
+            audio_system_fallback,
+        })
+    })();
+    if result.is_err() && !submitted {
+        let _ = std::fs::remove_file(&path);
+    }
+    result.with_context(|| path.display().to_string())
+}
+
+fn record_window(
+    config: &RecordConfig,
+    control: &Arc<RecordingControl>,
+    explicit_hwnd: Option<isize>,
+    mut progress: impl FnMut(RecordProgress<'_>),
+) -> anyhow::Result<RecordResult> {
+    let _winrt = WinRtGuard::init();
+    let dir = &config.settings.dir;
+    std::fs::create_dir_all(dir).with_context(|| dir.display().to_string())?;
+    check_disk_space(dir)?;
+    let process = unsafe { OwnedHandle::from_raw_handle(OpenProcess(PROCESS_SYNCHRONIZE, false, config.vrchat_pid)?.0) };
+    let hwnd = match explicit_hwnd {
+        Some(raw) => verify_target_window(HWND(raw as *mut _), config.vrchat_pid)?,
+        None => find_vrchat_window(config.vrchat_pid)?,
+    };
+    let mut init_client = RECT::default();
+    if unsafe { IsIconic(hwnd) }.as_bool() || unsafe { GetClientRect(hwnd, &mut init_client) }.is_err() {
+        anyhow::bail!("{}", tr("VRChat's window did not deliver a frame. Make sure it is not minimized."));
+    }
+    let init_w = (init_client.right - init_client.left).max(0) as u32;
+    let init_h = (init_client.bottom - init_client.top).max(0) as u32;
+    anyhow::ensure!(init_w >= 2 && init_h >= 2, "{}", tr("VRChat's window did not deliver a frame. Make sure it is not minimized."));
+
+    let (device, context) = create_video_device()?;
+    let mut wgc = WgcWindowCapture::open(hwnd, device.clone(), context.clone())?;
+    let (_, w, h) = output_dimensions(init_w, init_h, config.settings.resolution, config.settings.framing, config.settings.crop_to_guide);
+    let fps = config.settings.fps.as_u32();
+    let base = video_base(&config.world_name);
+    let path = reserve_video(dir, &base).with_context(|| dir.display().to_string())?;
+    let settings = EncoderConfig {
+        path: path.clone(),
+        out_width: w,
+        out_height: h,
+        fps,
+        bitrate_bps: target_bitrate_bps(w, h, config.settings.fps, config.settings.quality),
+        with_audio: true,
+        fragmented: true,
+    };
+    let encoder = MfEncoder::open(settings, Some((device, context)));
+    let mut submitted = false;
+    let source_name = "VRChat";
+    let result = (|| {
+        let mut encoder = encoder?;
+        let epoch = now_ns();
+        anyhow::ensure!(control.visible(epoch), "{}", tr("Video recording already stopped."));
+        let mut audio = Audio::open(config, control)?;
+        let audio_system_fallback = audio.system_fallback;
+        let mut mixer = AudioMixer::new(epoch);
+        let mut last_disk = Instant::now();
+        let mut next_slot = 0u64;
+        let mut last_valid: Option<(ID3D11Texture2D, CropRect, CropRect)> = None;
+        let mut cpu = false;
+        let mut last_end = epoch;
+        let mut reported = None;
+        let mut audio_count = audio.workers.len() as u32;
+        let mut lost_audio = false;
+        let mut first_deadline = Instant::now() + Duration::from_secs(3);
+
+        let mut reason = loop {
+            let now = now_ns();
+            if !control.visible(now) {
+                break StopReason::User;
+            }
+            if unsafe { WaitForSingleObject(HANDLE(process.as_raw_handle()), 0) } != WAIT_TIMEOUT || !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+                break StopReason::VrchatClosed;
+            }
+            if last_disk.elapsed() >= Duration::from_secs(2) {
+                last_disk = Instant::now();
+                match orbiters_core::disk::free_space(dir) {
+                    None => break StopReason::Error(tr("Could not check free disk space.").into()),
+                    Some(free) if free < MIN_LIVE_FREE_BYTES => break StopReason::LowDisk,
+                    _ => {}
+                }
+            }
+            let slot = (now - epoch) * u64::from(fps) / 1_000_000_000;
+            if slot < next_slot {
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
+            }
+            next_slot = slot + 1;
+            let pts = (slot * 10_000_000 / u64::from(fps)) as i64;
+            let duration = (next_slot * 10_000_000 / u64::from(fps)) as i64 - pts;
+
+            if let Some((tex, valid_w, valid_h)) = wgc.grab_latest() {
+                if let Some(client) = client_crop_in_frame(hwnd, valid_w, valid_h) {
+                    let crop = apply_guide_in_rect(client, config.settings.framing, config.settings.crop_to_guide);
+                    let dest = letterbox_rect(crop.width, crop.height, w, h);
+                    last_valid = Some((tex, crop, dest));
+                }
+            }
+
+            let write_res = if let Some((tex, crop, dest)) = &last_valid {
+                let mut res = if !cpu {
+                    encoder.write_gpu_frame_letterboxed(tex, *crop, *dest, pts, duration)
+                } else {
+                    Err(anyhow!("cpu")) // i18n: not shown
+                };
+                if res.is_err() && !cpu {
+                    cpu = true;
+                }
+                if cpu {
+                    res = wgc.read_bgra(tex, |px, tw, th, stride| {
+                        encoder.write_rgba_frame_letterboxed(px, tw, th, stride, true, *crop, *dest, pts, duration)
+                    });
+                }
+                res
+            } else if unsafe { IsIconic(hwnd) }.as_bool() {
+                first_deadline = Instant::now() + Duration::from_secs(3);
+                encoder.write_black_frame(pts, duration)
+            } else if Instant::now() > first_deadline {
+                break StopReason::Error(tr("VRChat's window did not deliver a frame. Make sure it is not minimized.").into());
+            } else {
+                continue;
+            };
+            if let Err(e) = write_res {
+                break StopReason::Error(format!("{e:#}"));
+            }
+
+            submitted = true;
+            last_end = epoch + ((pts + duration) as u64) * 100;
+            let seconds = (now - epoch) / 1_000_000_000;
+            if reported != Some(seconds) {
+                progress(RecordProgress { path: &path, source: source_name, seconds, audio_system_fallback });
+                reported = Some(seconds);
+            }
+            if let Some(i) = audio.workers.iter().position(|w| w.is_finished()) {
+                let worker = audio.workers.swap_remove(i);
+                let _ = worker.join();
+                audio_count -= 1;
+                lost_audio = true;
+            }
+            for packet in audio.packets.try_iter().take(32) {
+                mixer.push(&packet, 1.0);
+            }
+            let mut failed = None;
+            for chunk in mixer.drain_until(now, 60_000_000) {
+                if let Err(e) = encoder.write_audio_pcm(&chunk.bytes, chunk.pts_100ns, chunk.duration_100ns) {
+                    failed = Some(e);
+                    break;
+                }
+            }
+            if let Some(e) = failed {
+                break StopReason::Error(format!("{e:#}"));
+            }
+        };
+
+        audio.stop.store(true, Ordering::Release);
+        for worker in audio.workers.drain(..) {
+            if !matches!(worker.join(), Ok(Ok(()))) {
+                lost_audio = true;
+            }
+        }
+        for packet in audio.packets.try_iter() {
+            mixer.push(&packet, 1.0);
+        }
+        for chunk in mixer.drain_until(last_end, 0) {
+            if let Err(e) = encoder.write_audio_pcm(&chunk.bytes, chunk.pts_100ns, chunk.duration_100ns) {
+                reason = StopReason::Error(format!("{e:#}"));
+                break;
+            }
+        }
+        let frames = encoder.video_frames();
+        if frames == 0 {
+            if let StopReason::Error(e) = reason {
+                anyhow::bail!("{e}");
+            }
+            anyhow::bail!("{}", tr("VRChat's window did not deliver a frame. Make sure it is not minimized."));
+        }
+        let stats = encoder.finalize()?;
+        let bytes = std::fs::metadata(&path)?.len();
+        let published = crate::publish_video(&path, &base)?;
+        Ok(RecordResult {
+            path: published,
+            source: RecordSource::Window(source_name.to_owned()),
+            duration_s: (last_end - epoch) as f64 / 1e9,
+            frames,
+            width: w,
+            height: h,
+            bytes,
+            hardware_encoder: stats.hardware_encoder,
+            audio_tracks: audio_count,
+            stopped_reason: reason,
+            audio_incomplete: lost_audio,
+            audio_system_fallback,
         })
     })();
     if result.is_err() && !submitted {
@@ -247,7 +783,30 @@ fn record_sender(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use orbiters_core::video::{FramingGuide, VideoFps, VideoSettings};
+    use orbiters_core::video::{FramingGuide, VideoFps, VideoResolution, VideoSettings};
+
+    #[test]
+    fn letterbox_rect_preserves_aspect_on_resize_and_portrait_to_landscape() {
+        // Exact match fills output.
+        assert_eq!(letterbox_rect(1920, 1080, 1280, 720), CropRect { x: 0, y: 0, width: 1280, height: 720 });
+        // Resized to 4:3 inside 16:9 -> centered pillarbox (960x720 at x=160).
+        assert_eq!(letterbox_rect(800, 600, 1280, 720), CropRect { x: 160, y: 0, width: 960, height: 720 });
+        // Resized to ultrawide 21:9 inside 16:9 -> centered letterbox.
+        let r = letterbox_rect(2560, 1080, 1280, 720);
+        assert_eq!(r.x, 0);
+        assert_eq!(r.width, 1280);
+        assert!(r.height < 720 && r.y > 0 && r.y * 2 + r.height <= 720);
+        // Resized narrower (180x240 inside 320x240) -> pillarbox at x=70, w=180.
+        assert_eq!(letterbox_rect(180, 240, 320, 240), CropRect { x: 70, y: 0, width: 180, height: 240 });
+    }
+
+    #[test]
+    fn audio_fallback_only_triggers_when_process_loopback_is_unsupported() {
+        let unsupported = anyhow::Error::new(orbiters_audio::ProcessLoopbackUnsupported { hresult: 0x8000_4001u32 as i32 });
+        assert!(should_fallback_to_system_audio(&unsupported));
+        assert!(should_fallback_to_system_audio(&unsupported.context("activate")));
+        assert!(!should_fallback_to_system_audio(&anyhow!("device unplugged")));
+    }
 
     #[test]
     fn lost_indicator_finalizes_the_published_clip_with_a_paused_odd_sized_camera() {
@@ -283,6 +842,7 @@ mod tests {
             vrchat_pid: game.as_ref().map_or_else(std::process::id, |c| c.id()),
             spout_sender: name.clone(),
             mic_id: None,
+            target: VideoTarget::SpoutCamera,
         };
         let control = Arc::new(RecordingControl::default());
         let delivered = Arc::new(AtomicBool::new(false));
@@ -298,10 +858,10 @@ mod tests {
                 }
             });
             control.shown(now_ns());
-            let result = record_sender(&config, &control, &name, |partial, _, seconds| {
-                assert!(!crate::is_finished_video(partial));
+            let result = record_sender(&config, &control, &name, |p| {
+                assert!(!crate::is_finished_video(p.path));
                 if let Some(game) = game.as_mut() {
-                    if seconds >= 1 {
+                    if p.seconds >= 1 {
                         drop(game.stdin.take());
                     }
                 } else {
@@ -325,6 +885,245 @@ mod tests {
         assert!(info.video_frames > 4 && info.has_audio && info.audio_packets > 0, "{info:?}");
         assert!((info.duration_s - result.duration_s).abs() < 0.1, "{info:?} {result:?}");
         assert!(crate::is_finished_video(&result.path));
+        std::fs::remove_file(result.path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    /// Proves single-window WGC records ONLY the target window's client pixels, excludes an overlapping
+    /// topmost window marked `WDA_EXCLUDEFROMCAPTURE`, and survives a mid-recording resize with letterboxing
+    /// at the fixed starting output dimensions.
+    #[test]
+    fn window_capture_records_only_target_window_excludes_overlay_and_survives_resize() {
+        use windows::core::w;
+        use windows::Win32::Foundation::{COLORREF, LRESULT, WPARAM};
+        use windows::Win32::Graphics::Gdi::{
+            BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect, PAINTSTRUCT,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetWindowLongPtrW, PeekMessageW, RegisterClassW,
+            SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, GWLP_USERDATA, HWND_TOPMOST, MSG, PM_REMOVE,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WM_ERASEBKGND, WM_PAINT, WNDCLASSW,
+            WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
+        };
+
+        unsafe extern "system" fn solid_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+            match msg {
+                WM_ERASEBKGND => LRESULT(1),
+                WM_PAINT => {
+                    let color = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as u32;
+                    let mut ps = PAINTSTRUCT::default();
+                    let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
+                    let brush = unsafe { CreateSolidBrush(COLORREF(color)) };
+                    let mut rc = RECT::default();
+                    let _ = unsafe { GetClientRect(hwnd, &mut rc) };
+                    unsafe {
+                        FillRect(hdc, &rc, brush);
+                        let _ = DeleteObject(brush.into());
+                        let _ = EndPaint(hwnd, &ps);
+                    }
+                    LRESULT(0)
+                }
+                _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+            }
+        }
+
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<(isize, isize)>(1);
+        let stop_ui = Arc::new(AtomicBool::new(false));
+        let resize_now = Arc::new(AtomicBool::new(false));
+        let stop_ui_t = stop_ui.clone();
+        let resize_t = resize_now.clone();
+
+        let ui_thread = std::thread::spawn(move || {
+            let class_name = w!("OrbitersVideoWgcTestWin");
+            let wc = WNDCLASSW { lpfnWndProc: Some(solid_wnd_proc), lpszClassName: class_name, ..Default::default() };
+            unsafe { RegisterClassW(&wc) };
+
+            // Target window: standard top-level window (WS_OVERLAPPEDWINDOW + WS_EX_APPWINDOW, shown via
+            // SW_SHOWNOACTIVATE so it never steals focus) with exact 320x240 client area painted solid bright
+            // green (BGR = 0x0028DC00 -> R=0, G=220, B=40). This also tests client-area cropping of the title bar.
+            let mut wr = RECT { left: 0, top: 0, right: 320, bottom: 240 };
+            let _ = unsafe { AdjustWindowRectEx(&mut wr, WS_OVERLAPPEDWINDOW, false, WS_EX_APPWINDOW) };
+            let target = unsafe {
+                CreateWindowExW(
+                    WS_EX_APPWINDOW,
+                    class_name,
+                    w!("OrbitersWgcTarget"),
+                    WS_OVERLAPPEDWINDOW,
+                    60,
+                    60,
+                    wr.right - wr.left,
+                    wr.bottom - wr.top,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            }
+            .unwrap();
+            unsafe { SetWindowLongPtrW(target, GWLP_USERDATA, 0x0028_DC00isize) };
+
+            // Overlapping topmost overlay window: solid bright magenta (BGR = 0x00FF00FF -> R=255, G=0, B=255),
+            // explicitly excluded from capture with WDA_EXCLUDEFROMCAPTURE.
+            let overlay = unsafe {
+                CreateWindowExW(
+                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                    class_name,
+                    w!("OrbitersWgcExcludedOverlay"),
+                    WS_POPUP,
+                    90,
+                    90,
+                    200,
+                    160,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            }
+            .unwrap();
+            unsafe {
+                SetWindowLongPtrW(overlay, GWLP_USERDATA, 0x00FF_00FFisize);
+                let _ = SetWindowDisplayAffinity(overlay, WDA_EXCLUDEFROMCAPTURE);
+                let _ = ShowWindow(target, SW_SHOWNOACTIVATE);
+                let _ = ShowWindow(overlay, SW_SHOWNOACTIVATE);
+                let _ = SetWindowPos(overlay, Some(HWND_TOPMOST), 90, 90, 200, 160, SWP_NOACTIVATE);
+                let _ = InvalidateRect(Some(target), None, true);
+                let _ = InvalidateRect(Some(overlay), None, true);
+            }
+
+            let mut msg = MSG::default();
+            let settle = Instant::now() + Duration::from_millis(120);
+            while Instant::now() < settle {
+                while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                    let _ = unsafe { TranslateMessage(&msg) };
+                    unsafe { DispatchMessageW(&msg) };
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let _ = ready_tx.send((target.0 as isize, overlay.0 as isize));
+
+            let mut resized = false;
+            while !stop_ui_t.load(Ordering::Acquire) {
+                while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                    let _ = unsafe { TranslateMessage(&msg) };
+                    unsafe { DispatchMessageW(&msg) };
+                }
+                if !resized && resize_t.load(Ordering::Acquire) {
+                    resized = true;
+                    // Resize target to narrower client aspect (180x240) mid-recording -> must keep 320x240 output with pillarbox.
+                    let mut rr = RECT { left: 0, top: 0, right: 180, bottom: 240 };
+                    let _ = unsafe { AdjustWindowRectEx(&mut rr, WS_OVERLAPPEDWINDOW, false, WS_EX_APPWINDOW) };
+                    unsafe {
+                        let _ = SetWindowPos(target, None, 0, 0, rr.right - rr.left, rr.bottom - rr.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                        let _ = InvalidateRect(Some(target), None, true);
+                    }
+                }
+                // Repaint periodically so WGC delivers fresh frames after resize too.
+                unsafe {
+                    let _ = InvalidateRect(Some(target), None, false);
+                }
+                std::thread::sleep(Duration::from_millis(16));
+            }
+            unsafe {
+                let _ = DestroyWindow(overlay);
+                let _ = DestroyWindow(target);
+            }
+        });
+
+        let (target_raw, _overlay_raw) = ready_rx.recv_timeout(Duration::from_secs(5)).expect("test windows created");
+        let dir = std::env::temp_dir().join(format!("orbiters-wgc-isolation-{}-{}", std::process::id(), now_ns()));
+        let config = RecordConfig {
+            world_name: "WgcTest".into(),
+            settings: VideoSettings {
+                dir: dir.clone(),
+                resolution: VideoResolution::Source,
+                fps: VideoFps::Fps30,
+                framing: FramingGuide::None,
+                crop_to_guide: false,
+                ..Default::default()
+            },
+            vrchat_pid: std::process::id(),
+            spout_sender: String::new(),
+            mic_id: None,
+            target: VideoTarget::DesktopWindow { hwnd: Some(target_raw) },
+        };
+        let control = Arc::new(RecordingControl::default());
+        let first_frame_at = Arc::new(std::sync::Mutex::new(None::<Instant>));
+        let result = std::thread::scope(|scope| {
+            let beat = &control;
+            let done = Arc::new(AtomicBool::new(false));
+            let done_t = done.clone();
+            let resize_trigger = resize_now.clone();
+            let first_t = first_frame_at.clone();
+            let started = Instant::now();
+            let refresh = scope.spawn(move || {
+                while !done_t.load(Ordering::Acquire) {
+                    beat.shown(now_ns());
+                    if let Some(t0) = *first_t.lock().unwrap() {
+                        if t0.elapsed() >= Duration::from_millis(300) {
+                            resize_trigger.store(true, Ordering::Release);
+                        }
+                        if t0.elapsed() >= Duration::from_millis(900) {
+                            beat.stop();
+                            break;
+                        }
+                    } else if started.elapsed() >= Duration::from_secs(6) {
+                        beat.stop();
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            });
+            control.shown(now_ns());
+            let r = record_window(&config, &control, Some(target_raw), |_| {
+                let mut g = first_frame_at.lock().unwrap();
+                g.get_or_insert_with(Instant::now);
+            });
+            done.store(true, Ordering::Release);
+            refresh.join().unwrap();
+            r
+        });
+        stop_ui.store(true, Ordering::Release);
+        ui_thread.join().unwrap();
+
+        let result = result.expect("window recording should succeed");
+        assert_eq!(result.stopped_reason, StopReason::User);
+        assert_eq!((result.width, result.height), (320, 240), "output size stays pinned to initial client size");
+        let info = crate::probe_mp4(&result.path).unwrap();
+        assert_eq!((info.width, info.height), (320, 240));
+        assert!(info.video_frames >= 6, "expected multiple frames, got {info:?}");
+
+        let frames = crate::probe::decode_frames_rgba(&result.path, 60).unwrap();
+        assert!(!frames.is_empty());
+        let mut saw_green_center = false;
+        let mut saw_pillarbox_after_resize = false;
+        for (fw, fh, rgba) in &frames {
+            assert_eq!((*fw, *fh), (320, 240));
+            // Check center pixel (where the excluded magenta overlay sat on screen).
+            let cx = (*fw / 2) as usize;
+            let cy = (*fh / 2) as usize;
+            let ci = (cy * *fw as usize + cx) * 4;
+            let (cr, cg, cb) = (rgba[ci], rgba[ci + 1], rgba[ci + 2]);
+            if cg > 160 && cr < 70 && cb < 100 {
+                saw_green_center = true;
+            }
+            // Check left edge (x=10) for black pillarbox bar after mid-recording resize to 180x240.
+            let li = (cy * *fw as usize + 10) * 4;
+            if rgba[li] < 30 && rgba[li + 1] < 30 && rgba[li + 2] < 30 && cg > 160 {
+                saw_pillarbox_after_resize = true;
+            }
+            // Prove ZERO magenta pixels from the excluded overlay leaked anywhere in the frame.
+            for px in rgba.chunks_exact(4) {
+                assert!(
+                    !(px[0] > 180 && px[2] > 180 && px[1] < 80),
+                    "excluded magenta overlay pixel leaked into recorded frame: {:?}",
+                    px
+                );
+            }
+        }
+        assert!(saw_green_center, "expected target window's green pixels in center of recorded video");
+        assert!(saw_pillarbox_after_resize, "expected black pillarbox bars after mid-recording resize");
+
         std::fs::remove_file(result.path).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }

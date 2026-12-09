@@ -174,3 +174,63 @@ pub fn extract_thumbnail(path: &Path, max_width: u32) -> anyhow::Result<(u32, u3
         Err(anyhow!("no video frame decoded")) // i18n: not shown
     }
 }
+
+/// Decodes up to `max_frames` video frames as native-resolution RGBA for pixel verification in tests.
+#[cfg(test)]
+pub fn decode_frames_rgba(path: &Path, max_frames: usize) -> anyhow::Result<Vec<(u32, u32, Vec<u8>)>> {
+    let _mf = MfGuard::init()?;
+    unsafe {
+        let mut attrs = None;
+        MFCreateAttributes(&mut attrs, 2)?;
+        let attrs = attrs.ok_or_else(|| anyhow!("MFCreateAttributes returned None"))?; // i18n: not shown
+        attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)?;
+        let url = HSTRING::from(path.as_os_str());
+        let reader = MFCreateSourceReaderFromURL(&url, Some(&attrs)).with_context(|| format!("open {}", path.display()))?; // i18n: not shown
+        let v_stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+
+        let dec_video = MFCreateMediaType()?;
+        dec_video.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+        dec_video.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
+        reader.SetCurrentMediaType(v_stream, None, &dec_video).context("SetCurrentMediaType RGB32")?; // i18n: not shown
+
+        let cur = reader.GetCurrentMediaType(v_stream)?;
+        let (w, h) = unpack_u64(cur.GetUINT64(&MF_MT_FRAME_SIZE)?);
+        let default_stride = cur.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32).unwrap_or((w * 4) as i32);
+        let bottom_up = default_stride < 0;
+        let row_stride = default_stride.unsigned_abs() as usize;
+
+        let mut frames = Vec::new();
+        while frames.len() < max_frames {
+            let mut flags = 0u32;
+            let mut ts = 0i64;
+            let mut sample = None;
+            reader.ReadSample(v_stream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))?;
+            if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
+                break;
+            }
+            let Some(sample) = sample else { continue };
+            let buffer = sample.ConvertToContiguousBuffer()?;
+            let mut ptr = std::ptr::null_mut();
+            let mut cur_len = 0u32;
+            buffer.Lock(&mut ptr, None, Some(&mut cur_len))?;
+            let slice = std::slice::from_raw_parts(ptr as *const u8, cur_len as usize);
+            let mut rgba = vec![0u8; (w * h * 4) as usize];
+            for y in 0..h as usize {
+                let src_row = if bottom_up { h as usize - 1 - y } else { y };
+                for x in 0..w as usize {
+                    let si = src_row * row_stride + x * 4;
+                    let di = (y * w as usize + x) * 4;
+                    if si + 2 < slice.len() {
+                        rgba[di] = slice[si + 2];
+                        rgba[di + 1] = slice[si + 1];
+                        rgba[di + 2] = slice[si];
+                        rgba[di + 3] = 255;
+                    }
+                }
+            }
+            buffer.Unlock()?;
+            frames.push((w, h, rgba));
+        }
+        Ok(frames)
+    }
+}

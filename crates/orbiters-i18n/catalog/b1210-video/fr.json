@@ -122,5 +122,8 @@
   "Saving copy… {percent}%": "Enregistrement de la copie… {percent} %",
   "Save copy": "Enregistrer une copie",
   "Could not move video to Recycle Bin: {error}": "Impossible de déplacer la vidéo vers la corbeille : {error}",
-  "Moves \"{name}\" to the Recycle Bin.": "Déplace « {name} » vers la corbeille."
+  "Moves \"{name}\" to the Recycle Bin.": "Déplace « {name} » vers la corbeille.",
+  "This video has no playable frames.": "Cette vidéo ne contient aucune image lisible.",
+  "Could not read frames after looping.": "Impossible de lire les images après le retour au début.",
+  "HDR video is shown without tone mapping; colours may look flat.": "La vidéo HDR est affichée sans mappage de tons ; les couleurs peuvent paraître ternes."
 }

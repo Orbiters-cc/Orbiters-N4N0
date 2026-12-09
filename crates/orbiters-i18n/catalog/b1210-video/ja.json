@@ -122,5 +122,8 @@
   "Saving copy… {percent}%": "コピーを保存中… {percent}%",
   "Save copy": "コピーを保存",
   "Could not move video to Recycle Bin: {error}": "動画をごみ箱に移動できませんでした: {error}",
-  "Moves \"{name}\" to the Recycle Bin.": "「{name}」をごみ箱に移動します。"
+  "Moves \"{name}\" to the Recycle Bin.": "「{name}」をごみ箱に移動します。",
+  "This video has no playable frames.": "この動画には再生できるフレームがありません。",
+  "Could not read frames after looping.": "ループ再生後にフレームを読み込めませんでした。",
+  "HDR video is shown without tone mapping; colours may look flat.": "HDR動画はトーンマッピングなしで表示されるため、色が薄く見える場合があります。"
 }

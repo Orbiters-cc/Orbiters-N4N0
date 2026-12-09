@@ -52,6 +52,15 @@ impl AudioSink for SoundAudioSink {
     fn set_paused(&self, paused: bool) {
         self.0.set_paused(paused);
     }
+    fn played_frames(&self) -> u64 {
+        self.0.played_frames()
+    }
+    fn tracks_played_frames(&self) -> bool {
+        true
+    }
+    fn device_generation(&self) -> u64 {
+        self.0.device_generation()
+    }
 }
 
 /// Actions emitted by [`VideoViewer::show`] back to `gallery.rs`.
@@ -73,7 +82,7 @@ pub struct VideoViewer {
     player_error: Option<String>,
     texture: Option<TextureHandle>,
     last_serial: u64,
-    last_frame: Option<DecodedFrame>,
+    last_frame: Option<Arc<DecodedFrame>>,
     /// Cached UI snapshot (also populated by [`VideoViewer::staged`] for screenshots).
     state: PlayerState,
     volume: f32,
@@ -230,7 +239,7 @@ impl VideoViewer {
             player_error: None,
             texture: Some(tex),
             last_serial: 1,
-            last_frame: Some(DecodedFrame { serial: 1, pts_s: 8.4, width: w as u32, height: h as u32, rgba }),
+            last_frame: Some(Arc::new(DecodedFrame { serial: 1, pts_s: 8.4, width: w as u32, height: h as u32, rgba })),
             state: PlayerState {
                 width: 1920,
                 height: 1080,
@@ -241,7 +250,9 @@ impl VideoViewer {
                 playing: false,
                 looping: false,
                 ended: false,
+                loading: false,
                 error: None,
+                notice: None,
                 frame_serial: 1,
             },
             volume: 0.85,
@@ -272,6 +283,10 @@ impl VideoViewer {
         }
         self.player = None;
         self.player_error = None;
+        // Reset frame mailbox and serial for each new player generation so reopening after rename never ignores frame 1.
+        self.last_serial = 0;
+        self.last_frame = None;
+        self.texture = None;
         let sink: Arc<dyn AudioSink> = Arc::new(SoundAudioSink(orbiters_sound::PcmStream::start()));
         sink.set_volume(self.volume);
         sink.set_muted(self.muted);
@@ -279,18 +294,14 @@ impl VideoViewer {
         let on_frame = Arc::new(move || repaint_ctx.request_repaint());
         match VideoPlayer::open(self.path.clone(), autoplay, Some(sink), on_frame) {
             Ok(p) => {
-                let st = p.state();
-                if st.duration_s > 0.0 {
-                    if self.trim_end_s <= 0.0 || self.trim_end_s > st.duration_s {
-                        self.trim_end_s = st.duration_s;
-                    }
-                }
                 p.set_loop(self.looping);
-                self.state = st;
+                self.state = p.state();
                 self.player = Some(p);
             }
             Err(e) => {
                 self.player_error = Some(format!("{e:#}"));
+                self.state.loading = false;
+                self.state.playing = false;
             }
         }
     }
@@ -322,7 +333,7 @@ impl VideoViewer {
         }
         if let Some(player) = &self.player {
             self.state = player.state();
-            if self.state.duration_s > 0.0 && self.trim_end_s <= 0.0 {
+            if self.state.duration_s > 0.0 && (self.trim_end_s <= 0.0 || self.trim_end_s > self.state.duration_s) {
                 self.trim_end_s = self.state.duration_s;
             }
             if let Some(frame) = player.take_latest_frame(self.last_serial) {
@@ -668,7 +679,7 @@ impl VideoViewer {
         }
         stage_resp.on_hover_cursor(CursorIcon::PointingHand);
 
-        if let Some(err) = &self.player_error {
+        if let Some(err) = self.player_error.as_deref().or(self.state.error.as_deref()) {
             widgets::text(
                 ui.painter(),
                 rect.center() - vec2(0.0, 10.0),
@@ -679,7 +690,7 @@ impl VideoViewer {
                 ui.painter(),
                 rect.center() + vec2(0.0, 14.0),
                 Align2::CENTER_CENTER,
-                &Txt::new(err.as_str(), 12.0).color(theme::fg_3()),
+                &Txt::new(err, 12.0).color(theme::fg_3()),
                 rect.width() - 32.0,
             );
             return;

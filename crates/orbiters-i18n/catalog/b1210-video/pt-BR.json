@@ -122,5 +122,8 @@
   "Saving copy… {percent}%": "Salvando cópia… {percent}%",
   "Save copy": "Salvar cópia",
   "Could not move video to Recycle Bin: {error}": "Não foi possível mover o vídeo para a Lixeira: {error}",
-  "Moves \"{name}\" to the Recycle Bin.": "Move \"{name}\" para a Lixeira."
+  "Moves \"{name}\" to the Recycle Bin.": "Move \"{name}\" para a Lixeira.",
+  "This video has no playable frames.": "Este vídeo não tem quadros reproduzíveis.",
+  "Could not read frames after looping.": "Não foi possível ler quadros após reiniciar o loop.",
+  "HDR video is shown without tone mapping; colours may look flat.": "Vídeos HDR são exibidos sem mapeamento de tons; as cores podem parecer lavadas."
 }

@@ -679,12 +679,13 @@ mod tests {
             )
             .expect("open VideoPlayer");
 
-            let st = player.state();
+            let st = player.wait_ready(Duration::from_secs(5));
+            assert!(st.error.is_none(), "unexpected player error: {:?}", st.error);
             assert_eq!((st.width, st.height), (w, h));
             assert!(st.has_audio);
             assert!(st.duration_s >= 1.5, "duration {:.2}s", st.duration_s);
 
-            let first = player.current_frame().expect("first frame decoded immediately on open");
+            let first = player.current_frame().expect("first frame decoded on open");
             assert_eq!((first.width, first.height), (w, h));
             assert_eq!(first.rgba.len(), (w * h * 4) as usize);
 

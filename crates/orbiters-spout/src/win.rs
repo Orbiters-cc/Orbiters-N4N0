@@ -11,7 +11,7 @@ use windows::Win32::Graphics::Direct3D::{
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Query, ID3D11Resource, ID3D11Texture2D, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
-    D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_FLAG_DO_NOT_WAIT, D3D11_MAP_READ, D3D11_QUERY_DESC,
+    D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_FLAG_DO_NOT_WAIT, D3D11_MAP_READ, D3D11_QUERY_DESC,
     D3D11_QUERY_EVENT, D3D11_RESOURCE_MISC_SHARED, D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
     D3D11_USAGE_STAGING,
 };
@@ -339,20 +339,26 @@ fn create_device(adapter: Option<&IDXGIAdapter>) -> Result<(ID3D11Device, ID3D11
     let levels: [D3D_FEATURE_LEVEL; 2] = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
     // A given adapter takes the "unknown" driver type.
     let driver = if adapter.is_some() { D3D_DRIVER_TYPE_UNKNOWN } else { D3D_DRIVER_TYPE_HARDWARE };
-    unsafe {
-        D3D11CreateDevice(
-            adapter,
-            driver,
-            HMODULE::default(),
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-            Some(&levels),
-            D3D11_SDK_VERSION,
-            Some(&mut device),
-            None,
-            Some(&mut context),
-        )
+    let with_video = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+    let ok = unsafe {
+        D3D11CreateDevice(adapter, driver, HMODULE::default(), with_video, Some(&levels), D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context))
+    };
+    if ok.is_err() {
+        unsafe {
+            D3D11CreateDevice(
+                adapter,
+                driver,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&levels),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+        }
+        .map_err(|e| platform("D3D11CreateDevice", e))?;
     }
-    .map_err(|e| platform("D3D11CreateDevice", e))?;
     match (device, context) {
         (Some(device), Some(context)) => Ok((device, context)),
         _ => Err(SpoutError::Platform("D3D11CreateDevice returned nothing".into())), // i18n: not shown (a graphics call named in an error detail)
@@ -882,6 +888,36 @@ impl Receiver {
         self.last_new = Some(seen);
         let mut reader = FrameReader { receiver: self, seen, frame_count, fresh: Vec::new(), converted: Vec::new(), mapped: None };
         Ok(Some(f(&mut reader)))
+    }
+
+    /// The D3D11 device this receiver uses (for zero-copy GPU video encoding on the same device).
+    pub fn device(&self) -> &ID3D11Device {
+        &self.device
+    }
+
+    /// The D3D11 immediate context of this receiver.
+    pub fn context(&self) -> &ID3D11DeviceContext {
+        &self.context
+    }
+
+    /// Copies the sender's latest shared texture into a GPU snapshot texture without reading pixels back to CPU memory.
+    /// Returns `Ok(None)` if the sender held its texture past the lock timeout.
+    pub fn grab_snapshot(&mut self) -> Result<Option<(ID3D11Texture2D, SenderInfo)>> {
+        self.ensure_connected()?;
+        let Some(conn) = self.conn.as_ref() else { return Ok(None) };
+        if !conn.lock()? {
+            return Ok(None);
+        }
+        unsafe {
+            match conn.resolve {
+                Some(format) => self.context.ResolveSubresource(&conn.snapshot, 0, &conn.shared, 0, format),
+                None => self.context.CopySubresourceRegion(&conn.snapshot, 0, 0, 0, 0, &conn.shared, 0, None),
+            }
+            self.context.Flush();
+        }
+        conn.unlock();
+        let tex: ID3D11Texture2D = conn.snapshot.cast().map_err(|e| platform("cast snapshot", e))?;
+        Ok(Some((tex, conn.info.clone())))
     }
 
     /// Waits up to `timeout` for a new frame and lends the whole of it to `f`. `Ok(None)` when no new frame arrived.

@@ -96,6 +96,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let mut last_turn = Instant::now();
     let mut camera = detect::CameraWatch::default();
     let mut was_menu = false;
+    let mut wheel_coming_seen = false;
     // When VRChat's camera panel was last seen, as said to the service (it is part of what proves a live camera before a recording), at most twice a second.
     let mut panel_seen_ns: Option<u64> = None;
     // VRChat's camera panel as ours showed round it last turn: its picture is what translation reads while the camera's Translate tile is on (batch 1206).
@@ -206,7 +207,11 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         // Over a menu of VRChat's or of ours nothing is read and no translation shows (the menus cover the view): as last turn found them. Our camera tools lie
         // round VRChat's camera panel, never over its picture, which is read while its Translate tile is on.
         let covered = was_menu || (!panels.is_empty() && camera_shown.is_none());
-        translations.update(&snap, &backend, shown_on.map(|w| super::desk_translate::OnScreen { window: w, origin: client_origin(w), client: client_size(w), pid: snap.vrchat.pid.unwrap_or(0) }), covered, camera_shown);
+        let gate_input = super::desk_translate::MenuGate {
+            vrchat_menu_open: was_menu || wheel_coming_seen,
+            n4n0_menu_open: (!panels.is_empty() && camera_shown.is_none()) || panels.typing() || pointer.active(),
+        };
+        translations.update(&snap, &backend, shown_on.map(|w| super::desk_translate::OnScreen { window: w, origin: client_origin(w), client: client_size(w), pid: snap.vrchat.pid.unwrap_or(0) }), covered, camera_shown, gate_input);
         let Some(window) = shown_on else {
             panels.video_visibility(&snap, false, false);
             corner.show(false, pos2(0.0, 0.0), vec2(0.0, 0.0), turn);
@@ -272,6 +277,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             camera_log.look(&answer);
             if let Some((found, coming)) = answer.menu {
                 crate::mismatch::note_change("look: VRChat's window shows (menu, the wheel's rim coming)", &mut noted.look, (found, coming)); // i18n: not shown (a menu mismatch report's line)
+                wheel_coming_seen = coming;
                 watcher.frame_coming(found, coming, answer.at);
             }
             if let Some(look) = answer.camera.filter(|_| camera_wanted) {
@@ -324,6 +330,9 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             camera.menu_went(turn);
         }
         was_menu = menu_up;
+        if !watcher.wants_frames() {
+            wheel_coming_seen = false;
+        }
         let panel = if camera_wanted { camera.tick(snap.camera_open_said, turn) } else { None };
         panel_seen_ns = match panel {
             Some(_) if panel_seen_ns.is_none_or(|at| orbiters_core::clock::now_ns().saturating_sub(at) >= 500_000_000) => Some(orbiters_core::clock::now_ns()),
@@ -444,8 +453,15 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             pill.show(panels.away_words(&snap), origin, size);
             beat(&mut meter, &backend, turn);
             camera_log.turn(turn.elapsed(), false, panel, camera.take_went(), snap.camera_open_said, size, camera_frames);
-            // A translation showing moves with its text: at the screen's pace then (batch 1206: at 30 turns a second they lagged a turn behind it).
-            std::thread::sleep(if watcher.wants_frames() || camera_frames || translations.showing() { TURN } else { REST });
+            // Redraw at display rate (DwmFlush) while the view moves or translations animate; idle when still
+            // (woken immediately when raw mouse deltas arrive so first-frame latency stays sub-millisecond).
+            if translations.needs_display_rate() {
+                super::desk_mouse::wait_display_refresh();
+            } else if watcher.wants_frames() || camera_frames {
+                std::thread::sleep(TURN);
+            } else {
+                translations.wait_idle(REST);
+            }
             continue;
         }
         pill.show(None, origin, size);
@@ -1329,6 +1345,9 @@ pub(crate) struct PanelWindow {
     size: SIZE,
     shown: bool,
     at: POINT,
+    /// Source offset and visible sub-rectangle inside the DIB bitmap (`place_clipped` clips covers cleanly at window edges).
+    src: POINT,
+    visible_size: SIZE,
     alpha: u8,
     /// New pixels are in its bitmap, not yet on the screen: `UpdateLayeredWindow` is what shows them, moved or not.
     stale: bool,
@@ -1387,7 +1406,8 @@ impl PanelWindow {
                 }
             };
             let first_bitmap = SelectObject(dc, bitmap.into());
-            Ok(Self { hwnd, dc, bitmap, bits: bits.cast(), size: SIZE { cx: width as i32, cy: height as i32 }, shown: false, at: POINT::default(), alpha: 0, stale: true, first_bitmap, catches: clicks })
+            let size = SIZE { cx: width as i32, cy: height as i32 };
+            Ok(Self { hwnd, dc, bitmap, bits: bits.cast(), size, shown: false, at: POINT::default(), src: POINT::default(), visible_size: size, alpha: 0, stale: true, first_bitmap, catches: clicks })
         }
     }
 
@@ -1414,13 +1434,26 @@ impl PanelWindow {
     /// Puts the window where it goes, at this alpha, and shows it: above everything while VRChat has the keyboard (VRChat's a window among others, and what it has
     /// it may come above again), right above VRChat's window while another program has it ([`stack`]).
     pub(crate) fn place(&mut self, at: POINT, alpha: u8) {
+        self.place_clipped(at, [0, 0], [self.size.cx.max(0) as u32, self.size.cy.max(0) as u32], alpha);
+    }
+
+    /// Places a clipped sub-rectangle (`src` offset and `size` pixels inside this window's DIB bitmap) at screen
+    /// position `at`, so covers clip cleanly at VRChat's client edges with zero bitmap reallocation.
+    pub(crate) fn place_clipped(&mut self, at: POINT, src: [u32; 2], size: [u32; 2], alpha: u8) {
+        let full_w = self.size.cx.max(0) as u32;
+        let full_h = self.size.cy.max(0) as u32;
+        let sx = src[0].min(full_w.saturating_sub(1));
+        let sy = src[1].min(full_h.saturating_sub(1));
+        let vw = size[0].min(full_w.saturating_sub(sx)).max(1);
+        let vh = size[1].min(full_h.saturating_sub(sy)).max(1);
         let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: AC_SRC_ALPHA as u8 };
-        let origin = POINT { x: 0, y: 0 };
-        // SAFETY: live handles; the structures outlive the call.
-        crate::perf::uploaded(u64::from(self.size.cx.max(0) as u32) * u64::from(self.size.cy.max(0) as u32));
+        let origin = POINT { x: sx as i32, y: sy as i32 };
+        let vis = SIZE { cx: vw as i32, cy: vh as i32 };
+        // SAFETY: live handles; the structures outlive the call; `origin + vis` lies inside the DIB section.
+        crate::perf::uploaded(u64::from(vw) * u64::from(vh));
         unsafe {
             let screen = GetDC(None);
-            let updated = UpdateLayeredWindow(self.hwnd, Some(screen), Some(&at), Some(&self.size), Some(self.dc), Some(&origin), COLORREF(0), Some(&blend), ULW_ALPHA);
+            let updated = UpdateLayeredWindow(self.hwnd, Some(screen), Some(&at), Some(&vis), Some(self.dc), Some(&origin), COLORREF(0), Some(&blend), ULW_ALPHA);
             ReleaseDC(None, screen);
             // A layered window shown without its picture is drawn as an opaque black rectangle of its whole size: what round 17's judges saw round the wheel's
             // caption. It shows only with its picture on it, and is hidden, to try again on the next turn, when Windows refused the picture.
@@ -1440,6 +1473,8 @@ impl PanelWindow {
         }
         self.shown = true;
         self.at = at;
+        self.src = origin;
+        self.visible_size = vis;
         self.alpha = alpha;
         self.stale = false;
     }
@@ -1447,8 +1482,15 @@ impl PanelWindow {
     /// [`PanelWindow::place`] only when something changed: new pixels, not shown, moved or another alpha. A translation at rest is not given to Windows
     /// again every turn (verify-r15). Says whether it was.
     pub(crate) fn place_if_changed(&mut self, at: POINT, alpha: u8) -> bool {
-        if self.stale || !self.shown || self.at != at || self.alpha != alpha {
-            self.place(at, alpha);
+        self.place_if_changed_clipped(at, [0, 0], [self.size.cx.max(0) as u32, self.size.cy.max(0) as u32], alpha)
+    }
+
+    /// [`PanelWindow::place_clipped`] only when pixels, position, clip rect, or alpha changed.
+    pub(crate) fn place_if_changed_clipped(&mut self, at: POINT, src: [u32; 2], size: [u32; 2], alpha: u8) -> bool {
+        let origin = POINT { x: src[0] as i32, y: src[1] as i32 };
+        let vis = SIZE { cx: size[0] as i32, cy: size[1] as i32 };
+        if self.stale || !self.shown || self.at != at || self.src != origin || self.visible_size != vis || self.alpha != alpha {
+            self.place_clipped(at, src, size, alpha);
             return true;
         }
         false
@@ -2051,18 +2093,20 @@ fn lay_over(rgba: &mut [u8], size: [u32; 2], w: &PanelWindow, origin: Pos2) {
     let [ww, wh] = w.size();
     let bgra = w.bgra();
     let (ox, oy) = (w.at.x - origin.x as i32, w.at.y - origin.y as i32);
+    let (sx0, sy0) = (w.src.x.max(0) as u32, w.src.y.max(0) as u32);
+    let (vw, vh) = ((w.visible_size.cx.max(0) as u32).min(ww.saturating_sub(sx0)), (w.visible_size.cy.max(0) as u32).min(wh.saturating_sub(sy0)));
     let alpha = w.alpha as u32;
-    for y in 0..wh as i32 {
+    for y in 0..vh as i32 {
         let ty = oy + y;
         if ty < 0 || ty >= size[1] as i32 {
             continue;
         }
-        for x in 0..ww as i32 {
+        for x in 0..vw as i32 {
             let tx = ox + x;
             if tx < 0 || tx >= size[0] as i32 {
                 continue;
             }
-            let s = ((y as u32 * ww + x as u32) * 4) as usize;
+            let s = (((sy0 + y as u32) * ww + (sx0 + x as u32)) * 4) as usize;
             let d = ((ty as u32 * size[0] + tx as u32) * 4) as usize;
             let a = bgra[s + 3] as u32 * alpha / 255;
             for (c, from) in [(0usize, 2usize), (1, 1), (2, 0)] {

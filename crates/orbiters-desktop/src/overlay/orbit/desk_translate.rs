@@ -30,6 +30,9 @@
 
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
+use super::desk_mouse::{
+    calibration_path, load_calibration, read_vrchat_input_config, save_calibration, DeskFlight, FlightRec, GateContext, LatencyParts, MouseCounters, RawMouse, FLAG_RECORD_FOR,
+};
 use super::desktop::{client_in_frame, Gpu, PanelWindow};
 use crate::backend::Ctl;
 pub(crate) use crate::overlay::translate_flat::{screen_rect, view};
@@ -41,9 +44,8 @@ use orbiters_translate::core::{Activity, Core, Quad, Reader, MOST_SHOWN};
 use orbiters_translate::desk_follow::{DeskFollower, LookRef, Target, ViewNow};
 use orbiters_translate::follow::Gray;
 use orbiters_translate::geometry::{self, EyeView, V3};
+use orbiters_translate::mouse_view::{clip_cover_to_client, MouseViewFusion, VrchatInputConfig};
 use orbiters_translate::paint::Painted;
-#[cfg(test)]
-use orbiters_translate::place::Placed;
 use orbiters_translate::view_track::{self, Lens, Pose, FOV_DEFAULT_DEG};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -86,6 +88,10 @@ const AWAY_S: f64 = 60.0;
 /// The view turning faster than this (radians a second) is a turn; slower than [`STILL`] after one, a look is read at once.
 const TURNING: f32 = 0.5;
 const STILL: f32 = 0.08;
+/// Faster than this (radians a second, ~20 deg/s), OCR skips the frame so motion blur cannot invalidate active covers.
+const BLUR_TURN_RAD_S: f32 = 0.35;
+/// Per-line NCC budget per optical frame in mouse-primary mode (keeps 40-line boards under 10 ms/frame).
+const NCC_BUDGET_PER_FRAME: usize = 6;
 /// How often the patches are looked at for a view that moved.
 const SIGNATURE_EVERY: Duration = Duration::from_millis(100);
 /// The part of the window read (left, top, width, height, percent): VRChat's own figures along its top edge (frames a second, its hints) left out.
@@ -547,7 +553,6 @@ impl Drop for Grab {
 // --------------------------------------------------------------------------------------------- the reading thread and the host
 
 /// What the loop and the reading thread share.
-#[derive(Default)]
 struct Shared {
     /// VRChat's window and the part of its client area read (its size, and its corner in the client area), while it is on the screen; `None` otherwise. With
     /// VRChat's process, asked again before a capture starts.
@@ -574,6 +579,43 @@ struct Shared {
     status: TranslateStatus,
     /// The built-in translator's model, when it is the one translating (batch 1203).
     model: vr_translate::ModelTrack,
+    /// Primary mouse-driven view prediction fused with optical correction and calibration (batch 1210).
+    fusion: Arc<Mutex<MouseViewFusion>>,
+    /// Live menu/overlay context read on every Raw Input `WM_INPUT` packet.
+    gate_ctx: Arc<GateContext>,
+    /// Raw mouse packet counters drained each overlay turn for the flight recorder.
+    counters: Arc<MouseCounters>,
+    /// Optional numeric-only flight recorder (off by default; enabled via Record two minutes or Beta feedback).
+    flight: Option<Arc<DeskFlight>>,
+    /// Latest measured WGC capture age and optical tracking cost (milliseconds).
+    opt_capture_ms: f32,
+    opt_track_ms: f32,
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Self {
+            window: None,
+            camera: false,
+            pid: 0,
+            paused: false,
+            settings: None,
+            scene: None,
+            look: None,
+            targets: (0, Vec::new()),
+            seen: None,
+            poses: VecDeque::new(),
+            moving: false,
+            status: TranslateStatus::default(),
+            model: vr_translate::ModelTrack::default(),
+            fusion: Arc::new(Mutex::new(MouseViewFusion::new(VrchatInputConfig::default(), None))),
+            gate_ctx: Arc::new(GateContext::default()),
+            counters: Arc::new(MouseCounters::default()),
+            flight: None,
+            opt_capture_ms: 0.0,
+            opt_track_ms: 0.0,
+        }
+    }
 }
 
 /// What shows a translation: a window of ours on the screen, or, in the replay of a recording ([`tests::replay_a_recording`]), its picture drawn over a frame.
@@ -585,6 +627,11 @@ pub(crate) trait Surface: Sized {
     fn px(&self) -> [u32; 2];
     /// Showing with its corner at `at` (screen pixels), at `alpha` of 255.
     fn put(&mut self, at: POINT, alpha: u8);
+    /// Showing a clipped sub-rectangle (`src` offset and `size` pixels inside this surface) at screen position `at`.
+    fn put_clipped(&mut self, at: POINT, src: [u32; 2], size: [u32; 2], alpha: u8) {
+        let _ = (src, size);
+        self.put(at, alpha);
+    }
     fn take_down(&mut self);
 }
 
@@ -602,6 +649,9 @@ impl Surface for PanelWindow {
     fn put(&mut self, at: POINT, alpha: u8) {
         self.place_if_changed(at, alpha);
     }
+    fn put_clipped(&mut self, at: POINT, src: [u32; 2], size: [u32; 2], alpha: u8) {
+        self.place_if_changed_clipped(at, src, size, alpha);
+    }
     fn take_down(&mut self) {
         self.hide();
     }
@@ -614,13 +664,27 @@ struct Shown<W> {
     picture: Arc<Painted>,
     /// The outline its picture is drawn along (its window's pixels as laid out), a line seen slanted.
     outline: Option<[[f32; 2]; 4]>,
-    /// Its middle's direction in the world as its look placed it (the follower's, once it follows the line, wins), and its size in that look's pixels.
+    /// Its middle's direction in the world (rotation needs no depth, so pure rotation reprojects exactly), and its size in pixels.
     dir: V3,
+    /// Estimated distance to the text surface (metres; refined by parallax where available).
+    depth_m: f32,
     px: [u32; 2],
-    /// The direction it last showed at: found again far from there, it fades in there rather than leaping across.
+    /// The direction it last showed at.
     shown_dir: Option<V3>,
     alpha: f32,
     to: f32,
+    /// True once this cover has been visible on screen; returning into view after looking away shows immediately at full alpha.
+    ever_shown: bool,
+    /// True while rotated off the client viewport (kept alive in world space during the grace period).
+    away: bool,
+}
+
+/// Cover counts produced by [`Labels::animate`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AnimateCounts {
+    pub shown: u32,
+    pub clipped: u32,
+    pub away: u32,
 }
 
 /// The translations showing, each on its surface: placed from each scene, put where the follower has their lines in the world and the view will look when
@@ -661,6 +725,26 @@ pub struct Host {
     ending_since: Option<Instant>,
     /// How far ahead translations were put, and how far behind the follower's frames were, for the log.
     timing: PresentTally,
+    /// Passive Windows Raw Input listener (`RIDEV_INPUTSINK`) alive while desktop translation runs.
+    raw_mouse: Option<RawMouse>,
+    /// Cached VRChat registry preferences (`VRC_MOUSE_SENSITIVITY`, `VRC_INVERTED_MOUSE`, `FIELD_OF_VIEW`).
+    vrc_config: VrchatInputConfig,
+    vrc_config_checked: Option<Instant>,
+    /// Calibration persistence tracking.
+    saved_cal_gen: u64,
+    cal_saved_at: Option<Instant>,
+    /// Flight recorder state check throttle (1 s).
+    flight_checked: Option<Instant>,
+    flight: Option<Arc<DeskFlight>>,
+}
+
+/// Overlay/VRChat menu state supplied by the desktop loop for raw-mouse gating.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MenuGate {
+    /// VRChat's Quick Menu or Action Wheel is open (or wheel rim is opening).
+    pub vrchat_menu_open: bool,
+    /// An N4N0 overlay menu/sheet, focused text field, or Left-Alt pointer hook is active.
+    pub n4n0_menu_open: bool,
 }
 
 /// Where VRChat's window is this turn, for [`Host::update`].
@@ -678,7 +762,7 @@ impl Host {
     /// A turn of the desktop's loop: on or off as the setting says, VRChat's window where it is (`None`: not on the screen), `covered` while a menu of VRChat's or
     /// ours is up, `camera` VRChat's camera panel while ours show round it (its rim's outside, client pixels). With the camera's Translate tile on, its picture is
     /// read and translated, Translation itself on or not (batch 1206, as in a headset). Never waits.
-    pub fn update(&mut self, snap: &Snapshot, backend: &Ctl, on: Option<OnScreen>, covered: bool, camera: Option<Rect>) {
+    pub fn update(&mut self, snap: &Snapshot, backend: &Ctl, on: Option<OnScreen>, covered: bool, camera: Option<Rect>, gate_in: MenuGate) {
         self.retired.retain(|t| !t.is_finished());
         let whole = reads_window(&snap.settings.translate);
         let camera_on = snap.settings.translate.camera && orbiters_core::here::HERE.window_text;
@@ -717,26 +801,67 @@ impl Host {
         let now = Instant::now();
         let dt = self.last_turn.map_or(0.0, |t| (now - t).as_secs_f32());
         self.last_turn = Some(now);
+        let t_now = timing::seconds();
+
+        // Periodically re-read VRChat's PlayerPrefs (sensitivity, invert-Y, FOV) so live changes take effect.
+        if self.vrc_config_checked.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
+            self.vrc_config_checked = Some(now);
+            let cfg = read_vrchat_input_config();
+            if cfg != self.vrc_config {
+                self.vrc_config = cfg;
+                let fusion = self.shared.locked().fusion.clone();
+                fusion.locked().set_config(cfg);
+            }
+        }
+
         // The part read: the camera's picture, else the whole window; neither (the camera closed a moment ago, Translation itself off): nothing read or shown.
         let area = on.map(|o| match picture {
             Some(a) => a,
             None => [0, 0, o.client.x.max(0.0) as u32, o.client.y.max(0.0) as u32],
         });
-        let (scene, moving, status, seen) = {
+        let now_in = on.zip(area).map(|(o, a)| (o.window.0 as isize, [a[2], a[3]], [a[0], a[1]]));
+
+        // Flight recorder (off by default): controlled by existing diagnostics switches (Record two minutes or Beta feedback).
+        self.update_flight(snap, now_in.map(|(_, c, _)| c).unwrap_or([0, 0]), t_now);
+
+        let (scene, moving, mut status, seen, fusion, gate_ctx, counters, opt_cap_ms, opt_trk_ms) = {
             let mut s = self.shared.locked();
-            s.window = on.zip(area).map(|(o, a)| (o.window.0 as isize, [a[2], a[3]], [a[0], a[1]]));
+            s.window = now_in;
             s.camera = picture.is_some();
             s.pid = on.map_or(0, |o| o.pid);
             s.paused = covered || (picture.is_none() && !whole);
             s.settings = Some((snap.settings.translate.clone(), vr_translate::target(&snap.settings)));
-            (s.scene.take(), s.moving, TranslateStatus { model: s.model.now(ROLE), ..s.status.clone() }, s.seen.clone())
+            (
+                s.scene.take(),
+                s.moving,
+                TranslateStatus { model: s.model.now(ROLE), ..s.status.clone() },
+                s.seen.clone(),
+                s.fusion.clone(),
+                s.gate_ctx.clone(),
+                s.counters.clone(),
+                s.opt_capture_ms,
+                s.opt_track_ms,
+            )
         };
+
+        // Update live gate context for the Raw Input thread before projecting.
+        if let Some(o) = on {
+            gate_ctx.set_window(o.window.0 as isize, [o.origin.x.round() as i32, o.origin.y.round() as i32, o.client.x.round() as i32, o.client.y.round() as i32]);
+        } else {
+            gate_ctx.set_window(0, [0; 4]);
+        }
+        gate_ctx.set_menus(gate_in.vrchat_menu_open || covered, gate_in.n4n0_menu_open, picture.is_some(), !self.labels.shown.is_empty());
+
         // A menu over the view, another window, another size, the camera's picture or the window: what showed was for a view that may not be there when it comes
         // back (verify-r15).
-        let now_in = on.zip(area).map(|(o, a)| (o.window.0 as isize, [a[2], a[3]], [a[0], a[1]]));
         let hide = covered || on.is_none() || (picture.is_none() && !whole);
         if hide || now_in != self.placed_in {
             self.labels.clear();
+            if now_in != self.placed_in {
+                fusion.locked().reset_view();
+            } else if hide {
+                fusion.locked().pause();
+            }
             self.placed_in = now_in;
         }
         if let Some((scene, view, look)) = scene.filter(|_| !hide) {
@@ -752,24 +877,152 @@ impl Host {
                 s.targets = (self.placed_look, targets);
             }
         }
-        // Nothing over a menu, nothing where VRChat's window is not. The follower's latest frame while it comes, of this part's size.
-        let client = now_in.map(|(_, c, _)| [c[0] as f32, c[1] as f32]);
+        // Advance smooth optical drift blending and predict the view for the exact next DWM refresh
+        // (delayed by calibrated game latency when the overlay would otherwise lead VRChat).
+        let shows_at = timing::shows_at();
+        let (pred_pose, fov_deg, corr_now, pending_now, dpc_now, lag_ms_now, speed_now) = {
+            let mut fu = fusion.locked();
+            fu.tick_blend(t_now, dt);
+            let p = fu.pose_for_present(t_now, shows_at);
+            (p, fu.fov_v_deg(), fu.applied_correction(), fu.pending_correction(), fu.deg_per_count_x(), (fu.game_latency_s() * 1000.0) as f32, fu.angular_speed(t_now))
+        };
+        let client_u32 = now_in.map(|(_, c, _)| c);
+        let client = client_u32.map(|c| [c[0] as f32, c[1] as f32]);
         let origin = on.zip(now_in).map(|(o, (_, _, at))| pos2(o.origin.x + at[0] as f32, o.origin.y + at[1] as f32));
         let fresh = seen.filter(|(v, at)| at.elapsed() < FOLLOW_FRESH && v.lens.is_some_and(|l| Some(l.size) == client)).map(|(v, _)| v);
-        // Each translation goes where the view will look when the screen next shows it (the follower's frame is a refresh or two old by then).
-        let shows_at = timing::shows_at();
-        if let Some(v) = &fresh {
-            self.timing.turn(shows_at - v.t, v.rate);
+
+        // Primary mouse+optical fused view for main window; optical follower alone for detached camera panel.
+        let live_view = match (client_u32, picture.is_some()) {
+            (Some(c), false) if c[0] > 0 && c[1] > 0 => Some((pred_pose, Lens::new(c, fov_deg), fresh.as_deref())),
+            (Some(_), true) => fresh.as_deref().and_then(|v| v.lens.map(|l| (v.pose_at(shows_at, MOST_AHEAD_S), l, Some(v)))),
+            _ => None,
+        };
+        let draw_began = Instant::now();
+        let counts = self.labels.animate_fused(dt, hide, moving, live_view, self.placed_view.as_ref(), origin, client_u32.unwrap_or([0, 0]));
+        let draw_ms = draw_began.elapsed().as_secs_f32() * 1000.0;
+        let present_ms = ((shows_at - timing::seconds()) * 1000.0).max(0.0) as f32;
+
+        // Measure and log all four latency components (capture, tracking, draw, present) + game lag.
+        if !hide && !self.labels.shown.is_empty() {
+            let lat = LatencyParts { capture_ms: opt_cap_ms, track_ms: opt_trk_ms, draw_ms, present_ms };
+            self.timing.turn_parts(lat, lag_ms_now, speed_now, dpc_now, fov_deg);
             self.timing.note_every(Duration::from_secs(10));
+            if let Some(flight) = &self.flight {
+                let (mx, my, packets, gate_bits) = counters.take();
+                let gate_open = gate_ctx.probe().allows_mouse();
+                let opt_pose = fresh.as_deref().map_or([0.0; 2], |v| [v.pose.yaw, v.pose.pitch]);
+                flight.push(FlightRec::Frame {
+                    t: t_now,
+                    t_present: shows_at,
+                    gate_bits,
+                    gate_open,
+                    mx,
+                    my,
+                    packets,
+                    pred: [pred_pose.yaw, pred_pose.pitch],
+                    opt: opt_pose,
+                    corr: corr_now,
+                    pending: pending_now,
+                    fov: fov_deg,
+                    dpc: dpc_now,
+                    lag_ms: lag_ms_now,
+                    lat,
+                    covers: self.labels.shown.len() as u32,
+                    shown: counts.shown,
+                    clipped: counts.clipped,
+                    away: counts.away,
+                });
+            }
         }
-        let shown_now = self.labels.animate(dt, hide, moving, fresh.as_deref().map(|v| (v, shows_at)), self.placed_view.as_ref(), origin);
-        self.shared.locked().status.shown = shown_now;
-        self.report(backend, TranslateStatus { shown: shown_now, ..status });
+
+        // Persist updated calibration occasionally (never in tests without an active start).
+        self.maybe_save_calibration(&fusion);
+
+        status.shown = counts.shown;
+        status.recording_s = self.flight.as_ref().and_then(|f| f.recording_left_s());
+        self.shared.locked().status.shown = counts.shown;
+        self.report(backend, status);
     }
 
-    /// Whether a translation shows or fades: the desktop's loop then turns at the screen's pace, so that each moves as its text does.
-    pub fn showing(&self) -> bool {
-        self.labels.shown.iter().any(|s| s.alpha > 0.0 || s.to > 0.0)
+    /// True while covers exist AND either the view is actively moving (mouse or optical) or a cover is
+    /// fading: the desktop loop then synchronizes to display refresh (`DwmFlush`). False while still
+    /// so the overlay idles with zero redraws until mouse input wakes it.
+    pub fn needs_display_rate(&self) -> bool {
+        if self.labels.shown.is_empty() {
+            return false;
+        }
+        if self.labels.animating() {
+            return true;
+        }
+        let fusion = self.shared.locked().fusion.clone();
+        let active = fusion.locked().is_active(timing::seconds());
+        active
+    }
+
+    /// Sleeps up to `max_wait` while idle, waking immediately (<1 ms) when Raw Input delivers an
+    /// accepted mouse delta while covers exist.
+    pub fn wait_idle(&self, max_wait: Duration) {
+        if let Some(raw) = &self.raw_mouse {
+            raw.wait_idle(max_wait);
+        } else {
+            std::thread::sleep(max_wait);
+        }
+    }
+
+    fn update_flight(&mut self, snap: &Snapshot, client: [u32; 2], t_now: f64) {
+        let want_beta = snap.settings.mismatch.buttons;
+        if let Some(f) = &self.flight {
+            if f.flag_expired() && !want_beta {
+                self.flight = None;
+                self.shared.locked().flight = None;
+            } else if f.flag_until.is_none() && !want_beta {
+                self.flight = None;
+                self.shared.locked().flight = None;
+            }
+        }
+        if self.flight_checked.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+        self.flight_checked = Some(Instant::now());
+        let flag = orbiters_core::paths::logs_dir().join(crate::translate_words::RECORD_FLAG);
+        let want_flag = flag.is_file();
+        if (want_flag || want_beta) && self.flight.is_none() {
+            let until = want_flag.then(|| Instant::now() + FLAG_RECORD_FOR);
+            if let Some(rec) = DeskFlight::start_in(DeskFlight::flight_dir(), want_flag.then_some(flag), until) {
+                let rec = Arc::new(rec);
+                let (dpc, lag_ms) = {
+                    let fu = self.shared.locked().fusion.clone();
+                    let fu = fu.locked();
+                    (fu.deg_per_count_x(), (fu.game_latency_s() * 1000.0) as f32)
+                };
+                rec.push(FlightRec::Start {
+                    t: t_now,
+                    vrc_sens: self.vrc_config.effective_sensitivity(),
+                    vrc_fov: self.vrc_config.effective_fov_deg(),
+                    vrc_invert: self.vrc_config.invert_y,
+                    dpc,
+                    lag_ms,
+                    client,
+                });
+                self.shared.locked().flight = Some(rec.clone());
+                self.flight = Some(rec);
+            }
+        }
+    }
+
+    fn maybe_save_calibration(&mut self, fusion: &Arc<Mutex<MouseViewFusion>>) {
+        if self.cal_saved_at.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
+            return;
+        }
+        let (gen, cal) = {
+            let fu = fusion.locked();
+            (fu.calibration_generation(), fu.calibration())
+        };
+        if gen != self.saved_cal_gen && cal.sens_samples >= 3 {
+            save_calibration(&calibration_path(), &cal);
+            self.saved_cal_gen = gen;
+            self.cal_saved_at = Some(Instant::now());
+        }
     }
 
     /// Each translation showing laid again, in order: where ours lie changed ([`super::desktop::stack`]).
@@ -786,8 +1039,18 @@ impl Host {
 
     fn start(&mut self) {
         self.stop = Arc::new(AtomicBool::new(false));
+        let cfg = read_vrchat_input_config();
+        let saved_cal = load_calibration(&calibration_path());
+        self.vrc_config = cfg;
+        self.vrc_config_checked = Some(Instant::now());
+        let fusion = Arc::new(Mutex::new(MouseViewFusion::new(cfg, saved_cal)));
+        self.saved_cal_gen = fusion.locked().calibration_generation();
+        self.cal_saved_at = Some(Instant::now());
+        let gate_ctx = Arc::new(GateContext::default());
+        let counters = Arc::new(MouseCounters::default());
+        self.raw_mouse = RawMouse::start(fusion.clone(), gate_ctx.clone(), counters.clone());
         let status = TranslateStatus { state: TranslateState::Starting, ..Default::default() };
-        self.shared = Arc::new(Mutex::new(Shared { status, ..Default::default() }));
+        self.shared = Arc::new(Mutex::new(Shared { status, fusion, gate_ctx, counters, ..Default::default() }));
         let (shared, stop) = (self.shared.clone(), self.stop.clone());
         self.thread = std::thread::Builder::new().name("desk translate".into()).spawn(move || run(&shared, &stop)).ok(); // i18n: not shown (a thread's name)
         let (shared, stop) = (self.shared.clone(), self.stop.clone());
@@ -795,6 +1058,18 @@ impl Host {
     }
 
     fn stop_thread(&mut self) {
+        let fusion = self.shared.locked().fusion.clone();
+        let (gen, cal) = {
+            let fu = fusion.locked();
+            (fu.calibration_generation(), fu.calibration())
+        };
+        if gen != self.saved_cal_gen && cal.sens_samples >= 3 {
+            save_calibration(&calibration_path(), &cal);
+            self.saved_cal_gen = gen;
+        }
+        self.raw_mouse = None;
+        self.flight = None;
+        self.shared.locked().flight = None;
         self.stop.store(true, Ordering::Relaxed);
         vr_translate::stop_downloads();
         if let Some(t) = self.thread.take() {
@@ -825,12 +1100,29 @@ fn camera_area(panel: Rect, client: Vec2) -> Option<[u32; 4]> {
     (x0 >= 0.0 && y0 >= 0.0 && x1 <= client.x && y1 <= client.y && x1 - x0 >= 160.0 && y1 - y0 >= 90.0).then(|| [x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32])
 }
 
-/// Where a quad shows on the screen: its window's middle direction, its size, and, a line seen slanted (narrower at its far end), its corners in the
+/// Where a quad shows on the screen: its window's middle direction, estimated depth, its size, and, a line seen slanted (narrower at its far end), its corners in the
 /// window's pixels, along which its picture is drawn.
 struct LabelAt {
     dir: V3,
+    depth_m: f32,
     px: [u32; 2],
     outline: Option<[[f32; 2]; 4]>,
+}
+
+/// True when a projected quad lies within (or barely touching) the look's viewport without
+/// extreme grazing-frustum perspective blowup.
+fn in_viewport(middle: [f32; 2], size: [f32; 2], view: &EyeView) -> bool {
+    let [vw, vh] = view.size;
+    middle[0].is_finite()
+        && middle[1].is_finite()
+        && size[0].is_finite()
+        && size[1].is_finite()
+        && middle[0] >= -0.05 * vw
+        && middle[0] <= 1.05 * vw
+        && middle[1] >= -0.05 * vh
+        && middle[1] <= 1.05 * vh
+        && size[0] <= vw
+        && size[1] <= vh
 }
 
 /// The middle's direction of a quad seen from the eye at the origin, and its size in pixels of a view of `f` pixels a unit tangent.
@@ -844,26 +1136,31 @@ fn quad_on_screen(q: &Quad, view: &EyeView) -> Option<LabelAt> {
         let ray = view.ray(middle).1;
         geometry::scale(ray, 1.0 / geometry::norm(ray).max(1e-6))
     };
+    let f = view.pixels_per_radian();
+    let nom = [q.width / d * f, q.height / d * f];
+    let max_dim = (nom[0].hypot(nom[1]) * 2.0).max(32.0);
     // Batch 1209 (Enzo's board at an angle): a line seen slanted gets a window as large as its outline's box, its picture drawn along the outline, clear
     // about it; an upright window left one end's letters standing out above it and the other's below.
+    // Guard against near-plane grazing blowups when an off-screen track is still barely in front of z = 0.
     if let Some(outline) = q.outline_from(view).and_then(|o| orbiters_translate::paint::slanted_cover(&o)) {
         let (lo, hi) = outline.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(lo, hi), p| ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]));
         let (lo, hi) = ([lo[0].floor(), lo[1].floor()], [hi[0].ceil(), hi[1].ceil()]);
-        let px = [(hi[0] - lo[0]).max(1.0) as u32, (hi[1] - lo[1]).max(1.0) as u32];
-        if px[0] <= 8192 && px[1] <= 8192 {
+        let mid = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
+        let size = [(hi[0] - lo[0]).max(1.0), (hi[1] - lo[1]).max(1.0)];
+        if size[0] <= max_dim && size[1] <= max_dim && in_viewport(mid, size, view) {
+            let px = [size[0] as u32, size[1] as u32];
             let outline = outline.map(|p| [p[0] - lo[0], p[1] - lo[1]]);
-            return Some(LabelAt { dir: towards([(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0]), px, outline: Some(outline) });
+            return Some(LabelAt { dir: towards(mid), depth_m: d, px, outline: Some(outline) });
         }
     }
     // As large as it is seen in the look's picture, about the middle of its outline there (batch 1209): off the picture's
     // middle a line is larger than its angle times the pixels a radian, and a window that size about its centre's direction
     // left the line's ends standing out, more on one side.
-    let f = view.pixels_per_radian();
     let (dir, [w, h]) = match q.seen_from(view) {
-        Some((middle, size)) => (towards(middle), size),
-        None => (geometry::scale(c, 1.0 / d), [q.width / d * f, q.height / d * f]),
+        Some((middle, size)) if size[0] <= max_dim && size[1] <= max_dim && in_viewport(middle, size, view) => (towards(middle), size),
+        _ => (geometry::scale(c, 1.0 / d), [nom[0].min(view.size[0]), nom[1].min(view.size[1])]),
     };
-    Some(LabelAt { dir, px: [w.round().max(1.0) as u32, h.round().max(1.0) as u32], outline: None })
+    Some(LabelAt { dir, depth_m: d, px: [w.round().max(1.0) as u32, h.round().max(1.0) as u32], outline: None })
 }
 
 /// What a window of `to` pixels shows of `picture`: scaled to it, or drawn along `outline` (its pixels as `px` laid it out, stretched to `to`).
@@ -911,8 +1208,23 @@ impl<W: Surface> Labels<W> {
                 s.to = 0.0;
             }
         }
-        for (q, LabelAt { dir, px, outline }) in wanted {
+        for (q, LabelAt { dir, depth_m, px, outline }) in wanted {
             let at = self.shown.iter().position(|s| s.track == q.track);
+            // If this cover already exists and wasn't cleanly inside the look's viewport (e.g. user
+            // looked away or the track grazed the extreme frustum edge while OCR ran elsewhere), keep
+            // its existing window/outline/size/direction intact so looking back restores it unchanged.
+            if let Some(i) = at {
+                if q.seen_from(view).is_none_or(|(mid, sz)| !in_viewport(mid, sz, view)) {
+                    let s = &mut self.shown[i];
+                    if !Arc::ptr_eq(&s.picture, &q.picture) {
+                        let have = s.window.px();
+                        s.window.show(&window_pixels(&q.picture, s.outline.as_ref(), s.px, have));
+                        s.picture = q.picture.clone();
+                    }
+                    s.to = 1.0;
+                    continue;
+                }
+            }
             let fresh = |q: &Quad| -> Option<W> {
                 let mut window = W::made(px)?;
                 window.show(&window_pixels(&q.picture, outline.as_ref(), px, px));
@@ -928,7 +1240,13 @@ impl<W: Surface> Labels<W> {
                         s.picture = q.picture.clone();
                         s.outline = outline;
                     }
-                    s.dir = dir;
+                    // Blend gently toward fresh OCR re-anchor to avoid 1-2 px jitter; snap only on large relocation (>20 deg).
+                    if s.ever_shown && geometry::dot(s.dir, dir) > 0.94 {
+                        s.dir = geometry::normalized(geometry::add(geometry::scale(s.dir, 0.7), geometry::scale(dir, 0.3)));
+                    } else {
+                        s.dir = dir;
+                    }
+                    s.depth_m = depth_m;
                     s.to = 1.0;
                 }
                 Some(i) => {
@@ -936,23 +1254,155 @@ impl<W: Surface> Labels<W> {
                     if let Some(window) = fresh(q) {
                         let was = &mut self.shown[i];
                         was.window.take_down();
-                        *was = Shown { window, track: q.track, picture: q.picture.clone(), outline, dir, px, shown_dir: was.shown_dir, alpha: was.alpha, to: 1.0 };
+                        *was = Shown {
+                            window,
+                            track: q.track,
+                            picture: q.picture.clone(),
+                            outline,
+                            dir,
+                            depth_m,
+                            px,
+                            shown_dir: was.shown_dir,
+                            alpha: was.alpha,
+                            to: 1.0,
+                            ever_shown: was.ever_shown,
+                            away: was.away,
+                        };
                     }
                 }
                 None => {
                     if let Some(window) = fresh(q) {
-                        self.shown.push(Shown { window, track: q.track, picture: q.picture.clone(), outline, dir, px, shown_dir: None, alpha: 0.0, to: 1.0 });
+                        self.shown.push(Shown {
+                            window,
+                            track: q.track,
+                            picture: q.picture.clone(),
+                            outline,
+                            dir,
+                            depth_m,
+                            px,
+                            shown_dir: None,
+                            alpha: 0.0,
+                            to: 1.0,
+                            ever_shown: false,
+                            away: false,
+                        });
                     }
                 }
             }
         }
     }
 
-    /// Fades each toward where it goes and puts it on the screen over VRChat's window (its corner at `origin`). With the follower's latest frame (`seen`, and when
-    /// the screen next shows what is placed now): where its line is in the world, through the view as it will be then (moved on at its speed), shown while the
-    /// follower finds it ([`orbiters_translate::desk_follow::LineNow::shows`]); one the follower does not have yet (a look read it a moment ago) waits for it. Without the follower: where the
-    /// last look saw it (`fallback`), while the view is still (`moving`: it goes). `hide`: all go at once (a menu, no window). Found again far from where it
-    /// showed, it fades in there, never leaps across. Says how many show.
+    /// True while any visible cover is mid-fade.
+    fn animating(&self) -> bool {
+        self.shown.iter().any(|s| !s.away && (s.alpha - s.to).abs() > 1e-3)
+    }
+
+    /// Projects every active cover through the latency-matched fused view `(pose, lens)`, refining each
+    /// anchor smoothly from optical per-line parallax when confirmed, clipping at the client edges
+    /// instead of dropping, and keeping covers alive across look-away/look-back within the grace period.
+    ///
+    /// Covers are NEVER dropped because per-line NCC missed during motion; they only fade out when
+    /// `s.to == 0.0` (a fresh still reading showed the text gone or changed) or `hide == true` (menu).
+    fn animate_fused(
+        &mut self,
+        dt: f32,
+        hide: bool,
+        moving: bool,
+        live: Option<(Pose, Lens, Option<&ViewNow>)>,
+        fallback: Option<&EyeView>,
+        origin: Option<Pos2>,
+        client: [u32; 2],
+    ) -> AnimateCounts {
+        let mut counts = AnimateCounts::default();
+        for s in &mut self.shown {
+            if hide {
+                s.alpha = 0.0;
+                s.away = false;
+                s.shown_dir = None;
+                s.window.take_down();
+                continue;
+            }
+            let (projected, lens_f) = match live {
+                Some((pose, lens, opt)) => {
+                    // Smoothly absorb unambiguous per-line NCC parallax (walking WASD) without ever jumping
+                    // or letting low-contrast / clipped matches drag a cover onto an adjacent row.
+                    if let Some(v) = opt {
+                        if v.step.moved_px < 12.0 {
+                            if let Some(l) = v.line(s.track) {
+                                let fresh_hit = !l.clipped
+                                    && l.seen_at.is_some_and(|st| (v.t - st).abs() < 0.25)
+                                    && l.score >= 0.86;
+                                if fresh_hit {
+                                    let shift_rad = geometry::dot(s.dir, l.dir).clamp(-1.0, 1.0).acos();
+                                    if shift_rad < 0.07 {
+                                        let k = (dt / 0.12).clamp(0.05, 0.30);
+                                        let blended = geometry::add(geometry::scale(s.dir, 1.0 - k), geometry::scale(l.dir, k));
+                                        s.dir = geometry::normalized(blended);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    (lens.project(&pose.rows(), s.dir), lens.f())
+                }
+                None => {
+                    if moving {
+                        (None, fallback.map_or(1000.0, EyeView::pixels_per_radian))
+                    } else {
+                        (fallback.and_then(|view| view.project(s.dir)), fallback.map_or(1000.0, EyeView::pixels_per_radian))
+                    }
+                }
+            };
+            let clipped = projected.and_then(|c| clip_cover_to_client(c, s.px, client));
+            let _ = lens_f;
+            if let (Some(o), Some(cr)) = (origin, clipped) {
+                if s.away && s.ever_shown && s.to > 0.0 {
+                    // Returned into view within the grace period: restore immediately at full opacity before OCR.
+                    s.alpha = s.to;
+                } else {
+                    let step = dt / FADE.as_secs_f32();
+                    s.alpha = if s.to > s.alpha { (s.alpha + step).min(s.to) } else { (s.alpha - step).max(s.to) };
+                }
+                s.away = false;
+                if s.alpha > 0.0 {
+                    let at = POINT { x: o.x.round() as i32 + cr.dst[0], y: o.y.round() as i32 + cr.dst[1] };
+                    s.window.put_clipped(at, cr.src, cr.size, (s.alpha * 255.0).round() as u8);
+                    s.shown_dir = Some(s.dir);
+                    if s.alpha >= 0.5 {
+                        s.ever_shown = true;
+                        counts.shown += 1;
+                        if cr.clipped {
+                            counts.clipped += 1;
+                        }
+                    }
+                } else {
+                    s.window.take_down();
+                    s.shown_dir = None;
+                }
+            } else {
+                // Anchor rotated off-screen (or behind camera, or no fallback while moving): hide its window
+                // cleanly, keeping the anchor alive in world space while `s.to > 0.0`.
+                s.window.take_down();
+                if live.is_none() && moving {
+                    let step = dt / FADE.as_secs_f32();
+                    s.alpha = (s.alpha - step).max(0.0);
+                    s.away = false;
+                } else if s.to > 0.0 {
+                    s.away = true;
+                    counts.away += 1;
+                } else {
+                    s.alpha = 0.0;
+                    s.away = false;
+                    s.shown_dir = None;
+                }
+            }
+        }
+        self.shown.retain(|s| s.to > 0.0 || s.alpha > 0.0);
+        counts
+    }
+
+    /// Legacy optical-only animation path kept for A/B comparison in the replay harness and tests.
+    #[cfg(test)]
     fn animate(&mut self, dt: f32, hide: bool, moving: bool, seen: Option<(&ViewNow, f64)>, fallback: Option<&EyeView>, origin: Option<Pos2>) -> u32 {
         for s in &mut self.shown {
             let (visible, at) = match seen {
@@ -1027,29 +1477,44 @@ fn follow_unless_stopped(
     Some(core.follow(now, look, lines, timings, gaze))
 }
 
-/// The follower: the view's turn and each line shown, in every new frame of VRChat's window ([`DeskFollower`]), on a capture of its own, so a look being read
-/// meanwhile (a third of a second) never holds it up. The turn is measured on a quarter-size picture the graphics card makes; each line is looked for in a
-/// small part of the whole-size frame about where the turn puts it. What it finds goes to the host ([`Shared::seen`]) and the turns by time to the reading
-/// thread ([`Shared::poses`]). Nothing while a menu is up or VRChat's window is not on the screen.
+/// Converts a WGC frame's `SystemRelativeTime` and its QPC arrival timestamp into a coherent frame
+/// display timestamp on the QPC clock, plus capture age (milliseconds).
+fn frame_show_time(sys_time: f64, arrival_qpc: f64) -> (f64, f32) {
+    let diff = arrival_qpc - sys_time;
+    if diff.abs() < 0.15 {
+        // WGC's `SystemRelativeTime` is coherent with QPC (may be compose target time slightly ahead of arrival).
+        (sys_time, (diff * 1000.0).max(0.0) as f32)
+    } else {
+        (arrival_qpc, 0.0)
+    }
+}
+
+/// The follower: optical view tracking and per-line parallax refinement ([`DeskFollower`]) on a capture of its own.
+/// Seeded with mouse-predicted rotations from [`MouseViewFusion`], feeds optical deltas back to remove drift and
+/// calibrate sensitivity/latency/FOV, and runs round-robin per-line NCC (`NCC_BUDGET_PER_FRAME`) so even 40-line
+/// boards stay fast (~6-9 ms/frame) without stalling.
 fn follow_run(shared: &Mutex<Shared>, stop: &AtomicBool) {
     let Some(gpu) = Gpu::new().map_err(|e| log_warn!("desk translate follow: {e}", e = e)).ok() else { return }; // i18n: not shown (a log's line)
     let mut grab: Option<Grab> = None;
     let mut follower: Option<DeskFollower> = None;
     let mut tally = FollowTally::default();
     let mut last_t = f64::MIN;
+    let mut prev_show_t: Option<f64> = None;
     while !stop.load(Ordering::Relaxed) {
-        let (window, paused, pid, targets, look) = {
+        let (window, paused, pid, camera, targets, look, fusion, flight) = {
             let s = shared.locked();
-            (s.window, s.paused, s.pid, s.targets.clone(), s.look.clone())
+            (s.window, s.paused, s.pid, s.camera, s.targets.clone(), s.look.clone(), s.fusion.clone(), s.flight.clone())
         };
         let Some((hwnd, client, offset)) = window else {
             follower = None;
+            prev_show_t = None;
             std::thread::sleep(Duration::from_millis(30));
             continue;
         };
         if grab.as_ref().is_none_or(|g| g.window != hwnd) {
             grab = Some(&gpu).filter(|_| super::desktop::is_vrchat_window(HWND(hwnd as *mut _), pid)).and_then(|g| Grab::new(HWND(hwnd as *mut _), g).map_err(|e| log_warn!("desk translate follow: {e}", e = e)).ok()); // i18n: not shown (a log's line)
             follower = None;
+            prev_show_t = None;
             if grab.is_none() {
                 std::thread::sleep(Duration::from_millis(500));
                 continue;
@@ -1060,10 +1525,12 @@ fn follow_run(shared: &Mutex<Shared>, stop: &AtomicBool) {
             // The camera's picture and the window are not one view.
             g.offset = offset;
             follower = None;
+            prev_show_t = None;
         }
         if !g.newest() {
             // Another size: what was read no longer lies where it was.
             follower = None;
+            prev_show_t = None;
             continue;
         }
         if paused {
@@ -1072,6 +1539,7 @@ fn follow_run(shared: &Mutex<Shared>, stop: &AtomicBool) {
                 f.view.pause();
                 f.forget_lines();
             }
+            prev_show_t = None;
             std::thread::sleep(Duration::from_millis(30));
             continue;
         }
@@ -1080,6 +1548,8 @@ fn follow_run(shared: &Mutex<Shared>, stop: &AtomicBool) {
             continue;
         }
         last_t = g.time;
+        let arrival = timing::seconds();
+        let (t_show, capture_ms) = frame_show_time(g.time, arrival);
         let began = Instant::now();
         let Some(small) = g.small(client) else {
             std::thread::sleep(Duration::from_millis(5));
@@ -1087,18 +1557,82 @@ fn follow_run(shared: &Mutex<Shared>, stop: &AtomicBool) {
         };
         if follower.as_ref().is_none_or(|f| f.view.size() != client) {
             // A new view: its turns start again from straight ahead, none of the last one's kept.
-            follower = Some(DeskFollower::new(client, SMALL as f32));
+            let mut df = DeskFollower::new(client, SMALL as f32);
+            if let Some(fov) = fusion.locked().authoritative_fov_deg() {
+                df.view.set_fov_deg(fov);
+            }
+            follower = Some(df);
+            prev_show_t = None;
             let mut s = shared.locked();
             s.poses.clear();
             s.seen = None;
         }
         let Some(f) = follower.as_mut() else { continue };
+        // Keep optical FOV aligned with VRChat's registry FOV when known; otherwise let ViewTracker learn it optically.
+        if !camera {
+            if let Some(fov) = fusion.locked().authoritative_fov_deg() {
+                f.view.set_fov_deg(fov);
+            }
+        }
+        // Seed optical LK with mouse-predicted rotation when tracking the main desktop view.
+        let prior = if !camera {
+            prev_show_t.and_then(|pt| fusion.locked().prior_delta_for_optical(pt, t_show))
+        } else {
+            None
+        };
+        let (step, opt_delta, opt_lens) = f.step_view(&small, t_show, prior);
+
+        // Feed optical delta into MouseViewFusion (calibration + slow drift correction + non-mouse rotation).
+        let (opt_update, auth_pose, auth_lens, fast_turn, dpc_now, lag_ms_now, fov_now) = if !camera {
+            let t_now = timing::seconds();
+            let mut fu = fusion.locked();
+            let u = match prev_show_t {
+                Some(pt) if t_show > pt => fu.on_optical(pt, t_show, opt_delta, step.sure, Some(opt_lens.fov_v.to_degrees())),
+                _ => Default::default(),
+            };
+            let pose = fu.pose_at_frame(t_show, t_now);
+            let lens = Lens::new(client, fu.fov_v_deg());
+            let speed = fu.angular_speed(t_now);
+            let fast = speed > 0.45 || step.moved_px > 36.0;
+            (u, pose, lens, fast, fu.deg_per_count_x(), (fu.game_latency_s() * 1000.0) as f32, fu.fov_v_deg())
+        } else {
+            let (_, p) = f.view.now().unwrap_or((t_show, Pose::default()));
+            let fast = step.moved_px > 36.0;
+            (Default::default(), p, opt_lens, fast, 0.0, 0.0, opt_lens.fov_v.to_degrees())
+        };
+        prev_show_t = Some(t_show);
+
         // A line's picture is taken only from the look its targets were placed from (a newer look's scene comes within a turn of the host's).
         let look = look.filter(|l| l.no == targets.0 && l.gray.w == client[0] && l.gray.h == client[1]);
-        let now = f.frame(&small, g.time, look.as_ref(), &targets.1, &mut |parts| g.read_many(parts));
-        tally.frame(&now, began.elapsed(), timing::seconds() - now.t);
+        let budget = if camera { None } else { Some(NCC_BUDGET_PER_FRAME) };
+        let now = f.track_lines(step, opt_delta, auth_pose, auth_lens, t_show, fast_turn, budget, prior.is_some(), look.as_ref(), &targets.1, &mut |parts| g.read_many(parts));
+        let took = began.elapsed();
+        let step_ms = took.as_secs_f32() * 1000.0;
+        tally.frame(&now, took, timing::seconds() - now.t);
         tally.note_every(Duration::from_secs(10));
+        if let Some(fl) = &flight {
+            fl.push(FlightRec::Optical {
+                t: timing::seconds(),
+                t_frame: t_show,
+                sure: step.sure,
+                opt_delta,
+                mouse_delta: opt_update.mouse_delta,
+                err: opt_update.error,
+                res_px: step.residual_px,
+                moved_px: step.moved_px,
+                step_ms,
+                lines: now.lines.len() as u32,
+                ncc_ran: now.ncc_ran,
+                ncc_hit: now.ncc_hit,
+                dpc: dpc_now,
+                lag_ms: lag_ms_now,
+                fov: fov_now,
+                suppressed: opt_update.suppressed,
+            });
+        }
         let mut s = shared.locked();
+        s.opt_capture_ms = capture_ms;
+        s.opt_track_ms = step_ms;
         s.poses.push_back((now.t, now.pose));
         while s.poses.front().is_some_and(|(t, _)| now.t - t > 4.0) {
             s.poses.pop_front();
@@ -1242,25 +1776,38 @@ impl FollowTally {
     }
 }
 
-/// How far ahead of the follower's frame translations were put (seconds), and how fast the view turned then, told to the translation log every few seconds.
+/// End-to-end latency breakdown (capture, tracking, draw, present) and calibrated mouse/game-lag
+/// parameters, written to `translate.log` every 10 s while covers are active.
 struct PresentTally {
     since: Instant,
     turns: u32,
-    ahead: f64,
+    capture_ms: f64,
+    track_ms: f64,
+    draw_ms: f64,
+    present_ms: f64,
+    game_lag_ms: f64,
     fastest: f32,
+    dpc: f32,
+    fov: f32,
 }
 
 impl Default for PresentTally {
     fn default() -> Self {
-        Self { since: Instant::now(), turns: 0, ahead: 0.0, fastest: 0.0 }
+        Self { since: Instant::now(), turns: 0, capture_ms: 0.0, track_ms: 0.0, draw_ms: 0.0, present_ms: 0.0, game_lag_ms: 0.0, fastest: 0.0, dpc: 0.0, fov: 0.0 }
     }
 }
 
 impl PresentTally {
-    fn turn(&mut self, ahead: f64, rate: [f32; 2]) {
+    fn turn_parts(&mut self, lat: LatencyParts, game_lag_ms: f32, speed_rad_s: f32, dpc: f32, fov: f32) {
         self.turns += 1;
-        self.ahead += ahead;
-        self.fastest = self.fastest.max(rate[0].hypot(rate[1]));
+        self.capture_ms += f64::from(lat.capture_ms);
+        self.track_ms += f64::from(lat.track_ms);
+        self.draw_ms += f64::from(lat.draw_ms);
+        self.present_ms += f64::from(lat.present_ms);
+        self.game_lag_ms += f64::from(game_lag_ms);
+        self.fastest = self.fastest.max(speed_rad_s);
+        self.dpc = dpc;
+        self.fov = fov;
     }
 
     fn note_every(&mut self, every: Duration) {
@@ -1268,7 +1815,19 @@ impl PresentTally {
             return;
         }
         if self.turns > 0 {
-            vr_translate::note(&format!("desktop translations: put {:.0} ms ahead of the frame they were found in, view turning at most {:.0} degrees a second", self.ahead * 1000.0 / self.turns as f64, self.fastest.to_degrees())); // i18n: not shown (a log's line)
+            let n = self.turns as f64;
+            vr_translate::note(&format!(
+                "desktop translations: {} turns (capture {:.1} ms, optical track {:.1} ms, draw {:.2} ms, present {:.1} ms; calibrated game lag {:.1} ms, {:.4} deg/count, FOV {:.1} deg, peak {:.0} deg/s)", // i18n: not shown (a log's line)
+                self.turns,
+                self.capture_ms / n,
+                self.track_ms / n,
+                self.draw_ms / n,
+                self.present_ms / n,
+                self.game_lag_ms / n,
+                self.dpc,
+                self.fov,
+                self.fastest.to_degrees()
+            ));
         }
         *self = Self::default();
     }
@@ -1286,13 +1845,21 @@ fn set_state(shared: &Mutex<Shared>, state: TranslateState) {
     shared.locked().status.state = state;
 }
 
-/// Where the view looked when a look's picture was taken (`t`, the frames' clock), from the follower's turns; the field of view it learnt; and whether it follows
-/// the view now (its latest frame fresh and sure, for a window of `client`), with the view's speed (radians a second).
-fn view_for_look(shared: &Mutex<Shared>, t: f64, client: [u32; 2]) -> (Option<Pose>, Option<f32>, Option<f32>) {
+/// Where the view looked when a look's picture was taken (`t_show`, frame display time on QPC),
+/// from the mouse+optical fused tracker (main window) or optical follower (camera panel).
+fn view_for_look(shared: &Mutex<Shared>, t_show: f64, client: [u32; 2], camera: bool) -> (Option<Pose>, Option<f32>, Option<f32>) {
     let s = shared.locked();
+    if !camera {
+        let fu = s.fusion.locked();
+        let t_now = timing::seconds();
+        let pose = fu.pose_at_frame(t_show, t_now);
+        let fov = fu.fov_v_deg();
+        let speed = fu.angular_speed(t_now);
+        return (Some(pose), Some(fov), Some(speed));
+    }
     let size = [client[0] as f32, client[1] as f32];
     let fresh = s.seen.as_ref().filter(|(v, at)| at.elapsed() < FOLLOW_FRESH && v.step.sure && v.lens.is_some_and(|l| l.size == size)).map(|(v, _)| v.clone());
-    let pose = fresh.as_ref().and_then(|v| view_track::pose_in(&s.poses, v.rate, t));
+    let pose = fresh.as_ref().and_then(|v| view_track::pose_in(&s.poses, v.rate, t_show));
     (pose, fresh.as_ref().and_then(|v| v.lens).map(|l| l.fov_v.to_degrees()), fresh.map(|v| v.rate[0].hypot(v.rate[1])))
 }
 
@@ -1487,20 +2054,29 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
             motion.sample(g.signature(client));
             shared.locked().moving = motion.moving();
         }
-        // Where the view looked for this frame, as the follower measured it. While it follows, a look is read even as the view turns (its lines are placed in
-        // the world through the view of their own frame), and once a fast turn slows down, at once; without it, only while the view is still.
-        let (pose, fov, speed) = view_for_look(shared, g.time, client);
+        // Where the view looked for this frame, from the mouse+optical fused tracker (or optical for camera panel).
+        // Skip OCR during fast turns (> BLUR_TURN_RAD_S) so motion blur never invalidates active covers; once the
+        // turn slows down (`settled`), read immediately.
+        let (t_show, _) = frame_show_time(g.time, timing::seconds());
+        let (pose, fov, speed) = view_for_look(shared, t_show, client, camera);
         let tracked = pose.is_some() && speed.is_some();
-        if speed.is_some_and(|v| v > TURNING) {
+        let speed_val = speed.unwrap_or(0.0);
+        if speed_val > TURNING || speed_val > BLUR_TURN_RAD_S {
             turned = true;
         }
+        let blurred = speed_val > BLUR_TURN_RAD_S;
         let settled = turned && speed.is_some_and(|v| v < STILL);
         let pace = vr_translate::pace_for(cost, false, quiet);
         let due = settled || motion.needs_look() || last_look.is_none_or(|t| t.elapsed() >= pace);
-        let blocked = !tracked && motion.moving();
+        let blocked = blurred || (!tracked && motion.moving());
         if blocked || !due {
             rate.moving += u32::from(blocked);
-            std::thread::sleep(Duration::from_millis(30));
+            if blurred && due {
+                if let Some(fl) = shared.locked().flight.clone() {
+                    fl.push(FlightRec::Look { t: timing::seconds(), cost_ms: 0, speed: speed_val, quads: 0, tracks: core.tracker.tracks.len() as u32, skipped_blur: true });
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
             continue;
         }
         if settled {
@@ -1511,10 +2087,31 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
             std::thread::sleep(Duration::from_millis(30));
             continue;
         };
-        // Where the follower has each line it finds as this picture is taken: the tracker holds them there, so that a line read again is the same line.
+        // Protect active covers while the view is moving slowly (so blurred reads never delete them), and hold
+        // NCC-confirmed walking positions on still looks without hiding a genuine text disappearance.
+        let moving_look = speed_val > STILL;
         let held: Vec<(u64, V3)> = {
             let s = shared.locked();
-            s.seen.as_ref().filter(|(_, at)| at.elapsed() < FOLLOW_FRESH).map(|(v, _)| v.lines.iter().filter(|l| l.shows(v.t)).map(|l| (l.track, l.dir)).collect()).unwrap_or_default()
+            let mut out: Vec<(u64, V3)> = s
+                .seen
+                .as_ref()
+                .filter(|(_, at)| at.elapsed() < FOLLOW_FRESH)
+                .map(|(v, _)| {
+                    v.lines
+                        .iter()
+                        .filter(|l| moving_look || l.shows(v.t))
+                        .map(|l| (l.track, l.dir))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if moving_look {
+                for t in &s.targets.1 {
+                    if !out.iter().any(|(id, _)| *id == t.track) {
+                        out.push((t.track, t.dir));
+                    }
+                }
+            }
+            out
         };
         motion.looked(motion.last_sample().or_else(|| g.signature(client)));
         last_look = Some(began);
@@ -1538,7 +2135,7 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
         let gaze = ([0.0; 3], pose.forward());
         let now = started.elapsed().as_secs_f64() - began.elapsed().as_secs_f64();
         cost = began.elapsed();
-        rate.look(cost, speed.is_some_and(|v| v > STILL));
+        rate.look(cost, moving_look);
         rate.note_every(Duration::from_secs(10));
         let mut s = shared.locked();
         match read {
@@ -1548,6 +2145,16 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
                 // Turned off during the read: what it found is never followed, nor asked for (verify-r15 B7).
                 let Some(scene) = follow_unless_stopped(&mut core, stop, now, &look, lines, timings, gaze) else { break };
                 quiet = !core.tracker.tracks.iter().any(|t| t.id > before);
+                if let Some(fl) = &s.flight {
+                    fl.push(FlightRec::Look {
+                        t: timing::seconds(),
+                        cost_ms: cost.as_millis() as u32,
+                        speed: speed_val,
+                        quads: scene.quads.len() as u32,
+                        tracks: core.tracker.tracks.len() as u32,
+                        skipped_blur: false,
+                    });
+                }
                 s.status.looks += 1;
                 if s.status.first_line.is_none() {
                     s.status.first_line = vr_translate::first_line(&core);
@@ -1887,16 +2494,19 @@ mod tests {
             t,
             pose,
             rate,
+            opt_delta: [0.0; 2],
             lens: Some(Lens::new(size, FOV_DEFAULT_DEG)),
             step: Default::default(),
+            ncc_ran: 0,
+            ncc_hit: 0,
             lines: lines.iter().map(|(track, dir, seen_at)| LineNow { track: *track, dir: *dir, seen_at: *seen_at, in_view: true, clipped: false, score: 0.9 }).collect(),
         }
     }
 
-    /// Where a translation's window's middle is on the screen (its corner is put, as whole pixels).
+    /// Where a translation's window's middle is on the screen (its full unclipped centre, even when clipped at a viewport edge).
     fn middle(l: &Labels<Canvas>, track: u64) -> Option<Pos2> {
         let s = l.shown.iter().find(|s| s.track == track)?;
-        s.window.at.map(|(x, y, _)| pos2(x as f32 + s.px[0] as f32 / 2.0, y as f32 + s.px[1] as f32 / 2.0))
+        s.window.at.map(|(x, y, sx, sy, _, _, _)| pos2((x - sx as i32) as f32 + s.px[0] as f32 / 2.0, (y - sy as i32) as f32 + s.px[1] as f32 / 2.0))
     }
 
     /// Batch 1206 (Enzo's recording: translations stayed put while the view turned, faded before the view stopped, and came back where the text had been): a
@@ -2066,7 +2676,8 @@ mod tests {
     struct Canvas {
         px: [u32; 2],
         picture: Vec<u8>,
-        at: Option<(i32, i32, u8)>,
+        /// `(dst_x, dst_y, src_x, src_y, vis_w, vis_h, alpha)`
+        at: Option<(i32, i32, u32, u32, u32, u32, u8)>,
     }
 
     impl Surface for Canvas {
@@ -2080,11 +2691,195 @@ mod tests {
             self.px
         }
         fn put(&mut self, at: POINT, alpha: u8) {
-            self.at = Some((at.x, at.y, alpha));
+            self.at = Some((at.x, at.y, 0, 0, self.px[0], self.px[1], alpha));
+        }
+        fn put_clipped(&mut self, at: POINT, src: [u32; 2], size: [u32; 2], alpha: u8) {
+            self.at = Some((at.x, at.y, src[0], src[1], size[0], size[1], alpha));
         }
         fn take_down(&mut self) {
             self.at = None;
         }
+    }
+
+    /// Mouse-driven view prediction moves covers with zero delay, clips them cleanly at client
+    /// edges instead of dropping them, and keeps their world anchor alive once rotated off-screen.
+    #[test]
+    fn a_translation_tracks_from_mouse_and_clips_at_edges() {
+        use orbiters_translate::mouse_view::{CalibrationState, GateState, VrchatInputConfig};
+        let size = [1280u32, 720];
+        let lens = Lens::new(size, FOV_DEFAULT_DEG);
+        let mut labels: Labels<Canvas> = Labels::default();
+        let rect = Rect::from_min_size(pos2(300.0, 300.0), egui::vec2(200.0, 40.0));
+        let look_view = lens.view(Pose::default());
+        labels.place(&[quad_over(7, rect, size)], &look_view);
+        let dir = labels.shown[0].dir;
+        let mut fusion = MouseViewFusion::new(
+            VrchatInputConfig { mouse_sensitivity: Some(1.0), invert_y: Some(false), fov_v_deg: Some(FOV_DEFAULT_DEG) },
+            Some(CalibrationState { base_deg_per_count: 0.2, game_latency_s: 0.0, ..Default::default() }),
+        );
+        // Bring cover to full opacity while looking straight ahead.
+        for k in 0..12 {
+            let t = k as f64 * 0.016;
+            let p = fusion.pose_for_present(t, t);
+            labels.animate_fused(0.016, false, false, Some((p, lens, None)), Some(&look_view), Some(Pos2::ZERO), size);
+        }
+        assert!((labels.shown[0].alpha - 1.0).abs() < 1e-3);
+        // Turn right via mouse so the cover crosses the left client edge (centre near x = 40, half-width = 100).
+        // Rect centre x = 400 is -21.1 deg from centre (640); turning right 22.8 deg (114 counts) puts it near x = +40.
+        fusion.push_mouse(0.20, 114, 0, GateState::OPEN);
+        let p_edge = fusion.pose_for_present(0.20, 0.20);
+        let expected = lens.project(&p_edge.rows(), dir).expect("near left edge");
+        assert!(expected[0] > -50.0 && expected[0] < 95.0, "expected near left edge: {expected:?}");
+        let counts = labels.animate_fused(0.016, false, false, Some((p_edge, lens, None)), Some(&look_view), Some(Pos2::ZERO), size);
+        assert_eq!(counts.shown, 1, "still visible while straddling left edge");
+        assert_eq!(counts.clipped, 1, "marked clipped");
+        let (dx, _, sx, _, vw, _, a) = labels.shown[0].window.at.expect("drawn clipped");
+        assert_eq!(dx, 0, "clamped to left edge");
+        assert!(sx > 0 && vw < 200 && vw >= 4, "clipped source/width: sx={sx} vw={vw}");
+        assert_eq!(a, 255);
+        assert!((middle(&labels, 7).unwrap() - pos2(expected[0], expected[1])).length() < 1.5);
+        // Turn further right so the cover leaves the viewport completely: window hidden, anchor kept alive.
+        fusion.push_mouse(0.22, 200, 0, GateState::OPEN);
+        let p_off = fusion.pose_for_present(0.22, 0.22);
+        let counts = labels.animate_fused(0.016, false, false, Some((p_off, lens, None)), Some(&look_view), Some(Pos2::ZERO), size);
+        assert_eq!(counts.shown, 0);
+        assert_eq!(counts.away, 1);
+        assert!(labels.shown[0].window.at.is_none());
+        assert_eq!(labels.shown.len(), 1, "anchor retained while away");
+    }
+
+    /// Looking away and looking back restores the same cover at the same place on the very first
+    /// frame (full opacity, before any new OCR reading arrives), even if an OCR look happened while
+    /// facing away.
+    #[test]
+    fn looking_away_and_back_shows_the_same_cover_at_once() {
+        use orbiters_translate::mouse_view::{CalibrationState, GateState, VrchatInputConfig};
+        let size = [1280u32, 720];
+        let lens = Lens::new(size, FOV_DEFAULT_DEG);
+        let mut labels: Labels<Canvas> = Labels::default();
+        let rect = Rect::from_min_size(pos2(540.0, 340.0), egui::vec2(200.0, 40.0));
+        let quad = quad_seen_over(11, rect, size);
+        let look_view = lens.view(Pose::default());
+        labels.place(&[quad.clone()], &look_view);
+        let mut fusion = MouseViewFusion::new(
+            VrchatInputConfig { mouse_sensitivity: Some(1.0), invert_y: Some(false), fov_v_deg: Some(FOV_DEFAULT_DEG) },
+            Some(CalibrationState { base_deg_per_count: 0.2, game_latency_s: 0.0, ..Default::default() }),
+        );
+        for k in 0..12 {
+            let t = k as f64 * 0.016;
+            let p = fusion.pose_for_present(t, t);
+            labels.animate_fused(0.016, false, false, Some((p, lens, None)), Some(&look_view), Some(Pos2::ZERO), size);
+        }
+        let before_mid = middle(&labels, 11).unwrap();
+        let before_px = labels.shown[0].px;
+        // Turn 100 deg left (500 counts): cover leaves viewport.
+        fusion.push_mouse(0.25, -500, 0, GateState::OPEN);
+        let p_away = fusion.pose_for_present(0.25, 0.25);
+        let c_away = labels.animate_fused(0.016, false, false, Some((p_away, lens, None)), Some(&look_view), Some(Pos2::ZERO), size);
+        assert_eq!(c_away.away, 1);
+        assert!(labels.shown[0].window.at.is_none());
+        // Simulate an OCR look occurring while looking away (the track is still alive in core.tracker within away_s).
+        let away_view = lens.view(p_away);
+        labels.place(&[quad], &away_view);
+        assert_eq!(labels.shown[0].px, before_px, "off-screen cover geometry preserved across off-axis look");
+        // Turn back 100 deg right: on the VERY FIRST frame (no new OCR!), cover is immediately visible at full opacity.
+        fusion.push_mouse(1.50, 500, 0, GateState::OPEN);
+        let p_back = fusion.pose_for_present(1.50, 1.50);
+        let c_back = labels.animate_fused(0.008, false, false, Some((p_back, lens, None)), Some(&look_view), Some(Pos2::ZERO), size);
+        assert_eq!(c_back.shown, 1, "restored on first frame back");
+        assert!((labels.shown[0].alpha - 1.0).abs() < 1e-3, "full opacity at once: {}", labels.shown[0].alpha);
+        let back_mid = middle(&labels, 11).unwrap();
+        assert!((back_mid - before_mid).length() < 1.5, "same place: before={before_mid:?} back={back_mid:?}");
+    }
+
+    /// Covers never vanish because per-line NCC misses during camera movement/motion blur; they
+    /// only fade out when a fresh reading removes the track.
+    #[test]
+    fn covers_survive_motion_without_ncc_and_only_fade_when_reading_removes_them() {
+        let size = [1280u32, 720];
+        let lens = Lens::new(size, FOV_DEFAULT_DEG);
+        let mut labels: Labels<Canvas> = Labels::default();
+        let rect = Rect::from_min_size(pos2(540.0, 340.0), egui::vec2(200.0, 40.0));
+        let look_view = lens.view(Pose::default());
+        labels.place(&[quad_over(13, rect, size)], &look_view);
+        for k in 0..12 {
+            labels.animate_fused(0.016, false, false, Some((Pose::default(), lens, None)), Some(&look_view), Some(Pos2::ZERO), size);
+            let _ = k;
+        }
+        // Pan continuously for 2 seconds while optical NCC never matches (score 0, seen_at None).
+        for k in 1..=120 {
+            let t = 0.2 + k as f64 * 0.016;
+            let pose = Pose { yaw: 0.12 * (t as f32 * 4.0).sin(), pitch: 0.05 * (t as f32 * 3.0).cos() };
+            let missed = ViewNow {
+                t,
+                pose,
+                rate: [0.5, 0.0],
+                opt_delta: [0.0; 2],
+                lens: Some(lens),
+                step: Default::default(),
+                ncc_ran: 0,
+                ncc_hit: 0,
+                lines: vec![LineNow { track: 13, dir: labels.shown[0].dir, seen_at: None, in_view: true, clipped: false, score: 0.0 }],
+            };
+            let c = labels.animate_fused(0.016, false, true, Some((pose, lens, Some(&missed))), Some(&look_view), Some(Pos2::ZERO), size);
+            assert_eq!(c.shown, 1, "frame {k}: cover must survive without NCC hits");
+            assert!((labels.shown[0].alpha - 1.0).abs() < 1e-3);
+        }
+        // Now a fresh still reading says the text is gone -> cover fades out cleanly.
+        labels.place(&[], &look_view);
+        for _ in 0..16 {
+            labels.animate_fused(0.016, false, false, Some((Pose::default(), lens, None)), Some(&look_view), Some(Pos2::ZERO), size);
+        }
+        assert!(labels.shown.is_empty(), "removed cleanly after fresh reading dropped it");
+    }
+
+    /// Confirmed per-line NCC shift (e.g. walking WASD parallax) blends the anchor smoothly without jumping.
+    #[test]
+    fn walking_parallax_blends_smoothly_without_jumping() {
+        let size = [1280u32, 720];
+        let lens = Lens::new(size, FOV_DEFAULT_DEG);
+        let mut labels: Labels<Canvas> = Labels::default();
+        let rect = Rect::from_min_size(pos2(540.0, 340.0), egui::vec2(200.0, 40.0));
+        let look_view = lens.view(Pose::default());
+        labels.place(&[quad_over(17, rect, size)], &look_view);
+        for _ in 0..12 {
+            labels.animate_fused(0.016, false, false, Some((Pose::default(), lens, None)), Some(&look_view), Some(Pos2::ZERO), size);
+        }
+        let start = middle(&labels, 17).unwrap();
+        let shifted_dir = lens.direction(&Pose::default().rows(), [start.x + 40.0, start.y]);
+        let mut prev_x = start.x;
+        let mut max_step = 0.0f32;
+        for k in 1..=30 {
+            let t = 1.0 + k as f64 * 0.016;
+            let opt = seen_at(size, t, Pose::default(), [0.0; 2], &[(17, shifted_dir, Some(t))]);
+            labels.animate_fused(0.016, false, false, Some((Pose::default(), lens, Some(&opt))), Some(&look_view), Some(Pos2::ZERO), size);
+            let now_x = middle(&labels, 17).unwrap().x;
+            max_step = max_step.max((now_x - prev_x).abs());
+            prev_x = now_x;
+        }
+        assert!(max_step < 10.0, "parallax jumped {max_step:.1} px in one frame");
+        assert!((prev_x - (start.x + 40.0)).abs() < 3.0, "converged to shifted parallax position: {prev_x} vs {}", start.x + 40.0);
+    }
+
+    /// Regression test: an OCR look taken while facing ~80 deg away from an existing cover (still barely
+    /// in front of z = 0) must never blow its cover window up via near-plane perspective projection.
+    #[test]
+    fn off_axis_look_never_blows_up_cover_size() {
+        let size = [1280u32, 720];
+        let lens = Lens::new(size, FOV_DEFAULT_DEG);
+        let rect = Rect::from_min_size(pos2(540.0, 340.0), egui::vec2(200.0, 40.0));
+        let quad = quad_seen_over(21, rect, size);
+        let front = lens.view(Pose::default());
+        let mut labels: Labels<Canvas> = Labels::default();
+        labels.place(&[quad.clone()], &front);
+        let orig_px = labels.shown[0].px;
+        // Turn 82 degrees right: quad is still slightly in front of z = 0 (cos(82 deg) ~ 0.14),
+        // where raw perspective projection explodes to thousands of pixels wide.
+        let grazing = lens.view(Pose { yaw: -82.0_f32.to_radians(), pitch: 0.0 });
+        let on_grazing = quad_on_screen(&quad, &grazing).expect("fallback size");
+        assert!(on_grazing.px[0] <= 260 && on_grazing.px[1] <= 80, "quad_on_screen blew up: {:?}", on_grazing.px);
+        labels.place(&[quad], &grazing);
+        assert_eq!(labels.shown[0].px, orig_px, "existing cover size must stay unchanged on grazing off-axis look");
     }
 
     /// The patches of a frame's RGBA, as the reading thread samples them from VRChat's window ([`Grab::signature`]).
@@ -2119,9 +2914,100 @@ mod tests {
     /// on at its speed to frame i's (`PREDICT=0`: not moved on, to measure what the prediction gains). The lines' directions are the follower's at frame i: lines
     /// lie still in the world as the view turns, so the few milliseconds change nothing. Writes each frame (`fNNNN.jpg`), `replay.tsv` (each frame: the view, the
     /// follower, each translation's middle and size) and `core.log`.
+    /// Parses a b1206 ground-truth TSV (`synth-gt.tsv` or `his-gt.tsv`) into per-frame ground-truth
+    /// camera poses `(yaw, pitch)` in `view_track::Pose` convention (+left, +up) so the replay harness
+    /// can synthesize a synchronized raw mouse-delta track.
+    ///
+    /// Note: any mouse track built from `gt.tsv` is SYNTHETIC (derived from recorded camera motion,
+    /// not captured from live hardware during that recording).
+    fn load_gt_poses(path: &str, client: [u32; 2], gt_fov_deg: f32) -> Vec<(usize, f64, [f32; 2])> {
+        let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("reading ORBITERS_REPLAY_GT={path}: {e}"));
+        let mut raw: Vec<(usize, f64, f32, f32, [f64; 9])> = Vec::new();
+        for line in text.lines().skip(1) {
+            let cols: Vec<&str> = line.split('\t').collect();
+            if cols.len() < 13 {
+                continue;
+            }
+            let Ok(idx) = cols[0].parse::<usize>() else { continue };
+            let Ok(t) = cols[1].parse::<f64>() else { continue };
+            let Ok(yaw) = cols[2].parse::<f32>() else { continue };
+            let Ok(pitch) = cols[3].parse::<f32>() else { continue };
+            let mut m = [0.0f64; 9];
+            let mut ok = true;
+            for k in 0..9 {
+                if let Ok(v) = cols[4 + k].parse::<f64>() {
+                    m[k] = v;
+                } else {
+                    ok = false;
+                }
+            }
+            if ok {
+                raw.push((idx, t, yaw, pitch, m));
+            }
+        }
+        let has_explicit_angles = raw.iter().any(|r| r.2.abs() > 1e-6 || r.3.abs() > 1e-6);
+        if has_explicit_angles {
+            // In synth.py, +yaw is +left (matches Pose::yaw) and +pitch tilts the camera down (-Pose::pitch).
+            return raw.into_iter().map(|(i, t, y, p, _)| (i, t, [y, -p])).collect();
+        }
+        // Homography-only GT (e.g. his-gt.tsv from homog.py): decompose consecutive homographies M[i] * inv(M[i-1])
+        // at the image centre into angular steps [dyaw, dpitch] using focal length f(gt_fov_deg).
+        let inv3 = |m: [f64; 9]| -> Option<[f64; 9]> {
+            let [a, b, c, d, e, f, g, h, k] = m;
+            let det = a * (e * k - f * h) - b * (d * k - f * g) + c * (d * h - e * g);
+            if det.abs() < 1e-12 {
+                return None;
+            }
+            let s = 1.0 / det;
+            Some([
+                (e * k - f * h) * s,
+                (c * h - b * k) * s,
+                (b * f - c * e) * s,
+                (f * g - d * k) * s,
+                (a * k - c * g) * s,
+                (c * d - a * f) * s,
+                (d * h - e * g) * s,
+                (b * g - a * h) * s,
+                (a * e - b * d) * s,
+            ])
+        };
+        let apply = |m: [f64; 9], p: [f64; 2]| -> [f64; 2] {
+            let x = m[0] * p[0] + m[1] * p[1] + m[2];
+            let y = m[3] * p[0] + m[4] * p[1] + m[5];
+            let w = m[6] * p[0] + m[7] * p[1] + m[8];
+            [x / w, y / w]
+        };
+        let f = Lens::new(client, gt_fov_deg).f() as f64;
+        let centre = [client[0] as f64 * 0.5, client[1] as f64 * 0.5];
+        let mut out = Vec::with_capacity(raw.len());
+        let (mut yaw, mut pitch) = (0.0f32, 0.0f32);
+        let mut prev_m: Option<[f64; 9]> = None;
+        for (i, t, _, _, m) in raw {
+            if let Some(pm) = prev_m {
+                if let Some(inv_pm) = inv3(pm) {
+                    let ref_pt = apply(inv_pm, centre);
+                    let cur_pt = apply(m, ref_pt);
+                    let dx = cur_pt[0] - centre[0];
+                    let dy = cur_pt[1] - centre[1];
+                    // Positive dx (world shifted right) = camera turned left (+yaw); positive dy (world shifted down) = camera pitched up (+pitch).
+                    let dyaw = (dx / f).atan() as f32;
+                    let dpitch = (dy / f).atan() as f32;
+                    if dyaw.abs() < 0.8 && dpitch.abs() < 0.8 {
+                        yaw += dyaw;
+                        pitch += dpitch;
+                    }
+                }
+            }
+            prev_m = Some(m);
+            out.push((i, t, [yaw, pitch]));
+        }
+        out
+    }
+
     #[test]
     #[ignore]
     fn replay_a_recording() {
+        use orbiters_translate::mouse_view::{CalibrationState, GateState, VrchatInputConfig};
         struct Mark;
         impl Translator for Mark {
             fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
@@ -2136,6 +3022,17 @@ mod tests {
         let fps = number("ORBITERS_REPLAY_FPS", 30.0);
         let late = number("ORBITERS_REPLAY_LATE_MS", 20.0) / 1000.0;
         let predict = number("ORBITERS_REPLAY_PREDICT", 1.0) != 0.0;
+        let mode = std::env::var("ORBITERS_REPLAY_MODE").unwrap_or_else(|_| {
+            if std::env::var("ORBITERS_REPLAY_GT").is_ok() { "mouse".into() } else { "optical".into() }
+        });
+        let mouse_mode = mode == "mouse";
+        let true_dpc = number("ORBITERS_REPLAY_DPC", 0.18) as f32;
+        let init_dpc = number("ORBITERS_REPLAY_INIT_DPC", true_dpc as f64) as f32;
+        let game_lag_s = number("ORBITERS_REPLAY_GAME_LAG_MS", 16.0) / 1000.0;
+        let init_lag_s = number("ORBITERS_REPLAY_INIT_LAG_MS", game_lag_s * 1000.0) / 1000.0;
+        let vrc_fov_override = std::env::var("ORBITERS_REPLAY_FOV").ok().and_then(|v| v.parse::<f32>().ok());
+        let gt_fov_deg = number("ORBITERS_REPLAY_GT_FOV", FOV_DEFAULT_DEG as f64) as f32;
+        let save_frames = number("ORBITERS_REPLAY_SAVE_FRAMES", 1.0) != 0.0;
         let covered: Vec<(usize, usize)> = std::env::var("ORBITERS_REPLAY_COVERED")
             .unwrap_or_default()
             .split(',')
@@ -2145,7 +3042,60 @@ mod tests {
         std::fs::create_dir_all(&out).unwrap();
         let mut paths: Vec<_> = std::fs::read_dir(&frames).unwrap().filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|e| e == "jpg" || e == "png")).collect();
         paths.sort();
+        assert!(!paths.is_empty(), "no frames in {frames}");
         assert!(orbiters_translate::models::missing().is_empty(), "the text reader's models are not on this computer");
+
+        // Pre-synthesize high-rate mouse packets from GT camera motion (if ORBITERS_REPLAY_GT is provided).
+        // Each packet at timestamp `t_pkt = t_frame - game_lag_s` represents the raw mouse input that
+        // produced the VRChat frame displayed at `t_frame`.
+        let first_img = image::open(&paths[0]).unwrap().to_rgba8();
+        let first_client = [first_img.width(), first_img.height()];
+        let synth_packets: Vec<(f64, i32, i32, bool)> = if mouse_mode {
+            if let Ok(gt_path) = std::env::var("ORBITERS_REPLAY_GT") {
+                let gt_poses = load_gt_poses(&gt_path, first_client, gt_fov_deg);
+                let mut map: std::collections::HashMap<usize, [f32; 2]> = gt_poses.into_iter().map(|(i, _, p)| (i, p)).collect();
+                let mut pkts = Vec::new();
+                let (mut rx, mut ry) = (0.0f64, 0.0f64);
+                let mut prev_pose = [0.0f32; 2];
+                let sub_steps = 4usize;
+                for i in 0..paths.len() {
+                    let up = covered.iter().any(|(a, b)| (*a..=*b).contains(&i));
+                    let t_curr = i as f64 / fps;
+                    let t_prev = if i == 0 { -1.0 / fps } else { (i - 1) as f64 / fps };
+                    let curr_pose = map.remove(&i).unwrap_or(prev_pose);
+                    if i == 0 {
+                        pkts.push((t_curr - game_lag_s, 0, 0, !up));
+                    } else if up {
+                        pkts.push((t_curr - game_lag_s, 0, 0, false));
+                    } else {
+                        let dyaw_deg = (curr_pose[0] - prev_pose[0]).to_degrees() as f64;
+                        let dpitch_deg = (curr_pose[1] - prev_pose[1]).to_degrees() as f64;
+                        // counts_to_radians: dyaw = -dx * dpc, dpitch = -dy * dpc (non-inverted).
+                        let total_dx = -dyaw_deg / true_dpc as f64;
+                        let total_dy = -dpitch_deg / true_dpc as f64;
+                        for s in 1..=sub_steps {
+                            let frac = s as f64 / sub_steps as f64;
+                            let t_pkt = (t_prev + (t_curr - t_prev) * frac) - game_lag_s;
+                            rx += total_dx / sub_steps as f64;
+                            ry += total_dy / sub_steps as f64;
+                            let dx = rx.round() as i32;
+                            let dy = ry.round() as i32;
+                            rx -= dx as f64;
+                            ry -= dy as f64;
+                            pkts.push((t_pkt, dx, dy, true));
+                        }
+                    }
+                    prev_pose = curr_pose;
+                }
+                pkts
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+        let mut pkt_cursor = 0usize;
+
         let engine = orbiters_translate::pipeline::Engine::load(2).unwrap();
         let mut core = Core::new(Some(engine), Box::new(Mark), Reader { target: "fr".into(), reads: vec![] });
         core.log_text = true;
@@ -2155,7 +3105,15 @@ mod tests {
         let mut motion = Motion::default();
         let mut labels: Labels<Canvas> = Labels::default();
         let mut follower: Option<DeskFollower> = None;
+        let mut fusion = MouseViewFusion::new(
+            VrchatInputConfig { mouse_sensitivity: Some(1.0), invert_y: Some(false), fov_v_deg: vrc_fov_override },
+            Some(CalibrationState { base_deg_per_count: init_dpc, game_latency_s: init_lag_s, ..Default::default() }),
+        );
         let mut poses: VecDeque<(f64, Pose)> = VecDeque::new();
+        // Queue of delayed optical frames so the mouse mode experiences the EXACT same `late` optical capture/tracking delay.
+        let mut optical_queue: VecDeque<(f64, Gray, [u32; 2], bool)> = VecDeque::new();
+        let mut prev_opt_t: Option<f64> = None;
+        let mut last_seen: Option<ViewNow> = None;
         // The reading thread's: the look published, one being read (ready at, its scene, its view, its look), its scene waiting, the last look's view.
         let mut look: Option<Arc<LookRef>> = None;
         let mut reading: Option<(f64, orbiters_translate::core::Scene, EyeView, Arc<LookRef>)> = None;
@@ -2169,16 +3127,93 @@ mod tests {
         let mut targets: (u64, Vec<Target>) = (0, Vec::new());
         let mut log = String::from("frame\tcovered\tmoving\tlooks\tyaw\tpitch\tfov\tsure\tmoved_px\tlabels (track cx cy w h alpha text)\n");
         let mut took = Duration::ZERO;
+        let (mut total_clipped, mut total_away, mut skipped_blur_looks) = (0u64, 0u64, 0u64);
+
         for (i, path) in paths.iter().enumerate() {
             let t = i as f64 / fps;
+            let dt = (1.0 / fps) as f32;
             let picture = image::open(path).unwrap().to_rgba8();
             let client = [picture.width(), picture.height()];
             let mut rgba = picture.into_raw();
             let gray = Gray::from_rgba(&rgba, client[0] * 4, client[0], client[1]);
             let up = covered.iter().any(|(a, b)| (*a..=*b).contains(&i));
-            // The follower, on this frame (its own thread, on VRChat's frames).
-            let f = follower.get_or_insert_with(|| DeskFollower::new(client, SMALL as f32));
-            let seen: Option<ViewNow> = if up {
+
+            // Feed all synthetic mouse packets whose timestamp <= t (so packets that will render at t + game_lag_s
+            // are already in MouseViewFusion, testing latency-matching delay!).
+            if mouse_mode {
+                while pkt_cursor < synth_packets.len() && synth_packets[pkt_cursor].0 <= t + 1e-9 {
+                    let (pt, dx, dy, open) = synth_packets[pkt_cursor];
+                    let gate = if open && !up { GateState::OPEN } else { GateState { vrchat_menu_open: true, ..GateState::OPEN } };
+                    fusion.push_mouse(pt, dx, dy, gate);
+                    pkt_cursor += 1;
+                }
+                if up {
+                    fusion.pause();
+                }
+            }
+
+            // The follower, on this frame (optical mode runs immediately and queries t - late below; mouse mode
+            // delays optical frames by `late` seconds before feeding `on_optical` so optical lag is realistic).
+            let f = follower.get_or_insert_with(|| {
+                let mut df = DeskFollower::new(client, SMALL as f32);
+                if mouse_mode {
+                    if let Some(fov) = fusion.authoritative_fov_deg() {
+                        df.view.set_fov_deg(fov);
+                    }
+                }
+                df
+            });
+            let seen: Option<ViewNow> = if mouse_mode {
+                optical_queue.push_back((t, gray.clone(), client, up));
+                while optical_queue.front().is_some_and(|(ft, _, _, _)| t - ft >= late - 1e-6) {
+                    let (ft, fgray, fclient, fup) = optical_queue.pop_front().unwrap();
+                    if fup {
+                        f.view.pause();
+                        f.forget_lines();
+                        prev_opt_t = None;
+                        last_seen = None;
+                    } else {
+                        let began = Instant::now();
+                        let mut small = fgray.clone();
+                        for _ in 0..SMALL.trailing_zeros() {
+                            small = small.half();
+                        }
+                        if let Some(fov) = fusion.authoritative_fov_deg() {
+                            f.view.set_fov_deg(fov);
+                        }
+                        let prior = prev_opt_t.and_then(|pt| fusion.prior_delta_for_optical(pt, ft));
+                        let (step, opt_delta, opt_lens) = f.step_view(&small, ft, prior);
+                        if let Some(pt) = prev_opt_t.filter(|pt| ft > *pt) {
+                            fusion.on_optical(pt, ft, opt_delta, step.sure, Some(opt_lens.fov_v.to_degrees()));
+                        }
+                        let auth_pose = fusion.pose_at_frame(ft, t);
+                        let auth_lens = Lens::new(fclient, fusion.fov_v_deg());
+                        let fast = fusion.angular_speed(t) > 0.45 || step.moved_px > 36.0;
+                        let for_targets = look.clone().filter(|l| l.no == targets.0);
+                        let now = f.track_lines(
+                            step,
+                            opt_delta,
+                            auth_pose,
+                            auth_lens,
+                            ft,
+                            fast,
+                            Some(NCC_BUDGET_PER_FRAME),
+                            prior.is_some(),
+                            for_targets.as_ref(),
+                            &targets.1,
+                            &mut |parts| parts.iter().map(|p| Some(fgray.cut(*p))).collect(),
+                        );
+                        took += began.elapsed();
+                        prev_opt_t = Some(ft);
+                        poses.push_back((now.t, now.pose));
+                        while poses.front().is_some_and(|(at, _)| now.t - at > 4.0) {
+                            poses.pop_front();
+                        }
+                        last_seen = Some(now);
+                    }
+                }
+                if up { None } else { last_seen.clone() }
+            } else if up {
                 f.view.pause();
                 f.forget_lines();
                 None
@@ -2197,13 +3232,18 @@ mod tests {
                 }
                 Some(now)
             };
+
+            if mouse_mode && !up {
+                fusion.tick_blend(t, dt);
+            }
+
             // The reading thread.
             if up {
                 motion.reset();
                 reading = None;
                 scene = None;
             } else {
-                let follows = seen.as_ref().is_some_and(|v| v.step.sure);
+                let follows = mouse_mode || seen.as_ref().is_some_and(|v| v.step.sure);
                 if let Some(s) = core.poll(t, ([0.0; 3], [0.0, 0.0, -1.0])).filter(|_| follows || !motion.needs_look()) {
                     if let Some(v) = last_view {
                         scene = Some((s, v, look.as_ref().map_or(0, |l| l.no)));
@@ -2221,16 +3261,28 @@ mod tests {
                             last_signature = Some(t);
                             motion.sample(Some(signature_of(&rgba, client)));
                         }
-                        let fresh = seen.as_ref().filter(|v| v.step.sure);
-                        let pose = fresh.and_then(|v| view_track::pose_in(&poses, v.rate, t));
-                        let speed = fresh.map(|v| v.rate[0].hypot(v.rate[1]));
-                        if speed.is_some_and(|v| v > TURNING) {
+                        let (pose, speed, fov) = if mouse_mode {
+                            (Some(fusion.pose_at_frame(t, t)), Some(fusion.angular_speed(t)), fusion.fov_v_deg())
+                        } else {
+                            let fresh = seen.as_ref().filter(|v| v.step.sure);
+                            (
+                                fresh.and_then(|v| view_track::pose_in(&poses, v.rate, t)),
+                                fresh.map(|v| v.rate[0].hypot(v.rate[1])),
+                                fresh.and_then(|v| v.lens).map_or(FOV_DEFAULT_DEG, |l| l.fov_v.to_degrees()),
+                            )
+                        };
+                        let speed_val = speed.unwrap_or(0.0);
+                        if speed_val > TURNING || (mouse_mode && speed_val > BLUR_TURN_RAD_S) {
                             turned = true;
                         }
+                        let blurred = mouse_mode && speed_val > BLUR_TURN_RAD_S;
                         let settled = turned && speed.is_some_and(|v| v < STILL);
                         let pace = vr_translate::pace_for(cost, false, quiet).as_secs_f64();
                         let due = settled || motion.needs_look() || last_look.is_none_or(|at| t - at >= pace);
-                        let blocked = pose.is_none() && motion.moving();
+                        let blocked = blurred || (pose.is_none() && motion.moving());
+                        if blurred && due {
+                            skipped_blur_looks += 1;
+                        }
                         if !blocked && due {
                             if settled {
                                 turned = false;
@@ -2239,7 +3291,6 @@ mod tests {
                             motion.looked(motion.last_sample().or_else(|| Some(signature_of(&rgba, client))));
                             last_look = Some(t);
                             looks += 1;
-                            let fov = fresh.and_then(|v| v.lens).map_or(FOV_DEFAULT_DEG, |l| l.fov_v.to_degrees());
                             let pose = pose.unwrap_or_else(|| poses.back().map_or(Pose::default(), |p| p.1));
                             let lens = Lens::new(client, fov);
                             let v = lens.view(pose);
@@ -2250,7 +3301,18 @@ mod tests {
                                 [client[0] / 2 - side / 2, client[1] / 2 - side / 2, side, side]
                             });
                             let l = Look { pair: orbiters_translate::place::Pair { pictures: [p, p], from: [[0, 0]; 2], views: [v, v] }, area, shown: &[], zoom };
-                            let held: Vec<(u64, V3)> = seen.as_ref().map(|s| s.lines.iter().filter(|l| l.shows(s.t)).map(|l| (l.track, l.dir)).collect()).unwrap_or_default();
+                            let moving_look = mouse_mode && speed_val > STILL;
+                            let mut held: Vec<(u64, V3)> = seen
+                                .as_ref()
+                                .map(|s| s.lines.iter().filter(|l| moving_look || l.shows(s.t)).map(|l| (l.track, l.dir)).collect())
+                                .unwrap_or_default();
+                            if moving_look {
+                                for tg in &targets.1 {
+                                    if !held.iter().any(|(id, _)| *id == tg.track) {
+                                        held.push((tg.track, tg.dir));
+                                    }
+                                }
+                            }
                             let read = core.engine.as_mut().unwrap().read(&l);
                             cost = began.elapsed();
                             if let Err(e) = &read {
@@ -2288,44 +3350,69 @@ mod tests {
             if targets.0 != placed_look || targets.1 != now_targets {
                 targets = (placed_look, now_targets);
             }
-            // As the screen shows it while frame i is on it: the follower's view `late` before, moved on to now (or not).
-            let shown = seen.as_ref().map(|v| {
-                let then = view_track::pose_in(&poses, v.rate, t - late).unwrap_or(v.pose);
-                (ViewNow { t: t - late, pose: then, ..v.clone() }, if predict { t } else { t - late })
-            });
-            labels.animate((1.0 / fps) as f32, up, motion.moving(), shown.as_ref().map(|(v, at)| (v, *at)), placed_view.as_ref(), Some(pos2(0.0, 0.0)));
-            let (pose, step, fov) = seen.as_ref().map_or((Pose::default(), Default::default(), 0.0), |v| (v.pose, v.step, v.lens.map_or(0.0, |l| l.fov_v.to_degrees())));
+            let (pose, step, fov) = if mouse_mode {
+                let pred = fusion.pose_for_present(t, t);
+                let lens = Lens::new(client, fusion.fov_v_deg());
+                let c = labels.animate_fused(dt, up, motion.moving(), Some((pred, lens, seen.as_ref())), placed_view.as_ref(), Some(pos2(0.0, 0.0)), client);
+                total_clipped += c.clipped as u64;
+                total_away += c.away as u64;
+                (pred, seen.as_ref().map_or(Default::default(), |v| v.step), fusion.fov_v_deg())
+            } else {
+                // As the screen shows it while frame i is on it: the follower's view `late` before, moved on to now (or not).
+                let shown = seen.as_ref().map(|v| {
+                    let then = view_track::pose_in(&poses, v.rate, t - late).unwrap_or(v.pose);
+                    (ViewNow { t: t - late, pose: then, ..v.clone() }, if predict { t } else { t - late })
+                });
+                labels.animate(dt, up, motion.moving(), shown.as_ref().map(|(v, at)| (v, *at)), placed_view.as_ref(), Some(pos2(0.0, 0.0)));
+                seen.as_ref().map_or((Pose::default(), Default::default(), 0.0), |v| (v.pose, v.step, v.lens.map_or(0.0, |l| l.fov_v.to_degrees())))
+            };
             let lost = seen.as_ref().map_or(0, |v| v.lines.iter().filter(|l| l.in_view && !l.shows(v.t)).count());
             told.push_str(&format!("{i}: {} labels placed, follower {} of {} lost, sure {}\n", labels.shown.len(), lost, seen.as_ref().map_or(0, |v| v.lines.len()), step.sure));
             log.push_str(&format!("{i}\t{up}\t{}\t{looks}\t{:.5}\t{:.5}\t{fov:.1}\t{}\t{:.1}\t", motion.moving(), pose.yaw, pose.pitch, step.sure, step.moved_px));
             for s in &labels.shown {
-                let Some((x, y, a)) = s.window.at else { continue };
+                let Some((x, y, sx, sy, vw, vh, a)) = s.window.at else { continue };
                 let text = core.tracker.tracks.iter().find(|t| t.id == s.track).map_or(String::new(), |t| t.text.replace(['\t', '\n'], " "));
                 let [w, h] = s.window.px;
-                log.push_str(&format!("{} {:.1} {:.1} {w} {h} {a} {text}\t", s.track, x as f32 + w as f32 / 2.0, y as f32 + h as f32 / 2.0));
-                for py in 0..h {
-                    for px in 0..w {
-                        let (sx, sy) = (x + px as i32, y + py as i32);
-                        if sx < 0 || sy < 0 || sx as u32 >= client[0] || sy as u32 >= client[1] {
-                            continue;
-                        }
-                        let src = ((py * w + px) * 4) as usize;
-                        let Some(p) = s.window.picture.get(src..src + 4) else { continue };
-                        let k = a as f32 / 255.0;
-                        let cover = p[3] as f32 / 255.0 * k;
-                        let dst = ((sy as u32 * client[0] + sx as u32) * 4) as usize;
-                        for c in 0..3 {
-                            rgba[dst + c] = (p[c] as f32 * k + rgba[dst + c] as f32 * (1.0 - cover)).round().clamp(0.0, 255.0) as u8;
+                let cx = (x - sx as i32) as f32 + w as f32 / 2.0;
+                let cy = (y - sy as i32) as f32 + h as f32 / 2.0;
+                log.push_str(&format!("{} {:.1} {:.1} {w} {h} {a} {text}\t", s.track, cx, cy));
+                if save_frames {
+                    for py in 0..vh {
+                        for px in 0..vw {
+                            let (dx_px, dy_px) = (x + px as i32, y + py as i32);
+                            if dx_px < 0 || dy_px < 0 || dx_px as u32 >= client[0] || dy_px as u32 >= client[1] {
+                                continue;
+                            }
+                            let src_i = (((sy + py) * w + (sx + px)) * 4) as usize;
+                            let Some(p) = s.window.picture.get(src_i..src_i + 4) else { continue };
+                            let k = a as f32 / 255.0;
+                            let cover = p[3] as f32 / 255.0 * k;
+                            let dst = ((dy_px as u32 * client[0] + dx_px as u32) * 4) as usize;
+                            for c in 0..3 {
+                                rgba[dst + c] = (p[c] as f32 * k + rgba[dst + c] as f32 * (1.0 - cover)).round().clamp(0.0, 255.0) as u8;
+                            }
                         }
                     }
                 }
             }
             log.push('\n');
-            let frame = image::RgbaImage::from_raw(client[0], client[1], rgba).unwrap();
-            image::DynamicImage::ImageRgba8(frame).to_rgb8().save(out.join(format!("f{i:04}.jpg"))).unwrap();
+            if save_frames {
+                let frame = image::RgbaImage::from_raw(client[0], client[1], rgba).unwrap();
+                image::DynamicImage::ImageRgba8(frame).to_rgb8().save(out.join(format!("f{i:04}.jpg"))).unwrap();
+            }
         }
         std::fs::write(out.join("replay.tsv"), log).unwrap();
         std::fs::write(out.join("core.log"), told).unwrap();
-        eprintln!("{} frames replayed, {looks} looks, follower {:.1} ms a frame (debug build)", paths.len(), took.as_secs_f64() * 1000.0 / paths.len().max(1) as f64);
+        let cal = fusion.calibration();
+        eprintln!(
+            "mode={mode} {} frames replayed, {looks} looks ({skipped_blur_looks} blur-skipped), follower {:.1} ms/frame (debug), clipped={total_clipped} away={total_away}, cal: dpc={:.4} (true={true_dpc:.4}) lag={:.1}ms (true={:.1}ms) fov={:.1} r2={:.2}",
+            paths.len(),
+            took.as_secs_f64() * 1000.0 / paths.len().max(1) as f64,
+            fusion.deg_per_count_x(),
+            cal.game_latency_s * 1000.0,
+            game_lag_s * 1000.0,
+            fusion.fov_v_deg(),
+            cal.last_r2,
+        );
     }
 }

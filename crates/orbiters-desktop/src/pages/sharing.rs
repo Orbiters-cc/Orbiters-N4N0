@@ -1821,7 +1821,7 @@ impl Dialog {
             let text = if cx.snap.vrchat_login.allowed && cx.snap.vrchat_login.user.is_some() {
                 tr("No VRChat friends to show yet.")
             } else {
-                tr("No VRChat friends known yet: sign in to VRChat in Settings, or let VRCX or VRCNext load your friend list.")
+                tr("No VRChat friends known yet: sign in to VRChat in Settings, or let VRCX, VRCX-0 or VRCNext load your friend list.")
             };
             paragraph(ui, text, 12.5, theme::fg_3(), w);
         } else {

@@ -668,7 +668,7 @@ pub(crate) mod tests {
         }
     }
 
-    const NEVER: [&str; 34] = [
+    const NEVER: [&str; 35] = [
         "VRChat.exe",
         "VRChat",
         "vrchat.EXE",
@@ -685,6 +685,7 @@ pub(crate) mod tests {
         "vrwebhelper.exe",
         "vrservice.exe",
         "VRCX.exe",
+        "vrcx-0.exe",
         "VRCFaceTracking.exe",
         "orbiters-desktop.exe",
         "Orbiters-Setup.exe",

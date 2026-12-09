@@ -30,6 +30,7 @@ const LONGEST_STAY: i64 = 12 * 3600;
 pub enum Source {
     App,
     Vrcx,
+    Vrcx0,
     VrcNext,
     /// VRChat's own favourites, through the app's VRChat session.
     Vrchat,
@@ -40,6 +41,7 @@ impl Source {
         match self {
             Source::App => "orbiters_n4n0",
             Source::Vrcx => "vrcx",
+            Source::Vrcx0 => "vrcx_0",
             Source::VrcNext => "vrcnext",
             Source::Vrchat => "vrchat",
         }
@@ -145,33 +147,55 @@ fn iso(at: i64) -> String {
 
 /// What VRCX logged since `since` (Unix seconds): `prefix` names the account's own tables (none: those are not read).
 pub fn vrcx(db: &Connection, prefix: Option<&str>, since: i64) -> Part {
+    vrcx_for(db, Source::Vrcx, None, prefix, since)
+}
+
+/// What VRCX or VRCX-0 logged since `since` (Unix seconds). When `account` is given and VRCX-0's `owner_id` column is
+/// present on `gamelog_*` tables, restricts rows to `owner_id = 0` (legacy/unassigned) or that account's row in `owners`.
+/// Also reads VRCX-0's normalized `vrcx0_favorite_group` / `vrcx0_favorite_item` tables alongside `favorite_world`.
+pub fn vrcx_for(db: &Connection, source: Source, account: Option<&str>, prefix: Option<&str>, since: i64) -> Part {
     let mut part = Part::default();
     let from = iso(since);
-    if let Ok(mut q) = db.prepare("SELECT created_at, world_id, world_name, time FROM gamelog_location WHERE created_at >= ?1") {
-        // i18n: not shown (SQL)
+    let owner_row = account.and_then(|a| crate::vrchat_accounts::vrcx_owner_row_id(db, a));
+    let owner_clause = |table: &str, alias: &str| -> String {
+        if account.is_some() && crate::vrchat_accounts::table_has_column(db, table, "owner_id") {
+            let col = if alias.is_empty() { "owner_id".to_string() } else { format!("{alias}.owner_id") };
+            match owner_row {
+                Some(id) => format!(" AND {col} IN (0, {id})"),
+                None => format!(" AND {col} = 0"),
+            }
+        } else {
+            String::new()
+        }
+    };
+    let loc_sql = format!("SELECT created_at, world_id, world_name, time FROM gamelog_location WHERE created_at >= ?1{}", owner_clause("gamelog_location", "")); // i18n: not shown (SQL)
+    if let Ok(mut q) = db.prepare(&loc_sql) {
         if let Ok(rows) = q.query_map([&from], |r| Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?, number(r, 3)?))) {
             for (at, world_id, world, ms) in rows.flatten() {
                 let Some(start) = seconds(&at) else { continue };
                 if !crate::vrchat_log::is_world_id(&world_id) {
                     continue;
                 }
-                part.stays.push(Stay { world_id, world, start, seconds: (ms > 0).then_some(ms / 1000), sources: vec![Source::Vrcx] });
+                part.stays.push(Stay { world_id, world, start, seconds: (ms > 0).then_some(ms / 1000), sources: vec![source] });
             }
         }
     }
     // A player's leave says how long they were there with the person.
-    if let Ok(mut q) = db.prepare("SELECT created_at, user_id, display_name, time FROM gamelog_join_leave WHERE type = 'OnPlayerLeft' AND created_at >= ?1 AND time > 0") {
-        // i18n: not shown (SQL)
+    let jl_sql = format!("SELECT created_at, user_id, display_name, time FROM gamelog_join_leave WHERE type = 'OnPlayerLeft' AND created_at >= ?1 AND time > 0{}", owner_clause("gamelog_join_leave", "")); // i18n: not shown (SQL)
+    if let Ok(mut q) = db.prepare(&jl_sql) {
         if let Ok(rows) = q.query_map([&from], |r| Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?, number(r, 3)?))) {
             for (at, user_id, name, ms) in rows.flatten() {
                 let (Some(left), true) = (seconds(&at), crate::vrchat_accounts::is_user_id(&user_id)) else { continue };
                 let secs = ms / 1000;
-                part.met.push(Met { user_id, name, start: left - secs, seconds: secs, source: Source::Vrcx });
+                part.met.push(Met { user_id, name, start: left - secs, seconds: secs, source });
             }
         }
     }
-    if let Ok(mut q) = db.prepare("SELECT v.created_at, v.video_url, v.video_name, COALESCE((SELECT l.world_name FROM gamelog_location l WHERE l.location = v.location ORDER BY l.id DESC LIMIT 1), '') FROM gamelog_video_play v WHERE v.created_at >= ?1") {
-        // i18n: not shown (SQL)
+    let vid_sql = format!(
+        "SELECT v.created_at, v.video_url, v.video_name, COALESCE((SELECT l.world_name FROM gamelog_location l WHERE l.location = v.location ORDER BY l.id DESC LIMIT 1), '') FROM gamelog_video_play v WHERE v.created_at >= ?1{}",
+        owner_clause("gamelog_video_play", "v")
+    ); // i18n: not shown (SQL)
+    if let Ok(mut q) = db.prepare(&vid_sql) {
         if let Ok(rows) = q.query_map([&from], |r| Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?, text(r, 3)?))) {
             for (at, url, title, world) in rows.flatten() {
                 if let Some(at) = seconds(&at) {
@@ -186,7 +210,7 @@ pub fn vrcx(db: &Connection, prefix: Option<&str>, since: i64) -> Part {
             if let Ok(rows) = q.query_map([&from], |r| Ok((text(r, 0)?, text(r, 1)?, number(r, 2)?, text(r, 3)?))) {
                 for (avatar_id, at, ms, name) in rows.flatten() {
                     if let Some(at) = seconds(&at) {
-                        part.worn.push(Wore { avatar_id, name, at, seconds: (ms > 0).then_some(ms / 1000), source: Source::Vrcx });
+                        part.worn.push(Wore { avatar_id, name, at, seconds: (ms > 0).then_some(ms / 1000), source });
                     }
                 }
             }
@@ -195,7 +219,17 @@ pub fn vrcx(db: &Connection, prefix: Option<&str>, since: i64) -> Part {
     if let Ok(mut q) = db.prepare("SELECT f.world_id, f.group_name, COALESCE(c.name, '') FROM favorite_world f LEFT JOIN cache_world c ON c.id = f.world_id") {
         // i18n: not shown (SQL)
         if let Ok(rows) = q.query_map([], |r| Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?))) {
-            part.favorites.extend(rows.flatten().map(|(world_id, list, world)| Favorite { world_id, world, list, source: Source::Vrcx }));
+            part.favorites.extend(rows.flatten().map(|(world_id, list, world)| Favorite { world_id, world, list, source }));
+        }
+    }
+    // VRCX-0 normalized local world favourites (`vrcx0_favorite_group` + `vrcx0_favorite_item`).
+    let fav_owner = owner_row.unwrap_or(0);
+    let fav_sql = format!(
+        "SELECT i.entity_id, g.name, COALESCE(c.name, '') FROM vrcx0_favorite_item i JOIN vrcx0_favorite_group g ON g.id = i.group_id LEFT JOIN cache_world c ON c.id = i.entity_id WHERE g.kind = 'world' AND g.owner_id IN (0, {fav_owner})" // i18n: not shown (SQL)
+    );
+    if let Ok(mut q) = db.prepare(&fav_sql) {
+        if let Ok(rows) = q.query_map([], |r| Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?))) {
+            part.favorites.extend(rows.flatten().map(|(world_id, list, world)| Favorite { world_id, world, list, source }));
         }
     }
     part
@@ -468,20 +502,24 @@ pub fn top_avatars(h: &History, since: i64, most: usize) -> Vec<AvatarStat> {
     out
 }
 
-/// What VRCX and VRCNext on this computer logged since `since`, for VRChat account `account` (VRCNext only when it is of
-/// that account or says none; VRCX's account tables only with one). Read only; nothing where neither is (a Mac).
+/// What VRCX-0, VRCX and VRCNext on this computer logged since `since`, for VRChat account `account` (VRCNext only when
+/// it is of that account or says none; VRCX/VRCX-0's account tables only with one). Read only; nothing where none is (a Mac).
 pub fn read_local(account: Option<&str>, since: i64) -> Vec<(Source, Part)> {
     let mut out = Vec::new();
-    if let Some(db) = crate::vrchat_accounts::vrcx_db().and_then(|p| crate::vrchat_accounts::open(&p)) {
-        let _ = db.busy_timeout(std::time::Duration::from_millis(500));
-        let prefix = account.map(crate::vrchat_accounts::vrcx_table_prefix);
-        out.push((Source::Vrcx, vrcx(&db, prefix.as_deref(), since)));
+    let prefix = account.map(crate::vrchat_accounts::vrcx_table_prefix);
+    for (variant, path) in crate::vrchat_accounts::vrcx_dbs() {
+        if let Some(db) = crate::vrchat_accounts::open(&path) {
+            let source = match variant {
+                crate::vrchat_accounts::VrcxVariant::Vrcx0 => Source::Vrcx0,
+                crate::vrchat_accounts::VrcxVariant::Vrcx => Source::Vrcx,
+            };
+            out.push((source, vrcx_for(&db, source, account, prefix.as_deref(), since)));
+        }
     }
     if let Some(dir) = crate::vrchat_accounts::vrcnext_dir() {
         let theirs = crate::vrchat_accounts::vrcnext_account(&dir);
         if theirs.as_deref().is_none_or(|a| account.is_none_or(|me| me == a)) {
             if let Some(db) = crate::vrchat_accounts::open(&dir.join("VRCNData.db")) {
-                let _ = db.busy_timeout(std::time::Duration::from_millis(500));
                 out.push((Source::VrcNext, vrcnext(&db, since)));
             }
         }
@@ -620,5 +658,47 @@ mod tests {
         assert_eq!(rooftop.len(), 3, "the 20th once (app + VRCX), the 25th (VRCX), the 1st of October (app)");
         assert_eq!(h.coverage[0].source, Source::App);
         assert_eq!(h.coverage[0].first, seconds("2026-10-01T20:00:00Z").unwrap(), "the history starts there");
+    }
+
+    #[test]
+    fn vrcx0_owner_scoped_gamelog_and_normalized_world_favorites_merge_cleanly() {
+        let me = "usr_00000000-1201-4a00-8000-00000000000f";
+        let other = "usr_00000000-1201-4a00-8000-00000000000e";
+        let p = crate::vrchat_accounts::vrcx_table_prefix(me);
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(&format!(
+            "CREATE TABLE owners (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL UNIQUE);
+             INSERT INTO owners (id, user_id) VALUES (1, '{me}'), (2, '{other}');
+             CREATE TABLE gamelog_location (id INTEGER PRIMARY KEY, created_at TEXT, location TEXT, world_id TEXT, world_name TEXT, time INTEGER, group_name TEXT, owner_id INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE gamelog_join_leave (id INTEGER PRIMARY KEY, created_at TEXT, type TEXT, display_name TEXT, location TEXT, user_id TEXT, time INTEGER, owner_id INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE gamelog_video_play (id INTEGER PRIMARY KEY, created_at TEXT, video_url TEXT, video_name TEXT, video_id TEXT, location TEXT, display_name TEXT, user_id TEXT, owner_id INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE vrcx0_favorite_group (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, owner_id INTEGER NOT NULL DEFAULT 0, name TEXT NOT NULL, sort_order INTEGER NOT NULL, created_at TEXT NOT NULL);
+             CREATE TABLE vrcx0_favorite_item (id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INTEGER NOT NULL, entity_id TEXT NOT NULL, sort_order INTEGER, created_at TEXT NOT NULL);
+             CREATE TABLE cache_world (id TEXT PRIMARY KEY, name TEXT);
+             INSERT INTO gamelog_location (created_at, location, world_id, world_name, time, owner_id) VALUES
+               ('2026-11-20T20:00:10.000Z', '{W1}:1', '{W1}', 'Midnight Rooftop', 11000000, 1),
+               ('2026-11-29T10:00:00.000Z', '{W3}:9', '{W3}', 'Sky Lounge', 3600000, 1),
+               ('2026-11-29T12:00:00.000Z', '{W2}:8', '{W2}', 'Other Account World', 9900000, 2);
+             INSERT INTO vrcx0_favorite_group (id, kind, owner_id, name, sort_order, created_at) VALUES
+               (1, 'world', 1, 'Night Spots', 0, '2026-12-01T00:00:00Z'),
+               (2, 'world', 2, 'Alts', 0, '2026-12-01T00:00:00Z');
+             INSERT INTO vrcx0_favorite_item (group_id, entity_id, created_at) VALUES
+               (1, '{W2}', '2026-12-01T00:00:00Z'),
+               (2, '{W3}', '2026-12-01T00:00:00Z');
+             INSERT INTO cache_world (id, name) VALUES ('{W2}', 'Moon Garden');"
+        ))
+        .unwrap();
+        let since = seconds("2026-09-01T00:00:00Z").unwrap();
+        let v0 = vrcx_for(&db, Source::Vrcx0, Some(me), Some(&p), since);
+        assert_eq!(v0.stays.len(), 2, "other owner's gamelog rows are excluded");
+        assert_eq!(v0.favorites.len(), 1);
+        assert_eq!((v0.favorites[0].world.as_str(), v0.favorites[0].list.as_str(), v0.favorites[0].source), ("Moon Garden", "Night Spots", Source::Vrcx0));
+
+        // Merging VRCX + VRCX-0 deduplicates the Nov 20 Rooftop stay and keeps the longer duration (11 000 s).
+        let h = merge(vec![(Source::Vrcx, vrcx(&vrcx_db(), Some(&p), since)), (Source::Vrcx0, v0)]);
+        let rooftop: Vec<&Stay> = h.stays.iter().filter(|s| s.world_id == W1).collect();
+        assert_eq!(rooftop.len(), 2);
+        assert_eq!(rooftop[0].seconds, Some(11000));
+        assert_eq!(rooftop[0].sources, [Source::Vrcx, Source::Vrcx0]);
     }
 }

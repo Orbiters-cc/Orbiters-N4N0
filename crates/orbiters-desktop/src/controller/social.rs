@@ -52,10 +52,9 @@ pub(super) struct Runtime {
     /// shown as kept, is only what was written (review 1204 #5).
     rev: u64,
     saved: u64,
-    /// Local presence recorder state for the currently observed account.
-    presence_account: Option<String>,
-    presence_states: std::collections::HashMap<String, bool>,
-    presence_pending: Vec<(String, i64, bool)>,
+    /// Local presence recorder state for the currently observed account (confirmed spans only).
+    presence_tracker: orbiters_core::presence_history::PresenceTracker,
+    presence_pending: Vec<orbiters_core::presence_history::SpanRecord>,
     presence_flushed: Option<Instant>,
     presence_pruned: Option<Instant>,
     /// Monotonic id for async presence heatmap reads: older answers are dropped.
@@ -226,7 +225,10 @@ impl Controller {
     /// Looks at what was published (the friends list, the room, an alert): see [`observe`]. The account's file is read the
     /// first time, written when a conversation changed, and at most once a minute for places alone.
     pub(super) fn social_observe(&self, published: &Snapshot) {
-        let Some(account) = account_of(published).map(str::to_string) else { return };
+        let Some(account) = account_of(published).map(str::to_string) else {
+            self.presence_terminate(now());
+            return;
+        };
         let path = social::file(&account);
         let mut arrived = Vec::new();
         let (entries, write) = {
@@ -409,11 +411,14 @@ impl Controller {
                     rt.presence_asked += 1;
                     rt.presence_asked
                 };
-                let friend_online = snap
-                    .launcher
-                    .friend(&person)
-                    .is_some_and(|f| f.presence == orbiters_core::launcher::Presence::InGame);
-                let owner_online = snap.vrchat.running || matches!(snap.launcher.game, orbiters_core::launcher::Game::Running(_));
+                let live_friends = is_live_roster(&snap);
+                let friend_online = live_friends
+                    && snap
+                        .launcher
+                        .friend(&person)
+                        .is_some_and(|f| f.presence == orbiters_core::launcher::Presence::InGame);
+                let roster = self.launcher_roster(&snap);
+                let (_, owner_online) = owner_presence_of(&snap, &roster, &account, live_friends);
                 // Publish a loading placeholder right away so UI renders smoothly without blocking.
                 self.update(|s| {
                     let mut status = (*s.social).clone();
@@ -428,7 +433,7 @@ impl Controller {
                 });
                 let pending = {
                     let mut rt = self.social.locked();
-                    if rt.presence_account.as_deref() == Some(account.as_str()) && !rt.presence_pending.is_empty() {
+                    if rt.presence_tracker.account() == Some(account.as_str()) && !rt.presence_pending.is_empty() {
                         rt.presence_flushed = Some(Instant::now());
                         std::mem::take(&mut rt.presence_pending)
                     } else {
@@ -438,7 +443,7 @@ impl Controller {
                 let weak = std::sync::Arc::downgrade(self);
                 let _ = std::thread::Builder::new().name("social-heatmap".into()).spawn(move || {
                     if !pending.is_empty() {
-                        flush_presence_batch(&account, now_ts, &pending, false);
+                        flush_presence_spans(&account, now_ts, &pending, false);
                     }
                     let raw = orbiters_core::presence_history::load_raw_presence(
                         &account,
@@ -514,13 +519,71 @@ impl Controller {
     }
 }
 
-/// Persists a batch of `(user_id, unix_secs, online)` presence transitions to the account's bounded SQLite store.
-fn flush_presence_batch(account: &str, now_ts: i64, events: &[(String, i64, bool)], prune: bool) {
+/// Whether `published.launcher` currently holds a live, up-to-date friends roster (not loading, cached, or behind).
+pub(crate) fn is_live_roster(published: &Snapshot) -> bool {
+    !published.launcher.loading && published.launcher.kept.is_none() && published.launcher.behind.is_none()
+}
+
+/// Determines `(owner_observable, owner_in_game)` for `account` using only verified identity evidence:
+///
+/// - `owner_in_game` is true ONLY when a person-driven running VRChat process's own log proves `account` is signed in
+///   (on Windows/Linux from `vrchat.runs`; on macOS from `MacMachine::roster()` checking `incident::player()` freshness
+///   and process birth), OR when the live signed-in VRChat API profile `launcher.me` reports `account` as `InGame`.
+/// - Another running account, a signed-out VRChat, an agent-driven VRChat, or an unproven/unlogged VRChat process
+///   NEVER counts as `account` being online.
+/// - When an unproven VRChat is running without identity confirmation, `owner_observable` is false so neither false
+///   online nor false offline time is recorded.
+pub(crate) fn owner_presence_of(
+    published: &Snapshot,
+    roster: &[crate::state::VrchatRunShown],
+    account: &str,
+    live_friends: bool,
+) -> (bool, bool) {
+    use crate::state::VrchatDriverShown;
+    use orbiters_core::launcher::{Game, Presence};
+
+    let me_in_game = live_friends
+        && matches!(published.launcher.source, Source::SignedIn { .. })
+        && published
+            .launcher
+            .me
+            .as_ref()
+            .is_some_and(|m| m.id == account && m.presence == Presence::InGame);
+
+    let roster_matches = roster.iter().any(|r| {
+        matches!(r.driver, VrchatDriverShown::Person)
+            && r.logged
+            && !r.signed_out
+            && r.account_id.as_deref() == Some(account)
+    });
+
+    if roster_matches || me_in_game {
+        return (true, true);
+    }
+
+    if !roster.is_empty() {
+        let all_accounted_elsewhere = roster.iter().all(|r| {
+            !matches!(r.driver, VrchatDriverShown::Person)
+                || (r.logged && (r.signed_out || r.account_id.as_deref().is_some_and(|id| id != account)))
+        });
+        return (all_accounted_elsewhere, false);
+    }
+
+    if published.vrchat.running || matches!(published.launcher.game, Game::Running(_)) {
+        // A VRChat process is running without a logged roster entry proving whose account it is.
+        return (false, false);
+    }
+
+    (live_friends, false)
+}
+
+/// Persists a batch of confirmed presence/observation spans to the account's bounded SQLite store.
+fn flush_presence_spans(account: &str, now_ts: i64, spans: &[orbiters_core::presence_history::SpanRecord], prune: bool) {
     let _disk = PRESENCE_DISK.locked();
     let path = orbiters_core::presence_history::db_file(account);
     match orbiters_core::presence_history::open_store(&path) {
         Ok(mut conn) => {
-            if let Err(e) = orbiters_core::presence_history::record_transitions(&mut conn, now_ts, events) {
+            if let Err(e) = orbiters_core::presence_history::record_spans(&mut conn, now_ts, spans) {
                 orbiters_core::log_warn!("presence: {path} write failed ({e})", path = path.display(), e = e); // i18n: not shown (the log)
             }
             if prune {
@@ -534,69 +597,59 @@ fn flush_presence_batch(account: &str, now_ts: i64, events: &[(String, i64, bool
 }
 
 impl Controller {
-    /// Observes live in-game presence transitions for friends and the owner, buffering writes to the local SQLite store.
+    /// Terminates active presence observation coverage (sign-out, disconnect, stale/loading roster) and flushes pending spans.
+    fn presence_terminate(&self, now_ts: i64) {
+        let flush: Option<(String, Vec<orbiters_core::presence_history::SpanRecord>)> = {
+            let mut rt = self.social.locked();
+            let prev = rt.presence_tracker.account().map(str::to_string);
+            rt.presence_tracker.terminate();
+            let pending = std::mem::take(&mut rt.presence_pending);
+            prev.filter(|_| !pending.is_empty()).map(|acct| (acct, pending))
+        };
+        if let Some((acct, pending)) = flush {
+            let _ = std::thread::Builder::new().name("presence-flush".into()).spawn(move || {
+                flush_presence_spans(&acct, now_ts, &pending, false);
+            });
+        }
+    }
+
+    /// Observes live in-game presence and coverage spans for friends and the owner.
     fn presence_observe(&self, published: &Snapshot, account: &str) {
-        if published.launcher.loading {
+        self.presence_observe_at(published, account, now());
+    }
+
+    fn presence_observe_at(&self, published: &Snapshot, account: &str, now_ts: i64) {
+        if !is_live_roster(published) {
+            self.presence_terminate(now_ts);
             return;
         }
-        let now_ts = now();
-        let owner_online = published.vrchat.running || matches!(published.launcher.game, orbiters_core::launcher::Game::Running(_));
-        let flush: Option<(String, Vec<(String, i64, bool)>, bool)> = {
+        let roster = self.launcher_roster(published);
+        let (owner_observable, owner_online) = owner_presence_of(published, &roster, account, true);
+        let friends: Vec<(String, bool)> = published
+            .launcher
+            .friends
+            .iter()
+            .map(|f| (f.id.clone(), f.presence == orbiters_core::launcher::Presence::InGame))
+            .collect();
+
+        let (prev_flush, flush) = {
             let mut rt = self.social.locked();
-            // Flush previous account's pending transitions if the account switched.
             let mut prev_flush = None;
-            if rt.presence_account.as_deref() != Some(account) {
-                if let Some(prev_acct) = rt.presence_account.take() {
-                    let pending = std::mem::take(&mut rt.presence_pending);
-                    if !pending.is_empty() {
-                        prev_flush = Some((prev_acct, pending, false));
-                    }
+            if rt.presence_tracker.account().is_some_and(|a| a != account) {
+                let prev_acct = rt.presence_tracker.account().unwrap().to_string();
+                rt.presence_tracker.terminate();
+                let pending = std::mem::take(&mut rt.presence_pending);
+                if !pending.is_empty() {
+                    prev_flush = Some((prev_acct, pending));
                 }
-                rt.presence_account = Some(account.to_string());
-                rt.presence_states.clear();
                 rt.presence_flushed = None;
-                // Seed last known states from disk once so restarts do not emit duplicate transitions.
-                let path = orbiters_core::presence_history::db_file(account);
-                if path.is_file() {
-                    for (uid, (online, _)) in orbiters_core::presence_history::read_latest_states(&path) {
-                        rt.presence_states.insert(uid, online);
-                    }
-                }
-            }
-            if let Some((prev_acct, pending, prune)) = prev_flush {
-                let _ = std::thread::Builder::new().name("presence-flush".into()).spawn(move || {
-                    flush_presence_batch(&prev_acct, now_ts, &pending, prune);
-                });
             }
 
-            // Record owner online/offline transitions.
-            let prev_owner = rt.presence_states.get(account).copied();
-            if prev_owner != Some(owner_online) {
-                if prev_owner.is_some() || owner_online {
-                    rt.presence_pending.push((account.to_string(), now_ts, owner_online));
-                }
-                rt.presence_states.insert(account.to_string(), owner_online);
-            }
-
-            // Record friends' in-game online/offline transitions.
-            for f in &published.launcher.friends {
-                if !orbiters_core::vrchat_accounts::is_user_id(&f.id) || orbiters_core::service_accounts::is_service(&f.id) {
-                    continue;
-                }
-                let online = f.presence == orbiters_core::launcher::Presence::InGame;
-                let prev = rt.presence_states.get(&f.id).copied();
-                if prev != Some(online) {
-                    // On first sight of an offline friend with no prior DB state, do not record an artificial Offline event.
-                    if prev.is_some() || online {
-                        rt.presence_pending.push((f.id.clone(), now_ts, online));
-                    }
-                    rt.presence_states.insert(f.id.clone(), online);
-                }
-            }
+            let spans = rt.presence_tracker.observe(account, now_ts, &friends, owner_observable, owner_online);
+            rt.presence_pending.extend(spans);
 
             let due = rt.presence_flushed.is_none_or(|t| t.elapsed() >= PRESENCE_FLUSH_EVERY) || rt.presence_pending.len() >= 32;
-            let first_init = rt.presence_flushed.is_none();
-            if due && (!rt.presence_pending.is_empty() || first_init) {
+            let cur_flush = if due && !rt.presence_pending.is_empty() {
                 let batch = std::mem::take(&mut rt.presence_pending);
                 rt.presence_flushed = Some(Instant::now());
                 let prune = rt.presence_pruned.is_none_or(|t| t.elapsed() >= PRESENCE_PRUNE_EVERY);
@@ -606,12 +659,18 @@ impl Controller {
                 Some((account.to_string(), batch, prune))
             } else {
                 None
-            }
+            };
+            (prev_flush, cur_flush)
         };
 
+        if let Some((prev_acct, pending)) = prev_flush {
+            let _ = std::thread::Builder::new().name("presence-flush".into()).spawn(move || {
+                flush_presence_spans(&prev_acct, now_ts, &pending, false);
+            });
+        }
         if let Some((acct, batch, prune)) = flush {
             let _ = std::thread::Builder::new().name("presence-flush".into()).spawn(move || {
-                flush_presence_batch(&acct, now_ts, &batch, prune);
+                flush_presence_spans(&acct, now_ts, &batch, prune);
             });
         }
     }
@@ -896,5 +955,73 @@ mod tests {
         let hm7 = ctl.view().social.heatmap.clone().expect("cached period switch");
         assert!(!hm7.loading && hm7.period == Period::Days7 && !hm7.weighted_recent && hm7.session_count == 1);
         let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn owner_presence_requires_confirmed_signed_in_account_identity() {
+        use crate::state::{VrchatDriverShown, VrchatRunShown};
+        use orbiters_core::launcher::Presence;
+
+        let other = "usr_99999999-9999-9999-9999-999999999999";
+        let mut s = snapshot();
+
+        // No VRChat running, live roster -> observable offline.
+        assert_eq!(owner_presence_of(&s, &[], ME, true), (true, false));
+
+        // Running VRChat without any roster proof -> NOT online and NOT falsely observable offline.
+        s.vrchat.running = true;
+        assert_eq!(owner_presence_of(&s, &[], ME, true), (false, false));
+
+        // Another account running and proven by its own log -> ME is NOT online, and observable offline.
+        let other_run = VrchatRunShown {
+            pid: 42,
+            logged: true,
+            signed_out: false,
+            account_id: Some(other.into()),
+            driver: VrchatDriverShown::Person,
+            ..Default::default()
+        };
+        assert_eq!(owner_presence_of(&s, &[other_run.clone()], ME, true), (true, false));
+
+        // Signed-out VRChat run -> NOT online, observable offline.
+        let signed_out_run = VrchatRunShown {
+            pid: 43,
+            logged: true,
+            signed_out: true,
+            account_id: None,
+            driver: VrchatDriverShown::Person,
+            ..Default::default()
+        };
+        assert_eq!(owner_presence_of(&s, &[signed_out_run], ME, true), (true, false));
+
+        // Agent-driven VRChat on ME's account -> does not count as the person playing.
+        let agent_run = VrchatRunShown {
+            pid: 44,
+            logged: true,
+            signed_out: false,
+            account_id: Some(ME.into()),
+            driver: VrchatDriverShown::Agent { session: "main".into() },
+            ..Default::default()
+        };
+        assert_eq!(owner_presence_of(&s, &[agent_run], ME, true), (true, false));
+
+        // Person-driven VRChat proven to be ME -> confirmed online!
+        let me_run = VrchatRunShown {
+            pid: 45,
+            logged: true,
+            signed_out: false,
+            account_id: Some(ME.into()),
+            driver: VrchatDriverShown::Person,
+            ..Default::default()
+        };
+        assert_eq!(owner_presence_of(&s, &[other_run, me_run], ME, true), (true, true));
+
+        // Website-only friend is NOT in-game; live `me` in-game counts when signed in.
+        let mut s2 = snapshot();
+        let mut l = (*s2.launcher).clone();
+        l.me = Some(Friend { id: ME.into(), name: "Me".into(), presence: Presence::InGame, ..Default::default() });
+        s2.launcher.set(l);
+        assert_eq!(owner_presence_of(&s2, &[], ME, true), (true, true));
+        assert_eq!(owner_presence_of(&s2, &[], ME, false), (false, false), "stale/disconnected roster does not prove owner online");
     }
 }

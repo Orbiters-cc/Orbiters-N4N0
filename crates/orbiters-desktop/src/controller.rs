@@ -1158,9 +1158,12 @@ impl Controller {
         if !(orbiters_core::slice::Slice::same(&previous.launcher, &s.launcher) && orbiters_core::slice::Slice::same(&previous.vrchat.world, &s.vrchat.world)) {
             self.friend_watch_observe(&s);
         }
-        // Social (batch 1201 D): what came in, where friends are, who is in the room, an alert that fired.
+        // Social (batch 1201 D): what came in, where friends are, who is in the room, an alert that fired,
+        // and local VRChat runs (owner presence identity).
         if !(orbiters_core::slice::Slice::same(&previous.launcher, &s.launcher) && orbiters_core::slice::Slice::same(&previous.vrchat.world, &s.vrchat.world))
             || previous.friend_watch.alert != s.friend_watch.alert
+            || previous.vrchat.runs != s.vrchat.runs
+            || previous.vrchat.running != s.vrchat.running
         {
             self.social_observe(&s);
         }

@@ -29,16 +29,19 @@ pub const CELLS: usize = DAYS * HOURS;
 pub const MAX_RETENTION_SECS: i64 = 400 * 86_400;
 /// Maximum rows kept in N4N0's own local presence database before oldest rows are pruned.
 pub const MAX_DB_ROWS: i64 = 200_000;
-/// Maximum duration of a paired Online → Offline session (18 h; covers overnight VR sleep sessions).
-const MAX_PAIRED_SESSION_SECS: i64 = 18 * 3600;
-/// Maximum duration assumed for an unclosed historical Online event with no matching Offline (2 h).
-const MAX_UNCLOSED_SESSION_SECS: i64 = 2 * 3600;
+/// Span kind: recorder was running and able to observe this user's in-game status.
+pub const SPAN_OBSERVED: i64 = 0;
+/// Span kind: user was confirmed in-game.
+pub const SPAN_ONLINE: i64 = 1;
+/// Maximum gap between two consecutive live heartbeats that may extend one continuous span (120 s).
+/// Larger gaps (app restart, OS sleep, disconnect) terminate the old span and begin a new one.
+pub const MAX_HEARTBEAT_GAP_SECS: i64 = 120;
+/// Sanity upper bound for a single paired historical session (24 h; guards corrupt external timestamps).
+const MAX_PAIRED_SESSION_SECS: i64 = 24 * 3600;
 /// Default duration for a single `gamelog_location` / visited-world entry when its length is unknown (20 min).
 const DEFAULT_VISIT_SECS: i64 = 20 * 60;
 /// Consecutive world joins within this gap belong to one continuous owner session (15 min).
 const OWNER_SESSION_GAP_SECS: i64 = 15 * 60;
-/// Intervals across sources within this gap merge into a single session (60 s).
-const MERGE_GAP_SECS: i64 = 60;
 /// Minimum duration for a valid session slice (60 s) so tiny flickers don't distort counts.
 const MIN_SESSION_SECS: i64 = 60;
 /// Recency window for the default 3-month view (last 30 days weigh 2×).
@@ -253,6 +256,137 @@ pub fn db_file_in(dir: &Path, account: &str) -> PathBuf {
     dir.join("social").join(format!("presence-{}.sqlite3", vrchat_accounts::friend_hash(account)))
 }
 
+/// A confirmed presence or observation coverage span stored in N4N0's local SQLite store.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpanRecord {
+    pub user_id: String,
+    pub kind: i64,
+    pub start_at: i64,
+    pub end_at: i64,
+}
+
+/// Live in-memory span tracker for one VRChat account: produces confirmed observation & in-game
+/// spans bounded strictly by recorder uptime and live evidence, with zero fabrication across
+/// restarts, OS sleeps, disconnects, friend removals, or sign-outs.
+#[derive(Default)]
+pub struct PresenceTracker {
+    account: Option<String>,
+    last_at: Option<i64>,
+    /// Currently open spans `(user_id, kind) -> (start_at, end_at)`.
+    active: HashMap<(String, i64), (i64, i64)>,
+}
+
+impl PresenceTracker {
+    pub fn account(&self) -> Option<&str> {
+        self.account.as_deref()
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.account.is_some() && !self.active.is_empty()
+    }
+
+    /// Terminates all open spans at their last confirmed timestamp (used on sign-out, disconnect,
+    /// stale/loading list, account switch, or shutdown). Never extends timestamps forward.
+    pub fn terminate(&mut self) {
+        self.account = None;
+        self.last_at = None;
+        self.active.clear();
+    }
+
+    /// Applies one live observation at `now_ts` for `account`.
+    ///
+    /// - `friends`: slice of `(friend_user_id, is_in_game)` for every non-service friend on the live roster.
+    ///   First offline observations and website-only friends get `SPAN_OBSERVED` (not `SPAN_ONLINE`).
+    ///   Friends removed from `friends` immediately have their open spans ended at their previous confirmed timestamp.
+    /// - `owner_observable`: true when the owner's VRChat status is provably observable.
+    /// - `owner_online`: true ONLY when confirmed evidence proves `account` itself is in VRChat.
+    ///
+    /// Returns the created/extended [`SpanRecord`]s to persist.
+    pub fn observe(
+        &mut self,
+        account: &str,
+        now_ts: i64,
+        friends: &[(String, bool)],
+        owner_observable: bool,
+        owner_online: bool,
+    ) -> Vec<SpanRecord> {
+        if self.account.as_deref() != Some(account) {
+            self.account = Some(account.to_string());
+            self.last_at = None;
+            self.active.clear();
+        }
+        // Any gap larger than MAX_HEARTBEAT_GAP_SECS (sleep, pause, clock jump) ends prior spans cleanly.
+        if let Some(prev) = self.last_at {
+            if now_ts < prev || now_ts - prev > MAX_HEARTBEAT_GAP_SECS {
+                self.active.clear();
+            }
+        }
+
+        let mut want: std::collections::HashSet<(String, i64)> = std::collections::HashSet::with_capacity(friends.len() * 2 + 2);
+        for (fid, in_game) in friends {
+            if !vrchat_accounts::is_user_id(fid) || crate::service_accounts::is_service(fid) {
+                continue;
+            }
+            want.insert((fid.clone(), SPAN_OBSERVED));
+            if *in_game {
+                want.insert((fid.clone(), SPAN_ONLINE));
+            }
+        }
+        if owner_observable && vrchat_accounts::is_user_id(account) {
+            want.insert((account.to_string(), SPAN_OBSERVED));
+            if owner_online {
+                want.insert((account.to_string(), SPAN_ONLINE));
+            }
+        }
+
+        // Drop any span no longer supported by live evidence (went offline, removed from roster, or unproven).
+        self.active.retain(|k, _| want.contains(k));
+
+        let mut out = Vec::with_capacity(want.len());
+        for key in want {
+            let entry = self.active.entry(key.clone()).or_insert((now_ts, now_ts));
+            if now_ts > entry.1 {
+                entry.1 = now_ts;
+            }
+            out.push(SpanRecord {
+                user_id: key.0,
+                kind: key.1,
+                start_at: entry.0,
+                end_at: entry.1,
+            });
+        }
+        self.last_at = Some(now_ts);
+        out
+    }
+
+    /// Extends all currently active live spans to `now_ts` if within [`MAX_HEARTBEAT_GAP_SECS`].
+    /// If the gap exceeds [`MAX_HEARTBEAT_GAP_SECS`] (e.g. OS sleep), terminates active spans instead of bridging.
+    pub fn heartbeat(&mut self, now_ts: i64) -> Option<(String, Vec<SpanRecord>)> {
+        let acct = self.account.clone()?;
+        let prev = self.last_at?;
+        if self.active.is_empty() || now_ts <= prev {
+            return None;
+        }
+        if now_ts - prev > MAX_HEARTBEAT_GAP_SECS {
+            self.active.clear();
+            self.last_at = None;
+            return None;
+        }
+        let mut out = Vec::with_capacity(self.active.len());
+        for ((uid, kind), (start_at, end_at)) in &mut self.active {
+            *end_at = now_ts;
+            out.push(SpanRecord {
+                user_id: uid.clone(),
+                kind: *kind,
+                start_at: *start_at,
+                end_at: *end_at,
+            });
+        }
+        self.last_at = Some(now_ts);
+        Some((acct, out))
+    }
+}
+
 /// Opens (or creates) N4N0's own local presence SQLite database for writing/reading.
 pub fn open_store(path: &Path) -> rusqlite::Result<Connection> {
     if let Some(parent) = path.parent() {
@@ -262,8 +396,8 @@ pub fn open_store(path: &Path) -> rusqlite::Result<Connection> {
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    let _ = conn.busy_timeout(std::time::Duration::from_millis(500));
-    const SCHEMA: &str = "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS presence_events (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, at INTEGER NOT NULL, online INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS idx_presence_user_at ON presence_events (user_id, at); CREATE INDEX IF NOT EXISTS idx_presence_at ON presence_events (at);"; // i18n: not shown (SQL)
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+    const SCHEMA: &str = "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS presence_events (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, at INTEGER NOT NULL, online INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS idx_presence_user_at ON presence_events (user_id, at); CREATE INDEX IF NOT EXISTS idx_presence_at ON presence_events (at); CREATE TABLE IF NOT EXISTS presence_spans (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, kind INTEGER NOT NULL, start_at INTEGER NOT NULL, end_at INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS idx_spans_user_kind_start ON presence_spans (user_id, kind, start_at); CREATE INDEX IF NOT EXISTS idx_spans_end ON presence_spans (end_at);"; // i18n: not shown (SQL)
     conn.execute_batch(SCHEMA)?;
     Ok(conn)
 }
@@ -288,13 +422,13 @@ pub fn collecting_since(conn: &Connection) -> Option<i64> {
     .and_then(|s| s.parse::<i64>().ok())
 }
 
-/// Appends a batch of `(user_id, unix_secs, online)` transitions in a single transaction.
+/// Appends a batch of `(user_id, unix_secs, online)` transitions in a single immediate transaction.
 pub fn record_transitions(conn: &mut Connection, now: i64, events: &[(String, i64, bool)]) -> rusqlite::Result<usize> {
     if events.is_empty() {
         ensure_collecting_since(conn, now)?;
         return Ok(0);
     }
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     tx.execute(
         "INSERT OR IGNORE INTO meta (key, value) VALUES ('collecting_since', ?1)", // i18n: not shown (SQL)
         params![now.to_string()],
@@ -312,23 +446,134 @@ pub fn record_transitions(conn: &mut Connection, now: i64, events: &[(String, i6
             inserted += 1;
         }
     }
+    if inserted > 0 {
+        enforce_row_cap_tx(&tx, MAX_DB_ROWS)?;
+    }
     tx.commit()?;
     Ok(inserted)
+}
+
+/// Upserts confirmed `(user_id, kind, start_at, end_at)` spans in a single immediate transaction,
+/// extending existing open spans with the same `(user_id, kind, start_at)` in place and enforcing [`MAX_DB_ROWS`].
+pub fn record_spans(conn: &mut Connection, now: i64, spans: &[SpanRecord]) -> rusqlite::Result<usize> {
+    record_spans_capped(conn, now, spans, MAX_DB_ROWS)
+}
+
+/// [`record_spans`] with an explicit row cap (for tests verifying bounded growth).
+pub fn record_spans_capped(conn: &mut Connection, now: i64, spans: &[SpanRecord], max_rows: i64) -> rusqlite::Result<usize> {
+    if spans.is_empty() {
+        return Ok(0);
+    }
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute(
+        "INSERT OR IGNORE INTO meta (key, value) VALUES ('collecting_since', ?1)", // i18n: not shown (SQL)
+        params![now.to_string()],
+    )?;
+    let mut written = 0usize;
+    let mut inserted_new = 0usize;
+    {
+        let mut find_stmt = tx.prepare_cached(
+            "SELECT id, end_at FROM presence_spans WHERE user_id = ?1 AND kind = ?2 AND start_at = ?3 ORDER BY id DESC LIMIT 1", // i18n: not shown (SQL)
+        )?;
+        let mut upd_stmt = tx.prepare_cached(
+            "UPDATE presence_spans SET end_at = ?1 WHERE id = ?2", // i18n: not shown (SQL)
+        )?;
+        let mut ins_stmt = tx.prepare_cached(
+            "INSERT INTO presence_spans (user_id, kind, start_at, end_at) VALUES (?1, ?2, ?3, ?4)", // i18n: not shown (SQL)
+        )?;
+        for s in spans {
+            if !vrchat_accounts::is_user_id(&s.user_id) || s.end_at < s.start_at {
+                continue;
+            }
+            let existing: Option<(i64, i64)> = find_stmt
+                .query_row(params![&s.user_id, s.kind, s.start_at], |r| Ok((r.get(0)?, r.get(1)?)))
+                .ok();
+            match existing {
+                Some((id, prev_end)) => {
+                    if s.end_at > prev_end {
+                        upd_stmt.execute(params![s.end_at, id])?;
+                    }
+                    written += 1;
+                }
+                None => {
+                    ins_stmt.execute(params![&s.user_id, s.kind, s.start_at, s.end_at])?;
+                    written += 1;
+                    inserted_new += 1;
+                }
+            }
+        }
+    }
+    if inserted_new > 0 {
+        enforce_row_cap_tx(&tx, max_rows)?;
+    }
+    tx.commit()?;
+    Ok(written)
+}
+
+fn enforce_row_cap_tx(conn: &Connection, max_rows: i64) -> rusqlite::Result<usize> {
+    let max_rows = max_rows.max(1);
+    let ev_count: i64 = conn.query_row("SELECT COUNT(*) FROM presence_events", [], |r| r.get(0)).unwrap_or(0); // i18n: not shown (SQL)
+    let sp_count: i64 = conn.query_row("SELECT COUNT(*) FROM presence_spans", [], |r| r.get(0)).unwrap_or(0); // i18n: not shown (SQL)
+    let total = ev_count + sp_count;
+    if total <= max_rows {
+        return Ok(0);
+    }
+    let mut excess = total - max_rows;
+    let mut removed = 0usize;
+    if ev_count > 0 && excess > 0 {
+        let drop_ev = excess.min(ev_count);
+        removed += conn.execute(
+            "DELETE FROM presence_events WHERE id IN (SELECT id FROM presence_events ORDER BY at ASC, id ASC LIMIT ?1)", // i18n: not shown (SQL)
+            params![drop_ev],
+        )?;
+        excess -= drop_ev;
+    }
+    if sp_count > 0 && excess > 0 {
+        let drop_sp = excess.min(sp_count);
+        removed += conn.execute(
+            "DELETE FROM presence_spans WHERE id IN (SELECT id FROM presence_spans ORDER BY end_at ASC, id ASC LIMIT ?1)", // i18n: not shown (SQL)
+            params![drop_sp],
+        )?;
+    }
+    Ok(removed)
 }
 
 /// Prunes rows older than [`MAX_RETENTION_SECS`] and keeps total rows bounded by [`MAX_DB_ROWS`].
 pub fn prune_store(conn: &Connection, now: i64) -> rusqlite::Result<usize> {
     let cutoff = now.saturating_sub(MAX_RETENTION_SECS);
     let mut removed = conn.execute("DELETE FROM presence_events WHERE at < ?1", params![cutoff])?; // i18n: not shown (SQL)
-    let count: i64 = conn.query_row("SELECT COUNT(*) FROM presence_events", [], |r| r.get(0)).unwrap_or(0); // i18n: not shown (SQL)
-    if count > MAX_DB_ROWS {
-        let excess = count - (MAX_DB_ROWS - 10_000).max(1);
-        removed += conn.execute(
-            "DELETE FROM presence_events WHERE id IN (SELECT id FROM presence_events ORDER BY at ASC, id ASC LIMIT ?1)", // i18n: not shown (SQL)
-            params![excess],
-        )?;
-    }
+    removed += conn.execute("DELETE FROM presence_spans WHERE end_at < ?1", params![cutoff])?; // i18n: not shown (SQL)
+    let _ = conn.execute("UPDATE presence_spans SET start_at = ?1 WHERE start_at < ?1 AND end_at >= ?1", params![cutoff]); // i18n: not shown (SQL)
+    removed += enforce_row_cap_tx(conn, MAX_DB_ROWS)?;
     Ok(removed)
+}
+
+/// Reads confirmed `(online_intervals, observed_intervals, first_seen_at)` for `user_id` from `presence_spans`.
+pub fn read_store_spans(conn: &Connection, user_id: &str) -> (Vec<Interval>, Vec<Interval>, Option<i64>) {
+    let mut online = Vec::new();
+    let mut observed = Vec::new();
+    let mut first_seen: Option<i64> = None;
+    if let Ok(mut q) = conn.prepare(
+        "SELECT kind, start_at, end_at FROM presence_spans WHERE user_id = ?1 ORDER BY start_at ASC, id ASC", // i18n: not shown (SQL)
+    ) {
+        if let Ok(rows) = q.query_map([user_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))) {
+            for (kind, start_at, end_at) in rows.flatten() {
+                if start_at > 0 {
+                    first_seen = Some(first_seen.map_or(start_at, |e| e.min(start_at)));
+                }
+                if end_at > start_at {
+                    let iv = Interval::new(start_at, end_at);
+                    if kind == SPAN_ONLINE {
+                        online.push(iv);
+                        observed.push(iv);
+                    } else if kind == SPAN_OBSERVED {
+                        observed.push(iv);
+                    }
+                }
+            }
+        }
+    }
+    (merge_intervals(online, 0), merge_intervals(observed, 0), first_seen)
 }
 
 /// Reads the latest known `(online, at)` state for every `user_id` in N4N0's store.
@@ -383,15 +628,22 @@ pub fn read_store_events(conn: &Connection, user_id: &str, since: Option<i64>) -
     out
 }
 
-/// Converts chronological Online/Offline transitions into merged [`Interval`]s.
+/// Converts chronological Online/Offline transitions into merged [`Interval`]s without fixed 2 h / 18 h guesses.
 ///
-/// - Paired `Online -> Offline` sessions are accepted up to [`MAX_PAIRED_SESSION_SECS`].
+/// - Paired `Online -> Offline` sessions are accepted (if `Offline` carries an explicit `duration_secs` shorter than
+///   `end - start`, that explicit duration is honoured; if `uptime` is supplied, the session never extends past the
+///   containing uptime stretch).
 /// - An orphan `Offline` carrying `duration_secs` reconstructs `[at - dur, at]`.
-/// - An unclosed trailing `Online` extends to `now` if `currently_online` is true (up to [`MAX_PAIRED_SESSION_SECS`]),
-///   otherwise caps at [`MAX_UNCLOSED_SESSION_SECS`] (clamped to `now`).
-pub fn events_to_intervals(events: &[PresenceEvent], now: i64, currently_online: bool) -> Vec<Interval> {
+/// - An unmatched `Online` (followed by another `Online`, or trailing at EOF) NEVER manufactures a fixed 2 h or 18 h
+///   duration: it extends ONLY within an explicit containing `uptime` interval if provided, otherwise yields nothing.
+pub fn events_to_intervals_with_uptime(events: &[PresenceEvent], uptime: Option<&[Interval]>, now: i64) -> Vec<Interval> {
     let mut sorted: Vec<PresenceEvent> = events.to_vec();
     sorted.sort_by_key(|e| e.at);
+
+    let uptime_end_at = |t: i64| -> Option<i64> {
+        let spans = uptime?;
+        spans.iter().find(|u| u.start <= t && t < u.end).map(|u| u.end)
+    };
 
     let mut out = Vec::new();
     let mut open_start: Option<i64> = None;
@@ -402,17 +654,33 @@ pub fn events_to_intervals(events: &[PresenceEvent], now: i64, currently_online:
         }
         if ev.online {
             if let Some(prev) = open_start {
-                // Previous Online never got an Offline before a new Online arrived.
-                let end = (prev + MAX_UNCLOSED_SESSION_SECS).min(ev.at).min(now);
-                if end - prev >= MIN_SESSION_SECS {
-                    out.push(Interval::new(prev, end));
+                // Previous Online had no Offline before another Online arrived:
+                // only count up to the end of an explicit uptime span containing `prev` (no fixed 2 h guess).
+                if let Some(u_end) = uptime_end_at(prev) {
+                    let end = u_end.min(ev.at).min(now);
+                    if end - prev >= MIN_SESSION_SECS {
+                        out.push(Interval::new(prev, end));
+                    }
                 }
             }
             open_start = Some(ev.at);
         } else if let Some(start) = open_start.take() {
-            let end = ev.at.min(start + MAX_PAIRED_SESSION_SECS).min(now);
-            if end - start >= MIN_SESSION_SECS {
-                out.push(Interval::new(start, end));
+            let raw_end = ev.at.min(now);
+            let mut eff_start = start;
+            if let Some(dur) = ev.duration_secs.filter(|&d| d >= MIN_SESSION_SECS) {
+                let capped = dur.min(MAX_PAIRED_SESSION_SECS);
+                let dur_start = raw_end - capped;
+                if dur_start > start + 300 {
+                    eff_start = dur_start;
+                }
+            }
+            let max_end = match uptime_end_at(eff_start) {
+                Some(u_end) => raw_end.min(u_end),
+                None if uptime.is_some() => eff_start,
+                None => raw_end.min(eff_start + MAX_PAIRED_SESSION_SECS),
+            };
+            if max_end - eff_start >= MIN_SESSION_SECS {
+                out.push(Interval::new(eff_start, max_end));
             }
         } else if let Some(dur) = ev.duration_secs.filter(|&d| d >= MIN_SESSION_SECS) {
             let capped = dur.min(MAX_PAIRED_SESSION_SECS);
@@ -425,14 +693,21 @@ pub fn events_to_intervals(events: &[PresenceEvent], now: i64, currently_online:
     }
 
     if let Some(start) = open_start {
-        let cap = if currently_online { MAX_PAIRED_SESSION_SECS } else { MAX_UNCLOSED_SESSION_SECS };
-        let end = (start + cap).min(now);
-        if end - start >= MIN_SESSION_SECS {
-            out.push(Interval::new(start, end));
+        // Trailing unmatched Online: only extends within explicit recorder uptime (no 2 h / 18 h guess).
+        if let Some(u_end) = uptime_end_at(start) {
+            let end = u_end.min(now);
+            if end - start >= MIN_SESSION_SECS {
+                out.push(Interval::new(start, end));
+            }
         }
     }
 
-    merge_intervals(out, MERGE_GAP_SECS)
+    merge_intervals(out, 0)
+}
+
+/// Convenience wrapper for [`events_to_intervals_with_uptime`] with no external uptime spans.
+pub fn events_to_intervals(events: &[PresenceEvent], now: i64, _currently_online: bool) -> Vec<Interval> {
+    events_to_intervals_with_uptime(events, None, now)
 }
 
 /// Merges overlapping or nearby (`<= gap_secs`) intervals into sorted, disjoint intervals.
@@ -638,7 +913,7 @@ pub fn read_vrcx_presence(
         }
     }
 
-    res.friend_intervals = merge_intervals(res.friend_intervals, MERGE_GAP_SECS);
+    res.friend_intervals = merge_intervals(res.friend_intervals, 0);
     res.owner_intervals = merge_intervals(res.owner_intervals, OWNER_SESSION_GAP_SECS);
     res
 }
@@ -752,23 +1027,35 @@ pub fn load_raw_presence(
         }
     };
 
-    // 1. N4N0's own local presence database.
+    // 1. N4N0's own local presence database (confirmed spans + legacy paired transitions).
     let store_path = db_file(account);
     if store_path.is_file() {
         if let Some(db) = vrchat_accounts::open(&store_path) {
-            sources.n4n0 = true;
+            let (f_sp_on, f_sp_obs, f_sp_first) = read_store_spans(&db, person);
             let f_events = read_store_events(&db, person, None);
+            let f_ev_ivs = events_to_intervals(&f_events, now, friend_currently_online);
+            if f_sp_first.is_some() || !f_sp_obs.is_empty() || !f_ev_ivs.is_empty() {
+                sources.n4n0 = true;
+            }
+            bump_earliest(f_sp_first);
             if let Some(first) = f_events.first() {
                 bump_earliest(Some(first.at));
             }
-            let f_ivs = events_to_intervals(&f_events, now, friend_currently_online);
-            friend_obs_all.extend(f_ivs.iter().copied());
-            friend_all.extend(f_ivs);
+            friend_obs_all.extend(f_sp_obs);
+            friend_obs_all.extend(f_ev_ivs.iter().copied());
+            friend_all.extend(f_sp_on);
+            friend_all.extend(f_ev_ivs);
 
+            let (o_sp_on, o_sp_obs, _o_sp_first) = read_store_spans(&db, account);
             let o_events = read_store_events(&db, account, None);
-            let o_ivs = events_to_intervals(&o_events, now, owner_currently_online);
-            owner_obs_all.extend(o_ivs.iter().copied());
-            owner_all.extend(o_ivs);
+            let o_ev_ivs = events_to_intervals(&o_events, now, owner_currently_online);
+            if !o_sp_obs.is_empty() || !o_ev_ivs.is_empty() {
+                sources.n4n0 = true;
+            }
+            owner_obs_all.extend(o_sp_obs);
+            owner_obs_all.extend(o_ev_ivs.iter().copied());
+            owner_all.extend(o_sp_on);
+            owner_all.extend(o_ev_ivs);
         }
     }
 
@@ -1722,5 +2009,77 @@ mod tests {
         assert!(!hm.has_owner_data);
         assert_eq!(hm.overlap_percent, 0);
         assert!(!hm.overlap.is_observed(0, 10), "no owner evidence means overlap cell is unknown, not known zero");
+    }
+
+    #[test]
+    fn unmatched_online_never_manufactures_fixed_two_or_eighteen_hour_sessions() {
+        let t0 = utc(2026, 12, 1, 10, 0);
+        let now = t0 + 24 * 3600;
+        let events = vec![
+            PresenceEvent { at: t0, online: true, duration_secs: None },
+            PresenceEvent { at: t0 + 6 * 3600, online: true, duration_secs: None },
+        ];
+        assert!(
+            events_to_intervals(&events, now, false).is_empty(),
+            "repeated/unmatched Online without uptime must not manufacture 2h sessions"
+        );
+        assert!(
+            events_to_intervals(&events, now, true).is_empty(),
+            "unmatched trailing Online without uptime must not manufacture 18h sessions"
+        );
+        // With explicit recorder uptime [t0, t0 + 1800], the unmatched Online counts ONLY through uptime end (30m).
+        let uptime = [Interval::new(t0, t0 + 1800)];
+        let bounded = events_to_intervals_with_uptime(&events, Some(&uptime), now);
+        assert_eq!(bounded, vec![Interval::new(t0, t0 + 1800)]);
+    }
+
+    #[test]
+    fn presence_tracker_handles_restart_website_removal_reconnect_and_signout() {
+        let dir = crate::paths::test_roots().config.join(format!("presence-tracker-{}", uuid::Uuid::new_v4().simple()));
+        let path = db_file_in(&dir, ME);
+        let t0 = utc(2026, 12, 1, 18, 0);
+        {
+            let mut conn = open_store(&path).unwrap();
+            let mut tr = PresenceTracker::default();
+            // First sight: Alice in-game, Bob offline (first offline MUST be recorded as observed!), owner offline.
+            let batch1 = tr.observe(ME, t0, &[(ALICE.into(), true), (BOB.into(), false)], true, false);
+            record_spans(&mut conn, t0, &batch1).unwrap();
+            let batch2 = tr.observe(ME, t0 + 60, &[(ALICE.into(), true), (BOB.into(), false)], true, false);
+            record_spans(&mut conn, t0 + 60, &batch2).unwrap();
+            // Bob removed from roster at t0 + 120: Bob's observed span ends at t0 + 60!
+            let batch3 = tr.observe(ME, t0 + 120, &[(ALICE.into(), true)], true, false);
+            record_spans(&mut conn, t0 + 120, &batch3).unwrap();
+            // Disconnect (terminate) at t0 + 120, then reconnect 1 hour later with unchanged roster (Alice still in-game).
+            tr.terminate();
+            let t_re = t0 + 3600;
+            let batch4 = tr.observe(ME, t_re, &[(ALICE.into(), true)], true, false);
+            record_spans(&mut conn, t_re, &batch4).unwrap();
+            let batch5 = tr.observe(ME, t_re + 60, &[(ALICE.into(), true)], true, false);
+            record_spans(&mut conn, t_re + 60, &batch5).unwrap();
+            // App stops for 2 offline days (no further writes).
+        }
+        {
+            // Restart 2 days later with fresh tracker: previous run's spans must NOT extend across the 2 offline days.
+            let mut conn = open_store(&path).unwrap();
+            let mut tr2 = PresenceTracker::default();
+            let t_later = t0 + 2 * 86_400;
+            let batch = tr2.observe(ME, t_later, &[(ALICE.into(), false)], true, false);
+            record_spans(&mut conn, t_later, &batch).unwrap();
+
+            let (alice_on, alice_obs, alice_first) = read_store_spans(&conn, ALICE);
+            assert_eq!(alice_first, Some(t0));
+            assert_eq!(
+                alice_on,
+                vec![Interval::new(t0, t0 + 120), Interval::new(t0 + 3600, t0 + 3660)],
+                "disconnect gap and 2 offline days must never be counted as online"
+            );
+            assert_eq!(alice_obs, alice_on);
+
+            let (bob_on, bob_obs, bob_first) = read_store_spans(&conn, BOB);
+            assert_eq!(bob_first, Some(t0), "first offline observation is recorded");
+            assert!(bob_on.is_empty());
+            assert_eq!(bob_obs, vec![Interval::new(t0, t0 + 60)], "removed friend's coverage ended when removed");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

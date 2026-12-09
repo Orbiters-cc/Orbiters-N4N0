@@ -1065,14 +1065,19 @@ mod tests {
         let mut toasts = orbiters_ui::toast::Toasts::default();
         let cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, top: 40.0, entered: 0.0, visit: 1, windowed: false, gpu: None, go: None };
         let header = header::Header { title: "Unity projects", sub: "3 projects", busy: false, search: None, actions: vec![] };
-        let mut out = ctx.run_ui(input, |ui| {
-            let page = ui.max_rect();
-            let placed = header.place(ui, page, &cx);
-            assert_eq!(placed.head.height(), HEADING_H);
-            header.show(ui, &cx, &placed, None);
-        });
-        out.textures_delta.clear();
-        let texts = painted_texts(&out.shapes);
+        let mut texts = Vec::new();
+        for frame in 0..20 {
+            let mut frame_in = input.clone();
+            frame_in.time = Some(1.0 + frame as f64 / 60.0);
+            let mut out = ctx.run_ui(frame_in, |ui| {
+                let page = ui.max_rect();
+                let placed = header.place(ui, page, &cx);
+                assert_eq!(placed.head.height(), HEADING_H);
+                header.show(ui, &cx, &placed, None);
+            });
+            out.textures_delta.clear();
+            texts = painted_texts(&out.shapes);
+        }
         let names: Vec<&str> = texts.iter().map(|(t, _)| t.as_str()).collect();
         assert_eq!(names, vec!["Unity projects", "3 projects"], "Header draws no eyebrow");
     }

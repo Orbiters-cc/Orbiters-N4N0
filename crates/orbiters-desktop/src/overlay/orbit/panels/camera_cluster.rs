@@ -28,6 +28,8 @@ pub const LEFT_HAND: &str = mark("Left hand");
 pub const RIGHT_HAND: &str = mark("Right hand");
 pub const REPOSITION: &str = mark("Reposition");
 pub const CENTER: &str = mark("Center");
+/// The demo avatar's round button (batch 1209): its name under it; pointed, "Wear the demo avatar".
+pub const DEMO_AVATAR: &str = mark("Demo avatar");
 /// Reposition, greyed until the avatar's pattern lands ([`super::super::camera_reposition::MEASURES`]): why, in one line.
 pub const REPOSITION_NEEDS_UPDATE: &str = mark("Reposition needs the next N4N0 update on your avatar.");
 
@@ -37,6 +39,8 @@ pub const WORLD_TINT: Color32 = Color32::from_rgb(0x4c, 0xc0, 0x74);
 pub const PEOPLE_TINT: Color32 = Color32::from_rgb(0xd8, 0xaa, 0x3e);
 pub const QR_TINT: Color32 = Color32::from_rgb(0xa4, 0x6c, 0xe6);
 pub const TRANSLATE_TINT: Color32 = Color32::from_rgb(0x6e, 0x94, 0xc4);
+/// The kit's two buttons (batch 1209): a teal of their own, apart from the 3D pictures' green and ochre they stand beside.
+pub const KIT_TINT: Color32 = Color32::from_rgb(0x3f, 0xb0, 0xb4);
 
 /// A round button of the cluster.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +52,8 @@ pub enum Orb {
     Reposition,
     /// The way back from above a hand to over the camera, in Reposition's place.
     Center,
+    /// Beside the locked 3D pictures while the avatar has no capture kit (batch 1209): the demo avatar, and N4N0 added to one's own.
+    Kit(super::Kit),
 }
 
 /// A chip of the timer's or the length's arc.
@@ -367,6 +373,8 @@ pub fn items(zone: Zone, w: f32, h: f32, facts: &Facts) -> Option<Vec<Item>> {
         Zone::CameraRightHand => one(Action::CameraToolsOn(CameraToolsOn::RightHand), Orb::Hand(1)),
         Zone::CameraReposition if facts.camera.tools_on == CameraToolsOn::Camera => one(Action::CameraReposition, Orb::Reposition),
         Zone::CameraReposition => one(Action::CameraToolsOn(CameraToolsOn::Camera), Orb::Center),
+        Zone::CameraKitDemo => one(super::kit_demo_action(facts), Orb::Kit(super::Kit::Demo)),
+        Zone::CameraKitAdd => one(Action::AddKit, Orb::Kit(super::Kit::Add)),
         Zone::CameraTimer => {
             let mut out = vec![Item { action: Action::Idle, rect: whole, look: Look::CameraArc(Arc::Timer) }];
             if stop_shown(facts) {
@@ -412,6 +420,8 @@ pub fn needed(zone: Zone, facts: &Facts) -> Option<bool> {
         Zone::CameraReposition => camera.tools_on != CameraToolsOn::Camera || camera.reposition.is_some(),
         Zone::CameraLeftHand => camera.tools_on != CameraToolsOn::LeftHand,
         Zone::CameraRightHand => camera.tools_on != CameraToolsOn::RightHand,
+        // Only while the avatar worn is known to have no capture kit (batch 1209).
+        Zone::CameraKitDemo | Zone::CameraKitAdd => facts.no_kit,
         _ => true,
     })
 }
@@ -600,6 +610,23 @@ fn draw_orb(p: &Painter, rect: Rect, orb: Orb, facts: &Facts, hovered: bool, pre
             (Color32::WHITE, face.icon, face.words)
         }
         Orb::Center => (Color32::WHITE, icons::CROSSHAIR_SIMPLE, tr(CENTER).into()),
+        Orb::Kit(super::Kit::Demo) => {
+            let (icon, label) = match &facts.camera.demo {
+                Some(super::DemoSwitch::Busy) => {
+                    busy = true;
+                    (icons::PERSON_ARMS_SPREAD, tr("Switching avatar…"))
+                }
+                Some(super::DemoSwitch::Failed(_)) => (icons::ARROW_CLOCKWISE, tr("Try again")),
+                Some(_) => (icons::PERSON_ARMS_SPREAD, tr(DEMO_AVATAR)),
+                None => {
+                    off = true;
+                    (icons::PERSON_ARMS_SPREAD, tr(DEMO_AVATAR))
+                }
+            };
+            (KIT_TINT, icon, label.into())
+        }
+        // Short names under the round buttons (one line in every language); pointed, the caption says them whole.
+        Orb::Kit(super::Kit::Add) => (KIT_TINT, icons::N4N0_MARK, tr("Add N4N0").into()),
     };
     // Dimmed while another capture runs. A disabled one (`off`) stays opaque, its fill halfway to the band's and its icon grey: neither a hole
     // darker than the world (critic round 1) nor a pale disc over a sky (round 2).
@@ -627,6 +654,8 @@ fn draw_orb(p: &Painter, rect: Rect, orb: Orb, facts: &Facts, hovered: bool, pre
             progress_ring(p, c, radius - 1.5, s as f32 / of as f32, Color32::WHITE);
         }
         // The Left hand's palm mirrored: each hand's button shows that hand, as seen from its back (the thumb toward the other hand).
+        // N4N0's mark is not a Phosphor glyph: drawn as everywhere else.
+        None if icon == icons::N4N0_MARK && !busy => widgets::icon(p, c, icon, radius * 2.0 * ORB_INK, ink),
         None => glyph(p, c, if busy { icons::CIRCLE_NOTCH } else { icon }, radius * 2.0 * if small { SMALL_INK } else { ORB_INK } * if orb == Orb::Qr { 0.86 } else { 1.0 }, ink, orb == Orb::Hand(0) && !busy, false),
     }
     if off && matches!(orb, Orb::Picture(_)) {

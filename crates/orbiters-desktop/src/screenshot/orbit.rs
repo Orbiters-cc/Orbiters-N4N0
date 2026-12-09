@@ -1339,6 +1339,44 @@ pub(super) fn camera_shots(out: &Path) -> anyhow::Result<()> {
 
 /// Batch 1206: the camera's tools in a headset as Enzo drew them (round buttons over the camera's top edge), each button pointed at, the
 /// timer's "…" open, every language, and above either hand. `orbit-camera-b1206-<state>.png`; `--only orbit-camera-b1206` makes these alone.
+/// Batch 1209: the camera's two kit tiles (the demo avatar, Add N4N0 to my avatar), in a headset's cluster and on the desktop's column, in
+/// each state and language, beside the grid as it stays with the kit or while the kit is not known. `orbit-camera-b1209-*.png`, and the
+/// desktop's `orbit-desk-camera-*.png`.
+pub(super) fn b1209_kit_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::overlay::orbit::camera_reposition::Shown;
+    use panels::{Action, CameraNow, DemoSwitch};
+    let idle = Facts { recent: recent(), timer: 3, n4n0: true, desktop: false, vr_close: true, camera: CameraNow { kit: Some(true), reposition: Some(Shown::Idle), ..Default::default() }, ..Default::default() };
+    let no_kit = |demo: Option<DemoSwitch>| Facts { no_kit: true, camera: CameraNow { kit: Some(false), demo, reposition: Some(Shown::Idle), ..Default::default() }, ..idle.clone() };
+    let offered = no_kit(Some(DemoSwitch::Offered));
+    let states: Vec<(&str, Facts, bool)> = vec![
+        ("kit", idle.clone(), false),
+        ("kit-unknown", Facts { camera: CameraNow { kit: None, ..idle.camera.clone() }, ..idle.clone() }, false),
+        ("no-kit", offered.clone(), false),
+        ("no-kit-right", Facts { camera: CameraNow { on_the_right: true, ..offered.camera.clone() }, ..offered.clone() }, true),
+        ("no-kit-point-demo", Facts { pointed: Some(Action::DemoAvatar), ..offered.clone() }, false),
+        ("no-kit-point-add", Facts { pointed: Some(Action::AddKit), ..offered.clone() }, false),
+        ("no-kit-opened", Facts { note: Some((orbiters_i18n::tr(panels::OPENED_ON_DESKTOP).into(), orbiters_i18n::tr(panels::OPENED_ON_DESKTOP_WHY).into())), ..offered.clone() }, false),
+        ("no-kit-demo-busy", no_kit(Some(DemoSwitch::Busy)), false),
+        ("no-kit-demo-failed", no_kit(Some(DemoSwitch::Failed(orbiters_i18n::tr("VRChat didn't switch to it. VRChat may only follow avatars in your own favorites.").into()))), false),
+        ("no-kit-demo-not-now", Facts { pointed: Some(Action::DemoAvatar), ..no_kit(None) }, false),
+    ];
+    for (name, facts, right) in &states {
+        camera_state(&format!("orbit-camera-b1209-{name}"), out, facts, *right)?;
+    }
+    for language in orbiters_i18n::Language::TRANSLATED {
+        orbiters_i18n::in_language(language, || camera_state(&format!("orbit-camera-b1209-no-kit-{}", language.tag()), out, &offered, false))?;
+    }
+    desk_camera_shots(out)?;
+    for language in orbiters_i18n::Language::TRANSLATED {
+        orbiters_i18n::in_language(language, || -> anyhow::Result<()> {
+            let dir = out.join(language.tag());
+            std::fs::create_dir_all(&dir)?;
+            desk_camera_shots(&dir)
+        })?;
+    }
+    Ok(())
+}
+
 pub(super) fn b1206_camera_shots(out: &Path) -> anyhow::Result<()> {
     use crate::overlay::orbit::camera_reposition::Shown;
     use orbiters_core::settings::{CameraToolsOn, Photo3dLength};
@@ -1468,7 +1506,13 @@ fn desk_camera_shots(out: &Path) -> anyhow::Result<()> {
         ("recording", Facts { recording: true, recording_seconds: Some(42), capture_busy: true, ..idle.clone() }),
         ("qr-looking", Facts { camera: CameraNow { qr: CameraQr::Looking, ..idle.camera.clone() }, ..idle.clone() }),
         ("qr-no-picture", Facts { camera: CameraNow { qr: CameraQr::NoPicture(orbiters_i18n::tr(&orbiters_n4n0_core::qr::no_camera_note(Some(true))).into()), ..idle.camera.clone() }, ..idle.clone() }),
-        ("no-kit", no_kit),
+        ("no-kit", no_kit.clone()),
+        // Batch 1209: the kit's two tiles pointed at, a press of Add N4N0 said, the demo avatar switching; the grid while the kit is unknown.
+        ("no-kit-point-add", Facts { pointed: Some(Action::AddKit), ..no_kit.clone() }),
+        ("no-kit-point-demo", Facts { pointed: Some(Action::DemoAvatar), ..no_kit.clone() }),
+        ("no-kit-opened", Facts { note: Some((orbiters_i18n::tr(panels::OPENED_ON_DESKTOP).into(), orbiters_i18n::tr(panels::OPENED_ON_DESKTOP_WHY).into())), ..no_kit.clone() }),
+        ("no-kit-demo-busy", Facts { camera: CameraNow { demo: Some(DemoSwitch::Busy), ..no_kit.camera.clone() }, ..no_kit.clone() }),
+        ("kit-unknown", Facts { camera: CameraNow { kit: None, ..idle.camera.clone() }, ..idle.clone() }),
     ];
     let shots: Vec<(&str, Option<(u32, u32)>, Vec<(&str, Facts)>)> =
         vec![("panel-bright-station.jpg", None, states.clone()), ("panel-corridor.jpg", Some((1920, 1080)), vec![("1080-idle", idle.clone()), ("1080-recording", states[6].1.clone())])];

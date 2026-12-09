@@ -1756,11 +1756,15 @@ impl Flight {
 /// Reposition's place, where Center was pressed.
 pub fn flights_for(seen: &HashMap<Zone, Matrix34>, seconds: f32) -> HashMap<Zone, Flight> {
     let from_center = seen.get(&Zone::CameraReposition).copied();
+    // The kit's two buttons (batch 1209) show only where the length cannot (no capture kit): they leave in its turn, and the cluster's
+    // flights keep their time.
+    let slot = |zone: Zone| if matches!(zone, Zone::CameraKitDemo | Zone::CameraKitAdd) { Zone::CameraLength } else { zone };
+    let order: Vec<Zone> = Zone::CAMERA.iter().copied().filter(|z| on_the_hand(*z) && slot(*z) == *z).collect();
     Zone::CAMERA
         .iter()
         .filter(|z| on_the_hand(**z))
-        .enumerate()
-        .filter_map(|(k, zone)| {
+        .filter_map(|zone| {
+            let k = order.iter().position(|z| *z == slot(*zone))?;
             let from = seen.get(zone).copied().or(from_center.filter(|_| zone.in_camera_cluster()))?;
             Some((*zone, Flight { from, start: seconds + k as f32 * FLIGHT_STAGGER_S }))
         })

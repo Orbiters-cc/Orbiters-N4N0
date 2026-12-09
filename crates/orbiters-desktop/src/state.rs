@@ -1157,10 +1157,11 @@ impl Snapshot {
             None => "avatar_capture_kit_unknown",
         }
     }
+    /// The demo avatar can be asked of VRChat now: one to put on, VRChat running, nothing being recorded, no switch under way. Not signed in
+    /// to VRChat here, or signed in as another account than the one playing, it goes over OSC as the world notice's switch does (batch 1209:
+    /// VRChat's API refuses an account that is not the one playing, `VrchatSource::select_avatar_while`).
     pub fn can_switch_demo_avatar(&self) -> bool {
-        let playing = self.vrchat.world.local_player.as_ref().and_then(|name| self.vrchat.world.players.iter().find(|(_,n)| *n == name).map(|(id,_)| id));
-        self.camera_tools.demo_avatar.is_some() && self.vrchat.running && self.vrchat_login.allowed
-            && self.vrchat_login.user.as_ref().is_some_and(|u| playing == Some(&u.id))
+        self.camera_tools.demo_avatar.is_some() && self.vrchat.running
             && !self.is_capturing() && self.capture.state != CaptureState::Stopping
             && self.camera_tools.demo != crate::controller::camera_tools::Demo::Busy
     }

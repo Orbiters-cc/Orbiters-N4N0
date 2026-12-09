@@ -34,7 +34,12 @@ pub fn modals(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         Modal::Avatars => (
             icons::N4N0_MARK,
             tr("Add N4N0 to your avatar").into(),
-            tr("Pick the avatar you capture with: Unity asks you to confirm before anything changes").into(),
+            if state.asked_add.is_some() && state.preselected.is_none() && !state.scanning() {
+                // Asked from the camera and the avatar worn is in none of the listed projects (batch 1209).
+                tr("The avatar you wear is not in your Unity projects here: pick the one to add N4N0 to").into()
+            } else {
+                tr("Pick the avatar you capture with: Unity asks you to confirm before anything changes").into()
+            },
             720.0,
         ),
         Modal::ChooseProject(id) => {
@@ -113,6 +118,7 @@ pub fn modals(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             },
         });
     if resp.closed {
+        state.asked_add = None;
         if state.modal == Some(Modal::Conflict) {
             state.conflict = None;
         }
@@ -597,13 +603,28 @@ fn avatar_list(state: &State, worn: Option<&String>) -> Vec<(Project, Avatar, us
     list
 }
 
+/// The avatar selected for the person in the add dialog: the list's first (the avatar worn comes first), or, asked from the camera's "Add
+/// N4N0 to my avatar" (`asked`, batch 1209), the avatar worn only, and none where no listed project holds it: they choose.
+pub(super) fn preselect(list: &[(Project, Avatar, usize)], asked: Option<&Option<String>>) -> Option<String> {
+    match asked {
+        Some(worn) => worn.clone().filter(|id| list.iter().any(|(_, a, _)| &a.id == id)),
+        None => list.first().map(|(_, a, _)| a.id.clone()),
+    }
+}
+
+/// The avatar the picker marks as worn: the one the camera's "Add N4N0 to my avatar" asked with,
+/// else the one VRChat reports now.
+fn picker_worn(cx: &Cx, state: &State) -> Option<String> {
+    state.asked_add.clone().flatten().or_else(|| cx.snap.n4n0.avatar_id.clone())
+}
+
 fn avatar_picker(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let ctx = ui.ctx().clone();
     errors(ui, state, "avatars");
-    let worn = cx.snap.n4n0.avatar_id.clone();
+    let worn = picker_worn(cx, state);
     let list = avatar_list(state, worn.as_ref());
     if state.preselected.as_ref().is_none_or(|id| !list.iter().any(|(_, a, _)| &a.id == id)) {
-        state.preselected = list.first().map(|(_, a, _)| a.id.clone());
+        state.preselected = preselect(&list, state.asked_add.as_ref());
     }
     let w = ui.available_width();
     let (cols, tw) = layout::columns(w, 180.0, 12.0);
@@ -688,7 +709,7 @@ fn avatar_picker(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
 
 fn avatar_footer(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let ctx = ui.ctx().clone();
-    let worn = cx.snap.n4n0.avatar_id.clone();
+    let worn = picker_worn(cx, state);
     let list = avatar_list(state, worn.as_ref());
     if list.is_empty() {
         if widgets::activated(&Button::new(tr("Close")).variant(Variant::Ghost).id_salt("avatars-close").show(ui)) {

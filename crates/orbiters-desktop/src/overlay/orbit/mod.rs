@@ -4601,7 +4601,16 @@ impl Panels {
                 host.menu.notice = Some(mark("Dropped: grab the card to copy its link").into());
                 host.effects(vec![Effect::Drop { link, title, video }], snap, &self.backend);
             }
-            Action::AddKit => self.backend.show_page("projects"),
+            // Orbiters' window on Unity projects, its dialog that adds N4N0 open on the avatar worn (or asking which), and said here: in a
+            // headset the window is not in sight (batch 1209).
+            Action::AddKit => {
+                self.backend.show_page(&crate::pages::projects::add_n4n0_page(snap.n4n0.avatar_id.as_deref()));
+                self.facts.note = Some((tr(panels::OPENED_ON_DESKTOP).to_string(), tr(panels::OPENED_ON_DESKTOP_WHY).to_string()));
+                self.note.until = Some(Instant::now() + NOTE_FOR);
+                for panel in self.list.iter_mut().chain(self.takeover.iter_mut()) {
+                    panel.dirty = true;
+                }
+            }
             // The window, at Settings, VRChat account (REQUEST20 4).
             Action::ConnectVrchat => self.backend.show_page("vrchat-account"),
             Action::SeeInApp => {

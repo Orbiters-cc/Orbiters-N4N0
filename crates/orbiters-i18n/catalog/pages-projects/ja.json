@@ -550,5 +550,6 @@
   "{name} is ready, in Orbiters' list": "{name} の準備ができ、Orbiters の一覧に入りました",
   "VCC's and ALCOM's, and your own: what you change here stays in Orbiters": "VCC と ALCOM のもの、そして自分で追加したもの。ここでの変更は Orbiters だけのものです",
   "Orbiters adds the packages to the project itself: Unity does not need to be open.": "Orbiters がプロジェクトに直接パッケージを追加します。Unity を開く必要はありません。",
-  "Temp, Logs, UserSettings and Git history stay behind. Installed dependencies are included automatically. The copy is listed in Orbiters; add its folder in VCC or ALCOM to see it there too.": "Temp、Logs、UserSettings、Git の履歴はコピーされません。インストール済みの依存関係は自動的に含まれます。コピーは Orbiters の一覧に入ります。VCC や ALCOM にも表示するには、そちらでフォルダーを追加してください。"
+  "Temp, Logs, UserSettings and Git history stay behind. Installed dependencies are included automatically. The copy is listed in Orbiters; add its folder in VCC or ALCOM to see it there too.": "Temp、Logs、UserSettings、Git の履歴はコピーされません。インストール済みの依存関係は自動的に含まれます。コピーは Orbiters の一覧に入ります。VCC や ALCOM にも表示するには、そちらでフォルダーを追加してください。",
+  "The avatar you wear is not in your Unity projects here: pick the one to add N4N0 to": "着ているアバターはここのUnityプロジェクトにありません。N4N0を追加するアバターを選んでください"
 }

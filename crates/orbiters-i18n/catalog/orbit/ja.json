@@ -387,5 +387,13 @@
   "{count} translation on the camera": "カメラ上の翻訳 {count} 件",
   "{count} translations on the camera": "カメラ上の翻訳 {count} 件",
   "Translating what the camera shows": "カメラに映るものを翻訳中",
-  "translate what the camera shows\u0004Translate": "翻訳"
+  "translate what the camera shows\u0004Translate": "翻訳",
+  "3D pictures need it: wear the demo avatar, or add N4N0 to your avatar.": "3D写真に必要です。デモアバターを着るか、アバターにN4N0を追加してください。",
+  "Add N4N0 to my avatar": "自分のアバターにN4N0を追加",
+  "Needs the capture kit: wear the demo avatar, or add N4N0 to your avatar.": "キャプチャーキットが必要です。デモアバターを着るか、アバターにN4N0を追加してください。",
+  "Not now: VRChat needs to be running, with no recording under way.": "今はできません。VRChatが起動していて、録画中でないことが必要です。",
+  "Opened on your desktop": "デスクトップで開きました",
+  "Opens Orbiters - N4N0 on your desktop at Unity projects, ready to add N4N0 to the avatar you wear.": "デスクトップでOrbiters - N4N0のUnityプロジェクトを開き、着ているアバターにN4N0を追加できるようにします。",
+  "Orbiters - N4N0 shows your Unity projects there, with the dialog that adds N4N0 to your avatar.": "そこにOrbiters - N4N0がUnityプロジェクトを表示し、アバターにN4N0を追加するダイアログを開いています。",
+  "Demo avatar": "デモアバター"
 }

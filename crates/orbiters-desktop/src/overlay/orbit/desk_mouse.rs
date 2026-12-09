@@ -16,7 +16,7 @@ use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::{w, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, HANDLE, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, HANDLE, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{RegCloseKey, RegEnumValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ};
 use windows::Win32::System::Threading::{CreateEventW, GetCurrentThread, SetEvent, SetThreadPriority, WaitForSingleObject, THREAD_PRIORITY_LOWEST};
@@ -473,19 +473,28 @@ pub(crate) struct RawPref {
     pub bytes: Vec<u8>,
 }
 
+const REG_BINARY_KIND: u32 = 3;
 const REG_DWORD_KIND: u32 = 4;
+const REG_QWORD_KIND: u32 = 11;
 
+/// Strips Unity's `_h<decimal>` PlayerPrefs hash suffix only when `<decimal>` is one or more ASCII digits.
 fn strip_unity_hash(name: &str) -> &str {
-    name.rsplit_once("_h").map_or(name, |(base, _)| base)
+    name.rsplit_once("_h")
+        .filter(|(_, suffix)| !suffix.is_empty() && suffix.bytes().all(|c| c.is_ascii_digit()))
+        .map_or(name, |(base, _)| base)
 }
 
 fn pref_as_f64(raw: &RawPref) -> Option<f64> {
-    if raw.bytes.len() == 8 {
+    if matches!(raw.kind, REG_BINARY_KIND | REG_DWORD_KIND | REG_QWORD_KIND) && raw.bytes.len() == 8 {
         let v = f64::from_le_bytes(raw.bytes[..8].try_into().ok()?);
         return v.is_finite().then_some(v);
     }
-    if raw.kind == REG_DWORD_KIND && raw.bytes.len() == 4 {
-        let v = f32::from_le_bytes(raw.bytes[..4].try_into().ok()?);
+    if matches!(raw.kind, REG_BINARY_KIND | REG_DWORD_KIND) && raw.bytes.len() == 4 {
+        let bits = u32::from_le_bytes(raw.bytes[..4].try_into().ok()?);
+        let v = f32::from_bits(bits);
+        if raw.kind == REG_DWORD_KIND && v.is_subnormal() {
+            return Some(f64::from(bits));
+        }
         return v.is_finite().then_some(f64::from(v));
     }
     None
@@ -494,11 +503,21 @@ fn pref_as_f64(raw: &RawPref) -> Option<f64> {
 fn pref_as_bool(raw: &RawPref) -> Option<bool> {
     if raw.kind == REG_DWORD_KIND && raw.bytes.len() == 4 {
         let n = u32::from_le_bytes(raw.bytes[..4].try_into().ok()?);
-        return Some(n != 0);
+        return match n {
+            0 => Some(false),
+            1 | 0x3f80_0000 => Some(true),
+            _ => None,
+        };
     }
-    if raw.bytes.len() == 8 {
+    if matches!(raw.kind, REG_BINARY_KIND | REG_DWORD_KIND | REG_QWORD_KIND) && raw.bytes.len() == 8 {
         let n = u64::from_le_bytes(raw.bytes[..8].try_into().ok()?);
-        return Some(n != 0);
+        return match n {
+            0 => Some(false),
+            1 => Some(true),
+            bits if f64::from_bits(bits) == 0.0 => Some(false),
+            bits if f64::from_bits(bits) == 1.0 => Some(true),
+            _ => None,
+        };
     }
     None
 }
@@ -509,17 +528,21 @@ fn pref_as_bool(raw: &RawPref) -> Option<bool> {
 /// carry a `_h<djb2>` suffix (e.g. `VRC_MOUSE_SENSITIVITY_h864189870`, `FIELD_OF_VIEW_h2031753091`,
 /// `VRC_INVERTED_MOUSE_h371555472`).
 pub(crate) fn parse_vrchat_prefs(values: &[RawPref]) -> VrchatInputConfig {
-    let find = |key: &str| values.iter().find(|v| strip_unity_hash(&v.name) == key);
-    let mouse_sensitivity = find("VRC_MOUSE_SENSITIVITY")
-        .and_then(pref_as_f64)
+    let matches_key = |v: &&RawPref, key: &str| strip_unity_hash(&v.name) == key;
+    let mouse_sensitivity = values
+        .iter()
+        .filter(|v| matches_key(v, "VRC_MOUSE_SENSITIVITY"))
+        .filter_map(pref_as_f64)
         .map(|v| v as f32)
-        .filter(|v| v.is_finite() && *v >= 0.05 && *v <= 20.0);
-    let invert_y = find("VRC_INVERTED_MOUSE").and_then(pref_as_bool);
-    let fov_v_deg = find("FIELD_OF_VIEW")
-        .or_else(|| find("VRC_LANDSCAPE_FOV"))
-        .and_then(pref_as_f64)
+        .find(|v| v.is_finite() && *v >= 0.05 && *v <= 20.0);
+    let invert_y = values.iter().filter(|v| matches_key(v, "VRC_INVERTED_MOUSE")).find_map(pref_as_bool);
+    // Try FIELD_OF_VIEW first, falling through to VRC_LANDSCAPE_FOV if the preferred value is invalid.
+    let fov_v_deg = ["FIELD_OF_VIEW", "VRC_LANDSCAPE_FOV"]
+        .into_iter()
+        .flat_map(|key| values.iter().filter(move |v| matches_key(v, key)))
+        .filter_map(pref_as_f64)
         .map(|v| v as f32)
-        .filter(|v| v.is_finite() && (20.0..=115.0).contains(v));
+        .find(|v| v.is_finite() && (20.0..=115.0).contains(v));
     VrchatInputConfig { mouse_sensitivity, invert_y, fov_v_deg }
 }
 
@@ -545,8 +568,12 @@ pub(crate) fn read_vrchat_input_config() -> VrchatInputConfig {
         if status == ERROR_NO_MORE_ITEMS {
             break;
         }
-        if status != ERROR_SUCCESS {
+        if status == ERROR_MORE_DATA {
+            // Unrelated value larger than 64 bytes (e.g. a long string): skip safely.
             continue;
+        }
+        if status != ERROR_SUCCESS {
+            break;
         }
         let value_name = String::from_utf16_lossy(&name[..name_len as usize]);
         let base = strip_unity_hash(&value_name);
@@ -961,6 +988,29 @@ mod tests {
         let pref = |name: &str, value: f64| RawPref { name: name.into(), kind: 4, bytes: value.to_le_bytes().to_vec() };
         let cfg = parse_vrchat_prefs(&[pref("VRC_MOUSE_SENSITIVITY_helper", 7.0), pref("FIELD_OF_VIEW_h1", 0.0), pref("VRC_LANDSCAPE_FOV_h2", 73.0)]);
         assert_eq!(cfg, VrchatInputConfig { fov_v_deg: Some(73.0), ..Default::default() });
+    }
+
+    #[test]
+    fn review_registry_handles_all_four_observed_encodings_and_defaults_on_absent_or_bad_values() {
+        assert_eq!(parse_vrchat_prefs(&[]), VrchatInputConfig::default());
+        let observed = [
+            RawPref { name: "VRC_MOUSE_SENSITIVITY_h864189870".into(), kind: 4, bytes: 1.25_f64.to_le_bytes().to_vec() },
+            RawPref { name: "FIELD_OF_VIEW_h2031753091".into(), kind: 4, bytes: f64::NAN.to_le_bytes().to_vec() },
+            RawPref { name: "VRC_LANDSCAPE_FOV_h3103793630".into(), kind: 4, bytes: 68.5_f64.to_le_bytes().to_vec() },
+            RawPref { name: "VRC_INVERTED_MOUSE_h371555472".into(), kind: 4, bytes: 1_u32.to_le_bytes().to_vec() },
+        ];
+        assert_eq!(
+            parse_vrchat_prefs(&observed),
+            VrchatInputConfig { mouse_sensitivity: Some(1.25), invert_y: Some(true), fov_v_deg: Some(68.5) }
+        );
+        // Reject non-numeric suffixes, invalid kinds (REG_SZ=1), wrong lengths, and garbage bools.
+        let bad = [
+            RawPref { name: "VRC_MOUSE_SENSITIVITY_h".into(), kind: 4, bytes: 2.0_f64.to_le_bytes().to_vec() },
+            RawPref { name: "VRC_MOUSE_SENSITIVITY_h12x".into(), kind: 4, bytes: 2.0_f64.to_le_bytes().to_vec() },
+            RawPref { name: "FIELD_OF_VIEW_h9".into(), kind: 1, bytes: 70.0_f64.to_le_bytes().to_vec() },
+            RawPref { name: "VRC_INVERTED_MOUSE_h9".into(), kind: 4, bytes: 42_u32.to_le_bytes().to_vec() },
+        ];
+        assert_eq!(parse_vrchat_prefs(&bad), VrchatInputConfig::default());
     }
 
     #[test]

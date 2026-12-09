@@ -35,6 +35,18 @@ pub(super) struct ActiveVideo {
     pid: Option<u32>,
 }
 
+/// Clear the indicator and overlay capture affinity even if finalization or error reporting unwinds.
+struct VideoSessionGuard(Shared);
+
+impl Drop for VideoSessionGuard {
+    fn drop(&mut self) {
+        let mut active = self.0.video_rec.locked();
+        active.control = None;
+        active.pid = None;
+        self.0.update(|s| s.video_rec = VideoRecStatus::default());
+    }
+}
+
 /// RAII guard that always releases `STREAM_OWNER_VIDEO` on every exit path (normal stop, VRChat closing,
 /// error, app shutdown, or panic) so VRChat's exact prior camera mode and stream setting are restored.
 struct CameraStreamGuard {
@@ -270,6 +282,7 @@ impl Controller {
         });
         let ctl = self.clone();
         let worker = std::thread::Builder::new().name("video-record".into()).spawn(move || {
+            let _session = VideoSessionGuard(ctl.clone());
             let mut stream_guard = CameraStreamGuard { ctl: ctl.clone(), active: false };
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 // Capture starts only once the originating overlay has shown Starting.
@@ -367,9 +380,6 @@ impl Controller {
             if let Err(e) = result {
                 ctl.notify(NoticeKind::Error, tr!("Could not save video: {error}", error = format!("{e:#}")));
             }
-            let mut active = ctl.video_rec.locked();
-            active.control = None;
-            ctl.update(|s| s.video_rec = VideoRecStatus::default());
         });
         match worker {
             Ok(worker) => active.worker = Some(worker),
@@ -501,6 +511,25 @@ mod tests {
         assert!(ctl.camera_stream_owners.locked().iter().all(|o| !o));
         ctl.stop_video_recording_now();
         assert_eq!(ctl.view().video_rec.state, VideoRecState::Idle);
+    }
+
+    #[test]
+    fn recorder_unwind_clears_the_window_badge_and_exclusion_request() {
+        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        ctl.video_rec.locked().control = Some(Arc::default());
+        ctl.update(|s| {
+            s.video_rec.window_mode = true;
+            s.video_rec.desktop_badge = true;
+            s.video_rec.state = VideoRecState::Recording;
+        });
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _session = VideoSessionGuard(ctl.clone());
+            panic!("simulated recorder unwind");
+        }));
+        assert!(result.is_err());
+        assert_eq!(ctl.view().video_rec, VideoRecStatus::default());
+        assert!(ctl.video_rec.locked().control.is_none());
+        ctl.shutdown();
     }
 
     #[test]

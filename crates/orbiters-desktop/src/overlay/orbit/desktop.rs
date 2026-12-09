@@ -4330,15 +4330,18 @@ mod tests {
     fn panel_window_excludes_itself_from_capture_and_restores_after() {
         use windows::Win32::UI::WindowsAndMessaging::GetWindowDisplayAffinity;
         let _alone = windows_alone();
-        let w = PanelWindow::new(16, 16, false).expect("panel window");
-        w.set_exclude_from_capture(true);
-        let mut aff = 0u32;
-        if unsafe { GetWindowDisplayAffinity(w.hwnd, &mut aff) }.is_ok() {
-            assert_eq!(aff, WDA_EXCLUDEFROMCAPTURE.0, "must exclude overlay from capture");
-        }
-        w.set_exclude_from_capture(false);
-        if unsafe { GetWindowDisplayAffinity(w.hwnd, &mut aff) }.is_ok() {
-            assert_eq!(aff, WDA_NONE.0, "must restore WDA_NONE after recording ends");
+        let existing = PanelWindow::new(16, 16, false).expect("panel window");
+        EXCLUDE_OVERLAYS.with(|c| c.set(true));
+        let new_window = PanelWindow::new(16, 16, false).expect("panel created during recording");
+        EXCLUDE_OVERLAYS.with(|c| c.set(false));
+        existing.set_exclude_from_capture(true);
+        for window in [&existing, &new_window] {
+            let mut affinity = 0;
+            unsafe { GetWindowDisplayAffinity(window.hwnd, &mut affinity) }.expect("read excluded affinity");
+            assert_eq!(affinity, WDA_EXCLUDEFROMCAPTURE.0);
+            window.set_exclude_from_capture(false);
+            unsafe { GetWindowDisplayAffinity(window.hwnd, &mut affinity) }.expect("read restored affinity");
+            assert_eq!(affinity, WDA_NONE.0);
         }
     }
 }

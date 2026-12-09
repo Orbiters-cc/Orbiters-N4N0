@@ -2648,9 +2648,16 @@ impl Controller {
             osc.camera_received=Some(independent);
             if independent { osc.camera_closed_at=None; }
         }
+        let mut interrupted = None;
         for (address, values) in messages {
             if address == CAMERA_MODE && matches!(values.first(), Some(OscValue::Int(m)) if *m != STREAM_MODE) {
                 osc.camera_choice_epoch = osc.camera_choice_epoch.wrapping_add(1);
+                let snap = self.view();
+                let video = &snap.video_rec;
+                if !video.window_mode && (video.state == state::VideoRecState::Recording ||
+                    (video.state == state::VideoRecState::Starting && (video.switched_stream || matches!(values.first(), Some(OscValue::Int(0)))))) {
+                    interrupted = Some(video.session);
+                }
             }
             if osc.forwarding {
                 let samples: Vec<OscSample> = osc_samples(&address, &values, at_ns, false).collect();
@@ -2662,6 +2669,9 @@ impl Controller {
             self.flush_osc(&mut osc);
         }
         drop(osc);
+        if let Some(session) = interrupted {
+            self.video_indicator(session, 0);
+        }
         if let Some(open) = camera {
             log_info!("camera Mode received at {at_ns}, publishing open={open}", at_ns = at_ns, open = open); // i18n: not shown (diagnostics)
             self.update_if(|s| {

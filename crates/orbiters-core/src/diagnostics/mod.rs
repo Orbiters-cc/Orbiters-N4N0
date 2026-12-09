@@ -5,9 +5,10 @@
 //! told once (`settings.diagnostics.told`). See `docs/diagnostics.md`.
 //!
 //! **Where it hooks**: [`crate::app_log`], the one log of every process of the app. Each line written there feeds the trail
-//! (the latest 40 lines before a report, [`TRAIL_MAX`]); each warning and error written there (after app_log's own limit of ten
-//! a place an hour) becomes a report; [`crate::panic_log`]'s hook writes a crash record; [`bridge_logs`] takes the errors of
-//! the graphics and window crates (never their warnings, never other crates').
+//! (the latest 60 lines within the last 10 minutes before a report, [`TRAIL_MAX`]); each warning and error written there
+//! (after app_log's own limit of ten a place an hour) becomes a report; info lines and milestones ([`event`]) stay in the
+//! local log and the trail ring only, never uploaded on their own; [`crate::panic_log`]'s hook writes a crash record;
+//! [`bridge_logs`] takes the errors of the graphics and window crates (never their warnings, never other crates').
 //!
 //! **Consent**: the service writes the person's choice to the shared state when the setting is applied ([`setting_applied`],
 //! [`spool::State`]); every process reads it before it keeps a line or a report. While off nothing is collected, not even the
@@ -47,7 +48,9 @@ use std::time::{Duration, Instant};
 pub const TOOL: &str = "N4N0";
 pub const MESSAGE_MAX: usize = 4000;
 pub const STACK_MAX: usize = 12000;
-pub const TRAIL_MAX: usize = 40;
+pub const TRAIL_MAX: usize = 60;
+/// Only lines from the last ten minutes travel with a warning or error report.
+pub const TRAIL_WINDOW_MS: u64 = 10 * 60 * 1000;
 pub const TRAIL_TEXT_MAX: usize = 300;
 /// What is kept of a text until it is masked (a secret cut there goes with the rest at the final cut).
 const MESSAGE_KEEP: usize = 8000;
@@ -100,6 +103,9 @@ pub struct TrailLine {
     pub at: String,
     pub level: Severity,
     pub text: String,
+    /// Relative time (milliseconds against the report, negative when before it).
+    #[serde(rename = "offsetMs", default, skip_serializing_if = "Option::is_none")]
+    pub offset_ms: Option<i64>,
     /// When (milliseconds since 1970), to tell its generation: never sent.
     #[serde(skip)]
     pub at_ms: u64,
@@ -313,7 +319,7 @@ pub(crate) fn trail(level: Level, text: &str) {
         return;
     }
     let Some(p) = PROCESS.get() else { return };
-    p.note(Note::Line(TrailLine { at: crate::now_utc_iso(), level: level.into(), text: keep(text, LINE_KEEP), at_ms: now_ms() }));
+    p.note(Note::Line(TrailLine { at: crate::now_utc_iso(), level: level.into(), text: keep(text, LINE_KEEP), offset_ms: None, at_ms: now_ms() }));
 }
 
 /// A warning or an error written by [`crate::log_warn!`]/[`crate::log_error!`]: `said` is the line as the log has it.
@@ -382,15 +388,11 @@ pub fn event_text(what: &'static str, facts: &[Fact]) -> String {
     format!("{what} ({})", facts.iter().map(|f| f.0.as_str()).collect::<Vec<_>>().join(", "))
 }
 
-/// A milestone a member would notice (sign-in, an update, a capture done or failed…): `INFO`, `kind: "event"`, also a line of the
-/// app's log. Words of the app's own and [`Fact`]s: no free text can be given.
+/// A milestone a member would notice (sign-in, an update, VRChat start/stop, a capture…): recorded only in the app's local
+/// log and its bounded recent-history ring (carried when a warning or error is reported), never uploaded on its own.
+/// Words of the app's own and [`Fact`]s: no free text can be given.
 pub fn event(what: &'static str, facts: &[Fact]) {
     let text = event_text(what, facts);
-    if !quiet() {
-        if let Some(p) = PROCESS.get() {
-            p.note(Note::Report(Box::new(raw(Severity::Info, Kind::Event, "event".into(), text.clone(), format!("{} · event", p.role)))));
-        }
-    }
     crate::app_log::event_line(&text);
 }
 
@@ -561,7 +563,7 @@ impl log::Log for Bridge {
         }
         let Some(p) = PROCESS.get() else { return };
         let text = capped(format_args!("{}: {}", record.target(), record.args()), LINE_KEEP);
-        p.note(Note::Line(TrailLine { at: crate::now_utc_iso(), level: Severity::Error, text: text.clone(), at_ms: now_ms() }));
+        p.note(Note::Line(TrailLine { at: crate::now_utc_iso(), level: Severity::Error, text: text.clone(), offset_ms: None, at_ms: now_ms() }));
         p.note(Note::Report(Box::new(raw(Severity::Error, Kind::Log, record.target().to_string(), text, format!("{} · {}", p.role, record.target())))));
     }
 
@@ -644,15 +646,24 @@ impl Collector {
             return;
         }
         let mut trail = self.trail.locked();
+        if line.at_ms > 0 {
+            while trail.front().is_some_and(|old| old.at_ms > 0 && line.at_ms.saturating_sub(old.at_ms) > TRAIL_WINDOW_MS) {
+                trail.pop_front();
+            }
+        }
         if trail.len() >= TRAIL_MAX {
             trail.pop_front();
         }
         trail.push_back(line);
     }
 
-    /// `raw` masked and queued, if the consent keeps it and this process did not queue the same problem within the hour. Marked
-    /// as queued only once it is on disk.
+    /// `raw` masked and queued, if the consent keeps it and this process did not queue the same problem within the hour.
+    /// Info-level reports are never queued or uploaded (they stay in the trail ring carried on warnings/errors).
+    /// Marked as queued only once it is on disk.
     pub fn report(&mut self, mut raw: Raw, lost: u64) -> std::io::Result<bool> {
+        if raw.severity == Severity::Info {
+            return Ok(false);
+        }
         let state = self.consent();
         if !state.keeps(raw.at_ms) {
             return Ok(false);
@@ -666,7 +677,13 @@ impl Collector {
         let env = env_now();
         let account = if self.fixed.is_some() { None } else { account_now(&env) };
         let masker = self.masker(&account);
-        let trail: Vec<TrailLine> = self.trail.locked().iter().filter(|l| state.keeps(l.at_ms)).cloned().collect();
+        let trail: Vec<TrailLine> = self
+            .trail
+            .locked()
+            .iter()
+            .filter(|l| state.keeps(l.at_ms) && (raw.at_ms == 0 || l.at_ms == 0 || raw.at_ms.saturating_sub(l.at_ms) <= TRAIL_WINDOW_MS))
+            .cloned()
+            .collect();
         if lost > 0 {
             raw.stack.push_str(&format!("\n({lost} lines before this one were lost)"));
             // i18n: not shown (a report)
@@ -762,7 +779,13 @@ pub fn made(masker: &Masker, raw: Raw, session: &str, trail: &[TrailLine]) -> Wa
         tool_version: raw.version.unwrap_or_else(|| crate::app_version().to_string()),
         trail: trail[start..]
             .iter()
-            .map(|l| TrailLine { at: l.at.clone(), level: l.level, text: masker.redact(&keep(&l.text, LINE_KEEP), TRAIL_TEXT_MAX), at_ms: l.at_ms })
+            .map(|l| TrailLine {
+                at: l.at.clone(),
+                level: l.level,
+                text: masker.redact(&keep(&l.text, LINE_KEEP), TRAIL_TEXT_MAX),
+                offset_ms: l.offset_ms.or_else(|| (raw.at_ms > 0 && l.at_ms > 0).then(|| (l.at_ms as i64).saturating_sub(raw.at_ms as i64))),
+                at_ms: l.at_ms,
+            })
             .collect(),
         generation: 0,
         env: String::new(),
@@ -909,7 +932,7 @@ fn trail_line(line: &str) -> Option<TrailLine> {
     };
     let at_ms =
         time::OffsetDateTime::parse(&at, &time::format_description::well_known::Rfc3339).map_or(0, |t| (t.unix_timestamp_nanos() / 1_000_000).max(0) as u64);
-    Some(TrailLine { at, level, text: parts.next()?.to_string(), at_ms })
+    Some(TrailLine { at, level, text: parts.next()?.to_string(), offset_ms: None, at_ms })
 }
 
 /// When the computer started (seconds since 1970), roughly.

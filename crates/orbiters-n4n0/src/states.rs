@@ -277,7 +277,7 @@ pub(crate) fn tick(rt: &mut N4n0Runtime, now: Instant) -> Option<(String, String
 impl N4n0 {
     /// The avatar's nodes of VRChat's OSCQuery tree (empty when VRChat or its tree is not found), read without the OSC
     /// lock.
-    fn vrchat_nodes(&self) -> anyhow::Result<Vec<TreeNode>> {
+    pub(crate) fn vrchat_nodes(&self) -> anyhow::Result<Vec<TreeNode>> {
         let query = self.osc.vrchat_query().flatten().ok_or_else(|| anyhow::anyhow!("{}", tr_latin("VRChat's OSCQuery service was not found")))?;
         orbiters_core::osc::vrchat_nodes(query, TREE_TIMEOUT)
     }

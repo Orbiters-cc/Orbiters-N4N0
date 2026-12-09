@@ -400,10 +400,6 @@ pub struct Files {
     /// The member's conversation with N4N0, kept for the next start (`n4n0/conversation.dat` in the config folder, sealed for
     /// this user).
     pub conversation: PathBuf,
-    /// Optional VRChat LocalLow root (`<LocalLow>/VRChat/VRChat`) for reading avatar OSC config JSONs as fallback.
-    pub vrchat_osc_root: Option<PathBuf>,
-    /// Optional updated locomotion parameter table (`<config>/locomotion-systems.json`).
-    pub locomotion_table: Option<PathBuf>,
 }
 
 impl Files {
@@ -416,8 +412,6 @@ impl Files {
             avatars: orbiters_core::paths::avatars_dir(),
             models: orbiters_core::paths::models_dir(),
             conversation: orbiters_core::paths::config_dir().join("n4n0").join("conversation.dat"),
-            vrchat_osc_root: orbiters_core::paths::vrchat_log_dir(),
-            locomotion_table: Some(orbiters_core::paths::config_dir().join("locomotion-systems.json")),
         }
     }
 
@@ -429,8 +423,6 @@ impl Files {
             avatars: dir.join("Avatars"),
             models: dir.join("Models"),
             conversation: dir.join("conversation.dat"),
-            vrchat_osc_root: None,
-            locomotion_table: None,
         }
     }
 }

@@ -3946,6 +3946,15 @@ fn invite_me_takes_the_connected_vrchat_account_else_orbiters_and_then_says_to_c
     assert!(host.invited_self.lock().unwrap().is_empty());
 }
 
+fn nirvash_tree(id: &str) -> serde_json::Value {
+    let mut target = avatar_tree(id);
+    for (name, kind, value) in [("SittingAnim", "i", json!(0)), ("PlaySpace", "f", json!(0.0)),
+        ("PoseSpace", "F", json!(false)), ("Locomotion", "F", json!(false)), ("ResetPose", "F", json!(false))] {
+        put_node(&mut target, &parameter(name), kind, value, 3);
+    }
+    target
+}
+
 #[test]
 fn switching_between_different_locomotion_systems_carries_closest_pose_and_reports_detected_system() {
     let mut gogo_tree = avatar_tree("avtr_gogo");
@@ -3972,28 +3981,42 @@ fn switching_between_different_locomotion_systems_carries_closest_pose_and_repor
     n.on_parameter("Go/Float", &OscValue::Float(0.45));
     n.on_parameter("Go/Stationary", &OscValue::Bool(true));
 
-    // Switch to a Nirvash Lay/Sitting avatar and feed its parameters on arrival.
-    let _ = vrchat.set_read_timeout(Some(Duration::from_millis(200)));
+    // The change notification can precede the target's live tree.
     n.on_avatar("avtr_nirvash".into());
-    {
-        let mut rt = n.n4n0.locked();
-        let params: std::collections::BTreeSet<String> = ["SittingAnim", "PlaySpace", "PoseSpace", "Locomotion", "ResetPose"].into_iter().map(String::from).collect();
-        let vals = std::collections::BTreeMap::from([("SittingAnim".into(), OscValue::Int(0)), ("PlaySpace".into(), OscValue::Float(0.0))]);
-        let now = Instant::now();
-        let action = rt.pose_carry.on_avatar_parameters(Some("avtr_nirvash"), &params, &vals, now);
-        match action {
-            orbiters_n4n0_core::locomotion::CarryAction::Apply(plan) => {
-                assert_eq!(plan.target_system_id, "nirvash_laydown_v10");
-                assert_eq!(plan.expected_persistent.get("SittingAnim"), Some(&OscValue::Int(52)), "sit crossed legs");
-                assert_eq!(plan.expected_persistent.get("Locomotion"), Some(&OscValue::Bool(false)), "stationary inverted");
-                let Some(OscValue::Float(ps)) = plan.expected_persistent.get("PlaySpace") else { panic!("expected PlaySpace") };
-                assert!(*ps > 0.3, "height carried over to PlaySpace, got {ps}");
-                rt.schedule_pose_plan(&plan, now);
-            }
-            other => panic!("expected Apply, got {other:?}"),
-        }
-    }
-    n.publish();
+    n.refresh_avatar(Some("avtr_nirvash".into()), HashMap::new(), crate::runtime::TREE_RETRIES);
+    assert!(t.view().states.locomotion.is_none());
+    assert!(!received(&vrchat, Duration::from_millis(100)).iter().any(|(a, _)| a.ends_with("VRCEmote") || a.contains("Go/")));
+
+    let target = nirvash_tree("avtr_nirvash");
+    let (_, query) = self::vrchat(target);
+    t.set_vrchat_query(query);
+    n.refresh_avatar(Some("avtr_nirvash".into()), HashMap::new(), 0);
+    let writes = received(&vrchat, Duration::from_millis(400));
+    assert!(writes.contains(&(parameter("SittingAnim"), OscType::Int(52))));
+    assert!(writes.contains(&(parameter("Locomotion"), OscType::Bool(false))));
+    assert!(!writes.iter().any(|(a, _)| a.ends_with("PlaySpace")), "GoGo eye-height scaling is unknown");
     assert_eq!(t.view().states.locomotion.as_ref().map(|l| l.system_name.as_str()), Some("Nirvash Lay/Sitting v10"));
-    n.shutdown();
+    t.shutdown(&n);
+}
+
+#[test]
+fn pending_carry_rechecks_the_switch_and_the_targets_access() {
+    for disable in [true, false] {
+        let (t, n, socket) = n4n0_on_avatar(nirvash_tree("source"));
+        n.on_parameter("SittingAnim", &OscValue::Int(52));
+        n.on_avatar("target".into());
+        let mut target = nirvash_tree("target");
+        if disable {
+            t.settings.lock().unwrap().n4n0.set_keep_pose(false);
+        } else {
+            // Same five names, but the selector is output-only.
+            put_node(&mut target, &parameter("SittingAnim"), "i", json!(0), 1);
+        }
+        let (_, query) = vrchat(target);
+        t.set_vrchat_query(query);
+        n.refresh_avatar(Some("target".into()), HashMap::new(), crate::runtime::TREE_RETRIES);
+        let sent = avatar_writes(&received(&socket, Duration::from_millis(400)));
+        assert!(sent.is_empty(), "disabled={disable}: {sent:?}");
+        t.shutdown(&n);
+    }
 }

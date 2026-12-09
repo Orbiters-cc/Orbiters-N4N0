@@ -1,6 +1,6 @@
 # egui-wgpu 0.37.0, as Orbiters - N4N0 builds it
 
-The crate as published on crates.io (MIT OR Apache-2.0, by the egui authors: https://github.com/emilk/egui), with one change,
+The crate as published on crates.io (MIT OR Apache-2.0, by the egui authors: https://github.com/emilk/egui), with two changes. The first,
 in `src/lib.rs` (`RenderState::create`), marked "Orbiters - N4N0":
 
 - `RenderState::available_adapters` keeps only the adapter in use. Upstream keeps every adapter it enumerated for the
@@ -12,4 +12,12 @@ in `src/lib.rs` (`RenderState::create`), marked "Orbiters - N4N0":
   (`crates/orbiters-desktop/src/gpu.rs`). The other adapters are let go on a thread of their own: ending a D3D12 device
   inside `RenderState::create` added about 30 ms to the window's start.
 
-To update egui: take the new version's crate from the registry, apply the same change, and keep this file.
+A second change, in `src/renderer.rs` (`Renderer::update_buffers`), also marked "Orbiters - N4N0" (batch 1209):
+
+- When `queue.write_buffer_with` gives no staging buffer for the indices or the vertices (wgpu does so on a lost
+  device), upstream panics ("Failed to create staging buffer for index data"); here the slices are laid out as
+  always, nothing is copied, and `Renderer::staging_failed` says so. Field report: the window crashed after
+  DXGI_ERROR_DEVICE_REMOVED; the window now starts again on its page instead (`crates/orbiters-desktop/src/gpu.rs`,
+  `Loss`).
+
+To update egui: take the new version's crate from the registry, apply the same changes, and keep this file.

@@ -355,7 +355,9 @@ const MAX_ANSWER: usize = 8 << 20;
 /// answer included, which may be at most [`MAX_ANSWER`] bytes.
 pub fn http_get(addr: SocketAddr, path: &str, timeout: Duration) -> anyhow::Result<String> {
     let (status, body) = http_request(addr, path, timeout)?;
-    anyhow::ensure!(status == 200, "{}", tr!("HTTP status {status}", status = status));
+    if status != 200 {
+        return Err(http_status(status));
+    }
     Ok(String::from_utf8(body)?)
 }
 
@@ -372,6 +374,11 @@ fn encode_path(path: &str) -> String {
     out
 }
 
+/// An answer of another status than 200: shown as before, and its status said to the log.
+fn http_status(status: u16) -> anyhow::Error {
+    crate::app_log::fault("HTTP status", Some(status as i64), tr!("HTTP status {status}", status = status)) // i18n: not shown (the log)
+}
+
 /// [`http_get`] with the answer's status: (status, body).
 fn http_request(addr: SocketAddr, path: &str, timeout: Duration) -> anyhow::Result<(u16, Vec<u8>)> {
     let deadline = Instant::now() + timeout;
@@ -384,7 +391,10 @@ fn http_request(addr: SocketAddr, path: &str, timeout: Duration) -> anyhow::Resu
     let mut chunk = vec![0u8; 64 * 1024];
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
-        anyhow::ensure!(!left.is_zero(), "{}", tr!("no complete answer from {addr} within {ms} ms", addr = addr, ms = timeout.as_millis()));
+        if left.is_zero() {
+            let shown = tr!("no complete answer from {addr} within {ms} ms", addr = addr, ms = timeout.as_millis());
+            return Err(crate::app_log::fault("no complete answer in ms", Some(timeout.as_millis() as i64), shown)); // i18n: not shown (the log)
+        }
         stream.set_read_timeout(Some(left))?;
         let n = match stream.read(&mut chunk) {
             Ok(0) => break,
@@ -392,13 +402,23 @@ fn http_request(addr: SocketAddr, path: &str, timeout: Duration) -> anyhow::Resu
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e.into()),
         };
-        anyhow::ensure!(raw.len() + n <= MAX_ANSWER, "{}", tr!("the answer from {addr} is over {size} MB", addr = addr, size = MAX_ANSWER >> 20));
+        if raw.len() + n > MAX_ANSWER {
+            let shown = tr!("the answer from {addr} is over {size} MB", addr = addr, size = MAX_ANSWER >> 20);
+            return Err(crate::app_log::fault("answer over MB", Some((MAX_ANSWER >> 20) as i64), shown)); // i18n: not shown (the log)
+        }
         raw.extend_from_slice(&chunk[..n]);
     }
-    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or_else(|| anyhow::anyhow!("{}", tr("no HTTP header")))?;
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or_else(|| {
+        // Nothing at all: VRChat closed the connection without a word (loading a world, quitting).
+        let what = if raw.is_empty() { "connection closed without an answer" } else { "no HTTP header" }; // i18n: not shown (the log)
+        crate::app_log::fault(what, (!raw.is_empty()).then_some(raw.len() as i64), tr("no HTTP header"))
+    })?;
     let head = String::from_utf8_lossy(&raw[..split]).to_ascii_lowercase();
     let status = head.strip_prefix("http/1.").and_then(|h| h.split_whitespace().nth(1)).and_then(|s| s.parse::<u16>().ok());
-    let status = status.ok_or_else(|| anyhow::anyhow!("{}", tr!("not an HTTP answer: {first_line}", first_line = head.lines().next().unwrap_or(""))))?;
+    let status = status.ok_or_else(|| {
+        let shown = tr!("not an HTTP answer: {first_line}", first_line = head.lines().next().unwrap_or(""));
+        crate::app_log::fault("not an HTTP answer", None, shown) // i18n: not shown (the log)
+    })?;
     let body = &raw[split + 4..];
     let body = if head.contains("transfer-encoding: chunked") { dechunk(body)? } else { body.to_vec() };
     Ok((status, body))
@@ -407,14 +427,16 @@ fn http_request(addr: SocketAddr, path: &str, timeout: Duration) -> anyhow::Resu
 fn dechunk(mut data: &[u8]) -> anyhow::Result<Vec<u8>> {
     let mut out = Vec::new();
     loop {
-        let line_end = data.windows(2).position(|w| w == b"\r\n").ok_or_else(|| anyhow::anyhow!("{}", tr("bad chunk")))?;
+        let line_end = data.windows(2).position(|w| w == b"\r\n").ok_or_else(|| crate::app_log::fault("bad chunk", None, tr("bad chunk")))?; // i18n: not shown (the log)
         let size_text = String::from_utf8_lossy(&data[..line_end]);
         let size = usize::from_str_radix(size_text.split(';').next().unwrap_or("").trim(), 16)?;
         data = &data[line_end + 2..];
         if size == 0 {
             return Ok(out);
         }
-        anyhow::ensure!(data.len() >= size, "{}", tr("truncated chunk"));
+        if data.len() < size {
+            return Err(crate::app_log::fault("truncated chunk", None, tr("truncated chunk"))); // i18n: not shown (the log)
+        }
         out.extend_from_slice(&data[..size]);
         data = data.get(size + 2..).unwrap_or(&[]);
     }
@@ -447,7 +469,9 @@ pub fn vrchat_value(addr: SocketAddr, path: &str, timeout: Duration) -> anyhow::
     if status == 404 {
         return Ok(None);
     }
-    anyhow::ensure!(status == 200, "{}", tr!("HTTP status {status}", status = status));
+    if status != 200 {
+        return Err(http_status(status));
+    }
     let node: serde_json::Value = serde_json::from_slice(&body)?;
     let mut values = Vec::new();
     tree_values(&node, &mut values);
@@ -1801,6 +1825,34 @@ mod tests {
                 ("/avatar/parameters/v2/JawOpen".into(), OscValue::Float(0.25)),
             ]
         );
+    }
+
+    /// Field reports (batch 1209) said "an error of words alone": what failed now reaches the log as a kind and a code,
+    /// never words made while running, and a person still reads the words of before.
+    #[test]
+    fn what_fails_in_an_answer_can_be_said_to_the_log() {
+        use crate::app_log::Plain as _;
+        fn serve(answer: &'static [u8]) -> SocketAddr {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            std::thread::spawn(move || {
+                let (mut s, _) = listener.accept().unwrap();
+                let _ = s.read(&mut [0u8; 1024]);
+                let _ = s.write_all(answer);
+            });
+            addr
+        }
+        let said = |answer: &'static [u8]| http_get(serve(answer), "/avatar", PATIENCE).unwrap_err();
+        let status = said(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n");
+        assert_eq!(status.plain(), "HTTP status 503");
+        assert!(status.to_string().contains("503"), "{status}");
+        assert_eq!(crate::app_log::fault_of(&status).and_then(|f| f.code), Some(503));
+        assert_eq!(said(b"").plain(), "connection closed without an answer");
+        assert_eq!(said(b"SSH-2.0-other\r\n\r\n").plain(), "not an HTTP answer");
+        assert_eq!(said(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n40\r\nshort").plain(), "truncated chunk");
+        // An empty tree (VRChat answering while it loads) is JSON's end of input, which the log says too.
+        let empty = vrchat_values(serve(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"), PATIENCE).unwrap_err();
+        assert!(empty.plain().starts_with("JSON: Eof"), "{}", empty.plain());
     }
 
     #[test]

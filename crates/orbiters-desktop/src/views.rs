@@ -46,7 +46,9 @@ pub fn recorded(dir: &Path) -> anyhow::Result<(Vec<View>, usize)> {
             framed: false,
         })
         .collect();
-    anyhow::ensure!(!views.is_empty(), "{}", orbiters_i18n::tr("this session has no keyframe to look from"));
+    if views.is_empty() {
+        return Err(orbiters_core::app_log::fault("no keyframe", None, orbiters_i18n::tr("this session has no keyframe to look from"))); // i18n: not shown (the log)
+    }
     // Of the frames, a rig face's 90° square being no view of the picture.
     use orbiters_core::contracts::strip::flags;
     let frame = keyframes.iter().position(|r| !(flags::kind(r.strip_flags) == flags::KIND_RIG && flags::face(r.strip_flags) != 0));

@@ -27,6 +27,9 @@ use std::path::PathBuf;
 use std::sync::{mpsc, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+/// Its failures said only when they last (batch 1209).
+static SHARED_VIEW_PRESENCE: super::streak::Quiet = super::streak::Quiet::new("shared view presence"); // i18n: not shown (the log)
+
 /// The presence goes again after this, or at once when the friends here change.
 const PRESENCE_EVERY: Duration = Duration::from_secs(30);
 /// After a refusal (not linked, the server without the routes), the presence waits this long.
@@ -778,6 +781,7 @@ impl Controller {
                                 .as_array()
                                 .map(|a| a.iter().filter_map(|c| Some(CallContact { id: c["id"].as_str().filter(|id| sv::contact_id(id))?.to_string(), name: c["name"].as_str()?.to_string() })).collect())
                                 .unwrap_or_default();
+                            SHARED_VIEW_PRESENCE.answered();
                             let Some(mut rt) = self.shared_for(&stamp) else { continue };
                             rt.targets = targets;
                             rt.taken();
@@ -788,8 +792,10 @@ impl Controller {
                             // Not linked is the member's state, which the gallery's Shared tab says with "Link on Orbiters":
                             // not a failure to report every five minutes.
                             let unlinked = super::calls::not_linked(&e);
-                            if !unlinked {
-                                log_warn!("shared view presence: {e:#}", e = e);
+                            // A 502 while Orbiters' server restarts is said only when it lasts; a refused credential is the
+                            // account's one path (batch 1209).
+                            if !unlinked && !self.orbiters_refused(&e, &token) {
+                                SHARED_VIEW_PRESENCE.failed(&e);
                             }
                             // (Too many requests is no refusal of the presence: what Orbiters took stays taken.)
                             let answered = e.downcast_ref::<ApiError>().is_some_and(|a| (400..500).contains(&a.status) && a.status != 429);

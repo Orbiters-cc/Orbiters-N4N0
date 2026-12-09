@@ -411,7 +411,9 @@ impl Source {
         let response = self.api.agent().get(&self.api.url("maps/vrchat/previews")).call()?;
         let status = response.status().as_u16();
         let text = response.into_body().with_config().limit(16 << 20).read_to_string()?;
-        anyhow::ensure!((200..300).contains(&status), Answered { url: None, status });
+        if !(200..300).contains(&status) {
+            return Err(answered(Answered { url: None, status }));
+        }
         parse(&text)
     }
 
@@ -420,7 +422,9 @@ impl Source {
         let response = self.api.agent().get(&self.api.url("maps/vrchat/feedback")).call()?;
         let status = response.status().as_u16();
         let text = response.into_body().with_config().limit(8 << 20).read_to_string()?;
-        anyhow::ensure!((200..300).contains(&status), Answered { url: None, status });
+        if !(200..300).contains(&status) {
+            return Err(answered(Answered { url: None, status }));
+        }
         parse_feedback(&text)
     }
 
@@ -526,7 +530,9 @@ impl Source {
         if status == 304 && kept.is_some() {
             return Ok((None, kept.cloned().unwrap_or_default()));
         }
-        anyhow::ensure!((200..300).contains(&status), Answered { url: Some(url.to_string()), status });
+        if !(200..300).contains(&status) {
+            return Err(answered(Answered { url: Some(url.to_string()), status }));
+        }
         let header = |k: &str| response.headers().get(k).and_then(|v| v.to_str().ok()).map(str::to_string);
         let validators = Validators { url: url.to_string(), etag: header("etag"), last_modified: header("last-modified") };
         let total = response.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
@@ -570,7 +576,9 @@ impl Progress {
 
     /// Not wanted any more: an error, at once, for the reading to end with.
     pub fn check(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(!self.stop.load(Ordering::Relaxed), "no longer wanted"); // i18n: not shown (a stopped load's reason, never drawn)
+        if self.stop.load(Ordering::Relaxed) {
+            return Err(orbiters_core::app_log::fault("no longer wanted", None, "no longer wanted")); // i18n: not shown (a stopped load's reason, never drawn)
+        }
         Ok(())
     }
 
@@ -602,6 +610,11 @@ impl std::fmt::Display for Answered {
 }
 
 impl std::error::Error for Answered {}
+
+/// [`Answered`] as an error that still downcasts to it, and says its status to the log (batch 1209).
+fn answered(a: Answered) -> anyhow::Error {
+    orbiters_core::app_log::fault("HTTP status", Some(a.status as i64), a) // i18n: not shown (the log)
+}
 
 /// A capture's file was replaced at its slot since the list was read.
 #[derive(Debug)]

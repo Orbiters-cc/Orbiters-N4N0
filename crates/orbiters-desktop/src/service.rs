@@ -49,6 +49,8 @@ pub struct Service {
     window: Mutex<Option<(Child, Instant)>>,
     /// A page asked for while no window was there: the window starting now gets it once it is linked.
     page_for_window: Mutex<Option<String>>,
+    /// When a window that lost its GPU device was last opened again ([`Service::reopen_window_after_loss`]).
+    reopened: Mutex<Option<Instant>>,
     /// The overlay process we started, when, and for which SteamVR (PID and creation time), consecutive failures, and
     /// consecutive starts that ended with an error soon after starting ([`short_errors`], OVERLAY-17).
     overlay: Mutex<Option<(Child, Instant, Option<crate::steamvr_start::Session>, u32, u32)>>,
@@ -101,6 +103,7 @@ impl Service {
             unauthenticated: AtomicUsize::new(0),
             window: Mutex::new(None),
             page_for_window: Mutex::new(None),
+            reopened: Mutex::new(None),
             overlay: Mutex::new(None),
             overlay_after_quit: Mutex::new(AfterQuit::default()),
             overlay_lived: Mutex::new(None),
@@ -211,6 +214,25 @@ impl Service {
                 svc.show_page(page);
             }
         }));
+    }
+
+    /// The window `link` lost its GPU device and ends (batch 1209): a new window opens once its link is gone, on the page it
+    /// kept. Not twice within [`REOPEN_APART`]: a device lost again at once (a GPU that keeps failing) leaves the app in the
+    /// tray, from where the person opens it.
+    fn reopen_window_after_loss(self: &Arc<Self>, link: u64) {
+        if !reopen_allowed(&mut self.reopened.locked(), Instant::now()) {
+            log_warn!("the window lost its GPU device again within {apart:?}: it stays closed until it is opened", apart = REOPEN_APART);
+            return;
+        }
+        log_info!("the window lost its GPU device: a new window opens once it is gone");
+        let svc = self.clone();
+        std::thread::Builder::new().name("window-reopen".into()).spawn(move || {
+            let started = Instant::now();
+            while svc.links.locked().iter().any(|l| l.id == link) && started.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            svc.show_window(false);
+        }).or_log("a thread could not be started");
     }
 
     /// Brings the window to the front, starting a window process when there is none.
@@ -809,6 +831,8 @@ impl Service {
             ToService::Bridge { command } => ctl.bridge_command(command),
             ToService::Quit => self.quit(),
             ToService::Restart { page } => self.restart(page),
+            // Only a window's own link reopens it (`serve`): from anything else, nothing.
+            ToService::ReopenWindow => {}
         }
         self.settle_edit(link, edit);
     }
@@ -931,6 +955,8 @@ impl Service {
                         let svc = self.clone();
                         std::thread::spawn(move || svc.quit());
                     }
+                    // A window whose GPU device was lost ends: a new one opens once it is gone.
+                    ToService::ReopenWindow if role == Role::Window => self.reopen_window_after_loss(id),
                     // The same for a restart: its quit waits too.
                     ToService::Restart { page } => {
                         let svc = self.clone();
@@ -989,6 +1015,18 @@ impl Service {
             self.quit();
         }
     }
+}
+
+/// How long after a window was opened again for a lost GPU device another loss leaves it closed (batch 1209).
+const REOPEN_APART: Duration = Duration::from_secs(60);
+
+/// Whether a window that lost its GPU device opens again at `now` (`last`: when one last did, set when it does).
+fn reopen_allowed(last: &mut Option<Instant>, now: Instant) -> bool {
+    if last.is_some_and(|at| now.saturating_duration_since(at) < REOPEN_APART) {
+        return false;
+    }
+    *last = Some(now);
+    true
 }
 
 /// Removes from `dir` the temporary files of [`orbiters_core::write_atomic`] (`<file>.<pid>-<n>.tmp`) older than
@@ -1504,6 +1542,15 @@ fn tray_restart_goes_through_window(window_open: bool, busy_with: Option<&str>) 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// Batch 1209: a window whose GPU device was lost opens again, but not in a loop on a GPU that keeps failing.
+    #[test]
+    fn a_window_that_lost_its_gpu_opens_again_but_not_in_a_loop() {
+        let (mut last, now) = (None, Instant::now());
+        assert!(reopen_allowed(&mut last, now));
+        assert!(!reopen_allowed(&mut last, now + Duration::from_secs(5)), "lost again at once: it stays closed");
+        assert!(reopen_allowed(&mut last, now + REOPEN_APART), "a loss a minute later is a new one");
+    }
 
     /// Batch 1203 B: the tray's Restart restarts at once only with no window and nothing running; otherwise the window
     /// keeps its page or asks first.

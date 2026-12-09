@@ -296,11 +296,91 @@ impl Plain for crate::account::ApiError {
     }
 }
 
+// Orbiters' other refusals (batch 1209: these said "an error of words alone"): their kind and status, never their message.
+impl Plain for crate::shares::RateLimited {
+    fn plain(&self) -> String {
+        format!("HTTP 429 rate limited, again in {} s", self.retry_after_s) // i18n: not shown (the log)
+    }
+}
+
+impl Plain for crate::shares::ExplorerDailyLimit {
+    fn plain(&self) -> String {
+        "HTTP 429 explorer daily limit".into() // i18n: not shown (the log)
+    }
+}
+
+impl Plain for crate::shares::RevisionConflict {
+    fn plain(&self) -> String {
+        format!("HTTP 409 revision conflict at {}", self.revision) // i18n: not shown (the log)
+    }
+}
+
+impl Plain for crate::shares::ExplicitAcknowledgement {
+    fn plain(&self) -> String {
+        "HTTP 409 explicit acknowledgement".into() // i18n: not shown (the log)
+    }
+}
+
+impl Plain for crate::community::Refused {
+    fn plain(&self) -> String {
+        crate::account::ApiError { status: self.status, message: String::new(), code: self.code.clone() }.plain()
+    }
+}
+
+impl Plain for crate::keystore::StoreError {
+    fn plain(&self) -> String {
+        use crate::keystore::StoreError::*;
+        match self {
+            Unavailable(_) => "key store: unavailable", // i18n: not shown (the log)
+            Locked(_) => "key store: locked", // i18n: not shown (the log)
+            Refused(_) => "key store: refused", // i18n: not shown (the log)
+            Damaged(_) => "key store: damaged", // i18n: not shown (the log)
+        } // i18n: not shown (the log)
+        .into()
+    }
+}
+
 #[cfg(windows)]
 impl Plain for windows::core::Error {
     fn plain(&self) -> String {
         format!("{:#010X}", self.code().0)
     }
+}
+
+/// A failure the log may say: what went wrong in the source's own words (never words made while running) and a number
+/// that goes with it (an HTTP status, a size). Where an error was only `anyhow!("words")`, the log said "an error of
+/// words alone"; [`fault`] keeps the shown words and gives the log this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fault {
+    pub what: &'static str,
+    pub code: Option<i64>,
+}
+
+impl fmt::Display for Fault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.code {
+            Some(code) => write!(f, "{} {code}", self.what),
+            None => f.write_str(self.what),
+        }
+    }
+}
+
+impl std::error::Error for Fault {}
+
+impl Plain for Fault {
+    fn plain(&self) -> String {
+        self.to_string()
+    }
+}
+
+/// An error that shows `shown` (the words a person may read, as before) and says [`Fault`] `what` and `code` to the log.
+pub fn fault(what: &'static str, code: Option<i64>, shown: impl fmt::Display + Send + Sync + 'static) -> anyhow::Error {
+    anyhow::Error::new(Fault { what, code }).context(shown)
+}
+
+/// The [`Fault`] in an error's causes, if one is.
+pub fn fault_of(e: &anyhow::Error) -> Option<Fault> {
+    e.chain().find_map(|c| c.downcast_ref::<Fault>().copied())
 }
 
 /// The kinds and codes of what caused it, from the outside in: never its words.
@@ -326,7 +406,9 @@ fn of_error(e: &(dyn std::error::Error + 'static)) -> Option<String> {
         ($($t:ty),* $(,)?) => { $(if let Some(e) = e.downcast_ref::<$t>() { return Some(e.plain()); })* };
     }
     any_of!(std::io::Error, serde_json::Error, ureq::Error, rusqlite::Error, std::num::ParseIntError, std::num::ParseFloatError, std::str::Utf8Error, std::string::FromUtf8Error);
-    any_of!(std::sync::mpsc::RecvTimeoutError, std::sync::mpsc::RecvError, crate::account::ApiError);
+    any_of!(std::sync::mpsc::RecvTimeoutError, std::sync::mpsc::RecvError, crate::account::ApiError, Fault);
+    any_of!(crate::shares::RateLimited, crate::shares::ExplorerDailyLimit, crate::shares::RevisionConflict, crate::shares::ExplicitAcknowledgement);
+    any_of!(crate::community::Refused, crate::keystore::StoreError);
     #[cfg(windows)]
     any_of!(windows::core::Error);
     None

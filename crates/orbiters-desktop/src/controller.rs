@@ -207,6 +207,8 @@ pub struct Controller {
     worker_installed: AtomicU64,
     recording_worker_number: AtomicU64,
     kit_epoch: Mutex<(u64,Option<String>)>,
+    /// Reads of VRChat's OSCQuery tree that went unanswered in a row (batch 1209).
+    osc_misses: Mutex<streak::Streak>,
     /// The capture kit's toggles as they were before a recording started from the app switched them on (Some while
     /// the app drives them), and when the avatar last (re)loaded, which resets them.
     avatar_before: Mutex<Option<AvatarToggles>>,
@@ -445,6 +447,11 @@ const QUIT_PAUSE_LIMIT: Duration = Duration::from_secs(10);
 /// How long the headset stays off before reconstructions held for VRChat start.
 const HEADSET_BREAK: Duration = Duration::from_secs(60);
 
+/// How long VRChat's OSCQuery may go without answering before the log says so (batch 1209). The kit probe asks every
+/// 2 s; VRChat does not answer while it loads a world, which takes up to about a minute for a large one, nor while it
+/// quits. A minute of misses in a row while its service is still announced is past any of these.
+const OSC_MISSES_SAID_AFTER: Duration = Duration::from_secs(60);
+
 /// `calibration.json` in the config folder: the latest calibration, kept across restarts.
 /// A change of the settings, made and not acted on yet.
 struct SettingsChange {
@@ -674,6 +681,7 @@ mod pause_tests;
 mod calls;
 mod calls_access;
 mod event_stream;
+pub(crate) mod streak;
 mod cleanup;
 mod dolly;
 pub mod friend_watch;
@@ -807,6 +815,7 @@ impl Controller {
             worker_installed: AtomicU64::new(0),
             recording_worker_number: AtomicU64::new(0),
             kit_epoch: Mutex::default(),
+            osc_misses: Mutex::new(streak::Streak::new(OSC_MISSES_SAID_AFTER)),
             avatar_before: Mutex::new(None),
             hide: Mutex::new(hide_self::HideRuntime::with_journal((!cfg!(test)).then(hide_self::masks_journal))),
             avatar_changed_at: Mutex::new(None),
@@ -2099,17 +2108,27 @@ impl Controller {
         let _ = self.with_osc(|o| o.send(&format!("{PARAMETERS_PREFIX}{}", orbiters_core::osc::MARKS_PARAMETER), vec![rosc::OscType::Bool(on)]));
     }
 
+    /// Whether the avatar worn has the kit and draws the marks, from VRChat's tree (`tree`, asked only while VRChat runs;
+    /// `None`: it did not answer). True when the marks are lit.
+    fn observe_worn_kit(&self, running: bool, tree: impl FnOnce() -> Option<Vec<(String, OscValue)>>) -> bool {
+        let epoch=self.kit_epoch.locked().clone();
+        if !running {
+            self.apply_kit_observation_kept(&epoch, None, None, false);
+            return false;
+        }
+        // No answer (VRChat loads a world, or quits): what was known stays, "has the kit" or "no kit" alike (batch 1209).
+        // A miss read as "not known" took the kit's tools away from the camera for as long as the world loaded.
+        let Some(tree) = tree() else { return false };
+        let lit = tree.iter().any(|(path, value)| path.strip_prefix(PARAMETERS_PREFIX) == Some(orbiters_core::osc::MARKS_PARAMETER)
+            && matches!(value, OscValue::Bool(true)));
+        self.apply_kit_observation_kept(&epoch, orbiters_core::osc::capture_kit_in(&tree), orbiters_core::osc::capture_marks_in(&tree), true);
+        lit
+    }
+
     /// Reads again whether the avatar worn has the capture kit, for what offers 3D pictures. Published only when it changed.
     pub fn follow_worn_kit(self: &Shared) {
-        let epoch=self.kit_epoch.locked().clone();
         let running = self.view().vrchat.running;
-        let (kit, marks, marks_lit) = if running {
-            let tree = self.vrchat_avatar_values().1;
-            let lit = tree.iter().any(|(path, value)| path.strip_prefix(PARAMETERS_PREFIX) == Some(orbiters_core::osc::MARKS_PARAMETER)
-                && matches!(value, OscValue::Bool(true)));
-            (orbiters_core::osc::capture_kit_in(&tree), orbiters_core::osc::capture_marks_in(&tree), lit)
-        } else { (None, None, false) };
-        self.apply_kit_observation_kept(&epoch,kit,marks,running);
+        let marks_lit = self.observe_worn_kit(running, || self.vrchat_avatar_tree().1);
         // The camera's Local User mask, for Reposition: off, the camera does not show the avatar's marks.
         let local = if running { self.local_user() } else { None };
         self.update_if(|s| { let changed = s.camera_local_user != local; s.camera_local_user = local; changed });
@@ -2249,26 +2268,72 @@ impl Controller {
     /// VRChat's `/avatar` tree alone, and where its OSCQuery answers (`None` outside: no OSC; `Some(None)`: not found).
     /// The kit probe asks only this: the camera's tree beside it was a second request every 2 s for nothing (CTL-10).
     pub(super) fn vrchat_avatar_values(&self) -> (Option<Option<std::net::SocketAddr>>, Vec<(String, OscValue)>) {
-        self.read_vrchat_avatar_values(|addr| orbiters_core::osc::vrchat_values(addr, Duration::from_secs(1)))
+        let (query, tree) = self.vrchat_avatar_tree();
+        (query, tree.unwrap_or_default())
     }
 
+    /// [`Controller::vrchat_avatar_values`], with a miss told apart: `None` when VRChat was asked and did not answer (it
+    /// loads a world, it quits), where what was known of the avatar is to be kept.
+    pub(super) fn vrchat_avatar_tree(&self) -> (Option<Option<std::net::SocketAddr>>, Option<Vec<(String, OscValue)>>) {
+        self.read_vrchat_avatar_tree(Instant::now(), |addr| orbiters_core::osc::vrchat_values(addr, Duration::from_secs(1)))
+    }
+
+    #[cfg(test)]
     fn read_vrchat_avatar_values(
         &self,
         fetch: impl FnOnce(std::net::SocketAddr) -> anyhow::Result<Vec<(String, OscValue)>>,
     ) -> (Option<Option<std::net::SocketAddr>>, Vec<(String, OscValue)>) {
+        let (query, tree) = self.read_vrchat_avatar_tree(Instant::now(), fetch);
+        (query, tree.unwrap_or_default())
+    }
+
+    fn read_vrchat_avatar_tree(
+        &self,
+        now: Instant,
+        fetch: impl FnOnce(std::net::SocketAddr) -> anyhow::Result<Vec<(String, OscValue)>>,
+    ) -> (Option<Option<std::net::SocketAddr>>, Option<Vec<(String, OscValue)>>) {
         let query = self.with_osc(|o| o.vrchat_query());
         let result = match query {
             // Not found (yet): VRChat announces its OSCQuery service some 20 s after it starts, and a VRChat with OSC off never
             // does. A state, said by the OSC page and the events "OSCQuery service found/lost", not a failure to warn of every
             // two seconds (production, 2026-12-02: a warning report from every start of VRChat).
-            None | Some(None) => return (query, Vec::new()),
+            None | Some(None) => {
+                self.osc_reads_ended(now, false);
+                return (query, Some(Vec::new()));
+            }
             Some(Some(addr)) => fetch(addr),
         };
-        let values = result.unwrap_or_else(|e| {
-            log_warn!("current OSC values: {e:#}", e = e);
-            Vec::new()
-        });
-        (query, values)
+        match result {
+            Ok(values) => {
+                self.osc_reads_ended(now, true);
+                (query, Some(values))
+            }
+            Err(e) => {
+                self.osc_read_failed(now, &e);
+                (query, None)
+            }
+        }
+    }
+
+    /// A read of VRChat's tree that failed. VRChat does not answer while it loads a world or quits (production, batch 1209:
+    /// "current OSC values: TimedOut" was the most common report, 27 from 9 people): a miss is a state, and only misses
+    /// that went on for [`OSC_MISSES_SAID_AFTER`] are worth a warning, once per streak.
+    fn osc_read_failed(&self, now: Instant, e: &anyhow::Error) {
+        let say = self.osc_misses.locked().failed(now);
+        if let streak::Say::Lasted { count, lasted } = say {
+            log_warn!("current OSC values: VRChat has not answered for {lasted:?} ({count} reads in a row), the last: {e:#}", lasted = lasted, count = count, e = e);
+        }
+    }
+
+    /// The end of a streak of misses: VRChat answered (`answered`), or it is no longer asked (its OSCQuery gone).
+    fn osc_reads_ended(&self, now: Instant, answered: bool) {
+        let say = self.osc_misses.locked().ended(now);
+        if let streak::Say::Recovered { count, lasted } = say {
+            match answered {
+                true => log_info!("current OSC values: VRChat answers again, after {count} reads without an answer over {lasted:?}", count = count, lasted = lasted),
+                false => log_info!("current OSC values: VRChat's OSCQuery went away after {count} reads without an answer over {lasted:?}", count = count, lasted = lasted),
+            }
+        }
     }
 
     /// Sends the waiting OSC samples to the worker. Callers hold the values lock, which keeps batches in order.
@@ -5060,6 +5125,59 @@ mod tests {
         assert!(ctl.require_live_camera().is_err(), "the app's Mode echo is not proof");
         ctl.on_osc(vec![(CAMERA_MODE.into(),vec![OscValue::Int(1)])],clock::now_ns());
         assert!(ctl.require_live_camera().is_ok());
+        ctl.shutdown();
+    }
+
+    #[test]
+    fn a_miss_of_vrchats_tree_keeps_the_kit_known_and_says_nothing_until_it_lasts() {
+        let ctl=Controller::new(Settings::default());
+        ctl.on_osc(vec![(AVATAR_CHANGE.into(),vec![OscValue::Text("avtr_kit".into())])],clock::now_ns());
+        let with_kit = vec![(format!("{PARAMETERS_PREFIX}{}", orbiters_core::osc::RECORD_PARAMETER), OscValue::Bool(false))];
+        ctl.observe_worn_kit(true, || Some(with_kit.clone()));
+        assert_eq!(ctl.view().worn_kit, Some(true));
+        // VRChat loads a world: no answer. The kit stays known; the camera's tools do not go grey.
+        ctl.observe_worn_kit(true, || None);
+        assert_eq!(ctl.view().worn_kit, Some(true));
+        // "No kit" is kept as well: a miss never offers or takes away the demo avatar.
+        let without = vec![(format!("{PARAMETERS_PREFIX}Other"), OscValue::Bool(false))];
+        ctl.observe_worn_kit(true, || Some(without));
+        assert_eq!(ctl.view().worn_kit, Some(false));
+        ctl.observe_worn_kit(true, || None);
+        assert_eq!(ctl.view().worn_kit, Some(false));
+        // VRChat gone: nothing is known.
+        ctl.observe_worn_kit(false, || panic!("not asked"));
+        assert_eq!(ctl.view().worn_kit, None);
+        ctl.shutdown();
+    }
+
+    #[test]
+    fn misses_of_vrchats_tree_are_one_streak_said_once() {
+        let stand_in = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let mut settings = Settings::default();
+        settings.osc.vrchat_port = stand_in.local_addr().unwrap().port();
+        let ctl = Controller::new(settings);
+        ctl.start_osc_with(false);
+        let addr = stand_in.local_addr().unwrap();
+        ctl.with_osc(|o| o.set_vrchat_query(Some(addr))).unwrap();
+        let start = Instant::now();
+        let miss = |s: u64| ctl.read_vrchat_avatar_tree(start + Duration::from_secs(s), |_| Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into()));
+        // A world load: 20 s of misses, each a miss (None), none said; then an answer ends it quietly.
+        for s in (0..20).step_by(2) {
+            assert_eq!(miss(s), (Some(Some(addr)), None));
+        }
+        assert_eq!(ctl.osc_misses.locked().count(), 10);
+        let (_, tree) = ctl.read_vrchat_avatar_tree(start + Duration::from_secs(20), |_| Ok(Vec::new()));
+        assert_eq!(tree, Some(Vec::new()));
+        assert_eq!(ctl.osc_misses.locked().count(), 0);
+        // A stuck VRChat: the streak lasts past the minute, and is said once (the streak test checks the timing).
+        for s in (100..200).step_by(2) {
+            miss(s);
+        }
+        assert_eq!(ctl.osc_misses.locked().count(), 50);
+        // Its OSCQuery gone: the streak is over.
+        ctl.with_osc(|o| o.set_vrchat_query(None)).unwrap();
+        assert_eq!(ctl.read_vrchat_avatar_tree(start + Duration::from_secs(200), |_| panic!("nothing to ask")), (Some(None), Some(Vec::new())));
+        assert_eq!(ctl.osc_misses.locked().count(), 0);
         ctl.shutdown();
     }
 

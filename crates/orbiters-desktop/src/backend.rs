@@ -273,6 +273,10 @@ pub trait Backend: Send + Sync {
     /// The window is behind VRChat (VRChat runs and the window does not have the focus): the service's news is drawn
     /// at most a few times a second.
     fn set_background(&self, _background: bool) {}
+    /// Visibility & repaint gate for the desktop window (`crate::win_cover`).
+    fn window_gate(&self) -> Option<Arc<crate::win_cover::Gate>> {
+        None
+    }
     /// This window should close (the app quits, or the service went away).
     fn should_close(&self) -> bool {
         false
@@ -640,6 +644,10 @@ impl Backend for Remote {
 
     fn set_background(&self, background: bool) {
         self.0.set_background(background);
+    }
+
+    fn window_gate(&self) -> Option<Arc<crate::win_cover::Gate>> {
+        Some(self.0.gate())
     }
 
     fn should_close(&self) -> bool {

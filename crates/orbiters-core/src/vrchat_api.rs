@@ -348,7 +348,7 @@ const ROUTE_WORDS: &[&str] = &[
     "message", "messages", "worlds", "world", "avatars", "avatar", "select", "instances", "instance", "favorites", "favorite", "groups",
     "group", "members", "member", "posts", "roles", "events", "calendar", "file", "files", "image", "images", "inventory", "prints",
     "twofactorauth", "totp", "otp", "emailotp", "verify", "logout", "boop", "feedback", "playermoderations", "short", "online", "recent",
-    "active", "search", "config", "health", "visits", "token", "feature", "permissions", "props", "items",
+    "active", "search", "config", "health", "visits", "token", "feature", "permissions", "props", "items", "device", "code",
 ];
 
 /// A device whose VRChat account's events another of the member's devices holds asks that one for a turn before each call of
@@ -1081,7 +1081,11 @@ impl Transport for Http {
                 q.call()
             }
             ("POST", _) => {
-                let (post, body) = (self.0.post(&r.url).header("Cookie", &r.cookie).header("Content-Type", "application/json"), r.body.unwrap_or_default().into_bytes());
+                let mut post = self.0.post(&r.url).header("Content-Type", "application/json");
+                if !r.cookie.is_empty() {
+                    post = post.header("Cookie", &r.cookie);
+                }
+                let body = r.body.unwrap_or_default().into_bytes();
                 match r.handoff {
                     Some(handoff) => post.header("Content-Length", &body.len().to_string()).send(ureq::SendBody::from_owned_reader(handoff.body(std::io::Cursor::new(body)))),
                     None => post.send(body),
@@ -1374,6 +1378,7 @@ impl Client {
         // Changing Orbiters accounts or refreshing the feature cannot reset the rate limit or a 429 backoff.
         let agent = ureq::Agent::config_builder()
             .tls_config(crate::http_tls())
+            .middleware(crate::origin::guard)
             .http_status_as_error(false)
             .max_redirects(0)
             .timeout_connect(Some(Duration::from_secs(10)))
@@ -1898,6 +1903,36 @@ impl Client {
         (self.origin, self.signed_in_at) = ("sign_in", None);
         let response = self.request("auth", "GET", format!("{BASE}/auth/user"), Some(basic_header(username, password)), None)?;
         self.accept_login(&response.body)
+    }
+    /// Starts VRChat's device authorization (QR code) sign-in flow (`POST /api/1/auth/device/code`).
+    /// Clears the in-memory session without replacing any saved session on disk until sign-in finishes.
+    pub fn start_device_login(&mut self) -> Result<DeviceLogin> {
+        self.permitted()?;
+        self.clear();
+        (self.origin, self.signed_in_at) = ("qr_sign_in", None);
+        let response = self.request("auth", "POST", format!("{BASE}/auth/device/code"), None, Some("{}".into()))?;
+        parse_device_login(&response.body)
+    }
+    /// Polls VRChat for approval of a pending QR code sign-in (`POST /api/1/auth/device/status`).
+    /// On `DeviceStatus::Approved`, VRChat's `Set-Cookie` headers have been absorbed into memory; call [`Self::finish_device_login`].
+    pub fn poll_device_login(&mut self, device_code: &str) -> Result<DeviceStatus> {
+        self.permitted()?;
+        if device_code.is_empty() {
+            return Err(Error::InvalidResponse);
+        }
+        let body = serde_json::json!({ "deviceCode": device_code }).to_string();
+        let response = self.request_accepting("auth", "POST", format!("{BASE}/auth/device/status"), None, Some(body), &[400])?;
+        Ok(parse_device_status(response.status, &response.body))
+    }
+    /// Completes a QR code sign-in after [`DeviceStatus::Approved`]: confirms the account (`GET /api/1/auth/user`),
+    /// saves the encrypted session on disk, or surfaces a two-factor challenge if VRChat asks for one.
+    pub fn finish_device_login(&mut self) -> Result<Login> {
+        self.permitted()?;
+        if self.cookies.auth.is_empty() {
+            return Err(Error::InvalidResponse);
+        }
+        (self.origin, self.signed_in_at) = ("qr_sign_in", None);
+        self.current_login()
     }
     pub fn verify(&mut self, method: TwoFactor, code: &str) -> Result<Login> {
         self.permitted()?;
@@ -4345,6 +4380,302 @@ pub(crate) mod tests {
             assert_eq!((s.len(), md5_base64(&s).as_str()), (len, md5), "{n} bytes");
         }
     }
+
+    fn read_http_request(stream: &mut std::net::TcpStream) -> String {
+        use std::io::Read;
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut raw = Vec::new();
+        let mut chunk = [0u8; 1024];
+        let mut header_end = None;
+        let mut content_len = 0usize;
+        loop {
+            match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    raw.extend_from_slice(&chunk[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                            let head = String::from_utf8_lossy(&raw[..pos]);
+                            for line in head.lines() {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.eq_ignore_ascii_case("content-length") {
+                                        content_len = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end {
+                        if raw.len() >= end + content_len {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        String::from_utf8_lossy(&raw).into_owned()
+    }
+
+    #[test]
+    fn device_qr_login_local_server_happy_path_backoff_and_session_save() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("orbiters-qr-login-happy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = dir.join(SESSION_FILE);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen_ua = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_paths = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (ua_out, paths_out) = (seen_ua.clone(), seen_paths.clone());
+
+        let server = std::thread::spawn(move || {
+            let replies: &[(&str, &str, &[&str])] = &[
+                ("200 OK", r#"{"deviceCode":"dev_secret_99","verificationUrlComplete":"https://vrchat.com/home/device?userCode=ABCD-EFGH","interval":2,"expiresIn":900}"#, &[]),
+                ("400 Bad Request", r#"{"error":{"message":"authorization_pending","status_code":400}}"#, &[]),
+                ("400 Bad Request", r#"{"error":{"message":"slow_down","status_code":400}}"#, &[]),
+                ("429 Too Many Requests", r#"{"error":{"message":"Too many requests","status_code":429}}"#, &["Retry-After: 1"]),
+                ("200 OK", r#"{"user":{"id":"usr_qr_1","displayName":"QrPlayer"}}"#, &["Set-Cookie: auth=authcookie_qr_secret; Path=/; HttpOnly"]),
+                ("200 OK", r#"{"id":"usr_qr_1","displayName":"QrPlayer"}"#, &[]),
+            ];
+            for (status, body, headers) in replies {
+                let (mut stream, _) = listener.accept().unwrap();
+                let req = read_http_request(&mut stream);
+                let first_line = req.lines().next().unwrap_or_default().to_string();
+                paths_out.lock().unwrap().push(first_line);
+                for line in req.lines() {
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.eq_ignore_ascii_case("user-agent") {
+                            ua_out.lock().unwrap().push(v.trim().to_string());
+                        }
+                    }
+                }
+                let extra: String = headers.iter().map(|h| format!("{h}\r\n")).collect();
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+                let _ = stream.flush();
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+            }
+        });
+
+        let gate = Arc::new(Gate::for_duration(Duration::from_secs(60)));
+        let mut c = loopback_client_inner(gate.clone(), base, Some(store.clone()));
+
+        let auth = c.start_device_login().unwrap();
+        assert_eq!(auth.code(), "dev_secret_99");
+        assert_eq!(auth.verification_url(), "https://vrchat.com/home/device?userCode=ABCD-EFGH");
+        assert_eq!(auth.interval(), Duration::from_secs(5));
+        assert_eq!(auth.expires_in(), Duration::from_secs(300));
+        let dbg = format!("{auth:?}");
+        assert!(!dbg.contains("dev_secret_99") && !dbg.contains("ABCD-EFGH"), "{dbg}");
+
+        assert_eq!(c.poll_device_login(auth.code()), Ok(DeviceStatus::Pending));
+        assert_eq!(c.poll_device_login(auth.code()), Ok(DeviceStatus::SlowDown));
+        assert_eq!(next_device_poll_interval(Duration::from_secs(5)), Duration::from_secs(10));
+        assert_eq!(next_device_poll_interval(Duration::from_secs(58)), Duration::from_secs(60));
+        assert_eq!(c.poll_device_login(auth.code()), Err(Error::RateLimited(Duration::from_secs(1))));
+        c.limiter.lock().unwrap().blocked = None;
+        assert_eq!(c.poll_device_login(auth.code()), Ok(DeviceStatus::Approved));
+        drop(auth);
+
+        let login = c.finish_device_login().unwrap();
+        assert!(matches!(login, Login::SignedIn(ref u) if u.id == "usr_qr_1" && u.display_name == "QrPlayer"));
+        assert!(c.signed_in());
+        assert_eq!(c.signed_in_user_id(), Some("usr_qr_1"));
+        assert!(store.is_file(), "DPAPI session saved identically to password sign-in");
+
+        server.join().unwrap();
+        assert_eq!(
+            *seen_paths.lock().unwrap(),
+            vec![
+                "POST /auth/device/code HTTP/1.1",
+                "POST /auth/device/status HTTP/1.1",
+                "POST /auth/device/status HTTP/1.1",
+                "POST /auth/device/status HTTP/1.1",
+                "POST /auth/device/status HTTP/1.1",
+                "GET /auth/user HTTP/1.1",
+            ]
+        );
+        for ua in seen_ua.lock().unwrap().iter() {
+            assert!(ua.starts_with("Orbiters-N4N0/"), "real app User-Agent sent: {ua}");
+        }
+        assert_eq!(call_shape("POST", "https://api.vrchat.cloud/api/1/auth/device/code"), "POST /auth/device/code");
+        assert_eq!(call_shape("POST", "https://api.vrchat.cloud/api/1/auth/device/status"), "POST /auth/device/status");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn device_qr_login_handles_two_factor_expiry_denial_and_untrusted_urls() {
+        for bad in [
+            "http://vrchat.com/home/device?code=1",
+            "https://evil.vrchat.com/home/device?code=1",
+            "https://vrchat.com:8443/home/device?code=1",
+            "https://user@vrchat.com/home/device?code=1",
+            "https://vrchat.com/home/device/extra",
+            "https://vrchat.com/home/other",
+            "https://vrchat.com/home/device?a=1\r\n",
+            "",
+        ] {
+            let body = serde_json::json!({"deviceCode": "d1", "verificationUrlComplete": bad}).to_string();
+            assert_eq!(parse_device_login(body.as_bytes()).unwrap_err(), Error::InvalidResponse, "{bad}");
+        }
+
+        let (mut c, _) = mock(vec![
+            response(200, r#"{"deviceCode":"d1","verificationUrlComplete":"https://vrchat.com/home/device?c=1"}"#, &[]),
+            response(400, r#"{"error":{"message":"expired_token","status_code":400}}"#, &[]),
+            response(400, r#"{"error":{"message":"access_denied","status_code":400}}"#, &[]),
+        ]);
+        let auth = c.start_device_login().unwrap();
+        assert_eq!(c.poll_device_login(auth.code()), Ok(DeviceStatus::Expired));
+        assert_eq!(c.poll_device_login(auth.code()), Ok(DeviceStatus::Denied));
+
+        let (mut c, _) = mock(vec![
+            response(200, r#"{"deviceCode":"d2","verificationUrlComplete":"https://vrchat.com/home/device?c=2"}"#, &[]),
+            response(200, r#"{"user":{"id":"usr_2fa"}}"#, &["auth=qr_2fa_cookie"]),
+            response(200, r#"{"requiresTwoFactorAuth":["totp","otp"]}"#, &[]),
+            response(200, r#"{"verified":true}"#, &["twoFactorAuth=ok"]),
+            response(200, r#"{"id":"usr_2fa","displayName":"TwoFactorPlayer"}"#, &[]),
+        ]);
+        let auth = c.start_device_login().unwrap();
+        assert_eq!(c.poll_device_login(auth.code()), Ok(DeviceStatus::Approved));
+        assert_eq!(c.finish_device_login(), Ok(Login::TwoFactor(vec![TwoFactor::Totp, TwoFactor::Recovery])));
+        let done = c.verify(TwoFactor::Totp, "123456").unwrap();
+        assert!(matches!(done, Login::SignedIn(u) if u.id == "usr_2fa"));
+    }
+}
+
+/// A VRChat device-authorization (QR code) challenge returned by `POST /api/1/auth/device/code`.
+/// Both `code` and `url` are overwritten in memory on drop and never appear in `Debug`.
+pub struct DeviceLogin {
+    code: String,
+    url: String,
+    interval: Duration,
+    expires_in: Duration,
+}
+impl std::fmt::Debug for DeviceLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DeviceLogin(hidden)") // i18n: not shown (Debug)
+    }
+}
+impl Drop for DeviceLogin {
+    fn drop(&mut self) {
+        wipe(&mut self.code);
+        wipe(&mut self.url);
+    }
+}
+impl DeviceLogin {
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+    pub fn verification_url(&self) -> &str {
+        &self.url
+    }
+    pub fn interval(&self) -> Duration {
+        self.interval
+    }
+    pub fn expires_in(&self) -> Duration {
+        self.expires_in
+    }
+}
+
+/// Outcome of polling `POST /api/1/auth/device/status`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeviceStatus {
+    Approved,
+    Pending,
+    SlowDown,
+    Expired,
+    Denied,
+    Failed(String),
+}
+
+const DEVICE_POLL_MIN: u64 = 5;
+const DEVICE_POLL_MAX: u64 = 60;
+const DEVICE_POLL_STEP: u64 = 5;
+const DEVICE_TTL_MAX: u64 = 300;
+
+/// Increases a QR sign-in poll delay after VRChat asks to slow down (RFC 8628 `+5 s`, capped at `60 s`).
+pub fn next_device_poll_interval(current: Duration) -> Duration {
+    (current + Duration::from_secs(DEVICE_POLL_STEP)).min(Duration::from_secs(DEVICE_POLL_MAX))
+}
+
+/// Only `https://vrchat.com/home/device` (optional query/fragment, no port, no userinfo, no control bytes).
+fn valid_device_url(raw: &str) -> bool {
+    if raw.is_empty() || raw.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return false;
+    }
+    let Some(rest) = raw.strip_prefix("https://") else { return false };
+    let (authority, path_and_query) = match rest.find(['/', '?', '#']) {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => return false,
+    };
+    if authority != "vrchat.com" {
+        return false;
+    }
+    let path = path_and_query.split(['?', '#']).next().unwrap_or("");
+    path == "/home/device"
+}
+
+fn parse_device_login(body: &[u8]) -> Result<DeviceLogin> {
+    let v: serde_json::Value = serde_json::from_slice(body).map_err(|_| Error::InvalidResponse)?;
+    let code = v.get("deviceCode").and_then(|x| x.as_str()).map(str::trim).filter(|s| !s.is_empty()).ok_or(Error::InvalidResponse)?.to_string();
+    let url = v.get("verificationUrlComplete").and_then(|x| x.as_str()).filter(|s| valid_device_url(s)).ok_or(Error::InvalidResponse)?.to_string();
+    let interval = v.get("interval").and_then(|x| x.as_u64()).unwrap_or(DEVICE_POLL_MIN).clamp(DEVICE_POLL_MIN, DEVICE_POLL_MAX);
+    let expires_in = v.get("expiresIn").and_then(|x| x.as_u64()).unwrap_or(DEVICE_TTL_MAX).clamp(1, DEVICE_TTL_MAX);
+    Ok(DeviceLogin { code, url, interval: Duration::from_secs(interval), expires_in: Duration::from_secs(expires_in) })
+}
+
+fn parse_device_status(status: u16, body: &[u8]) -> DeviceStatus {
+    let json: Option<serde_json::Value> = serde_json::from_slice(body).ok();
+    if status == 200 && json.as_ref().is_some_and(|v| v.get("user").is_some()) {
+        return DeviceStatus::Approved;
+    }
+    let msg = error_message(body);
+    match msg.as_str() {
+        "authorization_pending" => DeviceStatus::Pending,
+        "slow_down" => DeviceStatus::SlowDown,
+        "expired_token" => DeviceStatus::Expired,
+        "access_denied" => DeviceStatus::Denied,
+        _ if status == 200 => DeviceStatus::Pending,
+        _ => DeviceStatus::Failed(Error::Refused(status, msg).to_string()),
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn loopback_client_inner(gate: Arc<Gate>, base: String, store: Option<PathBuf>) -> Client {
+    struct Loopback(Http, String);
+    impl Transport for Loopback {
+        fn send(&self, mut r: Request) -> Result<Response> {
+            r.url = r.url.replace(BASE, &self.1);
+            self.0.send(r)
+        }
+    }
+    let agent = ureq::Agent::config_builder()
+        .middleware(crate::origin::guard)
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .timeout_connect(Some(Duration::from_secs(5)))
+        .timeout_global(Some(Duration::from_secs(10)))
+        .user_agent(user_agent())
+        .build()
+        .new_agent();
+    let mut c = Client::new(gate);
+    c.store = store;
+    c.recheck_delay = Duration::ZERO;
+    c.limiter = Arc::new(Mutex::new(Limiter { unpaced: true, ..Default::default() }));
+    c.transport = Arc::new(Loopback(Http(agent), base));
+    c
+}
+
+/// Real HTTP client pointed at a local loopback fake server for tests (never touches real VRChat or the user's session store).
+#[cfg(feature = "test-support")]
+pub fn loopback_client(gate: Arc<Gate>, base: String) -> Client {
+    loopback_client_inner(gate, base, None)
 }
 
 /// A pretend VRChat for another crate's timing tests: each request answered by `answer(method, url)` after `latency`,

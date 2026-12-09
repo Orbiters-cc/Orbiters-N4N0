@@ -1,8 +1,9 @@
-//! The computer's keyboard as N4N0's menu keyboard: while the menu's keyboard page shows (YouTube's search, a state's
-//! name, a suggestion) and VRChat is the window in front, what is typed goes to the menu and not to VRChat (a low-level
-//! keyboard hook, installed only for that time and removed as soon as the page goes). Characters come as the person's
-//! keyboard layout writes them (Shift, AltGr, Caps Lock); Backspace, Enter (Search or Done), Escape (back) and Ctrl+V
-//! (the clipboard's text) do what they do in a text field. Shift, Ctrl, Alt and the Windows keys go through untouched.
+//! The computer's keyboard as N4N0's menu keyboard: while any overlay text field has focus (YouTube's search, world
+//! search, avatar search, Social, a state's name, a suggestion) and VRChat is the window in front, what is typed goes to
+//! the field and not to VRChat (a low-level keyboard hook, installed only for that time and removed as soon as the field
+//! loses focus). Characters come as the person's keyboard layout writes them (Shift, AltGr, Caps Lock, dead-key accents);
+//! Backspace, Delete, Left/Right/Home/End, Enter (Search or Done), Escape (leave field first) and Ctrl+A/C/V/X do what
+//! they do in a text field. Shift, Ctrl, Alt and the Windows keys go through untouched.
 
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
@@ -166,28 +167,61 @@ pub fn capture(on: bool, vrchat: Option<u32>) {
     }
 }
 
+/// Clears any pending dead-key accent held on this hook thread's keyboard state.
+#[cfg(windows)]
+unsafe fn clear_dead_key() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, ToUnicodeEx, VK_SPACE};
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let state = [0u8; 256];
+    let mut buf = [0u16; 8];
+    let layout = unsafe {
+        let window = GetForegroundWindow();
+        let thread = GetWindowThreadProcessId(window, None);
+        GetKeyboardLayout(thread)
+    };
+    let _ = unsafe { ToUnicodeEx(VK_SPACE.0 as u32, 0, &state, &mut buf, 0, Some(layout)) };
+}
+
 /// What a key does to a text field, from its virtual key and the keyboard's state (`None`: not one for the menu).
 #[cfg(windows)]
 fn input_of(vk: u32, scan: u32, ctrl: bool, alt: bool) -> Option<KeyInput> {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, GetKeyState, GetKeyboardLayout, ToUnicodeEx, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_MENU,
-        VK_RCONTROL, VK_RETURN, VK_RMENU, VK_RSHIFT, VK_SHIFT, VK_SPACE,
+        GetAsyncKeyState, GetKeyState, GetKeyboardLayout, ToUnicodeEx, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_END, VK_ESCAPE, VK_HOME, VK_LCONTROL,
+        VK_LEFT, VK_LMENU, VK_LSHIFT, VK_MENU, VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_SHIFT, VK_SPACE,
     };
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
-    match vk {
-        v if v == VK_BACK.0 as u32 => return Some(KeyInput::Backspace),
-        v if v == VK_RETURN.0 as u32 => return Some(KeyInput::Enter),
-        v if v == VK_ESCAPE.0 as u32 => return Some(KeyInput::Escape),
-        v if v == VK_SPACE.0 as u32 => return Some(KeyInput::Text(" ".into())),
-        // Ctrl+V (not AltGr+V): the clipboard's text.
-        0x56 if ctrl && !alt => return Some(KeyInput::Paste),
-        _ => {}
+    // SAFETY: plain reads of the foreground window's layout.
+    let layout = unsafe {
+        let window = GetForegroundWindow();
+        let thread = GetWindowThreadProcessId(window, None);
+        GetKeyboardLayout(thread)
+    };
+    let non_text = match vk {
+        v if v == VK_BACK.0 as u32 => Some(KeyInput::Backspace),
+        v if v == VK_DELETE.0 as u32 => Some(KeyInput::Delete),
+        v if v == VK_LEFT.0 as u32 => Some(KeyInput::Left),
+        v if v == VK_RIGHT.0 as u32 => Some(KeyInput::Right),
+        v if v == VK_HOME.0 as u32 => Some(KeyInput::Home),
+        v if v == VK_END.0 as u32 => Some(KeyInput::End),
+        v if v == VK_RETURN.0 as u32 => Some(KeyInput::Enter),
+        v if v == VK_ESCAPE.0 as u32 => Some(KeyInput::Escape),
+        // Ctrl+A / C / V / X (not AltGr+...): editing shortcuts.
+        0x41 if ctrl && !alt => Some(KeyInput::SelectAll),
+        0x43 if ctrl && !alt => Some(KeyInput::Copy),
+        0x56 if ctrl && !alt => Some(KeyInput::Paste),
+        0x58 if ctrl && !alt => Some(KeyInput::Cut),
+        _ => None,
+    };
+    if let Some(input) = non_text {
+        // SAFETY: clears only this thread's dead-key buffer so an abandoned accent does not leak.
+        unsafe { clear_dead_key() };
+        return Some(input);
     }
     if ctrl && !alt {
-        // Other shortcuts type nothing.
+        // Other Ctrl shortcuts type nothing.
         return None;
     }
-    // SAFETY: plain reads of the keyboard's state into a local array, and of the foreground window's layout.
+    // SAFETY: plain reads of the keyboard's state into a local array, and ToUnicodeEx on our hook thread's own state.
     unsafe {
         let mut state = [0u8; 256];
         let down = |k: u16| (GetAsyncKeyState(k as i32) as u16 & 0x8000) != 0;
@@ -199,14 +233,16 @@ fn input_of(vk: u32, scan: u32, ctrl: bool, alt: bool) -> Option<KeyInput> {
         if GetKeyState(VK_CAPITAL.0 as i32) & 1 != 0 {
             state[VK_CAPITAL.0 as usize] = 0x01;
         }
-        let window = GetForegroundWindow();
-        let thread = GetWindowThreadProcessId(window, None);
-        let layout = GetKeyboardLayout(thread);
         let mut buf = [0u16; 8];
-        // Flag 4: the keyboard's dead-key state is left as it is.
-        let n = ToUnicodeEx(vk, scan, &state, &mut buf, 4, Some(layout));
-        if n <= 0 {
+        // Flag 0 on our hook thread keeps dead-key composition working (e.g. `^` then `e` -> `ê`, `^` then Space -> `^`)
+        // without touching the foreground app's thread state.
+        let n = ToUnicodeEx(vk, scan, &state, &mut buf, 0, Some(layout));
+        if n < 0 {
+            // Dead key stored on this thread; the next key composes with it.
             return None;
+        }
+        if n == 0 {
+            return (vk == VK_SPACE.0 as u32).then(|| KeyInput::Text(" ".into()));
         }
         let text: String = String::from_utf16_lossy(&buf[..n as usize]).chars().filter(|c| !c.is_control()).collect();
         (!text.is_empty()).then_some(KeyInput::Text(text))
@@ -303,6 +339,7 @@ fn windows_thread() {
                 (false, Some(h)) => {
                     let _ = UnhookWindowsHookEx(h);
                     hooked = None;
+                    clear_dead_key();
                 }
                 _ => {}
             }
@@ -432,9 +469,20 @@ mod tests {
     #[test]
     fn editing_keys_are_the_field_s() {
         assert_eq!(input_of(0x08, 0x0E, false, false), Some(KeyInput::Backspace));
+        assert_eq!(input_of(0x2E, 0x53, false, false), Some(KeyInput::Delete));
+        assert_eq!(input_of(0x25, 0x4B, false, false), Some(KeyInput::Left));
+        assert_eq!(input_of(0x27, 0x4D, false, false), Some(KeyInput::Right));
+        assert_eq!(input_of(0x24, 0x47, false, false), Some(KeyInput::Home));
+        assert_eq!(input_of(0x23, 0x4F, false, false), Some(KeyInput::End));
         assert_eq!(input_of(0x0D, 0x1C, false, false), Some(KeyInput::Enter));
         assert_eq!(input_of(0x1B, 0x01, false, false), Some(KeyInput::Escape));
+        assert_eq!(input_of(0x41, 0x1E, true, false), Some(KeyInput::SelectAll));
+        assert_eq!(input_of(0x43, 0x2E, true, false), Some(KeyInput::Copy));
         assert_eq!(input_of(0x56, 0x2F, true, false), Some(KeyInput::Paste));
-        assert_eq!(input_of(0x43, 0x2E, true, false), None, "Ctrl+C types nothing");
+        assert_eq!(input_of(0x58, 0x2D, true, false), Some(KeyInput::Cut));
+        assert_eq!(input_of(0x5A, 0x2C, true, false), None, "other Ctrl shortcuts type nothing");
+        // Shift+L is never a shortcut of Windows' and is captured by the field (never passed to VRChat).
+        assert!(!passes(0x4C));
+        assert!(!windows_shortcut(0x4C, false, false, true, false));
     }
 }

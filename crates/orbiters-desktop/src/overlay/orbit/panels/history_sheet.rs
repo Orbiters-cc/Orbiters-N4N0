@@ -30,11 +30,26 @@ const BACK: Rect = Rect { min: Pos2 { x: 24.0, y: 8.0 }, max: Pos2 { x: 224.0, y
 pub const RESULTS_BUTTON: Rect = Rect { min: Pos2 { x: 24.0, y: 8.0 }, max: Pos2 { x: 68.0, y: 52.0 } };
 pub const SEARCH_BUTTON: Rect = Rect { min: Pos2 { x: 32.0, y: 24.0 }, max: Pos2 { x: 88.0, y: 80.0 } };
 pub const ON_MENU: usize = usize::MAX;
+/// How many recently watched videos are suggested on YouTube search when the query is empty.
+pub const RECENT_MAX: usize = 3;
+/// Hover/press sentinel for the `i`-th recently watched video suggestion (`0..RECENT_MAX`) on YouTube search.
+pub const fn recent_hit(i: usize) -> usize {
+    usize::MAX - 1 - i
+}
+/// Decodes a recent-video hover/press sentinel back to its history index (`0..RECENT_MAX`).
+pub const fn recent_index(hover: usize) -> Option<usize> {
+    if hover < ON_MENU && hover >= ON_MENU - RECENT_MAX {
+        Some(ON_MENU - 1 - hover)
+    } else {
+        None
+    }
+}
 /// How often the store's file is looked at while the page shows.
 const LOOK_EVERY: Duration = Duration::from_secs(5);
 
 /// The page's words.
 pub const TITLE: &str = mark("Video history");
+pub const RECENT_HEADING: &str = mark("Recently watched");
 pub const OPEN_WHY: &str = mark("Every video the worlds' players played, to copy or drop again.");
 pub const EMPTY_WHY: &str = mark("Videos the worlds' video players play in VRChat show up here, ready to copy or drop in a world again.");
 
@@ -245,15 +260,135 @@ pub fn on_search(menu: &orbiters_n4n0_core::menu::Menu) -> bool {
     menu.page == orbiters_n4n0_core::menu::Page::Search && menu.back_on_the_sheet
 }
 
-/// What is at `p` on N4N0's menu's page on the sheet, for History: [`ON_MENU`] on its button, none elsewhere (the menu's own).
-pub fn menu_hit(menu: &orbiters_n4n0_core::menu::Menu, p: Pos2) -> Option<usize> {
-    (on_search(menu) && SEARCH_BUTTON.contains(p)).then_some(ON_MENU)
+/// YouTube search with nothing typed yet: show the last 3 watched videos as one-press suggestions.
+pub fn show_recent(menu: &orbiters_n4n0_core::menu::Menu) -> bool {
+    on_search(menu) && menu.query.trim().is_empty()
 }
 
-/// History's button over N4N0's menu's YouTube search, as the sheet draws the page.
-pub fn draw_on_menu(p: &Painter, menu: &orbiters_n4n0_core::menu::Menu, hover: Option<usize>, pressed: Option<usize>) {
-    if on_search(menu) {
-        draw_round_button(p, SEARCH_BUTTON, hover == Some(ON_MENU), pressed == Some(ON_MENU));
+/// Where the `i`-th recently watched video suggestion lies on YouTube search.
+/// Desktop (`hide_keyboard = true`) uses generous rows matching History; VR (`hide_keyboard = false`) uses
+/// compact rows that stay completely above the on-screen keyboard (`y < 300`).
+pub fn recent_row_rect(i: usize, hide_keyboard: bool) -> Rect {
+    if hide_keyboard {
+        r(32.0, 140.0 + i as f32 * 124.0, 960.0, 112.0)
+    } else {
+        r(32.0, 122.0 + i as f32 * 60.0, 960.0, 54.0)
+    }
+}
+
+/// What is at `p` on N4N0's menu's page on the sheet, for History and empty-query recent suggestions:
+/// [`ON_MENU`] on the History button, [`recent_hit(i)`] on one of the last 3 watched videos when the query is empty.
+pub fn menu_hit(menu: &orbiters_n4n0_core::menu::Menu, hide_keyboard: bool, recent_count: usize, p: Pos2) -> Option<usize> {
+    if !on_search(menu) {
+        return None;
+    }
+    if SEARCH_BUTTON.contains(p) {
+        return Some(ON_MENU);
+    }
+    if show_recent(menu) {
+        for i in 0..recent_count.min(RECENT_MAX) {
+            if recent_row_rect(i, hide_keyboard).contains(p) {
+                return Some(recent_hit(i));
+            }
+        }
+    }
+    None
+}
+
+/// History's button and (when nothing is typed) the last 3 watched videos over N4N0's menu's YouTube search.
+pub fn draw_on_menu(
+    p: &Painter,
+    menu: &orbiters_n4n0_core::menu::Menu,
+    hide_keyboard: bool,
+    recent: &[HistoryRow],
+    copied: Option<usize>,
+    hover: Option<usize>,
+    pressed: Option<usize>,
+) {
+    if !on_search(menu) {
+        return;
+    }
+    draw_round_button(p, SEARCH_BUTTON, hover == Some(ON_MENU), pressed == Some(ON_MENU));
+    if !show_recent(menu) || recent.is_empty() {
+        return;
+    }
+    let heading_y = if hide_keyboard { 114.0 } else { 104.0 };
+    let heading_size = if hide_keyboard { 16.0 } else { 14.0 };
+    text(p, pos2(36.0, heading_y), Align2::LEFT_CENTER, tr(RECENT_HEADING), heading_size, weight::SEMIBOLD, look::muted());
+    for (i, row) in recent.iter().take(RECENT_MAX).enumerate() {
+        let rect = recent_row_rect(i, hide_keyboard);
+        let id_hit = recent_hit(i);
+        let is_hover = hover == Some(id_hit);
+        let is_press = pressed == Some(id_hit);
+        let is_copied = copied == Some(row.index);
+        let radius = look::radius(if hide_keyboard { 16.0 } else { 12.0 });
+        let fill = if is_press {
+            look::tile_down()
+        } else if is_hover {
+            look::tile_hover()
+        } else {
+            look::tile()
+        };
+        p.tile_filled(rect, radius, fill);
+        p.tile_stroke(
+            rect.shrink(0.5),
+            radius,
+            Stroke::new(if is_hover { 1.5 } else { 1.0 }, if is_hover { look::accent() } else { Color32::from_white_alpha(26) }),
+            egui::StrokeKind::Inside,
+        );
+        let pad = if hide_keyboard { 8.0 } else { 4.0 };
+        let thumb_h = rect.height() - pad * 2.0;
+        let thumb_w = (thumb_h * 16.0 / 9.0).round();
+        let picture = Rect::from_min_size(pos2(rect.left() + pad, rect.top() + pad), vec2(thumb_w, thumb_h));
+        let thumb_radii = [theme::squircle(if hide_keyboard { 12.0 } else { 8.0 }); 4];
+        match row.picture {
+            Some(tex) => squircle_picture(p, picture, thumb_radii, tex, cover_uv(picture.size()), if is_press { Color32::from_gray(200) } else { Color32::WHITE }),
+            None => {
+                orbiters_ui::paint::fill_convex(p, &orbiters_ui::paint::squircle_points_corners(picture, thumb_radii), |_| theme::ink_750());
+                widgets::icon(p, picture.center(), if row.youtube { icons::YOUTUBE_LOGO } else { icons::FILM_STRIP }, if hide_keyboard { 34.0 } else { 22.0 }, look::muted());
+            }
+        }
+        let action_w = if is_copied { 120.0 } else if hide_keyboard { 48.0 } else { 38.0 };
+        let left = picture.right() + if hide_keyboard { 16.0 } else { 12.0 };
+        let room = (rect.right() - action_w - 20.0 - left).max(80.0);
+        let colour = if row.link_only { look::muted() } else { look::label() };
+        if hide_keyboard {
+            let mut job = egui::text::LayoutJob::simple(row.title.clone(), look::font(18.0, weight::BOLD), colour, room);
+            job.wrap.max_rows = 2;
+            job.wrap.break_anywhere = row.link_only;
+            job.wrap.overflow_character = Some('\u{2026}');
+            let title = p.layout_job(job);
+            let high = title.size().y;
+            let top = rect.center().y - (high + 22.0) / 2.0;
+            p.galley(pos2(left, top), title, colour);
+            let font = look::font(15.0, weight::MEDIUM);
+            p.text(pos2(left, top + high + 12.0), Align2::LEFT_CENTER, fit(p, &row.meta, &font, room), font, look::muted());
+        } else {
+            let title_font = look::font(16.0, weight::BOLD);
+            p.text(pos2(left, rect.center().y - 9.0), Align2::LEFT_CENTER, fit(p, &row.title, &title_font, room), title_font, colour);
+            let meta_font = look::font(13.0, weight::MEDIUM);
+            p.text(pos2(left, rect.center().y + 10.0), Align2::LEFT_CENTER, fit(p, &row.meta, &meta_font, room), meta_font, look::muted());
+        }
+        // Right side: play affordance, turning into a Copied pill right after a press.
+        if is_copied {
+            let badge = Rect::from_center_size(pos2(rect.right() - 16.0 - 52.0, rect.center().y), vec2(104.0, if hide_keyboard { 36.0 } else { 30.0 }));
+            p.tile_filled(badge, look::radius(badge.height() / 2.0), theme::mix(look::accent(), Color32::WHITE, 0.45));
+            let (words, font) = fitted(p, tr("Copied"), 15.0, weight::BOLD, badge.width() - 16.0, 12.5);
+            p.text(badge.center(), Align2::CENTER_CENTER, words, font, look::on_accent());
+        } else {
+            let d = if hide_keyboard { 42.0 } else { 32.0 };
+            let c = pos2(rect.right() - 16.0 - d / 2.0, rect.center().y);
+            let btn_fill = if is_press {
+                theme::mix(look::accent(), Color32::BLACK, 0.25)
+            } else if is_hover {
+                look::accent()
+            } else {
+                theme::alpha(look::accent(), 0.16)
+            };
+            p.circle_filled(c, d / 2.0, btn_fill);
+            let icon_ink = if is_hover || is_press { look::on_accent() } else { look::accent() };
+            widgets::icon(p, c + vec2(1.0, 0.0), icons::PLAY, d * 0.48, icon_ink);
+        }
     }
 }
 
@@ -373,6 +508,36 @@ impl Store {
     /// The YouTube videos of the rows in view, whose pictures to fetch.
     pub fn pictures_wanted(&self, scroll: f32) -> Vec<String> {
         self.videos.as_ref().map_or_else(Vec::new, |videos| shown(scroll, videos.len()).filter_map(|i| videos[i].youtube()).collect())
+    }
+
+    /// The first `count` videos (latest first) for empty-query YouTube search suggestions.
+    pub fn recent_facts(&self, count: usize, copied: Option<usize>, log_found: bool, now: u64, picture: impl Fn(&str) -> Option<TextureId>) -> HistoryFacts {
+        let Some(videos) = self.videos.as_ref() else { return HistoryFacts { log_found, ..HistoryFacts::default() } };
+        let rows = (0..videos.len().min(count))
+            .map(|index| {
+                let v = &videos[index];
+                let youtube = v.youtube();
+                let when = orbiters_ui::format::relative_time(v.last, now);
+                let meta = [v.channel.as_deref(), v.world.as_deref(), Some(when.as_str())].into_iter().flatten().filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
+                let title = v.title.clone().filter(|t| !t.trim().is_empty());
+                HistoryRow {
+                    index,
+                    url: v.url.clone(),
+                    link_only: title.is_none(),
+                    title: title.unwrap_or_else(|| short_link(&v.url)),
+                    meta,
+                    plays: v.plays,
+                    picture: youtube.as_deref().and_then(&picture),
+                    youtube: youtube.is_some(),
+                }
+            })
+            .collect();
+        HistoryFacts { state: HistoryState::Ready, count: videos.len(), rows, copied, log_found }
+    }
+
+    /// The YouTube video IDs of the first `count` recently watched videos, whose thumbnails to fetch.
+    pub fn recent_pictures_wanted(&self, count: usize) -> Vec<String> {
+        self.videos.as_ref().map_or_else(Vec::new, |videos| videos.iter().take(count).filter_map(|v| v.youtube()).collect())
     }
 
     /// The video at `index`: its link, its title (or its link), YouTube's id. `shown`: the link that row showed when it was
@@ -501,5 +666,47 @@ mod tests {
         let mut none = Store::default();
         assert!(!none.follow(Instant::now()) && none.videos().is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Empty YouTube search shows up to 3 recently watched videos with thumbnails & titles, clear of VR keyboard,
+    /// hit-testable by one press, and hidden as soon as something is typed.
+    #[test]
+    fn empty_youtube_search_suggests_last_three_watched_videos() {
+        use orbiters_n4n0_core::menu::{KeyboardLayout, Menu, PhotoLength, Target};
+        let mut store = Store::default();
+        store.stand_in(history(5));
+        let facts = store.recent_facts(RECENT_MAX, None, true, 1_700_001_000, |_| None);
+        assert_eq!(facts.rows.len(), 3);
+        assert_eq!(facts.rows[0].title, "Sample video 4", "most recently watched first");
+        assert_eq!(facts.rows[2].title, "Sample video 2");
+        assert_eq!(store.recent_pictures_wanted(RECENT_MAX).len(), 3);
+
+        let mut menu = Menu::new(KeyboardLayout::Qwerty, 5, PhotoLength::Standard);
+        menu.open();
+        menu.back_on_the_sheet = true;
+        let _ = menu.press(Target::YouTube);
+        assert!(show_recent(&menu));
+
+        // Desktop: 3 rows fit within 576 and hit-test cleanly.
+        for i in 0..RECENT_MAX {
+            let rect = recent_row_rect(i, true);
+            assert!(rect.top() >= 96.0 && rect.bottom() <= 550.0, "desktop row {i}: {rect:?}");
+            assert_eq!(menu_hit(&menu, true, facts.rows.len(), rect.center()), Some(recent_hit(i)));
+            assert_eq!(recent_index(recent_hit(i)), Some(i));
+        }
+        // VR: 3 compact rows stay completely above the keyboard (y < 300).
+        for i in 0..RECENT_MAX {
+            let rect = recent_row_rect(i, false);
+            assert!(rect.top() >= 96.0 && rect.bottom() <= 300.0, "VR row {i}: {rect:?}");
+            assert_eq!(menu_hit(&menu, false, facts.rows.len(), rect.center()), Some(recent_hit(i)));
+        }
+        // History button still hit-tests to ON_MENU.
+        assert_eq!(menu_hit(&menu, true, facts.rows.len(), SEARCH_BUTTON.center()), Some(ON_MENU));
+        assert_eq!(recent_index(ON_MENU), None);
+
+        // Once the user types a query, recent suggestions hide and do not capture clicks.
+        menu.type_text("lofi");
+        assert!(!show_recent(&menu));
+        assert_eq!(menu_hit(&menu, true, facts.rows.len(), recent_row_rect(0, true).center()), None);
     }
 }

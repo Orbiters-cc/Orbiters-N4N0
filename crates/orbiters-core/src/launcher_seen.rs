@@ -300,10 +300,16 @@ fn notes_of(q: &mut rusqlite::Statement, since: String) -> Option<Vec<Note>> {
     Some(out)
 }
 
-/// VRCX's invites, requests and boops for `prefix` that VRChat still listed (not `expired`), of the last
+/// VRCX's and VRCX-0's invites, requests and boops for `prefix` that VRChat still listed (not `expired`), of the last
 /// [`VRCX_NOTES_FOR`]. `None`: the database could not be read now.
 pub fn vrcx_notes(db: &rusqlite::Connection, prefix: &str, now: i64) -> Option<Vec<Note>> {
-    let sql = format!("SELECT id, created_at, type, sender_user_id, sender_username, world_id, world_name, COALESCE(NULLIF(invite_message, ''), NULLIF(request_message, ''), '') FROM \"{prefix}_notifications\" WHERE (expired IS NULL OR expired = 0) AND type IN ('invite', 'requestInvite', 'boop') AND created_at >= ?1 ORDER BY created_at DESC LIMIT 50"); // i18n: not shown (SQL)
+    let table = format!("{prefix}_notifications");
+    let loc_expr = if crate::vrchat_accounts::table_has_column(db, &table, "location") {
+        "COALESCE(NULLIF(location, ''), world_id, '')"
+    } else {
+        "world_id"
+    };
+    let sql = format!("SELECT id, created_at, type, sender_user_id, sender_username, {loc_expr}, world_name, COALESCE(NULLIF(invite_message, ''), NULLIF(request_message, ''), '') FROM \"{table}\" WHERE (expired IS NULL OR expired = 0) AND type IN ('invite', 'requestInvite', 'boop') AND created_at >= ?1 ORDER BY created_at DESC LIMIT 50"); // i18n: not shown (SQL)
     match prepared(db, &sql).ok()? {
         Some(mut q) => notes_of(&mut q, since_text(now - VRCX_NOTES_FOR)?),
         None => Some(Vec::new()),

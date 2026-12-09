@@ -3181,6 +3181,7 @@ impl Controller {
             log_warn!("stopping the capture: {e:#}", e = e);
         }
         self.quitting.store(true, Ordering::Relaxed);
+        self.vrchat_login.locked().qr_bell.ring();
         self.rests.wake_all();
         // The world feedback's local address waits for a connection: it ends, and the port is let go.
         self.wake_feedback_listener();

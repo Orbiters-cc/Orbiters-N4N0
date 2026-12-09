@@ -154,11 +154,11 @@ fn blank(l: &LauncherState) -> LauncherState {
 /// waiting, not signed out (r20).
 fn follow_orbiters(st: &mut Status, grounds: Grounds) {
     match grounds {
-        Grounds::Gone if st.allowed || st.user.is_some() || st.waiting || st.busy => {
+        Grounds::Gone if st.allowed || st.user.is_some() || st.waiting || st.busy || st.qr.is_some() => {
             let known = st.user.take().or(st.known.take());
             *st = Status { revision: st.revision, known, upload: st.upload.take(), ..Status::default() };
         }
-        Grounds::Switching if st.allowed || st.user.is_some() => {
+        Grounds::Switching if st.allowed || st.user.is_some() || st.qr.is_some() => {
             let known = st.user.take().or(st.known.take());
             *st = Status { revision: st.revision, waiting: true, restoring: true, known, picture: st.picture.take(), upload: st.upload.take(), ..Status::default() };
         }
@@ -174,7 +174,7 @@ fn drop_foreign(st: &mut Status, rt: &mut Runtime, now: Option<&Stamp>) {
     }
     // What could not be removed of a session from this computer is said to whoever is at it.
     let local = st.recovery == super::vrchat_login::Recovery::RemoveSavedSession;
-    let theirs = st.user.is_some() || st.known.is_some() || st.picture.is_some() || st.upload.is_some() || !st.methods.is_empty() || (st.error.is_some() && !local);
+    let theirs = st.user.is_some() || st.known.is_some() || st.picture.is_some() || st.upload.is_some() || !st.methods.is_empty() || st.qr.is_some() || (st.error.is_some() && !local);
     if same(rt.status_for.as_ref(), now) || !(theirs || st.allowed) {
         return;
     }

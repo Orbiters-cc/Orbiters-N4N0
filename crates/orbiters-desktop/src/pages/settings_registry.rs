@@ -323,8 +323,8 @@ pub static ENTRIES: &[Entry] = &[
             (!matches!(s.account.state, crate::state::AccountState::SignedIn { .. } | crate::state::AccountState::Offline { username: Some(_) })).then_some(mark("Shown once you are signed in to Orbiters"))
         }),
     e("account.world-notices", Account, mark("Orbiters account"), NOTICES_SWITCH, NOTICES_SWITCH_WHY, mark("notice prompt reminder world 3D picture")).controls(&["explorer-world-notices"]),
-    e("account.vrchat", Account, mark("VRChat account"), mark("VRChat account"), mark("Instead of Orbiters' shared account: friends, instances and pictures come from yours."), mark("login password two-factor 2FA code connect friends instances"))
-        .rows(&[mark("Username"), mark("Password"), mark("Authenticator code"), mark("Email code"), mark("Recovery code"), super::sign_in_words::ORBITERS_FIRST, super::sign_in_words::NOT_OPEN])
+    e("account.vrchat", Account, mark("VRChat account"), mark("VRChat account"), mark("Instead of Orbiters' shared account: friends, instances and pictures come from yours."), mark("login password qr code two-factor 2FA code connect friends instances"))
+        .rows(&[mark("QR code"), mark("Username"), mark("Password"), mark("Authenticator code"), mark("Email code"), mark("Recovery code"), super::sign_in_words::ORBITERS_FIRST, super::sign_in_words::NOT_OPEN])
         .gate(Gate::VrchatLogin)
         .whole().controls(&["vrchat-username", "vrchat-factor-code", mark("Show the password"), mark("Hide the password"), super::sign_in_words::SIGN_IN_ORBITERS]),
     e("account.vrchat-links", Account, super::vrchat_link_card::CARD, super::vrchat_link_card::CARD, mark("The VRChat accounts linked to your Orbiters account: how each was linked, the primary one, Confirm and Unlink."), mark("link linked accounts alt alternate several primary unlink confirm friend request"))
@@ -372,7 +372,7 @@ pub static ENTRIES: &[Entry] = &[
     e("n4n0.keyboard", N4n0, mark("N4N0's menu"), mark("Keyboard"), mark("The letters of the search keyboard. Automatic follows this computer's keyboard."), mark("QWERTY AZERTY layout letters")).controls(&["n4n0-menu-keyboard"]),
     e("n4n0.look", N4n0, mark("N4N0's menu"), "Look", mark("Retro: a green phosphor terminal, as on an old computer. N4N0's screen has its own Look, in My Avatar."), mark("retro modern theme style appearance")).context("appearance").controls(&["n4n0-menu-look"]), // i18n: not shown ("Look" is translated in its context, tr_ctx("appearance", "Look"))
     e("n4n0.screen-size", N4n0, mark("N4N0's menu"), mark("Screen size"), mark("How large N4N0's projected screen is, for you and everyone around."), mark("small large bigger size")).controls(&["n4n0-screen-size"]),
-    e("n4n0.calls", N4n0, mark("Calls"), mark("Calls"), mark("Your presence and your VRChat friends (as hashes, from VRCX and VRCNext) go to Orbiters, to find friends you can call. Calls go through Orbiters' relay: a friend never sees this computer's address."), mark("call voice friends relay phone")).rows(&[mark("Calls"), CALLS_SOON]).controls(&["n4n0-calls"]),
+    e("n4n0.calls", N4n0, mark("Calls"), mark("Calls"), mark("Your presence and your VRChat friends (as hashes, from VRCX, VRCX-0 and VRCNext) go to Orbiters, to find friends you can call. Calls go through Orbiters' relay: a friend never sees this computer's address."), mark("call voice friends relay phone")).rows(&[mark("Calls"), CALLS_SOON]).controls(&["n4n0-calls"]),
     e("n4n0.direct-calls", N4n0, mark("Calls"), mark("Direct calls"), mark("Connect straight to the friend when your networks allow it: a little faster, but each of you sees the other's IP address."), mark("IP address peer direct faster"))
         .needs("n4n0.calls", |s| {
             // Not open to this account: Calls is greyed whatever it is set to; turning it on is no way to Direct calls.
@@ -632,6 +632,10 @@ pub static ACTIONS: &[(&str, &str)] = &[
     // Signing in to VRChat: the form's steps and what follows a failure.
     (mark("VRChat account"), mark("Sign in to VRChat")),
     (mark("VRChat account"), mark("Signing in…")),
+    (mark("VRChat account"), mark("Sign in with a QR code")),
+    (mark("VRChat account"), mark("Get a new QR code")),
+    (mark("VRChat account"), mark("Use password instead")),
+    (mark("VRChat account"), mark("Try again")),
     // My devices: the code, joining, adding, refusing, removing, leaving, answering a start over and starting again are presses,
     // not choices kept.
     (mark("My devices"), mark("Save")),

@@ -708,7 +708,7 @@ impl Desk {
         let in_front = self.front(now);
         let front = self.finder.server().is_some_and(|s| in_front == Some(s));
         let holding = self.hold.held();
-        let keys = if front {
+        let keys = if front && !self.panels.typing() {
             self.keys.turn(&*self.source, now)
         } else {
             self.keys.away(&*self.source);
@@ -949,7 +949,7 @@ impl Desk {
                 Heard::Key { code, down, command, control, modifiers } => self.key(code, down, command, control, modifiers),
             }
         }
-        if let Some(cell) = self.keys.digit(&*self.source, front && open == Some(Around::Wheel) && !self.panels.sheet_open()) {
+        if let Some(cell) = self.keys.digit(&*self.source, front && open == Some(Around::Wheel) && !self.panels.sheet_open() && !self.panels.typing()) {
             if self.panels.press_cell(cell, &snap).clicked {
                 self.clicks.play();
             }

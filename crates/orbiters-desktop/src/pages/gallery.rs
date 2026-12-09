@@ -2713,7 +2713,7 @@ fn instance_popover(ctx: &egui::Context, cx: &mut Cx, state: &mut State) {
         widgets::text(&p, pos2(x, y + 7.0), Align2::LEFT_CENTER, &Txt::caps(if current { tr("Here now") } else { tr("Who was there") }));
         y += 14.0 + 10.0;
         if people.is_empty() {
-            widgets::text(&p, pos2(x, y + 10.0), Align2::LEFT_CENTER, &Txt::new(tr("Not recorded: VRCX keeps who was there"), 12.5).color(theme::fg_3()));
+            widgets::text(&p, pos2(x, y + 10.0), Align2::LEFT_CENTER, &Txt::new(tr("Not recorded: VRCX or VRCX-0 keeps who was there"), 12.5).color(theme::fg_3()));
         } else {
             for (n, name) in people.iter().enumerate() {
                 let cr = Rect::from_min_size(pos2(x, y) + at[n], vec2(widths[n].min(inner), widgets::CHIP_H));

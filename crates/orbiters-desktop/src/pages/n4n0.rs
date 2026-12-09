@@ -151,7 +151,7 @@ pub fn cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: usize,
                 (None, CallLink::Linked { .. }) => tr_n("{count} friend can be called", "{count} friends can be called", calls.contacts.len() as u64),
                 (None, CallLink::Off) => tr("Call VRChat friends who have Orbiters and N4N0 too").to_string(),
                 (None, CallLink::SignedOut) => tr("Sign in to Orbiters to use calls").to_string(),
-                (None, CallLink::NoAccount) => tr("Open VRChat, VRCX or VRCNext once so Orbiters knows your VRChat account").to_string(),
+                (None, CallLink::NoAccount) => tr("Open VRChat, VRCX, VRCX-0 or VRCNext once so Orbiters knows your VRChat account").to_string(),
                 (None, CallLink::NotLinked { .. }) => tr("Link your VRChat account on Orbiters to be called").to_string(),
             };
             // Beside Settings' own Calls card (its switch): who can be called now, the call under way, linking the account.

@@ -445,13 +445,27 @@ impl<P: Pictures> MenuHost<P> {
     /// The computer's keys N4N0 handed this menu since it last looked (none the first time: those were for an
     /// earlier menu); what they ask of the host follows from the effects returned.
     pub fn take_keys(&mut self, n4n0: &N4n0Status) -> Vec<Effect> {
+        self.take_keys_with(n4n0, || None, |_| {}, |_| false)
+    }
+
+    /// Like [`MenuHost::take_keys`], with clipboard paste/copy callbacks and a `before` hook (returning `true`
+    /// consumes the key without forwarding it to `self.menu`, e.g. Escape leaving field focus on desktop).
+    pub fn take_keys_with(
+        &mut self,
+        n4n0: &N4n0Status,
+        mut paste: impl FnMut() -> Option<String>,
+        mut copy: impl FnMut(&str),
+        mut before: impl FnMut(&orbiters_n4n0_core::menu::KeyInput) -> bool,
+    ) -> Vec<Effect> {
         let newest = n4n0.keys.last().map_or(0, |(n, _)| *n);
         let Some(seen) = self.keys_seen.replace(newest) else { return Vec::new() };
         let mut effects = Vec::new();
         for (n, key) in &n4n0.keys {
             // Numbers wrap: the ones after `seen`.
             if n.wrapping_sub(seen) as i32 > 0 {
-                effects.extend(self.menu.key(key.clone(), || None));
+                if !before(key) {
+                    effects.extend(self.menu.key_with(key.clone(), &mut paste, &mut copy));
+                }
                 self.dirty = true;
             }
         }

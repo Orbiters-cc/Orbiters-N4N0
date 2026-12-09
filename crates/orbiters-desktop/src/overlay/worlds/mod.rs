@@ -158,7 +158,7 @@ pub struct Worlds {
     pressed_paint: Option<PaintSnapshot>,
     /// The panel shows in the menu's place.
     pub open: bool,
-    panel: Panel,
+    pub(crate) panel: Panel,
     catalog: Catalog,
     source: Source,
     pub view: View,

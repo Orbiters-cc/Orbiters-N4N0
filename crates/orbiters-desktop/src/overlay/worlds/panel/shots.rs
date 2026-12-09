@@ -579,3 +579,33 @@ pub fn shots(out: &std::path::Path) -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// B1210 Item 4 visual review: World search on desktop (no OSK, "Search" button, 2 rows of results) and VR (OSK kept, "Search" button).
+pub fn render_b1210_world_search(out: &std::path::Path) -> anyhow::Result<()> {
+    let entries = stand_ins()?;
+    let facts = stand_in_facts(&entries);
+    let mut canvas = Canvas::new(WIDTH as u32, HEIGHT as u32);
+    let thumbs: Vec<egui::TextureHandle> = (0..entries.len())
+        .map(|i| gradient(canvas.ctx(), &format!("b1210-w-{i}"), (i.min(6) as f32 * 0.137 + 0.55).fract(), 320, 180))
+        .collect();
+    let thumb = |e: &Entry| -> Option<TextureId> { entries.iter().position(|x| x.id == e.id).map(|i| thumbs[i].id()) };
+    let picture = |_: u64, _: bool| -> Option<TextureId> { None };
+    let feedback = stand_in_feedback(true);
+    let now = 1_793_310_000u64;
+    let mut paint = |file: &str, panel: &Panel, headset: bool| -> anyhow::Result<()> {
+        let status = Status { headset, ..Default::default() };
+        let d = Data { entries: &entries, picked: None, status: &status, feedback: &feedback, facts: &facts, thumb: &thumb, picture: &picture, now };
+        for _ in 0..2 {
+            canvas.paint(5.2, |p| panel.draw(p, &d, 5.2));
+        }
+        let rgba = straight(canvas.pixels());
+        let path = out.join(file);
+        super::super::shots::write_png(&path, WIDTH as u32, HEIGHT as u32, &rgba)?;
+        println!("{}", path.display());
+        Ok(())
+    };
+    let panel = Panel { section: Section::Captures, page: Page::Typing, query: "a".into(), ..Default::default() };
+    paint("04-world-search-desktop.png", &panel, false)?;
+    paint("04b-world-search-vr.png", &panel, true)?;
+    Ok(())
+}

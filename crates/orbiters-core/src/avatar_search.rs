@@ -508,6 +508,228 @@ impl Default for Searcher {
     }
 }
 
+/// Allowed typo edit distance for a query word of `len` characters:
+/// 0 for < 4 letters, 1 for 4..=7 letters, 2 for 8+ letters.
+pub fn allowed_edits(len: usize) -> u8 {
+    if len >= 8 {
+        2
+    } else if len >= 4 {
+        1
+    } else {
+        0
+    }
+}
+
+/// Bounded Optimal String Alignment (Damerau-Levenshtein: substitutions, insertions, deletions, and adjacent
+/// transpositions). Returns `max_d + 1` as soon as every cell in a row exceeds `max_d`.
+fn bounded_damerau(a: &[char], b: &[char], max_d: u8) -> u8 {
+    let cap = max_d.saturating_add(1);
+    let (m, n) = (a.len(), b.len());
+    if m.abs_diff(n) > max_d as usize {
+        return cap;
+    }
+    if m == 0 {
+        return (n as u8).min(cap);
+    }
+    if n == 0 {
+        return (m as u8).min(cap);
+    }
+    // Stack buffer covers all ordinary avatar/creator words without heap allocation.
+    if n <= 64 {
+        let mut prev2 = [0u8; 65];
+        let mut prev = [0u8; 65];
+        let mut curr = [0u8; 65];
+        for (j, slot) in prev.iter_mut().take(n + 1).enumerate() {
+            *slot = j as u8;
+        }
+        for i in 1..=m {
+            curr[0] = i as u8;
+            let mut row_min = curr[0];
+            for j in 1..=n {
+                let cost = u8::from(a[i - 1] != b[j - 1]);
+                let mut d = (prev[j] + 1).min(curr[j - 1] + 1).min(prev[j - 1] + cost);
+                if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                    d = d.min(prev2[j - 2] + 1);
+                }
+                curr[j] = d;
+                row_min = row_min.min(d);
+            }
+            if row_min > max_d {
+                return cap;
+            }
+            prev2[..=n].copy_from_slice(&prev[..=n]);
+            prev[..=n].copy_from_slice(&curr[..=n]);
+        }
+        return prev[n].min(cap);
+    }
+    let mut prev2 = vec![0u8; n + 1];
+    let mut prev: Vec<u8> = (0..=n).map(|j| (j.min(cap as usize)) as u8).collect();
+    let mut curr = vec![0u8; n + 1];
+    for i in 1..=m {
+        curr[0] = (i.min(cap as usize)) as u8;
+        let mut row_min = curr[0];
+        for j in 1..=n {
+            let cost = u8::from(a[i - 1] != b[j - 1]);
+            let mut d = prev[j].saturating_add(1).min(curr[j - 1].saturating_add(1)).min(prev[j - 1].saturating_add(cost));
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                d = d.min(prev2[j - 2].saturating_add(1));
+            }
+            curr[j] = d;
+            row_min = row_min.min(d);
+        }
+        if row_min > max_d {
+            return cap;
+        }
+        std::mem::swap(&mut prev2, &mut prev);
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[n].min(cap)
+}
+
+fn contains_chars(haystack: &[char], needle: &[char]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if needle.len() > haystack.len() {
+        return false;
+    }
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Typo-tolerant avatar query over avatar names and creator names.
+///
+/// Exact matches rank at tier `0`; then words within edit distance `1` (4+ letters) or `2` (8+ letters) rank at
+/// tiers `1` and `2`. Pre-folds the query once so filtering thousands of avatars stays fast while typing.
+#[derive(Clone, Debug)]
+pub struct AvatarQuery {
+    exact: crate::search::Query,
+    words: Vec<Vec<char>>,
+    latin_words: Option<Vec<Vec<char>>>,
+}
+
+impl AvatarQuery {
+    pub fn new(typed: &str) -> Self {
+        let exact = crate::search::Query::new(typed);
+        let key = crate::search::Key::new(typed);
+        let split_words = |s: &str| -> Vec<Vec<char>> { s.split_whitespace().map(|w| w.chars().collect()).collect() };
+        let words = split_words(&key.plain);
+        let latin_words = key.latin.as_ref().map(|(plain, _)| split_words(plain));
+        Self { exact, words, latin_words }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.exact.is_empty()
+    }
+
+    /// Match tier for `avatar`'s name and creator name:
+    /// - `Some(0)`: exact / folded substring match
+    /// - `Some(1)`: typo match with edit distance 1 (on words of 4+ letters)
+    /// - `Some(2)`: typo match with edit distance 2 (on words of 8+ letters)
+    /// - `None`: does not match
+    pub fn distance(&self, avatar: &PublicAvatar) -> Option<u8> {
+        if self.is_empty() {
+            return Some(0);
+        }
+        if self.exact.matches_any([avatar.name.as_str(), avatar.author.as_str()]) {
+            return Some(0);
+        }
+        let mut candidates: Vec<Vec<char>> = Vec::with_capacity(12);
+        let mut push_key = |k: &crate::search::Key| {
+            for w in k.plain.split_whitespace() {
+                candidates.push(w.chars().collect());
+            }
+            if let Some((latin_plain, latin_compact)) = &k.latin {
+                for w in latin_plain.split_whitespace() {
+                    candidates.push(w.chars().collect());
+                }
+                if self.words.len() == 1 && !latin_compact.is_empty() {
+                    candidates.push(latin_compact.chars().collect());
+                }
+            }
+            if self.words.len() == 1 && !k.compact.is_empty() {
+                candidates.push(k.compact.chars().collect());
+            }
+        };
+        crate::search::with_key(&avatar.name, &mut push_key);
+        crate::search::with_key(&avatar.author, &mut push_key);
+        if candidates.is_empty() {
+            return None;
+        }
+        let score = |q_words: &[Vec<char>]| -> Option<u8> {
+            if q_words.is_empty() {
+                return None;
+            }
+            let mut max_d = 0u8;
+            for qw in q_words {
+                let allowed = allowed_edits(qw.len());
+                let mut best = allowed + 1;
+                for cw in &candidates {
+                    if contains_chars(cw, qw) {
+                        best = 0;
+                        break;
+                    }
+                    if allowed == 0 {
+                        continue;
+                    }
+                    if cw.len().abs_diff(qw.len()) <= allowed as usize {
+                        best = best.min(bounded_damerau(qw, cw, allowed));
+                    } else if cw.len() > qw.len() {
+                        // Allow typo-tolerant prefix match on compound words (e.g. "kistune" -> "kitsunegirl").
+                        best = best.min(bounded_damerau(qw, &cw[..qw.len()], allowed));
+                        let longer = (qw.len() + 1).min(cw.len());
+                        if longer > qw.len() {
+                            best = best.min(bounded_damerau(qw, &cw[..longer], allowed));
+                        }
+                    }
+                    if best == 0 {
+                        break;
+                    }
+                }
+                if best > allowed {
+                    return None;
+                }
+                max_d = max_d.max(best);
+            }
+            Some(max_d)
+        };
+        let plain = score(&self.words);
+        let latin = self.latin_words.as_deref().and_then(score);
+        match (plain, latin) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
+        }
+    }
+
+    /// Up to two short fallback stems for remote database search when an exact remote query returns 0 results.
+    /// Picks the longest query word with 4+ letters; returns its prefix stem and (when distinct) its suffix stem so
+    /// a typo in either half of the word still hits the remote database with at most 2 bounded requests.
+    fn fallback_stems(&self) -> Vec<String> {
+        let Some(word) = self.words.iter().filter(|w| w.len() >= 4).max_by_key(|w| w.len()) else {
+            return Vec::new();
+        };
+        let n = word.len();
+        let prefix_len = (n / 2).max(3).min(n - 1);
+        let suffix_len = (n - n / 2).max(3).min(n - 1);
+        let prefix: String = word[..prefix_len].iter().collect();
+        let suffix: String = word[n - suffix_len..].iter().collect();
+        let mut stems = Vec::with_capacity(2);
+        if prefix.chars().count() >= QUERY_MIN {
+            stems.push(prefix);
+        }
+        if suffix.chars().count() >= QUERY_MIN && !stems.contains(&suffix) {
+            stems.push(suffix);
+        }
+        stems
+    }
+}
+
+/// Page `page` of `words` from every database this app may ask. Fewer than [`QUERY_MIN`] characters asks nothing.
+///
+/// Exact matches come first. On page 0, cached avatars within typo edit distance (1 for 4+ letters, 2 for 8+ letters)
+/// are added at zero network cost; if the exact remote query returned zero results, at most 1–2 bounded stem fallback
+/// queries are issued (prefix stem, then suffix stem only if prefix found nothing) and strictly filtered by edit
+/// distance so remote databases are never flooded.
 impl Searcher {
     pub fn new(transport: Arc<dyn Transport>, contact: Option<String>, agreed: bool) -> Self {
         Self { transport, contact: contact.filter(|c| contact_ok(c)), agreed, kept: HashMap::new(), last: HashMap::new(), held: HashMap::new(), refused: HashSet::new(), hidden: HashSet::new() }
@@ -546,7 +768,84 @@ impl Searcher {
         if query.chars().count() < QUERY_MIN {
             return Found::default();
         }
-        self.ask_all(&query, page, false)
+        let mut found = self.ask_all(&query, page, false);
+        if page > 0 {
+            return found;
+        }
+        let aq = AvatarQuery::new(&query);
+        let mut seen: HashSet<String> = found.avatars.iter().map(|a| a.id.clone()).collect();
+        let exact_ids = seen.clone();
+        let mut fuzzy: Vec<(u8, PublicAvatar)> = Vec::new();
+        // Zero-network pass: match against any non-expired avatars already cached in this session.
+        for (_, (at, avatars, _)) in &self.kept {
+            if at.elapsed() >= KEEP {
+                continue;
+            }
+            for a in avatars {
+                if !self.hidden.contains(&a.id) && !seen.contains(&a.id) {
+                    if let Some(d) = aq.distance(a) {
+                        seen.insert(a.id.clone());
+                        fuzzy.push((d, a.clone()));
+                    }
+                }
+            }
+        }
+        // Bounded stem fallback: only when the exact remote query returned 0 avatars, cache had no typo hits, and at
+        // least one provider answered cleanly (never when rate-limited, refused, or offline). At most 1 prefix stem,
+        // plus 1 suffix stem only if prefix found nothing.
+        if exact_ids.is_empty() && fuzzy.is_empty() {
+            let stems = aq.fallback_stems();
+            let clean_providers: Vec<Provider> = PROVIDERS
+                .into_iter()
+                .filter(|p| {
+                    self.off(p).is_none()
+                        && found.sources.iter().any(|s| s.id == p.id && matches!(s.said, Said::Answered(0)))
+                })
+                .collect();
+            if !stems.is_empty() && !clean_providers.is_empty() {
+                for (stem_idx, stem) in stems.iter().enumerate() {
+                    if stem_idx > 0 && !fuzzy.is_empty() {
+                        break;
+                    }
+                    for p in &clean_providers {
+                        let Ok((avatars, _)) = self.ask(p, stem, 0, false) else { continue };
+                        let mut added = 0usize;
+                        for a in avatars {
+                            if !self.hidden.contains(&a.id) && !seen.contains(&a.id) {
+                                if let Some(d) = aq.distance(&a) {
+                                    seen.insert(a.id.clone());
+                                    fuzzy.push((d, a));
+                                    added += 1;
+                                }
+                            }
+                        }
+                        if added > 0 {
+                            if let Some(src) = found.sources.iter_mut().find(|s| s.id == p.id) {
+                                if let Said::Answered(n) = &mut src.said {
+                                    *n += added;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !fuzzy.is_empty() {
+            fuzzy.sort_by_key(|(d, _)| *d);
+            // Exact matches first (from the exact remote query or distance 0 in cache/fallback), then dist 1, then dist 2.
+            let mut combined: Vec<(u8, PublicAvatar)> = found
+                .avatars
+                .into_iter()
+                .map(|a| {
+                    let tier = if exact_ids.contains(&a.id) { 0 } else { aq.distance(&a).unwrap_or(0) };
+                    (tier, a)
+                })
+                .chain(fuzzy)
+                .collect();
+            combined.sort_by_key(|(d, _)| *d);
+            found.avatars = combined.into_iter().map(|(_, a)| a).collect();
+        }
+        found
     }
 
     /// Page `page` of the avatars of the maker `author` (`usr_…`) from every database this app may ask.
@@ -1108,5 +1407,98 @@ mod tests {
         assert!(!contact_ok("") && !contact_ok("https://orbiters.cc") && !contact_ok("a@b.c (x)") && !contact_ok("a@b.c\nX: y"));
         assert_eq!(Searcher::query(&"x".repeat(100)).len(), QUERY_MAX);
         assert_eq!(encode("é & ?"), "%C3%A9%20%26%20%3F");
+    }
+
+    #[test]
+    fn avatar_query_tolerates_typos_and_orders_exact_before_distance_1_and_2() {
+        let mk = |n: usize, name: &str, author: &str| PublicAvatar { id: id(n), name: name.into(), author: author.into(), ..Default::default() };
+        let exact = mk(1, "Kitsune", "Someone");
+        let dist1_name = mk(2, "Kistune Spirit", "Other");
+        let dist1_author = mk(3, "Forest Spirit", "KistuneMaker");
+        let dist2_long = mk(4, "Kitsunebi", "Other");
+        let far = mk(5, "Robot Dragon", "Mech");
+
+        // 7-letter query ("kitsune"): allows distance 1, rejects distance 2
+        let q7 = AvatarQuery::new("kitsune");
+        assert_eq!(q7.distance(&exact), Some(0));
+        assert_eq!(q7.distance(&dist1_name), Some(1), "adjacent transposition is distance 1");
+        assert_eq!(q7.distance(&dist1_author), Some(1), "creator name typo is matched");
+        assert_eq!(q7.distance(&dist2_long), Some(0), "exact prefix substring is distance 0");
+        assert_eq!(q7.distance(&far), None);
+
+        // 4-letter query ("laxs" for "Laxy"): distance 1 allowed, distance 2 rejected
+        let q4 = AvatarQuery::new("laxs");
+        assert_eq!(q4.distance(&mk(10, "Laxy", "Creator")), Some(1));
+        assert_eq!(q4.distance(&mk(11, "Laxy", "Laxs")), Some(0), "exact creator beats typo name");
+        assert_eq!(q4.distance(&mk(12, "Lzzz", "Creator")), None, "distance 2 rejected for 4-letter word");
+
+        // 3-letter query ("fpx" for "Fox"): < 4 letters requires exact match (no typo tolerance)
+        let q3 = AvatarQuery::new("fpx");
+        assert_eq!(q3.distance(&mk(13, "Paper Fox", "Maker")), None, "short words (<4) do not fuzzy-match");
+
+        // 8+ letter query ("kistunee" / "starlighz" -> 2 differences on 8+ letters)
+        let q8 = AvatarQuery::new("starlighzx"); // 10 chars, distance 2 from "starlights"
+        assert_eq!(q8.distance(&mk(20, "Starlighzx", "Maker")), Some(0));
+        assert_eq!(q8.distance(&mk(21, "Starlighzs", "Maker")), Some(1));
+        assert_eq!(q8.distance(&mk(22, "Starlights", "Maker")), Some(2));
+        assert_eq!(q8.distance(&mk(23, "Starlxxxxx", "Maker")), None, "distance > 2 rejected");
+
+        // Fast while typing: 2000 avatars filtered well within a few milliseconds
+        let many: Vec<PublicAvatar> = (0..2000).map(|i| mk(i, &format!("Starlight Avatar {i}"), &format!("Creator{i}"))).collect();
+        let start = Instant::now();
+        let hits = many.iter().filter(|a| q8.distance(a).is_some()).count();
+        assert_eq!(hits, 2000);
+        assert!(start.elapsed() < Duration::from_millis(250), "fuzzy scan took {:?}", start.elapsed());
+    }
+
+    #[test]
+    fn remote_search_uses_bounded_stem_fallback_and_cache_without_flooding() {
+        let mut kitsune = icu(1);
+        kitsune["name"] = serde_json::json!("Kitsune Spirit");
+        kitsune["authorName"] = serde_json::json!("Laxy");
+        let mut unrelated = icu(2);
+        unrelated["name"] = serde_json::json!("Kitchen Table");
+        unrelated["authorName"] = serde_json::json!("Chef");
+        let mut dist2 = icu(3);
+        dist2["name"] = serde_json::json!("Kitsubex"); // dist 2 from "kitsunex" (8 chars)
+        dist2["authorName"] = serde_json::json!("Other");
+
+        // 1. Typo in second half ("kistunex" -> 8 chars, exact returns 0, prefix stem "kist" returns 0, suffix stem "unex" returns Kitsune Spirit? No, let's test typo in second half: "kitsunyz" -> prefix stem "kits" hits!).
+        let t = recorded(vec![
+            ok(serde_json::json!([])),                                   // exact "kitsunyz": 0 results
+            ok(serde_json::json!([unrelated.clone(), dist2.clone(), kitsune.clone()])), // prefix stem "kits"
+        ]);
+        let mut s = Searcher::new(t.clone(), Some(CONTACT.into()), false);
+        let found = s.search("kitsunyz", 0);
+        let asked = t.asked.lock().unwrap().clone();
+        assert_eq!(asked.len(), 2, "at most 1 fallback when prefix stem finds matches: {asked:?}");
+        assert!(asked[1].0.contains("search=kits&"), "prefix stem used: {}", asked[1].0);
+        // "Kitchen Table" is filtered out; "Kitsune Spirit" (prefix "kitsun" -> "kitsunyz" dist 2) and "Kitsubex" (dist 2) remain.
+        assert!(!found.avatars.iter().any(|a| a.name == "Kitchen Table"), "unrelated stem matches are filtered out");
+        assert!(found.avatars.iter().any(|a| a.name == "Kitsune Spirit"), "typo match found via stem fallback");
+
+        // 2. Typo in first half ("xitsune" -> prefix "xit" empty, suffix "sune" finds "Kitsune Spirit"): capped at 2 fallback requests.
+        let t2 = recorded(vec![
+            ok(serde_json::json!([])),               // exact "xitsune"
+            ok(serde_json::json!([])),               // prefix "xit"
+            ok(serde_json::json!([kitsune.clone()])), // suffix "sune"
+        ]);
+        let mut s2 = Searcher::new(t2.clone(), Some(CONTACT.into()), false);
+        let found2 = s2.search("xitsune", 0);
+        assert_eq!(t2.asked.lock().unwrap().len(), 3, "exact + at most 2 fallback stems");
+        assert_eq!(found2.avatars.len(), 1);
+        assert_eq!(found2.avatars[0].name, "Kitsune Spirit");
+
+        // 3. Cached fuzzy match works at zero extra fallback cost once a prior search populated the cache.
+        let t3 = recorded(vec![
+            ok(serde_json::json!([kitsune.clone()])), // seeds cache with "Kitsune Spirit" by "Laxy"
+            ok(serde_json::json!([])),                // exact "laxs" returns 0 from server -> cache finds creator "Laxy"
+        ]);
+        let mut s3 = Searcher::new(t3.clone(), Some(CONTACT.into()), false);
+        assert_eq!(s3.search("kitsune", 0).avatars.len(), 1);
+        let found_cached = s3.search("laxs", 0);
+        assert_eq!(t3.asked.lock().unwrap().len(), 2, "cache hit avoided extra stem fallback requests");
+        assert_eq!(found_cached.avatars.len(), 1);
+        assert_eq!(found_cached.avatars[0].author, "Laxy");
     }
 }

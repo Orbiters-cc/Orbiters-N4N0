@@ -359,7 +359,7 @@ pub fn vrcx_history_for(db: &rusqlite::Connection, account: Option<&str>, prefix
         String::new()
     };
     let world_scope = if crate::vrchat_accounts::table_has_column(db, "gamelog_location", "owner_id") && !owner_filter.is_empty() {
-        " AND l.owner_id = j.owner_id"
+        " AND l.owner_id = j.owner_id" // i18n: not shown (SQL)
     } else { "" };
     let joins = format!("SELECT j.created_at, j.location, COALESCE((SELECT l.world_name FROM gamelog_location l WHERE l.location = j.location{world_scope} ORDER BY l.id DESC LIMIT 1), '') FROM gamelog_join_leave j WHERE j.user_id = ?1 AND j.type = 'OnPlayerJoined'{owner_filter} ORDER BY j.id DESC LIMIT ?2"); // i18n: not shown (SQL)
     if let Ok(mut q) = db.prepare(&joins) {

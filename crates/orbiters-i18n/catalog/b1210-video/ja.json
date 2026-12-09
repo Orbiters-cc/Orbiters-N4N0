@@ -120,5 +120,6 @@
   "Saves a new cropped copy (GPU re-encode).": "切り抜いた新しいコピーを保存します（GPU再エンコード）。",
   "Saves a new trimmed copy without re-encoding when possible.": "可能な限り再エンコードなしでトリミングしたコピーを保存します。",
   "Saving copy… {percent}%": "コピーを保存中… {percent}%",
-  "Save copy": "コピーを保存"
+  "Save copy": "コピーを保存",
+  "Could not move video to Recycle Bin: {error}": "動画をごみ箱に移動できませんでした: {error}"
 }

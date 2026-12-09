@@ -120,5 +120,6 @@
   "Saves a new cropped copy (GPU re-encode).": "Guarda una copia recortada nueva (recodificación por GPU).",
   "Saves a new trimmed copy without re-encoding when possible.": "Guarda una copia recortada nueva sin recodificar cuando es posible.",
   "Saving copy… {percent}%": "Guardando copia… {percent}%",
-  "Save copy": "Guardar copia"
+  "Save copy": "Guardar copia",
+  "Could not move video to Recycle Bin: {error}": "No se pudo mover el vídeo a la papelera: {error}"
 }

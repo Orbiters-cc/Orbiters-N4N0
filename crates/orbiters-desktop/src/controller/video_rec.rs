@@ -238,15 +238,14 @@ pub fn rename_video(video_path: &Path, new_stem: &str) -> anyhow::Result<PathBuf
     rename_video_at(&index_file(), &cache_root().join("thumbs"), video_path, new_stem)
 }
 
-fn delete_video_at(index: &Path, thumbs: &Path, video_path: &Path, use_trash: bool) -> anyhow::Result<()> {
+fn delete_video_with_recycler(
+    index: &Path,
+    thumbs: &Path,
+    video_path: &Path,
+    recycle: impl FnOnce(&Path) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
     if video_path.exists() {
-        if use_trash {
-            if trash::delete(video_path).is_err() {
-                std::fs::remove_file(video_path)?;
-            }
-        } else {
-            std::fs::remove_file(video_path)?;
-        }
+        recycle(video_path).map_err(|e| anyhow::anyhow!("{}", tr!("Could not move video to Recycle Bin: {error}", error = e)))?;
     }
     let thumb = thumb_path_in(thumbs, video_path);
     let _ = std::fs::remove_file(&thumb);
@@ -257,9 +256,12 @@ fn delete_video_at(index: &Path, thumbs: &Path, video_path: &Path, use_trash: bo
     Ok(())
 }
 
-/// Moves `video_path` to the system Trash / Recycle Bin (falling back to removal) and cleans up cached metadata/thumbnail.
+/// Moves `video_path` to the system Trash / Recycle Bin and cleans up cached metadata/thumbnail.
+/// Never falls back to permanent deletion: if the Recycle Bin refuses the file, the file and its metadata stay intact.
 pub fn delete_video(video_path: &Path) -> anyhow::Result<()> {
-    delete_video_at(&index_file(), &cache_root().join("thumbs"), video_path, true)
+    delete_video_with_recycler(&index_file(), &cache_root().join("thumbs"), video_path, |p| {
+        trash::delete(p).map_err(|e| anyhow::anyhow!("{e}"))
+    })
 }
 
 /// Registers an edited/trimmed/cropped video copy in the index, inheriting world, instance, and people from `source`.
@@ -1062,10 +1064,65 @@ mod tests {
         assert_eq!(loaded[0].notes, "Great sunset clip");
         assert_eq!(loaded[0].people, vec!["Alice", "Bob"]);
 
-        // Delete removes file, thumbnail, and index entry.
-        delete_video_at(&index, &thumbs, &p2, false).unwrap();
-        assert!(!p2.exists() && !new_thumb.exists());
+        // Delete moves to recycler (simulated in temp dir), removes thumbnail and index entry.
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        delete_video_with_recycler(&index, &thumbs, &p2, |p| {
+            std::fs::rename(p, bin.join(p.file_name().unwrap()))?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(!p2.exists() && bin.join(p2.file_name().unwrap()).is_file() && !new_thumb.exists());
         assert!(load_index_at(&index).is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn delete_video_propagates_recycle_failure_and_keeps_file_and_metadata() {
+        let root = std::env::temp_dir().join(format!("orbiters-video-del-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let vids = root.join("videos");
+        let thumbs = root.join("thumbs");
+        let index = root.join("index.json");
+        std::fs::create_dir_all(&vids).unwrap();
+        std::fs::create_dir_all(&thumbs).unwrap();
+
+        let p = vids.join("2026-12-09 Precious Take.mp4");
+        std::fs::write(&p, b"precious-mp4-bytes").unwrap();
+        let t = thumb_path_in(&thumbs, &p);
+        std::fs::write(&t, b"precious-thumb").unwrap();
+
+        remember_video_at(
+            &index,
+            VideoMeta {
+                path: p.clone(),
+                world_id: "wrld_xyz".into(),
+                world_name: "Starlight".into(),
+                taken: 1_700_000_123,
+                duration_s: 15.0,
+                width: 1920,
+                height: 1080,
+                thumbnail: Some(t.clone()),
+                people: vec!["Mina".into()],
+                notes: "Keep this take".into(),
+                favorite: true,
+                ..Default::default()
+            },
+        );
+
+        let err = delete_video_with_recycler(&index, &thumbs, &p, |_| anyhow::bail!("Recycle Bin unavailable"))
+            .expect_err("recycle failure must be propagated, never fall back to permanent deletion");
+        assert!(err.to_string().contains("Recycle Bin unavailable"), "unexpected error: {err}");
+
+        // File, thumbnail, and metadata must all survive untouched.
+        assert_eq!(std::fs::read(&p).unwrap(), b"precious-mp4-bytes");
+        assert_eq!(std::fs::read(&t).unwrap(), b"precious-thumb");
+        let loaded = load_index_at(&index);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].notes, "Keep this take");
+        assert!(loaded[0].favorite);
+        assert_eq!(loaded[0].people, vec!["Mina"]);
 
         let _ = std::fs::remove_dir_all(&root);
     }

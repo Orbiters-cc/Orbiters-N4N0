@@ -1652,7 +1652,7 @@ pub(crate) mod tests {
         // Quick MP4 video recording (batch 1210): active recording status.
         s.video_rec = crate::state::VideoRecStatus {
             state: crate::state::VideoRecState::Recording,
-            session: 37, from_vr: true, mic: true,
+            session: 37, from_vr: true, mic: true, guide: orbiters_core::video::FramingGuide::Ratio1x1,
             seconds: 12,
             path: Some(PathBuf::from("C:/Videos/sample.mp4")),
             source: Some("VRCSender1".into()),

@@ -692,7 +692,7 @@ pub fn camera_on_screen(panel: Rect, client: Vec2) -> Vec<Placed> {
         (Zone::CameraCaption, caption),
         (Zone::CameraAct, act),
         (Zone::CameraScan, scan),
-        (Zone::CameraGuide, panel),
+        (Zone::CameraGuide, panel.shrink(panel.width() * super::detect::CAMERA_RIM)),
         (Zone::CameraTimer, timer),
         (Zone::CameraFraming, framing),
         (Zone::CameraFramingPicker, framing_picker),
@@ -1256,7 +1256,9 @@ mod tests {
             for p in &placed {
                 assert!(Rect::from_min_size(pos2(0.0, 0.0), client).contains_rect(p.rect), "{client:?}: {:?} leaves the window", p.zone);
                 if p.zone == Zone::CameraGuide {
-                    assert_eq!(p.rect, Rect::from_min_max(panel.min.round(), panel.max.round()));
+                    let rim = panel.width() * 8.0 / 616.0;
+                    let image = panel.shrink(rim);
+                    assert_eq!(p.rect, Rect::from_min_max(image.min.round(), image.max.round()));
                     continue;
                 }
                 if p.zone == Zone::CameraScan {

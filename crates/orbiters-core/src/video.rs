@@ -133,12 +133,12 @@ impl FramingGuide {
         if sw < 2 || sh < 2 {
             return CropRect { x: 0, y: 0, width: sw.max(2), height: sh.max(2) };
         }
-        let src_aspect = source_w as f32 / source_h as f32;
+        let src_aspect = sw as f32 / sh as f32;
         let (cw, ch) = if target < src_aspect {
-            let w = even_round((source_h as f32 * target).round() as u32).clamp(2, sw);
+            let w = even_round((sh as f32 * target).round() as u32).clamp(2, sw);
             (w, sh)
         } else {
-            let h = even_round((source_w as f32 / target).round() as u32).clamp(2, sh);
+            let h = even_round((sw as f32 / target).round() as u32).clamp(2, sh);
             (sw, h)
         };
         // Even origin keeps chroma alignment clean for 4:2:0 / NV12 surfaces.

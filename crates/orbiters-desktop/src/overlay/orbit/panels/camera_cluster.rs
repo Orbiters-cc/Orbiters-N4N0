@@ -430,7 +430,7 @@ pub fn needed(zone: Zone, facts: &Facts) -> Option<bool> {
         Zone::CameraLeftHand => camera.tools_on != CameraToolsOn::LeftHand,
         Zone::CameraRightHand => camera.tools_on != CameraToolsOn::RightHand,
         Zone::CameraVideo => orbiters_core::here::HERE.video_recording,
-        Zone::CameraFraming => true,
+        Zone::CameraFraming => camera.video_state == crate::state::VideoRecState::Idle,
         // Only while the avatar worn is known to have no capture kit (batch 1209).
         Zone::CameraKitDemo | Zone::CameraKitAdd => facts.no_kit,
         _ => true,

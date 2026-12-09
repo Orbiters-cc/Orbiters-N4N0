@@ -1708,7 +1708,6 @@ impl Panels {
         }
     }
 
-    /// What is open: parts for it in the places `places` gives, or none. Whatever was held lets go.
     #[cfg(windows)]
     fn video_visibility(&mut self, snap: &Snapshot, from_vr: bool, shown: bool) {
         let status = &snap.video_rec;
@@ -1716,6 +1715,7 @@ impl Panels {
             self.video_last_shown = None;
             return;
         }
+        let shown = shown && self.facts.camera.video_state != crate::state::VideoRecState::Idle;
         if !shown {
             if self.video_last_shown.take().is_some() { self.backend.video_indicator(status.session, 0); }
         } else if self.video_last_shown.is_none_or(|(session, at)| session != status.session || at.elapsed() >= Duration::from_millis(350)) {
@@ -1724,6 +1724,7 @@ impl Panels {
         }
     }
 
+    /// What is open: parts for it in the places `places` gives, or none. Whatever was held lets go.
     pub fn set_open(&mut self, around: Option<Around>, places: Vec<Placed>, snap: &Snapshot) {
         if around != self.open {
             // Enzo: a view held in a hand stays, and the menu comes back where it was, to go on through the worlds or the pictures.
@@ -2568,7 +2569,8 @@ impl Panels {
         };
         let web = self.web.as_ref().map(camera_web::CameraWeb::facts);
         let share = self.share.view(snap);
-        let sender = orbiters_core::video::camera_sender(snap.sources.iter().map(|s| s.name.as_str()), &snap.settings.spout_sender);
+        let preferred = snap.video_rec.source.as_deref().unwrap_or(&snap.settings.spout_sender);
+        let sender = orbiters_core::video::camera_sender(snap.sources.iter().map(|s| s.name.as_str()), preferred);
         let aspect = snap.sources.iter().find(|s| Some(s.name.as_str()) == sender && s.width > 0 && s.height > 0)
             .map(|s| s.width as f32 / s.height as f32).unwrap_or(16.0 / 9.0);
         panels::CameraNow {
@@ -2587,7 +2589,7 @@ impl Panels {
             video_state: snap.video_rec.state,
             video_seconds: snap.video_rec.seconds,
             video_mic: snap.video_rec.mic,
-            framing: snap.settings.video.framing,
+            framing: if snap.video_rec.state == crate::state::VideoRecState::Idle { snap.settings.video.framing } else { snap.video_rec.guide },
             crop_to_guide: snap.settings.video.crop_to_guide,
             framing_open: self.camera_framing_open,
             aspect,
@@ -4349,6 +4351,7 @@ impl Panels {
                 use crate::state::VideoRecState;
                 match snap.video_rec.state {
                     VideoRecState::Idle => {
+                        self.camera_framing_open = false;
                         self.backend.start_video(!self.facts.desktop);
                         self.camera_dirty();
                     }

@@ -49,15 +49,16 @@
   "Video thumbnails are only available on Windows for now.": "Las miniaturas de vídeos solo están disponibles en Windows por ahora.",
   "VRChat's window did not deliver a frame. Make sure it is not minimized.": "La ventana de VRChat no envió ningún fotograma. Asegúrate de que no esté minimizada.",
   "VRChat's window or Stream Camera was not found.": "No se encontró la ventana ni la cámara de transmisión de VRChat.",
-  "VRChat's camera is not streaming yet. Turn on Stream Camera in VRChat's camera, then try again.": "La cámara de VRChat todavía no está transmitiendo. Activa Stream Camera en la cámara de VRChat e inténtalo de nuevo.",
+  "In VRChat's camera, choose Stream mode and enable Spout Stream, then press Video again.": "En la cámara de VRChat, elige el modo Stream y activa Spout Stream. Después, vuelve a pulsar Vídeo.",
   "Record MP4 clips while the Stream Camera and recording control are visible.": "Graba clips MP4 mientras estén visibles la cámara de transmisión y el control de grabación.",
   "Maximum video size. Source keeps the camera’s cropped resolution.": "Tamaño máximo del vídeo. Origen conserva la resolución después del recorte.",
   "Record VRChat’s Stream Camera. Hiding this control ends the clip.": "Graba la cámara de transmisión de VRChat. La grabación termina si se oculta este botón.",
   "Recording ended early. Saved {seconds} s of video.": "La grabación terminó antes de tiempo. Se guardaron {seconds} s de vídeo.",
   "Could not check free disk space.": "No se pudo comprobar el espacio libre en disco.",
   "The camera stopped delivering video frames.": "La cámara dejó de enviar imágenes.",
-  "The camera resolution changed.": "Cambió la resolución de la cámara.",
   "Mic on": "Micro activo",
   "Some requested audio was unavailable during this recording.": "Parte del audio seleccionado no se pudo grabar.",
-  "Video recording needs a single running VRChat game.": "Para grabar vídeo debe haber una sola sesión de VRChat abierta."
+  "Video recording needs a single running VRChat game.": "Para grabar vídeo debe haber una sola sesión de VRChat abierta.",
+  "Unsupported video size or frame rate.": "La resolución o la frecuencia de imagen no es compatible.",
+  "The camera stream changed.": "Cambió la señal de la cámara."
 }

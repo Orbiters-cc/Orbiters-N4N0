@@ -1031,6 +1031,7 @@ pub struct VideoRecStatus {
     pub session: u64,
     pub from_vr: bool,
     pub mic: bool,
+    pub guide: orbiters_core::video::FramingGuide,
     pub state: VideoRecState,
     pub seconds: u64,
     pub path: Option<PathBuf>,

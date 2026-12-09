@@ -5507,7 +5507,7 @@ impl OrbitVr {
         // Pictures, then each overlay where it goes.
         self.show(&mut cx, &quads, &placing);
         #[cfg(windows)]
-        self.panels.video_visibility(cx.snap, true, self.sent.0.get(&Zone::CameraVideo).is_some_and(|p| p.shown.0 == Some(true)));
+        self.panels.video_visibility(cx.snap, true, self.sent.0.get(&Zone::CameraVideo).is_some_and(|p| p.shown.0 == Some(true) && p.alpha.0.is_some_and(|a| a > 0.)));
         self.camera_parts_seen.clear();
         if camera_now.is_some() {
             for (base, placed) in &quads {
@@ -5763,6 +5763,8 @@ impl OrbitVr {
 
     /// Everything down and the trigger free, at once.
     fn close(&mut self, cx: &mut Cx<'_, '_>) {
+        #[cfg(windows)]
+        self.panels.video_visibility(cx.snap, true, false);
         self.sheet.leave();
         self.camera_squeezes = Default::default();
         self.release_closed_triggers(cx);

@@ -1404,8 +1404,8 @@ pub fn needed(zone: Zone, facts: &Facts) -> bool {
         Zone::CameraChooser => camera.web.is_none() && camera.share.as_ref().is_some_and(|s| s.chooser.is_some()),
         // Quick video recording: hidden where unsupported (macOS/Linux).
         Zone::CameraVideo => orbiters_core::here::HERE.video_recording,
-        Zone::CameraFraming => true,
-        Zone::CameraFramingPicker => camera.framing_open && camera.web.is_none() && !camera.share.as_ref().is_some_and(|s| s.chooser.is_some()),
+        Zone::CameraFraming => camera.video_state == crate::state::VideoRecState::Idle,
+        Zone::CameraFramingPicker => camera.video_state == crate::state::VideoRecState::Idle && camera.framing_open && camera.web.is_none() && !camera.share.as_ref().is_some_and(|s| s.chooser.is_some()),
         Zone::CameraGuide => camera.framing.is_active(),
         _ => true,
     }

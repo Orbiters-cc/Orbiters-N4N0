@@ -49,15 +49,16 @@
   "Video thumbnails are only available on Windows for now.": "動画のサムネイル生成は現在Windowsでのみ利用できます。",
   "VRChat's window did not deliver a frame. Make sure it is not minimized.": "VRChatのウィンドウからフレームを取得できませんでした。最小化されていないか確認してください。",
   "VRChat's window or Stream Camera was not found.": "VRChatのウィンドウまたはストリームカメラが見つかりませんでした。",
-  "VRChat's camera is not streaming yet. Turn on Stream Camera in VRChat's camera, then try again.": "VRChatのカメラがまだ配信されていません。VRChatのカメラでStream Cameraを有効にしてからもう一度お試しください。",
+  "In VRChat's camera, choose Stream mode and enable Spout Stream, then press Video again.": "VRChatのカメラでStreamモードを選んでSpout Streamを有効にしてから、もう一度「動画」を押してください。",
   "Record MP4 clips while the Stream Camera and recording control are visible.": "ストリームカメラと録画ボタンの表示中に MP4 動画を録画します。",
   "Maximum video size. Source keeps the camera’s cropped resolution.": "動画の最大サイズです。「ソース」では切り抜き後の解像度を維持します。",
   "Record VRChat’s Stream Camera. Hiding this control ends the clip.": "VRChat のストリームカメラを録画します。このボタンが非表示になると録画が終了します。",
   "Recording ended early. Saved {seconds} s of video.": "録画が途中で終了しました。{seconds} 秒の動画を保存しました。",
   "Could not check free disk space.": "ディスクの空き容量を確認できませんでした。",
   "The camera stopped delivering video frames.": "カメラからの映像が途切れました。",
-  "The camera resolution changed.": "カメラの解像度が変更されました。",
   "Mic on": "マイクオン",
   "Some requested audio was unavailable during this recording.": "選択した音声の一部を録音できませんでした。",
-  "Video recording needs a single running VRChat game.": "録画するには、起動中の VRChat を 1 つだけにしてください。"
+  "Video recording needs a single running VRChat game.": "録画するには、起動中の VRChat を 1 つだけにしてください。",
+  "Unsupported video size or frame rate.": "この解像度またはフレームレートには対応していません。",
+  "The camera stream changed.": "カメラの映像ソースが変更されました。"
 }

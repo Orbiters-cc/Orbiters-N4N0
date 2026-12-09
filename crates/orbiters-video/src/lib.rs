@@ -119,7 +119,7 @@ pub fn check_disk_space(dir: &Path) -> anyhow::Result<u64> {
     check_disk_space_at(dir, MIN_START_FREE_BYTES)
 }
 
-/// Builds a clean unique `.mp4` output path in `dir` for `world_name`.
+/// File stem shared by the working file and its published MP4.
 fn video_base(world_name: &str) -> String {
     let stamp = orbiters_core::now_local_for_names();
     if world_name.trim().is_empty() {
@@ -129,7 +129,7 @@ fn video_base(world_name: &str) -> String {
     }
 }
 
-/// Reserve the name before handing it to the sink writer, which overwrites its output.
+/// Only completed videos appear in the gallery.
 pub fn is_finished_video(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mp4")) &&
         !path.file_name().unwrap_or_default().to_string_lossy().starts_with(".orbiters-recording-")
@@ -161,8 +161,10 @@ fn publish_video(partial: &Path, base: &str) -> std::io::Result<PathBuf> {
         match unsafe { MoveFileW(&from, &HSTRING::from(dest.as_os_str())) } {
             Ok(()) => return Ok(dest),
             Err(e) => {
-                let err = std::io::Error::from(e);
-                if err.kind() != std::io::ErrorKind::AlreadyExists { return Err(err); }
+                use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS};
+                if e.code() != ERROR_ALREADY_EXISTS.to_hresult() && e.code() != ERROR_FILE_EXISTS.to_hresult() {
+                    return Err(std::io::Error::other(e));
+                }
             }
         }
     }

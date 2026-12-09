@@ -104,13 +104,13 @@ pub fn create_video_device() -> anyhow::Result<(ID3D11Device, ID3D11DeviceContex
     }
     let device = device.ok_or_else(|| anyhow!("D3D11CreateDevice returned no device"))?; // i18n: not shown
     let context = context.ok_or_else(|| anyhow!("D3D11CreateDevice returned no context"))?; // i18n: not shown
-    enable_multithread(&device);
+    enable_multithread(&context);
     Ok((device, context))
 }
 
 /// Enables D3D11 immediate-context multithread protection (required when sharing a device with Media Foundation).
-pub(crate) fn enable_multithread(device: &ID3D11Device) {
-    if let Ok(mt) = device.cast::<ID3D11Multithread>() {
+pub(crate) fn enable_multithread(context: &ID3D11DeviceContext) {
+    if let Ok(mt) = context.cast::<ID3D11Multithread>() {
         unsafe {
             let _ = mt.SetMultithreadProtected(true);
         }
@@ -318,14 +318,14 @@ impl MfEncoder {
     /// If `d3d` is supplied, Media Foundation shares that D3D11 device for zero-copy GPU encoding.
     pub fn open(config: EncoderConfig, d3d: Option<(ID3D11Device, ID3D11DeviceContext)>) -> anyhow::Result<Self> {
         anyhow::ensure!(config.out_width >= 2 && config.out_height >= 2 && config.out_width % 2 == 0 && config.out_height % 2 == 0
-            && u64::from(config.out_width) * u64::from(config.out_height) <= 7680 * 4320 && config.fps > 0, "invalid encoder dimensions or frame rate");
+            && u64::from(config.out_width) * u64::from(config.out_height) <= 7680 * 4320 && config.fps > 0, "{}", orbiters_i18n::tr("Unsupported video size or frame rate."));
         let mf = MfGuard::init()?;
         if let Some(parent) = config.path.parent() {
             std::fs::create_dir_all(parent).with_context(|| format!("create folder {}", parent.display()))?; // i18n: not shown
         }
         let d3d = match d3d {
             Some((dev, ctx)) => {
-                enable_multithread(&dev);
+                enable_multithread(&ctx);
                 Some((dev, ctx))
             }
             None => create_video_device().ok(),
@@ -692,7 +692,7 @@ pub fn create_synthetic_bgra_texture(device: &ID3D11Device, width: u32, height: 
         CPUAccessFlags: 0,
         MiscFlags: 0,
     };
-    anyhow::ensure!(width > 0 && height > 0 && u64::from(width) * u64::from(height) <= bgra.len() as u64 / 4, "incomplete BGRA frame");
+    anyhow::ensure!(width > 0 && height > 0 && u64::from(width) * u64::from(height) <= bgra.len() as u64 / 4, "incomplete BGRA frame"); // i18n: not shown (synthetic encoder fixture only)
     let init = D3D11_SUBRESOURCE_DATA {
         pSysMem: bgra.as_ptr().cast(),
         SysMemPitch: width * 4,

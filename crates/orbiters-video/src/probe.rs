@@ -41,7 +41,7 @@ pub fn probe_mp4(path: &Path) -> anyhow::Result<Mp4Info> {
             let dec_audio = MFCreateMediaType()?;
             dec_audio.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
             dec_audio.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
-            let _ = reader.SetCurrentMediaType(a_stream, None, &dec_audio);
+            reader.SetCurrentMediaType(a_stream, None, &dec_audio)?;
         }
 
         let mut video_frames = 0u64;
@@ -50,8 +50,8 @@ pub fn probe_mp4(path: &Path) -> anyhow::Result<Mp4Info> {
             let mut flags = 0u32;
             let mut ts = 0i64;
             let mut sample = None;
-            let hr = reader.ReadSample(v_stream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample));
-            if hr.is_err() || (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
+            reader.ReadSample(v_stream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))?;
+            if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
                 break;
             }
             if let Some(s) = sample {
@@ -68,8 +68,8 @@ pub fn probe_mp4(path: &Path) -> anyhow::Result<Mp4Info> {
                 let mut flags = 0u32;
                 let mut ts = 0i64;
                 let mut sample = None;
-                let hr = reader.ReadSample(a_stream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample));
-                if hr.is_err() || (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
+                reader.ReadSample(a_stream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))?;
+                if (flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32) != 0 {
                     break;
                 }
                 if let Some(s) = sample {

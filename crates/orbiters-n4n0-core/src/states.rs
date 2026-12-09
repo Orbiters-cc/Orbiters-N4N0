@@ -281,9 +281,9 @@ fn next_id(states: &AvatarStates) -> String {
     format!("s{}", highest + 1)
 }
 
-/// Whether `name` is part of GoGoLoco's pose (put back only when the state says so).
+/// Whether `name` is part of a supported locomotion pose system (put back only when the state says so).
 pub fn is_pose(name: &str) -> bool {
-    name.starts_with(POSE_PREFIX) || name == POSE_EMOTE
+    name.starts_with(POSE_PREFIX) || name == POSE_EMOTE || crate::locomotion::is_pose_parameter(name)
 }
 
 /// Whether VRChat's avatar parameter `name` belongs in a saved state: OSC may write it (VRChat's own, `VRMode` or

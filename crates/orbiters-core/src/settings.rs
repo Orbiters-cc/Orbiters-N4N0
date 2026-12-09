@@ -952,6 +952,19 @@ pub struct N4n0Settings {
     pub controller_input: bool,
 }
 
+impl N4n0Settings {
+    /// Whether carrying the avatar's locomotion pose across avatar switches is enabled.
+    /// Backed by `carry_parameters` so existing `settings.json` files keep their choice without migration.
+    pub fn keep_pose(&self) -> bool {
+        !self.carry_parameters.is_empty()
+    }
+
+    /// Enables or disables carrying the avatar's locomotion pose across avatar switches.
+    pub fn set_keep_pose(&mut self, on: bool) {
+        self.carry_parameters = if on { GOGOLOCO_PARAMETERS.iter().map(|s| (*s).to_string()).collect() } else { Vec::new() };
+    }
+}
+
 /// What opens N4N0's menu: in the SteamVR overlay, or on the avatar's projected screen when the N4N0 prop has one (the
 /// "Replace Orbiters overlay" option of N4N0 in My Avatar). Opening it also starts N4N0 listening.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -117,127 +117,93 @@ pub fn friend_hash(id: &str) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// A strictly read-only SQLite connection; if the live database was locked by its running app, holds a temporary
-/// snapshot copy that is deleted when dropped. Never writes to or blocks the source database.
+/// Keep the Windows file handles that make a live WAL readable without creating sidecars,
+/// or keep a cleanly closed main file stable for an immutable read.
 pub(crate) struct ReadOnlyDb {
     conn: Connection,
-    snapshot_dir: Option<PathBuf>,
+    #[cfg(windows)]
+    _files: Vec<std::fs::File>,
 }
 
 impl Deref for ReadOnlyDb {
     type Target = Connection;
-    fn deref(&self) -> &Connection {
-        &self.conn
-    }
+    fn deref(&self) -> &Connection { &self.conn }
 }
 
-impl Drop for ReadOnlyDb {
-    fn drop(&mut self) {
-        if let Some(dir) = self.snapshot_dir.take() {
-            // Close connection before removing temp files on Windows.
-            if let Ok(dummy) = Connection::open_in_memory() {
-                let _ = std::mem::replace(&mut self.conn, dummy);
-            }
-            let _ = std::fs::remove_dir_all(dir);
-        }
-    }
-}
-
-fn configure_readonly(conn: &Connection) {
-    let _ = conn.busy_timeout(std::time::Duration::from_millis(500));
-    let _ = conn.execute_batch("PRAGMA query_only = ON;"); // i18n: not shown (SQL)
-}
-
-fn readable_schema(conn: &Connection) -> bool {
-    conn.query_row("SELECT 1 FROM sqlite_master LIMIT 1", [], |_| Ok(())).is_ok() // i18n: not shown (SQL)
-        || conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0)).is_ok() // i18n: not shown (SQL)
-}
-
-fn sqlite_uri(path: &Path, immutable: bool) -> String {
-    let raw = path.to_string_lossy().replace('\\', "/");
-    let mut encoded = String::with_capacity(raw.len() + 32);
-    encoded.push_str("file:");
-    for b in raw.bytes() {
-        match b {
-            b'?' => encoded.push_str("%3F"),
-            b'#' => encoded.push_str("%23"),
-            b'%' => encoded.push_str("%25"),
-            b' ' => encoded.push_str("%20"),
-            _ => encoded.push(b as char),
-        }
-    }
-    if immutable {
-        encoded.push_str("?mode=ro&immutable=1");
-    } else {
-        encoded.push_str("?mode=ro");
-    }
-    encoded
-}
-
-fn open_snapshot(path: &Path) -> Option<ReadOnlyDb> {
-    let name = path.file_name()?.to_string_lossy().into_owned();
-    let dir = std::env::temp_dir().join(format!("orbiters-vrcx-ro-{}", uuid::Uuid::new_v4().simple()));
-    std::fs::create_dir_all(&dir).ok()?;
-    let snap = dir.join(&name);
-    if std::fs::copy(path, &snap).is_err() {
-        let _ = std::fs::remove_dir_all(&dir);
-        return None;
-    }
-    // Copy WAL/SHM sidecars if present so recent uncommitted WAL frames are visible in the snapshot.
-    for suffix in ["-wal", "-shm"] {
-        let mut src = path.as_os_str().to_owned();
-        src.push(suffix);
-        let src = PathBuf::from(src);
-        if src.is_file() {
-            let mut dst = snap.as_os_str().to_owned();
-            dst.push(suffix);
-            let _ = std::fs::copy(&src, PathBuf::from(dst));
-        }
-    }
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    if let Ok(conn) = Connection::open_with_flags(&snap, flags) {
-        configure_readonly(&conn);
-        if readable_schema(&conn) {
-            return Some(ReadOnlyDb { conn, snapshot_dir: Some(dir) });
-        }
-    }
-    // If WAL sidecars were inconsistent during copy, remove them from the snapshot and open immutable.
-    for suffix in ["-wal", "-shm"] {
-        let mut dst = snap.as_os_str().to_owned();
-        dst.push(suffix);
-        let _ = std::fs::remove_file(PathBuf::from(dst));
-    }
-    let uri = sqlite_uri(&snap, true);
-    match Connection::open_with_flags(&uri, flags | OpenFlags::SQLITE_OPEN_URI) {
-        Ok(conn) => {
-            configure_readonly(&conn);
-            if readable_schema(&conn) {
-                Some(ReadOnlyDb { conn, snapshot_dir: Some(dir) })
-            } else {
-                drop(conn);
-                let _ = std::fs::remove_dir_all(&dir);
-                None
-            }
-        }
-        Err(_) => {
-            let _ = std::fs::remove_dir_all(&dir);
-            None
-        }
-    }
+fn sidecar(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
 }
 
 pub(crate) fn open(path: &Path) -> Option<ReadOnlyDb> {
-    if !path.is_file() {
-        return None;
-    }
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    if let Ok(conn) = Connection::open_with_flags(path, flags) {
-        configure_readonly(&conn);
-        if readable_schema(&conn) {
-            return Some(ReadOnlyDb { conn, snapshot_dir: None });
+    open_known(path).ok().flatten()
+}
+
+pub(crate) fn open_known(path: &Path) -> Result<Option<ReadOnlyDb>, crate::launcher_local::Busy> {
+    let vrcx0 = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("VRCX-0.sqlite3"));
+    let db = open_source(path, vrcx0).ok_or(crate::launcher_local::Busy)?;
+    if vrcx0 && table_has_column(&db, "configs", "value") {
+        use rusqlite::OptionalExtension;
+        let version = db.query_row("SELECT value FROM configs WHERE key='config:vrcx_0_databaseversion'", [], |r| r.get::<_, String>(0)).optional(); // i18n: not shown (SQL)
+        match version {
+            Ok(None) => {} // Imported data: individual readers check their tables.
+            Ok(Some(v)) if v.trim().parse::<u32>().is_ok_and(|n| n <= 18) => {}
+            _ => return Ok(None),
         }
     }
-    open_snapshot(path)
+    Ok(Some(db))
+}
+
+fn open_source(path: &Path, vrcx0: bool) -> Option<ReadOnlyDb> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    #[cfg(windows)]
+    let mut files = Vec::new();
+    let conn = if vrcx0 {
+        let wal = sidecar(path, "-wal");
+        let shm = sidecar(path, "-shm");
+        #[cfg(not(windows))]
+        let immutable = false;
+        #[cfg(windows)]
+        let immutable;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let pin = |p: &Path, sharing| std::fs::OpenOptions::new().read(true).share_mode(sharing).open(p);
+            // Existing WAL and index: allow concurrent writers, and prevent either name from
+            // disappearing between our check and SQLite opening it (Windows uses OPEN_ALWAYS).
+            if let (Ok(w), Ok(s)) = (pin(&wal, 3), pin(&shm, 3)) {
+                files.extend([w, s]);
+                immutable = false;
+            } else {
+                // A stopped WAL database can have neither sidecar. Only use immutable after
+                // Windows proves no writer has the main file and prevents new ones for this read.
+                files.push(pin(path, 1).ok()?);
+                for companion in [wal, shm, sidecar(path, "-journal")] {
+                    if companion.try_exists().ok()? { return None; }
+                }
+                immutable = true;
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            use std::io::Read;
+            let mut header = [0; 20];
+            std::fs::File::open(path).ok()?.read_exact(&mut header).ok()?;
+            if header[19] == 2 && !(wal.is_file() && shm.is_file()) { return None; }
+        }
+        let raw = std::path::absolute(path).ok()?;
+        let raw = raw.to_str()?.replace('\\', "/").replace('%', "%25").replace('?', "%3F").replace('#', "%23");
+        let mode = if immutable { "immutable=1" } else { "readonly_shm=1" };
+        let uri = format!("file:{raw}?mode=ro&{mode}");
+        Connection::open_with_flags(uri, flags | OpenFlags::SQLITE_OPEN_URI).ok()?
+    } else {
+        Connection::open_with_flags(path, flags).ok()?
+    };
+    conn.busy_timeout(std::time::Duration::from_millis(100)).ok()?;
+    conn.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;").ok()?; // i18n: not shown (SQL)
+    conn.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(())).ok()?; // i18n: not shown (SQL)
+    Some(ReadOnlyDb { conn, #[cfg(windows)] _files: files })
 }
 
 /// The folder these apps keep their own in: none of the person's where the app's folders were given (a test, a harness).
@@ -324,77 +290,36 @@ pub(crate) fn vrcx_owner_row_id(db: &Connection, account: &str) -> Option<i64> {
 /// The VRChat sign-in VRCX saved in its own database (`cookies`, key `default`: base64 of a JSON list of .NET cookies,
 /// read only, never written): the `auth` and `twoFactorAuth` cookies of `api.vrchat.cloud` that have not expired. Read
 /// only when the person presses "Use my VRCX sign-in"; the values go nowhere but [`crate::vrchat_api::Client::adopt`].
-/// Note: VRCX-0 encrypts its `cookies` table at rest (`enc1:...`) with its own OS keystore key, which N4N0 never touches.
 pub fn vrcx_session() -> Option<crate::vrchat_api::Borrowed> {
-    for (_, path) in vrcx_dbs() {
-        let Some(db) = open(&path) else { continue };
-        let Ok(value) = db.query_row("SELECT value FROM cookies WHERE key = 'default'", [], |r| r.get::<_, String>(0)) else { continue }; // i18n: not shown (SQL)
-        if let Some(borrowed) = vrcx_cookies(&value) {
-            return Some(borrowed);
-        }
-    }
-    None
+    classic_vrcx_session(&roaming()?)
 }
 
-fn is_vrchat_cookie_domain(domain: &str) -> bool {
-    let domain = domain.trim().trim_start_matches('.').to_ascii_lowercase();
-    domain == "vrchat.cloud" || domain.ends_with(".vrchat.cloud") || domain == "vrchat.com" || domain.ends_with(".vrchat.com")
+fn classic_vrcx_session(roaming: &Path) -> Option<crate::vrchat_api::Borrowed> {
+    let db = open(&roaming.join("VRCX").join("VRCX.sqlite3"))?;
+    let value: String = db.query_row("SELECT value FROM cookies WHERE key = 'default'", [], |r| r.get(0)).ok()?; // i18n: not shown (SQL)
+    vrcx_cookies(&value)
 }
 
-/// [`vrcx_session`] on the stored value. Supports original VRCX's base64 JSON array and unencrypted VRCX-0 `cookie_store`
-/// NDJSON; returns `None` for encrypted (`enc1:`) payloads.
+/// [`vrcx_session`] on the stored value.
 pub fn vrcx_cookies(stored: &str) -> Option<crate::vrchat_api::Borrowed> {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
-    let trimmed = stored.trim();
-    if trimmed.is_empty() || trimmed.starts_with("enc1:") {
-        return None;
-    }
-    let bytes = STANDARD.decode(trimmed).ok()?;
+    let bytes = STANDARD.decode(stored.trim()).ok()?;
+    let list: Vec<serde_json::Value> = serde_json::from_slice(&bytes).ok()?;
     let mut auth = String::new();
     let mut two_factor = String::new();
-    if let Ok(list) = serde_json::from_slice::<Vec<serde_json::Value>>(&bytes) {
-        for cookie in &list {
-            let text = |k: &str| cookie.get(k).and_then(serde_json::Value::as_str).unwrap_or_default();
-            if !is_vrchat_cookie_domain(text("Domain")) { // i18n: not shown (VRCX's JSON keys)
-                continue;
-            }
-            if cookie.get("Expired").and_then(serde_json::Value::as_bool) == Some(true) {
-                continue;
-            }
-            match text("Name") { // i18n: not shown (VRCX's JSON keys)
-                "auth" => auth = text("Value").to_string(), // i18n: not shown (VRCX's JSON keys)
-                "twoFactorAuth" => two_factor = text("Value").to_string(), // i18n: not shown (VRCX's JSON keys)
-                _ => {}
-            }
+    for cookie in &list {
+        let text = |k: &str| cookie.get(k).and_then(serde_json::Value::as_str).unwrap_or_default();
+        let domain = text("Domain").trim_start_matches('.'); // i18n: not shown (VRCX's JSON keys)
+        if !(domain == "vrchat.cloud" || domain.ends_with(".vrchat.cloud") || domain == "vrchat.com" || domain.ends_with(".vrchat.com")) {
+            continue;
         }
-    } else if let Ok(text) = std::str::from_utf8(&bytes) {
-        // VRCX-0 unencrypted cookie_store NDJSON (one JSON object per line with `raw_cookie`, `domain`, `expires`).
-        let now = time::OffsetDateTime::now_utc();
-        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) else { continue };
-            let domain = entry
-                .get("domain")
-                .and_then(|d| d.get("Suffix").or_else(|| d.get("HostOnly")).and_then(serde_json::Value::as_str))
-                .unwrap_or_default();
-            if !is_vrchat_cookie_domain(domain) {
-                continue;
-            }
-            let expired = entry
-                .get("expires")
-                .and_then(|e| e.get("AtUtc"))
-                .and_then(serde_json::Value::as_str)
-                .and_then(|s| time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok())
-                .is_some_and(|at| at <= now);
-            if expired {
-                continue;
-            }
-            let raw = entry.get("raw_cookie").and_then(serde_json::Value::as_str).unwrap_or_default();
-            let Some((name, value)) = raw.split(';').next().and_then(|pair| pair.split_once('=')) else { continue };
-            match name.trim() {
-                "auth" => auth = value.trim().to_string(),
-                "twoFactorAuth" => two_factor = value.trim().to_string(),
-                _ => {}
-            }
+        if cookie.get("Expired").and_then(serde_json::Value::as_bool) == Some(true) {
+            continue;
+        }
+        match text("Name") { // i18n: not shown (VRCX's JSON keys)
+            "auth" => auth = text("Value").to_string(), // i18n: not shown (VRCX's JSON keys)
+            "twoFactorAuth" => two_factor = text("Value").to_string(), // i18n: not shown (VRCX's JSON keys)
+            _ => {}
         }
     }
     (!auth.is_empty()).then(|| crate::vrchat_api::Borrowed::of(&auth, &two_factor))
@@ -941,20 +866,20 @@ mod tests {
         // Encrypted VRCX-0 cookies are refused cleanly
         assert!(vrcx_cookies("enc1:AAAA").is_none());
 
-        // Unencrypted VRCX-0 cookie_store NDJSON is parsed
-        let ndjson = concat!(
-            r#"{"raw_cookie":"auth=authcookie_vrcx0; Domain=.vrchat.cloud; Path=/","domain":{"Suffix":"vrchat.cloud"},"expires":"SessionEnd"}"#,
-            "\n",
-            r#"{"raw_cookie":"twoFactorAuth=tfa_vrcx0; Domain=api.vrchat.cloud; Path=/","domain":{"HostOnly":"api.vrchat.cloud"},"expires":"SessionEnd"}"#,
-            "\n",
-            r#"{"raw_cookie":"auth=evil; Domain=example.com; Path=/","domain":{"HostOnly":"example.com"},"expires":"SessionEnd"}"#
-        );
-        let b = vrcx_cookies(&STANDARD.encode(ndjson)).unwrap();
-        assert_eq!((b.auth.as_str(), b.two_factor_auth.as_str()), ("authcookie_vrcx0", "tfa_vrcx0"));
+        let root = std::env::temp_dir().join(format!("orbiters-cookie-source-{}", uuid::Uuid::new_v4()));
+        let dir = root.join("VRCX-0");
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Connection::open(dir.join("VRCX-0.sqlite3")).unwrap();
+        db.execute_batch("CREATE TABLE cookies (key TEXT, value TEXT)").unwrap();
+        let invented = STANDARD.encode(r#"[{"Domain":"api.vrchat.cloud","Name":"auth","Value":"fixture"}]"#);
+        db.execute("INSERT INTO cookies VALUES ('default',?1)", [invented]).unwrap();
+        drop(db);
+        assert!(classic_vrcx_session(&root).is_none());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn readonly_open_tolerates_an_exclusive_lock_via_snapshot() {
+    fn exclusive_writer_is_left_alone_and_a_later_read_recovers() {
         let dir = std::env::temp_dir().join(format!("orbiters-vrcx0-locked-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("VRCX-0.sqlite3");
@@ -968,12 +893,46 @@ mod tests {
             .unwrap();
         // Hold an EXCLUSIVE lock while N4N0 opens read-only.
         writer.execute_batch("BEGIN EXCLUSIVE;").unwrap();
-        let ro = open(&path).expect("snapshot fallback reads a locked database without blocking");
-        assert_eq!(vrcx_account(&ro).as_deref(), Some(me));
-        drop(ro);
-        writer.execute_batch("COMMIT;").unwrap();
+        assert!(open(&path).is_none());
+        writer.execute_batch("ROLLBACK;").unwrap();
         drop(writer);
+        assert_eq!(vrcx_account(&open(&path).unwrap()).as_deref(), Some(me));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn future_schema_is_skipped_without_a_busy_error() {
+        let dir = std::env::temp_dir().join(format!("orbiters-schema-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("VRCX-0.sqlite3");
+        let writer = Connection::open(&path).unwrap();
+        writer.execute_batch("CREATE TABLE configs(key TEXT, value TEXT); INSERT INTO configs VALUES ('config:vrcx_0_databaseversion','999')").unwrap();
+        drop(writer);
+        assert!(open_known(&path).unwrap().is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reads_committed_wal_frames_while_the_writer_runs() {
+        let dir = std::env::temp_dir().join(format!("orbiters-wal-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("VRCX-0.sqlite3");
+        let writer = Connection::open(&path).unwrap();
+        writer.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE items (id INTEGER); INSERT INTO items VALUES (1); BEGIN; INSERT INTO items VALUES (2)").unwrap();
+        let ro = open(&path).unwrap();
+        let count = || ro.query_row("SELECT count(*) FROM items", [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(count(), 1);
+        assert!(ro.execute("INSERT INTO items VALUES (3)", []).is_err());
+        writer.execute_batch("COMMIT").unwrap();
+        assert_eq!(count(), 2);
+        drop(ro);
+        drop(writer);
+        #[cfg(windows)]
+        {
+            let _closed = open(&path).unwrap();
+            assert!(!sidecar(&path, "-wal").exists() && !sidecar(&path, "-shm").exists());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

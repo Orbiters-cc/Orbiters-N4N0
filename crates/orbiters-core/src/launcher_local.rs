@@ -182,7 +182,7 @@ pub fn vrcx_now_for(db: &Path, variant: crate::vrchat_accounts::VrcxVariant) -> 
     if !db.is_file() {
         return Ok(None);
     }
-    let connection = crate::vrchat_accounts::open(db).ok_or(Busy)?;
+    let Some(connection) = crate::vrchat_accounts::open_known(db)? else { return Ok(None) };
     let Some(account) = crate::vrchat_accounts::vrcx_account(&connection) else { return Ok(None) };
     let prefix = crate::vrchat_accounts::vrcx_table_prefix(&account);
     // Missing table/column (unknown schema version) degrades to empty rather than Busy.
@@ -206,9 +206,10 @@ pub fn vrcx_now_for(db: &Path, variant: crate::vrchat_accounts::VrcxVariant) -> 
     }
     let pictures = crate::vrchat_accounts::vrcx_last_pictures_now(db, &connection, &account).ok_or(Busy)?;
     let seen = rows_or_missing(format!("SELECT user_id, MAX(created_at) FROM \"{prefix}_feed_online_offline\" GROUP BY user_id"))?.unwrap_or_default(); // i18n: not shown (SQL)
-    let mut favourites = rows_or_missing("SELECT user_id, group_name FROM favorite_friend".into()).ok().flatten().unwrap_or_default(); // i18n: not shown (SQL)
-    // VRCX-0 stores local favourites in normalized `vrcx0_favorite_group` + `vrcx0_favorite_item` scoped by `owners`.
     let owner_row = crate::vrchat_accounts::vrcx_owner_row_id(&connection, &account).unwrap_or(0);
+    let scope = if crate::vrchat_accounts::table_has_column(&connection, "favorite_friend", "owner_id") { format!(" WHERE owner_id IN (0, {owner_row})") } else { String::new() };
+    let mut favourites = rows_or_missing(format!("SELECT user_id, group_name FROM favorite_friend{scope}")).ok().flatten().unwrap_or_default(); // i18n: not shown (SQL)
+    // VRCX-0 stores local favourites in normalized `vrcx0_favorite_group` + `vrcx0_favorite_item` scoped by `owners`.
     if let Ok(Some(vrcx0_favs)) = rows_or_missing(format!(
         "SELECT i.entity_id, g.name FROM vrcx0_favorite_item i JOIN vrcx0_favorite_group g ON g.id = i.group_id WHERE g.kind = 'friend' AND g.owner_id IN (0, {owner_row}) ORDER BY g.sort_order, g.id" // i18n: not shown (SQL)
     )) {

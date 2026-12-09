@@ -192,8 +192,8 @@ pub fn vrcx_for(db: &Connection, source: Source, account: Option<&str>, prefix: 
         }
     }
     let vid_sql = format!(
-        "SELECT v.created_at, v.video_url, v.video_name, COALESCE((SELECT l.world_name FROM gamelog_location l WHERE l.location = v.location ORDER BY l.id DESC LIMIT 1), '') FROM gamelog_video_play v WHERE v.created_at >= ?1{}",
-        owner_clause("gamelog_video_play", "v")
+        "SELECT v.created_at, v.video_url, v.video_name, COALESCE((SELECT l.world_name FROM gamelog_location l WHERE l.location = v.location{} ORDER BY l.id DESC LIMIT 1), '') FROM gamelog_video_play v WHERE v.created_at >= ?1{}",
+        owner_clause("gamelog_location", "l"), owner_clause("gamelog_video_play", "v")
     ); // i18n: not shown (SQL)
     if let Ok(mut q) = db.prepare(&vid_sql) {
         if let Ok(rows) = q.query_map([&from], |r| Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?, text(r, 3)?))) {
@@ -216,7 +216,8 @@ pub fn vrcx_for(db: &Connection, source: Source, account: Option<&str>, prefix: 
             }
         }
     }
-    if let Ok(mut q) = db.prepare("SELECT f.world_id, f.group_name, COALESCE(c.name, '') FROM favorite_world f LEFT JOIN cache_world c ON c.id = f.world_id") {
+    let legacy_favorites = format!("SELECT f.world_id, f.group_name, COALESCE(c.name, '') FROM favorite_world f LEFT JOIN cache_world c ON c.id = f.world_id WHERE 1=1{}", owner_clause("favorite_world", "f")); // i18n: not shown (SQL)
+    if let Ok(mut q) = db.prepare(&legacy_favorites) {
         // i18n: not shown (SQL)
         if let Ok(rows) = q.query_map([], |r| Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?))) {
             part.favorites.extend(rows.flatten().map(|(world_id, list, world)| Favorite { world_id, world, list, source }));
@@ -359,13 +360,22 @@ pub fn merge(parts: Vec<(Source, Part)>) -> History {
     }
     h.met = met;
     h.watched.sort_by_key(|w| std::cmp::Reverse(w.at));
-    h.watched.dedup_by(|a, b| a.url == b.url && (a.at - b.at).abs() <= SAME_VISIT);
+    let mut last_play = HashMap::new();
+    h.watched.retain(|w| distinct_event(&mut last_play, &w.url, w.at));
     h.worn.sort_by_key(|w| std::cmp::Reverse(w.at));
-    h.worn.dedup_by(|a, b| a.avatar_id == b.avatar_id && (a.at - b.at).abs() <= SAME_VISIT);
+    let mut last_worn = HashMap::new();
+    h.worn.retain(|w| distinct_event(&mut last_worn, &w.avatar_id, w.at));
     let mut seen = std::collections::HashSet::new();
-    h.favorites.retain(|f| seen.insert((f.world_id.clone(), f.source)));
+    h.favorites.retain(|f| seen.insert((f.world_id.clone(), f.list.clone(), if f.source == Source::Vrcx0 { Source::Vrcx } else { f.source })));
     h.coverage.sort_by_key(|c| c.source);
     h
+}
+
+/// Events arrive newest first. Other videos or avatars can fall between two apps' records of one event.
+fn distinct_event(last: &mut HashMap<String, i64>, key: &str, at: i64) -> bool {
+    if last.get(key).is_some_and(|previous| previous.abs_diff(at) <= SAME_VISIT as u64) { return false; }
+    last.insert(key.to_owned(), at);
+    true
 }
 
 /// A day as `YYYY-MM-DD` (UTC).
@@ -658,6 +668,18 @@ mod tests {
         assert_eq!(rooftop.len(), 3, "the 20th once (app + VRCX), the 25th (VRCX), the 1st of October (app)");
         assert_eq!(h.coverage[0].source, Source::App);
         assert_eq!(h.coverage[0].first, seconds("2026-10-01T20:00:00Z").unwrap(), "the history starts there");
+    }
+
+    #[test]
+    fn imported_history_counts_interleaved_records_once_and_preserves_distinct_lists() {
+        let part = |source, at| Part {
+            watched: vec![Watched { url: "one".into(), title: String::new(), world: String::new(), at }, Watched { url: "two".into(), title: String::new(), world: String::new(), at: at - 1 }],
+            favorites: vec![Favorite { world_id: W1.into(), world: String::new(), list: "Places".into(), source }],
+            ..Part::default()
+        };
+        let merged = merge(vec![(Source::Vrcx0, part(Source::Vrcx0, 100)), (Source::Vrcx, part(Source::Vrcx, 98))]);
+        assert_eq!(merged.watched.len(), 2);
+        assert_eq!(merged.favorites.len(), 1);
     }
 
     #[test]

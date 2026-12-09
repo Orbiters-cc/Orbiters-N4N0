@@ -358,7 +358,10 @@ pub fn vrcx_history_for(db: &rusqlite::Connection, account: Option<&str>, prefix
     } else {
         String::new()
     };
-    let joins = format!("SELECT j.created_at, j.location, COALESCE((SELECT l.world_name FROM gamelog_location l WHERE l.location = j.location ORDER BY l.id DESC LIMIT 1), '') FROM gamelog_join_leave j WHERE j.user_id = ?1 AND j.type = 'OnPlayerJoined'{owner_filter} ORDER BY j.id DESC LIMIT ?2"); // i18n: not shown (SQL)
+    let world_scope = if crate::vrchat_accounts::table_has_column(db, "gamelog_location", "owner_id") && !owner_filter.is_empty() {
+        " AND l.owner_id = j.owner_id"
+    } else { "" };
+    let joins = format!("SELECT j.created_at, j.location, COALESCE((SELECT l.world_name FROM gamelog_location l WHERE l.location = j.location{world_scope} ORDER BY l.id DESC LIMIT 1), '') FROM gamelog_join_leave j WHERE j.user_id = ?1 AND j.type = 'OnPlayerJoined'{owner_filter} ORDER BY j.id DESC LIMIT ?2"); // i18n: not shown (SQL)
     if let Ok(mut q) = db.prepare(&joins) {
         if let Ok(rows) = q.query_map(rusqlite::params![person, most as i64], |r| Ok((text(r, 0)?, text(r, 1)?, text(r, 2)?))) {
             out.extend(rows.flatten().filter_map(|(at, location, world)| visit_of(&at, &location, &world, true, seen)));
@@ -632,7 +635,7 @@ mod tests {
              INSERT INTO owners (id, user_id) VALUES (1, '{ME}'), (2, '{B}');
              CREATE TABLE gamelog_join_leave (id INTEGER PRIMARY KEY, created_at TEXT, type TEXT, display_name TEXT, location TEXT, user_id TEXT, time INTEGER, owner_id INTEGER NOT NULL DEFAULT 0);
              CREATE TABLE gamelog_location (id INTEGER PRIMARY KEY, created_at TEXT, location TEXT, world_id TEXT, world_name TEXT, time INTEGER, group_name TEXT, owner_id INTEGER NOT NULL DEFAULT 0);
-             INSERT INTO gamelog_location (created_at, location, world_name, owner_id) VALUES ('2026-12-01T09:00:00Z', '{LOC}', 'Lounge', 1);
+             INSERT INTO gamelog_location (created_at, location, world_name, owner_id) VALUES ('2026-12-01T09:00:00Z', '{LOC}', 'Lounge', 1), ('2026-12-01T10:00:00Z', '{LOC}', 'Other owner', 2);
              INSERT INTO gamelog_join_leave (created_at, type, location, user_id, owner_id) VALUES
                ('2026-12-01T09:05:00Z', 'OnPlayerJoined', '{LOC}', '{A}', 1),
                ('2026-12-01T10:05:00Z', 'OnPlayerJoined', '{LOC2}', '{A}', 2);"

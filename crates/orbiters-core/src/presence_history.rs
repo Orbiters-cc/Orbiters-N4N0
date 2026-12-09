@@ -1294,6 +1294,34 @@ mod tests {
     }
 
     #[test]
+    fn short_observation_and_overlap_use_the_friends_own_history() {
+        let start = utc(2026, 12, 7, 10, 30);
+        let now = start + 1800;
+        let raw = PersonPresenceRaw {
+            friend_sessions: vec![Interval::new(start, now)],
+            owner_sessions: vec![Interval::new(start - 90 * 86_400, start - 89 * 86_400),
+                                 Interval::new(start, start + 360)],
+            earliest_known: Some(start),
+            ..Default::default()
+        };
+        let hm = aggregate_with_tz(ALICE, &raw, Period::Days7, now, &|_| 0);
+        assert_eq!(hm.collecting_since, Some(start));
+        assert_eq!(hm.friend.share_at(0, 10), 100);
+        assert_eq!(hm.overlap_percent, 20);
+    }
+
+    #[test]
+    fn a_short_owner_session_does_not_make_a_whole_friend_session_shared() {
+        let start = utc(2026, 12, 7, 10, 0);
+        let raw = PersonPresenceRaw {
+            friend_sessions: vec![Interval::new(start, start + 36000)],
+            owner_sessions: vec![Interval::new(start, start + 3600)],
+            ..Default::default()
+        };
+        assert_eq!(aggregate_with_tz(ALICE, &raw, Period::Days7, start + 36000, &|_| 0).overlap_percent, 10);
+    }
+
+    #[test]
     fn common_presence_intersects_owner_and_friend_sessions() {
         let now = utc(2026, 12, 1, 12, 0);
         // Sunday 2026-11-29: friend online 20:00..23:00 (3h), owner online 21:00..24:00 (3h) -> 2h overlap (67%).

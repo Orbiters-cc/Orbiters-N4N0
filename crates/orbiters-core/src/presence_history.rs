@@ -135,12 +135,15 @@ pub struct PresenceEvent {
 /// Aggregated 7×24 heatmap grid (row-major: `day * 24 + hour`, Monday = 0 .. Sunday = 6).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeatmapGrid {
-    /// Visual intensity `0..=255` (`0` = no presence in this slot).
+    /// Visual intensity `0..=255` (`0` = no presence in this slot, or never observed).
     pub intensity: Vec<u8>,
-    /// Share of time online in this slot over the effective period (`0..=100` %).
+    /// Share of observed time online in this slot over the effective period (`0..=100` %).
     pub share_pct: Vec<u8>,
     /// Total unweighted online minutes in this slot over the period.
     pub raw_minutes: Vec<u32>,
+    /// Total unweighted observed minutes in this slot over the period (`0` = unknown / never observed).
+    #[serde(default)]
+    pub observed_minutes: Vec<u32>,
 }
 
 impl Default for HeatmapGrid {
@@ -149,6 +152,7 @@ impl Default for HeatmapGrid {
             intensity: vec![0; CELLS],
             share_pct: vec![0; CELLS],
             raw_minutes: vec![0; CELLS],
+            observed_minutes: vec![0; CELLS],
         }
     }
 }
@@ -172,6 +176,16 @@ impl HeatmapGrid {
     #[inline]
     pub fn minutes_at(&self, day: u8, hour: u8) -> u32 {
         self.raw_minutes.get(Self::index(day, hour)).copied().unwrap_or(0)
+    }
+
+    #[inline]
+    pub fn observed_minutes_at(&self, day: u8, hour: u8) -> u32 {
+        self.observed_minutes.get(Self::index(day, hour)).copied().unwrap_or(0)
+    }
+
+    #[inline]
+    pub fn is_observed(&self, day: u8, hour: u8) -> bool {
+        self.observed_minutes_at(day, hour) > 0
     }
 
     pub fn is_empty(&self) -> bool {
@@ -219,7 +233,12 @@ pub struct PresenceHeatmap {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PersonPresenceRaw {
     pub friend_sessions: Vec<Interval>,
+    /// Merged UTC stretches during which this friend was actually observable by a recorder.
+    pub friend_observed: Vec<Interval>,
     pub owner_sessions: Vec<Interval>,
+    /// Merged UTC stretches during which the signed-in owner's VRChat state was actually observable.
+    pub owner_observed: Vec<Interval>,
+    /// Earliest moment this friend was observable (never pulled back by owner-only or account-wide history).
     pub earliest_known: Option<i64>,
     pub sources: Sources,
 }
@@ -475,7 +494,9 @@ pub fn clip_intervals(intervals: &[Interval], window_start: i64, window_end: i64
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ExternalPresence {
     pub friend_intervals: Vec<Interval>,
+    pub friend_observed: Vec<Interval>,
     pub owner_intervals: Vec<Interval>,
+    pub owner_observed: Vec<Interval>,
     pub earliest: Option<i64>,
     pub had_any_table: bool,
 }
@@ -522,8 +543,8 @@ pub fn read_vrcx_presence(
 
     // 1. Friend online/offline transitions from `{prefix}_feed_online_offline`.
     let feed_table = format!("{prefix}_feed_online_offline");
-    let min_sql = format!("SELECT MIN(created_at) FROM \"{feed_table}\""); // i18n: not shown (SQL)
-    if let Ok(min_at) = db.query_row(&min_sql, [], |r| text_col(r, 0)) {
+    let min_sql = format!("SELECT MIN(created_at) FROM \"{feed_table}\" WHERE user_id = ?1"); // i18n: not shown (SQL)
+    if let Ok(min_at) = db.query_row(&min_sql, [person], |r| text_col(r, 0)) {
         res.had_any_table = true;
         if let Some(ts) = crate::launcher_feed::seconds(&min_at) {
             res.earliest = Some(res.earliest.map_or(ts, |e| e.min(ts)));
@@ -568,7 +589,6 @@ pub fn read_vrcx_presence(
                 if start > now + 300 {
                     continue;
                 }
-                res.earliest = Some(res.earliest.map_or(start, |e| e.min(start)));
                 stays.push((start, ms / 1000));
             }
         }
@@ -626,8 +646,8 @@ pub fn read_vrcx_presence(
 pub fn read_vrcnext_presence(db: &Connection, person: &str, now: i64, currently_online: bool) -> ExternalPresence {
     let mut res = ExternalPresence::default();
 
-    let min_sql = "SELECT MIN(timestamp) FROM friend_events"; // i18n: not shown (SQL)
-    if let Ok(min_at) = db.query_row(min_sql, [], |r| text_col(r, 0)) {
+    let min_sql = "SELECT MIN(timestamp) FROM friend_events WHERE friend_id = ?1"; // i18n: not shown (SQL)
+    if let Ok(min_at) = db.query_row(min_sql, [person], |r| text_col(r, 0)) {
         res.had_any_table = true;
         if let Some(ts) = crate::launcher_feed::seconds(&min_at) {
             res.earliest = Some(res.earliest.map_or(ts, |e| e.min(ts)));
@@ -659,7 +679,6 @@ pub fn read_vrcnext_presence(db: &Connection, person: &str, now: i64, currently_
                 if start > now + 300 {
                     continue;
                 }
-                res.earliest = Some(res.earliest.map_or(start, |e| e.min(start)));
                 let end = crate::launcher_feed::seconds(&left_str)
                     .filter(|&l| l > start)
                     .map(|l| l.min(start + MAX_PAIRED_SESSION_SECS))
@@ -721,7 +740,9 @@ pub fn load_raw_presence(
     owner_currently_online: bool,
 ) -> PersonPresenceRaw {
     let mut friend_all: Vec<Interval> = Vec::new();
+    let mut friend_obs_all: Vec<Interval> = Vec::new();
     let mut owner_all: Vec<Interval> = Vec::new();
+    let mut owner_obs_all: Vec<Interval> = Vec::new();
     let mut earliest: Option<i64> = None;
     let mut sources = Sources::default();
     let mut bump_earliest = |ts: Option<i64>| {
@@ -735,30 +756,30 @@ pub fn load_raw_presence(
     if store_path.is_file() {
         if let Some(db) = vrchat_accounts::open(&store_path) {
             sources.n4n0 = true;
-            bump_earliest(collecting_since(&db));
             let f_events = read_store_events(&db, person, None);
             if let Some(first) = f_events.first() {
                 bump_earliest(Some(first.at));
             }
-            friend_all.extend(events_to_intervals(&f_events, now, friend_currently_online));
+            let f_ivs = events_to_intervals(&f_events, now, friend_currently_online);
+            friend_obs_all.extend(f_ivs.iter().copied());
+            friend_all.extend(f_ivs);
 
             let o_events = read_store_events(&db, account, None);
-            if let Some(first) = o_events.first() {
-                bump_earliest(Some(first.at));
-            }
-            owner_all.extend(events_to_intervals(&o_events, now, owner_currently_online));
+            let o_ivs = events_to_intervals(&o_events, now, owner_currently_online);
+            owner_obs_all.extend(o_ivs.iter().copied());
+            owner_all.extend(o_ivs);
         }
     }
 
-    // 2. N4N0's visited-worlds.json for owner sessions.
+    // 2. N4N0's visited-worlds.json for owner sessions (removed in Finding 4; do not bump friend earliest).
     let visited_path = visited::history_file();
     if visited_path.is_file() {
         let visited_hist = visited::History::load(&visited_path);
-        let (owner_visited, v_earliest) = owner_sessions_from_visited(&visited_hist, now);
+        let (owner_visited, _v_earliest) = owner_sessions_from_visited(&visited_hist, now);
         if !owner_visited.is_empty() {
             sources.n4n0 = true;
+            owner_obs_all.extend(owner_visited.iter().copied());
             owner_all.extend(owner_visited);
-            bump_earliest(v_earliest);
         }
     }
 
@@ -773,7 +794,9 @@ pub fn load_raw_presence(
                     VrcxVariant::Vrcx0 => sources.vrcx0 = true,
                 }
                 friend_all.extend(ext.friend_intervals);
+                friend_obs_all.extend(ext.friend_observed);
                 owner_all.extend(ext.owner_intervals);
+                owner_obs_all.extend(ext.owner_observed);
                 bump_earliest(ext.earliest);
             }
         }
@@ -788,7 +811,9 @@ pub fn load_raw_presence(
                 if ext.had_any_table || !ext.friend_intervals.is_empty() || !ext.owner_intervals.is_empty() {
                     sources.vrcnext = true;
                     friend_all.extend(ext.friend_intervals);
+                    friend_obs_all.extend(ext.friend_observed);
                     owner_all.extend(ext.owner_intervals);
+                    owner_obs_all.extend(ext.owner_observed);
                     bump_earliest(ext.earliest);
                 }
             }
@@ -796,8 +821,10 @@ pub fn load_raw_presence(
     }
 
     PersonPresenceRaw {
-        friend_sessions: merge_intervals(friend_all, MERGE_GAP_SECS),
-        owner_sessions: merge_intervals(owner_all, OWNER_SESSION_GAP_SECS),
+        friend_sessions: merge_intervals(friend_all, 0),
+        friend_observed: merge_intervals(friend_obs_all, 0),
+        owner_sessions: merge_intervals(owner_all, 0),
+        owner_observed: merge_intervals(owner_obs_all, 0),
         earliest_known: earliest,
         sources,
     }
@@ -887,38 +914,37 @@ fn accumulate_interval(
     }
 }
 
-/// Builds a [`HeatmapGrid`] from weighted/raw minutes and weighted possible minutes per slot.
-fn finalize_grid(weighted_mins: &[f64; CELLS], raw_mins: &[f64; CELLS], possible_weighted: &[f64; CELLS]) -> HeatmapGrid {
+/// Builds a [`HeatmapGrid`] from weighted/raw online minutes and weighted/raw observed minutes per slot.
+///
+/// - Hours with `observed_weighted[i] == 0.0` are UNKNOWN (`observed_minutes = 0`, `share_pct = 0`, `intensity = 0`).
+/// - Hours with `observed_weighted[i] > 0.0` and `weighted_mins[i] == 0.0` are KNOWN ZERO (`observed_minutes >= 1`, `share_pct = 0`, `intensity = 0`).
+/// - Positive hours use an absolute share scale (`weighted_mins / observed_weighted`) mapped monotonically to `1..=255`.
+fn finalize_grid(
+    weighted_mins: &[f64; CELLS],
+    raw_mins: &[f64; CELLS],
+    observed_weighted: &[f64; CELLS],
+    observed_raw: &[f64; CELLS],
+) -> HeatmapGrid {
+    let mut intensity = vec![0u8; CELLS];
     let mut share_pct = vec![0u8; CELLS];
     let mut raw_minutes = vec![0u32; CELLS];
-    let mut scores = [0.0f64; CELLS];
-    let mut max_score = 0.0f64;
+    let mut observed_minutes = vec![0u32; CELLS];
 
     for i in 0..CELLS {
         raw_minutes[i] = raw_mins[i].round().clamp(0.0, u32::MAX as f64) as u32;
+        if observed_weighted[i] <= 0.0 {
+            continue;
+        }
+        observed_minutes[i] = observed_raw[i].round().max(1.0).clamp(1.0, u32::MAX as f64) as u32;
         if weighted_mins[i] > 0.0 {
-            let denom = possible_weighted[i].max(60.0);
-            let ratio = (weighted_mins[i] / denom).clamp(0.0, 1.0);
+            let ratio = (weighted_mins[i] / observed_weighted[i]).clamp(0.0, 1.0);
             share_pct[i] = (ratio * 100.0).round().clamp(1.0, 100.0) as u8;
-            scores[i] = weighted_mins[i];
-            if scores[i] > max_score {
-                max_score = scores[i];
-            }
+            // Absolute perceptual scale: 1%..100% maps monotonically to 1..=255 across all friends and grids.
+            intensity[i] = (1.0 + ratio.powf(0.75) * 254.0).round().clamp(1.0, 255.0) as u8;
         }
     }
 
-    let mut intensity = vec![0u8; CELLS];
-    if max_score > 0.0 {
-        for i in 0..CELLS {
-            if scores[i] > 0.0 {
-                let norm = (scores[i] / max_score).clamp(0.0, 1.0).powf(0.95);
-                // Keep non-zero cells visibly distinct from empty (at least 30/255 ≈ 12%).
-                intensity[i] = (30.0 + norm * 225.0).round().clamp(30.0, 255.0) as u8;
-            }
-        }
-    }
-
-    HeatmapGrid { intensity, share_pct, raw_minutes }
+    HeatmapGrid { intensity, share_pct, raw_minutes, observed_minutes }
 }
 
 /// Finds the most active day (0=Mon..6=Sun) and best contiguous 3-hour window across all days.
@@ -989,56 +1015,59 @@ pub fn aggregate_with_tz(
     now: i64,
     tz_offset: &dyn Fn(i64) -> i32,
 ) -> PresenceHeatmap {
-    let earliest_session = raw
-        .friend_sessions
-        .first()
-        .map(|iv| iv.start)
-        .into_iter()
-        .chain(raw.owner_sessions.first().map(|iv| iv.start))
-        .min();
-    let collecting_since = match (raw.earliest_known, earliest_session) {
+    // Normalize merged session intervals so callers passing unmerged or overlapping spans get identical results.
+    let friend_sessions = merge_intervals(raw.friend_sessions.clone(), 0);
+    let owner_sessions = merge_intervals(raw.owner_sessions.clone(), 0);
+
+    // Effective friend observation coverage:
+    // - When explicit `friend_observed` spans exist, union them with `friend_sessions` (never bridging unobserved gaps).
+    // - Otherwise (e.g., compact test fixtures without explicit coverage), fall back to `[earliest_known, now]` if
+    //   `earliest_known` is provided, or `friend_sessions` alone.
+    let friend_obs_all = if !raw.friend_observed.is_empty() {
+        let mut all = raw.friend_observed.clone();
+        all.extend(friend_sessions.iter().copied());
+        merge_intervals(all, 0)
+    } else if let Some(cs) = raw.earliest_known.filter(|&t| t < now) {
+        let mut all = friend_sessions.clone();
+        all.push(Interval::new(cs, now));
+        merge_intervals(all, 0)
+    } else {
+        friend_sessions.clone()
+    };
+
+    // Per-friend `collecting_since`: earliest moment THIS friend was observable, NEVER pulled earlier by owner-only history.
+    let earliest_friend_obs = friend_obs_all.first().map(|iv| iv.start);
+    let collecting_since = match (raw.earliest_known, earliest_friend_obs) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
     };
 
+    // Consistent window start for BOTH numerator and denominator (no 5-year denominator-only cap in `Period::All`).
     let window_start = match period.days() {
         Some(days) => now - days * 86_400,
-        None => collecting_since.unwrap_or(now - 90 * 86_400).min(now - 7 * 86_400),
+        None => collecting_since.unwrap_or(now - 90 * 86_400),
     };
 
-    let friend_clipped = clip_intervals(&raw.friend_sessions, window_start, now);
-    let owner_clipped = clip_intervals(&raw.owner_sessions, window_start, now);
+    let friend_obs_clipped = clip_intervals(&friend_obs_all, window_start, now);
+    let friend_clipped = clip_intervals(&friend_sessions, window_start, now);
+    let owner_clipped = clip_intervals(&owner_sessions, window_start, now);
     let overlap_clipped = intersect_intervals(&friend_clipped, &owner_clipped);
 
     let weighted_recent = period.recency_weighted();
     let recent_cutoff = weighted_recent.then_some(now - RECENT_WINDOW_DAYS * 86_400);
     let weight = if weighted_recent { RECENT_WEIGHT } else { 1.0 };
 
-    // Effective start for slot share denominator: don't dilute shares by weeks before collection began.
-    let effective_start = match collecting_since {
-        Some(cs) if cs > window_start && cs < now => cs.min(now - 7 * 86_400).max(window_start),
-        _ => window_start,
-    };
     let partial_history = match (period.days(), collecting_since) {
         (Some(_), Some(cs)) => cs > window_start + 86_400,
         (Some(_), None) => true,
         (None, None) => true,
-        (None, Some(_)) => friend_clipped.is_empty(),
+        (None, Some(_)) => friend_obs_clipped.is_empty(),
     };
 
-    let mut possible_weighted = [0.0f64; CELLS];
-    let mut possible_raw = [0.0f64; CELLS];
-    if effective_start < now {
-        // Bound denominator walk for `Period::All` to 5 years max to guarantee sub-millisecond runtime.
-        let walk_start = effective_start.max(now - 5 * 365 * 86_400);
-        accumulate_interval(
-            Interval::new(walk_start, now),
-            recent_cutoff,
-            weight,
-            tz_offset,
-            &mut possible_weighted,
-            &mut possible_raw,
-        );
+    let mut friend_obs_w = [0.0f64; CELLS];
+    let mut friend_obs_r = [0.0f64; CELLS];
+    for &iv in &friend_obs_clipped {
+        accumulate_interval(iv, recent_cutoff, weight, tz_offset, &mut friend_obs_w, &mut friend_obs_r);
     }
 
     let mut friend_w = [0.0f64; CELLS];
@@ -1059,8 +1088,8 @@ pub fn aggregate_with_tz(
         accumulate_interval(iv, recent_cutoff, weight, tz_offset, &mut overlap_w, &mut overlap_r);
     }
 
-    let friend_grid = finalize_grid(&friend_w, &friend_r, &possible_weighted);
-    let overlap_grid = finalize_grid(&overlap_w, &overlap_r, &possible_weighted);
+    let friend_grid = finalize_grid(&friend_w, &friend_r, &friend_obs_w, &friend_obs_r);
+    let overlap_grid = finalize_grid(&overlap_w, &overlap_r, &friend_obs_w, &friend_obs_r);
 
     let friend_total_w: f64 = friend_w.iter().sum();
     let owner_total_w: f64 = owner_w.iter().sum();
@@ -1164,10 +1193,11 @@ pub fn sample_heatmap(person: &str, period: Period, now: i64) -> PresenceHeatmap
     }
 
     let raw = PersonPresenceRaw {
-        friend_sessions: merge_intervals(friend_sessions, MERGE_GAP_SECS),
-        owner_sessions: merge_intervals(owner_sessions, OWNER_SESSION_GAP_SECS),
+        friend_sessions: merge_intervals(friend_sessions, 0),
+        owner_sessions: merge_intervals(owner_sessions, 0),
         earliest_known: Some(mon0),
         sources: Sources { n4n0: true, vrcx: false, vrcx0: true, vrcnext: false },
+        ..Default::default()
     };
     aggregate_with_tz(person, &raw, period, now, &|_| 0)
 }
@@ -1198,6 +1228,7 @@ mod tests {
             owner_sessions: Vec::new(),
             earliest_known: Some(now - 30 * 86_400),
             sources: Sources { n4n0: true, ..Default::default() },
+            ..Default::default()
         };
         let hm = aggregate_with_tz(ALICE, &raw, Period::Days30, now, &|_| 0);
         assert_eq!(hm.session_count, 1);
@@ -1224,6 +1255,7 @@ mod tests {
             owner_sessions: Vec::new(),
             earliest_known: Some(now - 7 * 86_400),
             sources: Sources { n4n0: true, ..Default::default() },
+            ..Default::default()
         };
         let hm = aggregate_with_tz(ALICE, &raw, Period::Days7, now, &paris_spring);
         assert_eq!(hm.friend.minutes_at(6, 1), 30);
@@ -1243,6 +1275,7 @@ mod tests {
             owner_sessions: Vec::new(),
             earliest_known: Some(now_fall - 7 * 86_400),
             sources: Sources { n4n0: true, ..Default::default() },
+            ..Default::default()
         };
         let hm_fall = aggregate_with_tz(ALICE, &raw_fall, Period::Days7, now_fall, &paris_fall);
         assert_eq!(hm_fall.friend.minutes_at(6, 2), 120, "both repeated 02:00 hours counted");
@@ -1254,6 +1287,7 @@ mod tests {
             owner_sessions: Vec::new(),
             earliest_known: Some(utc(2026, 11, 20, 0, 0)),
             sources: Sources { n4n0: true, ..Default::default() },
+            ..Default::default()
         };
         let hm_nf = aggregate_with_tz(ALICE, &raw_nf, Period::Days7, utc(2026, 12, 1, 0, 0), &|_| -(3 * 3600 + 1800));
         assert_eq!(hm_nf.friend.minutes_at(6, 21), 30, "Sun 21:30..22:00");
@@ -1275,6 +1309,7 @@ mod tests {
             owner_sessions: Vec::new(),
             earliest_known: Some(now - 90 * 86_400),
             sources: Sources { n4n0: true, ..Default::default() },
+            ..Default::default()
         };
         let hm90 = aggregate_with_tz(ALICE, &raw, Period::Days90, now, &|_| 0);
         assert!(hm90.weighted_recent);
@@ -1332,6 +1367,7 @@ mod tests {
             owner_sessions: vec![Interval::new(o_start, o_start + 3 * 3600)],
             earliest_known: Some(now - 30 * 86_400),
             sources: Sources { n4n0: true, ..Default::default() },
+            ..Default::default()
         };
         let hm = aggregate_with_tz(ALICE, &raw, Period::Days30, now, &|_| 0);
         assert!(hm.has_owner_data);
@@ -1363,6 +1399,7 @@ mod tests {
             owner_sessions: Vec::new(),
             earliest_known: Some(ten_days_ago),
             sources: Sources { n4n0: true, ..Default::default() },
+            ..Default::default()
         };
         let short90 = aggregate_with_tz(ALICE, &short_raw, Period::Days90, now, &|_| 0);
         assert!(short90.partial_history);
@@ -1417,6 +1454,7 @@ mod tests {
             owner_sessions: ext.owner_intervals,
             earliest_known: ext.earliest,
             sources: Sources { vrcx0: true, ..Default::default() },
+            ..Default::default()
         };
         let hm = aggregate_with_tz(ALICE, &raw, Period::Days30, now, &|_| 0);
         assert!((hm.overlap_hours - 1.5).abs() < 0.01);
@@ -1455,5 +1493,128 @@ mod tests {
             assert_eq!(ivs, vec![Interval::new(now - 7200, now - 3600)]);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn observed_coverage_tracks_friend_only_and_ignores_unobserved_weeks() {
+        // Mon 2026-12-07 10:30..11:00: first observed for 30m, online all 30m -> 100%.
+        let start = utc(2026, 12, 7, 10, 30);
+        let now1 = start + 1800;
+        let raw1 = PersonPresenceRaw {
+            friend_sessions: vec![Interval::new(start, now1)],
+            friend_observed: vec![Interval::new(start, now1)],
+            owner_sessions: vec![Interval::new(start - 90 * 86_400, start - 89 * 86_400)],
+            owner_observed: vec![Interval::new(start - 90 * 86_400, now1)],
+            ..Default::default()
+        };
+        let hm1 = aggregate_with_tz(ALICE, &raw1, Period::Days30, now1, &|_| 0);
+        assert_eq!(hm1.collecting_since, Some(start), "owner-only history 90d earlier must not pull collecting_since back");
+        assert!(hm1.friend.is_observed(0, 10));
+        assert_eq!(hm1.friend.share_at(0, 10), 100);
+        assert!(!hm1.friend.is_observed(0, 11), "never-observed hour must remain unknown");
+
+        // Add an equally long 30m observed-offline period in the same weekly hour (next Monday 10:00..10:30) -> 50%.
+        let next_mon = start + 7 * 86_400 - 1800; // Mon 2026-12-14 10:00
+        let now2 = next_mon + 1800;
+        let raw2 = PersonPresenceRaw {
+            friend_sessions: vec![Interval::new(start, now1)],
+            friend_observed: vec![Interval::new(start, now1), Interval::new(next_mon, now2)],
+            ..Default::default()
+        };
+        let hm2 = aggregate_with_tz(ALICE, &raw2, Period::Days30, now2, &|_| 0);
+        assert_eq!(hm2.friend.share_at(0, 10), 50);
+
+        // Two completely unobserved weeks pass afterwards (recorder shut down): rate stays 50%.
+        let now3 = now2 + 14 * 86_400;
+        let hm3 = aggregate_with_tz(ALICE, &raw2, Period::Days30, now3, &|_| 0);
+        assert_eq!(hm3.friend.share_at(0, 10), 50, "unobserved weeks must leave the rate unchanged");
+        assert!(!hm3.friend.is_observed(2, 15), "unobserved hours stay unknown");
+    }
+
+    #[test]
+    fn all_period_handles_sessions_older_than_five_years_consistently() {
+        let old = utc(2020, 6, 1, 20, 0); // Monday, > 6 years before 2026-12-09
+        let now = utc(2026, 12, 9, 20, 0);
+        let raw = PersonPresenceRaw {
+            friend_sessions: vec![Interval::new(old, old + 3600)],
+            friend_observed: vec![Interval::new(old, old + 3600), Interval::new(old + 7 * 86_400, old + 7 * 86_400 + 3600)],
+            ..Default::default()
+        };
+        let hm = aggregate_with_tz(ALICE, &raw, Period::All, now, &|_| 0);
+        assert_eq!(hm.collecting_since, Some(old));
+        assert_eq!(hm.session_count, 1);
+        assert_eq!(hm.friend.share_at(0, 20), 50, "6-year-old session and its observation span both enter Period::All");
+    }
+
+    #[test]
+    fn aggregation_invariants_hold_for_shares_unknowns_and_split_sources() {
+        let base = utc(2026, 11, 2, 0, 0); // Monday
+        let now = base + 35 * 86_400;
+        let single_friend = vec![
+            Interval::new(base + 20 * 3600, base + 23 * 3600),
+            Interval::new(base + 3 * 86_400 + 18 * 3600, base + 3 * 86_400 + 21 * 3600),
+            Interval::new(base + 28 * 86_400 + 20 * 3600, base + 28 * 86_400 + 22 * 3600),
+        ];
+        let single_obs = vec![
+            Interval::new(base + 18 * 3600, base + 24 * 3600),
+            Interval::new(base + 3 * 86_400 + 17 * 3600, base + 3 * 86_400 + 23 * 3600),
+            Interval::new(base + 28 * 86_400 + 18 * 3600, base + 28 * 86_400 + 24 * 3600),
+        ];
+        let single = PersonPresenceRaw {
+            friend_sessions: single_friend.clone(),
+            friend_observed: single_obs.clone(),
+            owner_sessions: vec![Interval::new(base + 21 * 3600, base + 22 * 3600)],
+            owner_observed: single_obs.clone(),
+            ..Default::default()
+        };
+        // Split each interval across two overlapping sources (e.g. N4N0 + VRCX-0): must yield identical result.
+        let mut split_friend = Vec::new();
+        for iv in &single_friend {
+            let mid = iv.start + (iv.end - iv.start) / 2;
+            split_friend.push(Interval::new(iv.start, (mid + 900).min(iv.end)));
+            split_friend.push(Interval::new((mid - 900).max(iv.start), iv.end));
+        }
+        let mut split_obs = Vec::new();
+        for iv in &single_obs {
+            let mid = iv.start + (iv.end - iv.start) / 2;
+            split_obs.push(Interval::new(iv.start, (mid + 1200).min(iv.end)));
+            split_obs.push(Interval::new((mid - 1200).max(iv.start), iv.end));
+        }
+        let split = PersonPresenceRaw {
+            friend_sessions: split_friend,
+            friend_observed: split_obs.clone(),
+            owner_sessions: vec![
+                Interval::new(base + 21 * 3600, base + 21 * 3600 + 2400),
+                Interval::new(base + 21 * 3600 + 1200, base + 22 * 3600),
+            ],
+            owner_observed: split_obs,
+            ..Default::default()
+        };
+
+        for period in Period::ALL {
+            let a = aggregate_with_tz(ALICE, &single, period, now, &|_| 0);
+            let b = aggregate_with_tz(ALICE, &split, period, now, &|_| 0);
+            assert_eq!(a, b, "split overlapping sources must match single source for {period:?}");
+            for d in 0..DAYS as u8 {
+                for h in 0..HOURS as u8 {
+                    assert!(a.friend.share_at(d, h) <= 100);
+                    if !a.friend.is_observed(d, h) {
+                        assert_eq!(a.friend.share_at(d, h), 0);
+                        assert_eq!(a.friend.intensity_at(d, h), 0);
+                        assert_eq!(a.friend.minutes_at(d, h), 0);
+                    }
+                    if a.friend.share_at(d, h) == 0 {
+                        assert_eq!(a.friend.intensity_at(d, h), 0);
+                    } else {
+                        assert!(a.friend.intensity_at(d, h) > 0);
+                    }
+                }
+            }
+            // Extending `now` by 3 unobserved weeks with no new observations never lowers any share inside All.
+            if period == Period::All {
+                let later = aggregate_with_tz(ALICE, &single, Period::All, now + 21 * 86_400, &|_| 0);
+                assert_eq!(later.friend.share_pct, a.friend.share_pct, "unobserved weeks never lower shares");
+            }
+        }
     }
 }

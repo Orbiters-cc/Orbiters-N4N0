@@ -185,6 +185,16 @@ impl OverlayTextures {
     pub fn forget(&mut self, handle: OverlayHandle) {
         self.slots.remove(&handle);
     }
+
+    /// The D3D11 device this presenter uploads on (for benchmark GPU timing queries).
+    pub fn device(&self) -> &ID3D11Device {
+        &self.device
+    }
+
+    /// The D3D11 immediate context this presenter uploads on (for benchmark GPU timing queries).
+    pub fn context(&self) -> &ID3D11DeviceContext {
+        &self.context
+    }
 }
 
 #[cfg(test)]

@@ -124,8 +124,10 @@ impl Worlds {
         self.facts_pending = false;
         if let Some(fixture) = &self.paint_fixture {
             status.fetching = false; status.listing_error = None; status.list.loading = false; status.list.more = false; status.list.error = None;
-            let mut panel = self.panel.clone(); panel.moves = false;
-            return PaintSnapshot { panel, entries: entries.into(), picked: self.picked().cloned(), status, feedback: self.feedback.clone(), facts: Arc::new(self.facts.clone()), thumbs: fixture.thumbs.iter().map(|(id, tex)| (*id, tex.id())).collect(), pictures: HashMap::new(), time: 1.0, now: fixture.now, accounts: self.accounts };
+            let mut panel = self.panel.clone();
+            if !fixture.live_timing { panel.moves = false; }
+            let time = if fixture.live_timing { self.time() } else { 1.0 };
+            return PaintSnapshot { panel, entries: entries.into(), picked: self.picked().cloned(), status, feedback: self.feedback.clone(), facts: Arc::new(self.facts.clone()), thumbs: fixture.thumbs.iter().map(|(id, tex)| (*id, tex.id())).collect(), pictures: HashMap::new(), time, now: fixture.now, accounts: self.accounts };
         }
         if self.panel.sort == panel::Sort::Smooth { for e in entries.iter().filter(|e| e.capture) { self.facts_for(&e.world_id); } }
         let visible = self.visible(&entries, &status);
@@ -136,13 +138,22 @@ impl Worlds {
     }
 }
 
-pub(super) struct PaintFixture { pub(super) entries: Vec<Entry>, thumbs: HashMap<u64, egui::TextureHandle>, now: u64 }
+pub(super) struct PaintFixture { pub(super) entries: Vec<Entry>, thumbs: HashMap<u64, egui::TextureHandle>, now: u64, pub(super) live_timing: bool }
 impl Worlds {
     /// CPU replay fixture. All image sources are local and acknowledged before the first turn.
     pub(crate) fn freeze_paint_fixture(&mut self, entries: Vec<Entry>, images: Vec<egui::ColorImage>) -> bool {
         let ready = entries.len() == images.len();
         let thumbs = entries.iter().zip(images).map(|(entry, image)| (entry.id, self.ctx.load_texture(format!("fixture {}", entry.id), image, egui::TextureOptions::LINEAR))).collect(); // i18n: not shown (harness texture key)
-        self.paint_fixture = Some(PaintFixture { entries, thumbs, now: 1_800_000_000 });
+        self.paint_fixture = Some(PaintFixture { entries, thumbs, now: 1_800_000_000, live_timing: false });
+        ready
+    }
+    /// Live-timing scroll benchmark fixture: local entries and thumbnails, but real `wants_paint()` pacing and motion.
+    #[cfg(windows)]
+    pub(crate) fn freeze_scroll_fixture(&mut self, entries: Vec<Entry>, images: Vec<egui::ColorImage>) -> bool {
+        let ready = entries.len() == images.len();
+        let thumbs = entries.iter().zip(images).map(|(entry, image)| (entry.id, self.ctx.load_texture(format!("scroll-fixture {}", entry.id), image, egui::TextureOptions::LINEAR))).collect(); // i18n: not shown (harness texture key)
+        self.paint_fixture = Some(PaintFixture { entries, thumbs, now: 1_800_000_000, live_timing: true });
+        self.panel.dirty = true;
         ready
     }
     pub(crate) fn paint_fixture_ready(&self) -> bool { self.paint_fixture.as_ref().is_some_and(|f| f.entries.len() == f.thumbs.len()) }

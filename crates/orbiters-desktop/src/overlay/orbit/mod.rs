@@ -32,6 +32,8 @@ pub mod desk_translate;
 pub mod desk_notice;
 #[cfg(windows)]
 pub mod paint_bench;
+#[cfg(windows)]
+pub mod scroll_bench;
 pub mod panels;
 pub mod pose_timer;
 pub mod qm_buttons;

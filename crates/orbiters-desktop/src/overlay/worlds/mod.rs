@@ -2905,7 +2905,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
     pub fn wants_paint(&self) -> bool {
         // The CPU replay draws at frozen time with acknowledged local pictures.
         // A real-time caret/fade tick must not keep that settled fixture busy.
-        if self.paint_fixture.is_some() { return self.hole_changed || self.panel.dirty || self.facts_pending; }
+        if self.paint_fixture.as_ref().is_some_and(|f| !f.live_timing) { return self.hole_changed || self.panel.dirty || self.facts_pending; }
         let since = self.last_paint.map(|t| self.now().saturating_duration_since(t));
         // (while a trackpad's scroll or its spring moves the list, at each of the display's frames)
         let due = since.is_none_or(|t| t >= Duration::from_millis(if self.panel.gliding() { 4 } else { 22 }));

@@ -62,25 +62,34 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// A turn of the loop with nothing showing: Esc and R are looked at, with the game in front, and nothing else happens.
 const REST: Duration = Duration::from_millis(33);
 /// With something showing: the pointer follows at about 120 a second, each panel at most once a frame.
-const TURN: Duration = Duration::from_millis(8);
+pub(super) const TURN: Duration = Duration::from_millis(8);
 /// VRChat's main window's class.
 const UNITY_CLASS: &str = "UnityWndClass";
 
-
-pub fn run(args: &[String]) -> anyhow::Result<()> {
-    let endpoint = Endpoint::from_args(args).context("--orbit-desktop needs --service <port> <token>")?;
+/// Initializes per-monitor DPI awareness and WinRT MTA for the desktop overlay process or benchmark.
+pub(super) fn init_dpi_and_winrt() {
     // SAFETY: at the start of the process, before any window.
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = RoInitialize(RO_INIT_MULTITHREADED);
     }
+}
+
+/// Constructs the production desktop-overlay `Panels` instance (shared with `--orbit-scroll-bench`).
+pub(super) fn desktop_panels(backend: Ctl) -> Panels {
+    Panels::new(backend, 1.0, true).in_windows()
+}
+
+pub fn run(args: &[String]) -> anyhow::Result<()> {
+    let endpoint = Endpoint::from_args(args).context("--orbit-desktop needs --service <port> <token>")?;
+    init_dpi_and_winrt();
     let client = Client::connect(&endpoint, Role::Orbit)?;
     let backend: Ctl = Arc::new(crate::backend::Remote(client.clone()));
     crate::member::through(backend.clone());
     crate::usage::forward(backend.clone());
     let mut game = Game::default();
     let mut windows = Windows::default();
-    let mut panels = Panels::new(backend.clone(), 1.0, true).in_windows();
+    let mut panels = desktop_panels(backend.clone());
     let mut watcher = Watcher::default();
     // The capture and its looks, off this thread: nothing here waits for the GPU.
     let looker = Looker::start();
@@ -679,7 +688,7 @@ fn shown_windows(windows: &Windows, pointer: &pointer::Pointer, corner: &Corner,
     all
 }
 
-fn pump() {
+pub(super) fn pump() {
     let mut msg = MSG::default();
     // SAFETY: this thread's own messages.
     unsafe {
@@ -1599,7 +1608,7 @@ fn place_in_order(list: &mut HashMap<Zone, PanelWindow>, showing: &[(Zone, POINT
 }
 
 /// Where the panel's window goes and its alpha ([`desk_shared::spot`]).
-fn placed_at(panel: &Panel, origin: Pos2) -> (Zone, POINT, u8) {
+pub(super) fn placed_at(panel: &Panel, origin: Pos2) -> (Zone, POINT, u8) {
     let (zone, [x, y], alpha) = desk_shared::spot(panel, origin);
     (zone, POINT { x, y }, alpha)
 }

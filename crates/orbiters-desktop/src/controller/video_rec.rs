@@ -211,7 +211,7 @@ fn plan_video_start(from_vr: bool, camera_open_said: Option<bool>, spout_live: b
 }
 
 impl Controller {
-    pub fn start_video_recording(self: &Shared, from_vr: bool) {
+    pub fn start_video_recording(self: &Shared, from_vr: bool, from_tools: bool) {
         let mut active = self.video_rec.locked();
         if !orbiters_video::is_supported() || active.shutdown || active.control.is_some() {
             return;
@@ -263,6 +263,7 @@ impl Controller {
                 mic,
                 guide,
                 window_mode,
+                desktop_badge: window_mode || (!from_vr && from_tools),
                 state: VideoRecState::Starting,
                 ..Default::default()
             }
@@ -455,10 +456,10 @@ mod tests {
     fn ipc_overlay_stop_and_shutdown_during_start_leave_no_worker_or_camera_loan() {
         let ctl = Controller::new(orbiters_core::settings::Settings::default());
         ctl.update(|s| { s.vrchat.pid = Some(std::process::id()); s.camera_open_said = Some(true); });
-        ctl.start_video_recording(true);
+        ctl.start_video_recording(true, false);
         assert_eq!(ctl.view().video_rec.state, VideoRecState::Starting);
         let id = ctl.view().video_rec.session;
-        ctl.start_video_recording(false);
+        ctl.start_video_recording(false, true);
         assert_eq!(ctl.view().video_rec.session, id);
         ctl.video_indicator(id.wrapping_add(1), orbiters_core::clock::now_ns());
         assert!(!ctl.video_rec.locked().control.as_ref().unwrap().visible(orbiters_core::clock::now_ns()));
@@ -467,7 +468,7 @@ mod tests {
         assert_eq!(ctl.view().video_rec.state, VideoRecState::Idle);
         assert!(ctl.video_rec.locked().worker.is_none());
         assert!(ctl.camera_stream_owners.locked().iter().all(|owner| !owner));
-        ctl.start_video_recording(false);
+        ctl.start_video_recording(false, true);
         assert_eq!(ctl.view().video_rec.state, VideoRecState::Idle);
     }
 
@@ -475,7 +476,7 @@ mod tests {
     fn vr_without_camera_refuses_cleanly_and_touches_no_osc() {
         let (ctl, vrchat) = osc_controller();
         ctl.update(|s| s.camera_open_said = Some(false));
-        ctl.start_video_recording(true);
+        ctl.start_video_recording(true, false);
         assert_eq!(ctl.view().video_rec.state, VideoRecState::Idle);
         assert!(recv_osc(&vrchat, Duration::from_millis(200)).is_empty(), "must never send OSC to open VRChat's camera");
         assert!(ctl.camera_stream_owners.locked().iter().all(|o| !o));
@@ -494,12 +495,25 @@ mod tests {
             s.vrchat.pid = Some(std::process::id());
             s.camera_open_said = Some(false);
         });
-        ctl.start_video_recording(false);
+        ctl.start_video_recording(false, true);
         assert_eq!(ctl.view().video_rec.state, VideoRecState::Starting);
         assert!(ctl.view().video_rec.window_mode, "desktop with no camera out records the desktop window");
         assert!(ctl.camera_stream_owners.locked().iter().all(|o| !o));
         ctl.stop_video_recording_now();
         assert_eq!(ctl.view().video_rec.state, VideoRecState::Idle);
+    }
+
+    #[test]
+    fn tools_keeps_a_desktop_stop_badge_for_a_camera_source() {
+        let (ctl, _) = osc_controller();
+        ctl.start_video_recording(false, true);
+        let snap = ctl.view();
+        assert_eq!(snap.video_rec.state, VideoRecState::Starting);
+        assert!(snap.video_rec.desktop_badge);
+        assert!(!snap.video_rec.window_mode);
+        ctl.stop_video_recording_now();
+        assert!(!ctl.view().video_rec.desktop_badge);
+        ctl.shutdown();
     }
 
     #[test]

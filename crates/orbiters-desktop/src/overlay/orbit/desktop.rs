@@ -174,15 +174,14 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             *m = rest;
             mine.into_iter().map(|(down, _)| down).collect()
         });
-        if badge_clicks.into_iter().any(|down| down) && snap.video_rec.window_mode && matches!(snap.video_rec.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording) {
+        if badge_clicks.into_iter().any(|down| down) && snap.video_rec.desktop_badge && matches!(snap.video_rec.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording) {
             clicks.play();
             backend.stop_video();
         }
         // Desktop window video recording excludes every Orbiters overlay window from capture via
         // SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE), restoring WDA_NONE as soon as recording ends.
-        let exclude_capture = !snap.video_rec.from_vr
-            && snap.video_rec.window_mode
-            && snap.video_rec.state != crate::state::VideoRecState::Idle;
+        let recording = matches!(snap.video_rec.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording);
+        let exclude_capture = snap.video_rec.window_mode && recording;
         EXCLUDE_OVERLAYS.with(|c| c.set(exclude_capture));
         let found = game.find(&snap);
         // Exclusive full screen shows no other window: say so, and do nothing.
@@ -210,12 +209,11 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             // Laid again, in order, when the layer changes or another window came between VRChat's and ours.
             let layer = (!keyboard).then_some(game);
             let changed = stack::set(layer);
-            if changed || layer.is_some_and(|g| !stack::holds(g, &shown_windows(&windows, &pointer, &corner, &pill, &translations, &[notice.window.as_ref(), gun_card.window.as_ref(), capture_card.window.as_ref(), video_badge.window.as_ref()]))) {
+            if changed || layer.is_some_and(|g| !stack::holds(g, &shown_windows(&windows, &pointer, &corner, &pill, &translations, &[notice.window.as_ref(), gun_card.window.as_ref(), capture_card.window.as_ref()]))) {
                 // The translations lowest: they lie on VRChat's text, under anything of ours.
                 translations.raise();
                 windows.raise_all();
                 pill.raise();
-                video_badge.raise();
                 notice.raise();
                 gun_card.raise();
                 capture_card.raise();
@@ -225,7 +223,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         }
         // Keep the floating desktop recording badge visible & heartbeating for desktop window recordings
         // (both while VRChat is on screen and while minimized, hiding immediately if VRChat exits).
-        if exclude_capture && snap.vrchat.running && snap.vrchat.pid.is_some() {
+        if snap.video_rec.desktop_badge && recording && !exclusive && snap.vrchat.running && snap.vrchat.pid.is_some() {
             video_badge.show(&snap, shown_on.map(|w| (client_origin(w), client_size(w))));
         } else {
             video_badge.hide();
@@ -1417,8 +1415,9 @@ impl PanelWindow {
         }
         let affinity = if exclude { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
         // SAFETY: live window owned by this thread; best-effort on older Windows versions.
-        let _ = unsafe { SetWindowDisplayAffinity(self.hwnd, affinity) };
-        self.excluded.set(exclude);
+        if unsafe { SetWindowDisplayAffinity(self.hwnd, affinity) }.is_ok() {
+            self.excluded.set(exclude);
+        }
     }
 
     /// Whether its painted pixels take the mouse from what is under them, from now on: with `false` every pixel of it lets the mouse through, as if it were not there.
@@ -1464,10 +1463,7 @@ impl PanelWindow {
                 }
             };
             let first_bitmap = SelectObject(dc, bitmap.into());
-            let excluded = EXCLUDE_OVERLAYS.with(|c| c.get());
-            if excluded {
-                let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-            }
+            let excluded = EXCLUDE_OVERLAYS.with(|c| c.get()) && SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE).is_ok();
             Ok(Self { hwnd, dc, bitmap, bits: bits.cast(), size: SIZE { cx: width as i32, cy: height as i32 }, shown: false, at: POINT::default(), alpha: 0, stale: true, first_bitmap, catches: clicks, excluded: std::cell::Cell::new(excluded) })
         }
     }
@@ -2236,12 +2232,6 @@ impl VideoBadge {
         self.window.as_ref().is_some_and(|w| w.id() == id)
     }
 
-    fn raise(&self) {
-        if let Some(window) = self.window.as_ref().filter(|w| w.shown) {
-            window.raise();
-        }
-    }
-
     fn hide(&mut self) {
         if let Some(window) = self.window.as_mut() {
             window.hide();
@@ -2251,9 +2241,12 @@ impl VideoBadge {
 
     fn presented_for(&self, snap: &Snapshot) -> bool {
         let s = &snap.video_rec;
-        self.window.as_ref().is_some_and(|w| w.presented())
-            && self.displayed == Some((s.session, s.mic, s.state))
-            && matches!(s.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording)
+        self.displayed == Some((s.session, s.mic, s.state)) && self.window.as_ref().is_some_and(|w| {
+            // IsWindowVisible also reports a fully covered/off-screen window. Check the actual Stop chip.
+            let stop = POINT { x: w.at.x + w.size.cx * 85 / 100, y: w.at.y + w.size.cy / 2 };
+            let timer = POINT { x: w.at.x + w.size.cx / 4, y: stop.y };
+            w.presented() && [stop, timer].into_iter().all(|p| unsafe { windows::Win32::UI::WindowsAndMessaging::WindowFromPoint(p) } == w.hwnd)
+        })
     }
 
     fn show(&mut self, snap: &Snapshot, game_rect: Option<(Pos2, Vec2)>) {
@@ -2327,6 +2320,10 @@ impl VideoBadge {
             window.place(at, 255);
         }
         if window.presented() {
+            if !stack::topmost(window.hwnd) {
+                let flags = SWP_NOACTIVATE | SWP_NOSIZE | windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE;
+                let _ = unsafe { SetWindowPos(window.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags) };
+            }
             self.displayed = Some((s.session, s.mic, s.state));
         }
     }

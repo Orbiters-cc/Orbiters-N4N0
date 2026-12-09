@@ -82,7 +82,7 @@ pub trait Backend: Send + Sync {
     fn start_capture(&self);
     fn start_camera_recording(&self) {}
     fn video_indicator(&self, _session: u64, _shown_ns: u64) {}
-    fn start_video(&self, _from_vr: bool) {}
+    fn start_video(&self, _from_vr: bool, _from_tools: bool) {}
     fn stop_video(&self) {}
     fn camera_qr(&self, _active: bool) {}
     fn switch_demo_avatar(&self) {}
@@ -378,8 +378,8 @@ impl Backend for Remote {
     fn video_indicator(&self, session: u64, shown_ns: u64) {
         self.0.send(&ToService::VideoIndicator { session, shown_ns });
     }
-    fn start_video(&self, from_vr: bool) {
-        self.0.send(&ToService::StartVideo { from_vr });
+    fn start_video(&self, from_vr: bool, from_tools: bool) {
+        self.0.send(&ToService::StartVideo { from_vr, from_tools });
     }
     fn stop_video(&self) {
         self.0.send(&ToService::StopVideo);
@@ -727,8 +727,8 @@ impl Backend for Local {
     fn video_indicator(&self, session: u64, shown_ns: u64) {
         self.ctl.video_indicator(session, shown_ns);
     }
-    fn start_video(&self, from_vr: bool) {
-        self.ctl.start_video_recording(from_vr);
+    fn start_video(&self, from_vr: bool, from_tools: bool) {
+        self.ctl.start_video_recording(from_vr, from_tools);
     }
     fn stop_video(&self) {
         self.ctl.stop_video_recording();

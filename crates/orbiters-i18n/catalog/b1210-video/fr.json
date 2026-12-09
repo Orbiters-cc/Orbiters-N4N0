@@ -67,8 +67,8 @@
   "Per-app audio isn't available on this Windows version: other apps' sound will be in the video.": "L’audio par application n’est pas disponible sur cette version de Windows : le son des autres applications sera inclus dans la vidéo.",
   "Recording · {time} · press to stop": "Enregistrement · {time} · appuyez pour arrêter",
   "Stop · {time}": "Arrêter · {time}",
-  "Records VRChat's window to your Videos folder.": "Enregistre la fenêtre de VRChat dans votre dossier Vidéos.",
+  "Records VRChat's camera, or its window when the camera is closed.": "Enregistre la caméra de VRChat ou, si elle est fermée, la fenêtre du jeu.",
   "Recording VRChat's window. Press to save.": "Enregistrement de la fenêtre de VRChat. Appuyez pour sauvegarder.",
-  "Record a quick MP4 video from VRChat's camera.": "Enregistre rapidement une vidéo MP4 depuis la caméra de VRChat.",
+  "Record a quick MP4 video from VRChat's camera.": "Enregistrez une vidéo MP4 avec la caméra de VRChat.",
   "Quick MP4 video recording from VRChat's camera or desktop window.": "Enregistrement vidéo MP4 rapide depuis la caméra ou la fenêtre de VRChat."
 }

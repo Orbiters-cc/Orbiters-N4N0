@@ -1041,6 +1041,8 @@ pub struct VideoRecStatus {
     /// and display the floating recording badge.
     #[serde(default)]
     pub window_mode: bool,
+    /// A desktop start from All tools needs its Stop badge even when the camera supplies the frames.
+    pub desktop_badge: bool,
     /// True when Orbiters switched VRChat's camera to Stream mode for this recording (and will restore it on stop).
     #[serde(default)]
     pub switched_stream: bool,

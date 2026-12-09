@@ -3423,7 +3423,7 @@ fn tile_line(action: Action, facts: &Facts) -> Option<String> {
             crate::state::VideoRecState::Recording => return Some(tr!("Recording · {time} · press to stop", time = clock(facts.camera.video_seconds as u32))),
             crate::state::VideoRecState::Starting => tr("Starting…"),
             crate::state::VideoRecState::Stopping => tr("Saving your video."),
-            crate::state::VideoRecState::Idle => tr("Records VRChat's window to your Videos folder."),
+            crate::state::VideoRecState::Idle => tr("Records VRChat's camera, or its window when the camera is closed."),
         },
         Action::Settings => tr("These menus' look and sound"),
         Action::QuitAll => return corner_tile_line(action, facts),
@@ -3920,7 +3920,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
             crate::state::VideoRecState::Starting => (tr("Starting…").into(), tr("Preparing video recording.").into()),
             crate::state::VideoRecState::Stopping => (tr("Stopping…").into(), tr("Saving your video.").into()),
             crate::state::VideoRecState::Idle if facts.desktop && facts.sheet.is_some() => {
-                (tr("Record video").into(), tr("Records VRChat's window to your Videos folder.").into())
+                (tr("Record video").into(), tr("Records VRChat's camera, or its window when the camera is closed.").into())
             }
             crate::state::VideoRecState::Idle => (tr("Record video").into(), tr("Record a quick MP4 video from VRChat's camera.").into()),
         },

@@ -619,6 +619,12 @@ impl Painter {
     pub fn fatal(&self) -> bool { self.shared.0.locked().fatal }
     pub fn take(&self) -> Option<Frame> { self.shared.0.locked().frame.take() }
     pub fn take_parts(&self) -> Vec<PartPicture> { self.shared.0.locked().part_frames.drain().map(|(_, f)| f).collect() }
+    /// A simulated frame can advance once the worker has produced the preceding frame's updates.
+    #[cfg(test)]
+    pub(super) fn paint_pending(&self) -> bool {
+        let state = self.shared.0.locked();
+        state.working || state.request.is_some() || !state.parts.is_empty()
+    }
     pub fn busy(&self) -> bool { let s = self.shared.0.locked(); s.working || s.audit.is_some() || s.request.is_some() || s.frame.is_some() || !s.parts.is_empty() || !s.part_frames.is_empty() || !s.garbage.is_empty() }
 }
 impl Drop for Painter {

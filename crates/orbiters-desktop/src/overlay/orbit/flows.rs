@@ -3246,6 +3246,12 @@ fn a_tab_switchs_hand_overs(in_windows: bool) -> (Vec<([u32; 2], [u32; 4])>, usi
     while quiet < 12 {
         assert!(began.elapsed() < Duration::from_secs(20), "the pill never came home");
         std::thread::sleep(Duration::from_millis(if person.panels.facts.tab_slide.is_some() { 11 } else { 2 }));
+        // Inspect what each simulated frame hands over. Under a parallel test run the worker can still be
+        // drawing the last frame when the next tick is due, and legitimately coalesce intermediate steps.
+        while person.panels.stage.painter.paint_pending() {
+            assert!(began.elapsed() < Duration::from_secs(20), "the painter did not finish the tab frame");
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let handed = turn_sized(&mut person.panels, &person.snap, person.around, person.library, 0.011, person.sheet_size);
         slid |= person.panels.facts.tab_slide.is_some();
         quiet = if handed.is_empty() && person.panels.facts.tab_slide.is_none() && !person.panels.stage.painter.busy() { quiet + 1 } else { 0 };

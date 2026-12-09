@@ -907,6 +907,29 @@ fn draw_page(p: &Painter, origin: Pos2, view: &View, carded: bool, hide_keyboard
             );
             continue;
         }
+        if let layout::Content::TypeLine(_) = s.content {
+            let raw = layout::slot_text_with(menu, s, false, layout::Glyphs::Fonts);
+            let has_caret = raw.ends_with('|');
+            let body = raw.strip_suffix('|').unwrap_or(&raw);
+            let r = rect(s.rect(), origin);
+            let font = theme::font(s.size as f32 * 0.82, weight::REGULAR);
+            let ink = pal.style(s.style);
+            let center_y = r.center().y;
+            let text_w = if body.is_empty() { 0.0 } else { p.layout_no_wrap(body.to_string(), font.clone(), ink).size().x };
+            if field_focused && menu.typed_cursor.all && text_w > 0.0 {
+                let half = (font.size * 0.62).max(11.0);
+                p.rect_filled(Rect::from_min_max(pos2(r.min.x - 2.0, center_y - half), pos2(r.min.x + text_w + 2.0, center_y + half)), theme::radius(4.0), theme::alpha(pal.accent, 0.30));
+            }
+            if !body.is_empty() {
+                p.text(pos2(r.min.x, center_y), Align2::LEFT_CENTER, body, font.clone(), ink);
+            }
+            if field_focused && has_caret && !menu.typed_cursor.all {
+                let half = (font.size * 0.58).max(10.0);
+                let cx = r.min.x + if body.is_empty() { 0.0 } else { text_w + 1.5 };
+                p.rect_filled(Rect::from_min_max(pos2(cx, center_y - half), pos2(cx + 2.0, center_y + half)), theme::radius(1.0), pal.accent);
+            }
+            continue;
+        }
         slot(p, s, &layout::slot_text_with(menu, s, false, layout::Glyphs::Fonts), origin, pal);
     }
     for pic in &layout.pictures {

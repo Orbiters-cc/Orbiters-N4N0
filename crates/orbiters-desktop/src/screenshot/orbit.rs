@@ -2980,12 +2980,9 @@ fn youtube_search_picture(facts: &Facts, history_pointed: bool, px: [u32; 2]) ->
     for _ in 0..2 {
         canvas.paint(0.4, |p| {
             let view = crate::overlay::menu_ui::View { menu: &menu, hover: None, pressed: None, picture: &none, time: 0.4, skin: &skin };
-            panels::menu_page(p, &view);
+            panels::menu_page_for(p, &view, facts.desktop, true);
             let hover = history_pointed.then_some(panels::history_sheet::ON_MENU);
-            panels::history_sheet::draw_on_menu(p, &menu, hover, None);
-            if facts.desktop {
-                crate::overlay::orbit::type_hint(p, None);
-            }
+            panels::history_sheet::draw_on_menu(p, &menu, facts.desktop, &facts.history.rows, facts.history.copied, hover, None);
         });
     }
     let from = canvas.pixels().to_vec();

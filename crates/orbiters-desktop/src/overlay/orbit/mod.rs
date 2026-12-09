@@ -2179,6 +2179,10 @@ impl Panels {
             self.open_sheet(Sheet::Tracking, title, snap);
         } else {
             self.open_sheet(Sheet::Menu, title, snap);
+            if target == Target::YouTube {
+                self.history.look_now();
+                self.history_asked = None;
+            }
         }
         let kept = self.kept_pages.get(title).copied();
         let host = &mut self.stage.host;
@@ -2984,6 +2988,9 @@ impl Panels {
         let facts = self.facts_of(snap);
         super::record_phase(4, facts_at.elapsed());
         if facts != self.facts {
+            if facts.sheet == Some(Sheet::Menu) && facts.history != self.facts.history {
+                self.stage.host.dirty = true;
+            }
             self.facts = facts;
             for panel in &mut self.list {
                 panel.dirty = true;
@@ -3020,15 +3027,24 @@ impl Panels {
                 panel.dirty = panel.dirty || self.stage.host.dirty;
             }
         }
-        // YouTube's History (REQUEST19 2): its store read while its page shows, the pictures of the rows in view asked for
-        // (the menu's own cache, as YouTube's results' are).
-        if self.facts.sheet == Some(Sheet::VideoHistory) {
+        // YouTube's History (REQUEST19 2) and YouTube search's empty-query recent suggestions: its store read while its
+        // page shows, the pictures of the rows in view asked for (the menu's own cache, as YouTube's results' are).
+        let on_video_history = self.facts.sheet == Some(Sheet::VideoHistory);
+        let on_yt_search = self.facts.sheet == Some(Sheet::Menu) && panels::history_sheet::on_search(&self.stage.host.menu);
+        if on_video_history || on_yt_search {
             let read = self.history.follow(Instant::now());
-            let wanted = self.history.pictures_wanted(self.facts.gallery_scroll);
+            let wanted = if on_video_history {
+                self.history.pictures_wanted(self.facts.gallery_scroll)
+            } else {
+                self.history.recent_pictures_wanted(panels::history_sheet::RECENT_MAX)
+            };
             if self.history_asked.as_ref() != Some(&wanted) {
                 self.history_asked = Some(wanted.clone());
                 let host = &mut self.stage.host;
                 host.effects(vec![Effect::Thumbnails(wanted)], snap, &self.backend);
+            }
+            if read && on_yt_search {
+                self.stage.host.dirty = true;
             }
             if let Some(panel) = self.takeover.as_mut() {
                 panel.dirty = panel.dirty || read || self.stage.host.dirty;
@@ -3278,6 +3294,10 @@ impl Panels {
                 let copied = self.history_copied.filter(|(_, at)| at.elapsed() < Duration::from_secs(2)).map(|(i, _)| i);
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
                 self.history.facts(self.facts.gallery_scroll, copied, snap.vrchat.log_found, now, |id| self.stage.host.picture(id, false))
+            } else if self.facts.sheet == Some(Sheet::Menu) && panels::history_sheet::show_recent(&self.stage.host.menu) {
+                let copied = self.history_copied.filter(|(_, at)| at.elapsed() < Duration::from_secs(2)).map(|(i, _)| i);
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                self.history.recent_facts(panels::history_sheet::RECENT_MAX, copied, snap.vrchat.log_found, now, |id| self.stage.host.picture(id, false))
             } else {
                 Default::default()
             },
@@ -3554,13 +3574,17 @@ impl Panels {
                 if i == count {
                     match sheet {
                         Some(Sheet::Menu) => {
-                            if desktop && self.stage.host.menu.shows_keyboard() && p.y >= KEYS_TOP {
-                                return None;
-                            }
                             let menu = self.stage.presented_scene.as_ref().and_then(|s| s.menu()).unwrap_or(&self.stage.host.menu);
-                            let page = layout::cached(ScreenPage::of(menu));
-                            // YouTube's History, in the place of the menu's own Back on its search (REQUEST19 2).
-                            panels::history_sheet::menu_hit(menu, p).or_else(|| layout::hit_pointable(page, menu, p.x, p.y).map(|(element, _)| element))
+                            let recent_count = self.history.videos().map_or(0, |v| v.len().min(panels::history_sheet::RECENT_MAX));
+                            // YouTube's History button & empty-query recent videos (check before desktop KEYS_TOP filter).
+                            if let Some(hit) = panels::history_sheet::menu_hit(menu, desktop, recent_count, p) {
+                                Some(hit)
+                            } else if desktop && menu.shows_keyboard() && p.y >= KEYS_TOP {
+                                None
+                            } else {
+                                let page = layout::cached(ScreenPage::of(menu));
+                                layout::hit_pointable(page, menu, p.x, p.y).map(|(element, _)| element)
+                            }
                         }
                         Some(Sheet::Worlds) => {
                             worlds_hover = Some((p.x, p.y));
@@ -3617,8 +3641,17 @@ impl Panels {
         }
         // The caption says what is pointed at.
         let pointed = self.list.iter().find_map(|p| p.hover.and_then(|i| p.items.get(i)).map(|item| item.action)).or_else(|| self.takeover.as_ref().filter(|_| matches!(sheet, Some(Sheet::All | Sheet::Pictures))).and_then(|p| p.hover.and_then(|i| p.items.get(i)).map(|item| item.action)))
-            // History on YouTube's search is an icon: the caption says what it is.
-            .or_else(|| (sheet == Some(Sheet::Menu) && self.takeover.as_ref().and_then(|p| p.hover) == Some(panels::history_sheet::ON_MENU)).then_some(Action::VideoHistory));
+            // History on YouTube's search is an icon, and the 3 recently watched rows copy/play on one press.
+            .or_else(|| {
+                (sheet == Some(Sheet::Menu)).then(|| {
+                    let h = self.takeover.as_ref().and_then(|p| p.hover)?;
+                    if h == panels::history_sheet::ON_MENU {
+                        Some(Action::VideoHistory)
+                    } else {
+                        panels::history_sheet::recent_index(h).map(Action::HistoryCopy)
+                    }
+                }).flatten()
+            });
         if pointed != self.facts.pointed {
             self.facts.pointed = pointed;
             self.caption_dirty();
@@ -3708,6 +3741,15 @@ impl Panels {
                 crate::usage::press(&usage_name(&Action::VideoHistory));
                 out.clicked = true;
                 self.act(Action::VideoHistory, snap, &mut out);
+                return out;
+            }
+            // Recently watched video suggestion on empty YouTube search: one press plays (copies link).
+            Some(Sheet::Menu) if self.takeover.as_ref().and_then(|p| p.hover).and_then(panels::history_sheet::recent_index).is_some() => {
+                let i = self.takeover.as_ref().and_then(|p| p.hover).and_then(panels::history_sheet::recent_index).unwrap();
+                crate::usage::press(&usage_name(&Action::HistoryCopy(i)));
+                out.clicked = true;
+                self.act(Action::HistoryCopy(i), snap, &mut out);
+                self.stage.host.dirty = true;
                 return out;
             }
             Some(Sheet::Menu) => {
@@ -5426,7 +5468,15 @@ impl Panels {
         page.items.clone_from(&frame.items);
         page.hover = match &frame.scene {
             page_painter::Scene::Native => self.sheet_pointer.and_then(|p| panels::hit(&frame.items, p)),
-            page_painter::Scene::Menu { menu, .. } => self.sheet_pointer.and_then(|p| panels::history_sheet::menu_hit(menu, p).or_else(|| layout::hit_pointable(layout::cached(ScreenPage::of(menu)), menu, p.x, p.y).map(|(n, _)| n))),
+            page_painter::Scene::Menu { menu, hide_keyboard, .. } => self.sheet_pointer.and_then(|p| {
+                panels::history_sheet::menu_hit(menu, *hide_keyboard, frame.facts.history.rows.len(), p).or_else(|| {
+                    if *hide_keyboard && menu.shows_keyboard() && p.y >= KEYS_TOP {
+                        None
+                    } else {
+                        layout::hit_pointable(layout::cached(ScreenPage::of(menu)), menu, p.x, p.y).map(|(n, _)| n)
+                    }
+                })
+            }),
             page_painter::Scene::Worlds(_) => None,
         };
         page.painted = true; page.again = false; page.dirty |= first || page.hover != frame.hover || page.pressed != frame.pressed;
@@ -5748,13 +5798,15 @@ impl Panels {
                     let view = View { menu: &host.menu, hover, pressed, picture: &picture, time, skin: &stage.skin };
                     let hide_keyboard = self.facts.desktop;
                     let field_focused = !self.facts.desktop || self.menu_typing;
+                    let recent_rows = &self.facts.history.rows;
+                    let recent_copied = self.facts.history.copied;
                     stage.canvas.paint(time, |p| {
                         if retro {
                             menu_retro::draw_for(p, pos2(0.0, 0.0), &view, hide_keyboard);
                         } else {
                             panels::menu_page_for(p, &view, hide_keyboard, field_focused);
                         }
-                        panels::history_sheet::draw_on_menu(p, &host.menu, hover, pressed);
+                        panels::history_sheet::draw_on_menu(p, &host.menu, hide_keyboard, recent_rows, recent_copied, hover, pressed);
                     });
                     stage.canvas_to(panel, &mut show);
                 }
@@ -6613,34 +6665,6 @@ impl Stage {
             super::record_phase(3, phase.elapsed());
             show(panel, changed);
         }
-    }
-}
-
-/// Over the keyboard of N4N0's search page on a desktop, where a real one is under the hands: what to do instead.
-pub(crate) fn type_hint(p: &egui::Painter, playing: Option<&str>) {
-    use orbiters_ui::{icons, theme, widgets};
-    let area = egui::Rect::from_min_max(pos2(0.0, KEYS_TOP), pos2(layout::WIDTH as f32, layout::HEIGHT as f32));
-    p.rect_filled(area, 0.0, panels::look::opaque());
-    widgets::icon(p, area.center() - vec2(0.0, 26.0), icons::KEYBOARD, 56.0, panels::look::label());
-    p.text(area.center() + vec2(0.0, 24.0), egui::Align2::CENTER_CENTER, tr("Type on your keyboard"), theme::font(22.0, theme::weight::BOLD), panels::look::label());
-    p.text(area.center() + vec2(0.0, 54.0), egui::Align2::CENTER_CENTER, tr("Enter searches"), theme::font(15.0, theme::weight::MEDIUM), panels::look::muted());
-    // What the world's player has now, which is what a search here would replace.
-    if let Some(title) = playing {
-        let row = egui::Rect::from_center_size(pos2(area.center().x, area.bottom() - 42.0), vec2(area.width() - 96.0, 56.0));
-        p.rect_filled(row, theme::radius(10.0), panels::look::tile());
-        widgets::icon(p, pos2(row.left() + 30.0, row.center().y), icons::MONITOR_PLAY, 26.0, panels::look::label());
-        let font = theme::font(13.0, theme::weight::SEMIBOLD);
-        p.text(pos2(row.left() + 56.0, row.center().y - 11.0), egui::Align2::LEFT_CENTER, tr("In this world's player"), font, panels::look::muted());
-        let font = theme::font(16.0, theme::weight::SEMIBOLD);
-        let room = row.width() - 72.0;
-        let mut shown = title.to_string();
-        while shown.chars().count() > 8 && p.layout_no_wrap(shown.clone(), font.clone(), egui::Color32::WHITE).size().x > room {
-            shown.pop();
-            shown = format!("{}…", shown.trim_end_matches('…'));
-            shown.pop();
-            shown.push('…');
-        }
-        p.text(pos2(row.left() + 56.0, row.center().y + 11.0), egui::Align2::LEFT_CENTER, shown, font, panels::look::label());
     }
 }
 

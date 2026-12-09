@@ -361,11 +361,13 @@ impl Engine {
         let hover = match &mut request.scene {
             Scene::Native => request.pointer.and_then(|p| panels::hit(&items, p)).or(request.hover),
             Scene::Menu { menu, hide_keyboard, .. } => request.pointer.and_then(|p| {
-                if *hide_keyboard && menu.shows_keyboard() && p.y >= super::KEYS_TOP {
-                    return None;
-                }
-                let page = orbiters_n4n0_core::menu::layout::cached(orbiters_n4n0_core::menu::layout::ScreenPage::of(menu));
-                panels::history_sheet::menu_hit(menu, p).or_else(|| orbiters_n4n0_core::menu::layout::hit_pointable(page, menu, p.x, p.y).map(|(n, _)| n))
+                panels::history_sheet::menu_hit(menu, *hide_keyboard, request.facts.history.rows.len(), p).or_else(|| {
+                    if *hide_keyboard && menu.shows_keyboard() && p.y >= super::KEYS_TOP {
+                        return None;
+                    }
+                    let page = orbiters_n4n0_core::menu::layout::cached(orbiters_n4n0_core::menu::layout::ScreenPage::of(menu));
+                    orbiters_n4n0_core::menu::layout::hit_pointable(page, menu, p.x, p.y).map(|(n, _)| n)
+                })
             }).or(request.hover),
             Scene::Worlds(scene) => { scene.point(request.pointer); None }
         };
@@ -383,7 +385,7 @@ impl Engine {
                     let view = super::View { menu, skin, picture: &picture, time: request.time, hover, pressed: request.pressed };
                     if *retro { super::menu_retro::draw_for(p, egui::Pos2::ZERO, &view, *hide_keyboard); }
                     else { panels::menu_page_for(p, &view, *hide_keyboard, *field_focused); }
-                    panels::history_sheet::draw_on_menu(p, menu, hover, request.pressed);
+                    panels::history_sheet::draw_on_menu(p, menu, *hide_keyboard, &request.facts.history.rows, request.facts.history.copied, hover, request.pressed);
                 }
                 Scene::Worlds(scene) => scene.draw(p),
             });

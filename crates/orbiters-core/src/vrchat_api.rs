@@ -1949,7 +1949,6 @@ impl Client {
                 if approval.cookies.auth.is_empty() { return Err(Error::InvalidResponse); }
                 return Ok(DeviceStatus::Approved(approval));
             }
-            return Ok(DeviceStatus::Pending);
         }
         let msg = json.error.as_ref().map(|e| e.message.as_str());
         Ok(match msg {
@@ -1957,6 +1956,7 @@ impl Client {
             Some("slow_down") => DeviceStatus::SlowDown,
             Some("expired_token") => DeviceStatus::Expired,
             Some("access_denied") => DeviceStatus::Denied,
+            None if response.status == 200 => DeviceStatus::Pending,
             _ => return Err(Error::Refused(response.status, String::new())),
         })
     }
@@ -4553,6 +4553,19 @@ pub(crate) mod tests {
         assert_eq!(call_shape("POST", "https://api.vrchat.cloud/api/1/auth/device/code"), "POST /auth/device/code");
         assert_eq!(call_shape("POST", "https://api.vrchat.cloud/api/1/auth/device/status"), "POST /auth/device/status");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_successful_http_poll_still_honors_the_device_status_in_its_body() {
+        let (mut client, _) = mock(vec![
+            response(200, r#"{"status":"pending"}"#, &[]),
+            response(200, r#"{"error":{"message":"slow_down"}}"#, &[]),
+            response(200, r#"{"error":{"message":"access_denied"}}"#, &[]),
+            response(200, r#"{"error":{"message":"expired_token"}}"#, &[]),
+        ]);
+        for expected in [DeviceStatus::Pending, DeviceStatus::SlowDown, DeviceStatus::Denied, DeviceStatus::Expired] {
+            assert_eq!(client.poll_device_login("fixture"), Ok(expected));
+        }
     }
 
     #[test]

@@ -26,11 +26,13 @@ pub struct SoundSettings {
     pub message: bool,
     pub boop: bool,
     pub other: bool,
+    pub group_photo: bool,
+    pub want_to_play: bool,
 }
 
 impl Default for SoundSettings {
     fn default() -> Self {
-        Self { on: true, volume: 0.8, sent: true, message: true, boop: true, other: true }
+        Self { on: true, volume: 0.8, sent: true, message: true, boop: true, other: true, group_photo: true, want_to_play: true }
     }
 }
 

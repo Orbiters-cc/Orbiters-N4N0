@@ -422,6 +422,8 @@ pub static ENTRIES: &[Entry] = &[
     e("voice.sounds-sent", Voice, SOUNDS, super::settings_sounds::SENT, super::settings_sounds::SENT_ABOUT, SOUND_WORDS).controls(&["sounds-sent", "sounds-play-sent", mark("Play")]),
     e("voice.sounds-message", Voice, SOUNDS, super::settings_sounds::MESSAGE, super::settings_sounds::MESSAGE_ABOUT, SOUND_WORDS).controls(&["sounds-message", "sounds-play-message", mark("Play")]),
     e("voice.sounds-boop", Voice, SOUNDS, super::settings_sounds::BOOP, super::settings_sounds::BOOP_ABOUT, SOUND_WORDS).controls(&["sounds-boop", "sounds-play-boop", mark("Play")]),
+    e("voice.sounds-group-photo", Voice, SOUNDS, super::settings_sounds::GROUP_PHOTO, super::settings_sounds::GROUP_PHOTO_ABOUT, SOUND_WORDS).controls(&["sounds-group-photo", "sounds-play-group-photo", mark("Play")]),
+    e("voice.sounds-want-to-play", Voice, SOUNDS, super::settings_sounds::WANT_TO_PLAY, super::settings_sounds::WANT_TO_PLAY_ABOUT, SOUND_WORDS).controls(&["sounds-want-to-play", "sounds-play-want-to-play", mark("Play")]),
     e("voice.sounds-other", Voice, SOUNDS, super::settings_sounds::OTHER, super::settings_sounds::OTHER_ABOUT, SOUND_WORDS).controls(&["sounds-other", "sounds-play-other", mark("Play")]),
     e("voice.wake", Voice, mark("N4N0's ears"), mark("Wake word"), mark("Start a sentence with “Nano” (N4N0 said aloud) and N4N0 hears it, any time. Every sentence is transcribed on this computer to find it; none is kept."), mark("Nano listen voice hands-free")).controls(&["n4n0-wake"]),
     e("voice.mute", Voice, mark("N4N0's ears"), mark("Mute VRChat while I hold Talk"), mark("The sentence for N4N0 stays out of the world."), mark("mute talk push to talk")).controls(&["n4n0-mute"]),

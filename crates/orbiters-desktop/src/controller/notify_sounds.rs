@@ -19,17 +19,19 @@ use orbiters_core::social::{Kind, Way};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-/// The four sounds.
+/// The notification sounds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Cue {
     Sent,
     Message,
     Boop,
     Other,
+    GroupPhoto,
+    WantToPlay,
 }
 
 impl Cue {
-    pub const ALL: [Cue; 4] = [Cue::Sent, Cue::Message, Cue::Boop, Cue::Other];
+    pub const ALL: [Cue; 6] = [Cue::Sent, Cue::Message, Cue::Boop, Cue::Other, Cue::GroupPhoto, Cue::WantToPlay];
 
     /// Its sound.
     pub fn sound(self) -> orbiters_sound::sounds::Notification {
@@ -39,6 +41,8 @@ impl Cue {
             Cue::Message => s::MESSAGE,
             Cue::Boop => s::BOOP,
             Cue::Other => s::OTHER,
+            Cue::GroupPhoto => s::GROUP_PHOTO,
+            Cue::WantToPlay => s::WANT_TO_PLAY,
         }
     }
 
@@ -49,12 +53,16 @@ impl Cue {
             Cue::Message => settings.message,
             Cue::Boop => settings.boop,
             Cue::Other => settings.other,
+            Cue::GroupPhoto => settings.group_photo,
+            Cue::WantToPlay => settings.want_to_play,
         }
     }
 
     /// Which wins when several arrive together.
     fn rank(self) -> u8 {
         match self {
+            Cue::GroupPhoto => 5,
+            Cue::WantToPlay => 4,
             Cue::Message => 3,
             Cue::Boop => 2,
             Cue::Other => 1,
@@ -134,15 +142,18 @@ pub fn looking() -> Option<String> {
     LOOKING.locked().as_ref().filter(|(_, until)| Instant::now() < *until).map(|(p, _)| p.clone())
 }
 
-/// The player: Windows' default output, the four sounds rendered once.
+/// The player: Windows' default output, each sound rendered lazily the first time it plays.
 struct Player {
     output: orbiters_sound::Output,
-    rendered: OnceLock<Vec<Arc<orbiters_sound::Sound>>>,
+    rendered: [OnceLock<Arc<orbiters_sound::Sound>>; Cue::ALL.len()],
 }
 
 fn player() -> &'static Player {
     static PLAYER: OnceLock<Player> = OnceLock::new();
-    PLAYER.get_or_init(|| Player { output: orbiters_sound::Output::new(), rendered: OnceLock::new() })
+    PLAYER.get_or_init(|| Player {
+        output: orbiters_sound::Output::new(),
+        rendered: std::array::from_fn(|_| OnceLock::new()),
+    })
 }
 
 /// A number in 0 … 1 for Variation's detune, different each play.
@@ -162,9 +173,9 @@ pub fn play(cue: Cue, volume: f32) {
     }
     let _ = std::thread::Builder::new().name("notify-sound".into()).spawn(move || {
         let p = player();
-        let rendered = p.rendered.get_or_init(|| Cue::ALL.iter().map(|c| Arc::new(c.sound().render(orbiters_sound::RATE))).collect());
         let index = Cue::ALL.iter().position(|c| *c == cue).unwrap_or(0);
-        let sound = cue.sound().played(&rendered[index], random()).louder(20.0 * (volume.clamp(0.01, 1.0) as f64).log10());
+        let base = p.rendered[index].get_or_init(|| Arc::new(cue.sound().render(orbiters_sound::RATE)));
+        let sound = cue.sound().played(base, random()).louder(20.0 * (volume.clamp(0.01, 1.0) as f64).log10());
         p.output.play(&Arc::new(sound));
     });
 }

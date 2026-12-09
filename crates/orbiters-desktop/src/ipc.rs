@@ -370,6 +370,10 @@ pub enum ToService {
     FriendWatch {
         command: crate::controller::friend_watch::Command,
     },
+    /// Group photo announcements & "Want to play with you" notifications (batch 1211).
+    SocialNotice {
+        command: crate::parts::social_notice::SocialNoticeCommand,
+    },
     /// VRChat's status unfolded (the window's side, the overlay's sheet), or its Retry (`force`): read again unless fresh.
     VrchatStatus {
         force: bool,
@@ -1640,6 +1644,17 @@ pub(crate) mod tests {
         s.avatar_gun = crate::controller::avatar_gun::Status { gun: true, loaded: true, choose: 1, ..Default::default() };
         s.devices = crate::devices::Status { state: crate::devices::State::Member, generation: 3, this_name: "Desk PC".into(), ..Default::default() };
         s.friend_watch.alert = Some(crate::controller::friend_watch::Alert { id: 1, friend: "usr_x".into(), text: "Pebble is in blue".into(), until_ms: 2, for_ms: 1 });
+        s.social_notice.want_to_play = Some(crate::parts::social_notice::WantToPlayCard {
+            id: 1,
+            from_id: "usr_x".into(),
+            from_name: "Kite".into(),
+            from_icon: String::new(),
+            subtitle: "The Black Cat".into(),
+            can_invite: true,
+            action: Default::default(),
+            until_ms: 2,
+            for_ms: 1,
+        });
         s.vrchat_service = crate::controller::vrchat_service::Status { health: crate::controller::vrchat_service::Health::Minor, incidents: vec!["Login issues".into()], ..Default::default() };
         s.vrchat_cache = crate::controller::vrchat_cache::Status { state: crate::controller::vrchat_cache::State::Measured, sizes: vec![(crate::controller::vrchat_cache::Kind::Web, 4)], said: None, cleaned: false, plan: 3 };
         s.quit_all = crate::controller::quit_all::Status { state: crate::controller::quit_all::State::Over, said: Some("VRChat and SteamVR closed.".into()), ended: Some(crate::controller::quit_all::Ended::Done) };

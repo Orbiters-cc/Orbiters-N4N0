@@ -542,6 +542,27 @@ impl App {
             pictures.get(&ctx, &crate::worlds::Picture::Avatar { scope, avatar_id: c.avatar_id.clone(), url: c.thumbnail.clone() }).map(|t| t.id())
         });
         crate::avatar_gun_ui::window(&ctx, &self.ctl, gun_card, lift, picture);
+        let lift = lift + gun_card.map_or(0.0, |c| crate::avatar_gun_ui::size(c).y * 1.1 + 12.0);
+        // Group photo announcement & "Want to play with you" cards (batch 1211), plus author auto-invite status bar.
+        let now_ms = crate::controller::unix_ms();
+        let gp_card = snap.social_notice.group_photo.as_ref().filter(|c| c.up(now_ms));
+        let wtp_card = snap.social_notice.want_to_play.as_ref().filter(|c| c.up(now_ms));
+        let auto_inv = snap.social_notice.auto_invite.as_ref().filter(|a| a.active(now_ms));
+        let gp_pic = gp_card.filter(|c| !c.group_icon.is_empty()).and_then(|c| {
+            let scope = crate::controller::vrchat_data::Scope::of(&snap);
+            let pictures = self.gun_pictures.get_or_insert_with(|| crate::worlds::Pictures::with_backend(&ctx, Some(self.ctl.clone())));
+            pictures.get(&ctx, &crate::worlds::Picture::Profile { scope, url: c.group_icon.clone(), user: None }).map(|t| t.id())
+        });
+        let wtp_pic = wtp_card.filter(|c| !c.from_icon.is_empty()).and_then(|c| {
+            let scope = crate::controller::vrchat_data::Scope::of(&snap);
+            let pictures = self.gun_pictures.get_or_insert_with(|| crate::worlds::Pictures::with_backend(&ctx, Some(self.ctl.clone())));
+            pictures.get(&ctx, &crate::worlds::Picture::Profile { scope, url: c.from_icon.clone(), user: Some(c.from_id.clone()) }).map(|t| t.id())
+        });
+        let (_, open_social) = crate::social_notice_ui::window(&ctx, &self.ctl, gp_card, gp_pic, wtp_card, wtp_pic, auto_inv, lift);
+        if let Some(user_id) = open_social {
+            self.set_page(Page::Social, anim::time(&ctx));
+            self.social.pick(pages::social::Conv::Person(user_id));
+        }
         if splash_on {
             splash(&ctx, full, splash_t);
         }
@@ -1314,6 +1335,11 @@ impl eframe::App for App {
                     self.sessions.gallery_mut().open_share_to(ctx, entry);
                     bring_to_front(ctx);
                 }
+            } else if let Some(user_id) = page.strip_prefix("social-user:") {
+                // "Open in Social" from a "Want to play with you" card: open the Social tab on that friend.
+                self.set_page(Page::Social, anim::time(ctx));
+                self.social.pick(pages::social::Conv::Person(user_id.to_string()));
+                bring_to_front(ctx);
             } else if let Some(name) = crate::controller::assistant::window_page(&page) {
                 // N4N0's assistant opened one of the window's pages (REQUEST20 6).
                 if self.go_named(name, anim::time(ctx)) {

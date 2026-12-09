@@ -208,6 +208,8 @@ pub trait Backend: Send + Sync {
     fn public_avatars(&self, _command: controller::public_avatars::Command) {}
     /// Friend alerts: a Stop on the list, the band's cross or its being held back (controller/friend_watch.rs).
     fn friend_watch(&self, _command: controller::friend_watch::Command) {}
+    /// Group photo announcements & "Want to play with you" notifications (controller/social_notice.rs).
+    fn social_notice(&self, _command: crate::parts::social_notice::SocialNoticeCommand) {}
     /// VRChat's caches measured, or cleaned while VRChat is closed (Home, All tools: controller/vrchat_cache.rs).
     fn vrchat_cache(&self, _ask: controller::vrchat_cache::Ask) {}
     /// VRChat's status unfolded, or its Retry (`force`): read again unless fresh (controller/vrchat_service.rs).
@@ -575,6 +577,9 @@ impl Backend for Remote {
     fn friend_watch(&self, command: controller::friend_watch::Command) {
         self.0.send(&ToService::FriendWatch { command });
     }
+    fn social_notice(&self, command: crate::parts::social_notice::SocialNoticeCommand) {
+        self.0.send(&ToService::SocialNotice { command });
+    }
     fn vrchat_cache(&self, ask: controller::vrchat_cache::Ask) {
         self.0.send(&ToService::VrchatCache { ask });
     }
@@ -924,6 +929,9 @@ impl Backend for Local {
     }
     fn friend_watch(&self, command: controller::friend_watch::Command) {
         self.ctl.friend_watch_command(command);
+    }
+    fn social_notice(&self, command: crate::parts::social_notice::SocialNoticeCommand) {
+        self.ctl.social_notice_command(command);
     }
 
     fn social(&self, command: controller::social::Command) {

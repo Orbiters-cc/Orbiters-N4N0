@@ -1,0 +1,1431 @@
+//! Friend presence heatmap and common presence (batch 1211):
+//!
+//! - Records online/offline transitions observed by Orbiters - N4N0 in a bounded per-account local SQLite database
+//!   (`<config>/social/presence-<hash>.sqlite3`) — both friends' in-game presence and the owner's own VRChat sessions.
+//! - Reads historical presence read-only from VRCX, VRCX-0 (`{prefix}_feed_online_offline`, `gamelog_location`,
+//!   `gamelog_join_leave`) and VRCNext (`friend_events`, `events`) through [`crate::vrchat_accounts::open`], plus N4N0's
+//!   own `visited-worlds.json` runs/visits for the owner's sessions.
+//! - Merges overlapping intervals across sources without double-counting and aggregates into 7×24 local-time slots
+//!   (Monday..Sunday × 00:00..23:00), accurately handling time zones, DST transitions, sessions spanning midnight,
+//!   and recency weighting (the default 3-month view weights the past 30 days 2×).
+//!
+//! Nothing of this history leaves the computer.
+
+use crate::visited;
+use crate::vrchat_accounts::{self, VrcxVariant};
+use rusqlite::{params, Connection, OpenFlags};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+/// Number of days in a week (Monday = 0 .. Sunday = 6).
+pub const DAYS: usize = 7;
+/// Number of hours in a day (00:00 .. 23:00).
+pub const HOURS: usize = 24;
+/// Total cells in a 7×24 heatmap (`day * 24 + hour`).
+pub const CELLS: usize = DAYS * HOURS;
+
+/// Maximum retention window in N4N0's own local presence database (400 days).
+pub const MAX_RETENTION_SECS: i64 = 400 * 86_400;
+/// Maximum rows kept in N4N0's own local presence database before oldest rows are pruned.
+pub const MAX_DB_ROWS: i64 = 200_000;
+/// Maximum duration of a paired Online → Offline session (18 h; covers overnight VR sleep sessions).
+const MAX_PAIRED_SESSION_SECS: i64 = 18 * 3600;
+/// Maximum duration assumed for an unclosed historical Online event with no matching Offline (2 h).
+const MAX_UNCLOSED_SESSION_SECS: i64 = 2 * 3600;
+/// Default duration for a single `gamelog_location` / visited-world entry when its length is unknown (20 min).
+const DEFAULT_VISIT_SECS: i64 = 20 * 60;
+/// Consecutive world joins within this gap belong to one continuous owner session (15 min).
+const OWNER_SESSION_GAP_SECS: i64 = 15 * 60;
+/// Intervals across sources within this gap merge into a single session (60 s).
+const MERGE_GAP_SECS: i64 = 60;
+/// Minimum duration for a valid session slice (60 s) so tiny flickers don't distort counts.
+const MIN_SESSION_SECS: i64 = 60;
+/// Recency window for the default 3-month view (last 30 days weigh 2×).
+pub const RECENT_WINDOW_DAYS: i64 = 30;
+/// Recency weight applied to the past 30 days in the default 3-month view.
+pub const RECENT_WEIGHT: f64 = 2.0;
+
+/// Selectable time period for the presence heatmap.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Period {
+    Days7,
+    Days30,
+    /// Last 3 months (90 days), with the past 30 days weighted 2× (default).
+    #[default]
+    Days90,
+    Days180,
+    Days365,
+    All,
+}
+
+impl Period {
+    pub const ALL: [Period; 6] = [
+        Period::Days7,
+        Period::Days30,
+        Period::Days90,
+        Period::Days180,
+        Period::Days365,
+        Period::All,
+    ];
+
+    /// Length of the period in days, or `None` for all recorded history.
+    pub const fn days(self) -> Option<i64> {
+        match self {
+            Period::Days7 => Some(7),
+            Period::Days30 => Some(30),
+            Period::Days90 => Some(90),
+            Period::Days180 => Some(180),
+            Period::Days365 => Some(365),
+            Period::All => None,
+        }
+    }
+
+    /// Whether the past 30 days receive 2× recency weight in this period.
+    pub const fn recency_weighted(self) -> bool {
+        matches!(self, Period::Days90)
+    }
+}
+
+/// Which local sources contributed presence data.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sources {
+    pub n4n0: bool,
+    pub vrcx: bool,
+    pub vrcx0: bool,
+    pub vrcnext: bool,
+}
+
+impl Sources {
+    pub fn any(self) -> bool {
+        self.n4n0 || self.vrcx || self.vrcx0 || self.vrcnext
+    }
+}
+
+/// A half-open UTC time interval `[start, end)` in Unix seconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Interval {
+    pub start: i64,
+    pub end: i64,
+}
+
+impl Interval {
+    pub const fn new(start: i64, end: i64) -> Self {
+        Self { start, end }
+    }
+
+    pub const fn len(self) -> i64 {
+        if self.end > self.start {
+            self.end - self.start
+        } else {
+            0
+        }
+    }
+}
+
+/// A single online/offline transition event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PresenceEvent {
+    pub at: i64,
+    pub online: bool,
+    /// Optional known session duration in seconds on an `online == false` event (e.g. VRCX `time` ms).
+    pub duration_secs: Option<i64>,
+}
+
+/// Aggregated 7×24 heatmap grid (row-major: `day * 24 + hour`, Monday = 0 .. Sunday = 6).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeatmapGrid {
+    /// Visual intensity `0..=255` (`0` = no presence in this slot).
+    pub intensity: Vec<u8>,
+    /// Share of time online in this slot over the effective period (`0..=100` %).
+    pub share_pct: Vec<u8>,
+    /// Total unweighted online minutes in this slot over the period.
+    pub raw_minutes: Vec<u32>,
+}
+
+impl Default for HeatmapGrid {
+    fn default() -> Self {
+        Self {
+            intensity: vec![0; CELLS],
+            share_pct: vec![0; CELLS],
+            raw_minutes: vec![0; CELLS],
+        }
+    }
+}
+
+impl HeatmapGrid {
+    #[inline]
+    pub fn index(day: u8, hour: u8) -> usize {
+        (day as usize).min(DAYS - 1) * HOURS + (hour as usize).min(HOURS - 1)
+    }
+
+    #[inline]
+    pub fn intensity_at(&self, day: u8, hour: u8) -> u8 {
+        self.intensity.get(Self::index(day, hour)).copied().unwrap_or(0)
+    }
+
+    #[inline]
+    pub fn share_at(&self, day: u8, hour: u8) -> u8 {
+        self.share_pct.get(Self::index(day, hour)).copied().unwrap_or(0)
+    }
+
+    #[inline]
+    pub fn minutes_at(&self, day: u8, hour: u8) -> u32 {
+        self.raw_minutes.get(Self::index(day, hour)).copied().unwrap_or(0)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.intensity.iter().all(|&v| v == 0)
+    }
+}
+
+/// Full presence and common-presence view for one friend and period, carried over IPC to desktop and overlay UI.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PresenceHeatmap {
+    pub person: String,
+    pub period: Period,
+    pub loading: bool,
+    /// True when the past 30 days are weighted 2× (default 3-month view).
+    pub weighted_recent: bool,
+    pub friend: HeatmapGrid,
+    pub overlap: HeatmapGrid,
+    /// Number of online sessions of the friend in the selected period.
+    pub session_count: u32,
+    /// Total unweighted hours the friend was online in the selected period.
+    pub friend_hours: f32,
+    /// Most active day of the week (`0` = Mon .. `6` = Sun).
+    pub peak_day: Option<u8>,
+    /// Peak 3-hour window `(start_hour, end_hour)` where `start_hour` is `0..24` and `end_hour` is `1..=24`
+    /// (wrapping past midnight when `end_hour < start_hour`, e.g. `(22, 1)` for `22:00–01:00`).
+    pub peak_hours: Option<(u8, u8)>,
+    /// Common presence overlap percentage (`0..=100`): overlap time / min(owner time, friend time).
+    pub overlap_percent: u8,
+    /// Total unweighted hours both were online at the same time in the selected period.
+    pub overlap_hours: f32,
+    /// Best common-presence window `(day, start_hour, end_hour)`.
+    pub peak_overlap: Option<(u8, u8, u8)>,
+    /// Whether any owner session data exists in this period to compute common presence.
+    pub has_owner_data: bool,
+    /// Earliest timestamp recorded across available sources (Unix seconds).
+    pub collecting_since: Option<i64>,
+    /// True when the known history is shorter than the selected period (or empty).
+    pub partial_history: bool,
+    pub sources: Sources,
+    /// Unix seconds when this view was aggregated.
+    pub computed_at: i64,
+}
+
+/// Raw merged intervals cached per `(account, person)` off the UI thread so period switches are instant.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PersonPresenceRaw {
+    pub friend_sessions: Vec<Interval>,
+    pub owner_sessions: Vec<Interval>,
+    pub earliest_known: Option<i64>,
+    pub sources: Sources,
+}
+
+/// Where an account's local presence SQLite database lives.
+pub fn db_file(account: &str) -> PathBuf {
+    db_file_in(&crate::paths::config_dir(), account)
+}
+
+pub fn db_file_in(dir: &Path, account: &str) -> PathBuf {
+    dir.join("social").join(format!("presence-{}.sqlite3", vrchat_accounts::friend_hash(account)))
+}
+
+/// Opens (or creates) N4N0's own local presence SQLite database for writing/reading.
+pub fn open_store(path: &Path) -> rusqlite::Result<Connection> {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(500));
+    const SCHEMA: &str = "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS presence_events (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, at INTEGER NOT NULL, online INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS idx_presence_user_at ON presence_events (user_id, at); CREATE INDEX IF NOT EXISTS idx_presence_at ON presence_events (at);"; // i18n: not shown (SQL)
+    conn.execute_batch(SCHEMA)?;
+    Ok(conn)
+}
+
+/// Records when N4N0 first began observing presence for this account (idempotent).
+pub fn ensure_collecting_since(conn: &Connection, now: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO meta (key, value) VALUES ('collecting_since', ?1)", // i18n: not shown (SQL)
+        params![now.to_string()],
+    )?;
+    Ok(())
+}
+
+/// Returns the timestamp when N4N0 began recording presence in this database, if set.
+pub fn collecting_since(conn: &Connection) -> Option<i64> {
+    conn.query_row(
+        "SELECT value FROM meta WHERE key = 'collecting_since'", // i18n: not shown (SQL)
+        [],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+    .and_then(|s| s.parse::<i64>().ok())
+}
+
+/// Appends a batch of `(user_id, unix_secs, online)` transitions in a single transaction.
+pub fn record_transitions(conn: &mut Connection, now: i64, events: &[(String, i64, bool)]) -> rusqlite::Result<usize> {
+    if events.is_empty() {
+        ensure_collecting_since(conn, now)?;
+        return Ok(0);
+    }
+    let tx = conn.transaction()?;
+    tx.execute(
+        "INSERT OR IGNORE INTO meta (key, value) VALUES ('collecting_since', ?1)", // i18n: not shown (SQL)
+        params![now.to_string()],
+    )?;
+    let mut inserted = 0usize;
+    {
+        let mut stmt = tx.prepare_cached(
+            "INSERT INTO presence_events (user_id, at, online) VALUES (?1, ?2, ?3)", // i18n: not shown (SQL)
+        )?;
+        for (user_id, at, online) in events {
+            if !vrchat_accounts::is_user_id(user_id) {
+                continue;
+            }
+            stmt.execute(params![user_id, at, i64::from(*online)])?;
+            inserted += 1;
+        }
+    }
+    tx.commit()?;
+    Ok(inserted)
+}
+
+/// Prunes rows older than [`MAX_RETENTION_SECS`] and keeps total rows bounded by [`MAX_DB_ROWS`].
+pub fn prune_store(conn: &Connection, now: i64) -> rusqlite::Result<usize> {
+    let cutoff = now.saturating_sub(MAX_RETENTION_SECS);
+    let mut removed = conn.execute("DELETE FROM presence_events WHERE at < ?1", params![cutoff])?; // i18n: not shown (SQL)
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM presence_events", [], |r| r.get(0)).unwrap_or(0); // i18n: not shown (SQL)
+    if count > MAX_DB_ROWS {
+        let excess = count - (MAX_DB_ROWS - 10_000).max(1);
+        removed += conn.execute(
+            "DELETE FROM presence_events WHERE id IN (SELECT id FROM presence_events ORDER BY at ASC, id ASC LIMIT ?1)", // i18n: not shown (SQL)
+            params![excess],
+        )?;
+    }
+    Ok(removed)
+}
+
+/// Reads the latest known `(online, at)` state for every `user_id` in N4N0's store.
+pub fn latest_states(conn: &Connection) -> HashMap<String, (bool, i64)> {
+    let mut out = HashMap::new();
+    let sql = "SELECT e.user_id, e.online, e.at FROM presence_events e JOIN (SELECT user_id, MAX(id) AS m FROM presence_events GROUP BY user_id) l ON e.id = l.m"; // i18n: not shown (SQL)
+    if let Ok(mut q) = conn.prepare(sql) {
+        if let Ok(rows) = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))) {
+            for (user_id, online, at) in rows.flatten() {
+                out.insert(user_id, (online != 0, at));
+            }
+        }
+    }
+    out
+}
+
+/// Reads the latest known `(online, at)` state for every `user_id` from a store file path (read-only).
+pub fn read_latest_states(path: &Path) -> HashMap<String, (bool, i64)> {
+    vrchat_accounts::open(path).map(|conn| latest_states(&conn)).unwrap_or_default()
+}
+
+/// Reads presence transition events for `user_id` from N4N0's own store (ordered oldest first).
+pub fn read_store_events(conn: &Connection, user_id: &str, since: Option<i64>) -> Vec<PresenceEvent> {
+    let mut out = Vec::new();
+    if let Some(s) = since {
+        // Include the last event strictly before `s` so a session that started before `s` is clipped accurately.
+        if let Ok(mut q) = conn.prepare(
+            "SELECT at, online FROM presence_events WHERE user_id = ?1 AND at < ?2 ORDER BY at DESC, id DESC LIMIT 1", // i18n: not shown (SQL)
+        ) {
+            if let Ok(row) = q.query_row(params![user_id, s], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))) {
+                out.push(PresenceEvent { at: row.0, online: row.1 != 0, duration_secs: None });
+            }
+        }
+        if let Ok(mut q) = conn.prepare(
+            "SELECT at, online FROM presence_events WHERE user_id = ?1 AND at >= ?2 ORDER BY at ASC, id ASC", // i18n: not shown (SQL)
+        ) {
+            if let Ok(rows) = q.query_map(params![user_id, s], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))) {
+                for (at, online) in rows.flatten() {
+                    out.push(PresenceEvent { at, online: online != 0, duration_secs: None });
+                }
+            }
+        }
+    } else if let Ok(mut q) = conn.prepare(
+        "SELECT at, online FROM presence_events WHERE user_id = ?1 ORDER BY at ASC, id ASC", // i18n: not shown (SQL)
+    ) {
+        if let Ok(rows) = q.query_map(params![user_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))) {
+            for (at, online) in rows.flatten() {
+                out.push(PresenceEvent { at, online: online != 0, duration_secs: None });
+            }
+        }
+    }
+    out
+}
+
+/// Converts chronological Online/Offline transitions into merged [`Interval`]s.
+///
+/// - Paired `Online -> Offline` sessions are accepted up to [`MAX_PAIRED_SESSION_SECS`].
+/// - An orphan `Offline` carrying `duration_secs` reconstructs `[at - dur, at]`.
+/// - An unclosed trailing `Online` extends to `now` if `currently_online` is true (up to [`MAX_PAIRED_SESSION_SECS`]),
+///   otherwise caps at [`MAX_UNCLOSED_SESSION_SECS`] (clamped to `now`).
+pub fn events_to_intervals(events: &[PresenceEvent], now: i64, currently_online: bool) -> Vec<Interval> {
+    let mut sorted: Vec<PresenceEvent> = events.to_vec();
+    sorted.sort_by_key(|e| e.at);
+
+    let mut out = Vec::new();
+    let mut open_start: Option<i64> = None;
+
+    for ev in sorted {
+        if ev.at > now + 300 {
+            continue;
+        }
+        if ev.online {
+            if let Some(prev) = open_start {
+                // Previous Online never got an Offline before a new Online arrived.
+                let end = (prev + MAX_UNCLOSED_SESSION_SECS).min(ev.at).min(now);
+                if end - prev >= MIN_SESSION_SECS {
+                    out.push(Interval::new(prev, end));
+                }
+            }
+            open_start = Some(ev.at);
+        } else if let Some(start) = open_start.take() {
+            let end = ev.at.min(start + MAX_PAIRED_SESSION_SECS).min(now);
+            if end - start >= MIN_SESSION_SECS {
+                out.push(Interval::new(start, end));
+            }
+        } else if let Some(dur) = ev.duration_secs.filter(|&d| d >= MIN_SESSION_SECS) {
+            let capped = dur.min(MAX_PAIRED_SESSION_SECS);
+            let end = ev.at.min(now);
+            let start = end - capped;
+            if end - start >= MIN_SESSION_SECS {
+                out.push(Interval::new(start, end));
+            }
+        }
+    }
+
+    if let Some(start) = open_start {
+        let cap = if currently_online { MAX_PAIRED_SESSION_SECS } else { MAX_UNCLOSED_SESSION_SECS };
+        let end = (start + cap).min(now);
+        if end - start >= MIN_SESSION_SECS {
+            out.push(Interval::new(start, end));
+        }
+    }
+
+    merge_intervals(out, MERGE_GAP_SECS)
+}
+
+/// Merges overlapping or nearby (`<= gap_secs`) intervals into sorted, disjoint intervals.
+pub fn merge_intervals(mut intervals: Vec<Interval>, gap_secs: i64) -> Vec<Interval> {
+    intervals.retain(|iv| iv.end > iv.start);
+    if intervals.is_empty() {
+        return intervals;
+    }
+    intervals.sort_by_key(|iv| (iv.start, iv.end));
+    let mut merged: Vec<Interval> = Vec::with_capacity(intervals.len());
+    for iv in intervals {
+        if let Some(last) = merged.last_mut() {
+            if iv.start <= last.end.saturating_add(gap_secs) {
+                if iv.end > last.end {
+                    last.end = iv.end;
+                }
+                continue;
+            }
+        }
+        merged.push(iv);
+    }
+    merged
+}
+
+/// Computes the sorted, disjoint intersection of two sorted, disjoint interval slices.
+pub fn intersect_intervals(a: &[Interval], b: &[Interval]) -> Vec<Interval> {
+    let mut out = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        let start = a[i].start.max(b[j].start);
+        let end = a[i].end.min(b[j].end);
+        if end > start {
+            out.push(Interval::new(start, end));
+        }
+        if a[i].end < b[j].end {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    out
+}
+
+/// Clips sorted merged intervals to `[window_start, window_end)`.
+pub fn clip_intervals(intervals: &[Interval], window_start: i64, window_end: i64) -> Vec<Interval> {
+    if window_end <= window_start {
+        return Vec::new();
+    }
+    intervals
+        .iter()
+        .filter_map(|iv| {
+            let s = iv.start.max(window_start);
+            let e = iv.end.min(window_end);
+            (e > s).then_some(Interval::new(s, e))
+        })
+        .collect()
+}
+
+/// Data extracted from a single external database (VRCX, VRCX-0, or VRCNext).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExternalPresence {
+    pub friend_intervals: Vec<Interval>,
+    pub owner_intervals: Vec<Interval>,
+    pub earliest: Option<i64>,
+    pub had_any_table: bool,
+}
+
+fn text_col(r: &rusqlite::Row, i: usize) -> rusqlite::Result<String> {
+    r.get::<_, Option<String>>(i).map(Option::unwrap_or_default)
+}
+
+fn int_col(r: &rusqlite::Row, i: usize) -> rusqlite::Result<i64> {
+    r.get::<_, Option<i64>>(i).map(Option::unwrap_or_default)
+}
+
+/// Reads presence history for `person` and owner sessions from a VRCX or VRCX-0 SQLite connection (read-only).
+///
+/// Reads:
+/// - `"{prefix}_feed_online_offline"` for `person` (friend online/offline transitions + `time` duration ms)
+/// - `gamelog_location` (owner's own VRChat world stays, scoped by `owner_id` on VRCX-0)
+/// - `gamelog_join_leave` (`OnPlayerLeft` with `time` ms for `person`, scoped by `owner_id` on VRCX-0;
+///   contributes to both friend and owner intervals since both were in the same instance)
+pub fn read_vrcx_presence(
+    db: &Connection,
+    account: Option<&str>,
+    prefix: &str,
+    person: &str,
+    now: i64,
+    currently_online: bool,
+) -> ExternalPresence {
+    let mut res = ExternalPresence::default();
+    if !prefix.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return res;
+    }
+
+    let owner_row = account.and_then(|a| vrchat_accounts::vrcx_owner_row_id(db, a));
+    let owner_clause = |table: &str| -> String {
+        if account.is_some() && vrchat_accounts::table_has_column(db, table, "owner_id") {
+            match owner_row {
+                Some(id) => format!(" AND owner_id IN (0, {id})"), // i18n: not shown (SQL)
+                None => " AND owner_id = 0".to_string(), // i18n: not shown (SQL)
+            }
+        } else {
+            String::new()
+        }
+    };
+
+    // 1. Friend online/offline transitions from `{prefix}_feed_online_offline`.
+    let feed_table = format!("{prefix}_feed_online_offline");
+    let min_sql = format!("SELECT MIN(created_at) FROM \"{feed_table}\""); // i18n: not shown (SQL)
+    if let Ok(min_at) = db.query_row(&min_sql, [], |r| text_col(r, 0)) {
+        res.had_any_table = true;
+        if let Some(ts) = crate::launcher_feed::seconds(&min_at) {
+            res.earliest = Some(res.earliest.map_or(ts, |e| e.min(ts)));
+        }
+    }
+
+    let has_time = vrchat_accounts::table_has_column(db, &feed_table, "time");
+    let feed_sql = if has_time {
+        format!("SELECT created_at, type, time FROM \"{feed_table}\" WHERE user_id = ?1 ORDER BY created_at ASC, id ASC") // i18n: not shown (SQL)
+    } else {
+        format!("SELECT created_at, type, 0 FROM \"{feed_table}\" WHERE user_id = ?1 ORDER BY created_at ASC, id ASC") // i18n: not shown (SQL)
+    };
+    if let Ok(mut q) = db.prepare(&feed_sql) {
+        res.had_any_table = true;
+        let mut events = Vec::new();
+        if let Ok(rows) = q.query_map([person], |r| Ok((text_col(r, 0)?, text_col(r, 1)?, int_col(r, 2)?))) {
+            for (at_str, kind, ms) in rows.flatten() {
+                let Some(at) = crate::launcher_feed::seconds(&at_str) else { continue };
+                let online = kind.eq_ignore_ascii_case("online");
+                let offline = kind.eq_ignore_ascii_case("offline");
+                if !online && !offline {
+                    continue;
+                }
+                let duration_secs = (offline && ms > 0).then_some(ms / 1000);
+                events.push(PresenceEvent { at, online, duration_secs });
+            }
+        }
+        res.friend_intervals.extend(events_to_intervals(&events, now, currently_online));
+    }
+
+    // 2. Owner's own VRChat world stays from `gamelog_location`.
+    let loc_clause = owner_clause("gamelog_location");
+    let loc_sql = format!(
+        "SELECT created_at, time FROM gamelog_location WHERE 1=1{loc_clause} ORDER BY created_at ASC, id ASC" // i18n: not shown (SQL)
+    );
+    if let Ok(mut q) = db.prepare(&loc_sql) {
+        res.had_any_table = true;
+        let mut stays: Vec<(i64, i64)> = Vec::new();
+        if let Ok(rows) = q.query_map([], |r| Ok((text_col(r, 0)?, int_col(r, 1)?))) {
+            for (at_str, ms) in rows.flatten() {
+                let Some(start) = crate::launcher_feed::seconds(&at_str) else { continue };
+                if start > now + 300 {
+                    continue;
+                }
+                res.earliest = Some(res.earliest.map_or(start, |e| e.min(start)));
+                stays.push((start, ms / 1000));
+            }
+        }
+        let mut owner_raw = Vec::with_capacity(stays.len());
+        for i in 0..stays.len() {
+            let (start, secs) = stays[i];
+            let end = if secs > 0 {
+                (start + secs.min(MAX_PAIRED_SESSION_SECS)).min(now)
+            } else if let Some(&(next_start, _)) = stays.get(i + 1) {
+                let gap = next_start - start;
+                if gap > 0 && gap <= 4 * 3600 {
+                    next_start.min(now)
+                } else {
+                    (start + DEFAULT_VISIT_SECS).min(now)
+                }
+            } else {
+                (start + DEFAULT_VISIT_SECS).min(now)
+            };
+            if end > start {
+                owner_raw.push(Interval::new(start, end));
+            }
+        }
+        res.owner_intervals.extend(merge_intervals(owner_raw, OWNER_SESSION_GAP_SECS));
+    }
+
+    // 3. Shared-instance intervals from `gamelog_join_leave` (`OnPlayerLeft` with `time` ms).
+    let jl_clause = owner_clause("gamelog_join_leave");
+    let jl_sql = format!(
+        "SELECT created_at, time FROM gamelog_join_leave WHERE user_id = ?1 AND type = 'OnPlayerLeft' AND time > 0{jl_clause} ORDER BY created_at ASC, id ASC" // i18n: not shown (SQL)
+    );
+    if let Ok(mut q) = db.prepare(&jl_sql) {
+        if let Ok(rows) = q.query_map([person], |r| Ok((text_col(r, 0)?, int_col(r, 1)?))) {
+            for (at_str, ms) in rows.flatten() {
+                let Some(left) = crate::launcher_feed::seconds(&at_str) else { continue };
+                let secs = (ms / 1000).min(MAX_PAIRED_SESSION_SECS);
+                if secs >= MIN_SESSION_SECS {
+                    let end = left.min(now);
+                    let start = end - secs;
+                    if end > start {
+                        let iv = Interval::new(start, end);
+                        res.friend_intervals.push(iv);
+                        res.owner_intervals.push(iv);
+                    }
+                }
+            }
+        }
+    }
+
+    res.friend_intervals = merge_intervals(res.friend_intervals, MERGE_GAP_SECS);
+    res.owner_intervals = merge_intervals(res.owner_intervals, OWNER_SESSION_GAP_SECS);
+    res
+}
+
+/// Reads presence history for `person` and owner sessions from a VRCNext SQLite connection (read-only).
+pub fn read_vrcnext_presence(db: &Connection, person: &str, now: i64, currently_online: bool) -> ExternalPresence {
+    let mut res = ExternalPresence::default();
+
+    let min_sql = "SELECT MIN(timestamp) FROM friend_events"; // i18n: not shown (SQL)
+    if let Ok(min_at) = db.query_row(min_sql, [], |r| text_col(r, 0)) {
+        res.had_any_table = true;
+        if let Some(ts) = crate::launcher_feed::seconds(&min_at) {
+            res.earliest = Some(res.earliest.map_or(ts, |e| e.min(ts)));
+        }
+    }
+
+    if let Ok(mut q) = db.prepare(
+        "SELECT timestamp, type FROM friend_events WHERE friend_id = ?1 AND type IN ('friend_online', 'friend_offline') ORDER BY timestamp ASC", // i18n: not shown (SQL)
+    ) {
+        res.had_any_table = true;
+        let mut events = Vec::new();
+        if let Ok(rows) = q.query_map([person], |r| Ok((text_col(r, 0)?, text_col(r, 1)?))) {
+            for (at_str, kind) in rows.flatten() {
+                let Some(at) = crate::launcher_feed::seconds(&at_str) else { continue };
+                events.push(PresenceEvent { at, online: kind == "friend_online", duration_secs: None });
+            }
+        }
+        res.friend_intervals.extend(events_to_intervals(&events, now, currently_online));
+    }
+
+    if let Ok(mut q) = db.prepare(
+        "SELECT timestamp, left_at FROM events WHERE type = 'instance_join' ORDER BY timestamp ASC", // i18n: not shown (SQL)
+    ) {
+        res.had_any_table = true;
+        let mut owner_raw = Vec::new();
+        if let Ok(rows) = q.query_map([], |r| Ok((text_col(r, 0)?, text_col(r, 1)?))) {
+            for (start_str, left_str) in rows.flatten() {
+                let Some(start) = crate::launcher_feed::seconds(&start_str) else { continue };
+                if start > now + 300 {
+                    continue;
+                }
+                res.earliest = Some(res.earliest.map_or(start, |e| e.min(start)));
+                let end = crate::launcher_feed::seconds(&left_str)
+                    .filter(|&l| l > start)
+                    .map(|l| l.min(start + MAX_PAIRED_SESSION_SECS))
+                    .unwrap_or(start + DEFAULT_VISIT_SECS)
+                    .min(now);
+                if end > start {
+                    owner_raw.push(Interval::new(start, end));
+                }
+            }
+        }
+        res.owner_intervals.extend(merge_intervals(owner_raw, OWNER_SESSION_GAP_SECS));
+    }
+
+    res
+}
+
+/// Converts N4N0's `visited-worlds.json` runs and world visits into owner online intervals.
+pub fn owner_sessions_from_visited(history: &visited::History, now: i64) -> (Vec<Interval>, Option<i64>) {
+    let mut intervals = Vec::new();
+    let mut earliest: Option<i64> = None;
+
+    for run in &history.runs {
+        let start = run.started as i64;
+        if start <= 0 || start > now + 300 {
+            continue;
+        }
+        earliest = Some(earliest.map_or(start, |e| e.min(start)));
+        let last_join = run.joins.last().map(|j| j.at as i64).unwrap_or(start);
+        let end = (last_join.max(start) + DEFAULT_VISIT_SECS).min(start + MAX_PAIRED_SESSION_SECS).min(now);
+        if end > start {
+            intervals.push(Interval::new(start, end));
+        }
+    }
+
+    for world in history.worlds.values() {
+        for &at in &world.visits {
+            let start = at as i64;
+            if start <= 0 || start > now + 300 {
+                continue;
+            }
+            earliest = Some(earliest.map_or(start, |e| e.min(start)));
+            let end = (start + DEFAULT_VISIT_SECS).min(now);
+            if end > start {
+                intervals.push(Interval::new(start, end));
+            }
+        }
+    }
+
+    (merge_intervals(intervals, OWNER_SESSION_GAP_SECS), earliest)
+}
+
+/// Loads and merges all local presence data (N4N0 store + `visited-worlds.json` + VRCX + VRCX-0 + VRCNext)
+/// for `account` and `person`. Runs synchronously — call off the UI thread.
+pub fn load_raw_presence(
+    account: &str,
+    person: &str,
+    now: i64,
+    friend_currently_online: bool,
+    owner_currently_online: bool,
+) -> PersonPresenceRaw {
+    let mut friend_all: Vec<Interval> = Vec::new();
+    let mut owner_all: Vec<Interval> = Vec::new();
+    let mut earliest: Option<i64> = None;
+    let mut sources = Sources::default();
+    let mut bump_earliest = |ts: Option<i64>| {
+        if let Some(t) = ts.filter(|&t| t > 0) {
+            earliest = Some(earliest.map_or(t, |e| e.min(t)));
+        }
+    };
+
+    // 1. N4N0's own local presence database.
+    let store_path = db_file(account);
+    if store_path.is_file() {
+        if let Some(db) = vrchat_accounts::open(&store_path) {
+            sources.n4n0 = true;
+            bump_earliest(collecting_since(&db));
+            let f_events = read_store_events(&db, person, None);
+            if let Some(first) = f_events.first() {
+                bump_earliest(Some(first.at));
+            }
+            friend_all.extend(events_to_intervals(&f_events, now, friend_currently_online));
+
+            let o_events = read_store_events(&db, account, None);
+            if let Some(first) = o_events.first() {
+                bump_earliest(Some(first.at));
+            }
+            owner_all.extend(events_to_intervals(&o_events, now, owner_currently_online));
+        }
+    }
+
+    // 2. N4N0's visited-worlds.json for owner sessions.
+    let visited_path = visited::history_file();
+    if visited_path.is_file() {
+        let visited_hist = visited::History::load(&visited_path);
+        let (owner_visited, v_earliest) = owner_sessions_from_visited(&visited_hist, now);
+        if !owner_visited.is_empty() {
+            sources.n4n0 = true;
+            owner_all.extend(owner_visited);
+            bump_earliest(v_earliest);
+        }
+    }
+
+    // 3. VRCX and VRCX-0 (read-only through existing lock-tolerant path).
+    let prefix = vrchat_accounts::vrcx_table_prefix(account);
+    for (variant, path) in vrchat_accounts::vrcx_dbs() {
+        if let Some(db) = vrchat_accounts::open(&path) {
+            let ext = read_vrcx_presence(&db, Some(account), &prefix, person, now, friend_currently_online);
+            if ext.had_any_table || !ext.friend_intervals.is_empty() || !ext.owner_intervals.is_empty() {
+                match variant {
+                    VrcxVariant::Vrcx => sources.vrcx = true,
+                    VrcxVariant::Vrcx0 => sources.vrcx0 = true,
+                }
+                friend_all.extend(ext.friend_intervals);
+                owner_all.extend(ext.owner_intervals);
+                bump_earliest(ext.earliest);
+            }
+        }
+    }
+
+    // 4. VRCNext (read-only, only when its account matches or is unset).
+    if let Some(dir) = vrchat_accounts::vrcnext_dir() {
+        let theirs = vrchat_accounts::vrcnext_account(&dir);
+        if theirs.as_deref().is_none_or(|a| a == account) {
+            if let Some(db) = vrchat_accounts::open(&dir.join("VRCNData.db")) {
+                let ext = read_vrcnext_presence(&db, person, now, friend_currently_online);
+                if ext.had_any_table || !ext.friend_intervals.is_empty() || !ext.owner_intervals.is_empty() {
+                    sources.vrcnext = true;
+                    friend_all.extend(ext.friend_intervals);
+                    owner_all.extend(ext.owner_intervals);
+                    bump_earliest(ext.earliest);
+                }
+            }
+        }
+    }
+
+    PersonPresenceRaw {
+        friend_sessions: merge_intervals(friend_all, MERGE_GAP_SECS),
+        owner_sessions: merge_intervals(owner_all, OWNER_SESSION_GAP_SECS),
+        earliest_known: earliest,
+        sources,
+    }
+}
+
+/// Resolves this computer's local UTC offset in seconds at Unix timestamp `ts` (DST-accurate).
+pub fn local_utc_offset_secs(ts: i64) -> i32 {
+    let fallback = || time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
+    time::OffsetDateTime::from_unix_timestamp(ts)
+        .ok()
+        .and_then(|dt| time::UtcOffset::local_offset_at(dt).ok())
+        .unwrap_or_else(fallback)
+        .whole_seconds()
+}
+
+/// Converts a UTC timestamp + UTC offset (seconds) into `(weekday_mon0: 0..6, hour: 0..23)`.
+#[inline]
+fn local_slot(utc_ts: i64, offset_secs: i32) -> (u8, u8) {
+    let local = utc_ts.saturating_add(i64::from(offset_secs));
+    let days = local.div_euclid(86_400);
+    let sec_of_day = local.rem_euclid(86_400);
+    // 1970-01-01 was Thursday (index 3 when Monday = 0).
+    let weekday = (days + 3).rem_euclid(7) as u8;
+    let hour = (sec_of_day / 3600) as u8;
+    (weekday, hour)
+}
+
+/// Finds the largest UTC timestamp `<= limit` sharing the same local hour and UTC offset as `t`,
+/// accurately stepping across DST transitions (including half-hour offsets and fall-back/spring-forward).
+#[inline]
+fn step_local_hour(t: i64, limit: i64, off: i32, tz_offset: &dyn Fn(i64) -> i32) -> i64 {
+    let local = t.saturating_add(i64::from(off));
+    let next_local_hour = (local.div_euclid(3600) + 1) * 3600;
+    let mut step_end = (next_local_hour - i64::from(off)).min(limit);
+    if step_end <= t {
+        return (t + 1).min(limit);
+    }
+    // Check if a DST transition occurred strictly inside `(t, step_end)`.
+    let check_at = (step_end - 1).max(t);
+    if tz_offset(check_at) != off {
+        // Binary search the first second where the offset changes.
+        let (mut lo, mut hi) = (t + 1, check_at);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if tz_offset(mid) != off {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        step_end = lo.min(limit);
+    }
+    step_end
+}
+
+/// Accumulates `[start, end)` into 168 weighted and raw minute buckets, splitting at every local hour boundary
+/// and at `recent_cutoff` (if recency weighting is active).
+fn accumulate_interval(
+    iv: Interval,
+    recent_cutoff: Option<i64>,
+    recent_weight: f64,
+    tz_offset: &dyn Fn(i64) -> i32,
+    weighted_mins: &mut [f64; CELLS],
+    raw_mins: &mut [f64; CELLS],
+) {
+    let mut t = iv.start;
+    while t < iv.end {
+        let mut limit = iv.end;
+        let weight = match recent_cutoff {
+            Some(cut) if t < cut => {
+                if limit > cut {
+                    limit = cut;
+                }
+                1.0
+            }
+            Some(_) => recent_weight,
+            None => 1.0,
+        };
+        let off = tz_offset(t);
+        let next = step_local_hour(t, limit, off, tz_offset);
+        let mins = (next - t) as f64 / 60.0;
+        let (day, hour) = local_slot(t, off);
+        let idx = HeatmapGrid::index(day, hour);
+        weighted_mins[idx] += mins * weight;
+        raw_mins[idx] += mins;
+        t = next;
+    }
+}
+
+/// Builds a [`HeatmapGrid`] from weighted/raw minutes and weighted possible minutes per slot.
+fn finalize_grid(weighted_mins: &[f64; CELLS], raw_mins: &[f64; CELLS], possible_weighted: &[f64; CELLS]) -> HeatmapGrid {
+    let mut share_pct = vec![0u8; CELLS];
+    let mut raw_minutes = vec![0u32; CELLS];
+    let mut scores = [0.0f64; CELLS];
+    let mut max_score = 0.0f64;
+
+    for i in 0..CELLS {
+        raw_minutes[i] = raw_mins[i].round().clamp(0.0, u32::MAX as f64) as u32;
+        if weighted_mins[i] > 0.0 {
+            let denom = possible_weighted[i].max(60.0);
+            let ratio = (weighted_mins[i] / denom).clamp(0.0, 1.0);
+            share_pct[i] = (ratio * 100.0).round().clamp(1.0, 100.0) as u8;
+            scores[i] = weighted_mins[i];
+            if scores[i] > max_score {
+                max_score = scores[i];
+            }
+        }
+    }
+
+    let mut intensity = vec![0u8; CELLS];
+    if max_score > 0.0 {
+        for i in 0..CELLS {
+            if scores[i] > 0.0 {
+                let norm = (scores[i] / max_score).clamp(0.0, 1.0).powf(0.95);
+                // Keep non-zero cells visibly distinct from empty (at least 30/255 ≈ 12%).
+                intensity[i] = (30.0 + norm * 225.0).round().clamp(30.0, 255.0) as u8;
+            }
+        }
+    }
+
+    HeatmapGrid { intensity, share_pct, raw_minutes }
+}
+
+/// Finds the most active day (0=Mon..6=Sun) and best contiguous 3-hour window across all days.
+fn find_peaks(weighted_mins: &[f64; CELLS]) -> (Option<u8>, Option<(u8, u8)>) {
+    let mut day_totals = [0.0f64; DAYS];
+    let mut hour_totals = [0.0f64; HOURS];
+    for d in 0..DAYS {
+        for h in 0..HOURS {
+            let v = weighted_mins[d * HOURS + h];
+            day_totals[d] += v;
+            hour_totals[h] += v;
+        }
+    }
+
+    let peak_day = day_totals
+        .iter()
+        .enumerate()
+        .filter(|(_, &v)| v > 0.0)
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .map(|(d, _)| d as u8);
+
+    // Best contiguous 3-hour window (wrapping around midnight).
+    let mut best_start = None;
+    let mut best_sum = 0.0f64;
+    for start in 0..HOURS {
+        let sum = hour_totals[start] + hour_totals[(start + 1) % HOURS] + hour_totals[(start + 2) % HOURS];
+        if sum > best_sum {
+            best_sum = sum;
+            best_start = Some(start as u8);
+        }
+    }
+    let peak_hours = best_start.map(|s| {
+        let end = s + 3;
+        (s, if end <= 24 { end } else { end - 24 })
+    });
+
+    (peak_day, peak_hours)
+}
+
+/// Finds the best `(day, start_hour, end_hour)` 2-hour window in an overlap grid.
+fn find_peak_overlap(weighted_mins: &[f64; CELLS]) -> Option<(u8, u8, u8)> {
+    let mut best: Option<(u8, u8, u8)> = None;
+    let mut best_sum = 0.0f64;
+    for d in 0..DAYS {
+        for start in 0..HOURS {
+            let next_d = if start == 23 { (d + 1) % DAYS } else { d };
+            let sum = weighted_mins[d * HOURS + start] + weighted_mins[next_d * HOURS + ((start + 1) % HOURS)];
+            if sum > best_sum {
+                best_sum = sum;
+                let end = start + 2;
+                best = Some((d as u8, start as u8, if end <= 24 { end as u8 } else { (end - 24) as u8 }));
+            }
+        }
+    }
+    best
+}
+
+/// Aggregates cached raw presence intervals into a [`PresenceHeatmap`] for `period` using the system local timezone.
+pub fn aggregate(person: &str, raw: &PersonPresenceRaw, period: Period, now: i64) -> PresenceHeatmap {
+    aggregate_with_tz(person, raw, period, now, &local_utc_offset_secs)
+}
+
+/// Pure, deterministic aggregation with an injectable timezone offset resolver `tz_offset(utc_secs) -> offset_secs`.
+pub fn aggregate_with_tz(
+    person: &str,
+    raw: &PersonPresenceRaw,
+    period: Period,
+    now: i64,
+    tz_offset: &dyn Fn(i64) -> i32,
+) -> PresenceHeatmap {
+    let earliest_session = raw
+        .friend_sessions
+        .first()
+        .map(|iv| iv.start)
+        .into_iter()
+        .chain(raw.owner_sessions.first().map(|iv| iv.start))
+        .min();
+    let collecting_since = match (raw.earliest_known, earliest_session) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+
+    let window_start = match period.days() {
+        Some(days) => now - days * 86_400,
+        None => collecting_since.unwrap_or(now - 90 * 86_400).min(now - 7 * 86_400),
+    };
+
+    let friend_clipped = clip_intervals(&raw.friend_sessions, window_start, now);
+    let owner_clipped = clip_intervals(&raw.owner_sessions, window_start, now);
+    let overlap_clipped = intersect_intervals(&friend_clipped, &owner_clipped);
+
+    let weighted_recent = period.recency_weighted();
+    let recent_cutoff = weighted_recent.then_some(now - RECENT_WINDOW_DAYS * 86_400);
+    let weight = if weighted_recent { RECENT_WEIGHT } else { 1.0 };
+
+    // Effective start for slot share denominator: don't dilute shares by weeks before collection began.
+    let effective_start = match collecting_since {
+        Some(cs) if cs > window_start && cs < now => cs.min(now - 7 * 86_400).max(window_start),
+        _ => window_start,
+    };
+    let partial_history = match (period.days(), collecting_since) {
+        (Some(_), Some(cs)) => cs > window_start + 86_400,
+        (Some(_), None) => true,
+        (None, None) => true,
+        (None, Some(_)) => friend_clipped.is_empty(),
+    };
+
+    let mut possible_weighted = [0.0f64; CELLS];
+    let mut possible_raw = [0.0f64; CELLS];
+    if effective_start < now {
+        // Bound denominator walk for `Period::All` to 5 years max to guarantee sub-millisecond runtime.
+        let walk_start = effective_start.max(now - 5 * 365 * 86_400);
+        accumulate_interval(
+            Interval::new(walk_start, now),
+            recent_cutoff,
+            weight,
+            tz_offset,
+            &mut possible_weighted,
+            &mut possible_raw,
+        );
+    }
+
+    let mut friend_w = [0.0f64; CELLS];
+    let mut friend_r = [0.0f64; CELLS];
+    for &iv in &friend_clipped {
+        accumulate_interval(iv, recent_cutoff, weight, tz_offset, &mut friend_w, &mut friend_r);
+    }
+
+    let mut owner_w = [0.0f64; CELLS];
+    let mut owner_r = [0.0f64; CELLS];
+    for &iv in &owner_clipped {
+        accumulate_interval(iv, recent_cutoff, weight, tz_offset, &mut owner_w, &mut owner_r);
+    }
+
+    let mut overlap_w = [0.0f64; CELLS];
+    let mut overlap_r = [0.0f64; CELLS];
+    for &iv in &overlap_clipped {
+        accumulate_interval(iv, recent_cutoff, weight, tz_offset, &mut overlap_w, &mut overlap_r);
+    }
+
+    let friend_grid = finalize_grid(&friend_w, &friend_r, &possible_weighted);
+    let overlap_grid = finalize_grid(&overlap_w, &overlap_r, &possible_weighted);
+
+    let friend_total_w: f64 = friend_w.iter().sum();
+    let owner_total_w: f64 = owner_w.iter().sum();
+    let overlap_total_w: f64 = overlap_w.iter().sum();
+
+    let friend_hours = (friend_r.iter().sum::<f64>() / 60.0) as f32;
+    let overlap_hours = (overlap_r.iter().sum::<f64>() / 60.0) as f32;
+
+    let denom = friend_total_w.min(owner_total_w);
+    let overlap_percent = if denom > 0.0 && overlap_total_w > 0.0 {
+        ((overlap_total_w / denom) * 100.0).round().clamp(1.0, 100.0) as u8
+    } else {
+        0
+    };
+
+    let (peak_day, peak_hours) = find_peaks(&friend_w);
+    let peak_overlap = find_peak_overlap(&overlap_w);
+
+    PresenceHeatmap {
+        person: person.to_string(),
+        period,
+        loading: false,
+        weighted_recent,
+        friend: friend_grid,
+        overlap: overlap_grid,
+        session_count: friend_clipped.len() as u32,
+        friend_hours,
+        peak_day,
+        peak_hours,
+        overlap_percent,
+        overlap_hours,
+        peak_overlap,
+        has_owner_data: !owner_clipped.is_empty(),
+        collecting_since,
+        partial_history,
+        sources: raw.sources,
+        computed_at: now,
+    }
+}
+
+/// Deterministic realistic sample heatmap for screenshots and layout tests (made-up data only).
+pub fn sample_heatmap(person: &str, period: Period, now: i64) -> PresenceHeatmap {
+    // 2026-12-09 20:00 UTC is a Wednesday; build 85 days of realistic evening/weekend sessions + owner overlap.
+    let mut friend_sessions = Vec::new();
+    let mut owner_sessions = Vec::new();
+    // Anchor to a Monday 00:00 UTC strictly before `now - 90d`.
+    let anchor = ((now - 95 * 86_400).div_euclid(86_400)) * 86_400;
+    let base_wd = ((anchor / 86_400) + 3).rem_euclid(7); // 0=Mon..6=Sun
+    let mon0 = anchor - base_wd * 86_400;
+
+    for week in 0..14 {
+        let wk = mon0 + week * 7 * 86_400;
+        // Varied realistic frequency: occasional afternoon/midday hours, moderate weekday evenings, strong Fri/Sat/Sun nights.
+        let slots: &[(i64, i64, i64, i64)] = &[
+            // (day, start_h, dur_h, every_n_weeks)
+            (0, 20, 2, 2),
+            (0, 21, 3, 1),
+            (1, 21, 2, 2),
+            (2, 18, 2, 4),
+            (2, 20, 3, 2),
+            (3, 19, 3, 2),
+            (3, 21, 2, 1),
+            (4, 18, 2, 3),
+            (4, 20, 4, 1),
+            (5, 14, 3, 3),
+            (5, 19, 5, 1),
+            (6, 13, 3, 2),
+            (6, 16, 2, 3),
+            (6, 20, 4, 1),
+        ];
+        for &(day, start_h, dur_h, every) in slots {
+            if (week + day) % every != 0 {
+                continue;
+            }
+            let s = wk + day * 86_400 + start_h * 3600;
+            let e = s + dur_h * 3600;
+            if e <= now {
+                friend_sessions.push(Interval::new(s, e));
+            }
+        }
+        // Owner plays mainly Thu/Fri/Sat/Sun evenings with realistic variation.
+        let owner_slots: &[(i64, i64, i64, i64)] = &[
+            (0, 21, 2, 4),
+            (2, 21, 2, 3),
+            (3, 21, 2, 2),
+            (4, 21, 3, 1),
+            (5, 20, 4, 1),
+            (6, 15, 2, 3),
+            (6, 21, 3, 1),
+        ];
+        for &(day, start_h, dur_h, every) in owner_slots {
+            if (week + day) % every != 0 {
+                continue;
+            }
+            let s = wk + day * 86_400 + start_h * 3600;
+            let e = s + dur_h * 3600;
+            if e <= now {
+                owner_sessions.push(Interval::new(s, e));
+            }
+        }
+    }
+
+    let raw = PersonPresenceRaw {
+        friend_sessions: merge_intervals(friend_sessions, MERGE_GAP_SECS),
+        owner_sessions: merge_intervals(owner_sessions, OWNER_SESSION_GAP_SECS),
+        earliest_known: Some(mon0),
+        sources: Sources { n4n0: true, vrcx: false, vrcx0: true, vrcnext: false },
+    };
+    aggregate_with_tz(person, &raw, period, now, &|_| 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ME: &str = "usr_cccccccc-cccc-cccc-cccc-cccccccccccc";
+    const ALICE: &str = "usr_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+    const BOB: &str = "usr_bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+
+    /// Helper: UTC Unix timestamp for a calendar date/time.
+    fn utc(year: i32, month: u8, day: u8, hour: u8, min: u8) -> i64 {
+        let d = time::Date::from_calendar_date(year, time::Month::try_from(month).unwrap(), day).unwrap();
+        let t = time::Time::from_hms(hour, min, 0).unwrap();
+        time::PrimitiveDateTime::new(d, t).assume_utc().unix_timestamp()
+    }
+
+    #[test]
+    fn session_spanning_midnight_and_week_boundary_splits_cleanly() {
+        // 2026-11-29 is Sunday. Session from Sun 22:30 UTC to Mon 01:30 UTC (3 hours).
+        let start = utc(2026, 11, 29, 22, 30);
+        let end = utc(2026, 11, 30, 1, 30);
+        let now = utc(2026, 12, 1, 12, 0);
+        let raw = PersonPresenceRaw {
+            friend_sessions: vec![Interval::new(start, end)],
+            owner_sessions: Vec::new(),
+            earliest_known: Some(now - 30 * 86_400),
+            sources: Sources { n4n0: true, ..Default::default() },
+        };
+        let hm = aggregate_with_tz(ALICE, &raw, Period::Days30, now, &|_| 0);
+        assert_eq!(hm.session_count, 1);
+        assert_eq!(hm.friend.minutes_at(6, 22), 30, "Sun 22:00 gets 30 min");
+        assert_eq!(hm.friend.minutes_at(6, 23), 60, "Sun 23:00 gets 60 min");
+        assert_eq!(hm.friend.minutes_at(0, 0), 60, "Mon 00:00 gets 60 min");
+        assert_eq!(hm.friend.minutes_at(0, 1), 30, "Mon 01:00 gets 30 min");
+        assert_eq!(hm.friend.minutes_at(0, 2), 0, "Mon 02:00 is empty");
+    }
+
+    #[test]
+    fn timezone_offset_and_dst_transitions_are_exact() {
+        // Simulate Europe/Paris DST spring-forward on Sunday 2026-03-29 at 01:00 UTC:
+        // before 01:00 UTC -> +1h (CET, 01:00..02:00 local);
+        // at/after 01:00 UTC -> +2h (CEST, 03:00..04:00 local; 02:00 local does not exist).
+        let spring_switch = utc(2026, 3, 29, 1, 0);
+        let paris_spring = move |ts: i64| if ts < spring_switch { 3600 } else { 7200 };
+
+        // Session from 00:30 UTC (01:30 CET) to 02:30 UTC (04:30 CEST) -> 2 real hours:
+        // 30m in local 01:00, 0m in skipped 02:00, 60m in local 03:00, 30m in local 04:00.
+        let now = utc(2026, 3, 30, 12, 0);
+        let raw = PersonPresenceRaw {
+            friend_sessions: vec![Interval::new(utc(2026, 3, 29, 0, 30), utc(2026, 3, 29, 2, 30))],
+            owner_sessions: Vec::new(),
+            earliest_known: Some(now - 7 * 86_400),
+            sources: Sources { n4n0: true, ..Default::default() },
+        };
+        let hm = aggregate_with_tz(ALICE, &raw, Period::Days7, now, &paris_spring);
+        assert_eq!(hm.friend.minutes_at(6, 1), 30);
+        assert_eq!(hm.friend.minutes_at(6, 2), 0, "DST spring-forward skips 02:00");
+        assert_eq!(hm.friend.minutes_at(6, 3), 60);
+        assert_eq!(hm.friend.minutes_at(6, 4), 30);
+
+        // Simulate Europe/Paris DST fall-back on Sunday 2026-10-25 at 01:00 UTC:
+        // 00:00..01:00 UTC is 02:00..03:00 CEST (+2h);
+        // 01:00..02:00 UTC is 02:00..03:00 CET (+1h) (hour 2 happens twice!).
+        let fall_switch = utc(2026, 10, 25, 1, 0);
+        let paris_fall = move |ts: i64| if ts < fall_switch { 7200 } else { 3600 };
+
+        let now_fall = utc(2026, 10, 26, 12, 0);
+        let raw_fall = PersonPresenceRaw {
+            friend_sessions: vec![Interval::new(utc(2026, 10, 25, 0, 0), utc(2026, 10, 25, 2, 0))],
+            owner_sessions: Vec::new(),
+            earliest_known: Some(now_fall - 7 * 86_400),
+            sources: Sources { n4n0: true, ..Default::default() },
+        };
+        let hm_fall = aggregate_with_tz(ALICE, &raw_fall, Period::Days7, now_fall, &paris_fall);
+        assert_eq!(hm_fall.friend.minutes_at(6, 2), 120, "both repeated 02:00 hours counted");
+        assert_eq!(hm_fall.friend.share_at(6, 2), 100, "share never exceeds 100% on fall-back");
+
+        // Negative half-hour offset (UTC-3:30, Newfoundland): 01:00 UTC on Monday is Sunday 21:30 local.
+        let raw_nf = PersonPresenceRaw {
+            friend_sessions: vec![Interval::new(utc(2026, 11, 30, 1, 0), utc(2026, 11, 30, 2, 0))],
+            owner_sessions: Vec::new(),
+            earliest_known: Some(utc(2026, 11, 20, 0, 0)),
+            sources: Sources { n4n0: true, ..Default::default() },
+        };
+        let hm_nf = aggregate_with_tz(ALICE, &raw_nf, Period::Days7, utc(2026, 12, 1, 0, 0), &|_| -(3 * 3600 + 1800));
+        assert_eq!(hm_nf.friend.minutes_at(6, 21), 30, "Sun 21:30..22:00");
+        assert_eq!(hm_nf.friend.minutes_at(6, 22), 30, "Sun 22:00..22:30");
+    }
+
+    #[test]
+    fn default_three_month_period_weights_last_thirty_days_twice() {
+        let now = utc(2026, 12, 1, 12, 0);
+        // Old session (60 days ago, Tuesday 10:00..11:00) vs recent session (5 days ago, Thursday 20:00..21:00).
+        // Both are 1 hour, but on Days90 the recent one weighs 2× so Thursday wins peak_day and has higher intensity.
+        let old_tue = utc(2026, 10, 6, 10, 0); // Tuesday
+        let rec_thu = utc(2026, 11, 26, 20, 0); // Thursday
+        let raw = PersonPresenceRaw {
+            friend_sessions: vec![
+                Interval::new(old_tue, old_tue + 3600),
+                Interval::new(rec_thu, rec_thu + 3600),
+            ],
+            owner_sessions: Vec::new(),
+            earliest_known: Some(now - 90 * 86_400),
+            sources: Sources { n4n0: true, ..Default::default() },
+        };
+        let hm90 = aggregate_with_tz(ALICE, &raw, Period::Days90, now, &|_| 0);
+        assert!(hm90.weighted_recent);
+        assert_eq!(hm90.peak_day, Some(3), "recent Thursday (2×) beats older Tuesday (1×)");
+        assert!(hm90.friend.intensity_at(3, 20) > hm90.friend.intensity_at(1, 10));
+
+        // On Days180 (unweighted), both have identical intensity.
+        let hm180 = aggregate_with_tz(ALICE, &raw, Period::Days180, now, &|_| 0);
+        assert!(!hm180.weighted_recent);
+        assert_eq!(hm180.friend.intensity_at(3, 20), hm180.friend.intensity_at(1, 10));
+
+        // On Days30, only the recent session is inside the window.
+        let hm30 = aggregate_with_tz(ALICE, &raw, Period::Days30, now, &|_| 0);
+        assert_eq!(hm30.session_count, 1);
+        assert_eq!(hm30.friend.minutes_at(1, 10), 0);
+        assert_eq!(hm30.friend.minutes_at(3, 20), 60);
+    }
+
+    #[test]
+    fn common_presence_intersects_owner_and_friend_sessions() {
+        let now = utc(2026, 12, 1, 12, 0);
+        // Sunday 2026-11-29: friend online 20:00..23:00 (3h), owner online 21:00..24:00 (3h) -> 2h overlap (67%).
+        let f_start = utc(2026, 11, 29, 20, 0);
+        let o_start = utc(2026, 11, 29, 21, 0);
+        let raw = PersonPresenceRaw {
+            friend_sessions: vec![Interval::new(f_start, f_start + 3 * 3600)],
+            owner_sessions: vec![Interval::new(o_start, o_start + 3 * 3600)],
+            earliest_known: Some(now - 30 * 86_400),
+            sources: Sources { n4n0: true, ..Default::default() },
+        };
+        let hm = aggregate_with_tz(ALICE, &raw, Period::Days30, now, &|_| 0);
+        assert!(hm.has_owner_data);
+        assert_eq!(hm.overlap_percent, 67);
+        assert!((hm.overlap_hours - 2.0).abs() < 0.01);
+        assert_eq!(hm.overlap.minutes_at(6, 20), 0);
+        assert_eq!(hm.overlap.minutes_at(6, 21), 60);
+        assert_eq!(hm.overlap.minutes_at(6, 22), 60);
+        assert_eq!(hm.overlap.minutes_at(6, 23), 0);
+        assert_eq!(hm.peak_overlap, Some((6, 21, 23)));
+    }
+
+    #[test]
+    fn empty_and_short_history_states_are_honest() {
+        let now = utc(2026, 12, 9, 20, 0);
+        let empty_raw = PersonPresenceRaw::default();
+        let empty = aggregate_with_tz(ALICE, &empty_raw, Period::Days90, now, &|_| 0);
+        assert_eq!(empty.session_count, 0);
+        assert!(empty.friend.is_empty());
+        assert!(empty.overlap.is_empty());
+        assert!(empty.partial_history);
+        assert_eq!(empty.collecting_since, None);
+
+        // Short history: collecting for only 10 days when viewing 3 months.
+        let ten_days_ago = now - 10 * 86_400;
+        let s = now - 2 * 86_400;
+        let short_raw = PersonPresenceRaw {
+            friend_sessions: vec![Interval::new(s, s + 3600)],
+            owner_sessions: Vec::new(),
+            earliest_known: Some(ten_days_ago),
+            sources: Sources { n4n0: true, ..Default::default() },
+        };
+        let short90 = aggregate_with_tz(ALICE, &short_raw, Period::Days90, now, &|_| 0);
+        assert!(short90.partial_history);
+        assert_eq!(short90.collecting_since, Some(ten_days_ago));
+        assert_eq!(short90.session_count, 1);
+
+        // Same short history viewed over 7 days is full coverage.
+        let short7 = aggregate_with_tz(ALICE, &short_raw, Period::Days7, now, &|_| 0);
+        assert!(!short7.partial_history);
+    }
+
+    #[test]
+    fn vrcx0_synthetic_database_maps_friend_owner_and_shared_instances() {
+        let db = Connection::open_in_memory().unwrap();
+        let p = vrchat_accounts::vrcx_table_prefix(ME);
+        db.execute_batch(&format!(
+            "CREATE TABLE owners (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL UNIQUE);
+             INSERT INTO owners (id, user_id) VALUES (1, '{ME}'), (2, '{BOB}');
+             CREATE TABLE \"{p}_feed_online_offline\" (id INTEGER PRIMARY KEY, created_at TEXT, user_id TEXT, display_name TEXT, type TEXT, location TEXT, world_name TEXT, time INTEGER, group_name TEXT);
+             CREATE TABLE gamelog_location (id INTEGER PRIMARY KEY, created_at TEXT, location TEXT, world_id TEXT, world_name TEXT, time INTEGER, group_name TEXT, owner_id INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE gamelog_join_leave (id INTEGER PRIMARY KEY, created_at TEXT, type TEXT, display_name TEXT, location TEXT, user_id TEXT, time INTEGER, owner_id INTEGER NOT NULL DEFAULT 0);
+             INSERT INTO \"{p}_feed_online_offline\" (created_at, user_id, type, time) VALUES
+               ('2026-11-29T20:00:00Z', '{ALICE}', 'Online', 0),
+               ('2026-11-29T22:00:00Z', '{ALICE}', 'Offline', 7200000),
+               ('2026-11-30T19:00:00Z', '{ALICE}', 'Offline', 3600000),
+               ('2026-11-29T20:00:00Z', '{BOB}', 'Online', 0);
+             INSERT INTO gamelog_location (created_at, location, world_id, world_name, time, owner_id) VALUES
+               ('2026-11-29T21:00:00Z', 'wrld_1:1', 'wrld_1', 'Lounge', 5400000, 1),
+               ('2026-11-29T10:00:00Z', 'wrld_2:2', 'wrld_2', 'OtherAccount', 3600000, 2);
+             INSERT INTO gamelog_join_leave (created_at, type, location, user_id, time, owner_id) VALUES
+               ('2026-11-28T23:00:00Z', 'OnPlayerLeft', 'wrld_1:1', '{ALICE}', 1800000, 1),
+               ('2026-11-28T15:00:00Z', 'OnPlayerLeft', 'wrld_2:2', '{ALICE}', 1800000, 2);"
+        ))
+        .unwrap();
+
+        let now = utc(2026, 12, 1, 0, 0);
+        let ext = read_vrcx_presence(&db, Some(ME), &p, ALICE, now, false);
+        assert!(ext.had_any_table);
+        // Alice has: Nov 28 22:30..23:00 (join_leave, owner 1 only), Nov 29 20:00..22:00 (Online->Offline), Nov 30 18:00..19:00 (orphan Offline with 1h time).
+        assert_eq!(ext.friend_intervals.len(), 3, "got {:?}", ext.friend_intervals);
+        assert_eq!(ext.friend_intervals[0], Interval::new(utc(2026, 11, 28, 22, 30), utc(2026, 11, 28, 23, 0)));
+        assert_eq!(ext.friend_intervals[1], Interval::new(utc(2026, 11, 29, 20, 0), utc(2026, 11, 29, 22, 0)));
+        assert_eq!(ext.friend_intervals[2], Interval::new(utc(2026, 11, 30, 18, 0), utc(2026, 11, 30, 19, 0)));
+        // Owner (ME, owner_id = 1) has Nov 28 22:30..23:00 and Nov 29 21:00..22:30; owner_id = 2 excluded!
+        assert_eq!(ext.owner_intervals.len(), 2, "got {:?}", ext.owner_intervals);
+        assert_eq!(ext.owner_intervals[0], Interval::new(utc(2026, 11, 28, 22, 30), utc(2026, 11, 28, 23, 0)));
+        assert_eq!(ext.owner_intervals[1], Interval::new(utc(2026, 11, 29, 21, 0), utc(2026, 11, 29, 22, 30)));
+
+        // Aggregating produces common presence on Nov 28 22:30..23:00 (30m) + Nov 29 21:00..22:00 (60m) = 1.5h.
+        let raw = PersonPresenceRaw {
+            friend_sessions: ext.friend_intervals,
+            owner_sessions: ext.owner_intervals,
+            earliest_known: ext.earliest,
+            sources: Sources { vrcx0: true, ..Default::default() },
+        };
+        let hm = aggregate_with_tz(ALICE, &raw, Period::Days30, now, &|_| 0);
+        assert!((hm.overlap_hours - 1.5).abs() < 0.01);
+        assert_eq!(hm.overlap.minutes_at(5, 22), 30, "Sat 22:30..23:00");
+        assert_eq!(hm.overlap.minutes_at(6, 21), 60, "Sun 21:00..22:00");
+    }
+
+    #[test]
+    fn local_store_records_reloads_and_prunes_old_rows() {
+        let dir = crate::paths::test_roots().config.join(format!("presence-test-{}", uuid::Uuid::new_v4().simple()));
+        let path = db_file_in(&dir, ME);
+        let now = utc(2026, 12, 9, 20, 0);
+        let old = now - MAX_RETENTION_SECS - 3600;
+        {
+            let mut conn = open_store(&path).unwrap();
+            let n = record_transitions(
+                &mut conn,
+                now - 86_400,
+                &[
+                    (ALICE.into(), old, true),
+                    (ALICE.into(), now - 7200, true),
+                    (ALICE.into(), now - 3600, false),
+                    ("invalid_id".into(), now - 1000, true),
+                ],
+            )
+            .unwrap();
+            assert_eq!(n, 3);
+            assert_eq!(collecting_since(&conn), Some(now - 86_400));
+            let latest = latest_states(&conn);
+            assert_eq!(latest.get(ALICE), Some(&(false, now - 3600)));
+            let removed = prune_store(&conn, now).unwrap();
+            assert_eq!(removed, 1, "expired row pruned");
+            let events = read_store_events(&conn, ALICE, Some(now - 10_000));
+            assert_eq!(events.len(), 2);
+            let ivs = events_to_intervals(&events, now, false);
+            assert_eq!(ivs, vec![Interval::new(now - 7200, now - 3600)]);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -2660,7 +2660,7 @@ impl Controller {
         let echo = mode.is_some_and(|mode| osc.camera_command.is_some_and(|(written,_)| written == mode));
         if echo { log_info!("camera Mode app echo ignored at {at_ns}: {mode:?}", at_ns = at_ns, mode = mode); } // i18n: not shown (diagnostics)
         // Command provenance lasts for this connection; a close permits a real reopening.
-        if mode == Some(0) { osc.camera_command=None; osc.camera_closed_at=Some(at_ns); osc.camera_read_since = at_ns; }
+        if mode == Some(0) { osc.camera_command=None; osc.camera_closed_at=Some(at_ns); }
         let camera = if echo { None } else { camera };
         if let Some(open) = camera {
             // Same-mode reopening is a visibility hint, but a previously commanded value
@@ -2676,6 +2676,7 @@ impl Controller {
         for (address, values) in messages {
             if address == CAMERA_MODE && matches!(values.first(), Some(OscValue::Int(m)) if *m != STREAM_MODE) {
                 osc.camera_choice_epoch = osc.camera_choice_epoch.wrapping_add(1);
+                if matches!(values.first(), Some(OscValue::Int(0))) { osc.camera_read_since = at_ns; }
                 let snap = self.view();
                 let video = &snap.video_rec;
                 if !video.window_mode && (video.state == state::VideoRecState::Recording ||

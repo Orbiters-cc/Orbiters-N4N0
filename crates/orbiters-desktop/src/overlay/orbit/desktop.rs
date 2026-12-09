@@ -174,9 +174,11 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             *m = rest;
             mine.into_iter().map(|(down, _)| down).collect()
         });
-        if badge_clicks.into_iter().any(|down| down) && snap.video_rec.desktop_badge && matches!(snap.video_rec.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording) {
-            clicks.play();
-            backend.stop_video();
+        if badge_clicks.into_iter().any(|down| down) {
+            if let Some((session, _, _)) = video_badge.displayed {
+                clicks.play();
+                backend.video_indicator(session, 0);
+            }
         }
         // Desktop window video recording excludes every Orbiters overlay window from capture via
         // SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE), restoring WDA_NONE as soon as recording ends.

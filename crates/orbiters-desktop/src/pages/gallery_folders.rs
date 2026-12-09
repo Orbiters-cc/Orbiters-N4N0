@@ -3,7 +3,64 @@ use super::super::{Cx, Job};
 use egui::{Rect, Ui};
 use orbiters_i18n::{mark, tr};
 use orbiters_ui::{icons, widgets::{Button, Variant}};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// Normalized comparison so Windows paths with different casing, slashes, or trailing separators match.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    let norm = |p: &Path| {
+        let s = p.to_string_lossy().replace('\\', "/");
+        let trimmed = s.trim_end_matches('/');
+        if cfg!(windows) { trimmed.to_lowercase() } else { trimmed.to_owned() }
+    };
+    norm(a) == norm(b)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FolderKind {
+    BuiltInPictures,
+    BuiltInVideos,
+    UserAdded,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FolderEntry {
+    path: PathBuf,
+    online: bool,
+    kind: FolderKind,
+}
+
+/// Builds the scanned folders list for Photos & captures: VRChat's built-in picture folder(s),
+/// the built-in Videos folder (created if missing, non-removable), and any extra user-added folders
+/// deduplicated against both built-in locations.
+fn build_folder_entries(extra: &[PathBuf], videos_dir: Option<&Path>) -> Vec<FolderEntry> {
+    let mut out: Vec<FolderEntry> = Vec::new();
+    for p in orbiters_core::visited::screenshot_dirs() {
+        let online = std::fs::read_dir(&p).is_ok();
+        out.push(FolderEntry { path: p, online, kind: FolderKind::BuiltInPictures });
+    }
+    if let Some(vdir) = videos_dir {
+        if !vdir.as_os_str().is_empty() {
+            if !vdir.exists() {
+                let _ = std::fs::create_dir_all(vdir);
+            }
+            let online = std::fs::read_dir(vdir).is_ok();
+            if let Some(existing) = out.iter_mut().find(|e| same_folder(&e.path, vdir)) {
+                existing.online = online;
+                existing.kind = FolderKind::BuiltInVideos;
+            } else {
+                out.push(FolderEntry { path: vdir.to_path_buf(), online, kind: FolderKind::BuiltInVideos });
+            }
+        }
+    }
+    for p in extra {
+        if p.as_os_str().is_empty() || out.iter().any(|e| same_folder(&e.path, p)) {
+            continue;
+        }
+        let online = std::fs::read_dir(p).is_ok();
+        out.push(FolderEntry { path: p.clone(), online, kind: FolderKind::UserAdded });
+    }
+    out
+}
 
 /// The button's label (Enzo, 2026-10-30: "Manage folders", it was "Folders").
 pub const LABEL: &str = mark("Manage folders");
@@ -42,15 +99,15 @@ pub struct State {
     pick: Option<fn() -> Option<PathBuf>>,
     /// Whether each folder can be read, looked at on a thread every [`STATUS_EVERY`] while the popover is open (a
     /// disk plugged in or gone): drawn again when that changed.
-    status: super::super::Watch<Vec<PathBuf>, Vec<(PathBuf, bool)>>,
-    folders: Vec<(PathBuf, bool)>,
+    status: super::super::Watch<(Vec<PathBuf>, PathBuf), Vec<FolderEntry>>,
+    folders: Vec<FolderEntry>,
     revision: u64,
     /// The folders walked again every [`RESCAN_EVERY`] while the page shows, on a thread, for the pictures taken
     /// meanwhile: the page is drawn again only when a walk found something (the pictures' revision changes). The
     /// same look gives the revision of what else the page's list is made from (the capture folders, the visit history,
     /// the upload records: `controller::shares::LocalRevision`), for the settings' picture folders, captures' folder and
     /// environment; and the last one seen ([`State::local_seen`]).
-    rescan: super::super::Watch<(Vec<PathBuf>, PathBuf, bool), Looked>,
+    rescan: super::super::Watch<(Vec<PathBuf>, PathBuf, PathBuf, bool), Looked>,
     local: Option<Looked>,
     /// The history and the upload records at these files, and no picture folder walked (tests).
     #[cfg(test)]
@@ -58,6 +115,7 @@ pub struct State {
     /// The folder scan was told which interface to wake.
     woken: bool,
     saved: Vec<PathBuf>,
+    saved_videos_dir: PathBuf,
     fixture: bool,
     /// Where the button was drawn last.
     button: Option<Rect>,
@@ -68,7 +126,11 @@ impl State {
     pub fn stage(&mut self) {
         self.open = true;
         self.fixture = true;
-        self.folders = vec![(PathBuf::from("C:/Users/Member/Pictures/VRChat"), true), (PathBuf::from("I:/VRChat pics"), false)];
+        self.folders = vec![
+            FolderEntry { path: PathBuf::from("C:/Users/Member/Pictures/VRChat"), online: true, kind: FolderKind::BuiltInPictures },
+            FolderEntry { path: PathBuf::from("C:/Users/Member/Videos/VRChat"), online: true, kind: FolderKind::BuiltInVideos },
+            FolderEntry { path: PathBuf::from("I:/VRChat pics"), online: false, kind: FolderKind::UserAdded },
+        ];
     }
 
     /// The fixture's folders, the popover left closed (a scenario opens it with a click).
@@ -113,6 +175,7 @@ impl State {
             crate::worlds::wake_on_pictures(ui.ctx());
         }
         let folders = &cx.snap.settings.picture_folders;
+        let videos_dir = &cx.snap.settings.video.dir;
         #[cfg(not(test))]
         let sources: Option<(PathBuf, Option<PathBuf>)> = None;
         #[cfg(test)]
@@ -120,9 +183,9 @@ impl State {
         // Made-up folders (screenshots, tests) are not walked.
         if !self.fixture || sources.is_some() {
             let (root, development) = (&cx.snap.settings.sessions_dir, cx.snap.settings.development);
-            let key = (folders.clone(), root.clone(), development);
+            let key = (folders.clone(), videos_dir.clone(), root.clone(), development);
             let looked = self.rescan.keep(ui.ctx(), &key, RESCAN_EVERY, || {
-                let (folders, root) = (folders.clone(), root.clone());
+                let (folders, videos_dir, root) = (folders.clone(), videos_dir.clone(), root.clone());
                 let server = if development { orbiters_core::account::Server::Development } else { orbiters_core::account::Server::Production };
                 let mut revision = crate::controller::shares::LocalRevision::default();
                 move || {
@@ -132,7 +195,12 @@ impl State {
                         Some((history, records)) => revision.look_at(&root, history, records.as_deref()),
                         None => {
                             crate::worlds::rescan_pictures(&folders);
-                            revision.look(&root, server)
+                            let base = revision.look(&root, server);
+                            if orbiters_core::here::HERE.video_recording {
+                                base ^ crate::controller::video_rec::folder_revision(&videos_dir).rotate_left(13)
+                            } else {
+                                base
+                            }
                         }
                     };
                     Looked { at, revision }
@@ -144,10 +212,12 @@ impl State {
         }
         let revision = crate::worlds::picture_revision();
         let images_changed = revision != self.revision;
-        let changed = images_changed || self.saved != *folders;
+        let videos_dir_changed = self.saved_videos_dir != *videos_dir;
+        let changed = images_changed || self.saved != *folders || videos_dir_changed;
         if changed {
             self.revision = revision;
             self.saved = folders.clone();
+            self.saved_videos_dir = videos_dir.clone();
         }
         self.take_picked(cx);
         (changed, images_changed)
@@ -156,8 +226,11 @@ impl State {
     /// The picker's folder, once chosen, saved among the settings' (once).
     fn take_picked(&mut self, cx: &Cx) {
         if let Some(Some(path)) = self.picker.take() {
+            if orbiters_core::here::HERE.video_recording && same_folder(&path, &cx.snap.settings.video.dir) {
+                return;
+            }
             let mut folders = cx.snap.settings.picture_folders.clone();
-            if !folders.iter().any(|p| p.to_string_lossy().eq_ignore_ascii_case(&path.to_string_lossy())) {
+            if !folders.iter().any(|p| same_folder(p, &path)) {
                 folders.push(path);
                 cx.ctl.patch_settings(serde_json::json!({"picture_folders": folders}));
             }
@@ -190,14 +263,14 @@ impl State {
         // Checked again when the settings' folders changed (a folder just added or removed: another watch), else every
         // ten seconds, on a thread. The popover rode on the page's ten frames a second to do it.
         let folders = &cx.snap.settings.picture_folders;
+        let videos_dir = &cx.snap.settings.video.dir;
         if self.open && !self.fixture {
-            let checked = self.status.keep(ui.ctx(), folders, STATUS_EVERY, || {
-                let extra = folders.clone();
+            let key = (folders.clone(), videos_dir.clone());
+            let checked = self.status.keep(ui.ctx(), &key, STATUS_EVERY, || {
+                let (extra, vdir) = (folders.clone(), videos_dir.clone());
                 move || {
-                    orbiters_core::visited::screenshot_dirs_with(&extra).into_iter().map(|p| {
-                        let online = std::fs::read_dir(&p).is_ok();
-                        (p, online)
-                    }).collect()
+                    let v = orbiters_core::here::HERE.video_recording.then_some(vdir.as_path());
+                    build_folder_entries(&extra, v)
                 }
             });
             if let Some(folders) = checked { self.folders = folders; }
@@ -216,27 +289,36 @@ impl State {
             ui.add_space(8.0);
             ui.label(if cfg!(target_os = "macos") {
                 tr("Pictures/VRChat is always included. Add the folders that hold your VRChat pictures to keep them in your library.")
+            } else if orbiters_core::here::HERE.video_recording {
+                tr("VRChat's picture folder and your videos folder are always included. Add archives to keep them in your library.")
             } else {
                 tr("VRChat's picture folder is always included. Add archives to keep them in your library.")
             });
             ui.add_space(12.0);
             egui::ScrollArea::vertical().max_height(190.0).show(ui, |ui| {
-                for (path, online) in &self.folders {
+                for entry in &self.folders {
+                    let path = &entry.path;
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
                             ui.label(path.to_string_lossy());
                             // VRChat does not run on a Mac, so its folder not being there says nothing of a disk gone away.
-                            let added = cx.snap.settings.picture_folders.contains(path);
-                            ui.weak(if *online {
-                                tr("Available")
-                            } else if cfg!(target_os = "macos") && !added {
-                                tr("Not made yet: what you save here will show up")
-                            } else {
-                                tr("Offline: showing remembered pictures")
-                            });
+                            let added = entry.kind == FolderKind::UserAdded;
+                            let subtitle = match entry.kind {
+                                FolderKind::BuiltInVideos => {
+                                    if entry.online {
+                                        tr("Videos folder · Available")
+                                    } else {
+                                        tr("Videos folder · Offline")
+                                    }
+                                }
+                                _ if entry.online => tr("Available"),
+                                _ if cfg!(target_os = "macos") && !added => tr("Not made yet: what you save here will show up"),
+                                _ => tr("Offline: showing remembered pictures"),
+                            };
+                            ui.weak(subtitle);
                         });
-                        if cx.snap.settings.picture_folders.contains(path) && Button::new(tr("Remove")).variant(Variant::Ghost).show(ui).clicked() {
-                            let folders: Vec<_> = cx.snap.settings.picture_folders.iter().filter(|p| *p != path).collect();
+                        if entry.kind == FolderKind::UserAdded && Button::new(tr("Remove")).variant(Variant::Ghost).show(ui).clicked() {
+                            let folders: Vec<_> = cx.snap.settings.picture_folders.iter().filter(|p| !same_folder(p, path)).collect();
                             cx.ctl.patch_settings(serde_json::json!({"picture_folders": folders}));
                         }
                     });
@@ -569,5 +651,38 @@ mod tests {
         h.settle();
         h.click(BUTTON.center());
         assert!(!h.state.is_open(), "its button closes it again");
+    }
+
+    /// Item B: The configured Videos folder is always included as a non-removable built-in folder,
+    /// created if missing, deduplicated if the user added it by hand, and follows Settings changes at once.
+    #[test]
+    fn videos_folder_is_always_included_created_if_missing_non_removable_and_deduplicated() {
+        let root = std::env::temp_dir().join(format!("orbiters-videos-folder-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let videos_a = root.join("VideosA");
+        let videos_b = root.join("VideosB");
+        let archive = root.join("Archive");
+        std::fs::create_dir_all(&archive).unwrap();
+        assert!(!videos_a.exists());
+
+        // Passing the same folder manually in `picture_folders` (even with different slashes/trailing slash) must NOT duplicate it.
+        let manual_dup = PathBuf::from(format!("{}/", videos_a.to_string_lossy().replace('\\', "/")));
+        let entries = build_folder_entries(&[manual_dup, archive.clone()], Some(&videos_a));
+        assert!(videos_a.is_dir(), "missing videos folder must be created automatically");
+        let video_rows: Vec<_> = entries.iter().filter(|e| same_folder(&e.path, &videos_a)).collect();
+        assert_eq!(video_rows.len(), 1, "must not duplicate manually added videos folder: {entries:?}");
+        assert_eq!(video_rows[0].kind, FolderKind::BuiltInVideos, "videos folder must stay non-removable");
+        assert!(video_rows[0].online);
+        let archive_rows: Vec<_> = entries.iter().filter(|e| same_folder(&e.path, &archive)).collect();
+        assert_eq!(archive_rows.len(), 1);
+        assert_eq!(archive_rows[0].kind, FolderKind::UserAdded);
+
+        // Changing Settings -> Video recording -> Videos folder updates immediately to the new path.
+        let entries_b = build_folder_entries(&[archive], Some(&videos_b));
+        assert!(videos_b.is_dir(), "new videos folder must be created if missing");
+        assert!(entries_b.iter().any(|e| e.kind == FolderKind::BuiltInVideos && same_folder(&e.path, &videos_b)));
+        assert!(!entries_b.iter().any(|e| same_folder(&e.path, &videos_a)));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

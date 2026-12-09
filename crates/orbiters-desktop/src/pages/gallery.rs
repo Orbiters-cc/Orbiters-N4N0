@@ -826,7 +826,15 @@ fn follow_locals(state: &mut State, ui: &Ui, cx: &Cx, server: Server) {
                     let revision = revision.look_at(&dir, &history, records.as_deref());
                     (made, revision, controller::local_entries_at(&dir, Default::default(), &history, records.as_deref()))
                 }
-                None => (made, revision.look(&dir, server), controller::local_entries_with_folders_and_videos(&dir, server, &folders, &videos_dir)),
+                None => {
+                    let base = revision.look(&dir, server);
+                    let rev = if orbiters_core::here::HERE.video_recording {
+                        base ^ crate::controller::video_rec::folder_revision(&videos_dir).rotate_left(13)
+                    } else {
+                        base
+                    };
+                    (made, rev, controller::local_entries_with_folders_and_videos(&dir, server, &folders, &videos_dir))
+                }
             }
         });
         if changed_account {

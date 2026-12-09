@@ -73,5 +73,8 @@
   "Record a quick MP4 video from VRChat's camera.": "Enregistrez une vidéo MP4 avec la caméra de VRChat.",
   "Quick MP4 video recording from VRChat's camera or desktop window.": "Enregistrement vidéo MP4 rapide depuis la caméra ou la fenêtre de VRChat.",
   "Start VRChat first to record a video.": "Lancez d’abord VRChat pour enregistrer une vidéo.",
-  "Turn on OSC in VRChat, or set its camera to Stream with Spout Stream on, then press Video again.": "Activez OSC dans VRChat, ou mettez la caméra en mode Stream avec Spout Stream activé, puis appuyez de nouveau sur Vidéo."
+  "Turn on OSC in VRChat, or set its camera to Stream with Spout Stream on, then press Video again.": "Activez OSC dans VRChat, ou mettez la caméra en mode Stream avec Spout Stream activé, puis appuyez de nouveau sur Vidéo.",
+  "VRChat's picture folder and your videos folder are always included. Add archives to keep them in your library.": "Le dossier de photos de VRChat et votre dossier de vidéos sont toujours inclus. Ajoutez des archives pour les garder dans votre bibliothèque.",
+  "Videos folder · Available": "Dossier des vidéos · Disponible",
+  "Videos folder · Offline": "Dossier des vidéos · Hors ligne"
 }

@@ -117,8 +117,8 @@
   "Set start": "開始位置に設定",
   "Set end": "終了位置に設定",
   "Crop & framing": "切り抜きとフレーミング",
-  "Saves a new cropped copy (GPU re-encode).": "切り抜いた新しいコピーを保存します（GPU再エンコード）。",
-  "Saves a new trimmed copy without re-encoding when possible.": "可能な限り再エンコードなしでトリミングしたコピーを保存します。",
+  "Saves a new cropped video and keeps the original. Re-encoding may slightly reduce quality.": "元の動画を残したまま、切り抜いた新しい動画を保存します。再エンコードにより画質がわずかに低下する場合があります。",
+  "Saves a new trimmed video and keeps the original. Exact cuts re-encode when not on a keyframe.": "元の動画を残したまま、トリミングした新しい動画を保存します。キーフレーム以外の位置では正確に切り取るため再エンコードされます。",
   "Saving copy… {percent}%": "コピーを保存中… {percent}%",
   "Save copy": "コピーを保存",
   "Could not move video to Recycle Bin: {error}": "動画をごみ箱に移動できませんでした: {error}",
@@ -128,5 +128,8 @@
   "HDR video is shown without tone mapping; colours may look flat.": "HDR動画はトーンマッピングなしで表示されるため、色が薄く見える場合があります。",
   "Video names cannot include folder separators or reserved device names.": "動画名にフォルダ区切り文字やシステムの予約名は使用できません。",
   "Could not save video details: {error}": "動画の詳細を保存できませんでした: {error}",
-  "Videos folder · Not made yet": "動画フォルダ · 未作成"
+  "Videos folder · Not made yet": "動画フォルダ · 未作成",
+  "Export cancelled.": "書き出しをキャンセルしました。",
+  "Saving frame…": "フレームを保存中…",
+  "Start {start} · End {end} ({length})": "開始 {start} · 終了 {end}（{length}）"
 }

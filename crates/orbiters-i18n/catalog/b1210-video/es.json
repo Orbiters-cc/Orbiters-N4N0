@@ -117,8 +117,8 @@
   "Set start": "Marcar inicio",
   "Set end": "Marcar fin",
   "Crop & framing": "Recorte y encuadre",
-  "Saves a new cropped copy (GPU re-encode).": "Guarda una copia recortada nueva (recodificación por GPU).",
-  "Saves a new trimmed copy without re-encoding when possible.": "Guarda una copia recortada nueva sin recodificar cuando es posible.",
+  "Saves a new cropped video and keeps the original. Re-encoding may slightly reduce quality.": "Guarda un nuevo vídeo recortado y conserva el original. Volver a codificar puede reducir ligeramente la calidad.",
+  "Saves a new trimmed video and keeps the original. Exact cuts re-encode when not on a keyframe.": "Guarda un nuevo vídeo acortado y conserva el original. Los cortes exactos vuelven a codificar fuera de fotogramas clave.",
   "Saving copy… {percent}%": "Guardando copia… {percent}%",
   "Save copy": "Guardar copia",
   "Could not move video to Recycle Bin: {error}": "No se pudo mover el vídeo a la papelera: {error}",
@@ -128,5 +128,8 @@
   "HDR video is shown without tone mapping; colours may look flat.": "El vídeo HDR se muestra sin mapeo de tonos; los colores pueden verse apagados.",
   "Video names cannot include folder separators or reserved device names.": "El nombre del vídeo no puede incluir separadores de carpetas ni nombres reservados del sistema.",
   "Could not save video details: {error}": "No se pudieron guardar los detalles del vídeo: {error}",
-  "Videos folder · Not made yet": "Carpeta de vídeos · Aún no creada"
+  "Videos folder · Not made yet": "Carpeta de vídeos · Aún no creada",
+  "Export cancelled.": "Exportación cancelada.",
+  "Saving frame…": "Guardando fotograma…",
+  "Start {start} · End {end} ({length})": "Inicio {start} · Fin {end} ({length})"
 }

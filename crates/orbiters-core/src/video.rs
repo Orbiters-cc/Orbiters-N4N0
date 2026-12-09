@@ -86,11 +86,11 @@ impl FramingGuide {
             Self::Ratio9x16 => Some("9:16"),
             Self::Ratio191x1 => Some("1.91:1"),
             Self::Ratio16x9 => Some("16:9"),
-            Self::Film133 => Some("1.33"),
-            Self::Film166 => Some("1.66"),
-            Self::Film177 => Some("1.77"),
-            Self::Film185 => Some("1.85"),
-            Self::Film235 => Some("2.35"),
+            Self::Film133 => Some("1.33:1"),
+            Self::Film166 => Some("1.66:1"),
+            Self::Film177 => Some("1.77:1"),
+            Self::Film185 => Some("1.85:1"),
+            Self::Film235 => Some("2.35:1"),
         }
     }
 

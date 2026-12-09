@@ -3,13 +3,13 @@
 //! Opens recorded `.mp4` videos in Orbiters' own lightbox instead of handing off to the system player:
 //! - Off-thread Media Foundation playback (`orbiters_video::player::VideoPlayer`) with audio routed through
 //!   Orbiters' own `orbiters_sound::PcmStream` (WASAPI default-device-following output, zero GPL codecs).
-//! - Play/pause (`Space`), seek bar, frame stepping (`,` / `.`), ±5 s seek (`←`/`→`), volume/mute (`M`), loop (`L`),
-//!   and fullscreen (`F` / `Esc`).
-//! - Metadata & management: inline rename, favourite star, world/date/instance people, notes, copy file, show in
-//!   folder, open in system player, and delete (to Trash, with confirmation).
-//! - Inline Edit (Trim & Crop): start/end trim range (lossless keyframe stream copy when no crop is active),
-//!   framing-guide crop presets drawn live over the video (GPU re-encode via `orbiters_video::edit`), and
-//!   "Save frame" to save the current frame as a VRChat-tagged PNG in VRChat's pictures folder.
+//! - Play/pause (`Space`), single timeline scrubber with integrated trim handles, frame stepping (`,` / `.`),
+//!   ±5 s seek (`←`/`→`), volume/mute (`M`), loop (`L`), and fullscreen (`F` / `Esc`) — all suppressed while typing.
+//! - Metadata & management: full wrapping title, inline rename, favourite star, world/date/instance people, notes,
+//!   copy file, show in folder, open in system player, and delete (to Recycle Bin, with fresh-press confirmation).
+//! - Inline Trim & Crop editor: integrated range handles on the timeline with precise sub-second readouts,
+//!   "Set start" / "Set end" buttons at the playhead, Social media & Broadcast and film framing guides, cancellable
+//!   background export that inherits metadata even if the viewer closes, and off-thread "Save frame" PNG export.
 
 use super::{Cx, Job};
 use crate::controller::shares::{Entry, Local};
@@ -22,13 +22,14 @@ use orbiters_ui::{
     theme::{self, weight, Txt},
     widgets::{self, Button, Chip, IconButton, Size, Variant},
 };
-use orbiters_video::edit::{compute_edit_crop, export_edited_video, VideoEditOptions, VideoEditResult};
+use orbiters_video::edit::{compute_edit_crop, export_edited_video, is_edit_cancelled, VideoEditOptions, VideoEditResult};
 use orbiters_video::player::{AudioSink, DecodedFrame, PlayerState, VideoPlayer};
 use std::path::PathBuf;
 use std::sync::{
-    atomic::{AtomicU32, Ordering},
+    atomic::{AtomicBool, AtomicU32, Ordering},
     Arc,
 };
+use std::time::Duration;
 
 /// Bridges `orbiters_video::player::AudioSink` onto Orbiters' own `orbiters_sound::PcmStream` output path.
 struct SoundAudioSink(orbiters_sound::PcmStream);
@@ -97,6 +98,8 @@ pub struct VideoViewer {
     favorite: bool,
     people: Vec<String>,
     people_job: Job<Vec<String>>,
+    /// Off-thread PNG save job for the displayed frame.
+    save_frame_job: Job<Result<(), String>>,
     /// Delete two-step confirmation.
     confirm_delete: bool,
     /// Trim & crop panel state.
@@ -106,6 +109,7 @@ pub struct VideoViewer {
     guide: FramingGuide,
     export_job: Job<Result<VideoEditResult, String>>,
     export_progress: Arc<AtomicU32>,
+    export_cancel: Option<Arc<AtomicBool>>,
     last_saved_copy: Option<PathBuf>,
     /// Inline status/feedback banner inside the viewer.
     status_note: Option<(bool, String)>,
@@ -159,16 +163,17 @@ impl VideoViewer {
             Job::default()
         };
 
+        let playback_ok = orbiters_video::is_supported();
         let mut viewer = Self {
             entry,
             path: path.clone(),
             neighbours: (false, false),
             player: None,
-            player_error: None,
+            player_error: (!playback_ok).then(|| tr("In-app video playback is only available on Windows for now.").into()),
             texture: None,
             last_serial: 0,
             last_frame: None,
-            state: PlayerState { duration_s, ..Default::default() },
+            state: PlayerState { duration_s, loading: playback_ok, ..Default::default() },
             volume: 1.0,
             muted: false,
             looping: false,
@@ -180,18 +185,22 @@ impl VideoViewer {
             favorite,
             people,
             people_job,
+            save_frame_job: Job::default(),
             confirm_delete: false,
-            edit_open,
+            edit_open: edit_open && playback_ok,
             trim_start_s: 0.0,
             trim_end_s: duration_s,
             guide: FramingGuide::None,
             export_job: Job::default(),
             export_progress: Arc::new(AtomicU32::new(0)),
+            export_cancel: None,
             last_saved_copy: None,
             status_note: None,
             fixture: false,
         };
-        viewer.start_player(ctx, !edit_open);
+        if playback_ok {
+            viewer.start_player(ctx, !edit_open);
+        }
         viewer
     }
 
@@ -264,6 +273,7 @@ impl VideoViewer {
             notes_draft: notes.clone(),
             notes_saved: notes,
             people_job: Job::default(),
+            save_frame_job: Job::default(),
             confirm_delete: false,
             edit_open,
             trim_start_s: 2.5,
@@ -271,9 +281,30 @@ impl VideoViewer {
             guide,
             export_job: Job::default(),
             export_progress: Arc::new(AtomicU32::new(0)),
+            export_cancel: None,
             last_saved_copy: None,
             status_note: None,
             fixture: true,
+        }
+    }
+
+    fn playback_error(&self) -> Option<&str> {
+        self.player_error.as_deref().or(self.state.error.as_deref())
+    }
+
+    fn can_play(&self) -> bool {
+        (self.fixture || self.player.is_some()) && self.playback_error().is_none()
+    }
+
+    fn reset_frame_mailbox(&mut self) {
+        self.last_serial = 0;
+        self.last_frame = None;
+        self.texture = None;
+    }
+
+    fn release_player_handle(&mut self) {
+        if let Some(mut p) = self.player.take() {
+            let _ = p.close_with_timeout(Duration::from_secs(2));
         }
     }
 
@@ -281,12 +312,16 @@ impl VideoViewer {
         if self.fixture {
             return;
         }
-        self.player = None;
+        self.release_player_handle();
         self.player_error = None;
-        // Reset frame mailbox and serial for each new player generation so reopening after rename never ignores frame 1.
-        self.last_serial = 0;
-        self.last_frame = None;
-        self.texture = None;
+        // Reset frame mailbox and serial for each player generation so reopening after rename never ignores frame 1.
+        self.reset_frame_mailbox();
+        if !orbiters_video::is_supported() {
+            self.player_error = Some(tr("In-app video playback is only available on Windows for now.").into());
+            self.state.loading = false;
+            self.state.playing = false;
+            return;
+        }
         let sink: Arc<dyn AudioSink> = Arc::new(SoundAudioSink(orbiters_sound::PcmStream::start()));
         sink.set_volume(self.volume);
         sink.set_muted(self.muted);
@@ -313,7 +348,19 @@ impl VideoViewer {
                 self.people = found;
             }
         }
+        if let Some(res) = self.save_frame_job.take() {
+            match res {
+                Ok(()) => {
+                    self.status_note = Some((false, tr("Saved frame to VRChat pictures.").into()));
+                    outcome.changed = true;
+                }
+                Err(e) => {
+                    self.status_note = Some((true, tr!("Could not save frame: {error}", error = e)));
+                }
+            }
+        }
         if let Some(res) = self.export_job.take() {
+            self.export_cancel = None;
             match res {
                 Ok(saved) => {
                     self.last_saved_copy = Some(saved.path.clone());
@@ -326,7 +373,9 @@ impl VideoViewer {
                     outcome.changed = true;
                 }
                 Err(e) => {
-                    if !e.is_empty() {
+                    if e.is_empty() {
+                        self.status_note = Some((false, tr("Export cancelled.").into()));
+                    } else {
                         self.status_note = Some((true, tr!("Could not export video: {error}", error = e)));
                     }
                 }
@@ -346,8 +395,8 @@ impl VideoViewer {
                 }
                 self.last_frame = Some(frame);
             }
-            if self.state.playing {
-                ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            if self.state.playing && self.state.error.is_none() {
+                ctx.request_repaint_after(Duration::from_millis(16));
             }
         }
     }
@@ -360,7 +409,7 @@ impl VideoViewer {
         if !self.fixture {
             let notes_copy = next_notes.clone();
             if let Err(e) = video_rec::update_video_meta(&self.path, |m| m.notes = notes_copy) {
-                // Keep `notes_draft` dirty so the user can retry without losing their note.
+                // Retain dirty draft so the user can retry without losing their note.
                 self.status_note = Some((true, tr!("Could not save video details: {error}", error = format!("{e:#}"))));
                 return;
             }
@@ -400,7 +449,7 @@ impl VideoViewer {
         // Release the file handle on Windows before renaming, then reopen at the same position.
         let resume_pos = self.state.position_s;
         let was_playing = self.state.playing;
-        self.player = None;
+        self.release_player_handle();
         match video_rec::rename_video(&self.path, &desired) {
             Ok(new_path) => {
                 self.path = new_path.clone();
@@ -417,16 +466,21 @@ impl VideoViewer {
                 self.status_note = Some((true, format!("{e:#}")));
             }
         }
-        self.start_player(ctx, was_playing);
-        if let Some(p) = &self.player {
-            if resume_pos > 0.05 {
-                p.seek(resume_pos);
+        if orbiters_video::is_supported() {
+            self.start_player(ctx, was_playing);
+            if let Some(p) = &self.player {
+                if resume_pos > 0.05 {
+                    p.seek(resume_pos);
+                }
             }
         }
     }
 
-    fn save_current_frame(&mut self, outcome: &mut ViewerOutcome) {
-        let Some(frame) = self.last_frame.as_ref().or_else(|| None) else {
+    fn save_current_frame(&mut self, ctx: &egui::Context) {
+        if self.save_frame_job.running() {
+            return;
+        }
+        let Some(frame) = self.last_frame.clone() else {
             self.status_note = Some((true, tr("No video frame is ready to save yet.").into()));
             return;
         };
@@ -434,29 +488,36 @@ impl VideoViewer {
             self.status_note = Some((false, tr("Saved frame to VRChat pictures.").into()));
             return;
         }
-        let img = orbiters_ui::photo::Rgba8 { width: frame.width, height: frame.height, pixels: frame.rgba.clone() };
-        match super::editor::files::save_video_frame(&self.entry.world_id, &self.entry.world_name, self.entry.taken, &img) {
-            Ok(_) => {
-                self.status_note = Some((false, tr("Saved frame to VRChat pictures.").into()));
-                outcome.changed = true;
-            }
-            Err(e) => {
-                self.status_note = Some((true, tr!("Could not save frame: {error}", error = format!("{e:#}"))));
-            }
-        }
+        // Snapshot the exact displayed `Arc<DecodedFrame>` onto a worker thread so PNG encoding never stalls the UI.
+        let world_id = self.entry.world_id.clone();
+        let world_name = self.entry.world_name.clone();
+        let taken = self.entry.taken;
+        self.status_note = Some((false, tr("Saving frame…").into()));
+        self.save_frame_job = Job::spawn(ctx, move || {
+            let img = orbiters_ui::photo::Rgba8 {
+                width: frame.width,
+                height: frame.height,
+                pixels: frame.rgba.clone(),
+            };
+            super::editor::files::save_video_frame(&world_id, &world_name, taken, &img)
+                .map(|_| ())
+                .map_err(|e| format!("{e:#}"))
+        });
     }
 
     fn start_export(&mut self, ctx: &egui::Context, quality: VideoQuality) {
-        if self.export_job.running() || self.fixture {
+        if self.export_job.running() || self.fixture || !self.can_play() {
             return;
         }
         let source = self.path.clone();
         let dur = self.state.duration_s.max(0.1);
         let start_s = self.trim_start_s.clamp(0.0, dur);
-        let end_s = self.trim_end_s.clamp(start_s + 0.05, dur);
+        let end_s = self.trim_end_s.clamp((start_s + 0.04).min(dur), dur);
         let guide = self.guide;
         let prog = self.export_progress.clone();
         prog.store(0, Ordering::Relaxed);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.export_cancel = Some(cancel.clone());
         let repaint = ctx.clone();
         self.status_note = None;
         self.last_saved_copy = None;
@@ -470,14 +531,14 @@ impl VideoViewer {
                     crop_norm: None,
                     prefer_stream_copy: true,
                     quality,
-                    cancel: None,
+                    cancel: Some(cancel),
                 },
                 |p| {
                     prog.store((p.clamp(0.0, 1.0) * 1000.0) as u32, Ordering::Relaxed);
                     repaint.request_repaint();
                 },
             )
-            .map_err(|e| if orbiters_video::edit::is_edit_cancelled(&e) { String::new() } else { format!("{e:#}") })?;
+            .map_err(|e| if is_edit_cancelled(&e) { String::new() } else { format!("{e:#}") })?;
             // Register inherited metadata (including favourite, note, people) and generate thumbnail off-thread
             // BEFORE reporting completion, so closing the viewer mid-export never orphans the copy's metadata.
             video_rec::remember_edited_video(&source, &saved);
@@ -486,7 +547,7 @@ impl VideoViewer {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context, outcome: &mut ViewerOutcome) {
-        let typing = ctx.memory(|m| m.focused().is_some());
+        let typing = ctx.wants_keyboard_input() || ctx.memory(|m| m.focused().is_some()) || self.renaming;
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             if self.renaming {
                 self.renaming = false;
@@ -521,29 +582,37 @@ impl VideoViewer {
                 i.key_pressed(Key::F),
             )
         });
+        // Gallery neighbour stepping works even when playback is unavailable on non-Windows.
+        if shift && left && self.neighbours.0 {
+            outcome.step = Some(-1);
+            return;
+        }
+        if shift && right && self.neighbours.1 {
+            outcome.step = Some(1);
+            return;
+        }
+        if !self.can_play() {
+            return;
+        }
         if space {
             if let Some(p) = &self.player {
                 p.toggle_play();
-            } else {
+            } else if self.fixture {
                 self.state.playing = !self.state.playing;
             }
         }
-        if shift && left && self.neighbours.0 {
-            outcome.step = Some(-1);
-        } else if shift && right && self.neighbours.1 {
-            outcome.step = Some(1);
-        } else if left {
+        if left {
             let target = (self.state.position_s - 5.0).max(0.0);
             if let Some(p) = &self.player {
                 p.seek(target);
-            } else {
+            } else if self.fixture {
                 self.state.position_s = target;
             }
         } else if right {
             let target = (self.state.position_s + 5.0).min(self.state.duration_s.max(0.0));
             if let Some(p) = &self.player {
                 p.seek(target);
-            } else {
+            } else if self.fixture {
                 self.state.position_s = target;
             }
         }
@@ -593,7 +662,7 @@ impl VideoViewer {
                 let scrim = ui.interact(viewport, Id::unique("video-viewer-scrim"), Sense::click());
                 ui.painter().rect_filled(viewport, 0.0, Color32::from_black_alpha(if self.fullscreen { 244 } else { 196 }));
 
-                if self.fullscreen {
+                if self.fullscreen && self.can_play() {
                     self.show_fullscreen(ui, viewport, &mut outcome);
                     return;
                 }
@@ -612,10 +681,10 @@ impl VideoViewer {
                     }
                 }
 
-                // Centered modal surface matching Orbiters' lightbox proportions.
-                let pad_x = if self.neighbours.0 || self.neighbours.1 { 72.0 } else { 28.0 };
+                // Centered modal surface matching Orbiters' lightbox proportions (adapts cleanly down to 1040x700).
+                let pad_x = if self.neighbours.0 || self.neighbours.1 { 68.0 } else { 24.0 };
                 let max_w = (viewport.width() - pad_x * 2.0).clamp(540.0, 1220.0);
-                let max_h = (viewport.height() - 48.0).clamp(440.0, 780.0);
+                let max_h = (viewport.height() - 40.0).clamp(440.0, 780.0);
                 let modal = Rect::from_center_size(viewport.center(), vec2(max_w, max_h));
 
                 // Click outside closes the lightbox.
@@ -625,13 +694,13 @@ impl VideoViewer {
                     return;
                 }
 
-                // Lightbox card frame (Orbiters surface + subtle border + soft shadow).
+                // Lightbox card frame (Orbiters surface + subtle border).
                 let radius = theme::radius(20.0);
                 ui.painter().rect_filled(modal.expand(1.0), radius, theme::white(0.08));
                 ui.painter().rect_filled(modal, radius, theme::surface());
 
                 // Split horizontally: video stage + transport on the left, details & Trim/Crop inspector on the right.
-                let side_w = (modal.width() * 0.30).clamp(300.0, 356.0);
+                let side_w = (modal.width() * 0.32).clamp(310.0, 368.0);
                 let left_rect = Rect::from_min_max(modal.min + vec2(16.0, 16.0), pos2(modal.right() - side_w - 16.0, modal.bottom() - 16.0));
                 let right_rect = Rect::from_min_max(pos2(modal.right() - side_w, modal.top() + 16.0), modal.max - vec2(16.0, 16.0));
 
@@ -642,14 +711,14 @@ impl VideoViewer {
                 );
 
                 // Left side: video stage + transport bar below.
-                let transport_h = 84.0;
+                let transport_h = if self.edit_open && self.can_play() { 94.0 } else { 84.0 };
                 let stage_rect = Rect::from_min_max(left_rect.min, pos2(left_rect.right(), (left_rect.bottom() - transport_h - 10.0).max(left_rect.top() + 140.0)));
                 let bar_rect = Rect::from_min_max(pos2(left_rect.left(), stage_rect.bottom() + 10.0), left_rect.max);
 
-                self.paint_video_stage(ui, stage_rect);
+                self.paint_video_stage(ui, stage_rect, cx);
                 self.paint_transport_bar(ui, bar_rect, false);
 
-                // Right side: details, actions, and inline Trim & Crop editor (no nested scroll area).
+                // Right side: pinned header + single scrollable inspector body so controls stay reachable at 1040x700.
                 let mut side = ui.new_child(UiBuilder::new().max_rect(right_rect).id_salt("video-viewer-side"));
                 self.show_inspector(&mut side, cx, &mut outcome);
             });
@@ -663,7 +732,8 @@ impl VideoViewer {
     fn show_fullscreen(&mut self, ui: &mut Ui, viewport: Rect, outcome: &mut ViewerOutcome) {
         let bar_h = 84.0;
         let stage_rect = Rect::from_min_max(viewport.min + vec2(12.0, 12.0), pos2(viewport.right() - 12.0, viewport.bottom() - bar_h - 16.0));
-        self.paint_video_stage(ui, stage_rect);
+        // Fullscreen only shows when `can_play()` is true, so no external-open button needed inside stage.
+        self.paint_video_stage_inner(ui, stage_rect, None);
 
         let bar_w = (viewport.width() - 48.0).min(960.0);
         let bar_rect = Rect::from_center_size(pos2(viewport.center().x, viewport.bottom() - bar_h * 0.5 - 12.0), vec2(bar_w, bar_h));
@@ -678,36 +748,48 @@ impl VideoViewer {
         }
     }
 
-    fn paint_video_stage(&mut self, ui: &mut Ui, rect: Rect) {
+    fn paint_video_stage(&mut self, ui: &mut Ui, rect: Rect, cx: &mut Cx) {
+        self.paint_video_stage_inner(ui, rect, Some(cx));
+    }
+
+    fn paint_video_stage_inner(&mut self, ui: &mut Ui, rect: Rect, cx: Option<&mut Cx>) {
         let radius = theme::radius(14.0);
         ui.painter().rect_filled(rect, radius, Color32::from_rgb(10, 11, 15));
         ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, theme::white(0.06)), StrokeKind::Inside);
 
-        let stage_resp = ui.interact(rect, Id::unique("video-viewer-stage"), Sense::click());
-        if stage_resp.clicked() {
-            if let Some(p) = &self.player {
-                p.toggle_play();
-            } else {
-                self.state.playing = !self.state.playing;
-            }
-        }
-        stage_resp.on_hover_cursor(CursorIcon::PointingHand);
-
-        if let Some(err) = self.player_error.as_deref().or(self.state.error.as_deref()) {
+        let can_play = self.can_play();
+        if let Some(err) = self.playback_error().map(str::to_owned) {
             widgets::text(
                 ui.painter(),
-                rect.center() - vec2(0.0, 10.0),
+                rect.center() - vec2(0.0, 22.0),
                 Align2::CENTER_CENTER,
                 &Txt::new(tr("Could not play this video"), 15.0).weight(weight::SEMIBOLD).color(theme::fg()),
             );
-            widgets::text_truncated(
-                ui.painter(),
-                rect.center() + vec2(0.0, 14.0),
-                Align2::CENTER_CENTER,
-                &Txt::new(err, 12.0).color(theme::fg_3()),
-                rect.width() - 32.0,
-            );
+            let job = Txt::new(err, 12.5).color(theme::fg_3()).line_height(18.0).job((rect.width() - 48.0).max(160.0));
+            let galley = ui.painter().layout_job(job);
+            ui.painter().galley(pos2(rect.center().x - galley.size().x * 0.5, rect.center().y - 4.0), galley, theme::fg_3());
+            if let Some(cx) = cx {
+                let open_btn = Button::new(tr("Open in system player")).icon(icons::ARROW_SQUARE_OUT).variant(Variant::Secondary).size(Size::Sm);
+                let bw = open_btn.desired_width(ui).min(rect.width() - 32.0);
+                let br = Rect::from_center_size(pos2(rect.center().x, rect.center().y + 44.0), vec2(bw, 34.0));
+                if open_btn.show_at(ui, br).clicked() && !self.fixture {
+                    let res = crate::controller::open_path(&self.path);
+                    cx.run(ui.ctx(), res);
+                }
+            }
             return;
+        }
+
+        let stage_resp = ui.interact(rect, Id::unique("video-viewer-stage"), Sense::click());
+        if stage_resp.clicked() && can_play {
+            if let Some(p) = &self.player {
+                p.toggle_play();
+            } else if self.fixture {
+                self.state.playing = !self.state.playing;
+            }
+        }
+        if can_play {
+            stage_resp.on_hover_cursor(CursorIcon::PointingHand);
         }
 
         if let Some(tex) = &self.texture {
@@ -725,8 +807,8 @@ impl VideoViewer {
                 paint_crop_guide(ui.painter(), fit, self.state.width.max(16), self.state.height.max(16), self.guide);
             }
 
-            // Subtle centered play indicator while paused.
-            if !self.state.playing {
+            // Centered play disc while paused — hidden during Edit mode so it never obscures the crop preview.
+            if !self.state.playing && !self.edit_open && can_play {
                 let c = fit.center();
                 ui.painter().circle_filled(c, 28.0, Color32::from_black_alpha(150));
                 ui.painter().circle_stroke(c, 28.0, Stroke::new(1.5, theme::white(0.28)));
@@ -743,408 +825,497 @@ impl VideoViewer {
     }
 
     fn paint_transport_bar(&mut self, ui: &mut Ui, rect: Rect, fullscreen_bar: bool) {
+        let can_play = self.can_play();
         let dur = self.state.duration_s.max(0.001);
         let pos = self.state.position_s.clamp(0.0, dur);
+        let min_span = 0.04_f64.min(dur * 0.5);
 
-        // Top row of transport: interactive seek scrubber with trim range highlight when Edit is open.
-        let scrub_rect = Rect::from_min_size(rect.min, vec2(rect.width(), 26.0));
-        let scrub_resp = ui.interact(scrub_rect, Id::unique("video-viewer-scrubber"), Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
-        if (scrub_resp.is_pointer_button_down_on() || scrub_resp.dragged()) && scrub_resp.interact_pointer_pos().is_some() {
-            let px = scrub_resp.interact_pointer_pos().unwrap().x;
-            let frac = ((px - scrub_rect.left()) / scrub_rect.width().max(1.0)).clamp(0.0, 1.0);
-            let target = frac as f64 * dur;
-            if let Some(p) = &self.player {
-                p.seek(target);
-            } else {
-                self.state.position_s = target;
+        // Top row of transport: unified timeline scrubber + integrated draggable trim start/end handles when editing.
+        let scrub_h = if self.edit_open && can_play { 34.0 } else { 26.0 };
+        let scrub_rect = Rect::from_min_size(rect.min, vec2(rect.width(), scrub_h));
+        let track = Rect::from_center_size(scrub_rect.center(), vec2(scrub_rect.width(), 6.0));
+
+        let mut handle_dragged = false;
+        if self.edit_open && can_play && self.state.duration_s > 0.05 {
+            self.trim_start_s = self.trim_start_s.clamp(0.0, (dur - min_span).max(0.0));
+            self.trim_end_s = self.trim_end_s.clamp((self.trim_start_s + min_span).min(dur), dur);
+
+            let a = (self.trim_start_s / dur).clamp(0.0, 1.0) as f32;
+            let b = (self.trim_end_s / dur).clamp(a as f64, 1.0) as f32;
+            let start_x = track.left() + track.width() * a;
+            let end_x = track.left() + track.width() * b;
+
+            let start_hit = Rect::from_center_size(pos2(start_x, track.center().y), vec2(18.0, 30.0));
+            let end_hit = Rect::from_center_size(pos2(end_x, track.center().y), vec2(18.0, 30.0));
+
+            let start_resp = ui
+                .interact(start_hit, Id::unique("video-trim-start-handle"), Sense::click_and_drag())
+                .on_hover_cursor(CursorIcon::ResizeHorizontal);
+            if start_resp.dragged() {
+                if let Some(p) = start_resp.interact_pointer_pos() {
+                    let frac = ((p.x - track.left()) / track.width().max(1.0)).clamp(0.0, 1.0) as f64;
+                    self.trim_start_s = (frac * dur).clamp(0.0, (self.trim_end_s - min_span).max(0.0));
+                    if let Some(pl) = &self.player {
+                        pl.seek(self.trim_start_s);
+                    } else if self.fixture {
+                        self.state.position_s = self.trim_start_s;
+                    }
+                    handle_dragged = true;
+                }
+            }
+            let end_resp = ui
+                .interact(end_hit, Id::unique("video-trim-end-handle"), Sense::click_and_drag())
+                .on_hover_cursor(CursorIcon::ResizeHorizontal);
+            if end_resp.dragged() {
+                if let Some(p) = end_resp.interact_pointer_pos() {
+                    let frac = ((p.x - track.left()) / track.width().max(1.0)).clamp(0.0, 1.0) as f64;
+                    self.trim_end_s = (frac * dur).clamp((self.trim_start_s + min_span).min(dur), dur);
+                    if let Some(pl) = &self.player {
+                        pl.seek(self.trim_end_s);
+                    } else if self.fixture {
+                        self.state.position_s = self.trim_end_s;
+                    }
+                    handle_dragged = true;
+                }
             }
         }
 
-        let track = Rect::from_center_size(scrub_rect.center(), vec2(scrub_rect.width(), 6.0));
-        let p = ui.painter();
-        p.rect_filled(track, theme::radius(3.0), theme::white(0.12));
-
-        // Trim range highlight when editing.
-        if self.edit_open && self.state.duration_s > 0.05 {
-            let a = (self.trim_start_s / dur).clamp(0.0, 1.0) as f32;
-            let b = (self.trim_end_s / dur).clamp(a as f64, 1.0) as f32;
-            let trim_r = Rect::from_min_max(
-                pos2(track.left() + track.width() * a, track.top() - 2.0),
-                pos2(track.left() + track.width() * b, track.bottom() + 2.0),
-            );
-            p.rect_filled(trim_r, theme::radius(4.0), theme::alpha(theme::accent(), 0.28));
-            p.rect_stroke(trim_r, theme::radius(4.0), Stroke::new(1.2, theme::accent()), StrokeKind::Inside);
+        let scrub_resp = ui.interact(scrub_rect, Id::unique("video-viewer-scrubber"), if can_play { Sense::click_and_drag() } else { Sense::hover() });
+        if can_play {
+            let scrub_resp = scrub_resp.on_hover_cursor(CursorIcon::PointingHand);
+            if !handle_dragged && (scrub_resp.is_pointer_button_down_on() || scrub_resp.dragged()) {
+                if let Some(pt) = scrub_resp.interact_pointer_pos() {
+                    let frac = ((pt.x - track.left()) / track.width().max(1.0)).clamp(0.0, 1.0);
+                    let target = frac as f64 * dur;
+                    if let Some(p) = &self.player {
+                        p.seek(target);
+                    } else if self.fixture {
+                        self.state.position_s = target;
+                    }
+                }
+            }
         }
 
-        let frac = (pos / dur).clamp(0.0, 1.0) as f32;
+        let p = ui.painter();
+        p.rect_filled(track, theme::radius(3.0), theme::white(if can_play { 0.12 } else { 0.06 }));
+
+        // Playhead fill along the track.
+        let frac = if can_play { (pos / dur).clamp(0.0, 1.0) as f32 } else { 0.0 };
         let fill_w = (track.width() * frac).max(0.0);
-        if fill_w > 0.5 {
+        if fill_w > 0.5 && !self.edit_open {
             p.rect_filled(Rect::from_min_size(track.min, vec2(fill_w, track.height())), theme::radius(3.0), theme::accent());
         }
-        let knob_x = track.left() + track.width() * frac;
-        let knob_r = if scrub_resp.hovered() || scrub_resp.dragged() { 7.5 } else { 6.0 };
-        p.circle_filled(pos2(knob_x, track.center().y), knob_r, Color32::WHITE);
+
+        // Integrated trim range highlight + start/end handles directly on the timeline.
+        if self.edit_open && can_play && self.state.duration_s > 0.05 {
+            let a = (self.trim_start_s / dur).clamp(0.0, 1.0) as f32;
+            let b = (self.trim_end_s / dur).clamp(a as f64, 1.0) as f32;
+            let sx = track.left() + track.width() * a;
+            let ex = track.left() + track.width() * b;
+            let trim_r = Rect::from_min_max(pos2(sx, track.top() - 4.0), pos2(ex, track.bottom() + 4.0));
+            p.rect_filled(trim_r, theme::radius(4.0), theme::alpha(theme::accent(), 0.28));
+            p.rect_stroke(trim_r, theme::radius(4.0), Stroke::new(1.5, theme::accent()), StrokeKind::Inside);
+
+            // Start and End trim handles (crisp vertical grip pills).
+            for hx in [sx, ex] {
+                let hrect = Rect::from_center_size(pos2(hx, track.center().y), vec2(10.0, 22.0));
+                p.rect_filled(hrect, theme::radius(4.0), theme::accent());
+                p.rect_stroke(hrect, theme::radius(4.0), Stroke::new(1.0, Color32::WHITE), StrokeKind::Inside);
+                p.line_segment([pos2(hx, hrect.top() + 5.0), pos2(hx, hrect.bottom() - 5.0)], Stroke::new(1.5, theme::on_accent()));
+            }
+        }
+
+        if can_play {
+            let knob_x = track.left() + track.width() * frac;
+            let knob_r = if self.edit_open { 5.5 } else { 6.5 };
+            p.circle_filled(pos2(knob_x, track.center().y), knob_r, Color32::WHITE);
+        }
 
         // Bottom row of transport: play/pause, step back/forward, timecode, mute + volume, loop, fullscreen.
-        let row_y = scrub_rect.bottom() + 10.0;
+        let row_y = scrub_rect.bottom() + 8.0;
         let btn_sz = 34.0;
         let mut x = rect.left();
 
-        let play_r = Rect::from_min_size(pos2(x, row_y), vec2(btn_sz, btn_sz));
-        let (play_icon, play_lbl) = if self.state.playing { (icons::PAUSE, mark("Pause")) } else { (icons::PLAY, mark("Play")) };
-        if IconButton::new(play_icon, play_lbl).size(btn_sz, 17.0).backdrop(theme::white(0.08)).show_at(ui, play_r).clicked() {
-            if let Some(pl) = &self.player {
-                pl.toggle_play();
-            } else {
-                self.state.playing = !self.state.playing;
-            }
-        }
-        x += btn_sz + 6.0;
-
-        let step_back_r = Rect::from_min_size(pos2(x, row_y), vec2(30.0, btn_sz));
-        if IconButton::new(icons::SKIP_BACK, mark("Previous frame")).size(30.0, 15.0).show_at(ui, step_back_r).clicked() {
-            if let Some(pl) = &self.player {
-                pl.step_frame(-1);
-            }
-        }
-        x += 32.0;
-
-        let step_fwd_r = Rect::from_min_size(pos2(x, row_y), vec2(30.0, btn_sz));
-        if IconButton::new(icons::SKIP_FORWARD, mark("Next frame")).size(30.0, 15.0).show_at(ui, step_fwd_r).clicked() {
-            if let Some(pl) = &self.player {
-                pl.step_frame(1);
-            }
-        }
-        x += 38.0;
-
-        let time_str = format!("{} / {}", format_time(pos), format_time(self.state.duration_s));
-        widgets::text(
-            ui.painter(),
-            pos2(x, row_y + btn_sz * 0.5),
-            Align2::LEFT_CENTER,
-            &Txt::new(time_str, 12.5).color(theme::fg_2()),
-        );
-
-        // Right-aligned controls: fullscreen, loop, volume slider, mute.
-        let mut rx = rect.right();
-        let fs_r = Rect::from_min_size(pos2(rx - btn_sz, row_y), vec2(btn_sz, btn_sz));
-        let (fs_icon, fs_lbl) = if fullscreen_bar { (icons::CORNERS_IN, mark("Exit fullscreen")) } else { (icons::CORNERS_OUT, mark("Fullscreen")) };
-        if IconButton::new(fs_icon, fs_lbl).size(btn_sz, 16.0).show_at(ui, fs_r).clicked() {
-            self.fullscreen = !self.fullscreen;
-        }
-        rx -= btn_sz + 4.0;
-
-        let loop_r = Rect::from_min_size(pos2(rx - btn_sz, row_y), vec2(btn_sz, btn_sz));
-        let loop_btn = if self.looping {
-            IconButton::new(icons::ARROW_CLOCKWISE, mark("Loop video")).size(btn_sz, 16.0).backdrop(theme::alpha(theme::accent(), 0.25))
-        } else {
-            IconButton::new(icons::ARROW_CLOCKWISE, mark("Loop video")).size(btn_sz, 16.0)
-        };
-        if loop_btn.show_at(ui, loop_r).clicked() {
-            self.looping = !self.looping;
-            if let Some(pl) = &self.player {
-                pl.set_loop(self.looping);
-            }
-        }
-        rx -= btn_sz + 8.0;
-
-        // Compact volume bar (76 px wide) + mute icon button.
-        let vol_w = 72.0;
-        let vol_r = Rect::from_min_size(pos2(rx - vol_w, row_y + (btn_sz - 20.0) * 0.5), vec2(vol_w, 20.0));
-        let vol_resp = ui.interact(vol_r, Id::unique("video-viewer-volume"), Sense::click_and_drag());
-        if (vol_resp.is_pointer_button_down_on() || vol_resp.dragged()) && vol_resp.interact_pointer_pos().is_some() {
-            let px = vol_resp.interact_pointer_pos().unwrap().x;
-            self.volume = ((px - vol_r.left()) / vol_r.width().max(1.0)).clamp(0.0, 1.0);
-            if self.volume > 0.01 && self.muted {
-                self.muted = false;
+        ui.add_enabled_ui(can_play, |ui| {
+            let play_r = Rect::from_min_size(pos2(x, row_y), vec2(btn_sz, btn_sz));
+            let (play_icon, play_lbl) = if self.state.playing { (icons::PAUSE, mark("Pause")) } else { (icons::PLAY, mark("Play")) };
+            if IconButton::new(play_icon, play_lbl).size(btn_sz, 17.0).backdrop(theme::white(0.08)).show_at(ui, play_r).clicked() {
                 if let Some(pl) = &self.player {
-                    pl.set_muted(false);
+                    pl.toggle_play();
+                } else if self.fixture {
+                    self.state.playing = !self.state.playing;
                 }
             }
-            if let Some(pl) = &self.player {
-                pl.set_volume(self.volume);
-            }
-        }
-        vol_resp.on_hover_cursor(CursorIcon::PointingHand);
-        let vtrack = Rect::from_center_size(vol_r.center(), vec2(vol_r.width(), 4.0));
-        ui.painter().rect_filled(vtrack, theme::radius(2.0), theme::white(0.14));
-        let shown_vol = if self.muted { 0.0 } else { self.volume };
-        ui.painter().rect_filled(Rect::from_min_size(vtrack.min, vec2(vtrack.width() * shown_vol, vtrack.height())), theme::radius(2.0), theme::fg_2());
-        ui.painter().circle_filled(pos2(vtrack.left() + vtrack.width() * shown_vol, vtrack.center().y), 5.0, Color32::WHITE);
-        rx -= vol_w + 4.0;
+            x += btn_sz + 6.0;
 
-        let mute_r = Rect::from_min_size(pos2(rx - btn_sz, row_y), vec2(btn_sz, btn_sz));
-        let (vol_icon, vol_lbl) = if self.muted || self.volume < 0.01 {
-            (icons::SPEAKER_X, mark("Unmute"))
-        } else if self.volume < 0.5 {
-            (icons::SPEAKER_LOW, mark("Mute"))
-        } else {
-            (icons::SPEAKER_HIGH, mark("Mute"))
-        };
-        if IconButton::new(vol_icon, vol_lbl).size(btn_sz, 16.0).show_at(ui, mute_r).clicked() {
-            self.muted = !self.muted;
-            if let Some(pl) = &self.player {
-                pl.set_muted(self.muted);
+            let step_back_r = Rect::from_min_size(pos2(x, row_y), vec2(32.0, btn_sz));
+            if IconButton::new(icons::SKIP_BACK, mark("Previous frame")).size(32.0, 15.0).show_at(ui, step_back_r).clicked() {
+                if let Some(pl) = &self.player {
+                    pl.step_frame(-1);
+                }
             }
-        }
+            x += 34.0;
+
+            let step_fwd_r = Rect::from_min_size(pos2(x, row_y), vec2(32.0, btn_sz));
+            if IconButton::new(icons::SKIP_FORWARD, mark("Next frame")).size(32.0, 15.0).show_at(ui, step_fwd_r).clicked() {
+                if let Some(pl) = &self.player {
+                    pl.step_frame(1);
+                }
+            }
+            x += 40.0;
+
+            // Show sub-second precision when editing or paused so frame steps always visibly change the readout.
+            let time_str = if self.edit_open || !self.state.playing {
+                format!("{} / {}", format_precise_time(pos), format_precise_time(self.state.duration_s))
+            } else {
+                format!("{} / {}", format_time(pos), format_time(self.state.duration_s))
+            };
+            widgets::text(
+                ui.painter(),
+                pos2(x, row_y + btn_sz * 0.5),
+                Align2::LEFT_CENTER,
+                &Txt::new(time_str, 12.5).color(theme::fg_2()),
+            );
+
+            // Right-aligned controls: fullscreen, loop, volume slider, mute.
+            let mut rx = rect.right();
+            let fs_r = Rect::from_min_size(pos2(rx - btn_sz, row_y), vec2(btn_sz, btn_sz));
+            let (fs_icon, fs_lbl) = if fullscreen_bar { (icons::CORNERS_IN, mark("Exit fullscreen")) } else { (icons::CORNERS_OUT, mark("Fullscreen")) };
+            if IconButton::new(fs_icon, fs_lbl).size(btn_sz, 16.0).show_at(ui, fs_r).clicked() {
+                self.fullscreen = !self.fullscreen;
+            }
+            rx -= btn_sz + 4.0;
+
+            let loop_r = Rect::from_min_size(pos2(rx - btn_sz, row_y), vec2(btn_sz, btn_sz));
+            let loop_btn = if self.looping {
+                IconButton::new(icons::ARROW_CLOCKWISE, mark("Loop video")).size(btn_sz, 16.0).backdrop(theme::alpha(theme::accent(), 0.25))
+            } else {
+                IconButton::new(icons::ARROW_CLOCKWISE, mark("Loop video")).size(btn_sz, 16.0)
+            };
+            if loop_btn.show_at(ui, loop_r).clicked() {
+                self.looping = !self.looping;
+                if let Some(pl) = &self.player {
+                    pl.set_loop(self.looping);
+                }
+            }
+            rx -= btn_sz + 8.0;
+
+            // Compact volume bar + mute icon button.
+            let vol_w = 72.0;
+            let vol_r = Rect::from_min_size(pos2(rx - vol_w, row_y + (btn_sz - 20.0) * 0.5), vec2(vol_w, 20.0));
+            let vol_resp = ui.interact(vol_r, Id::unique("video-viewer-volume"), Sense::click_and_drag());
+            if (vol_resp.is_pointer_button_down_on() || vol_resp.dragged()) && vol_resp.interact_pointer_pos().is_some() {
+                let px = vol_resp.interact_pointer_pos().unwrap().x;
+                self.volume = ((px - vol_r.left()) / vol_r.width().max(1.0)).clamp(0.0, 1.0);
+                if self.volume > 0.01 && self.muted {
+                    self.muted = false;
+                    if let Some(pl) = &self.player {
+                        pl.set_muted(false);
+                    }
+                }
+                if let Some(pl) = &self.player {
+                    pl.set_volume(self.volume);
+                }
+            }
+            vol_resp.on_hover_cursor(CursorIcon::PointingHand);
+            let vtrack = Rect::from_center_size(vol_r.center(), vec2(vol_r.width(), 4.0));
+            ui.painter().rect_filled(vtrack, theme::radius(2.0), theme::white(0.14));
+            let shown_vol = if self.muted { 0.0 } else { self.volume };
+            ui.painter().rect_filled(Rect::from_min_size(vtrack.min, vec2(vtrack.width() * shown_vol, vtrack.height())), theme::radius(2.0), theme::fg_2());
+            ui.painter().circle_filled(pos2(vtrack.left() + vtrack.width() * shown_vol, vtrack.center().y), 5.0, Color32::WHITE);
+            rx -= vol_w + 4.0;
+
+            let mute_r = Rect::from_min_size(pos2(rx - btn_sz, row_y), vec2(btn_sz, btn_sz));
+            let (vol_icon, vol_lbl) = if self.muted || self.volume < 0.01 {
+                (icons::SPEAKER_X, mark("Unmute"))
+            } else if self.volume < 0.5 {
+                (icons::SPEAKER_LOW, mark("Mute"))
+            } else {
+                (icons::SPEAKER_HIGH, mark("Mute"))
+            };
+            if IconButton::new(vol_icon, vol_lbl).size(btn_sz, 16.0).show_at(ui, mute_r).clicked() {
+                self.muted = !self.muted;
+                if let Some(pl) = &self.player {
+                    pl.set_muted(self.muted);
+                }
+            }
+        });
     }
 
     fn show_inspector(&mut self, ui: &mut Ui, cx: &mut Cx, outcome: &mut ViewerOutcome) {
         let ctx = ui.ctx().clone();
-        let w = ui.available_width();
+        let can_play = self.can_play();
 
-        // Top row: title (or inline rename input) + favourite star + close button.
+        // Pinned top bar: Rename, Favourite, and Close icon buttons with comfortable 34 px hit targets.
         ui.horizontal(|ui| {
-            let right_btns_w = 34.0 * 3.0 + 12.0;
-            let title_w = (w - right_btns_w).max(120.0);
-            if self.renaming {
-                let resp = widgets::text_field(ui, "video-rename-input", &mut self.name_draft, tr("Video name"), title_w - 6.0, false);
-                if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                    self.commit_rename(&ctx, outcome);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if IconButton::new(icons::X, mark("Close")).size(34.0, 16.0).show(ui).clicked() {
+                    outcome.closed = true;
                 }
-            } else {
-                let (tr_rect, tr_resp) = ui.allocate_exact_size(vec2(title_w, 34.0), Sense::click());
-                widgets::text_truncated(
-                    ui.painter(),
-                    pos2(tr_rect.left(), tr_rect.center().y),
-                    Align2::LEFT_CENTER,
-                    &Txt::new(&self.name_draft, 15.0).weight(weight::SEMIBOLD).color(theme::fg()),
-                    title_w - 4.0,
-                );
-                if tr_resp.double_clicked() {
+                let fav_btn = if self.favorite {
+                    IconButton::new(icons::STAR, mark("Remove from favourites")).size(34.0, 16.0).backdrop(theme::alpha(theme::WARN, 0.25))
+                } else {
+                    IconButton::new(icons::STAR, mark("Add to favourites")).size(34.0, 16.0)
+                };
+                if fav_btn.show(ui).clicked() {
+                    self.toggle_favorite(outcome);
+                }
+                if self.renaming {
+                    if IconButton::new(icons::CHECK, mark("Save name")).size(34.0, 16.0).backdrop(theme::alpha(theme::accent(), 0.22)).show(ui).clicked() {
+                        self.commit_rename(&ctx, outcome);
+                    }
+                } else if IconButton::new(icons::PENCIL_SIMPLE, mark("Rename video")).size(34.0, 16.0).show(ui).clicked() {
                     self.renaming = true;
                 }
-            }
-
-            if self.renaming {
-                if IconButton::new(icons::CHECK, mark("Save name")).size(32.0, 15.0).backdrop(theme::alpha(theme::accent(), 0.22)).show(ui).clicked() {
-                    self.commit_rename(&ctx, outcome);
-                }
-            } else if IconButton::new(icons::PENCIL_SIMPLE, mark("Rename video")).size(32.0, 15.0).show(ui).clicked() {
-                self.renaming = true;
-            }
-
-            let fav_btn = if self.favorite {
-                IconButton::new(icons::STAR, mark("Remove from favourites")).size(32.0, 16.0).backdrop(theme::alpha(theme::WARN, 0.25))
-            } else {
-                IconButton::new(icons::STAR, mark("Add to favourites")).size(32.0, 16.0)
-            };
-            if fav_btn.show(ui).clicked() {
-                self.toggle_favorite(outcome);
-            }
-
-            if IconButton::new(icons::X, mark("Close")).size(32.0, 16.0).show(ui).clicked() {
-                outcome.closed = true;
-            }
-        });
-
-        ui.add_space(6.0);
-
-        // Metadata summary: world name + resolution + duration.
-        let mut meta_parts = Vec::new();
-        if !self.entry.world_name.trim().is_empty() && self.entry.world_name != self.name_draft {
-            meta_parts.push(self.entry.world_name.clone());
-        }
-        if self.state.width > 0 && self.state.height > 0 {
-            meta_parts.push(format!("{}×{}", self.state.width, self.state.height));
-        }
-        if self.state.duration_s > 0.0 {
-            meta_parts.push(format_time(self.state.duration_s));
-        }
-        if !meta_parts.is_empty() {
-            let line = meta_parts.join(" · ");
-            let (mr, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
-            widgets::text_truncated(ui.painter(), pos2(mr.left(), mr.center().y), Align2::LEFT_CENTER, &Txt::new(line, 12.5).color(theme::fg_3()), w);
-        }
-
-        // People present in the instance at recording time.
-        if !self.people.is_empty() {
-            ui.add_space(6.0);
-            let shown_people: Vec<&str> = self.people.iter().take(6).map(String::as_str).collect();
-            let extra = self.people.len().saturating_sub(shown_people.len());
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                for person in shown_people {
-                    let chip = Chip::new(person).icon(icons::USER);
-                    let cw = chip.width(ui).min(w);
-                    let (cr, _) = ui.allocate_exact_size(vec2(cw, 26.0), Sense::hover());
-                    chip.show_at(ui, cr);
-                }
-                if extra > 0 {
-                    let more = format!("+{extra}");
-                    let chip = Chip::new(&more);
-                    let cw = chip.width(ui);
-                    let (cr, _) = ui.allocate_exact_size(vec2(cw, 26.0), Sense::hover());
-                    chip.show_at(ui, cr);
-                }
             });
-        }
-
-        ui.add_space(10.0);
-
-        // Editable notes field (auto-saves on blur / Enter).
-        let notes_resp = widgets::text_field(ui, "video-notes-input", &mut self.notes_draft, tr("Add a note…"), w, false);
-        if notes_resp.lost_focus() {
-            self.save_notes_if_changed(outcome);
-        }
-
-        ui.add_space(12.0);
-
-        // Action buttons (Trim & crop, Save frame, Copy, Show in folder, Open in system player, Delete).
-        // Orbiters Share routes are hidden here because Orbiters' API carries pictures and 3D captures only.
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-            let edit_variant = if self.edit_open { Variant::Primary } else { Variant::Secondary };
-            if Button::new(tr("Trim & crop")).icon(icons::CROP).variant(edit_variant).size(Size::Sm).show(ui).clicked() {
-                self.edit_open = !self.edit_open;
-            }
-            if Button::new(tr("Save frame")).icon(icons::CAMERA).variant(Variant::Secondary).size(Size::Sm).enabled(self.last_frame.is_some()).show(ui).clicked() {
-                self.save_current_frame(outcome);
-            }
-            if Button::new(tr("Copy")).icon(icons::COPY).variant(Variant::Secondary).size(Size::Sm).show(ui).clicked() {
-                outcome.copy_file = Some(self.path.clone());
-                self.status_note = Some((false, tr("Video copied to clipboard.").into()));
-            }
-            if Button::new(tr("Show in folder")).icon(icons::FOLDER_OPEN).variant(Variant::Secondary).size(Size::Sm).show(ui).clicked() {
-                if !self.fixture {
-                    let res = super::editor::files::reveal(&self.path);
-                    cx.run(&ctx, res);
-                }
-            }
-            if IconButton::new(icons::ARROW_SQUARE_OUT, mark("Open in system player")).size(30.0, 15.0).show(ui).clicked() {
-                if !self.fixture {
-                    let res = crate::controller::open_path(&self.path);
-                    cx.run(&ctx, res);
-                }
-            }
-            let del_resp = IconButton::new(icons::TRASH, mark("Delete video")).size(30.0, 15.0).danger().show(ui);
-            if widgets::pressed_fresh(&del_resp) {
-                self.confirm_delete = !self.confirm_delete;
-            }
         });
 
-        // Two-step inline delete confirmation.
-        if self.confirm_delete {
-            ui.add_space(8.0);
-            let box_h = 40.0;
-            let (br, _) = ui.allocate_exact_size(vec2(w, box_h), Sense::hover());
-            ui.painter().rect_filled(br, theme::radius(10.0), theme::alpha(theme::DANGER, 0.14));
-            ui.painter().rect_stroke(br, theme::radius(10.0), Stroke::new(1.0, theme::alpha(theme::DANGER, 0.35)), StrokeKind::Inside);
-            let mut du = ui.new_child(UiBuilder::new().max_rect(br.shrink2(vec2(10.0, 4.0))).id_salt("video-delete-confirm"));
-            du.horizontal_centered(|ui| {
-                widgets::text(ui.painter(), pos2(ui.cursor().left(), ui.max_rect().center().y), Align2::LEFT_CENTER, &Txt::new(tr("Delete this video?"), 12.5).color(theme::fg()));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if Button::new(tr("Cancel")).variant(Variant::Ghost).size(Size::Sm).show(ui).clicked() {
-                        self.confirm_delete = false;
+        ui.add_space(4.0);
+
+        // Single scrollable inspector body so long titles, translations, chips, trim/crop, and delete confirm stay reachable at 1040x700.
+        egui::ScrollArea::vertical()
+            .id_salt("video-viewer-inspector-scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let w = ui.available_width();
+
+                // Full wrapping title row (no premature ellipsis while room exists).
+                if self.renaming {
+                    let resp = widgets::text_field(ui, "video-rename-input", &mut self.name_draft, tr("Video name"), w, false);
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        self.commit_rename(&ctx, outcome);
                     }
-                    if Button::new(tr("Delete")).variant(Variant::Danger).size(Size::Sm).confirm(ui) {
-                        self.confirm_delete = false;
+                } else {
+                    let job = Txt::new(&self.name_draft, 15.5).weight(weight::SEMIBOLD).color(theme::fg()).line_height(21.0).job(w);
+                    let galley = ui.painter().layout_job(job);
+                    let (tr_rect, tr_resp) = ui.allocate_exact_size(vec2(w, galley.size().y.max(22.0)), Sense::click());
+                    ui.painter().galley(tr_rect.min, galley, theme::fg());
+                    if tr_resp.double_clicked() {
+                        self.renaming = true;
+                    }
+                }
+
+                ui.add_space(4.0);
+
+                // Metadata summary: world name + resolution + duration.
+                let mut meta_parts = Vec::new();
+                if !self.entry.world_name.trim().is_empty() && self.entry.world_name != self.name_draft {
+                    meta_parts.push(self.entry.world_name.clone());
+                }
+                if self.state.width > 0 && self.state.height > 0 {
+                    meta_parts.push(format!("{}×{}", self.state.width, self.state.height));
+                }
+                if self.state.duration_s > 0.0 {
+                    meta_parts.push(format_time(self.state.duration_s));
+                }
+                if !meta_parts.is_empty() {
+                    let line = meta_parts.join(" · ");
+                    let job = Txt::new(line, 12.5).color(theme::fg_3()).line_height(17.0).job(w);
+                    let galley = ui.painter().layout_job(job);
+                    let (mr, _) = ui.allocate_exact_size(vec2(w, galley.size().y.max(18.0)), Sense::hover());
+                    ui.painter().galley(mr.min, galley, theme::fg_3());
+                }
+
+                if let Some(notice) = &self.state.notice {
+                    ui.add_space(6.0);
+                    let job = Txt::new(notice.as_str(), 11.5).color(theme::WARN).line_height(16.0).job(w);
+                    let galley = ui.painter().layout_job(job);
+                    let (nr, _) = ui.allocate_exact_size(vec2(w, galley.size().y.max(16.0)), Sense::hover());
+                    ui.painter().galley(nr.min, galley, theme::WARN);
+                }
+
+                // People present in the instance at recording time.
+                if !self.people.is_empty() {
+                    ui.add_space(8.0);
+                    let shown_people: Vec<&str> = self.people.iter().take(6).map(String::as_str).collect();
+                    let extra = self.people.len().saturating_sub(shown_people.len());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                        for person in shown_people {
+                            let chip = Chip::new(person).icon(icons::USER);
+                            let cw = chip.width(ui).min(w);
+                            let (cr, _) = ui.allocate_exact_size(vec2(cw, 26.0), Sense::hover());
+                            chip.show_at(ui, cr);
+                        }
+                        if extra > 0 {
+                            let more = format!("+{extra}");
+                            let chip = Chip::new(&more);
+                            let cw = chip.width(ui);
+                            let (cr, _) = ui.allocate_exact_size(vec2(cw, 26.0), Sense::hover());
+                            chip.show_at(ui, cr);
+                        }
+                    });
+                }
+
+                ui.add_space(10.0);
+
+                // Editable notes field (auto-saves on blur; retains dirty draft on write error).
+                let notes_resp = widgets::text_field(ui, "video-notes-input", &mut self.notes_draft, tr("Add a note…"), w, false);
+                if notes_resp.lost_focus() {
+                    self.save_notes_if_changed(outcome);
+                }
+
+                ui.add_space(12.0);
+
+                // Action buttons (Trim & crop, Save frame, Copy, Show in folder, Open in system player, Delete).
+                // Orbiters Share routes are hidden here because Orbiters' API carries pictures and 3D captures only.
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    let edit_variant = if self.edit_open { Variant::Primary } else { Variant::Secondary };
+                    if Button::new(tr("Trim & crop")).icon(icons::CROP).variant(edit_variant).size(Size::Sm).enabled(can_play).show(ui).clicked() {
+                        self.edit_open = !self.edit_open;
+                    }
+                    let can_save_frame = can_play && self.last_frame.is_some() && !self.save_frame_job.running();
+                    if Button::new(tr("Save frame")).icon(icons::CAMERA).variant(Variant::Secondary).size(Size::Sm).enabled(can_save_frame).show(ui).clicked() {
+                        self.save_current_frame(&ctx);
+                    }
+                    if Button::new(tr("Copy")).icon(icons::COPY).variant(Variant::Secondary).size(Size::Sm).show(ui).clicked() {
+                        outcome.copy_file = Some(self.path.clone());
+                        self.status_note = Some((false, tr("Video copied to clipboard.").into()));
+                    }
+                    if Button::new(tr("Show in folder")).icon(icons::FOLDER_OPEN).variant(Variant::Secondary).size(Size::Sm).show(ui).clicked() {
                         if !self.fixture {
-                            // Drop player first so Windows releases the file handle immediately.
-                            self.player = None;
-                            match video_rec::delete_video(&self.path) {
-                                Ok(()) => {
-                                    outcome.changed = true;
-                                    outcome.closed = true;
-                                }
-                                Err(e) => {
-                                    self.status_note = Some((true, tr!("Could not delete video: {error}", error = format!("{e:#}"))));
-                                    self.start_player(&ctx, false);
-                                }
-                            }
-                        } else {
-                            outcome.closed = true;
+                            let res = super::editor::files::reveal(&self.path);
+                            cx.run(&ctx, res);
                         }
                     }
+                    if IconButton::new(icons::ARROW_SQUARE_OUT, mark("Open in system player")).size(34.0, 16.0).show(ui).clicked() {
+                        if !self.fixture {
+                            let res = crate::controller::open_path(&self.path);
+                            cx.run(&ctx, res);
+                        }
+                    }
+                    let del_resp = IconButton::new(icons::TRASH, mark("Delete video")).size(34.0, 16.0).danger().show(ui);
+                    if widgets::pressed_fresh(&del_resp) {
+                        self.confirm_delete = !self.confirm_delete;
+                    }
                 });
-            });
-        }
 
-        // Inline Trim & Crop editor section.
-        if self.edit_open {
-            ui.add_space(12.0);
-            widgets::separator(ui);
-            ui.add_space(8.0);
-            self.show_edit_panel(ui, cx.snap.settings.video.quality, outcome);
-        }
-
-        // Status / feedback note at bottom of inspector.
-        if let Some((is_err, msg)) = self.status_note.clone() {
-            ui.add_space(10.0);
-            let tint = if is_err { theme::DANGER } else { theme::OK };
-            let (nr, _) = ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
-            ui.painter().rect_filled(nr, theme::radius(10.0), theme::alpha(tint, 0.14));
-            ui.painter().rect_stroke(nr, theme::radius(10.0), Stroke::new(1.0, theme::alpha(tint, 0.30)), StrokeKind::Inside);
-            widgets::text_truncated(
-                ui.painter(),
-                pos2(nr.left() + 10.0, nr.center().y),
-                Align2::LEFT_CENTER,
-                &Txt::new(msg, 12.0).color(theme::fg()),
-                w - 20.0,
-            );
-            if let Some(copy_path) = self.last_saved_copy.clone() {
-                ui.add_space(6.0);
-                if Button::new(tr("Open copy")).icon(icons::PLAY).variant(Variant::Secondary).size(Size::Sm).show(ui).clicked() {
-                    outcome.open_edited = Some(copy_path);
+                // Two-step inline delete confirmation (fresh press required, Recycle Bin only).
+                if self.confirm_delete {
+                    ui.add_space(10.0);
+                    let frame_fill = theme::alpha(theme::DANGER, 0.14);
+                    let frame_stroke = Stroke::new(1.0, theme::alpha(theme::DANGER, 0.35));
+                    egui::Frame::NONE
+                        .fill(frame_fill)
+                        .stroke(frame_stroke)
+                        .corner_radius(theme::radius(10.0))
+                        .inner_margin(egui::Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.set_min_width((w - 22.0).max(120.0));
+                            let job = Txt::new(tr("Delete this video?"), 12.5).weight(weight::MEDIUM).color(theme::fg()).job(ui.available_width());
+                            let g = ui.painter().layout_job(job);
+                            let (lr, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y.max(18.0)), Sense::hover());
+                            ui.painter().galley(lr.min, g, theme::fg());
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                if Button::new(tr("Delete")).variant(Variant::Danger).size(Size::Sm).confirm(ui) {
+                                    self.confirm_delete = false;
+                                    if !self.fixture {
+                                        self.release_player_handle();
+                                        match video_rec::delete_video(&self.path) {
+                                            Ok(()) => {
+                                                outcome.changed = true;
+                                                outcome.closed = true;
+                                            }
+                                            Err(e) => {
+                                                self.status_note = Some((true, tr!("Could not delete video: {error}", error = format!("{e:#}"))));
+                                                self.start_player(&ctx, false);
+                                            }
+                                        }
+                                    } else {
+                                        outcome.closed = true;
+                                    }
+                                }
+                                if Button::new(tr("Cancel")).variant(Variant::Ghost).size(Size::Sm).show(ui).clicked() {
+                                    self.confirm_delete = false;
+                                }
+                            });
+                        });
                 }
-            }
-        }
+
+                // Inline Trim & Crop editor section.
+                if self.edit_open && can_play {
+                    ui.add_space(12.0);
+                    widgets::separator(ui);
+                    ui.add_space(10.0);
+                    self.show_edit_panel(ui, cx.snap.settings.video.quality, outcome);
+                }
+
+                // Status / feedback note at bottom of inspector (wrapping cleanly for long messages).
+                if let Some((is_err, msg)) = self.status_note.clone() {
+                    ui.add_space(10.0);
+                    let tint = if is_err { theme::DANGER } else { theme::OK };
+                    egui::Frame::NONE
+                        .fill(theme::alpha(tint, 0.14))
+                        .stroke(Stroke::new(1.0, theme::alpha(tint, 0.30)))
+                        .corner_radius(theme::radius(10.0))
+                        .inner_margin(egui::Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.set_min_width((w - 22.0).max(120.0));
+                            let job = Txt::new(msg, 12.0).color(theme::fg()).line_height(17.0).job(ui.available_width());
+                            let g = ui.painter().layout_job(job);
+                            let (nr, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y.max(18.0)), Sense::hover());
+                            ui.painter().galley(nr.min, g, theme::fg());
+                        });
+                    if let Some(copy_path) = self.last_saved_copy.clone() {
+                        ui.add_space(6.0);
+                        if Button::new(tr("Open copy")).icon(icons::PLAY).variant(Variant::Secondary).size(Size::Sm).show(ui).clicked() {
+                            outcome.open_edited = Some(copy_path);
+                        }
+                    }
+                }
+            });
     }
 
     fn show_edit_panel(&mut self, ui: &mut Ui, quality: VideoQuality, _outcome: &mut ViewerOutcome) {
         let ctx = ui.ctx().clone();
         let w = ui.available_width();
         let dur = self.state.duration_s.max(0.1);
-        self.trim_start_s = self.trim_start_s.clamp(0.0, (dur - 0.1).max(0.0));
-        self.trim_end_s = self.trim_end_s.clamp((self.trim_start_s + 0.1).min(dur), dur);
+        let min_span = 0.04_f64.min(dur * 0.5);
+        self.trim_start_s = self.trim_start_s.clamp(0.0, (dur - min_span).max(0.0));
+        self.trim_end_s = self.trim_end_s.clamp((self.trim_start_s + min_span).min(dur), dur);
 
-        // Trim header + "Set start" / "Set end" at playhead.
-        ui.horizontal(|ui| {
-            let (lr, _) = ui.allocate_exact_size(vec2(72.0, 26.0), Sense::hover());
-            widgets::text(ui.painter(), pos2(lr.left(), lr.center().y), Align2::LEFT_CENTER, &Txt::new(tr("Trim"), 13.0).weight(weight::SEMIBOLD).color(theme::fg()));
-            if Button::new(tr("Set start")).variant(Variant::Ghost).size(Size::Sm).show(ui).clicked() {
-                self.trim_start_s = self.state.position_s.clamp(0.0, (self.trim_end_s - 0.1).max(0.0));
+        // Trim header + exact sub-second endpoints + clear Set start / Set end buttons at playhead.
+        let (tr_h, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
+        widgets::text(ui.painter(), pos2(tr_h.left(), tr_h.center().y), Align2::LEFT_CENTER, &Txt::new(tr("Trim"), 13.0).weight(weight::SEMIBOLD).color(theme::fg()));
+        ui.add_space(4.0);
+
+        let trim_summary = tr!(
+            "Start {start} · End {end} ({length})",
+            start = format_precise_time(self.trim_start_s),
+            end = format_precise_time(self.trim_end_s),
+            length = format_precise_time((self.trim_end_s - self.trim_start_s).max(0.0))
+        );
+        let job = Txt::new(trim_summary, 12.0).color(theme::fg_2()).line_height(17.0).job(w);
+        let g = ui.painter().layout_job(job);
+        let (sr, _) = ui.allocate_exact_size(vec2(w, g.size().y.max(18.0)), Sense::hover());
+        ui.painter().galley(sr.min, g, theme::fg_2());
+
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            if Button::new(tr("Set start")).variant(Variant::Secondary).size(Size::Sm).show(ui).clicked() {
+                self.trim_start_s = self.state.position_s.clamp(0.0, (self.trim_end_s - min_span).max(0.0));
             }
-            if Button::new(tr("Set end")).variant(Variant::Ghost).size(Size::Sm).show(ui).clicked() {
-                self.trim_end_s = self.state.position_s.clamp((self.trim_start_s + 0.1).min(dur), dur);
+            if Button::new(tr("Set end")).variant(Variant::Secondary).size(Size::Sm).show(ui).clicked() {
+                self.trim_end_s = self.state.position_s.clamp((self.trim_start_s + min_span).min(dur), dur);
             }
         });
 
-        // Start & End range sliders.
-        let mut s_val = self.trim_start_s as f32;
-        if widgets::slider(ui, "video-trim-start", &mut s_val, 0.0..=((self.trim_end_s - 0.1).max(0.0) as f32), 0.1, |v| format_time(v as f64)) {
-            self.trim_start_s = s_val as f64;
-            if let Some(p) = &self.player {
-                p.seek(self.trim_start_s);
-            }
-        }
-        let mut e_val = self.trim_end_s as f32;
-        if widgets::slider(ui, "video-trim-end", &mut e_val, ((self.trim_start_s + 0.1).min(dur) as f32)..=(dur as f32), 0.1, |v| format_time(v as f64)) {
-            self.trim_end_s = e_val as f64;
-        }
-
-        ui.add_space(8.0);
+        ui.add_space(12.0);
         let (cr, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
         widgets::text(ui.painter(), pos2(cr.left(), cr.center().y), Align2::LEFT_CENTER, &Txt::new(tr("Crop & framing"), 13.0).weight(weight::SEMIBOLD).color(theme::fg()));
-        ui.add_space(4.0);
+        ui.add_space(6.0);
 
-        // Framing guide crop chips (same presets as camera framing guides).
-        const GUIDES: [FramingGuide; 11] = [
-            FramingGuide::None,
-            FramingGuide::Ratio1x1,
-            FramingGuide::Ratio4x5,
-            FramingGuide::Ratio9x16,
-            FramingGuide::Ratio191x1,
-            FramingGuide::Ratio16x9,
-            FramingGuide::Film133,
-            FramingGuide::Film166,
-            FramingGuide::Film177,
-            FramingGuide::Film185,
-            FramingGuide::Film235,
-        ];
+        // Original + Social media group (matching camera framing picker grouping).
+        let (sh, _) = ui.allocate_exact_size(vec2(w, 16.0), Sense::hover());
+        widgets::text(ui.painter(), pos2(sh.left(), sh.center().y), Align2::LEFT_CENTER, &Txt::new(tr("Social media"), 11.5).weight(weight::MEDIUM).color(theme::fg_3()));
+        ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
-            for g in GUIDES {
+            for g in std::iter::once(FramingGuide::None).chain(FramingGuide::SOCIAL) {
                 let lbl = g.ratio_label().unwrap_or_else(|| tr("Original"));
                 let chip = Chip::new(lbl).selected(self.guide == g);
                 let cw = chip.width(ui);
@@ -1156,33 +1327,58 @@ impl VideoViewer {
         });
 
         ui.add_space(8.0);
+        let (fh, _) = ui.allocate_exact_size(vec2(w, 16.0), Sense::hover());
+        widgets::text(ui.painter(), pos2(fh.left(), fh.center().y), Align2::LEFT_CENTER, &Txt::new(tr("Broadcast and film"), 11.5).weight(weight::MEDIUM).color(theme::fg_3()));
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+            for g in FramingGuide::FILM {
+                let lbl = g.ratio_label().unwrap_or("");
+                let chip = Chip::new(lbl).selected(self.guide == g);
+                let cw = chip.width(ui);
+                let (r, _) = ui.allocate_exact_size(vec2(cw, 26.0), Sense::hover());
+                if chip.show_at(ui, r).response.clicked() {
+                    self.guide = g;
+                }
+            }
+        });
+
+        ui.add_space(10.0);
 
         let has_crop = compute_edit_crop(self.state.width.max(16), self.state.height.max(16), self.guide, None).is_some();
-        let has_trim = self.trim_start_s > 0.05 || self.trim_end_s + 0.05 < dur;
+        let has_trim = self.trim_start_s > 0.01 || self.trim_end_s + 0.01 < dur;
         let can_export = (has_crop || has_trim) && !self.export_job.running();
 
         let mode_hint = if has_crop {
-            tr("Saves a new cropped copy (GPU re-encode).")
+            tr("Saves a new cropped video and keeps the original. Re-encoding may slightly reduce quality.")
         } else {
-            tr("Saves a new trimmed copy without re-encoding when possible.")
+            tr("Saves a new trimmed video and keeps the original. Exact cuts re-encode when not on a keyframe.")
         };
-        let (hr, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
-        widgets::text_truncated(ui.painter(), pos2(hr.left(), hr.center().y), Align2::LEFT_CENTER, &Txt::new(mode_hint, 11.5).color(theme::fg_3()), w);
+        let hint_job = Txt::new(mode_hint, 11.5).color(theme::fg_3()).line_height(16.0).job(w);
+        let hint_g = ui.painter().layout_job(hint_job);
+        let (hr, _) = ui.allocate_exact_size(vec2(w, hint_g.size().y.max(18.0)), Sense::hover());
+        ui.painter().galley(hr.min, hint_g, theme::fg_3());
 
-        ui.add_space(6.0);
+        ui.add_space(8.0);
 
         if self.export_job.running() {
             let frac = (self.export_progress.load(Ordering::Relaxed) as f32 / 1000.0).clamp(0.0, 1.0);
             widgets::progress(ui, Id::unique("video-export-progress"), frac, 6.0);
-            let (pr, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
-            widgets::text(
-                ui.painter(),
-                pos2(pr.left(), pr.center().y),
-                Align2::LEFT_CENTER,
-                &Txt::new(tr!("Saving copy… {percent}%", percent = (frac * 100.0).round() as u32), 12.0).color(theme::fg_2()),
-            );
-        } else {
+            ui.add_space(6.0);
             ui.horizontal(|ui| {
+                let text = tr!("Saving copy… {percent}%", percent = (frac * 100.0).round() as u32);
+                let tw = (w - 84.0).max(80.0);
+                let (pr, _) = ui.allocate_exact_size(vec2(tw, 28.0), Sense::hover());
+                widgets::text_truncated(ui.painter(), pos2(pr.left(), pr.center().y), Align2::LEFT_CENTER, &Txt::new(text, 12.0).color(theme::fg_2()), tw);
+                if Button::new(tr("Cancel")).variant(Variant::Ghost).size(Size::Sm).show(ui).clicked() {
+                    if let Some(flag) = &self.export_cancel {
+                        flag.store(true, Ordering::Release);
+                    }
+                }
+            });
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
                 if Button::new(tr("Save copy")).icon(icons::FLOPPY_DISK).variant(Variant::Primary).size(Size::Sm).enabled(can_export).show(ui).clicked() {
                     self.start_export(&ctx, quality);
                 }
@@ -1217,7 +1413,6 @@ fn paint_crop_guide(painter: &egui::Painter, frame_rect: Rect, src_w: u32, src_h
         pos2(frame_rect.left() + frame_rect.width() * fx1, frame_rect.top() + frame_rect.height() * fy1),
     );
     let dim = Color32::from_black_alpha(150);
-    // Top, bottom, left, right matte bars around the crop area.
     if inner.top() > frame_rect.top() {
         painter.rect_filled(Rect::from_min_max(frame_rect.min, pos2(frame_rect.right(), inner.top())), 0.0, dim);
     }
@@ -1246,4 +1441,148 @@ pub fn format_time(seconds: f64) -> String {
     let mins = total / 60;
     let secs = total % 60;
     format!("{mins}:{secs:02}")
+}
+
+/// Formats seconds with hundredth-of-a-second precision (`0:02.50`) so frame steps within a single second
+/// always display distinct timestamps.
+pub fn format_precise_time(seconds: f64) -> String {
+    let cs = (seconds.max(0.0) * 100.0).round() as u64;
+    let total_s = cs / 100;
+    let frac = cs % 100;
+    let mins = total_s / 60;
+    let secs = total_s % 60;
+    format!("{mins}:{secs:02}.{frac:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Modifiers, RawInput};
+
+    fn sample_entry() -> Entry {
+        Entry {
+            key: "C:/Videos/2026-12-09 Twilight Observatory Very Long Recording Name.mp4".into(),
+            world_id: "wrld_test".into(),
+            world_name: "Twilight Observatory".into(),
+            taken: 1_700_000_000,
+            instance: Some("12345".into()),
+            source_key: None,
+            people: vec!["Robin".into(), "Kim".into(), "Sam".into()],
+            local: Some(Local::Video {
+                path: PathBuf::from("C:/Videos/2026-12-09 Twilight Observatory Very Long Recording Name.mp4"),
+                duration_s: 24.0,
+                notes: "Sunset view from the balcony".into(),
+                favorite: true,
+            }),
+            remote: None,
+            content: Default::default(),
+            ready: true,
+            no_keyframes: false,
+            picture_mode: None,
+            no_depth: false,
+            trimmed: false,
+            result: None,
+            picture: None,
+            size: Some([1920, 1080]),
+            layers: Vec::new(),
+            edits: None,
+            uploaded_edits: None,
+        }
+    }
+
+    #[test]
+    fn format_precise_time_distinguishes_frames_within_one_second() {
+        assert_eq!(format_precise_time(2.5), "0:02.50");
+        assert_eq!(format_precise_time(2.533), "0:02.53");
+        assert_ne!(format_precise_time(2.50), format_precise_time(2.533));
+        assert_eq!(format_precise_time(65.08), "1:05.08");
+    }
+
+    #[test]
+    fn shortcuts_do_not_fire_while_renaming_or_typing_note() {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let mut viewer = VideoViewer::staged(&ctx, sample_entry(), false, FramingGuide::None);
+        viewer.renaming = true;
+
+        let keys = vec![
+            Event::Key { key: Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
+            Event::Key { key: Key::M, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
+            Event::Key { key: Key::L, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
+            Event::Key { key: Key::F, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
+            Event::Key { key: Key::ArrowRight, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
+        ];
+        let mut outcome = ViewerOutcome::default();
+        let mut out = ctx.run_ui(RawInput { events: keys, ..Default::default() }, |ui| {
+            viewer.handle_shortcuts(ui.ctx(), &mut outcome);
+        });
+        out.textures_delta.clear();
+        assert!(!viewer.state.playing, "Space must not toggle play while renaming");
+        assert!(!viewer.muted, "M must not mute while renaming");
+        assert!(!viewer.looping, "L must not toggle loop while renaming");
+        assert!(!viewer.fullscreen, "F must not toggle fullscreen while renaming");
+        assert!((viewer.state.position_s - 8.4).abs() < 1e-6, "ArrowRight must not seek while renaming");
+    }
+
+    #[test]
+    fn reset_frame_mailbox_clears_last_serial_so_new_player_generation_displays_frame_one() {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let mut viewer = VideoViewer::staged(&ctx, sample_entry(), false, FramingGuide::None);
+        viewer.last_serial = 240;
+        viewer.reset_frame_mailbox();
+        assert_eq!(viewer.last_serial, 0, "new player generation must reset serial so frame 1 is accepted");
+        assert!(viewer.last_frame.is_none());
+        assert!(viewer.texture.is_none());
+    }
+
+    #[test]
+    fn unavailable_player_does_not_mutate_playback_state_on_shortcuts() {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let mut viewer = VideoViewer::staged(&ctx, sample_entry(), false, FramingGuide::None);
+        viewer.fixture = false;
+        viewer.player = None;
+        viewer.player_error = Some("Not available here".into());
+        let mut outcome = ViewerOutcome::default();
+        let events = vec![
+            Event::Key { key: Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
+            Event::Key { key: Key::ArrowLeft, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
+            Event::Key { key: Key::F, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
+        ];
+        let mut out = ctx.run_ui(RawInput { events, ..Default::default() }, |ui| {
+            viewer.handle_shortcuts(ui.ctx(), &mut outcome);
+        });
+        out.textures_delta.clear();
+        assert!(!viewer.state.playing);
+        assert!((viewer.state.position_s - 8.4).abs() < 1e-6);
+        assert!(!viewer.fullscreen);
+    }
+
+    #[test]
+    fn viewer_lays_out_cleanly_at_minimum_window_size_in_en_fr_and_ja() {
+        let ctl: crate::backend::Ctl = std::sync::Arc::new(crate::backend::Local::new(
+            crate::controller::Controller::new(orbiters_core::settings::Settings::default()),
+        ));
+        let snap = (*ctl.view()).clone();
+        for lang in [orbiters_i18n::Language::En, orbiters_i18n::Language::Fr, orbiters_i18n::Language::Ja] {
+            orbiters_i18n::in_language(lang, || {
+                let ctx = egui::Context::default();
+                orbiters_ui::install(&ctx);
+                let mut viewer = VideoViewer::staged(&ctx, sample_entry(), true, FramingGuide::Ratio9x16);
+                viewer.confirm_delete = true;
+                viewer.status_note = Some((false, tr("Saved edited video copy.").into()));
+                let mut toasts = orbiters_ui::toast::Toasts::default();
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1040.0, 700.0))),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    let mut cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+                    let _ = viewer.show(ui, &mut cx);
+                });
+                out.textures_delta.clear();
+            });
+        }
+    }
 }

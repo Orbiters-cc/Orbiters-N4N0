@@ -60,6 +60,7 @@ pub struct RawCaptureSummary {
 struct OscValues {
     camera_received: Option<bool>,
     camera_closed_at: Option<u64>,
+    camera_choice_epoch: u64,
     camera_command: Option<(i32,u64)>,
     /// The camera modes the app wrote on this connection, with when it last wrote each: a Mode received within
     /// [`CAMERA_ECHO_WINDOW_NS`] of the app writing it may be VRChat's echo, never proof of a camera opened.
@@ -398,6 +399,11 @@ const OSC_QUIET: Duration = Duration::from_secs(60);
 struct CameraState {
     mode: i32,
     streaming: bool,
+    route: u64,
+    pid: Option<u32>,
+    choice_epoch: u64,
+    started: u64,
+    video: bool,
 }
 
 /// Owner slots in `Controller::camera_stream_owners`.
@@ -1950,9 +1956,27 @@ impl Controller {
     }
 
     pub(super) fn acquire_camera_stream_status(self: &Shared, owner: usize, vrchat: &[(String, OscValue)]) -> CameraStreamLease {
+        let owners = self.camera_stream_owners.locked();
+        self.acquire_stream_locked(owners, owner, vrchat)
+    }
+
+    fn acquire_video_stream(self: &Shared, pid: u32, control: &orbiters_video::RecordingControl) -> CameraStreamLease {
+        // Keep the previous owner from restoring between reading Stream and joining it.
+        let owners = self.camera_stream_owners.locked();
+        let route = self.camera_route.load(Ordering::Acquire);
+        let choice = self.osc_values.locked().camera_choice_epoch;
+        let values = self.camera_values();
+        let snap = self.view();
+        if snap.vrchat.pid != Some(pid) || snap.vrchat.runs.len() > 1 || self.camera_route.load(Ordering::Acquire) != route
+            || self.osc_values.locked().camera_choice_epoch != choice || !control.visible(clock::now_ns()) {
+            return CameraStreamLease { acquired: false, switched: false };
+        }
+        self.acquire_stream_locked(owners, STREAM_OWNER_VIDEO, &values)
+    }
+
+    fn acquire_stream_locked(self: &Shared, mut owners: std::sync::MutexGuard<'_, [bool; 4]>, owner: usize, vrchat: &[(String, OscValue)]) -> CameraStreamLease {
         // Several VRChats: only the target's camera may stream (they all name their sender VRCSender1).
-        let shared_name = self.view().camera_open_said != Some(false) && self.quiet_other_streams();
-        let mut owners = self.camera_stream_owners.locked();
+        let shared_name = owner != STREAM_OWNER_VIDEO && self.view().camera_open_said != Some(false) && self.quiet_other_streams();
         let mut evidence = self.osc_values.locked();
         if self.received_camera_closed(&evidence) || self.view().camera_open_said == Some(false) {
             owners[owner] = false;
@@ -1961,27 +1985,40 @@ impl Controller {
             self.unquiet_unless_streaming();
             return CameraStreamLease { acquired: false, switched: false };
         }
-        owners[owner] = true;
+        let mut before_guard = self.camera_before.locked();
+        if let Some(before) = before_guard.as_mut() {
+            if !self.same_stream_camera(before, &evidence) {
+                return CameraStreamLease { acquired: false, switched: false };
+            }
+            before.video |= owner == STREAM_OWNER_VIDEO;
+            owners[owner] = true;
+            return CameraStreamLease { acquired: true, switched: false };
+        }
         let value = |path: &str| {
             vrchat
                 .iter()
                 .find(|(p, _)| p == path)
                 .map(|(_, v)| v.clone())
-                .or_else(|| evidence.latest.get(path).and_then(|(vs, _)| vs.first().cloned()))
         };
         let mode = match value(CAMERA_MODE) {
             Some(OscValue::Int(m)) => m,
-            // Camera tiles live on an open camera: an unknown mode is never put back as 0, which closes it.
-            _ if owner == camera_translate::STREAM_OWNER || owner == STREAM_OWNER_VIDEO => camera_translate::MODE_IF_UNKNOWN,
+            _ if owner == camera_translate::STREAM_OWNER => camera_translate::MODE_IF_UNKNOWN,
             _ => 0,
         };
-        let streaming = value(CAMERA_STREAMING).is_some_and(|v| v.truthy());
+        let prior_stream = value(CAMERA_STREAMING);
+        if owner == STREAM_OWNER_VIDEO && (mode == 0 || prior_stream.is_none() || self.with_osc(|_| ()).is_none()) {
+            return CameraStreamLease { acquired: false, switched: false };
+        }
+        owners[owner] = true;
+        let streaming = prior_stream.is_some_and(|v| v.truthy());
         if mode == STREAM_MODE && streaming && !shared_name {
             return CameraStreamLease { acquired: true, switched: false };
         }
-        let mut before_guard = self.camera_before.locked();
-        let switched_by_us = before_guard.is_none();
-        before_guard.get_or_insert(CameraState { mode, streaming });
+        let started = clock::now_ns();
+        *before_guard = Some(CameraState {
+            mode, streaming, route: self.camera_route.load(Ordering::Acquire), pid: self.view().vrchat.pid,
+            choice_epoch: evidence.camera_choice_epoch, started, video: owner == STREAM_OWNER_VIDEO,
+        });
         drop(before_guard);
         if streaming && shared_name {
             // The target streamed already, under the name the others just left: it announces its own picture again.
@@ -1991,7 +2028,12 @@ impl Controller {
             let now = clock::now_ns();
             evidence.camera_command = Some((STREAM_MODE, now));
             evidence.camera_commanded.insert(STREAM_MODE, now);
-            let _ = self.with_osc(|o| o.send(CAMERA_MODE, vec![rosc::OscType::Int(STREAM_MODE)]));
+            let sent = self.with_osc(|o| o.send(CAMERA_MODE, vec![rosc::OscType::Int(STREAM_MODE)]));
+            if owner == STREAM_OWNER_VIDEO && !matches!(sent, Some(Ok(_))) {
+                self.camera_before.locked().take();
+                owners[owner] = false;
+                return CameraStreamLease { acquired: false, switched: false };
+            }
         }
         drop(evidence);
         let ctl = self.clone();
@@ -1999,11 +2041,13 @@ impl Controller {
             std::thread::sleep(Duration::from_millis(400));
             // Unless the camera was put back meanwhile (the start failed).
             let owners = ctl.camera_stream_owners.locked();
-            if owners.iter().any(|on| *on) && ctl.view().camera_open_said != Some(false) && !ctl.received_camera_closed(&ctl.osc_values.locked()) && ctl.camera_before.locked().is_some() {
+            let evidence = ctl.osc_values.locked();
+            if owners.iter().any(|on| *on) && !ctl.received_camera_closed(&evidence)
+                && ctl.camera_before.locked().is_some_and(|b| b.started == started && ctl.same_stream_camera(&b, &evidence)) {
                 let _ = ctl.with_osc(|o| o.send(CAMERA_STREAMING, vec![rosc::OscType::Bool(true)]));
             }
         });
-        CameraStreamLease { acquired: true, switched: switched_by_us }
+        CameraStreamLease { acquired: true, switched: true }
     }
 
     /// Switches N4N0's capture kit's record and depth-frames toggles on (OSC), remembering how depth frames were.
@@ -2090,24 +2134,44 @@ impl Controller {
         }
     }
 
+    fn same_stream_camera(&self, before: &CameraState, evidence: &OscValues) -> bool {
+        let snap = self.view();
+        before.route == self.camera_route.load(Ordering::Acquire) && before.pid == snap.vrchat.pid
+            && before.choice_epoch == evidence.camera_choice_epoch && snap.camera_open_said != Some(false)
+    }
+
     pub(super) fn release_camera_stream(&self, owner: usize) {
         let mut owners = self.camera_stream_owners.locked();
         owners[owner] = false;
         if owners.iter().any(|on| *on) { return; }
         self.unquiet_other_streams();
         let Some(before) = self.camera_before.locked().take() else { return };
-        let put_back = |o: &OscService| {
-            o.send(CAMERA_STREAMING, vec![rosc::OscType::Bool(before.streaming)])?;
-            // Closing the real camera wins over restoration. Writing a nonzero Mode while closed
-            // changes its stored query value and would falsely certify the next live start.
-            if self.view().camera_open_said == Some(false) || self.received_camera_closed(&self.osc_values.locked()) { return Ok(()); }
-            self.camera_mode_command(before.mode);
-            o.send(CAMERA_MODE, vec![rosc::OscType::Int(before.mode)])
+        let current = if before.video { self.camera_values() } else { Vec::new() };
+        let query_mode = current.iter().find(|(p, _)| p == CAMERA_MODE).map(|(_, v)| v);
+        let put_back = || {
+            let mut evidence = self.osc_values.locked();
+            if !self.same_stream_camera(&before, &evidence) || self.received_camera_closed(&evidence) {
+                return;
+            }
+            // Video only restores while the same camera is still in Stream. Accept a fresh
+            // received Mode if OSCQuery is unavailable. A close/reopen invalidates both.
+            let mode = query_mode.or_else(|| evidence.latest.get(CAMERA_MODE)
+                .filter(|(_, at)| *at >= before.started).and_then(|(args, _)| args.first()));
+            if before.video && !matches!(mode, Some(OscValue::Int(STREAM_MODE))) {
+                return;
+            }
+            let _ = self.with_osc(|o| {
+                o.send(CAMERA_STREAMING, vec![rosc::OscType::Bool(before.streaming)])?;
+                let now = clock::now_ns();
+                evidence.camera_command = Some((before.mode, now));
+                evidence.camera_commanded.insert(before.mode, now);
+                o.send(CAMERA_MODE, vec![rosc::OscType::Int(before.mode)])
+            });
         };
         if owner == 0 {
-            self.restore_osc(put_back);
+            self.on_recording_camera(put_back);
         } else {
-            let _ = self.with_osc(put_back);
+            put_back();
         }
     }
 
@@ -2585,6 +2649,9 @@ impl Controller {
             if independent { osc.camera_closed_at=None; }
         }
         for (address, values) in messages {
+            if address == CAMERA_MODE && matches!(values.first(), Some(OscValue::Int(m)) if *m != STREAM_MODE) {
+                osc.camera_choice_epoch = osc.camera_choice_epoch.wrapping_add(1);
+            }
             if osc.forwarding {
                 let samples: Vec<OscSample> = osc_samples(&address, &values, at_ns, false).collect();
                 osc.pending.extend(samples);

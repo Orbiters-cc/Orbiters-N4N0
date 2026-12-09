@@ -425,7 +425,7 @@ pub static ENTRIES: &[Entry] = &[
     e("voice.windows-mics", Voice, mark("Microphones"), mark("Microphones"), mark("Speak: the one that moves is the one hearing you. Press one to make it Windows' default."), mark("default mic input level Windows")).gate(Gate::Windows).whole().controls(&["mic-tile"]),
     // Overlay & VR.
     e("vr.wheel", Vr, CARD_AROUND, mark("Around the Action Menu's wheel"), AROUND_WHEEL, mark("Action Menu wheel ring radial overlay")).gate(Gate::Around).controls(&["orbit-wheel"]),
-    e("vr.camera", Vr, CARD_AROUND, mark("Around the camera"), mark("3D pictures, Record and the QR code beside VRChat's camera. In a headset they appear where VRChat opens it and move with the hand that holds it; in desktop mode, at the left of its panel."), mark("camera tiles 3D picture QR record")).gate(Gate::CameraTiles).controls(&["orbit-camera"]),
+    e("vr.camera", Vr, CARD_AROUND, mark("Around the camera"), mark("3D pictures, Manual 3D pic and the QR code beside VRChat's camera. In a headset they appear where VRChat opens it and move with the hand that holds it; in desktop mode, at the left of its panel."), mark("camera tiles 3D picture QR manual record")).gate(Gate::CameraTiles).controls(&["orbit-camera"]),
     e("vr.camera-line-up", Vr, CARD_AROUND, mark("Lined up with VRChat's camera"), mark("Line the camera's tools up with VRChat's camera in VR, or go back to what Orbiters measured, for the avatar you wear."), mark("align calibrate offset camera tools corners reset avatar"))
         .gate(Gate::CameraTilesInVr)
         .needs("vr.camera", |s| (!s.settings.orbit.camera_tiles).then_some(mark("Shown when Around the camera is on"))).controls(&[mark("Line up in VR"), mark("Reset lining up")]),

@@ -2,5 +2,11 @@
   "VRChat FPS": "FPS do VRChat",
   "On the desktop, N4N0's loop is this window's own frame time; VRChat's frame time and FPS are measured by SteamVR, in VR only.": "Na área de trabalho, o loop do N4N0 é o tempo de quadro desta janela; o tempo de quadro e os FPS do VRChat são medidos pelo SteamVR, apenas em VR.",
   "Memory as Task Manager counts it: each program's private memory, beside the whole computer's memory in use.": "Memória como o Gerenciador de Tarefas conta: a memória privada de cada programa, ao lado da memória em uso no computador inteiro.",
-  "frame time FPS graph CPU GPU processor graphics card memory RAM live": "tempo de quadro FPS gráfico CPU GPU processador placa de vídeo memória RAM ao vivo"
+  "frame time FPS graph CPU GPU processor graphics card memory RAM live": "tempo de quadro FPS gráfico CPU GPU processador placa de vídeo memória RAM ao vivo",
+  "Manual 3D pic": "Foto 3D manual",
+  "Walk around with VRChat's camera; Orbiters makes a 3D picture of what it saw.": "Caminhe com a câmera do VRChat; o Orbiters cria uma foto 3D do que ela viu.",
+  "Turn the timer off, or take a manual 3D pic.": "Desative o temporizador ou tire uma foto 3D manual.",
+  "In VR, open VRChat's camera: Manual 3D pic is beside it.": "Em VR, abra a câmera do VRChat: Foto 3D manual fica ao lado dela.",
+  "3D pictures, Manual 3D pic and the QR code beside VRChat's camera. In a headset they appear where VRChat opens it and move with the hand that holds it; in desktop mode, at the left of its panel.": "Fotos 3D, Foto 3D manual e o código QR ao lado da câmera do VRChat. No headset eles aparecem onde o VRChat a abre e acompanham a mão que a segura; no computador, à esquerda do painel dela.",
+  "camera tiles 3D picture QR manual record": "blocos câmera foto 3D QR manual gravar"
 }

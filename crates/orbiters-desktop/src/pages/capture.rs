@@ -755,8 +755,8 @@ fn actions(ui: &mut Ui, cx: &mut Cx, upload: &mut Option<(String, Option<bool>)>
     let people_note = tr("Goes around the people here");
     let place_title = tr("3D picture of the world");
     // A recording starts beside VRChat's camera in VR alone, the picture it records (Enzo, F15): here it says how, and is its Stop while it runs.
-    let record_title = tr("Record a 3D scene");
-    let record_note = tr("In VR, open VRChat's camera: Record is beside it.");
+    let record_title = tr("Manual 3D pic");
+    let record_note = tr("In VR, open VRChat's camera: Manual 3D pic is beside it.");
     let people = BigAction {
         glyph: icons::USERS,
         tint: theme::VIOLET,

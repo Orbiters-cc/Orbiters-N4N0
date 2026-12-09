@@ -3840,7 +3840,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
             tr!("3D pictures of {seconds} s", seconds = length_seconds(facts.length)),
             tr!("Press for {seconds} s. Longer flies around more, and takes longer to make.", seconds = length_seconds(next_length(facts.length))),
         ),
-        Action::Record => (tr("Record a 3D scene").into(), tr("Walk around with VRChat's camera; Orbiters makes a 3D scene of what it saw.").into()),
+        Action::Record => (tr("Manual 3D pic").into(), tr("Walk around with VRChat's camera; Orbiters makes a 3D picture of what it saw.").into()),
         Action::StopRecording => (tr("Stop recording").into(), tr("Orbiters then turns it into a 3D scene.").into()),
         Action::CameraQr if facts.camera.qr != CameraQr::Off => (tr("Stop looking for a code").into(), tr("The camera goes back to being only a camera.").into()),
         // On the desktop nothing covers the camera: a code's page opens in the browser (L-desk-camera).
@@ -5260,7 +5260,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 }
             } else {
                 let (big, small) = (look::font(14.5, weight::SEMIBOLD), look::font(12.0, weight::MEDIUM));
-                p.text(pos2(rect.left() + 48.0, rect.center().y - 8.0), Align2::LEFT_CENTER, fit(p, tr("Record a 3D scene"), &big, room), big, look::label());
+                p.text(pos2(rect.left() + 48.0, rect.center().y - 8.0), Align2::LEFT_CENTER, fit(p, tr("Manual 3D pic"), &big, room), big, look::label());
                 p.text(pos2(rect.left() + 48.0, rect.center().y + 9.0), Align2::LEFT_CENTER, fit(p, tr("Beside VRChat's camera"), &small, room), small, look::muted());
             }
         }
@@ -5417,7 +5417,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 let at = pos2(rect.center().x, rect.center().y - 9.0);
                 p.circle_stroke(at, 10.5, Stroke::new(2.0, if dim { theme::fg_4() } else { theme::alpha(tint, 0.6) }));
                 p.circle_filled(at, 6.5, if dim { theme::fg_4() } else { tint });
-                camera_label(p, rect, tr_ctx("start recording", "Record"), if dim { theme::fg_4() } else { look::label() });
+                camera_label(p, rect, tr("Manual 3D pic"), if dim { theme::fg_4() } else { look::label() });
             }
         }
         Look::CameraOrb(_) | Look::CameraArc(_) | Look::CameraChip(_) => camera_cluster::draw(p, item, facts, hovered, pressed),

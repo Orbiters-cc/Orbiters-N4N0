@@ -2321,7 +2321,7 @@ fn orbit_now(snap: &Snapshot) -> (Option<String>, Option<crate::state::OrbitNeed
 /// The tiles around VRChat's camera.
 fn orbit_camera(ui: &mut egui::Ui, snap: &Snapshot, orbit: &mut orbiters_core::settings::OrbitSettings, apply: &mut bool) {
     widgets::separator(ui);
-    widgets::field(ui, tr("Around the camera"), Some(tr("3D pictures, Record and the QR code beside VRChat's camera. In a headset they appear where VRChat opens it and move with the hand that holds it; in desktop mode, at the left of its panel.")), 48.0, |ui| {
+    widgets::field(ui, tr("Around the camera"), Some(tr("3D pictures, Manual 3D pic and the QR code beside VRChat's camera. In a headset they appear where VRChat opens it and move with the hand that holds it; in desktop mode, at the left of its panel.")), 48.0, |ui| {
         *apply |= widgets::toggle(ui, "orbit-camera", &mut orbit.camera_tiles);
     });
     // Both are the headset's alone (`vr.rs`): on a Mac, which has no headset overlay, a press would wait for ever.

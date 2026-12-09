@@ -439,7 +439,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
             tr("Longer flies around more, and takes longer to make.").into(),
         ),
         Action::CameraMore if facts.camera.more => (tr(TIMER).into(), tr("Back to the timers.").into()),
-        Action::CameraMore => (tr(MORE).into(), tr("Turn the timer off, or record a 3D scene.").into()),
+        Action::CameraMore => (tr(MORE).into(), tr("Turn the timer off, or take a manual 3D pic.").into()),
         Action::CameraToolsOn(CameraToolsOn::LeftHand) => (tr(LEFT_HAND).into(), tr("These tools float above your left hand.").into()),
         Action::CameraToolsOn(CameraToolsOn::RightHand) => (tr(RIGHT_HAND).into(), tr("These tools float above your right hand.").into()),
         Action::CameraToolsOn(CameraToolsOn::Camera) => (tr(CENTER).into(), tr("These tools go back over VRChat's camera.").into()),

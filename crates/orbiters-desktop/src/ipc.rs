@@ -72,6 +72,14 @@ pub enum SocialCommand {
     Mute { person: String, on: bool },
     /// `person`'s conversation was seen: what came in is read.
     Read { person: String },
+    /// Presence heatmap and common presence for `person` over `period` (batch 1211).
+    Presence {
+        person: String,
+        #[serde(default)]
+        period: orbiters_core::presence_history::Period,
+    },
+    /// Presence heatmap put away.
+    ClosePresence,
 }
 
 /// Which kind of process is talking.

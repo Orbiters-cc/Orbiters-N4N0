@@ -20,6 +20,14 @@ use std::time::{Duration, Instant};
 pub const THREAD_SHOWN: usize = 60;
 /// Places alone are written at most this often (a friend moving is no reason to write the file each time).
 const PLACES_EVERY: Duration = Duration::from_secs(60);
+/// Presence transitions flush to SQLite at most this often unless buffered count is high.
+const PRESENCE_FLUSH_EVERY: Duration = Duration::from_secs(30);
+/// Presence SQLite pruning cadence.
+const PRESENCE_PRUNE_EVERY: Duration = Duration::from_secs(6 * 3600);
+/// Per-friend raw interval cache TTL so period switches and reopens are instant.
+const PRESENCE_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+/// Maximum cached friends in memory.
+const PRESENCE_CACHE_MAX: usize = 48;
 
 /// A press of the Social tab or of its window in the overlay (defined beside the link that carries it: `layers`).
 pub use crate::ipc::SocialCommand as Command;
@@ -44,11 +52,23 @@ pub(super) struct Runtime {
     /// shown as kept, is only what was written (review 1204 #5).
     rev: u64,
     saved: u64,
+    /// Local presence recorder state for the currently observed account.
+    presence_account: Option<String>,
+    presence_states: std::collections::HashMap<String, bool>,
+    presence_pending: Vec<(String, i64, bool)>,
+    presence_flushed: Option<Instant>,
+    presence_pruned: Option<Instant>,
+    /// Monotonic id for async presence heatmap reads: older answers are dropped.
+    presence_asked: u64,
+    /// Per-friend cached raw presence intervals `((account, person), loaded_at, raw)`.
+    presence_cache: Vec<((String, String), Instant, orbiters_core::presence_history::PersonPresenceRaw)>,
 }
 
 /// One writer of Social files at a time, each writing the newest state held: an older copy never replaces a newer one, and
 /// two writers never share the temporary file (review 1204 #5).
 static DISK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Serializes writes to the local presence SQLite store.
+static PRESENCE_DISK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The log of `account` held in `rt`: read first when another account's is held (what is read is what is on disk).
 fn hold<'a>(rt: &'a mut Runtime, path: &std::path::Path, account: &str) -> &'a mut Log {
@@ -102,6 +122,15 @@ pub fn account_of(s: &Snapshot) -> Option<&str> {
     }
 }
 
+/// Any VRChat account on show (live or read-only database copy), for reading local presence history.
+fn any_account_of(s: &Snapshot) -> Option<&str> {
+    match &s.launcher.source {
+        Source::SignedIn { user_id, .. } if !user_id.is_empty() => Some(user_id),
+        Source::Database { account, .. } if !account.is_empty() => Some(account),
+        _ => None,
+    }
+}
+
 /// The instance the person is in now (`wrld_…:…`), while VRChat runs here and has arrived there.
 pub fn own_instance(s: &Snapshot) -> Option<String> {
     let w = &s.vrchat.world;
@@ -126,6 +155,7 @@ fn keep_reports(mut status: Status, was: &Status) -> Status {
         status.orbiters.reachable = was.orbiters.reachable.clone();
         status.orbiters.pending = was.orbiters.pending.clone();
         status.orbiters.problem = was.orbiters.problem.clone();
+        status.heatmap = was.heatmap.clone();
     }
     status
 }
@@ -221,6 +251,7 @@ impl Controller {
         if write {
             let _ = self.social_commit(&account);
         }
+        self.presence_observe(published, &account);
         // Round 8: one sound for what came in now (see `notify_sounds`).
         if let Some((person, cue)) = super::notify_sounds::pick(&arrived, now(), super::notify_sounds::looking().as_deref()) {
             self.notify_sound(cue, Some(&person));
@@ -340,6 +371,102 @@ impl Controller {
                     s.social.set(status);
                 });
             }
+            Command::ClosePresence => {
+                self.social.locked().presence_asked += 1;
+                self.update(|s| {
+                    let mut status = (*s.social).clone();
+                    status.heatmap = None;
+                    s.social.set(status);
+                });
+            }
+            Command::Presence { person, period } => {
+                if !orbiters_core::vrchat_accounts::is_user_id(&person) {
+                    return;
+                }
+                let snap = self.view();
+                let Some(account) = any_account_of(&snap).map(str::to_string) else { return };
+                let now_ts = now();
+                // Check the in-memory per-friend cache first so period switches and reopens are instant.
+                let cached = {
+                    let mut rt = self.social.locked();
+                    rt.presence_cache.retain(|(_, at, _)| at.elapsed() < PRESENCE_CACHE_TTL);
+                    rt.presence_cache
+                        .iter()
+                        .find(|((a, p), _, _)| a == &account && p == &person)
+                        .map(|(_, _, raw)| raw.clone())
+                };
+                if let Some(raw) = cached {
+                    let hm = orbiters_core::presence_history::aggregate(&person, &raw, period, now_ts);
+                    self.update(|s| {
+                        let mut status = (*s.social).clone();
+                        status.heatmap = Some(hm);
+                        s.social.set(status);
+                    });
+                    return;
+                }
+                let asked = {
+                    let mut rt = self.social.locked();
+                    rt.presence_asked += 1;
+                    rt.presence_asked
+                };
+                let friend_online = snap
+                    .launcher
+                    .friend(&person)
+                    .is_some_and(|f| f.presence == orbiters_core::launcher::Presence::InGame);
+                let owner_online = snap.vrchat.running || matches!(snap.launcher.game, orbiters_core::launcher::Game::Running(_));
+                // Publish a loading placeholder right away so UI renders smoothly without blocking.
+                self.update(|s| {
+                    let mut status = (*s.social).clone();
+                    status.heatmap = Some(orbiters_core::presence_history::PresenceHeatmap {
+                        person: person.clone(),
+                        period,
+                        loading: true,
+                        weighted_recent: period.recency_weighted(),
+                        ..Default::default()
+                    });
+                    s.social.set(status);
+                });
+                let pending = {
+                    let mut rt = self.social.locked();
+                    if rt.presence_account.as_deref() == Some(account.as_str()) && !rt.presence_pending.is_empty() {
+                        rt.presence_flushed = Some(Instant::now());
+                        std::mem::take(&mut rt.presence_pending)
+                    } else {
+                        Vec::new()
+                    }
+                };
+                let weak = std::sync::Arc::downgrade(self);
+                let _ = std::thread::Builder::new().name("social-heatmap".into()).spawn(move || {
+                    if !pending.is_empty() {
+                        flush_presence_batch(&account, now_ts, &pending, false);
+                    }
+                    let raw = orbiters_core::presence_history::load_raw_presence(
+                        &account,
+                        &person,
+                        now_ts,
+                        friend_online,
+                        owner_online,
+                    );
+                    let hm = orbiters_core::presence_history::aggregate(&person, &raw, period, now_ts);
+                    let Some(ctl) = weak.upgrade() else { return };
+                    {
+                        let mut rt = ctl.social.locked();
+                        rt.presence_cache.retain(|((a, p), at, _)| !(a == &account && p == &person) && at.elapsed() < PRESENCE_CACHE_TTL);
+                        if rt.presence_cache.len() >= PRESENCE_CACHE_MAX {
+                            rt.presence_cache.remove(0);
+                        }
+                        rt.presence_cache.push(((account.clone(), person.clone()), Instant::now(), raw));
+                        if rt.presence_asked != asked {
+                            return;
+                        }
+                    }
+                    ctl.update(|s| {
+                        let mut status = (*s.social).clone();
+                        status.heatmap = Some(hm);
+                        s.social.set(status);
+                    });
+                });
+            }
             Command::History { person } => {
                 if !orbiters_core::vrchat_accounts::is_user_id(&person) {
                     return;
@@ -387,7 +514,108 @@ impl Controller {
     }
 }
 
+/// Persists a batch of `(user_id, unix_secs, online)` presence transitions to the account's bounded SQLite store.
+fn flush_presence_batch(account: &str, now_ts: i64, events: &[(String, i64, bool)], prune: bool) {
+    let _disk = PRESENCE_DISK.locked();
+    let path = orbiters_core::presence_history::db_file(account);
+    match orbiters_core::presence_history::open_store(&path) {
+        Ok(mut conn) => {
+            if let Err(e) = orbiters_core::presence_history::record_transitions(&mut conn, now_ts, events) {
+                orbiters_core::log_warn!("presence: {path} write failed ({e})", path = path.display(), e = e); // i18n: not shown (the log)
+            }
+            if prune {
+                let _ = orbiters_core::presence_history::prune_store(&conn, now_ts);
+            }
+        }
+        Err(e) => {
+            orbiters_core::log_warn!("presence: {path} open failed ({e})", path = path.display(), e = e); // i18n: not shown (the log)
+        }
+    }
+}
+
 impl Controller {
+    /// Observes live in-game presence transitions for friends and the owner, buffering writes to the local SQLite store.
+    fn presence_observe(&self, published: &Snapshot, account: &str) {
+        if published.launcher.loading {
+            return;
+        }
+        let now_ts = now();
+        let owner_online = published.vrchat.running || matches!(published.launcher.game, orbiters_core::launcher::Game::Running(_));
+        let flush: Option<(String, Vec<(String, i64, bool)>, bool)> = {
+            let mut rt = self.social.locked();
+            // Flush previous account's pending transitions if the account switched.
+            let mut prev_flush = None;
+            if rt.presence_account.as_deref() != Some(account) {
+                if let Some(prev_acct) = rt.presence_account.take() {
+                    let pending = std::mem::take(&mut rt.presence_pending);
+                    if !pending.is_empty() {
+                        prev_flush = Some((prev_acct, pending, false));
+                    }
+                }
+                rt.presence_account = Some(account.to_string());
+                rt.presence_states.clear();
+                rt.presence_flushed = None;
+                // Seed last known states from disk once so restarts do not emit duplicate transitions.
+                let path = orbiters_core::presence_history::db_file(account);
+                if path.is_file() {
+                    for (uid, (online, _)) in orbiters_core::presence_history::read_latest_states(&path) {
+                        rt.presence_states.insert(uid, online);
+                    }
+                }
+            }
+            if let Some((prev_acct, pending, prune)) = prev_flush {
+                let _ = std::thread::Builder::new().name("presence-flush".into()).spawn(move || {
+                    flush_presence_batch(&prev_acct, now_ts, &pending, prune);
+                });
+            }
+
+            // Record owner online/offline transitions.
+            let prev_owner = rt.presence_states.get(account).copied();
+            if prev_owner != Some(owner_online) {
+                if prev_owner.is_some() || owner_online {
+                    rt.presence_pending.push((account.to_string(), now_ts, owner_online));
+                }
+                rt.presence_states.insert(account.to_string(), owner_online);
+            }
+
+            // Record friends' in-game online/offline transitions.
+            for f in &published.launcher.friends {
+                if !orbiters_core::vrchat_accounts::is_user_id(&f.id) || orbiters_core::service_accounts::is_service(&f.id) {
+                    continue;
+                }
+                let online = f.presence == orbiters_core::launcher::Presence::InGame;
+                let prev = rt.presence_states.get(&f.id).copied();
+                if prev != Some(online) {
+                    // On first sight of an offline friend with no prior DB state, do not record an artificial Offline event.
+                    if prev.is_some() || online {
+                        rt.presence_pending.push((f.id.clone(), now_ts, online));
+                    }
+                    rt.presence_states.insert(f.id.clone(), online);
+                }
+            }
+
+            let due = rt.presence_flushed.is_none_or(|t| t.elapsed() >= PRESENCE_FLUSH_EVERY) || rt.presence_pending.len() >= 32;
+            let first_init = rt.presence_flushed.is_none();
+            if due && (!rt.presence_pending.is_empty() || first_init) {
+                let batch = std::mem::take(&mut rt.presence_pending);
+                rt.presence_flushed = Some(Instant::now());
+                let prune = rt.presence_pruned.is_none_or(|t| t.elapsed() >= PRESENCE_PRUNE_EVERY);
+                if prune {
+                    rt.presence_pruned = Some(Instant::now());
+                }
+                Some((account.to_string(), batch, prune))
+            } else {
+                None
+            }
+        };
+
+        if let Some((acct, batch, prune)) = flush {
+            let _ = std::thread::Builder::new().name("presence-flush".into()).spawn(move || {
+                flush_presence_batch(&acct, now_ts, &batch, prune);
+            });
+        }
+    }
+
     fn social_report_state(&self, key: &str, state: Option<crate::parts::social::ReportState>) {
         self.update(|s| {
             let mut status = (*s.social).clone();
@@ -620,5 +848,53 @@ mod tests {
         l.source = Source::Database { app: orbiters_core::launcher::DatabaseApp::Vrcx, read_at: 0, following: false, account: ME.into() };
         s.launcher.set(l);
         assert_eq!(account_of(&s), None);
+    }
+
+    #[test]
+    fn presence_command_aggregates_off_ui_thread_and_caches_period_switches() {
+        use orbiters_core::presence_history::{self, Period};
+        let ctl = super::super::Controller::new(orbiters_core::settings::Settings::default());
+        let account = format!("usr_{}", uuid::Uuid::new_v4());
+        let friend_id = format!("usr_{}", uuid::Uuid::new_v4());
+        let now_ts = now();
+        // Seed local presence store with one recent friend + owner session.
+        let db_path = presence_history::db_file(&account);
+        {
+            let mut conn = presence_history::open_store(&db_path).unwrap();
+            presence_history::record_transitions(
+                &mut conn,
+                now_ts - 2 * 86_400,
+                &[
+                    (friend_id.clone(), now_ts - 7200, true),
+                    (friend_id.clone(), now_ts - 3600, false),
+                    (account.clone(), now_ts - 5400, true),
+                    (account.clone(), now_ts - 3600, false),
+                ],
+            )
+            .unwrap();
+        }
+        ctl.update(|s| {
+            let mut l = orbiters_core::launcher::LauncherState {
+                source: Source::SignedIn { user_id: account.clone(), name: "Me".into() },
+                ..Default::default()
+            };
+            l.friends.push(Friend { id: friend_id.clone(), name: "Nova".into(), ..Default::default() });
+            s.launcher.set(l);
+        });
+        ctl.social_command(Command::Presence { person: friend_id.clone(), period: Period::Days90 });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if ctl.view().social.heatmap.as_ref().is_some_and(|h| !h.loading && h.person == friend_id) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let hm90 = ctl.view().social.heatmap.clone().expect("loaded heatmap");
+        assert!(!hm90.loading && hm90.weighted_recent && hm90.session_count == 1 && hm90.overlap_percent > 0);
+        // Switching period hits the in-memory cache synchronously (no loading state).
+        ctl.social_command(Command::Presence { person: friend_id.clone(), period: Period::Days7 });
+        let hm7 = ctl.view().social.heatmap.clone().expect("cached period switch");
+        assert!(!hm7.loading && hm7.period == Period::Days7 && !hm7.weighted_recent && hm7.session_count == 1);
+        let _ = std::fs::remove_file(&db_path);
     }
 }

@@ -31,6 +31,9 @@ pub struct Status {
     /// Each person's Orbiters messages the person has not seen yet.
     #[serde(default)]
     pub unread: BTreeMap<String, usize>,
+    /// Presence heatmap and common presence for the inspected friend (batch 1211).
+    #[serde(default)]
+    pub heatmap: Option<orbiters_core::presence_history::PresenceHeatmap>,
 }
 
 /// Where Orbiters messages stand (`controller::social_messages`). Nothing of them shows while `open` is false.

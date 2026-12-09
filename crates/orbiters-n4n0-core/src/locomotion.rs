@@ -30,7 +30,7 @@ impl PoseKind {
     /// Ordered fallback kinds when the target locomotion system has no pose of the exact same kind.
     pub fn fallback_order(self) -> &'static [PoseKind] {
         match self {
-            PoseKind::Stand => &[PoseKind::Stand, PoseKind::Crouch, PoseKind::Sit],
+            PoseKind::Stand => &[PoseKind::Stand],
             PoseKind::Crouch => &[PoseKind::Crouch, PoseKind::Sit, PoseKind::Kneel, PoseKind::Stand],
             PoseKind::Prone => &[PoseKind::Prone, PoseKind::Lie, PoseKind::Crouch, PoseKind::Sit],
             PoseKind::Sit => &[PoseKind::Sit, PoseKind::Crouch, PoseKind::Kneel, PoseKind::Lie, PoseKind::Stand],
@@ -721,8 +721,7 @@ impl Catalog {
                 // On GoGo Loco, Go/Float defaults to 0.0 before any pose/float is ever used, and 0.25 once initialized.
                 let is_uninitialized_gogo = sys.behavior.mode == SystemMode::Gogoloco
                     && active_emote.is_none()
-                    && rf.abs() < 0.005
-                    && rh.unwrap_or(0.0) < 0.005;
+                    && rf.abs() < 0.005;
 
                 if !is_uninitialized_gogo {
                     let base_raw = pose_default_float.unwrap_or(h.neutral_raw);
@@ -784,7 +783,7 @@ impl Catalog {
             }
         }
 
-        if pose.exact.is_some() && pose.kind == PoseKind::Stand && pose.variant == "stand_default" && (target.family == "nirvash" || target.family == "gogoloco" || pose.exact.as_ref().is_some_and(|o| o.family == "gogoloco")) {
+        if pose.kind == PoseKind::Stand && pose.exact.as_ref().is_some_and(|origin| origin.family != target.family) {
             return None;
         }
         // Cross-system matching: kind first, then variant similarity, facing, stationary.
@@ -818,7 +817,7 @@ impl Catalog {
             }
             match found {
                 Some(f) => f,
-                None => (PoseKind::Stand, compatible),
+                None => return None,
             }
         };
         let _ = chosen_kind;
@@ -951,7 +950,7 @@ impl Catalog {
                 }
                 // Nirvash Locomotion is inverted: false = stationary, true = locomotion enabled.
                 push_persistent!(0, "Locomotion", OscValue::Bool(!pose.stationary)); // i18n: not shown
-                // PoseSpace controls whether the view moves. Keep the target avatar?s preference.
+                // PoseSpace controls whether the view moves. Keep the target avatar's preference.
 
                 if carry_height {
                     if let Some(ref h) = target.height {
@@ -1206,11 +1205,13 @@ impl PoseCarryMachine {
                     started_at: now,
                 }),
                 _ => self.current_system.clone().and_then(|sys| {
-                    self.catalog.read_pose(&sys.id, &self.values, self.last_pose_emote, self.vr_mode).filter(|pose| pose.kind != PoseKind::Stand || (sys.family != "nirvash" && (pose.height_custom || pose.variant != "stand_default"))).map(|pose| PendingCarry {
-                        pose,
-                        target_avatar: new_avatar_id.to_string(),
-                        started_at: now,
-                    })
+                    self.catalog.read_pose(&sys.id, &self.values, self.last_pose_emote, self.vr_mode)
+                        .filter(|pose| pose.kind != PoseKind::Stand || (sys.family != "nirvash" && pose.height_custom))
+                        .map(|pose| PendingCarry {
+                            pose,
+                            target_avatar: new_avatar_id.to_string(),
+                            started_at: now,
+                        })
                 }),
             }
         } else {
@@ -1228,7 +1229,7 @@ impl PoseCarryMachine {
         };
     }
 
-    /// Called with the confirmed avatar, writable matched parameters, and the same query?s values.
+    /// Called with the confirmed avatar, writable matched parameters, and the same query's values.
     pub fn on_avatar_parameters(
         &mut self,
         avatar_id: Option<&str>,
@@ -1560,6 +1561,8 @@ mod tests {
         assert!(cat.detect(&set(&["SittingAnim", "Locomotion"])).is_none());
         assert!(cat.detect(&gogo_186_params().union(&nirvash_v10_params()).cloned().collect()).is_none());
         for (src, values) in [(gogo_186_params(), BTreeMap::from([("Go/Float".into(), OscValue::Float(0.25))])),
+            (gogo_186_params(), BTreeMap::from([("Go/StandIdle".into(), OscValue::Int(1)), ("Go/Float".into(), OscValue::Float(0.25))])),
+            (gogo_186_params(), BTreeMap::from([("Go/Float".into(), OscValue::Float(0.0)), ("Go/Height".into(), OscValue::Float(1.0))])),
             (nirvash_v10_params(), BTreeMap::from([("SittingAnim".into(), OscValue::Int(0)), ("PlaySpace".into(), OscValue::Float(1.0))]))] {
             m.on_avatar_switch("source", true, now);
             m.on_avatar_parameters(Some("source"), &src, &values, now);
@@ -1720,9 +1723,13 @@ mod tests {
                 for dst in &all_systems {
                     for vr_mode in [false, true] {
                         let dst_params: BTreeSet<String> = dst.parameters.iter().map(|p| p.name.clone()).collect();
-                        let plan = cat
-                            .plan_pose(&dst.id, &dst_params, &neutral, vr_mode)
-                            .unwrap_or_else(|| panic!("no plan for {}:{} -> {}", src.id, src_pose.id, dst.id));
+                        let plan = cat.plan_pose(&dst.id, &dst_params, &neutral, vr_mode);
+                        if dst.id == "gogoloco_broke" && src_pose.kind == PoseKind::Stand {
+                            // Broke exposes crouch and prone idle selectors only.
+                            assert!(plan.is_none());
+                            continue;
+                        }
+                        let plan = plan.unwrap_or_else(|| panic!("no plan for {}:{} -> {}", src.id, src_pose.id, dst.id));
                         let target_pose = dst
                             .poses
                             .iter()

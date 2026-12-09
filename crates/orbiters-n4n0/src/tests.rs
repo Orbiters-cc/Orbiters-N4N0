@@ -3949,7 +3949,7 @@ fn invite_me_takes_the_connected_vrchat_account_else_orbiters_and_then_says_to_c
 fn nirvash_tree(id: &str) -> serde_json::Value {
     let mut target = avatar_tree(id);
     for (name, kind, value) in [("SittingAnim", "i", json!(0)), ("PlaySpace", "f", json!(0.0)),
-        ("PoseSpace", "F", json!(false)), ("Locomotion", "F", json!(false)), ("ResetPose", "F", json!(false))] {
+        ("PoseSpace", "F", json!(false)), ("Locomotion", "F", json!(false)), ("ResetPose", "F", json!(false))] { // i18n: not shown
         put_node(&mut target, &parameter(name), kind, value, 3);
     }
     target

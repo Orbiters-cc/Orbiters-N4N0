@@ -378,7 +378,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
 /// The grid of worlds and its heading; returns the world clicked and its card's picture.
 fn grid(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, shown: f32, interactive: bool) -> Option<(String, Rect)> {
     let ctx = ui.ctx().clone();
-    let head = Rect::from_min_size(pos2(page.left() + super::PAD_X, page.top() + cx.top + 8.0), vec2(page.width() - super::PAD_X * 2.0, 72.0));
+    let head = Rect::from_min_size(pos2(page.left() + super::PAD_X, page.top() + cx.top + 8.0), vec2(page.width() - super::PAD_X * 2.0, super::HEADING_H));
     let actions_y = head.bottom() - 40.0;
     let folder_r = Rect::from_min_size(pos2(head.right() - 36.0, actions_y + 2.0), vec2(36.0, 36.0));
     let search_r = Rect::from_min_size(pos2(folder_r.left() - 8.0 - 224.0, actions_y), vec2(224.0, 40.0));
@@ -519,7 +519,7 @@ fn grid(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, shown: f32, int
     {
         let mut tu = hu.new_child(UiBuilder::new().max_rect(head_r).id_salt("worlds-title"));
         tu.multiply_opacity(head_a);
-        super::heading(&tu, head_r, "VRChat", tr("Visited worlds"), Some(&sub));
+        super::heading(&tu, head_r, tr("Visited worlds"), Some(&sub));
     }
     // The search and the folder fade back in once the grid takes presses again.
     let actions = anim::toggle(&ctx, Id::unique("worlds-head-actions"), interactive, Spring::SOFT);

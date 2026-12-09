@@ -480,18 +480,23 @@ pub fn entering(ui: &Ui, cx: &Cx, index: usize, rect: Rect) -> (Rect, f32) {
     (rect.translate(vec2(0.0, dy)), alpha)
 }
 
-/// Page heading: caption, title, and a sub line; returns the space to its right for actions.
-pub fn heading(ui: &Ui, rect: Rect, caption: &str, title: &str, sub: Option<&str>) {
-    heading_in(ui, rect, caption, title, sub, rect.width() * 0.6);
+/// Height of a page heading with a title and subtitle ([`heading`]).
+pub const HEADING_H: f32 = 56.0;
+/// Height of a page heading with a title alone.
+pub const HEADING_SOLO_H: f32 = 44.0;
+
+/// Page heading: title and an optional sub line; returns the space to its right for actions.
+pub fn heading(ui: &Ui, rect: Rect, title: &str, sub: Option<&str>) {
+    heading_in(ui, rect, title, sub, rect.width() * 0.6);
 }
 
 /// [`heading`] whose line under the title stops at `room` points (what stands on the head's right leaves it).
-pub fn heading_in(ui: &Ui, rect: Rect, caption: &str, title: &str, sub: Option<&str>, room: f32) {
+pub fn heading_in(ui: &Ui, rect: Rect, title: &str, sub: Option<&str>, room: f32) {
     let p = ui.painter();
-    widgets::text(p, pos2(rect.left(), rect.top() + 7.0), Align2::LEFT_CENTER, &Txt::caps(caption));
-    widgets::text(p, pos2(rect.left(), rect.top() + 34.0), Align2::LEFT_CENTER, &Txt::new(title, 30.0).weight(weight::SEMIBOLD).tracking(-0.015));
+    let title_y = if sub.is_some() { rect.top() + 18.0 } else { rect.center().y };
+    widgets::text(p, pos2(rect.left(), title_y), Align2::LEFT_CENTER, &Txt::new(title, 30.0).weight(weight::SEMIBOLD).tracking(-0.015));
     if let Some(sub) = sub {
-        widgets::text_truncated(p, pos2(rect.left(), rect.top() + 62.0), Align2::LEFT_CENTER, &Txt::new(sub, 13.0).color(theme::fg_3()), room);
+        widgets::text_truncated(p, pos2(rect.left(), rect.top() + 46.0), Align2::LEFT_CENTER, &Txt::new(sub, 13.0).color(theme::fg_3()), room);
     }
 }
 
@@ -1013,5 +1018,58 @@ mod tests {
                 }
             });
         }
+    }
+
+    /// Collects every painted text string and its top Y from an egui frame's shapes.
+    fn painted_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, f32)> {
+        let mut out = Vec::new();
+        fn visit(shape: &egui::Shape, out: &mut Vec<(String, f32)>) {
+            match shape {
+                egui::Shape::Text(t) => out.push((t.galley.text().to_owned(), t.pos.y)),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| visit(s, out)),
+                _ => {}
+            }
+        }
+        for cs in shapes {
+            visit(&cs.shape, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn page_headings_draw_no_all_caps_eyebrow_and_close_the_top_gap() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(960.0, 400.0))), ..Default::default() };
+        let rect = Rect::from_min_size(pos2(32.0, 20.0), vec2(800.0, HEADING_H));
+        let out = ctx.run_ui(input.clone(), |ui| {
+            heading(ui, rect, "Photos & captures", Some("12 pictures"));
+        });
+        let texts = painted_texts(&out.shapes);
+        let names: Vec<&str> = texts.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(names, vec!["Photos & captures", "12 pictures"], "only title and subtitle are drawn");
+        assert!(texts[0].1 < rect.top() + 20.0, "title sits near top of heading rect with no eyebrow gap: {:?}", texts[0]);
+
+        let solo = Rect::from_min_size(pos2(32.0, 20.0), vec2(800.0, HEADING_SOLO_H));
+        let out = ctx.run_ui(input.clone(), |ui| {
+            heading(ui, solo, "Settings", None);
+        });
+        let texts = painted_texts(&out.shapes);
+        assert_eq!(texts.len(), 1);
+        assert_eq!(texts[0].0, "Settings");
+
+        let ctl: Ctl = std::sync::Arc::new(crate::backend::Local::new(Snapshot::new(orbiters_core::settings::Settings::default())));
+        let snap = ctl.view();
+        let mut toasts = orbiters_ui::toast::Toasts::default();
+        let cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, top: 40.0, entered: 0.0, visit: 1, windowed: false, gpu: None, go: None };
+        let header = header::Header { title: "Unity projects", sub: "3 projects", busy: false, search: None, actions: vec![] };
+        let out = ctx.run_ui(input, |ui| {
+            let page = ui.max_rect();
+            let placed = header.place(ui, page, &cx);
+            assert_eq!(placed.head.height(), HEADING_H);
+            header.show(ui, &cx, &placed, None);
+        });
+        let texts = painted_texts(&out.shapes);
+        let names: Vec<&str> = texts.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(names, vec!["Unity projects", "3 projects"], "Header draws no eyebrow");
     }
 }

@@ -1979,7 +1979,6 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let now = now();
     let title = tr("Events");
     let header = super::header::Header {
-        caption: "Orbiters",
         title,
         sub: &if (state.list.running() || state.sources.busy()) && shown.is_empty() {
             tr("Finding what's on…").to_string()

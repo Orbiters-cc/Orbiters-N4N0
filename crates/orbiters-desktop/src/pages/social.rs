@@ -348,13 +348,12 @@ fn pinned(ui: &mut Ui, cx: &Cx, state: &mut State, column: Rect, side: Side, peo
 
 /// The heading of the conversation: a picture, a name, a line; `buttons` on its right.
 fn head(ui: &mut Ui, main: Rect, title: &str, line: &str, picture: impl FnOnce(&egui::Painter, Rect)) -> Rect {
-    let r = Rect::from_min_size(main.min, vec2(main.width(), 64.0));
+    let r = Rect::from_min_size(main.min, vec2(main.width(), 56.0));
     let p = ui.painter();
     picture(p, Rect::from_center_size(pos2(r.left() + 24.0, r.center().y), vec2(48.0, 48.0)));
     let x = r.left() + 62.0;
-    widgets::text(p, pos2(x, r.top() + 6.0), Align2::LEFT_CENTER, &Txt::caps(tr("Social")));
-    widgets::text_truncated(p, pos2(x, r.center().y + 2.0), Align2::LEFT_CENTER, &Txt::new(title, 22.0).weight(weight::SEMIBOLD).tracking(-0.01), r.width() * 0.5);
-    widgets::text_truncated(p, pos2(x, r.bottom() - 6.0), Align2::LEFT_CENTER, &Txt::new(line, 12.5).color(theme::fg_3()), r.width() * 0.5);
+    widgets::text_truncated(p, pos2(x, r.center().y - 10.0), Align2::LEFT_CENTER, &Txt::new(title, 22.0).weight(weight::SEMIBOLD).tracking(-0.01), r.width() * 0.5);
+    widgets::text_truncated(p, pos2(x, r.center().y + 13.0), Align2::LEFT_CENTER, &Txt::new(line, 12.5).color(theme::fg_3()), r.width() * 0.5);
     r
 }
 
@@ -1281,5 +1280,28 @@ mod tests {
         assert_eq!(quote.as_deref(), Some("come"));
         let out = Entry { way: Way::Out, kind: Kind::Boop { emoji: None }, ..e };
         assert!(entry_words(&out, "Nova").1.contains("Nova"));
+    }
+
+    #[test]
+    fn social_heading_draws_no_eyebrow() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 200.0))), ..Default::default() };
+        let out = ctx.run_ui(input, |ui| {
+            let main = Rect::from_min_size(pos2(0.0, 0.0), vec2(700.0, 120.0));
+            let r = head(ui, main, "N4N0", "Ask anything", |_, _| {});
+            assert_eq!(r.height(), 56.0);
+        });
+        let mut texts = Vec::new();
+        fn visit(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| visit(s, out)),
+                _ => {}
+            }
+        }
+        for cs in &out.shapes {
+            visit(&cs.shape, &mut texts);
+        }
+        assert_eq!(texts, vec!["N4N0", "Ask anything"]);
     }
 }

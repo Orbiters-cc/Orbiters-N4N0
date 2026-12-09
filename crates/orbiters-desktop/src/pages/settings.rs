@@ -278,7 +278,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
 
     let page = ui.max_rect();
-    let head = Rect::from_min_size(pos2(page.left() + super::PAD_X, page.top() + cx.top + 8.0), vec2(page.width() - super::PAD_X * 2.0, 72.0));
+    let head = Rect::from_min_size(pos2(page.left() + super::PAD_X, page.top() + cx.top + 8.0), vec2(page.width() - super::PAD_X * 2.0, super::HEADING_SOLO_H));
     // Room for the longest name, its icon and a count of results.
     let longest = groups.iter().map(|g| widgets::text_size(ui, &Txt::new(g.title(), 13.5).weight(weight::MEDIUM)).x).fold(0.0, f32::max);
     let side_w = (longest + 42.0 + 14.0 + 36.0).clamp(SIDE_MIN, SIDE_MAX);
@@ -288,7 +288,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let content_top = if side { head.bottom() + 20.0 } else { tabs_r.bottom() + 36.0 };
     let content_left = if side { head.left() + side_w + SIDE_GAP } else { head.left() };
     let search_w = (head.width() * 0.48).clamp(220.0, 400.0);
-    let search_r = Rect::from_min_size(pos2(head.right() - search_w, head.bottom() - 40.0), vec2(search_w, 40.0));
+    let search_r = Rect::from_min_size(pos2(head.right() - search_w, head.center().y - 20.0), vec2(search_w, 40.0));
 
     // The search: Ctrl (⌘) K takes the keys there; while it has them, the arrows move along the results, Enter opens
     // one and Escape clears it (the website's keys).
@@ -356,7 +356,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     super::under_top(&su, cx, "settings", from, content_top - 6.0);
 
     // Above what scrolls: the heading, the search, the sub-tabs.
-    super::heading_in(ui, head, tr("Preferences"), tr("Settings"), None, head.width() - search_w - 24.0);
+    super::heading_in(ui, head, tr("Settings"), None, head.width() - search_w - 24.0);
     let mut su = ui.new_child(UiBuilder::new().max_rect(search_r).id_salt("settings-search"));
     let resp = widgets::search_field_clearable(&mut su, "settings-search-field", &mut state.query, tr("Search every setting…"), search_w);
     state.search_id = Some(resp.id);

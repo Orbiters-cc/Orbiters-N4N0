@@ -1445,6 +1445,24 @@ pub(crate) struct PanelWindow {
     excluded: std::cell::Cell<bool>,
 }
 
+/// Intersects a requested source sub-rectangle `(src, size)` with a DIB bitmap of `full` pixels.
+/// Returns `None` when the intersection is empty or out of bounds so the caller hides the window
+/// instead of clamping to a stray 1x1 pixel.
+pub(crate) fn intersect_dib_rect(full: [u32; 2], src: [u32; 2], size: [u32; 2]) -> Option<([u32; 2], [u32; 2])> {
+    if full[0] == 0 || full[1] == 0 || size[0] == 0 || size[1] == 0 {
+        return None;
+    }
+    if src[0] >= full[0] || src[1] >= full[1] {
+        return None;
+    }
+    let vw = size[0].min(full[0] - src[0]);
+    let vh = size[1].min(full[1] - src[1]);
+    if vw == 0 || vh == 0 {
+        return None;
+    }
+    Some((src, [vw, vh]))
+}
+
 impl PanelWindow {
     /// What tells its presses from other windows' ([`take_presses`]).
     pub(crate) fn id(&self) -> isize {
@@ -1543,13 +1561,13 @@ impl PanelWindow {
 
     /// Places a clipped sub-rectangle (`src` offset and `size` pixels inside this window's DIB bitmap) at screen
     /// position `at`, so covers clip cleanly at VRChat's client edges with zero bitmap reallocation.
+    /// Hides the window if the requested source region is empty or lies outside the DIB.
     pub(crate) fn place_clipped(&mut self, at: POINT, src: [u32; 2], size: [u32; 2], alpha: u8) {
-        let full_w = self.size.cx.max(0) as u32;
-        let full_h = self.size.cy.max(0) as u32;
-        let sx = src[0].min(full_w.saturating_sub(1));
-        let sy = src[1].min(full_h.saturating_sub(1));
-        let vw = size[0].min(full_w.saturating_sub(sx)).max(1);
-        let vh = size[1].min(full_h.saturating_sub(sy)).max(1);
+        let full = [self.size.cx.max(0) as u32, self.size.cy.max(0) as u32];
+        let Some(([sx, sy], [vw, vh])) = intersect_dib_rect(full, src, size) else {
+            self.hide();
+            return;
+        };
         let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: AC_SRC_ALPHA as u8 };
         let origin = POINT { x: sx as i32, y: sy as i32 };
         let vis = SIZE { cx: vw as i32, cy: vh as i32 };
@@ -1591,10 +1609,16 @@ impl PanelWindow {
 
     /// [`PanelWindow::place_clipped`] only when pixels, position, clip rect, or alpha changed.
     pub(crate) fn place_if_changed_clipped(&mut self, at: POINT, src: [u32; 2], size: [u32; 2], alpha: u8) -> bool {
-        let origin = POINT { x: src[0] as i32, y: src[1] as i32 };
-        let vis = SIZE { cx: size[0] as i32, cy: size[1] as i32 };
+        let full = [self.size.cx.max(0) as u32, self.size.cy.max(0) as u32];
+        let Some(([sx, sy], [vw, vh])) = intersect_dib_rect(full, src, size) else {
+            let was = self.shown;
+            self.hide();
+            return was;
+        };
+        let origin = POINT { x: sx as i32, y: sy as i32 };
+        let vis = SIZE { cx: vw as i32, cy: vh as i32 };
         if self.stale || !self.shown || self.at != at || self.src != origin || self.visible_size != vis || self.alpha != alpha {
-            self.place_clipped(at, src, size, alpha);
+            self.place_clipped(at, [sx, sy], [vw, vh], alpha);
             return true;
         }
         false
@@ -4410,5 +4434,50 @@ mod tests {
         if unsafe { GetWindowDisplayAffinity(w.hwnd, &mut aff) }.is_ok() {
             assert_eq!(aff, WDA_NONE.0, "must restore WDA_NONE after recording ends");
         }
+    }
+
+    #[test]
+    fn review_clipped_layered_window_hides_on_empty_or_out_of_dib_and_supports_negative_origins() {
+        use orbiters_translate::mouse_view::clip_cover_to_client;
+        let _alone = windows_alone();
+        // Pure intersection checks: zero area, out-of-DIB, and partial overlap.
+        assert_eq!(intersect_dib_rect([40, 20], [0, 0], [0, 20]), None);
+        assert_eq!(intersect_dib_rect([40, 20], [0, 0], [40, 0]), None);
+        assert_eq!(intersect_dib_rect([40, 20], [40, 0], [10, 10]), None);
+        assert_eq!(intersect_dib_rect([40, 20], [0, 20], [10, 10]), None);
+        assert_eq!(intersect_dib_rect([40, 20], [30, 10], [20, 20]), Some(([30, 10], [10, 10])));
+
+        // All four client edges + wholly outside quad + signed negative monitor origin (e.g. left secondary monitor).
+        let client = [1920u32, 1080];
+        let cover = [40u32, 20];
+        let neg_origin = POINT { x: -1920, y: -100 };
+        let edges = [
+            ([10.0, 500.0], [10u32, 0], [30u32, 20], [0i32, 490]),         // left edge
+            ([1910.0, 500.0], [0, 0], [30, 20], [1890, 490]),              // right edge
+            ([500.0, 4.0], [0, 6], [40, 14], [480, 0]),                    // top edge
+            ([500.0, 1076.0], [0, 0], [40, 14], [480, 1066]),              // bottom edge
+        ];
+        let mut w = PanelWindow::new(cover[0], cover[1], false).expect("panel window");
+        w.picture(&[30u8, 180, 90, 255].repeat((cover[0] * cover[1]) as usize), [0, 0, cover[0], cover[1]]);
+        for (centre, exp_src, exp_size, exp_dst) in edges {
+            let cr = clip_cover_to_client(centre, cover, client).expect("partially visible");
+            assert_eq!(cr.src, exp_src);
+            assert_eq!(cr.size, exp_size);
+            assert_eq!(cr.dst, exp_dst);
+            let screen_at = POINT { x: neg_origin.x + cr.dst[0], y: neg_origin.y + cr.dst[1] };
+            w.place_if_changed_clipped(screen_at, cr.src, cr.size, 255);
+            assert!(w.shown, "visible clipped edge must show");
+            assert_eq!(w.at, screen_at);
+            assert_eq!(w.visible_size, SIZE { cx: cr.size[0] as i32, cy: cr.size[1] as i32 });
+        }
+        // Wholly outside quad produces None from clip_cover_to_client.
+        assert!(clip_cover_to_client([-100.0, 500.0], cover, client).is_none());
+        // Zero-area or out-of-DIB source hides the layered window instead of leaving a 1x1 stray pixel.
+        w.place_if_changed_clipped(neg_origin, [0, 0], [0, 20], 255);
+        assert!(!w.shown && !w.presented(), "zero-width clip must hide window");
+        w.place_clipped(neg_origin, [0, 0], cover, 255);
+        assert!(w.shown);
+        w.place_clipped(neg_origin, [cover[0], 0], [10, 10], 255);
+        assert!(!w.shown && !w.presented(), "out-of-DIB source must hide window");
     }
 }

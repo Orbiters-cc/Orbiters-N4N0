@@ -11,7 +11,7 @@ use crate::{
 use anyhow::{anyhow, Context};
 use orbiters_audio::{AudioSource, Options as AudioOptions};
 use orbiters_core::clock::now_ns;
-use orbiters_core::video::{output_dimensions, target_bitrate_bps, CropRect, FramingGuide};
+use orbiters_core::video::{output_dimensions, target_bitrate_bps, CropRect, FramingGuide, VideoFps, MAX_SOURCE_FPS};
 use orbiters_i18n::tr;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,6 +39,67 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetClientRect, GetWindow, GW_OWNER, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
 };
 
+/// Frame pacer supporting both fixed frame rates (30 / 60 fps) and variable-rate `VideoFps::Source`
+/// (follows source frame arrivals up to [`MAX_SOURCE_FPS`] = 120 fps, emitting a 250 ms heartbeat on static scenes).
+struct FramePacer {
+    mode: VideoFps,
+    epoch_ns: u64,
+    next_slot: u64,
+    last_emit_ns: Option<u64>,
+    last_pts_100ns: i64,
+}
+
+impl FramePacer {
+    const MIN_SOURCE_GAP_NS: u64 = 1_000_000_000 / MAX_SOURCE_FPS as u64; // 8.333 ms (120 fps cap)
+    const MAX_SOURCE_GAP_NS: u64 = 250_000_000; // 4 fps heartbeat floor when static/minimized
+
+    fn new(mode: VideoFps, epoch_ns: u64) -> Self {
+        Self { mode, epoch_ns, next_slot: 0, last_emit_ns: None, last_pts_100ns: -1 }
+    }
+
+    /// Returns `Some((pts_100ns, duration_100ns))` when a frame should be submitted now.
+    /// `new_source_frame` indicates a newly delivered frame from Spout/WGC on this poll.
+    fn next_timing(&mut self, now_ns: u64, new_source_frame: bool) -> Option<(i64, i64)> {
+        match self.mode {
+            VideoFps::Fps30 | VideoFps::Fps60 => {
+                let fps = u64::from(self.mode.as_u32());
+                let slot = now_ns.saturating_sub(self.epoch_ns) * fps / 1_000_000_000;
+                if slot < self.next_slot {
+                    return None;
+                }
+                self.next_slot = slot + 1;
+                let pts = (slot * 10_000_000 / fps) as i64;
+                let duration = (self.next_slot * 10_000_000 / fps) as i64 - pts;
+                Some((pts, duration))
+            }
+            VideoFps::Source => {
+                let Some(prev_ns) = self.last_emit_ns else {
+                    if !new_source_frame && now_ns.saturating_sub(self.epoch_ns) < Self::MAX_SOURCE_GAP_NS {
+                        return None;
+                    }
+                    let pts = (now_ns.saturating_sub(self.epoch_ns) / 100) as i64;
+                    self.last_emit_ns = Some(now_ns);
+                    self.last_pts_100ns = pts;
+                    return Some((pts, (10_000_000 / 60) as i64));
+                };
+                let elapsed = now_ns.saturating_sub(prev_ns);
+                if new_source_frame {
+                    if elapsed < Self::MIN_SOURCE_GAP_NS {
+                        return None;
+                    }
+                } else if elapsed < Self::MAX_SOURCE_GAP_NS {
+                    return None;
+                }
+                let raw_pts = (now_ns.saturating_sub(self.epoch_ns) / 100) as i64;
+                let pts = raw_pts.max(self.last_pts_100ns + (Self::MIN_SOURCE_GAP_NS / 100) as i64);
+                let dur = (elapsed.clamp(Self::MIN_SOURCE_GAP_NS, Self::MAX_SOURCE_GAP_NS) / 100) as i64;
+                self.last_emit_ns = Some(now_ns);
+                self.last_pts_100ns = pts;
+                Some((pts, dur))
+            }
+        }
+    }
+}
 struct Audio {
     packets: crossbeam_channel::Receiver<AudioPacket>,
     stop: Arc<AtomicBool>,
@@ -459,7 +520,7 @@ fn record_sender(
         let mut audio = Audio::open(config, control, warn_system_audio)?;
         let mut mixer = AudioMixer::new(epoch);
         let mut last_disk = Instant::now();
-        let mut next_slot = 0;
+        let mut pacer = FramePacer::new(config.settings.fps, epoch);
         let mut last_tex = None;
         let mut cpu = info.format == orbiters_spout::formats::R16G16B16A16_FLOAT;
         let mut last_frame_ns = epoch;
@@ -487,14 +548,7 @@ fn record_sender(
                     _ => {}
                 }
             }
-            let slot = (now - epoch) * u64::from(fps) / 1_000_000_000;
-            if slot < next_slot {
-                std::thread::sleep(Duration::from_millis(2));
-                continue;
-            }
-            next_slot = slot + 1;
-            let pts = (slot * 10_000_000 / u64::from(fps)) as i64;
-            let duration = (next_slot * 10_000_000 / u64::from(fps)) as i64 - pts;
+            let mut got_new = false;
             match receiver.grab_snapshot() {
                 Ok(Some((tex, current))) => {
                     if current != info || receiver.device() != &device {
@@ -502,11 +556,16 @@ fn record_sender(
                     }
                     last_frame_ns = now;
                     last_tex = Some(tex);
+                    got_new = true;
                 }
                 Ok(None) if receiver.info() == Some(&info) => {}
                 Ok(None) => break StopReason::Error(tr("The camera stream changed.").into()),
                 Err(e) => break StopReason::Error(e.to_string()),
             }
+            let Some((pts, duration)) = pacer.next_timing(now, got_new) else {
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
+            };
             let Some(tex) = &last_tex else { continue };
             if !cpu {
                 if let Err(e) = encoder.write_gpu_frame(tex, crop, pts, duration) {
@@ -656,7 +715,7 @@ fn record_window(
         let mut audio = Audio::open(config, control, warn_system_audio)?;
         let mut mixer = AudioMixer::new(epoch);
         let mut last_disk = Instant::now();
-        let mut next_slot = 0u64;
+        let mut pacer = FramePacer::new(config.settings.fps, epoch);
         let mut last_valid: Option<(ID3D11Texture2D, CropRect, CropRect)> = None;
         let mut cpu = false;
         let mut last_end = epoch;
@@ -681,20 +740,17 @@ fn record_window(
                     _ => {}
                 }
             }
-            let slot = (now - epoch) * u64::from(fps) / 1_000_000_000;
-            if slot < next_slot {
-                std::thread::sleep(Duration::from_millis(2));
-                continue;
-            }
-            next_slot = slot + 1;
-            let pts = (slot * 10_000_000 / u64::from(fps)) as i64;
-            let duration = (next_slot * 10_000_000 / u64::from(fps)) as i64 - pts;
-
+            let mut got_new = false;
             if let Some((tex, client)) = wgc.grab_latest(hwnd) {
                 let crop = apply_guide_in_rect(client, config.settings.framing, config.settings.crop_to_guide);
                 let dest = letterbox_rect(crop.width, crop.height, w, h);
                 last_valid = Some((tex, crop, dest));
+                got_new = true;
             }
+            let Some((pts, duration)) = pacer.next_timing(now, got_new) else {
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
+            };
 
             let write_res = if let Some((tex, crop, dest)) = &last_valid {
                 let mut res = if !cpu {
@@ -801,6 +857,33 @@ fn record_window(
 mod tests {
     use super::*;
     use orbiters_core::video::{FramingGuide, VideoFps, VideoResolution, VideoSettings};
+
+    #[test]
+    fn source_fps_pacer_caps_at_120fps_handles_variable_rates_and_emits_static_heartbeats() {
+        let mut p = FramePacer::new(VideoFps::Source, 1_000_000_000);
+        // Simulate 200 fps source delivery (every 5 ms for 1 s) -> capped at <= 120 fps.
+        let mut emitted = Vec::new();
+        for i in 0..200u64 {
+            let t = 1_000_000_000 + i * 5_000_000;
+            if let Some((pts, dur)) = p.next_timing(t, true) {
+                if let Some(&(prev_pts, _)) = emitted.last() {
+                    assert!(pts > prev_pts, "timestamps must strictly increase");
+                }
+                assert!(dur > 0);
+                emitted.push((pts, dur));
+            }
+        }
+        assert!(emitted.len() <= 120 && emitted.len() >= 90, "expected ~100-120 capped frames, got {}", emitted.len());
+        // Static scene for 1 second with no new frames -> heartbeat every 250 ms (~4 frames).
+        let mut heartbeats = 0;
+        for i in 1..=50u64 {
+            let t = 2_000_000_000 + i * 20_000_000;
+            if p.next_timing(t, false).is_some() {
+                heartbeats += 1;
+            }
+        }
+        assert!((3..=5).contains(&heartbeats), "expected 3..=5 static heartbeats, got {heartbeats}");
+    }
 
     #[test]
     fn letterbox_rect_preserves_aspect_on_resize_and_portrait_to_landscape() {

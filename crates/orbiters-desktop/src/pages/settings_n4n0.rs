@@ -68,7 +68,7 @@ pub fn n4n0_card(ui: &mut Ui, cx: &Cx, index: usize, base: &Settings, draft: &mu
         widgets::field(
             ui,
             tr("Keep my pose"),
-            Some(tr("Your locomotion pose and vertical position carry over when you change avatar (GoGo Loco, WetCat Locomotion, Nirvash Lay/Sitting).")),
+            Some(tr("Matches the closest supported pose. Height carries between GoGo Loco avatars, or between WetCat and Nirvash when their controls allow it.")),
             48.0,
             |ui| {
                 if widgets::toggle(ui, "n4n0-carry", &mut carry) {

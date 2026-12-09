@@ -2718,8 +2718,8 @@ mod tests {
         h.press(toggle.rect.center());
         h.release(toggle.rect.center());
         assert!(
-            h.recorder.patches.lock().unwrap().iter().any(|p| p.pointer("/n4n0/carry_parameters").is_some()),
-            "toggling Keep my pose patches n4n0.carry_parameters"
+            h.recorder.patches.lock().unwrap().iter().any(|p| p.pointer("/n4n0/carry_pose").is_some()),
+            "toggling Keep my pose patches n4n0.carry_pose"
         );
     }
 

@@ -289,17 +289,15 @@ fn pose_carry_card(ui: &mut Ui, cx: &mut Cx, index: usize, page: &mut StatesPage
         }
     });
     let desc = match extra_note {
-        Some(note) => format!("{} {note}", tr("Reproduces your pose and vertical position when switching between avatars with GoGo Loco, WetCat Locomotion or Nirvash.")),
-        None => tr("Reproduces your pose and vertical position when switching between avatars with GoGo Loco, WetCat Locomotion or Nirvash.").to_string(),
+        Some(note) => format!("{} {note}", tr("Matches the closest supported pose. Height carries between GoGo Loco avatars, or between WetCat and Nirvash when their controls allow it.")),
+        None => tr("Matches the closest supported pose. Height carries between GoGo Loco avatars, or between WetCat and Nirvash when their controls allow it.").to_string(),
     };
     let mut keep_pose = page.pending_keep_pose.map(|(on, _)| on).unwrap_or_else(|| cx.snap.settings.n4n0.keep_pose());
     section(ui, cx, index, icons::PERSON_ARMS_SPREAD, tr("Pose across avatars"), Some(&status_line), |ui| {
         widgets::field(ui, tr("Keep my pose when I change avatar"), Some(&desc), 48.0, |ui| {
             if widgets::toggle(ui, "orbiters-states-keep-pose", &mut keep_pose) {
                 page.pending_keep_pose = Some((keep_pose, now));
-                let mut next = cx.snap.settings.n4n0.clone();
-                next.set_keep_pose(keep_pose);
-                cx.ctl.patch_settings(serde_json::json!({ "n4n0": { "carry_parameters": next.carry_parameters } }));
+                cx.ctl.patch_settings(serde_json::json!({ "n4n0": { "carry_pose": keep_pose } }));
             }
         });
     });

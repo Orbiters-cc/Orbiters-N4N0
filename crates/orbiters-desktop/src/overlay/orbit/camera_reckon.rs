@@ -59,9 +59,11 @@ pub struct TakeRule {
 /// random turns of the hand up to 60°: agrees with VRChat on 94.9 % of them (92.0 % on tries left out of the fit), 97.8 % outside a ±3 cm band
 /// about the reach. VRChat's own collider is not seen from outside; the rest is the re-sync's ([`Resync`]).
 pub const LYING_TAKE: TakeRule = TakeRule { point: [-0.1058, -0.0036, 0.0826], centre: [0.0, 0.0023, -0.0022], half: [0.1455, 0.0835, 0.0233], reach: 0.147 };
-/// Rel4's two accepted 275 mm approaches were 238.4–238.9 mm from this box.
-const OPTICAL_LYING_TAKE: TakeRule = TakeRule { reach: 0.245, ..LYING_TAKE };
-/// A single grip may transport provisionally until the hand's movement has lacked evidence this long.
+/// A grip on the way to arm's length that may have picked it up (automatic Reposition on grab): it moves nothing until VRChat's own camera
+/// poses, or the avatar's marks, show the camera going with that hand. Rel4/rel5's real 275 mm pickups were 238.4–238.9 mm from this box;
+/// 0.30 leaves room for tools that drifted a few centimetres (b1209).
+pub const OPTICAL_LYING_TAKE: TakeRule = TakeRule { reach: 0.30, ..LYING_TAKE };
+/// A pinned grip whose hand moved this long with no evidence that the camera goes with it is let go of (the tools never left their place).
 const VERIFY_MOTION: std::time::Duration = std::time::Duration::from_millis(450);
 
 /// The other hand's grip taking it over from the hand that holds it, and any grip in the same VRChat frame as the other hand's let-go
@@ -515,6 +517,8 @@ pub struct Reckon {
     witness: Option<(Matrix34, Matrix34, f32, f32)>,
     /// Where the tools were before undoing a provisional carry, for the display easing.
     pub rollback_from: Option<Matrix34>,
+    /// Where the tools stood while a pickup awaited its proof, once confirmed: they glide from there onto the carrying hand (no jump).
+    pub glide_from: Option<Matrix34>,
     release_aim: Option<(std::time::Instant, Matrix34)>,
     /// A delayed OSC settle or outline must not overwrite an optical pickup.
     pub marks_control: bool,
@@ -790,6 +794,20 @@ impl Reckon {
             },
             (None, None) => at,
         };
+        // A grip still awaiting its proof holds nothing yet: the other hand's press is judged as on the panel lying where the tools stand
+        // (VRChat's takeover reach is shorter than a lying panel's, and the first grip may have been a wrist-menu grip: b1209).
+        if verify {
+            if let (Some(hand), Some(anchor)) = (self.held, self.pending_room) {
+                if grips[1 - hand] && !was_grips[1 - hand] {
+                    self.held = None;
+                    self.at = Some(anchor);
+                    self.pending_room = None;
+                    self.moved_since = None;
+                    self.witness = None;
+                    room = anchor;
+                }
+            }
+        }
         if let Some(hand) = self.held {
             let other = 1 - hand;
             let pressed = grips[other] && !was_grips[other];
@@ -980,7 +998,9 @@ impl Reckon {
 
     pub fn confirmed_transport(&mut self) {
         if self.grips != [true; 2] {
-            self.pending_room = None;
+            if self.pending_room.take().is_some() {
+                self.glide_from = self.last;
+            }
             self.moved_since = None;
             self.witness = None;
         }

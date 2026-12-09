@@ -825,10 +825,6 @@ struct Noted {
 /// A pose on a hand, as saved: three rows of a matrix.
 pub type Saved = [f32; 12];
 
-// The room still has real pickups with no observed take. Keep this experiment
-// unreachable in shipped builds, including installations that opted into rel5.
-const AUTOMATIC_CAMERA_PICKUPS: bool = false;
-
 /// `at` against `now` in seconds (negative: before now), as SteamVR's pose query takes them: it answers for past moments from its history.
 fn signed_s(at: Instant, now: Instant) -> f32 {
     if at >= now { at.duration_since(now).as_secs_f32() } else { -now.duration_since(at).as_secs_f32() }
@@ -2282,10 +2278,10 @@ impl OrbitVr {
         self.camera_measure();
         let now = Instant::now();
         let viewer = head.as_ref().map(space::position);
-        let (frame, happened) = if AUTOMATIC_CAMERA_PICKUPS && self.camera_worn_marks_said != Some(false) && (self.camera_keep_offered || self.camera_lining) {
-            let menu = self.camera_lining || self.buttons.open() != Open::Closed || self.buttons.main_menu();
-            let blocked = self.grip_block.blocked();
-            let occupied = std::array::from_fn(|h| menu || blocked[h] || self.standalone.held() == Some(h));
+        let (frame, happened) = if self.camera_grab_reposition && self.camera_worn_marks_said != Some(false) && (self.camera_keep_offered || self.camera_lining) {
+            // Only lining up by hand owns the grips. A menu or a panel of ours under the hand no longer consumes a grip (b1209: rel5's three
+            // real 275 mm pickups had no take): a grip moves nothing before VRChat's camera is seen going with the hand, so it needs no mask.
+            let occupied = [self.camera_lining; 2];
             if held.is_some_and(|h| occupied[h] && grips[h]) {
                 self.camera_grab_window = Default::default();
             }
@@ -2296,6 +2292,10 @@ impl OrbitVr {
         };
         if let Some((before, after)) = self.camera_reckon.rollback_from.take().zip(frame) {
             self.camera_reposition_ease = Some((now, super::camera_reckon::then(&super::camera_reckon::undone(&after), &before), Duration::from_millis(120)));
+        }
+        // A pickup just proven: the tools glide from where they waited onto the carrying hand, never jump (b1209).
+        if let Some((before, after)) = self.camera_reckon.glide_from.take().zip(frame) {
+            self.camera_reposition_ease = Some((now, super::camera_reckon::then(&super::camera_reckon::undone(&after), &before), super::camera_reposition::GRAB_GLIDE));
         }
         let stepped = frame;
         let frame = if self.camera_lining { frame } else { self.camera_resync_turn(frame, hands, grips, &happened) };
@@ -2472,7 +2472,7 @@ impl OrbitVr {
             super::super::vr_log::line(&format!("camera reposition: the lab says a press shows our markers: {show}")); // i18n: not shown (diagnostics)
         }
         let holder = self.camera_reckon.held_hand();
-        let grab_window = AUTOMATIC_CAMERA_PICKUPS && self.camera_grab_window.active(now, holder.is_some());
+        let grab_window = self.camera_grab_reposition && self.camera_grab_window.active(now, holder.is_some());
         let unit_now = self.camera_reckon.unit();
         // The predicted avatar marks guide burst scheduling and the manual reader's choice of crop.
         let marks_in_view = |at: &Matrix34| {
@@ -2675,7 +2675,7 @@ impl OrbitVr {
                         // Exactly there, at its measured width. Nothing is kept for the avatar's next openings: what drifted since this
                         // opening is not where the camera opens (the sandbox, 2026-12-05: kept, an injected drift became the next opening's).
                         self.camera_reckon.shift([0.0; 3], Some(rp::width_m(measured_unit)));
-                        if AUTOMATIC_CAMERA_PICKUPS {
+                        if self.camera_grab_reposition {
                             self.camera_reckon.put_marks(held, room, hands, match rides { rp::Rides::Hand(h) => Some(h), _ => None });
                         } else {
                             self.camera_reckon.put(held, room, held.and_then(|h| hands[h]));
@@ -2876,7 +2876,7 @@ impl OrbitVr {
                 if stereo {
                     self.camera_reckon.shift([0.0; 3], Some(rp::width_m(kept_unit)));
                 }
-                if AUTOMATIC_CAMERA_PICKUPS {
+                if self.camera_grab_reposition {
                     self.camera_reckon.put_marks(held, room, hands, self.camera_keeper.carrier);
                 } else {
                     self.camera_reckon.put(held, room, held.and_then(|h| hands[h]));
@@ -4102,6 +4102,8 @@ pub struct OrbitVr {
     camera_worn_marks: bool,
     camera_keep_wanted: bool,
     camera_keep_offered: bool,
+    /// Settings › Reposition on grab (`OrbitSettings::camera_grab_reposition`): a grip that picks VRChat's camera up re-aligns the tools on it.
+    camera_grab_reposition: bool,
     camera_grab_window: super::camera_reposition::GrabWindow,
     /// The sandbox's lab wants keeping as if Translate were on (debug builds in the VR sandbox only).
     camera_keep_lab: bool,
@@ -4290,6 +4292,7 @@ impl OrbitVr {
             camera_worn_marks: false,
             camera_keep_wanted: false,
             camera_keep_offered: false,
+            camera_grab_reposition: false,
             camera_grab_window: Default::default(),
             camera_keep_lab: false,
             camera_keep_tally: (0, 0, None),
@@ -4649,6 +4652,11 @@ impl OrbitVr {
         crate::mismatch::note_change("decide: taken as open, and why", &mut self.noted.open, (open, self.buttons.why())); // i18n: not shown (a menu mismatch report's line)
         // VRChat's camera panel, seen on its window while it says its camera is open, with neither of its menus up.
         // Looked for even with a menu up: VRChat's camera is opened from one, and what follows the buttons may still say it is open.
+        if self.camera_grab_reposition != settings.camera_grab_reposition {
+            self.camera_grab_reposition = settings.camera_grab_reposition;
+            self.camera_grab_window = Default::default();
+            self.camera_reckon.end_verification();
+        }
         let camera_wanted = settings.camera_tiles && camera == Some(true);
         self.camera_lookers_retired.retain(|looker| !looker.stopped());
         // The picture is read only when the person turned that on; in the sandbox it is read anyway, as the ground truth the reckoning is

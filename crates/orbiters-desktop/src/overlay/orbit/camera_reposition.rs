@@ -71,6 +71,8 @@ pub const FADE_FOR: Duration = Duration::from_millis(400);
 pub const FADE_STEPS: u8 = 5;
 /// How long the tools ease onto the panel.
 pub const EASE: Duration = Duration::from_millis(160);
+/// How long the tools glide from where they waited onto the hand once a pickup is proven (Reposition on grab, b1209).
+pub const GRAB_GLIDE: Duration = Duration::from_millis(180);
 /// The markers must fit in the eye's picture with this share of it to spare, or the camera is not in view.
 const IN_VIEW_MARGIN: f32 = 0.02;
 /// The markers' fit, at the sharpness the gates were set on (1620 px eyes, 731 px per tangent), and the largest turn the eye may be off by.

@@ -229,7 +229,7 @@ pub fn look(wheel: &Part, row: &Part, client: Vec2) -> Option<Around> {
 /// at the same distance either side of the middle, and two level ones at the panel's proportion above and below it.
 pub const CAMERA_PANEL: [f32; 2] = [616.0, 350.0];
 /// The rim's thickness against the panel's width.
-const CAMERA_RIM: f32 = 8.0 / 616.0;
+pub(super) const CAMERA_RIM: f32 = 8.0 / 616.0;
 /// The rows looked along, in window heights from the middle, and the columns, in heights either side of the middle (clear of the panel's icons in its top corners
 /// and of the arrow tab at its foot).
 const CAMERA_ROWS: [f32; 5] = [-0.16, -0.08, 0.0, 0.08, 0.16];

@@ -1372,7 +1372,7 @@ pub fn camera_hand_plane(grip: &Matrix34, head: &Matrix34, unit: f32) -> Option<
 /// Where one of the camera's parts lies: on VRChat's camera's plane, facing the eyes; the page a code opened stood up on its top edge; above a
 /// hand on that hand's plane.
 pub fn camera_part_quad(placed: &Placed, camera: &Plane, hand: Option<&Plane>, head: &Matrix34, eyes: Option<[V3; 2]>) -> Quad {
-    if matches!(placed.zone, Zone::CameraWeb | Zone::CameraWebBar | Zone::CameraChooser) {
+    if matches!(placed.zone, Zone::CameraWeb | Zone::CameraWebBar | Zone::CameraChooser | Zone::CameraFramingPicker) {
         return camera_top_plane(camera).camera_quad_facing(&on_camera_top(*placed), head);
     }
     match hand.filter(|_| on_the_hand(placed.zone)) {
@@ -1566,7 +1566,7 @@ pub struct Flight {
 
 /// One button's flight, and the gap between two buttons' leaving.
 pub const FLIGHT_S: f32 = 0.26;
-pub const FLIGHT_STAGGER_S: f32 = 0.015;
+pub const FLIGHT_STAGGER_S: f32 = 0.012;
 /// The cluster's flights all end within this.
 pub const FLIGHTS_WITHIN_S: f32 = 0.4;
 
@@ -5192,8 +5192,8 @@ impl OrbitVr {
                 let other = laser_on(&where_seen, o, d, |index, zone, uv| {
                     if zone.in_camera_cluster() || (menu_hand && !Zone::CAMERA.contains(&zone)) { return false; }
                     match zone {
-                        // Text, countdown and registration marks have no trigger action.
-                        Zone::CameraCaption | Zone::CameraCount | Zone::CameraScan | Zone::CameraPattern => false,
+                        // Text, countdown, framing guide and registration marks have no trigger action.
+                        Zone::CameraCaption | Zone::CameraCount | Zone::CameraScan | Zone::CameraPattern | Zone::CameraGuide => false,
                         Zone::CameraAct => {
                             let p = all_panels[index];
                             super::panels::hit(&p.items,p.to_logical(uv)).is_some_and(|k| p.items[k].action != super::Action::Idle)
@@ -5506,6 +5506,8 @@ impl OrbitVr {
         }
         // Pictures, then each overlay where it goes.
         self.show(&mut cx, &quads, &placing);
+        #[cfg(windows)]
+        self.panels.video_visibility(cx.snap, true, self.sent.0.get(&Zone::CameraVideo).is_some_and(|p| p.shown.0 == Some(true) && p.alpha.0.is_some_and(|a| a > 0.)));
         self.camera_parts_seen.clear();
         if camera_now.is_some() {
             for (base, placed) in &quads {
@@ -5761,6 +5763,8 @@ impl OrbitVr {
 
     /// Everything down and the trigger free, at once.
     fn close(&mut self, cx: &mut Cx<'_, '_>) {
+        #[cfg(windows)]
+        self.panels.video_visibility(cx.snap, true, false);
         self.sheet.leave();
         self.camera_squeezes = Default::default();
         self.release_closed_triggers(cx);
@@ -7456,7 +7460,7 @@ mod tests {
                     let row = egui::Rect::from_min_max(egui::pos2(-zones::VRCHAT_CAMERA_ROW[0], zones::CAMERA_HALF[1]), egui::pos2(zones::VRCHAT_CAMERA_ROW[1], zones::VRCHAT_CAMERA_ROW[2]));
                     let mut places: Vec<Placed> = camera_places(right, orbiters_core::settings::CameraToolsOn::Camera);
                     camera_column_out(&mut places, 10.0, right, false);
-                    for placed in places.iter().filter(|p| !matches!(p.zone, Zone::CameraScan | Zone::CameraLineUp | Zone::CameraPattern | Zone::CameraWeb | Zone::CameraWebBar | Zone::CameraChooser | Zone::CameraShareDesk)) {
+                    for placed in places.iter().filter(|p| !matches!(p.zone, Zone::CameraScan | Zone::CameraGuide | Zone::CameraLineUp | Zone::CameraPattern | Zone::CameraWeb | Zone::CameraWebBar | Zone::CameraChooser | Zone::CameraFramingPicker | Zone::CameraShareDesk)) {
                         let quad = plane.camera_quad(placed);
                         assert!((quad.width - placed.rect.width() * unit).abs() < 1e-6 && (quad.height - placed.rect.height() * unit).abs() < 1e-6, "{name}: scales with the panel");
                         let corners: Vec<egui::Pos2> = [(-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)]
@@ -7541,7 +7545,7 @@ mod tests {
                 camera_column_out(&mut places, 10.0, right, false);
                 places
                     .iter()
-                    .filter(|p| !matches!(p.zone, Zone::CameraWeb | Zone::CameraWebBar | Zone::CameraChooser | Zone::CameraShareDesk))
+                    .filter(|p| !matches!(p.zone, Zone::CameraWeb | Zone::CameraWebBar | Zone::CameraChooser | Zone::CameraFramingPicker | Zone::CameraShareDesk))
                     .map(|placed| {
                         let quad = plane.camera_quad(placed);
                         let corners = [(-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)].map(|(u, v)| {
@@ -7570,7 +7574,7 @@ mod tests {
             for right in [false, true] {
                 let laid = lay(&reckon, hands, right);
                 assert!(corners_off(&laid) <= 3.0, "{name}, right {right}: the corners {:.1} units off VRChat's picture", corners_off(&laid));
-                for (zone, corners) in laid.iter().filter(|(z, _)| !matches!(z, Zone::CameraScan | Zone::CameraLineUp | Zone::CameraPattern)) {
+                for (zone, corners) in laid.iter().filter(|(z, _)| !matches!(z, Zone::CameraScan | Zone::CameraGuide | Zone::CameraLineUp | Zone::CameraPattern)) {
                     let r = egui::Rect::from_points(corners).shrink(0.01);
                     assert!(!r.intersects(picture), "{name}, right {right}: {zone:?} covers VRChat's picture ({r:?})");
                     assert!(!r.intersects(row), "{name}, right {right}: {zone:?} covers VRChat's row of buttons ({r:?})");

@@ -208,6 +208,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         let covered = was_menu || (!panels.is_empty() && camera_shown.is_none());
         translations.update(&snap, &backend, shown_on.map(|w| super::desk_translate::OnScreen { window: w, origin: client_origin(w), client: client_size(w), pid: snap.vrchat.pid.unwrap_or(0) }), covered, camera_shown);
         let Some(window) = shown_on else {
+            panels.video_visibility(&snap, false, false);
             corner.show(false, pos2(0.0, 0.0), vec2(0.0, 0.0), turn);
             notice.hide();
             gun_card.hide();
@@ -437,6 +438,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             }
         }
         if panels.is_empty() {
+            panels.video_visibility(&snap, false, false);
             pointer.stop();
             windows.hide_all();
             pill.show(panels.away_words(&snap), origin, size);
@@ -521,6 +523,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             pointer.raise();
             corner.raise();
         }
+        panels.video_visibility(&snap, false, keyboard && windows.list.get(&Zone::CameraVideo).is_some_and(|w| w.alpha > 0 && w.presented()));
         beat(&mut meter, &backend, turn);
         camera_log.turn(turn.elapsed(), windows.painted != painted, panel, camera.take_went(), snap.camera_open_said, size, camera_frames);
         let wait = TURN.saturating_sub(turn.elapsed());
@@ -3116,7 +3119,10 @@ mod tests {
                 }
                 let (panels, windows, stand_in, origin) = put_up_as(Around::Camera, client, false, zones::camera_on_screen(panel, client), snap);
                 hit_testing_reads_the_pixels(origin, &stand_in);
-                let mut column = vec![Zone::CameraPeople, Zone::CameraWorld, Zone::CameraRecord, Zone::CameraQr, Zone::CameraTranslate];
+                let mut column = vec![Zone::CameraPeople, Zone::CameraWorld, Zone::CameraRecord, Zone::CameraQr, Zone::CameraTranslate, Zone::CameraFraming];
+                if orbiters_core::here::HERE.video_recording {
+                    column.push(Zone::CameraVideo);
+                }
                 if !looking {
                     column.extend([Zone::CameraKitDemo, Zone::CameraKitAdd]);
                 }

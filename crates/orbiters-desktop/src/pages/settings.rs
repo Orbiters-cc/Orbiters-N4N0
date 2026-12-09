@@ -27,6 +27,7 @@ use std::path::PathBuf;
 enum Folder {
     Sessions,
     Raw,
+    Videos,
 }
 
 #[derive(Default)]
@@ -232,6 +233,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 match which {
                     Folder::Sessions => draft.sessions_dir = dir,
                     Folder::Raw => draft.raw_captures_dir = dir,
+                    Folder::Videos => draft.video.dir = dir,
                 }
                 asked.apply = true;
             }
@@ -913,11 +915,14 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
         }
         Group::Capture => {
             apply |= place(&mut m, c, 1, mark("Capture"), |ui| capture_card(ui, cx, 1, base, draft, &mut state.texts));
-            apply |= place(&mut m, c, 2, mark("VRChat and OSC"), |ui| osc_card(ui, cx, 2, draft));
-            if here.camera_frames {
-                apply |= place(&mut m, c, 3, mark("Performance"), |ui| performance_card(ui, cx, 3, draft, &mut state.mic));
+            if here.video_recording {
+                apply |= place(&mut m, c, 2, mark("Video recording"), |ui| video_card(ui, cx, 2, &ctx, draft, state));
             }
-            apply |= place(&mut m, c, 4, mark("Storage"), |ui| storage_card(ui, cx, 4, &ctx, draft, state, asked));
+            apply |= place(&mut m, c, 3, mark("VRChat and OSC"), |ui| osc_card(ui, cx, 3, draft));
+            if here.camera_frames {
+                apply |= place(&mut m, c, 4, mark("Performance"), |ui| performance_card(ui, cx, 4, draft, &mut state.mic));
+            }
+            apply |= place(&mut m, c, 5, mark("Storage"), |ui| storage_card(ui, cx, 5, &ctx, draft, state, asked));
         }
         Group::Vrchat => {
             if here.steam_vr {
@@ -1357,6 +1362,55 @@ fn storage_card(ui: &mut Ui, cx: &Cx, index: usize, ctx: &egui::Context, draft: 
         if folder_field(ui, tr("Raw captures folder"), Some(tr("Where Mixer's capture simulator writes.")), &draft.raw_captures_dir) {
             state.picker = Some((Folder::Raw, pick(ctx, &draft.raw_captures_dir)));
         }
+    });
+    apply
+}
+
+/// Quick MP4 video recording settings (resolution, frame rate, quality, microphone, crop-to-guide, folder).
+fn video_card(ui: &mut Ui, cx: &Cx, index: usize, ctx: &egui::Context, draft: &mut Settings, state: &mut State) -> bool {
+    use orbiters_core::video::{VideoFps, VideoQuality, VideoResolution};
+    let mut apply = false;
+    section(ui, cx, index, icons::FILM_STRIP, tr("Video recording"), Some(tr("Record MP4 clips while the Stream Camera and recording control are visible.")), |ui| {
+        if folder_field(ui, tr("Videos folder"), Some(tr("Where quick video recordings are saved.")), &draft.video.dir) {
+            state.picker = Some((Folder::Videos, pick(ctx, &draft.video.dir)));
+        }
+        widgets::separator(ui);
+        let res_opts = [
+            SegOption::new(VideoResolution::Source, tr("Source")),
+            SegOption::new(VideoResolution::P1080, "1080p"),
+            SegOption::new(VideoResolution::P720, "720p"),
+        ];
+        let res_w = widgets::segmented_width(ui, &res_opts, true).max(200.0);
+        widgets::field(ui, tr("Resolution"), Some(tr("Maximum video size. Source keeps the camera’s cropped resolution.")), res_w, |ui| {
+            apply |= widgets::segmented(ui, "video-resolution", &mut draft.video.resolution, &res_opts, true);
+        });
+        widgets::separator(ui);
+        let fps_opts = [
+            SegOption::new(VideoFps::Fps30, tr("30 fps")),
+            SegOption::new(VideoFps::Fps60, tr("60 fps")),
+        ];
+        let fps_w = widgets::segmented_width(ui, &fps_opts, true).max(160.0);
+        widgets::field(ui, tr("Frame rate"), Some(tr("Frames per second of recorded videos.")), fps_w, |ui| {
+            apply |= widgets::segmented(ui, "video-fps", &mut draft.video.fps, &fps_opts, true);
+        });
+        widgets::separator(ui);
+        let qual_opts = [
+            SegOption::new(VideoQuality::Compact, tr("Compact")),
+            SegOption::new(VideoQuality::Balanced, tr("Balanced")),
+            SegOption::new(VideoQuality::High, tr("High")),
+        ];
+        let qual_w = widgets::segmented_width(ui, &qual_opts, true).max(220.0);
+        widgets::field(ui, tr("Quality"), Some(tr("Higher quality looks sharper and makes larger files.")), qual_w, |ui| {
+            apply |= widgets::segmented(ui, "video-quality", &mut draft.video.quality, &qual_opts, true);
+        });
+        widgets::separator(ui);
+        widgets::field(ui, tr("Record microphone"), Some(tr("Mix your microphone into recorded videos alongside VRChat's sound.")), 48.0, |ui| {
+            apply |= widgets::toggle(ui, "video-mic", &mut draft.video.record_mic);
+        });
+        widgets::separator(ui);
+        widgets::field(ui, tr("Crop video to guide"), Some(tr("When a framing guide is active, crop the recorded video to it instead of keeping the full frame.")), 48.0, |ui| {
+            apply |= widgets::toggle(ui, "video-crop", &mut draft.video.crop_to_guide);
+        });
     });
     apply
 }

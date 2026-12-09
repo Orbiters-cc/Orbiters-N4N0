@@ -128,6 +128,8 @@ pub enum Gate {
     Reading,
     /// VRChat's stream camera can be recorded.
     Camera,
+    /// Quick MP4 video recording is supported on this computer (Windows).
+    VideoRecording,
     /// The sound devices SteamVR's start sets.
     VrSound,
     /// Home starts the VRChat that runs on this computer.
@@ -186,6 +188,7 @@ impl Open {
             Gate::SteamVr => HERE.steam_vr,
             Gate::Reading => HERE.reads(),
             Gate::Camera => orbiters_core::here::camera_frames(),
+            Gate::VideoRecording => HERE.video_recording,
             Gate::VrSound => HERE.steam_vr && HERE.sound,
             Gate::Play => HERE.vrchat_runs && HERE.starts_vrchat,
             Gate::Performance => HERE.performance,
@@ -477,6 +480,13 @@ pub static ENTRIES: &[Entry] = &[
     e("capture.spout", Capture, mark("Capture"), mark("Spout sender"), mark("Leave empty to pick VRChat's Stream camera automatically."), mark("Spout source stream video input")).gate(Gate::Camera).controls(&["spout-source", "spout-sender", mark("Save")]),
     e("capture.reconstruct-while", Capture, mark("Capture"), mark("Reconstruct while VRChat runs"), mark("On the graphics card training gives way to VRChat's frames; the processor's integrated GPU leaves the game alone but is about 40 times slower."), mark("reconstruction GPU graphics card integrated training splats")).gate(Gate::VrchatHere).controls(&["while-playing"]),
     e("capture.notice", Capture, mark("Capture"), mark("Capture notice"), mark("The consent reminder shown before the first capture."), mark("consent reminder show again")).controls(&[mark("Show again")]),
+    // Video recording (Windows).
+    e("capture.video-folder", Capture, mark("Video recording"), mark("Videos folder"), mark("Where quick video recordings are saved."), mark("video mp4 folder directory save")).gate(Gate::VideoRecording).controls(&[mark("Change")]),
+    e("capture.video-resolution", Capture, mark("Video recording"), mark("Resolution"), mark("Maximum video size. Source keeps the camera’s cropped resolution."), mark("video resolution 1080p 720p source size")).gate(Gate::VideoRecording).controls(&["video-resolution"]),
+    e("capture.video-fps", Capture, mark("Video recording"), mark("Frame rate"), mark("Frames per second of recorded videos."), mark("video fps 30 60 frame rate")).gate(Gate::VideoRecording).controls(&["video-fps"]),
+    e("capture.video-quality", Capture, mark("Video recording"), mark("Quality"), mark("Higher quality looks sharper and makes larger files."), mark("video quality bitrate compact balanced high")).gate(Gate::VideoRecording).controls(&["video-quality"]),
+    e("capture.video-mic", Capture, mark("Video recording"), mark("Record microphone"), mark("Mix your microphone into recorded videos alongside VRChat's sound."), mark("video microphone mic audio voice")).gate(Gate::VideoRecording).controls(&["video-mic"]),
+    e("capture.video-crop", Capture, mark("Video recording"), mark("Crop video to guide"), mark("When a framing guide is active, crop the recorded video to it instead of keeping the full frame."), mark("video crop framing guide vertical 9:16 social")).gate(Gate::VideoRecording).controls(&["video-crop"]),
     e("capture.osc", Capture, mark("VRChat and OSC"), mark("Action Menu control"), mark("Start and stop recording with N4N0 › Record in your avatar's Action Menu, and let N4N0 and its capture kit hear Orbiters (OSCQuery, works next to VRCFT and other OSC apps)."), mark("OSC OSCQuery port record Action Menu")).controls(&["osc"]),
     e("capture.stream-camera", Capture, mark("VRChat and OSC"), mark("Stream camera"), mark("While recording, open VRChat's camera in Stream mode with Spout Stream on (the picture comes from it), then put it back."), mark("camera Spout stream mode")).gate(Gate::Camera).controls(&["osc-camera"]),
     e("capture.rig-views", Capture, mark("VRChat and OSC"), mark("Six more views while recording"), mark("This often, N4N0's camera rig takes six views around your camera (left, front, right, back, up, down) wherever it has not yet, so the reconstruction sees what you did not film. VRChat draws the world six more times for those moments; 3D pictures and scans take theirs all along."), mark("rig views cube coverage")).gate(Gate::Camera).controls(&["rig-views"]),

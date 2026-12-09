@@ -396,6 +396,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("b1206-nav") {
         return orbit::b1206_nav_shots(&out);
     }
+    // Batch 1210: quick video recording tiles, framing guide picker, and every guide over VRChat's camera viewfinder.
+    if only.as_deref() == Some("b1210-video") {
+        return orbit::b1210_video_shots(&out);
+    }
     if only.as_deref() == Some("worlds-overlay") {
         return worlds_overlay::shots(&out);
     }
@@ -3084,6 +3088,26 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     }
     // Batch 1208: the Footprint card's switches and the Live card's graphs.
     usage_live::append(&mut scenarios);
+    // Batch 1210: Video recording settings card under Capture & storage.
+    scenarios.push(Scenario {
+        name: "settings-video",
+        page: Page::Settings,
+        snapshot: {
+            let mut s = scenarios[0].snapshot.clone();
+            s.settings.video.framing = orbiters_core::video::FramingGuide::Ratio9x16;
+            s.settings.video.crop_to_guide = true;
+            s
+        },
+        frames: 120,
+        splash: false,
+        open_detail: false,
+        toasts: vec![],
+        pointer: None,
+        scroll: 0.0,
+        world: None,
+        home: None,
+        library: None,
+    });
     // Last: they read a picture folder on another drive, and what comes after them can wait on a slow or failing one.
     gallery_folders::append(&mut scenarios);
 
@@ -3324,6 +3348,10 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             // Batch 1201 C round 8: Settings' Sounds card.
             if sc.name == "settings-sounds-c8" {
                 app.open_settings("voice.sounds", t);
+            }
+            // Batch 1210: Settings' Video recording card.
+            if sc.name == "settings-video" {
+                app.open_settings("capture.video-folder", t);
             }
             // The Capture tab's scenes: Photos & captures, its capture element open where the tab showed it (REQUEST21 5).
             if let Some(part) = capture_part(sc.name) {

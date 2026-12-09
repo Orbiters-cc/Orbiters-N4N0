@@ -3700,6 +3700,149 @@ pub(super) fn b1206_nav_shots(out: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `--only b1210-video` (batch 2026-12-10): quick video recording tile states (idle, recording with running clock,
+/// stopping), the framing guide picker, and every framing guide over VRChat's camera viewfinder (Desktop + VR).
+pub(super) fn b1210_video_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::overlay::orbit::camera_reposition::Shown;
+    use crate::overlay::orbit::detect;
+    use crate::state::VideoRecState;
+    use orbiters_core::video::FramingGuide;
+    use panels::{Action, CameraNow};
+
+    // 1. Desktop over a real captured frame of VRChat's camera panel.
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/desktop");
+    let frame = image::open(folder.join("panel-bright-station.jpg"))?.to_rgba8();
+    let (w, h) = frame.dimensions();
+    let bgra: Vec<u8> = frame.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+    let panel = detect::camera_panel_in(&bgra, w, h).ok_or_else(|| anyhow::anyhow!("no camera panel found"))?;
+    let client = vec2(w as f32, h as f32);
+    let desk_idle = Facts {
+        recent: recent(),
+        timer: 3,
+        n4n0: true,
+        desktop: true,
+        camera: CameraNow { kit: Some(true), aspect: panel.width() / panel.height(), ..Default::default() },
+        ..Default::default()
+    };
+    let render_desk = |name: &str, facts: &Facts| -> anyhow::Result<()> {
+        let mut image = frame.as_raw().clone();
+        for placed in zones::camera_on_screen(panel, client) {
+            if placed.zone.only_while_needed() && !panels::needed(placed.zone, facts) {
+                continue;
+            }
+            if placed.zone == Zone::CameraCaption && panels::camera_words(facts).is_none() {
+                continue;
+            }
+            let hovered = facts.pointed.and_then(|a| panels::items(placed.zone, placed.logical(), facts).iter().position(|i| i.action == a));
+            let (pixels, px) = picture(&placed, facts, hovered, None);
+            blit(&mut image, w, &pixels, px, placed.rect.min);
+        }
+        let path = out.join(format!("{name}.png"));
+        save_png(&path, &over_ground(&image, w, h))?;
+        println!("{}", path.display());
+        Ok(())
+    };
+
+    render_desk("video-desk-idle", &desk_idle)?;
+    render_desk(
+        "video-desk-recording",
+        &Facts {
+            pointed: Some(Action::CameraVideo),
+            camera: CameraNow { video_state: VideoRecState::Recording, video_seconds: 18, ..desk_idle.camera.clone() },
+            ..desk_idle.clone()
+        },
+    )?;
+    render_desk(
+        "video-desk-stopping",
+        &Facts {
+            camera: CameraNow { video_state: VideoRecState::Stopping, video_seconds: 18, ..desk_idle.camera.clone() },
+            ..desk_idle.clone()
+        },
+    )?;
+    render_desk(
+        "video-desk-framing-picker",
+        &Facts {
+            pointed: Some(Action::FramingSet(FramingGuide::Ratio9x16)),
+            camera: CameraNow {
+                framing: FramingGuide::Ratio9x16,
+                crop_to_guide: true,
+                framing_open: true,
+                ..desk_idle.camera.clone()
+            },
+            ..desk_idle.clone()
+        },
+    )?;
+
+    // Every single Social Media & Broadcast/Film guide drawn over the real VRChat camera viewfinder.
+    let guide_slugs = [
+        (FramingGuide::Ratio1x1, "1-1"),
+        (FramingGuide::Ratio4x5, "4-5"),
+        (FramingGuide::Ratio9x16, "9-16"),
+        (FramingGuide::Ratio191x1, "1-91-1"),
+        (FramingGuide::Ratio16x9, "16-9"),
+        (FramingGuide::Film133, "1-33"),
+        (FramingGuide::Film166, "1-66"),
+        (FramingGuide::Film177, "1-77"),
+        (FramingGuide::Film185, "1-85"),
+        (FramingGuide::Film235, "2-35"),
+    ];
+    for (guide, slug) in guide_slugs {
+        render_desk(
+            &format!("video-desk-guide-{slug}"),
+            &Facts {
+                camera: CameraNow { framing: guide, ..desk_idle.camera.clone() },
+                ..desk_idle.clone()
+            },
+        )?;
+    }
+
+    // 2. VR camera cluster: idle, recording (red orb + running clock), framing picker above camera, and guides.
+    let vr_idle = Facts {
+        recent: recent(),
+        timer: 3,
+        n4n0: true,
+        desktop: false,
+        vr_close: true,
+        camera: CameraNow { kit: Some(true), reposition: Some(Shown::Idle), aspect: 16.0 / 9.0, ..Default::default() },
+        ..Default::default()
+    };
+    camera_state("video-vr-idle", out, &vr_idle, false)?;
+    camera_state(
+        "video-vr-recording",
+        out,
+        &Facts {
+            pointed: Some(Action::CameraVideo),
+            camera: CameraNow { video_state: VideoRecState::Recording, video_seconds: 18, ..vr_idle.camera.clone() },
+            ..vr_idle.clone()
+        },
+        false,
+    )?;
+    camera_state(
+        "video-vr-framing-picker",
+        out,
+        &Facts {
+            pointed: Some(Action::FramingSet(FramingGuide::Ratio9x16)),
+            camera: CameraNow {
+                framing: FramingGuide::Ratio9x16,
+                crop_to_guide: true,
+                framing_open: true,
+                ..vr_idle.camera.clone()
+            },
+            ..vr_idle.clone()
+        },
+        false,
+    )?;
+    for (guide, slug) in [(FramingGuide::Ratio9x16, "9-16"), (FramingGuide::Film235, "2-35"), (FramingGuide::Ratio1x1, "1-1")] {
+        camera_state(
+            &format!("video-vr-guide-{slug}"),
+            out,
+            &Facts { camera: CameraNow { framing: guide, ..vr_idle.camera.clone() }, ..vr_idle.clone() },
+            false,
+        )?;
+    }
+    Ok(())
+}
+
 /// `--only b1210-overlay-input`: visual review shots for every item of batch B1210 ("overlay typing, search, cursor").
 pub(super) fn b1210_overlay_input_shots(out: &Path) -> anyhow::Result<()> {
     use orbiters_n4n0_core::menu::{FieldCursor, KeyboardLayout, Menu, PhotoLength, Target};

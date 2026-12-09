@@ -434,12 +434,8 @@ impl Controller {
             VideoStartPlan::SpoutCamera => (orbiters_video::VideoTarget::SpoutCamera, false),
             VideoStartPlan::DesktopWindow => (orbiters_video::VideoTarget::DesktopWindow { hwnd: None }, true),
         };
-        // Pre-start disk check before launching worker so low disk is reported cleanly as a warning notice, never as "Could not save video".
-        if let Err(e) = orbiters_video::check_disk_space(&snap.settings.video.dir) {
-            self.notify_video_start_issue(&mut active, NoticeKind::Warning, format!("{e:#}"));
-            return;
-        }
-        active.last_refusal = None;
+        // Note: do NOT clear `active.last_refusal` here (a retrying identical worker refusal within 3 s must stay deduplicated
+        // until a recording actually starts or the refusal cause changes) and do NOT perform disk-space IO under `video_rec` mutex.
         let settings = snap.settings.video.clone();
         let world = snap.vrchat.world.clone();
         let taken = orbiters_core::visited::now();
@@ -475,6 +471,21 @@ impl Controller {
             let _session = VideoSessionGuard(ctl.clone());
             let mut stream_guard = CameraStreamGuard { ctl: ctl.clone(), active: false };
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // Preflight disk space off the controller mutex so unavailable/slow storage never stalls the caller.
+                if control.stopped() {
+                    return Ok(());
+                }
+                if let Err(e) = orbiters_video::check_disk_space(&config.settings.dir) {
+                    if control.stopped() {
+                        return Ok(());
+                    }
+                    return Err(if orbiters_video::is_start_condition_error(&e) {
+                        e
+                    } else {
+                        anyhow::Error::new(orbiters_video::StartConditionError(format!("{e:#}")))
+                    });
+                }
+
                 // Capture starts only once the originating overlay has shown Starting.
                 let start = Instant::now();
                 while !control.visible(orbiters_core::clock::now_ns()) {
@@ -529,10 +540,21 @@ impl Controller {
                     }
                 }
 
-                anyhow::ensure!(control.visible(orbiters_core::clock::now_ns()) && ctl.view().vrchat.pid == Some(pid)
-                    && ctl.view().vrchat.runs.len() <= 1, "{}", tr("Video recording already stopped."));
+                if control.stopped() || !control.visible(orbiters_core::clock::now_ns()) {
+                    return Ok(());
+                }
+                if ctl.view().vrchat.pid != Some(pid) || ctl.view().vrchat.runs.len() > 1 {
+                    return Err(anyhow::Error::new(orbiters_video::StartConditionError(
+                        tr("Video recording needs a single running VRChat game.").into(),
+                    )));
+                }
                 let audio_ctl = ctl.clone();
+                let mut cleared_refusal = false;
                 let result = orbiters_video::record(config, control.clone(), |p| {
+                    if !cleared_refusal {
+                        cleared_refusal = true;
+                        ctl.video_rec.locked().last_refusal = None;
+                    }
                     ctl.update(|s| {
                         if !control.stopped() && s.video_rec.state != VideoRecState::Stopping {
                             s.video_rec.state = VideoRecState::Recording;
@@ -589,7 +611,9 @@ impl Controller {
             .unwrap_or_else(|_| Err(anyhow::anyhow!("{}", tr("Video recording stopped unexpectedly."))));
             drop(stream_guard);
             if let Err(e) = result {
-                if orbiters_video::is_start_condition_error(&e) {
+                if orbiters_video::is_cancelled_error(&e) {
+                    // User stopped before the first frame: clean cancellation, never an error notice.
+                } else if orbiters_video::is_start_condition_error(&e) {
                     // User-fixable pre-start condition: never report as "Could not save video" or an error log.
                     let mut active = ctl.video_rec.locked();
                     ctl.notify_video_start_issue(&mut active, NoticeKind::Info, format!("{e:#}"));
@@ -1125,5 +1149,44 @@ mod tests {
         assert_eq!(loaded[0].people, vec!["Mina"]);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn worker_refusal_dedup_persists_across_retries_and_early_stop_never_reports_save_error() {
+        let mut settings = orbiters_core::settings::Settings::default();
+        settings.video.dir = std::env::temp_dir();
+        let ctl = Controller::new(settings);
+        ctl.update(|s| {
+            s.vrchat.pid = Some(std::process::id());
+            s.camera_open_said = Some(true);
+        });
+
+        // Two failed worker starts in a row (OSC off -> same StartConditionError) inside 3 s must emit only ONE notice.
+        for _ in 0..2 {
+            ctl.start_video_recording(false, false);
+            let session = ctl.view().video_rec.session;
+            ctl.video_indicator(session, orbiters_core::clock::now_ns());
+            let dl = Instant::now() + Duration::from_secs(5);
+            while ctl.view().video_rec.state != VideoRecState::Idle && Instant::now() < dl {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            assert_eq!(ctl.view().video_rec.state, VideoRecState::Idle);
+        }
+        let notices = ctl.take_notices();
+        assert_eq!(notices.len(), 1, "two identical worker refusals within 3 s must deduplicate to 1 notice: {notices:?}");
+        assert!(matches!(&notices[0], Notice::Toast { kind: NoticeKind::Info, message } if !message.contains("Could not save video")));
+
+        // Early stop during startup must exit cleanly with ZERO error notices and release camera owners.
+        ctl.start_video_recording(false, false);
+        assert_eq!(ctl.view().video_rec.state, VideoRecState::Starting);
+        ctl.stop_video_recording();
+        let dl = Instant::now() + Duration::from_secs(3);
+        while ctl.view().video_rec.state != VideoRecState::Idle && Instant::now() < dl {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(ctl.view().video_rec.state, VideoRecState::Idle);
+        assert!(ctl.take_notices().is_empty(), "early user stop before first frame must emit no error notice");
+        assert!(ctl.camera_stream_owners.locked().iter().all(|o| !o));
+        ctl.shutdown();
     }
 }

@@ -29,6 +29,11 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{mpsc, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+/// Its failures said only when they last (batch 1209).
+static CALLS_EVENTS: super::streak::Quiet = super::streak::Quiet::new("calls events"); // i18n: not shown (the log)
+/// Its failures said only when they last (batch 1209).
+static CALLS_PRESENCE: super::streak::Quiet = super::streak::Quiet::new("calls presence"); // i18n: not shown (the log)
+
 const PRESENCE_EVERY: Duration = Duration::from_secs(60);
 const CONTACTS_EVERY: Duration = Duration::from_secs(30);
 /// VRCX and VRCNext are read again after this.
@@ -1048,6 +1053,7 @@ impl super::Controller {
                         return;
                     }
                     rt.presence_sent = Some(Instant::now());
+                    CALLS_PRESENCE.answered();
                     rt.available_sent = Some(available);
                     if let Some((_, digest)) = friends {
                         rt.friends_sent = Some(digest);
@@ -1072,9 +1078,12 @@ impl super::Controller {
                     rt.presence_sent = Some(Instant::now());
                     if refused {
                         rt.link = CallLink::NotLinked { account: account.clone(), source: source.name().to_string() };
-                    } else {
-                        log_warn!("calls presence: {e:#}", e = e);
+                    } else if !super::account::refused_credential(&e) {
+                        // A 502 while Orbiters' server restarts is said only when it lasts (batch 1209).
+                        CALLS_PRESENCE.failed(&e);
                     }
+                    drop(rt);
+                    self.orbiters_refused(&e, &token);
                 }
             }
         }
@@ -1146,12 +1155,16 @@ impl super::Controller {
             match result {
                 // It ran: opened again in a moment.
                 Ok(true) => {
+                    CALLS_EVENTS.answered();
                     rt.stream_failures = 0;
                     rt.stream_retry_at = Some(Instant::now() + STREAM_RETRY);
                 }
                 Ok(false) | Err(_) => {
+                    // The stream ends at every restart of Orbiters' server: opened again quietly (batch 1209).
                     if let Err(e) = &result {
-                        log_warn!("calls events: {e:#}", e = e);
+                        if !super::account::refused_credential(e) {
+                            CALLS_EVENTS.failed(e);
+                        }
                     }
                     rt.stream_failures += 1;
                     let pause = STREAM_RETRY.saturating_mul(1 << (rt.stream_failures - 1).min(5)).min(STREAM_RETRY_MOST);
@@ -1159,6 +1172,9 @@ impl super::Controller {
                 }
             }
             drop(rt);
+            if let Err(e) = &result {
+                ctl.orbiters_refused(e, &token);
+            }
             // Opened again when its time comes.
             ctl.rests.wake("calls");
         });

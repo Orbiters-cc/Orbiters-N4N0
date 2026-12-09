@@ -27,6 +27,9 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// Its failures said only when they last (batch 1209).
+static MESSAGES_EVENTS: super::streak::Quiet = super::streak::Quiet::new("messages events"); // i18n: not shown (the log)
+
 /// The shortest rest of the thread (tests: shorter, and the waits below too, so that a test takes seconds).
 const TURN: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 2 });
 /// How often Orbiters is asked again whether it carries messages for this member.
@@ -549,8 +552,15 @@ impl super::Controller {
                     rt.gate_due = Some(Instant::now() + GATE_EVERY);
                 }
                 Err(r) => {
-                    orbiters_core::log_warn!("messages: Orbiters did not say whether it carries them ({status})", status = r.status); // i18n: not shown (the log)
+                    // A refused credential is the account's one path (batch 1209), not this feature's warning.
+                    if r.status != 401 {
+                        orbiters_core::log_warn!("messages: Orbiters did not say whether it carries them ({status})", status = r.status); // i18n: not shown (the log)
+                    }
                     rt.gate_due = Some(Instant::now() + GATE_RETRY);
+                    drop(rt);
+                    if r.status == 401 {
+                        self.credential_refused(&token, Instant::now());
+                    }
                 }
             }
         }
@@ -708,12 +718,16 @@ impl super::Controller {
                 }
                 match result {
                     Ok(true) => {
+                        MESSAGES_EVENTS.answered();
                         rt.stream_failures = 0;
                         rt.stream_retry_at = Some(Instant::now() + STREAM_RETRY);
                     }
                     Ok(false) | Err(_) => {
+                        // The stream ends at every restart of Orbiters' server: opened again quietly (batch 1209).
                         if let Err(e) = &result {
-                            orbiters_core::log_warn!("messages events: {e:#}", e = e); // i18n: not shown (the log)
+                            if !super::account::refused_credential(e) {
+                                MESSAGES_EVENTS.failed(e);
+                            }
                         }
                         rt.stream_failures = rt.stream_failures.saturating_add(1);
                         let pause = STREAM_RETRY.saturating_mul(1 << (rt.stream_failures - 1).min(6)).min(STREAM_RETRY_MOST);
@@ -721,6 +735,9 @@ impl super::Controller {
                     }
                 }
                 drop(rt);
+                if let Err(e) = &result {
+                    ctl.orbiters_refused(e, &token);
+                }
                 ctl.rests.wake(LOOP);
             })
             .or_log("a thread could not be started");
@@ -753,7 +770,11 @@ impl super::Controller {
             let (envelopes, cursor, more) = match page {
                 Ok(page) => page,
                 Err(r) => {
-                    orbiters_core::log_warn!("messages: the inbox could not be read ({status})", status = r.status); // i18n: not shown (the log)
+                    if r.status == 401 {
+                        self.credential_refused(token, Instant::now());
+                    } else {
+                        orbiters_core::log_warn!("messages: the inbox could not be read ({status})", status = r.status); // i18n: not shown (the log)
+                    }
                     return;
                 }
             };

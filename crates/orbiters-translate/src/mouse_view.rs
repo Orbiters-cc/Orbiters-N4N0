@@ -279,6 +279,9 @@ pub struct MouseViewFusion {
     obs_since_lag_fit: u32,
     /// Monotonic counter incremented when calibration changed meaningfully (for persistence).
     cal_generation: u64,
+    /// `(t_curr, mouse_pose_at_t_curr_minus_lag)` reconciled on the last sure optical frame,
+    /// so latency/gain changes never skip or double-count integrated mouse motion.
+    last_reconciled: Option<(f64, Pose)>,
 }
 
 impl MouseViewFusion {
@@ -317,6 +320,7 @@ impl MouseViewFusion {
             suppressed_until: None,
             obs_since_lag_fit: 0,
             cal_generation: 0,
+            last_reconciled: None,
         }
     }
 
@@ -411,6 +415,7 @@ impl MouseViewFusion {
         self.suppressed_until = None;
         self.last_sample_t = None;
         self.cal_obs.clear();
+        self.last_reconciled = None;
     }
 
     /// Resets the whole view pose back to origin (e.g. new window size or switching to/from camera
@@ -442,16 +447,36 @@ impl MouseViewFusion {
         if !self.last_gate_open {
             self.gate_epoch = self.gate_epoch.wrapping_add(1);
             self.last_gate_open = true;
-            // Anchor the start of the open epoch right before integrating deltas.
-            let pre_t = if dx == 0 && dy == 0 { t } else { t - 0.002 };
-            self.record_cum(pre_t);
-            self.record_mouse_pose(pre_t);
+            // Anchor the start of the open epoch right before integrating deltas without breaking monotonicity.
+            if dx != 0 || dy != 0 {
+                let floor_t = self
+                    .cum_history
+                    .back()
+                    .map(|b| b.t)
+                    .into_iter()
+                    .chain(self.mouse_history.back().map(|(bt, _)| *bt))
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let pre_t = (t - 0.002).max(floor_t);
+                if pre_t < t {
+                    self.record_cum(pre_t);
+                    self.record_mouse_pose(pre_t);
+                }
+            }
         } else if (dx != 0 || dy != 0) && self.cum_history.back().is_some_and(|b| b.epoch == self.gate_epoch && t - b.t > 0.020) {
             // After an idle pause, anchor the flat plateau right before the new movement packet so
             // piecewise-linear interpolation does not smear this packet across the idle gap.
-            let pre_t = t - 0.008;
-            self.record_cum(pre_t);
-            self.record_mouse_pose(pre_t);
+            let floor_t = self
+                .cum_history
+                .back()
+                .map(|b| b.t)
+                .into_iter()
+                .chain(self.mouse_history.back().map(|(bt, _)| *bt))
+                .fold(f64::NEG_INFINITY, f64::max);
+            let pre_t = (t - 0.008).max(floor_t);
+            if pre_t < t {
+                self.record_cum(pre_t);
+                self.record_mouse_pose(pre_t);
+            }
         }
         let dx = dx.clamp(-MAX_PACKET_COUNTS, MAX_PACKET_COUNTS);
         let dy = dy.clamp(-MAX_PACKET_COUNTS, MAX_PACKET_COUNTS);
@@ -511,7 +536,7 @@ impl MouseViewFusion {
     /// Predicted mouse rotation `[dyaw, dpitch]` (radians) between frame display times `t0` and `t1`
     /// using the calibrated `game_latency_s`, to seed [`crate::view_track::ViewTracker::step_with_prior`].
     pub fn prior_delta_for_optical(&self, t0: f64, t1: f64) -> Option<[f32; 2]> {
-        if self.is_suppressed(t1) {
+        if !self.last_gate_open || self.is_suppressed(t1) || self.last_mouse_t.is_none_or(|t| t1 - t > 0.15) {
             return None;
         }
         let counts = self.raw_counts_between(t0, t1, self.cal.game_latency_s)?;
@@ -619,44 +644,24 @@ impl MouseViewFusion {
             }
         }
 
-        // Recompute innovation after any calibration update, then queue smooth drift / non-mouse correction.
-        if out.calibrated && !out.suppressed {
-            if let Some(c) = self.raw_counts_between(t_prev, t_curr, self.cal.game_latency_s) {
-                let sy = if self.cal.invert_y { 1.0 } else { -1.0 };
-                out.mouse_counts = c;
-                out.mouse_delta = [
-                    -c[0] * self.deg_per_count_x().to_radians(),
-                    sy * c[1] * self.deg_per_count_y().to_radians(),
-                ];
-                out.error = [opt_delta[0] - out.mouse_delta[0], opt_delta[1] - out.mouse_delta[1]];
-            }
-        }
-        let err = out.error;
-        let count_mag = out.mouse_counts[0].abs() + out.mouse_counts[1].abs();
-        // Check a 150 ms lagged window so slow pans (where individual frames alternate 0 and 1
-        // counts) stay uniformly on the drift path instead of flip-flopping gains and rectifying.
-        let recent_counts = self
-            .raw_counts_between(t_curr - 0.15, t_curr, self.cal.game_latency_s)
-            .map_or(0.0, |c| c[0].abs() + c[1].abs());
-        let mouse_active = counts_opt.is_some() && !out.suppressed && (count_mag >= 1.0 || recent_counts >= 1.0);
-        if mouse_active || (counts_opt.is_some() && !out.suppressed && opt_mag < 0.003) {
-            // While mouse is turning (even slowly) or the scene is still, optical acts ONLY as a
-            // slow, symmetric drift corrector — never a jump, rejecting blurred optical outliers.
-            let err_mag = err[0].hypot(err[1]);
-            if err_mag < 0.26 {
-                const DRIFT_GAIN: f32 = 0.20;
-                const MAX_DRIFT_STEP: f32 = 0.05;
-                self.pending_corr[0] = (self.pending_corr[0] + (err[0] * DRIFT_GAIN).clamp(-MAX_DRIFT_STEP, MAX_DRIFT_STEP)).clamp(-0.35, 0.35);
-                self.pending_corr[1] = (self.pending_corr[1] + (err[1] * DRIFT_GAIN).clamp(-MAX_DRIFT_STEP, MAX_DRIFT_STEP)).clamp(-0.35, 0.35);
-                self.pending_non_mouse = false;
-            }
-        } else {
-            // Mouse genuinely idle or gated/suppressed while optical sees real view rotation
-            // (Q/E comfort turn, gamepad stick, station/world motion, or non-Windows fallback).
-            const NON_MOUSE_GAIN: f32 = 0.90;
-            self.pending_corr[0] += err[0] * NON_MOUSE_GAIN;
-            self.pending_corr[1] += err[1] * NON_MOUSE_GAIN;
-            self.pending_non_mouse = true;
+        // Reconcile 100% of the optical discrepancy against the mouse pose ACTUALLY integrated
+        // between the two capture timestamps (reflecting suppression, pitch clamping, and the
+        // sensitivity/latency in effect). Blending the full innovation guarantees zero permanent
+        // residual offset once the view settles.
+        let lag_now = self.cal.game_latency_s;
+        let after = self.sample_mouse_pose(t_curr - lag_now, t_curr);
+        let before = match self.last_reconciled {
+            Some((rt, rp)) if (rt - t_prev).abs() < 1e-4 => rp,
+            _ => self.sample_mouse_pose(t_prev - lag_now, t_curr),
+        };
+        self.last_reconciled = Some((t_curr, after));
+        out.mouse_delta = [after.yaw - before.yaw, after.pitch - before.pitch];
+        out.error = [opt_delta[0] - out.mouse_delta[0], opt_delta[1] - out.mouse_delta[1]];
+        self.pending_corr[0] += out.error[0];
+        self.pending_corr[1] += out.error[1];
+        let mouse_delta_mag = out.mouse_delta[0].hypot(out.mouse_delta[1]);
+        if opt_mag > 0.001 || mouse_delta_mag > 0.001 {
+            self.pending_non_mouse = out.suppressed || self.last_mouse_t.is_none_or(|t| t_curr - lag_now - t > 0.15);
         }
         out
     }
@@ -698,7 +703,6 @@ impl MouseViewFusion {
                 self.mouse_rate[1] = 0.0;
             }
         }
-        self.record_mouse_pose(t_now);
         self.record_corr(t_now);
     }
 
@@ -744,12 +748,12 @@ impl MouseViewFusion {
     }
 
     fn record_mouse_pose(&mut self, t: f64) {
-        if let Some(back) = self.mouse_history.back_mut().filter(|(bt, _)| (*bt - t).abs() < 1e-7) {
+        if let Some(back) = self.mouse_history.back_mut().filter(|(bt, _)| t <= *bt + 1e-7) {
             back.1 = self.mouse_pose;
         } else {
             self.mouse_history.push_back((t, self.mouse_pose));
         }
-        while self.mouse_history.front().is_some_and(|(ft, _)| t - ft > HISTORY_S) {
+        while self.mouse_history.len() > 2 && self.mouse_history.front().is_some_and(|(ft, _)| t - ft > HISTORY_S) {
             self.mouse_history.pop_front();
         }
     }
@@ -1058,6 +1062,33 @@ mod tests {
         }
         let x = lens.project(&f.current_pose().rows(), board).unwrap()[0];
         assert!((x - 480.0).abs() < 2.0, "stationary board returned to {x}");
+    }
+
+    #[test]
+    fn review_suppressed_burst_and_gain_change_leave_zero_residual() {
+        let mut f = MouseViewFusion::new(
+            VrchatInputConfig { mouse_sensitivity: Some(1.0), invert_y: Some(false), fov_v_deg: Some(45.0) },
+            Some(CalibrationState { base_deg_per_count: 0.25, game_latency_s: 0.016, ..Default::default() }),
+        );
+        let lens = Lens::new([960, 540], 45.0);
+        let board = lens.direction(&Pose::default().rows(), [480.0, 270.0]);
+        // Large burst (> 0.05 rad/frame) triggers optical suppression AND changes sensitivity mid-flight.
+        for i in 0..150 {
+            let t = i as f64 / 60.0;
+            if (10..20).contains(&i) {
+                f.push_mouse(t, 20, 0, GateState::OPEN);
+            }
+            if i == 15 {
+                f.cal.base_deg_per_count = 0.12;
+                f.cal.game_latency_s = 0.040;
+            }
+            if i > 0 {
+                f.on_optical(t - 1.0 / 60.0, t, [0.0; 2], true, None);
+            }
+            f.tick_blend(t, 1.0 / 60.0);
+        }
+        let x = lens.project(&f.current_pose().rows(), board).unwrap()[0];
+        assert!((x - 480.0).abs() < 1.0, "board left offset at {x}");
     }
 
     #[test]

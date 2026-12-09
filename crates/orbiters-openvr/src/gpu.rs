@@ -9,7 +9,7 @@ use windows::core::Interface;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_CREATE_DEVICE_FLAG, D3D11_SDK_VERSION,
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_CREATE_DEVICE_FLAG, D3D11_SDK_VERSION,
     D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
@@ -119,7 +119,7 @@ impl OverlayTextures {
             Format: DXGI_FORMAT_R8G8B8A8_UNORM,
             SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
             Usage: D3D11_USAGE_DEFAULT,
-            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            BindFlags: (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET).0 as u32,
             CPUAccessFlags: 0,
             MiscFlags: 0,
         };
@@ -179,6 +179,48 @@ impl OverlayTextures {
         }
         slot.next ^= 1;
         Ok(texture)
+    }
+
+    /// Renders directly into the inactive double-buffered D3D11 texture of `handle`, flushes the context,
+    /// flips the double-buffer slot, and returns the texture without any CPU pixel upload.
+    pub fn render_target(
+        &mut self,
+        handle: OverlayHandle,
+        width: u32,
+        height: u32,
+        render: impl FnOnce(&ID3D11Device, &ID3D11DeviceContext, &ID3D11Texture2D) -> Result<(), String>,
+    ) -> Result<ID3D11Texture2D, PresentError> {
+        if self.slots.get(&handle).is_none_or(|s| s.size != (width, height)) {
+            let textures = [self.texture(width, height).map_err(PresentError::Refused)?, self.texture(width, height).map_err(PresentError::Refused)?];
+            self.slots.insert(handle, Slot { textures, size: (width, height), next: 0, behind: Behind::whole(width, height) });
+        }
+        let slot = self.slots.get_mut(&handle).expect("inserted above");
+        let i = slot.next;
+        let texture = slot.textures[i].clone();
+        render(&self.device, &self.context, &texture).map_err(PresentError::Refused)?;
+        // SAFETY: flush rendered commands before SteamVR's compositor samples the texture.
+        unsafe { self.context.Flush() };
+        // If CPU `write_part` is ever used later on this slot, force a full upload rather than trusting old diffs.
+        slot.behind = Behind::whole(width, height);
+        slot.next ^= 1;
+        Ok(texture)
+    }
+
+    /// Renders directly into `handle`'s inactive D3D11 texture and hands it straight to SteamVR.
+    pub fn present_rendered(
+        &mut self,
+        overlay: &Overlay,
+        handle: OverlayHandle,
+        width: u32,
+        height: u32,
+        render: impl FnOnce(&ID3D11Device, &ID3D11DeviceContext, &ID3D11Texture2D) -> Result<(), String>,
+    ) -> Result<(), PresentError> {
+        // SAFETY: a plain query of the device.
+        if let Err(e) = unsafe { self.device.GetDeviceRemovedReason() } {
+            return Err(PresentError::DeviceLost(format!("the overlay's graphics device was lost: {e}")));
+        }
+        let texture = self.render_target(handle, width, height, render)?;
+        overlay.set_texture_d3d11(handle, texture.as_raw()).map_err(|code| PresentError::Refused(format!("SetOverlayTexture: SteamVR overlay error {code}")))
     }
 
     /// Forgets the textures of an overlay that was destroyed.

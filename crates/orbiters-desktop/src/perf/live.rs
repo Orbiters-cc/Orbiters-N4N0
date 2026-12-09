@@ -51,6 +51,13 @@ pub struct LiveTurns {
     pub work_ms: f32,
     pub work_max_ms: f32,
     pub turns_per_s: f32,
+    /// Overlay sheet presentation metrics over the last second (published for the Resource/Live page):
+    /// mean and worst interval between consecutive presented sheet frames (`None` while at rest),
+    /// presented frames per second, and mean sheet paint+present work time in ms.
+    pub present_ms: Option<f32>,
+    pub present_max_ms: Option<f32>,
+    pub presents_per_s: f32,
+    pub paint_ms: Option<f32>,
     pub vrchat: Option<LiveFrames>,
 }
 
@@ -61,6 +68,12 @@ pub struct LiveMeter {
     turns: u32,
     busy: Duration,
     longest: Duration,
+    presents: u32,
+    last_present: Option<Instant>,
+    present_intervals: u32,
+    present_interval_sum: Duration,
+    present_interval_max: Duration,
+    paint_sum: Duration,
     frames: Vec<Frame>,
     refresh_hz: Option<f32>,
     /// Someone looked at the last second's end: this second is measured. Otherwise the loop's calls only return (batch 1208,
@@ -71,9 +84,25 @@ pub struct LiveMeter {
 impl LiveMeter {
     /// A second at 144 Hz, and some.
     const FRAMES_KEPT: usize = 400;
+    /// Gaps longer than this between two presented sheet frames are treated as an idle pause, not a frame interval.
+    const PRESENT_GAP_MAX: Duration = Duration::from_millis(250);
 
     pub fn new(now: Instant) -> Self {
-        Self { since: now, turns: 0, busy: Duration::ZERO, longest: Duration::ZERO, frames: Vec::new(), refresh_hz: None, on: false }
+        Self {
+            since: now,
+            turns: 0,
+            busy: Duration::ZERO,
+            longest: Duration::ZERO,
+            presents: 0,
+            last_present: None,
+            present_intervals: 0,
+            present_interval_sum: Duration::ZERO,
+            present_interval_max: Duration::ZERO,
+            paint_sum: Duration::ZERO,
+            frames: Vec::new(),
+            refresh_hz: None,
+            on: false,
+        }
     }
 
     pub fn turn(&mut self, took: Duration) {
@@ -83,6 +112,25 @@ impl LiveMeter {
         self.turns += 1;
         self.busy += took;
         self.longest = self.longest.max(took);
+    }
+
+    /// Records a presented overlay sheet frame at `at` whose paint+present work took `paint_took`.
+    /// No-op when nobody is watching the Live view.
+    pub fn presented(&mut self, at: Instant, paint_took: Duration) {
+        if !self.on {
+            return;
+        }
+        self.presents += 1;
+        self.paint_sum += paint_took;
+        if let Some(prev) = self.last_present {
+            let dt = at.saturating_duration_since(prev);
+            if dt > Duration::ZERO && dt <= Self::PRESENT_GAP_MAX {
+                self.present_intervals += 1;
+                self.present_interval_sum += dt;
+                self.present_interval_max = self.present_interval_max.max(dt);
+            }
+        }
+        self.last_present = Some(at);
     }
 
     /// VRChat's frames since the last turn, and the headset's rate as last read ([`display_rate`]: none after a failed read).
@@ -113,17 +161,25 @@ impl LiveMeter {
                 fps: s.real_fps,
                 budget_ms: self.refresh_hz.map(orbiters_booster::frames::budget_ms),
             });
+            let present_ms = (self.present_intervals > 0).then(|| round2(self.present_interval_sum.as_secs_f32() * 1000.0 / self.present_intervals as f32));
+            let present_max_ms = (self.present_intervals > 0).then(|| round2(self.present_interval_max.as_secs_f32() * 1000.0));
+            let paint_ms = (self.presents > 0).then(|| round2(self.paint_sum.as_secs_f32() * 1000.0 / self.presents as f32));
             LiveTurns {
                 process: process.to_string(),
                 work_ms: round2(self.busy.as_secs_f32() * 1000.0 / self.turns as f32),
                 work_max_ms: round2(self.longest.as_secs_f32() * 1000.0),
                 turns_per_s: round2(self.turns as f32 / seconds),
+                present_ms,
+                present_max_ms,
+                presents_per_s: round2(self.presents as f32 / seconds),
+                paint_ms,
                 vrchat,
             }
         });
         let hz = self.refresh_hz;
+        let last_present = if on { self.last_present } else { None };
         self.frames.clear();
-        *self = Self { frames: std::mem::take(&mut self.frames), refresh_hz: hz, on, ..Self::new(now) };
+        *self = Self { frames: std::mem::take(&mut self.frames), refresh_hz: hz, last_present, on, ..Self::new(now) };
         out
     }
 }
@@ -149,6 +205,12 @@ pub struct LivePoint {
     /// N4N0's frame time: the mean work of a turn of the overlay's loop (VR) or of the desktop panels', and its longest.
     pub n4n0_ms: Option<f32>,
     pub n4n0_max_ms: Option<f32>,
+    /// Overlay sheet presentation frame times (mean/max interval between presented frames, effective presented FPS,
+    /// and mean paint+present work time in ms); `None` when the overlay is at rest.
+    pub overlay_present_ms: Option<f32>,
+    pub overlay_present_max_ms: Option<f32>,
+    pub overlay_fps: Option<f32>,
+    pub overlay_paint_ms: Option<f32>,
     /// VRChat's frames, from SteamVR's compositor (VR only).
     pub vrchat: Option<LiveFrames>,
     /// The card `gpu` is of ([`card_key`] of its `luid_…_phys_0`, 0: none), and whether it is VRChat's: a line of the
@@ -208,6 +270,10 @@ pub fn point(seq: u64, at_ms: u64, rows: &[orbiters_n4n0::status::ProcessUsage],
         gpu: card.map_or([None; 3], |c| [c.ours.filter(|_| ours.is_some()), c.vrchat.filter(|_| vrchat.is_some()), Some(c.whole)]),
         n4n0_ms: turns.map(|t| t.work_ms),
         n4n0_max_ms: turns.map(|t| t.work_max_ms),
+        overlay_present_ms: turns.and_then(|t| t.present_ms),
+        overlay_present_max_ms: turns.and_then(|t| t.present_max_ms),
+        overlay_fps: turns.filter(|t| t.presents_per_s > 0.0).map(|t| t.presents_per_s),
+        overlay_paint_ms: turns.and_then(|t| t.paint_ms),
         vrchat: turns.and_then(|t| t.vrchat).filter(|_| vrchat.is_some()),
         card: card.map_or(0, |c| card_key(&c.id)),
         card_of_vrchat: card.is_some_and(|c| c.of_vrchat && vrchat.is_some()),
@@ -308,7 +374,7 @@ mod tests {
         let machine = crate::parts::footprint::Machine { cpu_percent: Some(41.0), gpu_percent: Some(88.0), watched: true, ..Default::default() };
         let frames = LiveFrames { frame_ms: 13.9, cpu_ms: 9.0, gpu_ms: 11.5, fps: 72.0, budget_ms: Some(13.9) };
         let card = super::super::gpu::ShownCard { id: "luid_0x00000000_0x0000BBBB_phys_0".into(), of_vrchat: true, name: Some("NVIDIA GeForce RTX 4080".into()), ours: Some(3.0), vrchat: Some(71.0), whole: 88.0, vram_mb: None };
-        let turns = LiveTurns { process: "overlay".into(), work_ms: 1.4, work_max_ms: 3.0, turns_per_s: 72.0, vrchat: Some(frames) };
+        let turns = LiveTurns { process: "overlay".into(), work_ms: 1.4, work_max_ms: 3.0, turns_per_s: 72.0, vrchat: Some(frames), ..Default::default() };
         let p = point(7, 5, &rows, &machine, 16.0, Some(&turns), Some(&card), 1000);
         assert_eq!(p.cpu, [Some(2.0), Some(30.0), Some(41.0)]);
         assert_eq!(p.gpu, [Some(3.0), Some(71.0), Some(88.0)]);
@@ -407,5 +473,28 @@ mod tests {
         loops.note(t0, LiveTurns { process: "overlay".into(), work_ms: 1.0, ..Default::default() });
         assert_eq!(loops.now(t0).map(|t| t.work_ms), Some(1.0));
         assert_eq!(loops.now(t0 + Duration::from_secs(3)), None, "neither sent for three seconds");
+    }
+
+    #[test]
+    fn presented_sheet_frame_times_publish_only_while_watched() {
+        let t0 = Instant::now();
+        let mut m = LiveMeter::new(t0);
+        // Unwatched: records nothing.
+        m.presented(t0 + Duration::from_millis(10), Duration::from_millis(2));
+        assert_eq!(m.take("orbit-desktop", t0 + Duration::from_secs(1), || true), None);
+        let t1 = t0 + Duration::from_secs(1);
+        for i in 0..60u64 {
+            let at = t1 + Duration::from_micros(i * 16_667);
+            m.turn(Duration::from_millis(1));
+            m.presented(at, Duration::from_micros(1_200));
+        }
+        let got = m.take("orbit-desktop", t1 + Duration::from_secs(1), || true).expect("watched second");
+        assert!(got.present_ms.is_some_and(|v| (v - 16.67).abs() < 0.2), "{got:?}");
+        assert!(got.paint_ms.is_some_and(|v| (v - 1.2).abs() < 0.1), "{got:?}");
+        assert!((got.presents_per_s - 60.0).abs() < 1.0, "{got:?}");
+        let p = point(1, 1000, &[], &Default::default(), 8.0, Some(&got), None, 1000);
+        assert_eq!(p.overlay_present_ms, got.present_ms);
+        assert_eq!(p.overlay_fps, Some(got.presents_per_s));
+        assert_eq!(p.overlay_paint_ms, got.paint_ms);
     }
 }

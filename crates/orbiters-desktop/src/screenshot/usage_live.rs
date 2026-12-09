@@ -47,6 +47,7 @@ fn points(vr: bool, seconds: u64, age_ms: u64) -> Vec<LivePoint> {
                 card: crate::perf::live::card_key("luid_0x00000000_0x0000BBBB_phys_0"),
                 card_of_vrchat: true,
                 every_ms: 1000,
+                ..Default::default()
             }
         })
         .collect()

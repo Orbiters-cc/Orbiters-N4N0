@@ -3641,8 +3641,10 @@ impl Panels {
                         Some(Sheet::Menu) => {
                             let menu = self.stage.presented_scene.as_ref().and_then(|s| s.menu()).unwrap_or(&self.stage.host.menu);
                             let recent_count = self.history.videos().map_or(0, |v| v.len().min(panels::history_sheet::RECENT_MAX));
-                            // YouTube's History button & empty-query recent videos (check before desktop KEYS_TOP filter).
-                            if let Some(hit) = panels::history_sheet::menu_hit(menu, desktop, recent_count, p) {
+                            if panels::states_sheet::on_states(menu) {
+                                panels::states_sheet::menu_hit(menu, p)
+                            } else if let Some(hit) = panels::history_sheet::menu_hit(menu, desktop, recent_count, p) {
+                                // YouTube's History button & empty-query recent videos (check before desktop KEYS_TOP filter).
                                 Some(hit)
                             } else if desktop && menu.shows_keyboard() && p.y >= KEYS_TOP {
                                 None
@@ -3822,13 +3824,27 @@ impl Panels {
                     if let Some(element) = panel.hover {
                         let host = &mut self.stage.host;
                         let shown = self.stage.presented_scene.as_ref().and_then(|s| s.menu()).unwrap_or(&host.menu);
-                        let page = layout::cached(ScreenPage::of(shown));
-                        if let Some(e) = page.elements.get(element) {
-                            if !menu_press_compatible(shown, &host.menu, element) { return out; }
+                        let target = if panels::states_sheet::on_states(shown) {
+                            if shown.page != host.menu.page
+                                || !host.menu.open
+                                || shown.states != host.menu.states
+                                || shown.state_page != host.menu.state_page
+                                || shown.states_ready != host.menu.states_ready
+                            {
+                                return out;
+                            }
+                            panels::states_sheet::hit_target(shown, element)
+                        } else {
+                            let page = layout::cached(ScreenPage::of(shown));
+                            page.elements
+                                .get(element)
+                                .filter(|_| menu_press_compatible(shown, &host.menu, element))
+                                .map(|e| e.target)
+                        };
+                        if let Some(target) = target {
                             panel.pressed = Some(element);
                             out.clicked = true;
-                            crate::usage::press(&crate::usage::stable_name(&format!("Menu({:?})", e.target)));
-                            let target = e.target;
+                            crate::usage::press(&crate::usage::stable_name(&format!("Menu({target:?})")));
                             let was_keyboard = host.menu.shows_keyboard();
                             let effects = host.press(target);
                             let now_keyboard = host.menu.shows_keyboard();
@@ -5570,6 +5586,9 @@ impl Panels {
         page.hover = match &frame.scene {
             page_painter::Scene::Native => self.sheet_pointer.and_then(|p| panels::hit(&frame.items, p)),
             page_painter::Scene::Menu { menu, hide_keyboard, .. } => self.sheet_pointer.and_then(|p| {
+                if panels::states_sheet::on_states(menu) {
+                    return panels::states_sheet::menu_hit(menu, p);
+                }
                 panels::history_sheet::menu_hit(menu, *hide_keyboard, frame.facts.history.rows.len(), p).or_else(|| {
                     if *hide_keyboard && menu.shows_keyboard() && p.y >= KEYS_TOP {
                         None
@@ -5833,7 +5852,7 @@ impl Panels {
             stage.skin = page_skin(chosen.accent);
             stage.host.dirty = true;
         }
-        stage.canvas.set_restyle_off(sheet == Some(Sheet::Menu));
+        stage.canvas.set_restyle_off(sheet == Some(Sheet::Menu) && !panels::states_sheet::on_states(&stage.host.menu));
         if let Some(frame) = stage.painter.take() {
             if frame.matches(stage.epoch, sheet, &self.facts.recent) {
                 stage.presented = Some((stage.epoch, frame.facts.clone(), frame.time));
@@ -5902,13 +5921,18 @@ impl Panels {
                     let field_focused = !self.facts.desktop || self.menu_typing;
                     let recent_rows = &self.facts.history.rows;
                     let recent_copied = self.facts.history.copied;
+                    let states_loco = self.facts.states_locomotion.as_ref();
                     stage.canvas.paint(time, |p| {
-                        if retro {
-                            menu_retro::draw_for(p, pos2(0.0, 0.0), &view, hide_keyboard);
+                        if panels::states_sheet::on_states(&host.menu) {
+                            panels::states_sheet::draw(p, &host.menu, states_loco, hover, pressed);
                         } else {
-                            panels::menu_page_for(p, &view, hide_keyboard, field_focused);
+                            if retro {
+                                menu_retro::draw_for(p, pos2(0.0, 0.0), &view, hide_keyboard);
+                            } else {
+                                panels::menu_page_for(p, &view, hide_keyboard, field_focused);
+                            }
+                            panels::history_sheet::draw_on_menu(p, &host.menu, hide_keyboard, recent_rows, recent_copied, hover, pressed);
                         }
-                        panels::history_sheet::draw_on_menu(p, &host.menu, hide_keyboard, recent_rows, recent_copied, hover, pressed);
                     });
                     stage.canvas_to(panel, &mut show);
                 }

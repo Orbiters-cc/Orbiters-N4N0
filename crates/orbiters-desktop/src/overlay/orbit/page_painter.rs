@@ -361,6 +361,9 @@ impl Engine {
         let hover = match &mut request.scene {
             Scene::Native => request.pointer.and_then(|p| panels::hit(&items, p)).or(request.hover),
             Scene::Menu { menu, hide_keyboard, .. } => request.pointer.and_then(|p| {
+                if panels::states_sheet::on_states(menu) {
+                    return panels::states_sheet::menu_hit(menu, p);
+                }
                 panels::history_sheet::menu_hit(menu, *hide_keyboard, request.facts.history.rows.len(), p).or_else(|| {
                     if *hide_keyboard && menu.shows_keyboard() && p.y >= super::KEYS_TOP {
                         return None;
@@ -377,16 +380,19 @@ impl Engine {
         let of = Some((request.epoch, request.sheet, hover, request.pressed));
         let kept = request.facts.tab_slide.is_some_and(|slide| slide.alone) && self.page_finished.of == of && self.page_finished.pixels.len() == px[0] as usize * px[1] as usize * 4;
         if !kept {
-            self.page.set_restyle_off(matches!(request.scene, Scene::Menu { .. }));
+            self.page.set_restyle_off(matches!(&request.scene, Scene::Menu { menu, .. } if !panels::states_sheet::on_states(menu)));
             self.page.paint(request.time, |p| match &request.scene {
                 Scene::Native => panels::paint_sheet(p, request.sheet, &request.facts, hover, request.pressed),
                 Scene::Menu { menu, skin, retro, hide_keyboard, field_focused, pictures } => {
-                    let picture = |id: &str| pictures.get(id).copied();
-                    let view = super::View { menu, skin, picture: &picture, time: request.time, hover, pressed: request.pressed };
-                    if *retro { super::menu_retro::draw_for(p, egui::Pos2::ZERO, &view, *hide_keyboard); }
-                    else { panels::menu_page_for(p, &view, *hide_keyboard, *field_focused); }
-                    panels::history_sheet::draw_on_menu(p, menu, *hide_keyboard, &request.facts.history.rows, request.facts.history.copied, hover, request.pressed);
-                    panels::draw_states_locomotion_footer(p, menu, request.facts.states_locomotion.as_ref());
+                    if panels::states_sheet::on_states(menu) {
+                        panels::states_sheet::draw(p, menu, request.facts.states_locomotion.as_ref(), hover, request.pressed);
+                    } else {
+                        let picture = |id: &str| pictures.get(id).copied();
+                        let view = super::View { menu, skin, picture: &picture, time: request.time, hover, pressed: request.pressed };
+                        if *retro { super::menu_retro::draw_for(p, egui::Pos2::ZERO, &view, *hide_keyboard); }
+                        else { panels::menu_page_for(p, &view, *hide_keyboard, *field_focused); }
+                        panels::history_sheet::draw_on_menu(p, menu, *hide_keyboard, &request.facts.history.rows, request.facts.history.copied, hover, request.pressed);
+                    }
                 }
                 Scene::Worlds(scene) => scene.draw(p),
             });

@@ -1233,6 +1233,7 @@ pub struct Panels {
     /// back.
     camera_more: bool,
     camera_framing_open: bool,
+    video_last_shown: Option<(u64, Instant)>,
     camera_tools_held: Option<(orbiters_core::settings::CameraToolsOn, Instant)>,
     /// Reposition, where it can be done, what it shows ([`super::vr`] says), and whether it was pressed since [`Panels::take_reposition`].
     camera_reposition: Option<camera_reposition::Shown>,
@@ -1417,6 +1418,7 @@ impl Panels {
             line_up_reset: false,
             camera_more: false,
             camera_framing_open: false,
+            video_last_shown: None,
             camera_tools_held: None,
             camera_reposition: None,
             reposition_asked: false,
@@ -1707,6 +1709,21 @@ impl Panels {
     }
 
     /// What is open: parts for it in the places `places` gives, or none. Whatever was held lets go.
+    #[cfg(windows)]
+    fn video_visibility(&mut self, snap: &Snapshot, from_vr: bool, shown: bool) {
+        let status = &snap.video_rec;
+        if status.from_vr != from_vr || !matches!(status.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording) {
+            self.video_last_shown = None;
+            return;
+        }
+        if !shown {
+            if self.video_last_shown.take().is_some() { self.backend.video_indicator(status.session, 0); }
+        } else if self.video_last_shown.is_none_or(|(session, at)| session != status.session || at.elapsed() >= Duration::from_millis(350)) {
+            self.video_last_shown = Some((status.session, Instant::now()));
+            self.backend.video_indicator(status.session, orbiters_core::clock::now_ns());
+        }
+    }
+
     pub fn set_open(&mut self, around: Option<Around>, places: Vec<Placed>, snap: &Snapshot) {
         if around != self.open {
             // Enzo: a view held in a hand stays, and the menu comes back where it was, to go on through the worlds or the pictures.
@@ -2551,10 +2568,9 @@ impl Panels {
         };
         let web = self.web.as_ref().map(camera_web::CameraWeb::facts);
         let share = self.share.view(snap);
-        let aspect = snap.sources.iter()
-            .find(|s| s.width > 0 && s.height > 0 && (s.name.eq_ignore_ascii_case("VRCSender1") || s.name.to_ascii_lowercase().contains("vrc")))
-            .map(|s| s.width as f32 / s.height as f32)
-            .unwrap_or(16.0 / 9.0);
+        let sender = orbiters_core::video::camera_sender(snap.sources.iter().map(|s| s.name.as_str()), &snap.settings.spout_sender);
+        let aspect = snap.sources.iter().find(|s| Some(s.name.as_str()) == sender && s.width > 0 && s.height > 0)
+            .map(|s| s.width as f32 / s.height as f32).unwrap_or(16.0 / 9.0);
         panels::CameraNow {
             finding: self.camera_finding,
             kit: snap.worn_kit,
@@ -2570,6 +2586,7 @@ impl Panels {
             more: self.camera_more,
             video_state: snap.video_rec.state,
             video_seconds: snap.video_rec.seconds,
+            video_mic: snap.video_rec.mic,
             framing: snap.settings.video.framing,
             crop_to_guide: snap.settings.video.crop_to_guide,
             framing_open: self.camera_framing_open,
@@ -6603,6 +6620,7 @@ fn same_picture(painted: bool, shown: Option<&page_painter::Pixels>, new: &page_
 
 impl Drop for Panels {
     fn drop(&mut self) {
+        if let Some((session, _)) = self.video_last_shown.take() { self.backend.video_indicator(session, 0); }
         self.stop_talking();
         self.cancel();
         if self.reported.is_some_and(|r| r.0) {

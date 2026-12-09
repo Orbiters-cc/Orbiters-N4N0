@@ -176,8 +176,8 @@ pub struct Controller {
     reconstruct_queue: Mutex<VecDeque<PathBuf>>,
     /// VRChat's camera as it was before a recording opened it in Stream mode (put back when recording ends).
     camera_before: Mutex<Option<CameraState>>,
-    /// Who needs VRChat's camera streaming now: a recording, the code scan, the camera's Translate tile ([`camera_translate::STREAM_OWNER`]), or quick video ([`video_rec::STREAM_OWNER`]).
-    camera_stream_owners: Mutex<[bool; 4]>,
+    /// Who needs VRChat's camera streaming now: a recording, the code scan, the camera's Translate tile ([`camera_translate::STREAM_OWNER`]).
+    camera_stream_owners: Mutex<[bool; 3]>,
     video_rec: Mutex<video_rec::ActiveVideo>,
     /// The camera's Translate tile's session (batch 1206).
     camera_translate: Mutex<camera_translate::CameraTranslate>,
@@ -802,7 +802,7 @@ impl Controller {
             headset_off_since: Mutex::new(None),
             reconstruct_queue: Mutex::new(VecDeque::new()),
             camera_before: Mutex::new(None),
-            camera_stream_owners: Mutex::new([false; 4]),
+            camera_stream_owners: Mutex::new([false; 3]),
             video_rec: Mutex::new(video_rec::ActiveVideo::default()),
             camera_translate: Mutex::new(Default::default()),
             camera_translate_turn: Mutex::new(()),

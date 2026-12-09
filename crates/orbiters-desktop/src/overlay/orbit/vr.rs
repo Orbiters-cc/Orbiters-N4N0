@@ -5506,6 +5506,8 @@ impl OrbitVr {
         }
         // Pictures, then each overlay where it goes.
         self.show(&mut cx, &quads, &placing);
+        #[cfg(windows)]
+        self.panels.video_visibility(cx.snap, true, self.sent.0.get(&Zone::CameraVideo).is_some_and(|p| p.shown.0 == Some(true)));
         self.camera_parts_seen.clear();
         if camera_now.is_some() {
             for (base, placed) in &quads {

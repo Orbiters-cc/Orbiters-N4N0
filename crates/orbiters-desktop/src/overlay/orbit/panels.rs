@@ -1300,6 +1300,7 @@ pub struct CameraNow {
     /// Quick video recording state (.mp4) and elapsed seconds.
     pub video_state: crate::state::VideoRecState,
     pub video_seconds: u64,
+    pub video_mic: bool,
     /// Active framing guide over the camera viewfinder and whether video recording crops to it.
     pub framing: orbiters_core::video::FramingGuide,
     pub crop_to_guide: bool,
@@ -3885,7 +3886,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
             crate::state::VideoRecState::Recording => (tr("Stop video").into(), tr("Saves your video to your Videos folder.").into()),
             crate::state::VideoRecState::Starting => (tr("Starting…").into(), tr("Preparing video recording.").into()),
             crate::state::VideoRecState::Stopping => (tr("Stopping…").into(), tr("Saving your video.").into()),
-            crate::state::VideoRecState::Idle => (tr("Record video").into(), tr("Records an MP4 video from VRChat's camera with sound.").into()),
+            crate::state::VideoRecState::Idle => (tr("Record video").into(), tr("Record VRChat’s Stream Camera. Hiding this control ends the clip.").into()),
         },
         Action::CameraFraming => {
             if let Some(ratio) = facts.camera.framing.ratio_label() {
@@ -5425,7 +5426,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                     let from = rect.center().x - (wide + 18.0) / 2.0;
                     p.tile_filled(Rect::from_center_size(pos2(from + 5.5, top), Vec2::splat(11.0)), look::radius(2.0), Color32::WHITE);
                     p.text(pos2(from + 18.0, top), Align2::LEFT_CENTER, words, font, Color32::WHITE);
-                    camera_label(p, rect, tr_ctx("stop recording", "Stop"), look::label());
+                    camera_label(p, rect, if facts.camera.video_mic { tr("Mic on") } else { tr_ctx("stop recording", "Stop") }, look::label());
                 }
                 VideoRecState::Starting => {
                     p.tile_filled(Rect::from_center_size(pos2(rect.center().x, top), Vec2::splat(14.0)), look::radius(2.5), Color32::WHITE);

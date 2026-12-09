@@ -11,9 +11,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Slot in `Controller::camera_stream_owners` for quick video recording.
-pub const STREAM_OWNER: usize = 3;
-
 /// Cached metadata for a recorded `.mp4` video (kept in `cache_dir()/videos/index.json` so the user's Videos folder
 /// holds only clean `.mp4` files).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -32,18 +29,9 @@ pub struct VideoMeta {
 /// Active recording handle held by [`Controller`].
 #[derive(Default)]
 pub(super) struct ActiveVideo {
-    recorder: Option<orbiters_video::Recorder>,
-    context: Option<RecordingContext>,
-    generation: u64,
-}
-
-#[derive(Clone, Debug)]
-struct RecordingContext {
-    world_id: String,
-    world_name: String,
-    instance: Option<String>,
-    taken: u64,
-    output_path: PathBuf,
+    control: Option<Arc<orbiters_video::RecordingControl>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+    shutdown: bool,
 }
 
 fn cache_root() -> PathBuf {
@@ -123,7 +111,7 @@ pub fn scan_videos(dir: &Path) -> Vec<VideoMeta> {
         if !path.is_file() {
             continue;
         }
-        let is_mp4 = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4"));
+        let is_mp4 = orbiters_video::is_finished_video(&path);
         if !is_mp4 {
             continue;
         }
@@ -167,7 +155,7 @@ pub fn folder_revision(dir: &Path) -> u64 {
         .flatten()
         .filter_map(|e| {
             let p = e.path();
-            if !p.is_file() || !p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mp4")) {
+            if !p.is_file() || !orbiters_video::is_finished_video(&p) {
                 return None;
             }
             let m = e.metadata().ok()?;
@@ -180,255 +168,114 @@ pub fn folder_revision(dir: &Path) -> u64 {
 }
 
 impl Controller {
-    /// Starts a quick `.mp4` video recording from VRChat's Stream Camera (or VRChat's window on desktop).
     pub fn start_video_recording(self: &Shared, from_vr: bool) {
-        if !orbiters_video::is_supported() {
-            self.notify(NoticeKind::Error, tr("Quick video recording is only available on Windows for now."));
+        let mut active = self.video_rec.locked();
+        if !orbiters_video::is_supported() || active.shutdown || active.control.is_some() {
             return;
         }
         let snap = self.view();
-        if snap.video_rec.state != VideoRecState::Idle {
+        let Some(pid) = snap.vrchat.pid else {
+            self.notify(NoticeKind::Error, tr("Open VRChat's camera first"));
+            return;
+        };
+        if snap.vrchat.runs.len() > 1 {
+            self.notify(NoticeKind::Error, tr("Video recording needs a single running VRChat game."));
             return;
         }
         let settings = snap.settings.video.clone();
-        let dir = settings.dir.clone();
-        if let Err(e) = orbiters_video::check_disk_space(&dir) {
-            self.notify(NoticeKind::Error, e.to_string());
-            return;
-        }
         let world = snap.vrchat.world.clone();
-        let world_name = world.world_name.clone().unwrap_or_default();
-        let world_id = world.world_id.clone().unwrap_or_default();
-        let instance = world.instance.clone();
-        let vrchat_pid = snap.vrchat.pid;
-        let spout_sender = snap.settings.spout_sender.clone();
-        let mic_id = (!snap.settings.performance.mic_device.is_empty()).then(|| snap.settings.performance.mic_device.clone());
-        let camera_open = snap.camera_open_said == Some(true);
-
-        let generation = {
-            let mut active = self.video_rec.locked();
-            if active.recorder.is_some() {
-                return;
-            }
-            active.generation = active.generation.wrapping_add(1);
-            active.generation
+        let taken = orbiters_core::visited::now();
+        let session = orbiters_core::clock::now_ns();
+        let mic = settings.record_mic;
+        let config = orbiters_video::RecordConfig {
+            world_name: world.world_name.clone().unwrap_or_default(),
+            settings,
+            vrchat_pid: pid,
+            spout_sender: snap.settings.spout_sender.clone(),
+            mic_id: Some(snap.settings.performance.mic_device.clone()).filter(|id| !id.is_empty()),
         };
-        self.update(|s| {
-            s.video_rec = VideoRecStatus {
-                state: VideoRecState::Starting,
-                seconds: 0,
-                path: None,
-                source: None,
-                error: None,
-            };
-        });
-
-        let ctl = Arc::clone(self);
-        let _ = std::thread::Builder::new().name("video-start".into()).spawn(move || { // i18n: not shown (thread name)
-            // If VRChat's camera is open, acquire its Stream Camera over OSC so Spout starts automatically.
-            let mut acquired_stream = false;
-            if camera_open {
-                let values = ctl.camera_values();
-                if ctl.acquire_camera_stream(STREAM_OWNER, &values) {
-                    acquired_stream = true;
-                    #[cfg(windows)]
-                    {
-                        let wait_until = Instant::now() + Duration::from_millis(700);
-                        while Instant::now() < wait_until && orbiters_video::capture::find_vrchat_spout_sender(&spout_sender).is_none() {
-                            std::thread::sleep(Duration::from_millis(40));
-                        }
-                    }
+        let control = Arc::new(orbiters_video::RecordingControl::default());
+        active.control = Some(control.clone());
+        self.update(|s| s.video_rec = VideoRecStatus { session, from_vr, mic, state: VideoRecState::Starting, ..Default::default() });
+        let ctl = self.clone();
+        let worker = std::thread::Builder::new().name("video-record".into()).spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // Capture starts only once the originating overlay has shown Starting.
+                let start = Instant::now();
+                while !control.visible(orbiters_core::clock::now_ns()) {
+                    if control.stopped() || start.elapsed() >= Duration::from_secs(3) { return Ok(()); }
+                    std::thread::sleep(Duration::from_millis(20));
                 }
-            }
-            let _ = std::fs::create_dir_all(&dir);
-            let output_path = orbiters_video::next_video_path(&dir, &world_name);
-            let config = orbiters_video::RecordConfig {
-                output_path: output_path.clone(),
-                settings,
-                vrchat_pid,
-                spout_sender,
-                mic_id,
-                allow_window_fallback: !from_vr,
-            };
-            match orbiters_video::Recorder::start(config) {
-                Ok(recorder) => {
-                    let src_label = match recorder.source() {
-                        Some(orbiters_video::RecordSource::Spout(name)) => Some(name),
-                        Some(orbiters_video::RecordSource::Window) => Some("VRChat".into()),
-                        None => None,
-                    };
-                    let ctx = RecordingContext {
-                        world_id,
-                        world_name,
-                        instance,
-                        taken: orbiters_core::visited::now(),
-                        output_path: output_path.clone(),
-                    };
-                    let still_current = {
-                        let mut active = ctl.video_rec.locked();
-                        if active.generation == generation && ctl.view().video_rec.state == VideoRecState::Starting {
-                            active.recorder = Some(recorder);
-                            active.context = Some(ctx);
-                            true
-                        } else {
-                            // Stop was asked while starting: finalize right away.
-                            let _ = recorder.stop();
-                            false
-                        }
-                    };
-                    if !still_current {
-                        if acquired_stream {
-                            ctl.release_camera_stream(STREAM_OWNER);
-                        }
-                        ctl.update(|s| s.video_rec = VideoRecStatus::default());
-                        return;
-                    }
+                let result = orbiters_video::record(config, control.clone(), |path, source, seconds| {
                     ctl.update(|s| {
-                        s.video_rec = VideoRecStatus {
-                            state: VideoRecState::Recording,
-                            seconds: 0,
-                            path: Some(output_path),
-                            source: src_label,
-                            error: None,
-                        };
+                        if !control.stopped() && s.video_rec.state != VideoRecState::Stopping {
+                            s.video_rec.state = VideoRecState::Recording;
+                            s.video_rec.seconds = seconds;
+                            s.video_rec.path = Some(path.to_owned());
+                            s.video_rec.source = Some(source.into());
+                        }
                     });
-                    spawn_monitor(ctl, generation);
-                }
-                Err(e) => {
-                    if acquired_stream {
-                        ctl.release_camera_stream(STREAM_OWNER);
-                    }
-                    let msg = format!("{e:#}");
-                    ctl.update(|s| {
-                        s.video_rec = VideoRecStatus {
-                            state: VideoRecState::Idle,
-                            seconds: 0,
-                            path: None,
-                            source: None,
-                            error: Some(msg.clone()),
-                        };
-                    });
-                    ctl.notify(NoticeKind::Error, msg);
-                }
-            }
-        });
-    }
-
-    /// Stops and finalizes the active quick video recording (non-blocking for the caller).
-    pub fn stop_video_recording(self: &Shared) {
-        let taken = {
-            let mut active = self.video_rec.locked();
-            let rec = active.recorder.take();
-            let ctx = active.context.take();
-            if rec.is_none() {
-                // Cancel a recording still in Starting state.
-                if self.view().video_rec.state == VideoRecState::Starting {
-                    active.generation = active.generation.wrapping_add(1);
-                }
-                return;
-            }
-            (rec, ctx)
-        };
-        let (Some(recorder), ctx) = taken else { return };
-        self.update(|s| s.video_rec.state = VideoRecState::Stopping);
-        let ctl = Arc::clone(self);
-        let _ = std::thread::Builder::new().name("video-stop".into()).spawn(move || { // i18n: not shown (thread name)
-            ctl.finish_video(recorder, ctx);
-        });
-    }
-
-    /// Synchronously stops and finalizes any active video recording (called during app shutdown so the `.mp4` is
-    /// always finalized before the process exits).
-    pub(super) fn stop_video_recording_now(&self) {
-        let taken = {
-            let mut active = self.video_rec.locked();
-            active.generation = active.generation.wrapping_add(1);
-            (active.recorder.take(), active.context.take())
-        };
-        if let (Some(recorder), ctx) = taken {
-            self.finish_video(recorder, ctx);
-        }
-    }
-
-    fn finish_video(&self, recorder: orbiters_video::Recorder, ctx: Option<RecordingContext>) {
-        let result = recorder.stop();
-        self.release_camera_stream(STREAM_OWNER);
-        self.update(|s| s.video_rec = VideoRecStatus::default());
-        match result {
-            Ok(res) => {
-                let thumb = ensure_thumbnail(&res.path);
-                let meta = VideoMeta {
-                    path: res.path.clone(),
-                    world_id: ctx.as_ref().map(|c| c.world_id.clone()).unwrap_or_default(),
-                    world_name: ctx.as_ref().map(|c| c.world_name.clone()).unwrap_or_default(),
-                    instance: ctx.as_ref().and_then(|c| c.instance.clone()),
-                    taken: ctx.as_ref().map(|c| c.taken).unwrap_or_else(orbiters_core::visited::now),
-                    duration_s: res.duration_s,
-                    width: res.width,
-                    height: res.height,
-                    thumbnail: thumb,
-                };
-                remember_video(meta);
-                self.bump_library();
-                let interrupted = !matches!(res.stopped_reason, orbiters_video::StopReason::User);
-                if let orbiters_video::StopReason::LowDisk = res.stopped_reason {
-                    self.notify(NoticeKind::Warning, tr("Disk space is running low: video recording stopped and saved."));
-                } else if let orbiters_video::StopReason::Error(err) = &res.stopped_reason {
-                    self.notify(NoticeKind::Warning, tr!("Video recording ended early: {error}", error = err));
-                }
-                self.push_notice(Notice::VideoSaved {
-                    path: res.path,
-                    duration_s: res.duration_s.round() as u64,
-                    interrupted,
+                })?;
+                ctl.update(|s| s.video_rec.state = VideoRecState::Stopping);
+                let thumb = ensure_thumbnail(&result.path);
+                remember_video(VideoMeta {
+                    path: result.path.clone(), world_id: world.world_id.clone().unwrap_or_default(), world_name: world.world_name.clone().unwrap_or_default(),
+                    instance: world.instance.clone(), taken, duration_s: result.duration_s, width: result.width, height: result.height, thumbnail: thumb,
                 });
-            }
+                ctl.bump_library();
+                use orbiters_video::StopReason;
+                if result.audio_incomplete {
+                    ctl.notify(NoticeKind::Warning, tr("Some requested audio was unavailable during this recording."));
+                }
+                match &result.stopped_reason {
+                    StopReason::LowDisk => ctl.notify(NoticeKind::Warning, tr("Disk space is running low: video recording stopped and saved.")),
+                    StopReason::Error(e) => ctl.notify(NoticeKind::Warning, tr!("Video recording ended early: {error}", error = e)),
+                    _ => {}
+                }
+                ctl.push_notice(Notice::VideoSaved {
+                    path: result.path, duration_s: result.duration_s.round() as u64,
+                    interrupted: !matches!(result.stopped_reason, StopReason::User),
+                });
+                Ok::<_, anyhow::Error>(())
+            })).unwrap_or_else(|_| Err(anyhow::anyhow!("{}", tr("Video recording stopped unexpectedly."))));
+            if let Err(e) = result { ctl.notify(NoticeKind::Error, tr!("Could not save video: {error}", error = format!("{e:#}"))); }
+            let mut active = ctl.video_rec.locked();
+            active.control = None;
+            ctl.update(|s| s.video_rec = VideoRecStatus::default());
+        });
+        match worker {
+            Ok(worker) => active.worker = Some(worker),
             Err(e) => {
-                if let Some(ctx) = ctx.filter(|c| c.output_path.is_file()) {
-                    self.bump_library();
-                    self.push_notice(Notice::VideoSaved { path: ctx.output_path, duration_s: 0, interrupted: true });
-                }
-                self.notify(NoticeKind::Error, tr!("Could not save video: {error}", error = format!("{e:#}")));
+                active.control = None;
+                self.update(|s| s.video_rec = VideoRecStatus::default());
+                self.notify(NoticeKind::Error, e.to_string());
             }
         }
     }
-}
 
-/// Polls the live recorder twice a second to keep `Snapshot::video_rec.seconds` updated and finalize promptly if the
-/// recording stops on its own (VRChat closed, low disk, error).
-fn spawn_monitor(ctl: Shared, generation: u64) {
-    let _ = std::thread::Builder::new().name("video-watch".into()).spawn(move || { // i18n: not shown (thread name)
-        loop {
-            std::thread::sleep(Duration::from_millis(500));
-            let (elapsed, finished) = {
-                let active = ctl.video_rec.locked();
-                if active.generation != generation {
-                    return;
-                }
-                let Some(rec) = active.recorder.as_ref() else {
-                    return;
-                };
-                (rec.elapsed_s(), rec.finished())
-            };
-            if finished {
-                let taken = {
-                    let mut active = ctl.video_rec.locked();
-                    if active.generation != generation {
-                        return;
-                    }
-                    (active.recorder.take(), active.context.take())
-                };
-                if let (Some(recorder), ctx) = taken {
-                    ctl.finish_video(recorder, ctx);
-                }
-                return;
-            }
-            if ctl.view().video_rec.seconds != elapsed {
-                ctl.update(|s| {
-                    if s.video_rec.state == VideoRecState::Recording {
-                        s.video_rec.seconds = elapsed;
-                    }
-                });
+    pub fn video_indicator(&self, session: u64, shown_ns: u64) {
+        let active = self.video_rec.locked();
+        if let Some(control) = &active.control {
+            if self.view().video_rec.session == session {
+                if shown_ns == 0 { control.stop(); } else { control.shown(shown_ns.min(orbiters_core::clock::now_ns())); }
             }
         }
-    });
+    }
+
+    pub fn stop_video_recording(&self) {
+        if let Some(control) = &self.video_rec.locked().control {
+            control.stop();
+            self.update(|s| s.video_rec.state = VideoRecState::Stopping);
+        }
+    }
+
+    pub(super) fn stop_video_recording_now(&self) {
+        let worker = {
+            let mut active = self.video_rec.locked();
+            active.shutdown = true;
+            if let Some(control) = &active.control { control.stop(); }
+            active.worker.take()
+        };
+        if let Some(worker) = worker { let _ = worker.join(); }
+    }
 }

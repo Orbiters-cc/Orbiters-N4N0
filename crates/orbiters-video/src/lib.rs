@@ -8,7 +8,7 @@
 //! Frame source priority:
 //! 1. VRChat's Stream Camera via Spout (`VRCSender1`), so VR recordings capture the camera's view rather than a
 //!    distorted headset eye, and framing guides are never burnt into the output.
-//! 2. Desktop fallback: Windows Graphics Capture of VRChat's window (client area only; excludes our overlay windows).
+//! The recorder reads the existing camera stream without changing VRChat settings.
 //!
 //! On macOS and Linux, compiles cleanly as a stub (`is_supported() == false`).
 
@@ -26,12 +26,12 @@ use orbiters_i18n::tr;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-/// Minimum free disk space required before starting a video recording (250 MiB).
-pub const MIN_START_FREE_BYTES: u64 = 250 << 20;
-/// Minimum free disk space during recording before stopping and finalizing cleanly (100 MiB).
-pub const MIN_LIVE_FREE_BYTES: u64 = 100 << 20;
+/// Minimum free disk space required before starting a video recording (256 MiB).
+pub const MIN_START_FREE_BYTES: u64 = 256 << 20;
+/// Minimum free disk space during recording before stopping and finalizing cleanly (128 MiB).
+pub const MIN_LIVE_FREE_BYTES: u64 = 128 << 20;
 
 /// Whether quick video recording is supported on this platform.
 pub const fn is_supported() -> bool {
@@ -43,7 +43,6 @@ pub const fn is_supported() -> bool {
 #[serde(rename_all = "snake_case")]
 pub enum RecordSource {
     Spout(String),
-    Window,
 }
 
 /// Why a recording ended.
@@ -59,13 +58,12 @@ pub enum StopReason {
 /// Configuration for one video recording session.
 #[derive(Clone, Debug)]
 pub struct RecordConfig {
-    pub output_path: PathBuf,
+    pub world_name: String,
     pub settings: VideoSettings,
-    pub vrchat_pid: Option<u32>,
+    pub vrchat_pid: u32,
     pub spout_sender: String,
     pub mic_id: Option<String>,
-    /// Allow falling back to VRChat's desktop window when Stream Camera is not active (false in VR).
-    pub allow_window_fallback: bool,
+
 }
 
 /// Outcome of a finished video recording.
@@ -80,6 +78,7 @@ pub struct RecordResult {
     pub bytes: u64,
     pub hardware_encoder: bool,
     pub audio_tracks: u32,
+    pub audio_incomplete: bool,
     pub stopped_reason: StopReason,
 }
 
@@ -97,14 +96,9 @@ pub struct Mp4Info {
 
 /// Checks that `dir` has at least `min_bytes` of free space, returning a user-facing error if not.
 pub fn check_disk_space_at(dir: &Path, min_bytes: u64) -> anyhow::Result<u64> {
-    let check_dir = if dir.exists() {
-        dir
-    } else {
-        dir.ancestors().find(|p| p.exists()).unwrap_or(dir)
-    };
-    let Some(free) = orbiters_core::disk::free_space(check_dir) else {
-        return Ok(u64::MAX);
-    };
+    let free = orbiters_core::disk::free_space(dir).ok_or_else(|| {
+        anyhow::anyhow!("{} ({})", tr("Could not check free disk space."), dir.display())
+    })?;
     if free < min_bytes {
         let need_mb = (min_bytes >> 20).max(1);
         let have_mb = free >> 20;
@@ -126,102 +120,81 @@ pub fn check_disk_space(dir: &Path) -> anyhow::Result<u64> {
 }
 
 /// Builds a clean unique `.mp4` output path in `dir` for `world_name`.
-pub fn next_video_path(dir: &Path, world_name: &str) -> PathBuf {
+fn video_base(world_name: &str) -> String {
     let stamp = orbiters_core::now_local_for_names();
-    let base = if world_name.trim().is_empty() {
+    if world_name.trim().is_empty() {
         format!("VRChat {stamp}")
     } else {
         format!("{stamp} {}", orbiters_core::safe_file_name(world_name))
-    };
-    let first = dir.join(format!("{base}.mp4"));
-    if !first.exists() {
-        return first;
     }
-    for n in 2..1000u32 {
-        let cand = dir.join(format!("{base} ({n}).mp4"));
-        if !cand.exists() {
-            return cand;
-        }
-    }
-    dir.join(format!("{base}-{}.mp4", std::process::id()))
 }
 
-/// Live video recording handle. Dropping it stops and finalizes the `.mp4` cleanly.
-pub struct Recorder {
-    stop: Arc<AtomicBool>,
-    elapsed_ms: Arc<AtomicU64>,
-    source: Arc<Mutex<Option<RecordSource>>>,
-    thread: Option<std::thread::JoinHandle<anyhow::Result<RecordResult>>>,
+/// Reserve the name before handing it to the sink writer, which overwrites its output.
+pub fn is_finished_video(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mp4")) &&
+        !path.file_name().unwrap_or_default().to_string_lossy().starts_with(".orbiters-recording-")
 }
 
-impl Recorder {
-    /// Starts a live video recording on a background worker thread.
-    pub fn start(config: RecordConfig) -> anyhow::Result<Self> {
-        #[cfg(not(windows))]
-        {
-            let _ = config;
-            anyhow::bail!("{}", tr("Quick video recording is only available on Windows for now."))
+fn reserve_video(dir: &Path, base: &str) -> std::io::Result<PathBuf> {
+    for number in 1u64.. {
+        let name = if number == 1 { format!("{base}.mp4") } else { format!("{base} ({number}).mp4") };
+        let path = dir.join(format!(".orbiters-recording-{name}"));
+        match std::fs::File::create_new(&path) {
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
         }
-        #[cfg(windows)]
-        {
-            let stop = Arc::new(AtomicBool::new(false));
-            let elapsed_ms = Arc::new(AtomicU64::new(0));
-            let source = Arc::new(Mutex::new(None));
-            let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
-            let (st, el, src) = (stop.clone(), elapsed_ms.clone(), source.clone());
-            let thread = std::thread::Builder::new().name("orbiters-video".into()).spawn(move || { // i18n: not shown (thread name)
-                let res = capture::run_recording(config, st, el, src, ready_tx.clone());
-                if let Err(e) = &res {
-                    let _ = ready_tx.try_send(Err(format!("{e:#}")));
-                }
-                res
-            })?;
-            match ready_rx.recv_timeout(Duration::from_secs(6)) {
-                Ok(Ok(_)) => Ok(Self { stop, elapsed_ms, source, thread: Some(thread) }),
-                Ok(Err(e)) => {
-                    let _ = thread.join();
-                    anyhow::bail!("{e}")
-                }
-                Err(_) => {
-                    stop.store(true, Ordering::Relaxed);
-                    let _ = thread.join();
-                    anyhow::bail!("{}", tr("Video recording did not start in time."))
-                }
+    }
+    unreachable!()
+}
+
+/// Windows MoveFileW refuses to replace an existing destination, including one created
+/// after recording began. The incomplete file is recoverable if publication fails.
+#[cfg(windows)]
+fn publish_video(partial: &Path, base: &str) -> std::io::Result<PathBuf> {
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::FileSystem::MoveFileW;
+    let from = HSTRING::from(partial.as_os_str());
+    for n in 1u64.. {
+        let name = if n == 1 { format!("{base}.mp4") } else { format!("{base} ({n}).mp4") };
+        let dest = partial.with_file_name(name);
+        match unsafe { MoveFileW(&from, &HSTRING::from(dest.as_os_str())) } {
+            Ok(()) => return Ok(dest),
+            Err(e) => {
+                let err = std::io::Error::from(e);
+                if err.kind() != std::io::ErrorKind::AlreadyExists { return Err(err); }
             }
         }
     }
+    unreachable!()
+}
 
-    pub fn elapsed_s(&self) -> u64 {
-        self.elapsed_ms.load(Ordering::Relaxed) / 1000
-    }
+/// A recording may run only while its originating overlay shows the recording control.
+/// The deadline is on the same monotonic clock in the service and its overlay process.
+#[derive(Default)]
+pub struct RecordingControl {
+    stop: AtomicBool,
+    shown_ns: AtomicU64,
+}
 
-    pub fn source(&self) -> Option<RecordSource> {
-        self.source.lock().unwrap().clone()
-    }
-
-    pub fn finished(&self) -> bool {
-        self.thread.as_ref().is_none_or(|t| t.is_finished())
-    }
-
-    /// Signals stop and waits for the MP4 to be finalized.
-    pub fn stop(mut self) -> anyhow::Result<RecordResult> {
-        self.stop.store(true, Ordering::Relaxed);
-        match self.thread.take() {
-            Some(t) => match t.join() {
-                Ok(r) => r,
-                Err(_) => anyhow::bail!("{}", tr("Video recording stopped unexpectedly.")),
-            },
-            None => anyhow::bail!("{}", tr("Video recording already stopped.")),
-        }
+impl RecordingControl {
+    pub fn stop(&self) { self.stop.store(true, Ordering::Release); }
+    pub fn shown(&self, at_ns: u64) { self.shown_ns.fetch_max(at_ns, Ordering::Release); }
+    pub fn stopped(&self) -> bool { self.stop.load(Ordering::Acquire) }
+    pub fn visible(&self, now: u64) -> bool {
+        let shown = self.shown_ns.load(Ordering::Acquire);
+        !self.stopped() && shown != 0 && now.saturating_sub(shown) < 1_500_000_000
     }
 }
 
-impl Drop for Recorder {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
+/// Runs on the controller's joinable worker. Progress follows submitted video frames.
+pub fn record(config: RecordConfig, control: Arc<RecordingControl>, progress: impl FnMut(&Path, &str, u64)) -> anyhow::Result<RecordResult> {
+    #[cfg(windows)]
+    return capture::run_recording(config, control, progress);
+    #[cfg(not(windows))]
+    {
+        let _ = (config, control, progress);
+        anyhow::bail!("{}", tr("Quick video recording is only available on Windows for now."))
     }
 }
 
@@ -251,12 +224,22 @@ pub fn extract_thumbnail(path: &Path, max_width: u32) -> anyhow::Result<(u32, u3
     }
 }
 
-#[cfg(windows)]
-use std::time::Duration;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_recent_visible_indicator_permits_capture_and_stop_is_final() {
+        let control = RecordingControl::default();
+        assert!(!control.visible(100));
+        control.shown(100);
+        assert!(control.visible(101));
+        assert!(!control.visible(1_500_000_100));
+        control.stop();
+        control.shown(2_000_000_000);
+        assert!(!control.visible(2_000_000_000));
+    }
 
     #[test]
     fn disk_space_check_rejects_impossible_requirement_with_clear_message() {
@@ -271,11 +254,24 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("orbiters-video-path-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let p1 = next_video_path(&dir, "My: World? / Test");
+        let base = video_base("My: World? / Test");
+        let p1 = reserve_video(&dir, &base).unwrap();
         assert!(p1.extension().is_some_and(|e| e == "mp4"));
         std::fs::write(&p1, b"x").unwrap();
-        let p2 = next_video_path(&dir, "My: World? / Test");
+        let p2 = reserve_video(&dir, &base).unwrap();
+        assert_eq!(std::fs::read(&p1).unwrap(), b"x");
+        assert!(p2.is_file());
         assert_ne!(p1, p2);
+        assert!(!is_finished_video(&p1));
+        #[cfg(windows)]
+        {
+            let existing = dir.join(format!("{base}.mp4"));
+            std::fs::write(&existing, b"keep").unwrap();
+            let final_path = publish_video(&p1, &base).unwrap();
+            assert!(is_finished_video(&final_path));
+            assert_eq!(std::fs::read(&existing).unwrap(), b"keep");
+            assert_eq!(std::fs::read(&final_path).unwrap(), b"x");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

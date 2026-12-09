@@ -16,8 +16,7 @@ pub enum AudioSource {
     Mic(Option<String>),
     /// What a process and its children play.
     Process(u32),
-    /// Loopback of the system's default playback device (fallback when per-process loopback is unavailable).
-    SystemLoopback,
+
 }
 
 /// A capture device, for the settings.
@@ -280,16 +279,6 @@ mod imp {
                     (client, name, options.rate.unwrap_or(own), 1u16, false)
                 }
                 AudioSource::Process(pid) => (process_loopback(*pid)?, orbiters_i18n::tr!("VRChat (process {pid})", pid = pid), options.rate.unwrap_or(48_000), 2u16, true),
-                AudioSource::SystemLoopback => {
-                    let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-                    let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
-                    let name = friendly_name(&device).unwrap_or_else(|| orbiters_i18n::tr("System audio").into());
-                    let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
-                    let mix = client.GetMixFormat()?;
-                    let own = (*mix).nSamplesPerSec;
-                    CoTaskMemFree(Some(mix as _));
-                    (client, name, options.rate.unwrap_or(own), 2u16, true)
-                }
             };
             let flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK
                 | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM

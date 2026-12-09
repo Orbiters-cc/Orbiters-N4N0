@@ -179,6 +179,7 @@ pub enum ToService {
     },
     StartCapture { origin: RecordingOrigin },
     StartVideo { from_vr: bool },
+    VideoIndicator { session: u64, shown_ns: u64 },
     StopVideo,
     CameraQr { active: bool },
     /// The window's offer to close to the tray (`crate::window_rest`), or none any more.
@@ -1651,6 +1652,7 @@ pub(crate) mod tests {
         // Quick MP4 video recording (batch 1210): active recording status.
         s.video_rec = crate::state::VideoRecStatus {
             state: crate::state::VideoRecState::Recording,
+            session: 37, from_vr: true, mic: true,
             seconds: 12,
             path: Some(PathBuf::from("C:/Videos/sample.mp4")),
             source: Some("VRCSender1".into()),

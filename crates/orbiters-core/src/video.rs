@@ -4,6 +4,12 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// Only VRChat camera senders can supply a recording. Use the same choice for its guide.
+pub fn camera_sender<'a>(names: impl Iterator<Item = &'a str>, preferred: &str) -> Option<&'a str> {
+    names.filter(|s| s.strip_prefix("VRCSender").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))
+        .min_by_key(|s| (*s != preferred, *s != "VRCSender1", *s))
+}
+
 /// A framing guide drawn over VRChat's camera viewfinder (and optionally used to crop recorded videos).
 /// Choices follow DaVinci Resolve's Social Media and Broadcast & Film aspect-ratio guides.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -1028,6 +1028,9 @@ pub enum VideoRecState {
 /// Live status of quick video recording shown on the camera tools tile.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VideoRecStatus {
+    pub session: u64,
+    pub from_vr: bool,
+    pub mic: bool,
     pub state: VideoRecState,
     pub seconds: u64,
     pub path: Option<PathBuf>,

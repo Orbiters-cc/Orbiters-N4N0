@@ -613,7 +613,9 @@ fn draw_orb(p: &Painter, rect: Rect, orb: Orb, facts: &Facts, hovered: bool, pre
             match facts.camera.video_state {
                 VideoRecState::Recording => {
                     ring = Some(theme::REC);
-                    (theme::REC, icons::SQUARE, super::clock(facts.camera.video_seconds as u32))
+                    (theme::REC, icons::SQUARE, if facts.camera.video_mic {
+                        format!("{} · {}", tr("Mic on"), super::clock(facts.camera.video_seconds as u32))
+                    } else { super::clock(facts.camera.video_seconds as u32) })
                 }
                 VideoRecState::Starting => {
                     ring = Some(theme::REC);

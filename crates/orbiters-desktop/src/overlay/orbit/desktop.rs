@@ -515,6 +515,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             pointer.raise();
             corner.raise();
         }
+        panels.video_visibility(&snap, false, windows.list.get(&Zone::CameraVideo).is_some_and(|w| w.shown));
         beat(&mut meter, &backend, turn);
         camera_log.turn(turn.elapsed(), windows.painted != painted, panel, camera.take_went(), snap.camera_open_said, size, camera_frames);
         let wait = TURN.saturating_sub(turn.elapsed());

@@ -189,19 +189,19 @@ impl GpuConverter {
             CPUAccessFlags: 0,
             MiscFlags: 0,
         };
-            let mut tex = None;
-            unsafe { self.device.CreateTexture2D(&tex_desc, None, Some(&mut tex)) }.context("CreateTexture2D NV12")?; // i18n: not shown
-            let tex = tex.ok_or_else(|| anyhow!("CreateTexture2D NV12 returned None"))?; // i18n: not shown
-            let view_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
-                ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
-                Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
-                    Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
-                },
-            };
-            let mut view = None;
-            unsafe { self.video_device.CreateVideoProcessorOutputView(&tex, &self.enumerator, &view_desc, Some(&mut view)) }.context("CreateVideoProcessorOutputView")?; // i18n: not shown
-            let view = view.ok_or_else(|| anyhow!("CreateVideoProcessorOutputView returned None"))?; // i18n: not shown
-            Ok((tex, view))
+        let mut tex = None;
+        unsafe { self.device.CreateTexture2D(&tex_desc, None, Some(&mut tex)) }.context("CreateTexture2D NV12")?; // i18n: not shown
+        let tex = tex.ok_or_else(|| anyhow!("CreateTexture2D NV12 returned None"))?; // i18n: not shown
+        let view_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
+            ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
+            Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
+                Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
+            },
+        };
+        let mut view = None;
+        unsafe { self.video_device.CreateVideoProcessorOutputView(&tex, &self.enumerator, &view_desc, Some(&mut view)) }.context("CreateVideoProcessorOutputView")?; // i18n: not shown
+        let view = view.ok_or_else(|| anyhow!("CreateVideoProcessorOutputView returned None"))?; // i18n: not shown
+        Ok((tex, view))
 
     }
 
@@ -461,7 +461,7 @@ impl MfEncoder {
             writer.BeginWriting().context("BeginWriting")?; // i18n: not shown
 
             // Detect whether Media Foundation instantiated a hardware H.264 MFT.
-            let hardware_encoder = detect_hardware_mft(&writer, video_stream, dxgi_manager.is_some());
+            let hardware_encoder = detect_hardware_mft(&writer, video_stream);
             Ok((writer, video_stream, audio_stream, dxgi_manager, hardware_encoder))
         }
     }
@@ -600,7 +600,7 @@ impl Drop for MfEncoder {
     }
 }
 
-fn detect_hardware_mft(writer: &IMFSinkWriter, stream: u32, has_d3d: bool) -> bool {
+fn detect_hardware_mft(writer: &IMFSinkWriter, stream: u32) -> bool {
     // MFT_ENUM_HARDWARE_URL_Attribute: {2FB866AC-B078-4942-AB6C-003D05CDA674}
     const MFT_ENUM_HARDWARE_URL: GUID = GUID::from_u128(0x2fb866ac_b078_4942_ab6c_003d05cda674);
     unsafe {
@@ -611,9 +611,7 @@ fn detect_hardware_mft(writer: &IMFSinkWriter, stream: u32, has_d3d: bool) -> bo
                 if attrs.GetStringLength(&MFT_ENUM_HARDWARE_URL).is_ok_and(|n| n > 0) {
                     return true;
                 }
-                if attrs.GetUINT32(&MF_SA_D3D11_AWARE).is_ok_and(|v| v != 0) && has_d3d {
-                    return true;
-                }
+
             }
         }
     }

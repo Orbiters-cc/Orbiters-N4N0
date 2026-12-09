@@ -410,10 +410,18 @@ impl Engine {
         let blanked = (!hidden.is_empty()).then(|| blank(left, &hidden));
         let reading = blanked.as_deref().map_or(left, |pixels| Rgba { width: left.width, height: left.height, pixels });
         let t = Instant::now();
-        let mut boxes: Vec<TextBox> = self.detector.detect(&DetInput { picture: reading, area, size: det_size(area, self.detail), hidden: &[] })?.iter().flat_map(|b| crate::runs::lines_in(reading, b)).collect();
+        // Each box's lines, and their letters where measured on the way: a look measures a box's strokes once.
+        let mut measured: Vec<(TextBox, Option<crate::runs::Ink>)> = Vec::new();
+        let mut lines_of = |found: Vec<TextBox>| -> Vec<TextBox> {
+            found.iter().flat_map(|b| crate::runs::lines_measured(reading, b)).map(|(b, ink)| {
+                if let Some(ink) = ink { measured.push((b.clone(), ink)); }
+                b
+            }).collect()
+        };
+        let mut boxes: Vec<TextBox> = lines_of(self.detector.detect(&DetInput { picture: reading, area, size: det_size(area, self.detail), hidden: &[] })?);
         let near = match zoom.map(local) {
             Some(z) if z[2] != 0 && z[3] != 0 => {
-                let near: Vec<TextBox> = self.detector.detect(&DetInput { picture: reading, area: z, size: det_size(z, self.detail), hidden: &[] })?.iter().flat_map(|b| crate::runs::lines_in(reading, b)).collect();
+                let near: Vec<TextBox> = lines_of(self.detector.detect(&DetInput { picture: reading, area: z, size: det_size(z, self.detail), hidden: &[] })?);
                 // Batch 1209: a box of the far pass that the closer look sees as several lines one above the other (two lines
                 // a few pixels apart drawn as one box at the far pass's scale) gives way to the closer look's lines.
                 boxes.retain(|k| !merged_lines(k, &near));
@@ -469,7 +477,13 @@ impl Engine {
             }
         }
         // Only what is text: a line over an arrow, a word and a pictogram becomes the word, its box measured on its strokes.
-        let mut lines: Vec<Line> = lines.iter().flat_map(|l| crate::runs::split_seen(l, reading)).collect();
+        let mut lines: Vec<Line> = lines
+            .iter()
+            .flat_map(|l| match measured.iter().find(|(b, _)| *b == l.boxed) {
+                Some((_, ink)) => crate::runs::split_measured(l, ink.as_ref()),
+                None => crate::runs::split_seen(l, reading),
+            })
+            .collect();
         lines.retain(|l| l.confidence >= LEAST && !l.text.trim().is_empty());
         if whole.is_none() {
             // A flat picture has no other eye to confirm a read: a short one must be sure (batch 1209, a board at an angle with

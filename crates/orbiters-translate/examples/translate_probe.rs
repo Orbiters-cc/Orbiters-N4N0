@@ -73,7 +73,7 @@ fn main() -> anyhow::Result<()> {
     };
     let ink_ms = median((0..5).map(|_| {
         let t = Instant::now();
-        let n = boxes.iter().filter(|b| orbiters_translate::runs::measure(rgba, b).is_some()).count();
+        let n: usize = boxes.iter().map(|b| orbiters_translate::runs::lines_measured(rgba, b).len()).sum();
         std::hint::black_box(n);
         t.elapsed().as_secs_f64() * 1000.0
     }).collect());

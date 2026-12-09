@@ -115,8 +115,8 @@ fn ink_grid(picture: crate::ocr::Rgba, b: &TextBox) -> Option<(Vec<bool>, usize,
     if length < 2.0 || thickness < 2.0 {
         return None;
     }
-    let nx = (length.ceil() as usize).clamp(16, 480);
-    let ny = (thickness.ceil() as usize).clamp(8, 64);
+    let nx = (length.ceil() as usize).clamp(16, 256);
+    let ny = (thickness.ceil() as usize).clamp(8, 48);
     let mut samples = Vec::with_capacity(nx * ny);
     for j in 0..ny {
         for i in 0..nx {
@@ -124,21 +124,26 @@ fn ink_grid(picture: crate::ocr::Rgba, b: &TextBox) -> Option<(Vec<bool>, usize,
             samples.push(picture.sample(p[0], p[1]));
         }
     }
-    let bin = |p: &[f32; 3]| ((p[0] as u32 / 24) << 16) | ((p[1] as u32 / 24) << 8) | (p[2] as u32 / 24);
-    let mut counts: std::collections::HashMap<u32, (u32, [f32; 3])> = std::collections::HashMap::new();
+    // The surface: the commonest colour in the box (letters are thin; most of a padded box is what they are written on),
+    // counted in bins of 24 levels a channel (11 a channel; an array, not a map: this runs on every box of every look).
+    let bin = |p: &[f32; 3]| (p[0].clamp(0.0, 255.0) as usize / 24) * 121 + (p[1].clamp(0.0, 255.0) as usize / 24) * 11 + p[2].clamp(0.0, 255.0) as usize / 24;
+    let mut counts = vec![(0u32, [0f32; 3]); 11 * 11 * 11];
     for p in &samples {
-        let e = counts.entry(bin(p)).or_insert((0, [0.0; 3]));
+        let e = &mut counts[bin(p)];
         e.0 += 1;
         for k in 0..3 {
             e.1[k] += p[k];
         }
     }
-    let (n, sum) = counts.values().max_by_key(|(n, _)| *n).copied()?;
+    let (n, sum) = counts.iter().max_by_key(|(n, _)| *n).copied()?;
+    if n == 0 {
+        return None;
+    }
     let bg = sum.map(|v| v / n as f32);
     let far: Vec<f32> = samples.iter().map(|p| ((p[0] - bg[0]).powi(2) + (p[1] - bg[1]).powi(2) + (p[2] - bg[2]).powi(2)).sqrt()).collect();
     let mut sorted = far.clone();
-    sorted.sort_by(f32::total_cmp);
-    let strongest = sorted[sorted.len() * 98 / 100];
+    let k = sorted.len() * 98 / 100;
+    let strongest = *sorted.select_nth_unstable_by(k, f32::total_cmp).1;
     if strongest < 40.0 {
         return None;
     }
@@ -147,8 +152,12 @@ fn ink_grid(picture: crate::ocr::Rgba, b: &TextBox) -> Option<(Vec<bool>, usize,
 
 /// [`Ink`] of `b` in `picture` (the box in its pixels). `None` where the letters do not stand out from their surface.
 pub fn measure(picture: crate::ocr::Rgba, b: &TextBox) -> Option<Ink> {
-    let thickness = b.thickness();
     let (ink, nx, ny) = ink_grid(picture, b)?;
+    band(&ink, nx, ny, b.thickness())
+}
+
+/// The letters' band of a box's ink grid ([`ink_grid`]).
+fn band(ink: &[bool], nx: usize, ny: usize, thickness: f32) -> Option<Ink> {
     let rows: Vec<usize> = (0..ny).map(|j| ink[j * nx..(j + 1) * nx].iter().filter(|&&v| v).count()).collect();
     // The band of rows round the fullest one of the box's middle, up to the first row with no ink either way.
     let peak = (ny / 5..(ny * 4 / 5).max(ny / 5 + 1)).max_by_key(|&j| rows[j])?;
@@ -176,11 +185,17 @@ pub fn measure(picture: crate::ocr::Rgba, b: &TextBox) -> Option<Ink> {
 /// bands one above the other, parted by rows with no ink no wider than the bands are high, is cut between them; any other
 /// box is itself. A single letter's strokes ("二", "三": thin bands far apart) are not lines.
 pub fn lines_in(picture: crate::ocr::Rgba, b: &TextBox) -> Vec<TextBox> {
-    let whole = || vec![b.clone()];
+    lines_measured(picture, b).into_iter().map(|(b, _)| b).collect()
+}
+
+/// [`lines_in`], each box with its letters measured ([`measure`]) where that was done on the way (`Some`; a box left
+/// whole), so that a look measures a box's strokes once.
+pub fn lines_measured(picture: crate::ocr::Rgba, b: &TextBox) -> Vec<(TextBox, Option<Option<Ink>>)> {
     if b.vertical || b.thickness() < 12.0 || b.length() < 1.5 * b.thickness() {
-        return whole();
+        return vec![(b.clone(), None)];
     }
-    let Some((ink, nx, ny)) = ink_grid(picture, b) else { return whole() };
+    let Some((ink, nx, ny)) = ink_grid(picture, b) else { return vec![(b.clone(), Some(None))] };
+    let whole = || vec![(b.clone(), Some(band(&ink, nx, ny, b.thickness())))];
     let rows: Vec<usize> = (0..ny).map(|j| ink[j * nx..(j + 1) * nx].iter().filter(|&&v| v).count()).collect();
     let fullest = rows.iter().copied().max().unwrap_or(0);
     let inked = |j: usize| rows[j] > (nx / 50).max(fullest / 12).max(1);
@@ -223,7 +238,7 @@ pub fn lines_in(picture: crate::ocr::Rgba, b: &TextBox) -> Vec<TextBox> {
             let lo = if i == 0 { 0.0 } else { (s as f32 - pad).max((bands[i - 1].1 + s) as f32 / 2.0) };
             let hi = if i + 1 == k { ny as f32 } else { (e as f32 + pad).min((e + bands[i + 1].0) as f32 / 2.0) };
             let (lo, hi) = (lo / ny as f32, hi / ny as f32);
-            TextBox { corners: [at(b, 0.0, lo), at(b, 1.0, lo), at(b, 1.0, hi), at(b, 0.0, hi)], score: b.score, vertical: false }
+            (TextBox { corners: [at(b, 0.0, lo), at(b, 1.0, lo), at(b, 1.0, hi), at(b, 0.0, hi)], score: b.score, vertical: false }, None)
         })
         .collect()
 }
@@ -238,6 +253,11 @@ pub fn split(line: &Line) -> Vec<Line> {
 /// each run's box, which reaches the ends of their strokes.
 pub fn split_seen(line: &Line, picture: crate::ocr::Rgba) -> Vec<Line> {
     split_with(line, measure(picture, &line.boxed).as_ref())
+}
+
+/// [`split_seen`] with its box's letters measured already ([`lines_measured`]).
+pub fn split_measured(line: &Line, ink: Option<&Ink>) -> Vec<Line> {
+    split_with(line, ink)
 }
 
 fn split_with(line: &Line, ink: Option<&Ink>) -> Vec<Line> {

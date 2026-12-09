@@ -1057,7 +1057,7 @@ mod tests {
         assert_eq!(texts.len(), 1);
         assert_eq!(texts[0].0, "Settings");
 
-        let ctl: Ctl = std::sync::Arc::new(crate::backend::Local::new(Snapshot::new(orbiters_core::settings::Settings::default())));
+        let ctl: Ctl = std::sync::Arc::new(crate::screenshot::Still);
         let snap = ctl.view();
         let mut toasts = orbiters_ui::toast::Toasts::default();
         let cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, top: 40.0, entered: 0.0, visit: 1, windowed: false, gpu: None, go: None };

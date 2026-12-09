@@ -2555,7 +2555,7 @@ mod thumbnail_tests {
         state.set_thumb(&ctx, id.clone(), new, 123);
         let texture = state.thumbs[&id].id();
         let old = ColorImage::new([2, 2], vec![egui::Color32::RED; 4]);
-        state.apply_thumb_batch(&ctx, (HashMap::from([(id.clone(), (old, 456))]), vec![], vec![], HashMap::new()));
+        state.apply_thumb_batch(&ctx, (HashMap::from([(id.clone(), (old, 456))]), vec![], vec![], HashMap::new(), HashMap::new()));
         assert_eq!(state.thumbs[&id].id(), texture);
         assert_eq!(state.thumb_sums[&id], 123);
     }

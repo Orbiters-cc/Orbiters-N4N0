@@ -1334,7 +1334,7 @@ mod tests {
         let shot = |name: &str, taken: u64| orbiters_core::visited::Shot {
             path: std::path::PathBuf::from(name),
             size: 1024,
-            info: orbiters_core::png_meta::ShotInfo { taken, ..Default::default() },
+            info: orbiters_core::visited::ShotInfo { taken, ..Default::default() },
             sha256: None,
             clean_sha256: None,
         };

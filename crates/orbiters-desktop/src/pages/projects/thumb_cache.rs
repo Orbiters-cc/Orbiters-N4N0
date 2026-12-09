@@ -340,7 +340,7 @@ mod tests {
         touch_in(&dir, id, sum(&b));
         assert!(load_in(&dir)[0].fresh, "the same picture again: fresh again");
         assert!(!dir.join("avtr_x.0123456789abcdef.jpg").exists(), "a broken file is removed");
-        assert!(touch_in_check(&dir, id, &image));
+        assert!(touch_in_check(&dir, id, &a));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

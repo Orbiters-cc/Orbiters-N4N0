@@ -402,6 +402,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("b1210-overlay-input") {
         return orbit::b1210_overlay_input_shots(&out);
     }
+    if only.as_deref() == Some("b1210-window-review") {
+        return orbit::b1210_window_review_shots(&out);
+    }
 
     let sessions = controller::list_sessions(&settings.sessions_dir);
     let trail = sessions.first().and_then(|s| controller::session_trail(&s.dir).ok()).unwrap_or_else(spiral);

@@ -1686,7 +1686,8 @@ impl Panel {
             Page::Typing => {
                 out.push((Target::Field, self.field_here()));
                 out.push((Target::Done, Rect::from_min_size(pos2(824.0, 24.0), vec2(168.0, 56.0))));
-                for (i, _) in self.results(d).iter().enumerate().take(PER_ROW) {
+                let limit = if d.status.headset { PER_ROW } else { PER_ROW * 3 };
+                for (i, _) in self.results(d).iter().enumerate().take(limit) {
                     out.push((Target::Card(i), compact_rect(i)));
                 }
                 if d.status.headset {
@@ -2354,7 +2355,7 @@ impl Panel {
                 let results = self.results(d);
                 field(p, self.field_here(), &self.query, tr("Search VRChat worlds"), icons::MAGNIFYING_GLASS, true, self.cursor, state(Target::Field), time, 1.0);
                 let (h, pr) = state(Target::Done);
-                pill_button(p, Rect::from_min_size(pos2(824.0, 24.0), vec2(168.0, 56.0)), Some(icons::MAGNIFYING_GLASS), tr("Done"), orbit_look::accent(), orbit_look::on_accent(), h, pr, 1.0);
+                pill_button(p, Rect::from_min_size(pos2(824.0, 24.0), vec2(168.0, 56.0)), Some(icons::MAGNIFYING_GLASS), tr(SEARCH_SUBMIT_LABEL), orbit_look::accent(), orbit_look::on_accent(), h, pr, 1.0);
                 for (t, rect) in &targets {
                     if let Target::Card(i) = *t {
                         let (h, pr) = state(*t);
@@ -2371,7 +2372,8 @@ impl Panel {
                     } else {
                         tr("No world matches")
                     };
-                    text(p, pos2(512.0, 162.0), Align2::CENTER_CENTER, orbit_look::txt(msg, 19.0).color(fade(theme::fg_3(), shown)));
+                    let empty_y = if d.status.headset { 162.0 } else { 290.0 };
+                    text(p, pos2(512.0, empty_y), Align2::CENTER_CENTER, orbit_look::txt(msg, 19.0).color(fade(theme::fg_3(), shown)));
                 }
                 if d.status.headset {
                     self.keyboard(p, &targets, shown);
@@ -3057,8 +3059,13 @@ fn side_card_rect_flowing(i: usize) -> Rect {
     side_card_rect(i)
 }
 
+/// The submit button label on world search (desktop and VR alike).
+const SEARCH_SUBMIT_LABEL: &str = orbiters_i18n::mark("Search");
+
 fn compact_rect(i: usize) -> Rect {
-    Rect::from_min_size(pos2(32.0 + i as f32 * 328.0, 100.0), vec2(304.0, 120.0))
+    let col = i % PER_ROW;
+    let row = i / PER_ROW;
+    Rect::from_min_size(pos2(32.0 + col as f32 * 328.0, 100.0 + row as f32 * 136.0), vec2(304.0, 120.0))
 }
 
 /// A card's picture beside the side panel: a block as high as the card, an even margin round it, cut to that shape (Enzo, 2026-11-10: a small picture
@@ -4752,6 +4759,36 @@ mod tests {
         assert!(!targets.contains(&Target::Show), "on a screen no See it in 3D: its capture turns in the panel by itself (REQUEST15 item 6)");
         assert_eq!(panel.press(Target::Other, &d, 2.0), Vec::<Action>::new(), "back to the one shown: nothing to download");
         assert_eq!(panel.selected, Some(1));
+    }
+
+    #[test]
+    fn world_search_hides_keyboard_on_desktop_and_uses_search_label() {
+        let entries = super::super::catalog::parse(LISTING).unwrap();
+        let (feedback, facts) = (read_home(true, &[]), HashMap::new());
+        let panel = Panel { page: Page::Typing, ..Default::default() };
+
+        // Desktop: no on-screen keyboard, up to 3 rows of results, Search submit button.
+        let desktop_status = Status { headset: false, ..Default::default() };
+        let desktop_data = data(&entries, &desktop_status, &feedback, &facts);
+        let desktop_targets: Vec<Target> = panel.targets(&desktop_data).into_iter().map(|(t, _)| t).collect();
+        assert!(!desktop_targets.iter().any(|t| matches!(t, Target::Key(_) | Target::Space | Target::Backspace)), "no OSK on desktop");
+        assert!(desktop_targets.contains(&Target::Done), "submit button present");
+        let desktop_cards = desktop_targets.iter().filter(|t| matches!(t, Target::Card(_))).count();
+        assert!(desktop_cards > PER_ROW || desktop_cards == panel.results(&desktop_data).len());
+
+        // VR: on-screen keyboard stays, 1 row of results above keyboard.
+        let vr_status = Status { headset: true, ..Default::default() };
+        let vr_data = data(&entries, &vr_status, &feedback, &facts);
+        let vr_targets: Vec<(Target, Rect)> = panel.targets(&vr_data);
+        assert!(vr_targets.iter().any(|(t, _)| matches!(t, Target::Key(_))), "VR keeps on-screen keyboard");
+        assert!(vr_targets.iter().filter(|(t, _)| matches!(t, Target::Card(_))).all(|(_, r)| r.bottom() <= 240.0), "VR cards stay above keyboard");
+
+        // Submit button label is "Search" and translated in all languages.
+        assert_eq!(SEARCH_SUBMIT_LABEL, "Search");
+        for lang in orbiters_i18n::Language::TRANSLATED {
+            let localized = orbiters_i18n::in_language(lang, || tr(SEARCH_SUBMIT_LABEL).to_string());
+            assert_ne!(localized, "Search", "{lang:?} missing Search translation");
+        }
     }
 }
 

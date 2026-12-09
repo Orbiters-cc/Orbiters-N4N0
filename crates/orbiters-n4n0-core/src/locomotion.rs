@@ -676,7 +676,6 @@ impl Catalog {
                                 // Some GoGo CrouchIdle/ProneIdle indices map to the same clips as emotes.
                                 fallback_gogoloco_idle_pose(sys, posture, slot_val)
                             })
-                            .or_else(|| sys.poses.iter().find(|p| matches!(p.selector, PoseSelector::IdleSlot { posture: po, .. } if po == posture)))
                     }
                 }
             }
@@ -702,7 +701,7 @@ impl Catalog {
         };
 
         let (pose_id, kind, variant, facing) = match matched_pose {
-            Some(p) if !p.vr_only || vr_mode => (Some(p.id.clone()), p.kind, p.variant.clone(), p.facing),
+            Some(p) if (!p.vr_only || vr_mode) && (!p.desktop_only || !vr_mode) => (Some(p.id.clone()), p.kind, p.variant.clone(), p.facing),
             _ => return None,
         };
 
@@ -1571,6 +1570,19 @@ mod tests {
         }
         let vals = BTreeMap::from([("VRCEmote".into(), OscValue::Int(212))]);
         assert!(cat.read_pose("gogoloco_1_8_3", &vals, None, true).is_none());
+    }
+
+    #[test]
+    fn gogo_crouch_zero_kneels_on_desktop_only() {
+        let cat = Catalog::shipped();
+        let mut values = BTreeMap::from([("Upright".into(), OscValue::Float(0.55)), // i18n: not shown
+            ("Go/CrouchIdle".into(), OscValue::Int(0))]);
+        for system in ["gogoloco_1_8_6", "gogoloco_1_8_3"] {
+            assert_eq!(cat.read_pose(system, &values, None, false).unwrap().kind, PoseKind::Kneel);
+            assert!(cat.read_pose(system, &values, None, true).is_none());
+        }
+        values.insert("Go/CrouchIdle".into(), OscValue::Int(42));
+        assert!(cat.read_pose("gogoloco_1_8_6", &values, None, false).is_none());
     }
 
     #[test]

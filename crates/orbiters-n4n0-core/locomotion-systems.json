@@ -187,7 +187,7 @@
         { "id": "stand_3", "clip": "go_tpose.anim", "label": "T-pose", "kind": "stand", "variant": "stand_tpose", "facing": "forward", "selector": { "kind": "idle_slot", "posture": "stand", "param": "Go/StandIdle", "value": 3, "mirror_param": "Go/StandIdleMirror" } },
         { "id": "stand_hover", "clip": "go_Stand_Motion_Hovering.asset", "label": "Hover stand", "kind": "stand", "variant": "stand_hover", "facing": "forward", "selector": { "kind": "idle_slot", "posture": "stand", "param": "Go/StandType", "value": 1 } },
 
-        { "id": "crouch_0", "clip": "go_seiza.anim", "label": "Seiza kneel", "kind": "kneel", "variant": "kneel_seiza", "facing": "forward", "selector": { "kind": "idle_slot", "posture": "crouch", "param": "Go/CrouchIdle", "value": 0, "mirror_param": "Go/CrouchIdleMirror" } },
+        { "id": "crouch_0", "desktop_only": true, "clip": "go_seiza.anim", "label": "Seiza kneel", "kind": "kneel", "variant": "kneel_seiza", "facing": "forward", "selector": { "kind": "idle_slot", "posture": "crouch", "param": "Go/CrouchIdle", "value": 0, "mirror_param": "Go/CrouchIdleMirror" } },
         { "id": "crouch_1", "clip": "go_kneeling.anim", "label": "Kneeling", "kind": "kneel", "variant": "kneel_upright", "facing": "forward", "selector": { "kind": "idle_slot", "posture": "crouch", "param": "Go/CrouchIdle", "value": 1, "mirror_param": "Go/CrouchIdleMirror" } },
         { "id": "crouch_2", "clip": "go_squat.anim", "label": "Squat idle", "kind": "crouch", "variant": "crouch_squat", "facing": "forward", "selector": { "kind": "idle_slot", "posture": "crouch", "param": "Go/CrouchIdle", "value": 2, "mirror_param": "Go/CrouchIdleMirror" } },
         { "id": "crouch_9", "clip": "go_knees_down.anim", "label": "Knees down", "kind": "kneel", "variant": "kneel_seiza", "facing": "forward", "selector": { "kind": "idle_slot", "posture": "crouch", "param": "Go/CrouchIdle", "value": 9, "mirror_param": "Go/CrouchIdleMirror" } },
@@ -227,7 +227,7 @@
       "id": "gogoloco_1_8_3",
       "family": "gogoloco",
       "name": "GoGo Loco 1.8.3 / Lastation",
-      "source": "NSFW.Locomotion-v1.8.3-NSFW-1.1.1-Full(.-u2019).unitypackage (Lastation) & Franada/goloco v1.8.3",
+      "source": "NSFW.Locomotion-v1.8.3-NSFW-1.1.1-Full-u2019.unitypackage (Lastation) & Franada/goloco v1.8.3",
       "detect": {
         "required": ["Go/Float", "VRCEmote", "Go/Stationary", "Go/StandIdle", "Go/CrouchIdle", "Go/ProneIdle"],
         "any_of": [],

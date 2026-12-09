@@ -696,6 +696,23 @@ impl Receiver {
             probe_staging,
             bytes_per_pixel: if formats::eight_bit_order(format).is_some() { 4 } else { 8 },
         });
+        if self.video {
+            // Distributed sparse probe across the frame so uncounted senders (VRChat) detect picture changes
+            // anywhere in the frame while keeping GPU readback tiny (~68 bytes).
+            let mut boxes = vec![[0u32, 0, 1, 1]];
+            for gy in 0..4u32 {
+                let y = ((gy * 2 + 1) * h / 8).min(h.saturating_sub(1));
+                for gx in 0..4u32 {
+                    let x = ((gx * 2 + 1) * w / 8).min(w.saturating_sub(1));
+                    let b = [x, y, x + 1, y + 1];
+                    if !boxes.contains(&b) {
+                        boxes.push(b);
+                    }
+                }
+            }
+            self.probe = boxes;
+            self.reference = None;
+        }
         self.connected_at = Instant::now();
         Ok(info)
     }
@@ -910,6 +927,34 @@ impl Receiver {
     /// The D3D11 immediate context of this receiver.
     pub fn context(&self) -> &ID3D11DeviceContext {
         &self.context
+    }
+
+    /// Copies the sender's latest shared texture into a GPU snapshot texture when a new frame arrived (determined by
+    /// the sender's frame counter, or distributed probe pixels for uncounted senders like VRChat).
+    /// Returns `Ok(Some((tex, info, fresh)))`: `fresh == true` means a newly delivered/changed frame was captured;
+    /// `fresh == false` means the sender is still alive with the same unchanged picture, returning the retained snapshot
+    /// for heartbeat frames without re-copying. Returns `Ok(None)` if the sender held its texture past the lock timeout.
+    pub fn grab_snapshot_fresh(&mut self) -> Result<Option<(ID3D11Texture2D, SenderInfo, bool)>> {
+        self.ensure_connected()?;
+        let first = self.reference.is_none();
+        let tick = self.conn.as_mut().and_then(|c| c.counter.as_mut()).map_or(Tick::Uncounted, Counter::poll);
+        let fresh = if first {
+            true
+        } else {
+            match tick {
+                Tick::New(_) => true,
+                Tick::Same => false,
+                Tick::Uncounted => self.probe_changed()?,
+            }
+        };
+        if fresh {
+            if !self.take_snapshot()? {
+                return Ok(None);
+            }
+        }
+        let Some(conn) = self.conn.as_ref() else { return Ok(None) };
+        let tex: ID3D11Texture2D = conn.snapshot.cast().map_err(|e| platform("cast snapshot", e))?; // i18n: not shown
+        Ok(Some((tex, conn.info.clone(), fresh)))
     }
 
     /// Copies the sender's latest shared texture into a GPU snapshot texture without reading pixels back to CPU memory.
@@ -1469,5 +1514,30 @@ mod tests {
         if !shown.contains('\u{fffd}') {
             assert_eq!(encode_name(&shown), stored);
         }
+    }
+
+    #[test]
+    fn grab_snapshot_fresh_detects_new_frames_and_rejects_unchanged_duplicates() {
+        let name = format!("OrbitersSpoutFresh-{}", std::process::id());
+        let mut sender = Sender::new(&name, 64, 64).unwrap();
+        let mut receiver = Receiver::for_video().unwrap();
+        sender.send_rgba(&vec![10u8; 64 * 64 * 4]).unwrap();
+        receiver.connect(&name).unwrap();
+
+        let (_, _, f1) = receiver.grab_snapshot_fresh().unwrap().expect("first frame");
+        assert!(f1, "first snapshot must be fresh");
+
+        // Repeated polls with no new publish must NOT report fresh.
+        for _ in 0..5 {
+            let (_, _, dup) = receiver.grab_snapshot_fresh().unwrap().expect("retained snapshot");
+            assert!(!dup, "duplicate poll without new publish must not be fresh");
+        }
+
+        // Publishing a new frame reports fresh once, then false again.
+        sender.send_rgba(&vec![200u8; 64 * 64 * 4]).unwrap();
+        let (_, _, f2) = receiver.grab_snapshot_fresh().unwrap().expect("second frame");
+        assert!(f2, "newly published frame must be fresh");
+        let (_, _, dup2) = receiver.grab_snapshot_fresh().unwrap().expect("retained after second");
+        assert!(!dup2, "second poll of same frame must not be fresh");
     }
 }

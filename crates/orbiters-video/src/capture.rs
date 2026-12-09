@@ -39,27 +39,41 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetClientRect, GetWindow, GW_OWNER, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
 };
 
+/// Decision returned by [`FramePacer::step`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PacedStep {
+    /// Fixed-rate mode (`30` / `60` fps): submit the current frame immediately with known fixed duration.
+    Immediate { pts_100ns: i64, duration_100ns: i64 },
+    /// Variable-rate mode (`Source`): a new frame arrived at `new_pending_pts`. If `emit_prev` is `Some((pts, dur))`,
+    /// submit the previously buffered frame with `dur = new_pending_pts - pts`, then replace the buffer with the new frame.
+    Advance { emit_prev: Option<(i64, i64)>, new_pending_pts: i64 },
+}
+
 /// Frame pacer supporting both fixed frame rates (30 / 60 fps) and variable-rate `VideoFps::Source`
 /// (follows source frame arrivals up to [`MAX_SOURCE_FPS`] = 120 fps, emitting a 250 ms heartbeat on static scenes).
+///
+/// In `Source` mode, each frame's duration is computed from the NEXT emitted timestamp (`next_pts - this_pts`),
+/// never from the interval before it, and the final frame is capped at stop time via [`FramePacer::flush_final`].
 struct FramePacer {
     mode: VideoFps,
     epoch_ns: u64,
     next_slot: u64,
     last_emit_ns: Option<u64>,
-    last_pts_100ns: i64,
+    pending_pts_100ns: Option<i64>,
 }
 
 impl FramePacer {
     const MIN_SOURCE_GAP_NS: u64 = 1_000_000_000 / MAX_SOURCE_FPS as u64; // 8.333 ms (120 fps cap)
     const MAX_SOURCE_GAP_NS: u64 = 250_000_000; // 4 fps heartbeat floor when static/minimized
+    const MIN_FINAL_DUR_100NS: i64 = 10_000; // 1 ms floor for a valid Media Foundation sample duration
 
     fn new(mode: VideoFps, epoch_ns: u64) -> Self {
-        Self { mode, epoch_ns, next_slot: 0, last_emit_ns: None, last_pts_100ns: -1 }
+        Self { mode, epoch_ns, next_slot: 0, last_emit_ns: None, pending_pts_100ns: None }
     }
 
-    /// Returns `Some((pts_100ns, duration_100ns))` when a frame should be submitted now.
-    /// `new_source_frame` indicates a newly delivered frame from Spout/WGC on this poll.
-    fn next_timing(&mut self, now_ns: u64, new_source_frame: bool) -> Option<(i64, i64)> {
+    /// Evaluates whether a frame should be captured/emitted at `now_ns`.
+    /// `new_source_frame` indicates a genuinely fresh frame delivered by Spout/WGC on this poll.
+    fn step(&mut self, now_ns: u64, new_source_frame: bool) -> Option<PacedStep> {
         match self.mode {
             VideoFps::Fps30 | VideoFps::Fps60 => {
                 let fps = u64::from(self.mode.as_u32());
@@ -70,7 +84,7 @@ impl FramePacer {
                 self.next_slot = slot + 1;
                 let pts = (slot * 10_000_000 / fps) as i64;
                 let duration = (self.next_slot * 10_000_000 / fps) as i64 - pts;
-                Some((pts, duration))
+                Some(PacedStep::Immediate { pts_100ns: pts, duration_100ns: duration })
             }
             VideoFps::Source => {
                 let Some(prev_ns) = self.last_emit_ns else {
@@ -79,8 +93,8 @@ impl FramePacer {
                     }
                     let pts = (now_ns.saturating_sub(self.epoch_ns) / 100) as i64;
                     self.last_emit_ns = Some(now_ns);
-                    self.last_pts_100ns = pts;
-                    return Some((pts, (10_000_000 / 60) as i64));
+                    self.pending_pts_100ns = Some(pts);
+                    return Some(PacedStep::Advance { emit_prev: None, new_pending_pts: pts });
                 };
                 let elapsed = now_ns.saturating_sub(prev_ns);
                 if new_source_frame {
@@ -90,15 +104,68 @@ impl FramePacer {
                 } else if elapsed < Self::MAX_SOURCE_GAP_NS {
                     return None;
                 }
+                let prev_pts = self.pending_pts_100ns.unwrap_or(0);
                 let raw_pts = (now_ns.saturating_sub(self.epoch_ns) / 100) as i64;
-                let pts = raw_pts.max(self.last_pts_100ns + (Self::MIN_SOURCE_GAP_NS / 100) as i64);
-                let dur = (elapsed.clamp(Self::MIN_SOURCE_GAP_NS, Self::MAX_SOURCE_GAP_NS) / 100) as i64;
+                let pts = raw_pts.max(prev_pts + 1);
+                let prev_dur = (pts - prev_pts).max(1);
                 self.last_emit_ns = Some(now_ns);
-                self.last_pts_100ns = pts;
-                Some((pts, dur))
+                self.pending_pts_100ns = Some(pts);
+                Some(PacedStep::Advance { emit_prev: Some((prev_pts, prev_dur)), new_pending_pts: pts })
             }
         }
     }
+
+    /// Flushes the final buffered frame in `Source` mode, capping its duration at `stop_now_ns`
+    /// (never extending past stop by a full heartbeat interval).
+    fn flush_final(&mut self, stop_now_ns: u64) -> Option<(i64, i64)> {
+        let prev_pts = self.pending_pts_100ns.take()?;
+        let stop_pts = (stop_now_ns.saturating_sub(self.epoch_ns) / 100) as i64;
+        let max_dur = (Self::MAX_SOURCE_GAP_NS / 100) as i64;
+        let dur = (stop_pts - prev_pts).clamp(Self::MIN_FINAL_DUR_100NS, max_dur);
+        Some((prev_pts, dur))
+    }
+}
+
+/// Copies `src` into a reusable private GPU texture so buffering a pending `Source` frame never aliases
+/// the receiver's live snapshot surface.
+fn copy_gpu_snapshot(
+    device: &ID3D11Device,
+    context: &ID3D11DeviceContext,
+    src: &ID3D11Texture2D,
+    cache: &mut Option<(ID3D11Texture2D, u32, u32, windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT)>,
+) -> anyhow::Result<ID3D11Texture2D> {
+    let mut desc = D3D11_TEXTURE2D_DESC::default();
+    unsafe { src.GetDesc(&mut desc) };
+    let need_new = cache.as_ref().is_none_or(|(_, w, h, f)| *w != desc.Width || *h != desc.Height || *f != desc.Format);
+    if need_new {
+        let copy_desc = D3D11_TEXTURE2D_DESC {
+            Width: desc.Width,
+            Height: desc.Height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: desc.Format,
+            SampleDesc: desc.SampleDesc,
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32 | D3D11_BIND_RENDER_TARGET.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut tex = None;
+        unsafe { device.CreateTexture2D(&copy_desc, None, Some(&mut tex)) }.context("CreateTexture2D pending snapshot")?; // i18n: not shown
+        let tex = tex.ok_or_else(|| anyhow!("CreateTexture2D pending snapshot returned None"))?; // i18n: not shown
+        *cache = Some((tex, desc.Width, desc.Height, desc.Format));
+    }
+    let dst = cache.as_ref().unwrap().0.clone();
+    unsafe { context.CopyResource(&dst, src) };
+    Ok(dst)
+}
+
+struct PendingCpuFrame {
+    data: Vec<u8>,
+    width: u32,
+    height: u32,
+    stride: usize,
+    bgra: bool,
 }
 struct Audio {
     packets: crossbeam_channel::Receiver<AudioPacket>,
@@ -516,12 +583,17 @@ fn record_sender(
     let result = (|| {
         let mut encoder = encoder?;
         let epoch = now_ns();
-        anyhow::ensure!(control.visible(epoch), "{}", tr("Video recording already stopped."));
+        if !control.visible(epoch) {
+            return Err(anyhow::Error::new(crate::RecordingCancelledError));
+        }
         let mut audio = Audio::open(config, control, warn_system_audio)?;
         let mut mixer = AudioMixer::new(epoch);
         let mut last_disk = Instant::now();
         let mut pacer = FramePacer::new(config.settings.fps, epoch);
-        let mut last_tex = None;
+        let mut last_tex: Option<ID3D11Texture2D> = None;
+        let mut pending_gpu_cache = None;
+        let mut pending_gpu: Option<ID3D11Texture2D> = None;
+        let mut pending_cpu: Option<PendingCpuFrame> = None;
         let mut cpu = info.format == orbiters_spout::formats::R16G16B16A16_FLOAT;
         let mut last_frame_ns = epoch;
         let mut last_end = epoch;
@@ -536,7 +608,7 @@ fn record_sender(
             if unsafe { WaitForSingleObject(HANDLE(process.as_raw_handle()), 0) } != WAIT_TIMEOUT {
                 break StopReason::VrchatClosed;
             }
-            let frame_timeout_ns = if submitted { 2_000_000_000 } else { 4_000_000_000 };
+            let frame_timeout_ns = if submitted || pending_gpu.is_some() || pending_cpu.is_some() { 2_000_000_000 } else { 4_000_000_000 };
             if now.saturating_sub(last_frame_ns) > frame_timeout_ns {
                 break StopReason::Error(tr("The camera stopped delivering video frames.").into());
             }
@@ -549,42 +621,104 @@ fn record_sender(
                 }
             }
             let mut got_new = false;
-            match receiver.grab_snapshot() {
-                Ok(Some((tex, current))) => {
+            match receiver.grab_snapshot_fresh() {
+                Ok(Some((tex, current, fresh))) => {
                     if current != info || receiver.device() != &device {
                         break StopReason::Error(tr("The camera stream changed.").into());
                     }
                     last_frame_ns = now;
-                    last_tex = Some(tex);
-                    got_new = true;
+                    if fresh || last_tex.is_none() {
+                        last_tex = Some(tex);
+                    }
+                    got_new = fresh;
                 }
                 Ok(None) if receiver.info() == Some(&info) => {}
                 Ok(None) => break StopReason::Error(tr("The camera stream changed.").into()),
                 Err(e) => break StopReason::Error(e.to_string()),
             }
-            let Some((pts, duration)) = pacer.next_timing(now, got_new) else {
+            let Some(tex) = last_tex.clone() else {
                 std::thread::sleep(Duration::from_millis(2));
                 continue;
             };
-            let Some(tex) = &last_tex else { continue };
-            if !cpu {
-                if let Err(e) = encoder.write_gpu_frame(tex, crop, pts, duration) {
-                    if submitted {
-                        break StopReason::Error(e.to_string());
+            let Some(step) = pacer.step(now, got_new) else {
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
+            };
+
+            let mut emitted_timing: Option<(i64, i64)> = None;
+            match step {
+                PacedStep::Immediate { pts_100ns, duration_100ns } => {
+                    if !cpu {
+                        if let Err(e) = encoder.write_gpu_frame(&tex, crop, pts_100ns, duration_100ns) {
+                            if submitted {
+                                break StopReason::Error(e.to_string());
+                            }
+                            cpu = true;
+                        }
                     }
-                    cpu = true;
+                    if cpu {
+                        let frame = receiver.read_snapshot(|f| {
+                            encoder.write_rgba_frame(f.data, f.width, f.height, f.stride, f.order == orbiters_spout::ChannelOrder::Bgra, crop, pts_100ns, duration_100ns)
+                        });
+                        if let Err(e) = frame.map_err(anyhow::Error::from).and_then(|written| written) {
+                            break StopReason::Error(e.to_string());
+                        }
+                    }
+                    emitted_timing = Some((pts_100ns, duration_100ns));
+                }
+                PacedStep::Advance { emit_prev, .. } => {
+                    if let Some((pts_100ns, duration_100ns)) = emit_prev {
+                        if let Some(prev_tex) = pending_gpu.take() {
+                            if !cpu {
+                                if let Err(e) = encoder.write_gpu_frame(&prev_tex, crop, pts_100ns, duration_100ns) {
+                                    if submitted {
+                                        break StopReason::Error(e.to_string());
+                                    }
+                                    cpu = true;
+                                }
+                            }
+                            if cpu {
+                                let frame = receiver.read_snapshot(|f| {
+                                    encoder.write_rgba_frame(f.data, f.width, f.height, f.stride, f.order == orbiters_spout::ChannelOrder::Bgra, crop, pts_100ns, duration_100ns)
+                                });
+                                if let Err(e) = frame.map_err(anyhow::Error::from).and_then(|written| written) {
+                                    break StopReason::Error(e.to_string());
+                                }
+                            }
+                            emitted_timing = Some((pts_100ns, duration_100ns));
+                        } else if let Some(prev_cpu) = pending_cpu.take() {
+                            if let Err(e) = encoder.write_rgba_frame(&prev_cpu.data, prev_cpu.width, prev_cpu.height, prev_cpu.stride, prev_cpu.bgra, crop, pts_100ns, duration_100ns) {
+                                break StopReason::Error(e.to_string());
+                            }
+                            emitted_timing = Some((pts_100ns, duration_100ns));
+                        }
+                    }
+                    // Buffer current frame until next timestamp determines its exact duration.
+                    if cpu {
+                        let snap = receiver.read_snapshot(|f| PendingCpuFrame {
+                            data: f.data.to_vec(),
+                            width: f.width,
+                            height: f.height,
+                            stride: f.stride,
+                            bgra: f.order == orbiters_spout::ChannelOrder::Bgra,
+                        });
+                        match snap {
+                            Ok(f) => pending_cpu = Some(f),
+                            Err(e) => break StopReason::Error(e.to_string()),
+                        }
+                    } else {
+                        match copy_gpu_snapshot(&device, receiver.context(), &tex, &mut pending_gpu_cache) {
+                            Ok(copy) => pending_gpu = Some(copy),
+                            Err(e) => break StopReason::Error(e.to_string()),
+                        }
+                    }
                 }
             }
-            if cpu {
-                let frame = receiver.read_snapshot(|f| {
-                    encoder.write_rgba_frame(f.data, f.width, f.height, f.stride, f.order == orbiters_spout::ChannelOrder::Bgra, crop, pts, duration)
-                });
-                if let Err(e) = frame.map_err(anyhow::Error::from).and_then(|written| written) {
-                    break StopReason::Error(e.to_string());
-                }
+
+            if let Some((pts, duration)) = emitted_timing {
+                submitted = true;
+                last_end = epoch + ((pts + duration) as u64) * 100;
             }
-            submitted = true;
-            last_end = epoch + ((pts + duration) as u64) * 100;
             let seconds = (now - epoch) / 1_000_000_000;
             if reported != Some(seconds) {
                 progress(RecordProgress { path: &path, source: name, seconds, audio_system_fallback: audio.system_fallback.load(Ordering::Acquire) });
@@ -610,6 +744,31 @@ fn record_sender(
                 break StopReason::Error(format!("{e:#}"));
             }
         };
+        let stop_now = now_ns();
+        if let Some((pts, duration)) = pacer.flush_final(stop_now) {
+            let flush_res = if let Some(prev_tex) = pending_gpu.take() {
+                if !cpu {
+                    encoder.write_gpu_frame(&prev_tex, crop, pts, duration)
+                } else {
+                    receiver
+                        .read_snapshot(|f| encoder.write_rgba_frame(f.data, f.width, f.height, f.stride, f.order == orbiters_spout::ChannelOrder::Bgra, crop, pts, duration))
+                        .map_err(anyhow::Error::from)
+                        .and_then(|r| r)
+                }
+            } else if let Some(prev_cpu) = pending_cpu.take() {
+                encoder.write_rgba_frame(&prev_cpu.data, prev_cpu.width, prev_cpu.height, prev_cpu.stride, prev_cpu.bgra, crop, pts, duration)
+            } else {
+                Ok(())
+            };
+            if let Err(e) = flush_res {
+                if !matches!(reason, StopReason::Error(_)) {
+                    reason = StopReason::Error(e.to_string());
+                }
+            } else if encoder.video_frames() > 0 {
+                submitted = true;
+                last_end = epoch + ((pts + duration) as u64) * 100;
+            }
+        }
         audio.stop.store(true, Ordering::Release);
         for worker in audio.workers.drain(..) {
             if !matches!(worker.join(), Ok(Ok(()))) {
@@ -627,10 +786,11 @@ fn record_sender(
         }
         let frames = encoder.video_frames();
         if frames == 0 {
-            if let StopReason::Error(e) = reason {
-                anyhow::bail!("{e}");
+            match reason {
+                StopReason::User => return Err(anyhow::Error::new(crate::RecordingCancelledError)),
+                StopReason::Error(e) => return Err(anyhow::Error::new(crate::StartConditionError(e))),
+                _ => return Err(anyhow::Error::new(crate::StartConditionError(tr("The camera stopped delivering video frames.").into()))),
             }
-            anyhow::bail!("{}", tr("The camera stopped delivering video frames."));
         }
         let stats = encoder.finalize()?;
         let bytes = std::fs::metadata(&path)?.len();
@@ -705,24 +865,61 @@ fn record_window(
         with_audio: true,
         fragmented: true,
     };
-    let encoder = MfEncoder::open(settings, Some((device, context)));
+    let encoder = MfEncoder::open(settings, Some((device.clone(), context.clone())));
     let mut submitted = false;
     let source_name = "VRChat";
+    enum PendingWinFrame {
+        Texture(ID3D11Texture2D, CropRect, CropRect),
+        Black,
+    }
     let result = (|| {
         let mut encoder = encoder?;
         let epoch = now_ns();
-        anyhow::ensure!(control.visible(epoch), "{}", tr("Video recording already stopped."));
+        if !control.visible(epoch) {
+            return Err(anyhow::Error::new(crate::RecordingCancelledError));
+        }
         let mut audio = Audio::open(config, control, warn_system_audio)?;
         let mut mixer = AudioMixer::new(epoch);
         let mut last_disk = Instant::now();
         let mut pacer = FramePacer::new(config.settings.fps, epoch);
         let mut last_valid: Option<(ID3D11Texture2D, CropRect, CropRect)> = None;
+        let mut pending_win_cache = None;
+        let mut pending_win: Option<PendingWinFrame> = None;
         let mut cpu = false;
         let mut last_end = epoch;
         let mut reported = None;
         let mut audio_count = audio.workers.len() as u32;
         let mut lost_audio = false;
         let mut first_deadline = Instant::now() + Duration::from_secs(3);
+
+        let write_win_frame = |encoder: &mut MfEncoder,
+                               wgc: &mut WgcWindowCapture,
+                               cpu: &mut bool,
+                               submitted: bool,
+                               frame: &PendingWinFrame,
+                               pts: i64,
+                               duration: i64|
+         -> anyhow::Result<()> {
+            match frame {
+                PendingWinFrame::Texture(tex, crop, dest) => {
+                    let mut res = if !*cpu {
+                        encoder.write_gpu_frame_letterboxed(tex, *crop, *dest, pts, duration)
+                    } else {
+                        Err(anyhow!("cpu")) // i18n: not shown
+                    };
+                    if res.is_err() && !*cpu && !submitted {
+                        *cpu = true;
+                    }
+                    if *cpu {
+                        res = wgc.read_bgra(tex, |px, tw, th, stride| {
+                            encoder.write_rgba_frame_letterboxed(px, tw, th, stride, true, *crop, *dest, pts, duration)
+                        });
+                    }
+                    res
+                }
+                PendingWinFrame::Black => encoder.write_black_frame(pts, duration),
+            }
+        };
 
         let mut reason = loop {
             let now = now_ns();
@@ -747,40 +944,56 @@ fn record_window(
                 last_valid = Some((tex, crop, dest));
                 got_new = true;
             }
-            let Some((pts, duration)) = pacer.next_timing(now, got_new) else {
+            let has_frame_or_iconic = last_valid.is_some() || unsafe { IsIconic(hwnd) }.as_bool();
+            if !has_frame_or_iconic {
+                if Instant::now() > first_deadline {
+                    break StopReason::Error(tr("VRChat's window did not deliver a frame. Make sure it is not minimized.").into());
+                }
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
+            }
+            let Some(step) = pacer.step(now, got_new) else {
                 std::thread::sleep(Duration::from_millis(2));
                 continue;
             };
 
-            let write_res = if let Some((tex, crop, dest)) = &last_valid {
-                let mut res = if !cpu {
-                    encoder.write_gpu_frame_letterboxed(tex, *crop, *dest, pts, duration)
-                } else {
-                    Err(anyhow!("cpu")) // i18n: not shown
-                };
-                if res.is_err() && !cpu && !submitted {
-                    cpu = true;
+            let mut emitted_timing: Option<(i64, i64)> = None;
+            match step {
+                PacedStep::Immediate { pts_100ns, duration_100ns } => {
+                    let cur = if let Some((tex, crop, dest)) = &last_valid {
+                        PendingWinFrame::Texture(tex.clone(), *crop, *dest)
+                    } else {
+                        first_deadline = Instant::now() + Duration::from_secs(3);
+                        PendingWinFrame::Black
+                    };
+                    if let Err(e) = write_win_frame(&mut encoder, &mut wgc, &mut cpu, submitted, &cur, pts_100ns, duration_100ns) {
+                        break StopReason::Error(format!("{e:#}"));
+                    }
+                    emitted_timing = Some((pts_100ns, duration_100ns));
                 }
-                if cpu {
-                    res = wgc.read_bgra(tex, |px, tw, th, stride| {
-                        encoder.write_rgba_frame_letterboxed(px, tw, th, stride, true, *crop, *dest, pts, duration)
-                    });
+                PacedStep::Advance { emit_prev, .. } => {
+                    if let (Some((pts_100ns, duration_100ns)), Some(prev)) = (emit_prev, pending_win.take()) {
+                        if let Err(e) = write_win_frame(&mut encoder, &mut wgc, &mut cpu, submitted, &prev, pts_100ns, duration_100ns) {
+                            break StopReason::Error(format!("{e:#}"));
+                        }
+                        emitted_timing = Some((pts_100ns, duration_100ns));
+                    }
+                    if let Some((tex, crop, dest)) = &last_valid {
+                        match copy_gpu_snapshot(&device, &context, tex, &mut pending_win_cache) {
+                            Ok(copy) => pending_win = Some(PendingWinFrame::Texture(copy, *crop, *dest)),
+                            Err(e) => break StopReason::Error(format!("{e:#}")),
+                        }
+                    } else {
+                        first_deadline = Instant::now() + Duration::from_secs(3);
+                        pending_win = Some(PendingWinFrame::Black);
+                    }
                 }
-                res
-            } else if unsafe { IsIconic(hwnd) }.as_bool() {
-                first_deadline = Instant::now() + Duration::from_secs(3);
-                encoder.write_black_frame(pts, duration)
-            } else if Instant::now() > first_deadline {
-                break StopReason::Error(tr("VRChat's window did not deliver a frame. Make sure it is not minimized.").into());
-            } else {
-                continue;
-            };
-            if let Err(e) = write_res {
-                break StopReason::Error(format!("{e:#}"));
             }
 
-            submitted = true;
-            last_end = epoch + ((pts + duration) as u64) * 100;
+            if let Some((pts, duration)) = emitted_timing {
+                submitted = true;
+                last_end = epoch + ((pts + duration) as u64) * 100;
+            }
             let seconds = (now - epoch) / 1_000_000_000;
             if reported != Some(seconds) {
                 progress(RecordProgress { path: &path, source: source_name, seconds, audio_system_fallback: audio.system_fallback.load(Ordering::Acquire) });
@@ -807,6 +1020,17 @@ fn record_window(
             }
         };
 
+        let stop_now = now_ns();
+        if let (Some((pts, duration)), Some(prev)) = (pacer.flush_final(stop_now), pending_win.take()) {
+            if let Err(e) = write_win_frame(&mut encoder, &mut wgc, &mut cpu, submitted, &prev, pts, duration) {
+                if !matches!(reason, StopReason::Error(_)) {
+                    reason = StopReason::Error(format!("{e:#}"));
+                }
+            } else if encoder.video_frames() > 0 {
+                submitted = true;
+                last_end = epoch + ((pts + duration) as u64) * 100;
+            }
+        }
         audio.stop.store(true, Ordering::Release);
         for worker in audio.workers.drain(..) {
             if !matches!(worker.join(), Ok(Ok(()))) {
@@ -824,10 +1048,11 @@ fn record_window(
         }
         let frames = encoder.video_frames();
         if frames == 0 {
-            if let StopReason::Error(e) = reason {
-                anyhow::bail!("{e}");
+            match reason {
+                StopReason::User => return Err(anyhow::Error::new(crate::RecordingCancelledError)),
+                StopReason::Error(e) => return Err(anyhow::Error::new(crate::StartConditionError(e))),
+                _ => return Err(anyhow::Error::new(crate::StartConditionError(tr("VRChat's window did not deliver a frame. Make sure it is not minimized.").into()))),
             }
-            anyhow::bail!("{}", tr("VRChat's window did not deliver a frame. Make sure it is not minimized."));
         }
         let stats = encoder.finalize()?;
         let bytes = std::fs::metadata(&path)?.len();
@@ -860,29 +1085,126 @@ mod tests {
 
     #[test]
     fn source_fps_pacer_caps_at_120fps_handles_variable_rates_and_emits_static_heartbeats() {
-        let mut p = FramePacer::new(VideoFps::Source, 1_000_000_000);
-        // Simulate 200 fps source delivery (every 5 ms for 1 s) -> capped at <= 120 fps.
+        let epoch = 1_000_000_000u64;
+        let mut p = FramePacer::new(VideoFps::Source, epoch);
         let mut emitted = Vec::new();
-        for i in 0..200u64 {
-            let t = 1_000_000_000 + i * 5_000_000;
-            if let Some((pts, dur)) = p.next_timing(t, true) {
-                if let Some(&(prev_pts, _)) = emitted.last() {
-                    assert!(pts > prev_pts, "timestamps must strictly increase");
+        // 1) Exact reviewer edge case: PTS 0 ms, 250 ms (heartbeat), 260 ms (fresh frame), stop at 265 ms!
+        assert!(matches!(p.step(epoch, true), Some(PacedStep::Advance { emit_prev: None, new_pending_pts: 0 })));
+        if let Some(PacedStep::Advance { emit_prev: Some(e), .. }) = p.step(epoch + 250_000_000, false) {
+            emitted.push(e);
+        }
+        if let Some(PacedStep::Advance { emit_prev: Some(e), .. }) = p.step(epoch + 260_000_000, true) {
+            emitted.push(e);
+        }
+        if let Some(final_e) = p.flush_final(epoch + 265_000_000) {
+            emitted.push(final_e);
+        }
+        assert_eq!(emitted, vec![(0, 2_500_000), (2_500_000, 100_000), (2_600_000, 50_000)], "each frame's duration must match next PTS and final frame must cap at stop");
+
+        // 2) 5-minute simulated timeline with 90 -> 45 -> 144 Hz, static pauses, and stop 5 ms after a heartbeat.
+        let mut p5 = FramePacer::new(VideoFps::Source, epoch);
+        let mut samples: Vec<(i64, i64)> = Vec::new();
+        let mut t_ns = epoch;
+        let mut push_segment = |duration_s: u64, hz: u64| {
+            let end_ns = t_ns + duration_s * 1_000_000_000;
+            if hz == 0 {
+                // Static pause polled every 10 ms with fresh=false.
+                while t_ns < end_ns {
+                    if let Some(PacedStep::Advance { emit_prev: Some(e), .. }) = p5.step(t_ns, false) {
+                        samples.push(e);
+                    }
+                    t_ns += 10_000_000;
                 }
-                assert!(dur > 0);
-                emitted.push((pts, dur));
+            } else {
+                let step_ns = 1_000_000_000 / hz;
+                while t_ns < end_ns {
+                    if let Some(PacedStep::Advance { emit_prev: Some(e), .. }) = p5.step(t_ns, true) {
+                        samples.push(e);
+                    }
+                    t_ns += step_ns;
+                }
             }
+        };
+        push_segment(60, 90);
+        push_segment(60, 45);
+        push_segment(60, 144); // capped <= 120 fps
+        push_segment(60, 0);   // 4 fps static heartbeats
+        push_segment(60, 60);
+        // Stop 5 ms after the last emitted timestamp.
+        let stop_ns = t_ns + 5_000_000;
+        if let Some(last) = p5.flush_final(stop_ns) {
+            samples.push(last);
         }
-        assert!(emitted.len() <= 120 && emitted.len() >= 90, "expected ~100-120 capped frames, got {}", emitted.len());
-        // Static scene for 1 second with no new frames -> heartbeat every 250 ms (~4 frames).
-        let mut heartbeats = 0;
-        for i in 1..=50u64 {
-            let t = 2_000_000_000 + i * 20_000_000;
-            if p.next_timing(t, false).is_some() {
-                heartbeats += 1;
-            }
+        // Every adjacent pair must satisfy pts_i + dur_i == pts_{i+1} with zero gaps or overlaps!
+        for win in samples.windows(2) {
+            assert_eq!(win[0].0 + win[0].1, win[1].0, "duration must equal delta to next PTS: {win:?}");
+            assert!(win[0].1 > 0);
         }
-        assert!((3..=5).contains(&heartbeats), "expected 3..=5 static heartbeats, got {heartbeats}");
+        let total_s = samples.last().map(|(pts, dur)| (*pts + *dur) as f64 / 10_000_000.0).unwrap();
+        assert!((total_s - 300.0).abs() < 0.2, "5-minute timeline duration drifted: {total_s:.3}s");
+        // Check 144 Hz segment (120..180 s) stayed capped <= 120 fps and static segment (180..240 s) stayed ~4 fps!
+        let seg_144 = samples.iter().filter(|(pts, _)| *pts >= 1_200_000_000 && *pts < 1_800_000_000).count();
+        let seg_static = samples.iter().filter(|(pts, _)| *pts >= 1_800_000_000 && *pts < 2_400_000_000).count();
+        assert!(seg_144 <= 60 * 120 + 2 && seg_144 >= 60 * 65, "144Hz segment capped cleanly: {seg_144}");
+        assert!((235..=245).contains(&seg_static), "60s static segment must emit ~240 heartbeats, got {seg_static}");
+    }
+
+    #[test]
+    fn source_fps_spout_records_rate_changes_and_static_hold_without_duplicates() {
+        let name = format!("Orbiters-Video-SourceFps-{}-{}", std::process::id(), now_ns());
+        let mut sender = orbiters_spout::Sender::new(&name, 160, 120).unwrap();
+        sender.send_rgba(&vec![32u8; 160 * 120 * 4]).unwrap();
+        let dir = std::env::temp_dir().join(format!("{name}-out"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let config = RecordConfig {
+            world_name: "SourceRate".into(),
+            settings: VideoSettings { dir: dir.clone(), fps: VideoFps::Source, ..Default::default() },
+            vrchat_pid: std::process::id(),
+            spout_sender: name.clone(),
+            mic_id: None,
+            target: VideoTarget::SpoutCamera,
+        };
+        let control = Arc::new(RecordingControl::default());
+        let stop_feeder = Arc::new(AtomicBool::new(false));
+        let result = std::thread::scope(|scope| {
+            let beat = &control;
+            let done = &stop_feeder;
+            let feeder = scope.spawn(move || {
+                // Keep indicator alive while publishing: 0.4s @ ~90Hz, 0.4s @ ~45Hz, 0.4s @ ~144Hz, 1.0s static hold.
+                let mut frame_n = 1u8;
+                let mut push_for = |dur: Duration, interval: Duration| {
+                    let until = Instant::now() + dur;
+                    while Instant::now() < until && !done.load(Ordering::Acquire) {
+                        beat.shown(now_ns());
+                        frame_n = frame_n.wrapping_add(3);
+                        let _ = sender.send_rgba(&vec![frame_n; 160 * 120 * 4]);
+                        std::thread::sleep(interval);
+                    }
+                };
+                push_for(Duration::from_millis(400), Duration::from_millis(11)); // ~90 Hz
+                push_for(Duration::from_millis(400), Duration::from_millis(22)); // ~45 Hz
+                push_for(Duration::from_millis(400), Duration::from_millis(7));  // ~144 Hz
+                // Static 1.0 s hold: sender stays open & accessible, publishes NOTHING new.
+                let hold_until = Instant::now() + Duration::from_secs(1);
+                while Instant::now() < hold_until && !done.load(Ordering::Acquire) {
+                    beat.shown(now_ns());
+                    std::thread::sleep(Duration::from_millis(40));
+                }
+                beat.stop();
+            });
+            control.shown(now_ns());
+            let r = record_sender(&config, &control, &name, |_| {}, || {});
+            stop_feeder.store(true, Ordering::Release);
+            feeder.join().unwrap();
+            r
+        });
+        let res = result.expect("Source FPS Spout recording must succeed");
+        let info = crate::probe_mp4(&res.path).unwrap();
+        // With 1.2s active (~90/45/120Hz -> ~80-115 frames) + 1.0s static (~4 heartbeats),
+        // total frames must be well below 120*2.2=264 (proving the 1s static hold did NOT record 120 duplicates!).
+        assert!(info.video_frames >= 25 && info.video_frames < 170, "unexpected Source frame count (duplicates?): {}", info.video_frames);
+        assert!(info.duration_s >= 1.8 && info.duration_s <= 3.0, "duration should match ~2.2s real time, got {:.2}s", info.duration_s);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

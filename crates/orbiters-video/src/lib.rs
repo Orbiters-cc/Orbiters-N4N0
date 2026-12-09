@@ -170,6 +170,23 @@ pub fn is_start_condition_error(err: &anyhow::Error) -> bool {
     err.chain().any(|c| c.is::<StartConditionError>())
 }
 
+/// The user stopped or cancelled recording before any frame was recorded (not an error).
+#[derive(Clone, Copy, Debug)]
+pub struct RecordingCancelledError;
+
+impl std::fmt::Display for RecordingCancelledError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("recording cancelled before first frame")
+    }
+}
+
+impl std::error::Error for RecordingCancelledError {}
+
+/// Whether `err` indicates the recording was cleanly cancelled by the user before writing any frame.
+pub fn is_cancelled_error(err: &anyhow::Error) -> bool {
+    err.chain().any(|c| c.is::<RecordingCancelledError>())
+}
+
 /// Checks that `dir` (or its nearest existing ancestor if `dir` is not yet created) has at least `min_bytes` of free space.
 pub fn check_disk_space_at(dir: &Path, min_bytes: u64) -> anyhow::Result<u64> {
     let mut probe = dir;

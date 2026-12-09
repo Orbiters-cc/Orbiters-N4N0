@@ -16,7 +16,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{RegCloseKey, RegEnumValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ};
 use windows::Win32::System::Threading::{CreateEventW, GetCurrentThread, GetCurrentThreadId, SetEvent, SetThreadPriority, WaitForSingleObject, THREAD_PRIORITY_LOWEST};
@@ -226,6 +225,30 @@ struct RawSink {
 
 static RAW_SINK: Mutex<Option<Arc<RawSink>>> = Mutex::new(None);
 
+/// Processes one relative mouse packet against `fusion` and `counters`.
+/// Returns `true` ONLY when the packet was accepted AND at least one cover is currently visible,
+/// so off-screen anchors never wake the shared menu loop.
+pub(crate) fn record_relative_packet(
+    fusion: &Mutex<MouseViewFusion>,
+    gate_ctx: &GateContext,
+    counters: &MouseCounters,
+    t: f64,
+    dx: i32,
+    dy: i32,
+    gate: GateState,
+) -> bool {
+    counters.last_gate_bits.store(u32::from(gate.bits()), Ordering::Relaxed);
+    counters.packets.fetch_add(1, Ordering::Relaxed);
+    let accepted = fusion.locked().push_mouse(t, dx, dy, gate);
+    if accepted {
+        counters.dx_accepted.fetch_add(dx, Ordering::Relaxed);
+        counters.dy_accepted.fetch_add(dy, Ordering::Relaxed);
+        gate_ctx.has_covers.load(Ordering::Relaxed)
+    } else {
+        false
+    }
+}
+
 unsafe extern "system" fn raw_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == WM_INPUT {
         let mut size = std::mem::size_of::<RAWINPUT>() as u32;
@@ -254,16 +277,9 @@ unsafe extern "system" fn raw_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
                 let sink = RAW_SINK.locked().clone();
                 if let Some(sink) = sink {
                     let gate = sink.gate.probe();
-                    sink.counters.last_gate_bits.store(u32::from(gate.bits()), Ordering::Relaxed);
-                    sink.counters.packets.fetch_add(1, Ordering::Relaxed);
-                    let accepted = sink.fusion.locked().push_mouse(t, dx, dy, gate);
-                    if accepted {
-                        sink.counters.dx_accepted.fetch_add(dx, Ordering::Relaxed);
-                        sink.counters.dy_accepted.fetch_add(dy, Ordering::Relaxed);
-                        if sink.gate.has_covers.load(Ordering::Relaxed) && sink.wake_handle != 0 {
-                            // SAFETY: live auto-reset Win32 event owned by `RawMouse`.
-                            let _ = unsafe { SetEvent(HANDLE(sink.wake_handle as *mut _)) };
-                        }
+                    if record_relative_packet(&sink.fusion, &sink.gate, &sink.counters, t, dx, dy, gate) && sink.wake_handle != 0 {
+                        // SAFETY: live auto-reset Win32 event owned by `RawMouse`.
+                        let _ = unsafe { SetEvent(HANDLE(sink.wake_handle as *mut _)) };
                     }
                 }
             }
@@ -376,14 +392,40 @@ impl Drop for RawMouse {
     }
 }
 
-/// Waits for the next DWM composition / display VBlank so covers redraw at exact display rate
-/// (60 / 120 / 144 / 165 / 240 Hz) while moving, with a spin guard if DWM returns immediately.
+/// Computes a bounded wait duration (seconds) until the next predicted display refresh,
+/// preventing compositor stalls or bad timing values from holding the menu loop.
+pub(crate) fn bounded_refresh_delay_s(now: f64, shows_at: f64) -> f64 {
+    let delta = shows_at - now;
+    if delta.is_finite() {
+        delta.clamp(0.001, 0.016)
+    } else {
+        0.008
+    }
+}
+
+/// Waits up to one display refresh (bounded at 16 ms) using a high-resolution waitable timer so
+/// moving covers redraw smoothly without `DwmFlush` ever blocking unrelated menu work.
 pub(crate) fn wait_display_refresh() {
-    let began = Instant::now();
-    // SAFETY: plain DWM synchronization query.
-    let ok = unsafe { DwmFlush() }.is_ok();
-    if !ok || began.elapsed() < Duration::from_millis(1) {
-        std::thread::sleep(Duration::from_millis(4));
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows::Win32::Foundation::WAIT_FAILED;
+    use windows::Win32::System::Threading::{CreateWaitableTimerExW, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS};
+    thread_local! {
+        static TIMER: Option<OwnedHandle> = unsafe {
+            CreateWaitableTimerExW(None, PCWSTR::null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0)
+                .ok()
+                .map(|h| OwnedHandle::from_raw_handle(h.0))
+        };
+    }
+    let delay = bounded_refresh_delay_s(timing::seconds(), timing::shows_at());
+    let waited = TIMER.with(|timer| {
+        timer.as_ref().is_some_and(|timer| unsafe {
+            let handle = HANDLE(timer.as_raw_handle());
+            let due = -(delay * 10_000_000.0).round() as i64;
+            SetWaitableTimer(handle, &due, 0, None, None, false).is_ok() && WaitForSingleObject(handle, 17) != WAIT_FAILED
+        })
+    });
+    if !waited {
+        std::thread::sleep(Duration::from_secs_f64(delay));
     }
 }
 
@@ -790,6 +832,17 @@ fn flight_loop(dir: PathBuf, rx: Receiver<FlightRec>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_display_refresh_wait_is_bounded_against_compositor_stalls() {
+        assert!((bounded_refresh_delay_s(10.0, 10.007) - 0.007).abs() < 1e-6);
+        assert_eq!(bounded_refresh_delay_s(10.0, 25.0), 0.016);
+        assert_eq!(bounded_refresh_delay_s(10.0, 9.0), 0.001);
+        assert_eq!(bounded_refresh_delay_s(10.0, f64::NAN), 0.008);
+        let began = Instant::now();
+        wait_display_refresh();
+        assert!(began.elapsed() < Duration::from_millis(80), "bounded refresh wait took {:?}", began.elapsed());
+    }
 
     #[test]
     fn review_only_the_center_lock_of_the_game_allows_mouse_look() {

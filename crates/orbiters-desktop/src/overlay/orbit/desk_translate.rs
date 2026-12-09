@@ -893,7 +893,7 @@ impl Host {
         if gate_in.menu_settled {
             gate_ctx.confirmed_menu_settled();
         }
-        gate_ctx.set_menus(gate_in.vrchat_menu_open || covered, gate_in.n4n0_menu_open, picture.is_some(), !self.labels.shown.is_empty());
+        gate_ctx.set_menus(gate_in.vrchat_menu_open || covered, gate_in.n4n0_menu_open, picture.is_some(), self.labels.has_visible_covers());
 
         // A menu over the view, another window, another size, a world/instance change, the camera's picture or the window:
         // what showed was for a view that may not be there when it comes back (verify-r15).
@@ -944,6 +944,7 @@ impl Host {
         };
         let draw_began = Instant::now();
         let counts = self.labels.animate_fused(dt, hide, moving, live_view, self.placed_view.as_ref(), origin, client_u32.unwrap_or([0, 0]));
+        gate_ctx.has_covers.store(self.labels.has_visible_covers(), Ordering::Relaxed);
         let draw_ms = draw_began.elapsed().as_secs_f32() * 1000.0;
         let present_ms = ((shows_at - timing::seconds()) * 1000.0).max(0.0) as f32;
 
@@ -989,15 +990,15 @@ impl Host {
         self.report(backend, status);
     }
 
-    /// True while covers exist AND either the view is actively moving (mouse or optical) or a cover is
-    /// fading: the desktop loop then synchronizes to display refresh (`DwmFlush`). False while still
-    /// so the overlay idles with zero redraws until mouse input wakes it.
+    /// True while visible covers exist AND either the view is actively moving (mouse or optical) or a cover is
+    /// fading: the desktop loop then waits for the predicted display refresh. False while still or when
+    /// all anchors are off-screen so the overlay idles on its normal timed turn.
     pub fn needs_display_rate(&self) -> bool {
-        if self.labels.shown.is_empty() {
-            return false;
-        }
         if self.labels.animating() {
             return true;
+        }
+        if !self.labels.has_visible_covers() {
+            return false;
         }
         let fusion = self.shared.locked().fusion.clone();
         let active = fusion.locked().is_active(timing::seconds());
@@ -1368,6 +1369,11 @@ impl<W: Surface> Labels<W> {
         }
     }
 
+    /// True while at least one cover is currently visible on screen (not off-screen `away`).
+    fn has_visible_covers(&self) -> bool {
+        self.shown.iter().any(|s| !s.away && s.shown_dir.is_some())
+    }
+
     /// True while any active visible cover is mid-fade.
     fn animating(&self) -> bool {
         self.shown
@@ -1667,8 +1673,10 @@ fn follow_run(shared: &Mutex<Shared>, stop: &AtomicBool) {
             std::thread::sleep(Duration::from_millis(30));
             continue;
         }
-        if !g.fresh || g.time - last_t < 1.0 / MOST_FRAMES {
-            std::thread::sleep(Duration::from_millis(2));
+        let quiet = !camera && !fusion.locked().is_active(timing::seconds());
+        let min_interval = if quiet { 1.0 / 15.0 } else { 1.0 / MOST_FRAMES };
+        if !g.fresh || g.time - last_t < min_interval {
+            std::thread::sleep(Duration::from_millis(if quiet { 8 } else { 2 }));
             continue;
         }
         last_t = g.time;
@@ -2846,6 +2854,44 @@ mod tests {
 
     /// Mouse-driven view prediction moves covers with zero delay, clips them cleanly at client
     /// edges instead of dropping them, and keeps their world anchor alive once rotated off-screen.
+    #[test]
+    fn review_offscreen_anchor_does_not_wake_on_high_rate_mouse_stream() {
+        use super::super::desk_mouse::record_relative_packet;
+        use orbiters_translate::mouse_view::GateState;
+        let size = [960, 540];
+        let lens = Lens::new(size, FOV_DEFAULT_DEG);
+        let front = Pose::default();
+        let away = Pose { yaw: 2.2, pitch: 0.0 };
+        let v = lens.view(front);
+        let mut labels: Labels<Canvas> = Labels::default();
+        labels.place(&[quad_over(1, Rect::from_min_size(pos2(400., 250.), egui::vec2(80., 30.)), size)], &v);
+        labels.animate_fused(0.25, false, false, Some((front, lens, None)), Some(&v), Some(Pos2::ZERO), size);
+        assert!(labels.has_visible_covers());
+
+        // Turn away: cover is retained off-screen, so visible flag drops to false.
+        let c_away = labels.animate_fused(0.016, false, false, Some((away, lens, None)), Some(&v), Some(Pos2::ZERO), size);
+        assert_eq!(c_away.away, 1);
+        assert!(!labels.has_visible_covers());
+
+        let fusion = Mutex::new(MouseViewFusion::new(Default::default(), None));
+        let gate_ctx = GateContext::default();
+        let counters = MouseCounters::default();
+        gate_ctx.set_menus(false, false, false, labels.has_visible_covers());
+        let mut wakeups = 0u32;
+        for i in 0..200 {
+            if record_relative_packet(&fusion, &gate_ctx, &counters, i as f64 * 0.002, 5, 0, GateState::OPEN) {
+                wakeups += 1;
+            }
+        }
+        assert_eq!(wakeups, 0, "off-screen anchor woke the menu loop {wakeups} times");
+
+        // Turning back restores visibility and packets wake again.
+        labels.animate_fused(0.016, false, false, Some((front, lens, None)), Some(&v), Some(Pos2::ZERO), size);
+        assert!(labels.has_visible_covers());
+        gate_ctx.set_menus(false, false, false, labels.has_visible_covers());
+        assert!(record_relative_packet(&fusion, &gate_ctx, &counters, 1.0, 5, 0, GateState::OPEN));
+    }
+
     #[test]
     fn review_a_stalled_frame_still_has_its_real_age() {
         let (t, age) = frame_show_time(100.0, 100.25);

@@ -1285,7 +1285,7 @@ impl Controller {
                     self.vrchat_qr_finish_state(generation, &identity, &stamp, QrState::Failed(e.to_string()));
                     return;
                 }
-                Ok(DeviceStatus::Approved) => {
+                Ok(DeviceStatus::Approved(approval)) => {
                     // Wipe the device code and verification URL immediately on approval.
                     drop(auth);
                     let claimed = {
@@ -1310,7 +1310,7 @@ impl Controller {
                         st.revision = st.revision.wrapping_add(1);
                     });
                     let mut c = client.locked();
-                    let mut result = c.with_operation(operation, Client::finish_device_login).map(Some);
+                    let mut result = c.with_operation(operation, |client| client.finish_device_login(approval)).map(Some);
                     let portrait = if let Ok(Some(Login::SignedIn(u))) = &result {
                         if !u.picture().is_empty() {
                             c.image(u.picture()).ok().and_then(picture)

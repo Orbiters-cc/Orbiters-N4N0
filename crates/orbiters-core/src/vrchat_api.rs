@@ -1598,7 +1598,7 @@ impl Client {
     pub fn hand_over(&mut self, gate: Arc<Gate>) -> Client {
         // A session another device gave under one Orbiters member does not go to another member's grant (S04).
         let foreign = self.cookies.owner.as_ref().is_some_and(|o| gate.owner().as_ref() != Some(o));
-        if foreign {
+        if foreign || (self.device_user.is_some() && self.allowed.owner() != gate.owner()) {
             self.clear();
         }
         let user = self.set_user(None);
@@ -1773,10 +1773,11 @@ impl Client {
         self.pace(family)?;
         let verifying = family == "auth" && url.contains("/twofactorauth/") && url.ends_with("/verify");
         // A request of a signed-in session (not a password, not a code under way): a 401 to it is looked into once.
-        let of_session = basic.is_none() && self.pending_methods.is_empty() && !self.cookies.auth.is_empty();
+        let device_endpoint = url.strip_prefix(BASE).is_some_and(|path| path.starts_with("/auth/device/"));
+        let of_session = !device_endpoint && basic.is_none() && self.pending_methods.is_empty() && !self.cookies.auth.is_empty();
         let again = (method == "GET").then(|| (url.clone(), body.clone()));
         let session_host = url.starts_with("https://api.vrchat.cloud/") || url.starts_with("https://files.vrchat.cloud/");
-        let cookie = if session_host { self.cookies.header() } else { String::new() };
+        let cookie = if session_host && !device_endpoint { self.cookies.header() } else { String::new() };
         self.permitted()?;
         let unknown = ambiguous(method, family);
         let shape_url = url.clone();
@@ -1809,7 +1810,7 @@ impl Client {
         self.permitted().map_err(|e| if unknown { Error::OutcomeUnknown } else { e })?;
         let before = self.cookies.clone();
         // Device challenges have no authenticated session until an approved status response.
-        if session_host && !shape_url.strip_prefix(BASE).is_some_and(|p| p.starts_with("/auth/device/")) {
+        if session_host && !device_endpoint {
             self.cookies.absorb(&response.cookies);
         }
         if !before.auth.is_empty() && self.cookies.auth.is_empty() {
@@ -1929,7 +1930,7 @@ impl Client {
         parse_device_login(&body)
     }
     /// Polls VRChat for approval of a pending QR code sign-in (`POST /api/1/auth/device/status`).
-    /// On `DeviceStatus::Approved`, VRChat's `Set-Cookie` headers have been absorbed into memory; call [`Self::finish_device_login`].
+    /// The approval belongs to this attempt until its caller commits it with [`Self::finish_device_login`].
     pub fn poll_device_login(&mut self, device_code: &str) -> Result<DeviceStatus> {
         self.permitted()?;
         if device_code.is_empty() {
@@ -1943,10 +1944,10 @@ impl Client {
         if response.status == 200 {
             if let Some(user) = json.user {
                 if user.id.is_empty() { return Err(Error::InvalidResponse); }
-                self.cookies.absorb(&response.cookies);
-                if self.cookies.auth.is_empty() { return Err(Error::InvalidResponse); }
-                self.device_user = Some(user.id);
-                return Ok(DeviceStatus::Approved);
+                let mut approval = DeviceApproval { user: user.id, cookies: Cookies::default() };
+                approval.cookies.absorb(&zeroize::Zeroizing::new(response.cookies));
+                if approval.cookies.auth.is_empty() { return Err(Error::InvalidResponse); }
+                return Ok(DeviceStatus::Approved(approval));
             }
             return Ok(DeviceStatus::Pending);
         }
@@ -1961,11 +1962,10 @@ impl Client {
     }
     /// Completes a QR code sign-in after [`DeviceStatus::Approved`]: confirms the account (`GET /api/1/auth/user`),
     /// saves the encrypted session on disk, or surfaces a two-factor challenge if VRChat asks for one.
-    pub fn finish_device_login(&mut self) -> Result<Login> {
+    pub fn finish_device_login(&mut self, mut approval: DeviceApproval) -> Result<Login> {
         self.permitted()?;
-        if self.device_user.is_none() || self.cookies.auth.is_empty() {
-            return Err(Error::InvalidResponse);
-        }
+        self.cookies = std::mem::take(&mut approval.cookies);
+        self.device_user = Some(std::mem::take(&mut approval.user));
         (self.origin, self.signed_in_at) = ("qr_sign_in", None);
         self.current_login().map_err(device_error)
     }
@@ -4526,10 +4526,10 @@ pub(crate) mod tests {
         assert_eq!(next_device_poll_interval(Duration::from_secs(58)), Duration::from_secs(63));
         assert_eq!(c.poll_device_login(auth.code()), Err(Error::RateLimited(Duration::from_secs(1))));
         c.limiter.lock().unwrap().blocked = None;
-        assert_eq!(c.poll_device_login(auth.code()), Ok(DeviceStatus::Approved));
+        let DeviceStatus::Approved(approval) = c.poll_device_login(auth.code()).unwrap() else { panic!("expected approval") };
         drop(auth);
 
-        let login = c.finish_device_login().unwrap();
+        let login = c.finish_device_login(approval).unwrap();
         assert!(matches!(login, Login::SignedIn(ref u) if u.id == "usr_qr_1" && u.display_name == "QrPlayer"));
         assert!(c.signed_in());
         assert_eq!(c.signed_in_user_id(), Some("usr_qr_1"));
@@ -4566,8 +4566,9 @@ pub(crate) mod tests {
         assert_eq!(client.start_device_login().unwrap_err(), Error::Refused(400, String::new()));
         assert_eq!(client.poll_device_login("fixture"), Err(Error::Refused(400, String::new())));
         assert!(!client.holds_session());
-        assert_eq!(client.poll_device_login("fixture"), Ok(DeviceStatus::Approved));
-        assert_eq!(client.finish_device_login(), Err(Error::InvalidResponse));
+        let DeviceStatus::Approved(approval) = client.poll_device_login("fixture").unwrap() else { panic!("expected approval") };
+        assert!(!client.holds_session(), "polling alone must never install even an approved cookie");
+        assert_eq!(client.finish_device_login(approval), Err(Error::InvalidResponse));
         assert!(!client.holds_session());
     }
 
@@ -4604,8 +4605,8 @@ pub(crate) mod tests {
             response(200, r#"{"id":"usr_2fa","displayName":"TwoFactorPlayer"}"#, &[]),
         ]);
         let auth = c.start_device_login().unwrap();
-        assert_eq!(c.poll_device_login(auth.code()), Ok(DeviceStatus::Approved));
-        assert_eq!(c.finish_device_login(), Ok(Login::TwoFactor(vec![TwoFactor::Totp, TwoFactor::Recovery])));
+        let DeviceStatus::Approved(approval) = c.poll_device_login(auth.code()).unwrap() else { panic!("expected approval") };
+        assert_eq!(c.finish_device_login(approval), Ok(Login::TwoFactor(vec![TwoFactor::Totp, TwoFactor::Recovery])));
         let done = c.verify(TwoFactor::Totp, "123456").unwrap();
         assert!(matches!(done, Login::SignedIn(u) if u.id == "usr_2fa"));
     }
@@ -4645,10 +4646,26 @@ impl DeviceLogin {
     }
 }
 
+/// An approval racing cancellation or a grant change is dropped without installing the cookie.
+#[derive(PartialEq)]
+pub struct DeviceApproval {
+    user: String,
+    cookies: Cookies,
+}
+impl std::fmt::Debug for DeviceApproval {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("(hidden)") }
+}
+impl Drop for DeviceApproval {
+    fn drop(&mut self) {
+        wipe(&mut self.cookies.auth);
+        wipe(&mut self.cookies.two_factor_auth);
+    }
+}
+
 /// Outcome of polling `POST /api/1/auth/device/status`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum DeviceStatus {
-    Approved,
+    Approved(DeviceApproval),
     Pending,
     SlowDown,
     Expired,

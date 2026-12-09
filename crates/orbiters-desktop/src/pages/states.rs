@@ -241,7 +241,7 @@ fn cards_page(ui: &mut Ui, cx: &mut Cx, page: &mut StatesPage, view: &StatesView
         if back.show_at(ui, Rect::from_min_size(rect.min, vec2(w, 32.0))).clicked() {
             out.push(Out::Home);
         }
-        super::heading(ui, Rect::from_min_max(pos2(rect.left(), rect.top() + 44.0), rect.max), tr("N4N0 menu"), tr("Avatar state"), Some(&sub));
+        super::heading(ui, Rect::from_min_max(pos2(rect.left(), rect.top() + 44.0), rect.max), tr("VRChat OSC"), tr("Avatar state"), Some(&sub));
     });
     pose_carry_card(ui, cx, 1, page, view, now);
     if view.avatars.is_empty() {
@@ -270,7 +270,8 @@ fn cards_page(ui: &mut Ui, cx: &mut Cx, page: &mut StatesPage, view: &StatesView
 /// Detected locomotion system on the worn avatar and the option to carry pose and vertical position across switches.
 fn pose_carry_card(ui: &mut Ui, cx: &mut Cx, index: usize, page: &mut StatesPage, view: &StatesView, now: f64) {
     let status_line = match &view.locomotion {
-        Some(loco) => tr!("{system} found", system = loco.system_name),
+        Some(loco) if loco.secondary_systems.is_empty() => tr!("{system} found", system = loco.system_name),
+        Some(loco) => tr!("{system} found (+ {others})", system = loco.system_name, others = loco.secondary_systems.join(", ")),
         None if view.avatar_id.is_some() => tr("No supported locomotion system found on this avatar").to_string(),
         None => tr("VRChat's avatar is not known yet").to_string(),
     };
@@ -288,9 +289,10 @@ fn pose_carry_card(ui: &mut Ui, cx: &mut Cx, index: usize, page: &mut StatesPage
             None
         }
     });
+    let base_desc = tr("Carries your pose and height over VRChat OSC when you switch avatars, without needing N4N0 on the avatar. Exact on the same locomotion system, and matched to the closest pose and height across GoGo Loco, WetCat and Nirvash.");
     let desc = match extra_note {
-        Some(note) => format!("{} {note}", tr("Matches the closest supported pose. Height carries between GoGo Loco avatars, or between WetCat and Nirvash when their controls allow it.")),
-        None => tr("Matches the closest supported pose. Height carries between GoGo Loco avatars, or between WetCat and Nirvash when their controls allow it.").to_string(),
+        Some(note) => format!("{base_desc} {note}"),
+        None => base_desc.to_string(),
     };
     let mut keep_pose = page.pending_keep_pose.map(|(on, _)| on).unwrap_or_else(|| cx.snap.settings.n4n0.keep_pose());
     section(ui, cx, index, icons::PERSON_ARMS_SPREAD, tr("Pose across avatars"), Some(&status_line), |ui| {

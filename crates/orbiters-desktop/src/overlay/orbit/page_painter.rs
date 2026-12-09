@@ -386,6 +386,7 @@ impl Engine {
                     if *retro { super::menu_retro::draw_for(p, egui::Pos2::ZERO, &view, *hide_keyboard); }
                     else { panels::menu_page_for(p, &view, *hide_keyboard, *field_focused); }
                     panels::history_sheet::draw_on_menu(p, menu, *hide_keyboard, &request.facts.history.rows, request.facts.history.copied, hover, request.pressed);
+                    panels::draw_states_locomotion_footer(p, menu, request.facts.states_locomotion.as_ref());
                 }
                 Scene::Worlds(scene) => scene.draw(p),
             });

@@ -1,18 +1,21 @@
 {
   "Avatar state": "Estado del avatar",
+  "Carries your pose and height over VRChat OSC when you switch avatars, without needing N4N0 on the avatar. Exact on the same locomotion system, and matched to the closest pose and height across GoGo Loco, WetCat and Nirvash.": "Mantiene tu pose y altura mediante VRChat OSC al cambiar de avatar, sin necesidad de tener N4N0 en el avatar. Exacta en el mismo sistema de locomoción y ajustada a la pose y altura más cercanas entre GoGo Loco, WetCat y Nirvash.",
+  "Could not restore your pose on {system}: reset to neutral.": "No se pudo restaurar tu pose en {system}: se restableció a la postura neutra.",
   "Desktop crouch or prone posture is driven by VRChat and cannot be set over OSC.": "La postura agachada o tumbada en escritorio la controla VRChat y no se puede cambiar por OSC.",
   "Every parameter OSC can set, your locomotion pose and the avatar's size (N4N0's own stay out)": "Cada parámetro que OSC puede ajustar, tu pose de locomoción y el tamaño del avatar (los de N4N0 quedan fuera)",
-  "GoGoLoco WetCat Nirvash locomotion height float carry avatar change": "GoGoLoco WetCat Nirvash locomoción altura flotar mantener cambio avatar",
+  "GoGoLoco WetCat Nirvash Lastation locomotion height float carry avatar change OSC": "GoGoLoco WetCat Nirvash Lastation locomoción altura flotar mantener cambio avatar OSC",
   "Include avatar pose": "Incluir pose del avatar",
   "Keep my pose when I change avatar": "Mantener mi pose al cambiar de avatar",
-  "Matches the closest supported pose. Height carries between GoGo Loco avatars, or between WetCat and Nirvash when their controls allow it.": "Elige la pose disponible más parecida. Conserva la altura entre avatares con GoGo Loco, o entre avatares con WetCat o Nirvash si sus controles lo permiten.",
   "No locomotion pose was saved with it": "Este estado no incluye ninguna pose de locomoción",
   "No supported locomotion system found on this avatar": "No se encontró ningún sistema de locomoción compatible en este avatar",
   "Pose across avatars": "Pose entre avatares",
   "Pose mirror and Desktop crouch or prone are local to VRChat and cannot be set over OSC.": "El espejo de pose y agacharse o tumbarse en escritorio son locales en VRChat y no se pueden cambiar por OSC.",
   "Puts the avatar's pose back too ({count} of its parameters)": "También restaura la pose del avatar ({count} de sus parámetros)",
   "This system cannot lower your avatar below floor level.": "Este sistema no puede bajar tu avatar por debajo del nivel del suelo.",
+  "VRChat OSC": "VRChat OSC",
   "Your avatar's saved states and carried pose.": "Los estados guardados y la pose mantenida de tu avatar.",
   "Your avatar's state and pose": "Estado y pose de tu avatar",
-  "{system} found": "{system} detectado"
+  "{system} found": "{system} detectado",
+  "{system} found (+ {others})": "{system} detectado (+ {others})"
 }

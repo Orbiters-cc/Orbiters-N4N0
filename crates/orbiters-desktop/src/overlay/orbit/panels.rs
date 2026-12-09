@@ -1220,6 +1220,8 @@ pub struct Facts {
     /// Calls are not open to this Orbiters account (N4N0 calls): Call stays on All tools, greyed out, "Coming soon".
     pub calls_soon: bool,
     pub can_states: bool,
+    /// Locomotion system status shown in the footer of the overlay's Avatar state sheet (`(text, detected)`).
+    pub states_locomotion: Option<(String, bool)>,
     pub can_light: bool,
     /// In VR, a close on the sheet and the wing.
     pub vr_close: bool,
@@ -4517,6 +4519,19 @@ pub fn menu_page_for(p: &Painter, view: &crate::overlay::menu_ui::View, hide_key
     } else {
         crate::overlay::menu_ui::draw_for(p, Pos2::ZERO, view, hide_keyboard, field_focused);
     }
+}
+
+/// Footer strip on the overlay's Avatar state sheet naming the recognised locomotion system (or saying none was found).
+pub fn draw_states_locomotion_footer(p: &Painter, menu: &orbiters_n4n0_core::menu::Menu, info: Option<&(String, bool)>) {
+    if menu.page != orbiters_n4n0_core::menu::Page::States {
+        return;
+    }
+    let Some((line, found)) = info else { return };
+    let y = 561.0;
+    let dot_color = if *found { look::accent() } else { look::muted() };
+    p.circle_filled(pos2(40.0, y), 4.0, dot_color);
+    let color = if *found { look::label() } else { look::muted() };
+    p.text(pos2(54.0, y), Align2::LEFT_CENTER, line, look::font(15.5, weight::MEDIUM), color);
 }
 
 pub fn paint_sheet(p: &Painter, sheet: Sheet, facts: &Facts, hover: Option<usize>, pressed: Option<usize>) {

@@ -461,12 +461,14 @@ pub trait Transport: Send + Sync {
     fn get(&self, url: &str, user_agent: &str) -> Result<Answer, String>;
 }
 
-/// Over https, at most 4 MB, 15 s.
+/// Over https, at most 4 MB, 15 s. It sends no Orbiters credential (only the words searched, to the databases above), and
+/// still has the origin guard every client of the app has, so that none ever could.
 pub struct Https(ureq::Agent);
 
 impl Default for Https {
     fn default() -> Self {
         let agent = ureq::Agent::config_builder()
+            .middleware(crate::origin::guard)
             .tls_config(crate::http_tls())
             .https_only(true)
             .http_status_as_error(false)

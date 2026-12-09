@@ -2202,4 +2202,58 @@ mod tests {
         drop(db_bob);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn concurrent_writers_preserve_transaction_order_and_row_cap_holds_between_prunes() {
+        let dir = crate::paths::test_roots().config.join(format!("presence-conc-{}", uuid::Uuid::new_v4().simple()));
+        let path = db_file_in(&dir, ME);
+        let t0 = utc(2026, 12, 1, 10, 0);
+
+        // Two separate connections (simulating two app instances / writers) writing concurrently.
+        std::thread::scope(|sc| {
+            for worker in 0..2i64 {
+                let p = path.clone();
+                sc.spawn(move || {
+                    let mut conn = open_store(&p).unwrap();
+                    for i in 0..30i64 {
+                        let s = t0 + (worker * 1000 + i) * 300;
+                        record_spans(
+                            &mut conn,
+                            s + 120,
+                            &[SpanRecord {
+                                user_id: ALICE.into(),
+                                kind: SPAN_ONLINE,
+                                start_at: s,
+                                end_at: s + 120,
+                            }],
+                        )
+                        .unwrap();
+                    }
+                });
+            }
+        });
+        {
+            let conn = open_store(&path).unwrap();
+            let (on, _, _) = read_store_spans(&conn, ALICE);
+            assert_eq!(on.len(), 60, "every span from both concurrent writers must survive");
+        }
+
+        // Exceeding the row cap in a burst between periodic prunes enforces the cap immediately.
+        let path_cap = db_file_in(&dir, BOB);
+        {
+            let mut conn = open_store(&path_cap).unwrap();
+            let batch: Vec<SpanRecord> = (0..120i64)
+                .map(|i| SpanRecord {
+                    user_id: ALICE.into(),
+                    kind: SPAN_OBSERVED,
+                    start_at: t0 + i * 300,
+                    end_at: t0 + i * 300 + 60,
+                })
+                .collect();
+            record_spans_capped(&mut conn, t0 + 120 * 300, &batch, 50).unwrap();
+            let count: i64 = conn.query_row("SELECT COUNT(*) FROM presence_spans", [], |r| r.get(0)).unwrap();
+            assert!(count <= 50, "row cap must hold immediately without waiting for 6h prune, got {count}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

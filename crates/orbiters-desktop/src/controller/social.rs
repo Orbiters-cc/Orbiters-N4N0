@@ -61,17 +61,185 @@ pub(super) struct Runtime {
     /// shown as kept, is only what was written (review 1204 #5).
     rev: u64,
     saved: u64,
-    /// Local presence recorder state for the currently observed account (confirmed spans only).
-    presence_tracker: orbiters_core::presence_history::PresenceTracker,
-    presence_pending: Vec<orbiters_core::presence_history::SpanRecord>,
-    presence_flushed: Option<Instant>,
-    presence_pruned: Option<Instant>,
+    /// Dedicated background writer for local presence SQLite persistence (no SQLite I/O under `self.social`).
+    presence_writer: Option<PresenceWriter>,
     /// Monotonic id for presence heatmap requests across all surfaces (bumped on every request, hit or miss).
     presence_asked: u64,
     /// Independent active subscription per surface (Desktop modal vs Overlay Social sheet).
     presence_subs: std::collections::HashMap<crate::ipc::PresenceSurface, PresenceSubscription>,
     /// Per-friend cached raw presence intervals `((account, person), loaded_at, raw)`.
     presence_cache: Vec<((String, String), Instant, orbiters_core::presence_history::PersonPresenceRaw)>,
+}
+
+enum PresenceWriterMsg {
+    Observe {
+        account: String,
+        now_ts: i64,
+        friends: Vec<(String, bool)>,
+        owner_observable: bool,
+        owner_online: bool,
+    },
+    Terminate {
+        now_ts: i64,
+    },
+    Flush {
+        ack: std::sync::mpsc::SyncSender<()>,
+    },
+    Shutdown,
+}
+
+/// Dedicated background SQLite writer for presence spans: timer-driven flush and heartbeat independent of further
+/// UI/snapshot events, serialized in FIFO order with immediate row-cap enforcement and clean flush on drop.
+struct PresenceWriter {
+    tx: std::sync::mpsc::Sender<PresenceWriterMsg>,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+impl PresenceWriter {
+    fn start(flush_every: Duration, wall_heartbeat: bool) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<PresenceWriterMsg>();
+        let join = std::thread::Builder::new()
+            .name("presence-writer".into())
+            .spawn(move || presence_writer_loop(rx, flush_every, wall_heartbeat))
+            .ok();
+        Self { tx, join }
+    }
+
+    fn send(&self, msg: PresenceWriterMsg) {
+        let _ = self.tx.send(msg);
+    }
+
+    fn flush_handle(&self) -> std::sync::mpsc::Sender<PresenceWriterMsg> {
+        self.tx.clone()
+    }
+}
+
+impl Drop for PresenceWriter {
+    fn drop(&mut self) {
+        let _ = self.tx.send(PresenceWriterMsg::Shutdown);
+        if let Some(h) = self.join.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn presence_writer_loop(
+    rx: std::sync::mpsc::Receiver<PresenceWriterMsg>,
+    flush_every: Duration,
+    wall_heartbeat: bool,
+) {
+    use orbiters_core::presence_history::{PresenceTracker, SpanRecord};
+    use std::collections::HashMap;
+    use std::sync::mpsc::RecvTimeoutError;
+
+    let mut tracker = PresenceTracker::default();
+    let mut pending_account: Option<String> = None;
+    let mut pending: HashMap<(String, i64, i64), i64> = HashMap::new();
+    let mut pending_ts: i64 = 0;
+    let mut dirty_since: Option<Instant> = None;
+    let mut last_pruned: Option<Instant> = None;
+
+    let flush_pending = |pending_account: &mut Option<String>,
+                         pending: &mut HashMap<(String, i64, i64), i64>,
+                         pending_ts: i64,
+                         dirty_since: &mut Option<Instant>,
+                         last_pruned: &mut Option<Instant>| {
+        let Some(acct) = pending_account.as_deref() else {
+            pending.clear();
+            *dirty_since = None;
+            return;
+        };
+        if pending.is_empty() {
+            *dirty_since = None;
+            return;
+        }
+        let spans: Vec<SpanRecord> = pending
+            .drain()
+            .map(|((user_id, kind, start_at), end_at)| SpanRecord { user_id, kind, start_at, end_at })
+            .collect();
+        *dirty_since = None;
+        let prune = last_pruned.is_none_or(|t| t.elapsed() >= PRESENCE_PRUNE_EVERY);
+        if prune {
+            *last_pruned = Some(Instant::now());
+        }
+        flush_presence_spans(acct, pending_ts, &spans, prune);
+    };
+
+    let merge_spans = |pending: &mut HashMap<(String, i64, i64), i64>, spans: Vec<SpanRecord>| {
+        for s in spans {
+            let e = pending.entry((s.user_id, s.kind, s.start_at)).or_insert(s.end_at);
+            if s.end_at > *e {
+                *e = s.end_at;
+            }
+        }
+    };
+
+    loop {
+        let msg = if let Some(since) = dirty_since {
+            let wait = flush_every.saturating_sub(since.elapsed());
+            match rx.recv_timeout(wait) {
+                Ok(m) => Some(m),
+                Err(RecvTimeoutError::Timeout) => {
+                    flush_pending(&mut pending_account, &mut pending, pending_ts, &mut dirty_since, &mut last_pruned);
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => None,
+            }
+        } else if wall_heartbeat && tracker.is_active() {
+            match rx.recv_timeout(flush_every) {
+                Ok(m) => Some(m),
+                Err(RecvTimeoutError::Timeout) => {
+                    let ts = now();
+                    if let Some((acct, spans)) = tracker.heartbeat(ts) {
+                        pending_account = Some(acct);
+                        pending_ts = ts;
+                        merge_spans(&mut pending, spans);
+                        flush_pending(&mut pending_account, &mut pending, pending_ts, &mut dirty_since, &mut last_pruned);
+                    }
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => None,
+            }
+        } else {
+            rx.recv().ok()
+        };
+
+        match msg {
+            Some(PresenceWriterMsg::Observe { account, now_ts, friends, owner_observable, owner_online }) => {
+                if pending_account.as_deref().is_some_and(|a| a != account) {
+                    flush_pending(&mut pending_account, &mut pending, pending_ts, &mut dirty_since, &mut last_pruned);
+                    tracker.terminate();
+                }
+                pending_account = Some(account.clone());
+                pending_ts = now_ts;
+                let spans = tracker.observe(&account, now_ts, &friends, owner_observable, owner_online);
+                if !spans.is_empty() {
+                    merge_spans(&mut pending, spans);
+                    dirty_since.get_or_insert_with(Instant::now);
+                    if pending.len() >= 32 || dirty_since.is_some_and(|t| t.elapsed() >= flush_every) {
+                        flush_pending(&mut pending_account, &mut pending, pending_ts, &mut dirty_since, &mut last_pruned);
+                    }
+                }
+            }
+            Some(PresenceWriterMsg::Terminate { now_ts }) => {
+                tracker.terminate();
+                if pending_ts == 0 {
+                    pending_ts = now_ts;
+                }
+                flush_pending(&mut pending_account, &mut pending, pending_ts, &mut dirty_since, &mut last_pruned);
+                pending_account = None;
+            }
+            Some(PresenceWriterMsg::Flush { ack }) => {
+                flush_pending(&mut pending_account, &mut pending, pending_ts, &mut dirty_since, &mut last_pruned);
+                let _ = ack.send(());
+            }
+            Some(PresenceWriterMsg::Shutdown) | None => {
+                tracker.terminate();
+                flush_pending(&mut pending_account, &mut pending, pending_ts, &mut dirty_since, &mut last_pruned);
+                break;
+            }
+        }
+    }
 }
 
 /// One writer of Social files at a time, each writing the newest state held: an older copy never replaces a newer one, and
@@ -457,19 +625,14 @@ impl Controller {
                         ..Default::default()
                     },
                 );
-                let pending = {
-                    let mut rt = self.social.locked();
-                    if rt.presence_tracker.account() == Some(account.as_str()) && !rt.presence_pending.is_empty() {
-                        rt.presence_flushed = Some(Instant::now());
-                        std::mem::take(&mut rt.presence_pending)
-                    } else {
-                        Vec::new()
-                    }
-                };
+                let writer_tx = self.social.locked().presence_writer.as_ref().map(PresenceWriter::flush_handle);
                 let weak = std::sync::Arc::downgrade(self);
                 let _ = std::thread::Builder::new().name("social-heatmap".into()).spawn(move || {
-                    if !pending.is_empty() {
-                        flush_presence_spans(&account, now_ts, &pending, false);
+                    if let Some(tx) = writer_tx {
+                        let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
+                        if tx.send(PresenceWriterMsg::Flush { ack: ack_tx }).is_ok() {
+                            let _ = ack_rx.recv_timeout(Duration::from_secs(3));
+                        }
                     }
                     let raw = orbiters_core::presence_history::load_raw_presence(
                         &account,
@@ -649,21 +812,13 @@ impl Controller {
 
     /// Terminates active presence observation coverage (sign-out, disconnect, stale/loading roster) and flushes pending spans.
     fn presence_terminate(&self, now_ts: i64) {
-        let flush: Option<(String, Vec<orbiters_core::presence_history::SpanRecord>)> = {
-            let mut rt = self.social.locked();
-            let prev = rt.presence_tracker.account().map(str::to_string);
-            rt.presence_tracker.terminate();
-            let pending = std::mem::take(&mut rt.presence_pending);
-            prev.filter(|_| !pending.is_empty()).map(|acct| (acct, pending))
-        };
-        if let Some((acct, pending)) = flush {
-            let _ = std::thread::Builder::new().name("presence-flush".into()).spawn(move || {
-                flush_presence_spans(&acct, now_ts, &pending, false);
-            });
+        let mut rt = self.social.locked();
+        if let Some(writer) = rt.presence_writer.as_ref() {
+            writer.send(PresenceWriterMsg::Terminate { now_ts });
         }
     }
 
-    /// Observes live in-game presence and coverage spans for friends and the owner.
+    /// Observes live in-game presence and coverage spans for friends and the owner on the dedicated writer thread.
     fn presence_observe(&self, published: &Snapshot, account: &str) {
         self.presence_observe_at(published, account, now());
     }
@@ -682,48 +837,18 @@ impl Controller {
             .map(|f| (f.id.clone(), f.presence == orbiters_core::launcher::Presence::InGame))
             .collect();
 
-        let (prev_flush, flush) = {
-            let mut rt = self.social.locked();
-            let mut prev_flush = None;
-            if rt.presence_tracker.account().is_some_and(|a| a != account) {
-                let prev_acct = rt.presence_tracker.account().unwrap().to_string();
-                rt.presence_tracker.terminate();
-                rt.presence_subs.retain(|_, sub| sub.account == account);
-                let pending = std::mem::take(&mut rt.presence_pending);
-                if !pending.is_empty() {
-                    prev_flush = Some((prev_acct, pending));
-                }
-                rt.presence_flushed = None;
-            }
-
-            let spans = rt.presence_tracker.observe(account, now_ts, &friends, owner_observable, owner_online);
-            rt.presence_pending.extend(spans);
-
-            let due = rt.presence_flushed.is_none_or(|t| t.elapsed() >= PRESENCE_FLUSH_EVERY) || rt.presence_pending.len() >= 32;
-            let cur_flush = if due && !rt.presence_pending.is_empty() {
-                let batch = std::mem::take(&mut rt.presence_pending);
-                rt.presence_flushed = Some(Instant::now());
-                let prune = rt.presence_pruned.is_none_or(|t| t.elapsed() >= PRESENCE_PRUNE_EVERY);
-                if prune {
-                    rt.presence_pruned = Some(Instant::now());
-                }
-                Some((account.to_string(), batch, prune))
-            } else {
-                None
-            };
-            (prev_flush, cur_flush)
-        };
-
-        if let Some((prev_acct, pending)) = prev_flush {
-            let _ = std::thread::Builder::new().name("presence-flush".into()).spawn(move || {
-                flush_presence_spans(&prev_acct, now_ts, &pending, false);
-            });
-        }
-        if let Some((acct, batch, prune)) = flush {
-            let _ = std::thread::Builder::new().name("presence-flush".into()).spawn(move || {
-                flush_presence_spans(&acct, now_ts, &batch, prune);
-            });
-        }
+        let mut rt = self.social.locked();
+        rt.presence_subs.retain(|_, sub| sub.account == account);
+        let writer = rt
+            .presence_writer
+            .get_or_insert_with(|| PresenceWriter::start(PRESENCE_FLUSH_EVERY, true));
+        writer.send(PresenceWriterMsg::Observe {
+            account: account.to_string(),
+            now_ts,
+            friends,
+            owner_observable,
+            owner_online,
+        });
     }
 
     fn social_report_state(&self, key: &str, state: Option<crate::parts::social::ReportState>) {
@@ -1198,5 +1323,72 @@ mod tests {
         s2.launcher.set(l);
         assert_eq!(owner_presence_of(&s2, &[], ME, true), (true, true));
         assert_eq!(owner_presence_of(&s2, &[], ME, false), (false, false), "stale/disconnected roster does not prove owner online");
+    }
+
+    #[test]
+    fn presence_writer_flushes_last_transition_after_silence_and_reopens_cleanly() {
+        use orbiters_core::presence_history::{self, Interval};
+
+        let account = format!("usr_{}", uuid::Uuid::new_v4());
+        let friend_id = format!("usr_{}", uuid::Uuid::new_v4());
+        let db_path = presence_history::db_file(&account);
+        let t0 = now() - 7200;
+
+        {
+            let writer = PresenceWriter::start(Duration::from_millis(40), false);
+            writer.send(PresenceWriterMsg::Observe {
+                account: account.clone(),
+                now_ts: t0,
+                friends: vec![(friend_id.clone(), true)],
+                owner_observable: true,
+                owner_online: false,
+            });
+            writer.send(PresenceWriterMsg::Observe {
+                account: account.clone(),
+                now_ts: t0 + 60,
+                friends: vec![(friend_id.clone(), true)],
+                owner_observable: true,
+                owner_online: false,
+            });
+            // Total silence after the last observation: timer MUST flush without any unrelated event!
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut flushed = false;
+            while Instant::now() < deadline {
+                if db_path.is_file() {
+                    if let Ok(conn) = presence_history::open_store(&db_path) {
+                        let (on, _, _) = presence_history::read_store_spans(&conn, &friend_id);
+                        if on == vec![Interval::new(t0, t0 + 60)] {
+                            flushed = true;
+                            break;
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(flushed, "last transition followed by silence must flush via timer");
+            // Drop closes writer cleanly.
+        }
+
+        // Reopen with a brand-new writer 1 hour later: prior span preserved and gap NOT bridged.
+        {
+            let writer2 = PresenceWriter::start(Duration::from_millis(40), false);
+            writer2.send(PresenceWriterMsg::Observe {
+                account: account.clone(),
+                now_ts: t0 + 3600,
+                friends: vec![(friend_id.clone(), false)],
+                owner_observable: true,
+                owner_online: false,
+            });
+            let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
+            writer2.send(PresenceWriterMsg::Flush { ack: ack_tx });
+            ack_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        }
+        let conn = presence_history::open_store(&db_path).unwrap();
+        let (on, obs, first) = presence_history::read_store_spans(&conn, &friend_id);
+        assert_eq!(first, Some(t0));
+        assert_eq!(on, vec![Interval::new(t0, t0 + 60)]);
+        assert_eq!(obs, vec![Interval::new(t0, t0 + 60)]);
+        drop(conn);
+        let _ = std::fs::remove_file(&db_path);
     }
 }

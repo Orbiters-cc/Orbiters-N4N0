@@ -299,6 +299,8 @@ pub struct MouseViewFusion {
     mouse_rate: [f32; 2],
     /// Last optical angular rate (rad/s) for activity detection when mouse is idle.
     opt_rate: [f32; 2],
+    /// Timestamp of the last optical observation so stale velocity ages out on frozen capture.
+    last_optical_t: Option<f64>,
     /// Timestamp of the last accepted non-zero raw mouse delta.
     last_mouse_t: Option<f64>,
     /// Timestamp of the last raw mouse sample (used for rate `dt`).
@@ -354,6 +356,7 @@ impl MouseViewFusion {
             pending_non_mouse: false,
             mouse_rate: [0.0; 2],
             opt_rate: [0.0; 2],
+            last_optical_t: None,
             last_mouse_t: None,
             last_sample_t: None,
             gate_epoch: 0,
@@ -473,7 +476,8 @@ impl MouseViewFusion {
     pub fn angular_speed(&self, t_now: f64) -> f32 {
         let mouse_fresh = self.last_mouse_t.is_some_and(|t| t_now - t < 0.08);
         let m = if mouse_fresh { self.mouse_rate[0].hypot(self.mouse_rate[1]) } else { 0.0 };
-        let o = self.opt_rate[0].hypot(self.opt_rate[1]);
+        let opt_fresh = self.last_optical_t.is_some_and(|t| t_now - t < 0.20);
+        let o = if opt_fresh { self.opt_rate[0].hypot(self.opt_rate[1]) } else { 0.0 };
         m.max(o)
     }
 
@@ -492,6 +496,7 @@ impl MouseViewFusion {
         self.last_gate_open = false;
         self.mouse_rate = [0.0; 2];
         self.opt_rate = [0.0; 2];
+        self.last_optical_t = None;
         self.pending_corr = [0.0; 2];
         self.pending_non_mouse = false;
         self.mismatch_streak = 0;
@@ -641,6 +646,7 @@ impl MouseViewFusion {
         optical_fov_deg: Option<f32>,
     ) -> OpticalUpdate {
         let dt = (t_curr - t_prev).max(1e-4) as f32;
+        self.last_optical_t = Some(t_curr);
         if sure {
             let inst_opt = [opt_delta[0] / dt, opt_delta[1] / dt];
             self.opt_rate = [0.3 * self.opt_rate[0] + 0.7 * inst_opt[0], 0.3 * self.opt_rate[1] + 0.7 * inst_opt[1]];
@@ -787,6 +793,9 @@ impl MouseViewFusion {
             if self.mouse_rate[1].abs() < 1e-3 {
                 self.mouse_rate[1] = 0.0;
             }
+        }
+        if self.last_optical_t.is_some_and(|t| t_now - t >= 0.20) {
+            self.opt_rate = [0.0; 2];
         }
         self.record_corr(t_now);
     }
@@ -1302,6 +1311,9 @@ mod tests {
         f.on_optical(1.0, 1.02, [0.03, 0.0], true, None);
         for i in 0..60 { f.tick_blend(1.02 + i as f64 / 60.0, 1.0 / 60.0); }
         assert!(!f.is_active(2.1));
+        // A fresh mouse packet immediately wakes activity again.
+        assert!(f.push_mouse(2.12, 4, 0, GateState::OPEN));
+        assert!(f.is_active(2.13));
     }
 
     #[test]

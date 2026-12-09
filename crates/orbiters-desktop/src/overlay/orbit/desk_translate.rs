@@ -2704,6 +2704,25 @@ mod tests {
     /// Mouse-driven view prediction moves covers with zero delay, clips them cleanly at client
     /// edges instead of dropping them, and keeps their world anchor alive once rotated off-screen.
     #[test]
+    fn review_a_stalled_frame_still_has_its_real_age() {
+        let (t, age) = frame_show_time(100.0, 100.25);
+        assert_eq!((t, age), (100.0, 250.0));
+    }
+
+    #[test]
+    fn review_an_anchor_expires_even_if_no_new_read_finishes() {
+        let size = [960, 540];
+        let lens = Lens::new(size, FOV_DEFAULT_DEG);
+        let v = lens.view(Pose::default());
+        let mut labels: Labels<Canvas> = Labels::default();
+        labels.place(&[quad_over(1, Rect::from_min_size(pos2(400., 250.), egui::vec2(80., 30.)), size)], &v);
+        for _ in 0..610 {
+            labels.animate_fused(0.1, false, false, Some((Pose::default(), lens, None)), Some(&v), Some(Pos2::ZERO), size);
+        }
+        assert!(labels.shown.iter().all(|l| l.window.at.is_none()), "obsolete board still shown after a minute");
+    }
+
+    #[test]
     fn a_translation_tracks_from_mouse_and_clips_at_edges() {
         use orbiters_translate::mouse_view::{CalibrationState, GateState, VrchatInputConfig};
         let size = [1280u32, 720];
@@ -3026,6 +3045,7 @@ mod tests {
             if std::env::var("ORBITERS_REPLAY_GT").is_ok() { "mouse".into() } else { "optical".into() }
         });
         let mouse_mode = mode == "mouse";
+        let conflict_input = std::env::var_os("ORBITERS_REPLAY_CONFLICT_INPUT").is_some();
         let true_dpc = number("ORBITERS_REPLAY_DPC", 0.18) as f32;
         let init_dpc = number("ORBITERS_REPLAY_INIT_DPC", true_dpc as f64) as f32;
         let game_lag_s = number("ORBITERS_REPLAY_GAME_LAG_MS", 16.0) / 1000.0;
@@ -3071,8 +3091,15 @@ mod tests {
                         let dyaw_deg = (curr_pose[0] - prev_pose[0]).to_degrees() as f64;
                         let dpitch_deg = (curr_pose[1] - prev_pose[1]).to_degrees() as f64;
                         // counts_to_radians: dyaw = -dx * dpc, dpitch = -dy * dpc (non-inverted).
-                        let total_dx = -dyaw_deg / true_dpc as f64;
-                        let total_dy = -dpitch_deg / true_dpc as f64;
+                        let (total_dx, total_dy) = if conflict_input && (5.20..5.40).contains(&t_curr) {
+                            // The board stands still; move the mouse anyway (unobserved free cursor).
+                            (12.0, 0.0)
+                        } else if conflict_input && (6.0..7.5).contains(&t_curr) {
+                            // An entire camera turn with no mouse, as on a controller or moving platform.
+                            (0.0, 0.0)
+                        } else {
+                            (-dyaw_deg / true_dpc as f64, -dpitch_deg / true_dpc as f64)
+                        };
                         for s in 1..=sub_steps {
                             let frac = s as f64 / sub_steps as f64;
                             let t_pkt = (t_prev + (t_curr - t_prev) * frac) - game_lag_s;
@@ -3126,7 +3153,7 @@ mod tests {
         let mut placed_view: Option<EyeView> = None;
         let mut targets: (u64, Vec<Target>) = (0, Vec::new());
         let mut log = String::from("frame\tcovered\tmoving\tlooks\tyaw\tpitch\tfov\tsure\tmoved_px\tlabels (track cx cy w h alpha text)\n");
-        let mut took = Duration::ZERO;
+        let mut follower_steps = Vec::new();
         let (mut total_clipped, mut total_away, mut skipped_blur_looks) = (0u64, 0u64, 0u64);
 
         for (i, path) in paths.iter().enumerate() {
@@ -3203,7 +3230,7 @@ mod tests {
                             &targets.1,
                             &mut |parts| parts.iter().map(|p| Some(fgray.cut(*p))).collect(),
                         );
-                        took += began.elapsed();
+                        follower_steps.push(began.elapsed());
                         prev_opt_t = Some(ft);
                         poses.push_back((now.t, now.pose));
                         while poses.front().is_some_and(|(at, _)| now.t - at > 4.0) {
@@ -3225,7 +3252,7 @@ mod tests {
                 }
                 let for_targets = look.clone().filter(|l| l.no == targets.0);
                 let now = f.frame(&small, t, for_targets.as_ref(), &targets.1, &mut |parts| parts.iter().map(|p| Some(gray.cut(*p))).collect());
-                took += began.elapsed();
+                follower_steps.push(began.elapsed());
                 poses.push_back((now.t, now.pose));
                 while poses.front().is_some_and(|(at, _)| now.t - at > 4.0) {
                     poses.pop_front();
@@ -3403,11 +3430,16 @@ mod tests {
         }
         std::fs::write(out.join("replay.tsv"), log).unwrap();
         std::fs::write(out.join("core.log"), told).unwrap();
+        follower_steps.sort();
+        assert!(!follower_steps.is_empty());
+        let count = follower_steps.len();
+        let mean = follower_steps.iter().sum::<Duration>().as_secs_f64() * 1000.0 / count as f64;
+        eprintln!("follower samples={count} mean={mean:.3} ms p95={:.3} ms max={:.3} ms debug_assertions={}", follower_steps[count * 95 / 100].as_secs_f64() * 1000.0, follower_steps[count-1].as_secs_f64() * 1000.0, cfg!(debug_assertions));
         let cal = fusion.calibration();
         eprintln!(
-            "mode={mode} {} frames replayed, {looks} looks ({skipped_blur_looks} blur-skipped), follower {:.1} ms/frame (debug), clipped={total_clipped} away={total_away}, cal: dpc={:.4} (true={true_dpc:.4}) lag={:.1}ms (true={:.1}ms) fov={:.1} r2={:.2}",
+            "mode={mode} {} frames replayed, {looks} looks ({skipped_blur_looks} blur-skipped), follower {:.1} ms/frame, clipped={total_clipped} away={total_away}, cal: dpc={:.4} (true={true_dpc:.4}) lag={:.1}ms (true={:.1}ms) fov={:.1} r2={:.2}",
             paths.len(),
-            took.as_secs_f64() * 1000.0 / paths.len().max(1) as f64,
+            mean,
             fusion.deg_per_count_x(),
             cal.game_latency_s * 1000.0,
             game_lag_s * 1000.0,

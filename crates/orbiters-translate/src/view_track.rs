@@ -889,6 +889,16 @@ mod tests {
     }
 
     #[test]
+    fn review_the_optical_lens_uses_the_configured_vertical_angle() {
+        let mut tracker = ViewTracker::new([3840, 2160], 4.0);
+        tracker.set_fov_deg(60.20);
+        let expected = Lens::new([3840, 2160], 60.20);
+        let direction = expected.direction(&Pose::default().rows(), [300.0, 200.0]);
+        let actual = tracker.lens().project(&Pose::default().rows(), direction).unwrap();
+        assert!((actual[0] - 300.0).abs() < 0.1, "wrong horizontal projection {actual:?}");
+    }
+
+    #[test]
     fn the_field_of_view_is_learnt_from_turns() {
         let path = |t: f32| Pose { yaw: 0.8 * (t * 2.5).sin(), pitch: 0.25 * (t * 1.7).sin() };
         let (tracker, out) = turns(80.0, &path, 4.0);

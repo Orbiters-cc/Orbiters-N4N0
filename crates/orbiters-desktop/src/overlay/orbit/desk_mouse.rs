@@ -708,6 +708,74 @@ mod tests {
     use super::*;
 
     #[test]
+    fn review_only_the_center_lock_of_the_game_allows_mouse_look() {
+        let client = [-1920, -100, 1920, 1080];
+        assert!(is_clip_locked([-960, 440, -959, 441], client));
+        assert!(!is_clip_locked([-1900, -90, -1899, -89], client));
+    }
+
+    #[test]
+    fn review_registry_rejects_false_suffix_and_falls_back_after_invalid_fov() {
+        let pref = |name: &str, value: f64| RawPref { name: name.into(), kind: 4, bytes: value.to_le_bytes().to_vec() };
+        let cfg = parse_vrchat_prefs(&[pref("VRC_MOUSE_SENSITIVITY_helper", 7.0), pref("FIELD_OF_VIEW_h1", 0.0), pref("VRC_LANDSCAPE_FOV_h2", 73.0)]);
+        assert_eq!(cfg, VrchatInputConfig { fov_v_deg: Some(73.0), ..Default::default() });
+    }
+
+    #[test]
+    fn review_an_unverified_calibration_cannot_seed_the_next_session() {
+        let path = std::env::temp_dir().join(format!("desk-cal-{}.json", uuid::Uuid::new_v4()));
+        std::fs::write(&path, r#"{"base_deg_per_count":19,"sens_samples":3}"#).unwrap();
+        let loaded = load_calibration(&path);
+        std::fs::remove_file(path).unwrap();
+        assert!(loaded.is_none());
+    }
+
+    #[test]
+    fn review_reserves_room_for_the_new_recording_and_bounds_file_count() {
+        let dir = std::env::temp_dir().join(format!("desk-flight-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        for n in 0..7 {
+            std::fs::write(dir.join(format!("desk-translate-{n:015}.jsonl")), b"{}\n").unwrap();
+        }
+        prune_flight_dir(&dir);
+        let remaining = std::fs::read_dir(&dir).unwrap().count();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(remaining <= 4, "{remaining} segments already present before opening another");
+    }
+
+    #[test]
+    fn review_raw_registration_is_removed_across_three_translation_sessions() {
+        fn registered() -> Vec<(usize, u32)> {
+            let mut n = 0;
+            let size = std::mem::size_of::<RAWINPUTDEVICE>() as u32;
+            unsafe {
+                assert_ne!(windows::Win32::UI::Input::GetRegisteredRawInputDevices(None, &mut n, size), u32::MAX);
+                if n == 0 { return Vec::new(); }
+                let mut devs = vec![RAWINPUTDEVICE::default(); n as usize];
+                let got = windows::Win32::UI::Input::GetRegisteredRawInputDevices(Some(devs.as_mut_ptr()), &mut n, size);
+                assert_ne!(got, u32::MAX);
+                devs.into_iter().take(got as usize).filter(|d| d.usUsagePage == 1 && d.usUsage == 2)
+                    .map(|d| (d.hwndTarget.0 as usize, d.dwFlags.0)).collect()
+            }
+        }
+        // The isolated test process has no game window. All real input fails the foreground gate.
+        assert!(registered().is_empty());
+        for _ in 0..3 {
+            let fusion = Arc::new(Mutex::new(MouseViewFusion::new(Default::default(), None)));
+            let weak = Arc::downgrade(&fusion);
+            let listener = RawMouse::start(fusion, Default::default(), Default::default()).unwrap();
+            let start = Instant::now();
+            while registered().is_empty() && start.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(registered().iter().any(|(hwnd, flags)| *hwnd != 0 && flags & RIDEV_INPUTSINK.0 != 0));
+            drop(listener);
+            assert!(registered().is_empty(), "a dead translate window still owns the mouse class");
+            assert!(weak.upgrade().is_none());
+        }
+    }
+
+    #[test]
     fn parses_unity_playerprefs_raw_bytes() {
         let raw = vec![
             RawPref { name: "VRC_MOUSE_SENSITIVITY_h864189870".into(), kind: 4, bytes: 1.75_f64.to_le_bytes().to_vec() },

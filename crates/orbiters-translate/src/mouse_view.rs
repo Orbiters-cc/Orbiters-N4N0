@@ -1046,6 +1046,29 @@ mod tests {
     use crate::view_track::Lens;
 
     #[test]
+    fn review_unconsumed_mouse_burst_recovers_its_original_board_position() {
+        let mut f = MouseViewFusion::new(Default::default(), None);
+        let lens = Lens::new([960, 540], 45.0);
+        let board = lens.direction(&Pose::default().rows(), [480.0, 270.0]);
+        for i in 0..120 {
+            let t = i as f64 / 60.0;
+            if (10..16).contains(&i) { f.push_mouse(t, 12, 0, GateState::OPEN); }
+            if i > 0 { f.on_optical(t - 1.0 / 60.0, t, [0.0; 2], true, None); }
+            f.tick_blend(t, 1.0 / 60.0);
+        }
+        let x = lens.project(&f.current_pose().rows(), board).unwrap()[0];
+        assert!((x - 480.0).abs() < 2.0, "stationary board returned to {x}");
+    }
+
+    #[test]
+    fn review_frozen_capture_stops_requesting_display_rate() {
+        let mut f = MouseViewFusion::new(Default::default(), None);
+        f.on_optical(1.0, 1.02, [0.03, 0.0], true, None);
+        for i in 0..60 { f.tick_blend(1.02 + i as f64 / 60.0, 1.0 / 60.0); }
+        assert!(!f.is_active(2.1));
+    }
+
+    #[test]
     fn counts_to_radians_handles_signs_sensitivity_and_inversion() {
         // Mouse right (+100) turns right (-yaw); mouse up (-50) pitches up (+pitch).
         let [dyaw, dpitch] = counts_to_radians(100, -50, 0.2, 0.2, false);

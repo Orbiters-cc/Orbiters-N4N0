@@ -550,5 +550,6 @@
   "{name} is ready, in Orbiters' list": "{name} est prêt, dans la liste d’Orbiters",
   "VCC's and ALCOM's, and your own: what you change here stays in Orbiters": "Ceux de VCC et d’ALCOM, et les tiens : ce que tu changes ici reste dans Orbiters",
   "Orbiters adds the packages to the project itself: Unity does not need to be open.": "Orbiters ajoute les packages au projet lui-même : pas besoin d’ouvrir Unity.",
-  "Temp, Logs, UserSettings and Git history stay behind. Installed dependencies are included automatically. The copy is listed in Orbiters; add its folder in VCC or ALCOM to see it there too.": "Temp, Logs, UserSettings et l’historique Git ne suivent pas. Les dépendances installées sont incluses automatiquement. La copie est dans la liste d’Orbiters ; ajoute son dossier dans VCC ou ALCOM pour l’y voir aussi."
+  "Temp, Logs, UserSettings and Git history stay behind. Installed dependencies are included automatically. The copy is listed in Orbiters; add its folder in VCC or ALCOM to see it there too.": "Temp, Logs, UserSettings et l’historique Git ne suivent pas. Les dépendances installées sont incluses automatiquement. La copie est dans la liste d’Orbiters ; ajoute son dossier dans VCC ou ALCOM pour l’y voir aussi.",
+  "The avatar you wear is not in your Unity projects here: pick the one to add N4N0 to": "L’avatar que tu portes n’est dans aucun de tes projets Unity ici : choisis celui auquel ajouter N4N0"
 }

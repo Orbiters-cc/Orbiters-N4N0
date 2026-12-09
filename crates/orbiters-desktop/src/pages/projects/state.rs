@@ -244,6 +244,10 @@ pub struct State {
     pub(super) copy_cancel: Arc<AtomicBool>,
     pub(super) copy_progress: templates::SharedProgress,
     pub(super) preselected: Option<String>,
+    /// The add dialog asked for from the camera's "Add N4N0 to my avatar" (batch 1209), with the avatar worn then: only that one is
+    /// selected for the person (when a listed project holds it), never the list's first, so that with no match they choose. Until the
+    /// dialog closes.
+    pub(super) asked_add: Option<Option<String>>,
     /// Screenshots: a scan, the packages' reading or an action shown as running.
     pub(super) fixture_scanning: bool,
     pub(super) fixture_view_loading: bool,
@@ -463,6 +467,7 @@ impl Default for State {
             copy_cancel: Arc::new(AtomicBool::new(false)),
             copy_progress: Arc::new(Mutex::default()),
             preselected: None,
+            asked_add: None,
             fixture_scanning: false,
             fixture_view_loading: false,
             fixture_action: None,
@@ -1430,6 +1435,22 @@ impl State {
             Ok(Outcome::Setup(Flow { project, avatar, request, unity_open, result: None, packages_only: !nano, acknowledged: false, warning: leave.warning, update: None, sent, progress: None, since: Instant::now() }))
         });
     }
+    /// The camera's "Add N4N0 to my avatar" (batch 1209, [`super::add_n4n0_page`]): the add dialog open, the avatar worn selected when a
+    /// listed project holds it (one press of Add N4N0 then adds it), else nothing selected and the person picks the avatar. While the
+    /// projects are still being read the dialog shows them coming, and the avatar worn is selected as soon as it is among them. A setup
+    /// under way shows its steps instead.
+    pub fn ask_add_n4n0(&mut self, ctx: &egui::Context, worn: Option<String>) {
+        self.ensure(ctx);
+        self.modal_fill = orbiters_ui::theme::surface();
+        if self.running() {
+            self.open_modal(ctx, Modal::Setup, Rect::NOTHING);
+            return;
+        }
+        let worn = worn.filter(|id| !id.is_empty());
+        self.preselected = worn.clone().filter(|id| !self.copies(id).is_empty());
+        self.asked_add = Some(worn);
+        self.open_modal(ctx, Modal::Avatars, Rect::NOTHING);
+    }
     /// The registered projects' copies of the avatar `id`, with their projects.
     pub(super) fn copies(&self, id: &str) -> Vec<(Project, Avatar)> {
         self.scan.projects.iter().filter(|p| p.registered).flat_map(|p| p.avatars.iter().filter(|a| a.id == id).map(|a| (p.clone(), a.clone()))).collect()
@@ -2007,6 +2028,19 @@ impl State {
                 self.modal = Some(Modal::Avatars);
                 self.preselected = Some(first.avatars[0].id.clone());
             }
+            // Batch 1209: asked from the camera's "Add N4N0 to my avatar": the avatar worn found in a project (selected, one press adds
+            // it), and not found (nothing selected: the person picks).
+            "projects-add-n4n0-worn" => {
+                let worn = "avtr_00000000-0000-4000-8000-000000000000".to_string(); // i18n: not shown (sample data of the screenshot scenes)
+                self.preselected = Some(worn.clone()).filter(|id| !self.copies(id).is_empty());
+                self.asked_add = Some(Some(worn));
+                self.modal = Some(Modal::Avatars);
+            }
+            "projects-add-n4n0-pick" => {
+                self.preselected = None;
+                self.asked_add = Some(Some("avtr_00000000-0000-4000-8000-999999999999".into())); // i18n: not shown (sample data of the screenshot scenes)
+                self.modal = Some(Modal::Avatars);
+            }
             "projects-avatars-loading" => {
                 self.modal = Some(Modal::Avatars);
                 self.scan.projects.clear();
@@ -2457,5 +2491,44 @@ mod thumbnail_tests {
         assert_eq!(texture, state.thumbs[&id].id());
         assert!(state.thumb_before.is_empty());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+#[cfg(test)]
+mod add_n4n0_tests {
+    use super::*;
+
+    /// Batch 1209, Enzo: the camera's "Add N4N0 to my avatar" opens Unity projects with the dialog that adds N4N0: on the avatar worn,
+    /// selected, when a listed project holds it (its id is a project avatar's blueprint id), so one press adds it; else the same dialog
+    /// with nothing selected, which asks the person which avatar. The page's name carries the avatar worn.
+    #[test]
+    fn the_camera_s_add_n4n0_opens_the_dialog_on_the_avatar_worn_or_asks_which() {
+        let worn = "avtr_00000000-0000-4000-8000-000000000000";
+        assert_eq!(super::super::add_n4n0_asked(&super::super::add_n4n0_page(Some(worn))), Some(Some(worn.to_string())));
+        assert_eq!(super::super::add_n4n0_asked(&super::super::add_n4n0_page(None)), Some(None), "the avatar worn not known");
+        assert_eq!(super::super::add_n4n0_asked("projects"), None);
+        let ctx = egui::Context::default();
+        let mut state = State::default();
+        state.stage(&ctx, "projects");
+        state.modal = None;
+        assert_eq!(state.copies(worn).len(), 1, "a listed project holds the avatar worn");
+        // A match: the dialog, the avatar worn selected.
+        state.ask_add_n4n0(&ctx, Some(worn.into()));
+        assert!(state.modal == Some(Modal::Avatars), "the add dialog");
+        assert_eq!(state.preselected.as_deref(), Some(worn));
+        assert_eq!(state.asked_add, Some(Some(worn.to_string())));
+        // The dialog keeps it as the list is laid out (the worn avatar first), and keeps nothing else for the person.
+        let list: Vec<(Project, Avatar, usize)> = state.scan.projects.iter().filter(|p| p.registered).flat_map(|p| p.avatars.iter().map(move |a| (p.clone(), a.clone(), 1))).collect();
+        assert_eq!(super::super::dialogs::preselect(&list, state.asked_add.as_ref()).as_deref(), Some(worn));
+        // No match: the same dialog, nothing selected: the person picks.
+        state.modal = None;
+        state.ask_add_n4n0(&ctx, Some("avtr_00000000-0000-4000-8000-999999999999".into()));
+        assert!(state.modal == Some(Modal::Avatars), "the add dialog");
+        assert_eq!(state.preselected, None);
+        assert_eq!(super::super::dialogs::preselect(&list, state.asked_add.as_ref()), None, "never the list's first for them");
+        // The avatar worn not known: the same, asking.
+        state.ask_add_n4n0(&ctx, None);
+        assert!(state.modal == Some(Modal::Avatars) && state.preselected.is_none());
+        // Opened from the page itself, the dialog selects the list's first as it always did.
+        assert_eq!(super::super::dialogs::preselect(&list, None), list.first().map(|(_, a, _)| a.id.clone()));
     }
 }

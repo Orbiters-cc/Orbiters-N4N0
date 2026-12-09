@@ -757,6 +757,7 @@ pub fn capture_card(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect) {
         } else {
             let worn = cx.snap.n4n0.avatar_id.clone().filter(|id| state.scan.projects.iter().any(|p| p.registered && p.avatars.iter().any(|a| &a.id == id)));
             state.preselected = worn.or_else(|| state.preselected.clone());
+            state.asked_add = None;
             state.open_modal(&ctx, if state.running() { Modal::Setup } else { Modal::Avatars }, rect);
         }
     }

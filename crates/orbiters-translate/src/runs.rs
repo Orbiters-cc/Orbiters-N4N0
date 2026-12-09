@@ -108,8 +108,9 @@ impl Ink {
     }
 }
 
-/// [`Ink`] of `b` in `picture` (the box in its pixels). `None` where the letters do not stand out from their surface.
-pub fn measure(picture: crate::ocr::Rgba, b: &TextBox) -> Option<Ink> {
+/// The box sampled on a grid (along x across) and which samples are ink: those far in colour from the commonest colour
+/// (the surface; letters are thin, most of a padded box is what they are written on). `None` where nothing stands out.
+fn ink_grid(picture: crate::ocr::Rgba, b: &TextBox) -> Option<(Vec<bool>, usize, usize)> {
     let (length, thickness) = (b.length(), b.thickness());
     if length < 2.0 || thickness < 2.0 {
         return None;
@@ -123,7 +124,6 @@ pub fn measure(picture: crate::ocr::Rgba, b: &TextBox) -> Option<Ink> {
             samples.push(picture.sample(p[0], p[1]));
         }
     }
-    // The surface: the commonest colour in the box (letters are thin; most of a padded box is what they are written on).
     let bin = |p: &[f32; 3]| ((p[0] as u32 / 24) << 16) | ((p[1] as u32 / 24) << 8) | (p[2] as u32 / 24);
     let mut counts: std::collections::HashMap<u32, (u32, [f32; 3])> = std::collections::HashMap::new();
     for p in &samples {
@@ -142,7 +142,13 @@ pub fn measure(picture: crate::ocr::Rgba, b: &TextBox) -> Option<Ink> {
     if strongest < 40.0 {
         return None;
     }
-    let ink: Vec<bool> = far.iter().map(|&d| d >= (0.45 * strongest).max(28.0)).collect();
+    Some((far.iter().map(|&d| d >= (0.45 * strongest).max(28.0)).collect(), nx, ny))
+}
+
+/// [`Ink`] of `b` in `picture` (the box in its pixels). `None` where the letters do not stand out from their surface.
+pub fn measure(picture: crate::ocr::Rgba, b: &TextBox) -> Option<Ink> {
+    let thickness = b.thickness();
+    let (ink, nx, ny) = ink_grid(picture, b)?;
     let rows: Vec<usize> = (0..ny).map(|j| ink[j * nx..(j + 1) * nx].iter().filter(|&&v| v).count()).collect();
     // The band of rows round the fullest one of the box's middle, up to the first row with no ink either way.
     let peak = (ny / 5..(ny * 4 / 5).max(ny / 5 + 1)).max_by_key(|&j| rows[j])?;
@@ -163,6 +169,63 @@ pub fn measure(picture: crate::ocr::Rgba, b: &TextBox) -> Option<Ink> {
     }
     let cols = (0..nx).map(|i| (top..bottom).any(|j| ink[j * nx + i])).collect();
     Some(Ink { across, cols, height })
+}
+
+/// Batch 1209 (Enzo's board at an angle: "エンジン・カズミ" and the handle under it, 7 px apart, came out of the detector as
+/// one box, read as nonsense and covered both): the lines of a box, one box each. A box whose letters lie in two or more
+/// bands one above the other, parted by rows with no ink no wider than the bands are high, is cut between them; any other
+/// box is itself. A single letter's strokes ("二", "三": thin bands far apart) are not lines.
+pub fn lines_in(picture: crate::ocr::Rgba, b: &TextBox) -> Vec<TextBox> {
+    let whole = || vec![b.clone()];
+    if b.vertical || b.thickness() < 12.0 || b.length() < 1.5 * b.thickness() {
+        return whole();
+    }
+    let Some((ink, nx, ny)) = ink_grid(picture, b) else { return whole() };
+    let rows: Vec<usize> = (0..ny).map(|j| ink[j * nx..(j + 1) * nx].iter().filter(|&&v| v).count()).collect();
+    let fullest = rows.iter().copied().max().unwrap_or(0);
+    let inked = |j: usize| rows[j] > (nx / 50).max(fullest / 12).max(1);
+    // Bands of inked rows: [first, end) with their ink.
+    let mut bands: Vec<(usize, usize, usize)> = Vec::new();
+    let mut j = 0;
+    while j < ny {
+        if inked(j) {
+            let start = j;
+            while j < ny && inked(j) {
+                j += 1;
+            }
+            bands.push((start, j, rows[start..j].iter().sum()));
+        } else {
+            j += 1;
+        }
+    }
+    // Specks and rules (an underline, a dot) are no line: a band holds a fair share of the fullest band's ink and is
+    // tall enough to be letters.
+    let most = bands.iter().map(|b| b.2).max().unwrap_or(0);
+    let tallest = bands.iter().map(|b| b.1 - b.0).max().unwrap_or(0);
+    bands.retain(|&(s, e, n)| 5 * n >= most && 2 * (e - s) >= tallest && e - s >= 3);
+    if bands.len() < 2 {
+        return whole();
+    }
+    // Lines are written closer than they are tall; strokes of one letter are not.
+    if bands.windows(2).any(|w| {
+        let gap = w[1].0 - w[0].1;
+        let shorter = (w[0].1 - w[0].0).min(w[1].1 - w[1].0);
+        gap < 2 || 2 * gap > 3 * shorter
+    }) {
+        return whole();
+    }
+    let k = bands.len();
+    (0..k)
+        .map(|i| {
+            let (s, e, _) = bands[i];
+            let pad = 0.3 * (e - s) as f32;
+            // Half way to the next band at most.
+            let lo = if i == 0 { 0.0 } else { (s as f32 - pad).max((bands[i - 1].1 + s) as f32 / 2.0) };
+            let hi = if i + 1 == k { ny as f32 } else { (e as f32 + pad).min((e + bands[i + 1].0) as f32 / 2.0) };
+            let (lo, hi) = (lo / ny as f32, hi / ny as f32);
+            TextBox { corners: [at(b, 0.0, lo), at(b, 1.0, lo), at(b, 1.0, hi), at(b, 0.0, hi)], score: b.score, vertical: false }
+        })
+        .collect()
 }
 
 /// The runs of text of a line, each a line of its own with a box tight to its letters. A line read without letter
@@ -359,6 +422,40 @@ mod tests {
             (c.to_string(), [middle - 0.01, middle + 0.01], 0.99)
         }).collect();
         (pic, Line { boxed, text: text.into(), confidence: 0.99, reader: Reader::Main, glyphs }, [x0 as f32, y0 as f32, x1 as f32, y1 as f32])
+    }
+
+    /// Batch 1209, Enzo's board at an angle: a name and the handle under it, a few pixels apart, came out of the detector as
+    /// one box; it is cut into one box a line, each holding its own line's strokes. A line alone, and a line of letters made
+    /// of bars ("二三"), stay one box.
+    #[test]
+    fn a_box_over_two_lines_is_cut_into_its_lines() {
+        let bounds = |pic: &crate::picture::Picture, rows: std::ops::Range<u32>| {
+            let (mut y0, mut y1) = (u32::MAX, 0);
+            for y in rows {
+                for x in 0..pic.width {
+                    if pic.pixel(x, y)[0] > 150 {
+                        (y0, y1) = (y0.min(y), y1.max(y + 1));
+                    }
+                }
+            }
+            [y0 as f32, y1 as f32]
+        };
+        let background = [72, 60, 49];
+        let text = |t: &str, y: f32, size: f32| crate::picture::Text { text: t.into(), at: [20.0, y], size, colour: [242, 236, 226] };
+        // Two lines, 11 px letters, 7 px apart (as on the board), in one box with the detector's margin.
+        let pic = crate::picture::draw_text(240, 80, background, &[text("エンジン・カズミ", 20.0, 13.0), text("X @Engine_Kazumi", 38.0, 13.0)]);
+        let ([a0, a1], [b0, b1]) = (bounds(&pic, 0..34), bounds(&pic, 34..80));
+        assert!(a1 < b0, "two lines apart: {a0}..{a1} and {b0}..{b1}");
+        let boxed = TextBox { corners: [[14.0, a0 - 5.0], [200.0, a0 - 5.0], [200.0, b1 + 5.0], [14.0, b1 + 5.0]], score: 0.8, vertical: false };
+        let lines = lines_in(pic.view(), &boxed);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        let (first, second) = (lines[0].bounds(), lines[1].bounds());
+        assert!(first[1] <= a0 && first[3] >= a1 && first[3] < b0, "the first line's box {first:?} holds {a0}..{a1} and none of {b0}..{b1}");
+        assert!(second[1] > a1 && second[1] <= b0 && second[3] >= b1, "the second line's box {second:?} holds {b0}..{b1}");
+        for (t, size) in [("スタッフクレジット", 30.0), ("二三二三", 30.0)] {
+            let (pic, line, _) = drawn(t, size);
+            assert_eq!(lines_in(pic.view(), &line.boxed), vec![line.boxed.clone()], "{t}: one line");
+        }
     }
 
     /// Batch 1209, Enzo's staff-credits board: "カフェ部屋・チル部屋モデル" and "企画·運営" were cut at their dots and translated

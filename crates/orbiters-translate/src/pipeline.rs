@@ -410,7 +410,17 @@ impl Engine {
         let blanked = (!hidden.is_empty()).then(|| blank(left, &hidden));
         let reading = blanked.as_deref().map_or(left, |pixels| Rgba { width: left.width, height: left.height, pixels });
         let t = Instant::now();
-        let mut boxes = self.detector.detect(&DetInput { picture: reading, area, size: det_size(area, self.detail), hidden: &[] })?;
+        let mut boxes: Vec<TextBox> = self.detector.detect(&DetInput { picture: reading, area, size: det_size(area, self.detail), hidden: &[] })?.iter().flat_map(|b| crate::runs::lines_in(reading, b)).collect();
+        let near = match zoom.map(local) {
+            Some(z) if z[2] != 0 && z[3] != 0 => {
+                let near: Vec<TextBox> = self.detector.detect(&DetInput { picture: reading, area: z, size: det_size(z, self.detail), hidden: &[] })?.iter().flat_map(|b| crate::runs::lines_in(reading, b)).collect();
+                // Batch 1209: a box of the far pass that the closer look sees as several lines one above the other (two lines
+                // a few pixels apart drawn as one box at the far pass's scale) gives way to the closer look's lines.
+                boxes.retain(|k| !merged_lines(k, &near));
+                Some((z, near))
+            }
+            _ => None,
+        };
         let known: Vec<_> = boxes.iter().map(|b| b.bounds()).collect();
         let mut clipped = Vec::new();
         let mut crop_requests = Vec::new();
@@ -432,17 +442,13 @@ impl Engine {
             } else { true }
         };
         boxes.retain(|b| complete(b, area, false));
-        if let Some(z) = zoom {
-            let z = local(z);
-            if z[2] != 0 && z[3] != 0 {
-                let near = self.detector.detect(&DetInput { picture: reading, area: z, size: det_size(z, self.detail), hidden: &[] })?;
-                // Lines the main pass found already are kept from it; what only the closer look found is added.
-                boxes.extend(near.into_iter().filter(|b| {
-                    let c = b.centre();
-                    !known.iter().any(|k| c[0] >= k[0] && c[0] <= k[2] && c[1] >= k[1] && c[1] <= k[3]) && complete(b, z, true)
-                }));
-                timings.zoomed = true;
-            }
+        if let Some((z, near)) = near {
+            // Lines the main pass found already are kept from it; what only the closer look found is added.
+            boxes.extend(near.into_iter().filter(|b| {
+                let c = b.centre();
+                !known.iter().any(|k| c[0] >= k[0] && c[0] <= k[2] && c[1] >= k[1] && c[1] <= k[3]) && complete(b, z, true)
+            }));
+            timings.zoomed = true;
         }
         timings.detect = t.elapsed().as_secs_f32() * 1000.0;
         let t = Instant::now();
@@ -470,6 +476,7 @@ impl Engine {
             // letters 6 px high: "ンE7" at 66%, "カフ" at 80% for "カフェ部屋・チル部屋モデル", each painted over a part of its line).
             lines.retain(|l| l.text.chars().filter(|c| c.is_alphanumeric()).count() > 3 || l.confidence >= SHORT_SURE);
         }
+        one_read_a_line(&mut lines);
         timings.read = t.elapsed().as_secs_f32() * 1000.0;
         timings.lines = lines.len();
         // The parent detector box passed the ink check. The recogniser's padding can still run
@@ -552,6 +559,47 @@ pub fn blank(picture: Rgba, hidden: &[Polygon]) -> Vec<u8> {
 
 /// Whether the main reader's `line` is given to the other readers: not when it is sure, nor (N4N-14) when no read of theirs would
 /// replace it.
+/// Batch 1209 (Enzo's board at an angle): a line read twice in one look (its own box, and a band of a box the far pass
+/// drew over it and the lines below) is one line, the surer read: two reads mostly in the same place that read alike.
+/// Before, both went to the tracker, which follows one read a look a line, and the second became a second translation.
+fn one_read_a_line(lines: &mut Vec<Line>) {
+    let mut order: Vec<usize> = (0..lines.len()).collect();
+    order.sort_by(|&a, &b| lines[b].confidence.total_cmp(&lines[a].confidence));
+    let area = |b: [f32; 4]| (b[2] - b[0]).max(0.0) * (b[3] - b[1]).max(0.0);
+    let mut kept: Vec<usize> = Vec::new();
+    let mut keep = vec![false; lines.len()];
+    for i in order {
+        let a = lines[i].boxed.bounds();
+        let twice = kept.iter().any(|&j| {
+            let b = lines[j].boxed.bounds();
+            let both = [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])];
+            area(both) >= 0.6 * area(a).min(area(b)) && crate::track::alike(&lines[i].text, &lines[j].text) >= 0.75
+        });
+        if !twice {
+            kept.push(i);
+            keep[i] = true;
+        }
+    }
+    let mut k = keep.into_iter();
+    lines.retain(|_| k.next().unwrap_or(true));
+}
+
+/// Whether the closer look (`near`) sees two or more lines one above the other inside `k`, each thinner than it.
+fn merged_lines(k: &TextBox, near: &[TextBox]) -> bool {
+    if k.vertical {
+        return false;
+    }
+    let b = k.bounds();
+    let inside: Vec<&TextBox> = near
+        .iter()
+        .filter(|n| {
+            let c = n.centre();
+            !n.vertical && c[0] >= b[0] && c[0] <= b[2] && c[1] >= b[1] && c[1] <= b[3] && n.thickness() < 0.75 * k.thickness()
+        })
+        .collect();
+    inside.iter().enumerate().any(|(i, a)| inside[i + 1..].iter().any(|c| (a.centre()[1] - c.centre()[1]).abs() > 0.6 * a.thickness().min(c.thickness())))
+}
+
 fn asks_others(line: &Line) -> bool {
     line.confidence < SURE && !chinese_or_japanese(line)
 }
@@ -802,6 +850,23 @@ pub fn rgba(width: u32, height: u32, pixels: &[u8]) -> Rgba<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Batch 1209, Enzo's board at an angle: "ワールド設計・制作進行" read from its box (76 x 14, 96 %) and again from a band of a box
+    /// over it and the lines below ("ワールド設计·制作進行", 76 x 11, 85 %) is one line, the surer read; the line under it, and a
+    /// line that reads otherwise in the same place, stay.
+    #[test]
+    fn a_line_read_twice_in_a_look_is_one_line() {
+        let line = |text: &str, confidence: f32, y: f32, h: f32| Line {
+            boxed: TextBox { corners: [[1117.0, y], [1193.0, y], [1193.0, y + h], [1117.0, y + h]], score: 0.8, vertical: false },
+            text: text.into(),
+            confidence,
+            reader: Reader::Main,
+            glyphs: Vec::new(),
+        };
+        let mut lines = vec![line("ワールド設计·制作進行", 0.85, 655.0, 11.0), line("ワールド設計・制作進行", 0.96, 652.0, 14.0), line("エンジン・カズミ", 1.0, 670.0, 17.0), line("X @wallL3D", 0.9, 653.0, 12.0)];
+        one_read_a_line(&mut lines);
+        assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), vec!["ワールド設計・制作進行", "エンジン・カズミ", "X @wallL3D"]);
+    }
 
     #[test]
     fn neighbouring_paint_cannot_reset_an_unchanged_sources_check_interval() {

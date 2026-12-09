@@ -6755,7 +6755,7 @@ fn page_title(target: Target) -> &'static str {
         Target::Music => mark("Now playing"),
         Target::History => mark("Your captures"),
         Target::Call => mark("Call"),
-        Target::States => mark("Saved looks"),
+        Target::States => mark("Avatar state"),
         Target::Light => mark("Light"),
         Target::Tracking => mark("Smooth tracking"),
         Target::Microphones => mark("Your microphones"),

@@ -357,7 +357,7 @@ pub static ENTRIES: &[Entry] = &[
     e("n4n0.afk", N4n0, "N4N0", mark("AFK message"), mark("While VRChat says you are away, the panel tells people around you."), mark("away AFK status message text")).controls(&["n4n0-afk"]),
     e("n4n0.afk-message", N4n0, "N4N0", mark("Message"), mark("What the panel says while you are away."), mark("away AFK text words"))
         .needs("n4n0.afk", |s| (!s.settings.n4n0.afk_message_enabled).then_some(mark("Shown when AFK message is on"))).controls(&["n4n0-afk-text", mark("Save")]),
-    e("n4n0.keep-pose", N4n0, "N4N0", mark("Keep my pose"), mark("GoGoLoco's pose, height and float carry over to the next avatar you wear."), mark("GoGoLoco height float carry avatar change")).controls(&["n4n0-carry"]),
+    e("n4n0.keep-pose", N4n0, "N4N0", mark("Keep my pose"), mark("Your locomotion pose and vertical position carry over when you change avatar (GoGo Loco, WetCat Locomotion, Nirvash Lay/Sitting)."), mark("GoGoLoco WetCat Nirvash locomotion height float carry avatar change")).controls(&["n4n0-carry"]),
     e("n4n0.controller-input", N4n0, "N4N0", mark("Controller input"), mark("Your touchpads and sticks reach avatars made to use N4N0's input parameters (Orbiters Toolkit's README tells creators how)."), mark("touchpad stick joystick parameters")).controls(&["n4n0-controller-input"]),
     e("n4n0.panel-speed", N4n0, "N4N0", mark("Panel speed"), mark("Time between two blocks of text. Faster than 250 ms, people around you miss blocks."), mark("text speed delay")).controls(&["n4n0-test-step"]),
     e("n4n0.held", N4n0, "N4N0", ROW_HELD, mark("Parameters N4N0 puts back whenever VRChat or a world resets them."), mark("pin hold parameter let go")),

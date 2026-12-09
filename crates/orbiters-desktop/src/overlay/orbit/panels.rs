@@ -2009,7 +2009,7 @@ pub fn playing_link_chip(tile: Rect, facts: &Facts) -> Option<Rect> {
 fn accessories(facts: &Facts) -> Vec<(Action, &'static str, &'static str)> {
     let mut small: Vec<(Action, &'static str, &'static str)> = Vec::new();
     if facts.can_states {
-        small.push((Action::Page(Target::States), icons::BOOKMARKS_SIMPLE, tr("Saved looks")));
+        small.push((Action::Page(Target::States), icons::BOOKMARKS_SIMPLE, tr("Avatar state")));
     }
     if facts.can_light {
         small.push((Action::Page(Target::Light), icons::LIGHTBULB, tr_ctx("lamp", "Light")));
@@ -3349,7 +3349,7 @@ fn tile_line(action: Action, facts: &Facts) -> Option<String> {
     let line = match action {
         Action::Talk if facts.n4n0 && facts.assistant_off => tr("Assistant off: nothing listens"),
         Action::Talk => tr("Your assistant, by voice"),
-        Action::Page(Target::States) => tr("Your avatar's looks, in one go"),
+        Action::Page(Target::States) => tr("Your avatar's state and pose"),
         Action::Page(Target::Light) => tr("N4N0 as a light that follows you"),
         // On: lit, and it says how to turn it off (batch 1203: a friend could not tell it was on, nor how to stop it).
         Action::FastWalk if facts.fast_walk => tr("On: press to turn it off"),
@@ -3868,7 +3868,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::Page(Target::Call) => (tr_ctx("voice call", "Call").into(), tr("Talk with a friend, wherever they are in VRChat.").into()),
         Action::Page(Target::Music) => (tr("Now playing").into(), tr("What your computer plays, and its volume.").into()),
         Action::Page(Target::Light) => (tr_ctx("lamp", "Light").into(), tr("N4N0 as a light that follows you.").into()),
-        Action::Page(Target::States) => (tr("Saved looks").into(), tr("Your avatar's saved looks, applied in one go.").into()),
+        Action::Page(Target::States) => (tr("Avatar state").into(), tr("Your avatar's saved states and carried pose.").into()),
         Action::Page(Target::Tracking) => (tr("Smooth tracking").into(), tr("Steadier headset, controllers and trackers.").into()),
         Action::Page(Target::WorldFeedback) => (tr("World feedback").into(), tr("Like this world, label it, comment on it.").into()),
         Action::Page(Target::Qr) => (tr("QR code").into(), tr("Open a link shown in the world, through VRChat's camera.").into()),
@@ -4168,7 +4168,7 @@ pub fn paint(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, hover: Option<u
         let mut words: String = (' '..='~').chain("…".chars()).collect();
         for (_, _, label) in HEAD_TOOLS { words.push_str(tr_ctx("tile", label)); }
         let mut labels: Vec<&str> = HEAD_TOOLS.iter().map(|t| tr_ctx("tile", t.2)).collect();
-        labels.extend(["Settings", "Smooth tracking", "Microphones", "Boost FPS", "Saved looks", "All tools", "Instances", "Pictures", "Worlds", "Ask N4N0", "YouTube"].map(sheet_name)); // i18n: not shown (benchmark glyph corpus)
+        labels.extend(["Settings", "Smooth tracking", "Microphones", "Boost FPS", "Avatar state", "All tools", "Instances", "Pictures", "Worlds", "Ask N4N0", "YouTube"].map(sheet_name)); // i18n: not shown (benchmark glyph corpus)
         for (size, weight) in [(13.5, weight::MEDIUM), (13.5, weight::BOLD), (15.5, weight::SEMIBOLD), (15.5, weight::BOLD), (18.0, weight::SEMIBOLD), (14.5, weight::BOLD), (12.5, weight::MEDIUM), (12.0, weight::SEMIBOLD), (13.5, weight::SEMIBOLD)] {
             let _ = p.layout_no_wrap(words.clone(), look::font(size, weight), Color32::WHITE);
             // Glyph keys also include subpixel shaping bins: allocate each real label at
@@ -7647,14 +7647,14 @@ mod tests {
         let on = names(&desktop);
         // The tabs would only repeat the large tiles: Enzo, and nowhere else.
         assert!(!items(Zone::SheetBack, vec2(704.0, 445.5), &desktop).iter().any(|i| matches!(i.look, Look::HeadTab { .. })));
-        for absent in ["Call", "Saved looks", "Light", "Fast walk", "Smooth tracking"] {
+        for absent in ["Call", "Avatar state", "Light", "Fast walk", "Smooth tracking"] {
             assert!(!on.contains(&absent), "{absent} on a desktop with none of it");
         }
         for present in ["Worlds in 3D", "YouTube", "Instances", "Now playing", "Pictures", "Settings"] {
             assert!(on.contains(&present), "{present}");
         }
         let vr = names(&Facts { desktop: false, can_call: true, can_states: true, can_light: true, ..facts() });
-        for present in ["Saved looks", "Light", "Fast walk", "Smooth tracking"] {
+        for present in ["Avatar state", "Light", "Fast walk", "Smooth tracking"] {
             assert!(vr.contains(&present), "{present}");
         }
         // They all fit the page, without overlapping (but the assistant's switch, on Ask N4N0's corner).
@@ -7859,7 +7859,7 @@ mod tests {
         let pages: Vec<(Sheet, &str)> = vec![
             (Sheet::Worlds, "Worlds"), (Sheet::Results, "YouTube"), (Sheet::Menu, "YouTube"), (Sheet::Instances, "Instances"), (Sheet::Pictures, "Pictures"),
             (Sheet::Social, "Ask N4N0"), (Sheet::Settings, "Settings"), (Sheet::Tracking, "Smooth tracking"), (Sheet::Mics, "Microphones"), (Sheet::Booster, "Boost FPS"),
-            (Sheet::Menu, "Saved looks"), (Sheet::Menu, "QR code"), (Sheet::VideoHistory, "Video history"), (Sheet::AvatarGun, "Avatar gun"),
+            (Sheet::Menu, "Avatar state"), (Sheet::Menu, "QR code"), (Sheet::VideoHistory, "Video history"), (Sheet::AvatarGun, "Avatar gun"),
         ];
         let size = Zone::SheetBack.units().size();
         for language in Language::ALL {
@@ -8888,7 +8888,7 @@ mod tests {
                             (Sheet::Instances, "Instances"),
                             (Sheet::Social, "Ask N4N0"),
                             (Sheet::Results, "YouTube"),
-                            (Sheet::Menu, "Saved looks"),
+                            (Sheet::Menu, "Avatar state"),
                             (Sheet::Menu, "World feedback"),
                             (Sheet::Settings, "Settings"),
                         ];

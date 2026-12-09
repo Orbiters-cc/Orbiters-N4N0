@@ -1,0 +1,19 @@
+{
+  "Avatar state": "アバターの状態",
+  "Desktop crouch or prone posture is driven by VRChat and cannot be set over OSC.": "デスクトップでのしゃがみ・伏せ姿勢はVRChat側で制御されるため、OSCからは変更できません。",
+  "Every parameter OSC can set, your locomotion pose and the avatar's size (N4N0's own stay out)": "OSCで設定できる全パラメーター、ロコモーションのポーズ、アバターのサイズ（N4N0用は除外）",
+  "GoGoLoco WetCat Nirvash locomotion height float carry avatar change": "GoGoLoco WetCat Nirvash ロコモーション 高さ フロート 引き継ぎ アバター変更",
+  "Include avatar pose": "アバターのポーズを含める",
+  "Keep my pose when I change avatar": "アバター変更時にポーズを引き継ぐ",
+  "No locomotion pose was saved with it": "ロコモーションのポーズは保存されていません",
+  "No supported locomotion system found on this avatar": "対応するロコモーションシステムがこのアバターで見つかりません",
+  "Pose across avatars": "アバター間のポーズ引き継ぎ",
+  "Pose mirror and Desktop crouch or prone are local to VRChat and cannot be set over OSC.": "ポーズ反転とデスクトップのしゃがみ・伏せはVRChatローカル制御のため、OSCからは設定できません。",
+  "Puts the avatar's pose back too ({count} of its parameters)": "アバターのポーズも復元します（パラメーター {count} 件）",
+  "Reproduces your pose and vertical position when switching between avatars with GoGo Loco, WetCat Locomotion or Nirvash.": "GoGo Loco・WetCat Locomotion・Nirvash搭載アバター間で切り替える際、ポーズと高さを再現します。",
+  "This system cannot lower your avatar below floor level.": "このシステムでは床より下に高さを下げることはできません。",
+  "Your avatar's saved states and carried pose.": "保存したアバターの状態とポーズの引き継ぎ。",
+  "Your avatar's state and pose": "アバターの状態とポーズ",
+  "Your locomotion pose and vertical position carry over when you change avatar (GoGo Loco, WetCat Locomotion, Nirvash Lay/Sitting).": "アバター変更時にロコモーションのポーズと高さを引き継ぎます（GoGo Loco・WetCat Locomotion・Nirvash Lay/Sitting対応）。",
+  "{system} found": "{system} を検出"
+}

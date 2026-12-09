@@ -519,6 +519,7 @@ fn saved_looks_with_real_looks_answers() {
             note: None,
             saving: false,
             avatars: vec![],
+            locomotion: None,
         };
         person.snap = Arc::new(snap);
         person.around = Some(Around::QuickMenu);
@@ -4589,7 +4590,7 @@ fn back_returns_to_the_screen_each_route_came_from() {
         ("Pictures", Action::Pictures, Sheet::Pictures, false),
         ("Instances", Action::Page(Target::Instances), Sheet::Instances, false),
         ("YouTube", Action::Page(Target::YouTube), Sheet::Menu, false),
-        ("Saved looks", Action::Page(Target::States), Sheet::Menu, false),
+        ("Avatar state", Action::Page(Target::States), Sheet::Menu, false),
         ("Smooth tracking", Action::Page(Target::Tracking), Sheet::Tracking, false),
         ("Settings", Action::Settings, Sheet::Settings, true),
         ("FPS booster", Action::Booster, Sheet::Booster, false),

@@ -1591,9 +1591,9 @@ impl DesktopGpuSheet {
         Ok(())
     }
 
-    /// Renders a tessellated `Takeover` frame into the DirectComposition swap chain and presents it.
-    /// Returns `Ok(true)` if a new frame was rendered and presented, `Ok(false)` if unchanged.
-    pub(super) fn render_and_present(
+    /// Renders a tessellated `Takeover` frame into the DirectComposition swap chain back buffer without presenting yet.
+    /// Returns `Ok(true)` if a new frame was rendered (caller should call [`Self::present_sheet`]), `Ok(false)` if unchanged.
+    pub(super) fn render_sheet_only(
         &mut self,
         canvas: &crate::overlay::Canvas,
         frame: crate::overlay::TessellatedFrame,
@@ -1607,12 +1607,30 @@ impl DesktopGpuSheet {
         let px = canvas.pixel_size();
         self.ensure_window(px[0], px[1], clicks)?;
         let force = self.window.as_ref().is_none_or(|w| !w.has_frame());
-        let drawn = {
-            let backbuf = self.window.as_ref().unwrap().backbuffer()?;
-            self.renderer.render_desktop_sheet(canvas, frame, post, &backbuf, force)?
-        };
+        let backbuf = self.window.as_ref().unwrap().backbuffer()?;
+        self.renderer.render_desktop_sheet(canvas, frame, post, &backbuf, force)
+    }
+
+    /// Presents the previously rendered DirectComposition swap chain back buffer.
+    pub(super) fn present_sheet(&mut self) -> Result<(), String> {
+        if let Some(win) = self.window.as_mut() {
+            win.present(&self.dcomp)?;
+        }
+        Ok(())
+    }
+
+    /// Renders a tessellated `Takeover` frame into the DirectComposition swap chain and presents it.
+    /// Returns `Ok(true)` if a new frame was rendered and presented, `Ok(false)` if unchanged.
+    pub(super) fn render_and_present(
+        &mut self,
+        canvas: &crate::overlay::Canvas,
+        frame: crate::overlay::TessellatedFrame,
+        post: &super::gpu_sheet::PostSpec,
+        clicks: bool,
+    ) -> Result<bool, String> {
+        let drawn = self.render_sheet_only(canvas, frame, post, clicks)?;
         if drawn {
-            self.window.as_mut().unwrap().present(&self.dcomp)?;
+            self.present_sheet()?;
         }
         Ok(drawn)
     }

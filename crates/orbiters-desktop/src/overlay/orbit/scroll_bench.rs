@@ -199,26 +199,28 @@ impl GpuTimer {
         q
     }
 
-    fn measure<R>(&mut self, f: impl FnOnce() -> R) -> R {
+    fn begin(&mut self) -> Option<(ID3D11Query, ID3D11Query, ID3D11Query)> {
         self.harvest(false);
-        let queries = (|| Some((self.make_query(D3D11_QUERY_TIMESTAMP_DISJOINT)?, self.make_query(D3D11_QUERY_TIMESTAMP)?, self.make_query(D3D11_QUERY_TIMESTAMP)?)))();
-        if let Some((disjoint, start, _)) = &queries {
-            // SAFETY: queries belong to `self.device` / `self.context`.
-            unsafe {
-                self.context.Begin(disjoint);
-                self.context.End(start);
-            }
+        let queries = (self.make_query(D3D11_QUERY_TIMESTAMP_DISJOINT)?, self.make_query(D3D11_QUERY_TIMESTAMP)?, self.make_query(D3D11_QUERY_TIMESTAMP)?);
+        // SAFETY: queries belong to `self.device` / `self.context`.
+        unsafe {
+            self.context.Begin(&queries.0);
+            self.context.End(&queries.1);
         }
-        let out = f();
+        Some(queries)
+    }
+
+    fn end(&mut self, queries: Option<(ID3D11Query, ID3D11Query, ID3D11Query)>, keep: bool) {
         if let Some((disjoint, start, end)) = queries {
-            // SAFETY: matching End calls on the same context.
+            // SAFETY: matching End calls on the same context (always close Begin(disjoint)).
             unsafe {
                 self.context.End(&end);
                 self.context.End(&disjoint);
             }
-            self.pending.push_back((disjoint, start, end));
+            if keep {
+                self.pending.push_back((disjoint, start, end));
+            }
         }
-        out
     }
 
     fn get_data_s_ok<T>(&self, query: &ID3D11Query, out: &mut T, flags: u32) -> bool {
@@ -805,10 +807,19 @@ impl BenchRig {
                         |canvas, frame, post| {
                             takeover_painted = true;
                             let t = Instant::now();
-                            let drew = match gpu_timer.as_mut() {
-                                Some(timer) => timer.measure(|| dgpu.render_and_present(canvas, frame, post, false)),
-                                None => dgpu.render_and_present(canvas, frame, post, false),
-                            }?;
+                            // End the GPU timestamp query BEFORE `Present(0, 0)` so the query captures pure D3D11
+                            // upload + raster + post-pass time and flushes with `Present` rather than spanning into
+                            // the next frame's command buffer.
+                            let q = gpu_timer.as_mut().and_then(GpuTimer::begin);
+                            let res = dgpu.render_sheet_only(canvas, frame, post, false);
+                            let drew = matches!(res, Ok(true));
+                            if let Some(timer) = gpu_timer.as_mut() {
+                                timer.end(q, drew);
+                            }
+                            let drew = res?;
+                            if drew {
+                                dgpu.present_sheet()?;
+                            }
                             present_dur += t.elapsed();
                             Ok(drew)
                         },
@@ -854,41 +865,50 @@ impl BenchRig {
                     .and_then(|(b, p)| vr::page_row(b, p));
                 let (gpu, vr_sheet, gpu_timer, handles) = (&mut self.gpu, &mut self.vr_gpu_sheet, &mut self.gpu_timer, &mut self.handles);
                 if let (Some(top), Some(textures), Some(sheet_gpu)) = (page_top, gpu.as_mut(), vr_sheet.as_mut()) {
-                    let updated = match gpu_timer.as_mut() {
-                        Some(timer) => timer.measure(|| {
-                            self.panels.paint_vr_gpu(
-                                &self.snap,
-                                top,
-                                |panel, changed| {
-                                    if matches!(panel.zone, Zone::SheetBack | Zone::Takeover) {
-                                        return;
-                                    }
-                                    let px = u64::from(changed[2].saturating_sub(changed[0])) * u64::from(changed[3].saturating_sub(changed[1]));
-                                    pixels_uploaded += px;
-                                    let next = handles.len() as orbiters_openvr::OverlayHandle + 1;
-                                    let handle = *handles.entry(panel.zone).or_insert(next);
-                                    let _ = textures.write_part(handle, panel.pixels(), panel.px[0], panel.px[1], changed);
-                                },
-                                sheet_gpu,
-                            )
-                        }),
-                        None => self.panels.paint_vr_gpu(&self.snap, top, |_, _| {}, sheet_gpu),
-                    }
-                    .expect("bench VR GPU sheet");
+                    // Start one GPU timestamp query covering both sheet updates and the final compose pass,
+                    // ending inside `render_target` right BEFORE `OverlayTextures::render_target` calls `Flush()`.
+                    let q = gpu_timer.as_mut().and_then(GpuTimer::begin);
+                    let updated = self
+                        .panels
+                        .paint_vr_gpu(
+                            &self.snap,
+                            top,
+                            |panel, changed| {
+                                if matches!(panel.zone, Zone::SheetBack | Zone::Takeover) {
+                                    return;
+                                }
+                                let px = u64::from(changed[2].saturating_sub(changed[0])) * u64::from(changed[3].saturating_sub(changed[1]));
+                                pixels_uploaded += px;
+                                let next = handles.len() as orbiters_openvr::OverlayHandle + 1;
+                                let handle = *handles.entry(panel.zone).or_insert(next);
+                                let _ = textures.write_part(handle, panel.pixels(), panel.px[0], panel.px[1], changed);
+                            },
+                            sheet_gpu,
+                        )
+                        .expect("bench VR GPU sheet");
                     if let Some((compose_top, back_px)) = updated {
                         sheet_painted = true;
                         let next = handles.len() as orbiters_openvr::OverlayHandle + 1;
                         let handle = *handles.entry(Zone::SheetBack).or_insert(next);
                         let t_comp = Instant::now();
-                        let res = match gpu_timer.as_mut() {
-                            Some(timer) => timer.measure(|| {
-                                textures.render_target(handle, back_px[0], back_px[1], |_, _, dst| sheet_gpu.compose_vr_sheet(dst, compose_top))
-                            }),
-                            None => textures.render_target(handle, back_px[0], back_px[1], |_, _, dst| sheet_gpu.compose_vr_sheet(dst, compose_top)),
-                        };
+                        let mut q_slot = q;
+                        let res = textures.render_target(handle, back_px[0], back_px[1], |_, _, dst| {
+                            let r = sheet_gpu.compose_vr_sheet(dst, compose_top);
+                            if let Some(timer) = gpu_timer.as_mut() {
+                                timer.end(q_slot.take(), r.is_ok());
+                            }
+                            r
+                        });
+                        if q_slot.is_some() {
+                            if let Some(timer) = gpu_timer.as_mut() {
+                                timer.end(q_slot, false);
+                            }
+                        }
                         let _ = res.expect("bench VR render_target");
                         present_dur += t_comp.elapsed();
                         sheet_presented = true;
+                    } else if let Some(timer) = gpu_timer.as_mut() {
+                        timer.end(q, false);
                     }
                 }
             }

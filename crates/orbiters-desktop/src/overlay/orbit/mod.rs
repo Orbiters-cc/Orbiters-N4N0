@@ -3011,9 +3011,23 @@ impl Panels {
             if facts.sheet == Some(Sheet::Menu) && facts.history != self.facts.history {
                 self.stage.host.dirty = true;
             }
-            self.facts = facts;
-            for panel in &mut self.list {
-                panel.dirty = true;
+            // Only dirty non-sheet parts (`self.list`: SheetBack, wings, strip, captions) when facts visible
+            // outside `Zone::Takeover` changed. Scrolling `Pictures`, `VideoHistory`, or `Social` updates only
+            // Takeover-exclusive fields (`gallery_scroll`, `recent_words`, `history`, `social` row window/scroll).
+            let list_dirty = {
+                let mut old = std::mem::replace(&mut self.facts, facts);
+                old.gallery_scroll = self.facts.gallery_scroll;
+                old.recent_words = self.facts.recent_words.clone();
+                old.history = self.facts.history.clone();
+                old.social.rows = self.facts.social.rows.clone();
+                old.social.list_scroll = self.facts.social.list_scroll;
+                old.social.talk_from_end = self.facts.social.talk_from_end;
+                old != self.facts
+            };
+            if list_dirty {
+                for panel in &mut self.list {
+                    panel.dirty = true;
+                }
             }
             if let Some(panel) = self.takeover.as_mut() {
                 panel.dirty = true;
@@ -8190,5 +8204,41 @@ mod desktop_typing_audit_tests {
         }
         assert_eq!(takeover_paints, 0, "VideoHistory must not repaint at rest");
         assert!(!p.stage.host.dirty, "stage.host.dirty cleared once VideoHistory painted");
+    }
+
+    /// Regression for batch 1210: scrolling a gallery-scroll sheet (`VideoHistory`, `Social`, `Pictures`)
+    /// must only dirty `Zone::Takeover`, never `Zone::SheetBack` or the side wing panels in `self.list`.
+    #[test]
+    fn scrolling_a_sheet_does_not_dirty_sheet_back_or_wings() {
+        let snap = crate::screenshot::idle_snapshot(&orbiters_core::settings::Settings::default(), &[]);
+        let backend: Ctl = std::sync::Arc::new(crate::screenshot::Still);
+        let mut p = Panels::new(backend, 1.0, true);
+        let client = egui::vec2(1280.0, 720.0);
+        p.takeover_place = zones::place(Zone::Takeover, client);
+        p.back_place = zones::place(Zone::SheetBack, client);
+        p.set_open(Some(Around::QuickMenu), zones::layout(Around::QuickMenu, client), &snap);
+        p.history.stand_in(panels::history_sheet::sample(60, 1_800_000_000));
+        p.open_sheet(Sheet::VideoHistory, panels::history_sheet::TITLE, &snap);
+        for _ in 0..4 {
+            p.follow(&snap, 0);
+            p.step_springs(0.05);
+            p.paint(&snap, |_, _| {});
+        }
+        let mut list_paints = 0usize;
+        let mut takeover_paints = 0usize;
+        for _ in 0..10 {
+            p.wheel(-1.0);
+            p.step_springs(0.016);
+            p.follow(&snap, 0);
+            p.paint(&snap, |panel, _| {
+                if panel.zone == Zone::Takeover {
+                    takeover_paints += 1;
+                } else {
+                    list_paints += 1;
+                }
+            });
+        }
+        assert!(takeover_paints >= 5, "Takeover must repaint while scrolling (got {takeover_paints})");
+        assert_eq!(list_paints, 0, "SheetBack and wing panels must stay clean while scrolling Takeover");
     }
 }

@@ -1352,15 +1352,16 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, fram
         }
         "launcher-modal-heatmap-short" if f == 30 => {
             state.open_profile(ctx, nova, Rect::from_min_size(pos2(954.0, 348.0), vec2(306.0, 54.0)));
-            let mut hm = orbiters_core::presence_history::sample_heatmap(nova, orbiters_core::presence_history::Period::Days90, NOW);
-            hm.collecting_since = Some(NOW - 12 * 86_400);
-            hm.partial_history = true;
-            hm.sources = orbiters_core::presence_history::Sources { n4n0: true, vrcx: false, vrcx0: false, vrcnext: false };
-            state.stand_in_heatmap(hm);
+            state.stand_in_heatmap(orbiters_core::presence_history::sample_short_heatmap(
+                nova,
+                orbiters_core::presence_history::Period::Days90,
+                NOW,
+            ));
         }
         "launcher-modal-heatmap-empty" if f == 30 => {
             state.open_profile(ctx, nova, Rect::from_min_size(pos2(954.0, 348.0), vec2(306.0, 54.0)));
             let raw = orbiters_core::presence_history::PersonPresenceRaw {
+                friend_observed: vec![orbiters_core::presence_history::Interval::new(NOW - 2 * 86_400, NOW)],
                 earliest_known: Some(NOW - 2 * 86_400),
                 sources: orbiters_core::presence_history::Sources { n4n0: true, ..Default::default() },
                 ..Default::default()

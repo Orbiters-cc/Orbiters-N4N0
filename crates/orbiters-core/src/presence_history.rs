@@ -1519,16 +1519,45 @@ pub fn aggregate_with_tz(
 
 /// Deterministic realistic sample heatmap for screenshots and layout tests (made-up data only).
 pub fn sample_heatmap(person: &str, period: Period, now: i64) -> PresenceHeatmap {
-    // 2026-12-09 20:00 UTC is a Wednesday; build 85 days of realistic evening/weekend sessions + owner overlap.
+    sample_heatmap_days(person, period, now, 85, Sources { n4n0: true, vrcx: false, vrcx0: true, vrcnext: false })
+}
+
+/// Deterministic short-history sample heatmap genuinely aggregated from only 12 days of synthetic observations.
+pub fn sample_short_heatmap(person: &str, period: Period, now: i64) -> PresenceHeatmap {
+    sample_heatmap_days(person, period, now, 12, Sources { n4n0: true, vrcx: false, vrcx0: false, vrcnext: false })
+}
+
+fn sample_heatmap_days(person: &str, period: Period, now: i64, history_days: i64, sources: Sources) -> PresenceHeatmap {
+    let since = now - history_days.max(1) * 86_400;
     let mut friend_sessions = Vec::new();
     let mut owner_sessions = Vec::new();
-    // Anchor to a Monday 00:00 UTC strictly before `now - 90d`.
-    let anchor = ((now - 95 * 86_400).div_euclid(86_400)) * 86_400;
+    let mut observed = Vec::new();
+
+    // Anchor to a Monday 00:00 UTC strictly before `since`.
+    let anchor = ((since - 7 * 86_400).div_euclid(86_400)) * 86_400;
     let base_wd = ((anchor / 86_400) + 3).rem_euclid(7); // 0=Mon..6=Sun
     let mon0 = anchor - base_wd * 86_400;
+    let weeks = ((now - mon0) / (7 * 86_400)) + 2;
 
-    for week in 0..14 {
+    for week in 0..weeks {
         let wk = mon0 + week * 7 * 86_400;
+        // Realistic recorder uptime: running 09:00..24:00 (plus 00:00..02:00 on weekends), leaving early morning
+        // 02:00..09:00 unobserved so unknown vs observed-0% cells are both clearly demonstrated.
+        for day in 0..7i64 {
+            let day_start = wk + day * 86_400;
+            let obs_s = (day_start + 9 * 3600).max(since);
+            let obs_e = (day_start + 24 * 3600).min(now);
+            if obs_e > obs_s {
+                observed.push(Interval::new(obs_s, obs_e));
+            }
+            if day >= 5 {
+                let late_s = day_start.max(since);
+                let late_e = (day_start + 2 * 3600).min(now);
+                if late_e > late_s {
+                    observed.push(Interval::new(late_s, late_e));
+                }
+            }
+        }
         // Varied realistic frequency: occasional afternoon/midday hours, moderate weekday evenings, strong Fri/Sat/Sun nights.
         let slots: &[(i64, i64, i64, i64)] = &[
             // (day, start_h, dur_h, every_n_weeks)
@@ -1551,9 +1580,9 @@ pub fn sample_heatmap(person: &str, period: Period, now: i64) -> PresenceHeatmap
             if (week + day) % every != 0 {
                 continue;
             }
-            let s = wk + day * 86_400 + start_h * 3600;
-            let e = s + dur_h * 3600;
-            if e <= now {
+            let s = (wk + day * 86_400 + start_h * 3600).max(since);
+            let e = (wk + day * 86_400 + (start_h + dur_h) * 3600).min(now);
+            if e - s >= MIN_SESSION_SECS {
                 friend_sessions.push(Interval::new(s, e));
             }
         }
@@ -1571,20 +1600,22 @@ pub fn sample_heatmap(person: &str, period: Period, now: i64) -> PresenceHeatmap
             if (week + day) % every != 0 {
                 continue;
             }
-            let s = wk + day * 86_400 + start_h * 3600;
-            let e = s + dur_h * 3600;
-            if e <= now {
+            let s = (wk + day * 86_400 + start_h * 3600).max(since);
+            let e = (wk + day * 86_400 + (start_h + dur_h) * 3600).min(now);
+            if e - s >= MIN_SESSION_SECS {
                 owner_sessions.push(Interval::new(s, e));
             }
         }
     }
 
+    let merged_obs = merge_intervals(observed, 0);
     let raw = PersonPresenceRaw {
         friend_sessions: merge_intervals(friend_sessions, 0),
+        friend_observed: merged_obs.clone(),
         owner_sessions: merge_intervals(owner_sessions, 0),
-        earliest_known: Some(mon0),
-        sources: Sources { n4n0: true, vrcx: false, vrcx0: true, vrcnext: false },
-        ..Default::default()
+        owner_observed: merged_obs,
+        earliest_known: Some(since),
+        sources,
     };
     aggregate_with_tz(person, &raw, period, now, &|_| 0)
 }
@@ -2398,5 +2429,19 @@ mod tests {
             let hm = aggregate_with_tz(ALICE, &long_raw, p, now, &|_| 0);
             assert_eq!(hm.weighted_recent, p == Period::Days90, "weighted_recent mismatch for {p:?}");
         }
+    }
+
+    #[test]
+    fn short_history_sample_is_derived_from_twelve_days_of_observations() {
+        let now = utc(2026, 12, 9, 20, 0);
+        let full = sample_heatmap(ALICE, Period::Days90, now);
+        let short = sample_short_heatmap(ALICE, Period::Days90, now);
+        assert!(short.session_count > 0 && short.session_count < full.session_count / 3);
+        assert!(short.partial_history);
+        assert!(!short.weighted_recent, "12-day fixture has no observation before 30d cutoff");
+        assert_eq!(short.collecting_since, Some(now - 12 * 86_400));
+        assert!(full.weighted_recent);
+        assert!(!full.friend.is_observed(0, 4), "early morning 04:00 is unobserved in sample fixture");
+        assert!(full.friend.is_observed(0, 10) && full.friend.share_at(0, 10) == 0, "mid-morning 10:00 is observed zero");
     }
 }

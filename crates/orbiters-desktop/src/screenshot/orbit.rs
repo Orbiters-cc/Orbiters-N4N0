@@ -3288,6 +3288,7 @@ fn social_shots(out: &Path, client: Vec2, idle: &Facts) -> anyhow::Result<()> {
         {
             let mut social = (*empty_snap.social).clone();
             let raw = orbiters_core::presence_history::PersonPresenceRaw {
+                friend_observed: vec![orbiters_core::presence_history::Interval::new(now - 3 * 86_400, now)],
                 earliest_known: Some(now - 3 * 86_400),
                 sources: orbiters_core::presence_history::Sources { n4n0: true, ..Default::default() },
                 ..Default::default()

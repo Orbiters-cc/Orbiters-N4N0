@@ -53,6 +53,12 @@ fn own(state: &State, friend: &Friend) -> bool {
     state.data.me.as_ref().is_some_and(|m| m.id == friend.id)
 }
 
+/// Whether the profile modal shows the friend presence heatmap section:
+/// ONLY for someone in the signed-in account's friends list (never the owner's own profile, never a non-friend).
+pub(super) fn shows_heatmap(state: &State, friend: &Friend) -> bool {
+    !own(state, friend) && state.data.friend(&friend.id).is_some()
+}
+
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, clock: f64) {
     let ctx = ui.ctx().clone();
     let Some(modal) = state.modal.as_ref() else {
@@ -227,42 +233,44 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
             } else {
                 section(ui, 104.0, &mut |ui, r| place_card(ui, cx, state, r, friend, clock));
                 section(ui, 44.0, &mut |ui, r| boop_row(ui, cx, state, r, friend, clock));
-                // Presence activity heatmap + common presence (batch 1211).
-                let selected_period = state.modal.as_ref().map_or_else(Default::default, |m| m.heatmap_period);
-                if state.stand_in_heatmap.is_none() {
-                    let want = (friend.id.clone(), selected_period);
-                    if state.modal.as_ref().is_some_and(|m| m.heatmap_asked.as_ref() != Some(&want)) {
-                        if let Some(m) = state.modal.as_mut() {
-                            m.heatmap_asked = Some(want);
+                // Presence activity heatmap + common presence (batch 1211): friends only (never non-friends or self).
+                if shows_heatmap(state, friend) {
+                    let selected_period = state.modal.as_ref().map_or_else(Default::default, |m| m.heatmap_period);
+                    if state.stand_in_heatmap.is_none() {
+                        let want = (friend.id.clone(), selected_period);
+                        if state.modal.as_ref().is_some_and(|m| m.heatmap_asked.as_ref() != Some(&want)) {
+                            if let Some(m) = state.modal.as_mut() {
+                                m.heatmap_asked = Some(want);
+                            }
+                            cx.ctl.social(crate::controller::social::Command::Presence {
+                                surface: crate::ipc::PresenceSurface::Desktop,
+                                person: friend.id.clone(),
+                                period: selected_period,
+                            });
                         }
-                        cx.ctl.social(crate::controller::social::Command::Presence {
-                            surface: crate::ipc::PresenceSurface::Desktop,
-                            person: friend.id.clone(),
-                            period: selected_period,
-                        });
                     }
-                }
-                let hm = state
-                    .stand_in_heatmap
-                    .as_ref()
-                    .or_else(|| cx.snap.social.heatmap(crate::ipc::PresenceSurface::Desktop))
-                    .filter(|h| h.person == friend.id && h.period == selected_period)
-                    .cloned();
-                let hm_h = crate::presence_heatmap_ui::modal_card_height(hm.as_ref());
-                let mut picked_period = None;
-                section(ui, hm_h, &mut |ui, r| {
-                    if let Some(p) = crate::presence_heatmap_ui::show_modal_card(ui, r, hm.as_ref(), selected_period) {
-                        picked_period = Some(p);
-                    }
-                });
-                if let Some(p) = picked_period {
-                    if let Some(m) = state.modal.as_mut() {
-                        m.heatmap_period = p;
-                        m.heatmap_asked = None;
-                    }
-                    let now = state.now();
-                    if let Some(s) = state.stand_in_heatmap.as_mut() {
-                        *s = orbiters_core::presence_history::sample_heatmap(&friend.id, p, now);
+                    let hm = state
+                        .stand_in_heatmap
+                        .as_ref()
+                        .or_else(|| cx.snap.social.heatmap(crate::ipc::PresenceSurface::Desktop))
+                        .filter(|h| h.person == friend.id && h.period == selected_period)
+                        .cloned();
+                    let hm_h = crate::presence_heatmap_ui::modal_card_height(hm.as_ref());
+                    let mut picked_period = None;
+                    section(ui, hm_h, &mut |ui, r| {
+                        if let Some(p) = crate::presence_heatmap_ui::show_modal_card(ui, r, hm.as_ref(), selected_period) {
+                            picked_period = Some(p);
+                        }
+                    });
+                    if let Some(p) = picked_period {
+                        if let Some(m) = state.modal.as_mut() {
+                            m.heatmap_period = p;
+                            m.heatmap_asked = None;
+                        }
+                        let now = state.now();
+                        if let Some(s) = state.stand_in_heatmap.as_mut() {
+                            *s = orbiters_core::presence_history::sample_heatmap(&friend.id, p, now);
+                        }
                     }
                 }
             }
@@ -668,5 +676,30 @@ fn badges(ui: &mut Ui, state: &mut State, r: Rect, profile: &Profile) {
         widgets::text(p, pos2(chip.left() + 30.0, chip.center().y), Align2::LEFT_CENTER, &txt);
         ui.interact(chip, Id::unique(("launcher-badge", &b.id)), Sense::hover()).on_hover_text(&b.description);
         x += w + 8.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orbiters_core::launcher::LauncherState;
+    use std::sync::Arc;
+
+    #[test]
+    fn modal_heatmap_shows_only_for_friends_never_self_or_non_friends() {
+        let me = Friend { id: "usr_11111111-1111-1111-1111-111111111111".into(), name: "Me".into(), ..Default::default() };
+        let pal = Friend { id: "usr_22222222-2222-2222-2222-222222222222".into(), name: "Nova".into(), ..Default::default() };
+        let stranger = Friend { id: "usr_33333333-3333-3333-3333-333333333333".into(), name: "Stranger".into(), ..Default::default() };
+
+        let data = LauncherState {
+            me: Some(me.clone()),
+            friends: vec![pal.clone()],
+            ..Default::default()
+        };
+        let state = State { data: Arc::new(data), ..Default::default() };
+
+        assert!(!shows_heatmap(&state, &me), "owner's own profile never shows heatmap");
+        assert!(shows_heatmap(&state, &pal), "friend in roster shows heatmap");
+        assert!(!shows_heatmap(&state, &stranger), "non-friend profile never shows heatmap");
     }
 }

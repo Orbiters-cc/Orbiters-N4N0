@@ -4975,6 +4975,29 @@ mod tests {
         ctl.update(|s|s.capture.state=CaptureState::Idle); ctl.shutdown();
     }
     #[test]
+    fn capture_reserves_an_active_video_stream_and_respects_the_final_camera_query() {
+        let (ctl, socket) = review_controller();
+        ctl.update(|s| s.settings.osc.drive_camera = false);
+        let photo = [(CAMERA_MODE.into(), OscValue::Int(1)), (CAMERA_STREAMING.into(), OscValue::Bool(false))];
+        assert!(ctl.acquire_camera_stream_status(STREAM_OWNER_VIDEO, &photo).switched);
+        ctl.on_osc(vec![(CAMERA_MODE.into(), vec![OscValue::Int(2)])], clock::now_ns());
+        ctl.start_with(SourceSpec::Spout { name: "VRCSender1".into(), extra: vec![] }, false, false).unwrap();
+        assert!(ctl.camera_stream_owners.locked()[STREAM_OWNER_CAPTURE]);
+        let started = received(&socket, Duration::from_millis(650));
+        assert!(started.contains(&(CAMERA_STREAMING.into(), rosc::OscType::Bool(true))));
+        ctl.release_camera_stream(STREAM_OWNER_VIDEO);
+        assert!(received(&socket, Duration::from_millis(60)).is_empty());
+        // The last received Mode is still the app's Stream echo. The game now answers Photo
+        // on its live query. Stop must respect the newer choice, including the streaming flag.
+        ctl.stop_capture(StopOf::Person).unwrap();
+        ctl.on_worker_event(WorkerEvent::Stopped { session_dir: PathBuf::new(), manifest: Box::default(), reason: "stopped".into() });
+        assert!(!ctl.camera_stream_owners.locked()[STREAM_OWNER_CAPTURE]);
+        assert!(!received(&socket, Duration::from_millis(120)).iter().any(|(p, _)| p == CAMERA_MODE || p == CAMERA_STREAMING));
+        assert_eq!(ctl.view().capture.state, CaptureState::Idle);
+        ctl.shutdown();
+    }
+
+    #[test]
     fn review_photo_qr_stream_is_shared_and_restored() {
         let (ctl,socket)=review_controller();
         ctl.camera_qr(true);

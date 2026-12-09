@@ -535,37 +535,36 @@ pub fn friends(log_account: Option<&str>) -> Vec<Friend> {
 
 /// Reconstruct the roster at the picture's timestamp from VRCX's and VRCX-0's recorded joins/leaves, when retained locally.
 pub fn instance_people(location: &str, taken: u64) -> Vec<String> {
-    let mut seen = BTreeSet::new();
+    let mut roster = std::collections::BTreeMap::new();
     for (_, path) in vrcx_dbs() {
         if let Some(db) = open(&path) {
-            seen.extend(instance_people_in(&db, location, taken));
+            collect_player_events(&db, location, taken, &mut roster);
         }
     }
-    seen.into_iter().collect()
+    present_names(roster)
 }
 
-/// [`instance_people`] in VRCX's or VRCX-0's database `db`: each person's last join or leave there before `taken`
-/// (however many events the instance had before it), those whose last one is a join.
-fn instance_people_in(db: &Connection, location: &str, taken: u64) -> Vec<String> {
+type LastPlayerEvents = std::collections::BTreeMap<String, (f64, Option<String>)>;
+
+fn present_names(events: LastPlayerEvents) -> Vec<String> {
+    events.into_values().filter_map(|(_, name)| name).collect::<BTreeSet<_>>().into_iter().collect()
+}
+
+/// Preserve leaves until both sources have been considered. An old imported join must
+/// not put someone back in the picture after the other app recorded them leaving.
+fn collect_player_events(db: &Connection, location: &str, taken: u64, roster: &mut LastPlayerEvents) {
     let Ok(mut q) = db.prepare(
-        "SELECT type,display_name,user_id FROM (SELECT type,display_name,user_id,ROW_NUMBER() OVER (PARTITION BY COALESCE(user_id,display_name) ORDER BY created_at DESC,id DESC) AS latest FROM gamelog_join_leave WHERE location=?1 AND type IN ('OnPlayerJoined','OnPlayerLeft') AND CAST(strftime('%s',created_at) AS INTEGER)<=?2) WHERE latest=1 LIMIT 20000", // i18n: not shown (SQL)
-    ) else {
-        return Vec::new();
-    };
-    let mut roster = std::collections::BTreeMap::new();
-    if let Ok(rows) =
-        q.query_map(rusqlite::params![location, taken as i64], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)))
-    {
-        for (kind, name, id) in rows.flatten() {
-            let id = id.unwrap_or_else(|| name.clone());
-            if kind == "OnPlayerJoined" {
-                roster.insert(id, name);
-            } else if kind == "OnPlayerLeft" {
-                roster.remove(&id);
-            }
+        "SELECT type,display_name,user_id,julianday(created_at) FROM (SELECT type,display_name,user_id,created_at,ROW_NUMBER() OVER (PARTITION BY COALESCE(user_id,display_name) ORDER BY created_at DESC,id DESC) AS latest FROM gamelog_join_leave WHERE location=?1 AND type IN ('OnPlayerJoined','OnPlayerLeft') AND CAST(strftime('%s',created_at) AS INTEGER)<=?2) WHERE latest=1 LIMIT 20000", // i18n: not shown (SQL)
+    ) else { return };
+    let Ok(rows) = q.query_map(rusqlite::params![location, taken as i64], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, f64>(3)?))
+    }) else { return };
+    for (kind, name, id, at) in rows.flatten() {
+        let id = id.unwrap_or_else(|| name.clone());
+        if roster.get(&id).is_none_or(|(last, _)| at > *last) {
+            roster.insert(id, (at, (kind == "OnPlayerJoined").then_some(name)));
         }
     }
-    roster.into_values().collect()
 }
 
 /// Reads VRCX-0, VRCX and VRCNext. `log_account`: the local player's id from VRChat's log, used when none knows it and
@@ -798,11 +797,13 @@ mod tests {
         event(&db, late, "OnPlayerJoined", "Wren", None, here);
         event(&db, late + 100, "OnPlayerJoined", "Lark", Some("usr_l"), here);
         event(&db, late, "OnPlayerJoined", "Moss", Some("usr_m"), "wrld_other:2");
-        let mut people = instance_people_in(&db, here, late + 10);
-        people.sort();
-        assert_eq!(people, ["Nova", "Wren"]);
-        // Before Kite left, Kite was there.
-        assert!(instance_people_in(&db, here, late - 1).contains(&"Kite".to_string()));
+        let mut roster = LastPlayerEvents::new();
+        collect_player_events(&db, here, late - 1, &mut roster);
+        assert!(present_names(roster.clone()).contains(&"Kite".to_string()));
+        // A second source with newer rows removes Kite, even if an older source is read again afterwards.
+        collect_player_events(&db, here, late + 10, &mut roster);
+        collect_player_events(&db, here, late - 1, &mut roster);
+        assert_eq!(present_names(roster), ["Nova", "Wren"]);
     }
 
     #[test]
@@ -939,6 +940,6 @@ mod tests {
     #[ignore = "reads this computer's VRCX and VRCNext"]
     fn reads_this_computer() {
         let local = read(None);
-        println!("account {:?}, {} friends", local.account, local.friends.len());
+        println!("account found: {}, {} friends", local.account.is_some(), local.friends.len());
     }
 }

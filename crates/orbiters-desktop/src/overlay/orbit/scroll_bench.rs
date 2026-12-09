@@ -19,7 +19,9 @@
 //! real user folders, settings, or the network.
 
 use super::desk_shared::Hints;
-use super::desktop::{self, PanelWindow};
+use super::desktop::{self, DesktopGpuSheet, PanelWindow};
+use super::gpu_sheet::GpuSheetRenderer;
+use super::pacing::{monitor_refresh_hz, HighResTimer, ScrollPacer};
 use super::panels::{self, Action, Sheet};
 use super::vr;
 use super::zones::{self, Around, Placed, Zone};
@@ -52,8 +54,6 @@ const PICTURES_COUNT: usize = 120;
 const UNIQUE_PICTURES: usize = 60;
 /// Wheel step injection rate on desktop (120 Hz).
 const WHEEL_HZ: f64 = 120.0;
-/// VR loop cadence matching `overlay::TURN` (11 ms).
-const VR_TURN: Duration = Duration::from_millis(11);
 /// Duration of the at-rest verification phase.
 const REST_SECS: f64 = 2.0;
 
@@ -221,23 +221,45 @@ impl GpuTimer {
         out
     }
 
+    fn get_data_s_ok<T>(&self, query: &ID3D11Query, out: &mut T, flags: u32) -> bool {
+        use windows::core::Interface;
+        // SAFETY: `ID3D11Query` inherits from `ID3D11Asynchronous`; `out` matches the exact D3D11 query payload size.
+        // Calling the raw vtable method directly distinguishes `S_OK` (data ready) from `S_FALSE` (still in flight),
+        // whereas `ID3D11DeviceContext::GetData`'s `Result<()>` maps both `S_OK` and `S_FALSE` to `Ok(())`.
+        let hr = unsafe {
+            (self.context.vtable().GetData)(
+                self.context.as_raw(),
+                query.as_raw(),
+                std::ptr::from_mut(out).cast(),
+                std::mem::size_of::<T>() as u32,
+                flags,
+            )
+        };
+        hr == windows::Win32::Foundation::S_OK
+    }
+
     fn harvest(&mut self, wait: bool) {
+        if wait && !self.pending.is_empty() {
+            // SAFETY: flush queued GPU commands so pending timestamp queries can retire.
+            unsafe { self.context.Flush() };
+        }
+        let deadline = Instant::now() + Duration::from_millis(80);
         while let Some((disjoint, start, end)) = self.pending.front() {
             let mut dj = D3D11_QUERY_DATA_TIMESTAMP_DISJOINT::default();
             let flags = if wait { 0 } else { D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32 };
-            // SAFETY: output structs match the exact D3D11 query data layouts.
-            let ready = unsafe { self.context.GetData(disjoint, Some(&mut dj as *mut _ as *mut _), std::mem::size_of::<D3D11_QUERY_DATA_TIMESTAMP_DISJOINT>() as u32, flags) }.is_ok();
-            if !ready {
-                if wait {
-                    std::thread::sleep(Duration::from_micros(200));
+            if !self.get_data_s_ok(disjoint, &mut dj, flags) {
+                if wait && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_micros(250));
                     continue;
+                }
+                if wait {
+                    self.pending.clear();
                 }
                 break;
             }
             let (mut t0, mut t1) = (0u64, 0u64);
-            // SAFETY: start and end timestamps precede disjoint End so they are ready too.
-            let ok0 = unsafe { self.context.GetData(start, Some(&mut t0 as *mut _ as *mut _), 8, flags) }.is_ok();
-            let ok1 = unsafe { self.context.GetData(end, Some(&mut t1 as *mut _ as *mut _), 8, flags) }.is_ok();
+            let ok0 = self.get_data_s_ok(start, &mut t0, flags);
+            let ok1 = self.get_data_s_ok(end, &mut t1, flags);
             if ok0 && ok1 && !dj.Disjoint.as_bool() && dj.Frequency > 0 && t1 >= t0 {
                 self.samples_ms.push((t1 - t0) as f64 * 1000.0 / dj.Frequency as f64);
             }
@@ -491,11 +513,14 @@ struct BenchRig {
     panels: Panels,
     snap: Arc<Snapshot>,
     hints: Hints,
-    // Desktop presentation: real click-through layered windows (same `PanelWindow` as `desktop.rs`).
+    pacer: ScrollPacer,
+    timer: HighResTimer,
+    // Desktop presentation: real click-through layered windows for small parts + D3D11 DirectComposition for `Zone::Takeover`.
     windows: HashMap<Zone, PanelWindow>,
-    // VR presentation: real `SheetPicture` + real D3D11 `OverlayTextures` + GPU timestamp timer.
-    sheet_pic: vr::SheetPicture,
+    desktop_gpu: Option<DesktopGpuSheet>,
+    // VR presentation: real D3D11 `OverlayTextures` + direct-D3D11 `GpuSheetRenderer` + GPU timestamp timer.
     gpu: Option<orbiters_openvr::gpu::OverlayTextures>,
+    vr_gpu_sheet: Option<GpuSheetRenderer>,
     gpu_timer: Option<GpuTimer>,
     handles: HashMap<Zone, orbiters_openvr::OverlayHandle>,
     current_sheet: Option<BenchSheet>,
@@ -523,12 +548,21 @@ impl BenchRig {
                 panels.stage.host.put_picture(&format!("sample{i:05}"), make_synth_image(i, 320, 180));
             }
         }
-        let (gpu, gpu_timer) = if mode == BenchMode::Vr {
-            let gpu = orbiters_openvr::gpu::OverlayTextures::new(None).map_err(|e| anyhow::anyhow!("D3D11 OverlayTextures: {e}"))?;
-            let timer = GpuTimer::new(gpu.device().clone(), gpu.context().clone());
-            (Some(gpu), Some(timer))
-        } else {
-            (None, None)
+        let (desktop_gpu, gpu, vr_gpu_sheet, gpu_timer, pacer) = match mode {
+            BenchMode::Desktop => {
+                let dgpu = DesktopGpuSheet::new().map_err(|e| anyhow::anyhow!("DesktopGpuSheet: {e}"))?;
+                let timer = GpuTimer::new(dgpu.device().clone(), dgpu.context().clone());
+                let pacer = ScrollPacer::new(monitor_refresh_hz(None));
+                (Some(dgpu), None, None, Some(timer), pacer)
+            }
+            BenchMode::Vr => {
+                let gpu = orbiters_openvr::gpu::OverlayTextures::new(None).map_err(|e| anyhow::anyhow!("D3D11 OverlayTextures: {e}"))?;
+                let sheet = GpuSheetRenderer::new(gpu.device().clone(), gpu.context().clone()).map_err(|e| anyhow::anyhow!("GpuSheetRenderer: {e}"))?;
+                let timer = GpuTimer::new(gpu.device().clone(), gpu.context().clone());
+                // Match production VR loop cadence (~90 Hz cap, compatible with 72/90 Hz headsets).
+                let pacer = ScrollPacer::new(90.0);
+                (None, Some(gpu), Some(sheet), Some(timer), pacer)
+            }
         };
         Ok(Self {
             mode,
@@ -537,9 +571,12 @@ impl BenchRig {
             panels,
             snap: Arc::new(snap),
             hints: Hints::default(),
+            pacer,
+            timer: HighResTimer::new(),
             windows: HashMap::new(),
-            sheet_pic: vr::SheetPicture::default(),
+            desktop_gpu,
             gpu,
+            vr_gpu_sheet,
             gpu_timer,
             handles: HashMap::new(),
             current_sheet: None,
@@ -703,7 +740,6 @@ impl BenchRig {
         }
         self.panels.follow(&self.snap, 0);
         self.panels.menu_turn(&self.snap);
-        self.panels.step_springs(dt);
         if self.mode == BenchMode::Desktop {
             self.panels.set_pointing(false, !self.snap.settings.reduce_motion);
             self.panels.set_key_caps(false);
@@ -719,6 +755,8 @@ impl BenchRig {
         if let Some(up) = stick_up {
             self.panels.stick(up, dt, &self.snap);
         }
+        // Advance springs AFTER this turn's scroll input (matching production desktop/VR input-to-present ordering).
+        self.panels.step_springs(dt);
         if self.mode == BenchMode::Vr {
             let _ = self.panels.world_relay(crate::overlay::worlds::panel::Status { headset: true, ..Default::default() });
         }
@@ -732,27 +770,64 @@ impl BenchRig {
         match self.mode {
             BenchMode::Desktop => {
                 let windows = &mut self.windows;
-                self.panels.paint(&self.snap, |panel, changed| {
-                    if matches!(panel.zone, Zone::Takeover | Zone::SheetBack) {
-                        sheet_painted = true;
-                    }
-                    let [w, h] = panel.px;
-                    let win = windows.entry(panel.zone).and_modify(|existing| {
-                        let [ew, eh] = existing.size();
-                        if ew != w || eh != h {
-                            *existing = PanelWindow::new(w, h, false).expect("bench PanelWindow recreate");
-                        }
-                    });
-                    let win = match win {
-                        std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                        std::collections::hash_map::Entry::Vacant(e) => e.insert(PanelWindow::new(w, h, false).expect("bench PanelWindow")),
-                    };
-                    let t = Instant::now();
-                    win.picture(panel.pixels(), changed);
-                    copy_dur += t.elapsed();
-                });
+                let dgpu = self.desktop_gpu.as_mut().expect("DesktopGpuSheet");
+                let gpu_timer = &mut self.gpu_timer;
+                let takeover_alpha = self.panels.takeover.as_ref().map_or(255, |p| desktop::placed_at(p, self.origin).2);
+                let takeover_px = self.panels.takeover.as_ref().map_or([1, 1], |p| p.px);
+                let force_takeover = dgpu.window().is_none_or(|w| w.size() != takeover_px || !w.has_frame());
+                let mut back_painted = false;
+                let mut takeover_painted = false;
+                let sheet_drawn = self
+                    .panels
+                    .paint_desktop_gpu(
+                        &self.snap,
+                        takeover_alpha,
+                        force_takeover,
+                        |panel, changed| {
+                            if panel.zone == Zone::SheetBack {
+                                back_painted = true;
+                            }
+                            let [w, h] = panel.px;
+                            let win = windows.entry(panel.zone).and_modify(|existing| {
+                                let [ew, eh] = existing.size();
+                                if ew != w || eh != h {
+                                    *existing = PanelWindow::new(w, h, false).expect("bench PanelWindow recreate");
+                                }
+                            });
+                            let win = match win {
+                                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                                std::collections::hash_map::Entry::Vacant(e) => e.insert(PanelWindow::new(w, h, false).expect("bench PanelWindow")),
+                            };
+                            let t = Instant::now();
+                            win.picture(panel.pixels(), changed);
+                            copy_dur += t.elapsed();
+                        },
+                        |canvas, frame, post| {
+                            takeover_painted = true;
+                            let t = Instant::now();
+                            let drew = match gpu_timer.as_mut() {
+                                Some(timer) => timer.measure(|| dgpu.render_and_present(canvas, frame, post, false)),
+                                None => dgpu.render_and_present(canvas, frame, post, false),
+                            }?;
+                            present_dur += t.elapsed();
+                            Ok(drew)
+                        },
+                    )
+                    .expect("bench desktop GPU sheet");
+                sheet_painted = back_painted || takeover_painted;
+                if sheet_drawn {
+                    sheet_presented = true;
+                }
                 let showing: Vec<(Zone, POINT, u8)> = self.panels.all().filter(|p| p.painted && p.shown).map(|p| desktop::placed_at(p, self.origin)).collect();
                 for (zone, at, alpha) in &showing {
+                    if *zone == Zone::Takeover {
+                        if let Some(win) = dgpu.window_mut() {
+                            let t = Instant::now();
+                            let _ = win.place(*at, *alpha);
+                            present_dur += t.elapsed();
+                        }
+                        continue;
+                    }
                     if let Some(win) = self.windows.get_mut(zone) {
                         let t = Instant::now();
                         let did = win.place_if_changed(*at, *alpha);
@@ -761,14 +836,11 @@ impl BenchRig {
                             present_dur += dt_place;
                             let [w, h] = win.size();
                             pixels_uploaded += u64::from(w) * u64::from(h);
-                            if matches!(*zone, Zone::Takeover | Zone::SheetBack) {
-                                sheet_presented = true;
-                            }
                         }
                     }
                 }
                 for (zone, win) in &mut self.windows {
-                    if !showing.iter().any(|(z, _, _)| z == zone) {
+                    if *zone == Zone::Takeover || !showing.iter().any(|(z, _, _)| z == zone) {
                         win.hide();
                     }
                 }
@@ -780,65 +852,42 @@ impl BenchRig {
                     .find(|p| p.zone == Zone::SheetBack)
                     .zip(self.panels.takeover.as_ref())
                     .and_then(|(b, p)| vr::page_row(b, p));
-                let worker_sheet = self.panels.stage.async_pages && page_top.is_some();
-                let sheet_pic = &mut self.sheet_pic;
-                if page_top.is_none() {
-                    sheet_pic.leave();
-                }
-                let (gpu, gpu_timer, handles) = (&mut self.gpu, &mut self.gpu_timer, &mut self.handles);
-                self.panels.paint(&self.snap, |panel, changed| {
-                    if let (Some(top), Zone::SheetBack | Zone::Takeover) = (page_top, panel.zone) {
-                        if worker_sheet {
-                            return;
-                        }
-                        let t = Instant::now();
-                        if panel.zone == Zone::SheetBack {
-                            sheet_pic.back(panel.pixels(), panel.px, top, changed);
-                        } else {
-                            sheet_pic.page(panel.pixels(), panel.px, top, changed);
-                        }
-                        copy_dur += t.elapsed();
+                let (gpu, vr_sheet, gpu_timer, handles) = (&mut self.gpu, &mut self.vr_gpu_sheet, &mut self.gpu_timer, &mut self.handles);
+                if let (Some(top), Some(textures), Some(sheet_gpu)) = (page_top, gpu.as_mut(), vr_sheet.as_mut()) {
+                    let updated = match gpu_timer.as_mut() {
+                        Some(timer) => timer.measure(|| {
+                            self.panels.paint_vr_gpu(
+                                &self.snap,
+                                top,
+                                |panel, changed| {
+                                    if matches!(panel.zone, Zone::SheetBack | Zone::Takeover) {
+                                        return;
+                                    }
+                                    let px = u64::from(changed[2].saturating_sub(changed[0])) * u64::from(changed[3].saturating_sub(changed[1]));
+                                    pixels_uploaded += px;
+                                    let next = handles.len() as orbiters_openvr::OverlayHandle + 1;
+                                    let handle = *handles.entry(panel.zone).or_insert(next);
+                                    let _ = textures.write_part(handle, panel.pixels(), panel.px[0], panel.px[1], changed);
+                                },
+                                sheet_gpu,
+                            )
+                        }),
+                        None => self.panels.paint_vr_gpu(&self.snap, top, |_, _| {}, sheet_gpu),
+                    }
+                    .expect("bench VR GPU sheet");
+                    if let Some((compose_top, back_px)) = updated {
                         sheet_painted = true;
-                        return;
-                    }
-                    if panel.zone == Zone::Takeover {
-                        return;
-                    }
-                    let px = u64::from(changed[2].saturating_sub(changed[0])) * u64::from(changed[3].saturating_sub(changed[1]));
-                    pixels_uploaded += px;
-                    if let Some(textures) = gpu.as_mut() {
-                        let next = handles.len() as orbiters_openvr::OverlayHandle + 1;
-                        let handle = *handles.entry(panel.zone).or_insert(next);
-                        let t = Instant::now();
-                        let res = match gpu_timer.as_mut() {
-                            Some(timer) => timer.measure(|| textures.write_part(handle, panel.pixels(), panel.px[0], panel.px[1], changed)),
-                            None => textures.write_part(handle, panel.pixels(), panel.px[0], panel.px[1], changed),
-                        };
-                        let _ = res;
-                        present_dur += t.elapsed();
-                    }
-                });
-                if worker_sheet {
-                    if let Some(picture) = self.panels.take_sheet_picture() {
-                        let t = Instant::now();
-                        sheet_pic.adopt(picture);
-                        copy_dur += t.elapsed();
-                        sheet_painted = true;
-                    }
-                }
-                if let Some(changed) = sheet_pic.changed.take() {
-                    let px = u64::from(changed[2].saturating_sub(changed[0])) * u64::from(changed[3].saturating_sub(changed[1]));
-                    pixels_uploaded += px;
-                    if let Some(textures) = gpu.as_mut() {
                         let next = handles.len() as orbiters_openvr::OverlayHandle + 1;
                         let handle = *handles.entry(Zone::SheetBack).or_insert(next);
-                        let t = Instant::now();
+                        let t_comp = Instant::now();
                         let res = match gpu_timer.as_mut() {
-                            Some(timer) => timer.measure(|| textures.write_part(handle, sheet_pic.pixels(), sheet_pic.px[0], sheet_pic.px[1], changed)),
-                            None => textures.write_part(handle, sheet_pic.pixels(), sheet_pic.px[0], sheet_pic.px[1], changed),
+                            Some(timer) => timer.measure(|| {
+                                textures.render_target(handle, back_px[0], back_px[1], |_, _, dst| sheet_gpu.compose_vr_sheet(dst, compose_top))
+                            }),
+                            None => textures.render_target(handle, back_px[0], back_px[1], |_, _, dst| sheet_gpu.compose_vr_sheet(dst, compose_top)),
                         };
-                        let _ = res;
-                        present_dur += t.elapsed();
+                        let _ = res.expect("bench VR render_target");
+                        present_dur += t_comp.elapsed();
                         sheet_presented = true;
                     }
                 }
@@ -846,14 +895,12 @@ impl BenchRig {
         }
 
         let main_phases = crate::overlay::paint_phases(false);
-        let worker_phases = self.panels.stage.worker_phases;
         let turn_dur = turn_start.elapsed();
         TurnOutcome {
             painted: sheet_painted,
             presented: sheet_presented,
             presented_at: Instant::now(),
             main_phases,
-            worker_phases,
             copy_dur,
             present_dur,
             turn_dur,
@@ -865,6 +912,18 @@ impl BenchRig {
         for win in self.windows.values_mut() {
             win.hide();
         }
+        if let Some(dgpu) = self.desktop_gpu.as_mut() {
+            dgpu.hide_and_clear();
+        }
+        if let Some(vr_sheet) = self.vr_gpu_sheet.as_mut() {
+            vr_sheet.clear_caches();
+        }
+    }
+
+    fn sleep_paced(&mut self, turn_begin: Instant, animating: bool) {
+        let decision = self.pacer.step(animating, false, Instant::now());
+        let wait = decision.interval.saturating_sub(turn_begin.elapsed());
+        self.timer.sleep(wait, decision.high_res);
     }
 
     fn run_phase_scroll(&mut self, sheet: BenchSheet, seconds: f64, gpu_load: Option<&GpuLoad>) -> PhaseSummary {
@@ -881,10 +940,7 @@ impl BenchRig {
         let mut pending_input_at: Option<Instant> = None;
         let mut frames = Vec::new();
         let (mut turns, mut paints, mut presents, mut pixels_total) = (0u64, 0u64, 0u64, 0u64);
-        let pace = match self.mode {
-            BenchMode::Desktop => desktop::TURN,
-            BenchMode::Vr => VR_TURN,
-        };
+        self.pacer.reset();
 
         while start.elapsed().as_secs_f64() < seconds {
             let turn_begin = Instant::now();
@@ -932,13 +988,8 @@ impl BenchRig {
                 presents += 1;
                 let interval_ms = last_presented.map_or(0.0, |prev| ms(out.presented_at.saturating_duration_since(prev)));
                 let input_to_present_ms = pending_input_at.take().map_or(0.0, |inp| ms(out.presented_at.saturating_duration_since(inp)));
-                let (phases, worker_ms) = if self.panels.stage.async_pages {
-                    let w = out.worker_phases;
-                    let total = w.facts + w.text + w.tessellation + w.raster + w.finish;
-                    (w, ms(total))
-                } else {
-                    (out.main_phases, 0.0)
-                };
+                let phases = out.main_phases;
+                let worker_ms = 0.0;
                 if last_presented.is_some() {
                     frames.push(FrameRecord {
                         at_ms: ms(out.presented_at.saturating_duration_since(start)),
@@ -960,10 +1011,8 @@ impl BenchRig {
                 last_presented = Some(out.presented_at);
             }
 
-            let wait = pace.saturating_sub(turn_begin.elapsed());
-            if !wait.is_zero() {
-                std::thread::sleep(wait);
-            }
+            let animating = self.panels.animating() || out.presented;
+            self.sleep_paced(turn_begin, animating);
         }
 
         let wall_s = start.elapsed().as_secs_f64();
@@ -998,10 +1047,7 @@ impl BenchRig {
         let mut pending_input_at: Option<Instant> = Some(start);
         let mut frames = Vec::new();
         let (mut turns, mut paints, mut presents, mut pixels_total) = (0u64, 0u64, 0u64, 0u64);
-        let pace = match self.mode {
-            BenchMode::Desktop => desktop::TURN,
-            BenchMode::Vr => VR_TURN,
-        };
+        self.pacer.reset();
 
         self.inject_fling(3200.0);
         let mut quiet = 0u32;
@@ -1022,12 +1068,8 @@ impl BenchRig {
                 presents += 1;
                 let interval_ms = last_presented.map_or(0.0, |prev| ms(out.presented_at.saturating_duration_since(prev)));
                 let input_to_present_ms = pending_input_at.take().map_or(0.0, |inp| ms(out.presented_at.saturating_duration_since(inp)));
-                let (phases, worker_ms) = if self.panels.stage.async_pages {
-                    let w = out.worker_phases;
-                    (w, ms(w.facts + w.text + w.tessellation + w.raster + w.finish))
-                } else {
-                    (out.main_phases, 0.0)
-                };
+                let phases = out.main_phases;
+                let worker_ms = 0.0;
                 if last_presented.is_some() {
                     frames.push(FrameRecord {
                         at_ms: ms(out.presented_at.saturating_duration_since(start)),
@@ -1056,10 +1098,8 @@ impl BenchRig {
             } else {
                 quiet = 0;
             }
-            let wait = pace.saturating_sub(turn_begin.elapsed());
-            if !wait.is_zero() {
-                std::thread::sleep(wait);
-            }
+            let animating = self.panels.animating() || out.presented;
+            self.sleep_paced(turn_begin, animating);
         }
 
         let wall_s = start.elapsed().as_secs_f64();
@@ -1090,10 +1130,7 @@ impl BenchRig {
         let gpu_load_start = gpu_load.map(GpuLoad::count);
         let mut last_turn = start;
         let (mut turns, mut paints, mut presents, mut pixels_total) = (0u64, 0u64, 0u64, 0u64);
-        let pace = match self.mode {
-            BenchMode::Desktop => desktop::TURN,
-            BenchMode::Vr => VR_TURN,
-        };
+        self.pacer.reset();
         while start.elapsed().as_secs_f64() < REST_SECS {
             let turn_begin = Instant::now();
             let dt = turn_begin.duration_since(last_turn).as_secs_f32().clamp(0.0005, 0.1);
@@ -1103,10 +1140,8 @@ impl BenchRig {
             paints += u64::from(out.painted);
             presents += u64::from(out.presented);
             pixels_total += out.pixels;
-            let wait = pace.saturating_sub(turn_begin.elapsed());
-            if !wait.is_zero() {
-                std::thread::sleep(wait);
-            }
+            let animating = self.panels.animating() || out.presented;
+            self.sleep_paced(turn_begin, animating);
         }
         let wall_s = start.elapsed().as_secs_f64();
         let cpu_ms_per_s = (process_cpu_secs() - cpu_start).max(0.0) * 1000.0 / wall_s.max(0.001);
@@ -1146,7 +1181,6 @@ struct TurnOutcome {
     presented: bool,
     presented_at: Instant,
     main_phases: crate::overlay::PaintPhases,
-    worker_phases: crate::overlay::PaintPhases,
     copy_dur: Duration,
     present_dur: Duration,
     turn_dur: Duration,

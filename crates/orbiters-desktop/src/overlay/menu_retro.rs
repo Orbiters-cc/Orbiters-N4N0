@@ -564,15 +564,21 @@ fn scanlines(p: &Painter, origin: Pos2) {
 
 /// The whole page as the overlay shows it, in the retro look.
 pub fn draw(p: &Painter, origin: Pos2, view: &View) {
+    draw_for(p, origin, view, false);
+}
+
+/// [`draw`], hiding the on-screen keyboard on desktop (`hide_keyboard`).
+pub fn draw_for(p: &Painter, origin: Pos2, view: &View, hide_keyboard: bool) {
     let (menu, skin) = (view.menu, view.skin);
     let pal = &skin.retro;
     let page = ScreenPage::of(menu);
     let layout = layout::cached(page);
+    let hiding_keys = hide_keyboard && menu.shows_keyboard();
     frame(p, origin, Some(layout), skin);
     furniture(p, origin, layout, skin, menu.mismatch_buttons.is_some());
     for (i, e) in layout.elements.iter().enumerate() {
         let state = layout::state(menu, e);
-        if state.hidden {
+        if state.hidden || (hiding_keys && e.rect.y >= 300) {
             continue;
         }
         let r = rect(e.rect, origin);

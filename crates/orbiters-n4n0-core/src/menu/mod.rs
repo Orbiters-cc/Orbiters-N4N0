@@ -209,12 +209,231 @@ pub enum KeyInput {
     /// What a key writes, in the keyboard's layout.
     Text(String),
     Backspace,
+    /// Delete after the caret.
+    Delete,
+    /// Move the caret left, right, to the start or to the end.
+    Left,
+    Right,
+    Home,
+    End,
+    /// Ctrl+A / Cmd+A.
+    SelectAll,
+    /// Ctrl+C / Cmd+C.
+    Copy,
+    /// Ctrl+X / Cmd+X.
+    Cut,
     /// Search, or the keyboard page's Done.
     Enter,
-    /// Back.
+    /// Leave the field (or Back).
     Escape,
-    /// Ctrl+V: the clipboard's text.
+    /// Ctrl+V / Cmd+V: the clipboard's text.
     Paste,
+}
+
+/// Caret position (character index, `None` = end of text) and whole-field selection for any overlay text field.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FieldCursor {
+    pos: Option<usize>,
+    /// Whole field selected (Ctrl+A).
+    pub all: bool,
+}
+
+/// Outcome of applying a [`KeyInput`] to a text field through [`FieldCursor::apply`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyAction {
+    /// Text, caret or selection changed.
+    Edited,
+    /// Key was consumed with no visible change (e.g. Left at start).
+    Ignored,
+    /// Enter pressed: submit the field.
+    Submit,
+    /// Escape pressed: leave the field first.
+    Leave,
+}
+
+impl FieldCursor {
+    /// Current caret character index in `text`.
+    pub fn index(self, text: &str) -> usize {
+        let len = text.chars().count();
+        self.pos.map_or(len, |p| p.min(len))
+    }
+
+    /// Places the caret at the end of `text` and clears selection.
+    pub fn to_end(&mut self) {
+        self.pos = None;
+        self.all = false;
+    }
+
+    fn byte_index(text: &str, char_idx: usize) -> usize {
+        text.char_indices().nth(char_idx).map_or(text.len(), |(b, _)| b)
+    }
+
+    fn insert_text(&mut self, text: &mut String, inserted: &str, max_chars: usize, collapse_spaces: bool) -> bool {
+        let had_selection = self.all;
+        if self.all {
+            text.clear();
+            self.pos = None;
+            self.all = false;
+        }
+        let mut idx = self.index(text);
+        let mut len = text.chars().count();
+        let mut changed = had_selection;
+        for c in inserted.chars() {
+            if len >= max_chars {
+                break;
+            }
+            if c.is_control() {
+                continue;
+            }
+            if collapse_spaces && c == ' ' {
+                let prev = idx.checked_sub(1).and_then(|i| text.chars().nth(i));
+                if idx == 0 || prev == Some(' ') {
+                    continue;
+                }
+            }
+            let byte = Self::byte_index(text, idx);
+            text.insert(byte, c);
+            idx += 1;
+            len += 1;
+            changed = true;
+        }
+        self.pos = if idx >= len { None } else { Some(idx) };
+        changed
+    }
+
+    /// Applies `input` to `text` (at most `max_chars` characters). If `collapse_spaces`, leading and consecutive spaces
+    /// are skipped as single-line search fields do.
+    pub fn apply(
+        &mut self,
+        text: &mut String,
+        max_chars: usize,
+        collapse_spaces: bool,
+        input: &KeyInput,
+        paste: impl FnOnce() -> Option<String>,
+        copy: impl FnOnce(&str),
+    ) -> KeyAction {
+        let len = text.chars().count();
+        let idx = self.index(text);
+        match input {
+            KeyInput::Text(s) => {
+                if self.insert_text(text, s, max_chars, collapse_spaces) {
+                    KeyAction::Edited
+                } else {
+                    KeyAction::Ignored
+                }
+            }
+            KeyInput::Paste => match paste() {
+                Some(s) => {
+                    let clean = s.replace(['\r', '\n'], " ");
+                    if self.insert_text(text, &clean, max_chars, collapse_spaces) {
+                        KeyAction::Edited
+                    } else {
+                        KeyAction::Ignored
+                    }
+                }
+                None => KeyAction::Ignored,
+            },
+            KeyInput::Backspace => {
+                if self.all {
+                    let was = !text.is_empty();
+                    text.clear();
+                    self.to_end();
+                    return if was { KeyAction::Edited } else { KeyAction::Ignored };
+                }
+                if idx == 0 {
+                    return KeyAction::Ignored;
+                }
+                let start = Self::byte_index(text, idx - 1);
+                let end = Self::byte_index(text, idx);
+                text.replace_range(start..end, "");
+                let new_len = len - 1;
+                self.pos = if idx - 1 >= new_len { None } else { Some(idx - 1) };
+                KeyAction::Edited
+            }
+            KeyInput::Delete => {
+                if self.all {
+                    let was = !text.is_empty();
+                    text.clear();
+                    self.to_end();
+                    return if was { KeyAction::Edited } else { KeyAction::Ignored };
+                }
+                if idx >= len {
+                    return KeyAction::Ignored;
+                }
+                let start = Self::byte_index(text, idx);
+                let end = Self::byte_index(text, idx + 1);
+                text.replace_range(start..end, "");
+                let new_len = len - 1;
+                self.pos = if idx >= new_len { None } else { Some(idx) };
+                KeyAction::Edited
+            }
+            KeyInput::Left => {
+                if self.all {
+                    self.all = false;
+                    self.pos = Some(0);
+                    return KeyAction::Edited;
+                }
+                if idx == 0 {
+                    return KeyAction::Ignored;
+                }
+                self.pos = Some(idx - 1);
+                KeyAction::Edited
+            }
+            KeyInput::Right => {
+                if self.all {
+                    self.all = false;
+                    self.pos = None;
+                    return KeyAction::Edited;
+                }
+                if idx >= len {
+                    return KeyAction::Ignored;
+                }
+                self.pos = if idx + 1 >= len { None } else { Some(idx + 1) };
+                KeyAction::Edited
+            }
+            KeyInput::Home => {
+                if idx == 0 && !self.all {
+                    return KeyAction::Ignored;
+                }
+                self.all = false;
+                self.pos = if len == 0 { None } else { Some(0) };
+                KeyAction::Edited
+            }
+            KeyInput::End => {
+                if idx >= len && !self.all {
+                    return KeyAction::Ignored;
+                }
+                self.to_end();
+                KeyAction::Edited
+            }
+            KeyInput::SelectAll => {
+                if text.is_empty() || self.all {
+                    return KeyAction::Ignored;
+                }
+                self.all = true;
+                self.pos = None;
+                KeyAction::Edited
+            }
+            KeyInput::Copy => {
+                if !text.is_empty() && self.all {
+                    copy(text);
+                }
+                KeyAction::Ignored
+            }
+            KeyInput::Cut => {
+                if !text.is_empty() && self.all {
+                    copy(text);
+                    text.clear();
+                    self.to_end();
+                    KeyAction::Edited
+                } else {
+                    KeyAction::Ignored
+                }
+            }
+            KeyInput::Enter => KeyAction::Submit,
+            KeyInput::Escape => KeyAction::Leave,
+        }
+    }
 }
 
 /// The state the New state page makes: its name and what applying it puts back besides the parameters.
@@ -1074,8 +1293,9 @@ pub struct Menu {
     pub page: Page,
     pub keys: Keys,
     pub layout: KeyboardLayout,
-    /// What is in the search field.
+    /// What is in the search field, and its caret.
     pub query: String,
+    pub query_cursor: FieldCursor,
     /// Suggestions for `suggested_for`, the best first.
     pub suggestions: Vec<String>,
     suggested_for: String,
@@ -1175,9 +1395,10 @@ pub struct Menu {
     pub card_out: bool,
     /// The state the New state page makes.
     pub draft: Draft,
-    /// What the keyboard page types for, and what it holds.
+    /// What the keyboard page types for, what it holds, and its caret.
     pub typing: Typing,
     pub typed: String,
+    pub typed_cursor: FieldCursor,
     /// Whom a [`Typing::Message`] goes to (their name, for the keyboard page's title).
     pub message_to: String,
     /// What a [`Typing::Ask`] or [`Typing::Message`] keyboard page's Done gave: the host takes it ([`Menu::take_message`]).
@@ -1445,6 +1666,7 @@ impl Menu {
     fn type_for(&mut self, typing: Typing, text: String) {
         self.typing = typing;
         self.typed = cut(&text, typing.max());
+        self.typed_cursor.to_end();
         self.go(Page::Type);
     }
 
@@ -1517,18 +1739,26 @@ impl Menu {
     /// A key of the computer's keyboard while the menu's keyboard shows (`paste`: the clipboard's text, for Ctrl+V).
     #[must_use = "a host runs what the menu asks"]
     pub fn key(&mut self, input: KeyInput, paste: impl FnOnce() -> Option<String>) -> Vec<Effect> {
+        self.key_with(input, paste, |_| {})
+    }
+
+    /// Like [`Menu::key`], also supporting Ctrl+C / Ctrl+X through `copy`.
+    #[must_use = "a host runs what the menu asks"]
+    pub fn key_with(&mut self, input: KeyInput, paste: impl FnOnce() -> Option<String>, copy: impl FnOnce(&str)) -> Vec<Effect> {
         if !self.shows_keyboard() {
             return Vec::new();
         }
-        match input {
-            KeyInput::Text(text) => self.type_text(&text),
-            KeyInput::Backspace => self.backspace(),
-            KeyInput::Enter => self.press(if self.page == Page::Type { Target::Done } else { Target::Search }),
-            KeyInput::Escape => self.press(Target::Back),
-            KeyInput::Paste => match paste() {
-                Some(text) => self.type_text(&text.replace(['\r', '\n'], " ")),
-                None => Vec::new(),
-            },
+        let action = if self.page == Page::Type {
+            let max = self.typing.max();
+            self.typed_cursor.apply(&mut self.typed, max, true, &input, paste, copy)
+        } else {
+            self.query_cursor.apply(&mut self.query, QUERY_MAX, true, &input, paste, copy)
+        };
+        match action {
+            KeyAction::Submit => self.press(if self.page == Page::Type { Target::Done } else { Target::Search }),
+            KeyAction::Leave => self.press(Target::Back),
+            KeyAction::Edited if self.page == Page::Search => self.suggest(),
+            KeyAction::Edited | KeyAction::Ignored => Vec::new(),
         }
     }
 
@@ -2211,34 +2441,13 @@ impl Menu {
     pub fn type_text(&mut self, text: &str) -> Vec<Effect> {
         if self.page == Page::Type {
             let max = self.typing.max();
-            for c in text.chars() {
-                if self.typed.chars().count() >= max {
-                    break;
-                }
-                if c == ' ' && (self.typed.is_empty() || self.typed.ends_with(' ')) {
-                    continue;
-                }
-                if !c.is_control() {
-                    self.typed.push(c);
-                }
-            }
+            let _ = self.typed_cursor.apply(&mut self.typed, max, true, &KeyInput::Text(text.to_string()), || None, |_| {});
             return Vec::new();
         }
         if self.page != Page::Search {
             return Vec::new();
         }
-        for c in text.chars() {
-            if self.query.chars().count() >= QUERY_MAX {
-                break;
-            }
-            // No leading space and no double space: the field shows what will be searched.
-            if c == ' ' && (self.query.is_empty() || self.query.ends_with(' ')) {
-                continue;
-            }
-            if !c.is_control() {
-                self.query.push(c);
-            }
-        }
+        let _ = self.query_cursor.apply(&mut self.query, QUERY_MAX, true, &KeyInput::Text(text.to_string()), || None, |_| {});
         self.suggest()
     }
 
@@ -2267,13 +2476,14 @@ impl Menu {
     #[must_use = "a host runs what the menu asks"]
     pub fn backspace(&mut self) -> Vec<Effect> {
         if self.page == Page::Type {
-            self.typed.pop();
+            let max = self.typing.max();
+            let _ = self.typed_cursor.apply(&mut self.typed, max, true, &KeyInput::Backspace, || None, |_| {});
             return Vec::new();
         }
         if self.page != Page::Search {
             return Vec::new();
         }
-        self.query.pop();
+        let _ = self.query_cursor.apply(&mut self.query, QUERY_MAX, true, &KeyInput::Backspace, || None, |_| {});
         self.suggest()
     }
 
@@ -4832,5 +5042,51 @@ mod social_typing_tests {
         assert_eq!(menu.typing, Typing::Ask);
         menu.press(Target::Done);
         assert_eq!(menu.take_message(), None, "nothing typed: nothing sent");
+    }
+
+    #[test]
+    fn field_cursor_handles_editing_navigation_and_clipboard_shortcuts() {
+        let mut text = String::new();
+        let mut cursor = FieldCursor::default();
+        let mut clip = String::new();
+        fn apply(
+            cursor: &mut FieldCursor,
+            text: &mut String,
+            clip: &mut String,
+            k: KeyInput,
+            paste: Option<&str>,
+        ) -> KeyAction {
+            let p = paste.map(str::to_string);
+            cursor.apply(text, 64, false, &k, || p, |s| *clip = s.to_string())
+        }
+        assert_eq!(apply(&mut cursor, &mut text, &mut clip, KeyInput::Text("Laxy".into()), None), KeyAction::Edited);
+        assert_eq!(text, "Laxy");
+        assert_eq!(cursor.index(&text), 4);
+        assert_eq!(apply(&mut cursor, &mut text, &mut clip, KeyInput::Left, None), KeyAction::Edited);
+        assert_eq!(apply(&mut cursor, &mut text, &mut clip, KeyInput::Left, None), KeyAction::Edited);
+        assert_eq!(cursor.index(&text), 2);
+        assert_eq!(apply(&mut cursor, &mut text, &mut clip, KeyInput::Text("ê".into()), None), KeyAction::Edited);
+        assert_eq!(text, "Laêxy");
+        assert_eq!(apply(&mut cursor, &mut text, &mut clip, KeyInput::Delete, None), KeyAction::Edited);
+        assert_eq!(text, "Laêy");
+        assert_eq!(apply(&mut cursor, &mut text, &mut clip, KeyInput::Home, None), KeyAction::Edited);
+        assert_eq!(cursor.index(&text), 0);
+        assert_eq!(apply(&mut cursor, &mut text, &mut clip, KeyInput::Text("@".into()), None), KeyAction::Edited);
+        assert_eq!(text, "@Laêy");
+        assert_eq!(apply(&mut cursor, &mut text, &mut clip, KeyInput::End, None), KeyAction::Edited);
+        assert_eq!(apply(&mut cursor, &mut text, &mut clip, KeyInput::Backspace, None), KeyAction::Edited);
+        assert_eq!(text, "@Laê");
+        // Ctrl+A, Ctrl+C, Ctrl+X, Ctrl+V
+        assert_eq!(apply(&mut cursor, &mut text, &mut clip, KeyInput::SelectAll, None), KeyAction::Edited);
+        assert!(cursor.all);
+        assert_eq!(apply(&mut cursor, &mut text, &mut clip, KeyInput::Copy, None), KeyAction::Ignored);
+        assert_eq!(clip, "@Laê");
+        assert_eq!(apply(&mut cursor, &mut text, &mut clip, KeyInput::Cut, None), KeyAction::Edited);
+        assert_eq!(text, "");
+        assert_eq!(clip, "@Laê");
+        assert_eq!(apply(&mut cursor, &mut text, &mut clip, KeyInput::Paste, Some("日本語\ncreator")), KeyAction::Edited);
+        assert_eq!(text, "日本語 creator");
+        assert_eq!(apply(&mut cursor, &mut text, &mut clip, KeyInput::Enter, None), KeyAction::Submit);
+        assert_eq!(apply(&mut cursor, &mut text, &mut clip, KeyInput::Escape, None), KeyAction::Leave);
     }
 }

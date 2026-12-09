@@ -38,7 +38,7 @@ impl Drop for PixelBuffer {
 #[derive(Clone)]
 pub(super) enum Scene {
     Native,
-    Menu { menu: Arc<orbiters_n4n0_core::menu::Menu>, skin: super::Skin, retro: bool, cover: bool, pictures: HashMap<String, egui::TextureId> },
+    Menu { menu: Arc<orbiters_n4n0_core::menu::Menu>, skin: super::Skin, retro: bool, hide_keyboard: bool, field_focused: bool, pictures: HashMap<String, egui::TextureId> },
     Worlds(super::super::worlds::PaintSnapshot),
 }
 impl Scene {
@@ -360,7 +360,10 @@ impl Engine {
         super::super::record_phase(4, at.elapsed());
         let hover = match &mut request.scene {
             Scene::Native => request.pointer.and_then(|p| panels::hit(&items, p)).or(request.hover),
-            Scene::Menu { menu, .. } => request.pointer.and_then(|p| {
+            Scene::Menu { menu, hide_keyboard, .. } => request.pointer.and_then(|p| {
+                if *hide_keyboard && menu.shows_keyboard() && p.y >= super::KEYS_TOP {
+                    return None;
+                }
                 let page = orbiters_n4n0_core::menu::layout::cached(orbiters_n4n0_core::menu::layout::ScreenPage::of(menu));
                 panels::history_sheet::menu_hit(menu, p).or_else(|| orbiters_n4n0_core::menu::layout::hit_pointable(page, menu, p.x, p.y).map(|(n, _)| n))
             }).or(request.hover),
@@ -375,13 +378,12 @@ impl Engine {
             self.page.set_restyle_off(matches!(request.scene, Scene::Menu { .. }));
             self.page.paint(request.time, |p| match &request.scene {
                 Scene::Native => panels::paint_sheet(p, request.sheet, &request.facts, hover, request.pressed),
-                Scene::Menu { menu, skin, retro, cover, pictures } => {
+                Scene::Menu { menu, skin, retro, hide_keyboard, field_focused, pictures } => {
                     let picture = |id: &str| pictures.get(id).copied();
                     let view = super::View { menu, skin, picture: &picture, time: request.time, hover, pressed: request.pressed };
-                    if *retro { super::menu_retro::draw(p, egui::Pos2::ZERO, &view); }
-                    else { panels::menu_page(p, &view); }
+                    if *retro { super::menu_retro::draw_for(p, egui::Pos2::ZERO, &view, *hide_keyboard); }
+                    else { panels::menu_page_for(p, &view, *hide_keyboard, *field_focused); }
                     panels::history_sheet::draw_on_menu(p, menu, hover, request.pressed);
-                    if *cover { let title = menu.world_video.as_ref().map(|v| v.title.as_deref().map_or_else(|| v.url.clone(), panels::clean_title)); super::type_hint(p, title.as_deref()); }
                 }
                 Scene::Worlds(scene) => scene.draw(p),
             });

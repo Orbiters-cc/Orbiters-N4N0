@@ -811,24 +811,36 @@ pub fn app_icon(p: &Painter, rect: Rect) {
 
 /// The whole page as the overlay shows it.
 pub fn draw(p: &Painter, origin: Pos2, view: &View) {
-    draw_page(p, origin, view, true);
+    draw_page(p, origin, view, true, false, true);
+}
+
+/// The same, hiding the on-screen keyboard on desktop (`hide_keyboard`) and showing focus/caret only while `field_focused`.
+pub fn draw_for(p: &Painter, origin: Pos2, view: &View, hide_keyboard: bool, field_focused: bool) {
+    draw_page(p, origin, view, true, hide_keyboard, field_focused);
 }
 
 /// The same on a ground already painted (a sheet's, in the overlay: the window's background): its card is left out, and nothing else
 /// changes. What greys an element out is still the card's colour, which the skin gives as the ground's.
 pub fn draw_on_ground(p: &Painter, origin: Pos2, view: &View) {
-    draw_page(p, origin, view, false);
+    draw_page(p, origin, view, false, false, true);
 }
 
-fn draw_page(p: &Painter, origin: Pos2, view: &View, carded: bool) {
+/// [`draw_on_ground`], hiding the on-screen keyboard on desktop (`hide_keyboard`) and drawing the search caret only while `field_focused`.
+pub fn draw_on_ground_for(p: &Painter, origin: Pos2, view: &View, hide_keyboard: bool, field_focused: bool) {
+    draw_page(p, origin, view, false, hide_keyboard, field_focused);
+}
+
+fn draw_page(p: &Painter, origin: Pos2, view: &View, carded: bool, hide_keyboard: bool, field_focused: bool) {
     let (menu, skin) = (view.menu, view.skin);
     let pal = &skin.palette;
     let page = ScreenPage::of(menu);
     let layout = layout::cached(page);
+    let hiding_keys = hide_keyboard && menu.shows_keyboard();
+    let mut field_rect: Option<Rect> = None;
     backdrop(p, origin, layout, menu.listening.then_some(view.time), skin, menu.mismatch_buttons.is_some(), carded);
     for (i, e) in layout.elements.iter().enumerate() {
         let state = layout::state(menu, e);
-        if state.hidden {
+        if state.hidden || (hiding_keys && e.rect.y >= 300) {
             continue;
         }
         // Home's microphone with its switch: drawn whole here (no tile under it).
@@ -838,6 +850,9 @@ fn draw_page(p: &Painter, origin: Pos2, view: &View, carded: bool) {
         }
         element(p, e, origin, skin);
         let r = rect(e.rect, origin);
+        if e.look == Look::Field {
+            field_rect = Some(r);
+        }
         let radius = theme::radius(e.radius() as f32);
         if state.unavailable {
             // Greyed out: the card shows through, as on the avatar's screen.
@@ -849,6 +864,9 @@ fn draw_page(p: &Painter, origin: Pos2, view: &View, carded: bool) {
             p.rect_filled(r, radius, if matches!(e.look, Look::Accent | Look::Danger) { theme::black(0.16) } else { theme::white(0.12) });
         } else if view.hover == Some(i) {
             p.rect_filled(r, radius, if matches!(e.look, Look::Accent | Look::Danger) { theme::white(0.14) } else { theme::white(0.06) });
+        }
+        if e.look == Look::Field && field_focused {
+            p.rect_stroke(r.shrink(1.0), radius, Stroke::new(2.0, pal.accent), StrokeKind::Inside);
         }
         if e.target == orbiters_n4n0_core::menu::Target::MismatchButtons {
             // A switch says it is on by its knob, as Settings' switch of the same setting does.
@@ -868,6 +886,27 @@ fn draw_page(p: &Painter, origin: Pos2, view: &View, carded: bool) {
     }
     // Drawn with the app's fonts: every name in its own letters, the page in the app's language (MENU-6).
     for s in &layout.slots {
+        if s.content == layout::Content::Query {
+            let r = rect(s.rect(), origin);
+            let center_y = field_rect.map_or(r.center().y, |fr| fr.center().y);
+            let room = field_rect.map_or(r.width(), |fr| (fr.max.x - r.min.x - 16.0).max(40.0));
+            let font = theme::font(s.size as f32 * 0.82, weight::REGULAR);
+            crate::overlay::orbit::panels::draw_field_text(
+                p,
+                r.min.x,
+                center_y,
+                room,
+                &menu.query,
+                "",
+                menu.query_cursor,
+                font,
+                pal.style(s.style),
+                pal.muted,
+                pal.accent,
+                field_focused,
+            );
+            continue;
+        }
         slot(p, s, &layout::slot_text_with(menu, s, false, layout::Glyphs::Fonts), origin, pal);
     }
     for pic in &layout.pictures {

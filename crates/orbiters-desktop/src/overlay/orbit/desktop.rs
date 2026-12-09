@@ -249,9 +249,11 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         crate::mismatch::note_change("vrchat: camera open (OSC)", &mut noted.camera, snap.camera_open_said); // i18n: not shown (a menu mismatch report's line)
         // VRChat's window of another size: its camera panel's place goes with it now, not two looks later.
         camera.follow_size(client_size(window));
-        // Another program's keyboard: what is typed there is never a key of ours (R typed in a chat is not VRChat's R).
+        // Another program's keyboard, or a focused text field of ours: what is typed there is never a shortcut of ours or VRChat's
+        // (R typed in a search bar is not VRChat's wheel, Escape leaves the field first).
         let mut key_pressed = false;
-        if let Some(key) = if keyboard { keys.pressed() } else { keys.reset(); None } {
+        let menu_keys = keyboard && !panels.typing();
+        if let Some(key) = if menu_keys { keys.pressed() } else { keys.reset(); None } {
             key_pressed = true;
             crate::mismatch::note("input: key", || format!("{key:?}")); // i18n: not shown (a menu mismatch report's line)
             watcher.pressed(key, turn);
@@ -331,7 +333,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         let origin = client_origin(window);
         // The menu mismatch corner: shown, its clicks and keys, a report for a press. Never anything more.
         corner.show(mismatch_on, origin, size, turn);
-        let mut asked = corner.keyed().filter(|_| mismatch_on && keyboard);
+        let mut asked = corner.keyed().filter(|_| mismatch_on && keyboard && !panels.typing());
         for down in corner_clicks {
             if down && asked.is_none() {
                 asked = corner.clicked(cursor_at());
@@ -450,7 +452,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         let sheet_on_wheel = open == Some(Around::Wheel) && panels.sheet_open();
         // Started only while VRChat has the keyboard (Alt held in another program is that one's); then as long as Left Alt is held, whoever comes in front
         // meanwhile (batch 1206: it stopped after a few seconds of holding, when VRChat's window was no longer the one in front).
-        let alt = alt_held();
+        let typing = panels.typing();
+        let alt = alt_held() && !typing;
         let was_on = alt_pointer.holds();
         let wanted = alt_pointer.turn(super::desk_shared::AltTurn { alt, keyboard, wheel: open == Some(Around::Wheel), sheet_on_wheel, switching: switch_key_held() });
         if alt_pointer.holds() && !keyboard && !alt_front_said {
@@ -472,7 +475,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         // shown stepped back, still in view (round 13's judges: an opaque disc hid it all); while a 3D picture waits, an opaque disc says what waits.
         let _ = scrolled;
         panels.set_pointing((pointer.active() || panels.picture_waiting()) && !panels.sheet_open(), !snap.settings.reduce_motion);
-        panels.set_key_caps(keyboard && alt_held());
+        panels.set_key_caps(keyboard && alt_held() && !typing);
         let at = pointer.at().unwrap_or(pos2(cursor.0 as f32, cursor.1 as f32));
         let on = match scrolled {
             Some(cell) => panels.cell_point(cell),
@@ -492,7 +495,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         if wheel != 0 {
             panels.wheel(wheel as f32 / 120.0);
         }
-        if let Some(cell) = keys.digit(keyboard && open == Some(Around::Wheel) && !panels.sheet_open()) {
+        if let Some(cell) = keys.digit(keyboard && open == Some(Around::Wheel) && !panels.sheet_open() && !typing) {
             if panels.press_cell(cell, &snap).clicked {
                 clicks.play();
             }

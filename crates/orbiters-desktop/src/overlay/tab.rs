@@ -353,6 +353,9 @@ impl Tab {
                 }
                 Notice::Retract { messages } => self.toasts.retract(ctx, &messages),
                 Notice::SessionSaved { .. } => {}
+                Notice::VideoSaved { duration_s, .. } => {
+                    self.toasts.push(ctx, toast::Kind::Success, orbiters_i18n::tr!("Video saved ({seconds} s).", seconds = duration_s));
+                }
             }
         }
     }

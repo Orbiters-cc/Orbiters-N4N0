@@ -394,6 +394,16 @@ impl App {
                         );
                     }
                 }
+                Notice::VideoSaved { path, duration_s, interrupted } => {
+                    let msg = if interrupted {
+                        tr!("Video saved ({seconds} s) before recording ended.", seconds = duration_s)
+                    } else {
+                        tr!("Video saved ({seconds} s).", seconds = duration_s)
+                    };
+                    self.toasts.push_action(ctx, toast::Kind::Success, msg, tr("Open folder"), move || {
+                        let _ = crate::pages::editor::files::reveal(&path);
+                    });
+                }
             }
         }
     }

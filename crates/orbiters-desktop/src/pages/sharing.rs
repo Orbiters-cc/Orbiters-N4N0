@@ -2022,7 +2022,7 @@ impl Dialog {
             Act::Folder => {
                 if let Some(local) = &self.entry.local {
                     let dir = match local {
-                        controller::Local::Picture(p) => p.parent().map(|d| d.to_path_buf()).unwrap_or_else(|| p.clone()),
+                        controller::Local::Picture(p) | controller::Local::Video { path: p, .. } => p.parent().map(|d| d.to_path_buf()).unwrap_or_else(|| p.clone()),
                         controller::Local::Session(d) => d.clone(),
                     };
                     let r = crate::controller::open_path(&dir);

@@ -81,6 +81,8 @@ pub trait Backend: Send + Sync {
     fn attach(&self, ctx: &egui::Context);
     fn start_capture(&self);
     fn start_camera_recording(&self) {}
+    fn start_video(&self, _from_vr: bool) {}
+    fn stop_video(&self) {}
     fn camera_qr(&self, _active: bool) {}
     fn switch_demo_avatar(&self) {}
     /// Wears `avatar` for the VRChat account `account` (a card of N4N0's answers, the person's press): VRChat's own select,
@@ -371,6 +373,12 @@ impl Backend for Remote {
 
     fn start_camera_recording(&self) {
         self.0.send(&ToService::StartCapture { origin: crate::ipc::RecordingOrigin::CameraOverlay });
+    }
+    fn start_video(&self, from_vr: bool) {
+        self.0.send(&ToService::StartVideo { from_vr });
+    }
+    fn stop_video(&self) {
+        self.0.send(&ToService::StopVideo);
     }
 
     fn stop_capture(&self) {
@@ -711,6 +719,12 @@ impl Backend for Local {
 
     fn start_camera_recording(&self) {
         self.report(self.ctl.start_capture_from(crate::ipc::RecordingOrigin::CameraOverlay));
+    }
+    fn start_video(&self, from_vr: bool) {
+        self.ctl.start_video_recording(from_vr);
+    }
+    fn stop_video(&self) {
+        self.ctl.stop_video_recording();
     }
 
     fn stop_capture(&self) {

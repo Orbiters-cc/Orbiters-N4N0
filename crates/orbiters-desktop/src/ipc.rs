@@ -178,6 +178,8 @@ pub enum ToService {
         pid: u32,
     },
     StartCapture { origin: RecordingOrigin },
+    StartVideo { from_vr: bool },
+    StopVideo,
     CameraQr { active: bool },
     /// The window's offer to close to the tray (`crate::window_rest`), or none any more.
     WindowRest { offer: Option<crate::state::RestOffer> },
@@ -1646,6 +1648,14 @@ pub(crate) mod tests {
         s.picture_move = crate::parts::move_pictures::Status { state: crate::parts::move_pictures::State::Over, done: 3, total: 3, said: Some("3 pictures moved.".into()), unfinished: false };
         // Social (batch 1201 D): a conversation with one boop.
         s.social.set(crate::controller::social::Status { account: Some("usr_me".into()), recent: vec![("usr_x".into(), 5)], ..Default::default() });
+        // Quick MP4 video recording (batch 1210): active recording status.
+        s.video_rec = crate::state::VideoRecStatus {
+            state: crate::state::VideoRecState::Recording,
+            seconds: 12,
+            path: Some(PathBuf::from("C:/Videos/sample.mp4")),
+            source: Some("VRCSender1".into()),
+            error: None,
+        };
         s
     }
 

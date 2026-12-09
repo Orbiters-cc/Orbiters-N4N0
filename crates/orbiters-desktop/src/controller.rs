@@ -37,6 +37,8 @@ pub enum Notice {
     /// Toasts with these messages go at once (posted for an account that left: a friend's name calling it).
     Retract { messages: Vec<String> },
     SessionSaved { reason: String, frames: u64, keyframes: u64, depth_frames: u64 },
+    /// Quick video recording saved to disk: shown as a toast offering to open the folder.
+    VideoSaved { path: PathBuf, duration_s: u64, interrupted: bool },
 }
 
 /// A raw capture written by Mixer's capture simulator.
@@ -174,8 +176,9 @@ pub struct Controller {
     reconstruct_queue: Mutex<VecDeque<PathBuf>>,
     /// VRChat's camera as it was before a recording opened it in Stream mode (put back when recording ends).
     camera_before: Mutex<Option<CameraState>>,
-    /// Who needs VRChat's camera streaming now: a recording, the code scan, the camera's Translate tile ([`camera_translate::STREAM_OWNER`]).
-    camera_stream_owners: Mutex<[bool; 3]>,
+    /// Who needs VRChat's camera streaming now: a recording, the code scan, the camera's Translate tile ([`camera_translate::STREAM_OWNER`]), or quick video ([`video_rec::STREAM_OWNER`]).
+    camera_stream_owners: Mutex<[bool; 4]>,
+    video_rec: Mutex<video_rec::ActiveVideo>,
     /// The camera's Translate tile's session (batch 1206).
     camera_translate: Mutex<camera_translate::CameraTranslate>,
     /// Held while the tile switches VRChat's camera or puts it back: a Stop during the press's question to VRChat (up to half a second)
@@ -737,6 +740,7 @@ mod vrchat_devices;
 mod vrchat_kept;
 mod vrchat_scope;
 pub mod camera_tools;
+pub mod video_rec;
 pub mod vr_audio;
 pub mod explorer;
 mod shared_view;
@@ -798,7 +802,8 @@ impl Controller {
             headset_off_since: Mutex::new(None),
             reconstruct_queue: Mutex::new(VecDeque::new()),
             camera_before: Mutex::new(None),
-            camera_stream_owners: Mutex::new([false; 3]),
+            camera_stream_owners: Mutex::new([false; 4]),
+            video_rec: Mutex::new(video_rec::ActiveVideo::default()),
             camera_translate: Mutex::new(Default::default()),
             camera_translate_turn: Mutex::new(()),
             camera_scan: Mutex::new(None),
@@ -3171,6 +3176,7 @@ impl Controller {
         self.stop_bridge();
         self.pending_start.locked().take();
         self.change_queue(VecDeque::clear);
+        self.stop_video_recording_now();
         if let Err(e) = self.stop_capture_now() {
             log_warn!("stopping the capture: {e:#}", e = e);
         }

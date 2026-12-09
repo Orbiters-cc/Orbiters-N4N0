@@ -15,6 +15,7 @@ use crate::state::StateAction;
 use egui::epaint::RectShape;
 use egui::{pos2, vec2, Align, Align2, Color32, CursorIcon, Id, Key, Layout, Painter, Pos2, Rect, Sense, Stroke, TextureId, Ui, UiBuilder, Vec2};
 use orbiters_contracts::n4n0::{LIGHT_COLORS, LIGHT_LEVELS};
+#[cfg(test)]
 use orbiters_core::settings::Settings;
 use orbiters_i18n::{mark, tr, tr_ctx};
 use orbiters_n4n0_core::menu::layout::{self, Content, Icon, Tint, HOME_TILES, MORE_CARDS_QR};
@@ -351,7 +352,6 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     } else {
         None
     };
-    let idle = idle_line(&snap.settings);
     let menu = &host.menu;
     let picture = |key: &str| host.picture(key, false);
     let copied_id = copied.as_ref().filter(|(_, at)| now - at < COPIED_FOR).map(|(id, _)| id.as_str());
@@ -385,7 +385,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                     if *all_tools {
                         tools(ui, cx, menu, copied_id, &mut acts)
                     } else {
-                        home(ui, cx, menu, &idle, copied_id, network, launcher, &mut acts);
+                        home(ui, cx, menu, copied_id, network, launcher, &mut acts);
                         super::groups::home_section(ui, cx, groups);
                     }
                 }
@@ -503,37 +503,29 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
 }
 
-/// What Home's heading says while N4N0 does not listen: how to call it from here.
-fn idle_line(settings: &Settings) -> String {
-    // Enzo: saying its name should not be the first thing offered: "almost nobody will want to do that".
-    let _ = settings;
-    // Talking to N4N0 is the bar at the top of the window, on every page (REQUEST21 3); SteamVR's dashboard tab has no such
-    // bar (batch 1130 P).
-    if super::in_dashboard() {
-        return tr("Pick a feature").into();
-    }
-    tr("Pick a feature, or talk to N4N0 at the top of the window").into()
-}
+/// The height of Home's heading: the title's line, nothing over or under it (batch 1209).
+const HOME_HEADING_H: f32 = 40.0;
 
 #[allow(clippy::too_many_arguments)]
-fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, idle: &str, copied: Option<&str>, network: &mut super::network::State, launcher: &mut super::launcher::State, acts: &mut Vec<Act>) {
+fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, copied: Option<&str>, network: &mut super::network::State, launcher: &mut super::launcher::State, acts: &mut Vec<Act>) {
     let mut customize = false;
-    block(ui, cx, 0, 72.0, |ui, rect| {
+    // The title alone (Enzo, batch 1209: no "N4N0 menu" over it, no hint under it); while N4N0 listens, its state beside it.
+    block(ui, cx, 0, HOME_HEADING_H, |ui, rect| {
         // Where the page's look is chosen, in sight (batch 1129 E2): Settings' Appearance.
         let b = Button::new(tr("Customize")).icon(icons::PALETTE).variant(Variant::Ghost).size(Size::Sm).id_salt("home-customize").hint(tr("The colors, the font and the background of Home and every page"));
         let bw = b.desired_width(ui);
-        customize = b.show_at(ui, Rect::from_min_size(pos2(rect.right() - bw, rect.top() + 18.0), vec2(bw, 32.0))).clicked();
+        let mid = rect.top() + HOME_HEADING_H / 2.0;
+        customize = b.show_at(ui, Rect::from_min_size(pos2(rect.right() - bw, mid - 16.0), vec2(bw, 32.0))).clicked();
+        let title = Txt::new(tr("Home"), 30.0).weight(weight::SEMIBOLD).tracking(-0.015);
+        let title_w = widgets::text_size(ui, &title).x;
         let p = ui.painter();
-        widgets::text(p, pos2(rect.left(), rect.top() + 7.0), Align2::LEFT_CENTER, &Txt::caps(tr("N4N0 menu")));
-        widgets::text(p, pos2(rect.left(), rect.top() + 34.0), Align2::LEFT_CENTER, &Txt::new(tr("Home"), 30.0).weight(weight::SEMIBOLD).tracking(-0.015));
-        let y = rect.top() + 62.0;
+        widgets::text(p, pos2(rect.left(), mid), Align2::LEFT_CENTER, &title);
         if menu.listening {
-            // N4N0 listens: its dot breathes.
-            widgets::status_dot(p, pos2(rect.left() + 5.0, y), Tone::Ok, true);
+            // N4N0 listens: its dot breathes, after the title.
+            let x = rect.left() + title_w + 18.0;
+            widgets::status_dot(p, pos2(x + 5.0, mid + 2.0), Tone::Ok, true);
             let line = Txt::new(layout::text(menu, Content::Status), 13.0).color(theme::accent());
-            widgets::text_truncated(p, pos2(rect.left() + 18.0, y), Align2::LEFT_CENTER, &line, rect.width() * 0.6);
-        } else {
-            widgets::text_truncated(p, pos2(rect.left(), y), Align2::LEFT_CENTER, &Txt::new(idle, 13.0).color(theme::fg_3()), rect.width() * 0.6);
+            widgets::text_truncated(p, pos2(x + 18.0, mid + 2.0), Align2::LEFT_CENTER, &line, (rect.right() - bw - 16.0 - x - 18.0).max(0.0));
         }
     });
     if customize {
@@ -2108,6 +2100,24 @@ mod tests {
     fn card_of(target: Target) -> Pos2 {
         let at = features().position(|t| t.0 == target).expect("a feature here");
         pos2(147.0 + 250.0 * (at % 4) as f32, 204.0 + 144.0 * (at / 4) as f32)
+    }
+
+    /// Enzo (batch 1209) circled them: Home's heading is its title, with no "N4N0 menu" over it and no "Pick a feature,
+    /// or talk to N4N0..." under it. Other pages keep their caption.
+    #[test]
+    fn home_s_heading_is_its_title_alone() {
+        let mut h = Harness::new();
+        h.settle();
+        let texts = h.texts();
+        assert!(texts.lines().any(|l| l.trim() == "Home"), "Home's title shows:
+{texts}");
+        let lower = texts.to_lowercase();
+        assert!(!lower.contains("n4n0 menu"), "no eyebrow over Home's title:
+{texts}");
+        assert!(!lower.contains("pick a feature"), "no hint under Home's title:
+{texts}");
+        assert!(!lower.contains("talk to n4n0 at the top"), "no hint under Home's title:
+{texts}");
     }
 
     /// Home drew itself twice a second to look at the music, and YouTube's page ten times a second to look for

@@ -8,7 +8,7 @@ fn summary(state: &LauncherState) -> serde_json::Value {
     let sections: Vec<_> = state.groups.iter().map(|g| json!({"kind": format!("{:?}", g.kind), "named": !g.name.is_empty(), "members": g.members.len()})).collect();
     let count = |f: &dyn Fn(&Friend) -> bool| state.friends.iter().filter(|x| f(x)).count();
     json!({
-        "source": match &state.source { Source::Nothing => "nothing", Source::SignedIn { .. } => "signed-in", Source::Database { app: DatabaseApp::Vrcx, .. } => "vrcx", Source::Database { app: DatabaseApp::VrcNext, .. } => "vrcnext" },
+        "source": match &state.source { Source::Nothing => "nothing", Source::SignedIn { .. } => "signed-in", Source::Database { app: DatabaseApp::Vrcx, .. } => "vrcx", Source::Database { app: DatabaseApp::Vrcx0, .. } => "vrcx-0", Source::Database { app: DatabaseApp::VrcNext, .. } => "vrcnext" },
         "friends": state.friends.len(),
         "sections": sections,
         "with_icon": count(&|f| !f.look.icon.is_empty()),

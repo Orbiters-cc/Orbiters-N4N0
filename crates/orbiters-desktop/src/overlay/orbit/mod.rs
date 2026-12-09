@@ -1715,7 +1715,13 @@ impl Panels {
             self.video_last_shown = None;
             return;
         }
-        let shown = shown && self.facts.camera.video_state != crate::state::VideoRecState::Idle;
+        // A visible window can still carry the previous texture while the painter runs
+        // or after SteamVR refused its replacement. Only count the submitted indicator.
+        let shown = shown && self.all().find(|p| p.zone == Zone::CameraVideo && p.painted)
+            .and_then(|p| p.displayed.as_ref()).is_some_and(|facts| {
+                facts.camera.video_session == status.session && facts.camera.video_mic == status.mic
+                    && matches!(facts.camera.video_state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording)
+            });
         if !shown {
             if self.video_last_shown.take().is_some() { self.backend.video_indicator(status.session, 0); }
         } else if self.video_last_shown.is_none_or(|(session, at)| session != status.session || at.elapsed() >= Duration::from_millis(350)) {
@@ -2586,6 +2592,7 @@ impl Panels {
             reposition: self.camera_reposition,
             tools_on: self.camera_tools_on(snap),
             more: self.camera_more,
+            video_session: snap.video_rec.session,
             video_state: snap.video_rec.state,
             video_seconds: snap.video_rec.seconds,
             video_mic: snap.video_rec.mic,
@@ -4346,7 +4353,7 @@ impl Panels {
                 self.backend.camera_qr(self.facts.camera.qr == panels::CameraQr::Off);
                 self.camera_dirty();
             }
-            // Quick normal video recording (.mp4) from VRChat's camera (or desktop window).
+            // Quick MP4 video from VRChat's stream camera.
             Action::CameraVideo => {
                 use crate::state::VideoRecState;
                 match snap.video_rec.state {
@@ -5669,6 +5676,7 @@ impl Panels {
             let (zone, size, hover, pressed) = (panel.zone, panel.logical, panel.hover, panel.pressed);
             panel.canvas.paint(time, |p| panels::paint(p, zone, size, &facts, hover, pressed));
             if let Some(changed) = panel.take_picture() {
+                if zone == Zone::CameraVideo { panel.displayed = Some(facts); }
                 panel.painted = true;
                 show(panel, changed);
             }

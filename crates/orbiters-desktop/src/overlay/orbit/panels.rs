@@ -1298,6 +1298,7 @@ pub struct CameraNow {
     /// Reposition, where it can be done (in a headset, the eye's picture readable), and what it shows.
     pub reposition: Option<super::camera_reposition::Shown>,
     /// Quick video recording state (.mp4) and elapsed seconds.
+    pub video_session: u64,
     pub video_state: crate::state::VideoRecState,
     pub video_seconds: u64,
     pub video_mic: bool,
@@ -5430,7 +5431,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 }
                 VideoRecState::Starting => {
                     p.tile_filled(Rect::from_center_size(pos2(rect.center().x, top), Vec2::splat(14.0)), look::radius(2.5), Color32::WHITE);
-                    camera_label(p, rect, tr("Starting…"), look::label());
+                    camera_label(p, rect, if facts.camera.video_mic { tr("Mic on") } else { tr("Starting…") }, look::label());
                 }
                 VideoRecState::Stopping => {
                     widgets::icon(p, pos2(rect.center().x, top), icons::CIRCLE_NOTCH, 20.0, look::muted());

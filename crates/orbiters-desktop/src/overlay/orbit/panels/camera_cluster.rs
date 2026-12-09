@@ -619,7 +619,7 @@ fn draw_orb(p: &Painter, rect: Rect, orb: Orb, facts: &Facts, hovered: bool, pre
                 }
                 VideoRecState::Starting => {
                     ring = Some(theme::REC);
-                    (theme::REC, icons::SQUARE, tr("Starting…").into())
+                    (theme::REC, icons::SQUARE, if facts.camera.video_mic { tr("Mic on") } else { tr("Starting…") }.into())
                 }
                 VideoRecState::Stopping => {
                     busy = true;

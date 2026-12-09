@@ -4808,3 +4808,24 @@ fn many_notches_at_once_take_a_sheets_list_to_its_end() {
         assert_eq!((person.panels.facts.gallery_scroll, person.panels.throw), (end, 0.0), "thrown at {throw}, {notches} notches against it");
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn the_video_lease_requires_this_sessions_painted_recording_indicator() {
+    use crate::state::VideoRecState;
+    let mut person = Person::new();
+    person.around = Some(Around::Camera);
+    person.turns(3);
+    let status = &mut Arc::make_mut(&mut person.snap).video_rec;
+    status.session = 778;
+    status.state = VideoRecState::Starting;
+    status.mic = true;
+    person.panels.video_visibility(&person.snap, false, true);
+    assert!(person.panels.video_last_shown.is_none(), "the tile still shows Idle");
+    person.turns(3);
+    person.panels.video_visibility(&person.snap, false, true);
+    assert_eq!(person.panels.video_last_shown.map(|b| b.0), Some(778));
+    Arc::make_mut(&mut person.snap).video_rec.session = 779;
+    person.panels.video_visibility(&person.snap, false, true);
+    assert!(person.panels.video_last_shown.is_none(), "a previous session's Stop tile cannot start this one");
+}

@@ -108,6 +108,24 @@ fn a_line_says_kinds_codes_counts_and_the_app_s_own_files() {
     assert!(odd.ends_with("Odd: TimedOut") && !odd.contains("Mira"), "{odd}");
 }
 
+/// Batch 1209: errors built of words alone, and Orbiters' typed refusals, said "an error of words alone". A [`Fault`] and
+/// those refusals now say their kind and code, and never their words (the person's name, the server's sentence).
+#[test]
+fn faults_and_orbiters_refusals_say_their_kind_never_their_words() {
+    let shown = fault("HTTP status", Some(503), "Mira Vale's server said 503");
+    assert_eq!(shown.to_string(), "Mira Vale's server said 503", "a person reads the words of before");
+    assert_eq!(kept!("{e:#}", e = shown), "controller::shares:12 HTTP status 503");
+    assert_eq!(fault_of(&shown), Some(Fault { what: "HTTP status", code: Some(503) }));
+    let wrapped = fault("no keyframe", None, "Mira's session").context("Mira's capture");
+    assert_eq!(kept!("{e:#}", e = wrapped), "controller::shares:12 no keyframe");
+    let limited: anyhow::Error = crate::shares::RateLimited { retry_after_s: 30, message: "Mira, slow down".into() }.into();
+    assert_eq!(kept!("{e:#}", e = limited), "controller::shares:12 HTTP 429 rate limited, again in 30 s");
+    let refused: anyhow::Error = crate::community::Refused { status: 403, code: Some("not_member".into()), message: "Mira is not in".into() }.into();
+    assert_eq!(kept!("{e:#}", e = refused), "controller::shares:12 HTTP 403 not member");
+    let store: anyhow::Error = crate::keystore::StoreError::Locked("Mira's keyring".into()).into();
+    assert_eq!(kept!("{e:#}", e = store), "controller::shares:12 key store: locked");
+}
+
 /// The second look, on what a mistake in a line's making would let through.
 #[test]
 fn what_looks_like_a_secret_or_a_person_s_is_taken_out() {

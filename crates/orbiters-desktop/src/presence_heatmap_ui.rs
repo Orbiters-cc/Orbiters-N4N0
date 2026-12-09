@@ -99,13 +99,13 @@ fn ramp4(s0: Color32, s1: Color32, s2: Color32, s3: Color32, t: f32) -> Color32 
 /// Short weekday label (`0` = Mon .. `6` = Sun).
 pub fn day_short(day: u8) -> &'static str {
     match day % 7 {
-        0 => tr_ctx("weekday short", "Mon"),
-        1 => tr_ctx("weekday short", "Tue"),
-        2 => tr_ctx("weekday short", "Wed"),
-        3 => tr_ctx("weekday short", "Thu"),
-        4 => tr_ctx("weekday short", "Fri"),
-        5 => tr_ctx("weekday short", "Sat"),
-        _ => tr_ctx("weekday short", "Sun"),
+        0 => tr("Mon"),
+        1 => tr("Tue"),
+        2 => tr("Wed"),
+        3 => tr("Thu"),
+        4 => tr("Fri"),
+        5 => tr("Sat"),
+        _ => tr("Sun"),
     }
 }
 
@@ -117,7 +117,7 @@ pub fn period_short(period: Period) -> &'static str {
         Period::Days90 => tr_ctx("period short", "3m"),
         Period::Days180 => tr_ctx("period short", "6m"),
         Period::Days365 => tr_ctx("period short", "1y"),
-        Period::All => tr_ctx("period short", "All"),
+        Period::All => tr("All"),
     }
 }
 
@@ -143,7 +143,7 @@ pub fn fmt_range(start: u8, end: u8) -> String {
     format!("{:02}:00\u{2013}{:02}:00", start, end)
 }
 
-/// Formats a Unix timestamp as a short local calendar date (e.g. `Dec 1, 2026`).
+/// Formats a Unix timestamp as a localized short calendar date (e.g. `1 Dec 2026`, `1 déc. 2026`, `2026年12月1日`).
 pub fn fmt_date(unix_secs: i64) -> String {
     let off = orbiters_core::presence_history::local_utc_offset_secs(unix_secs);
     let offset = time::UtcOffset::from_whole_seconds(off).unwrap_or(time::UtcOffset::UTC);
@@ -151,20 +151,20 @@ pub fn fmt_date(unix_secs: i64) -> String {
         return String::new();
     };
     let month = match dt.month() {
-        time::Month::January => tr_ctx("month short", "Jan"),
-        time::Month::February => tr_ctx("month short", "Feb"),
-        time::Month::March => tr_ctx("month short", "Mar"),
-        time::Month::April => tr_ctx("month short", "Apr"),
-        time::Month::May => tr_ctx("month short", "May"),
-        time::Month::June => tr_ctx("month short", "Jun"),
-        time::Month::July => tr_ctx("month short", "Jul"),
-        time::Month::August => tr_ctx("month short", "Aug"),
-        time::Month::September => tr_ctx("month short", "Sep"),
-        time::Month::October => tr_ctx("month short", "Oct"),
-        time::Month::November => tr_ctx("month short", "Nov"),
-        time::Month::December => tr_ctx("month short", "Dec"),
+        time::Month::January => tr("Jan"),
+        time::Month::February => tr("Feb"),
+        time::Month::March => tr("Mar"),
+        time::Month::April => tr("Apr"),
+        time::Month::May => tr("May"),
+        time::Month::June => tr("Jun"),
+        time::Month::July => tr("Jul"),
+        time::Month::August => tr("Aug"),
+        time::Month::September => tr("Sep"),
+        time::Month::October => tr("Oct"),
+        time::Month::November => tr("Nov"),
+        time::Month::December => tr("Dec"),
     };
-    format!("{month} {}, {}", dt.day(), dt.year())
+    orbiters_i18n::tr!("{day} {month} {year}", day = dt.day(), month = month, year = dt.year())
 }
 
 /// Hover/laser tooltip text for a single `(day, hour)` cell, distinguishing unknown, observed zero, and positive shares.
@@ -373,11 +373,11 @@ pub fn show_modal_card(
         );
         let sub = if let Some(since) = hm.collecting_since {
             orbiters_i18n::tr!(
-                "Collecting since {date}. VRCX and VRCX-0 history are read automatically when installed.",
+                "Collecting since {date}. VRCX, VRCX-0, and VRCNext history are read automatically when installed.",
                 date = fmt_date(since)
             )
         } else {
-            tr("Orbiters records when friends come online from now on, and reads VRCX or VRCX-0 history automatically when installed.").to_string()
+            tr("Orbiters records when friends come online from now on, and reads VRCX, VRCX-0, or VRCNext history automatically when installed.").to_string()
         };
         let job = Txt::new(sub, 12.0).color(theme::fg_3()).line_height(17.0).job(inner.width());
         let galley = p.layout_job(job);
@@ -695,6 +695,42 @@ mod tests {
                     prev_lum = lum;
                 }
             }
+        }
+    }
+
+    #[test]
+    fn weekdays_months_periods_dates_and_labels_translate_in_every_locale() {
+        use orbiters_i18n::{in_language, Language};
+
+        let sample = orbiters_core::presence_history::sample_heatmap("usr_i18n", Period::Days90);
+        let ts = 1_796_126_400; // 2026-12-01 12:00 UTC
+
+        for lang in [Language::Fr, Language::Ja, Language::Es, Language::PtBr] {
+            in_language(lang, || {
+                for d in 0..7 {
+                    let s = day_short(d);
+                    let en = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][d as usize];
+                    assert_ne!(s, en, "{lang:?}: weekday {en} must translate (got {s:?})");
+                }
+                assert_ne!(period_short(Period::All), "All", "{lang:?}: All pill must translate");
+                assert_ne!(period_short(Period::Days7), "7d", "{lang:?}: 7d pill must translate");
+                assert_ne!(period_short(Period::Days365), "1y", "{lang:?}: 1y pill must translate");
+
+                let date_str = fmt_date(ts);
+                assert!(!date_str.contains("Dec"), "{lang:?}: date should use localized month, got {date_str:?}");
+                if lang == Language::Ja {
+                    assert!(date_str.contains("年") && date_str.contains("月") && date_str.contains("日"), "ja date should use Y年M月D日, got {date_str:?}");
+                }
+
+                let headline = overlap_headline(&sample);
+                assert!(!headline.contains("You were in VRChat"), "{lang:?}: overlap headline must translate, got {headline:?}");
+
+                let unk_tip = cell_tooltip(&sample, false, 0, 4);
+                assert!(!unk_tip.contains("No data recorded"), "{lang:?}: unknown tooltip must translate, got {unk_tip:?}");
+
+                let pos_tip = cell_tooltip(&sample, false, 5, 22);
+                assert!(!pos_tip.contains("of observed time"), "{lang:?}: positive tooltip must translate, got {pos_tip:?}");
+            });
         }
     }
 }

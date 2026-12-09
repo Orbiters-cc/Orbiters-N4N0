@@ -1410,9 +1410,9 @@ fn draw_expanded_heatmap(clip: &Painter, p: &Painter, facts: &Facts, offset: f32
         let font = look::font(15.0, weight::SEMIBOLD);
         clip.text(pos2(card.left() + 16.0, card.top() + 26.0), Align2::LEFT_CENTER, fit(p, tr("No online activity recorded in this period yet."), &font, card.width() - 32.0), font, look::label());
         let sub = if let Some(since) = hm.collecting_since {
-            orbiters_i18n::tr!("Collecting since {date}. VRCX and VRCX-0 history are read automatically when installed.", date = ui_hm::fmt_date(since))
+            orbiters_i18n::tr!("Collecting since {date}. VRCX, VRCX-0, and VRCNext history are read automatically when installed.", date = ui_hm::fmt_date(since))
         } else {
-            tr("Orbiters records when friends come online from now on, and reads VRCX or VRCX-0 history automatically when installed.").to_string()
+            tr("Orbiters records when friends come online from now on, and reads VRCX, VRCX-0, or VRCNext history automatically when installed.").to_string()
         };
         let mut job = egui::text::LayoutJob::simple(sub, look::font(13.0, weight::MEDIUM), look::muted(), card.width() - 32.0);
         job.wrap.max_rows = 2;

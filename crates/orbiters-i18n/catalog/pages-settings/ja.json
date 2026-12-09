@@ -648,5 +648,6 @@
   "Install Stable {stable} now": "安定版 {stable} を今すぐインストール",
   "This build ({version}) is newer than Stable ({stable}): it stays until Stable catches up, or Stable {stable} can be installed now in its place.": "このビルド（{version}）は安定版（{stable}）より新しいため、安定版が追いつくまでこのままです。今すぐ安定版 {stable} に入れ替えることもできます。",
   "Reposition on grab": "つかんだときに位置を合わせる",
-  "When you pick up VRChat's camera, the tools follow it once it is seen moving with your hand, then line up on its marks. A grip that doesn't pick it up never moves them.": "VRChatのカメラを手に取ると、手と一緒に動くことが確認でき次第ツールが追いかけ、カメラのマークに合わせます。カメラをつかんでいない握りでは、ツールは動きません。"
+  "When you pick up VRChat's camera, the tools follow it once it is seen moving with your hand, then line up on its marks. A grip that doesn't pick it up never moves them.": "VRChatのカメラを手に取ると、手と一緒に動くことが確認でき次第ツールが追いかけ、カメラのマークに合わせます。カメラをつかんでいない握りでは、ツールは動きません。",
+  "automatic reposition pickup grab camera panel marks align": "自動 位置合わせ 持ち上げ つかむ カメラ パネル マーク 揃える"
 }

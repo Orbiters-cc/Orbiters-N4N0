@@ -722,7 +722,11 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
             f.head_face = face_of(snap, &id);
             f.friend = fr.is_some();
             if f.friend {
-                f.heatmap = snap.social.heatmap.as_ref().filter(|h| h.person == id).cloned();
+                f.heatmap = snap
+                    .social
+                    .heatmap(crate::ipc::PresenceSurface::Overlay)
+                    .filter(|h| h.person == id && h.period == state.heatmap_period)
+                    .cloned();
             }
             f.can_boop = f.friend && signed;
             f.can_request = f.friend && signed;
@@ -2916,7 +2920,7 @@ mod tests {
         let sample = orbiters_core::presence_history::sample_heatmap(&id, orbiters_core::presence_history::Period::Days90, now);
         {
             let mut social = (*s.social).clone();
-            social.heatmap = Some(sample);
+            social.heatmap_overlay = Some(sample);
             s.social.set(social);
         }
         // Collapsed: compressed strip right under the head, laser-sized, no period pills yet.

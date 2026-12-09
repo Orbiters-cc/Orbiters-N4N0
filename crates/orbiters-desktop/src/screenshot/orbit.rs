@@ -3253,7 +3253,7 @@ fn social_shots(out: &Path, client: Vec2, idle: &Facts) -> anyhow::Result<()> {
         let sample = orbiters_core::presence_history::sample_heatmap(&person_id(0), orbiters_core::presence_history::Period::Days90, now);
         {
             let mut social = (*hm_snap.social).clone();
-            social.heatmap = Some(sample);
+            social.heatmap_overlay = Some(sample);
             hm_snap.social.set(social);
         }
         let strip_facts = sheet(social_facts(&hm_snap, &SocialState { open: friend, ..Default::default() }, true, idle));
@@ -3292,7 +3292,7 @@ fn social_shots(out: &Path, client: Vec2, idle: &Facts) -> anyhow::Result<()> {
                 sources: orbiters_core::presence_history::Sources { n4n0: true, ..Default::default() },
                 ..Default::default()
             };
-            social.heatmap = Some(orbiters_core::presence_history::aggregate_with_tz(
+            social.heatmap_overlay = Some(orbiters_core::presence_history::aggregate_with_tz(
                 &person_id(0),
                 &raw,
                 orbiters_core::presence_history::Period::Days90,

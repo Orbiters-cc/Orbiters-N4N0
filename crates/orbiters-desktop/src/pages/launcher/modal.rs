@@ -121,7 +121,9 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, cloc
             m.closing = Some(clock);
         }
         state.act(cx, clock, Action::CloseProfile);
-        cx.ctl.social(crate::controller::social::Command::ClosePresence);
+        cx.ctl.social(crate::controller::social::Command::ClosePresence {
+            surface: crate::ipc::PresenceSurface::Desktop,
+        });
     }
 }
 
@@ -234,6 +236,7 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
                             m.heatmap_asked = Some(want);
                         }
                         cx.ctl.social(crate::controller::social::Command::Presence {
+                            surface: crate::ipc::PresenceSurface::Desktop,
                             person: friend.id.clone(),
                             period: selected_period,
                         });
@@ -242,8 +245,8 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
                 let hm = state
                     .stand_in_heatmap
                     .as_ref()
-                    .or_else(|| cx.snap.social.heatmap.as_ref())
-                    .filter(|h| h.person == friend.id)
+                    .or_else(|| cx.snap.social.heatmap(crate::ipc::PresenceSurface::Desktop))
+                    .filter(|h| h.person == friend.id && h.period == selected_period)
                     .cloned();
                 let hm_h = crate::presence_heatmap_ui::modal_card_height(hm.as_ref());
                 let mut picked_period = None;

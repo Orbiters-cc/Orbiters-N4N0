@@ -74,12 +74,26 @@ pub enum SocialCommand {
     Read { person: String },
     /// Presence heatmap and common presence for `person` over `period` (batch 1211).
     Presence {
+        #[serde(default)]
+        surface: PresenceSurface,
         person: String,
         #[serde(default)]
         period: orbiters_core::presence_history::Period,
     },
-    /// Presence heatmap put away.
-    ClosePresence,
+    /// Presence heatmap put away on `surface`.
+    ClosePresence {
+        #[serde(default)]
+        surface: PresenceSurface,
+    },
+}
+
+/// Which UI surface holds a presence heatmap subscription (each keeps its own selected friend, period, and result).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PresenceSurface {
+    #[default]
+    Desktop,
+    Overlay,
 }
 
 /// Which kind of process is talking.

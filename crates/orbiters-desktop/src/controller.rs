@@ -301,6 +301,8 @@ pub struct Controller {
     service_accounts: Mutex<service_accounts::Runtime>,
     /// Social (controller/social.rs): the account's conversations and places, the friend alert written last.
     social: Mutex<social::Runtime>,
+    /// Serializes presence heatmap snapshot publications so stale worker completions can never overwrite a newer selection.
+    presence_pub: Mutex<()>,
     /// Orbiters messages (controller/social_messages.rs): the member, the gate, this app's key, the contacts, what waits.
     social_messages: Mutex<social_messages::Runtime>,
     /// My devices (controller/devices.rs): the replica of this device, what waits to be written, the stream's number.
@@ -893,6 +895,7 @@ impl Controller {
             friend_watch: Mutex::new(friend_watch::Runtime::default()),
             service_accounts: Mutex::new(service_accounts::Runtime::default()),
             social: Mutex::new(social::Runtime::default()),
+            presence_pub: Mutex::new(()),
             social_messages: Mutex::new(social_messages::Runtime::default()),
             devices: Mutex::new(devices::Runtime::default()),
             world_favorites: Mutex::new(world_favorites::Runtime::default()),

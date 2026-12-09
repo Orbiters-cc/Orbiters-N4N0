@@ -35,6 +35,15 @@ pub use crate::ipc::SocialCommand as Command;
 /// What the state carries of it, defined below the service (`layers`), the same here.
 pub use crate::parts::social::{History, Status};
 
+/// Active presence heatmap selection for one UI surface (keyed by request id, account, friend, and period).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PresenceSubscription {
+    req_id: u64,
+    account: String,
+    person: String,
+    period: orbiters_core::presence_history::Period,
+}
+
 #[derive(Default)]
 pub(super) struct Runtime {
     /// The log of the account observed last.
@@ -57,8 +66,10 @@ pub(super) struct Runtime {
     presence_pending: Vec<orbiters_core::presence_history::SpanRecord>,
     presence_flushed: Option<Instant>,
     presence_pruned: Option<Instant>,
-    /// Monotonic id for async presence heatmap reads: older answers are dropped.
+    /// Monotonic id for presence heatmap requests across all surfaces (bumped on every request, hit or miss).
     presence_asked: u64,
+    /// Independent active subscription per surface (Desktop modal vs Overlay Social sheet).
+    presence_subs: std::collections::HashMap<crate::ipc::PresenceSurface, PresenceSubscription>,
     /// Per-friend cached raw presence intervals `((account, person), loaded_at, raw)`.
     presence_cache: Vec<((String, String), Instant, orbiters_core::presence_history::PersonPresenceRaw)>,
 }
@@ -154,7 +165,8 @@ fn keep_reports(mut status: Status, was: &Status) -> Status {
         status.orbiters.reachable = was.orbiters.reachable.clone();
         status.orbiters.pending = was.orbiters.pending.clone();
         status.orbiters.problem = was.orbiters.problem.clone();
-        status.heatmap = was.heatmap.clone();
+        status.heatmap_desktop = was.heatmap_desktop.clone();
+        status.heatmap_overlay = was.heatmap_overlay.clone();
     }
     status
 }
@@ -373,44 +385,55 @@ impl Controller {
                     s.social.set(status);
                 });
             }
-            Command::ClosePresence => {
-                self.social.locked().presence_asked += 1;
+            Command::ClosePresence { surface } => {
+                let _pub_guard = self.presence_pub.locked();
+                {
+                    let mut rt = self.social.locked();
+                    rt.presence_asked += 1;
+                    rt.presence_subs.remove(&surface);
+                }
                 self.update(|s| {
                     let mut status = (*s.social).clone();
-                    status.heatmap = None;
+                    *status.heatmap_mut(surface) = None;
                     s.social.set(status);
                 });
             }
-            Command::Presence { person, period } => {
+            Command::Presence { surface, person, period } => {
                 if !orbiters_core::vrchat_accounts::is_user_id(&person) {
                     return;
                 }
                 let snap = self.view();
                 let Some(account) = any_account_of(&snap).map(str::to_string) else { return };
                 let now_ts = now();
-                // Check the in-memory per-friend cache first so period switches and reopens are instant.
-                let cached = {
+                // Always allocate a monotonic request id and update this surface's active subscription
+                // BEFORE checking the raw cache so a cache hit invalidates any in-flight slower worker.
+                let (asked, cached) = {
+                    let _pub_guard = self.presence_pub.locked();
                     let mut rt = self.social.locked();
+                    rt.presence_asked += 1;
+                    let asked = rt.presence_asked;
+                    rt.presence_subs.insert(
+                        surface,
+                        PresenceSubscription {
+                            req_id: asked,
+                            account: account.clone(),
+                            person: person.clone(),
+                            period,
+                        },
+                    );
                     rt.presence_cache.retain(|(_, at, _)| at.elapsed() < PRESENCE_CACHE_TTL);
-                    rt.presence_cache
+                    let cached = rt
+                        .presence_cache
                         .iter()
                         .find(|((a, p), _, _)| a == &account && p == &person)
-                        .map(|(_, _, raw)| raw.clone())
+                        .map(|(_, _, raw)| raw.clone());
+                    (asked, cached)
                 };
                 if let Some(raw) = cached {
                     let hm = orbiters_core::presence_history::aggregate(&person, &raw, period, now_ts);
-                    self.update(|s| {
-                        let mut status = (*s.social).clone();
-                        status.heatmap = Some(hm);
-                        s.social.set(status);
-                    });
+                    self.presence_publish_if_active(surface, asked, &account, &person, period, hm);
                     return;
                 }
-                let asked = {
-                    let mut rt = self.social.locked();
-                    rt.presence_asked += 1;
-                    rt.presence_asked
-                };
                 let live_friends = is_live_roster(&snap);
                 let friend_online = live_friends
                     && snap
@@ -419,18 +442,21 @@ impl Controller {
                         .is_some_and(|f| f.presence == orbiters_core::launcher::Presence::InGame);
                 let roster = self.launcher_roster(&snap);
                 let (_, owner_online) = owner_presence_of(&snap, &roster, &account, live_friends);
-                // Publish a loading placeholder right away so UI renders smoothly without blocking.
-                self.update(|s| {
-                    let mut status = (*s.social).clone();
-                    status.heatmap = Some(orbiters_core::presence_history::PresenceHeatmap {
+                // Publish a loading placeholder right away (checked against the active subscription).
+                self.presence_publish_if_active(
+                    surface,
+                    asked,
+                    &account,
+                    &person,
+                    period,
+                    orbiters_core::presence_history::PresenceHeatmap {
                         person: person.clone(),
                         period,
                         loading: true,
-                        weighted_recent: period.recency_weighted(),
+                        weighted_recent: false,
                         ..Default::default()
-                    });
-                    s.social.set(status);
-                });
+                    },
+                );
                 let pending = {
                     let mut rt = self.social.locked();
                     if rt.presence_tracker.account() == Some(account.as_str()) && !rt.presence_pending.is_empty() {
@@ -461,15 +487,8 @@ impl Controller {
                             rt.presence_cache.remove(0);
                         }
                         rt.presence_cache.push(((account.clone(), person.clone()), Instant::now(), raw));
-                        if rt.presence_asked != asked {
-                            return;
-                        }
                     }
-                    ctl.update(|s| {
-                        let mut status = (*s.social).clone();
-                        status.heatmap = Some(hm);
-                        s.social.set(status);
-                    });
+                    ctl.presence_publish_if_active(surface, asked, &account, &person, period, hm);
                 });
             }
             Command::History { person } => {
@@ -597,6 +616,37 @@ fn flush_presence_spans(account: &str, now_ts: i64, spans: &[orbiters_core::pres
 }
 
 impl Controller {
+    /// Atomically verifies `surface`'s active subscription and current signed-in account inside publication,
+    /// ensuring older workers, closed profiles, or switched accounts can never overwrite the current result.
+    pub(crate) fn presence_publish_if_active(
+        &self,
+        surface: crate::ipc::PresenceSurface,
+        req_id: u64,
+        account: &str,
+        person: &str,
+        period: orbiters_core::presence_history::Period,
+        hm: orbiters_core::presence_history::PresenceHeatmap,
+    ) -> bool {
+        let _pub_guard = self.presence_pub.locked();
+        let active = self.social.locked().presence_subs.get(&surface).is_some_and(|sub| {
+            sub.req_id == req_id && sub.account == account && sub.person == person && sub.period == period
+        });
+        if !active {
+            return false;
+        }
+        let mut published = false;
+        self.update(|s| {
+            if any_account_of(s) != Some(account) {
+                return;
+            }
+            let mut status = (*s.social).clone();
+            *status.heatmap_mut(surface) = Some(hm);
+            s.social.set(status);
+            published = true;
+        });
+        published
+    }
+
     /// Terminates active presence observation coverage (sign-out, disconnect, stale/loading roster) and flushes pending spans.
     fn presence_terminate(&self, now_ts: i64) {
         let flush: Option<(String, Vec<orbiters_core::presence_history::SpanRecord>)> = {
@@ -638,6 +688,7 @@ impl Controller {
             if rt.presence_tracker.account().is_some_and(|a| a != account) {
                 let prev_acct = rt.presence_tracker.account().unwrap().to_string();
                 rt.presence_tracker.terminate();
+                rt.presence_subs.retain(|_, sub| sub.account == account);
                 let pending = std::mem::take(&mut rt.presence_pending);
                 if !pending.is_empty() {
                     prev_flush = Some((prev_acct, pending));
@@ -940,21 +991,145 @@ mod tests {
             l.friends.push(Friend { id: friend_id.clone(), name: "Nova".into(), ..Default::default() });
             s.launcher.set(l);
         });
-        ctl.social_command(Command::Presence { person: friend_id.clone(), period: Period::Days90 });
+        ctl.social_command(Command::Presence {
+            surface: crate::ipc::PresenceSurface::Desktop,
+            person: friend_id.clone(),
+            period: Period::Days90,
+        });
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
-            if ctl.view().social.heatmap.as_ref().is_some_and(|h| !h.loading && h.person == friend_id) {
+            if ctl
+                .view()
+                .social
+                .heatmap(crate::ipc::PresenceSurface::Desktop)
+                .is_some_and(|h| !h.loading && h.person == friend_id)
+            {
                 break;
             }
             std::thread::sleep(Duration::from_millis(15));
         }
-        let hm90 = ctl.view().social.heatmap.clone().expect("loaded heatmap");
-        assert!(!hm90.loading && hm90.weighted_recent && hm90.session_count == 1 && hm90.overlap_percent > 0);
+        let hm90 = ctl
+            .view()
+            .social
+            .heatmap(crate::ipc::PresenceSurface::Desktop)
+            .cloned()
+            .expect("loaded heatmap");
+        assert!(!hm90.loading && hm90.session_count == 1 && hm90.overlap_percent > 0);
         // Switching period hits the in-memory cache synchronously (no loading state).
-        ctl.social_command(Command::Presence { person: friend_id.clone(), period: Period::Days7 });
-        let hm7 = ctl.view().social.heatmap.clone().expect("cached period switch");
+        ctl.social_command(Command::Presence {
+            surface: crate::ipc::PresenceSurface::Desktop,
+            person: friend_id.clone(),
+            period: Period::Days7,
+        });
+        let hm7 = ctl
+            .view()
+            .social
+            .heatmap(crate::ipc::PresenceSurface::Desktop)
+            .cloned()
+            .expect("cached period switch");
         assert!(!hm7.loading && hm7.period == Period::Days7 && !hm7.weighted_recent && hm7.session_count == 1);
         let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn independent_surfaces_reverse_order_close_and_account_switch_never_race() {
+        use crate::ipc::PresenceSurface::{Desktop, Overlay};
+        use orbiters_core::presence_history::{self, Interval, Period, PersonPresenceRaw, PresenceHeatmap};
+
+        let ctl = super::super::Controller::new(orbiters_core::settings::Settings::default());
+        let acct1 = format!("usr_{}", uuid::Uuid::new_v4());
+        let acct2 = format!("usr_{}", uuid::Uuid::new_v4());
+        let friend_a = format!("usr_{}", uuid::Uuid::new_v4());
+        let friend_b = format!("usr_{}", uuid::Uuid::new_v4());
+        let now_ts = now();
+
+        ctl.update(|s| {
+            let mut l = orbiters_core::launcher::LauncherState {
+                source: Source::SignedIn { user_id: acct1.clone(), name: "One".into() },
+                ..Default::default()
+            };
+            l.friends.push(Friend { id: friend_a.clone(), name: "A".into(), ..Default::default() });
+            l.friends.push(Friend { id: friend_b.clone(), name: "B".into(), ..Default::default() });
+            s.launcher.set(l);
+        });
+
+        // Pre-seed raw cache for B (1 session) and A (2 sessions) under acct1, and A (0 sessions) under acct2.
+        let raw_a1 = PersonPresenceRaw {
+            friend_sessions: vec![
+                Interval::new(now_ts - 7200, now_ts - 5400),
+                Interval::new(now_ts - 3600, now_ts - 1800),
+            ],
+            friend_observed: vec![Interval::new(now_ts - 7200, now_ts)],
+            ..Default::default()
+        };
+        let raw_b1 = PersonPresenceRaw {
+            friend_sessions: vec![Interval::new(now_ts - 3600, now_ts - 1800)],
+            friend_observed: vec![Interval::new(now_ts - 3600, now_ts)],
+            ..Default::default()
+        };
+        {
+            let mut rt = ctl.social.locked();
+            rt.presence_cache.push(((acct1.clone(), friend_b.clone()), Instant::now(), raw_b1.clone()));
+        }
+
+        // 1. Both surfaces open simultaneously: Desktop = friend_a (30d), Overlay = friend_b (90d).
+        ctl.social_command(Command::Presence { surface: Desktop, person: friend_a.clone(), period: Period::Days30 });
+        let slow_req_a = ctl.social.locked().presence_subs[&Desktop].req_id;
+        ctl.social_command(Command::Presence { surface: Overlay, person: friend_b.clone(), period: Period::Days90 });
+        assert_eq!(
+            ctl.view().social.heatmap(Overlay).map(|h| (h.person.as_str(), h.period, h.session_count)),
+            Some((friend_b.as_str(), Period::Days90, 1)),
+            "Overlay shows B (90d) independently of Desktop"
+        );
+
+        // 2. Desktop switches from slow uncached A to cached B -> cache hit MUST bump req_id and reject slow A!
+        ctl.social_command(Command::Presence { surface: Desktop, person: friend_b.clone(), period: Period::Days7 });
+        assert_eq!(
+            ctl.view().social.heatmap(Desktop).map(|h| (h.person.as_str(), h.period, h.loading)),
+            Some((friend_b.as_str(), Period::Days7, false))
+        );
+        // Simulate slow worker A completing in reverse order AFTER cached B already published.
+        let stale_a = presence_history::aggregate(&friend_a, &raw_a1, Period::Days30, now_ts);
+        assert!(
+            !ctl.presence_publish_if_active(Desktop, slow_req_a, &acct1, &friend_a, Period::Days30, stale_a),
+            "reverse-order completion from slow request A must be rejected after cached B"
+        );
+        assert_eq!(
+            ctl.view().social.heatmap(Desktop).map(|h| h.person.as_str()),
+            Some(friend_b.as_str())
+        );
+
+        // 3. Clearing only Desktop leaves Overlay intact!
+        ctl.social_command(Command::ClosePresence { surface: Desktop });
+        assert!(ctl.view().social.heatmap(Desktop).is_none());
+        assert_eq!(
+            ctl.view().social.heatmap(Overlay).map(|h| h.person.as_str()),
+            Some(friend_b.as_str()),
+            "closing Desktop must not clear Overlay"
+        );
+
+        // 4. No profile open: late worker completion for Desktop stays dropped.
+        let req_closed = ctl.social.locked().presence_asked;
+        assert!(
+            !ctl.presence_publish_if_active(Desktop, req_closed, &acct1, &friend_b, Period::Days7, PresenceHeatmap::default()),
+            "late result when no profile is open must be dropped"
+        );
+        assert!(ctl.view().social.heatmap(Desktop).is_none());
+
+        // 5. Account switch with the SAME friend ID: old account's worker cannot publish under acct2.
+        let overlay_req_acct1 = ctl.social.locked().presence_subs[&Overlay].req_id;
+        ctl.update(|s| {
+            let mut l = orbiters_core::launcher::LauncherState {
+                source: Source::SignedIn { user_id: acct2.clone(), name: "Two".into() },
+                ..Default::default()
+            };
+            l.friends.push(Friend { id: friend_b.clone(), name: "B".into(), ..Default::default() });
+            s.launcher.set(l);
+        });
+        assert!(
+            !ctl.presence_publish_if_active(Overlay, overlay_req_acct1, &acct1, &friend_b, Period::Days90, PresenceHeatmap::default()),
+            "result from acct1 must never publish after switching to acct2 even for the same friend ID"
+        );
     }
 
     #[test]

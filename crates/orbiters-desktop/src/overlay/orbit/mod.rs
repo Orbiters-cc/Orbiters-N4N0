@@ -4953,8 +4953,16 @@ impl Panels {
                     self.social.instances = false;
                     if let Some(id) = self.social_person(snap) {
                         let period = self.social.heatmap_period;
-                        if snap.social.heatmap.as_ref().is_none_or(|h| h.person != id || h.period != period) {
-                            self.backend.social(crate::controller::social::Command::Presence { person: id, period });
+                        if snap
+                            .social
+                            .heatmap(crate::ipc::PresenceSurface::Overlay)
+                            .is_none_or(|h| h.person != id || h.period != period)
+                        {
+                            self.backend.social(crate::controller::social::Command::Presence {
+                                surface: crate::ipc::PresenceSurface::Overlay,
+                                person: id,
+                                period,
+                            });
                         }
                     }
                     self.social.scroll_on = panels::social_sheet::SocialList::Talk;
@@ -4971,7 +4979,11 @@ impl Panels {
                     self.social.heatmap_period = period;
                     self.social.heatmap_hover = None;
                     if let Some(id) = self.social_person(snap) {
-                        self.backend.social(crate::controller::social::Command::Presence { person: id, period });
+                        self.backend.social(crate::controller::social::Command::Presence {
+                            surface: crate::ipc::PresenceSurface::Overlay,
+                            person: id,
+                            period,
+                        });
                     }
                     self.dirty_takeover();
                 }
@@ -6229,14 +6241,29 @@ impl Panels {
         if let Some(id) = self.social_person(snap) {
             if !snap.launcher.friends.iter().any(|f| f.id == id) {
                 self.social.instances = true;
+                self.backend.social(crate::controller::social::Command::ClosePresence {
+                    surface: crate::ipc::PresenceSurface::Overlay,
+                });
                 self.backend.social(crate::controller::social::Command::History { person: id });
             } else {
                 // Request presence heatmap off the UI thread so the compressed strip under the head fills in immediately.
                 let period = self.social.heatmap_period;
-                if snap.social.heatmap.as_ref().is_none_or(|h| h.person != id || h.period != period) {
-                    self.backend.social(crate::controller::social::Command::Presence { person: id, period });
+                if snap
+                    .social
+                    .heatmap(crate::ipc::PresenceSurface::Overlay)
+                    .is_none_or(|h| h.person != id || h.period != period)
+                {
+                    self.backend.social(crate::controller::social::Command::Presence {
+                        surface: crate::ipc::PresenceSurface::Overlay,
+                        person: id,
+                        period,
+                    });
                 }
             }
+        } else {
+            self.backend.social(crate::controller::social::Command::ClosePresence {
+                surface: crate::ipc::PresenceSurface::Overlay,
+            });
         }
         self.social_to_end = true;
         self.social.dictating = None;

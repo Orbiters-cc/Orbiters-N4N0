@@ -31,9 +31,28 @@ pub struct Status {
     /// Each person's Orbiters messages the person has not seen yet.
     #[serde(default)]
     pub unread: BTreeMap<String, usize>,
-    /// Presence heatmap and common presence for the inspected friend (batch 1211).
+    /// Presence heatmap and common presence for the desktop profile modal (batch 1211).
     #[serde(default)]
-    pub heatmap: Option<orbiters_core::presence_history::PresenceHeatmap>,
+    pub heatmap_desktop: Option<orbiters_core::presence_history::PresenceHeatmap>,
+    /// Presence heatmap and common presence for the overlay's Social sheet (batch 1211).
+    #[serde(default)]
+    pub heatmap_overlay: Option<orbiters_core::presence_history::PresenceHeatmap>,
+}
+
+impl Status {
+    pub fn heatmap(&self, surface: crate::ipc::PresenceSurface) -> Option<&orbiters_core::presence_history::PresenceHeatmap> {
+        match surface {
+            crate::ipc::PresenceSurface::Desktop => self.heatmap_desktop.as_ref(),
+            crate::ipc::PresenceSurface::Overlay => self.heatmap_overlay.as_ref(),
+        }
+    }
+
+    pub fn heatmap_mut(&mut self, surface: crate::ipc::PresenceSurface) -> &mut Option<orbiters_core::presence_history::PresenceHeatmap> {
+        match surface {
+            crate::ipc::PresenceSurface::Desktop => &mut self.heatmap_desktop,
+            crate::ipc::PresenceSurface::Overlay => &mut self.heatmap_overlay,
+        }
+    }
 }
 
 /// Where Orbiters messages stand (`controller::social_messages`). Nothing of them shows while `open` is false.

@@ -514,6 +514,8 @@ pub struct ViewTracker {
     scale: f32,
     /// The field of view in use, degrees, and what each tried one cost on the frames that could tell.
     pub fov_deg: f32,
+    /// When true, `fov_deg` came from an authoritative setting (VRChat PlayerPrefs) and optical learning is paused.
+    fixed_fov: bool,
     fov_cost: Vec<f64>,
     fov_frames: u32,
     /// Samples since the field of view last changed, and key frames taken.
@@ -539,15 +541,31 @@ const KEPT_S: f64 = 4.0;
 impl ViewTracker {
     /// For a window of `size` pixels, followed on pictures `scale` times smaller.
     pub fn new(size: [u32; 2], scale: f32) -> Self {
-        Self { size, scale, fov_deg: FOV_DEFAULT_DEG, fov_cost: vec![0.0; fov_candidates().len()], fov_frames: 0, fov_steady: 0, keys: 0, last: None, key: None, fov_since: (f64::MIN, Pose::default()), pose: Pose::default(), rate: [0.0; 2], poses: VecDeque::new(), last_step: Step::default(), last_delta: [0.0; 2] }
+        Self { size, scale, fov_deg: FOV_DEFAULT_DEG, fixed_fov: false, fov_cost: vec![0.0; fov_candidates().len()], fov_frames: 0, fov_steady: 0, keys: 0, last: None, key: None, fov_since: (f64::MIN, Pose::default()), pose: Pose::default(), rate: [0.0; 2], poses: VecDeque::new(), last_step: Step::default(), last_delta: [0.0; 2] }
     }
 
-    /// Sets a known vertical field of view (e.g. read from VRChat's registry), avoiding the warmup wait.
+    /// Pins a known vertical field of view (e.g. read from VRChat's registry) exactly and disables
+    /// competing optical FOV learning until [`Self::learn_fov_from_view`] is called.
     pub fn set_fov_deg(&mut self, fov_deg: f32) {
-        if fov_deg.is_finite() && (20.0..=115.0).contains(&fov_deg) && (self.fov_deg - fov_deg).abs() > 0.25 {
+        if fov_deg.is_finite() && (20.0..=115.0).contains(&fov_deg) {
+            self.fixed_fov = true;
+            if self.fov_deg == fov_deg {
+                return;
+            }
             self.fov_deg = fov_deg;
             self.fov_steady = 24;
             self.fov_frames = self.fov_frames.max(24);
+            self.key = None;
+        }
+    }
+
+    /// Re-enables optical field-of-view learning when no authoritative registry FOV is available.
+    pub fn learn_fov_from_view(&mut self) {
+        if self.fixed_fov {
+            self.fixed_fov = false;
+            self.fov_frames = 0;
+            self.fov_steady = 0;
+            self.fov_cost.fill(0.0);
             self.key = None;
         }
     }
@@ -683,7 +701,7 @@ impl ViewTracker {
             sure = agreeing >= 8 && agreeing * 10 >= points * 4;
             if sure {
                 // A field of view learnt rescales the turn measured since the last one was, this frame's too.
-                let s = self.learn_from_key(&lens, pose, &pyramid);
+                let s = if self.fixed_fov { 1.0 } else { self.learn_from_key(&lens, pose, &pyramid) };
                 let pose = self.rescaled(pose, s);
                 if s != 1.0 {
                     self.fov_since = (t, pose);
@@ -896,6 +914,30 @@ mod tests {
         let direction = expected.direction(&Pose::default().rows(), [300.0, 200.0]);
         let actual = tracker.lens().project(&Pose::default().rows(), direction).unwrap();
         assert!((actual[0] - 300.0).abs() < 0.1, "wrong horizontal projection {actual:?}");
+    }
+
+    #[test]
+    fn review_pinned_fov_holds_across_turns_and_unpinning_re_enables_learning() {
+        let room = Room::panels(7);
+        let (w, h) = (480u32, 270u32);
+        let mut tracker = ViewTracker::new([w * 4, h * 4], 4.0);
+        tracker.set_fov_deg(60.20);
+        let path = |t: f32| Pose { yaw: 0.7 * (t * 2.5).sin(), pitch: 0.2 * (t * 1.7).sin() };
+        // Feed turns rendered at 80 deg while pinned at 60.20 deg: optical learning must NOT override it.
+        for i in 0..180 {
+            let t = i as f32 / 60.0;
+            let g = room.render(&Shot { size: [w, h], fov_v_deg: 80.0, pose: path(t), eye: [0.0; 3] });
+            tracker.step(&g, t as f64);
+        }
+        assert_eq!(tracker.fov_deg, 60.20, "pinned FOV must not be overwritten by optical learning");
+        // Once the registry preference disappears, optical learning resumes and converges toward 80 deg.
+        tracker.learn_fov_from_view();
+        for i in 180..420 {
+            let t = i as f32 / 60.0;
+            let g = room.render(&Shot { size: [w, h], fov_v_deg: 80.0, pose: path(t), eye: [0.0; 3] });
+            tracker.step(&g, t as f64);
+        }
+        assert!((tracker.fov_deg - 80.0).abs() <= 5.0, "expected unpinned tracker to learn ~80 deg, got {}", tracker.fov_deg);
     }
 
     #[test]

@@ -1692,21 +1692,20 @@ fn follow_run(shared: &Mutex<Shared>, stop: &AtomicBool) {
         };
         if follower.as_ref().is_none_or(|f| f.view.size() != client) {
             // A new view: its turns start again from straight ahead, none of the last one's kept.
-            let mut df = DeskFollower::new(client, SMALL as f32);
-            if let Some(fov) = fusion.locked().authoritative_fov_deg() {
-                df.view.set_fov_deg(fov);
-            }
-            follower = Some(df);
+            follower = Some(DeskFollower::new(client, SMALL as f32));
             prev_show_t = None;
             let mut s = shared.locked();
             s.poses.clear();
             s.seen = None;
         }
         let Some(f) = follower.as_mut() else { continue };
-        // Keep optical FOV aligned with VRChat's registry FOV when known; otherwise let ViewTracker learn it optically.
+        // Keep optical FOV pinned to VRChat's registry FOV when known; otherwise let ViewTracker learn it optically.
+        // Detached camera panels keep their own independent FOV learning.
         if !camera {
             if let Some(fov) = fusion.locked().authoritative_fov_deg() {
                 f.view.set_fov_deg(fov);
+            } else {
+                f.view.learn_fov_from_view();
             }
         }
         // Seed optical LK with mouse-predicted rotation when tracking the main desktop view.

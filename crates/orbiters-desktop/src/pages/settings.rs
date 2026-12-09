@@ -1370,7 +1370,7 @@ fn storage_card(ui: &mut Ui, cx: &Cx, index: usize, ctx: &egui::Context, draft: 
 fn video_card(ui: &mut Ui, cx: &Cx, index: usize, ctx: &egui::Context, draft: &mut Settings, state: &mut State) -> bool {
     use orbiters_core::video::{VideoFps, VideoQuality, VideoResolution};
     let mut apply = false;
-    section(ui, cx, index, icons::FILM_STRIP, tr("Video recording"), Some(tr("Record MP4 clips while the Stream Camera and recording control are visible.")), |ui| {
+    section(ui, cx, index, icons::FILM_STRIP, tr("Video recording"), Some(tr("Quick MP4 video recording from VRChat's camera or desktop window.")), |ui| {
         if folder_field(ui, tr("Videos folder"), Some(tr("Where quick video recordings are saved.")), &draft.video.dir) {
             state.picker = Some((Folder::Videos, pick(ctx, &draft.video.dir)));
         }

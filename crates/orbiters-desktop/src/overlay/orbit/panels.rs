@@ -1302,6 +1302,9 @@ pub struct CameraNow {
     pub video_state: crate::state::VideoRecState,
     pub video_seconds: u64,
     pub video_mic: bool,
+    pub video_window_mode: bool,
+    pub video_switched_stream: bool,
+    pub video_audio_fallback: bool,
     /// Active framing guide over the camera viewfinder and whether video recording crops to it.
     pub framing: orbiters_core::video::FramingGuide,
     pub crop_to_guide: bool,
@@ -2074,6 +2077,10 @@ fn accessories(facts: &Facts) -> Vec<(Action, &'static str, &'static str)> {
     // Only while the worn avatar has the gun: no page that could do nothing.
     if facts.can_avatar_gun && orbiters_core::osc::VRCHAT_RUNS_HERE {
         small.push((Action::AvatarGun, icons::CROSSHAIR, tr(avatar_gun_sheet::TITLE)));
+    }
+    // Quick desktop video recording (works even when VRChat's camera is not out).
+    if facts.desktop && orbiters_core::here::HERE.video_recording {
+        small.push((Action::CameraVideo, icons::FILM_STRIP, tr("Video")));
     }
     small.push((Action::Settings, icons::GEAR_SIX, tr("Settings")));
     // Quit everything is in the head's corner (`corner_items`): the accessories keep their room.
@@ -3412,6 +3419,12 @@ fn tile_line(action: Action, facts: &Facts) -> Option<String> {
         Action::PublicAvatars => tr(public_avatars_sheet::TILE_LINE),
         Action::Social => tr(social_sheet::TILE_LINE),
         Action::Translate => tr("Signs and chat in your language"),
+        Action::CameraVideo => match facts.camera.video_state {
+            crate::state::VideoRecState::Recording => return Some(tr!("Recording · {time} · press to stop", time = clock(facts.camera.video_seconds as u32))),
+            crate::state::VideoRecState::Starting => tr("Starting…"),
+            crate::state::VideoRecState::Stopping => tr("Saving your video."),
+            crate::state::VideoRecState::Idle => tr("Records VRChat's window to your Videos folder."),
+        },
         Action::Settings => tr("These menus' look and sound"),
         Action::QuitAll => return corner_tile_line(action, facts),
         _ => return None,
@@ -3428,6 +3441,12 @@ pub fn corner_tile_name(action: Action, label: &str, facts: &Facts) -> String {
         Action::QuitAll if c.quit == crate::controller::quit_all::State::Starting => tr("Quitting VR…").to_string(),
         Action::QuitAll if c.quit == crate::controller::quit_all::State::ClosingVrchat => tr("Closing VRChat…").to_string(),
         Action::QuitAll if c.quit == crate::controller::quit_all::State::ClosingSteamVr => tr("Closing SteamVR…").to_string(),
+        Action::CameraVideo => match facts.camera.video_state {
+            crate::state::VideoRecState::Recording => tr!("Stop · {time}", time = clock(facts.camera.video_seconds as u32)),
+            crate::state::VideoRecState::Starting => tr("Starting…").to_string(),
+            crate::state::VideoRecState::Stopping => tr("Stopping…").to_string(),
+            crate::state::VideoRecState::Idle => label.to_string(),
+        },
         _ => label.to_string(),
     }
 }
@@ -3555,6 +3574,7 @@ fn tool_tint(action: Action) -> Color32 {
         // The accessories have colours of their own too (batch 1208: All tools' small tiles were grey beside its cards).
         Action::PublicAvatars => theme::PURPLE,
         Action::Translate => theme::CYAN,
+        Action::CameraVideo => theme::REC,
         _ => theme::mark(),
     }
 }
@@ -3887,10 +3907,22 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::Record => (tr("Record a 3D scene").into(), tr("Walk around with VRChat's camera; Orbiters makes a 3D scene of what it saw.").into()),
         Action::StopRecording => (tr("Stop recording").into(), tr("Orbiters then turns it into a 3D scene.").into()),
         Action::CameraVideo => match facts.camera.video_state {
+            crate::state::VideoRecState::Recording if facts.camera.video_switched_stream => {
+                (tr("Stop video").into(), tr("Switched VRChat's camera to Stream for this recording.").into())
+            }
+            crate::state::VideoRecState::Recording if facts.camera.video_window_mode => {
+                (tr("Stop video").into(), tr("Recording VRChat's window. Press to save.").into())
+            }
             crate::state::VideoRecState::Recording => (tr("Stop video").into(), tr("Saves your video to your Videos folder.").into()),
+            crate::state::VideoRecState::Starting if facts.camera.video_switched_stream => {
+                (tr("Starting…").into(), tr("Switched VRChat's camera to Stream for this recording.").into())
+            }
             crate::state::VideoRecState::Starting => (tr("Starting…").into(), tr("Preparing video recording.").into()),
             crate::state::VideoRecState::Stopping => (tr("Stopping…").into(), tr("Saving your video.").into()),
-            crate::state::VideoRecState::Idle => (tr("Record video").into(), tr("Record VRChat’s Stream Camera. Hiding this control ends the clip.").into()),
+            crate::state::VideoRecState::Idle if facts.desktop && facts.sheet.is_some() => {
+                (tr("Record video").into(), tr("Records VRChat's window to your Videos folder.").into())
+            }
+            crate::state::VideoRecState::Idle => (tr("Record video").into(), tr("Record a quick MP4 video from VRChat's camera.").into()),
         },
         Action::CameraFraming => {
             if let Some(ratio) = facts.camera.framing.ratio_label() {
@@ -5087,7 +5119,9 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             let soon = item.action == Action::Page(Target::Call) && facts.calls_soon;
             let tint = if soon { theme::fg_4() } else { tint };
             let name_ink = if soon { theme::mix(look::muted(), Color32::WHITE, 0.35) } else { Color32::WHITE };
-            let on = (item.action == Action::FastWalk && facts.fast_walk) || (facts.corner.armed == Some(item.action));
+            let on = (item.action == Action::FastWalk && facts.fast_walk)
+                || (item.action == Action::CameraVideo && facts.camera.video_state != crate::state::VideoRecState::Idle)
+                || (facts.corner.armed == Some(item.action));
             // Ask N4N0's: room left for the assistant's switch on its corner, and grey while the assistant is off.
             let switch_room = if item.action == Action::Talk && facts.n4n0 { assistant_switch_rect(rect).width() + 2.0 } else { 0.0 };
             let tint = if item.action == Action::Talk && facts.n4n0 && facts.assistant_off { theme::fg_4() } else { tint };
@@ -6682,6 +6716,27 @@ pub fn camera_words(facts: &Facts) -> Option<(String, String)> {
     }
     if facts.recording {
         return Some((tr!("Recording · {time}", time = clock(facts.recording_seconds.unwrap_or(0))), tr("Walk around with the camera. Stop when you are done.").into()));
+    }
+    if camera.video_state != crate::state::VideoRecState::Idle {
+        match camera.video_state {
+            crate::state::VideoRecState::Stopping => return Some((tr("Stopping…").into(), tr("Saving your video.").into())),
+            crate::state::VideoRecState::Starting if camera.video_switched_stream => {
+                return Some((tr("Starting…").into(), tr("Switched VRChat's camera to Stream for this recording.").into()));
+            }
+            crate::state::VideoRecState::Recording if camera.video_audio_fallback => {
+                return Some((
+                    tr!("Recording · {time}", time = clock(camera.video_seconds as u32)),
+                    tr("Per-app audio isn't available on this Windows version: other apps' sound will be in the video.").into(),
+                ));
+            }
+            crate::state::VideoRecState::Recording if camera.video_switched_stream => {
+                return Some((
+                    tr!("Recording · {time}", time = clock(camera.video_seconds as u32)),
+                    tr("Switched VRChat's camera to Stream for this recording.").into(),
+                ));
+            }
+            _ => {}
+        }
     }
     match &camera.demo {
         Some(DemoSwitch::Busy) => return Some((tr("Switching to the demo avatar…").into(), tr("3D pictures work as soon as VRChat has loaded it.").into())),

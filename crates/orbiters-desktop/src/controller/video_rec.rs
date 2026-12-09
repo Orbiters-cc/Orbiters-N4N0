@@ -1,6 +1,6 @@
 //! Quick video recording controller (`orbiters-video`) and cached metadata/thumbnails for Photos & captures.
 
-use super::{Controller, Notice, NoticeKind, Shared};
+use super::{Controller, Notice, NoticeKind, Shared, STREAM_OWNER_VIDEO};
 use crate::state::{VideoRecState, VideoRecStatus};
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
@@ -33,6 +33,21 @@ pub(super) struct ActiveVideo {
     worker: Option<std::thread::JoinHandle<()>>,
     shutdown: bool,
     pid: Option<u32>,
+}
+
+/// RAII guard that always releases `STREAM_OWNER_VIDEO` on every exit path (normal stop, VRChat closing,
+/// error, app shutdown, or panic) so VRChat's exact prior camera mode and stream setting are restored.
+struct CameraStreamGuard {
+    ctl: Shared,
+    active: bool,
+}
+
+impl Drop for CameraStreamGuard {
+    fn drop(&mut self) {
+        if self.active {
+            self.ctl.release_camera_stream(STREAM_OWNER_VIDEO);
+        }
+    }
 }
 
 fn cache_root() -> PathBuf {
@@ -160,6 +175,44 @@ pub fn folder_revision(dir: &Path) -> u64 {
     hasher.finish()
 }
 
+fn has_live_spout_camera(preferred: &str) -> bool {
+    #[cfg(windows)]
+    {
+        let senders = orbiters_spout::list_senders();
+        orbiters_core::video::camera_sender(senders.iter().map(String::as_str), preferred).is_some()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = preferred;
+        false
+    }
+}
+
+/// Decides which video source to use (or whether to refuse in VR when no camera is out).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VideoStartPlan {
+    /// Record VRChat's Stream Camera via Spout (auto-switching to Stream over OSC if needed).
+    SpoutCamera,
+    /// Record VRChat's desktop window client area via single-window WGC (no camera open on desktop).
+    DesktopWindow,
+    /// In VR with VRChat's camera closed: bring out nothing, tell the player to open VRChat's camera first.
+    NeedCameraInVr,
+}
+
+fn plan_video_start(from_vr: bool, camera_open_said: Option<bool>, spout_live: bool, desktop_panel_recent: bool) -> VideoStartPlan {
+    if from_vr {
+        if camera_open_said == Some(false) && !spout_live {
+            VideoStartPlan::NeedCameraInVr
+        } else {
+            VideoStartPlan::SpoutCamera
+        }
+    } else if camera_open_said == Some(true) || spout_live || (camera_open_said.is_none() && desktop_panel_recent) {
+        VideoStartPlan::SpoutCamera
+    } else {
+        VideoStartPlan::DesktopWindow
+    }
+}
+
 impl Controller {
     pub fn start_video_recording(self: &Shared, from_vr: bool) {
         let mut active = self.video_rec.locked();
@@ -175,25 +228,51 @@ impl Controller {
             self.notify(NoticeKind::Error, tr("Video recording needs a single running VRChat game."));
             return;
         }
+        let now = orbiters_core::clock::now_ns();
+        let desktop_panel_recent = snap.orbit.camera_panel_seen_ns.is_some_and(|seen| now.saturating_sub(seen) < 2_000_000_000);
+        let spout_live = has_live_spout_camera(&snap.settings.spout_sender);
+        let plan = plan_video_start(from_vr, snap.camera_open_said, spout_live, desktop_panel_recent);
+        let (target, window_mode) = match plan {
+            VideoStartPlan::NeedCameraInVr => {
+                self.notify(NoticeKind::Info, tr("Open VRChat's camera first to record a video."));
+                return;
+            }
+            VideoStartPlan::SpoutCamera => (orbiters_video::VideoTarget::SpoutCamera, false),
+            VideoStartPlan::DesktopWindow => (orbiters_video::VideoTarget::DesktopWindow { hwnd: None }, true),
+        };
         let settings = snap.settings.video.clone();
+        let osc_enabled = snap.settings.osc.enabled;
         let world = snap.vrchat.world.clone();
         let taken = orbiters_core::visited::now();
-        let session = orbiters_core::clock::now_ns();
+        let session = now;
         let mic = settings.record_mic;
         let guide = settings.framing;
+        let preferred_spout = snap.settings.spout_sender.clone();
         let config = orbiters_video::RecordConfig {
             world_name: world.world_name.clone().unwrap_or_default(),
             settings,
             vrchat_pid: pid,
-            spout_sender: snap.settings.spout_sender.clone(),
+            spout_sender: preferred_spout.clone(),
             mic_id: Some(snap.settings.performance.mic_device.clone()).filter(|id| !id.is_empty()),
+            target,
         };
         let control = Arc::new(orbiters_video::RecordingControl::default());
         active.control = Some(control.clone());
         active.pid = Some(pid);
-        self.update(|s| s.video_rec = VideoRecStatus { session, from_vr, mic, guide, state: VideoRecState::Starting, ..Default::default() });
+        self.update(|s| {
+            s.video_rec = VideoRecStatus {
+                session,
+                from_vr,
+                mic,
+                guide,
+                window_mode,
+                state: VideoRecState::Starting,
+                ..Default::default()
+            }
+        });
         let ctl = self.clone();
         let worker = std::thread::Builder::new().name("video-record".into()).spawn(move || {
+            let mut stream_guard = CameraStreamGuard { ctl: ctl.clone(), active: false };
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 // Capture starts only once the originating overlay has shown Starting.
                 let start = Instant::now();
@@ -204,16 +283,59 @@ impl Controller {
                     anyhow::ensure!(start.elapsed() < Duration::from_secs(3), "{}", tr("Video recording did not start in time."));
                     std::thread::sleep(Duration::from_millis(20));
                 }
-                let result = orbiters_video::record(config, control.clone(), |path, source, seconds| {
+
+                // Point 1: Camera out but not streaming -> switch VRChat's camera to Stream over OSC via the
+                // single shared camera stream owner, and restore its exact previous settings on every exit path.
+                if target == orbiters_video::VideoTarget::SpoutCamera && osc_enabled {
+                    let values = ctl.camera_values();
+                    let lease = ctl.acquire_camera_stream_status(STREAM_OWNER_VIDEO, &values);
+                    if lease.acquired {
+                        stream_guard.active = true;
+                        if lease.switched {
+                            ctl.update(|s| {
+                                if s.video_rec.session == session {
+                                    s.video_rec.switched_stream = true;
+                                }
+                            });
+                            ctl.notify(NoticeKind::Info, tr("Switched VRChat's camera to Stream for this recording."));
+                            // Wait briefly for VRChat's Spout sender to appear after Mode=2 & Streaming=true (400 ms delay).
+                            let wait_until = Instant::now() + Duration::from_millis(2_500);
+                            while Instant::now() < wait_until && !has_live_spout_camera(&preferred_spout) {
+                                if control.stopped() || !control.visible(orbiters_core::clock::now_ns()) {
+                                    return Ok(());
+                                }
+                                std::thread::sleep(Duration::from_millis(40));
+                            }
+                        }
+                    } else if from_vr && !has_live_spout_camera(&preferred_spout) {
+                        anyhow::bail!("{}", tr("Open VRChat's camera first to record a video."));
+                    }
+                }
+
+                let mut notified_audio_fallback = false;
+                let result = orbiters_video::record(config, control.clone(), |p| {
+                    if p.audio_system_fallback && !notified_audio_fallback {
+                        notified_audio_fallback = true;
+                        ctl.notify(
+                            NoticeKind::Warning,
+                            tr("Per-app audio isn't available on this Windows version: other apps' sound will be in the video."),
+                        );
+                    }
                     ctl.update(|s| {
                         if !control.stopped() && s.video_rec.state != VideoRecState::Stopping {
                             s.video_rec.state = VideoRecState::Recording;
-                            s.video_rec.seconds = seconds;
-                            s.video_rec.path = Some(path.to_owned());
-                            s.video_rec.source = Some(source.into());
+                            s.video_rec.seconds = p.seconds;
+                            s.video_rec.path = Some(p.path.to_owned());
+                            s.video_rec.source = Some(p.source.into());
+                            s.video_rec.audio_system_fallback = p.audio_system_fallback;
                         }
                     });
                 })?;
+                // Restore VRChat's camera immediately after capture ends (before thumbnail extraction).
+                if stream_guard.active {
+                    stream_guard.active = false;
+                    ctl.release_camera_stream(STREAM_OWNER_VIDEO);
+                }
                 ctl.update(|s| s.video_rec.state = VideoRecState::Stopping);
                 let thumb = ensure_thumbnail(&result.path);
                 remember_video(VideoMeta {
@@ -229,6 +351,12 @@ impl Controller {
                 });
                 ctl.bump_library();
                 use orbiters_video::StopReason;
+                if result.audio_system_fallback && !notified_audio_fallback {
+                    ctl.notify(
+                        NoticeKind::Warning,
+                        tr("Per-app audio isn't available on this Windows version: other apps' sound will be in the video."),
+                    );
+                }
                 if result.audio_incomplete {
                     ctl.notify(NoticeKind::Warning, tr("Some requested audio was unavailable during this recording."));
                 }
@@ -245,6 +373,7 @@ impl Controller {
                 Ok::<_, anyhow::Error>(())
             }))
             .unwrap_or_else(|_| Err(anyhow::anyhow!("{}", tr("Video recording stopped unexpectedly."))));
+            drop(stream_guard);
             if let Err(e) = result {
                 ctl.notify(NoticeKind::Error, tr!("Could not save video: {error}", error = format!("{e:#}")));
             }
@@ -302,6 +431,37 @@ impl Controller {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+    use crate::controller::{CAMERA_MODE, CAMERA_STREAMING, STREAM_OWNER_CAPTURE, STREAM_OWNER_QR};
+    use orbiters_core::osc::OscValue;
+
+    fn recv_osc(socket: &std::net::UdpSocket, for_time: Duration) -> Vec<(String, rosc::OscType)> {
+        let until = Instant::now() + for_time;
+        let mut out = Vec::new();
+        let mut buf = [0u8; 4096];
+        while Instant::now() < until {
+            if let Ok(n) = socket.recv(&mut buf) {
+                if let Ok((_, rosc::OscPacket::Message(m))) = rosc::decoder::decode_udp(&buf[..n]) {
+                    out.push((m.addr, m.args[0].clone()));
+                }
+            }
+        }
+        out
+    }
+
+    fn osc_controller() -> (Shared, std::net::UdpSocket) {
+        let vrchat = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        vrchat.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        let mut settings = orbiters_core::settings::Settings::default();
+        settings.osc.vrchat_port = vrchat.local_addr().unwrap().port();
+        let ctl = Controller::new(settings);
+        ctl.start_osc_with(false);
+        ctl.update(|s| {
+            s.vrchat.pid = Some(std::process::id());
+            s.camera_open_said = Some(true);
+        });
+        (ctl, vrchat)
+    }
+
     #[test]
     fn ipc_overlay_stop_and_shutdown_during_start_leave_no_worker_or_camera_loan() {
         let ctl = Controller::new(orbiters_core::settings::Settings::default());
@@ -320,5 +480,155 @@ mod tests {
         assert!(ctl.camera_stream_owners.locked().iter().all(|owner| !owner));
         ctl.start_video_recording(false);
         assert_eq!(ctl.view().video_rec.state, VideoRecState::Idle);
+    }
+
+    #[test]
+    fn vr_without_camera_refuses_cleanly_and_touches_no_osc() {
+        let (ctl, vrchat) = osc_controller();
+        ctl.update(|s| s.camera_open_said = Some(false));
+        ctl.start_video_recording(true);
+        assert_eq!(ctl.view().video_rec.state, VideoRecState::Idle);
+        assert!(recv_osc(&vrchat, Duration::from_millis(200)).is_empty(), "must never send OSC to open VRChat's camera");
+        assert!(ctl.camera_stream_owners.locked().iter().all(|o| !o));
+        let notices = ctl.take_notices();
+        assert!(
+            notices.iter().any(|n| matches!(n, Notice::Toast { message, .. } if message.contains("Open VRChat's camera first"))),
+            "notices: {notices:?}"
+        );
+        ctl.shutdown();
+    }
+
+    #[test]
+    fn desktop_without_camera_selects_window_mode_and_touches_no_camera_owner() {
+        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        ctl.update(|s| {
+            s.vrchat.pid = Some(std::process::id());
+            s.camera_open_said = Some(false);
+        });
+        ctl.start_video_recording(false);
+        assert_eq!(ctl.view().video_rec.state, VideoRecState::Starting);
+        assert!(ctl.view().video_rec.window_mode, "desktop with no camera out records the desktop window");
+        assert!(ctl.camera_stream_owners.locked().iter().all(|o| !o));
+        ctl.stop_video_recording_now();
+        assert_eq!(ctl.view().video_rec.state, VideoRecState::Idle);
+    }
+
+    #[test]
+    fn video_switches_camera_to_stream_and_restores_exact_prior_mode_on_stop() {
+        let (ctl, vrchat) = osc_controller();
+        let photo = vec![(CAMERA_MODE.to_string(), OscValue::Int(1)), (CAMERA_STREAMING.to_string(), OscValue::Bool(false))];
+        let lease = ctl.acquire_camera_stream_status(STREAM_OWNER_VIDEO, &photo);
+        assert!(lease.acquired && lease.switched);
+        let sent = recv_osc(&vrchat, Duration::from_millis(650));
+        assert_eq!(sent, vec![(CAMERA_MODE.into(), rosc::OscType::Int(2)), (CAMERA_STREAMING.into(), rosc::OscType::Bool(true))]);
+
+        ctl.release_camera_stream(STREAM_OWNER_VIDEO);
+        let restored = recv_osc(&vrchat, Duration::from_millis(250));
+        assert_eq!(restored, vec![(CAMERA_STREAMING.into(), rosc::OscType::Bool(false)), (CAMERA_MODE.into(), rosc::OscType::Int(1))]);
+        assert!(ctl.camera_stream_owners.locked().iter().all(|o| !o));
+        ctl.shutdown();
+    }
+
+    #[test]
+    fn video_already_streaming_changes_nothing_and_restores_nothing() {
+        let (ctl, vrchat) = osc_controller();
+        let streaming = vec![(CAMERA_MODE.to_string(), OscValue::Int(2)), (CAMERA_STREAMING.to_string(), OscValue::Bool(true))];
+        let lease = ctl.acquire_camera_stream_status(STREAM_OWNER_VIDEO, &streaming);
+        assert!(lease.acquired && !lease.switched);
+        assert!(recv_osc(&vrchat, Duration::from_millis(550)).is_empty());
+        ctl.release_camera_stream(STREAM_OWNER_VIDEO);
+        assert!(recv_osc(&vrchat, Duration::from_millis(250)).is_empty());
+        ctl.shutdown();
+    }
+
+    /// Interleaving 1: Video starts in Photo mode -> switches to Stream -> 3D picture (owner 0) starts & finishes
+    /// while Video is still running -> Stream stays on -> Video stops -> exact Photo mode + Spout off restored once.
+    #[test]
+    fn interleaving_video_then_3d_picture_stops_first_restores_only_when_video_ends() {
+        let (ctl, vrchat) = osc_controller();
+        let photo = vec![(CAMERA_MODE.to_string(), OscValue::Int(1)), (CAMERA_STREAMING.to_string(), OscValue::Bool(false))];
+        let v = ctl.acquire_camera_stream_status(STREAM_OWNER_VIDEO, &photo);
+        assert!(v.acquired && v.switched);
+        assert_eq!(recv_osc(&vrchat, Duration::from_millis(650)).len(), 2);
+
+        // 3D picture joins while camera is now streaming.
+        let streaming = vec![(CAMERA_MODE.to_string(), OscValue::Int(2)), (CAMERA_STREAMING.to_string(), OscValue::Bool(true))];
+        let p = ctl.acquire_camera_stream_status(STREAM_OWNER_CAPTURE, &streaming);
+        assert!(p.acquired && !p.switched);
+        // 3D picture finishes while Video still runs -> must NOT restore yet!
+        ctl.release_camera_stream(STREAM_OWNER_CAPTURE);
+        assert!(recv_osc(&vrchat, Duration::from_millis(250)).is_empty(), "Stream must stay on while Video still runs");
+
+        // Video finishes -> now restores original Photo mode + Streaming=false!
+        ctl.release_camera_stream(STREAM_OWNER_VIDEO);
+        assert_eq!(
+            recv_osc(&vrchat, Duration::from_millis(250)),
+            vec![(CAMERA_STREAMING.into(), rosc::OscType::Bool(false)), (CAMERA_MODE.into(), rosc::OscType::Int(1))]
+        );
+        ctl.shutdown();
+    }
+
+    /// Interleaving 2: 3D picture (owner 0) starts in Photo mode -> Video (owner 3) starts -> Video stops first ->
+    /// Stream stays on for 3D picture -> 3D picture stops -> exact Photo mode + Spout off restored once.
+    #[test]
+    fn interleaving_3d_picture_then_video_stops_first_restores_only_when_3d_picture_ends() {
+        let (ctl, vrchat) = osc_controller();
+        let photo = vec![(CAMERA_MODE.to_string(), OscValue::Int(1)), (CAMERA_STREAMING.to_string(), OscValue::Bool(false))];
+        let p = ctl.acquire_camera_stream_status(STREAM_OWNER_CAPTURE, &photo);
+        assert!(p.acquired && p.switched);
+        assert_eq!(recv_osc(&vrchat, Duration::from_millis(650)).len(), 2);
+
+        let streaming = vec![(CAMERA_MODE.to_string(), OscValue::Int(2)), (CAMERA_STREAMING.to_string(), OscValue::Bool(true))];
+        let v = ctl.acquire_camera_stream_status(STREAM_OWNER_VIDEO, &streaming);
+        assert!(v.acquired && !v.switched);
+        // Video stops first -> Stream must stay on for 3D picture.
+        ctl.release_camera_stream(STREAM_OWNER_VIDEO);
+        assert!(recv_osc(&vrchat, Duration::from_millis(250)).is_empty(), "Stream must stay on while 3D picture runs");
+
+        // 3D picture stops -> now restores Photo mode + Streaming=false.
+        ctl.release_camera_stream(STREAM_OWNER_CAPTURE);
+        assert_eq!(
+            recv_osc(&vrchat, Duration::from_millis(250)),
+            vec![(CAMERA_STREAMING.into(), rosc::OscType::Bool(false)), (CAMERA_MODE.into(), rosc::OscType::Int(1))]
+        );
+        ctl.shutdown();
+    }
+
+    /// Interleaving 3: QR (owner 1) + Translate (owner 2) + Video (owner 3) overlap with a custom prior mode
+    /// (Stream mode with Spout off, i.e. mode=2, streaming=false) -> restores exact (mode=2, streaming=false) only on last release.
+    #[test]
+    fn interleaving_qr_translate_and_video_restores_exact_prior_stream_settings_once() {
+        let (ctl, vrchat) = osc_controller();
+        let stream_off = vec![(CAMERA_MODE.to_string(), OscValue::Int(2)), (CAMERA_STREAMING.to_string(), OscValue::Bool(false))];
+        let qr = ctl.acquire_camera_stream_status(STREAM_OWNER_QR, &stream_off);
+        assert!(qr.acquired && qr.switched);
+        assert_eq!(recv_osc(&vrchat, Duration::from_millis(650)), vec![(CAMERA_STREAMING.into(), rosc::OscType::Bool(true))]);
+
+        let streaming = vec![(CAMERA_MODE.to_string(), OscValue::Int(2)), (CAMERA_STREAMING.to_string(), OscValue::Bool(true))];
+        assert!(ctl.acquire_camera_stream_status(crate::controller::camera_translate::STREAM_OWNER, &streaming).acquired);
+        assert!(ctl.acquire_camera_stream_status(STREAM_OWNER_VIDEO, &streaming).acquired);
+
+        ctl.release_camera_stream(STREAM_OWNER_QR);
+        assert!(recv_osc(&vrchat, Duration::from_millis(150)).is_empty());
+        ctl.release_camera_stream(STREAM_OWNER_VIDEO);
+        assert!(recv_osc(&vrchat, Duration::from_millis(150)).is_empty());
+        ctl.release_camera_stream(crate::controller::camera_translate::STREAM_OWNER);
+        assert_eq!(
+            recv_osc(&vrchat, Duration::from_millis(250)),
+            vec![(CAMERA_STREAMING.into(), rosc::OscType::Bool(false)), (CAMERA_MODE.into(), rosc::OscType::Int(2))]
+        );
+        ctl.shutdown();
+    }
+
+    /// Video start plan unit test across all VR/desktop + camera states.
+    #[test]
+    fn video_start_plan_covers_camera_desktop_and_vr_cases() {
+        assert_eq!(plan_video_start(true, Some(false), false, false), VideoStartPlan::NeedCameraInVr);
+        assert_eq!(plan_video_start(true, Some(true), false, false), VideoStartPlan::SpoutCamera);
+        assert_eq!(plan_video_start(true, Some(false), true, false), VideoStartPlan::SpoutCamera);
+        assert_eq!(plan_video_start(false, Some(false), false, false), VideoStartPlan::DesktopWindow);
+        assert_eq!(plan_video_start(false, None, false, false), VideoStartPlan::DesktopWindow);
+        assert_eq!(plan_video_start(false, None, false, true), VideoStartPlan::SpoutCamera);
+        assert_eq!(plan_video_start(false, Some(true), false, false), VideoStartPlan::SpoutCamera);
     }
 }

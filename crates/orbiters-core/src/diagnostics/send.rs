@@ -211,7 +211,7 @@ impl Sender {
                     .trail
                     .iter()
                     .filter(|t| consent.keeps(t.3))
-                    .map(|(at, level, text, at_ms)| TrailLine { at: at.clone(), level: *level, text: text.clone(), at_ms: *at_ms })
+                    .map(|(at, level, text, at_ms)| TrailLine { at: at.clone(), level: *level, text: text.clone(), offset_ms: None, at_ms: *at_ms })
                     .collect();
                 let mut raw = super::raw(
                     Severity::Error,
@@ -248,7 +248,12 @@ impl Sender {
         for report in all {
             let key = digest(&signature_key(report.severity, report.kind, &report.message));
             let folded = self.signatures.get(&key).is_some_and(|at| now - *at < REPEAT_SECONDS);
-            if report.generation != consent.generation || !self.serves(&report.env) || folded || !within_budget(self.sent, report.severity) {
+            if report.severity == Severity::Info
+                || report.generation != consent.generation
+                || !self.serves(&report.env)
+                || folded
+                || !within_budget(self.sent, report.severity)
+            {
                 continue;
             }
             if found.is_none() && report.next_at <= now {

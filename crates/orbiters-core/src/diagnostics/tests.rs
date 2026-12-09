@@ -378,7 +378,7 @@ fn collector(dir: &Path) -> Collector {
 }
 
 fn line(text: &str) -> TrailLine {
-    TrailLine { at: crate::now_utc_iso(), level: Severity::Info, text: text.into(), at_ms: now_ms() }
+    TrailLine { at: crate::now_utc_iso(), level: Severity::Info, text: text.into(), offset_ms: None, at_ms: now_ms() }
 }
 
 #[test]
@@ -769,5 +769,60 @@ fn a_report_is_posted_with_the_credential_and_retry_after_is_read() {
     assert!(header(1).is_none());
     let body: serde_json::Value = serde_json::from_str(&seen[0].1).unwrap();
     assert_eq!(body, payload);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Info-level lines and milestones are never uploaded on their own; they stay in the bounded recent-history ring
+/// (last 60 lines / last 10 minutes, redacted, with relative times) and travel with subsequent warnings or errors.
+#[test]
+fn info_lines_are_never_uploaded_and_errors_carry_the_bounded_redacted_trail() {
+    let dir = temp("info-trail");
+    choose(&dir, &on_told());
+    let mut c = collector(&dir);
+    let base_ms = now_ms();
+
+    // 1. Standalone INFO reports (log or event) are never queued by the collector.
+    assert!(!c.report(raw(Severity::Info, Kind::Event, "event".into(), "VRChat: started".into(), "service · event".into()), 0).unwrap());
+    assert!(!c.report(raw(Severity::Info, Kind::Log, "orbiters_desktop::x".into(), "Orbiters sign-in: signed in".into(), "service · x".into()), 0).unwrap());
+    assert!(spool::read(&dir).is_empty());
+
+    // Even an INFO report already sitting in the spool from an older build is dropped by the sender and never uploaded.
+    queue(&dir, "VRChat OSC: avatar parameters arriving", Severity::Info);
+    let mut net = FakeNet::default();
+    assert_eq!(sender(&dir).turn(1000, Instant::now(), &system(), &mut net), Turn::Nothing);
+    assert!(net.posted.is_empty());
+    assert!(spool::read(&dir).is_empty());
+
+    // 2. Old trail lines (> 10 minutes before the error) and lines beyond TRAIL_MAX (60) are pruned.
+    c.line(TrailLine { at: "2026-12-02T09:40:00Z".into(), level: Severity::Info, text: "too old".into(), offset_ms: None, at_ms: base_ms.saturating_sub(TRAIL_WINDOW_MS + 60_000) });
+    for i in 0..(TRAIL_MAX + 15) {
+        let t_ms = base_ms + (i as u64) * 100;
+        let text = if i == TRAIL_MAX + 14 {
+            "event: Orbiters sign-in: signed in as Mira Vale with token=secret-value".to_string()
+        } else {
+            format!("event: step {i}")
+        };
+        c.line(TrailLine { at: crate::now_utc_iso(), level: Severity::Info, text, offset_ms: None, at_ms: t_ms });
+    }
+    let mut err = raw(Severity::Error, Kind::Log, "orbiters_desktop::x".into(), "upload failed: HTTP 503".into(), "service · x:12".into());
+    err.at_ms = base_ms + ((TRAIL_MAX + 15) as u64) * 100 + 2500;
+    assert!(c.report(err, 0).unwrap());
+
+    let mut net = FakeNet::default();
+    assert_eq!(sender(&dir).turn(2000, Instant::now(), &system(), &mut net), Turn::Sent(Outcome::Taken));
+    assert_eq!(net.posted.len(), 1);
+    let payload = &net.posted[0].1;
+    assert_eq!(payload["severity"], "ERROR");
+    let trail = payload["browserInfo"]["trail"].as_array().unwrap();
+    assert_eq!(trail.len(), TRAIL_MAX);
+    assert!(!trail.iter().any(|l| l["text"].as_str().unwrap().contains("too old")));
+    assert_eq!(trail[0]["text"], "event: step 15");
+    let last = trail.last().unwrap();
+    let last_text = last["text"].as_str().unwrap();
+    assert!(last_text.contains("Orbiters sign-in: signed in"), "{last_text}");
+    assert!(!last_text.contains("Mira Vale") && !last_text.contains("secret-value"), "redaction still applies: {last_text}");
+    assert_eq!(last["level"], "INFO");
+    let offset_ms = last["offsetMs"].as_i64().unwrap();
+    assert!(offset_ms < 0 && offset_ms >= -3000, "expected relative offsetMs around -2600ms, got {offset_ms}");
     std::fs::remove_dir_all(&dir).ok();
 }

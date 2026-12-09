@@ -1732,8 +1732,10 @@ impl Panels {
     #[cfg(windows)]
     fn video_visibility(&mut self, snap: &Snapshot, from_vr: bool, shown: bool) {
         let status = &snap.video_rec;
-        if status.from_vr != from_vr || !matches!(status.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording) {
-            self.video_last_shown = None;
+        if status.from_vr != from_vr || status.window_mode || !matches!(status.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording) {
+            if !status.window_mode {
+                self.video_last_shown = None;
+            }
             return;
         }
         // A visible window can still carry the previous texture while the painter runs
@@ -1745,6 +1747,26 @@ impl Panels {
             });
         if !shown {
             if self.video_last_shown.take().is_some() { self.backend.video_indicator(status.session, 0); }
+        } else if self.video_last_shown.is_none_or(|(session, at)| session != status.session || at.elapsed() >= Duration::from_millis(350)) {
+            self.video_last_shown = Some((status.session, Instant::now()));
+            self.backend.video_indicator(status.session, orbiters_core::clock::now_ns());
+        }
+    }
+
+    /// Heartbeat for the floating desktop recording badge while recording VRChat's desktop window (`window_mode`).
+    #[cfg(windows)]
+    fn video_badge_visibility(&mut self, snap: &Snapshot, shown: bool) {
+        let status = &snap.video_rec;
+        if status.from_vr || !status.window_mode || !matches!(status.state, crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording) {
+            if status.window_mode {
+                self.video_last_shown = None;
+            }
+            return;
+        }
+        if !shown {
+            if self.video_last_shown.take().is_some() {
+                self.backend.video_indicator(status.session, 0);
+            }
         } else if self.video_last_shown.is_none_or(|(session, at)| session != status.session || at.elapsed() >= Duration::from_millis(350)) {
             self.video_last_shown = Some((status.session, Instant::now()));
             self.backend.video_indicator(status.session, orbiters_core::clock::now_ns());
@@ -2631,6 +2653,9 @@ impl Panels {
             video_state: snap.video_rec.state,
             video_seconds: snap.video_rec.seconds,
             video_mic: snap.video_rec.mic,
+            video_window_mode: snap.video_rec.window_mode,
+            video_switched_stream: snap.video_rec.switched_stream,
+            video_audio_fallback: snap.video_rec.audio_system_fallback,
             framing: if snap.video_rec.state == crate::state::VideoRecState::Idle { snap.settings.video.framing } else { snap.video_rec.guide },
             crop_to_guide: snap.settings.video.crop_to_guide,
             framing_open: self.camera_framing_open,

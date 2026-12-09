@@ -1242,59 +1242,117 @@ fn finalize_grid(
     HeatmapGrid { intensity, share_pct, raw_minutes, observed_minutes }
 }
 
-/// Finds the most active day (0=Mon..6=Sun) and best contiguous 3-hour window across all days.
-fn find_peaks(weighted_mins: &[f64; CELLS]) -> (Option<u8>, Option<(u8, u8)>) {
+/// Minimum unweighted friend minutes required before reporting a peak day/window (avoids guessing from tiny samples).
+const MIN_PEAK_FRIEND_MINS: f64 = 30.0;
+/// Minimum unweighted common-presence minutes required before reporting a best overlap window.
+const MIN_PEAK_OVERLAP_MINS: f64 = 15.0;
+
+/// Finds the most active day (`0` = Mon .. `6` = Sun) and the best active contiguous 1–3 hour window
+/// starting on that same displayed day (wrapping into the next day past midnight).
+///
+/// Tie rules:
+/// - Returns `(None, None)` if total unweighted activity is below [`MIN_PEAK_FRIEND_MINS`].
+/// - `peak_day`: highest daily weighted sum; ties go to the earliest weekday in Monday-first order.
+/// - `peak_hours`: candidate windows start on `peak_day` at an active hour (`bin0 > 0`), maximizing
+///   `(3-hour weighted sum, starting bin weighted activity)` with ties going to the earliest hour;
+///   trailing inactive bins are trimmed so the reported stretch starts and ends on active hours.
+fn find_peaks(weighted_mins: &[f64; CELLS], raw_mins: &[f64; CELLS]) -> (Option<u8>, Option<(u8, u8)>) {
+    if raw_mins.iter().sum::<f64>() < MIN_PEAK_FRIEND_MINS {
+        return (None, None);
+    }
     let mut day_totals = [0.0f64; DAYS];
-    let mut hour_totals = [0.0f64; HOURS];
     for d in 0..DAYS {
         for h in 0..HOURS {
-            let v = weighted_mins[d * HOURS + h];
-            day_totals[d] += v;
-            hour_totals[h] += v;
+            day_totals[d] += weighted_mins[d * HOURS + h];
         }
     }
 
-    let peak_day = day_totals
-        .iter()
-        .enumerate()
-        .filter(|(_, &v)| v > 0.0)
-        .max_by(|a, b| a.1.total_cmp(b.1))
-        .map(|(d, _)| d as u8);
+    let mut peak_day: Option<usize> = None;
+    let mut best_day_sum = 0.0f64;
+    for (d, &sum) in day_totals.iter().enumerate() {
+        if sum > best_day_sum {
+            best_day_sum = sum;
+            peak_day = Some(d);
+        }
+    }
+    let Some(d) = peak_day else {
+        return (None, None);
+    };
 
-    // Best contiguous 3-hour window (wrapping around midnight).
-    let mut best_start = None;
-    let mut best_sum = 0.0f64;
+    let bin = |day: usize, hour_offset: usize| -> f64 {
+        let dd = (day + hour_offset / HOURS) % DAYS;
+        let hh = hour_offset % HOURS;
+        weighted_mins[dd * HOURS + hh]
+    };
+
+    let mut best: Option<(u8, u8, f64, f64)> = None; // (start, len, sum, v0)
     for start in 0..HOURS {
-        let sum = hour_totals[start] + hour_totals[(start + 1) % HOURS] + hour_totals[(start + 2) % HOURS];
-        if sum > best_sum {
-            best_sum = sum;
-            best_start = Some(start as u8);
+        let v0 = bin(d, start);
+        if v0 <= 0.0 {
+            continue;
+        }
+        let v1 = bin(d, start + 1);
+        let v2 = bin(d, start + 2);
+        let sum = v0 + v1 + v2;
+        let len = if v2 > 0.0 {
+            3u8
+        } else if v1 > 0.0 {
+            2u8
+        } else {
+            1u8
+        };
+        let better = match best {
+            None => true,
+            Some((_, _, bs, bv0)) => sum > bs + 1e-9 || ((sum - bs).abs() <= 1e-9 && v0 > bv0 + 1e-9),
+        };
+        if better {
+            best = Some((start as u8, len, sum, v0));
         }
     }
-    let peak_hours = best_start.map(|s| {
-        let end = s + 3;
+
+    let peak_hours = best.map(|(s, len, _, _)| {
+        let end = s + len;
         (s, if end <= 24 { end } else { end - 24 })
     });
 
-    (peak_day, peak_hours)
+    (Some(d as u8), peak_hours)
 }
 
-/// Finds the best `(day, start_hour, end_hour)` 2-hour window in an overlap grid.
-fn find_peak_overlap(weighted_mins: &[f64; CELLS]) -> Option<(u8, u8, u8)> {
-    let mut best: Option<(u8, u8, u8)> = None;
-    let mut best_sum = 0.0f64;
+/// Finds the best active `(day, start_hour, end_hour)` 1–2 hour window in an overlap grid (wrapping Sun -> Mon).
+///
+/// Tie rules:
+/// - Returns `None` if total unweighted overlap is below [`MIN_PEAK_OVERLAP_MINS`].
+/// - Only considers windows whose starting bin is active (`bin0 > 0`), maximizing
+///   `(2-hour weighted sum, starting bin weighted activity)` with ties going to the earliest `(day, hour)`.
+/// - Trims a trailing inactive bin so the reported stretch is genuinely active.
+fn find_peak_overlap(weighted_mins: &[f64; CELLS], raw_mins: &[f64; CELLS]) -> Option<(u8, u8, u8)> {
+    if raw_mins.iter().sum::<f64>() < MIN_PEAK_OVERLAP_MINS {
+        return None;
+    }
+    let mut best: Option<(u8, u8, u8, f64, f64)> = None; // (day, start, len, sum, v0)
     for d in 0..DAYS {
         for start in 0..HOURS {
+            let v0 = weighted_mins[d * HOURS + start];
+            if v0 <= 0.0 {
+                continue;
+            }
             let next_d = if start == 23 { (d + 1) % DAYS } else { d };
-            let sum = weighted_mins[d * HOURS + start] + weighted_mins[next_d * HOURS + ((start + 1) % HOURS)];
-            if sum > best_sum {
-                best_sum = sum;
-                let end = start + 2;
-                best = Some((d as u8, start as u8, if end <= 24 { end as u8 } else { (end - 24) as u8 }));
+            let v1 = weighted_mins[next_d * HOURS + ((start + 1) % HOURS)];
+            let sum = v0 + v1;
+            let len = if v1 > 0.0 { 2u8 } else { 1u8 };
+            let better = match best {
+                None => true,
+                Some((_, _, _, bs, bv0)) => sum > bs + 1e-9 || ((sum - bs).abs() <= 1e-9 && v0 > bv0 + 1e-9),
+            };
+            if better {
+                best = Some((d as u8, start as u8, len, sum, v0));
             }
         }
     }
-    best
+    best.map(|(d, s, len, _, _)| {
+        let end = s + len;
+        (d, s, if end <= 24 { end } else { end - 24 })
+    })
 }
 
 /// Aggregates cached raw presence intervals into a [`PresenceHeatmap`] for `period` using the system local timezone.
@@ -1426,8 +1484,8 @@ pub fn aggregate_with_tz(
         0
     };
 
-    let (peak_day, peak_hours) = find_peaks(&friend_w);
-    let peak_overlap = find_peak_overlap(&overlap_w);
+    let (peak_day, peak_hours) = find_peaks(&friend_w, &friend_r);
+    let peak_overlap = find_peak_overlap(&overlap_w, &overlap_r);
 
     PresenceHeatmap {
         person: person.to_string(),
@@ -2255,5 +2313,52 @@ mod tests {
             assert!(count <= 50, "row cap must hold immediately without waiting for 6h prune, got {count}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn peak_day_and_peak_hours_describe_same_active_day_wrap_midnight_and_skip_tiny_samples() {
+        let now = utc(2026, 12, 7, 12, 0);
+        // 1. Mon..Fri each have 40m at 10:00..10:40 (200m summed across week at 10:00, 40m/day).
+        //    Saturday has 120m at 22:00..00:00 + 60m Sunday 00:00..01:00 (busiest day, 0m at 10:00!).
+        let mut friend_sessions = Vec::new();
+        for d in 0..5i64 {
+            let s = utc(2026, 11, 30, 10, 0) + d * 86_400; // Mon..Fri
+            friend_sessions.push(Interval::new(s, s + 40 * 60));
+        }
+        let sat = utc(2026, 12, 5, 22, 0); // Saturday 22:00..Sunday 01:00
+        friend_sessions.push(Interval::new(sat, sat + 3 * 3600));
+        let raw = PersonPresenceRaw {
+            friend_sessions,
+            earliest_known: Some(utc(2026, 11, 30, 0, 0)),
+            ..Default::default()
+        };
+        let hm = aggregate_with_tz(ALICE, &raw, Period::Days7, now, &|_| 0);
+        assert_eq!(hm.peak_day, Some(5), "Saturday is the busiest day");
+        assert_eq!(
+            hm.peak_hours,
+            Some((22, 1)),
+            "peak window must start on Saturday's active hours (wrapping into Sunday 01:00), never weekdays' 10:00"
+        );
+        assert!(hm.friend.minutes_at(5, 22) > 0);
+
+        // 2. Single 1-hour session at Sat 21:00..22:00 never starts on empty 19:00/20:00 and trims trailing empty bins.
+        let single = PersonPresenceRaw {
+            friend_sessions: vec![Interval::new(utc(2026, 12, 5, 21, 0), utc(2026, 12, 5, 22, 0))],
+            earliest_known: Some(utc(2026, 11, 30, 0, 0)),
+            ..Default::default()
+        };
+        let hm_single = aggregate_with_tz(ALICE, &single, Period::Days7, now, &|_| 0);
+        assert_eq!(hm_single.peak_day, Some(5));
+        assert_eq!(hm_single.peak_hours, Some((21, 22)));
+
+        // 3. Too little data (< 30 min) shows no peak rather than a guess.
+        let tiny = PersonPresenceRaw {
+            friend_sessions: vec![Interval::new(utc(2026, 12, 5, 21, 0), utc(2026, 12, 5, 21, 10))],
+            earliest_known: Some(utc(2026, 11, 30, 0, 0)),
+            ..Default::default()
+        };
+        let hm_tiny = aggregate_with_tz(ALICE, &tiny, Period::Days7, now, &|_| 0);
+        assert_eq!(hm_tiny.peak_day, None);
+        assert_eq!(hm_tiny.peak_hours, None);
     }
 }

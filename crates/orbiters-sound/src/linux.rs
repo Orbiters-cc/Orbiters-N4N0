@@ -3,7 +3,6 @@
 use super::{Buffering, Command, PcmBuffer, Shared};
 use std::collections::VecDeque;
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::Duration;
 
 pub fn output(rx: mpsc::Receiver<Command>) {
     while rx.recv().is_ok() {}
@@ -21,7 +20,5 @@ pub fn run(
 }
 
 pub fn pcm_stream(buf: Arc<PcmBuffer>) {
-    while !buf.stopped() {
-        std::thread::sleep(Duration::from_millis(40));
-    }
+    buf.wait_until_stopped();
 }

@@ -493,7 +493,7 @@ impl Fence<'_> {
             }
             Intent::ApplyState { name: said } => {
                 let rt = self.n4n0.locked();
-                let view = rt.states.view(rt.avatar_id.as_deref(), None);
+                let view = rt.states.view(rt.avatar_id.as_deref(), None, rt.pose_carry.current_system());
                 let names: Vec<String> = view.states.iter().map(|s| s.name.clone()).collect();
                 let state = pick_person(said, view.states.iter().map(|s| (s.id.as_str(), s.name.as_str())))
                     .map_err(|_| format!("No saved state called {} on this avatar; its states: {}.", context::quoted(said, NAME_CHARS), names.iter().map(|n| context::quoted(n, NAME_CHARS)).collect::<Vec<_>>().join(", ")))?; // i18n: not shown

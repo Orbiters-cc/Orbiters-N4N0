@@ -60,6 +60,8 @@ pub struct StatesPage {
     confirm: Option<(String, f64)>,
     /// The service's last note shown as a toast.
     note_seen: Option<u64>,
+    /// Optimistic value of "Keep my pose" until the snapshot catches up (cleared after `PENDING_FOR`).
+    pending_keep_pose: Option<(bool, f64)>,
 }
 
 impl StatesPage {
@@ -201,7 +203,16 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, page: &mut StatesPage, out: &mut Vec<Out>)
     // the cards never look at what was asked, and one left there with its time up (Back before the service answered, an
     // avatar that went) asked for a frame at every frame for as long as the cards showed.
     page.pending.retain(|(_, _, at)| now - at < PENDING_FOR);
-    if let Some(oldest) = page.pending.iter().map(|(_, _, at)| *at).min_by(f64::total_cmp) {
+    if page.pending_keep_pose.is_some_and(|(want, at)| want == cx.snap.settings.n4n0.keep_pose() || now - at >= PENDING_FOR) {
+        page.pending_keep_pose = None;
+    }
+    let oldest = page
+        .pending
+        .iter()
+        .map(|(_, _, at)| *at)
+        .chain(page.pending_keep_pose.map(|(_, at)| at))
+        .min_by(f64::total_cmp);
+    if let Some(oldest) = oldest {
         super::frame_in(ui.ctx(), PENDING_FOR - (now - oldest));
     }
     // An avatar whose card went (its last state deleted, no longer worn) shows the cards again.
@@ -210,13 +221,13 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, page: &mut StatesPage, out: &mut Vec<Out>)
         Some(avatar) => avatar_page(ui, cx, page, &view, &avatar, now, out),
         None => {
             page.open = None;
-            cards_page(ui, cx, page, &view, out);
+            cards_page(ui, cx, page, &view, now, out);
         }
     }
 }
 
 /// The avatars' cards: the avatar worn first, then the others, the one saved in last first.
-fn cards_page(ui: &mut Ui, cx: &mut Cx, page: &mut StatesPage, view: &StatesView, out: &mut Vec<Out>) {
+fn cards_page(ui: &mut Ui, cx: &mut Cx, page: &mut StatesPage, view: &StatesView, now: f64, out: &mut Vec<Out>) {
     let total: usize = view.avatars.iter().map(|a| a.states.len()).sum();
     let avatars = view.avatars.len();
     let sub = match (view.avatar_id.is_some(), avatars) {
@@ -230,11 +241,12 @@ fn cards_page(ui: &mut Ui, cx: &mut Cx, page: &mut StatesPage, view: &StatesView
         if back.show_at(ui, Rect::from_min_size(rect.min, vec2(w, 32.0))).clicked() {
             out.push(Out::Home);
         }
-        super::heading(ui, Rect::from_min_max(pos2(rect.left(), rect.top() + 44.0), rect.max), tr("N4N0 menu"), tr("States"), Some(&sub));
+        super::heading(ui, Rect::from_min_max(pos2(rect.left(), rect.top() + 44.0), rect.max), tr("N4N0 menu"), tr("Avatar state"), Some(&sub));
     });
+    pose_carry_card(ui, cx, 1, page, view, now);
     if view.avatars.is_empty() {
         let text = tr("Start VRChat with OSC on: the avatar you wear gets a card here, named as in its SDK. A state keeps every parameter of it that OSC can set, and its size; applying one puts them back.");
-        return note(ui, cx, 1, icons::BOOKMARKS_SIMPLE, tr("No avatar yet"), text);
+        return note(ui, cx, 2, icons::BOOKMARKS_SIMPLE, tr("No avatar yet"), text);
     }
     let w = ui.available_width().min(MAX_W);
     let cols = if w >= 900.0 {
@@ -249,10 +261,46 @@ fn cards_page(ui: &mut Ui, cx: &mut Cx, page: &mut StatesPage, view: &StatesView
     let (area, _) = ui.allocate_exact_size(vec2(w, rows as f32 * (CARD_H + GAP) - GAP), Sense::hover());
     for (i, avatar) in view.avatars.iter().enumerate() {
         let at = area.min + vec2((i % cols) as f32 * (card_w + GAP), (i / cols) as f32 * (CARD_H + GAP));
-        if avatar_card(ui, cx, 1 + i, Rect::from_min_size(at, vec2(card_w, CARD_H)), avatar) {
+        if avatar_card(ui, cx, 2 + i, Rect::from_min_size(at, vec2(card_w, CARD_H)), avatar) {
             page.open_avatar(&avatar.id);
         }
     }
+}
+
+/// Detected locomotion system on the worn avatar and the option to carry pose and vertical position across switches.
+fn pose_carry_card(ui: &mut Ui, cx: &mut Cx, index: usize, page: &mut StatesPage, view: &StatesView, now: f64) {
+    let status_line = match &view.locomotion {
+        Some(loco) => tr!("{system} found", system = loco.system_name),
+        None if view.avatar_id.is_some() => tr("No supported locomotion system found on this avatar").to_string(),
+        None => tr("VRChat's avatar is not known yet").to_string(),
+    };
+    let extra_note = view.locomotion.as_ref().and_then(|loco| {
+        let has_mirror = loco.unwritable.iter().any(|k| k == "pose_mirror");
+        let has_desktop = loco.unwritable.iter().any(|k| k == "desktop_posture_upright");
+        let has_below = loco.unwritable.iter().any(|k| k == "below_floor_height");
+        if has_mirror && has_desktop {
+            Some(tr("Pose mirror and Desktop crouch or prone are local to VRChat and cannot be set over OSC."))
+        } else if has_desktop {
+            Some(tr("Desktop crouch or prone posture is driven by VRChat and cannot be set over OSC."))
+        } else if has_below {
+            Some(tr("This system cannot lower your avatar below floor level."))
+        } else {
+            None
+        }
+    });
+    let desc = match extra_note {
+        Some(note) => format!("{} {note}", tr("Matches the closest supported pose. Height carries between GoGo Loco avatars, or between WetCat and Nirvash when their controls allow it.")),
+        None => tr("Matches the closest supported pose. Height carries between GoGo Loco avatars, or between WetCat and Nirvash when their controls allow it.").to_string(),
+    };
+    let mut keep_pose = page.pending_keep_pose.map(|(on, _)| on).unwrap_or_else(|| cx.snap.settings.n4n0.keep_pose());
+    section(ui, cx, index, icons::PERSON_ARMS_SPREAD, tr("Pose across avatars"), Some(&status_line), |ui| {
+        widgets::field(ui, tr("Keep my pose when I change avatar"), Some(&desc), 48.0, |ui| {
+            if widgets::toggle(ui, "orbiters-states-keep-pose", &mut keep_pose) {
+                page.pending_keep_pose = Some((keep_pose, now));
+                cx.ctl.patch_settings(serde_json::json!({ "n4n0": { "carry_pose": keep_pose } }));
+            }
+        });
+    });
 }
 
 /// An avatar's card: its chip, its name, how many states it keeps and its default, "Wearing now" on the worn one, the
@@ -311,10 +359,10 @@ fn avatar_page(ui: &mut Ui, cx: &mut Cx, page: &mut StatesPage, view: &StatesVie
     };
     let mut back_to_cards = false;
     block(ui, cx, 0, 116.0, |ui, rect| {
-        let back = Button::new(tr("States")).icon(icons::ARROW_LEFT).variant(Variant::Ghost).size(Size::Sm).id_salt("orbiters-states-cards");
+        let back = Button::new(tr("Avatar state")).icon(icons::ARROW_LEFT).variant(Variant::Ghost).size(Size::Sm).id_salt("orbiters-states-cards");
         let w = back.desired_width(ui);
         back_to_cards = back.show_at(ui, Rect::from_min_size(rect.min, vec2(w, 32.0))).clicked();
-        super::heading(ui, Rect::from_min_max(pos2(rect.left(), rect.top() + 44.0), rect.max), tr("States"), &avatar_name(avatar), Some(&sub));
+        super::heading(ui, Rect::from_min_max(pos2(rect.left(), rect.top() + 44.0), rect.max), tr("Avatar state"), &avatar_name(avatar), Some(&sub));
     });
     if back_to_cards {
         page.show_cards();
@@ -350,7 +398,7 @@ fn note(ui: &mut Ui, cx: &Cx, index: usize, glyph: &str, title: &str, text: &str
 fn save_card(ui: &mut Ui, cx: &Cx, page: &mut StatesPage, whose: &Whose, states: &[StateView], saving: bool, now: f64, out: &mut Vec<Out>) {
     let rows: Vec<StateRow> = states.iter().map(|s| StateRow { name: s.name.clone(), ..Default::default() }).collect();
     let placeholder = next_state_name(&rows);
-    let sub = tr("Every parameter OSC can set, GoGoLoco's pose and the avatar's size (N4N0's own stay out)");
+    let sub = tr("Every parameter OSC can set, your locomotion pose and the avatar's size (N4N0's own stay out)");
     section(ui, cx, 1, icons::FLOPPY_DISK, tr("Save how it is now"), Some(sub), |ui| {
         ui.add_space(14.0);
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
@@ -394,11 +442,11 @@ fn state_card(ui: &mut Ui, cx: &Cx, index: usize, page: &mut StatesPage, whose: 
         }
         let id = state.id.clone();
         let pose_note = if state.pose_parameters == 0 {
-            tr("No GoGoLoco pose was saved with it").to_string()
+            tr("No locomotion pose was saved with it").to_string()
         } else {
-            tr!("Puts GoGoLoco's pose back too ({count} of its parameters)", count = state.pose_parameters)
+            tr!("Puts the avatar's pose back too ({count} of its parameters)", count = state.pose_parameters)
         };
-        widgets::field(ui, tr("Include GoGoLoco pose"), Some(&pose_note), 48.0, |ui| {
+        widgets::field(ui, tr("Include avatar pose"), Some(&pose_note), 48.0, |ui| {
             if saving || state.pose_parameters == 0 {
                 ui.disable();
             }

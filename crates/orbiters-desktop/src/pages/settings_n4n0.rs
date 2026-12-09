@@ -10,7 +10,7 @@ use super::{section, Cx};
 use crate::ipc::N4n0Command;
 use crate::state::CallLink;
 use egui::{vec2, Id, Ui};
-use orbiters_core::settings::{Settings, GOGOLOCO_PARAMETERS};
+use orbiters_core::settings::Settings;
 use orbiters_i18n::{mark, tr, tr_ctx};
 use orbiters_ui::icons;
 use orbiters_ui::theme::{self, Txt};
@@ -64,13 +64,19 @@ pub fn n4n0_card(ui: &mut Ui, cx: &Cx, index: usize, base: &Settings, draft: &mu
             });
         }
         widgets::separator(ui);
-        let mut carry = !draft.n4n0.carry_parameters.is_empty();
-        widgets::field(ui, tr("Keep my pose"), Some(tr("GoGoLoco's pose, height and float carry over to the next avatar you wear.")), 48.0, |ui| {
-            if widgets::toggle(ui, "n4n0-carry", &mut carry) {
-                draft.n4n0.carry_parameters = if carry { GOGOLOCO_PARAMETERS.iter().map(|s| s.to_string()).collect() } else { Vec::new() };
-                apply = true;
-            }
-        });
+        let mut carry = draft.n4n0.keep_pose();
+        widgets::field(
+            ui,
+            tr("Keep my pose"),
+            Some(tr("Matches the closest supported pose. Height carries between GoGo Loco avatars, or between WetCat and Nirvash when their controls allow it.")),
+            48.0,
+            |ui| {
+                if widgets::toggle(ui, "n4n0-carry", &mut carry) {
+                    draft.n4n0.set_keep_pose(carry);
+                    apply = true;
+                }
+            },
+        );
         widgets::separator(ui);
         let input = super::n4n0::input_line(n4n0);
         widgets::field(ui, tr("Controller input"), Some(&input), 48.0, |ui| {

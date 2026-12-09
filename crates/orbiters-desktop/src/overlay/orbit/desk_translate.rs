@@ -1094,11 +1094,14 @@ impl Host {
         self.cal_saved_at = Some(Instant::now());
         let gate_ctx = Arc::new(GateContext::default());
         let counters = Arc::new(MouseCounters::default());
-        self.raw_mouse = RawMouse::start(fusion.clone(), gate_ctx.clone(), counters.clone());
         let status = TranslateStatus { state: TranslateState::Starting, ..Default::default() };
-        self.shared = Arc::new(Mutex::new(Shared { status, fusion, gate_ctx, counters, ..Default::default() }));
+        self.shared = Arc::new(Mutex::new(Shared { status, fusion: fusion.clone(), gate_ctx: gate_ctx.clone(), counters: counters.clone(), ..Default::default() }));
         let (shared, stop) = (self.shared.clone(), self.stop.clone());
         self.thread = std::thread::Builder::new().name("desk translate".into()).spawn(move || run(&shared, &stop)).ok(); // i18n: not shown (a thread's name)
+        if self.thread.is_none() {
+            return;
+        }
+        self.raw_mouse = RawMouse::start(fusion, gate_ctx, counters);
         let (shared, stop) = (self.shared.clone(), self.stop.clone());
         self.follower = std::thread::Builder::new().name("desk translate follow".into()).spawn(move || follow_run(&shared, &stop)).ok(); // i18n: not shown (a thread's name)
     }

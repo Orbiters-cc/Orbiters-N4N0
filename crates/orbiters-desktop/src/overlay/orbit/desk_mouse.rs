@@ -8,6 +8,7 @@
 
 use orbiters_core::locks::*;
 use orbiters_translate::mouse_view::{CalibrationState, GateState, MouseViewFusion, VrchatInputConfig};
+use std::cell::RefCell;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
@@ -15,17 +16,17 @@ use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::{w, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, HANDLE, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{RegCloseKey, RegEnumValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ};
-use windows::Win32::System::Threading::{CreateEventW, GetCurrentThread, GetCurrentThreadId, SetEvent, SetThreadPriority, WaitForSingleObject, THREAD_PRIORITY_LOWEST};
+use windows::Win32::System::Threading::{CreateEventW, GetCurrentThread, SetEvent, SetThreadPriority, WaitForSingleObject, THREAD_PRIORITY_LOWEST};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LMENU, VK_RMENU};
 use windows::Win32::UI::Input::{
-    GetRawInputData, RegisterRawInputDevices, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK, RID_INPUT, RIM_TYPEMOUSE,
+    GetRawInputData, RegisterRawInputDevices, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK, RIDEV_REMOVE, RID_INPUT, RIM_TYPEMOUSE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClipCursor, GetCursorInfo, GetForegroundWindow, GetMessageW, PostThreadMessageW, RegisterClassW, TranslateMessage,
-    CURSORINFO, CURSOR_SHOWING, HWND_MESSAGE, MSG, WM_INPUT, WM_QUIT, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClipCursor, GetCursorInfo, GetForegroundWindow, MsgWaitForMultipleObjectsEx, PeekMessageW, RegisterClassW,
+    TranslateMessage, CURSORINFO, CURSOR_SHOWING, HWND_MESSAGE, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, WM_INPUT, WM_QUIT, WNDCLASSW,
 };
 
 use super::desk_translate::timing;
@@ -223,7 +224,9 @@ struct RawSink {
     wake_handle: isize,
 }
 
-static RAW_SINK: Mutex<Option<Arc<RawSink>>> = Mutex::new(None);
+thread_local! {
+    static RAW_SINK: RefCell<Option<Arc<RawSink>>> = const { RefCell::new(None) };
+}
 
 /// Processes one relative mouse packet against `fusion` and `counters`.
 /// Returns `true` ONLY when the packet was accepted AND at least one cover is currently visible,
@@ -274,7 +277,7 @@ unsafe extern "system" fn raw_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
             let (dx, dy) = (mouse.lLastX, mouse.lLastY);
             if relative && (dx != 0 || dy != 0) {
                 let t = timing::seconds();
-                let sink = RAW_SINK.locked().clone();
+                let sink = RAW_SINK.with(|s| s.borrow().clone());
                 if let Some(sink) = sink {
                     let gate = sink.gate.probe();
                     if record_relative_packet(&sink.fusion, &sink.gate, &sink.counters, t, dx, dy, gate) && sink.wake_handle != 0 {
@@ -284,30 +287,55 @@ unsafe extern "system" fn raw_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
                 }
             }
         }
-        return LRESULT(0);
+        // MSDN: foreground WM_INPUT (`wparam == RIM_INPUT == 0`) must pass to `DefWindowProcW` for cleanup.
+        if wparam.0 != 0 {
+            return LRESULT(0);
+        }
     }
-    // SAFETY: default forwarding for all other messages.
+    // SAFETY: default forwarding for all other messages (and foreground WM_INPUT cleanup).
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
 /// Passive Windows Raw Input mouse listener (`RIDEV_INPUTSINK`) + wake event for idle-vs-display-rate pacing.
 pub(crate) struct RawMouse {
-    thread_id: u32,
+    stop: isize,
     thread: Option<std::thread::JoinHandle<()>>,
     wake: isize,
 }
 
 impl RawMouse {
     pub(crate) fn start(fusion: Arc<Mutex<MouseViewFusion>>, gate: Arc<GateContext>, counters: Arc<MouseCounters>) -> Option<Self> {
-        // SAFETY: unnamed auto-reset Win32 event.
-        let wake = unsafe { CreateEventW(None, false, false, PCWSTR::null()) }.ok()?;
-        let wake_raw = wake.0 as isize;
-        *RAW_SINK.locked() = Some(Arc::new(RawSink { fusion, gate, counters, wake_handle: wake_raw }));
+        Self::start_with_hook(fusion, gate, counters, None)
+    }
 
-        let (tx, rx) = std::sync::mpsc::channel::<u32>();
+    fn start_with_hook(
+        fusion: Arc<Mutex<MouseViewFusion>>,
+        gate: Arc<GateContext>,
+        counters: Arc<MouseCounters>,
+        before_register: Option<Box<dyn FnOnce() + Send>>,
+    ) -> Option<Self> {
+        // SAFETY: unnamed auto-reset wake event and manual-reset stop event created before spawning.
+        let wake = unsafe { CreateEventW(None, false, false, PCWSTR::null()) }.ok()?;
+        let Ok(stop) = (unsafe { CreateEventW(None, true, false, PCWSTR::null()) }) else {
+            unsafe {
+                let _ = CloseHandle(wake);
+            }
+            return None;
+        };
+        let wake_raw = wake.0 as isize;
+        let stop_raw = stop.0 as isize;
+
         let thread = std::thread::Builder::new()
             .name("desk translate mouse".into()) // i18n: not shown (a thread's name)
             .spawn(move || {
+                if let Some(hook) = before_register {
+                    hook();
+                }
+                let stop_handle = HANDLE(stop_raw as *mut _);
+                // If shutdown was already requested before startup finished, exit without registering.
+                if unsafe { WaitForSingleObject(stop_handle, 0) } == WAIT_OBJECT_0 {
+                    return;
+                }
                 let class_name = w!("OrbitersDeskRawMouse");
                 // SAFETY: message-only window registered for passive Raw Input (`RIDEV_INPUTSINK`).
                 unsafe {
@@ -315,47 +343,48 @@ impl RawMouse {
                     let cls = WNDCLASSW { lpfnWndProc: Some(raw_wnd_proc), hInstance: module.into(), lpszClassName: class_name, ..Default::default() };
                     let _ = RegisterClassW(&cls);
                     let Ok(hwnd) = CreateWindowExW(Default::default(), class_name, w!(""), Default::default(), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(module.into()), None) else {
-                        let _ = tx.send(0);
                         return;
                     };
+                    if WaitForSingleObject(stop_handle, 0) == WAIT_OBJECT_0 {
+                        let _ = DestroyWindow(hwnd);
+                        return;
+                    }
                     let dev = [RAWINPUTDEVICE { usUsagePage: 0x01, usUsage: 0x02, dwFlags: RIDEV_INPUTSINK, hwndTarget: hwnd }];
                     if let Err(e) = RegisterRawInputDevices(&dev, std::mem::size_of::<RAWINPUTDEVICE>() as u32) {
                         log_warn!("desk translate raw mouse: RegisterRawInputDevices failed: {e}"); // i18n: not shown (a log's line)
                         let _ = DestroyWindow(hwnd);
-                        let _ = tx.send(0);
                         return;
                     }
-                    let _ = tx.send(GetCurrentThreadId());
+                    RAW_SINK.with(|s| s.replace(Some(Arc::new(RawSink { fusion, gate, counters, wake_handle: wake_raw }))));
+                    let handles = [stop_handle];
                     let mut msg = MSG::default();
-                    while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-                        let _ = TranslateMessage(&msg);
-                        DispatchMessageW(&msg);
+                    // Process one message per wait so the stop event (index 0) always wins over continuous input.
+                    while MsgWaitForMultipleObjectsEx(Some(&handles), u32::MAX, QS_ALLINPUT, MWMO_INPUTAVAILABLE).0 == 1 {
+                        if PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                            if msg.message == WM_QUIT {
+                                break;
+                            }
+                            let _ = TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
                     }
+                    RAW_SINK.with(|s| s.replace(None));
+                    let remove = [RAWINPUTDEVICE { usUsagePage: 0x01, usUsage: 0x02, dwFlags: RIDEV_REMOVE, hwndTarget: HWND::default() }];
+                    let _ = RegisterRawInputDevices(&remove, std::mem::size_of::<RAWINPUTDEVICE>() as u32);
                     let _ = DestroyWindow(hwnd);
                 }
             })
             .ok();
 
         let Some(handle) = thread else {
-            *RAW_SINK.locked() = None;
-            // SAFETY: created above, closed on failure.
+            // SAFETY: created above, closed on spawn failure.
             unsafe {
                 let _ = CloseHandle(wake);
+                let _ = CloseHandle(stop);
             }
             return None;
         };
-        match rx.recv_timeout(Duration::from_secs(2)) {
-            Ok(tid) if tid != 0 => Some(Self { thread_id: tid, thread: Some(handle), wake: wake_raw }),
-            _ => {
-                *RAW_SINK.locked() = None;
-                let _ = handle.join();
-                // SAFETY: created above, closed on failure.
-                unsafe {
-                    let _ = CloseHandle(wake);
-                }
-                None
-            }
-        }
+        Some(Self { stop: stop_raw, thread: Some(handle), wake: wake_raw })
     }
 
     /// Blocks until either raw mouse input arrives or `max_wait` elapses.
@@ -372,22 +401,27 @@ impl RawMouse {
 
 impl Drop for RawMouse {
     fn drop(&mut self) {
-        *RAW_SINK.locked() = None;
-        if self.thread_id != 0 {
-            // SAFETY: stops our dedicated Raw Input message thread cleanly.
+        if self.stop != 0 {
+            // SAFETY: signals our worker thread's stop event cleanly before joining.
             unsafe {
-                let _ = PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
+                let _ = SetEvent(HANDLE(self.stop as *mut _));
             }
         }
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
         if self.wake != 0 {
-            // SAFETY: owned event handle, closed once after thread exits.
+            // SAFETY: owned event handles, closed only after the worker thread has exited.
             unsafe {
                 let _ = CloseHandle(HANDLE(self.wake as *mut _));
             }
             self.wake = 0;
+        }
+        if self.stop != 0 {
+            unsafe {
+                let _ = CloseHandle(HANDLE(self.stop as *mut _));
+            }
+            self.stop = 0;
         }
     }
 }
@@ -1012,6 +1046,30 @@ mod tests {
             assert!(registered().is_empty(), "a dead translate window still owns the mouse class");
             assert!(weak.upgrade().is_none());
         }
+        // Also verify delayed startup (> 2 s old timeout) and stopping before ready never hang or leak.
+        let fusion = Arc::new(Mutex::new(MouseViewFusion::new(Default::default(), None)));
+        let weak = Arc::downgrade(&fusion);
+        let (tx_started, rx_started) = std::sync::mpsc::channel();
+        let (tx_release, rx_release) = std::sync::mpsc::channel();
+        let listener = RawMouse::start_with_hook(
+            fusion,
+            Default::default(),
+            Default::default(),
+            Some(Box::new(move || {
+                let _ = tx_started.send(());
+                let _ = rx_release.recv();
+            })),
+        )
+        .unwrap();
+        rx_started.recv_timeout(Duration::from_secs(2)).unwrap();
+        // Release worker after 2.1 s (past the old 2 s startup timeout) while drop waits cleanly.
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(2100));
+            let _ = tx_release.send(());
+        });
+        drop(listener);
+        assert!(registered().is_empty(), "delayed startup left mouse registered");
+        assert!(weak.upgrade().is_none(), "delayed startup leaked fusion Arc");
     }
 
     #[test]

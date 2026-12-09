@@ -887,6 +887,7 @@ impl Host {
             gate_ctx.set_window(0, [0; 4]);
         }
         if gate_in.walking {
+            fusion.locked().walked_at(t_now);
             self.labels.walked();
         }
         if gate_in.menu_settled {
@@ -1060,9 +1061,9 @@ impl Host {
         }
         let (gen, cal) = {
             let fu = fusion.locked();
-            (fu.calibration_generation(), fu.calibration())
+            (fu.calibration_generation(), fu.confirmed_calibration())
         };
-        if gen != self.saved_cal_gen && cal.sens_samples >= 3 {
+        if let Some(cal) = cal.filter(|_| gen != self.saved_cal_gen) {
             save_calibration(&calibration_path(), &cal);
             self.saved_cal_gen = gen;
             self.cal_saved_at = Some(Instant::now());
@@ -1110,9 +1111,9 @@ impl Host {
         let fusion = self.shared.locked().fusion.clone();
         let (gen, cal) = {
             let fu = fusion.locked();
-            (fu.calibration_generation(), fu.calibration())
+            (fu.calibration_generation(), fu.confirmed_calibration())
         };
-        if gen != self.saved_cal_gen && cal.sens_samples >= 3 {
+        if let Some(cal) = cal.filter(|_| gen != self.saved_cal_gen) {
             save_calibration(&calibration_path(), &cal);
             self.saved_cal_gen = gen;
         }

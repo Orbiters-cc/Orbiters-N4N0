@@ -493,15 +493,18 @@ pub(crate) fn calibration_path() -> PathBuf {
 
 pub(crate) fn load_calibration(path: &Path) -> Option<CalibrationState> {
     let text = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str::<CalibrationState>(&text).ok().map(CalibrationState::sanitized)
+    CalibrationState::from_json_strict(&text)
 }
 
 pub(crate) fn save_calibration(path: &Path, cal: &CalibrationState) {
+    if !cal.valid_for_restart() {
+        return;
+    }
     let Some(parent) = path.parent() else { return };
     if std::fs::create_dir_all(parent).is_err() {
         return;
     }
-    let Ok(json) = serde_json::to_string_pretty(&cal.sanitized()) else { return };
+    let Ok(json) = serde_json::to_string_pretty(cal) else { return };
     let tmp = path.with_extension("json.tmp");
     if std::fs::write(&tmp, json).is_ok() {
         let _ = std::fs::rename(&tmp, path);
@@ -880,6 +883,37 @@ mod tests {
         let loaded = load_calibration(&path);
         std::fs::remove_file(path).unwrap();
         assert!(loaded.is_none());
+    }
+
+    #[test]
+    fn review_malformed_and_out_of_range_calibration_files_are_ignored_and_valid_ones_round_trip() {
+        let path = std::env::temp_dir().join(format!("desk-cal-strict-{}.json", uuid::Uuid::new_v4()));
+        let bad = [
+            "not json",
+            r#"{"base_deg_per_count":0.18}"#,
+            r#"{"base_deg_per_count":2.0,"y_scale":1.0,"invert_y":false,"fov_v_deg":60.0,"game_latency_s":0.016,"sens_samples":40,"lag_samples":5,"last_r2":0.95}"#,
+            r#"{"base_deg_per_count":0.18,"y_scale":5.0,"invert_y":false,"fov_v_deg":60.0,"game_latency_s":0.016,"sens_samples":40,"lag_samples":5,"last_r2":0.95}"#,
+            r#"{"base_deg_per_count":0.18,"y_scale":1.0,"invert_y":false,"fov_v_deg":60.0,"game_latency_s":0.5,"sens_samples":40,"lag_samples":5,"last_r2":0.95}"#,
+            r#"{"base_deg_per_count":0.18,"y_scale":1.0,"invert_y":false,"fov_v_deg":60.0,"game_latency_s":0.016,"sens_samples":10,"lag_samples":5,"last_r2":0.95}"#,
+            r#"{"base_deg_per_count":0.18,"y_scale":1.0,"invert_y":false,"fov_v_deg":60.0,"game_latency_s":0.016,"sens_samples":40,"lag_samples":5,"last_r2":0.4}"#,
+        ];
+        for (i, text) in bad.iter().enumerate() {
+            std::fs::write(&path, text).unwrap();
+            assert!(load_calibration(&path).is_none(), "bad calibration case {i} must be rejected");
+        }
+        let valid = CalibrationState {
+            base_deg_per_count: 0.19,
+            y_scale: 1.0,
+            invert_y: false,
+            fov_v_deg: 60.0,
+            game_latency_s: 0.020,
+            sens_samples: 32,
+            lag_samples: 4,
+            last_r2: 0.96,
+        };
+        save_calibration(&path, &valid);
+        assert_eq!(load_calibration(&path), Some(valid));
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

@@ -170,6 +170,51 @@ impl Default for CalibrationState {
 }
 
 impl CalibrationState {
+    /// Strict check that a calibration is well-evidenced, finite, and within safe physical bounds
+    /// before saving or loading across restarts.
+    pub fn valid_for_restart(&self) -> bool {
+        self.sens_samples >= 24
+            && self.lag_samples >= 3
+            && self.last_r2.is_finite()
+            && (0.85..=1.0).contains(&self.last_r2)
+            && self.base_deg_per_count.is_finite()
+            && (0.04..=0.50).contains(&self.base_deg_per_count)
+            && self.y_scale.is_finite()
+            && (0.5..=2.0).contains(&self.y_scale)
+            && self.fov_v_deg.is_finite()
+            && (20.0..=115.0).contains(&self.fov_v_deg)
+            && self.game_latency_s.is_finite()
+            && (MIN_GAME_LATENCY_S..=MAX_GAME_LATENCY_S).contains(&self.game_latency_s)
+    }
+
+    /// Parses a persisted JSON calibration strictly (requiring every field to be present and valid
+    /// rather than silently defaulting or clamping extreme values).
+    pub fn from_json_strict(text: &str) -> Option<Self> {
+        #[derive(Deserialize)]
+        struct RawCalibration {
+            base_deg_per_count: f32,
+            y_scale: f32,
+            invert_y: bool,
+            fov_v_deg: f32,
+            game_latency_s: f64,
+            sens_samples: u32,
+            lag_samples: u32,
+            last_r2: f32,
+        }
+        let raw: RawCalibration = serde_json::from_str(text).ok()?;
+        let cal = Self {
+            base_deg_per_count: raw.base_deg_per_count,
+            y_scale: raw.y_scale,
+            invert_y: raw.invert_y,
+            fov_v_deg: raw.fov_v_deg,
+            game_latency_s: raw.game_latency_s,
+            sens_samples: raw.sens_samples,
+            lag_samples: raw.lag_samples,
+            last_r2: raw.last_r2,
+        };
+        cal.valid_for_restart().then_some(cal)
+    }
+
     /// Keeps all fields finite and within safe physical ranges after deserialization.
     pub fn sanitized(mut self) -> Self {
         if !self.base_deg_per_count.is_finite() {
@@ -226,6 +271,7 @@ struct CumMouse {
     cum_x: f64,
     cum_y: f64,
     epoch: u32,
+    open: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -282,6 +328,12 @@ pub struct MouseViewFusion {
     /// `(t_curr, mouse_pose_at_t_curr_minus_lag)` reconciled on the last sure optical frame,
     /// so latency/gain changes never skip or double-count integrated mouse motion.
     last_reconciled: Option<(f64, Pose)>,
+    /// Confirmed calibration backed by two independent clean reversing windows, safe to persist.
+    last_fit: Option<CalibrationState>,
+    /// First clean reversing window waiting for an independent confirming window.
+    candidate_fit: Option<(f64, CalibrationState)>,
+    /// Earliest optical frame start timestamp eligible for calibration (pushed forward when walking).
+    fit_after: f64,
 }
 
 impl MouseViewFusion {
@@ -321,11 +373,23 @@ impl MouseViewFusion {
             obs_since_lag_fit: 0,
             cal_generation: 0,
             last_reconciled: None,
+            last_fit: None,
+            candidate_fit: None,
+            fit_after: f64::NEG_INFINITY,
         }
     }
 
     /// Updates VRChat's registry-sourced settings (e.g. if the user adjusts FOV or mouse sensitivity).
     pub fn set_config(&mut self, config: VrchatInputConfig) {
+        if self.config != config {
+            self.pause();
+            self.rls_mm = 0.0;
+            self.rls_mo = 0.0;
+            self.rls_ym = 0.0;
+            self.rls_yo = 0.0;
+            self.last_fit = None;
+            self.candidate_fit = None;
+        }
         self.config = config;
         if let Some(inv) = config.invert_y {
             self.cal.invert_y = inv;
@@ -337,6 +401,25 @@ impl MouseViewFusion {
 
     pub fn calibration(&self) -> CalibrationState {
         self.cal
+    }
+
+    /// Returns a calibration only once two independent clean reversing motions agree on gain and latency.
+    pub fn confirmed_calibration(&self) -> Option<CalibrationState> {
+        self.last_fit
+    }
+
+    /// Excludes walking parallax from calibration by discarding in-flight fit windows and waiting
+    /// for clean stationary-rotation intervals.
+    pub fn walked_at(&mut self, now: f64) {
+        if now > self.fit_after {
+            self.cal_obs.clear();
+            self.candidate_fit = None;
+            self.rls_mm = 0.0;
+            self.rls_mo = 0.0;
+            self.rls_ym = 0.0;
+            self.rls_yo = 0.0;
+        }
+        self.fit_after = self.fit_after.max(now + 0.25);
     }
 
     pub fn calibration_generation(&self) -> u64 {
@@ -416,6 +499,7 @@ impl MouseViewFusion {
         self.last_sample_t = None;
         self.cal_obs.clear();
         self.last_reconciled = None;
+        self.candidate_fit = None;
     }
 
     /// Resets the whole view pose back to origin (e.g. new window size or switching to/from camera
@@ -620,9 +704,10 @@ impl MouseViewFusion {
             self.mismatch_streak = 0;
         }
 
-        // Online sensitivity & latency calibration when gate was continuously open and pitch is away from clamp.
+        // Online sensitivity & latency calibration when gate was continuously open, no walking overlapped,
+        // and pitch is away from clamp.
         let away_from_clamp = self.current_pose().pitch.abs() < PITCH_CLAMP - 0.15;
-        if counts_opt.is_some() && !out.suppressed && away_from_clamp {
+        if t_prev >= self.fit_after && counts_opt.is_some() && !out.suppressed && away_from_clamp {
             if opt_mag > 0.002 || count_mag >= 4.0 {
                 self.cal_obs.push_back(CalObs { t0: t_prev, t1: t_curr, opt_dyaw: opt_delta[0], opt_dpitch: opt_delta[1] });
                 while self.cal_obs.len() > 72 {
@@ -736,13 +821,13 @@ impl MouseViewFusion {
     }
 
     fn record_cum(&mut self, t: f64) {
-        if let Some(back) = self.cum_history.back_mut().filter(|b| (b.t - t).abs() < 1e-7 && b.epoch == self.gate_epoch) {
+        if let Some(back) = self.cum_history.back_mut().filter(|b| t <= b.t + 1e-7 && b.epoch == self.gate_epoch && b.open == self.last_gate_open) {
             back.cum_x = self.cum_x;
             back.cum_y = self.cum_y;
         } else {
-            self.cum_history.push_back(CumMouse { t, cum_x: self.cum_x, cum_y: self.cum_y, epoch: self.gate_epoch });
+            self.cum_history.push_back(CumMouse { t, cum_x: self.cum_x, cum_y: self.cum_y, epoch: self.gate_epoch, open: self.last_gate_open });
         }
-        while self.cum_history.front().is_some_and(|f| t - f.t > HISTORY_S) {
+        while self.cum_history.len() > 2 && self.cum_history.front().is_some_and(|f| t - f.t > HISTORY_S) {
             self.cum_history.pop_front();
         }
     }
@@ -770,19 +855,20 @@ impl MouseViewFusion {
     }
 
     /// Piecewise-linear interpolation of cumulative mouse counts at timestamp `t`, plus gate epoch.
+    /// Returns `None` if `t` lies in a closed-gate span or straddles a gate transition.
     fn sample_cum(&self, t: f64) -> Option<(f64, f64, u32)> {
         let first = self.cum_history.front()?;
         let last = self.cum_history.back()?;
         if t <= first.t {
-            return (first.t - t <= 0.1).then_some((first.cum_x, first.cum_y, first.epoch));
+            return (first.open && first.t - t <= 0.1).then_some((first.cum_x, first.cum_y, first.epoch));
         }
         if t >= last.t {
-            return Some((last.cum_x, last.cum_y, last.epoch));
+            return last.open.then_some((last.cum_x, last.cum_y, last.epoch));
         }
         let i = self.cum_history.partition_point(|e| e.t <= t).max(1);
         let a = self.cum_history[i - 1];
         let b = self.cum_history[i];
-        if a.epoch != b.epoch {
+        if !a.open || !b.open || a.epoch != b.epoch {
             return None;
         }
         let k = if b.t > a.t { (t - a.t) / (b.t - a.t) } else { 0.0 };
@@ -856,10 +942,11 @@ impl MouseViewFusion {
         }
 
         let current_rpc = self.deg_per_count_x().to_radians();
+        let nom_dpc = DEFAULT_BASE_DEG_PER_COUNT * self.config.effective_sensitivity();
         let decay = 0.95f64;
         if use_x {
             let ratio_deg = (-oy / mx).to_degrees();
-            if (MIN_DEG_PER_COUNT..=MAX_DEG_PER_COUNT).contains(&ratio_deg) {
+            if (0.25..=3.5).contains(&(ratio_deg / nom_dpc)) && (MIN_DEG_PER_COUNT..=MAX_DEG_PER_COUNT).contains(&ratio_deg) {
                 let resid = (oy + mx * current_rpc).abs();
                 // During bootstrap (<6 samples) accept large initial mismatch; once warmed up, Huber-damp outliers.
                 let w = if self.cal.sens_samples < 6 { 1.0 } else { (0.015 / resid.max(1e-6)).min(1.0) } as f64;
@@ -871,7 +958,7 @@ impl MouseViewFusion {
         }
         if use_y {
             let ratio_deg = (sy * op / my).to_degrees();
-            if (MIN_DEG_PER_COUNT..=MAX_DEG_PER_COUNT).contains(&ratio_deg) {
+            if (0.25..=3.5).contains(&(ratio_deg / nom_dpc)) && (MIN_DEG_PER_COUNT..=MAX_DEG_PER_COUNT).contains(&ratio_deg) {
                 let resid = (op - sy * my * current_rpc * self.cal.y_scale).abs();
                 let w = if self.cal.sens_samples < 6 { 1.0 } else { (0.015 / resid.max(1e-6)).min(1.0) } as f64;
                 // Also feed Y into shared sensitivity estimate when y_scale ~ 1.0.
@@ -964,7 +1051,7 @@ impl MouseViewFusion {
 
         // Require high correlation (R² >= 0.85) AND clear identifiability (sharp valley vs median lag),
         // so constant-velocity stretches never pull lag randomly.
-        if best_r2 < 0.85 || best_err > 0.75 * median_err {
+        if best_r2 < 0.85 || median_err - best_err < 0.002 || best_err > 0.75 * median_err {
             return false;
         }
 
@@ -987,6 +1074,47 @@ impl MouseViewFusion {
         self.cal.last_r2 = best_r2 as f32;
         if (self.cal.game_latency_s - prev).abs() > 0.0005 {
             self.cal_generation += 1;
+        }
+        // Only promote to a persistable `last_fit` once two independent clean reversing windows
+        // agree on both sensitivity and game latency with low residual error.
+        let mut signs = [[false; 2]; 2];
+        let (mut residual, mut energy) = (0.0f32, 0.0f32);
+        for obs in &self.cal_obs {
+            let Some([x, y]) = self.raw_counts_between(obs.t0, obs.t1, self.cal.game_latency_s) else { continue };
+            let measured = [obs.opt_dyaw, obs.opt_dpitch];
+            let predicted = [-x * self.deg_per_count_x().to_radians(), sy as f32 * y * self.deg_per_count_y().to_radians()];
+            for axis in 0..2 {
+                if predicted[axis].abs() > 0.01 {
+                    signs[axis][usize::from(predicted[axis] > 0.0)] = true;
+                }
+                residual += (predicted[axis] - measured[axis]).powi(2);
+                energy += measured[axis].powi(2);
+            }
+        }
+        if signs.contains(&[true, true]) && energy > 0.0 && residual < 0.05 * energy && self.cal.valid_for_restart() {
+            let t = self.cal_obs.back().expect("cal_obs non-empty").t1;
+            let mut candidate = self.cal;
+            if !signs[1].iter().all(|s| *s) {
+                candidate.y_scale = 1.0;
+                candidate.invert_y = self.config.invert_y.unwrap_or(false);
+            }
+            candidate.fov_v_deg = self.config.effective_fov_deg().unwrap_or(FOV_DEFAULT_DEG);
+            match self.candidate_fit {
+                Some((since, prev_fit))
+                    if (candidate.base_deg_per_count / prev_fit.base_deg_per_count - 1.0).abs() <= 0.08
+                        && (candidate.game_latency_s - prev_fit.game_latency_s).abs() <= 0.008
+                        && candidate.invert_y == prev_fit.invert_y
+                        && (candidate.y_scale - prev_fit.y_scale).abs() <= 0.1 =>
+                {
+                    // Independent evidence: none of the first window's observations remain in this fit.
+                    if t - since > HISTORY_S && self.cal_obs.front().is_some_and(|o| o.t0 > since) {
+                        self.last_fit = Some(candidate);
+                        self.cal_generation += 1;
+                        self.candidate_fit = Some((t, candidate));
+                    }
+                }
+                _ => self.candidate_fit = Some((t, candidate)),
+            }
         }
         true
     }
@@ -1048,6 +1176,83 @@ pub fn clip_cover_to_client(centre: [f32; 2], cover_px: [u32; 2], client: [u32; 
 mod tests {
     use super::*;
     use crate::view_track::Lens;
+
+    #[test]
+    fn review_walking_one_way_and_gate_transitions_cannot_confirm_but_two_independent_reversing_motions_do() {
+        // 1) Walking parallax must neither alter calibration nor confirm persistence.
+        let mut walk_f = MouseViewFusion::new(Default::default(), None);
+        let seed = walk_f.calibration();
+        for n in 1..360 {
+            let t = f64::from(n) / 60.0;
+            let sign = if n % 50 < 25 { 1 } else { -1 };
+            walk_f.walked_at(t);
+            walk_f.push_mouse(t, sign * 18, 0, GateState::OPEN);
+            walk_f.on_optical(t - 1.0 / 60.0, t, [-0.08 * sign as f32, 0.0], true, None);
+            walk_f.tick_blend(t, 1.0 / 60.0);
+        }
+        assert_eq!(walk_f.calibration(), seed);
+        assert!(walk_f.confirmed_calibration().is_none());
+
+        // 2) One-way moving texture (always turning right, never reversing) must not confirm persistence.
+        let mut oneway = MouseViewFusion::new(
+            VrchatInputConfig { mouse_sensitivity: Some(1.0), invert_y: Some(false), fov_v_deg: Some(60.0) },
+            None,
+        );
+        for n in 1..600 {
+            let t = f64::from(n) / 60.0;
+            let dx = if (n / 15) % 2 == 0 { 16 } else { 0 };
+            oneway.push_mouse(t, dx, 0, GateState::OPEN);
+            oneway.on_optical(t - 1.0 / 60.0, t, [-dx as f32 * 0.18_f32.to_radians(), 0.0], true, None);
+            oneway.tick_blend(t, 1.0 / 60.0);
+        }
+        assert!(oneway.confirmed_calibration().is_none(), "one-way motion must not confirm calibration");
+
+        // 3) Intervals crossing a closed gate are excluded from raw_counts_between.
+        let mut gated = MouseViewFusion::new(Default::default(), None);
+        gated.push_mouse(1.00, 10, 0, GateState::OPEN);
+        gated.push_mouse(1.02, 10, 0, GateState { vrchat_menu_open: true, ..GateState::OPEN });
+        gated.push_mouse(1.04, 10, 0, GateState::OPEN);
+        assert!(gated.raw_counts_between(1.00, 1.04, 0.0).is_none());
+
+        // 4) Two independent clean reversing motions (> HISTORY_S apart) confirm calibration for persistence.
+        let true_dpc = 0.22f32;
+        let true_lag = 0.020f64;
+        let mut clean = MouseViewFusion::new(
+            VrchatInputConfig { mouse_sensitivity: Some(1.0), invert_y: Some(false), fov_v_deg: Some(60.0) },
+            None,
+        );
+        let angle_at = |t: f64| -> f64 {
+            let burst = |local: f64| -> f64 {
+                if !(0.0..2.4).contains(&local) {
+                    0.0
+                } else {
+                    0.32 * (std::f64::consts::TAU * local / 0.8).sin() + 0.14 * (std::f64::consts::TAU * local / 0.35).sin()
+                }
+            };
+            burst(t - 0.2) + burst(t - 7.0)
+        };
+        let mut prev_mx = 0.0f64;
+        let mut prev_oy = 0.0f64;
+        for step in 0..=1200 {
+            let t = step as f64 / 120.0;
+            let yaw = angle_at(t);
+            let target_mx = -yaw.to_degrees() / true_dpc as f64;
+            let dx = (target_mx - prev_mx).round() as i32;
+            prev_mx += dx as f64;
+            clean.push_mouse(t, dx, 0, GateState::OPEN);
+            clean.tick_blend(t, 1.0 / 120.0);
+            if step >= 2 && step % 2 == 0 {
+                let t_prev = (step - 2) as f64 / 120.0;
+                let oy = angle_at((t - true_lag).max(0.0));
+                clean.on_optical(t_prev, t, [(oy - prev_oy) as f32, 0.0], true, Some(60.0));
+                prev_oy = oy;
+            }
+        }
+        let confirmed = clean.confirmed_calibration().expect("two independent clean reversing motions must confirm");
+        assert!(confirmed.valid_for_restart());
+        assert!((confirmed.base_deg_per_count - true_dpc).abs() < 0.02, "confirmed dpc={}", confirmed.base_deg_per_count);
+        assert!((confirmed.game_latency_s - true_lag).abs() < 0.006, "confirmed lag_ms={}", confirmed.game_latency_s * 1000.0);
+    }
 
     #[test]
     fn review_unconsumed_mouse_burst_recovers_its_original_board_position() {

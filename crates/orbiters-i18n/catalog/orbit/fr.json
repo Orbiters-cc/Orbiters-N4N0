@@ -387,5 +387,13 @@
   "{count} translation on the camera": "{count} traduction sur la caméra",
   "{count} translations on the camera": "{count} traductions sur la caméra",
   "Translating what the camera shows": "Traduction de ce que montre la caméra",
-  "translate what the camera shows\u0004Translate": "Traduire"
+  "translate what the camera shows\u0004Translate": "Traduire",
+  "3D pictures need it: wear the demo avatar, or add N4N0 to your avatar.": "Les photos 3D en ont besoin : porte l’avatar démo, ou ajoute N4N0 à ton avatar.",
+  "Add N4N0 to my avatar": "Ajouter N4N0 à mon avatar",
+  "Needs the capture kit: wear the demo avatar, or add N4N0 to your avatar.": "Il faut le kit de capture : porte l’avatar démo, ou ajoute N4N0 à ton avatar.",
+  "Not now: VRChat needs to be running, with no recording under way.": "Pas maintenant : VRChat doit être lancé, sans enregistrement en cours.",
+  "Opened on your desktop": "Ouvert sur ton bureau",
+  "Opens Orbiters - N4N0 on your desktop at Unity projects, ready to add N4N0 to the avatar you wear.": "Ouvre Orbiters - N4N0 sur ton bureau, dans Projets Unity, prêt à ajouter N4N0 à l’avatar que tu portes.",
+  "Orbiters - N4N0 shows your Unity projects there, with the dialog that adds N4N0 to your avatar.": "Orbiters - N4N0 y affiche tes projets Unity, avec la fenêtre qui ajoute N4N0 à ton avatar.",
+  "Demo avatar": "Avatar démo"
 }

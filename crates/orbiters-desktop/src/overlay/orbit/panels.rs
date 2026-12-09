@@ -475,7 +475,8 @@ pub enum Action {
     FullView,
     /// The capture opened on the sheet, in Orbiters' own 3D viewer.
     SeeInApp,
-    /// No capture kit on this avatar: the Orbiters window, on Projects, where My Avatar adds it.
+    /// No capture kit on this avatar: the Orbiters window to the front on Unity projects, its dialog that adds N4N0 open on the avatar worn
+    /// when a listed project holds it, else asking which (batch 1209, [`crate::pages::projects::add_n4n0_page`]).
     AddKit,
     /// Previous instances, an invite only the person's own VRChat account can send: the Orbiters window, at Settings,
     /// VRChat account, to connect it (REQUEST20 4).
@@ -1350,7 +1351,9 @@ pub fn needed(zone: Zone, facts: &Facts) -> bool {
         Zone::WheelStop | Zone::QmStop => stop_shown(facts),
         // Where Stop is: never while a recording runs (the capture being made is not one to share yet).
         Zone::QmShare => facts.share_here.is_some() && !stop_shown(facts),
-        Zone::CameraAct => demo_shown(facts) || line_up_shown(facts),
+        Zone::CameraAct => line_up_shown(facts),
+        // Only while the avatar worn is known to have no capture kit (batch 1209); not while it is unknown.
+        Zone::CameraKitDemo | Zone::CameraKitAdd => facts.no_kit,
         Zone::CameraScan => camera.qr != CameraQr::Off,
         // In a headset: on the desktop VRChat's whole window is read by the desktop's Translation.
         // On the desktop too where VRChat's window can be read (batch 1206): the panel's own picture is read there.
@@ -1363,9 +1366,7 @@ pub fn needed(zone: Zone, facts: &Facts) -> bool {
         Zone::CameraPattern => camera.reposition == Some(super::camera_reposition::Shown::Measuring) && !facts.desktop && super::camera_reposition::PATTERN_UP.load(std::sync::atomic::Ordering::Relaxed),
         Zone::CameraWebBar | Zone::CameraWeb => camera.web.is_some(),
         // One of the two places, by where the camera is.
-        // Not while the demo avatar's button takes the line under VRChat's buttons (an avatar without the kit: no new
-        // picture then; the last one is still in Photos & captures).
-        Zone::CameraShare => camera.share.is_some() && !facts.desktop && !demo_shown(facts),
+        Zone::CameraShare => camera.share.is_some() && !facts.desktop,
         Zone::CameraShareDesk => camera.share.is_some() && facts.desktop,
         // Never with a code's page: they take the same place.
         Zone::CameraChooser => camera.web.is_none() && camera.share.as_ref().is_some_and(|s| s.chooser.is_some()),
@@ -1387,10 +1388,32 @@ pub fn count_shown(facts: &Facts) -> bool {
     facts.countdown.is_some() || (facts.picture_flying && facts.picture_mode == Some(PhotoMode::People))
 }
 
-/// The demo avatar's button takes the line under VRChat's buttons.
-fn demo_shown(facts: &Facts) -> bool {
-    facts.no_kit && matches!(facts.camera.demo, Some(DemoSwitch::Offered | DemoSwitch::Busy | DemoSwitch::Failed(_)))
+/// What the demo avatar's tile beside the locked 3D pictures does now (batch 1209): puts it on, nothing while it switches. Where it cannot
+/// be put on now (greyed), a press is refused where it is handled and pointed at it says why.
+pub fn kit_demo_action(facts: &Facts) -> Action {
+    match facts.camera.demo {
+        Some(DemoSwitch::Busy) => Action::Idle,
+        _ => Action::DemoAvatar,
+    }
 }
+
+/// The two tiles beside the locked 3D pictures (batch 1209): the public demo avatar, and N4N0 added to one's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kit {
+    Demo,
+    Add,
+}
+
+/// Their words, and what the 3D pictures say where the avatar has no kit (the same ways, named alike everywhere).
+pub const WEAR_THE_DEMO_AVATAR: &str = mark("Wear the demo avatar");
+pub const ADD_N4N0_TO_MY_AVATAR: &str = mark("Add N4N0 to my avatar");
+pub const ADD_N4N0_OPENS: &str = mark("Opens Orbiters - N4N0 on your desktop at Unity projects, ready to add N4N0 to the avatar you wear.");
+pub const KIT_NEEDED: &str = mark("Needs the capture kit: wear the demo avatar, or add N4N0 to your avatar.");
+pub const KIT_WAYS: &str = mark("3D pictures need it: wear the demo avatar, or add N4N0 to your avatar.");
+pub const DEMO_NOT_NOW: &str = mark("Not now: VRChat needs to be running, with no recording under way.");
+/// Said once Add N4N0 to my avatar was pressed: in a headset the window cannot be seen.
+pub const OPENED_ON_DESKTOP: &str = mark("Opened on your desktop");
+pub const OPENED_ON_DESKTOP_WHY: &str = mark("Orbiters - N4N0 shows your Unity projects there, with the dialog that adds N4N0 to your avatar.");
 
 /// Lining up takes that line when nothing else does: in a headset, with no share row or code's page up (under way, whatever else).
 fn line_up_shown(facts: &Facts) -> bool {
@@ -1398,7 +1421,7 @@ fn line_up_shown(facts: &Facts) -> bool {
     // Batch 1206: where Reposition can measure, the round button over the camera does it, and the line stays away (it lay on VRChat's
     // "Behavior" button); lining up by hand is offered there when Reposition cannot measure, or missed.
     let reposition_does_it = super::camera_reposition::MEASURES && camera.reposition.is_some_and(|s| !matches!(s, super::camera_reposition::Shown::Missed(_)));
-    !facts.desktop && !demo_shown(facts) && (camera.line_up == LineUp::On || (matches!(camera.line_up, LineUp::Offered | LineUp::Again) && !reposition_does_it && camera.share.is_none() && camera.web.is_none()))
+    !facts.desktop && (camera.line_up == LineUp::On || (matches!(camera.line_up, LineUp::Offered | LineUp::Again) && !reposition_does_it && camera.share.is_none() && camera.web.is_none()))
 }
 
 /// The line-up button in a line `w` x `h` units: as wide as its words need in any language, at the line's end nearest the camera's middle (its
@@ -1630,8 +1653,8 @@ pub enum Look {
     CameraQr,
     /// The Translate tile by VRChat's camera (batch 1130 M round 10).
     CameraTranslate,
-    /// The button under the camera's tiles.
-    CameraAct,
+    /// The two tiles beside the locked 3D pictures while the avatar has no capture kit (batch 1209).
+    CameraKit(Kit),
     /// The same place's button that lines the tools up with VRChat's camera, or ends that.
     CameraLineUp,
     /// Beside Done while lining up: Reset.
@@ -1737,13 +1760,11 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         // It looks for a code around the camera itself, and stops: no page of its own (Enzo, F17).
         Zone::CameraQr => vec![Item { action: Action::CameraQr, rect: whole, look: Look::CameraQr }],
         Zone::CameraTranslate => vec![Item { action: Action::Set(Pick::Translate(TranslatePick::Camera(!facts.translate.camera))), rect: whole, look: Look::CameraTranslate }],
-        Zone::CameraAct => match facts.camera.demo {
-            Some(DemoSwitch::Offered | DemoSwitch::Failed(_)) if demo_shown(facts) => vec![Item { action: Action::DemoAvatar, rect: whole, look: Look::CameraAct }],
-            Some(DemoSwitch::Busy) if demo_shown(facts) => vec![Item { action: Action::Idle, rect: whole, look: Look::CameraAct }],
-            // One small button, not a bar.
-            _ if line_up_shown(facts) => line_up_items(w, h, facts),
-            _ => Vec::new(),
-        },
+        // One small button, not a bar. (The demo avatar's button that was here is a tile beside the 3D pictures since batch 1209.)
+        Zone::CameraAct if line_up_shown(facts) => line_up_items(w, h, facts),
+        Zone::CameraAct => Vec::new(),
+        Zone::CameraKitDemo => vec![Item { action: kit_demo_action(facts), rect: whole, look: Look::CameraKit(Kit::Demo) }],
+        Zone::CameraKitAdd => vec![Item { action: Action::AddKit, rect: whole, look: Look::CameraKit(Kit::Add) }],
         Zone::CameraScan => vec![Item { action: Action::Idle, rect: whole, look: Look::Scan }],
         Zone::CameraTimer => vec![Item { action: Action::PictureTimer, rect: whole, look: Look::CameraTimer }],
         // A headset's alone (batch 1206, `camera_cluster::items`).
@@ -3739,9 +3760,9 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::Worlds => (tr("Worlds in 3D").into(), tr("Search any world. See the ones captured in 3D.").into()),
         Action::Picture(mode) if facts.no_kit => (
             if mode == PhotoMode::People { tr("3D picture of people") } else { tr("3D picture of this world") }.into(),
-            tr("Needs the capture kit: add it in Orbiters, My Avatar.").into(),
+            tr(KIT_NEEDED).into(),
         ),
-        Action::AddKit => (tr("My Avatar").into(), tr("Opens Orbiters where My Avatar adds the capture kit to this avatar.").into()),
+        Action::AddKit => (tr(ADD_N4N0_TO_MY_AVATAR).into(), tr(ADD_N4N0_OPENS).into()),
         Action::ConnectVrchat => (tr("Connect VRChat").into(), tr("Opens Orbiters on the computer at Settings, VRChat account: your invites then come from your own account.").into()),
         Action::Picture(_) if facts.picture_wait.is_some() => (if facts.digits && facts.sheet.is_none() { tr("Press 6 to call it off") } else { tr("Press to call it off") }.into(), tr("Or open VRChat's camera: it then starts by itself.").into()),
         Action::Picture(mode) => {
@@ -3810,7 +3831,8 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         // On the desktop nothing covers the camera: a code's page opens in the browser (L-desk-camera).
         Action::CameraQr if facts.desktop => (tr("QR code").into(), tr("Point VRChat's camera at a code: its page opens in your browser.").into()),
         Action::CameraQr => (tr("QR code").into(), tr("Point VRChat's camera at a code: its page opens right above the camera.").into()),
-        Action::DemoAvatar => (tr("Wear the demo avatar").into(), tr("A public avatar with the capture kit, to take 3D pictures now. Change back in VRChat's menu.").into()),
+        Action::DemoAvatar if facts.camera.demo.is_none() => (tr(WEAR_THE_DEMO_AVATAR).into(), tr(DEMO_NOT_NOW).into()),
+        Action::DemoAvatar => (tr(WEAR_THE_DEMO_AVATAR).into(), tr("A public avatar with the capture kit, to take 3D pictures now. Change back in VRChat's menu.").into()),
         Action::CameraLineUp if facts.camera.line_up == LineUp::On => (tr("Done").into(), tr("Orbiters keeps this place for this avatar, wherever the camera opens next.").into()),
         Action::CameraLineUp if facts.camera.line_up == LineUp::Again => (tr("Line up again").into(), tr("Move these tools onto VRChat's camera by hand. Kept for this avatar.").into()),
         Action::CameraLineUpReset => (tr("Reset").into(), tr("Forgets your lining up for this avatar: the tools go back to where Orbiters measured VRChat's camera.").into()),
@@ -5114,7 +5136,7 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             }
             widgets::icon(p, pos2(rect.left() + 18.0, rect.center().y), icons::LOCK_SIMPLE, 16.0, look::muted());
             let link_font = look::font(15.5, weight::SEMIBOLD);
-            let link = format!("{} \u{203a}", tr("My Avatar"));
+            let link = format!("{} \u{203a}", tr("Add N4N0"));
             let wide = p.layout_no_wrap(link.clone(), link_font.clone(), look::label()).size().x;
             p.text(pos2(rect.right() - 12.0, rect.center().y), Align2::RIGHT_CENTER, link, link_font, if hovered { Color32::WHITE } else { look::label() });
             let font = look::font(17.5, weight::MEDIUM);
@@ -5329,25 +5351,20 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
             };
             camera_tile_face(p, rect, Some(icon), "", &tile.word, if on { Color32::WHITE } else { theme::mix(tint, Color32::WHITE, 0.3) }, false);
         }
-        Look::CameraAct => {
-            let busy = facts.camera.demo == Some(DemoSwitch::Busy);
-            let (hovered, pressed) = (hovered && !busy, pressed && !busy);
+        Look::CameraKit(kit) => {
+            // As the other tiles of the column (icon over its name), in the accent: the ways to take 3D pictures, beside the locked ones.
             let tint = look::accent();
-            let round = look::radius(rect.height() / 2.0);
-            let fill = if busy { look::tile() } else if pressed { theme::mix(tint, Color32::BLACK, 0.2) } else if hovered { theme::mix(tint, Color32::WHITE, 0.12) } else { tint };
-            p.tile_filled(rect, round, fill);
-            let ink = if busy { look::muted() } else { look::on_accent() };
-            let words = match facts.camera.demo {
-                Some(DemoSwitch::Busy) => tr("Switching avatar…"),
-                Some(DemoSwitch::Failed(_)) => tr("Try again"),
-                _ => tr("Wear the demo avatar"),
+            let (icon, label, off) = match kit {
+                Kit::Demo => match &facts.camera.demo {
+                    Some(DemoSwitch::Busy) => (icons::CIRCLE_NOTCH, tr("Switching avatar…"), true),
+                    Some(DemoSwitch::Failed(_)) => (icons::ARROW_CLOCKWISE, tr("Try again"), false),
+                    Some(_) => (icons::PERSON_ARMS_SPREAD, tr(WEAR_THE_DEMO_AVATAR), false),
+                    None => (icons::PERSON_ARMS_SPREAD, tr(WEAR_THE_DEMO_AVATAR), true),
+                },
+                Kit::Add => (icons::N4N0_MARK, tr(ADD_N4N0_TO_MY_AVATAR), false),
             };
-            let font = look::font(13.0, weight::BOLD);
-            let words = fit(p, words, &font, rect.width() - 40.0);
-            let wide = p.layout_no_wrap(words.clone(), font.clone(), ink).size().x + 22.0;
-            let from = rect.center().x - wide / 2.0;
-            widgets::icon(p, pos2(from + 8.0, rect.center().y), if busy { icons::CIRCLE_NOTCH } else { icons::USER_CIRCLE }, 16.0, ink);
-            p.text(pos2(from + 22.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
+            camera_tile_back(p, rect, hovered && !off, pressed && !off, None, off);
+            kit_tile_face(p, rect, icon, label, if off { theme::fg_4() } else { theme::mix(tint, Color32::WHITE, 0.3) }, if off { theme::fg_4() } else { look::label() });
         }
         Look::CameraLineUp => {
             // Offered: a quiet tile's pill, as the page's own buttons are, never louder than the camera. Under way: Done, in the accent.
@@ -6280,6 +6297,29 @@ fn camera_label(p: &Painter, rect: Rect, label: &str, ink: Color32) {
     p.text(pos2(rect.center().x, rect.bottom() - 13.0), Align2::CENTER_CENTER, fit(p, label, &font, rect.width() - 6.0), font, ink);
 }
 
+/// A kit tile's face (batch 1209): its icon over a name of one line, or of two where one does not hold it at a readable size; the icon
+/// rises with a second line.
+fn kit_tile_face(p: &Painter, rect: Rect, icon: &str, label: &str, tint: Color32, ink: Color32) {
+    let room = rect.width() - 8.0;
+    let one = [10.5, 10.0, 9.5].into_iter().map(|size| look::font(size, weight::SEMIBOLD)).find(|font| p.layout_no_wrap(label.to_string(), font.clone(), ink).size().x <= room);
+    match one {
+        Some(font) => {
+            widgets::icon(p, pos2(rect.center().x, rect.center().y - 9.0), icon, 24.0, tint);
+            p.text(pos2(rect.center().x, rect.bottom() - 13.0), Align2::CENTER_CENTER, label, font, ink);
+        }
+        None => {
+            let font = look::font(9.5, weight::SEMIBOLD);
+            let mut job = egui::text::LayoutJob::simple(label.to_string(), font, ink, room);
+            job.halign = egui::Align::Center;
+            job.wrap.max_rows = 2;
+            let galley = p.layout_job(job);
+            let tall = galley.size().y;
+            widgets::icon(p, pos2(rect.center().x, rect.bottom() - 8.0 - tall - 14.0), icon, 22.0, tint);
+            p.galley(pos2(rect.center().x, rect.bottom() - 6.0 - tall), galley, ink);
+        }
+    }
+}
+
 /// The lengths the camera's 3D tiles go round, in order.
 const LENGTHS: [orbiters_core::settings::Photo3dLength; 3] =
     [orbiters_core::settings::Photo3dLength::Quick, orbiters_core::settings::Photo3dLength::Standard, orbiters_core::settings::Photo3dLength::Full];
@@ -6367,14 +6407,8 @@ fn no_marks_words() -> (String, String) {
 
 pub fn camera_words(facts: &Facts) -> Option<(String, String)> {
     let camera = &facts.camera;
-    let no_kit_words = || {
-        let second = if matches!(camera.demo, Some(DemoSwitch::Offered | DemoSwitch::Failed(_))) {
-            tr("3D pictures need it. Wear the demo avatar to try them now.")
-        } else {
-            tr("3D pictures need it: add it in Orbiters, My Avatar.")
-        };
-        (tr("This avatar has no capture kit").to_string(), second.to_string())
-    };
+    // The two tiles beside the 3D pictures are the ways (batch 1209): the line names them.
+    let no_kit_words = || (tr("This avatar has no capture kit").to_string(), tr(KIT_WAYS).to_string());
     if let Some(said) = facts.note.clone() {
         return Some(said);
     }
@@ -8507,7 +8541,8 @@ mod tests {
         let paged = Facts { camera: CameraNow { web: Some(page), ..with(LineUp::Again, false).camera }, ..with(LineUp::Again, false) };
         assert!(!needed(Zone::CameraAct, &paged), "a code's page over the camera: the line is left alone");
         let no_kit = Facts { no_kit: true, camera: CameraNow { kit: Some(false), demo: Some(DemoSwitch::Offered), ..with(LineUp::Again, false).camera }, ..with(LineUp::Again, false) };
-        assert_eq!(items(Zone::CameraAct, size, &no_kit).first().map(|i| i.action), Some(Action::DemoAvatar), "the demo avatar's button first");
+        // The demo avatar is a tile beside the 3D pictures since batch 1209: the line keeps lining up.
+        assert_eq!(items(Zone::CameraAct, size, &no_kit).first().map(|i| i.action), Some(Action::CameraLineUp), "lining up, the demo avatar being a tile");
         let desk = Facts { desktop: true, ..with(LineUp::Again, false) };
         assert!(!needed(Zone::CameraAct, &desk), "nothing of it on a screen");
         // What each says where it is pointed at, and the steps while lining up whatever else is pointed at.
@@ -8585,27 +8620,69 @@ mod tests {
         assert_eq!(items(Zone::CameraAct, size, &with(None, LineUp::Again, false)).iter().map(|i| i.action).collect::<Vec<_>>(), vec![Action::CameraLineUp]);
     }
 
-    /// Enzo (F16): the camera's two 3D pictures are greyed and say why where the avatar has no capture kit; not known yet says nothing; the demo avatar is offered
-    /// only where it can be put on, and says when it is busy.
+    /// Enzo (F16): the camera's two 3D pictures are greyed and say why where the avatar has no capture kit; not known yet says nothing. Batch
+    /// 1209: the two kit tiles show then alone, beside them (the demo avatar, Add N4N0 to my avatar), and the line names both ways.
     #[test]
-    fn the_camera_says_when_the_avatar_has_no_kit_and_offers_the_demo_avatar_only_where_it_can() {
+    fn the_camera_says_when_the_avatar_has_no_kit_and_offers_its_two_ways() {
         use crate::overlay::orbit::zones::Zone;
-        let unknown = Facts { no_kit: false, camera: CameraNow { kit: None, ..Default::default() }, ..facts() };
-        assert_eq!(camera_words(&unknown), None, "unknown is not missing");
+        let tiles = [Zone::CameraKitDemo, Zone::CameraKitAdd];
+        for desktop in [false, true] {
+            let unknown = Facts { desktop, no_kit: false, camera: CameraNow { kit: None, ..Default::default() }, ..facts() };
+            assert_eq!(camera_words(&unknown), None, "unknown is not missing");
+            let kit = Facts { desktop, no_kit: false, camera: CameraNow { kit: Some(true), ..Default::default() }, ..facts() };
+            for zone in tiles {
+                assert!(!needed(zone, &unknown) && !needed(zone, &kit), "{zone:?}: not while unknown or with the kit (desktop {desktop})");
+            }
+            let missing = Facts { desktop, no_kit: true, camera: CameraNow { kit: Some(false), demo: Some(DemoSwitch::Offered), ..Default::default() }, ..facts() };
+            for zone in tiles {
+                assert!(needed(zone, &missing), "{zone:?} without the kit (desktop {desktop})");
+            }
+            let (first, second) = camera_words(&missing).expect("it says the kit is missing");
+            assert_eq!(first, tr("This avatar has no capture kit"));
+            assert_eq!(second, tr(KIT_WAYS));
+            let size = Zone::CameraKitDemo.units().size();
+            assert_eq!(items(Zone::CameraKitDemo, size, &missing).first().map(|i| i.action), Some(Action::DemoAvatar));
+            assert_eq!(items(Zone::CameraKitAdd, size, &missing).first().map(|i| i.action), Some(Action::AddKit));
+            assert!(!items(Zone::CameraAct, Zone::CameraAct.units().size(), &missing).iter().any(|i| i.action == Action::DemoAvatar), "no second demo button under VRChat's");
+            let busy = Facts { camera: CameraNow { demo: Some(DemoSwitch::Busy), ..missing.camera.clone() }, ..missing.clone() };
+            assert_eq!(items(Zone::CameraKitDemo, size, &busy).first().map(|i| i.action), Some(Action::Idle), "a second press while it switches does nothing");
+            let failed = Facts { camera: CameraNow { demo: Some(DemoSwitch::Failed("VRChat said no".into())), ..missing.camera.clone() }, ..missing.clone() };
+            assert_eq!(camera_words(&failed).map(|w| w.1), Some("VRChat said no".to_string()));
+            // Pointed at, a greyed 3D tile names both ways; each kit tile says what it does.
+            let pointed = Facts { pointed: Some(Action::Picture(PhotoMode::People)), ..missing.clone() };
+            assert_eq!(camera_words(&pointed), Some((tr("This avatar has no capture kit").to_string(), tr(KIT_WAYS).to_string())));
+            let add = Facts { pointed: Some(Action::AddKit), ..missing.clone() };
+            assert_eq!(camera_words(&add).map(|w| w.0), Some(tr(ADD_N4N0_TO_MY_AVATAR).to_string()));
+        }
+    }
+
+    /// Batch 1209: the kit tiles take the slots Enzo circled, outward of the two 3D pictures on the desktop's column (left of them, level
+    /// with each), clear of every other tile; in a headset they sit outward of the 3D pictures, level with them, clear of the cluster.
+    #[test]
+    fn the_kit_tiles_take_the_empty_slots_beside_the_3d_pictures() {
+        use crate::overlay::orbit::zones::{camera_on_screen, Zone};
+        let panel = Rect::from_min_size(pos2(332.0, 185.0), vec2(616.0, 350.0));
+        let placed = camera_on_screen(panel, vec2(1280.0, 720.0));
+        let at = |zone: Zone| placed.iter().find(|p| p.zone == zone).unwrap_or_else(|| panic!("{zone:?} placed")).rect;
+        for (kit, beside) in [(Zone::CameraKitDemo, Zone::CameraPeople), (Zone::CameraKitAdd, Zone::CameraWorld)] {
+            assert!((at(kit).top() - at(beside).top()).abs() < 1.0 && (at(kit).size() - at(beside).size()).length() < 1.5, "{kit:?} level with {beside:?}, as large");
+            assert!(at(kit).right() < at(beside).left(), "{kit:?} outward of {beside:?}");
+            assert!((at(kit).left() - at(Zone::CameraTranslate).left()).abs() < 1.0, "{kit:?} in Translate's column");
+            for other in placed.iter().filter(|p| p.zone != kit && !matches!(p.zone, Zone::CameraScan | Zone::CameraCaption | Zone::CameraShareDesk | Zone::CameraAct)) {
+                assert!(!at(kit).intersects(other.rect), "{kit:?} over {:?}", other.zone);
+            }
+        }
+        let units = |zone: Zone| zone.units();
+        // In a headset: between the 3D pictures, where the length's arc is with the kit (never both), inside the cluster's width.
+        assert!(units(Zone::CameraKitDemo).left() > units(Zone::CameraWorld).right() && units(Zone::CameraKitAdd).right() < units(Zone::CameraPeople).left());
+        assert!(units(Zone::CameraKitDemo).right() < units(Zone::CameraKitAdd).left());
         let missing = Facts { no_kit: true, camera: CameraNow { kit: Some(false), ..Default::default() }, ..facts() };
-        let (first, second) = camera_words(&missing).expect("it says the kit is missing");
-        assert_eq!(first, tr("This avatar has no capture kit"));
-        assert!(!second.contains(tr("Wear the demo avatar")), "nothing offered where it cannot be done: {second}");
-        assert!(items(Zone::CameraAct, Zone::CameraAct.units().size(), &missing).is_empty());
-        let offered = Facts { camera: CameraNow { demo: Some(DemoSwitch::Offered), ..missing.camera.clone() }, ..missing.clone() };
-        assert_eq!(items(Zone::CameraAct, Zone::CameraAct.units().size(), &offered).first().map(|i| i.action), Some(Action::DemoAvatar));
-        let busy = Facts { camera: CameraNow { demo: Some(DemoSwitch::Busy), ..missing.camera.clone() }, ..missing.clone() };
-        assert_eq!(items(Zone::CameraAct, Zone::CameraAct.units().size(), &busy).first().map(|i| i.action), Some(Action::Idle), "a second press while it switches does nothing");
-        let failed = Facts { camera: CameraNow { demo: Some(DemoSwitch::Failed("VRChat said no".into())), ..missing.camera.clone() }, ..missing.clone() };
-        assert_eq!(camera_words(&failed).map(|w| w.1), Some("VRChat said no".to_string()));
-        // Pointed at, a greyed tile says the same.
-        let pointed = Facts { pointed: Some(Action::Picture(PhotoMode::People)), ..offered.clone() };
-        assert_eq!(camera_words(&pointed).map(|w| w.0), Some(tr("This avatar has no capture kit").to_string()));
+        assert!(!needed(Zone::CameraLength, &missing) && needed(Zone::CameraKitDemo, &missing), "never with the length's arc");
+        for zone in Zone::CAMERA.iter().filter(|z| z.in_camera_cluster() && !matches!(z, Zone::CameraKitDemo | Zone::CameraKitAdd | Zone::CameraLength)) {
+            for kit in [Zone::CameraKitDemo, Zone::CameraKitAdd] {
+                assert!(!units(kit).intersects(units(*zone)), "{kit:?} over {zone:?} in a headset");
+            }
+        }
     }
 
     /// Enzo (F17): the camera's QR code tile looks for a code around the camera and stops; while it looks, the words under the tiles say so, and say when VRChat's

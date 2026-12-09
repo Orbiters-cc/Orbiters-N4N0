@@ -324,6 +324,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("orbit-camera") {
         return orbit::camera_shots(&out);
     }
+    if only.as_deref() == Some("orbit-camera-b1209") {
+        return orbit::b1209_kit_shots(&out);
+    }
     if only.as_deref() == Some("r18-share") {
         return orbit::r18_share_shots(&out);
     }
@@ -2690,6 +2693,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         "projects-avatars-mid",
         "projects-avatars-open",
         "projects-choice",
+        "projects-add-n4n0-worn",
+        "projects-add-n4n0-pick",
         "projects-ready",
         "projects-capture",
         "projects-crossfade",

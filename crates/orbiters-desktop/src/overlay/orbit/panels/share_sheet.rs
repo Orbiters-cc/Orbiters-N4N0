@@ -525,9 +525,10 @@ mod tests {
         }
     }
 
-    /// The row is up only beside the camera in a headset, and not while the demo avatar's button takes its line.
+    /// The row is up only beside the camera in a headset. Batch 1209: the demo avatar's button no longer takes its line (it is a tile beside the
+    /// 3D pictures), so the row stays up without the kit too.
     #[test]
-    fn the_row_is_away_while_the_demo_avatar_s_button_is_up() {
+    fn the_row_is_up_beside_the_camera_in_a_headset_kit_or_not() {
         use super::super::{needed, CameraNow, DemoSwitch, Facts};
         use crate::overlay::orbit::zones::Zone;
         let up = Facts { camera: CameraNow { share: Some(view()), ..Default::default() }, ..Default::default() };
@@ -535,7 +536,7 @@ mod tests {
         let desk = Facts { desktop: true, ..up.clone() };
         assert!(!needed(Zone::CameraShare, &desk) && needed(Zone::CameraShareDesk, &desk));
         let no_kit = Facts { no_kit: true, camera: CameraNow { demo: Some(DemoSwitch::Offered), ..up.camera.clone() }, ..up.clone() };
-        assert!(needed(Zone::CameraAct, &no_kit) && !needed(Zone::CameraShare, &no_kit));
+        assert!(needed(Zone::CameraShare, &no_kit) && needed(Zone::CameraKitDemo, &no_kit));
     }
 
     /// A row presses its friend, by who they are; Send is off until someone is chosen; arrows only where there is a page.

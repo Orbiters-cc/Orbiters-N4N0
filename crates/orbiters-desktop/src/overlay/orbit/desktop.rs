@@ -3102,11 +3102,18 @@ mod tests {
                 snap.camera_open_said = Some(true);
                 if looking {
                     snap.camera_tools.qr = crate::controller::camera_tools::Qr::Looking;
+                } else {
+                    // Batch 1209: an avatar known without the capture kit: its two tiles beside the 3D pictures take the mouse too.
+                    snap.worn_kit = Some(false);
                 }
                 let (panels, windows, stand_in, origin) = put_up_as(Around::Camera, client, false, zones::camera_on_screen(panel, client), snap);
                 hit_testing_reads_the_pixels(origin, &stand_in);
-                let column = [Zone::CameraPeople, Zone::CameraWorld, Zone::CameraRecord, Zone::CameraQr, Zone::CameraTranslate];
-                for zone in column {
+                let mut column = vec![Zone::CameraPeople, Zone::CameraWorld, Zone::CameraRecord, Zone::CameraQr, Zone::CameraTranslate];
+                if !looking {
+                    column.extend([Zone::CameraKitDemo, Zone::CameraKitAdd]);
+                }
+                assert_eq!(panels.all().any(|p| p.zone == Zone::CameraKitAdd && p.shown), !looking, "{client:?}: the kit tiles only without the kit");
+                for zone in column.iter().copied() {
                     let part = panels.all().find(|p| p.zone == zone && p.shown).unwrap_or_else(|| panic!("{client:?}: no {zone:?}"));
                     let middle = part.placed.rect.center();
                     let got = under(POINT { x: origin.x as i32 + middle.x as i32, y: origin.y as i32 + middle.y as i32 });

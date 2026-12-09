@@ -174,6 +174,12 @@ pub enum Zone {
     /// Translate, in a headset: beside the QR code, out from the column (both read what the camera shows); the column has no room for a fifth tile
     /// down VRChat's panel (batch 1130 M round 10).
     CameraTranslate,
+    /// Only while the avatar worn is known to have no capture kit (Enzo, batch 1209): beside the two locked 3D pictures, where nothing else is,
+    /// the way to take one now (the public N4N0 demo avatar) and the way to have one's own avatar take them (Orbiters' window on Unity
+    /// projects, its dialog that adds N4N0 open). On the desktop the column's outer slots by the 3D pictures; in a headset between them,
+    /// where the length's arc is with the kit.
+    CameraKitDemo,
+    CameraKitAdd,
     CameraCaption,
     CameraAct,
     CameraScan,
@@ -282,7 +288,7 @@ impl Zone {
         [Zone::WingName, Zone::WingWorlds, Zone::WingYouTube, Zone::WingInstances, Zone::WingPictures, Zone::WingTalk, Zone::WingAll, Zone::WingSocial, Zone::WingPlaying, Zone::QmCaption, Zone::QmStop, Zone::QmShare];
 
     /// The zones around a menu.
-    pub const CAMERA: [Zone; 21] = [
+    pub const CAMERA: [Zone; 23] = [
         Zone::CameraScan,
         Zone::CameraTimer,
         Zone::CameraLength,
@@ -297,6 +303,8 @@ impl Zone {
         Zone::CameraRecord,
         Zone::CameraQr,
         Zone::CameraTranslate,
+        Zone::CameraKitDemo,
+        Zone::CameraKitAdd,
         Zone::CameraCaption,
         Zone::CameraAct,
         Zone::CameraWebBar,
@@ -380,12 +388,29 @@ impl Zone {
             || self == Zone::CameraRecord
     }
 
+    /// Two parts that never show together, which may share a place: the length's arc needs the capture kit, the kit's two buttons its
+    /// absence (batch 1209).
+    pub fn never_with(self, other: Zone) -> bool {
+        let kit = |z: Zone| matches!(z, Zone::CameraKitDemo | Zone::CameraKitAdd);
+        (self == Zone::CameraLength && kit(other)) || (kit(self) && other == Zone::CameraLength)
+    }
+
     /// One of the round buttons and arcs that float together over VRChat's camera in a headset, or above a hand (batch 1206, Enzo's draft): each
     /// a part of its own on its own spring.
     pub fn in_camera_cluster(self) -> bool {
         matches!(
             self,
-            Zone::CameraWorld | Zone::CameraPeople | Zone::CameraTimer | Zone::CameraLength | Zone::CameraQr | Zone::CameraTranslate | Zone::CameraLeftHand | Zone::CameraReposition | Zone::CameraRightHand
+            Zone::CameraWorld
+                | Zone::CameraPeople
+                | Zone::CameraTimer
+                | Zone::CameraLength
+                | Zone::CameraQr
+                | Zone::CameraTranslate
+                | Zone::CameraLeftHand
+                | Zone::CameraReposition
+                | Zone::CameraRightHand
+                | Zone::CameraKitDemo
+                | Zone::CameraKitAdd
         )
     }
 
@@ -454,6 +479,10 @@ impl Zone {
             Zone::CameraReposition => cluster(-36.0, -80.0, 36.0, -14.0),
             Zone::CameraRightHand => cluster(40.0, -66.0, 108.0, 0.0),
             Zone::CameraRecord => camera_tile(2),
+            // Without the capture kit (batch 1209): between the locked 3D pictures, under the timer's arc, where the length's arc is with
+            // the kit (it never shows without: [`super::panels::needed`]); side by side, inside the cluster's width.
+            Zone::CameraKitDemo => cluster(-126.0, -202.0, -6.0, -106.0),
+            Zone::CameraKitAdd => cluster(6.0, -202.0, 126.0, -106.0),
             // Under VRChat's row of buttons, from the column's outer edge: what the tiles have to say, and a button for it at its end.
             Zone::CameraCaption => r(CAMERA_COLUMN_OUT, CAMERA_UNDER[0], 64.0, CAMERA_UNDER[1]),
             Zone::CameraAct => r(72.0, CAMERA_UNDER[0], 296.0, CAMERA_UNDER[0] + 34.0),
@@ -633,6 +662,9 @@ pub fn camera_on_screen(panel: Rect, client: Vec2) -> Vec<Placed> {
         (Zone::CameraQr, tile(3)),
         // Translate beside the QR code, outward, as in a headset (batch 1206).
         (Zone::CameraTranslate, tile(3).translate(vec2(-(CAMERA_TILE[0] + 6.0) * unit, 0.0))),
+        // Without the capture kit (batch 1209): the slots outward of the two 3D pictures, the column's left, empty otherwise.
+        (Zone::CameraKitDemo, tile(0).translate(vec2(-(CAMERA_TILE[0] + 6.0) * unit, 0.0))),
+        (Zone::CameraKitAdd, tile(1).translate(vec2(-(CAMERA_TILE[0] + 6.0) * unit, 0.0))),
         (Zone::CameraCaption, caption),
         (Zone::CameraAct, act),
         (Zone::CameraScan, scan),
@@ -1117,7 +1149,7 @@ mod tests {
                 let r = at(*zone);
                 assert!(r.bottom() <= -CAMERA_HALF[1] - CAMERA_SCAN_OUT - 4.0, "{zone:?} is not over the camera's top edge: {r:?}");
                 for other in &cluster {
-                    assert!(zone == other || !r.intersects(at(*other)), "{zone:?} over {other:?}");
+                    assert!(zone == other || zone.never_with(*other) || !r.intersects(at(*other)), "{zone:?} over {other:?}");
                 }
             }
             for zone in [Zone::CameraWebBar, Zone::CameraWeb] {
@@ -1164,7 +1196,7 @@ mod tests {
             assert!(find(Zone::CameraCaption).unwrap().top() >= find(Zone::CameraQr).unwrap().bottom(), "the words under the cluster, toward the hand");
             for p in &on {
                 for q in &on {
-                    assert!(p.zone == q.zone || !p.rect.intersects(q.rect), "{:?} over {:?}", p.zone, q.zone);
+                    assert!(p.zone == q.zone || p.zone.never_with(q.zone) || !p.rect.intersects(q.rect), "{:?} over {:?}", p.zone, q.zone);
                 }
             }
         }
@@ -1199,7 +1231,9 @@ mod tests {
                 assert!(!p.rect.intersects(buttons), "{client:?}: {:?} on VRChat's buttons", p.zone);
                 // The desktop keeps its column's tiles (batch 1206 changed the headset's alone).
                 let own = match p.zone {
-                    Zone::CameraPeople | Zone::CameraWorld | Zone::CameraRecord | Zone::CameraQr | Zone::CameraTranslate => vec2(CAMERA_TILE[0], CAMERA_TILE[1]),
+                    Zone::CameraPeople | Zone::CameraWorld | Zone::CameraRecord | Zone::CameraQr | Zone::CameraTranslate | Zone::CameraKitDemo | Zone::CameraKitAdd => {
+                        vec2(CAMERA_TILE[0], CAMERA_TILE[1])
+                    }
                     Zone::CameraTimer => vec2(CAMERA_TILE[0], CAMERA_TIMER[1]),
                     _ => p.zone.units().size(),
                 };

@@ -2283,52 +2283,53 @@ fn a_code_found_beside_the_camera_opens_its_page_over_it_once() {
     assert!(person.panels.facts.camera.web.is_none(), "the page outlived the camera");
 }
 
-/// Enzo (F16): the demo avatar is offered beside the camera only to someone signed in to VRChat through Orbiters as the one playing, with an avatar to put on and
-/// no kit on theirs; while it switches it says so and takes no second press.
+/// Enzo (batch 1209): beside the camera's locked 3D pictures, only while the avatar worn is known to have no capture kit, two tiles: the
+/// demo avatar (signed in to VRChat here or not: the API or OSC, as the world notice's switch) and "Add N4N0 to my avatar", which opens
+/// Orbiters' window on Unity projects with the avatar worn and says so here. Unknown or with the kit: neither, the grid as it was.
 #[test]
-fn the_demo_avatar_is_offered_only_where_it_can_be_put_on() {
+fn the_camera_offers_the_demo_avatar_and_add_n4n0_only_without_the_kit() {
     use crate::controller::camera_tools::Demo;
-    use super::panels::DemoSwitch;
-    let mut person = Person::new();
+    use super::panels::{camera_words, DemoSwitch};
+    let (mut person, heard) = Person::heard();
     person.around = Some(Around::Camera);
-    let mut snap = (*person.snap).clone();
-    snap.worn_kit = Some(false);
-    snap.vrchat.running = true;
-    snap.camera_tools.demo_avatar = Some("avtr_demo".into());
-    person.snap = Arc::new(snap);
-    person.turns(3);
-    assert_eq!(person.panels.facts.camera.demo, None, "offered while signed out");
-    assert!(person.find(Action::DemoAvatar).is_none());
-    let mut snap = (*person.snap).clone();
-    snap.vrchat_login.allowed = true;
-    snap.vrchat_login.user = Some(orbiters_core::vrchat_api::User { id: "usr_me".into(), display_name: "Me".into(), ..Default::default() });
-    snap.vrchat.world.local_player = Some("Me".into());
-    snap.vrchat.world.players.insert("usr_me".into(), "Me".into());
-    person.snap = Arc::new(snap);
-    person.turns(3);
+    for (kit, shown) in [(None, false), (Some(true), false), (Some(false), true)] {
+        let mut snap = (*person.snap).clone();
+        snap.worn_kit = kit;
+        snap.vrchat.running = true;
+        snap.n4n0.avatar_id = Some("avtr_worn".into());
+        person.snap = Arc::new(snap);
+        person.turns(3);
+        assert_eq!(person.find(Action::DemoAvatar).is_some(), shown, "the demo avatar's tile, kit {kit:?}");
+        assert_eq!(person.find(Action::AddKit).is_some(), shown, "Add N4N0 to my avatar, kit {kit:?}");
+    }
+    // Signed out of VRChat here: still offered (OSC puts it on).
+    assert!(person.snap.vrchat_login.user.is_none());
     assert_eq!(person.panels.facts.camera.demo, Some(DemoSwitch::Offered));
-    assert!(person.find(Action::DemoAvatar).is_some(), "no button where it can be done");
-    // Another account than the one playing: not offered.
-    let mut other = (*person.snap).clone();
-    other.vrchat_login.user = Some(orbiters_core::vrchat_api::User { id: "usr_other".into(), ..Default::default() });
-    let mine = std::mem::replace(&mut person.snap, Arc::new(other));
-    person.turns(3);
-    assert_eq!(person.panels.facts.camera.demo, None, "offered to another account than the one playing");
-    person.snap = mine;
-    person.turns(3);
+    person.press(Action::DemoAvatar);
+    assert_eq!(heard.demo.load(std::sync::atomic::Ordering::Relaxed), 1, "the demo avatar asked of VRChat");
+    // While it switches: its tile says so, and a second press does nothing.
     let mut snap = (*person.snap).clone();
     snap.camera_tools.demo = Demo::Busy;
     person.snap = Arc::new(snap);
     person.turns(3);
     assert_eq!(person.panels.facts.camera.demo, Some(DemoSwitch::Busy));
     assert!(person.find(Action::DemoAvatar).is_none(), "a second press while it switches");
-    // No avatar to put on (none configured): nothing offered, whatever else.
+    // While a recording runs it cannot be put on: the tile stays, greyed, and a press asks nothing.
     let mut snap = (*person.snap).clone();
     snap.camera_tools.demo = Demo::Idle;
-    snap.camera_tools.demo_avatar = None;
+    snap.capture.state = crate::state::CaptureState::Recording;
     person.snap = Arc::new(snap);
     person.turns(3);
     assert_eq!(person.panels.facts.camera.demo, None);
+    person.press(Action::DemoAvatar);
+    assert_eq!(heard.demo.load(std::sync::atomic::Ordering::Relaxed), 1, "nothing asked while recording");
+    let pointed = super::panels::caption(Action::DemoAvatar, &person.panels.facts).expect("pointed, it says why not");
+    assert_eq!(pointed.1, orbiters_i18n::tr(super::panels::DEMO_NOT_NOW));
+    // Add N4N0 to my avatar: the window's page with the avatar worn, and said here (the window is not in a headset's sight).
+    let pages = heard.pages.lock().unwrap().len();
+    person.press(Action::AddKit);
+    assert_eq!(heard.pages.lock().unwrap()[pages..].to_vec(), vec![crate::pages::projects::add_n4n0_page(Some("avtr_worn"))]);
+    assert_eq!(camera_words(&person.panels.facts).map(|w| w.0), Some(orbiters_i18n::tr(super::panels::OPENED_ON_DESKTOP).to_string()));
 }
 
 /// Enzo (VR feedback F6): "Clicking Write a comment does nothing". A capture's page on the sheet in VR, small in its frame as he had it, its comments opened and
@@ -2733,6 +2734,8 @@ struct Heard {
     /// The window's pages asked for, and the world favorites' reads and presses (batch 1129 D), in order.
     pages: std::sync::Mutex<Vec<String>>,
     favorites: std::sync::Mutex<Vec<String>>,
+    /// The demo avatar asked of VRChat (batch 1209).
+    demo: std::sync::atomic::AtomicUsize,
 }
 
 impl Heard {
@@ -2763,6 +2766,9 @@ impl crate::backend::Backend for Heard {
     }
     fn show_page(&self, page: &str) {
         self.pages.lock().unwrap().push(page.into());
+    }
+    fn switch_demo_avatar(&self) {
+        self.demo.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     fn world_favorites_read(&self) {
         self.favorites.lock().unwrap().push("read".into());

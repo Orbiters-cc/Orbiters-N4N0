@@ -612,10 +612,16 @@ pub(super) fn preselect(list: &[(Project, Avatar, usize)], asked: Option<&Option
     }
 }
 
+/// The avatar the picker marks as worn: the one the camera's "Add N4N0 to my avatar" asked with,
+/// else the one VRChat reports now.
+fn picker_worn(cx: &Cx, state: &State) -> Option<String> {
+    state.asked_add.clone().flatten().or_else(|| cx.snap.n4n0.avatar_id.clone())
+}
+
 fn avatar_picker(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let ctx = ui.ctx().clone();
     errors(ui, state, "avatars");
-    let worn = cx.snap.n4n0.avatar_id.clone();
+    let worn = picker_worn(cx, state);
     let list = avatar_list(state, worn.as_ref());
     if state.preselected.as_ref().is_none_or(|id| !list.iter().any(|(_, a, _)| &a.id == id)) {
         state.preselected = preselect(&list, state.asked_add.as_ref());
@@ -703,7 +709,7 @@ fn avatar_picker(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
 
 fn avatar_footer(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let ctx = ui.ctx().clone();
-    let worn = cx.snap.n4n0.avatar_id.clone();
+    let worn = picker_worn(cx, state);
     let list = avatar_list(state, worn.as_ref());
     if list.is_empty() {
         if widgets::activated(&Button::new(tr("Close")).variant(Variant::Ghost).id_salt("avatars-close").show(ui)) {

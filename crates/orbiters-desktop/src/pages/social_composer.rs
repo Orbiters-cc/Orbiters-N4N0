@@ -310,9 +310,9 @@ pub fn show(ui: &mut Ui, rect: Rect, props: &Props, draft: &mut String, way: &mu
         for (i, path) in chosen.iter().enumerate().take(carried) {
             let t = Rect::from_min_size(pos2(lead_right, bar.center().y - THUMB / 2.0), vec2(THUMB, THUMB));
             match pictures.thumbs.get(i).cloned().flatten() {
-                Some(tex) => orbiters_ui::feedback::cover(&p, t, [8.0; 4], &tex, 1.0, 1.0),
+                Some(tex) => orbiters_ui::feedback::cover(&p, t, [12.0; 4], &tex, 1.0, 1.0),
                 None => {
-                    p.rect_filled(t, theme::radius(8.0), theme::white(0.08));
+                    p.rect_filled(t, theme::radius(12.0), theme::white(0.08));
                     widgets::icon(&p, t.center(), icons::IMAGE, 14.0, theme::fg_3());
                 }
             }

@@ -429,7 +429,8 @@ pub struct SocialFacts {
     /// A picture can be joined to the message now; the picture joined (its name, its thumbnail once loaded).
     pub can_attach: bool,
     pub attached: Option<String>,
-    pub attached_picture: Option<egui::TextureId>,
+    /// The attached picture's texture and pixel dimensions, when read (rounded to follow the pill frame).
+    pub attached_picture: Option<(egui::TextureId, [usize; 2])>,
     /// N4N0's assistant, on or off, where N4N0 is on: its switch on N4N0's conversation (out of All tools with Ask N4N0's tile).
     pub assistant: Option<bool>,
     /// The message pressed: Copy, and Report… where Orbiters takes reports and it is not yours or reported already.
@@ -1664,11 +1665,15 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             let rect = item.rect;
             p.tile_filled(rect, look::radius(rect.height() / 2.0), if hovered { look::tile_hover() } else { look::tile_down() });
             let thumb = r(rect.left() + 5.0, rect.top() + 5.0, rect.height() - 10.0, rect.height() - 10.0);
+            let thumb_r = look::radius(thumb.height() / 2.0);
             match f.attached_picture {
-                Some(t) => {
-                    p.image(t, thumb, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                Some((t, size)) => {
+                    look::tile_texture(p, thumb, thumb_r, t, cover_uv(thumb, size), Color32::WHITE);
                 }
-                None => widgets::icon(p, thumb.center(), icons::IMAGE, 18.0, look::muted()),
+                None => {
+                    p.tile_filled(thumb, thumb_r, look::tile());
+                    widgets::icon(p, thumb.center(), icons::IMAGE, 18.0, look::muted());
+                }
             }
             let font = look::font(14.0, weight::SEMIBOLD);
             let name = f.attached.clone().unwrap_or_default();
@@ -2444,5 +2449,36 @@ mod tests {
                 assert!(said != words, "{language:?}: {words}");
             }
         }
+    }
+
+    #[test]
+    fn attached_thumbnail_cover_uv_preserves_aspect_without_stretching() {
+        let sq = Rect::from_min_size(pos2(0.0, 0.0), vec2(36.0, 36.0));
+        let wide = cover_uv(sq, [1920, 1080]);
+        assert!((wide.height() - 1.0).abs() < 1e-4 && (wide.width() - 1080.0 / 1920.0).abs() < 1e-4);
+        assert!((wide.center().x - 0.5).abs() < 1e-4);
+        let tall = cover_uv(sq, [1080, 1920]);
+        assert!((tall.width() - 1.0).abs() < 1e-4 && (tall.height() - 1080.0 / 1920.0).abs() < 1e-4);
+        assert!((tall.center().y - 0.5).abs() < 1e-4);
+        assert_eq!(cover_uv(sq, [100, 100]), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)));
+    }
+}
+
+/// Center-crop UV rect so a texture of pixel dimensions `size` fills `rect` without distortion.
+fn cover_uv(rect: Rect, size: [usize; 2]) -> Rect {
+    let (w, h) = (size[0] as f32, size[1] as f32);
+    if w <= 0.0 || h <= 0.0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    }
+    let img_ar = w / h;
+    let box_ar = rect.width() / rect.height();
+    if img_ar > box_ar {
+        let keep = box_ar / img_ar;
+        let pad = (1.0 - keep) * 0.5;
+        Rect::from_min_max(pos2(pad, 0.0), pos2(1.0 - pad, 1.0))
+    } else {
+        let keep = img_ar / box_ar;
+        let pad = (1.0 - keep) * 0.5;
+        Rect::from_min_max(pos2(0.0, pad), pos2(1.0, 1.0 - pad))
     }
 }

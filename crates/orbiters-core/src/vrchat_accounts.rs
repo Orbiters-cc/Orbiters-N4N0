@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
+mod readonly_vfs;
 
 /// Which VRCX family app an installation belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -196,7 +197,7 @@ fn open_source(path: &Path, vrcx0: bool) -> Option<ReadOnlyDb> {
         let raw = raw.to_str()?.replace('\\', "/").replace('%', "%25").replace('?', "%3F").replace('#', "%23");
         let mode = if immutable { "immutable=1" } else { "readonly_shm=1" };
         let uri = format!("file:{raw}?mode=ro&{mode}");
-        Connection::open_with_flags(uri, flags | OpenFlags::SQLITE_OPEN_URI).ok()?
+        Connection::open_with_flags_and_vfs(uri, flags | OpenFlags::SQLITE_OPEN_URI, readonly_vfs::name()?).ok()?
     } else {
         Connection::open_with_flags(path, flags).ok()?
     };
@@ -914,6 +915,20 @@ mod tests {
     }
 
     #[test]
+    fn the_source_vfs_refuses_sqlites_create_and_write_requests() {
+        let path = std::env::temp_dir().join(format!("vrcx-vfs-{}.sqlite3", uuid::Uuid::new_v4()));
+        let native_writer = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE;
+        let vfs = readonly_vfs::name().unwrap();
+        assert!(Connection::open_with_flags_and_vfs(&path, native_writer, vfs).is_err());
+        assert!(!path.exists());
+        Connection::open(&path).unwrap().execute_batch("CREATE TABLE invented(id INTEGER)").unwrap();
+        let reader = Connection::open_with_flags_and_vfs(&path, native_writer, vfs).unwrap();
+        assert!(reader.execute("INSERT INTO invented VALUES (1)", []).is_err());
+        drop(reader);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn reads_committed_wal_frames_while_the_writer_runs() {
         const READER: &str = "ORBITERS_TEST_VRCX0_WAL_READER";
         let child = std::env::var(READER).ok().and_then(|s| uuid::Uuid::parse_str(&s).ok());
@@ -931,7 +946,7 @@ mod tests {
         let source_bytes = || [path.clone(), sidecar(&path, "-wal"), sidecar(&path, "-shm")].map(|p| std::fs::read(p).unwrap());
         let before = source_bytes();
         let other_process = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "vrchat_accounts::tests::reads_committed_wal_frames_while_the_writer_runs", "--test-threads=1"])
+            .args(["--exact", "vrchat_accounts::tests::reads_committed_wal_frames_while_the_writer_runs", "--test-threads=6"])
             .env(READER, id.to_string()).status().unwrap();
         assert!(other_process.success());
         assert!(before == source_bytes(), "even the live WAL index must remain byte-for-byte unchanged");

@@ -1,0 +1,6 @@
+{
+  "VRChat FPS": "VRChat FPS",
+  "On the desktop, N4N0's loop is this window's own frame time; VRChat's frame time and FPS are measured by SteamVR, in VR only.": "デスクトップではN4N0のループはこのウィンドウ自身のフレーム時間です。VRChatのフレーム時間とFPSはVR時のみSteamVRが計測します。",
+  "Memory as Task Manager counts it: each program's private memory, beside the whole computer's memory in use.": "タスク マネージャーと同じ方式のメモリ使用量です。各プログラムのプライベートメモリとパソコン全体の使用メモリを並べて表示します。",
+  "frame time FPS graph CPU GPU processor graphics card memory RAM live": "フレーム時間 FPS グラフ CPU GPU プロセッサ グラフィックカード メモリ RAM ライブ"
+}

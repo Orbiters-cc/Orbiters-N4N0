@@ -62,6 +62,10 @@ pub struct Graph<'a> {
     pub joins: Vec<bool>,
     /// The newest point is fresh (within that gap of now): only then does the legend say values "now".
     pub fresh: bool,
+    /// Optional extra readout in the legend (e.g. VRChat's live FPS beside frame time).
+    pub extra_legend: Option<(Color32, String)>,
+    /// Optional extra per-point readout in the hover tooltip (aligned with `times`), `(label, value)`.
+    pub extra_tip: Option<(Color32, &'a str, Vec<Option<String>>)>,
 }
 
 /// The longest time between two joined points, for a cadence.
@@ -82,6 +86,7 @@ pub fn value(v: Option<f32>, unit: &str) -> String {
         None => crate::footprint_view::NONE.to_string(),
         Some(v) if unit == "%" && v >= 10.0 => format!("{v:.0} %"),
         Some(v) if unit == "%" => format!("{v:.1} %"),
+        Some(v) if unit == "GB" => crate::footprint_view::mb(v * 1024.0),
         Some(v) => format!("{v:.1} {unit}"),
     }
 }
@@ -145,6 +150,7 @@ pub fn legend(ui: &mut Ui, graph: &Graph) {
         .lines
         .iter()
         .map(|l| (l.color, l.stroke, format!("{}  {}", l.label, value(l.values.last().copied().flatten().filter(|_| graph.fresh), graph.unit))))
+        .chain(graph.extra_legend.as_ref().map(|(c, label)| (*c, Stroke2::Solid, label.clone())))
         .chain(graph.guide.as_ref().map(|(_, label)| (guide_color, Stroke2::Dashed, label.clone())))
         .collect();
     // Laid out in rows as wide as the card.
@@ -182,7 +188,12 @@ pub fn show(ui: &mut Ui, id: Id, graph: &Graph, height: f32, empty: &str) -> Rec
     let p = ui.painter().clone();
     let label = |t: String| Txt::new(t, 11.0).color(theme::fg_3()).mono();
     let highest = graph.lines.iter().flat_map(|l| l.values.iter().flatten().copied()).chain(graph.guide.as_ref().map(|g| g.0)).fold(0.0f32, f32::max);
-    let (top, step) = scale(highest, graph.floor);
+    let (top, step) = if graph.unit == "%" && highest <= 100.0 {
+        let (t, s) = scale(highest, graph.floor);
+        if t > 100.0 { (100.0, 25.0) } else { (t, s) }
+    } else {
+        scale(highest, graph.floor)
+    };
     // Room for the scale's numbers on the left, the times under it.
     let left_room = [top, top / 2.0].iter().map(|v| p.layout_job(label(tick(*v, step)).job(f32::INFINITY)).size().x).fold(0.0f32, f32::max) + 10.0;
     let plot = Rect::from_min_max(pos2(outer.left() + left_room, outer.top() + 16.0), pos2(outer.right() - 4.0, outer.bottom() - 20.0));
@@ -266,6 +277,11 @@ pub fn show(ui: &mut Ui, id: Id, graph: &Graph, height: f32, empty: &str) -> Rec
     let title = if ago == 0 { tr("now").to_string() } else { orbiters_i18n::tr!("{seconds} s ago", seconds = ago) };
     let mut rows: Vec<(Option<(Color32, Stroke2)>, String, String)> = vec![(None, title, String::new())];
     rows.extend(graph.lines.iter().map(|l| (Some((l.color, l.stroke)), l.label.to_string(), value(l.values[i], graph.unit))));
+    if let Some((color, label, vals)) = &graph.extra_tip {
+        if let Some(Some(v)) = vals.get(i) {
+            rows.push((Some((*color, Stroke2::Solid)), (*label).to_string(), v.clone()));
+        }
+    }
     tooltip(ui, id, pointer, plot, &rows);
     outer
 }
@@ -363,6 +379,8 @@ mod tests {
         assert_eq!(value(Some(41.26), "%"), "41 %");
         assert_eq!(value(Some(2.04), "%"), "2.0 %");
         assert_eq!(value(Some(11.46), "ms"), "11.5 ms");
+        assert_eq!(value(Some(0.5), "GB"), "512 MB");
+        assert_eq!(value(Some(6.25), "GB"), "6.2 GB");
         assert_eq!(value(None, "ms"), "—");
     }
 }

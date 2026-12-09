@@ -1,0 +1,6 @@
+{
+  "VRChat FPS": "FPS de VRChat",
+  "On the desktop, N4N0's loop is this window's own frame time; VRChat's frame time and FPS are measured by SteamVR, in VR only.": "En el escritorio, el bucle de N4N0 es el tiempo de fotograma de esta ventana; el tiempo de fotograma y los FPS de VRChat los mide SteamVR, solo en VR.",
+  "Memory as Task Manager counts it: each program's private memory, beside the whole computer's memory in use.": "Memoria como la cuenta el Administrador de tareas: la memoria privada de cada programa, junto con la memoria en uso de todo el equipo.",
+  "frame time FPS graph CPU GPU processor graphics card memory RAM live": "tiempo de fotograma FPS gráfico CPU GPU procesador tarjeta gráfica memoria RAM en vivo"
+}

@@ -72,6 +72,8 @@ pub struct App {
     rest_card: crate::window_rest::card::Card,
     /// "Restart N4N0?" while it would interrupt something (`crate::restart_ask`).
     restart_ask: Option<crate::restart_ask::Ask>,
+    /// Measures the window's own frame work time only while Settings › N4N0 companion's Live graph is visible.
+    live_meter: crate::perf::live::LiveMeter,
 }
 
 /// How long a heavy part of a page (the 3D view) stays while the window shows other pages ([`App::let_go_of_unseen`]): a
@@ -153,6 +155,7 @@ impl App {
             #[cfg(windows)]
             rest_card: Default::default(),
             restart_ask: None,
+            live_meter: crate::perf::live::LiveMeter::new(std::time::Instant::now()),
         }
     }
 
@@ -1332,8 +1335,15 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let start = std::time::Instant::now();
         self.draw(ui);
         orbiters_ui::autoscroll::paint(ui.ctx());
+        let now = std::time::Instant::now();
+        self.live_meter.turn(now.saturating_duration_since(start));
+        let ctl = &self.ctl;
+        if let Some(turns) = self.live_meter.take("window", now, || ctl.view().footprint.live) {
+            ctl.perf_live(turns);
+        }
     }
 
     /// A drag out of the window asked for in the last frame (Photos & captures' cards) runs here, once that frame is on

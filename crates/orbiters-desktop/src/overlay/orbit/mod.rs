@@ -27,6 +27,8 @@ pub mod desktop;
 #[cfg(target_os = "macos")]
 pub mod desktop_mac;
 #[cfg(windows)]
+pub(crate) mod desk_mouse;
+#[cfg(windows)]
 pub mod desk_translate;
 #[cfg(windows)]
 pub mod desk_notice;

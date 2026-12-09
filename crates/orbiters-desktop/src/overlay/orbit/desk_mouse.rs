@@ -1,0 +1,817 @@
+//! Windows Raw Input mouse listener, VRChat PlayerPrefs reader, cursor capture gating,
+//! display-refresh pacing, calibration persistence, and flight recorder for desktop translation
+//! (batch 1210).
+//!
+//! Nothing here hooks or injects input: `RIDEV_INPUTSINK` receives a passive copy of raw relative
+//! mouse counts on a dedicated message-only window (`HWND_MESSAGE`) while VRChat has focus, so
+//! VRChat's own mouse input is never delayed or intercepted.
+
+use orbiters_core::locks::*;
+use orbiters_translate::mouse_view::{CalibrationState, GateState, MouseViewFusion, VrchatInputConfig};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use windows::core::{w, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Registry::{RegCloseKey, RegEnumValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ};
+use windows::Win32::System::Threading::{CreateEventW, GetCurrentThread, GetCurrentThreadId, SetEvent, SetThreadPriority, WaitForSingleObject, THREAD_PRIORITY_LOWEST};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LMENU, VK_RMENU};
+use windows::Win32::UI::Input::{
+    GetRawInputData, RegisterRawInputDevices, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK, RID_INPUT, RIM_TYPEMOUSE,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClipCursor, GetCursorInfo, GetForegroundWindow, GetMessageW, PostThreadMessageW, RegisterClassW, TranslateMessage,
+    CURSORINFO, CURSOR_SHOWING, HWND_MESSAGE, MSG, WM_INPUT, WM_QUIT, WNDCLASSW,
+};
+
+use super::desk_translate::timing;
+
+// --------------------------------------------------------------------------------------------- cursor capture gate
+
+/// Maximum clip-rect dimension (pixels) that counts as Unity's `CursorLockMode.Locked` capture.
+/// Unity on Windows clips to a 1x1 pixel at VRChat's client center; 8 px tolerates DPI rounding.
+const LOCK_CLIP_MAX_PX: i32 = 8;
+
+/// Pure check of whether a `GetClipCursor` rectangle represents a locked cursor inside VRChat's
+/// client rectangle `[origin_x, origin_y, width, height]` in screen pixels.
+pub(crate) fn is_clip_locked(clip: [i32; 4], client_screen: [i32; 4]) -> bool {
+    let cw = clip[2] - clip[0];
+    let ch = clip[3] - clip[1];
+    if cw <= 0 || ch <= 0 || cw > LOCK_CLIP_MAX_PX || ch > LOCK_CLIP_MAX_PX {
+        return false;
+    }
+    let [cl, ct, w, h] = client_screen;
+    if w <= 0 || h <= 0 {
+        return false;
+    }
+    let margin = 8;
+    let cx = (clip[0] + clip[2]) / 2;
+    let cy = (clip[1] + clip[3]) / 2;
+    cx >= cl - margin && cx <= cl + w + margin && cy >= ct - margin && cy <= ct + h + margin
+}
+
+/// Shared overlay/window context updated by the desktop loop and read on every `WM_INPUT` packet.
+#[derive(Default)]
+pub(crate) struct GateContext {
+    pub vrchat_hwnd: AtomicIsize,
+    /// Client rectangle packed as `[left, top, width, height]` in screen pixels.
+    client_rect: Mutex<[i32; 4]>,
+    pub vrchat_menu_open: AtomicBool,
+    pub n4n0_menu_open: AtomicBool,
+    pub camera_panel: AtomicBool,
+    /// Whether covers exist (even if temporarily off-screen in grace period), so mouse packets wake
+    /// an idle overlay loop immediately.
+    pub has_covers: AtomicBool,
+}
+
+impl GateContext {
+    pub(crate) fn set_window(&self, hwnd: isize, client_screen: [i32; 4]) {
+        self.vrchat_hwnd.store(hwnd, Ordering::Relaxed);
+        *self.client_rect.locked() = client_screen;
+    }
+
+    pub(crate) fn set_menus(&self, vrchat_menu_open: bool, n4n0_menu_open: bool, camera_panel: bool, has_covers: bool) {
+        self.vrchat_menu_open.store(vrchat_menu_open, Ordering::Relaxed);
+        self.n4n0_menu_open.store(n4n0_menu_open, Ordering::Relaxed);
+        self.camera_panel.store(camera_panel, Ordering::Relaxed);
+        self.has_covers.store(has_covers, Ordering::Relaxed);
+    }
+
+    /// Probes the complete live [`GateState`] from Windows (`GetForegroundWindow`, `GetCursorInfo`,
+    /// `GetClipCursor`, `GetAsyncKeyState`) combined with the overlay's known menu state.
+    pub(crate) fn probe(&self) -> GateState {
+        let target = self.vrchat_hwnd.load(Ordering::Relaxed);
+        let client_screen = *self.client_rect.locked();
+        let (vrchat_foreground, cursor_hidden, cursor_clipped, alt_held) = probe_windows_gate(target, client_screen);
+        GateState {
+            vrchat_foreground,
+            cursor_hidden,
+            cursor_clipped,
+            vrchat_menu_open: self.vrchat_menu_open.load(Ordering::Relaxed),
+            n4n0_menu_open: self.n4n0_menu_open.load(Ordering::Relaxed),
+            alt_held,
+            camera_panel: self.camera_panel.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// Plain Win32 read-only queries for foreground window, hidden cursor, clipped lock box, and Alt.
+fn probe_windows_gate(target_hwnd: isize, client_screen: [i32; 4]) -> (bool, bool, bool, bool) {
+    if target_hwnd == 0 {
+        return (false, false, false, false);
+    }
+    // SAFETY: plain read-only Win32 queries into local structs.
+    unsafe {
+        let fg = GetForegroundWindow();
+        let vrchat_foreground = !fg.is_invalid() && fg.0 as isize == target_hwnd;
+        let mut ci = CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() };
+        let cursor_hidden = GetCursorInfo(&mut ci).is_ok() && (ci.flags.0 & CURSOR_SHOWING.0) == 0;
+        let mut clip = RECT::default();
+        let cursor_clipped = GetClipCursor(&mut clip).is_ok() && is_clip_locked([clip.left, clip.top, clip.right, clip.bottom], client_screen);
+        let alt_held = (GetAsyncKeyState(VK_LMENU.0 as i32) as u16 & 0x8000 != 0) || (GetAsyncKeyState(VK_RMENU.0 as i32) as u16 & 0x8000 != 0);
+        (vrchat_foreground, cursor_hidden, cursor_clipped, alt_held)
+    }
+}
+
+// --------------------------------------------------------------------------------------------- Windows Raw Input listener
+
+/// Counters drained per overlay turn for the flight recorder (kinds & numbers only).
+#[derive(Default)]
+pub(crate) struct MouseCounters {
+    pub dx_accepted: std::sync::atomic::AtomicI32,
+    pub dy_accepted: std::sync::atomic::AtomicI32,
+    pub packets: AtomicU32,
+    pub last_gate_bits: AtomicU32,
+}
+
+impl MouseCounters {
+    pub(crate) fn take(&self) -> (i32, i32, u32, u8) {
+        (
+            self.dx_accepted.swap(0, Ordering::Relaxed),
+            self.dy_accepted.swap(0, Ordering::Relaxed),
+            self.packets.swap(0, Ordering::Relaxed),
+            self.last_gate_bits.load(Ordering::Relaxed) as u8,
+        )
+    }
+}
+
+struct RawSink {
+    fusion: Arc<Mutex<MouseViewFusion>>,
+    gate: Arc<GateContext>,
+    counters: Arc<MouseCounters>,
+    wake_handle: isize,
+}
+
+static RAW_SINK: Mutex<Option<Arc<RawSink>>> = Mutex::new(None);
+
+unsafe extern "system" fn raw_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if msg == WM_INPUT {
+        let mut size = std::mem::size_of::<RAWINPUT>() as u32;
+        let mut raw = RAWINPUT::default();
+        // SAFETY: `raw` is a properly sized, aligned stack buffer for `GetRawInputData`.
+        let got = unsafe {
+            GetRawInputData(
+                HRAWINPUT(lparam.0 as *mut _),
+                RID_INPUT,
+                Some(&mut raw as *mut RAWINPUT as *mut _),
+                &mut size,
+                std::mem::size_of::<RAWINPUTHEADER>() as u32,
+            )
+        };
+        if got != u32::MAX && raw.header.dwType == RIM_TYPEMOUSE.0 {
+            // SAFETY: `dwType == RIM_TYPEMOUSE`, so the `mouse` union arm is active.
+            let mouse = unsafe { raw.data.mouse };
+            let relative = (mouse.usFlags.0 & MOUSE_MOVE_ABSOLUTE.0) == 0;
+            let (dx, dy) = (mouse.lLastX, mouse.lLastY);
+            if relative && (dx != 0 || dy != 0) {
+                let t = timing::seconds();
+                let sink = RAW_SINK.locked().clone();
+                if let Some(sink) = sink {
+                    let gate = sink.gate.probe();
+                    sink.counters.last_gate_bits.store(u32::from(gate.bits()), Ordering::Relaxed);
+                    sink.counters.packets.fetch_add(1, Ordering::Relaxed);
+                    let accepted = sink.fusion.locked().push_mouse(t, dx, dy, gate);
+                    if accepted {
+                        sink.counters.dx_accepted.fetch_add(dx, Ordering::Relaxed);
+                        sink.counters.dy_accepted.fetch_add(dy, Ordering::Relaxed);
+                        if sink.gate.has_covers.load(Ordering::Relaxed) && sink.wake_handle != 0 {
+                            // SAFETY: live auto-reset Win32 event owned by `RawMouse`.
+                            let _ = unsafe { SetEvent(HANDLE(sink.wake_handle as *mut _)) };
+                        }
+                    }
+                }
+            }
+        }
+        return LRESULT(0);
+    }
+    // SAFETY: default forwarding for all other messages.
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+/// Passive Windows Raw Input mouse listener (`RIDEV_INPUTSINK`) + wake event for idle-vs-display-rate pacing.
+pub(crate) struct RawMouse {
+    thread_id: u32,
+    thread: Option<std::thread::JoinHandle<()>>,
+    wake: isize,
+}
+
+impl RawMouse {
+    pub(crate) fn start(fusion: Arc<Mutex<MouseViewFusion>>, gate: Arc<GateContext>, counters: Arc<MouseCounters>) -> Option<Self> {
+        // SAFETY: unnamed auto-reset Win32 event.
+        let wake = unsafe { CreateEventW(None, false, false, PCWSTR::null()) }.ok()?;
+        let wake_raw = wake.0 as isize;
+        *RAW_SINK.locked() = Some(Arc::new(RawSink { fusion, gate, counters, wake_handle: wake_raw }));
+
+        let (tx, rx) = std::sync::mpsc::channel::<u32>();
+        let thread = std::thread::Builder::new()
+            .name("desk translate mouse".into()) // i18n: not shown (a thread's name)
+            .spawn(move || {
+                let class_name = w!("OrbitersDeskRawMouse");
+                // SAFETY: message-only window registered for passive Raw Input (`RIDEV_INPUTSINK`).
+                unsafe {
+                    let module = GetModuleHandleW(None).unwrap_or_default();
+                    let cls = WNDCLASSW { lpfnWndProc: Some(raw_wnd_proc), hInstance: module.into(), lpszClassName: class_name, ..Default::default() };
+                    let _ = RegisterClassW(&cls);
+                    let Ok(hwnd) = CreateWindowExW(Default::default(), class_name, w!(""), Default::default(), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(module.into()), None) else {
+                        let _ = tx.send(0);
+                        return;
+                    };
+                    let dev = [RAWINPUTDEVICE { usUsagePage: 0x01, usUsage: 0x02, dwFlags: RIDEV_INPUTSINK, hwndTarget: hwnd }];
+                    if let Err(e) = RegisterRawInputDevices(&dev, std::mem::size_of::<RAWINPUTDEVICE>() as u32) {
+                        log_warn!("desk translate raw mouse: RegisterRawInputDevices failed: {e}"); // i18n: not shown (a log's line)
+                        let _ = DestroyWindow(hwnd);
+                        let _ = tx.send(0);
+                        return;
+                    }
+                    let _ = tx.send(GetCurrentThreadId());
+                    let mut msg = MSG::default();
+                    while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                    let _ = DestroyWindow(hwnd);
+                }
+            })
+            .ok();
+
+        let Some(handle) = thread else {
+            *RAW_SINK.locked() = None;
+            // SAFETY: created above, closed on failure.
+            unsafe {
+                let _ = CloseHandle(wake);
+            }
+            return None;
+        };
+        match rx.recv_timeout(Duration::from_secs(2)) {
+            Ok(tid) if tid != 0 => Some(Self { thread_id: tid, thread: Some(handle), wake: wake_raw }),
+            _ => {
+                *RAW_SINK.locked() = None;
+                let _ = handle.join();
+                // SAFETY: created above, closed on failure.
+                unsafe {
+                    let _ = CloseHandle(wake);
+                }
+                None
+            }
+        }
+    }
+
+    /// Blocks until either raw mouse input arrives or `max_wait` elapses.
+    pub(crate) fn wait_idle(&self, max_wait: Duration) {
+        let ms = max_wait.as_millis().min(u128::from(u32::MAX - 1)) as u32;
+        if self.wake != 0 {
+            // SAFETY: live Win32 event owned by `self`.
+            let _ = unsafe { WaitForSingleObject(HANDLE(self.wake as *mut _), ms) };
+        } else {
+            std::thread::sleep(max_wait);
+        }
+    }
+}
+
+impl Drop for RawMouse {
+    fn drop(&mut self) {
+        *RAW_SINK.locked() = None;
+        if self.thread_id != 0 {
+            // SAFETY: stops our dedicated Raw Input message thread cleanly.
+            unsafe {
+                let _ = PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
+            }
+        }
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        if self.wake != 0 {
+            // SAFETY: owned event handle, closed once after thread exits.
+            unsafe {
+                let _ = CloseHandle(HANDLE(self.wake as *mut _));
+            }
+            self.wake = 0;
+        }
+    }
+}
+
+/// Waits for the next DWM composition / display VBlank so covers redraw at exact display rate
+/// (60 / 120 / 144 / 165 / 240 Hz) while moving, with a spin guard if DWM returns immediately.
+pub(crate) fn wait_display_refresh() {
+    let began = Instant::now();
+    // SAFETY: plain DWM synchronization query.
+    let ok = unsafe { DwmFlush() }.is_ok();
+    if !ok || began.elapsed() < Duration::from_millis(1) {
+        std::thread::sleep(Duration::from_millis(4));
+    }
+}
+
+// --------------------------------------------------------------------------------------------- VRChat PlayerPrefs reader
+
+/// A raw registry value under `HKCU\Software\VRChat\VRChat` (read-only).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RawPref {
+    pub name: String,
+    pub kind: u32,
+    pub bytes: Vec<u8>,
+}
+
+const REG_DWORD_KIND: u32 = 4;
+
+fn strip_unity_hash(name: &str) -> &str {
+    name.rsplit_once("_h").map_or(name, |(base, _)| base)
+}
+
+fn pref_as_f64(raw: &RawPref) -> Option<f64> {
+    if raw.bytes.len() == 8 {
+        let v = f64::from_le_bytes(raw.bytes[..8].try_into().ok()?);
+        return v.is_finite().then_some(v);
+    }
+    if raw.kind == REG_DWORD_KIND && raw.bytes.len() == 4 {
+        let v = f32::from_le_bytes(raw.bytes[..4].try_into().ok()?);
+        return v.is_finite().then_some(f64::from(v));
+    }
+    None
+}
+
+fn pref_as_bool(raw: &RawPref) -> Option<bool> {
+    if raw.kind == REG_DWORD_KIND && raw.bytes.len() == 4 {
+        let n = u32::from_le_bytes(raw.bytes[..4].try_into().ok()?);
+        return Some(n != 0);
+    }
+    if raw.bytes.len() == 8 {
+        let n = u64::from_le_bytes(raw.bytes[..8].try_into().ok()?);
+        return Some(n != 0);
+    }
+    None
+}
+
+/// Parses VRChat's desktop mouse sensitivity, invert-Y, and vertical FOV from raw Unity PlayerPrefs.
+///
+/// Unity on Windows stores floats as 8-byte IEEE-754 `f64` inside `REG_DWORD` values whose names
+/// carry a `_h<djb2>` suffix (e.g. `VRC_MOUSE_SENSITIVITY_h864189870`, `FIELD_OF_VIEW_h2031753091`,
+/// `VRC_INVERTED_MOUSE_h371555472`).
+pub(crate) fn parse_vrchat_prefs(values: &[RawPref]) -> VrchatInputConfig {
+    let find = |key: &str| values.iter().find(|v| strip_unity_hash(&v.name) == key);
+    let mouse_sensitivity = find("VRC_MOUSE_SENSITIVITY")
+        .and_then(pref_as_f64)
+        .map(|v| v as f32)
+        .filter(|v| v.is_finite() && *v >= 0.05 && *v <= 20.0);
+    let invert_y = find("VRC_INVERTED_MOUSE").and_then(pref_as_bool);
+    let fov_v_deg = find("FIELD_OF_VIEW")
+        .or_else(|| find("VRC_LANDSCAPE_FOV"))
+        .and_then(pref_as_f64)
+        .map(|v| v as f32)
+        .filter(|v| v.is_finite() && (20.0..=115.0).contains(v));
+    VrchatInputConfig { mouse_sensitivity, invert_y, fov_v_deg }
+}
+
+/// Reads VRChat's desktop mouse sensitivity, invert-Y, and FOV from `HKCU\Software\VRChat\VRChat`
+/// (strictly read-only).
+pub(crate) fn read_vrchat_input_config() -> VrchatInputConfig {
+    let mut key = HKEY::default();
+    // SAFETY: read-only open of VRChat's PlayerPrefs key.
+    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, w!("Software\\VRChat\\VRChat"), None, KEY_READ, &mut key) } != ERROR_SUCCESS {
+        return VrchatInputConfig::default();
+    }
+    let mut raw = Vec::new();
+    let mut name = vec![0u16; 512];
+    let mut bytes = vec![0u8; 64];
+    for index in 0.. {
+        let mut name_len = name.len() as u32;
+        let mut size = bytes.len() as u32;
+        let mut kind = 0u32;
+        // SAFETY: buffer lengths match the passed mutable slices.
+        let status = unsafe {
+            RegEnumValueW(key, index, Some(PWSTR(name.as_mut_ptr())), &mut name_len, None, Some(&mut kind), Some(bytes.as_mut_ptr()), Some(&mut size))
+        };
+        if status == ERROR_NO_MORE_ITEMS {
+            break;
+        }
+        if status != ERROR_SUCCESS {
+            continue;
+        }
+        let value_name = String::from_utf16_lossy(&name[..name_len as usize]);
+        let base = strip_unity_hash(&value_name);
+        if matches!(base, "VRC_MOUSE_SENSITIVITY" | "VRC_INVERTED_MOUSE" | "FIELD_OF_VIEW" | "VRC_LANDSCAPE_FOV") {
+            raw.push(RawPref { name: value_name, kind, bytes: bytes[..size as usize].to_vec() });
+        }
+    }
+    // SAFETY: closed once.
+    unsafe {
+        let _ = RegCloseKey(key);
+    }
+    parse_vrchat_prefs(&raw)
+}
+
+// --------------------------------------------------------------------------------------------- calibration persistence
+
+pub(crate) fn calibration_path() -> PathBuf {
+    orbiters_core::paths::config_dir().join("desk-translate-mouse.json")
+}
+
+pub(crate) fn load_calibration(path: &Path) -> Option<CalibrationState> {
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str::<CalibrationState>(&text).ok().map(CalibrationState::sanitized)
+}
+
+pub(crate) fn save_calibration(path: &Path, cal: &CalibrationState) {
+    let Some(parent) = path.parent() else { return };
+    if std::fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    let Ok(json) = serde_json::to_string_pretty(&cal.sanitized()) else { return };
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, json).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
+}
+
+// --------------------------------------------------------------------------------------------- flight recorder
+
+/// Maximum disk budget for desktop translate flight logs (`<logs>/flight/desk-translate-*.jsonl`).
+const FLIGHT_BUDGET_BYTES: u64 = 32 << 20;
+const FLIGHT_SEGMENT: Duration = Duration::from_secs(60);
+const FLIGHT_QUEUE: usize = 4096;
+/// Duration of an explicit "Record two minutes" recording (`RECORD_FLAG`).
+pub(crate) const FLAG_RECORD_FOR: Duration = Duration::from_secs(120);
+
+/// Latency breakdown measured for each frame/update (milliseconds).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct LatencyParts {
+    /// WGC capture age / delivery latency (ms).
+    pub capture_ms: f32,
+    /// Tracking time: mouse input age or optical frame step time (ms).
+    pub track_ms: f32,
+    /// Overlay projection + `UpdateLayeredWindow` draw time (ms).
+    pub draw_ms: f32,
+    /// Time from draw end to next DWM display refresh (`shows_at - now`, ms).
+    pub present_ms: f32,
+}
+
+/// Strictly numeric / kind-only flight record: NEVER contains any text read from the screen.
+#[derive(Clone, Debug)]
+pub(crate) enum FlightRec {
+    Start {
+        t: f64,
+        vrc_sens: f32,
+        vrc_fov: Option<f32>,
+        vrc_invert: Option<bool>,
+        dpc: f32,
+        lag_ms: f32,
+        client: [u32; 2],
+    },
+    Frame {
+        t: f64,
+        t_present: f64,
+        gate_bits: u8,
+        gate_open: bool,
+        mx: i32,
+        my: i32,
+        packets: u32,
+        pred: [f32; 2],
+        opt: [f32; 2],
+        corr: [f32; 2],
+        pending: [f32; 2],
+        fov: f32,
+        dpc: f32,
+        lag_ms: f32,
+        lat: LatencyParts,
+        covers: u32,
+        shown: u32,
+        clipped: u32,
+        away: u32,
+    },
+    Optical {
+        t: f64,
+        t_frame: f64,
+        sure: bool,
+        opt_delta: [f32; 2],
+        mouse_delta: [f32; 2],
+        err: [f32; 2],
+        res_px: f32,
+        moved_px: f32,
+        step_ms: f32,
+        lines: u32,
+        ncc_ran: u32,
+        ncc_hit: u32,
+        dpc: f32,
+        lag_ms: f32,
+        fov: f32,
+        suppressed: bool,
+    },
+    Look {
+        t: f64,
+        cost_ms: u32,
+        speed: f32,
+        quads: u32,
+        tracks: u32,
+        skipped_blur: bool,
+    },
+}
+
+/// Non-blocking JSONL flight recorder for desktop translation, off by default.
+///
+/// Activated only by an existing diagnostics switch:
+/// - `<logs>/translation-record.on` (Settings -> Translation -> "Record two minutes"), or
+/// - `Settings::mismatch.buttons` (Settings -> Privacy -> Beta feedback, off by default).
+///
+/// Writes to `<logs>/flight/desk-translate-<unix_ms>.jsonl`.
+pub(crate) struct DeskFlight {
+    tx: SyncSender<FlightRec>,
+    dropped: Arc<AtomicU64>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    pub flag_until: Option<Instant>,
+    flag_path: Option<PathBuf>,
+}
+
+impl DeskFlight {
+    pub(crate) fn flight_dir() -> PathBuf {
+        orbiters_core::paths::logs_dir().join("flight")
+    }
+
+    pub(crate) fn start_in(dir: PathBuf, flag_path: Option<PathBuf>, flag_until: Option<Instant>) -> Option<Self> {
+        let (tx, rx) = sync_channel(FLIGHT_QUEUE);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let thread = std::thread::Builder::new()
+            .name("desk translate flight".into()) // i18n: not shown (a thread's name)
+            .spawn(move || flight_loop(dir, rx))
+            .ok()?;
+        Some(Self { tx, dropped, thread: Some(thread), flag_until, flag_path })
+    }
+
+    pub(crate) fn push(&self, rec: FlightRec) {
+        if let Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) = self.tx.try_send(rec) {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Remaining seconds for an explicit two-minute `RECORD_FLAG` recording (`None` if driven by Beta feedback).
+    pub(crate) fn recording_left_s(&self) -> Option<u32> {
+        self.flag_until.map(|until| until.saturating_duration_since(Instant::now()).as_secs() as u32)
+    }
+
+    pub(crate) fn flag_expired(&self) -> bool {
+        self.flag_until.is_some_and(|until| Instant::now() >= until)
+    }
+}
+
+impl Drop for DeskFlight {
+    fn drop(&mut self) {
+        if let Some(p) = self.flag_path.take() {
+            if self.flag_expired() {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+        // Dropping `tx` happens after `drop` returns; swap with a dummy channel so the writer thread exits cleanly.
+        let (tx, _) = sync_channel(1);
+        self.tx = tx;
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+fn unix_ms() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis())
+}
+
+fn prune_flight_dir(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut files: Vec<(String, PathBuf, u64)> = entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("desk-translate-") || !name.ends_with(".jsonl") {
+                return None;
+            }
+            let len = e.metadata().ok()?.len();
+            Some((name, e.path(), len))
+        })
+        .collect();
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut total: u64 = files.iter().map(|f| f.2).sum();
+    for (_, path, len) in files {
+        if total <= FLIGHT_BUDGET_BYTES {
+            break;
+        }
+        if std::fs::remove_file(path).is_ok() {
+            total = total.saturating_sub(len);
+        }
+    }
+}
+
+fn format_rec(rec: &FlightRec, out: &mut String) {
+    use std::fmt::Write as _;
+    match rec {
+        FlightRec::Start { t, vrc_sens, vrc_fov, vrc_invert, dpc, lag_ms, client } => {
+            let fov = vrc_fov.map_or_else(|| "null".into(), |v| format!("{v:.2}"));
+            let inv = vrc_invert.map_or("null", |b| if b { "true" } else { "false" });
+            let _ = write!(
+                out,
+                "{{\"k\":\"start\",\"t\":{t:.4},\"vrc_sens\":{vrc_sens:.3},\"vrc_fov\":{fov},\"vrc_invert\":{inv},\"dpc\":{dpc:.5},\"lag_ms\":{lag_ms:.2},\"client\":[{},{}]}}",
+                client[0], client[1]
+            );
+        }
+        FlightRec::Frame { t, t_present, gate_bits, gate_open, mx, my, packets, pred, opt, corr, pending, fov, dpc, lag_ms, lat, covers, shown, clipped, away } => {
+            let _ = write!(
+                out,
+                "{{\"k\":\"frame\",\"t\":{t:.4},\"t_pres\":{t_present:.4},\"gate\":{},\"gbits\":{gate_bits},\"mx\":{mx},\"my\":{my},\"pkts\":{packets},\"pred\":[{:.5},{:.5}],\"opt\":[{:.5},{:.5}],\"corr\":[{:.5},{:.5}],\"pend\":[{:.5},{:.5}],\"fov\":{fov:.1},\"dpc\":{dpc:.5},\"lag_ms\":{lag_ms:.2},\"cap_ms\":{:.2},\"trk_ms\":{:.2},\"draw_ms\":{:.2},\"pres_ms\":{:.2},\"covers\":{covers},\"shown\":{shown},\"clipped\":{clipped},\"away\":{away}}}",
+                u8::from(*gate_open),
+                pred[0],
+                pred[1],
+                opt[0],
+                opt[1],
+                corr[0],
+                corr[1],
+                pending[0],
+                pending[1],
+                lat.capture_ms,
+                lat.track_ms,
+                lat.draw_ms,
+                lat.present_ms,
+            );
+        }
+        FlightRec::Optical { t, t_frame, sure, opt_delta, mouse_delta, err, res_px, moved_px, step_ms, lines, ncc_ran, ncc_hit, dpc, lag_ms, fov, suppressed } => {
+            let _ = write!(
+                out,
+                "{{\"k\":\"opt\",\"t\":{t:.4},\"t_frame\":{t_frame:.4},\"sure\":{},\"opt_d\":[{:.5},{:.5}],\"mouse_d\":[{:.5},{:.5}],\"err\":[{:.5},{:.5}],\"res_px\":{res_px:.2},\"moved_px\":{moved_px:.1},\"step_ms\":{step_ms:.2},\"lines\":{lines},\"ncc_ran\":{ncc_ran},\"ncc_hit\":{ncc_hit},\"dpc\":{dpc:.5},\"lag_ms\":{lag_ms:.2},\"fov\":{fov:.1},\"supp\":{}}}",
+                u8::from(*sure),
+                opt_delta[0],
+                opt_delta[1],
+                mouse_delta[0],
+                mouse_delta[1],
+                err[0],
+                err[1],
+                u8::from(*suppressed),
+            );
+        }
+        FlightRec::Look { t, cost_ms, speed, quads, tracks, skipped_blur } => {
+            let _ = write!(
+                out,
+                "{{\"k\":\"look\",\"t\":{t:.4},\"cost_ms\":{cost_ms},\"speed\":{speed:.3},\"quads\":{quads},\"tracks\":{tracks},\"skipped_blur\":{}}}",
+                u8::from(*skipped_blur),
+            );
+        }
+    }
+}
+
+fn flight_loop(dir: PathBuf, rx: Receiver<FlightRec>) {
+    // SAFETY: lower writer priority so game and overlay come first.
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    }
+    let _ = std::fs::create_dir_all(&dir);
+    let mut seg: Option<(std::io::BufWriter<std::fs::File>, Instant)> = None;
+    let mut line = String::with_capacity(384);
+    let mut flushed = Instant::now();
+    loop {
+        let rec = match rx.recv_timeout(Duration::from_millis(500)) {
+            Ok(r) => Some(r),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        if seg.as_ref().is_some_and(|(_, began)| began.elapsed() >= FLIGHT_SEGMENT) {
+            if let Some((mut w, _)) = seg.take() {
+                let _ = w.flush();
+            }
+        }
+        if let Some(rec) = rec {
+            if seg.is_none() {
+                prune_flight_dir(&dir);
+                let path = dir.join(format!("desk-translate-{:015}.jsonl", unix_ms()));
+                if let Ok(file) = std::fs::File::create(&path) {
+                    seg = Some((std::io::BufWriter::new(file), Instant::now()));
+                }
+            }
+            if let Some((w, _)) = seg.as_mut() {
+                line.clear();
+                format_rec(&rec, &mut line);
+                line.push('\n');
+                let _ = w.write_all(line.as_bytes());
+            }
+        }
+        if flushed.elapsed() >= Duration::from_secs(1) {
+            flushed = Instant::now();
+            if let Some((w, _)) = seg.as_mut() {
+                let _ = w.flush();
+            }
+        }
+    }
+    if let Some((mut w, _)) = seg.take() {
+        let _ = w.flush();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_unity_playerprefs_raw_bytes() {
+        let raw = vec![
+            RawPref { name: "VRC_MOUSE_SENSITIVITY_h864189870".into(), kind: 4, bytes: 1.75_f64.to_le_bytes().to_vec() },
+            RawPref { name: "VRC_INVERTED_MOUSE_h371555472".into(), kind: 4, bytes: 1_u32.to_le_bytes().to_vec() },
+            RawPref { name: "FIELD_OF_VIEW_h2031753091".into(), kind: 4, bytes: 75.0_f64.to_le_bytes().to_vec() },
+        ];
+        let cfg = parse_vrchat_prefs(&raw);
+        assert_eq!(cfg.mouse_sensitivity, Some(1.75));
+        assert_eq!(cfg.invert_y, Some(true));
+        assert_eq!(cfg.fov_v_deg, Some(75.0));
+
+        // Out-of-range values are rejected safely; falls back to VRC_LANDSCAPE_FOV.
+        let raw2 = vec![
+            RawPref { name: "VRC_MOUSE_SENSITIVITY_h864189870".into(), kind: 4, bytes: 0.0_f64.to_le_bytes().to_vec() },
+            RawPref { name: "VRC_INVERTED_MOUSE_h371555472".into(), kind: 4, bytes: 0_u32.to_le_bytes().to_vec() },
+            RawPref { name: "VRC_LANDSCAPE_FOV_h3103793630".into(), kind: 4, bytes: 60.0_f64.to_le_bytes().to_vec() },
+        ];
+        let cfg2 = parse_vrchat_prefs(&raw2);
+        assert_eq!(cfg2.mouse_sensitivity, None);
+        assert_eq!(cfg2.invert_y, Some(false));
+        assert_eq!(cfg2.fov_v_deg, Some(60.0));
+    }
+
+    #[test]
+    fn clip_rect_distinguishes_locked_mouse_look_from_free_cursor() {
+        let client = [100, 50, 1920, 1080];
+        // Unity CursorLockMode.Locked: 1x1 pixel at center of client area
+        assert!(is_clip_locked([1060, 590, 1061, 591], client));
+        // Full monitor / Quick Menu / Chatbox free cursor
+        assert!(!is_clip_locked([0, 0, 2560, 1440], client));
+        // Confined to whole window (not locked)
+        assert!(!is_clip_locked([100, 50, 2020, 1130], client));
+        // Small clip on another monitor outside VRChat's client rect
+        assert!(!is_clip_locked([3000, 500, 3001, 501], client));
+    }
+
+    #[test]
+    fn calibration_persists_and_sanitizes() {
+        let dir = std::env::temp_dir().join(format!("orbiters-desk-cal-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("desk-translate-mouse.json");
+        let cal = CalibrationState { base_deg_per_count: 0.21, y_scale: 1.0, invert_y: true, fov_v_deg: 68.0, game_latency_s: 0.022, sens_samples: 30, lag_samples: 5, last_r2: 0.96 };
+        save_calibration(&path, &cal);
+        let loaded = load_calibration(&path).expect("loaded");
+        assert_eq!(loaded, cal);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flight_recorder_writes_valid_numeric_jsonl() {
+        let dir = std::env::temp_dir().join(format!("orbiters-desk-flight-{}", uuid::Uuid::new_v4()));
+        {
+            let flight = DeskFlight::start_in(dir.clone(), None, None).expect("started");
+            flight.push(FlightRec::Start { t: 1.0, vrc_sens: 1.0, vrc_fov: Some(60.0), vrc_invert: Some(false), dpc: 0.15, lag_ms: 16.0, client: [1920, 1080] });
+            flight.push(FlightRec::Frame {
+                t: 1.016,
+                t_present: 1.024,
+                gate_bits: GateState::OPEN.bits(),
+                gate_open: true,
+                mx: 12,
+                my: -3,
+                packets: 4,
+                pred: [-0.03, 0.01],
+                opt: [-0.029, 0.01],
+                corr: [0.001, 0.0],
+                pending: [0.0, 0.0],
+                fov: 60.0,
+                dpc: 0.15,
+                lag_ms: 16.0,
+                lat: LatencyParts { capture_ms: 4.0, track_ms: 0.3, draw_ms: 0.4, present_ms: 8.0 },
+                covers: 7,
+                shown: 6,
+                clipped: 1,
+                away: 1,
+            });
+            flight.push(FlightRec::Optical {
+                t: 1.016,
+                t_frame: 1.014,
+                sure: true,
+                opt_delta: [-0.03, 0.01],
+                mouse_delta: [-0.03, 0.01],
+                err: [0.0, 0.0],
+                res_px: 0.4,
+                moved_px: 18.5,
+                step_ms: 5.5,
+                lines: 7,
+                ncc_ran: 4,
+                ncc_hit: 4,
+                dpc: 0.15,
+                lag_ms: 16.0,
+                fov: 60.0,
+                suppressed: false,
+            });
+            flight.push(FlightRec::Look { t: 1.02, cost_ms: 420, speed: 0.02, quads: 7, tracks: 7, skipped_blur: false });
+        }
+        let files: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).collect();
+        assert_eq!(files.len(), 1);
+        let text = std::fs::read_to_string(&files[0]).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 4);
+        for l in lines {
+            let v: serde_json::Value = serde_json::from_str(l).expect("valid json");
+            assert!(v.get("k").is_some());
+            assert!(v.get("text").is_none(), "never writes screen text");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

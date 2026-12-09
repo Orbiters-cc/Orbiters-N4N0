@@ -785,6 +785,7 @@ mod tests {
                 crop_norm: None,
                 prefer_stream_copy: true,
                 quality: VideoQuality::Balanced,
+                cancel: None,
             },
             |_| {},
         )
@@ -805,6 +806,7 @@ mod tests {
                 crop_norm: None,
                 prefer_stream_copy: true,
                 quality: VideoQuality::Balanced,
+                cancel: None,
             },
             |_| {},
         )

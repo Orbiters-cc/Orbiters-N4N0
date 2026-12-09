@@ -461,6 +461,7 @@ impl VideoViewer {
                     crop_norm: None,
                     prefer_stream_copy: true,
                     quality,
+                    cancel: None,
                 },
                 |p| {
                     prog.store((p.clamp(0.0, 1.0) * 1000.0) as u32, Ordering::Relaxed);

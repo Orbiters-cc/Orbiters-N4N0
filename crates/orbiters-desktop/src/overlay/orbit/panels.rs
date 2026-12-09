@@ -3908,14 +3908,14 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::StopRecording => (tr("Stop recording").into(), tr("Orbiters then turns it into a 3D scene.").into()),
         Action::CameraVideo => match facts.camera.video_state {
             crate::state::VideoRecState::Recording if facts.camera.video_switched_stream => {
-                (tr("Stop video").into(), tr("Switched VRChat's camera to Stream for this recording.").into())
+                (tr("Stop video").into(), tr("Orbiters turned on VRChat's camera stream for this recording.").into())
             }
             crate::state::VideoRecState::Recording if facts.camera.video_window_mode => {
                 (tr("Stop video").into(), tr("Recording VRChat's window. Press to save.").into())
             }
             crate::state::VideoRecState::Recording => (tr("Stop video").into(), tr("Saves your video to your Videos folder.").into()),
             crate::state::VideoRecState::Starting if facts.camera.video_switched_stream => {
-                (tr("Starting…").into(), tr("Switched VRChat's camera to Stream for this recording.").into())
+                (tr("Starting…").into(), tr("Turning on VRChat's camera stream for this recording.").into())
             }
             crate::state::VideoRecState::Starting => (tr("Starting…").into(), tr("Preparing video recording.").into()),
             crate::state::VideoRecState::Stopping => (tr("Stopping…").into(), tr("Saving your video.").into()),
@@ -6721,7 +6721,7 @@ pub fn camera_words(facts: &Facts) -> Option<(String, String)> {
         match camera.video_state {
             crate::state::VideoRecState::Stopping => return Some((tr("Stopping…").into(), tr("Saving your video.").into())),
             crate::state::VideoRecState::Starting if camera.video_switched_stream => {
-                return Some((tr("Starting…").into(), tr("Switched VRChat's camera to Stream for this recording.").into()));
+                return Some((tr("Starting…").into(), tr("Turning on VRChat's camera stream for this recording.").into()));
             }
             crate::state::VideoRecState::Recording if camera.video_audio_fallback => {
                 return Some((
@@ -6732,7 +6732,7 @@ pub fn camera_words(facts: &Facts) -> Option<(String, String)> {
             crate::state::VideoRecState::Recording if camera.video_switched_stream => {
                 return Some((
                     tr!("Recording · {time}", time = clock(camera.video_seconds as u32)),
-                    tr("Switched VRChat's camera to Stream for this recording.").into(),
+                    tr("Orbiters turned on VRChat's camera stream for this recording.").into(),
                 ));
             }
             _ => {}

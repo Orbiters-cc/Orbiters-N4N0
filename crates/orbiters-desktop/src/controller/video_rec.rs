@@ -306,7 +306,7 @@ impl Controller {
                                     s.video_rec.switched_stream = true;
                                 }
                             });
-                            ctl.notify(NoticeKind::Info, tr("Switched VRChat's camera to Stream for this recording."));
+                            ctl.notify(NoticeKind::Info, tr("Turning on VRChat's camera stream for this recording."));
                         }
                         if !has_live_spout_camera(&preferred_spout) {
                             // Wait briefly for VRChat's Spout sender to appear after Mode=2 & Streaming=true (400 ms delay).

@@ -313,6 +313,8 @@ pub struct Core {
     arrived: HashMap<String, f64>,
     /// Lines shown at least once.
     ever_shown: HashSet<u64>,
+    /// World lines whose words had no room round them (covered on their own box instead): said once in the log.
+    no_room: HashSet<u64>,
     /// The chains of the lines shown for the first time since the caller last took them.
     pub chains: Vec<Chain>,
     /// A line newly followed is translated again even when its text was translated before (development builds, to
@@ -354,6 +356,7 @@ impl Core {
             read_at: None,
             arrived: HashMap::new(),
             ever_shown: HashSet::new(),
+            no_room: HashSet::new(),
             chains: Vec::new(),
             no_cache: false,
             cache_file: None,
@@ -600,6 +603,7 @@ impl Core {
         self.painted.retain(|id, _| live.contains(id));
         self.born.retain(|id, _| live.contains(id));
         self.ever_shown.retain(|id| live.contains(id));
+        self.no_room.retain(|id| live.contains(id));
         if self.arrived.len() > 4 * MOST_SHOWN + self.tracker.tracks.len() {
             let keys: HashSet<&String> = self.tracker.tracks.iter().map(|t| &t.key).collect();
             self.arrived.retain(|k, _| keys.contains(k));
@@ -647,7 +651,7 @@ impl Core {
         }
         for (id, world_source, translation, colours, mut placed, room, leading,source,bounded,body) in wanted {
             let layout = if world_source && bounded && (body.is_some() || placed.width>=placed.height) {
-                let Some(plan)=self.painter.world_word(source,&translation,body,placed.width,placed.height,room,leading,|lead,run| {
+                let plan=self.painter.world_word(source,&translation,body,placed.width,placed.height,room,leading,|lead,run| {
                     let sources = self.tracker.tracks.iter().filter(|t| t.id != id).map(|t| {
                         let mut ink = t.placed;
                         // measure_ink symmetrically pads the original strokes
@@ -658,8 +662,14 @@ impl Core {
                         ink
                     });
                     vertical_room(&placed, lead, run, sources.chain(label_ink.iter().copied()))
-                }) else { continue };
-                Some(plan)
+                });
+                // No size of it fits the room round its line (a neighbour closer than its letters reach): before batch 1209 the line was then
+                // never translated in the headset. As on the desktop, it is covered whole on its own box instead, its words fitted to it.
+                if plan.is_none() && !self.no_room.contains(&id) {
+                    self.no_room.insert(id);
+                    self.log.push(format!("world line {id}: no room for its words round it, covered on its own box")); // i18n: not shown (a log line)
+                }
+                plan
             } else {None};
             let glyphs = layout.as_ref().map(|plan| plan.ink_placement(&placed));
             let signature=layout.as_ref().map(crate::paint::WordLayout::signature);

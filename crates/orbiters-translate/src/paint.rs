@@ -173,7 +173,8 @@ impl Painter {
                 wrap = (quad_w - margin).max(1.0);
                 // Rows part between words, never inside one (batch 1209: "運営" on Enzo's board showed "Manageme" over
                 // "nt"): a word longer than a row makes the letters smaller until it fits on one. Japanese and Chinese
-                // write no spaces and part anywhere. (Flat pictures: VR covers keep their own rows and sizes.)
+                // write no spaces and part anywhere. (Flat pictures only: a line in a headset keeps one row, its letters smaller
+                // to fit its room, and never wraps; a vertical column there is narrower than most English words.)
                 let unspaced = |w: &&str| w.chars().any(|c| matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x9FFF | 0xF900..=0xFAFF | 0xFF66..=0xFF9F));
                 let widest = |ctx: &egui::Context, size: f32| {
                     text.split_whitespace().filter(|w| !unspaced(w)).map(|w| ctx.fonts_mut(|f| f.layout_no_wrap(w.to_string(), egui::FontId::new(size, family.clone()), ink32)).size().x).fold(0.0, f32::max)
@@ -206,6 +207,10 @@ impl Painter {
         let galley = galley.clone();
         let mut full = self.ctx.run_ui(input, |ui| {
             let p = ui.painter();
+            // Laid out again in this frame (batch 1209): fitting a translation lays it out at many sizes outside any frame, which fills
+            // egui's font atlas, and a frame that starts with it nearly full makes a new one. A galley from before then points at glyphs
+            // that are no longer there, and the cover came out with no words on it (two of the board's lines in a headset).
+            let galley = p.layout_job((*galley.job).clone());
             // From the line's start, as the original was written (the box's padding before it), centred across.
             let centre = if centre_ink && galley.mesh_bounds.is_finite() { galley.mesh_bounds.center().y } else { galley.size().y * 0.5 };
             let at = egui::pos2(leading + ink_inset(size.x, size.y, leading, galley.size().x, centre_ink), origin_y.unwrap_or(size.y * 0.5 - centre));
@@ -359,6 +364,23 @@ fn inverse3(m: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Batch 1209: covers painted one after the other at many sizes (as a headset's lines are fitted) all carry their words, also after
+    /// egui's font atlas filled and was made anew between the layout and the drawing.
+    #[test]
+    fn every_cover_has_its_words_after_the_font_atlas_is_made_anew() {
+        let mut p = Painter::default();
+        let c = Colours { background: [73, 61, 50], text: [242, 236, 226] };
+        let words = |t: &Painted| t.rgba.chunks_exact(4).filter(|px| px[3] > 200 && px[0] > 140).count();
+        for k in 0..120 {
+            let height = 0.012 + 0.0007 * k as f32;
+            let text = format!("Join the official group with the button below {k}");
+            let world = p.paint_world(&text, c, 0.27, height, 0.4, 0.0);
+            assert!(words(&world) > 50, "cover {k} in the world has no words");
+            let flat = p.paint(&text, c, 0.27, height);
+            assert!(words(&flat) > 50, "flat cover {k} has no words");
+        }
+    }
 
     /// Batch 1209: a picture drawn onto a slanted, narrowing outline fills it (its middle the picture's colour), is clear
     /// outside it, keeps its corners at the outline's corners, and is premultiplied.

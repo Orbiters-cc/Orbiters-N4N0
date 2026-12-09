@@ -170,7 +170,15 @@ pub enum Zone {
     CameraPeople,
     CameraWorld,
     CameraRecord,
+    /// Quick `.mp4` video recording button (Windows only, hidden where unsupported).
+    CameraVideo,
     CameraQr,
+    /// Framing guide control: opens [`Zone::CameraFramingPicker`].
+    CameraFraming,
+    /// Framing guide choice panel (Social media + Broadcast and film + Crop video to guide).
+    CameraFramingPicker,
+    /// Framing guide overlay drawn directly over VRChat's camera viewfinder (click-through).
+    CameraGuide,
     /// Translate, in a headset: beside the QR code, out from the column (both read what the camera shows); the column has no room for a fifth tile
     /// down VRChat's panel (batch 1130 M round 10).
     CameraTranslate,
@@ -288,8 +296,9 @@ impl Zone {
         [Zone::WingName, Zone::WingWorlds, Zone::WingYouTube, Zone::WingInstances, Zone::WingPictures, Zone::WingTalk, Zone::WingAll, Zone::WingSocial, Zone::WingPlaying, Zone::QmCaption, Zone::QmStop, Zone::QmShare];
 
     /// The zones around a menu.
-    pub const CAMERA: [Zone; 23] = [
+    pub const CAMERA: [Zone; 27] = [
         Zone::CameraScan,
+        Zone::CameraGuide,
         Zone::CameraTimer,
         Zone::CameraLength,
         Zone::CameraLeftHand,
@@ -301,7 +310,10 @@ impl Zone {
         Zone::CameraPeople,
         Zone::CameraWorld,
         Zone::CameraRecord,
+        Zone::CameraVideo,
         Zone::CameraQr,
+        Zone::CameraFraming,
+        Zone::CameraFramingPicker,
         Zone::CameraTranslate,
         Zone::CameraKitDemo,
         Zone::CameraKitAdd,
@@ -376,13 +388,13 @@ impl Zone {
 
     /// Nothing is pressed here: the pointer and a click pass through to what is under it.
     pub fn passes_clicks(self) -> bool {
-        matches!(self, Zone::WheelCaption | Zone::QmCaption | Zone::CameraCaption | Zone::CameraScan | Zone::CameraCount | Zone::CameraPattern | Zone::WheelVeil | Zone::SheetHint)
+        matches!(self, Zone::WheelCaption | Zone::QmCaption | Zone::CameraCaption | Zone::CameraScan | Zone::CameraGuide | Zone::CameraCount | Zone::CameraPattern | Zone::WheelVeil | Zone::SheetHint)
     }
 
     /// A part that shows only while it has something to do (a recording to stop, a code being looked for, a page opened, a button to offer): it joins the menu's
     /// parts and leaves them as that changes ([`super::Panels::set_open`]).
     pub fn only_while_needed(self) -> bool {
-        matches!(self, Zone::WheelStop | Zone::QmStop | Zone::QmShare | Zone::CameraTranslate | Zone::CameraAct | Zone::CameraScan | Zone::CameraTimer | Zone::CameraCount | Zone::CameraLineUp | Zone::CameraPattern | Zone::CameraWebBar | Zone::CameraWeb | Zone::CameraShare | Zone::CameraShareDesk | Zone::CameraChooser)
+        matches!(self, Zone::WheelStop | Zone::QmStop | Zone::QmShare | Zone::CameraTranslate | Zone::CameraAct | Zone::CameraScan | Zone::CameraGuide | Zone::CameraFramingPicker | Zone::CameraTimer | Zone::CameraCount | Zone::CameraLineUp | Zone::CameraPattern | Zone::CameraWebBar | Zone::CameraWeb | Zone::CameraShare | Zone::CameraShareDesk | Zone::CameraChooser)
             // The headset's cluster over the camera (batch 1206): each part steps away while a page stands where it is, and Record is the desktop's.
             || self.in_camera_cluster()
             || self == Zone::CameraRecord
@@ -405,6 +417,8 @@ impl Zone {
                 | Zone::CameraTimer
                 | Zone::CameraLength
                 | Zone::CameraQr
+                | Zone::CameraVideo
+                | Zone::CameraFraming
                 | Zone::CameraTranslate
                 | Zone::CameraLeftHand
                 | Zone::CameraReposition
@@ -474,7 +488,11 @@ impl Zone {
             // Translation on one baseline, Reposition 14 higher, the keystone of the middle three's arch; mirrored. (Hands 6 higher read as
             // a near miss to both critics.)
             Zone::CameraQr => cluster(-222.0, -102.0, -112.0, 0.0),
+            Zone::CameraVideo => cluster(-336.0, -102.0, -226.0, 0.0),
             Zone::CameraTranslate => cluster(112.0, -102.0, 222.0, 0.0),
+            Zone::CameraFraming => cluster(226.0, -102.0, 336.0, 0.0),
+            Zone::CameraFramingPicker => r(-CAMERA_HALF[0], CAMERA_WEB_BAR[1] - super::panels::framing_picker::VR_PICKER_TALL, CAMERA_HALF[0], CAMERA_WEB_BAR[1]),
+            Zone::CameraGuide => r(-CAMERA_HALF[0], -CAMERA_HALF[1], CAMERA_HALF[0], CAMERA_HALF[1]),
             Zone::CameraLeftHand => cluster(-108.0, -66.0, -40.0, 0.0),
             Zone::CameraReposition => cluster(-36.0, -80.0, 36.0, -14.0),
             Zone::CameraRightHand => cluster(40.0, -66.0, 108.0, 0.0),
@@ -653,12 +671,18 @@ pub fn camera_on_screen(panel: Rect, client: Vec2) -> Vec<Placed> {
     let act = Rect::from_min_size(pos2(caption.right() + 8.0 * unit, under), vec2(224.0, 34.0) * unit);
     let scan = panel.expand(CAMERA_SCAN_OUT * k);
     let timer = Rect::from_min_size(pos2(column_left, panel.top() - (CAMERA_TIMER[0] + CAMERA_TIMER[1]) * unit), vec2(CAMERA_TILE[0], CAMERA_TIMER[1]) * unit);
+    let framing = timer.translate(vec2(-(CAMERA_TILE[0] + 6.0) * unit, 0.0));
     // Past VRChat's arrow to its next buttons, which hangs about 25 px (at 720) past the panel's right edge.
     let share = Rect::from_min_size(pos2(panel.right() + DESK_CAMERA_ARROW * k + CAMERA_GAP * unit, panel.top()), Zone::CameraShareDesk.units().size() * unit);
+    let framing_picker = Rect::from_min_size(
+        pos2(panel.right() + DESK_CAMERA_ARROW * k + CAMERA_GAP * unit, panel.top()),
+        vec2(super::panels::framing_picker::DESK_PICKER_SIZE[0], super::panels::framing_picker::DESK_PICKER_SIZE[1]) * unit,
+    );
     [
         (Zone::CameraPeople, tile(0)),
         (Zone::CameraWorld, tile(1)),
         (Zone::CameraRecord, tile(2)),
+        (Zone::CameraVideo, tile(2).translate(vec2(-(CAMERA_TILE[0] + 6.0) * unit, 0.0))),
         (Zone::CameraQr, tile(3)),
         // Translate beside the QR code, outward, as in a headset (batch 1206).
         (Zone::CameraTranslate, tile(3).translate(vec2(-(CAMERA_TILE[0] + 6.0) * unit, 0.0))),
@@ -668,7 +692,10 @@ pub fn camera_on_screen(panel: Rect, client: Vec2) -> Vec<Placed> {
         (Zone::CameraCaption, caption),
         (Zone::CameraAct, act),
         (Zone::CameraScan, scan),
+        (Zone::CameraGuide, panel),
         (Zone::CameraTimer, timer),
+        (Zone::CameraFraming, framing),
+        (Zone::CameraFramingPicker, framing_picker),
         (Zone::CameraShareDesk, share),
     ]
     .into_iter()
@@ -1135,6 +1162,11 @@ mod tests {
                     }
                     continue;
                 }
+                if zone == Zone::CameraGuide {
+                    assert_eq!(r, picture, "the framing guide lies directly over the camera viewfinder");
+                    assert!(zone.passes_clicks());
+                    continue;
+                }
                 if matches!(zone, Zone::CameraScan | Zone::CameraLineUp) {
                     // Round the picture, just off it: corners only are drawn.
                     assert!(r.contains_rect(picture) && r.width() - picture.width() <= 20.0, "{r:?}");
@@ -1223,6 +1255,10 @@ mod tests {
             }
             for p in &placed {
                 assert!(Rect::from_min_size(pos2(0.0, 0.0), client).contains_rect(p.rect), "{client:?}: {:?} leaves the window", p.zone);
+                if p.zone == Zone::CameraGuide {
+                    assert_eq!(p.rect, Rect::from_min_max(panel.min.round(), panel.max.round()));
+                    continue;
+                }
                 if p.zone == Zone::CameraScan {
                     assert!(p.rect.contains_rect(panel) && p.rect.width() - panel.width() <= 20.0 * k, "{client:?}: corners just off the rim");
                     continue;
@@ -1231,10 +1267,11 @@ mod tests {
                 assert!(!p.rect.intersects(buttons), "{client:?}: {:?} on VRChat's buttons", p.zone);
                 // The desktop keeps its column's tiles (batch 1206 changed the headset's alone).
                 let own = match p.zone {
-                    Zone::CameraPeople | Zone::CameraWorld | Zone::CameraRecord | Zone::CameraQr | Zone::CameraTranslate | Zone::CameraKitDemo | Zone::CameraKitAdd => {
+                    Zone::CameraPeople | Zone::CameraWorld | Zone::CameraRecord | Zone::CameraVideo | Zone::CameraQr | Zone::CameraTranslate | Zone::CameraKitDemo | Zone::CameraKitAdd => {
                         vec2(CAMERA_TILE[0], CAMERA_TILE[1])
                     }
-                    Zone::CameraTimer => vec2(CAMERA_TILE[0], CAMERA_TIMER[1]),
+                    Zone::CameraTimer | Zone::CameraFraming => vec2(CAMERA_TILE[0], CAMERA_TIMER[1]),
+                    Zone::CameraFramingPicker => vec2(super::super::panels::framing_picker::DESK_PICKER_SIZE[0], super::super::panels::framing_picker::DESK_PICKER_SIZE[1]),
                     _ => p.zone.units().size(),
                 };
                 assert!((p.logical() - own).length() < 2.5, "{client:?}: {:?} is drawn at its own size in units", p.zone);
@@ -1263,7 +1300,7 @@ mod tests {
             assert!(caption.top() >= buttons.bottom() && (caption.left() - at(Zone::CameraPeople).unwrap().left()).abs() <= 1.0);
         }
         // No room at all at its left: nothing, rather than parts cut off.
-        assert!(camera_on_screen(Rect::from_min_max(pos2(2.0, 100.0), pos2(1278.0, 600.0)), vec2(1280.0, 720.0)).iter().all(|p| p.zone == Zone::CameraCaption || p.zone == Zone::CameraAct || p.zone == Zone::CameraScan) );
+        assert!(camera_on_screen(Rect::from_min_max(pos2(2.0, 100.0), pos2(1278.0, 600.0)), vec2(1280.0, 720.0)).iter().all(|p| p.zone == Zone::CameraCaption || p.zone == Zone::CameraAct || p.zone == Zone::CameraScan || p.zone == Zone::CameraGuide) );
     }
 
     /// Enzo (F13): the wheel's Stop lies under the ring, clear of its cells, its second rings and VRChat's wheel.

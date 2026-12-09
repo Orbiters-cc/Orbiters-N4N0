@@ -3108,7 +3108,10 @@ mod tests {
                 }
                 let (panels, windows, stand_in, origin) = put_up_as(Around::Camera, client, false, zones::camera_on_screen(panel, client), snap);
                 hit_testing_reads_the_pixels(origin, &stand_in);
-                let mut column = vec![Zone::CameraPeople, Zone::CameraWorld, Zone::CameraRecord, Zone::CameraQr, Zone::CameraTranslate];
+                let mut column = vec![Zone::CameraPeople, Zone::CameraWorld, Zone::CameraRecord, Zone::CameraQr, Zone::CameraTranslate, Zone::CameraFraming];
+                if orbiters_core::here::HERE.video_recording {
+                    column.push(Zone::CameraVideo);
+                }
                 if !looking {
                     column.extend([Zone::CameraKitDemo, Zone::CameraKitAdd]);
                 }

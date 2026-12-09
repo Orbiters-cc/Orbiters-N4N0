@@ -41,6 +41,9 @@ pub const QR_TINT: Color32 = Color32::from_rgb(0xa4, 0x6c, 0xe6);
 pub const TRANSLATE_TINT: Color32 = Color32::from_rgb(0x6e, 0x94, 0xc4);
 /// The kit's two buttons (batch 1209): a teal of their own, apart from the 3D pictures' green and ochre they stand beside.
 pub const KIT_TINT: Color32 = Color32::from_rgb(0x3f, 0xb0, 0xb4);
+/// Quick video recording (coral-red) and framing guides (cool slate-teal) in the camera cluster.
+pub const VIDEO_TINT: Color32 = Color32::from_rgb(0xe0, 0x52, 0x58);
+pub const FRAMING_TINT: Color32 = Color32::from_rgb(0x5a, 0xb8, 0xb8);
 
 /// A round button of the cluster.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +51,8 @@ pub enum Orb {
     Picture(PhotoMode),
     Qr,
     Translate,
+    Video,
+    Framing,
     Hand(usize),
     Reposition,
     /// The way back from above a hand to over the camera, in Reposition's place.
@@ -323,6 +328,8 @@ pub fn label_font(p: &Painter) -> egui::FontId {
         (tr(PEOPLE_PICTURE), Zone::CameraPeople),
         (tr("QR code"), Zone::CameraQr),
         (tr_ctx("translate what the camera shows", "Translate"), Zone::CameraTranslate),
+        (tr("Video"), Zone::CameraVideo),
+        (tr(super::framing_picker::FRAMING), Zone::CameraFraming),
         (tr(LEFT_HAND), Zone::CameraLeftHand),
         (tr(RIGHT_HAND), Zone::CameraRightHand),
         (tr(REPOSITION), Zone::CameraReposition),
@@ -369,6 +376,8 @@ pub fn items(zone: Zone, w: f32, h: f32, facts: &Facts) -> Option<Vec<Item>> {
         Zone::CameraQr => one(Action::CameraQr, Orb::Qr),
         // Today's switch (the camera's own Translate), a clean hook for what the Translation tile does (b1206/translate-vr-held).
         Zone::CameraTranslate => one(Action::Set(super::Pick::Translate(super::TranslatePick::Camera(!facts.translate.camera))), Orb::Translate),
+        Zone::CameraVideo => one(if facts.camera.video_state == crate::state::VideoRecState::Stopping { Action::Idle } else { Action::CameraVideo }, Orb::Video),
+        Zone::CameraFraming => one(Action::CameraFraming, Orb::Framing),
         Zone::CameraLeftHand => one(Action::CameraToolsOn(CameraToolsOn::LeftHand), Orb::Hand(0)),
         Zone::CameraRightHand => one(Action::CameraToolsOn(CameraToolsOn::RightHand), Orb::Hand(1)),
         Zone::CameraReposition if facts.camera.tools_on == CameraToolsOn::Camera => one(Action::CameraReposition, Orb::Reposition),
@@ -410,7 +419,7 @@ pub fn needed(zone: Zone, facts: &Facts) -> Option<bool> {
         return None;
     }
     let camera = &facts.camera;
-    let covered = camera.tools_on == CameraToolsOn::Camera && (camera.web.is_some() || camera.share.as_ref().is_some_and(|s| s.chooser.is_some()));
+    let covered = camera.tools_on == CameraToolsOn::Camera && (camera.web.is_some() || camera.framing_open || camera.share.as_ref().is_some_and(|s| s.chooser.is_some()));
     if covered {
         return Some(false);
     }
@@ -420,6 +429,8 @@ pub fn needed(zone: Zone, facts: &Facts) -> Option<bool> {
         Zone::CameraReposition => camera.tools_on != CameraToolsOn::Camera || camera.reposition.is_some(),
         Zone::CameraLeftHand => camera.tools_on != CameraToolsOn::LeftHand,
         Zone::CameraRightHand => camera.tools_on != CameraToolsOn::RightHand,
+        Zone::CameraVideo => orbiters_core::here::HERE.video_recording,
+        Zone::CameraFraming => true,
         // Only while the avatar worn is known to have no capture kit (batch 1209).
         Zone::CameraKitDemo | Zone::CameraKitAdd => facts.no_kit,
         _ => true,
@@ -597,6 +608,36 @@ fn draw_orb(p: &Painter, rect: Rect, orb: Orb, facts: &Facts, hovered: bool, pre
             }
             (TRANSLATE_TINT, icon, tile.word)
         }
+        Orb::Video => {
+            use crate::state::VideoRecState;
+            match facts.camera.video_state {
+                VideoRecState::Recording => {
+                    ring = Some(theme::REC);
+                    (theme::REC, icons::SQUARE, super::clock(facts.camera.video_seconds as u32))
+                }
+                VideoRecState::Starting => {
+                    ring = Some(theme::REC);
+                    (theme::REC, icons::SQUARE, tr("Starting…").into())
+                }
+                VideoRecState::Stopping => {
+                    busy = true;
+                    off = true;
+                    (theme::REC, icons::CIRCLE_NOTCH, tr("Stopping…").into())
+                }
+                VideoRecState::Idle => (VIDEO_TINT, icons::FILM_STRIP, tr("Video").into()),
+            }
+        }
+        Orb::Framing => {
+            if let Some(ratio) = facts.camera.framing.ratio_label() {
+                ring = Some(look::accent());
+                (FRAMING_TINT, icons::CROP, ratio.to_string())
+            } else {
+                if facts.camera.framing_open {
+                    ring = Some(look::accent());
+                }
+                (FRAMING_TINT, icons::CROP, tr(super::framing_picker::FRAMING).into())
+            }
+        }
         Orb::Hand(hand) => (Color32::WHITE, icons::HAND_PALM, tr(if hand == 0 { LEFT_HAND } else { RIGHT_HAND }).into()),
         // Until the avatar's pattern (b1206/camera-patterns) lands, a press cannot measure: greyed, and pointed it says why.
         Orb::Reposition if !super::super::camera_reposition::MEASURES => {
@@ -656,7 +697,7 @@ fn draw_orb(p: &Painter, rect: Rect, orb: Orb, facts: &Facts, hovered: bool, pre
         // The Left hand's palm mirrored: each hand's button shows that hand, as seen from its back (the thumb toward the other hand).
         // N4N0's mark is not a Phosphor glyph: drawn as everywhere else.
         None if icon == icons::N4N0_MARK && !busy => widgets::icon(p, c, icon, radius * 2.0 * ORB_INK, ink),
-        None => glyph(p, c, if busy { icons::CIRCLE_NOTCH } else { icon }, radius * 2.0 * if small { SMALL_INK } else { ORB_INK } * if orb == Orb::Qr { 0.86 } else { 1.0 }, ink, orb == Orb::Hand(0) && !busy, false),
+        None => glyph(p, c, if busy { icons::CIRCLE_NOTCH } else { icon }, radius * 2.0 * if small { SMALL_INK } else { ORB_INK } * if orb == Orb::Qr { 0.86 } else { 1.0 }, ink, orb == Orb::Hand(0) && !busy, orb == Orb::Video && icon == icons::SQUARE && !busy),
     }
     if off && matches!(orb, Orb::Picture(_)) {
         let at = c + vec2(radius * 0.72, -radius * 0.72);

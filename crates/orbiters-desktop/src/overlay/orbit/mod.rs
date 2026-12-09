@@ -1232,6 +1232,7 @@ pub struct Panels {
     /// The headset's camera cluster (batch 1206): the timer's "…" open; where the tools float, as just chosen here until the settings say it
     /// back.
     camera_more: bool,
+    camera_framing_open: bool,
     camera_tools_held: Option<(orbiters_core::settings::CameraToolsOn, Instant)>,
     /// Reposition, where it can be done, what it shows ([`super::vr`] says), and whether it was pressed since [`Panels::take_reposition`].
     camera_reposition: Option<camera_reposition::Shown>,
@@ -1415,6 +1416,7 @@ impl Panels {
             line_up_done: false,
             line_up_reset: false,
             camera_more: false,
+            camera_framing_open: false,
             camera_tools_held: None,
             camera_reposition: None,
             reposition_asked: false,
@@ -2549,7 +2551,30 @@ impl Panels {
         };
         let web = self.web.as_ref().map(camera_web::CameraWeb::facts);
         let share = self.share.view(snap);
-        panels::CameraNow { finding: self.camera_finding, kit: snap.worn_kit, demo, qr, web, on_the_right: self.camera_right, share, line_up: self.camera_line_up, line_up_result: self.line_up_result, reposition: self.camera_reposition, tools_on: self.camera_tools_on(snap), more: self.camera_more }
+        let aspect = snap.sources.iter()
+            .find(|s| s.width > 0 && s.height > 0 && (s.name.eq_ignore_ascii_case("VRCSender1") || s.name.to_ascii_lowercase().contains("vrc")))
+            .map(|s| s.width as f32 / s.height as f32)
+            .unwrap_or(16.0 / 9.0);
+        panels::CameraNow {
+            finding: self.camera_finding,
+            kit: snap.worn_kit,
+            demo,
+            qr,
+            web,
+            on_the_right: self.camera_right,
+            share,
+            line_up: self.camera_line_up,
+            line_up_result: self.line_up_result,
+            reposition: self.camera_reposition,
+            tools_on: self.camera_tools_on(snap),
+            more: self.camera_more,
+            video_state: snap.video_rec.state,
+            video_seconds: snap.video_rec.seconds,
+            framing: snap.settings.video.framing,
+            crop_to_guide: snap.settings.video.crop_to_guide,
+            framing_open: self.camera_framing_open,
+            aspect,
+        }
     }
 
     /// A code's page in the computer's own browser, off this thread (the shell may take a moment). Tests count it rather than open anything.
@@ -2571,6 +2596,7 @@ impl Panels {
 
     /// The page over the camera goes: its last picture is remembered a while for the same code read again ([`camera_web::REMEMBERED_FOR`]).
     fn close_web(&mut self) {
+        self.camera_framing_open = false;
         if let Some((link, picture)) = self.web.take().and_then(|web| web.last_picture()) {
             self.web_remembered.retain(|(l, _, at)| *l != link && at.elapsed() < camera_web::REMEMBERED_FOR);
             self.web_remembered.push((link, picture, Instant::now()));
@@ -4299,6 +4325,41 @@ impl Panels {
             // The camera's own scan: around the camera, no page (Enzo, F17).
             Action::CameraQr => {
                 self.backend.camera_qr(self.facts.camera.qr == panels::CameraQr::Off);
+                self.camera_dirty();
+            }
+            // Quick normal video recording (.mp4) from VRChat's camera (or desktop window).
+            Action::CameraVideo => {
+                use crate::state::VideoRecState;
+                match snap.video_rec.state {
+                    VideoRecState::Idle => {
+                        self.backend.start_video(!self.facts.desktop);
+                        self.camera_dirty();
+                    }
+                    VideoRecState::Starting | VideoRecState::Recording => {
+                        self.backend.stop_video();
+                        self.camera_dirty();
+                    }
+                    VideoRecState::Stopping => {
+                        out.clicked = false;
+                    }
+                }
+            }
+            Action::CameraFraming => {
+                self.camera_framing_open = !self.camera_framing_open;
+                self.camera_dirty();
+            }
+            Action::FramingSet(guide) => {
+                let mut settings = snap.settings.clone();
+                settings.video.framing = guide;
+                self.facts.camera.framing = guide;
+                self.backend.save_changes(&snap.settings, &settings);
+                self.camera_dirty();
+            }
+            Action::FramingCropToggle => {
+                let mut settings = snap.settings.clone();
+                settings.video.crop_to_guide = !settings.video.crop_to_guide;
+                self.facts.camera.crop_to_guide = settings.video.crop_to_guide;
+                self.backend.save_changes(&snap.settings, &settings);
                 self.camera_dirty();
             }
             // Call while calls are not open to this account: the caption's note says why for a few seconds, nothing opens.

@@ -1039,20 +1039,23 @@ mod tests {
     #[test]
     fn page_headings_draw_no_all_caps_eyebrow_and_close_the_top_gap() {
         let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(960.0, 400.0))), ..Default::default() };
         let rect = Rect::from_min_size(pos2(32.0, 20.0), vec2(800.0, HEADING_H));
-        let out = ctx.run_ui(input.clone(), |ui| {
+        let mut out = ctx.run_ui(input.clone(), |ui| {
             heading(ui, rect, "Photos & captures", Some("12 pictures"));
         });
+        out.textures_delta.clear();
         let texts = painted_texts(&out.shapes);
         let names: Vec<&str> = texts.iter().map(|(t, _)| t.as_str()).collect();
         assert_eq!(names, vec!["Photos & captures", "12 pictures"], "only title and subtitle are drawn");
         assert!(texts[0].1 < rect.top() + 20.0, "title sits near top of heading rect with no eyebrow gap: {:?}", texts[0]);
 
         let solo = Rect::from_min_size(pos2(32.0, 20.0), vec2(800.0, HEADING_SOLO_H));
-        let out = ctx.run_ui(input.clone(), |ui| {
+        let mut out = ctx.run_ui(input.clone(), |ui| {
             heading(ui, solo, "Settings", None);
         });
+        out.textures_delta.clear();
         let texts = painted_texts(&out.shapes);
         assert_eq!(texts.len(), 1);
         assert_eq!(texts[0].0, "Settings");
@@ -1062,12 +1065,13 @@ mod tests {
         let mut toasts = orbiters_ui::toast::Toasts::default();
         let cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, top: 40.0, entered: 0.0, visit: 1, windowed: false, gpu: None, go: None };
         let header = header::Header { title: "Unity projects", sub: "3 projects", busy: false, search: None, actions: vec![] };
-        let out = ctx.run_ui(input, |ui| {
+        let mut out = ctx.run_ui(input, |ui| {
             let page = ui.max_rect();
             let placed = header.place(ui, page, &cx);
             assert_eq!(placed.head.height(), HEADING_H);
             header.show(ui, &cx, &placed, None);
         });
+        out.textures_delta.clear();
         let texts = painted_texts(&out.shapes);
         let names: Vec<&str> = texts.iter().map(|(t, _)| t.as_str()).collect();
         assert_eq!(names, vec!["Unity projects", "3 projects"], "Header draws no eyebrow");

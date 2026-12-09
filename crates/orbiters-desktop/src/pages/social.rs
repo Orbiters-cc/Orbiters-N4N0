@@ -1308,12 +1308,14 @@ mod tests {
     #[test]
     fn social_heading_draws_no_eyebrow() {
         let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 200.0))), ..Default::default() };
-        let out = ctx.run_ui(input, |ui| {
+        let mut out = ctx.run_ui(input, |ui| {
             let main = Rect::from_min_size(pos2(0.0, 0.0), vec2(700.0, 120.0));
             let r = head(ui, main, "N4N0", "Ask anything", |_, _| {});
             assert_eq!(r.height(), 56.0);
         });
+        out.textures_delta.clear();
         let mut texts = Vec::new();
         fn visit(shape: &egui::Shape, out: &mut Vec<String>) {
             match shape {

@@ -755,6 +755,8 @@ impl Controller {
         } else if rt.grant(remaining) {
             rt.generation += 1;
             rt.busy = false;
+            rt.qr_active = false;
+            rt.qr_bell.ring();
         }
     }
     /// What the session is, said in the status: usable, waiting for Orbiters, ended by VRChat, or not for this account.
@@ -790,6 +792,9 @@ impl Controller {
                     }
                     st.allowed = true;
                     st.waiting = false;
+                    if !rt.qr_active && st.qr.as_ref().is_some_and(|q| matches!(q.state, QrState::Starting | QrState::Waiting { .. })) {
+                        st.qr = None;
+                    }
                     st.restoring = st.user.is_none() && st.methods.is_empty() && (pending || (busy && st.restoring));
                     // The runtime says whether a command or the restore is under way; one that was dropped (the grant
                     // changed under it) leaves nothing busy.
@@ -2994,6 +2999,26 @@ mod qr_tests {
         assert!(done.qr.is_none());
         assert!(done.error.is_none());
         server.join().unwrap();
+    }
+
+    #[test]
+    fn a_replacement_grant_retires_the_previous_qr_challenge() {
+        let (base, server) = spawn_fake_vrchat(vec![
+            ("200 OK", r#"{"deviceCode":"dev_grant","verificationUrlComplete":"https://vrchat.com/home/device?userCode=GRANT-1","interval":60,"expiresIn":300}"#, vec![]),
+        ]);
+        let c = setup_qr_controller(base);
+        c.vrchat_login.lock().unwrap().qr_poll_cap = None;
+        c.vrchat_command(Command::StartQr);
+        wait_until(&c, |s| matches!(s.qr.as_ref().map(|q| &q.state), Some(QrState::Waiting { .. })));
+        server.join().unwrap();
+        {
+            let mut rt = c.vrchat_login.lock().unwrap();
+            rt.gate.revoke();
+            c.vrchat_keep_grant(&mut rt, Duration::from_secs(60));
+            assert!(!rt.qr_active);
+        }
+        c.settle_vrchat_status(false);
+        assert!(c.view().vrchat_login.qr.is_none());
     }
 
     #[test]

@@ -612,6 +612,8 @@ struct Shown<W> {
     window: W,
     track: u64,
     picture: Arc<Painted>,
+    /// The outline its picture is drawn along (its window's pixels as laid out), a line seen slanted.
+    outline: Option<[[f32; 2]; 4]>,
     /// Its middle's direction in the world as its look placed it (the follower's, once it follows the line, wins), and its size in that look's pixels.
     dir: V3,
     px: [u32; 2],
@@ -823,38 +825,108 @@ fn camera_area(panel: Rect, client: Vec2) -> Option<[u32; 4]> {
     (x0 >= 0.0 && y0 >= 0.0 && x1 <= client.x && y1 <= client.y && x1 - x0 >= 160.0 && y1 - y0 >= 90.0).then(|| [x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32])
 }
 
+/// Where a quad shows on the screen: its window's middle direction, its size, and, a line seen slanted (narrower at its far end), its corners in the
+/// window's pixels, along which its picture is drawn.
+struct LabelAt {
+    dir: V3,
+    px: [u32; 2],
+    outline: Option<[[f32; 2]; 4]>,
+}
+
 /// The middle's direction of a quad seen from the eye at the origin, and its size in pixels of a view of `f` pixels a unit tangent.
-fn quad_on_screen(q: &Quad, f: f32) -> Option<(V3, [u32; 2])> {
+fn quad_on_screen(q: &Quad, view: &EyeView) -> Option<LabelAt> {
     let c = geometry::origin(&q.pose);
     let d = geometry::norm(c);
-    (d > 1e-4).then(|| (geometry::scale(c, 1.0 / d), [(q.width / d * f).round().max(1.0) as u32, (q.height / d * f).round().max(1.0) as u32]))
+    if d <= 1e-4 {
+        return None;
+    }
+    let towards = |middle: [f32; 2]| {
+        let ray = view.ray(middle).1;
+        geometry::scale(ray, 1.0 / geometry::norm(ray).max(1e-6))
+    };
+    // Batch 1209 (Enzo's board at an angle): a line seen slanted gets a window as large as its outline's box, its picture drawn along the outline, clear
+    // about it; an upright window left one end's letters standing out above it and the other's below.
+    if let Some(outline) = q.outline_from(view).and_then(|o| orbiters_translate::paint::slanted_cover(&o)) {
+        let (lo, hi) = outline.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(lo, hi), p| ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]));
+        let (lo, hi) = ([lo[0].floor(), lo[1].floor()], [hi[0].ceil(), hi[1].ceil()]);
+        let px = [(hi[0] - lo[0]).max(1.0) as u32, (hi[1] - lo[1]).max(1.0) as u32];
+        if px[0] <= 8192 && px[1] <= 8192 {
+            let outline = outline.map(|p| [p[0] - lo[0], p[1] - lo[1]]);
+            return Some(LabelAt { dir: towards([(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0]), px, outline: Some(outline) });
+        }
+    }
+    // As large as it is seen in the look's picture, about the middle of its outline there (batch 1209): off the picture's
+    // middle a line is larger than its angle times the pixels a radian, and a window that size about its centre's direction
+    // left the line's ends standing out, more on one side.
+    let f = view.pixels_per_radian();
+    let (dir, [w, h]) = match q.seen_from(view) {
+        Some((middle, size)) => (towards(middle), size),
+        None => (geometry::scale(c, 1.0 / d), [q.width / d * f, q.height / d * f]),
+    };
+    Some(LabelAt { dir, px: [w.round().max(1.0) as u32, h.round().max(1.0) as u32], outline: None })
+}
+
+/// What a window of `to` pixels shows of `picture`: scaled to it, or drawn along `outline` (its pixels as `px` laid it out, stretched to `to`).
+fn window_pixels(picture: &Painted, outline: Option<&[[f32; 2]; 4]>, px: [u32; 2], to: [u32; 2]) -> Vec<u8> {
+    let Some(outline) = outline else { return scaled_premultiplied(&picture.rgba, picture.width, picture.height, to) };
+    let (sx, sy) = (to[0] as f32 / px[0].max(1) as f32, to[1] as f32 / px[1].max(1) as f32);
+    let outline = outline.map(|p| [p[0] * sx, p[1] * sy]);
+    let Some((at, size, drawn)) = orbiters_translate::paint::on_outline(&picture.rgba, picture.width, picture.height, &outline) else {
+        return scaled_premultiplied(&picture.rgba, picture.width, picture.height, to);
+    };
+    // Into the window's own pixels (the outline's box may round a pixel off them).
+    let mut out = vec![0u8; (to[0] * to[1] * 4) as usize];
+    for y in 0..size[1] {
+        let ty = at[1] + y as i32;
+        if ty < 0 || ty >= to[1] as i32 {
+            continue;
+        }
+        for x in 0..size[0] {
+            let tx = at[0] + x as i32;
+            if tx < 0 || tx >= to[0] as i32 {
+                continue;
+            }
+            let (s, o) = (((y * size[0] + x) * 4) as usize, ((ty as u32 * to[0] + tx as u32) * 4) as usize);
+            out[o..o + 4].copy_from_slice(&drawn[s..s + 4]);
+        }
+    }
+    out
+}
+
+/// Whether two outlines are the same within a pixel (both upright, or both slanted with their corners where they were).
+fn same_outline(a: Option<&[[f32; 2]; 4]>, b: Option<&[[f32; 2]; 4]>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.iter().zip(b).all(|(p, q)| (p[0] - q[0]).abs() <= 1.0 && (p[1] - q[1]).abs() <= 1.0),
+        _ => false,
+    }
 }
 
 impl<W: Surface> Labels<W> {
     /// The scene's quads onto the windows (`view`: the look they were laid out in): a line keeps its window while it shows; lines no longer wanted fade out.
     fn place(&mut self, quads: &[Quad], view: &EyeView) {
-        let f = view.pixels_per_radian();
-        let wanted: Vec<(&Quad, V3, [u32; 2])> = quads.iter().take(MOST_SHOWN).filter_map(|q| quad_on_screen(q, f).map(|(d, px)| (q, d, px))).collect();
+        let wanted: Vec<(&Quad, LabelAt)> = quads.iter().take(MOST_SHOWN).filter_map(|q| quad_on_screen(q, view).map(|o| (q, o))).collect();
         for s in &mut self.shown {
-            if !wanted.iter().any(|(q, _, _)| q.track == s.track) {
+            if !wanted.iter().any(|(q, _)| q.track == s.track) {
                 s.to = 0.0;
             }
         }
-        for (q, dir, px) in wanted {
+        for (q, LabelAt { dir, px, outline }) in wanted {
             let at = self.shown.iter().position(|s| s.track == q.track);
             let fresh = |q: &Quad| -> Option<W> {
                 let mut window = W::made(px)?;
-                window.show(&scaled_premultiplied(&q.picture.rgba, q.picture.width, q.picture.height, px));
+                window.show(&window_pixels(&q.picture, outline.as_ref(), px, px));
                 Some(window)
             };
             match at {
                 // About its size (a look reads a line a pixel taller or shorter): the window it has.
                 Some(i) if self.shown[i].window.px().iter().zip(px).all(|(a, b)| (*a as f32 - b as f32).abs() <= (0.04 * b as f32).max(2.0)) => {
                     let s = &mut self.shown[i];
-                    if !Arc::ptr_eq(&s.picture, &q.picture) {
+                    if !Arc::ptr_eq(&s.picture, &q.picture) || !same_outline(s.outline.as_ref(), outline.as_ref()) {
                         let have = s.window.px();
-                        s.window.show(&scaled_premultiplied(&q.picture.rgba, q.picture.width, q.picture.height, have));
+                        s.window.show(&window_pixels(&q.picture, outline.as_ref(), px, have));
                         s.picture = q.picture.clone();
+                        s.outline = outline;
                     }
                     s.dir = dir;
                     s.to = 1.0;
@@ -864,12 +936,12 @@ impl<W: Surface> Labels<W> {
                     if let Some(window) = fresh(q) {
                         let was = &mut self.shown[i];
                         was.window.take_down();
-                        *was = Shown { window, track: q.track, picture: q.picture.clone(), dir, px, shown_dir: was.shown_dir, alpha: was.alpha, to: 1.0 };
+                        *was = Shown { window, track: q.track, picture: q.picture.clone(), outline, dir, px, shown_dir: was.shown_dir, alpha: was.alpha, to: 1.0 };
                     }
                 }
                 None => {
                     if let Some(window) = fresh(q) {
-                        self.shown.push(Shown { window, track: q.track, picture: q.picture.clone(), dir, px, shown_dir: None, alpha: 0.0, to: 1.0 });
+                        self.shown.push(Shown { window, track: q.track, picture: q.picture.clone(), outline, dir, px, shown_dir: None, alpha: 0.0, to: 1.0 });
                     }
                 }
             }
@@ -1714,6 +1786,37 @@ mod tests {
         assert!(out.chunks_exact(4).all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]), "premultiplied");
     }
 
+    /// Batch 1209 (Enzo's board at an angle): a level line keeps its upright window, and so does one turned away (narrower at its far end: only a slant
+    /// is followed, a flat read off the middle comes back that shape too); a slanted line gets a window as large as its box, its picture drawn turned to
+    /// its baseline (opaque in its middle, clear in the box's corners).
+    #[test]
+    fn a_slanted_line_is_covered_along_its_slant() {
+        let size = [1280u32, 720];
+        let v = view(size);
+        let straight = quad_seen_over(1, Rect::from_min_size(pos2(400.0, 300.0), egui::vec2(200.0, 40.0)), size);
+        let on = quad_on_screen(&straight, &v).unwrap();
+        assert!(on.outline.is_none(), "straight on: upright ({:?})", straight.outline_from(&v));
+        assert_eq!(on.px, [200, 40]);
+        let turn = |q: &Quad, axis: [f32; 3], deg: f32| Quad { pose: orbiters_translate::geometry::compose(&q.pose, &orbiters_translate::geometry::rotation(axis, deg.to_radians(), [0.0; 3])), ..q.clone() };
+        // On the picture's middle row a line turned away stays level (narrower at its far end); above or below it, perspective slants it.
+        let middle_row = quad_seen_over(2, Rect::from_min_size(pos2(400.0, 340.0), egui::vec2(200.0, 40.0)), size);
+        assert!(quad_on_screen(&turn(&middle_row, [0.0, 1.0, 0.0], 35.0), &v).unwrap().outline.is_none(), "turned away, level: upright");
+        let turned = turn(&straight, [0.0, 0.0, 1.0], 10.0);
+        let on = quad_on_screen(&turned, &v).unwrap();
+        let outline = on.outline.expect("slanted: drawn along its slant");
+        assert!(on.px[1] > 60 && on.px[1] < 80, "its box, about 204 x 74: {:?}", on.px);
+        let pixels = window_pixels(&turned.picture, Some(&outline), on.px, on.px);
+        let alpha = |x: u32, y: u32| pixels[((y * on.px[0] + x) * 4 + 3) as usize];
+        assert_eq!(alpha(on.px[0] / 2, on.px[1] / 2), 255, "its middle covered");
+        let corners = [alpha(0, 0), alpha(on.px[0] - 1, 0), alpha(0, on.px[1] - 1), alpha(on.px[0] - 1, on.px[1] - 1)];
+        assert!(corners.iter().all(|a| *a == 0), "the box's corners clear: {corners:?}");
+        // The same size a look later: the window it has, drawn again only when its outline moved.
+        let mut labels: Labels<Canvas> = Labels::default();
+        labels.place(&[turned.clone()], &v);
+        assert_eq!(labels.shown[0].px, on.px);
+        assert!(labels.shown[0].outline.is_some());
+    }
+
     /// verify2-r15 S3: translation turned on by VR or an older version reads nothing of VRChat's window, whoever translates (an AI server on the network
     /// included), until it is turned on on the desktop.
     #[test]
@@ -1738,7 +1841,8 @@ mod tests {
         }
     }
 
-    /// A quad of `track` that shows over `rect` in a picture of `size` (through [`view`]).
+    /// A quad of `track` that shows over `rect` in a picture of `size` (through [`view`]), placed as a line read there is: facing its ray, as large as
+    /// `rect` at its middle's scale (off the middle it is seen a little larger and off `rect` by a pixel or more).
     fn quad_over(track: u64, rect: Rect, size: [u32; 2]) -> Quad {
         let v = view(size);
         let (eye, towards) = v.ray([rect.center().x, rect.center().y]);
@@ -1747,6 +1851,28 @@ mod tests {
         let per_px = v.mirror.spans[1] * d / size[1] as f32;
         let picture = Arc::new(Painted { font_descent_px: 0., top_extra_px: 0, leading_px: 0, width: rect.width() as u32, height: rect.height() as u32, rgba: vec![255; (rect.width() * rect.height() * 4.0) as usize], quad_width: rect.width() * per_px, quad_height: rect.height() * per_px });
         Quad { track, world_source: false, pose: facing(c, towards), width: picture.quad_width, height: picture.quad_height, picture }
+    }
+
+    /// A quad of `track` seen exactly over `rect` (through [`view`]): on the plane square to the view 2 m ahead, where a rectangle is seen as a rectangle
+    /// (batch 1209: windows are as large as their lines are seen, about their outline's middle).
+    fn quad_seen_over(track: u64, rect: Rect, size: [u32; 2]) -> Quad {
+        use orbiters_translate::geometry::{add, cross, dot, from_axes, normalized, scale, sub};
+        let v = view(size);
+        // On the plane square to the view 2 m ahead, where a rectangle is seen as a rectangle: the quad is seen exactly over
+        // `rect` (batch 1209: windows are as large as their lines are seen; a quad facing its own ray off the middle is seen
+        // larger than `rect` and off it by pixels).
+        let forward = normalized(v.ray([size[0] as f32 / 2.0, size[1] as f32 / 2.0]).1);
+        let on = |p: Pos2| {
+            let (eye, towards) = v.ray([p.x, p.y]);
+            add(eye, scale(towards, 2.0 / dot(towards, forward)))
+        };
+        let (left, right) = (on(pos2(rect.min.x, rect.center().y)), on(pos2(rect.max.x, rect.center().y)));
+        let (top, bottom) = (on(pos2(rect.center().x, rect.min.y)), on(pos2(rect.center().x, rect.max.y)));
+        let (x, y) = (sub(right, left), sub(top, bottom));
+        let (width, height) = (orbiters_translate::geometry::norm(x), orbiters_translate::geometry::norm(y));
+        let (x, y) = (normalized(x), normalized(y));
+        let picture = Arc::new(Painted { font_descent_px: 0., top_extra_px: 0, leading_px: 0, width: rect.width() as u32, height: rect.height() as u32, rgba: vec![255; (rect.width() * rect.height() * 4.0) as usize], quad_width: width, quad_height: height });
+        Quad { track, world_source: false, pose: from_axes(x, y, cross(x, y), on(rect.center())), width, height, picture }
     }
 
     /// A pose at `c` facing back along `towards` (the ray from the eye): as a line read there is placed.
@@ -1840,7 +1966,7 @@ mod tests {
         let mut labels: Labels<Canvas> = Labels::default();
         let rect = Rect::from_min_size(pos2(400.0, 300.0), egui::vec2(200.0, 40.0));
         let look_view = view(size);
-        labels.place(&[quad_over(5, rect, size)], &look_view);
+        labels.place(&[quad_seen_over(5, rect, size)], &look_view);
         for _ in 0..12 {
             labels.animate(0.016, false, false, None, Some(&look_view), Some(Pos2::ZERO));
         }

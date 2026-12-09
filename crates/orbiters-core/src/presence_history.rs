@@ -212,7 +212,8 @@ pub struct PresenceHeatmap {
     /// Peak 3-hour window `(start_hour, end_hour)` where `start_hour` is `0..24` and `end_hour` is `1..=24`
     /// (wrapping past midnight when `end_hour < start_hour`, e.g. `(22, 1)` for `22:00–01:00`).
     pub peak_hours: Option<(u8, u8)>,
-    /// Common presence overlap percentage (`0..=100`): overlap time / min(owner time, friend time).
+    /// Common presence overlap percentage (`0..=100`): time both were in VRChat / friend's in-game time
+    /// over stretches where both were observable.
     pub overlap_percent: u8,
     /// Total unweighted hours both were online at the same time in the selected period.
     pub overlap_hours: f32,
@@ -1048,9 +1049,30 @@ pub fn aggregate_with_tz(
         None => collecting_since.unwrap_or(now - 90 * 86_400),
     };
 
+    // Effective owner observation coverage:
+    // - Explicit `owner_observed` spans unioned with `owner_sessions` when provided.
+    // - When only `owner_sessions` are given (compact fixtures), treat owner as observable across the friend's
+    //   observable spans and the owner's own sessions.
+    // - When neither exists, owner has no observation evidence (`has_owner_data = false`).
+    let owner_obs_all = if !raw.owner_observed.is_empty() {
+        let mut all = raw.owner_observed.clone();
+        all.extend(owner_sessions.iter().copied());
+        merge_intervals(all, 0)
+    } else if !owner_sessions.is_empty() {
+        let mut all = friend_obs_all.clone();
+        all.extend(owner_sessions.iter().copied());
+        merge_intervals(all, 0)
+    } else {
+        Vec::new()
+    };
+
     let friend_obs_clipped = clip_intervals(&friend_obs_all, window_start, now);
+    let owner_obs_clipped = clip_intervals(&owner_obs_all, window_start, now);
+    let joint_obs_clipped = intersect_intervals(&friend_obs_clipped, &owner_obs_clipped);
+
     let friend_clipped = clip_intervals(&friend_sessions, window_start, now);
     let owner_clipped = clip_intervals(&owner_sessions, window_start, now);
+    let friend_in_joint = intersect_intervals(&friend_clipped, &joint_obs_clipped);
     let overlap_clipped = intersect_intervals(&friend_clipped, &owner_clipped);
 
     let weighted_recent = period.recency_weighted();
@@ -1070,16 +1092,22 @@ pub fn aggregate_with_tz(
         accumulate_interval(iv, recent_cutoff, weight, tz_offset, &mut friend_obs_w, &mut friend_obs_r);
     }
 
+    let mut joint_obs_w = [0.0f64; CELLS];
+    let mut joint_obs_r = [0.0f64; CELLS];
+    for &iv in &joint_obs_clipped {
+        accumulate_interval(iv, recent_cutoff, weight, tz_offset, &mut joint_obs_w, &mut joint_obs_r);
+    }
+
     let mut friend_w = [0.0f64; CELLS];
     let mut friend_r = [0.0f64; CELLS];
     for &iv in &friend_clipped {
         accumulate_interval(iv, recent_cutoff, weight, tz_offset, &mut friend_w, &mut friend_r);
     }
 
-    let mut owner_w = [0.0f64; CELLS];
-    let mut owner_r = [0.0f64; CELLS];
-    for &iv in &owner_clipped {
-        accumulate_interval(iv, recent_cutoff, weight, tz_offset, &mut owner_w, &mut owner_r);
+    let mut friend_joint_w = [0.0f64; CELLS];
+    let mut friend_joint_r = [0.0f64; CELLS];
+    for &iv in &friend_in_joint {
+        accumulate_interval(iv, recent_cutoff, weight, tz_offset, &mut friend_joint_w, &mut friend_joint_r);
     }
 
     let mut overlap_w = [0.0f64; CELLS];
@@ -1089,18 +1117,17 @@ pub fn aggregate_with_tz(
     }
 
     let friend_grid = finalize_grid(&friend_w, &friend_r, &friend_obs_w, &friend_obs_r);
-    let overlap_grid = finalize_grid(&overlap_w, &overlap_r, &friend_obs_w, &friend_obs_r);
+    let overlap_grid = finalize_grid(&overlap_w, &overlap_r, &joint_obs_w, &joint_obs_r);
 
-    let friend_total_w: f64 = friend_w.iter().sum();
-    let owner_total_w: f64 = owner_w.iter().sum();
+    let friend_joint_total_w: f64 = friend_joint_w.iter().sum();
     let overlap_total_w: f64 = overlap_w.iter().sum();
 
     let friend_hours = (friend_r.iter().sum::<f64>() / 60.0) as f32;
     let overlap_hours = (overlap_r.iter().sum::<f64>() / 60.0) as f32;
 
-    let denom = friend_total_w.min(owner_total_w);
-    let overlap_percent = if denom > 0.0 && overlap_total_w > 0.0 {
-        ((overlap_total_w / denom) * 100.0).round().clamp(1.0, 100.0) as u8
+    let has_owner_data = !joint_obs_clipped.is_empty();
+    let overlap_percent = if has_owner_data && friend_joint_total_w > 0.0 && overlap_total_w > 0.0 {
+        ((overlap_total_w / friend_joint_total_w) * 100.0).round().clamp(1.0, 100.0) as u8
     } else {
         0
     };
@@ -1122,7 +1149,7 @@ pub fn aggregate_with_tz(
         overlap_percent,
         overlap_hours,
         peak_overlap,
-        has_owner_data: !owner_clipped.is_empty(),
+        has_owner_data,
         collecting_since,
         partial_history,
         sources: raw.sources,
@@ -1608,13 +1635,92 @@ mod tests {
                     } else {
                         assert!(a.friend.intensity_at(d, h) > 0);
                     }
+                    // Equal coverage implies common <= friend on every cell (shares, intensity, and minutes).
+                    assert!(a.overlap.share_at(d, h) <= a.friend.share_at(d, h));
+                    assert!(a.overlap.intensity_at(d, h) <= a.friend.intensity_at(d, h));
+                    assert!(a.overlap.minutes_at(d, h) <= a.friend.minutes_at(d, h));
                 }
             }
+            assert!(a.overlap_hours <= a.friend_hours + 0.001);
+            assert!(a.overlap_percent <= 100);
             // Extending `now` by 3 unobserved weeks with no new observations never lowers any share inside All.
             if period == Period::All {
                 let later = aggregate_with_tz(ALICE, &single, Period::All, now + 21 * 86_400, &|_| 0);
                 assert_eq!(later.friend.share_pct, a.friend.share_pct, "unobserved weeks never lower shares");
+                assert_eq!(later.overlap.share_pct, a.overlap.share_pct, "unobserved weeks never lower common shares");
             }
         }
+    }
+
+    #[test]
+    fn common_presence_covers_owner_always_on_friend_always_on_partial_and_no_owner() {
+        let start = utc(2026, 12, 7, 10, 0);
+        let now = start + 10 * 3600;
+        let full_obs = vec![Interval::new(start, now)];
+
+        // 1. Owner always on, friend on 5h -> 100% of friend's playtime.
+        let owner_always = PersonPresenceRaw {
+            friend_sessions: vec![Interval::new(start, start + 5 * 3600)],
+            friend_observed: full_obs.clone(),
+            owner_sessions: vec![Interval::new(start, now)],
+            owner_observed: full_obs.clone(),
+            ..Default::default()
+        };
+        let hm = aggregate_with_tz(ALICE, &owner_always, Period::Days7, now, &|_| 0);
+        assert!(hm.has_owner_data);
+        assert_eq!(hm.overlap_percent, 100);
+        assert_eq!(hm.overlap.share_at(0, 10), 100);
+        assert!(hm.overlap.is_observed(0, 16) && hm.overlap.share_at(0, 16) == 0, "observed zero is distinct from unknown");
+        assert!(!hm.overlap.is_observed(1, 10), "unobserved day stays unknown");
+
+        // 2. Friend always on (10h), owner on 1h -> 10% of friend's playtime.
+        let friend_always = PersonPresenceRaw {
+            friend_sessions: vec![Interval::new(start, now)],
+            friend_observed: full_obs.clone(),
+            owner_sessions: vec![Interval::new(start, start + 3600)],
+            owner_observed: full_obs.clone(),
+            ..Default::default()
+        };
+        let hm = aggregate_with_tz(ALICE, &friend_always, Period::Days7, now, &|_| 0);
+        assert!(hm.has_owner_data);
+        assert_eq!(hm.overlap_percent, 10);
+
+        // 3. Partial overlap: friend 4h (10..14), owner 2h (13..15) -> 1h overlap / 4h friend = 25%.
+        let partial = PersonPresenceRaw {
+            friend_sessions: vec![Interval::new(start, start + 4 * 3600)],
+            friend_observed: full_obs.clone(),
+            owner_sessions: vec![Interval::new(start + 3 * 3600, start + 5 * 3600)],
+            owner_observed: full_obs.clone(),
+            ..Default::default()
+        };
+        let hm = aggregate_with_tz(ALICE, &partial, Period::Days7, now, &|_| 0);
+        assert!(hm.has_owner_data);
+        assert_eq!(hm.overlap_percent, 25);
+
+        // 4. Owner observed offline (zero owner sessions, non-empty owner_observed) -> has_owner_data = true, 0%, known zero cells.
+        let owner_offline = PersonPresenceRaw {
+            friend_sessions: vec![Interval::new(start, start + 4 * 3600)],
+            friend_observed: full_obs.clone(),
+            owner_sessions: Vec::new(),
+            owner_observed: full_obs.clone(),
+            ..Default::default()
+        };
+        let hm = aggregate_with_tz(ALICE, &owner_offline, Period::Days7, now, &|_| 0);
+        assert!(hm.has_owner_data);
+        assert_eq!(hm.overlap_percent, 0);
+        assert!(hm.overlap.is_observed(0, 10) && hm.overlap.share_at(0, 10) == 0);
+
+        // 5. No owner evidence at all -> has_owner_data = false, 0%, all overlap cells unknown.
+        let no_owner = PersonPresenceRaw {
+            friend_sessions: vec![Interval::new(start, start + 4 * 3600)],
+            friend_observed: full_obs,
+            owner_sessions: Vec::new(),
+            owner_observed: Vec::new(),
+            ..Default::default()
+        };
+        let hm = aggregate_with_tz(ALICE, &no_owner, Period::Days7, now, &|_| 0);
+        assert!(!hm.has_owner_data);
+        assert_eq!(hm.overlap_percent, 0);
+        assert!(!hm.overlap.is_observed(0, 10), "no owner evidence means overlap cell is unknown, not known zero");
     }
 }

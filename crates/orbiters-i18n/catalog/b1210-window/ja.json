@@ -8,5 +8,8 @@
   "Turn the timer off, or take a manual 3D pic.": "タイマーをオフにするか、手動3D写真を撮ります。",
   "In VR, open VRChat's camera: Manual 3D pic is beside it.": "VRでVRChatのカメラを開くと、すぐ横に「手動3D写真」があります。",
   "3D pictures, Manual 3D pic and the QR code beside VRChat's camera. In a headset they appear where VRChat opens it and move with the hand that holds it; in desktop mode, at the left of its panel.": "VRChatのカメラの横に3D写真、手動3D写真、QRコードを表示します。ヘッドセットではカメラを開いた位置に現れて持つ手に追従し、デスクトップではパネルの左に並びます。",
-  "camera tiles 3D picture QR manual record": "カメラ タイル 3D写真 QR 手動 録画"
+  "camera tiles 3D picture QR manual record": "カメラ タイル 3D写真 QR 手動 録画",
+  "No sendable pictures yet": "送信できる写真がありません",
+  "VRChat invites only take flat PNG, JPEG or WebP photos — 3D captures cannot be sent.": "VRChatの招待に添付できるのは平面のPNG・JPEG・WebP写真のみです（3Dキャプチャは送信できません）。",
+  "No sendable photos here yet — VRChat invites only take flat PNG, JPEG or WebP pictures.": "送信できる写真がまだありません。VRChatの招待には平面のPNG・JPEG・WebP画像のみ添付できます。"
 }

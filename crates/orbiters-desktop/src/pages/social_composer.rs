@@ -165,17 +165,25 @@ pub fn hint(ctx: &egui::Context, salt: &str, words: impl Into<String>) {
     ctx.data_mut(|d| d.insert_temp(bar_id(salt).with("hint"), (words.into(), now)));
 }
 
+/// Maps a composer [`Way`] to the shared [`crate::controller::invite_picture::SendKind`].
+pub fn send_kind(way: Way) -> crate::controller::invite_picture::SendKind {
+    use crate::controller::invite_picture::SendKind;
+    match way {
+        Way::Request => SendKind::Request,
+        Way::Invite => SendKind::Invite,
+        Way::Message => SendKind::OrbitersMessage,
+        Way::Boop => SendKind::Boop,
+    }
+}
+
 /// Whether `chosen` can take another picture going `way` with `pictures` offered; why not, in words, when it cannot.
 pub fn can_add(pictures: Option<&Pictures>, way: Way, chosen: usize) -> Result<(), String> {
     let Some(pictures) = pictures else { return Err(String::new()) };
-    if way == Way::Message {
-        return Err(tr("Orbiters messages carry text only: choose Request or Invite to send a picture.").into());
-    }
-    if let Some(why) = &pictures.why_not {
-        return Err(why.clone());
+    let vrchat_plus = pictures.why_not.is_none();
+    if let Err(denied) = crate::controller::invite_picture::can_attach_picture(send_kind(way), vrchat_plus, false) {
+        return Err(pictures.why_not.clone().filter(|_| denied == crate::controller::invite_picture::Denied::NeedsVrchatPlus).unwrap_or_else(|| crate::controller::invite_picture::denied_text(denied).into()));
     }
     match way.pictures() {
-        0 => Err(tr("A boop carries no picture: choose Request or Invite to send one.").into()),
         1 if chosen >= 1 => Err(tr("VRChat takes one picture with an invite: take this one away to choose another.").into()),
         most if chosen >= most => Err(tr("No more pictures fit in this message.").into()),
         _ => Ok(()),

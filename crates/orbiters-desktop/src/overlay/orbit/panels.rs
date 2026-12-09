@@ -1024,6 +1024,8 @@ pub struct Facts {
     /// What the gallery shows; whether it is still being read; the picture shown large, and its picture; each tile on the page's words (its number, its state, how far made) and picture.
     pub gallery_filter: GalleryFilter,
     pub gallery_reading: bool,
+    /// Choosing a picture to attach to a Social invite/request: only sendable flat photos show, and capture/filter controls hide.
+    pub social_picking: bool,
     pub opened: Option<usize>,
     /// A capture opened in 3D fills the whole sheet's page (Enzo's full-screen button), its words and arrows away.
     pub view_full: bool,
@@ -2588,14 +2590,19 @@ fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
                 }
             }
             // The 3D picture under the laser: its own buttons, over its tile, before the person moves on (batch 1201 B). Only those
-            // whole in view, under the toolbar.
-            if let Some((n, rect)) = facts.gallery_pointed.and_then(|n| rects.get(n).map(|r| (n, r.translate(vec2(x0, GALLERY_TOP - facts.gallery_scroll))))) {
-                let acts = tile_acts(facts, n);
-                for (act, at) in acts.iter().zip(tile_act_rects(rect, acts.len())) {
-                    if at.top() >= GALLERY_TOP && at.bottom() <= 576.0 {
-                        out.push(Item { action: Action::Tile(n, *act), rect: at, look: Look::TileAct(n, *act) });
+            // whole in view, under the toolbar. Suppressed while picking a picture to send from Social.
+            if !facts.social_picking {
+                if let Some((n, rect)) = facts.gallery_pointed.and_then(|n| rects.get(n).map(|r| (n, r.translate(vec2(x0, GALLERY_TOP - facts.gallery_scroll))))) {
+                    let acts = tile_acts(facts, n);
+                    for (act, at) in acts.iter().zip(tile_act_rects(rect, acts.len())) {
+                        if at.top() >= GALLERY_TOP && at.bottom() <= 576.0 {
+                            out.push(Item { action: Action::Tile(n, *act), rect: at, look: Look::TileAct(n, *act) });
+                        }
                     }
                 }
+            }
+            if facts.social_picking {
+                return out;
             }
             // Without the kit, not two buttons that refuse (all four round 10 judges): one line saying where to add it, and a button there.
             // One place's captures, opened from their tile: their name and how many over them, and the way back to all of them (round 12's judges found only the band said it).
@@ -4460,7 +4467,7 @@ pub fn paint_sheet(p: &Painter, sheet: Sheet, facts: &Facts, hover: Option<usize
     if !page_ground(p) {
         p.rect_filled(page, 0.0, look::opaque());
     }
-    if sheet == Sheet::Pictures && facts.opened.is_none() && facts.gallery_set.is_none() {
+    if sheet == Sheet::Pictures && facts.opened.is_none() && facts.gallery_set.is_none() && !facts.social_picking {
         let track = filter_track();
         p.tile_filled(track, look::radius(track.height() / 2.0), look::tile());
         p.text(pos2(track.left() - 10.0, track.center().y), Align2::RIGHT_CENTER, tr_ctx("gallery filter", "Show"), look::font(17.5, weight::MEDIUM), look::muted());
@@ -4506,11 +4513,12 @@ pub fn paint_sheet(p: &Painter, sheet: Sheet, facts: &Facts, hover: Option<usize
         text(p, page.center() + vec2(0.0, 54.0), Align2::CENTER_CENTER, tr("The worlds you visit show here, to go back to."), 16.0, weight::MEDIUM, look::muted());
     }
     if sheet == Sheet::Pictures && facts.recent.is_empty() {
-        widgets::icon(p, pos2(512.0, 300.0), icons::CUBE, 54.0, look::muted());
-        let (first, second) = match (facts.gallery_reading, facts.gallery_filter) {
-            (true, _) => (tr("Reading your pictures"), tr("They show here in a moment.")),
-            (false, GalleryFilter::All) => (tr("Nothing here yet"), tr("VRChat's pictures and your 3D captures show here.")),
-            (false, GalleryFilter::Captures) => (tr("No captures yet"), tr("Your 3D pictures and recordings show here.")),
+        widgets::icon(p, pos2(512.0, 300.0), if facts.social_picking { icons::IMAGES } else { icons::CUBE }, 54.0, look::muted());
+        let (first, second) = match (facts.gallery_reading, facts.social_picking, facts.gallery_filter) {
+            (true, _, _) => (tr("Reading your pictures"), tr("They show here in a moment.")),
+            (false, true, _) => (tr("No sendable pictures yet"), tr("VRChat invites only take flat PNG, JPEG or WebP photos — 3D captures cannot be sent.")),
+            (false, false, GalleryFilter::All) => (tr("Nothing here yet"), tr("VRChat's pictures and your 3D captures show here.")),
+            (false, false, GalleryFilter::Captures) => (tr("No captures yet"), tr("Your 3D pictures and recordings show here.")),
         };
         text(p, pos2(512.0, 354.0), Align2::CENTER_CENTER, first, 22.0, weight::BOLD, look::label());
         text(p, pos2(512.0, 384.0), Align2::CENTER_CENTER, second, 16.0, weight::MEDIUM, look::muted());

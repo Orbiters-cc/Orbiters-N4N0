@@ -8,5 +8,8 @@
   "Turn the timer off, or take a manual 3D pic.": "Desative o temporizador ou tire uma foto 3D manual.",
   "In VR, open VRChat's camera: Manual 3D pic is beside it.": "Em VR, abra a câmera do VRChat: Foto 3D manual fica ao lado dela.",
   "3D pictures, Manual 3D pic and the QR code beside VRChat's camera. In a headset they appear where VRChat opens it and move with the hand that holds it; in desktop mode, at the left of its panel.": "Fotos 3D, Foto 3D manual e o código QR ao lado da câmera do VRChat. No headset eles aparecem onde o VRChat a abre e acompanham a mão que a segura; no computador, à esquerda do painel dela.",
-  "camera tiles 3D picture QR manual record": "blocos câmera foto 3D QR manual gravar"
+  "camera tiles 3D picture QR manual record": "blocos câmera foto 3D QR manual gravar",
+  "No sendable pictures yet": "Ainda não há fotos enviáveis",
+  "VRChat invites only take flat PNG, JPEG or WebP photos — 3D captures cannot be sent.": "Os convites do VRChat só aceitam fotos planas PNG, JPEG ou WebP — capturas 3D não podem ser enviadas.",
+  "No sendable photos here yet — VRChat invites only take flat PNG, JPEG or WebP pictures.": "Ainda não há fotos enviáveis aqui — os convites do VRChat só aceitam imagens planas PNG, JPEG ou WebP."
 }

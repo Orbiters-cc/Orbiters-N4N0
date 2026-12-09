@@ -715,9 +715,16 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
             };
             f.can_write = f.friend && ((signed && (!state.with_invite || inside)) || (f.orbiters && !state.with_invite));
             f.can_dictate = f.friend && assistant;
-            // A picture with an invite or a request (Enzo, 2026-12-02): VRChat carries one for VRChat Plus members; the window's
-            // composer's sending (`Action::InviteWithPicture`, `controller::invite_picture`) makes it ready and sends it on Send only.
-            f.can_attach = f.friend && signed && snap.launcher.me.as_ref().is_some_and(|me| me.look.supporter) && !(f.orbiters && !state.with_invite);
+            // A picture with an invite or a request (Enzo, 2026-12-02): uses the shared invite_picture rule.
+            let send_kind = if f.orbiters && !state.with_invite {
+                crate::controller::invite_picture::SendKind::OrbitersMessage
+            } else if state.with_invite {
+                crate::controller::invite_picture::SendKind::Invite
+            } else {
+                crate::controller::invite_picture::SendKind::Request
+            };
+            let plus = snap.launcher.me.as_ref().is_some_and(|me| me.look.supporter);
+            f.can_attach = f.friend && signed && crate::controller::invite_picture::can_attach_picture(send_kind, plus, f.orbiters).is_ok();
             f.busy = state.sending.as_ref().is_some_and(|s| s.0 == id);
             f.said = state.said.as_ref().filter(|s| s.0 == id && s.3.elapsed() < std::time::Duration::from_secs(8)).map(|s| (s.1, s.2.clone()));
             let thread = snap.social.threads.get(&id).cloned().unwrap_or_default();

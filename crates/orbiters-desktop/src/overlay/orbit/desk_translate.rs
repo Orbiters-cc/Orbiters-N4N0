@@ -824,17 +824,30 @@ fn camera_area(panel: Rect, client: Vec2) -> Option<[u32; 4]> {
 }
 
 /// The middle's direction of a quad seen from the eye at the origin, and its size in pixels of a view of `f` pixels a unit tangent.
-fn quad_on_screen(q: &Quad, f: f32) -> Option<(V3, [u32; 2])> {
+fn quad_on_screen(q: &Quad, view: &EyeView) -> Option<(V3, [u32; 2])> {
     let c = geometry::origin(&q.pose);
     let d = geometry::norm(c);
-    (d > 1e-4).then(|| (geometry::scale(c, 1.0 / d), [(q.width / d * f).round().max(1.0) as u32, (q.height / d * f).round().max(1.0) as u32]))
+    if d <= 1e-4 {
+        return None;
+    }
+    // As large as it is seen in the look's picture, about the middle of its outline there (batch 1209): off the picture's
+    // middle a line is larger than its angle times the pixels a radian, and a window that size about its centre's direction
+    // left the line's ends standing out, more on one side.
+    let f = view.pixels_per_radian();
+    let (dir, [w, h]) = match q.seen_from(view) {
+        Some((middle, size)) => {
+            let ray = view.ray(middle).1;
+            (geometry::scale(ray, 1.0 / geometry::norm(ray).max(1e-6)), size)
+        }
+        None => (geometry::scale(c, 1.0 / d), [q.width / d * f, q.height / d * f]),
+    };
+    Some((dir, [w.round().max(1.0) as u32, h.round().max(1.0) as u32]))
 }
 
 impl<W: Surface> Labels<W> {
     /// The scene's quads onto the windows (`view`: the look they were laid out in): a line keeps its window while it shows; lines no longer wanted fade out.
     fn place(&mut self, quads: &[Quad], view: &EyeView) {
-        let f = view.pixels_per_radian();
-        let wanted: Vec<(&Quad, V3, [u32; 2])> = quads.iter().take(MOST_SHOWN).filter_map(|q| quad_on_screen(q, f).map(|(d, px)| (q, d, px))).collect();
+        let wanted: Vec<(&Quad, V3, [u32; 2])> = quads.iter().take(MOST_SHOWN).filter_map(|q| quad_on_screen(q, view).map(|(d, px)| (q, d, px))).collect();
         for s in &mut self.shown {
             if !wanted.iter().any(|(q, _, _)| q.track == s.track) {
                 s.to = 0.0;

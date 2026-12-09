@@ -31,7 +31,9 @@ fn protected(token: &str) -> bool {
             return true;
         }
     }
-    token.chars().any(char::is_alphabetic) && token.chars().any(char::is_numeric) && token.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '#'))
+    // A code of Latin letters and digits ("ZX9-4Q"). Only ASCII (batch 1209): "3Dモデラー" (a heading, "3D modeller") was a
+    // "code", copied as it is, and the line was never translated.
+    token.chars().any(|c| c.is_ascii_alphabetic()) && token.chars().any(|c| c.is_ascii_digit()) && token.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '#'))
 }
 
 pub(crate) fn ranges(text: &str) -> Vec<Range<usize>> {
@@ -318,6 +320,11 @@ mod tests {
             assert_eq!(ranges(marked).into_iter().map(|r| &marked[r]).collect::<Vec<_>>(), [kept]);
         }
         assert!(ranges("Meet at Gate 4").is_empty());
+        // Batch 1209: a heading of Japanese letters and a digit is prose, not a code.
+        for heading in ["3Dモデラーノデザイナー", "3Dモデラー / デザイナー", "第2部"] {
+            assert!(ranges(heading).is_empty(), "{heading}");
+            assert!(crate::language::needs_translating(heading, "en", &[]), "{heading}");
+        }
         let mut provider = Recording(Vec::new());
         let batch = Batch { target: "fr".into(), lines: inputs.iter().map(|s| Item { text: (*s).into(), source: None }).collect() };
         let mut result = vec![None; inputs.len()];

@@ -12,8 +12,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc;
 use std::sync::Arc;
 
-/// Translations shown at once, at most: the most central and nearest lines first.
-pub const MOST_SHOWN: usize = 20;
+/// Translations shown at once, at most: the most central and nearest lines first. Batch 1209: 40, as in the world (it was 20):
+/// a world's staff-credits board has 25 lines in Japanese and the desktop translated the 20 nearest the middle of the window,
+/// its title, its headings on the edges and a whole box beside never ("whole lines never translated").
+pub const MOST_SHOWN: usize = 40;
 /// World overlays are allocated on demand from SteamVR’s shared pool.
 pub const MOST_WORLD_SHOWN: usize = 40;
 /// Lines asked for in one request, the most central first. Small, so that a line looked at never waits behind a long
@@ -102,6 +104,23 @@ pub struct Quad {
     pub width: f32,
     pub height: f32,
     pub picture: Arc<Painted>,
+}
+
+impl Quad {
+    /// Where it is seen through `view` and how large, pixels: the middle of its projected outline, and the distances between
+    /// the middles of its opposite sides (batch 1209). Its width over its distance times the view's pixels a radian is right
+    /// only in the picture's middle; a pinhole view magnifies what is off its axis, and the desktop's windows over a board's
+    /// edge came out at 74% of their lines ("スタッフクレジット" 256 px over 346 px), the line's ends standing on either side.
+    /// Nor is its middle where its centre projects: off the axis, a quad facing the eye is nearer on one side, which looks
+    /// larger (15 px off for that title).
+    pub fn seen_from(&self, view: &geometry::EyeView) -> Option<([f32; 2], [f32; 2])> {
+        let corners = crate::place::Placed { pose: self.pose, width: self.width, height: self.height, measured: false, distance: 0.0 }.corners();
+        let [Some(tl), Some(tr), Some(br), Some(bl)] = corners.map(|c| view.project(c)) else { return None };
+        let mid = |a: [f32; 2], b: [f32; 2]| [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+        let apart = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+        let (left, right) = (mid(tl, bl), mid(tr, br));
+        Some((mid(left, right), [apart(left, right), apart(mid(tl, tr), mid(bl, br))]))
+    }
 }
 
 /// What the translation is doing, for the menu's status line.
@@ -1019,8 +1038,8 @@ mod tests {
     #[test]
     fn a_little_head_movement_does_not_swap_the_translations_shown() {
         // More lines than are shown (in one batch, so that all come at once), one every 3 degrees.
-        let texts: Vec<String> = (0..22).map(|i| format!("線 {i}")).collect();
-        let lines = || texts.iter().enumerate().map(|(i, t)| line(t, i as f32 * 3.0 - 31.5)).collect::<Vec<_>>();
+        let texts: Vec<String> = (0..MOST_SHOWN + 2).map(|i| format!("線 {i}")).collect();
+        let lines = || texts.iter().enumerate().map(|(i, t)| line(t, i as f32 * 3.0 - 1.5 * (MOST_SHOWN + 1) as f32)).collect::<Vec<_>>();
         let mut core = Core::new(None, Box::new(Echo), Reader { target: "en".into(), reads: vec![] });
         let first = settle(&mut core, &lines, 0.0);
         assert_eq!(first.quads.len(), MOST_SHOWN);

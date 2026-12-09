@@ -63,7 +63,8 @@ struct Table(Arc<Mutex<Vec<String>>>);
 
 impl Translator for Table {
     fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
-        let squash = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        // As a translator would take them: "／" read "ノ", "・" read "·", "！" read "!", a "｜" missed.
+        let squash = |s: &str| s.chars().filter(|c| !c.is_whitespace() && !"/ノ|｜·・!！".contains(*c)).collect::<String>();
         Ok(batch
             .lines
             .iter()
@@ -103,9 +104,8 @@ fn shot(s: &Scenario, view: &EyeView, texture: Picture, room: [u8; 3]) -> Pictur
 fn window(q: &Quad, view: &EyeView) -> Option<[f32; 4]> {
     let c = geometry::origin(&q.pose);
     let d = geometry::norm(c);
-    let centre = view.project(c)?;
     let f = view.pixels_per_radian();
-    let (w, h) = (q.width / d * f, q.height / d * f);
+    let (centre, [w, h]) = if std::env::var_os("BOARD_OLD_WINDOWS").is_some() { (view.project(c)?, [q.width / d * f, q.height / d * f]) } else { q.seen_from(view)? };
     Some([centre[0] - w / 2.0, centre[1] - h / 2.0, w, h])
 }
 
@@ -207,6 +207,9 @@ fn main() -> anyhow::Result<()> {
             if let Some(t) = core.tracker.get(q.track) {
                 let p = &t.placed;
                 let corners: Vec<String> = p.corners().iter().filter_map(|c| view.project(*c)).map(|c| format!("{:.0},{:.0}", c[0], c[1])).collect();
+                let qc: Vec<String> = orbiters_translate::place::Placed { pose: q.pose, width: q.width, height: q.height, measured: false, distance: 0.0 }.corners().iter().filter_map(|c| view.project(*c)).map(|c| format!("{:.0},{:.0}", c[0], c[1])).collect();
+                let o = view.project(geometry::origin(&q.pose)).unwrap_or_default();
+                println!("  quad corners {qc:?} centre {:.0},{:.0}", o[0], o[1]);
                 println!("  quad {:?}: source {:.3} x {:.3} m at {:.2} m ({:?}), quad {:.3} x {:.3} at {:.2} m, window {:?}, texture {} x {}", t.text, p.width, p.height, geometry::norm(p.centre()), corners, q.width, q.height, geometry::norm(geometry::origin(&q.pose)), rect.map(|v| v.round()), q.picture.width, q.picture.height);
             }
             drawn.push((rect, source));
@@ -222,6 +225,9 @@ fn main() -> anyhow::Result<()> {
                 continue;
             }
             let covered = ink.iter().filter(|&&p| alpha[p] > 0.6).count() as f32 / ink.len() as f32;
+            let rows = |f: &dyn Fn(usize) -> u32| ink.iter().map(|&p| f(p)).fold((u32::MAX, 0), |(a, b), v| (a.min(v), b.max(v)));
+            let (y0, y1) = rows(&|p| p as u32 / size[0]);
+            let (x0, x1) = rows(&|p| p as u32 % size[0]);
             let on: Vec<&String> = drawn
                 .iter()
                 .filter(|(r, _)| {
@@ -249,7 +255,7 @@ fn main() -> anyhow::Result<()> {
                     "HALF"
                 }
             };
-            println!("  {:<34} {:>4.0}px covered {:>5.1}% by {:?}: {verdict}", text, letters * scale, covered * 100.0, on);
+            println!("  {:<34} {:>4.0}px (ink {}..{} x {}..{}) covered {:>5.1}% by {:?}: {verdict}", text, letters * scale, x0, x1, y0, y1, covered * 100.0, on);
         }
         println!("  -> {readable} to translate: {full} full, {half} half covered, {untouched} untouched; {wrong} lines to leave touched");
         let asked = asked.lock().unwrap();

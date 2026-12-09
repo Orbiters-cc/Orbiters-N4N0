@@ -53,7 +53,7 @@ fn main() -> anyhow::Result<()> {
         println!("BOX [{:.0},{:.0}] {:.0}x{:.0} det {:.2} rec {:.2} {:?}", c[0], c[1], l.boxed.length(), l.boxed.thickness(), l.boxed.score, l.confidence, l.text);
         let letters: Vec<String> = l.glyphs.iter().map(|(t, s, p)| format!("{t}@{:.2}-{:.2}:{:.2}", s[0], s[1], p)).collect();
         println!("    letters {}", letters.join(" "));
-        for r in orbiters_translate::runs::split(l) {
+        for r in orbiters_translate::runs::split_seen(l, rgba) {
             let need = orbiters_translate::language::needs_translating(&r.text, &target, &[]);
             println!("    run {:?} conf {:.2} {}", r.text, r.confidence, if need { "TRANSLATE" } else { "left" });
         }

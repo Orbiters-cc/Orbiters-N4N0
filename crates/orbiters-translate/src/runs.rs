@@ -14,6 +14,8 @@ const GAP: f32 = 3.0;
 /// A run's box: its letters' height times this, and this much of a letter height before and after them.
 pub const RUN_HEIGHT: f32 = 1.5;
 const RUN_PAD: f32 = 0.45;
+/// Past a run's measured strokes on either end, letter heights: what antialiasing and a glyph's soft edge reach.
+const INK_SIDE: f32 = 0.15;
 /// The widest a letter is held (the steps it stays the recogniser's best guess), in letter heights. A letter is about as
 /// wide as it is high or less (W, a CJK square); batch 1207's near17g board had three slider bars, one above the other,
 /// read as one "三" held over 2.5 letter heights, at 100% in both eyes.
@@ -44,10 +46,13 @@ fn letters_in(s: &str) -> bool {
     s.chars().any(char::is_alphanumeric)
 }
 
-/// Marks that belong inside a run of text (between its letters), but never start or end one.
+/// Marks that belong inside a run of text (between its letters), but never start or end one on their own: a run takes those
+/// right before its first letter or after its last as its own (a hashtag's "#", a handle's "@", "！", "〜"), so that its cover
+/// hides the whole line and never leaves them standing beside it (batch 1209: "さくらい〜" covered without its "〜", and
+/// "企画·運営" cut in two at its "·", U+00B7, which this list did not have).
 fn joins(s: &str) -> bool {
     let t = s.trim();
-    t.is_empty() || t.chars().all(|c| "、。，．・ー！？!?.,'’:;-&()「」『』（）【】/".contains(c))
+    t.is_empty() || t.chars().all(|c| "、。，．・ー！？!?.,'’:;-&()「」『』（）【】/／·•‧∙⋅|｜〜～~＃#@＠_＿：＆".contains(c))
 }
 
 /// A point of the box at (along, across), both 0..1.
@@ -58,14 +63,126 @@ fn at(b: &TextBox, along: f32, across: f32) -> [f32; 2] {
     [top[0] + (bottom[0] - top[0]) * across, top[1] + (bottom[1] - top[1]) * across]
 }
 
+/// The letters' own pixels in a detected box (batch 1209). DB's box is not its letters made larger by the unclip distance that
+/// [`letter_height`] undoes: the detector's map is a shrunk kernel of the text, and the unclipped box is about the letters with a
+/// margin that changes with the size and the picture's scale (on a board read at 0.58 x: letters 15 px high in boxes 21 to 29 px
+/// thick, which `letter_height` made 9 to 12 px). With letters estimated a third too small, two letters on either side of a
+/// "・" were "further apart than three letters" and the line was cut there, each run's cover was too thin and too short for
+/// its strokes (their ends stood out above, below and beside it), and the translation was drawn a third too small. So the
+/// letters are measured where they are: the band across the box their strokes fill, and the columns along it that have ink.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ink {
+    /// Across the box (0 its first side, 1 the other), where the letters' band starts and ends.
+    pub across: [f32; 2],
+    /// Along the box, for each of its equal steps (0..1), whether the band has ink there.
+    pub cols: Vec<bool>,
+    /// The band's height, picture pixels.
+    pub height: f32,
+}
+
+impl Ink {
+    /// The furthest ink reached from `from` (along, 0..1) going one way (`step` -1 or 1) without crossing a gap wider than
+    /// `gap` (along) nor going past `limit`.
+    fn reach(&self, from: f32, step: i32, gap: f32, limit: f32) -> Option<f32> {
+        let n = self.cols.len();
+        let col = |a: f32| ((a * n as f32).floor() as i64).clamp(0, n as i64 - 1);
+        let (mut i, end) = (col(from), col(limit));
+        let most_gap = (gap * n as f32).ceil() as i64;
+        let (mut found, mut empty) = (None, 0i64);
+        loop {
+            if self.cols[i as usize] {
+                found = Some(i);
+                empty = 0;
+            } else {
+                empty += 1;
+                if empty > most_gap {
+                    break;
+                }
+            }
+            if i == end {
+                break;
+            }
+            i += step as i64;
+        }
+        found.map(|i| if step < 0 { i as f32 / n as f32 } else { (i + 1) as f32 / n as f32 })
+    }
+}
+
+/// [`Ink`] of `b` in `picture` (the box in its pixels). `None` where the letters do not stand out from their surface.
+pub fn measure(picture: crate::ocr::Rgba, b: &TextBox) -> Option<Ink> {
+    let (length, thickness) = (b.length(), b.thickness());
+    if length < 2.0 || thickness < 2.0 {
+        return None;
+    }
+    let nx = (length.ceil() as usize).clamp(16, 480);
+    let ny = (thickness.ceil() as usize).clamp(8, 64);
+    let mut samples = Vec::with_capacity(nx * ny);
+    for j in 0..ny {
+        for i in 0..nx {
+            let p = at(b, (i as f32 + 0.5) / nx as f32, (j as f32 + 0.5) / ny as f32);
+            samples.push(picture.sample(p[0], p[1]));
+        }
+    }
+    // The surface: the commonest colour in the box (letters are thin; most of a padded box is what they are written on).
+    let bin = |p: &[f32; 3]| ((p[0] as u32 / 24) << 16) | ((p[1] as u32 / 24) << 8) | (p[2] as u32 / 24);
+    let mut counts: std::collections::HashMap<u32, (u32, [f32; 3])> = std::collections::HashMap::new();
+    for p in &samples {
+        let e = counts.entry(bin(p)).or_insert((0, [0.0; 3]));
+        e.0 += 1;
+        for k in 0..3 {
+            e.1[k] += p[k];
+        }
+    }
+    let (n, sum) = counts.values().max_by_key(|(n, _)| *n).copied()?;
+    let bg = sum.map(|v| v / n as f32);
+    let far: Vec<f32> = samples.iter().map(|p| ((p[0] - bg[0]).powi(2) + (p[1] - bg[1]).powi(2) + (p[2] - bg[2]).powi(2)).sqrt()).collect();
+    let mut sorted = far.clone();
+    sorted.sort_by(f32::total_cmp);
+    let strongest = sorted[sorted.len() * 98 / 100];
+    if strongest < 40.0 {
+        return None;
+    }
+    let ink: Vec<bool> = far.iter().map(|&d| d >= (0.45 * strongest).max(28.0)).collect();
+    let rows: Vec<usize> = (0..ny).map(|j| ink[j * nx..(j + 1) * nx].iter().filter(|&&v| v).count()).collect();
+    // The band of rows round the fullest one of the box's middle, up to the first row with no ink either way.
+    let peak = (ny / 5..(ny * 4 / 5).max(ny / 5 + 1)).max_by_key(|&j| rows[j])?;
+    if rows[peak] == 0 {
+        return None;
+    }
+    let (mut top, mut bottom) = (peak, peak + 1);
+    while top > 0 && rows[top - 1] > 0 {
+        top -= 1;
+    }
+    while bottom < ny && rows[bottom] > 0 {
+        bottom += 1;
+    }
+    let across = [top as f32 / ny as f32, bottom as f32 / ny as f32];
+    let height = (across[1] - across[0]) * thickness;
+    if height < 0.2 * thickness {
+        return None;
+    }
+    let cols = (0..nx).map(|i| (top..bottom).any(|j| ink[j * nx + i])).collect();
+    Some(Ink { across, cols, height })
+}
+
 /// The runs of text of a line, each a line of its own with a box tight to its letters. A line read without letter
 /// places (another reader's) is kept whole.
 pub fn split(line: &Line) -> Vec<Line> {
+    split_with(line, None)
+}
+
+/// [`split`] with the letters measured in the picture the line was read in ([`measure`]): their height parts runs and sizes
+/// each run's box, which reaches the ends of their strokes.
+pub fn split_seen(line: &Line, picture: crate::ocr::Rgba) -> Vec<Line> {
+    split_with(line, measure(picture, &line.boxed).as_ref())
+}
+
+fn split_with(line: &Line, ink: Option<&Ink>) -> Vec<Line> {
     if line.glyphs.is_empty() {
         return vec![line.clone()];
     }
     let (length, thickness) = (line.boxed.length().max(1.0), line.boxed.thickness().max(1.0));
-    let h = letter_height(&line.boxed);
+    let h = ink.map_or_else(|| letter_height(&line.boxed), |k| k.height).max(1.0);
     // CTC places a letter as a narrow peak, not over its width: gaps are measured between letters' middles. Letters of
     // one word or one CJK label are about a letter height apart or less; a pictogram or a panel's edge is several.
     let gap = GAP * h / length;
@@ -88,7 +205,7 @@ pub fn split(line: &Line) -> Vec<Line> {
             }
             current.push(i);
             last_letter = Some(i);
-        } else if joins(text) && !current.is_empty() {
+        } else if joins(text) {
             current.push(i);
         } else {
             // An arrow, a symbol, a letter read without sureness: the run ends before it.
@@ -99,16 +216,49 @@ pub fn split(line: &Line) -> Vec<Line> {
     runs.push(current);
     let half = (RUN_HEIGHT * h / 2.0 / thickness).min(0.5);
     let pad = RUN_PAD * h / length;
+    // Across: the letters' measured band and a quarter of a letter more on each side (a run's box is RUN_HEIGHT letters).
+    let (c0, c1) = match ink {
+        Some(k) => {
+            let margin = 0.5 * (RUN_HEIGHT - 1.0) * h / thickness;
+            (k.across[0] - margin, k.across[1] + margin)
+        }
+        None => (0.5 - half, 0.5 + half),
+    };
+    let visible = |i: usize| !line.glyphs[i].0.trim().is_empty();
     runs.into_iter()
         .filter_map(|run| {
             // Marks, and letters read without sureness (a pictogram's edge read as one), at its ends are not part of it.
             let kept = |i: &&usize| letter(**i) && line.glyphs[**i].2 >= SURE_LETTER;
-            let first = *run.iter().find(kept)?;
-            let last = *run.iter().rev().find(kept)?;
+            let mut first = *run.iter().find(kept)?;
+            let mut last = *run.iter().rev().find(kept)?;
+            // The marks right before its first letter and after its last are its own ("#" of a hashtag, "！", "〜").
+            while let Some(&i) = run.iter().rev().find(|&&i| i < first && visible(i)) {
+                if letter(i) || !joins(&line.glyphs[i].0) || middle(first) - middle(i) > gap || line.glyphs[i].2 < SURE_LETTER {
+                    break;
+                }
+                first = i;
+            }
+            while let Some(&i) = run.iter().find(|&&i| i > last && visible(i)) {
+                if letter(i) || !joins(&line.glyphs[i].0) || middle(i) - middle(last) > gap || line.glyphs[i].2 < SURE_LETTER {
+                    break;
+                }
+                last = i;
+            }
             let text: String = line.glyphs[first..=last].iter().map(|g| g.0.as_str()).collect::<String>().trim().to_string();
             let sure: Vec<f32> = line.glyphs[first..=last].iter().filter(|g| letters_in(&g.0)).map(|g| g.2).collect();
-            let (a0, a1) = ((line.glyphs[first].1[0] - pad).max(0.0), (line.glyphs[last].1[1] + pad).min(1.0));
-            let (c0, c1) = (0.5 - half, 0.5 + half);
+            let (mut a0, mut a1) = ((line.glyphs[first].1[0] - pad).max(0.0), (line.glyphs[last].1[1] + pad).min(1.0));
+            if let Some(k) = ink {
+                // To the ends of the strokes, never past halfway to what the line holds before or after the run.
+                let before = (0..first).rev().find(|&i| visible(i)).map_or(0.0, |i| 0.5 * (line.glyphs[i].1[1] + line.glyphs[first].1[0]));
+                let after = (last + 1..line.glyphs.len()).find(|&i| visible(i)).map_or(1.0, |i| 0.5 * (line.glyphs[last].1[1] + line.glyphs[i].1[0]));
+                let (reach, side) = (0.6 * h / length, INK_SIDE * h / length);
+                if let Some(x) = k.reach(line.glyphs[first].1[0], -1, reach, before) {
+                    a0 = (x.min(line.glyphs[first].1[0]) - side).max(before).max(0.0);
+                }
+                if let Some(x) = k.reach(line.glyphs[last].1[1], 1, reach, after) {
+                    a1 = (x.max(line.glyphs[last].1[1]) + side).min(after).min(1.0);
+                }
+            }
             let corners = [at(&line.boxed, a0, c0), at(&line.boxed, a1, c0), at(&line.boxed, a1, c1), at(&line.boxed, a0, c1)];
             let glyphs = line.glyphs[first..=last].iter().map(|(t, s, p)| (t.clone(), [((s[0] - a0) / (a1 - a0).max(1e-4)).clamp(0.0, 1.0), ((s[1] - a0) / (a1 - a0).max(1e-4)).clamp(0.0, 1.0)], *p)).collect();
             Some(Line {

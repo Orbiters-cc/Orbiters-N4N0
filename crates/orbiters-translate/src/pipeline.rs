@@ -460,8 +460,8 @@ impl Engine {
                 }
             }
         }
-        // Only what is text: a line over an arrow, a word and a pictogram becomes the word.
-        let mut lines: Vec<Line> = lines.iter().flat_map(crate::runs::split).collect();
+        // Only what is text: a line over an arrow, a word and a pictogram becomes the word, its box measured on its strokes.
+        let mut lines: Vec<Line> = lines.iter().flat_map(|l| crate::runs::split_seen(l, reading)).collect();
         lines.retain(|l| l.confidence >= LEAST && !l.text.trim().is_empty());
         timings.read = t.elapsed().as_secs_f32() * 1000.0;
         timings.lines = lines.len();

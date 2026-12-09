@@ -44,6 +44,11 @@ fn ink_inset(width: f32, height: f32, leading: f32, text_width: f32, world: bool
     (height * edge).min((width - leading - text_width) * 0.5).max(0.)
 }
 
+/// A galley of more than one row.
+fn wrapped(g: &egui::Galley) -> bool {
+    g.rows.len() > 1
+}
+
 fn world_box_pixels(width: f32, height: f32) -> f32 {
     // Reserve room for a translation to grow while retaining the whole source
     // aspect, even for a banner wider than the texture limit at 72 pixels high.
@@ -107,6 +112,7 @@ impl Painter {
         self.paint_with_letters(text, colours, width, height, Some((width / height.max(1e-4)).min(1.0)), room, leading)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn paint_with_letters(&mut self, text: &str, colours: Colours, width: f32, height: f32, world_letters: Option<f32>, room: f32, leading: f32) -> Painted {
         let box_h = if world_letters.is_some() { world_box_pixels(width, height) } else { BOX_PIXELS };
         let px_per_m = box_h / height.max(1e-4);
@@ -121,14 +127,15 @@ impl Painter {
         // Twice: letters of a script not drawn before open their font on the first layout.
         let first = layout(&self.ctx, letter_height, f32::INFINITY);
         // A Latin capital occupies only part of its font's em. Match the actual
-        // painted strokes to the measured source ink height.
-        let start = if world_letters.is_some() && first.mesh_bounds.height() > 0.0 {
+        // painted strokes to the measured source ink height (on flat pictures too since batch 1209: English over a Japanese
+        // line was set at the em of its letters, its capitals seven tenths of theirs, "a tiny size").
+        let start = if first.mesh_bounds.height() > 0.0 {
             letter_height * (letter_height / first.mesh_bounds.height()).clamp(0.7, 1.7)
         } else { letter_height };
         let margin = box_h * 0.18;
         let (mut size, mut quad_w, mut quad_h) = (start, box_w, box_h);
         let mut wrap = f32::INFINITY;
-        let fits = |g: &egui::Galley, w: f32, h: f32| g.size().x <= w - margin && (if world_letters.is_some() { g.mesh_bounds.height() } else { g.size().y }) <= h;
+        let fits = |g: &egui::Galley, w: f32, h: f32| g.size().x <= w - margin && (if world_letters.is_some() || !wrapped(g) { g.mesh_bounds.height() } else { g.size().y }) <= h;
         let mut galley = layout(&self.ctx, size, wrap);
         if world_letters.is_some() && width >= height {
             // Reserve the entire source even for a short translation. A longer one
@@ -178,7 +185,7 @@ impl Painter {
             }
         }
         let (w, h) = (quad_w.min(MOST_PIXELS).ceil() as u32, quad_h.ceil() as u32);
-        let rgba = self.draw(w, h, colours.background, &galley, ink32, world_letters.is_some(), 0., None);
+        let rgba = self.draw(w, h, colours.background, &galley, ink32, world_letters.is_some() || !wrapped(&galley), 0., None);
         Painted { font_descent_px: 0., top_extra_px: 0, leading_px: 0, width: w, height: h, rgba, quad_width: w as f32 / px_per_m, quad_height: h as f32 / px_per_m }
     }
 

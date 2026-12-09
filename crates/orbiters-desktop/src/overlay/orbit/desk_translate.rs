@@ -741,10 +741,12 @@ pub struct Host {
 /// Overlay/VRChat menu state supplied by the desktop loop for raw-mouse gating.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MenuGate {
-    /// VRChat's Quick Menu or Action Wheel is open (or wheel rim is opening).
+    /// VRChat's Quick Menu or Action Wheel is open (or menu watcher is still verifying).
     pub vrchat_menu_open: bool,
     /// An N4N0 overlay menu/sheet, focused text field, or Left-Alt pointer hook is active.
     pub n4n0_menu_open: bool,
+    /// The desktop menu watcher transitioned from watching/open back to resting.
+    pub menu_settled: bool,
 }
 
 /// Where VRChat's window is this turn, for [`Host::update`].
@@ -849,6 +851,9 @@ impl Host {
             gate_ctx.set_window(o.window.0 as isize, [o.origin.x.round() as i32, o.origin.y.round() as i32, o.client.x.round() as i32, o.client.y.round() as i32]);
         } else {
             gate_ctx.set_window(0, [0; 4]);
+        }
+        if gate_in.menu_settled {
+            gate_ctx.confirmed_menu_settled();
         }
         gate_ctx.set_menus(gate_in.vrchat_menu_open || covered, gate_in.n4n0_menu_open, picture.is_some(), !self.labels.shown.is_empty());
 

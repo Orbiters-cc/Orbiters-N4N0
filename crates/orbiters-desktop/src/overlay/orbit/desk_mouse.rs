@@ -49,10 +49,26 @@ pub(crate) fn is_clip_locked(clip: [i32; 4], client_screen: [i32; 4]) -> bool {
     if w <= 0 || h <= 0 {
         return false;
     }
-    let margin = 8;
-    let cx = (clip[0] + clip[2]) / 2;
-    let cy = (clip[1] + clip[3]) / 2;
-    cx >= cl - margin && cx <= cl + w + margin && cy >= ct - margin && cy <= ct + h + margin
+    let centre_x = i64::from(cl) + i64::from(w) / 2;
+    let centre_y = i64::from(ct) + i64::from(h) / 2;
+    let cx = (i64::from(clip[0]) + i64::from(clip[2])) / 2;
+    let cy = (i64::from(clip[1]) + i64::from(clip[3])) / 2;
+    (cx - centre_x).abs() <= 4 && (cy - centre_y).abs() <= 4
+}
+
+/// Maximum age of the host loop's menu observation before the mouse gate closes fail-safe.
+const HOST_GATE_TTL: Duration = Duration::from_millis(65);
+/// How long an observed chatbox opening key (`Y`) holds the gate closed if the cursor never unlocks.
+const CHAT_KEY_HOLD: Duration = Duration::from_millis(1500);
+
+/// `GetAsyncKeyState` consumes the process-wide low "pressed since last call" bit.
+/// Any Esc (bit 0) or R (bit 1) edge observed on the raw-input thread is latched here so
+/// `desktop::Keys::pressed()` never misses a short tap.
+static MENU_EDGES: AtomicU32 = AtomicU32::new(0);
+
+pub(super) fn take_menu_edge(index: usize) -> bool {
+    let mask = 1u32 << index;
+    MENU_EDGES.fetch_and(!mask, Ordering::Relaxed) & mask != 0
 }
 
 /// Shared overlay/window context updated by the desktop loop and read on every `WM_INPUT` packet.
@@ -64,12 +80,22 @@ pub(crate) struct GateContext {
     pub vrchat_menu_open: AtomicBool,
     pub n4n0_menu_open: AtomicBool,
     pub camera_panel: AtomicBool,
-    /// Whether covers exist (even if temporarily off-screen in grace period), so mouse packets wake
-    /// an idle overlay loop immediately.
+    /// Whether visible covers exist, so mouse packets wake an idle overlay loop immediately.
     pub has_covers: AtomicBool,
+    /// Last time the host loop refreshed menu state; `None` or stale closes the gate fail-safe.
+    updated: Mutex<Option<Instant>>,
+    /// Set when `Esc` or `R` is seen while VRChat is foreground, cleared once the menu watcher settles
+    /// or the cursor unlocks / focus leaves.
+    menu_key_uncertain: AtomicBool,
+    /// Set when `Y` (chatbox) is seen while VRChat is foreground, expires if cursor never unlocks.
+    chat_key_until: Mutex<Option<Instant>>,
 }
 
 impl GateContext {
+    pub(crate) fn confirmed_menu_settled(&self) {
+        self.menu_key_uncertain.store(false, Ordering::Relaxed);
+    }
+
     pub(crate) fn set_window(&self, hwnd: isize, client_screen: [i32; 4]) {
         self.vrchat_hwnd.store(hwnd, Ordering::Relaxed);
         *self.client_rect.locked() = client_screen;
@@ -80,6 +106,46 @@ impl GateContext {
         self.n4n0_menu_open.store(n4n0_menu_open, Ordering::Relaxed);
         self.camera_panel.store(camera_panel, Ordering::Relaxed);
         self.has_covers.store(has_covers, Ordering::Relaxed);
+        *self.updated.locked() = Some(Instant::now());
+    }
+
+    /// Combines live Windows probe results with the host's cached menu state, applying staleness
+    /// expiry and opening-key vetoes so ambiguous menu transitions always fall back to optical.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn gate_at(
+        &self,
+        now: Instant,
+        vrchat_foreground: bool,
+        cursor_hidden: bool,
+        cursor_clipped: bool,
+        alt_held: bool,
+        menu_key: bool,
+        chat_key: bool,
+    ) -> GateState {
+        if menu_key {
+            self.menu_key_uncertain.store(true, Ordering::Relaxed);
+        }
+        if chat_key {
+            *self.chat_key_until.locked() = Some(now + CHAT_KEY_HOLD);
+        }
+        if !vrchat_foreground || !cursor_clipped || !cursor_hidden {
+            self.menu_key_uncertain.store(false, Ordering::Relaxed);
+            *self.chat_key_until.locked() = None;
+        }
+        let host_stale = self.updated.locked().is_none_or(|t| now.saturating_duration_since(t) > HOST_GATE_TTL);
+        let chat_uncertain = self.chat_key_until.locked().is_some_and(|until| now < until);
+        GateState {
+            vrchat_foreground,
+            cursor_hidden,
+            cursor_clipped,
+            vrchat_menu_open: self.vrchat_menu_open.load(Ordering::Relaxed)
+                || host_stale
+                || self.menu_key_uncertain.load(Ordering::Relaxed)
+                || chat_uncertain,
+            n4n0_menu_open: self.n4n0_menu_open.load(Ordering::Relaxed),
+            alt_held,
+            camera_panel: self.camera_panel.load(Ordering::Relaxed),
+        }
     }
 
     /// Probes the complete live [`GateState`] from Windows (`GetForegroundWindow`, `GetCursorInfo`,
@@ -88,19 +154,28 @@ impl GateContext {
         let target = self.vrchat_hwnd.load(Ordering::Relaxed);
         let client_screen = *self.client_rect.locked();
         let (vrchat_foreground, cursor_hidden, cursor_clipped, alt_held) = probe_windows_gate(target, client_screen);
-        GateState {
-            vrchat_foreground,
-            cursor_hidden,
-            cursor_clipped,
-            vrchat_menu_open: self.vrchat_menu_open.load(Ordering::Relaxed),
-            n4n0_menu_open: self.n4n0_menu_open.load(Ordering::Relaxed),
-            alt_held,
-            camera_panel: self.camera_panel.load(Ordering::Relaxed),
+        let (mut menu_key, mut chat_key) = (false, false);
+        if vrchat_foreground {
+            // Query menu/chat opening keys only while VRChat is in front; preserve Esc/R edges for `desktop::Keys`.
+            for (i, vk) in [0x1b_i32, 0x52, 0x59].into_iter().enumerate() {
+                // SAFETY: plain read-only Win32 key state query.
+                let state = unsafe { GetAsyncKeyState(vk) } as u16;
+                if state & 0x8001 != 0 {
+                    if i < 2 {
+                        MENU_EDGES.fetch_or(1u32 << i, Ordering::Relaxed);
+                        menu_key = true;
+                    } else {
+                        chat_key = true;
+                    }
+                }
+            }
         }
+        self.gate_at(Instant::now(), vrchat_foreground, cursor_hidden, cursor_clipped, alt_held, menu_key, chat_key)
     }
 }
 
 /// Plain Win32 read-only queries for foreground window, hidden cursor, clipped lock box, and Alt.
+/// Skips cursor and key queries when another application is in front.
 fn probe_windows_gate(target_hwnd: isize, client_screen: [i32; 4]) -> (bool, bool, bool, bool) {
     if target_hwnd == 0 {
         return (false, false, false, false);
@@ -108,13 +183,15 @@ fn probe_windows_gate(target_hwnd: isize, client_screen: [i32; 4]) -> (bool, boo
     // SAFETY: plain read-only Win32 queries into local structs.
     unsafe {
         let fg = GetForegroundWindow();
-        let vrchat_foreground = !fg.is_invalid() && fg.0 as isize == target_hwnd;
+        if fg.is_invalid() || fg.0 as isize != target_hwnd {
+            return (false, false, false, false);
+        }
         let mut ci = CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() };
         let cursor_hidden = GetCursorInfo(&mut ci).is_ok() && (ci.flags.0 & CURSOR_SHOWING.0) == 0;
         let mut clip = RECT::default();
         let cursor_clipped = GetClipCursor(&mut clip).is_ok() && is_clip_locked([clip.left, clip.top, clip.right, clip.bottom], client_screen);
         let alt_held = (GetAsyncKeyState(VK_LMENU.0 as i32) as u16 & 0x8000 != 0) || (GetAsyncKeyState(VK_RMENU.0 as i32) as u16 & 0x8000 != 0);
-        (vrchat_foreground, cursor_hidden, cursor_clipped, alt_held)
+        (true, cursor_hidden, cursor_clipped, alt_held)
     }
 }
 
@@ -163,7 +240,11 @@ unsafe extern "system" fn raw_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
                 std::mem::size_of::<RAWINPUTHEADER>() as u32,
             )
         };
-        if got != u32::MAX && raw.header.dwType == RIM_TYPEMOUSE.0 {
+        // Discard messages delayed > 32 ms in the queue: they may predate a focus or menu change.
+        let age_ms = unsafe { windows::Win32::System::SystemInformation::GetTickCount() }
+            .wrapping_sub(unsafe { windows::Win32::UI::WindowsAndMessaging::GetMessageTime() } as u32);
+        let min_bytes = (std::mem::size_of::<RAWINPUTHEADER>() + std::mem::size_of::<windows::Win32::UI::Input::RAWMOUSE>()) as u32;
+        if age_ms <= 32 && got != u32::MAX && got >= min_bytes && raw.header.dwType == RIM_TYPEMOUSE.0 {
             // SAFETY: `dwType == RIM_TYPEMOUSE`, so the `mouse` union arm is active.
             let mouse = unsafe { raw.data.mouse };
             let relative = (mouse.usFlags.0 & MOUSE_MOVE_ABSOLUTE.0) == 0;
@@ -712,6 +793,77 @@ mod tests {
         let client = [-1920, -100, 1920, 1080];
         assert!(is_clip_locked([-960, 440, -959, 441], client));
         assert!(!is_clip_locked([-1900, -90, -1899, -89], client));
+    }
+
+    #[test]
+    fn review_gate_blocks_non_look_menu_keys_and_stalled_host_with_zero_pose_change() {
+        use orbiters_translate::view_track::Pose;
+        let ctx = GateContext::default();
+        let mut fusion = MouseViewFusion::new(Default::default(), None);
+        let t0 = Instant::now();
+        // Before any host poll, mouse is blocked.
+        let g = ctx.gate_at(t0, true, true, true, false, false, false);
+        assert!(!fusion.push_mouse(0.01, 100, 50, g));
+        assert_eq!(fusion.current_pose(), Pose::default());
+
+        ctx.set_menus(false, false, false, true);
+        let at = ctx.updated.locked().unwrap();
+        // Visible/free cursor, Alt held, foreground lost, off-centre clip on negative monitor all block.
+        let blocked = [
+            ctx.gate_at(at, false, true, true, false, false, false),
+            ctx.gate_at(at, true, false, true, false, false, false),
+            ctx.gate_at(at, true, true, false, false, false, false),
+            ctx.gate_at(at, true, true, true, true, false, false),
+            ctx.gate_at(at, true, true, is_clip_locked([-1900, -90, -1899, -89], [-1920, -100, 1920, 1080]), false, false, false),
+        ];
+        for (i, gate) in blocked.into_iter().enumerate() {
+            assert!(!fusion.push_mouse(0.02 + i as f64 * 0.01, 120, -60, gate), "blocked case {i}");
+            assert_eq!(fusion.current_pose(), Pose::default(), "case {i} moved pose");
+        }
+
+        // Wheel opening key (R/Esc) between host polls vetoes mouse even while cursor stays centred & locked.
+        let wheel_open = ctx.gate_at(at, true, true, true, false, true, false);
+        assert!(!fusion.push_mouse(0.10, 150, 0, wheel_open));
+        assert_eq!(fusion.current_pose(), Pose::default());
+        // Ordinary host poll without confirmed settle cannot unlock menu_key_uncertain.
+        ctx.set_menus(false, false, false, true);
+        let at2 = ctx.updated.locked().unwrap();
+        assert!(!fusion.push_mouse(0.11, 150, 0, ctx.gate_at(at2, true, true, true, false, false, false)));
+        assert_eq!(fusion.current_pose(), Pose::default());
+        // Host confirms menu watcher settled -> mouse-look resumes.
+        ctx.confirmed_menu_settled();
+        assert!(ctx.gate_at(at2, true, true, true, false, false, false).allows_mouse());
+
+        // Chatbox key (Y) vetoes immediately and expires cleanly if cursor never unlocks.
+        assert!(!fusion.push_mouse(0.12, 100, 0, ctx.gate_at(at2, true, true, true, false, false, true)));
+        assert_eq!(fusion.current_pose(), Pose::default());
+        ctx.set_menus(false, false, false, true);
+        let later = ctx.updated.locked().unwrap() + Duration::from_millis(1600);
+        // Host stale after 66 ms blocks movement even with centred locked cursor.
+        let refreshed = ctx.updated.locked().unwrap();
+        assert!(!fusion.push_mouse(0.13, 100, 0, ctx.gate_at(refreshed + Duration::from_millis(66), true, true, true, false, false, false)));
+        assert_eq!(fusion.current_pose(), Pose::default());
+        // After chat key expires with fresh host poll, mouse is allowed again.
+        let _ = later;
+        ctx.set_menus(false, false, false, true);
+        let fresh = ctx.updated.locked().unwrap();
+        assert!(!ctx.gate_at(fresh, true, true, true, false, false, false).allows_mouse()); // still inside 1.5s chat hold
+        // Cursor unlock clears chat hold immediately.
+        assert!(!ctx.gate_at(fresh, true, false, false, false, false, false).allows_mouse());
+        assert!(ctx.gate_at(fresh, true, true, true, false, false, false).allows_mouse());
+
+        // N4N0 menu blocks mouse.
+        ctx.set_menus(false, true, false, true);
+        let fresh2 = ctx.updated.locked().unwrap();
+        assert!(!fusion.push_mouse(0.14, 100, 0, ctx.gate_at(fresh2, true, true, true, false, false, false)));
+        assert_eq!(fusion.current_pose(), Pose::default());
+
+        // Menu edge latch returns edge once and clears it.
+        MENU_EDGES.store(0b11, Ordering::Relaxed);
+        assert!(take_menu_edge(0));
+        assert!(!take_menu_edge(0));
+        assert!(take_menu_edge(1));
+        assert!(!take_menu_edge(1));
     }
 
     #[test]

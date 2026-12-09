@@ -99,6 +99,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let mut last_turn = Instant::now();
     let mut camera = detect::CameraWatch::default();
     let mut was_menu = false;
+    let mut was_watching = false;
     let mut wheel_coming_seen = false;
     // When VRChat's camera panel was last seen, as said to the service (it is part of what proves a live camera before a recording), at most twice a second.
     let mut panel_seen_ns: Option<u64> = None;
@@ -242,15 +243,9 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             &[notice.window.as_ref(), gun_card.window.as_ref(), capture_card.window.as_ref()],
         );
         panels.video_badge_visibility(&snap, video_badge.presented_for(&snap));
-        // Over a menu of VRChat's or of ours nothing is read and no translation shows (the menus cover the view): as last turn found them. Our camera tools lie
-        // round VRChat's camera panel, never over its picture, which is read while its Translate tile is on.
-        let covered = was_menu || (!panels.is_empty() && camera_shown.is_none());
-        let gate_input = super::desk_translate::MenuGate {
-            vrchat_menu_open: was_menu || wheel_coming_seen,
-            n4n0_menu_open: (!panels.is_empty() && camera_shown.is_none()) || panels.typing() || pointer.active(),
-        };
-        translations.update(&snap, &backend, shown_on.map(|w| super::desk_translate::OnScreen { window: w, origin: client_origin(w), client: client_size(w), pid: snap.vrchat.pid.unwrap_or(0) }), covered, camera_shown, gate_input);
         let Some(window) = shown_on else {
+            translations.update(&snap, &backend, None, true, None, Default::default());
+            was_watching = false;
             panels.video_visibility(&snap, false, false);
             corner.show(false, pos2(0.0, 0.0), vec2(0.0, 0.0), turn);
             notice.hide();
@@ -367,8 +362,11 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         if was_menu && !menu_up {
             camera.menu_went(turn);
         }
+        let watching = watcher.wants_frames();
+        let menu_settled = was_watching && !watching;
+        was_watching = watching;
         was_menu = menu_up;
-        if !watcher.wants_frames() {
+        if !watching {
             wheel_coming_seen = false;
         }
         let panel = if camera_wanted { camera.tick(snap.camera_open_said, turn) } else { None };
@@ -432,6 +430,22 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         panels.serve_menu(&snap);
         panels.serve_assistant(&snap);
         panels.serve_avatar_gun(&snap);
+        // Over a menu of VRChat's or of ours nothing is read and no translation shows (the menus cover the view).
+        // Updated after `watcher.tick` and `panels` so raw-mouse gating reflects this turn's exact menu state.
+        let covered = menu_up || snap.vrchat.world.main_menu.up() || (!panels.is_empty() && camera_shown.is_none());
+        let gate_input = super::desk_translate::MenuGate {
+            vrchat_menu_open: watching || wheel_coming_seen || snap.vrchat.world.main_menu.up(),
+            n4n0_menu_open: !panels.is_empty() || panels.typing() || pointer.active(),
+            menu_settled,
+        };
+        translations.update(
+            &snap,
+            &backend,
+            Some(super::desk_translate::OnScreen { window, origin, client: size, pid: snap.vrchat.pid.unwrap_or(0) }),
+            covered,
+            camera_shown,
+            gate_input,
+        );
         clicks.countdown(snap.n4n0.photo_countdown);
         panels.follow_note(&snap);
         // The corner cards: "No 3D picture of this world yet" (Request20), the avatar gun's, a 3D picture just taken's. They stay
@@ -860,11 +874,12 @@ impl Keys {
     /// The key just pressed, Esc before R when both were.
     fn pressed(&mut self) -> Option<MenuKey> {
         let mut any = None;
-        for (was, (code, key)) in self.was.iter_mut().zip([(VK_ESCAPE.0 as i32, MenuKey::Esc), (0x52, MenuKey::R)]) {
+        for (i, (was, (code, key))) in self.was.iter_mut().zip([(VK_ESCAPE.0 as i32, MenuKey::Esc), (0x52, MenuKey::R)]).enumerate() {
             // SAFETY: a plain query.
             let state = unsafe { GetAsyncKeyState(code) } as u16;
             let down = state & 0x8000 != 0;
-            if (down && !*was) || state & 1 != 0 {
+            let packet_edge = super::desk_mouse::take_menu_edge(i);
+            if (down && !*was) || state & 1 != 0 || packet_edge {
                 any = any.or(Some(key));
             }
             *was = down;

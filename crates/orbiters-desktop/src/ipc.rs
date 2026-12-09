@@ -472,6 +472,8 @@ pub enum ToService {
     Restart {
         page: Option<String>,
     },
+    /// The window's GPU device was lost (batch 1209): its process ends, and the service opens a new window once it is gone.
+    ReopenWindow,
 }
 
 /// What the window asks of updates.

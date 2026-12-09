@@ -25,6 +25,8 @@ pub struct App {
     /// False offscreen (screenshots): no window commands.
     windowed: bool,
     gpu: Option<crate::gpu::Handles>,
+    /// Whether the window's GPU device was lost (batch 1209): the window then starts again on its page.
+    gpu_loss: Option<crate::gpu::Loss>,
     page: Page,
     page_since: f64,
     /// Since when the 3D view of Photos & captures is open while another page shows ([`App::let_go_of_unseen`]).
@@ -101,6 +103,7 @@ impl App {
         let mut app = Self::offline(ctl);
         app.windowed = true;
         app.gpu = cc.wgpu_render_state.as_ref().map(crate::gpu::Handles::of_window);
+        app.gpu_loss = cc.wgpu_render_state.as_ref().map(crate::gpu::Loss::of_window);
         app.show_splash = splash;
         // Closed to the tray to save memory: back on the page it was on.
         if let Some(name) = crate::window_rest::resume::take() {
@@ -115,6 +118,7 @@ impl App {
             ctl,
             windowed: false,
             gpu: None,
+            gpu_loss: None,
             page: Page::Home,
             page_since: 0.0,
             view_unseen_since: None,
@@ -705,6 +709,18 @@ impl App {
         }
     }
 
+    /// The window's GPU device was lost (`why`): nothing more is drawn with it. eframe cannot make the window's device,
+    /// surface and renderer again in this process, so the window starts again on this page, as when it closes to the tray
+    /// to save memory: the page is kept for the next window ([`crate::window_rest::resume`]), the service is asked to open
+    /// it once this one is gone, and this process ends at once, before another frame meets the dead device.
+    fn start_again_after_gpu_loss(&self, why: &'static str) -> ! {
+        log_warn!("the window's GPU device is gone ({why}): the window starts again on its page", why = orbiters_core::app_log::Word(why));
+        crate::window_rest::resume::save(&format!("{:?}", self.page));
+        self.ctl.reopen_window();
+        orbiters_core::app_log::flush(std::time::Duration::from_secs(1));
+        std::process::exit(0)
+    }
+
     /// The page the app comes back on after a restart (`relaunch.rs`): this one.
     fn restart_page(&self) -> Option<String> {
         Some(format!("{:?}", self.page))
@@ -1238,6 +1254,9 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         #[cfg(not(target_os = "macos"))]
         let _ = frame;
+        if let Some(why) = self.gpu_loss.as_ref().and_then(crate::gpu::Loss::lost) {
+            self.start_again_after_gpu_loss(why);
+        }
         self.let_go_of_unseen(ctx, std::time::Instant::now());
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         // A Mac's window that macOS called covered is not drawn (eframe skips it), and macOS does not always say when

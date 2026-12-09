@@ -35,6 +35,54 @@ pub fn report_errors(device: &wgpu::Device) {
     }));
 }
 
+/// Whether the window's device was lost (batch 1209: DXGI_ERROR_DEVICE_REMOVED under a driver reset, then a panic in
+/// egui-wgpu that closed the window). Told by wgpu's lost-device callback, or by egui-wgpu's renderer finding no staging
+/// buffer (vendor/egui-wgpu/ORBITERS.md), whichever comes first. eframe owns the window's device, surface and renderer
+/// and has no way to make them again in the same process, so the window starts again on its page (`App`'s
+/// `start_again_after_gpu_loss`), as when it closes to the tray to save memory.
+#[derive(Clone, Default)]
+pub struct Loss {
+    /// 0: not lost; else 1 + wgpu's `DeviceLostReason` as a number.
+    reason: Arc<std::sync::atomic::AtomicU8>,
+    /// The window's renderer, whose staging buffers fail on a lost device.
+    renderer: Option<orbiters_ui::blur::Textures>,
+}
+
+impl Loss {
+    /// Watches `device` (only one watcher a device: wgpu keeps the last callback set).
+    pub fn watch(device: &wgpu::Device) -> Self {
+        let loss = Self::default();
+        let reason = loss.reason.clone();
+        device.set_device_lost_callback(move |why, _words| {
+            // Its words are the driver's: only its kind is said.
+            reason.store(1 + why as u8, Ordering::SeqCst);
+            log_warn!("the window's GPU device was lost: {why}", why = orbiters_core::app_log::Word(reason_word(why)));
+        });
+        loss
+    }
+
+    /// [`Loss::watch`] of a window's device, and its renderer.
+    pub fn of_window(rs: &eframe::egui_wgpu::RenderState) -> Self {
+        Self { renderer: Some(rs.renderer.clone()), ..Self::watch(&rs.device) }
+    }
+
+    /// Why it was lost, once it was.
+    pub fn lost(&self) -> Option<&'static str> {
+        match self.reason.load(Ordering::SeqCst) {
+            0 if self.renderer.as_ref().is_some_and(|r| r.read().staging_failed()) => Some("no staging buffer"), // i18n: not shown (the log)
+            0 => None,
+            n => Some(reason_word(if n == 1 + wgpu::DeviceLostReason::Destroyed as u8 { wgpu::DeviceLostReason::Destroyed } else { wgpu::DeviceLostReason::Unknown })),
+        }
+    }
+}
+
+fn reason_word(reason: wgpu::DeviceLostReason) -> &'static str {
+    match reason {
+        wgpu::DeviceLostReason::Destroyed => "destroyed", // i18n: not shown (the log)
+        _ => "lost by the driver", // i18n: not shown (the log)
+    }
+}
+
 /// The window's device, for pages that draw their own GPU content (the 3D view of splats), its renderer, whose
 /// textures the progressive blur under the title bar draws with, and what Settings says of its GPU.
 #[derive(Clone)]
@@ -259,6 +307,39 @@ pub mod testing {
 mod tests {
     use eframe::egui_wgpu::{self, wgpu, WgpuSetup};
     use orbiters_core::settings::WindowGpu;
+
+    /// Batch 1209: after DXGI_ERROR_DEVICE_REMOVED the window panicked in egui-wgpu ("Failed to create staging buffer for
+    /// index data"). A device lost (here by `destroy`, which goes through the same lost callback as a driver reset)
+    /// is seen by the window's watch, and egui's renderer draws a frame on it without a panic, saying it found no
+    /// staging buffer. On this computer's GPU (skipped without one).
+    #[test]
+    fn a_lost_device_is_seen_and_draws_no_panic() {
+        let Some((device, queue, _held)) = super::testing::device("a lost device") else {
+            eprintln!("no GPU: skipped");
+            return;
+        };
+        super::report_errors(&device);
+        let renderer = std::sync::Arc::new(egui::mutex::RwLock::new(egui_wgpu::Renderer::new(&device, wgpu::TextureFormat::Bgra8Unorm, Default::default())));
+        let loss = super::Loss { renderer: Some(renderer.clone()), ..super::Loss::watch(&device) };
+        assert_eq!(loss.lost(), None);
+        device.destroy();
+        let _ = device.poll(wgpu::PollType::Poll);
+        assert_eq!(loss.lost(), Some("destroyed"), "the lost callback came");
+        // A frame of egui on the dead device: a triangle's indices and vertices.
+        let mesh = egui::epaint::Mesh {
+            indices: vec![0, 1, 2],
+            vertices: vec![egui::epaint::Vertex { pos: egui::pos2(0.0, 0.0), uv: egui::pos2(0.0, 0.0), color: egui::Color32::WHITE }; 3],
+            texture_id: egui::TextureId::default(),
+        };
+        let jobs = [egui::ClippedPrimitive { clip_rect: egui::Rect::EVERYTHING, primitive: egui::epaint::Primitive::Mesh(mesh) }];
+        let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [64, 64], pixels_per_point: 1.0 };
+        let mut encoder = device.create_command_encoder(&Default::default());
+        renderer.write().update_buffers(&device, &queue, &mut encoder, &jobs, &screen);
+        assert!(renderer.read().staging_failed(), "no staging buffer on a lost device, and no panic");
+        // The renderer alone tells it too (a loss the callback has not said yet).
+        let by_renderer = super::Loss { renderer: Some(renderer), ..Default::default() };
+        assert_eq!(by_renderer.lost(), Some("no staging buffer"));
+    }
 
     /// Batch 1130 O (vendor/egui-wgpu/ORBITERS.md): the window's render state keeps only the adapter it draws on (each
     /// adapter kept held an idle D3D12 device on its GPU), and Settings still knows whether the computer has both kinds of

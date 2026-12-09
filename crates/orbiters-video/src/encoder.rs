@@ -153,9 +153,15 @@ impl GpuConverter {
 
         let colors: ID3D11VideoContext1 = video_context.cast()?;
         use windows::Win32::Graphics::Dxgi::Common::{DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709};
+        let black = D3D11_VIDEO_COLOR {
+            Anonymous: D3D11_VIDEO_COLOR_0 {
+                RGBA: D3D11_VIDEO_COLOR_RGBA { R: 0.0, G: 0.0, B: 0.0, A: 1.0 },
+            },
+        };
         unsafe {
             colors.VideoProcessorSetStreamColorSpace1(&processor, 0, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
             colors.VideoProcessorSetOutputColorSpace1(&processor, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709);
+            video_context.VideoProcessorSetOutputBackgroundColor(&processor, false, &black);
         }
 
         Ok(Self {
@@ -241,7 +247,7 @@ impl GpuConverter {
         Ok(dst)
     }
 
-    fn convert(&mut self, src: &ID3D11Texture2D, crop: CropRect) -> anyhow::Result<ID3D11Texture2D> {
+    fn convert_to(&mut self, src: &ID3D11Texture2D, crop: CropRect, dest: CropRect) -> anyhow::Result<ID3D11Texture2D> {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         unsafe { src.GetDesc(&mut desc) };
         let typed = self.ensure_typed(src, &desc)?;
@@ -262,14 +268,20 @@ impl GpuConverter {
             right: (crop.x + crop.width).min(desc.Width) as i32,
             bottom: (crop.y + crop.height).min(desc.Height) as i32,
         };
-        let dst_rect = RECT { left: 0, top: 0, right: self.out_w as i32, bottom: self.out_h as i32 };
+        let dst_rect = RECT {
+            left: dest.x.min(self.out_w) as i32,
+            top: dest.y.min(self.out_h) as i32,
+            right: (dest.x + dest.width).min(self.out_w) as i32,
+            bottom: (dest.y + dest.height).min(self.out_h) as i32,
+        };
+        let target_rect = RECT { left: 0, top: 0, right: self.out_w as i32, bottom: self.out_h as i32 };
 
         let (out_tex, out_view) = self.output_surface()?;
 
         unsafe {
             self.video_context.VideoProcessorSetStreamSourceRect(&self.processor, 0, true, Some(&src_rect));
             self.video_context.VideoProcessorSetStreamDestRect(&self.processor, 0, true, Some(&dst_rect));
-            self.video_context.VideoProcessorSetOutputTargetRect(&self.processor, true, Some(&dst_rect));
+            self.video_context.VideoProcessorSetOutputTargetRect(&self.processor, true, Some(&target_rect));
             let mut streams = [D3D11_VIDEO_PROCESSOR_STREAM {
                 Enable: true.into(),
                 OutputIndex: 0,
@@ -480,6 +492,19 @@ impl MfEncoder {
 
     /// Encodes a GPU `ID3D11Texture2D` (BGRA or RGBA) directly on the GPU via `ID3D11VideoProcessor` -> NV12 -> MF.
     pub fn write_gpu_frame(&mut self, texture: &ID3D11Texture2D, crop: CropRect, pts_100ns: i64, duration_100ns: i64) -> anyhow::Result<()> {
+        let dest = CropRect { x: 0, y: 0, width: self.config.out_width, height: self.config.out_height };
+        self.write_gpu_frame_letterboxed(texture, crop, dest, pts_100ns, duration_100ns)
+    }
+
+    /// Encodes a GPU `ID3D11Texture2D` into `dest` inside the fixed output frame, letterboxing the remainder with black.
+    pub fn write_gpu_frame_letterboxed(
+        &mut self,
+        texture: &ID3D11Texture2D,
+        crop: CropRect,
+        dest: CropRect,
+        pts_100ns: i64,
+        duration_100ns: i64,
+    ) -> anyhow::Result<()> {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         unsafe { texture.GetDesc(&mut desc) };
         let need_new = self.converter.as_ref().is_none_or(|c| c.src_w != desc.Width || c.src_h != desc.Height);
@@ -491,7 +516,7 @@ impl MfEncoder {
         let Some(conv) = self.converter.as_mut() else {
             return Err(anyhow!("GPU video processor unavailable")); // i18n: not shown
         };
-        let nv12 = conv.convert(texture, crop)?;
+        let nv12 = conv.convert_to(texture, crop, dest)?;
         unsafe {
             let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &nv12, 0, false).context("MFCreateDXGISurfaceBuffer")?; // i18n: not shown
             let len = buffer.cast::<IMF2DBuffer>().and_then(|b2| b2.GetContiguousLength()).unwrap_or(self.config.out_width * self.config.out_height * 3 / 2);
@@ -501,6 +526,33 @@ impl MfEncoder {
             sample.SetSampleTime(pts_100ns)?;
             sample.SetSampleDuration(duration_100ns)?;
             self.writer.WriteSample(self.video_stream, &sample).context("WriteSample video (GPU)")?; // i18n: not shown
+        }
+        self.video_frames += 1;
+        Ok(())
+    }
+
+    /// Writes a solid limited-range BT.709 black frame (e.g. while a minimized window has no previous image).
+    pub fn write_black_frame(&mut self, pts_100ns: i64, duration_100ns: i64) -> anyhow::Result<()> {
+        let (ow, oh) = (self.config.out_width as usize, self.config.out_height as usize);
+        let y_len = ow * oh;
+        let nv12_len = y_len * 3 / 2;
+        if self.cpu_nv12.len() != nv12_len {
+            self.cpu_nv12.resize(nv12_len, 128);
+        }
+        self.cpu_nv12[..y_len].fill(16);
+        self.cpu_nv12[y_len..].fill(128);
+        unsafe {
+            let buffer = MFCreateMemoryBuffer(nv12_len as u32).context("MFCreateMemoryBuffer black")?; // i18n: not shown
+            let mut ptr = std::ptr::null_mut();
+            buffer.Lock(&mut ptr, None, None)?;
+            std::ptr::copy_nonoverlapping(self.cpu_nv12.as_ptr(), ptr, nv12_len);
+            buffer.Unlock()?;
+            buffer.SetCurrentLength(nv12_len as u32)?;
+            let sample = MFCreateSample()?;
+            sample.AddBuffer(&buffer)?;
+            sample.SetSampleTime(pts_100ns)?;
+            sample.SetSampleDuration(duration_100ns)?;
+            self.writer.WriteSample(self.video_stream, &sample).context("WriteSample video (black)")?; // i18n: not shown
         }
         self.video_frames += 1;
         Ok(())
@@ -519,12 +571,30 @@ impl MfEncoder {
         pts_100ns: i64,
         duration_100ns: i64,
     ) -> anyhow::Result<()> {
+        let dest = CropRect { x: 0, y: 0, width: self.config.out_width, height: self.config.out_height };
+        self.write_rgba_frame_letterboxed(pixels, src_w, src_h, stride, bgra, crop, dest, pts_100ns, duration_100ns)
+    }
+
+    /// Encodes CPU RGBA or BGRA pixels cropped to `crop` and letterboxed into `dest` on a black BT.709 canvas.
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_rgba_frame_letterboxed(
+        &mut self,
+        pixels: &[u8],
+        src_w: u32,
+        src_h: u32,
+        stride: usize,
+        bgra: bool,
+        crop: CropRect,
+        dest: CropRect,
+        pts_100ns: i64,
+        duration_100ns: i64,
+    ) -> anyhow::Result<()> {
         let (ow, oh) = (self.config.out_width as usize, self.config.out_height as usize);
         let nv12_len = ow * oh * 3 / 2;
         if self.cpu_nv12.len() != nv12_len {
             self.cpu_nv12.resize(nv12_len, 128);
         }
-        rgba_crop_scale_to_nv12(pixels, src_w, src_h, stride, bgra, crop, ow as u32, oh as u32, &mut self.cpu_nv12);
+        rgba_crop_scale_to_nv12_rect(pixels, src_w, src_h, stride, bgra, crop, dest, ow as u32, oh as u32, &mut self.cpu_nv12);
         unsafe {
             let buffer = MFCreateMemoryBuffer(nv12_len as u32).context("MFCreateMemoryBuffer video")?; // i18n: not shown
             let mut ptr = std::ptr::null_mut();
@@ -630,16 +700,39 @@ pub fn rgba_crop_scale_to_nv12(
     out_h: u32,
     nv12: &mut [u8],
 ) {
+    rgba_crop_scale_to_nv12_rect(pixels, src_w, src_h, stride, bgra, crop, CropRect { x: 0, y: 0, width: out_w, height: out_h }, out_w, out_h, nv12);
+}
+
+/// Like [`rgba_crop_scale_to_nv12`], placing the scaled image inside `dest` and filling the outside with BT.709 black.
+#[allow(clippy::too_many_arguments)]
+pub fn rgba_crop_scale_to_nv12_rect(
+    pixels: &[u8],
+    src_w: u32,
+    src_h: u32,
+    stride: usize,
+    bgra: bool,
+    crop: CropRect,
+    dest: CropRect,
+    out_w: u32,
+    out_h: u32,
+    nv12: &mut [u8],
+) {
     let (ow, oh) = (out_w as usize, out_h as usize);
     let (y_plane, uv_plane) = nv12.split_at_mut(ow * oh);
     let cw = crop.width.min(src_w.saturating_sub(crop.x)).max(1) as f64;
     let ch = crop.height.min(src_h.saturating_sub(crop.y)).max(1) as f64;
     let max_x = src_w.saturating_sub(1) as usize;
     let max_y = src_h.saturating_sub(1) as usize;
+    let (dx0, dy0) = (dest.x.min(out_w) as usize, dest.y.min(out_h) as usize);
+    let (dw, dh) = (dest.width.min(out_w.saturating_sub(dest.x)).max(1) as usize, dest.height.min(out_h.saturating_sub(dest.y)).max(1) as usize);
+    let (dx1, dy1) = (dx0 + dw, dy0 + dh);
 
     let sample_rgb = |ox: usize, oy: usize| -> (i32, i32, i32) {
-        let sx = (crop.x as f64 + (ox as f64 + 0.5) * cw / ow as f64).floor().clamp(0.0, max_x as f64) as usize;
-        let sy = (crop.y as f64 + (oy as f64 + 0.5) * ch / oh as f64).floor().clamp(0.0, max_y as f64) as usize;
+        if ox < dx0 || ox >= dx1 || oy < dy0 || oy >= dy1 {
+            return (0, 0, 0);
+        }
+        let sx = (crop.x as f64 + ((ox - dx0) as f64 + 0.5) * cw / dw as f64).floor().clamp(0.0, max_x as f64) as usize;
+        let sy = (crop.y as f64 + ((oy - dy0) as f64 + 0.5) * ch / dh as f64).floor().clamp(0.0, max_y as f64) as usize;
         let idx = sy * stride + sx * 4;
         if idx + 2 < pixels.len() {
             if bgra {

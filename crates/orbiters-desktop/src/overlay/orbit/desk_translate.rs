@@ -846,7 +846,7 @@ fn quad_on_screen(q: &Quad, view: &EyeView) -> Option<LabelAt> {
     };
     // Batch 1209 (Enzo's board at an angle): a line seen slanted gets a window as large as its outline's box, its picture drawn along the outline, clear
     // about it; an upright window left one end's letters standing out above it and the other's below.
-    if let Some(outline) = q.outline_from(view).filter(|o| !orbiters_translate::paint::upright(o)) {
+    if let Some(outline) = q.outline_from(view).and_then(|o| orbiters_translate::paint::slanted_cover(&o)) {
         let (lo, hi) = outline.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(lo, hi), p| ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]));
         let (lo, hi) = ([lo[0].floor(), lo[1].floor()], [hi[0].ceil(), hi[1].ceil()]);
         let px = [(hi[0] - lo[0]).max(1.0) as u32, (hi[1] - lo[1]).max(1.0) as u32];
@@ -1786,26 +1786,30 @@ mod tests {
         assert!(out.chunks_exact(4).all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]), "premultiplied");
     }
 
-    /// Batch 1209 (Enzo's board at an angle): a line seen straight on keeps its upright window; one seen turned away gets a window as large as its
-    /// outline's box, its picture drawn along the outline (opaque in its middle, clear in the box's corners the line does not reach).
+    /// Batch 1209 (Enzo's board at an angle): a level line keeps its upright window, and so does one turned away (narrower at its far end: only a slant
+    /// is followed, a flat read off the middle comes back that shape too); a slanted line gets a window as large as its box, its picture drawn turned to
+    /// its baseline (opaque in its middle, clear in the box's corners).
     #[test]
-    fn a_line_seen_at_an_angle_is_covered_along_its_outline() {
+    fn a_slanted_line_is_covered_along_its_slant() {
         let size = [1280u32, 720];
         let v = view(size);
         let straight = quad_seen_over(1, Rect::from_min_size(pos2(400.0, 300.0), egui::vec2(200.0, 40.0)), size);
         let on = quad_on_screen(&straight, &v).unwrap();
-        assert!(on.outline.is_none(), "straight on: upright ({:?} px off)", straight.outline_from(&v).map(|o| orbiters_translate::paint::off_upright(&o)));
+        assert!(on.outline.is_none(), "straight on: upright ({:?})", straight.outline_from(&v));
         assert_eq!(on.px, [200, 40]);
-        let mut turned = straight.clone();
-        turned.pose = orbiters_translate::geometry::compose(&straight.pose, &orbiters_translate::geometry::rotation([0.0, 1.0, 0.0], 35f32.to_radians(), [0.0; 3]));
+        let turn = |q: &Quad, axis: [f32; 3], deg: f32| Quad { pose: orbiters_translate::geometry::compose(&q.pose, &orbiters_translate::geometry::rotation(axis, deg.to_radians(), [0.0; 3])), ..q.clone() };
+        // On the picture's middle row a line turned away stays level (narrower at its far end); above or below it, perspective slants it.
+        let middle_row = quad_seen_over(2, Rect::from_min_size(pos2(400.0, 340.0), egui::vec2(200.0, 40.0)), size);
+        assert!(quad_on_screen(&turn(&middle_row, [0.0, 1.0, 0.0], 35.0), &v).unwrap().outline.is_none(), "turned away, level: upright");
+        let turned = turn(&straight, [0.0, 0.0, 1.0], 10.0);
         let on = quad_on_screen(&turned, &v).unwrap();
-        let outline = on.outline.expect("turned away: drawn along its outline");
-        assert!(on.px[0] < 200 && on.px[1] > 40, "narrower, its near end taller: {:?}", on.px);
+        let outline = on.outline.expect("slanted: drawn along its slant");
+        assert!(on.px[1] > 60 && on.px[1] < 80, "its box, about 204 x 74: {:?}", on.px);
         let pixels = window_pixels(&turned.picture, Some(&outline), on.px, on.px);
         let alpha = |x: u32, y: u32| pixels[((y * on.px[0] + x) * 4 + 3) as usize];
         assert_eq!(alpha(on.px[0] / 2, on.px[1] / 2), 255, "its middle covered");
         let corners = [alpha(0, 0), alpha(on.px[0] - 1, 0), alpha(0, on.px[1] - 1), alpha(on.px[0] - 1, on.px[1] - 1)];
-        assert_eq!(corners.iter().filter(|a| **a == 0).count(), 2, "the far end's corners of the box clear: {corners:?}");
+        assert!(corners.iter().all(|a| *a == 0), "the box's corners clear: {corners:?}");
         // The same size a look later: the window it has, drawn again only when its outline moved.
         let mut labels: Labels<Canvas> = Labels::default();
         labels.place(&[turned.clone()], &v);

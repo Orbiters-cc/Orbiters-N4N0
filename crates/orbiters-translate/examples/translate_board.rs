@@ -115,7 +115,7 @@ fn draw_quad(over: &mut Picture, q: &Quad, view: &EyeView, alpha: &mut [f32]) ->
     let p = &q.picture;
     let rect = window(q, view)?;
     let warped = match (std::env::var_os("BOARD_UPRIGHT"), q.outline_from(view)) {
-        (None, Some(outline)) if !orbiters_translate::paint::upright(&outline) => orbiters_translate::paint::on_outline(&p.rgba, p.width, p.height, &outline),
+        (None, Some(outline)) => orbiters_translate::paint::slanted_cover(&outline).and_then(|o| orbiters_translate::paint::on_outline(&p.rgba, p.width, p.height, &o)),
         _ => None,
     };
     let (at, size, premultiplied) = match warped {
@@ -237,6 +237,11 @@ fn main() -> anyhow::Result<()> {
         let mut after = before.clone();
         let mut alpha = vec![0f32; (size[0] * size[1]) as usize];
         let mut drawn: Vec<(std::collections::HashSet<usize>, String)> = Vec::new();
+        // What drawing the slanted lines along their outlines costs the desktop (the pictures a look's windows get).
+        let slanted: Vec<_> = scene.quads.iter().filter_map(|q| q.outline_from(&view).and_then(|o| orbiters_translate::paint::slanted_cover(&o)).map(|o| (q, o))).collect();
+        let t = std::time::Instant::now();
+        let pixels: usize = slanted.iter().filter_map(|(q, o)| orbiters_translate::paint::on_outline(&q.picture.rgba, q.picture.width, q.picture.height, o)).map(|(_, s, _)| (s[0] * s[1]) as usize).sum();
+        println!("drawing {} slanted windows along their outlines ({pixels} pixels): {:.2} ms", slanted.len(), t.elapsed().as_secs_f64() * 1000.0);
         for q in &scene.quads {
             let Some((rect, mine)) = draw_quad(&mut after, q, &view, &mut alpha) else { continue };
             let source = core.tracker.get(q.track).map_or_else(String::new, |t| t.text.clone());

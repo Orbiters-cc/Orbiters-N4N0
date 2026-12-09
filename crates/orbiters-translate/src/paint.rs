@@ -245,25 +245,35 @@ impl Painter {
     }
 }
 
-/// How far (pixels) an outline's corners may stand off the upright rectangle before a picture is drawn along it rather
-/// than as that rectangle: at least this, or [`UPRIGHT_SHARE`] of the line's height. A line read flat off the middle of
-/// the view is placed facing the eye and comes back a pixel or two off upright; that is not a slant worth following.
+/// How much a line's baseline may rise or fall over its length (pixels) and still be drawn level: at least this, or
+/// [`UPRIGHT_SHARE`] of the line's height.
 pub const UPRIGHT_WITHIN_PX: f32 = 2.0;
 pub const UPRIGHT_SHARE: f32 = 0.08;
 
-/// How far the outline `[top left, top right, bottom right, bottom left]` (pixels) stands off an upright rectangle: the
-/// most a side's ends differ (a slant, or one end taller than the other).
-pub fn off_upright(outline: &[[f32; 2]; 4]) -> f32 {
+/// The outline a line's cover is drawn along, from its corners as the view sees them (`[top left, top right, bottom
+/// right, bottom left]`, pixels): `None` for a level line (drawn upright, as before), else a rectangle as long and as tall
+/// as the line is seen, turned to its baseline. Only the baseline's slant is followed: a line read flat off the middle of
+/// the view is placed facing the eye and comes back a trapezoid, sheared and narrower at one end, which drawn as it is
+/// made level text look slanted (batch 1209, the flat board: "Nagisa Connect" in italics).
+pub fn slanted_cover(outline: &[[f32; 2]; 4]) -> Option<[[f32; 2]; 4]> {
     let [tl, tr, br, bl] = *outline;
-    [(tl[1] - tr[1]).abs(), (bl[1] - br[1]).abs(), (tl[0] - bl[0]).abs(), (tr[0] - br[0]).abs()].into_iter().fold(0.0, f32::max)
+    let mid = |a: [f32; 2], b: [f32; 2]| [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+    let apart = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let (left, right) = (mid(tl, bl), mid(tr, br));
+    let (length, height) = (apart(left, right), 0.5 * (apart(tl, bl) + apart(tr, br)));
+    if !(length > 1.0 && height > 0.0) || (right[1] - left[1]).abs() <= UPRIGHT_WITHIN_PX.max(UPRIGHT_SHARE * height) {
+        return None;
+    }
+    let (c, s) = ((right[0] - left[0]) / length, (right[1] - left[1]) / length);
+    let m = mid(left, right);
+    let (along, across) = ([c * length / 2.0, s * length / 2.0], [-s * height / 2.0, c * height / 2.0]);
+    let at = |a: f32, b: f32| [m[0] + a * along[0] + b * across[0], m[1] + a * along[1] + b * across[1]];
+    Some([at(-1.0, -1.0), at(1.0, -1.0), at(1.0, 1.0), at(-1.0, 1.0)])
 }
 
-/// Whether the outline is upright enough ([`UPRIGHT_WITHIN_PX`], [`UPRIGHT_SHARE`]): a line seen straight on, whose window
-/// is drawn as before.
+/// Whether a line is drawn level ([`slanted_cover`]).
 pub fn upright(outline: &[[f32; 2]; 4]) -> bool {
-    let [tl, tr, br, bl] = *outline;
-    let height = 0.5 * ((bl[0] - tl[0]).hypot(bl[1] - tl[1]) + (br[0] - tr[0]).hypot(br[1] - tr[1]));
-    off_upright(outline) <= UPRIGHT_WITHIN_PX.max(UPRIGHT_SHARE * height)
+    slanted_cover(outline).is_none()
 }
 
 /// Batch 1209 (Enzo's board at an angle: a slanted line's translation was an upright box, its letters standing out

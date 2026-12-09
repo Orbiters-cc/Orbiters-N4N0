@@ -125,5 +125,7 @@
   "Moves \"{name}\" to the Recycle Bin.": "Mueve «{name}» a la papelera.",
   "This video has no playable frames.": "Este vídeo no contiene fotogramas reproducibles.",
   "Could not read frames after looping.": "No se pudieron leer fotogramas tras volver al inicio.",
-  "HDR video is shown without tone mapping; colours may look flat.": "El vídeo HDR se muestra sin mapeo de tonos; los colores pueden verse apagados."
+  "HDR video is shown without tone mapping; colours may look flat.": "El vídeo HDR se muestra sin mapeo de tonos; los colores pueden verse apagados.",
+  "Video names cannot include folder separators or reserved device names.": "El nombre del vídeo no puede incluir separadores de carpetas ni nombres reservados del sistema.",
+  "Could not save video details: {error}": "No se pudieron guardar los detalles del vídeo: {error}"
 }

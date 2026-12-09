@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 static INDEX_REV: AtomicU64 = AtomicU64::new(1);
+static INDEX_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Monotonic revision bumped whenever video metadata (favourite, notes, rename, delete, new/edited video) changes.
 pub fn index_revision() -> u64 {
@@ -24,6 +25,10 @@ pub fn index_revision() -> u64 {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct VideoMeta {
     pub path: PathBuf,
+    /// Stable collision-safe content fingerprint (length + sampled head/mid/tail SHA-256) so notes, favourites,
+    /// world, people, and thumbnails survive folder moves and renames without colliding with unrelated same-named files.
+    #[serde(default)]
+    pub content_id: Option<String>,
     pub world_id: String,
     pub world_name: String,
     pub instance: Option<String>,
@@ -86,6 +91,37 @@ fn index_file() -> PathBuf {
     cache_root().join("index.json")
 }
 
+/// Computes a fast, collision-safe content fingerprint for `path` (file length + head, middle, and tail 64 KiB SHA-256).
+pub fn file_fingerprint(path: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Seek, SeekFrom};
+    const CHUNK: usize = 64 * 1024;
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let mut h = Sha256::new();
+    h.update(len.to_le_bytes());
+    let mut buf = vec![0u8; CHUNK];
+    let n = f.read(&mut buf).ok()?;
+    h.update(&buf[..n]);
+    if len > (CHUNK as u64) * 3 {
+        let mid = (len / 2).saturating_sub((CHUNK / 2) as u64);
+        if f.seek(SeekFrom::Start(mid)).is_ok() {
+            if let Ok(m) = f.read(&mut buf) {
+                h.update(&buf[..m]);
+            }
+        }
+    }
+    if len > CHUNK as u64 {
+        let tail = len.saturating_sub(CHUNK as u64);
+        if f.seek(SeekFrom::Start(tail)).is_ok() {
+            if let Ok(t) = f.read(&mut buf) {
+                h.update(&buf[..t]);
+            }
+        }
+    }
+    Some(format!("{:x}", h.finalize()))
+}
+
 fn thumb_path_in(thumbs_dir: &Path, video_path: &Path) -> PathBuf {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
@@ -94,8 +130,26 @@ fn thumb_path_in(thumbs_dir: &Path, video_path: &Path) -> PathBuf {
     thumbs_dir.join(format!("{}.png", &hex[..20]))
 }
 
-fn thumb_path_for(video_path: &Path) -> PathBuf {
-    thumb_path_in(&cache_root().join("thumbs"), video_path)
+fn thumb_path_for_id(thumbs_dir: &Path, content_id: &str) -> PathBuf {
+    let prefix: String = content_id.chars().take(24).collect();
+    thumbs_dir.join(format!("cid-{prefix}.png"))
+}
+
+fn resolve_thumb_path(thumbs_dir: &Path, video_path: &Path, content_id: Option<&str>) -> PathBuf {
+    if let Some(cid) = content_id {
+        let by_id = thumb_path_for_id(thumbs_dir, cid);
+        if by_id.is_file() {
+            return by_id;
+        }
+    }
+    let by_path = thumb_path_in(thumbs_dir, video_path);
+    if by_path.is_file() {
+        return by_path;
+    }
+    match content_id {
+        Some(cid) => thumb_path_for_id(thumbs_dir, cid),
+        None => by_path,
+    }
 }
 
 fn load_index_at(path: &Path) -> Vec<VideoMeta> {
@@ -107,26 +161,53 @@ fn load_index_at(path: &Path) -> Vec<VideoMeta> {
 
 /// Loads the cached video index from `cache_dir()/videos/index.json`.
 pub fn load_index() -> Vec<VideoMeta> {
+    let _g = INDEX_MUTEX.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     load_index_at(&index_file())
 }
 
-fn save_index_at(path: &Path, items: &[VideoMeta]) {
+fn save_index_at(path: &Path, items: &[VideoMeta]) -> anyhow::Result<()> {
     if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+        std::fs::create_dir_all(dir)?;
     }
-    if let Ok(bytes) = serde_json::to_vec(items) {
-        orbiters_core::write_atomic(path, &bytes).or_log("video index could not be saved");
-    }
+    let bytes = serde_json::to_vec(items)?;
+    orbiters_core::write_atomic(path, &bytes)?;
     INDEX_REV.fetch_add(1, Ordering::Relaxed);
+    Ok(())
 }
 
-fn save_index(items: &[VideoMeta]) {
-    save_index_at(&index_file(), items);
+/// Serializes read/modify/write mutations of `index` across both threads (process mutex) and processes (OS file lock).
+fn mutate_index_at<R>(index: &Path, f: impl FnOnce(&mut Vec<VideoMeta>) -> anyhow::Result<R>) -> anyhow::Result<R> {
+    let _guard = INDEX_MUTEX.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(dir) = index.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let lock_path = index.with_extension("lock");
+    let lock_file = std::fs::OpenOptions::new().create(true).read(true).write(true).open(&lock_path)?;
+    lock_file.lock()?;
+    let mut items = load_index_at(index);
+    let res = f(&mut items)?;
+    save_index_at(index, &items)?;
+    Ok(res)
 }
 
-/// Ensures a thumbnail PNG exists in cache for `video_path`, extracting the first frame if needed.
-pub fn ensure_thumbnail(video_path: &Path) -> Option<PathBuf> {
-    let thumb = thumb_path_for(video_path);
+fn find_entry_pos(items: &[VideoMeta], video_path: &Path, content_id: Option<&str>) -> Option<usize> {
+    if let Some(cid) = content_id {
+        if let Some(pos) = items.iter().position(|m| m.content_id.as_deref() == Some(cid)) {
+            return Some(pos);
+        }
+    }
+    let key = video_path.to_string_lossy().to_lowercase();
+    items.iter().position(|m| {
+        m.path.to_string_lossy().to_lowercase() == key
+            && match (m.content_id.as_deref(), content_id) {
+                (Some(a), Some(b)) => a == b,
+                _ => true,
+            }
+    })
+}
+
+fn ensure_thumbnail_in(thumbs_dir: &Path, video_path: &Path, content_id: Option<&str>) -> Option<PathBuf> {
+    let thumb = resolve_thumb_path(thumbs_dir, video_path, content_id);
     if thumb.is_file() {
         return Some(thumb);
     }
@@ -139,98 +220,198 @@ pub fn ensure_thumbnail(video_path: &Path) -> Option<PathBuf> {
     Some(thumb)
 }
 
-/// Records a finished video in the metadata cache and extracts its thumbnail.
+/// Ensures a thumbnail PNG exists in cache for `video_path`, extracting the first frame if needed.
+pub fn ensure_thumbnail(video_path: &Path) -> Option<PathBuf> {
+    let cid = file_fingerprint(video_path);
+    ensure_thumbnail_in(&cache_root().join("thumbs"), video_path, cid.as_deref())
+}
+
+/// Records a finished video in the metadata cache.
 pub fn remember_video(meta: VideoMeta) {
-    remember_video_at(&index_file(), meta);
+    remember_video_at(&index_file(), meta).or_log("video index could not be saved");
 }
 
-fn remember_video_at(index: &Path, meta: VideoMeta) {
-    let mut items = load_index_at(index);
-    let key = meta.path.to_string_lossy().to_lowercase();
-    items.retain(|m| m.path.to_string_lossy().to_lowercase() != key);
-    items.push(meta);
-    if items.len() > 2000 {
-        items.sort_by_key(|m| std::cmp::Reverse(m.taken));
-        items.truncate(2000);
+fn remember_video_at(index: &Path, mut meta: VideoMeta) -> anyhow::Result<()> {
+    if meta.content_id.is_none() {
+        meta.content_id = file_fingerprint(&meta.path);
     }
-    save_index_at(index, &items);
-}
-
-/// Looks up cached metadata for `video_path`, if any.
-pub fn meta_for(video_path: &Path) -> Option<VideoMeta> {
-    let key = video_path.to_string_lossy().to_lowercase();
-    load_index().into_iter().find(|m| m.path.to_string_lossy().to_lowercase() == key)
-}
-
-fn update_video_meta_at(index: &Path, thumbs: &Path, video_path: &Path, edit: impl FnOnce(&mut VideoMeta)) -> VideoMeta {
-    let mut items = load_index_at(index);
-    let key = video_path.to_string_lossy().to_lowercase();
-    let mut meta = if let Some(pos) = items.iter().position(|m| m.path.to_string_lossy().to_lowercase() == key) {
-        items.remove(pos)
-    } else {
-        let taken = std::fs::metadata(video_path)
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let thumb = thumb_path_in(thumbs, video_path);
-        VideoMeta {
-            path: video_path.to_path_buf(),
-            taken,
-            thumbnail: thumb.is_file().then_some(thumb),
-            ..Default::default()
+    mutate_index_at(index, |items| {
+        if let Some(pos) = find_entry_pos(items, &meta.path, meta.content_id.as_deref()) {
+            items.remove(pos);
         }
-    };
-    edit(&mut meta);
-    meta.path = video_path.to_path_buf();
-    items.push(meta.clone());
-    save_index_at(index, &items);
-    meta
+        items.push(meta);
+        if items.len() > 2000 {
+            items.sort_by_key(|m| std::cmp::Reverse(m.taken));
+            items.truncate(2000);
+        }
+        Ok(())
+    })
 }
 
-/// Updates cached metadata (notes, favourite, etc.) for `video_path` and saves the index.
-pub fn update_video_meta(video_path: &Path, edit: impl FnOnce(&mut VideoMeta)) -> VideoMeta {
+fn meta_for_at(index: &Path, video_path: &Path) -> Option<VideoMeta> {
+    let cid = file_fingerprint(video_path);
+    let items = load_index_at(index);
+    let pos = find_entry_pos(&items, video_path, cid.as_deref())?;
+    let mut m = items.into_iter().nth(pos)?;
+    m.path = video_path.to_path_buf();
+    Some(m)
+}
+
+/// Looks up cached metadata for `video_path` (matching by stable content identity first, then path).
+pub fn meta_for(video_path: &Path) -> Option<VideoMeta> {
+    let _g = INDEX_MUTEX.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    meta_for_at(&index_file(), video_path)
+}
+
+fn update_video_meta_at(
+    index: &Path,
+    thumbs: &Path,
+    video_path: &Path,
+    edit: impl FnOnce(&mut VideoMeta),
+) -> anyhow::Result<VideoMeta> {
+    let cid = file_fingerprint(video_path);
+    mutate_index_at(index, |items| {
+        let mut meta = if let Some(pos) = find_entry_pos(items, video_path, cid.as_deref()) {
+            items.remove(pos)
+        } else {
+            let taken = std::fs::metadata(video_path)
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let thumb = resolve_thumb_path(thumbs, video_path, cid.as_deref());
+            VideoMeta {
+                path: video_path.to_path_buf(),
+                content_id: cid.clone(),
+                taken,
+                thumbnail: thumb.is_file().then_some(thumb),
+                ..Default::default()
+            }
+        };
+        edit(&mut meta);
+        meta.path = video_path.to_path_buf();
+        if meta.content_id.is_none() {
+            meta.content_id = cid;
+        }
+        items.push(meta.clone());
+        Ok(meta)
+    })
+}
+
+/// Updates cached metadata (notes, favourite, etc.) for `video_path` and saves the index durably.
+pub fn update_video_meta(video_path: &Path, edit: impl FnOnce(&mut VideoMeta)) -> anyhow::Result<VideoMeta> {
     update_video_meta_at(&index_file(), &cache_root().join("thumbs"), video_path, edit)
 }
 
-fn rename_video_at(index: &Path, thumbs: &Path, video_path: &Path, new_stem: &str) -> anyhow::Result<PathBuf> {
+fn is_windows_reserved_name(stem: &str) -> bool {
+    let base = stem.split('.').next().unwrap_or(stem).trim_end_matches(' ');
+    let upper = base.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL"
+            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    )
+}
+
+fn validate_video_stem(new_stem: &str) -> anyhow::Result<String> {
     let trimmed = new_stem.trim().trim_end_matches(".mp4").trim_end_matches(".MP4").trim();
     anyhow::ensure!(!trimmed.is_empty(), "{}", tr("Enter a name for the video."));
-    let clean = orbiters_core::safe_file_name(trimmed);
-    anyhow::ensure!(!clean.is_empty(), "{}", tr("Enter a name for the video."));
+    anyhow::ensure!(
+        !trimmed.contains('/') && !trimmed.contains('\\') && !trimmed.contains("..") && !trimmed.chars().any(|c| c.is_control()),
+        "{}",
+        tr("Video names cannot include folder separators or reserved device names.")
+    );
+    let clean = orbiters_core::safe_file_name(trimmed).trim_end_matches(['.', ' ']).to_string();
+    anyhow::ensure!(!clean.is_empty() && clean != "." && clean != "..", "{}", tr("Enter a name for the video."));
+    anyhow::ensure!(
+        !is_windows_reserved_name(&clean),
+        "{}",
+        tr("Video names cannot include folder separators or reserved device names.")
+    );
+    Ok(clean)
+}
+
+/// Atomically renames `src` to `dst` without ever replacing an existing destination file.
+fn move_file_no_replace(src: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use windows::core::HSTRING;
+        use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS};
+        use windows::Win32::Storage::FileSystem::MoveFileW;
+        let from = HSTRING::from(src.as_os_str());
+        let to = HSTRING::from(dst.as_os_str());
+        unsafe { MoveFileW(&from, &to) }.map_err(|e| {
+            if e.code() == ERROR_ALREADY_EXISTS.to_hresult() || e.code() == ERROR_FILE_EXISTS.to_hresult() {
+                std::io::Error::new(std::io::ErrorKind::AlreadyExists, e)
+            } else {
+                std::io::Error::other(e)
+            }
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        // `hard_link` fails atomically with AlreadyExists if `dst` already exists, never overwriting.
+        std::fs::hard_link(src, dst)?;
+        if let Err(e) = std::fs::remove_file(src) {
+            let _ = std::fs::remove_file(dst);
+            return Err(e);
+        }
+        Ok(())
+    }
+}
+
+fn rename_video_with_hook(
+    index: &Path,
+    thumbs: &Path,
+    video_path: &Path,
+    new_stem: &str,
+    before_move: impl FnOnce(&Path),
+) -> anyhow::Result<PathBuf> {
+    let clean = validate_video_stem(new_stem)?;
     let dir = video_path.parent().ok_or_else(|| anyhow::anyhow!("{}", tr("Could not find the video's folder.")))?;
     let dest = dir.join(format!("{clean}.mp4"));
     if dest.to_string_lossy().eq_ignore_ascii_case(&video_path.to_string_lossy()) {
         return Ok(video_path.to_path_buf());
     }
-    anyhow::ensure!(!dest.exists(), "{}", tr("A video with that name already exists in this folder."));
-    std::fs::rename(video_path, &dest)?;
+    let cid = file_fingerprint(video_path);
+    before_move(&dest);
+    move_file_no_replace(video_path, &dest).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            anyhow::anyhow!("{}", tr("A video with that name already exists in this folder."))
+        } else {
+            anyhow::Error::from(e)
+        }
+    })?;
 
     let old_thumb = thumb_path_in(thumbs, video_path);
-    let new_thumb = thumb_path_in(thumbs, &dest);
-    if old_thumb.is_file() {
+    let new_thumb = match cid.as_deref() {
+        Some(c) => thumb_path_for_id(thumbs, c),
+        None => thumb_path_in(thumbs, &dest),
+    };
+    if old_thumb.is_file() && old_thumb != new_thumb && !new_thumb.is_file() {
         let _ = std::fs::rename(&old_thumb, &new_thumb);
     }
 
-    let mut items = load_index_at(index);
-    let old_key = video_path.to_string_lossy().to_lowercase();
-    let new_key = dest.to_string_lossy().to_lowercase();
-    let mut updated = false;
-    for m in &mut items {
-        if m.path.to_string_lossy().to_lowercase() == old_key {
+    let _ = mutate_index_at(index, |items| {
+        if let Some(pos) = find_entry_pos(items, video_path, cid.as_deref()) {
+            let m = &mut items[pos];
             m.path = dest.clone();
+            if m.content_id.is_none() {
+                m.content_id = cid.clone();
+            }
             if new_thumb.is_file() {
                 m.thumbnail = Some(new_thumb.clone());
             }
-            updated = true;
         }
-    }
-    if !updated {
-        items.retain(|m| m.path.to_string_lossy().to_lowercase() != new_key);
-    }
-    save_index_at(index, &items);
+        Ok(())
+    });
     Ok(dest)
+}
+
+fn rename_video_at(index: &Path, thumbs: &Path, video_path: &Path, new_stem: &str) -> anyhow::Result<PathBuf> {
+    rename_video_with_hook(index, thumbs, video_path, new_stem, |_| {})
 }
 
 /// Renames `video_path` in place (sanitizing the name, preserving `.mp4`, migrating its cached metadata and thumbnail).
@@ -244,15 +425,21 @@ fn delete_video_with_recycler(
     video_path: &Path,
     recycle: impl FnOnce(&Path) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
+    let cid = file_fingerprint(video_path);
     if video_path.exists() {
         recycle(video_path).map_err(|e| anyhow::anyhow!("{}", tr!("Could not move video to Recycle Bin: {error}", error = e)))?;
     }
-    let thumb = thumb_path_in(thumbs, video_path);
-    let _ = std::fs::remove_file(&thumb);
-    let mut items = load_index_at(index);
-    let key = video_path.to_string_lossy().to_lowercase();
-    items.retain(|m| m.path.to_string_lossy().to_lowercase() != key);
-    save_index_at(index, &items);
+    let path_thumb = thumb_path_in(thumbs, video_path);
+    let _ = std::fs::remove_file(&path_thumb);
+    if let Some(c) = cid.as_deref() {
+        let _ = std::fs::remove_file(thumb_path_for_id(thumbs, c));
+    }
+    let _ = mutate_index_at(index, |items| {
+        if let Some(pos) = find_entry_pos(items, video_path, cid.as_deref()) {
+            items.remove(pos);
+        }
+        Ok(())
+    });
     Ok(())
 }
 
@@ -264,10 +451,15 @@ pub fn delete_video(video_path: &Path) -> anyhow::Result<()> {
     })
 }
 
-/// Registers an edited/trimmed/cropped video copy in the index, inheriting world, instance, and people from `source`.
-pub fn remember_edited_video(source: &Path, edited: &orbiters_video::edit::VideoEditResult) -> VideoMeta {
-    let base = meta_for(source).unwrap_or_default();
-    let thumb = ensure_thumbnail(&edited.path);
+fn remember_edited_video_at(
+    index: &Path,
+    thumbs: &Path,
+    source: &Path,
+    edited: &orbiters_video::edit::VideoEditResult,
+) -> VideoMeta {
+    let base = meta_for_at(index, source).unwrap_or_default();
+    let cid = file_fingerprint(&edited.path);
+    let thumb = ensure_thumbnail_in(thumbs, &edited.path, cid.as_deref());
     let taken = std::fs::metadata(&edited.path)
         .ok()
         .and_then(|m| m.modified().ok())
@@ -276,6 +468,7 @@ pub fn remember_edited_video(source: &Path, edited: &orbiters_video::edit::Video
         .unwrap_or_else(orbiters_core::visited::now);
     let meta = VideoMeta {
         path: edited.path.clone(),
+        content_id: cid,
         world_id: base.world_id,
         world_name: base.world_name,
         instance: base.instance,
@@ -286,39 +479,76 @@ pub fn remember_edited_video(source: &Path, edited: &orbiters_video::edit::Video
         thumbnail: thumb,
         people: base.people,
         notes: base.notes,
-        favorite: false,
+        favorite: base.favorite,
     };
-    remember_video(meta.clone());
+    let _ = remember_video_at(index, meta.clone());
     meta
 }
 
-/// Lists all `.mp4` videos in `dir`, merged with cached metadata (world, duration, dimensions, thumbnail).
-pub fn scan_videos(dir: &Path) -> Vec<VideoMeta> {
+/// Registers an edited/trimmed/cropped video copy in the index off the UI thread, inheriting world, instance,
+/// people, notes, and favourite from `source`.
+pub fn remember_edited_video(source: &Path, edited: &orbiters_video::edit::VideoEditResult) -> VideoMeta {
+    remember_edited_video_at(&index_file(), &cache_root().join("thumbs"), source, edited)
+}
+
+fn scan_videos_at(index: &Path, thumbs: &Path, dir: &Path) -> Vec<VideoMeta> {
     let Ok(read) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    let indexed: HashMap<String, VideoMeta> = load_index().into_iter().map(|m| (m.path.to_string_lossy().to_lowercase(), m)).collect();
+    let items = load_index_at(index);
+    let mut by_cid: HashMap<String, VideoMeta> = HashMap::new();
+    let mut by_path: HashMap<String, VideoMeta> = HashMap::new();
+    for m in items {
+        if let Some(cid) = &m.content_id {
+            by_cid.insert(cid.clone(), m.clone());
+        }
+        by_path.insert(m.path.to_string_lossy().to_lowercase(), m);
+    }
     let mut out = Vec::new();
     for entry in read.flatten() {
         let path = entry.path();
-        if !path.is_file() {
+        if !path.is_file() || !orbiters_video::is_finished_video(&path) {
             continue;
         }
-        let is_mp4 = orbiters_video::is_finished_video(&path);
-        if !is_mp4 {
-            continue;
+        let cid = file_fingerprint(&path);
+        if let Some(ref c) = cid {
+            if let Some(mut meta) = by_cid.get(c).cloned() {
+                meta.path = path.clone();
+                if meta.thumbnail.as_ref().is_none_or(|t| !t.is_file()) {
+                    let candidate = resolve_thumb_path(thumbs, &path, Some(c));
+                    meta.thumbnail = candidate.is_file().then_some(candidate);
+                }
+                out.push(meta);
+                continue;
+            }
         }
         let key = path.to_string_lossy().to_lowercase();
-        if let Some(mut meta) = indexed.get(&key).cloned() {
-            meta.path = path;
-            out.push(meta);
-            continue;
+        if let Some(mut meta) = by_path.get(&key).cloned() {
+            // Only reuse a path-matched entry when its stored content_id is absent or matches this file!
+            let compatible = match (meta.content_id.as_deref(), cid.as_deref()) {
+                (Some(a), Some(b)) => a == b,
+                _ => true,
+            };
+            if compatible {
+                meta.path = path;
+                if meta.content_id.is_none() {
+                    meta.content_id = cid;
+                }
+                out.push(meta);
+                continue;
+            }
         }
-        let taken =
-            entry.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
-        let thumb = thumb_path_for(&path);
+        let taken = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let thumb = resolve_thumb_path(thumbs, &path, cid.as_deref());
         out.push(VideoMeta {
             path,
+            content_id: cid,
             world_id: String::new(),
             world_name: String::new(),
             instance: None,
@@ -334,6 +564,12 @@ pub fn scan_videos(dir: &Path) -> Vec<VideoMeta> {
     }
     out.sort_by_key(|m| std::cmp::Reverse(m.taken));
     out
+}
+
+/// Lists all `.mp4` videos in `dir`, merged with cached metadata (world, duration, dimensions, thumbnail).
+pub fn scan_videos(dir: &Path) -> Vec<VideoMeta> {
+    let _g = INDEX_MUTEX.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    scan_videos_at(&index_file(), &cache_root().join("thumbs"), dir)
 }
 
 /// A hash of the videos folder (file names, mtimes, sizes) so Photos & captures notices new or deleted `.mp4` files.
@@ -579,6 +815,7 @@ impl Controller {
                 people.dedup();
                 remember_video(VideoMeta {
                     path: result.path.clone(),
+                    content_id: file_fingerprint(&result.path),
                     world_id: world.world_id.clone().unwrap_or_default(),
                     world_name: world.world_name.clone().unwrap_or_default(),
                     instance: world.instance.clone(),
@@ -1047,6 +1284,7 @@ mod tests {
             &index,
             VideoMeta {
                 path: p1.clone(),
+                content_id: None,
                 world_id: "wrld_abc".into(),
                 world_name: "Cozy Cabin".into(),
                 instance: Some("12345".into()),
@@ -1059,13 +1297,15 @@ mod tests {
                 notes: String::new(),
                 favorite: false,
             },
-        );
+        )
+        .unwrap();
 
         // Toggle favourite & add notes.
         let updated = update_video_meta_at(&index, &thumbs, &p1, |m| {
             m.favorite = true;
             m.notes = "Great sunset clip".into();
-        });
+        })
+        .unwrap();
         assert!(updated.favorite);
         assert_eq!(updated.notes, "Great sunset clip");
 
@@ -1075,15 +1315,15 @@ mod tests {
         std::fs::write(&existing, b"other").unwrap();
         assert!(rename_video_at(&index, &thumbs, &p1, "Taken Name").is_err());
 
-        // Rename succeeds, moves file + thumbnail + index entry, preserves notes/favorite/people.
+        // Rename succeeds, moves file + migrates thumbnail (to content_id key) + index entry, preserves notes/favorite/people.
         let p2 = rename_video_at(&index, &thumbs, &p1, "Sunset Highlight").unwrap();
         assert_eq!(p2.file_name().unwrap(), "Sunset Highlight.mp4");
         assert!(!p1.exists() && p2.is_file());
-        let new_thumb = thumb_path_in(&thumbs, &p2);
-        assert!(new_thumb.is_file() && !t1.exists());
         let loaded = load_index_at(&index);
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].path, p2);
+        let new_thumb = loaded[0].thumbnail.clone().expect("migrated thumbnail");
+        assert!(new_thumb.is_file() && !t1.exists());
         assert!(loaded[0].favorite);
         assert_eq!(loaded[0].notes, "Great sunset clip");
         assert_eq!(loaded[0].people, vec!["Alice", "Bob"]);
@@ -1098,6 +1338,155 @@ mod tests {
         .unwrap();
         assert!(!p2.exists() && bin.join(p2.file_name().unwrap()).is_file() && !new_thumb.exists());
         assert!(load_index_at(&index).is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn metadata_survives_folder_move_avoids_same_name_collision_and_serializes_concurrent_writes() {
+        let root = std::env::temp_dir().join(format!("orbiters-video-stable-id-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir_a = root.join("videos-old");
+        let dir_b = root.join("videos-new");
+        let thumbs = root.join("thumbs");
+        let index = root.join("index.json");
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+        std::fs::create_dir_all(&thumbs).unwrap();
+
+        let clip_a = dir_a.join("Highlight.mp4");
+        std::fs::write(&clip_a, b"original-highlight-video-content-12345").unwrap();
+        let cid_a = file_fingerprint(&clip_a).unwrap();
+        let thumb_a = thumb_path_for_id(&thumbs, &cid_a);
+        std::fs::write(&thumb_a, b"thumb-a").unwrap();
+        remember_video_at(
+            &index,
+            VideoMeta {
+                path: clip_a.clone(),
+                content_id: Some(cid_a.clone()),
+                world_id: "wrld_1".into(),
+                world_name: "Sky Pier".into(),
+                taken: 1_700_000_000,
+                duration_s: 14.0,
+                width: 1920,
+                height: 1080,
+                thumbnail: Some(thumb_a.clone()),
+                people: vec!["Mina".into(), "Kai".into()],
+                notes: "Best take".into(),
+                favorite: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // Move Videos folder from dir_a -> dir_b and put an unrelated same-named file back in dir_a!
+        let moved = dir_b.join("Highlight.mp4");
+        std::fs::rename(&clip_a, &moved).unwrap();
+        std::fs::write(&clip_a, b"completely-different-unrelated-clip-99999").unwrap();
+
+        // Scanning the moved folder finds the original metadata & thumbnail by content_id.
+        let scanned_new = scan_videos_at(&index, &thumbs, &dir_b);
+        assert_eq!(scanned_new.len(), 1);
+        assert_eq!(scanned_new[0].path, moved);
+        assert_eq!(scanned_new[0].notes, "Best take");
+        assert!(scanned_new[0].favorite);
+        assert_eq!(scanned_new[0].world_name, "Sky Pier");
+        assert_eq!(scanned_new[0].people, vec!["Mina", "Kai"]);
+        assert_eq!(scanned_new[0].thumbnail.as_deref(), Some(thumb_a.as_path()));
+
+        // Scanning the old folder with the unrelated same-named file must NOT steal Highlight's metadata!
+        let scanned_old = scan_videos_at(&index, &thumbs, &dir_a);
+        assert_eq!(scanned_old.len(), 1);
+        assert!(scanned_old[0].notes.is_empty(), "unrelated same-named file must not inherit note");
+        assert!(!scanned_old[0].favorite, "unrelated same-named file must not inherit favourite");
+        assert!(scanned_old[0].people.is_empty());
+
+        // Concurrent writers updating two different records must BOTH survive serialization!
+        let clip_c = dir_b.join("Second.mp4");
+        std::fs::write(&clip_c, b"second-clip-bytes-abcdef").unwrap();
+        std::thread::scope(|s| {
+            let idx1 = &index;
+            let th1 = &thumbs;
+            let m1 = &moved;
+            let idx2 = &index;
+            let th2 = &thumbs;
+            let c2 = &clip_c;
+            s.spawn(move || {
+                for i in 0..10 {
+                    update_video_meta_at(idx1, th1, m1, |m| m.notes = format!("note-a-{i}")).unwrap();
+                }
+            });
+            s.spawn(move || {
+                for i in 0..10 {
+                    update_video_meta_at(idx2, th2, c2, |m| {
+                        m.favorite = true;
+                        m.notes = format!("note-b-{i}");
+                    })
+                    .unwrap();
+                }
+            });
+        });
+        let after = load_index_at(&index);
+        assert_eq!(after.len(), 2, "both concurrent records must survive");
+        assert!(after.iter().any(|m| m.notes == "note-a-9" && m.favorite));
+        assert!(after.iter().any(|m| m.notes == "note-b-9" && m.favorite));
+
+        // Unwritable index path (a directory) must return Err and NOT bump INDEX_REV!
+        let bad_index = root.join("unwritable-dir");
+        std::fs::create_dir_all(&bad_index).unwrap();
+        let rev_before = index_revision();
+        let err = update_video_meta_at(&bad_index, &thumbs, &moved, |m| m.notes = "should fail".into());
+        assert!(err.is_err(), "failed cache write must return Err");
+        assert_eq!(index_revision(), rev_before, "failed cache write must not bump INDEX_REV");
+
+        // Edited video registration inherits favourite, notes, people, and world from source.
+        let edited_path = dir_b.join("Highlight (trimmed).mp4");
+        std::fs::write(&edited_path, b"edited-trimmed-bytes").unwrap();
+        let edit_res = orbiters_video::edit::VideoEditResult {
+            path: edited_path.clone(),
+            stream_copied: false,
+            duration_s: 5.0,
+            width: 1920,
+            height: 1080,
+            frames: 150,
+            hardware_encoder: false,
+            bitrate_bps: 8_000_000,
+        };
+        let edited_meta = remember_edited_video_at(&index, &thumbs, &moved, &edit_res);
+        assert!(edited_meta.favorite, "edited copy must inherit favourite");
+        assert_eq!(edited_meta.notes, "note-a-9", "edited copy must inherit note");
+        assert_eq!(edited_meta.people, vec!["Mina", "Kai"]);
+        assert_eq!(edited_meta.world_name, "Sky Pier");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rename_uses_no_replace_move_and_rejects_separators_and_reserved_names() {
+        let root = std::env::temp_dir().join(format!("orbiters-video-rename-atomic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let vids = root.join("videos");
+        let thumbs = root.join("thumbs");
+        let index = root.join("index.json");
+        std::fs::create_dir_all(&vids).unwrap();
+        std::fs::create_dir_all(&thumbs).unwrap();
+
+        let src = vids.join("Source.mp4");
+        std::fs::write(&src, b"source-bytes-123").unwrap();
+
+        // Separators, traversal, and Windows reserved device names are rejected.
+        for bad in ["../escape", "sub/name", r"sub\name", "CON", "nul", "PRN", "AUX", "COM1", "lpt9", "CON.extra", "..."] {
+            assert!(rename_video_at(&index, &thumbs, &src, bad).is_err(), "must reject invalid name {bad:?}");
+        }
+
+        // Inject destination creation right before the OS move -> must fail AND keep BOTH files byte-for-byte intact!
+        let race_dest = vids.join("Raced.mp4");
+        let err = rename_video_with_hook(&index, &thumbs, &src, "Raced", |dest| {
+            std::fs::write(dest, b"preexisting-victim-bytes-999").unwrap();
+        });
+        assert!(err.is_err(), "no-replace move must refuse concurrent destination collision");
+        assert_eq!(std::fs::read(&src).unwrap(), b"source-bytes-123", "source bytes must remain intact");
+        assert_eq!(std::fs::read(&race_dest).unwrap(), b"preexisting-victim-bytes-999", "existing destination bytes must remain intact");
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1133,7 +1522,8 @@ mod tests {
                 favorite: true,
                 ..Default::default()
             },
-        );
+        )
+        .unwrap();
 
         let err = delete_video_with_recycler(&index, &thumbs, &p, |_| anyhow::bail!("Recycle Bin unavailable"))
             .expect_err("recycle failure must be propagated, never fall back to permanent deletion");

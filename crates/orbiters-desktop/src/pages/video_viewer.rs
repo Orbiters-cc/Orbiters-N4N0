@@ -316,7 +316,6 @@ impl VideoViewer {
         if let Some(res) = self.export_job.take() {
             match res {
                 Ok(saved) => {
-                    video_rec::remember_edited_video(&self.path, &saved);
                     self.last_saved_copy = Some(saved.path.clone());
                     let msg = if saved.stream_copied {
                         tr("Saved trimmed copy (lossless).")
@@ -327,7 +326,9 @@ impl VideoViewer {
                     outcome.changed = true;
                 }
                 Err(e) => {
-                    self.status_note = Some((true, tr!("Could not export video: {error}", error = e)));
+                    if !e.is_empty() {
+                        self.status_note = Some((true, tr!("Could not export video: {error}", error = e)));
+                    }
                 }
             }
         }
@@ -355,11 +356,16 @@ impl VideoViewer {
         if self.notes_draft == self.notes_saved {
             return;
         }
-        self.notes_saved = self.notes_draft.clone();
+        let next_notes = self.notes_draft.clone();
         if !self.fixture {
-            let notes = self.notes_saved.clone();
-            video_rec::update_video_meta(&self.path, |m| m.notes = notes);
+            let notes_copy = next_notes.clone();
+            if let Err(e) = video_rec::update_video_meta(&self.path, |m| m.notes = notes_copy) {
+                // Keep `notes_draft` dirty so the user can retry without losing their note.
+                self.status_note = Some((true, tr!("Could not save video details: {error}", error = format!("{e:#}"))));
+                return;
+            }
         }
+        self.notes_saved = next_notes;
         if let Some(Local::Video { notes, .. }) = self.entry.local.as_mut() {
             *notes = self.notes_saved.clone();
         }
@@ -367,11 +373,14 @@ impl VideoViewer {
     }
 
     fn toggle_favorite(&mut self, outcome: &mut ViewerOutcome) {
-        self.favorite = !self.favorite;
+        let next_fav = !self.favorite;
         if !self.fixture {
-            let fav = self.favorite;
-            video_rec::update_video_meta(&self.path, |m| m.favorite = fav);
+            if let Err(e) = video_rec::update_video_meta(&self.path, |m| m.favorite = next_fav) {
+                self.status_note = Some((true, tr!("Could not save video details: {error}", error = format!("{e:#}"))));
+                return;
+            }
         }
+        self.favorite = next_fav;
         if let Some(Local::Video { favorite, .. }) = self.entry.local.as_mut() {
             *favorite = self.favorite;
         }
@@ -452,7 +461,7 @@ impl VideoViewer {
         self.status_note = None;
         self.last_saved_copy = None;
         self.export_job = Job::spawn(ctx, move || {
-            export_edited_video(
+            let saved = export_edited_video(
                 &source,
                 VideoEditOptions {
                     start_s,
@@ -468,7 +477,11 @@ impl VideoViewer {
                     repaint.request_repaint();
                 },
             )
-            .map_err(|e| format!("{e:#}"))
+            .map_err(|e| if orbiters_video::edit::is_edit_cancelled(&e) { String::new() } else { format!("{e:#}") })?;
+            // Register inherited metadata (including favourite, note, people) and generate thumbnail off-thread
+            // BEFORE reporting completion, so closing the viewer mid-export never orphans the copy's metadata.
+            video_rec::remember_edited_video(&source, &saved);
+            Ok(saved)
         });
     }
 

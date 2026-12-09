@@ -125,5 +125,7 @@
   "Moves \"{name}\" to the Recycle Bin.": "Déplace « {name} » vers la corbeille.",
   "This video has no playable frames.": "Cette vidéo ne contient aucune image lisible.",
   "Could not read frames after looping.": "Impossible de lire les images après le retour au début.",
-  "HDR video is shown without tone mapping; colours may look flat.": "La vidéo HDR est affichée sans mappage de tons ; les couleurs peuvent paraître ternes."
+  "HDR video is shown without tone mapping; colours may look flat.": "La vidéo HDR est affichée sans mappage de tons ; les couleurs peuvent paraître ternes.",
+  "Video names cannot include folder separators or reserved device names.": "Le nom de la vidéo ne peut pas contenir de séparateurs de dossier ni de noms système réservés.",
+  "Could not save video details: {error}": "Impossible d’enregistrer les détails de la vidéo : {error}"
 }

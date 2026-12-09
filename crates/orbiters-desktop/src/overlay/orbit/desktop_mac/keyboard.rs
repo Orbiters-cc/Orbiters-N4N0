@@ -278,18 +278,29 @@ impl Drop for Layout {
 pub fn typed(key: u16, command: bool, control: bool, writes: impl FnOnce() -> String) -> Option<orbiters_n4n0_core::menu::KeyInput> {
     use orbiters_n4n0_core::menu::KeyInput;
     if command {
-        // Cmd+V; every other shortcut is macOS's, or nothing.
-        return (writes() == "v").then_some(KeyInput::Paste);
+        // Cmd+A/C/V/X; every other shortcut is macOS's, or nothing.
+        return match writes().to_ascii_lowercase().as_str() {
+            "a" => Some(KeyInput::SelectAll),
+            "c" => Some(KeyInput::Copy),
+            "v" => Some(KeyInput::Paste),
+            "x" => Some(KeyInput::Cut),
+            _ => None,
+        };
     }
     if control {
         return None;
     }
     match key {
-        0x33 | 0x75 => return Some(KeyInput::Backspace),
+        0x33 => return Some(KeyInput::Backspace),
+        0x75 => return Some(KeyInput::Delete),
+        0x7b => return Some(KeyInput::Left),
+        0x7c => return Some(KeyInput::Right),
+        0x73 => return Some(KeyInput::Home),
+        0x77 => return Some(KeyInput::End),
         0x24 | 0x4c => return Some(KeyInput::Enter),
         ESC => return Some(KeyInput::Escape),
-        // Tab, the arrows and the function keys write control characters or Apple's own private ones.
-        0x30 | 0x7b..=0x7e => return None,
+        // Tab, up/down arrows and the function keys write control characters or Apple's own private ones.
+        0x30 | 0x7d | 0x7e => return None,
         _ => {}
     }
     let text: String = writes().chars().filter(|c| !c.is_control() && !('\u{f700}'..='\u{f8ff}').contains(c)).collect();
@@ -441,12 +452,19 @@ pub(super) mod tests {
         assert_eq!(typed(0x21, false, false, says("ê")), Some(KeyInput::Text("ê".into())));
         assert_eq!(typed(0x21, false, false, says("")), None, "a dead key alone writes nothing yet");
         assert_eq!(typed(0x33, false, false, says("\u{8}")), Some(KeyInput::Backspace));
+        assert_eq!(typed(0x75, false, false, says("\u{7f}")), Some(KeyInput::Delete));
+        assert_eq!(typed(0x7b, false, false, says("\u{1c}")), Some(KeyInput::Left));
+        assert_eq!(typed(0x7c, false, false, says("\u{1d}")), Some(KeyInput::Right));
+        assert_eq!(typed(0x73, false, false, says("\u{f729}")), Some(KeyInput::Home));
+        assert_eq!(typed(0x77, false, false, says("\u{f72b}")), Some(KeyInput::End));
         assert_eq!(typed(0x24, false, false, says("\r")), Some(KeyInput::Enter));
         assert_eq!(typed(ESC, false, false, says("\u{1b}")), Some(KeyInput::Escape));
+        assert_eq!(typed(0x00, true, false, says("a")), Some(KeyInput::SelectAll));
+        assert_eq!(typed(0x08, true, false, says("c")), Some(KeyInput::Copy));
         assert_eq!(typed(0x09, true, false, says("v")), Some(KeyInput::Paste));
-        assert_eq!(typed(0x08, true, false, says("c")), None);
+        assert_eq!(typed(0x07, true, false, says("x")), Some(KeyInput::Cut));
         assert_eq!(typed(0x00, false, true, says("\u{1}")), None);
-        assert_eq!(typed(0x7b, false, false, says("\u{1c}")), None, "an arrow");
+        assert_eq!(typed(0x7e, false, false, says("\u{1e}")), None, "up arrow");
         assert_eq!(typed(0x7a, false, false, says("\u{f704}")), None, "F1");
         assert_eq!(typed(0x31, false, false, says(" ")), Some(KeyInput::Text(" ".into())));
     }

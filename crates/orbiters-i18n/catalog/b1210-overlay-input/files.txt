@@ -1,0 +1,1 @@
+# Batch 2026-12-09 (B1210): overlay typing, search, cursor (strings live in overlay/orbit/panels.rs and overlay/orbit/panels/history_sheet.rs).

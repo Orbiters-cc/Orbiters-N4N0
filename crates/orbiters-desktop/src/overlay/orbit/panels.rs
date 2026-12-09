@@ -2188,7 +2188,7 @@ const HEAD_TOOLS: [(Action, &str, &str); 6] = [
     (Action::Page(Target::YouTube), icons::YOUTUBE_LOGO, "YouTube"),
     (Action::Page(Target::Instances), icons::CLOCK, mark("Instances")),
     (Action::Pictures, icons::IMAGES, mark("Pictures")),
-    (Action::Talk, icons::MICROPHONE, mark("Ask")),
+    (Action::Social, icons::USERS, mark("Socials")),
     (Action::All, icons::SQUARES_FOUR, mark("All tools")),
 ];
 
@@ -2196,8 +2196,11 @@ const HEAD_TOOLS: [(Action, &str, &str); 6] = [
 /// its tab pressed again closes.
 pub fn tool_is_open(facts: &Facts, action: Action) -> bool {
     match (facts.sheet, action) {
-        (Some(Sheet::Worlds), Action::Worlds) | (Some(Sheet::All), Action::All) | (Some(Sheet::Pictures), Action::Pictures) => true,
-        // Ask N4N0 is N4N0's conversation in Social since batch 1202.
+        (Some(Sheet::Worlds), Action::Worlds)
+        | (Some(Sheet::All), Action::All)
+        | (Some(Sheet::Pictures), Action::Pictures)
+        | (Some(Sheet::Social), Action::Social) => true,
+        // Ask N4N0 is N4N0's conversation in Social since batch 1202 (reached from the Quick Menu wing and inside Socials).
         (Some(Sheet::Social), Action::Talk) => facts.social.open == SocialKey::N4n0,
         (Some(Sheet::Instances), Action::Page(Target::Instances)) | (Some(Sheet::Results | Sheet::VideoHistory), Action::Page(Target::YouTube)) => true,
         (Some(Sheet::Menu), Action::Page(Target::YouTube)) => facts.sheet_title == "YouTube",
@@ -4009,6 +4012,76 @@ fn text(p: &Painter, at: Pos2, align: Align2, s: &str, size: f32, w: f32, c: Col
     p.text(at, align, s, look::font(size, w), c);
 }
 
+/// Draws a single-line text field's contents (or placeholder `hint`), whole-field selection highlight (Ctrl+A),
+/// and a vertically centered caret at `cursor` when `active`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_field_text(
+    p: &Painter,
+    x: f32,
+    center_y: f32,
+    room: f32,
+    text: &str,
+    hint: &str,
+    cursor: orbiters_n4n0_core::menu::FieldCursor,
+    font: FontId,
+    ink: Color32,
+    hint_ink: Color32,
+    caret_ink: Color32,
+    active: bool,
+) {
+    let half = (font.size * 0.58).max(10.0);
+    let draw_caret = |cx: f32| {
+        p.rect_filled(Rect::from_min_max(pos2(cx, center_y - half), pos2(cx + 2.0, center_y + half)), look::radius(1.0), caret_ink);
+    };
+    if text.is_empty() {
+        if !hint.is_empty() {
+            let shown = fit(p, hint, &font, room);
+            p.text(pos2(x, center_y), Align2::LEFT_CENTER, shown, font, hint_ink);
+        }
+        if active {
+            draw_caret(x - 1.0);
+        }
+        return;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let caret_idx = cursor.index(text);
+    let measure = |s: &str| p.layout_no_wrap(s.to_string(), font.clone(), ink).size().x;
+    // Choose a slice of `chars` that keeps `caret_idx` visible within `room`.
+    let (mut start, mut end) = (0usize, chars.len());
+    if measure(text) > room {
+        // Keep everything up to `caret_idx`, trimming from the left first.
+        end = caret_idx.max(1).min(chars.len());
+        while start < caret_idx {
+            let slice: String = chars[start..end].iter().collect();
+            if measure(&slice) <= room {
+                break;
+            }
+            start += 1;
+        }
+        // Extend to the right as much as fits when the caret is not at the end.
+        while end < chars.len() {
+            let slice: String = chars[start..=end].iter().collect();
+            if measure(&slice) > room {
+                break;
+            }
+            end += 1;
+        }
+    }
+    let shown: String = chars[start..end].iter().collect();
+    let shown_w = measure(&shown);
+    if active && cursor.all && shown_w > 0.0 {
+        let sel = Rect::from_min_max(pos2(x - 2.0, center_y - half - 2.0), pos2(x + shown_w + 2.0, center_y + half + 2.0));
+        p.rect_filled(sel, look::radius(4.0), theme::alpha(look::accent(), 0.30));
+    }
+    p.text(pos2(x, center_y), Align2::LEFT_CENTER, &shown, font.clone(), ink);
+    if active && !cursor.all {
+        let rel = caret_idx.saturating_sub(start).min(end - start);
+        let prefix: String = chars[start..start + rel].iter().collect();
+        let px = if prefix.is_empty() { 0.0 } else { measure(&prefix) + 1.0 };
+        draw_caret(x + px);
+    }
+}
+
 /// `s` cut with an ellipsis so that it fits `width`.
 pub(crate) fn fit(p: &Painter, s: &str, font: &FontId, width: f32) -> String {
     let wide = |t: &str| p.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x;
@@ -4365,10 +4438,15 @@ pub fn page_ground_shaped(p: &Painter, radius: f32, hole: Option<(Rect, f32)>) -
 
 /// One of N4N0's pages as a sheet shows it in Orbiters' own look: on the sheet's ground where there is one, on its card where not.
 pub fn menu_page(p: &Painter, view: &crate::overlay::menu_ui::View) {
+    menu_page_for(p, view, false, true);
+}
+
+/// [`menu_page`], hiding the on-screen keyboard on desktop (`hide_keyboard`) and showing focus/caret only while `field_focused`.
+pub fn menu_page_for(p: &Painter, view: &crate::overlay::menu_ui::View, hide_keyboard: bool, field_focused: bool) {
     if page_ground(p) {
-        crate::overlay::menu_ui::draw_on_ground(p, Pos2::ZERO, view);
+        crate::overlay::menu_ui::draw_on_ground_for(p, Pos2::ZERO, view, hide_keyboard, field_focused);
     } else {
-        crate::overlay::menu_ui::draw(p, Pos2::ZERO, view);
+        crate::overlay::menu_ui::draw_for(p, Pos2::ZERO, view, hide_keyboard, field_focused);
     }
 }
 
@@ -7783,8 +7861,9 @@ mod tests {
         assert!(!is_selected(tile, &vr), "off: not lit");
         assert!(is_selected(tile, &Facts { fast_walk: true, ..vr.clone() }), "on: lit");
         assert!(caption(Action::FastWalk, &vr).is_some_and(|c| c.1.contains("Walk faster")));
-        // Ask N4N0 is one press away on the head's tabs of every other page (Enzo took it out of All tools, 2026-12-02).
-        assert!(items(Zone::SheetBack, Zone::SheetBack.units().size(), &Facts { sheet: Some(Sheet::Pictures), ..vr.clone() }).iter().any(|i| i.action == Action::Talk));
+        // The head's tabs carry Socials (B1210: Ask replaced by Socials, with N4N0 pinned at top of Socials), and the Quick Menu's Social wing keeps the Ask microphone.
+        assert!(items(Zone::SheetBack, Zone::SheetBack.units().size(), &Facts { sheet: Some(Sheet::Pictures), ..vr.clone() }).iter().any(|i| i.action == Action::Social));
+        assert!(items(Zone::WingSocial, Zone::WingSocial.units().size(), &vr).iter().any(|i| i.action == Action::Talk));
         // The desktop keeps Ask N4N0 there.
         let desk = Facts { desktop: true, ..facts() };
         assert!(items(Zone::WingTalk, vec2(78.0, 80.0), &desk).iter().any(|i| i.action == Action::Talk));
@@ -7858,7 +7937,7 @@ mod tests {
         use orbiters_i18n::{in_language, Language};
         let pages: Vec<(Sheet, &str)> = vec![
             (Sheet::Worlds, "Worlds"), (Sheet::Results, "YouTube"), (Sheet::Menu, "YouTube"), (Sheet::Instances, "Instances"), (Sheet::Pictures, "Pictures"),
-            (Sheet::Social, "Ask N4N0"), (Sheet::Settings, "Settings"), (Sheet::Tracking, "Smooth tracking"), (Sheet::Mics, "Microphones"), (Sheet::Booster, "Boost FPS"),
+            (Sheet::Social, "Socials"), (Sheet::Settings, "Settings"), (Sheet::Tracking, "Smooth tracking"), (Sheet::Mics, "Microphones"), (Sheet::Booster, "Boost FPS"),
             (Sheet::Menu, "Saved looks"), (Sheet::Menu, "QR code"), (Sheet::VideoHistory, "Video history"), (Sheet::AvatarGun, "Avatar gun"),
         ];
         let size = Zone::SheetBack.units().size();
@@ -7916,6 +7995,22 @@ mod tests {
         assert!(tab_lit(&settings, Action::All) && !tool_is_open(&settings, Action::All));
         let youtube = Facts { sheet: Some(Sheet::Menu), sheet_title: "YouTube".into(), ..facts() };
         assert!(tab_lit(&youtube, Action::Page(Target::YouTube)) && !tab_lit(&youtube, Action::All));
+        // The fifth tab is Socials (Action::Social), lit for both friends and N4N0 conversations inside Social.
+        assert_eq!(HEAD_TOOLS[4], (Action::Social, icons::USERS, "Socials"));
+        let friend = Facts {
+            sheet: Some(Sheet::Social),
+            sheet_title: social_sheet::TITLE.into(),
+            social: SocialFacts { open: SocialKey::Person(share_sheet::person_key("usr_00000000-0000-4000-8000-000000000001")), ..SocialFacts::default() },
+            ..facts()
+        };
+        assert!(tab_lit(&friend, Action::Social) && !tab_lit(&friend, Action::All));
+        let n4n0 = Facts {
+            sheet: Some(Sheet::Social),
+            sheet_title: social_sheet::TITLE.into(),
+            social: SocialFacts { open: SocialKey::N4n0, ..SocialFacts::default() },
+            ..facts()
+        };
+        assert!(tab_lit(&n4n0, Action::Social) && tool_is_open(&n4n0, Action::Talk));
     }
 
     /// Under the menu, in a headset, as on the wing: a way to put the tiles away. Not where the sheet has its own close, nor on a screen.

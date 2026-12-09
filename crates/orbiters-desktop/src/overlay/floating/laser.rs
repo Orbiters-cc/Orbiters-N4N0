@@ -6,7 +6,7 @@
 
 use super::space::{self, V3};
 use crate::overlay::{Canvas, Presenter};
-use egui::{pos2, vec2, Color32, Rect, Stroke};
+use egui::{pos2, vec2, Color32, Rect};
 use orbiters_openvr::{self as vr, overlay_flag, Matrix34};
 use orbiters_ui::theme;
 
@@ -47,8 +47,8 @@ pub struct Lasers {
     beams: [vr::OverlayHandle; 2],
     dots: [vr::OverlayHandle; 2],
     shown: [Option<Shown>; 2],
-    /// The pictures went to SteamVR (once, the first time a laser shows).
-    painted: bool,
+    /// The accent colour last painted onto the SteamVR beam and dot overlays (repainted at once when Settings › Appearance changes).
+    painted_accent: Option<Color32>,
 }
 
 impl Lasers {
@@ -66,7 +66,7 @@ impl Lasers {
                 let _ = overlay.set_sort_order(h, SORT_ORDER);
             }
         }
-        Ok(Self { beams, dots, shown: [None; 2], painted: false })
+        Ok(Self { beams, dots, shown: [None; 2], painted_accent: None })
     }
 
     pub fn destroy(&self, overlay: &vr::Overlay) {
@@ -84,9 +84,10 @@ impl Lasers {
             }
             return;
         };
-        if !self.painted {
-            self.painted = true;
-            self.paint(overlay, presenter);
+        let accent = theme::accent();
+        if self.painted_accent != Some(accent) {
+            self.painted_accent = Some(accent);
+            self.paint(overlay, presenter, accent);
         }
         // The beam in its controller's space, from the tip to the end.
         let to_controller = space::inverse(&laser.grip);
@@ -125,12 +126,12 @@ impl Lasers {
         self.shown[hand] = Some(Shown { device: laser.device, beam, aspect, pressed: laser.pressed });
     }
 
-    /// The beam's and the dot's pictures, the same for both hands, painted once.
-    fn paint(&self, overlay: &vr::Overlay, presenter: &mut Presenter) {
+    /// The beam's and the dot's pictures, the same for both hands, painted whenever the accent changes.
+    fn paint(&self, overlay: &vr::Overlay, presenter: &mut Presenter, accent: Color32) {
         let mut beam = Canvas::new(BEAM_PX[0], BEAM_PX[1]);
-        let pixels = beam.paint(0.0, paint_beam).to_vec();
+        let pixels = beam.paint(0.0, |p| paint_beam_in(p, accent)).to_vec();
         let mut dot = Canvas::new(DOT_PX, DOT_PX);
-        let dot_pixels = dot.paint(0.0, paint_dot).to_vec();
+        let dot_pixels = dot.paint(0.0, |p| paint_dot_in(p, accent)).to_vec();
         for hand in 0..2 {
             presenter.show(overlay, self.beams[hand], &pixels, BEAM_PX[0], BEAM_PX[1]);
             presenter.show(overlay, self.dots[hand], &dot_pixels, DOT_PX, DOT_PX);
@@ -146,10 +147,15 @@ pub fn beam_aspect(length: f32) -> f32 {
 /// The beam: the accent, brightest at the hand (the picture's bottom) and fainter towards where it points, a soft
 /// glow about a bright core.
 pub fn paint_beam(p: &egui::Painter) {
+    paint_beam_in(p, theme::accent());
+}
+
+/// [`paint_beam`] in an explicit `accent` colour.
+pub fn paint_beam_in(p: &egui::Painter, accent: Color32) {
     let (w, h) = (BEAM_PX[0] as f32, BEAM_PX[1] as f32);
     let strip = |x0: f32, x1: f32, far: f32, near: f32| {
         let mut mesh = egui::Mesh::default();
-        let (top, bottom) = (theme::alpha(theme::accent(), far), theme::alpha(theme::accent(), near));
+        let (top, bottom) = (theme::alpha(accent, far), theme::alpha(accent, near));
         mesh.colored_vertex(pos2(x0, 0.0), top);
         mesh.colored_vertex(pos2(x1, 0.0), top);
         mesh.colored_vertex(pos2(x1, h), bottom);
@@ -162,13 +168,19 @@ pub fn paint_beam(p: &egui::Painter) {
     strip(w * 0.25, w * 0.75, 0.35, 0.95);
 }
 
-/// The dot: the accent with a dark rim, seen on light and dark alike.
+/// The dot: filled with the accent colour, with a dark outline and soft shadow matching the desktop overlay cursor.
 pub fn paint_dot(p: &egui::Painter) {
+    paint_dot_in(p, theme::accent());
+}
+
+/// [`paint_dot`] in an explicit `accent` colour.
+pub fn paint_dot_in(p: &egui::Painter, accent: Color32) {
     let c = DOT_PX as f32 / 2.0;
     let rect = Rect::from_center_size(pos2(c, c), vec2(DOT_PX as f32, DOT_PX as f32));
-    p.circle_filled(rect.center(), c - 6.0, theme::accent());
-    p.circle_stroke(rect.center(), c - 4.0, Stroke::new(4.0, Color32::from_black_alpha(150)));
-    p.circle_filled(rect.center(), c * 0.32, theme::white(0.85));
+    // Soft dark outer shadow, bold dark outline, solid accent fill (matching VRChat's cursor style).
+    p.circle_filled(rect.center(), c - 2.0, Color32::from_black_alpha(70));
+    p.circle_filled(rect.center(), c - 5.0, Color32::from_rgba_unmultiplied(14, 18, 24, 235));
+    p.circle_filled(rect.center(), c - 9.0, accent);
 }
 
 #[cfg(test)]
@@ -196,5 +208,14 @@ mod tests {
         let px = dot.paint(0.0, paint_dot).to_vec();
         assert_eq!(px[((32 * DOT_PX + 32) * 4 + 3) as usize], 255, "opaque in its middle");
         assert_eq!(px[3], 0, "round: clear in its corner");
+
+        // Changing accent updates dot pixels immediately.
+        let pink = Color32::from_rgb(237, 145, 190);
+        let blue = Color32::from_rgb(72, 200, 255);
+        let p1 = dot.paint(0.0, |p| paint_dot_in(p, pink)).to_vec();
+        let p2 = dot.paint(0.0, |p| paint_dot_in(p, blue)).to_vec();
+        let mid = ((32 * DOT_PX + 32) * 4) as usize;
+        assert_eq!(&p1[mid..mid + 4], &[237, 145, 190, 255]);
+        assert_eq!(&p2[mid..mid + 4], &[72, 200, 255, 255]);
     }
 }

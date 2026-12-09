@@ -236,9 +236,12 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             std::thread::sleep(REST);
             continue;
         };
-        // The pointer over ours: VRChat's own shape in the accent chosen (REQUEST15 item 5), at the size of VRChat's screen's cursors.
+        // The pointer over ours: VRChat's own shape in the accent chosen in Settings › Appearance (updates at once, even before panels open).
+        let orbit_look = crate::appearance::orbit(&snap.settings);
+        super::panels::set_style(&orbit_look);
+        let cursor_accent = egui::Color32::from_rgb(orbit_look.accent[0], orbit_look.accent[1], orbit_look.accent[2]);
         // SAFETY: a plain query; a window gone answers 0, read as 96.
-        cursor::follow(super::panels::look::accent(), unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(window) });
+        cursor::follow(cursor_accent, unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(window) });
         // VRChat's camera panel: for the person's own VRChat only, never one an agent drives through the add-on (its sessions' VRChats, the app's when the add-on
         // started it, one lent to the app for a picture): those are the agent's, and it clicks on that panel.
         let camera_wanted = camera_tools_here(&snap);
@@ -249,9 +252,11 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         crate::mismatch::note_change("vrchat: camera open (OSC)", &mut noted.camera, snap.camera_open_said); // i18n: not shown (a menu mismatch report's line)
         // VRChat's window of another size: its camera panel's place goes with it now, not two looks later.
         camera.follow_size(client_size(window));
-        // Another program's keyboard: what is typed there is never a key of ours (R typed in a chat is not VRChat's R).
+        // Another program's keyboard, or a focused text field of ours: what is typed there is never a shortcut of ours or VRChat's
+        // (R typed in a search bar is not VRChat's wheel, Escape leaves the field first).
         let mut key_pressed = false;
-        if let Some(key) = if keyboard { keys.pressed() } else { keys.reset(); None } {
+        let menu_keys = keyboard && !panels.typing();
+        if let Some(key) = if menu_keys { keys.pressed() } else { keys.reset(); None } {
             key_pressed = true;
             crate::mismatch::note("input: key", || format!("{key:?}")); // i18n: not shown (a menu mismatch report's line)
             watcher.pressed(key, turn);
@@ -331,7 +336,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         let origin = client_origin(window);
         // The menu mismatch corner: shown, its clicks and keys, a report for a press. Never anything more.
         corner.show(mismatch_on, origin, size, turn);
-        let mut asked = corner.keyed().filter(|_| mismatch_on && keyboard);
+        let mut asked = corner.keyed().filter(|_| mismatch_on && keyboard && !panels.typing());
         for down in corner_clicks {
             if down && asked.is_none() {
                 asked = corner.clicked(cursor_at());
@@ -450,7 +455,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         let sheet_on_wheel = open == Some(Around::Wheel) && panels.sheet_open();
         // Started only while VRChat has the keyboard (Alt held in another program is that one's); then as long as Left Alt is held, whoever comes in front
         // meanwhile (batch 1206: it stopped after a few seconds of holding, when VRChat's window was no longer the one in front).
-        let alt = alt_held();
+        let typing = panels.typing();
+        let alt = alt_held() && !typing;
         let was_on = alt_pointer.holds();
         let wanted = alt_pointer.turn(super::desk_shared::AltTurn { alt, keyboard, wheel: open == Some(Around::Wheel), sheet_on_wheel, switching: switch_key_held() });
         if alt_pointer.holds() && !keyboard && !alt_front_said {
@@ -472,7 +478,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         // shown stepped back, still in view (round 13's judges: an opaque disc hid it all); while a 3D picture waits, an opaque disc says what waits.
         let _ = scrolled;
         panels.set_pointing((pointer.active() || panels.picture_waiting()) && !panels.sheet_open(), !snap.settings.reduce_motion);
-        panels.set_key_caps(keyboard && alt_held());
+        panels.set_key_caps(keyboard && alt_held() && !typing);
         let at = pointer.at().unwrap_or(pos2(cursor.0 as f32, cursor.1 as f32));
         let on = match scrolled {
             Some(cell) => panels.cell_point(cell),
@@ -492,7 +498,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         if wheel != 0 {
             panels.wheel(wheel as f32 / 120.0);
         }
-        if let Some(cell) = keys.digit(keyboard && open == Some(Around::Wheel) && !panels.sheet_open()) {
+        if let Some(cell) = keys.digit(keyboard && open == Some(Around::Wheel) && !panels.sheet_open() && !typing) {
             if panels.press_cell(cell, &snap).clicked {
                 clicks.play();
             }
@@ -1621,7 +1627,7 @@ pub(crate) mod cursor {
         (side.max(0) as u32).clamp(32, 256)
     }
 
-    pub(crate) use super::desk_shared::arrow::{picture, TIP};
+    pub(crate) use super::desk_shared::arrow::{picture, BOX, TIP};
 
     /// The cursor for the accent now, when one was made.
     pub(crate) fn current() -> Option<HCURSOR> {
@@ -1653,9 +1659,9 @@ pub(crate) mod cursor {
         }
     }
 
-    /// A cursor of `side` pixels: the arrow about as large as VRChat's on a screen (21 pixels from its tip at Windows' usual 32), its hotspot on the tip.
+    /// A cursor of `side` pixels: VRChat's rounded arrowhead at VRChat's on-screen size, its hotspot on the tip.
     pub(crate) fn make(side: u32, colour: Color32) -> Option<HCURSOR> {
-        let scale = side as f32 / 28.0;
+        let scale = side as f32 / BOX;
         let premultiplied = picture(side, scale, colour);
         // A cursor's colours are straight, not premultiplied, in BGRA rows from the top.
         let mut bgra = Vec::with_capacity(premultiplied.len());
@@ -2440,8 +2446,8 @@ pub mod pointer {
 
     /// Where it starts from the wheel's centre: on the first cell.
     const START: Vec2 = vec2(0.0, -140.0);
-    /// The pointer's picture, in pixels at 100 %.
-    const PX: u32 = 24;
+    /// The pointer's picture, in pixels at 100 % (matching Windows' 32 px cursor & VRChat's on-screen size).
+    const PX: u32 = 32;
 
     #[derive(Default)]
     pub struct Pointer {
@@ -2493,15 +2499,17 @@ pub mod pointer {
                 self.look = look;
                 self.window = None;
             }
+            let scale = px as f32 / super::cursor::BOX;
             if self.window.is_none() {
                 self.window = PanelWindow::new(px, px, false).map_err(|e| log_warn!("pointer window: {e}", e = e)).ok().map(|mut w| {
-                    let picture = super::cursor::picture(px, px as f32 / PX as f32, accent);
+                    let picture = super::cursor::picture(px, scale, accent);
                     w.picture(&picture, [0, 0, px, px]);
                     w
                 });
             }
             if let Some(w) = self.window.as_mut() {
-                let spot = POINT { x: at.x as i32, y: at.y as i32 };
+                let tip = super::cursor::TIP.to_vec2() * scale;
+                let spot = POINT { x: (at.x - tip.x).round() as i32, y: (at.y - tip.y).round() as i32 };
                 if !w.shown || w.at != spot {
                     w.place(spot, 255);
                 }
@@ -3813,8 +3821,9 @@ mod tests {
         let near = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(x, y)| (*x as i32 - y as i32).abs() <= 3);
         assert!(near(at(9, 6), [220, 60, 140, 255]), "the accent inside it: {:?}", at(9, 6));
         assert!(near(at(8, 12), [220, 60, 140, 255]), "both wings: {:?}", at(8, 12));
-        for (x, y) in [(17, 17), (23, 0), (0, 23), (14, 14)] {
-            assert_eq!(at(x, y)[3], 0, "clear behind its notch and round it at {x},{y}");
+        assert!(at(2, 2)[3] > 180 && at(2, 2)[0] < 40, "dark outline at the tip: {:?}", at(2, 2));
+        for (x, y) in [(17, 17), (18, 18), (23, 0), (0, 23)] {
+            assert_eq!(at(x, y)[3], 0, "clear behind its concave tail and round it at {x},{y}");
         }
         for side in [32, 48, 64] {
             assert!(cursor::make(side, accent).is_some(), "a cursor of {side} pixels");

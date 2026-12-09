@@ -594,6 +594,8 @@ struct Shared {
     /// Latest measured WGC capture age and optical tracking cost (milliseconds).
     opt_capture_ms: f32,
     opt_track_ms: f32,
+    /// Independent optical-only pose from `ViewTracker` (not fused), so flight logs expose mouse drift/error.
+    optical_pose: Pose,
 }
 
 impl Default for Shared {
@@ -619,6 +621,7 @@ impl Default for Shared {
             flight: None,
             opt_capture_ms: 0.0,
             opt_track_ms: 0.0,
+            optical_pose: Pose::default(),
         }
     }
 }
@@ -848,7 +851,7 @@ impl Host {
         self.update_flight(snap, now_in.map(|(_, c, _)| c).unwrap_or([0, 0]), t_now);
 
         let hide = covered || on.is_none() || (picture.is_none() && !whole);
-        let (scene, look_ref, moving, mut status, seen, fusion, gate_ctx, counters, opt_cap_ms, opt_trk_ms) = {
+        let (scene, look_ref, moving, mut status, seen, fusion, gate_ctx, counters, opt_cap_ms, opt_trk_ms, optical_pose) = {
             let mut s = self.shared.locked();
             if place_changed || now_in != self.placed_in || hide != self.last_hidden {
                 s.view_generation = s.view_generation.wrapping_add(1);
@@ -857,6 +860,7 @@ impl Host {
                 s.seen = None;
                 s.poses.clear();
                 s.targets.1.clear();
+                s.optical_pose = Pose::default();
                 self.placed_view = None;
                 self.placed_look = 0;
             }
@@ -877,6 +881,7 @@ impl Host {
                 s.counters.clone(),
                 s.opt_capture_ms,
                 s.opt_track_ms,
+                s.optical_pose,
             )
         };
 
@@ -949,14 +954,15 @@ impl Host {
         let present_ms = ((shows_at - timing::seconds()) * 1000.0).max(0.0) as f32;
 
         // Measure and log all four latency components (capture, tracking, draw, present) + game lag.
+        // Drain per-period raw-mouse counters on every turn while recording so counts never bleed across turns.
+        let drained = self.flight.as_ref().map(|_| counters.take());
         if !hide && !self.labels.shown.is_empty() {
             let lat = LatencyParts { capture_ms: opt_cap_ms, track_ms: opt_trk_ms, draw_ms, present_ms };
             self.timing.turn_parts(lat, lag_ms_now, speed_now, dpc_now, fov_deg);
             self.timing.note_every(Duration::from_secs(10));
-            if let Some(flight) = &self.flight {
-                let (mx, my, packets, gate_bits) = counters.take();
-                let gate_open = gate_ctx.probe().allows_mouse();
-                let opt_pose = fresh.as_deref().map_or([0.0; 2], |v| [v.pose.yaw, v.pose.pitch]);
+            if let (Some(flight), Some((mx, my, packets, gate_bits))) = (&self.flight, drained) {
+                let gate_open = gate_bits == orbiters_translate::mouse_view::GateState::OPEN.bits();
+                let opt_pose = [optical_pose.yaw, optical_pose.pitch];
                 flight.push(FlightRec::Frame {
                     t: t_now,
                     t_present: shows_at,
@@ -1050,7 +1056,9 @@ impl Host {
                     lag_ms,
                     client,
                 });
-                self.shared.locked().flight = Some(rec.clone());
+                let mut s = self.shared.locked();
+                s.counters.take();
+                s.flight = Some(rec.clone());
                 self.flight = Some(rec);
             }
         }
@@ -1775,6 +1783,7 @@ fn follow_run(shared: &Mutex<Shared>, stop: &AtomicBool) {
         }
         s.opt_capture_ms = capture_ms;
         s.opt_track_ms = step_ms;
+        s.optical_pose = f.view.now().map_or(Pose::default(), |(_, pose)| pose);
         s.poses.push_back((now.t, now.pose));
         while s.poses.front().is_some_and(|(t, _)| now.t - t > 4.0) {
             s.poses.pop_front();
@@ -2892,6 +2901,30 @@ mod tests {
         assert!(labels.has_visible_covers());
         gate_ctx.set_menus(false, false, false, labels.has_visible_covers());
         assert!(record_relative_packet(&fusion, &gate_ctx, &counters, 1.0, 5, 0, GateState::OPEN));
+    }
+
+    #[test]
+    fn review_independent_optical_pose_stays_still_under_false_mouse_turn() {
+        use orbiters_translate::mouse_view::GateState;
+        use orbiters_translate::scene_sim::{Room, Shot};
+        let room = Room::panels(7);
+        let (w, h) = (240u32, 135u32);
+        let mut follower = DeskFollower::new([w * 4, h * 4], 4.0);
+        let mut fusion = MouseViewFusion::new(Default::default(), None);
+        let shot = Shot { size: [w, h], fov_v_deg: 60.0, pose: Pose::default(), eye: [0.0; 3] };
+        let frame0 = room.render(&shot);
+        let frame1 = room.render(&shot);
+        // Feed a false mouse turn while the rendered room is completely still.
+        fusion.push_mouse(0.0, 0, 0, GateState::OPEN);
+        fusion.push_mouse(0.016, 40, 0, GateState::OPEN);
+        let _ = follower.step_view(&frame0, 0.0, None);
+        let prior = fusion.prior_delta_for_optical(0.0, 0.016);
+        let (step, _, _) = follower.step_view(&frame1, 0.016, prior);
+        assert!(step.sure);
+        let pred = fusion.current_pose();
+        let opt = follower.view.now().unwrap().1;
+        assert!(pred.yaw.abs() > 0.08, "mouse prediction should have moved: {pred:?}");
+        assert!(opt.yaw.abs() < 0.005 && opt.pitch.abs() < 0.005, "independent optical pose must stay still: {opt:?}");
     }
 
     #[test]

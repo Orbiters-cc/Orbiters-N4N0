@@ -618,6 +618,8 @@ pub(crate) fn save_calibration(path: &Path, cal: &CalibrationState) {
 
 /// Maximum disk budget for desktop translate flight logs (`<logs>/flight/desk-translate-*.jsonl`).
 const FLIGHT_BUDGET_BYTES: u64 = 32 << 20;
+const FLIGHT_MAX_SEGMENTS: usize = 5;
+const FLIGHT_SEGMENT_BYTES: u64 = FLIGHT_BUDGET_BYTES / FLIGHT_MAX_SEGMENTS as u64;
 const FLIGHT_SEGMENT: Duration = Duration::from_secs(60);
 const FLIGHT_QUEUE: usize = 4096;
 /// Duration of an explicit "Record two minutes" recording (`RECORD_FLAG`).
@@ -778,12 +780,14 @@ fn prune_flight_dir(dir: &Path) {
         .collect();
     files.sort_by(|a, b| a.0.cmp(&b.0));
     let mut total: u64 = files.iter().map(|f| f.2).sum();
+    let mut count = files.len();
     for (_, path, len) in files {
-        if total <= FLIGHT_BUDGET_BYTES {
+        if total <= FLIGHT_BUDGET_BYTES - FLIGHT_SEGMENT_BYTES && count < FLIGHT_MAX_SEGMENTS {
             break;
         }
         if std::fs::remove_file(path).is_ok() {
             total = total.saturating_sub(len);
+            count -= 1;
         }
     }
 }
@@ -851,6 +855,8 @@ fn flight_loop(dir: PathBuf, rx: Receiver<FlightRec>) {
     let _ = std::fs::create_dir_all(&dir);
     let mut seg: Option<(std::io::BufWriter<std::fs::File>, Instant)> = None;
     let mut line = String::with_capacity(384);
+    let mut written = 0u64;
+    let mut last_seg_ms = 0u128;
     let mut flushed = Instant::now();
     loop {
         let rec = match rx.recv_timeout(Duration::from_millis(500)) {
@@ -858,24 +864,34 @@ fn flight_loop(dir: PathBuf, rx: Receiver<FlightRec>) {
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         };
-        if seg.as_ref().is_some_and(|(_, began)| began.elapsed() >= FLIGHT_SEGMENT) {
+        line.clear();
+        if let Some(rec) = &rec {
+            format_rec(rec, &mut line);
+            line.push('\n');
+        }
+        if seg
+            .as_ref()
+            .is_some_and(|(_, began)| began.elapsed() >= FLIGHT_SEGMENT || written.saturating_add(line.len() as u64) > FLIGHT_SEGMENT_BYTES)
+        {
             if let Some((mut w, _)) = seg.take() {
                 let _ = w.flush();
             }
         }
-        if let Some(rec) = rec {
+        if rec.is_some() {
             if seg.is_none() {
                 prune_flight_dir(&dir);
-                let path = dir.join(format!("desk-translate-{:015}.jsonl", unix_ms()));
+                let ts = unix_ms().max(last_seg_ms + 1);
+                last_seg_ms = ts;
+                let path = dir.join(format!("desk-translate-{ts:015}.jsonl"));
                 if let Ok(file) = std::fs::File::create(&path) {
                     seg = Some((std::io::BufWriter::new(file), Instant::now()));
+                    written = 0;
                 }
             }
             if let Some((w, _)) = seg.as_mut() {
-                line.clear();
-                format_rec(&rec, &mut line);
-                line.push('\n');
-                let _ = w.write_all(line.as_bytes());
+                if w.write_all(line.as_bytes()).is_ok() {
+                    written = written.saturating_add(line.len() as u64);
+                }
             }
         }
         if flushed.elapsed() >= Duration::from_secs(1) {
@@ -1062,8 +1078,18 @@ mod tests {
         }
         prune_flight_dir(&dir);
         let remaining = std::fs::read_dir(&dir).unwrap().count();
-        std::fs::remove_dir_all(dir).unwrap();
         assert!(remaining <= 4, "{remaining} segments already present before opening another");
+
+        // Writing a live segment after preloading keeps total file count <= 5 and total bytes <= budget.
+        let rec = DeskFlight::start_in(dir.clone(), None, None).unwrap();
+        rec.push(FlightRec::Start { t: 1.0, vrc_sens: 1.0, vrc_fov: Some(60.0), vrc_invert: Some(false), dpc: 0.15, lag_ms: 16.0, client: [1920, 1080] });
+        drop(rec);
+        let entries: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).collect();
+        let total_bytes: u64 = entries.iter().filter_map(|e| e.metadata().ok().map(|m| m.len())).sum();
+        let count = entries.len();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(count <= FLIGHT_MAX_SEGMENTS, "expected <= {FLIGHT_MAX_SEGMENTS} files, got {count}");
+        assert!(total_bytes <= FLIGHT_BUDGET_BYTES, "total bytes {total_bytes} exceeded budget");
     }
 
     #[test]

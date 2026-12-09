@@ -23,12 +23,12 @@ pub enum AudioSource {
 /// Marker error attached when Windows reports that per-process WASAPI loopback is unsupported on this OS version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProcessLoopbackUnsupported {
-    pub hresult: i32,
+    build: u32,
 }
 
 impl std::fmt::Display for ProcessLoopbackUnsupported {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "per-process audio loopback is not supported on this Windows version (0x{:08x})", self.hresult as u32) // i18n: not shown (internal error marker)
+        write!(f, "Windows build {} predates process audio loopback", self.build) // i18n: not shown (internal error marker)
     }
 }
 
@@ -40,14 +40,14 @@ pub fn is_process_loopback_unsupported(err: &anyhow::Error) -> bool {
     err.chain().any(|cause| cause.is::<ProcessLoopbackUnsupported>())
 }
 
-/// Windows HRESULTs returned by `ActivateAudioInterfaceAsync` / `GetActivateResult` when process loopback is unsupported.
+/// Windows introduced VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK in build 20348. Older builds
+/// can report a missing endpoint or an invalid argument. Neither error identifies an old OS.
 #[cfg(any(windows, test))]
-pub(crate) fn is_unsupported_loopback_hresult(hr: i32, build: Option<u32>) -> bool {
-    const E_NOTIMPL_HR: i32 = 0x8000_4001u32 as i32;
-    const E_NOINTERFACE_HR: i32 = 0x8000_4002u32 as i32;
-    const E_INVALIDARG_HR: i32 = 0x8007_0057u32 as i32;
-    const HRESULT_FROM_ERROR_NOT_SUPPORTED: i32 = 0x8007_0032u32 as i32;
-    build.is_some_and(|b| b < 20348) && matches!(hr, E_NOTIMPL_HR | E_NOINTERFACE_HR | E_INVALIDARG_HR | HRESULT_FROM_ERROR_NOT_SUPPORTED)
+fn require_process_loopback(build: Option<u32>) -> anyhow::Result<()> {
+    if let Some(build) = build.filter(|b| *b < 20348) {
+        return Err(ProcessLoopbackUnsupported { build }.into());
+    }
+    Ok(())
 }
 
 /// A capture device, for the settings.
@@ -221,6 +221,7 @@ mod imp {
     }
 
     unsafe fn process_loopback(pid: u32) -> anyhow::Result<IAudioClient> {
+        super::require_process_loopback(orbiters_core::diagnostics::send::windows_version().map(|(_, _, build)| build))?;
         unsafe {
             let params = AUDIOCLIENT_ACTIVATION_PARAMS {
                 ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
@@ -240,21 +241,12 @@ mod imp {
             }
             let (tx, rx) = mpsc::sync_channel(1);
             let handler: IActivateAudioInterfaceCompletionHandler = Activated(tx).into();
-            let map_unsupported = |e: windows::core::Error| -> anyhow::Error {
-                let code = e.code().0;
-                if super::is_unsupported_loopback_hresult(code, orbiters_core::diagnostics::send::windows_version().map(|(_, _, build)| build)) {
-                    anyhow::Error::new(super::ProcessLoopbackUnsupported { hresult: code })
-                } else {
-                    e.into()
-                }
-            };
-            let operation = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&*variant), &handler)
-                .map_err(map_unsupported)?;
+            let operation = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&*variant), &handler)?;
             rx.recv_timeout(Duration::from_secs(5)).map_err(|_| anyhow::anyhow!("{}", orbiters_i18n::tr("process loopback did not activate")))?;
             let mut result = HRESULT(0);
             let mut unknown = None;
             operation.GetActivateResult(&mut result, &mut unknown)?;
-            result.ok().map_err(map_unsupported)?;
+            result.ok()?;
             Ok(unknown.ok_or_else(|| anyhow::anyhow!("{}", orbiters_i18n::tr("no audio client")))?.cast()?)
         }
     }
@@ -638,17 +630,12 @@ mod tests {
 
     #[test]
     fn process_loopback_unsupported_detection_distinguishes_os_errors() {
-        let unsupported = anyhow::Error::new(ProcessLoopbackUnsupported { hresult: 0x8000_4001u32 as i32 });
-        assert!(is_process_loopback_unsupported(&unsupported));
-        assert!(is_process_loopback_unsupported(&unsupported.context("wrapped")));
-        assert!(!is_process_loopback_unsupported(&anyhow::anyhow!("device unplugged")));
-        assert!(is_unsupported_loopback_hresult(0x8000_4001u32 as i32, Some(19045))); // E_NOTIMPL
-        assert!(is_unsupported_loopback_hresult(0x8007_0032u32 as i32, Some(19045))); // ERROR_NOT_SUPPORTED
-        assert!(is_unsupported_loopback_hresult(0x8007_0057u32 as i32, Some(19045))); // E_INVALIDARG
-        assert!(!is_unsupported_loopback_hresult(0x8889_0004u32 as i32, Some(19045))); // AUDCLNT_E_DEVICE_INVALIDATED
+        let old_windows = require_process_loopback(Some(19045)).unwrap_err();
+        assert!(is_process_loopback_unsupported(&old_windows.context("activate")));
         for build in [None, Some(20348), Some(26100)] {
-            assert!(!is_unsupported_loopback_hresult(0x8007_0057u32 as i32, build));
+            require_process_loopback(build).unwrap();
         }
+        assert!(!is_process_loopback_unsupported(&anyhow::anyhow!("device unplugged")));
     }
 
     #[cfg(windows)]

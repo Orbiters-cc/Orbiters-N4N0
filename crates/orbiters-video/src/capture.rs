@@ -39,23 +39,26 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetClientRect, GetWindow, GW_OWNER, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
 };
 
-/// Decides whether an error opening per-process audio should fall back to Windows' default output loopback.
-/// Only returns `true` when Windows explicitly reports per-process loopback is unsupported on this OS version.
-pub(crate) fn should_fallback_to_system_audio(err: &anyhow::Error) -> bool {
-    orbiters_audio::is_process_loopback_unsupported(err)
-}
-
 struct Audio {
     packets: crossbeam_channel::Receiver<AudioPacket>,
     stop: Arc<AtomicBool>,
     workers: Vec<std::thread::JoinHandle<anyhow::Result<()>>>,
     system_fallback: Arc<AtomicBool>,
+    dropped_packets: Arc<AtomicBool>,
+}
+
+fn queue_audio(tx: &crossbeam_channel::Sender<AudioPacket>, dropped: &AtomicBool, packet: &orbiters_audio::Packet<'_>, channels: u16) {
+    if let Some(samples) = packet.samples {
+        if packet.timestamp_error || tx.try_send(AudioPacket { at_ns: packet.at_ns, samples: samples.to_vec(), channels, frames: packet.frames }).is_err() {
+            dropped.store(true, Ordering::Release);
+        }
+    }
 }
 
 impl Audio {
     fn open(config: &RecordConfig, control: &Arc<RecordingControl>, warn_system_audio: impl FnOnce() + Send + 'static) -> anyhow::Result<Self> {
         let (tx, packets) = crossbeam_channel::bounded(32);
-        let mut audio = Self { packets, stop: Arc::new(AtomicBool::new(false)), workers: Vec::new(), system_fallback: Arc::default() };
+        let mut audio = Self { packets, stop: Arc::new(AtomicBool::new(false)), workers: Vec::new(), system_fallback: Arc::default(), dropped_packets: Arc::default() };
 
         // Game audio: try VRChat per-process loopback first; fall back to system output loopback ONLY
         // when this Windows version does not support per-process loopback.
@@ -63,6 +66,7 @@ impl Audio {
         {
             let tx = tx.clone();
             let stop = audio.stop.clone();
+            let dropped = audio.dropped_packets.clone();
             let control = control.clone();
             let pid = config.vrchat_pid;
             audio.workers.push(std::thread::Builder::new().name("video-audio-game".into()).spawn(move || {
@@ -77,18 +81,14 @@ impl Audio {
                             if !control.visible(now_ns()) {
                                 return Ok(());
                             }
-                            if !p.timestamp_error {
-                                if let Some(samples) = p.samples {
-                                    let _ = tx.try_send(AudioPacket { at_ns: p.at_ns, samples: samples.to_vec(), channels: 2, frames: p.frames });
-                                }
-                            }
+                            queue_audio(&tx, &dropped, p, 2);
                             Ok(())
                         },
                     )
                 };
                 let result = run_source(&AudioSource::Process(pid), Box::new(|| {}));
                 let (_, ended) = match result {
-                    Err(err) if should_fallback_to_system_audio(&err) => {
+                    Err(err) if orbiters_audio::is_process_loopback_unsupported(&err) => {
                         let mut warn = Some(warn_system_audio);
                         run_source(&AudioSource::SystemLoopback, Box::new(move || {
                             if let Some(warn) = warn.take() {
@@ -109,6 +109,7 @@ impl Audio {
         if let Some(mic) = config.settings.record_mic.then(|| AudioSource::Mic(config.mic_id.clone())) {
             let tx = tx.clone();
             let stop = audio.stop.clone();
+            let dropped = audio.dropped_packets.clone();
             let control = control.clone();
             audio.workers.push(std::thread::Builder::new().name("video-audio-mic".into()).spawn(move || {
                 let opts = AudioOptions { rate: Some(SAMPLE_RATE), ..Default::default() };
@@ -121,11 +122,7 @@ impl Audio {
                         if !control.visible(now_ns()) {
                             return Ok(());
                         }
-                        if !p.timestamp_error {
-                            if let Some(samples) = p.samples {
-                                let _ = tx.try_send(AudioPacket { at_ns: p.at_ns, samples: samples.to_vec(), channels: 1, frames: p.frames });
-                            }
-                        }
+                        queue_audio(&tx, &dropped, p, 1);
                         Ok(())
                     },
                 )?;
@@ -270,12 +267,19 @@ struct WgcWindowCapture {
     context: ID3D11DeviceContext,
     winrt: IDirect3DDevice,
     pool: Direct3D11CaptureFramePool,
-    _session: GraphicsCaptureSession,
+    session: GraphicsCaptureSession,
     _item: GraphicsCaptureItem,
     closed: Arc<AtomicBool>,
     size: (i32, i32),
     snapshot: Option<(ID3D11Texture2D, u32, u32, windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT)>,
     staging: Option<(ID3D11Texture2D, u32, u32, windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT)>,
+}
+
+impl Drop for WgcWindowCapture {
+    fn drop(&mut self) {
+        let _ = self.session.Close();
+        let _ = self.pool.Close();
+    }
 }
 
 impl WgcWindowCapture {
@@ -301,7 +305,7 @@ impl WgcWindowCapture {
             Ok(())
         }))?;
         session.StartCapture().context("StartCapture")?; // i18n: not shown
-        Ok(Self { device, context, winrt, pool, _session: session, _item: item, closed, size: (size.Width, size.Height), snapshot: None, staging: None })
+        Ok(Self { device, context, winrt, pool, session, _item: item, closed, size: (size.Width, size.Height), snapshot: None, staging: None })
     }
 
     /// Drains the frame pool, handles resize/monitor-DPI pool recreation, and copies the newest frame
@@ -573,7 +577,7 @@ fn record_sender(
             hardware_encoder: stats.hardware_encoder,
             audio_tracks: audio_count,
             stopped_reason: reason,
-            audio_incomplete: lost_audio,
+            audio_incomplete: lost_audio || audio.dropped_packets.load(Ordering::Acquire),
             audio_system_fallback: audio.system_fallback.load(Ordering::Acquire),
         })
     })();
@@ -593,7 +597,12 @@ fn record_window(
     use windows::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
     // This dedicated recording thread measures the target in the physical pixels WGC delivers.
     let previous_dpi = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    anyhow::ensure!(!previous_dpi.is_invalid(), "{}", tr("VRChat's window was not found."));
+    struct RestoreDpi(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT);
+    impl Drop for RestoreDpi {
+        fn drop(&mut self) { unsafe { SetThreadDpiAwarenessContext(self.0) }; }
+    }
+    anyhow::ensure!(!previous_dpi.0.is_null(), "{}", tr("VRChat's window was not found."));
+    let _restore_dpi = RestoreDpi(previous_dpi);
     let _winrt = WinRtGuard::init();
     let dir = &config.settings.dir;
     std::fs::create_dir_all(dir).with_context(|| dir.display().to_string())?;
@@ -768,7 +777,7 @@ fn record_window(
             hardware_encoder: stats.hardware_encoder,
             audio_tracks: audio_count,
             stopped_reason: reason,
-            audio_incomplete: lost_audio,
+            audio_incomplete: lost_audio || audio.dropped_packets.load(Ordering::Acquire),
             audio_system_fallback: audio.system_fallback.load(Ordering::Acquire),
         })
     })();
@@ -800,11 +809,15 @@ mod tests {
     }
 
     #[test]
-    fn audio_fallback_only_triggers_when_process_loopback_is_unsupported() {
-        let unsupported = anyhow::Error::new(orbiters_audio::ProcessLoopbackUnsupported { hresult: 0x8000_4001u32 as i32 });
-        assert!(should_fallback_to_system_audio(&unsupported));
-        assert!(should_fallback_to_system_audio(&unsupported.context("activate")));
-        assert!(!should_fallback_to_system_audio(&anyhow!("device unplugged")));
+    fn saturated_audio_queue_keeps_its_bound_and_reports_lost_sound() {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let dropped = AtomicBool::new(false);
+        let p = orbiters_audio::Packet { at_ns: 7, frames: 1, samples: Some(&[0.4, 0.6]), timestamp_error: false, discontinuity: false };
+        queue_audio(&tx, &dropped, &p, 2);
+        assert!(!dropped.load(Ordering::Acquire));
+        queue_audio(&tx, &dropped, &p, 2);
+        assert!(dropped.load(Ordering::Acquire));
+        assert_eq!(rx.len(), 1);
     }
 
     #[test]
@@ -1095,6 +1108,11 @@ mod tests {
 
         let frames = crate::probe::decode_frames_rgba(&result.path, 60).unwrap();
         assert!(!frames.is_empty());
+        let (_, _, first) = &frames[0];
+        for (x, y) in [(6, 6), (312, 6), (6, 232), (312, 232)] {
+            let at = (y * 320 + x) * 4;
+            assert!(first[at + 1] > 160 && first[at] < 70, "non-client pixels at ({x}, {y})");
+        }
         let mut saw_green_center = false;
         let mut saw_pillarbox_after_resize = false;
         for (fw, fh, rgba) in &frames {

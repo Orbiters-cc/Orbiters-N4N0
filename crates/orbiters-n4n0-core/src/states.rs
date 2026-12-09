@@ -56,7 +56,17 @@ pub struct SavedState {
 impl SavedState {
     /// How many of its parameters are GoGoLoco's pose.
     pub fn pose_parameters(&self) -> usize {
-        self.parameters.keys().filter(|n| is_pose(n)).count()
+        let system = self.pose_system();
+        self.parameters.keys().filter(|n| saved_pose_parameter(n, system)).count()
+    }
+
+    fn pose_system(&self) -> Option<&'static crate::locomotion::SystemDef> {
+        if !["LocoFix/Stationary", "LocoStationary", "SittingAnim"].iter().any(|name| self.parameters.contains_key(*name)) {
+            return None;
+        }
+        let catalog = crate::locomotion::Catalog::shipped();
+        let names = self.parameters.iter().filter(|(k, v)| catalog.matches_parameter_type(k, v)).map(|(k, _)| k.clone()).collect();
+        catalog.system(&catalog.detect(&names)?.id)
     }
 }
 
@@ -283,7 +293,11 @@ fn next_id(states: &AvatarStates) -> String {
 
 /// Whether `name` is part of a supported locomotion pose system (put back only when the state says so).
 pub fn is_pose(name: &str) -> bool {
-    name.starts_with(POSE_PREFIX) || name == POSE_EMOTE || crate::locomotion::is_pose_parameter(name)
+    name.starts_with(POSE_PREFIX) || name == POSE_EMOTE
+}
+
+fn saved_pose_parameter(name: &str, system: Option<&crate::locomotion::SystemDef>) -> bool {
+    is_pose(name) || system.is_some_and(|s| s.param_by_name(name).is_some())
 }
 
 /// Whether VRChat's avatar parameter `name` belongs in a saved state: OSC may write it (VRChat's own, `VRMode` or
@@ -366,11 +380,12 @@ impl Plan {
 pub fn plan(state: &SavedState, current: &BTreeMap<String, Current>, scaling: Option<bool>) -> Plan {
     let prefix = orbiters_core::osc::PARAMETERS_PREFIX;
     let mut plan = Plan { messages: Vec::new(), missing: Vec::new(), unchanged: 0, pose_left: 0, size: Size::NotAsked };
+    let system = state.pose_system();
     for (name, saved) in &state.parameters {
         if name.starts_with(N4N0_PREFIX) || matches!(saved, OscValue::Text(_)) {
             continue;
         }
-        if is_pose(name) && !state.pose {
+        if saved_pose_parameter(name, system) && !state.pose {
             plan.pose_left += 1;
             continue;
         }
@@ -522,6 +537,16 @@ mod tests {
             .collect(),
             eye_height: Some(1.42),
         }
+    }
+
+    #[test]
+    fn named_controls_on_an_unrelated_avatar_still_restore() {
+        let mut saved = state(false, false);
+        saved.parameters.insert("Locomotion".into(), OscValue::Bool(true));
+        saved.parameters.insert("PlaySpace".into(), OscValue::Float(0.6));
+        assert_eq!(saved.pose_parameters(), 2);
+        let applied = plan(&saved, &BTreeMap::new(), None);
+        assert!(applied.messages.contains(&("/avatar/parameters/Locomotion".into(), OscType::Bool(true))));
     }
 
     fn sent(plan: &Plan) -> Vec<(String, OscType)> {

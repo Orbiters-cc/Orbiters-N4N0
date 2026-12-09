@@ -71,5 +71,7 @@
   "Records VRChat's camera, or its window when the camera is closed.": "Graba la cámara de VRChat o, si está cerrada, la ventana del juego.",
   "Recording VRChat's window. Press to save.": "Grabando la ventana de VRChat. Pulsa para guardar.",
   "Record a quick MP4 video from VRChat's camera.": "Graba un vídeo en MP4 con la cámara de VRChat.",
-  "Quick MP4 video recording from VRChat's camera or desktop window.": "Grabación rápida de vídeo MP4 desde la cámara o la ventana de VRChat."
+  "Quick MP4 video recording from VRChat's camera or desktop window.": "Grabación rápida de vídeo MP4 desde la cámara o la ventana de VRChat.",
+  "Start VRChat first to record a video.": "Inicia primero VRChat para grabar un vídeo.",
+  "Turn on OSC in VRChat, or set its camera to Stream with Spout Stream on, then press Video again.": "Activa OSC en VRChat o pon la cámara en modo Stream con Spout Stream activado y vuelve a pulsar Vídeo."
 }

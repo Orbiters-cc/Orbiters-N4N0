@@ -150,6 +150,24 @@ pub struct Mp4Info {
     pub bytes: u64,
 }
 
+/// User-fixable pre-start condition (nothing was recorded or lost): reported as a helpful notice, never as
+/// "Could not save video" or an error-level log line.
+#[derive(Clone, Debug)]
+pub struct StartConditionError(pub String);
+
+impl std::fmt::Display for StartConditionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for StartConditionError {}
+
+/// Whether `err` is a user-fixable pre-start condition rather than a recording/save failure.
+pub fn is_start_condition_error(err: &anyhow::Error) -> bool {
+    err.chain().any(|c| c.is::<StartConditionError>())
+}
+
 /// Checks that `dir` has at least `min_bytes` of free space, returning a user-facing error if not.
 pub fn check_disk_space_at(dir: &Path, min_bytes: u64) -> anyhow::Result<u64> {
     let free = orbiters_core::disk::free_space(dir).ok_or_else(|| {
@@ -158,14 +176,11 @@ pub fn check_disk_space_at(dir: &Path, min_bytes: u64) -> anyhow::Result<u64> {
     if free < min_bytes {
         let need_mb = (min_bytes >> 20).max(1);
         let have_mb = free >> 20;
-        anyhow::bail!(
-            "{}",
-            tr!(
-                "Not enough free disk space to record video ({have} MB free, at least {need} MB needed).",
-                have = have_mb,
-                need = need_mb
-            )
-        );
+        return Err(anyhow::Error::new(StartConditionError(tr!(
+            "Not enough free disk space to record video ({have} MB free, at least {need} MB needed).",
+            have = have_mb,
+            need = need_mb
+        ))));
     }
     Ok(free)
 }

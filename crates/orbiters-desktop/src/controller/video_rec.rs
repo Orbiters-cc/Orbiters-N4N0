@@ -33,6 +33,8 @@ pub(super) struct ActiveVideo {
     worker: Option<std::thread::JoinHandle<()>>,
     shutdown: bool,
     pid: Option<u32>,
+    /// Last pre-start notice emitted (deduplicates repeated rapid presses within 3 s).
+    last_refusal: Option<(String, Instant)>,
 }
 
 /// Clear the indicator and overlay capture affinity even if finalization or error reporting unwinds.
@@ -223,6 +225,18 @@ fn plan_video_start(from_vr: bool, camera_open_said: Option<bool>, spout_live: b
 }
 
 impl Controller {
+    /// Emits a user-fixable pre-start notice (never `"Could not save video"`, never error-level),
+    /// deduplicating identical rapid repeats within 3 seconds.
+    fn notify_video_start_issue(&self, active: &mut ActiveVideo, kind: NoticeKind, message: impl Into<String>) {
+        let message = message.into();
+        let now = Instant::now();
+        if active.last_refusal.as_ref().is_some_and(|(prev, at)| *prev == message && now.duration_since(*at) < Duration::from_secs(3)) {
+            return;
+        }
+        active.last_refusal = Some((message.clone(), now));
+        self.notify(kind, message);
+    }
+
     pub fn start_video_recording(self: &Shared, from_vr: bool, from_tools: bool) {
         let mut active = self.video_rec.locked();
         if !orbiters_video::is_supported() || active.shutdown || active.control.is_some() {
@@ -230,11 +244,12 @@ impl Controller {
         }
         let snap = self.view();
         let Some(pid) = snap.vrchat.pid else {
-            self.notify(NoticeKind::Error, tr("Open VRChat's camera first"));
+            let msg = if from_vr { tr("Open VRChat's camera first to record a video.") } else { tr("Start VRChat first to record a video.") };
+            self.notify_video_start_issue(&mut active, NoticeKind::Info, msg);
             return;
         };
         if snap.vrchat.runs.len() > 1 {
-            self.notify(NoticeKind::Error, tr("Video recording needs a single running VRChat game."));
+            self.notify_video_start_issue(&mut active, NoticeKind::Info, tr("Video recording needs a single running VRChat game."));
             return;
         }
         let now = orbiters_core::clock::now_ns();
@@ -243,12 +258,18 @@ impl Controller {
         let plan = plan_video_start(from_vr, snap.camera_open_said, spout_live, desktop_panel_recent);
         let (target, window_mode) = match plan {
             VideoStartPlan::NeedCameraInVr => {
-                self.notify(NoticeKind::Info, tr("Open VRChat's camera first to record a video."));
+                self.notify_video_start_issue(&mut active, NoticeKind::Info, tr("Open VRChat's camera first to record a video."));
                 return;
             }
             VideoStartPlan::SpoutCamera => (orbiters_video::VideoTarget::SpoutCamera, false),
             VideoStartPlan::DesktopWindow => (orbiters_video::VideoTarget::DesktopWindow { hwnd: None }, true),
         };
+        // Pre-start disk check before launching worker so low disk is reported cleanly as a warning notice, never as "Could not save video".
+        if let Err(e) = orbiters_video::check_disk_space(&snap.settings.video.dir) {
+            self.notify_video_start_issue(&mut active, NoticeKind::Warning, format!("{e:#}"));
+            return;
+        }
+        active.last_refusal = None;
         let settings = snap.settings.video.clone();
         let world = snap.vrchat.world.clone();
         let taken = orbiters_core::visited::now();
@@ -290,12 +311,15 @@ impl Controller {
                     if control.stopped() {
                         return Ok(());
                     }
-                    anyhow::ensure!(start.elapsed() < Duration::from_secs(3), "{}", tr("Video recording did not start in time."));
+                    if start.elapsed() >= Duration::from_secs(3) {
+                        return Err(anyhow::Error::new(orbiters_video::StartConditionError(tr("Video recording did not start in time.").into())));
+                    }
                     std::thread::sleep(Duration::from_millis(20));
                 }
 
-                // Point 1: Camera out but not streaming -> switch VRChat's camera to Stream over OSC via the
-                // single shared camera stream owner, and restore its exact previous settings on every exit path.
+                // Point 1 / A: Camera out in ANY mode (Photo, Stream without Spout, Multi-layer, Drone, etc.) ->
+                // switch VRChat's camera to Stream with Spout Stream on over OSC via the single shared camera stream
+                // owner, wait a bounded time for VRChat's Spout sender to appear, and restore exact prior settings on exit.
                 if target == orbiters_video::VideoTarget::SpoutCamera {
                     let lease = ctl.acquire_video_stream(pid, &control, &preferred_spout);
                     if lease.acquired {
@@ -309,19 +333,29 @@ impl Controller {
                             ctl.notify(NoticeKind::Info, tr("Turning on VRChat's camera stream for this recording."));
                         }
                         if !has_live_spout_camera(&preferred_spout) {
-                            // Wait briefly for VRChat's Spout sender to appear after Mode=2 & Streaming=true (400 ms delay).
-                            let wait_until = Instant::now() + Duration::from_millis(2_500);
-                            while Instant::now() < wait_until && !has_live_spout_camera(&preferred_spout) {
+                            // Wait up to 4 s for VRChat's Spout sender to appear; re-assert Streaming=true once at 1.2 s
+                            // in case VRChat was still settling after leaving Photo/Multi-layer/Drone mode.
+                            let switch_started = Instant::now();
+                            let mut reasserted = false;
+                            while switch_started.elapsed() < Duration::from_secs(4) && !has_live_spout_camera(&preferred_spout) {
                                 if control.stopped() || !control.visible(orbiters_core::clock::now_ns()) {
                                     return Ok(());
+                                }
+                                if !reasserted && switch_started.elapsed() >= Duration::from_millis(1_200) {
+                                    reasserted = true;
+                                    ctl.assert_camera_streaming();
                                 }
                                 std::thread::sleep(Duration::from_millis(40));
                             }
                         }
                     } else if ctl.view().camera_open_said == Some(false) {
-                        anyhow::bail!("{}", tr("Open VRChat's camera first to record a video."));
+                        return Err(anyhow::Error::new(orbiters_video::StartConditionError(
+                            tr("Open VRChat's camera first to record a video.").into(),
+                        )));
                     } else {
-                        anyhow::bail!("{}", tr("In VRChat's camera, choose Stream mode and enable Spout Stream, then press Video again."));
+                        return Err(anyhow::Error::new(orbiters_video::StartConditionError(
+                            tr("Turn on OSC in VRChat, or set its camera to Stream with Spout Stream on, then press Video again.").into(),
+                        )));
                     }
                 }
 
@@ -379,7 +413,13 @@ impl Controller {
             .unwrap_or_else(|_| Err(anyhow::anyhow!("{}", tr("Video recording stopped unexpectedly."))));
             drop(stream_guard);
             if let Err(e) = result {
-                ctl.notify(NoticeKind::Error, tr!("Could not save video: {error}", error = format!("{e:#}")));
+                if orbiters_video::is_start_condition_error(&e) {
+                    // User-fixable pre-start condition: never report as "Could not save video" or an error log.
+                    let mut active = ctl.video_rec.locked();
+                    ctl.notify_video_start_issue(&mut active, NoticeKind::Info, format!("{e:#}"));
+                } else {
+                    ctl.notify(NoticeKind::Error, tr!("Could not save video: {error}", error = format!("{e:#}")));
+                }
             }
         });
         match worker {
@@ -695,5 +735,95 @@ mod tests {
         assert_eq!(plan_video_start(false, None, false, false), VideoStartPlan::DesktopWindow);
         assert_eq!(plan_video_start(false, None, false, true), VideoStartPlan::SpoutCamera);
         assert_eq!(plan_video_start(false, Some(true), false, false), VideoStartPlan::SpoutCamera);
+    }
+
+    /// Item A1: Camera out in ANY mode (Photo=1, Stream without Spout=2, Multi-layer=3, Drone=4) switches
+    /// to Stream + Spout Stream on, and restores the exact prior mode and stream setting on stop; unknown state refuses safely.
+    #[test]
+    fn video_switches_every_camera_mode_to_stream_and_restores_exact_prior_state() {
+        for (label, initial, expected_mode_back) in [
+            ("Photo (mode 1, Spout off)", vec![(CAMERA_MODE.to_string(), OscValue::Int(1)), (CAMERA_STREAMING.to_string(), OscValue::Bool(false))], 1),
+            ("Stream (mode 2, Spout off)", vec![(CAMERA_MODE.to_string(), OscValue::Int(2)), (CAMERA_STREAMING.to_string(), OscValue::Bool(false))], 2),
+            ("Multi-layer (mode 3, Spout off)", vec![(CAMERA_MODE.to_string(), OscValue::Int(3)), (CAMERA_STREAMING.to_string(), OscValue::Bool(false))], 3),
+            ("Drone (mode 4, Spout off)", vec![(CAMERA_MODE.to_string(), OscValue::Int(4)), (CAMERA_STREAMING.to_string(), OscValue::Bool(false))], 4),
+        ] {
+            let (ctl, vrchat) = osc_controller();
+            let lease = ctl.acquire_camera_stream_status(STREAM_OWNER_VIDEO, &initial);
+            assert!(lease.acquired && lease.switched, "{label}: must acquire and switch");
+            let sent = recv_osc(&vrchat, Duration::from_millis(650));
+            assert!(
+                sent.contains(&(CAMERA_STREAMING.into(), rosc::OscType::Bool(true))),
+                "{label}: must turn Spout Stream on, got {sent:?}"
+            );
+            if expected_mode_back != 2 {
+                assert!(
+                    sent.contains(&(CAMERA_MODE.into(), rosc::OscType::Int(2))),
+                    "{label}: must switch to Stream mode (2), got {sent:?}"
+                );
+            }
+            ctl.release_camera_stream(STREAM_OWNER_VIDEO);
+            let restored = recv_osc(&vrchat, Duration::from_millis(250));
+            assert_eq!(
+                restored,
+                vec![(CAMERA_STREAMING.into(), rosc::OscType::Bool(false)), (CAMERA_MODE.into(), rosc::OscType::Int(expected_mode_back))],
+                "{label}: must restore exact previous mode and Spout setting"
+            );
+            ctl.shutdown();
+        }
+        // Unknown mode/stream state refuses safely without sending blind OSC commands.
+        let (ctl, vrchat) = osc_controller();
+        let lease = ctl.acquire_camera_stream_status(STREAM_OWNER_VIDEO, &[]);
+        assert!(!lease.acquired && !lease.switched);
+        assert!(recv_osc(&vrchat, Duration::from_millis(120)).is_empty());
+        ctl.shutdown();
+    }
+
+    /// Item A2 & A3: Repeated presses while a start is in progress do not start twice or spam notices;
+    /// user-fixable refusals never say "Could not save video" and never use NoticeKind::Error.
+    #[test]
+    fn repeated_presses_start_once_and_refusals_never_report_save_errors() {
+        // 1. Repeated presses while VRChat is not running -> single Info notice, never Error, never "Could not save video".
+        let mut settings = orbiters_core::settings::Settings::default();
+        settings.video.dir = std::env::temp_dir();
+        let ctl = Controller::new(settings);
+        for _ in 0..5 {
+            ctl.start_video_recording(false, false);
+        }
+        let notices = ctl.take_notices();
+        assert_eq!(notices.len(), 1, "5 rapid presses must emit only one notice: {notices:?}");
+        for n in &notices {
+            match n {
+                Notice::Toast { kind, message } => {
+                    assert_ne!(*kind, NoticeKind::Error, "user-fixable state must not be Error: {message}");
+                    assert!(!message.contains("Could not save video"), "nothing was recorded: {message}");
+                }
+                other => panic!("unexpected notice: {other:?}"),
+            }
+        }
+
+        // 2. Repeated presses in VR with camera closed -> single Info notice, never Error.
+        ctl.update(|s| {
+            s.vrchat.pid = Some(std::process::id());
+            s.camera_open_said = Some(false);
+        });
+        for _ in 0..5 {
+            ctl.start_video_recording(true, false);
+        }
+        let notices = ctl.take_notices();
+        assert_eq!(notices.len(), 1, "5 rapid VR no-camera presses must emit only one notice: {notices:?}");
+        assert!(matches!(&notices[0], Notice::Toast { kind: NoticeKind::Info, message } if !message.contains("Could not save video")));
+
+        // 3. Repeated presses while a start is already in progress -> single worker & session.
+        ctl.update(|s| s.camera_open_said = Some(true));
+        ctl.start_video_recording(false, false);
+        let session = ctl.view().video_rec.session;
+        assert_eq!(ctl.view().video_rec.state, VideoRecState::Starting);
+        for _ in 0..4 {
+            ctl.start_video_recording(false, false);
+            ctl.start_video_recording(true, false);
+        }
+        assert_eq!(ctl.view().video_rec.session, session, "in-progress start must not restart");
+        ctl.stop_video_recording_now();
+        assert_eq!(ctl.view().video_rec.state, VideoRecState::Idle);
     }
 }

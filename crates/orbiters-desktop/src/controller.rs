@@ -2059,18 +2059,38 @@ impl Controller {
             }
         }
         drop(evidence);
-        let ctl = self.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(400));
-            // Unless the camera was put back meanwhile (the start failed).
-            let owners = ctl.camera_stream_owners.locked();
-            let evidence = ctl.osc_values.locked();
-            if owners.iter().any(|on| *on) && !ctl.received_camera_closed(&evidence)
-                && ctl.camera_before.locked().is_some_and(|b| b.started == started && ctl.same_stream_camera(&b, &evidence)) {
-                let _ = ctl.with_osc(|o| o.send(CAMERA_STREAMING, vec![rosc::OscType::Bool(true)]));
-            }
-        });
+        if mode == STREAM_MODE && !shared_name {
+            // Already in Stream mode with Spout Stream off: enable Spout Stream right away.
+            let _ = self.with_osc(|o| o.send(CAMERA_STREAMING, vec![rosc::OscType::Bool(true)]));
+        } else {
+            let ctl = self.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(400));
+                // Unless the camera was put back or replaced meanwhile.
+                ctl.assert_camera_streaming_for(Some(started));
+            });
+        }
         CameraStreamLease { acquired: true, switched: true }
+    }
+
+    /// Re-sends `/usercamera/Streaming = true` if an Orbiters owner still holds the same live camera stream session
+    /// and the camera has not been closed or replaced meanwhile.
+    pub(super) fn assert_camera_streaming(&self) {
+        self.assert_camera_streaming_for(None);
+    }
+
+    fn assert_camera_streaming_for(&self, expected_started: Option<u64>) {
+        let owners = self.camera_stream_owners.locked();
+        let evidence = self.osc_values.locked();
+        if owners.iter().any(|on| *on)
+            && !self.received_camera_closed(&evidence)
+            && self
+                .camera_before
+                .locked()
+                .is_some_and(|b| expected_started.is_none_or(|s| b.started == s) && self.same_stream_camera(&b, &evidence))
+        {
+            let _ = self.with_osc(|o| o.send(CAMERA_STREAMING, vec![rosc::OscType::Bool(true)]));
+        }
     }
 
     /// Switches N4N0's capture kit's record and depth-frames toggles on (OSC), remembering how depth frames were.

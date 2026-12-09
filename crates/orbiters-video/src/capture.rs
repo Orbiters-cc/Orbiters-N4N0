@@ -410,8 +410,11 @@ pub(crate) fn run_recording(
     match config.target {
         VideoTarget::SpoutCamera => {
             let senders = orbiters_spout::list_senders();
-            let name = orbiters_core::video::camera_sender(senders.iter().map(String::as_str), &config.spout_sender)
-                .ok_or_else(|| anyhow!("{}", tr("In VRChat's camera, choose Stream mode and enable Spout Stream, then press Video again.")))?;
+            let name = orbiters_core::video::camera_sender(senders.iter().map(String::as_str), &config.spout_sender).ok_or_else(|| {
+                anyhow::Error::new(crate::StartConditionError(
+                    tr("Turn on OSC in VRChat, or set its camera to Stream with Spout Stream on, then press Video again.").into(),
+                ))
+            })?;
             record_sender(&config, &control, name, progress, warn_system_audio)
         }
         VideoTarget::DesktopWindow { hwnd } => record_window(&config, &control, hwnd, progress, warn_system_audio),
@@ -472,7 +475,8 @@ fn record_sender(
             if unsafe { WaitForSingleObject(HANDLE(process.as_raw_handle()), 0) } != WAIT_TIMEOUT {
                 break StopReason::VrchatClosed;
             }
-            if now.saturating_sub(last_frame_ns) > 2_000_000_000 {
+            let frame_timeout_ns = if submitted { 2_000_000_000 } else { 4_000_000_000 };
+            if now.saturating_sub(last_frame_ns) > frame_timeout_ns {
                 break StopReason::Error(tr("The camera stopped delivering video frames.").into());
             }
             if last_disk.elapsed() >= Duration::from_secs(2) {
@@ -563,8 +567,13 @@ fn record_sender(
             }
         }
         let frames = encoder.video_frames();
+        if frames == 0 {
+            if let StopReason::Error(e) = reason {
+                anyhow::bail!("{e}");
+            }
+            anyhow::bail!("{}", tr("The camera stopped delivering video frames."));
+        }
         let stats = encoder.finalize()?;
-        anyhow::ensure!(frames > 0, "{}", tr("The camera stopped delivering video frames."));
         let bytes = std::fs::metadata(&path)?.len();
         let published = crate::publish_video(&path, &base)?;
         Ok(RecordResult {

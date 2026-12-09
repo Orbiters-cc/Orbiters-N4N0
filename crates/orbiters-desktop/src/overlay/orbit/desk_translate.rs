@@ -1601,15 +1601,9 @@ fn publish_scene_if_current(
 }
 
 /// Converts a WGC frame's `SystemRelativeTime` and its QPC arrival timestamp into a coherent frame
-/// display timestamp on the QPC clock, plus capture age (milliseconds).
+/// display timestamp on the QPC clock, plus real capture age (milliseconds).
 fn frame_show_time(sys_time: f64, arrival_qpc: f64) -> (f64, f32) {
-    let diff = arrival_qpc - sys_time;
-    if diff.abs() < 0.15 {
-        // WGC's `SystemRelativeTime` is coherent with QPC (may be compose target time slightly ahead of arrival).
-        (sys_time, (diff * 1000.0).max(0.0) as f32)
-    } else {
-        (arrival_qpc, 0.0)
-    }
+    (sys_time, ((arrival_qpc - sys_time).max(0.0) * 1000.0) as f32)
 }
 
 /// The follower: optical view tracking and per-line parallax refinement ([`DeskFollower`]) on a capture of its own.

@@ -1434,8 +1434,21 @@ impl PanelWindow {
                 return;
             }
             if !self.shown {
-                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                use windows::Win32::UI::WindowsAndMessaging::{SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW};
+                // Place the panel in its target z-order band while it is still hidden, then reveal
+                // it in place with `SWP_NOZORDER | SWP_SHOWWINDOW`. Calling `ShowWindow` first would
+                // briefly expose a newly created topmost window above a covering window (or raise a
+                // non-topmost window to the top of its band) for a frame before `stack::lay` moved it.
                 stack::lay(self.hwnd);
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
+                );
             }
         }
         self.shown = true;
@@ -4128,6 +4141,128 @@ mod tests {
         ours.place(at, 255);
         assert!(!stack::topmost(ours.hwnd));
         assert!(stack::holds(game.0, &[ours.hwnd]), "right above VRChat");
+        stack::set(None);
+    }
+
+    /// `PanelWindow::place` must lay the panel into its target z-order band BEFORE making it visible,
+    /// and then show it in place (`SWP_NOZORDER | SWP_SHOWWINDOW`), so it never flashes visible while
+    /// topmost or above a covering window on first show or re-show.
+    #[test]
+    fn place_lays_z_order_before_showing() {
+        use windows::core::{HSTRING, Owned};
+        use windows::Win32::System::StationsAndDesktops::{
+            CreateDesktopW, SetThreadDesktop, DESKTOP_CREATEWINDOW, DESKTOP_ENUMERATE,
+            DESKTOP_READOBJECTS, DESKTOP_WRITEOBJECTS, HDESK,
+        };
+        let name = HSTRING::from(format!("OrbitersPlaceOrder-{}", uuid::Uuid::new_v4()));
+        let access = DESKTOP_CREATEWINDOW.0 | DESKTOP_ENUMERATE.0 | DESKTOP_READOBJECTS.0 | DESKTOP_WRITEOBJECTS.0;
+        // SAFETY: isolated test desktop owned until the window thread exits.
+        let desktop = unsafe { Owned::new(CreateDesktopW(&name, None, None, Default::default(), access, None).expect("create test desktop")) };
+        let handle = (*desktop).0 as usize;
+        let input_front = unsafe { GetForegroundWindow() };
+        let result = std::thread::spawn(move || {
+            // SAFETY: fresh thread with no windows yet.
+            unsafe { SetThreadDesktop(HDESK(handle as *mut _)) }.expect("attach test desktop");
+            check_place_lays_before_showing();
+        })
+        .join();
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+        assert_eq!(unsafe { GetForegroundWindow() }, input_front, "nothing took the keyboard on the input desktop");
+    }
+
+    fn check_place_lays_before_showing() {
+        use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            IsWindowVisible, SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW, WINDOWPOS, WM_WINDOWPOSCHANGED,
+        };
+
+        #[derive(Debug)]
+        struct Step {
+            visible: bool,
+            topmost: bool,
+            above_cover: bool,
+            z_changed: bool,
+            show_flag: bool,
+        }
+        struct Log {
+            cover: HWND,
+            steps: Vec<Step>,
+        }
+
+        unsafe extern "system" fn watch(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, _id: usize, data: usize) -> LRESULT {
+            let ret = unsafe { DefSubclassProc(hwnd, msg, w, l) };
+            if msg == WM_WINDOWPOSCHANGED && data != 0 {
+                // SAFETY: `data` points to `Log` on the caller's stack for the duration of `place`.
+                let pos = unsafe { &*(l.0 as *const WINDOWPOS) };
+                let log = unsafe { &mut *(data as *mut Log) };
+                let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
+                let topmost = stack::topmost(hwnd);
+                let above_cover = order(&[log.cover, hwnd]) == [hwnd, log.cover];
+                log.steps.push(Step {
+                    visible,
+                    topmost,
+                    above_cover,
+                    z_changed: (pos.flags & SWP_NOZORDER).0 == 0,
+                    show_flag: (pos.flags & SWP_SHOWWINDOW).0 != 0,
+                });
+            }
+            ret
+        }
+
+        let client = vec2(320.0, 180.0);
+        let at = off_screen(client);
+
+        // Scenario A: ordinary VRChat covered by an ordinary window (e.g. browser or Orbiters main window).
+        let game = StandIn::new(at, client);
+        let cover = StandIn::new(at, client);
+        stack::set(Some(game.0));
+        let mut ours = clear_window();
+        let mut log = Log { cover: cover.0, steps: Vec::new() };
+        unsafe {
+            assert!(SetWindowSubclass(ours.hwnd, Some(watch), 1, (&mut log as *mut Log) as usize).as_bool());
+            ours.place(at, 255);
+            assert!(RemoveWindowSubclass(ours.hwnd, Some(watch), 1).as_bool());
+        }
+        let z_idx = log.steps.iter().position(|s| s.z_changed && !s.visible).expect("z-order laid while still hidden");
+        let show_idx = log.steps.iter().position(|s| s.show_flag && s.visible).expect("shown in place");
+        assert!(z_idx < show_idx, "z-order must be laid before showing: {:?}", log.steps);
+        assert!(
+            log.steps.iter().all(|s| !(s.visible && (s.topmost || s.above_cover))),
+            "panel was visible while topmost or above cover: {:?}",
+            log.steps
+        );
+        assert!(unsafe { IsWindowVisible(ours.hwnd) }.as_bool());
+        assert!(!stack::topmost(ours.hwnd));
+        assert_eq!(order(&[cover.0, ours.hwnd, game.0]), [cover.0, ours.hwnd, game.0]);
+        assert!(stack::holds(game.0, &[ours.hwnd]));
+
+        // Scenario B: hide, promote game & cover to topmost, then re-show — still never visible above cover.
+        ours.hide();
+        let flags = SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE;
+        unsafe {
+            let _ = SetWindowPos(game.0, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+            let _ = SetWindowPos(cover.0, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+        }
+        let mut log2 = Log { cover: cover.0, steps: Vec::new() };
+        unsafe {
+            assert!(SetWindowSubclass(ours.hwnd, Some(watch), 2, (&mut log2 as *mut Log) as usize).as_bool());
+            ours.place(at, 255);
+            assert!(RemoveWindowSubclass(ours.hwnd, Some(watch), 2).as_bool());
+        }
+        let z_idx2 = log2.steps.iter().position(|s| s.z_changed && !s.visible).expect("topmost z-order laid while hidden");
+        let show_idx2 = log2.steps.iter().position(|s| s.show_flag && s.visible).expect("re-shown in place");
+        assert!(z_idx2 < show_idx2, "z-order must precede show on re-show: {:?}", log2.steps);
+        assert!(
+            log2.steps.iter().all(|s| !(s.visible && s.above_cover)),
+            "panel flashed visible above topmost cover: {:?}",
+            log2.steps
+        );
+        assert!(unsafe { IsWindowVisible(ours.hwnd) }.as_bool());
+        assert_eq!(order(&[cover.0, ours.hwnd, game.0]), [cover.0, ours.hwnd, game.0]);
+        assert!(stack::holds(game.0, &[ours.hwnd]));
+
         stack::set(None);
     }
 }

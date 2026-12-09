@@ -1040,7 +1040,7 @@ mod tests {
     fn page_headings_draw_no_all_caps_eyebrow_and_close_the_top_gap() {
         let ctx = egui::Context::default();
         orbiters_ui::install(&ctx);
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(960.0, 400.0))), ..Default::default() };
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(960.0, 400.0))), time: Some(1.0), ..Default::default() };
         let rect = Rect::from_min_size(pos2(32.0, 20.0), vec2(800.0, HEADING_H));
         let mut out = ctx.run_ui(input.clone(), |ui| {
             heading(ui, rect, "Photos & captures", Some("12 pictures"));

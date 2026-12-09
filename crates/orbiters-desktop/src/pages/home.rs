@@ -2002,7 +2002,7 @@ mod tests {
     }
 
     /// Home in a 1048 × 780 page, frame by frame. On All tools (`State::open_all_tools`) its cards are four to a row,
-    /// 233 wide from x 32, 128 high from y 140 (16 apart), as Home's were: fast walk, YouTube, Call, 3D picture, then
+    /// 233 wide from x 32, 128 high from y 168 (16 apart), as Home's were: fast walk, YouTube, Call, 3D picture, then
     /// music, light, States, Tracking, then suggest, previous instances, the QR code scanner and what N4N0 says.
     struct Harness {
         ctx: egui::Context,
@@ -2094,7 +2094,7 @@ mod tests {
     /// computer has put it.
     fn card_of(target: Target) -> Pos2 {
         let at = features().position(|t| t.0 == target).expect("a feature here");
-        pos2(147.0 + 250.0 * (at % 4) as f32, 204.0 + 144.0 * (at / 4) as f32)
+        pos2(147.0 + 250.0 * (at % 4) as f32, 232.0 + 144.0 * (at / 4) as f32)
     }
 
     /// Enzo (batch 1209) circled them: Home's heading is its title, with no "N4N0 menu" over it and no "Pick a feature,
@@ -2532,7 +2532,7 @@ mod tests {
         h.state.open_all_tools();
         h.settle();
         // Fast walk's switch: one change, saved as the setting; the card under it does nothing more.
-        let walk = pos2(217.0, 180.0);
+        let walk = pos2(217.0, 208.0);
         h.press(walk);
         assert!(h.menu().fast_walk, "on at once");
         h.release(walk);
@@ -2542,7 +2542,7 @@ mod tests {
         assert_eq!(h.page(), Page::Home);
 
         // The light's switch: off at once, and it stays off while the service has not said so yet.
-        let light = pos2(466.0, 324.0);
+        let light = pos2(466.0, 352.0);
         h.press(light);
         h.release(light);
         h.frame(Vec::new());

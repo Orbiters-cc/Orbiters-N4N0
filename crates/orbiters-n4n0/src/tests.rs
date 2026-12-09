@@ -3991,11 +3991,129 @@ fn switching_between_different_locomotion_systems_carries_closest_pose_and_repor
     let (_, query) = self::vrchat(target);
     t.set_vrchat_query(query);
     n.refresh_avatar(Some("avtr_nirvash".into()), HashMap::new(), 0);
-    let writes = received(&vrchat, Duration::from_millis(400));
-    assert!(writes.contains(&(parameter("SittingAnim"), OscType::Int(52))));
-    assert!(writes.contains(&(parameter("Locomotion"), OscType::Bool(false))));
-    assert!(!writes.iter().any(|(a, _)| a.ends_with("PlaySpace")), "GoGo eye-height scaling is unknown");
+    // Nirvash waits init_settle_ms (300ms), then Step 1 sends SittingAnim=52 + PlaySpace (height in metres).
+    let writes1 = received(&vrchat, Duration::from_millis(650));
+    assert!(writes1.contains(&(parameter("SittingAnim"), OscType::Int(52))), "step 1 writes: {writes1:?}");
+    assert!(
+        writes1.iter().any(|(a, v)| a.ends_with("PlaySpace") && matches!(v, OscType::Float(f) if *f > 0.1)),
+        "GoGo height now converts in metres to Nirvash PlaySpace: {writes1:?}"
+    );
+    // Echo SittingAnim=52 back from VRChat so Step 2 sends Locomotion=false after the 220ms entry settle.
+    n.on_parameter("SittingAnim", &OscValue::Int(52));
+    let writes2 = received(&vrchat, Duration::from_millis(500));
+    assert!(writes2.contains(&(parameter("Locomotion"), OscType::Bool(false))), "step 2 writes: {writes2:?}");
     assert_eq!(t.view().states.locomotion.as_ref().map(|l| l.system_name.as_str()), Some("Nirvash Lay/Sitting v10"));
+    t.shutdown(&n);
+}
+
+#[test]
+fn kit_free_pose_carry_works_with_n4n0_disabled_and_go_vrcemote_alias() {
+    // Avatar A: GoGo Loco 1.8.6 Beyond with VRCFury Go/VRCEmote (NO VRCEmote, NO N4N0/* params).
+    let mut tree_a = avatar_tree("avtr_beyond_go");
+    for (name, kind, val) in [
+        ("Go/VRCEmote", "i", json!(0)),
+        ("Go/Float", "f", json!(0.25)),
+        ("Go/Stationary", "F", json!(false)),
+        ("Go/StandType", "i", json!(0)),
+        ("Go/StandIdle", "i", json!(0)),
+        ("Go/CrouchIdle", "i", json!(0)),
+        ("Go/ProneIdle", "i", json!(2)),
+        ("Go/StandIdleMirror", "F", json!(false)),
+        ("Go/Station/Chair", "F", json!(false)),
+        ("Go/Dash", "F", json!(false)),
+    ] {
+        put_node(&mut tree_a, &parameter(name), kind, val, 3);
+    }
+    let (t, n, vrchat) = n4n0_on_avatar(tree_a);
+    // Disable the N4N0 companion prop feature completely: pose carry MUST still work!
+    t.settings.lock().unwrap().n4n0.enabled = false;
+    t.settings.lock().unwrap().n4n0.set_keep_pose(true);
+    assert!(soon(|| t.view().states.locomotion.as_ref().is_some_and(|l| l.system_id == "gogoloco_1_8_6_beyond")));
+
+    // User triggers GoGo pose 246 + floats to 0.55 on Avatar A via Go/VRCEmote.
+    n.on_parameter("Go/VRCEmote", &OscValue::Int(246));
+    n.on_parameter("Go/VRCEmote", &OscValue::Int(0));
+    n.on_parameter("Go/Float", &OscValue::Float(0.55));
+    n.on_parameter("Go/Stationary", &OscValue::Bool(true));
+
+    // Switch to Avatar B: GoGo Loco 1.8.3 with stock VRCEmote (NO Go/VRCEmote, NO N4N0/*).
+    n.on_avatar("avtr_gogo_183".into());
+    let mut tree_b = avatar_tree("avtr_gogo_183");
+    for (name, kind, val) in [
+        ("VRCEmote", "i", json!(0)),
+        ("Go/Float", "f", json!(0.25)),
+        ("Go/Stationary", "F", json!(false)),
+        ("Go/StandIdle", "i", json!(0)),
+        ("Go/CrouchIdle", "i", json!(0)),
+        ("Go/ProneIdle", "i", json!(2)),
+        ("Go/ScaleFloat", "f", json!(0.0)),
+    ] {
+        put_node(&mut tree_b, &parameter(name), kind, val, 3);
+    }
+    let (_, query) = self::vrchat(tree_b);
+    t.set_vrchat_query(query);
+    n.refresh_avatar(Some("avtr_gogo_183".into()), HashMap::new(), 0);
+
+    // Collect writes while echoing VRChat parameters back so the sequenced driver completes all steps.
+    let mut all_writes = Vec::new();
+    for _ in 0..8 {
+        let batch = received(&vrchat, Duration::from_millis(250));
+        for (addr, arg) in &batch {
+            if let Some(pname) = addr.strip_prefix(PARAMETERS_PREFIX) {
+                let val = match arg {
+                    OscType::Int(i) => OscValue::Int(*i),
+                    OscType::Float(f) => OscValue::Float(*f),
+                    OscType::Bool(b) => OscValue::Bool(*b),
+                    _ => continue,
+                };
+                n.on_parameter(pname, &val);
+            }
+        }
+        all_writes.extend(batch);
+    }
+    assert!(all_writes.contains(&(parameter("VRCEmote"), OscType::Int(246))), "pose 246 sent on VRCEmote: {all_writes:?}");
+    assert!(all_writes.contains(&(parameter("VRCEmote"), OscType::Int(0))), "button released to 0: {all_writes:?}");
+    assert!(all_writes.contains(&(parameter("VRCEmote"), OscType::Int(125))), "float gate 125 pulsed: {all_writes:?}");
+    assert!(
+        all_writes.iter().any(|(a, v)| a.ends_with("Go/Float") && matches!(v, OscType::Float(f) if (*f - 0.55).abs() < 0.03)),
+        "exact height carried: {all_writes:?}"
+    );
+    assert!(all_writes.contains(&(parameter("Go/Stationary"), OscType::Bool(true))), "stationary carried: {all_writes:?}");
+    t.shutdown(&n);
+}
+
+#[test]
+fn failed_pose_carry_rolls_back_to_neutral_and_emits_one_warning_notice() {
+    let (t, n, vrchat) = n4n0_on_avatar(nirvash_tree("avtr_src"));
+    n.on_parameter("SittingAnim", &OscValue::Int(52));
+    n.on_avatar("avtr_dst".into());
+    let (_, query) = self::vrchat(nirvash_tree("avtr_dst"));
+    t.set_vrchat_query(query);
+    n.refresh_avatar(Some("avtr_dst".into()), HashMap::new(), 0);
+    // Intentionally never echo SittingAnim=52 back -> driver retries, fails, rolls back SittingAnim=0, emits 1 warning.
+    let mut all_writes = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while Instant::now() < deadline {
+        all_writes.extend(received(&vrchat, Duration::from_millis(120)));
+        if t.notices().iter().any(|(k, m)| *k == NoticeKind::Warning && m.contains("reset to neutral")) {
+            break;
+        }
+    }
+    assert!(
+        t.notices().iter().any(|(k, m)| *k == NoticeKind::Warning && m.contains("reset to neutral")),
+        "expected one warning notice on rollback; notices={:?}, writes={all_writes:?}",
+        t.notices()
+    );
+    assert_eq!(
+        t.notices().iter().filter(|(k, m)| *k == NoticeKind::Warning && m.contains("reset to neutral")).count(),
+        1,
+        "must report failure once"
+    );
+    all_writes.extend(received(&vrchat, Duration::from_millis(200)));
+    assert!(
+        all_writes.contains(&(parameter("SittingAnim"), OscType::Int(0))),
+        "must roll back SittingAnim to 0 on failure: {all_writes:?}"
+    );
     t.shutdown(&n);
 }
 

@@ -529,6 +529,8 @@ pub struct ViewTracker {
     rate: [f32; 2],
     poses: VecDeque<(f64, Pose)>,
     pub last_step: Step,
+    /// The `[dyaw, dpitch]` measured by the most recent sure step (radians).
+    last_delta: [f32; 2],
 }
 
 /// How long turns are kept (seconds): a look is read in a third of a second, more while the game is busy.
@@ -537,7 +539,22 @@ const KEPT_S: f64 = 4.0;
 impl ViewTracker {
     /// For a window of `size` pixels, followed on pictures `scale` times smaller.
     pub fn new(size: [u32; 2], scale: f32) -> Self {
-        Self { size, scale, fov_deg: FOV_DEFAULT_DEG, fov_cost: vec![0.0; fov_candidates().len()], fov_frames: 0, fov_steady: 0, keys: 0, last: None, key: None, fov_since: (f64::MIN, Pose::default()), pose: Pose::default(), rate: [0.0; 2], poses: VecDeque::new(), last_step: Step::default() }
+        Self { size, scale, fov_deg: FOV_DEFAULT_DEG, fov_cost: vec![0.0; fov_candidates().len()], fov_frames: 0, fov_steady: 0, keys: 0, last: None, key: None, fov_since: (f64::MIN, Pose::default()), pose: Pose::default(), rate: [0.0; 2], poses: VecDeque::new(), last_step: Step::default(), last_delta: [0.0; 2] }
+    }
+
+    /// Sets a known vertical field of view (e.g. read from VRChat's registry), avoiding the warmup wait.
+    pub fn set_fov_deg(&mut self, fov_deg: f32) {
+        if fov_deg.is_finite() && (20.0..=115.0).contains(&fov_deg) && (self.fov_deg - fov_deg).abs() > 0.25 {
+            self.fov_deg = fov_deg;
+            self.fov_steady = 24;
+            self.fov_frames = self.fov_frames.max(24);
+            self.key = None;
+        }
+    }
+
+    /// The `[dyaw, dpitch]` (radians) measured by the most recent `step` (zeros if unsure).
+    pub fn last_delta(&self) -> [f32; 2] {
+        self.last_delta
     }
 
     pub fn size(&self) -> [u32; 2] {
@@ -574,7 +591,14 @@ impl ViewTracker {
 
     /// A new frame (`small`: the window's picture `scale` times smaller, grey) taken at `t` seconds.
     pub fn step(&mut self, small: &Gray, t: f64) -> Step {
+        self.step_with_prior(small, t, None)
+    }
+
+    /// Like [`ViewTracker::step`], seeded with a mouse-predicted rotation `prior_delta` (`[dyaw, dpitch]`, radians)
+    /// over this frame interval when available so Lucas-Kanade lands on target even on fast flicks from rest.
+    pub fn step_with_prior(&mut self, small: &Gray, t: f64, prior_delta: Option<[f32; 2]>) -> Step {
         let pyramid = Pyramid::of(small);
+        self.last_delta = [0.0; 2];
         let Some((t0, last)) = self.last.take() else {
             self.last = Some((t, pyramid));
             self.poses.push_back((t, self.pose));
@@ -584,7 +608,10 @@ impl ViewTracker {
         let dt = ((t - t0) as f32).max(1e-4);
         let lens = self.lens();
         let rows0 = self.pose.rows();
-        let guess = self.pose.ahead(self.rate, dt.min(0.1));
+        let guess = match prior_delta {
+            Some([dyaw, dpitch]) => Pose { yaw: self.pose.yaw + dyaw, pitch: (self.pose.pitch + dpitch).clamp(-1.55, 1.55) },
+            None => self.pose.ahead(self.rate, dt.min(0.1)),
+        };
         let rows_g = guess.rows();
         let k = self.scale;
         let full = |p: [f32; 2]| [p[0] * k + 0.5 * (k - 1.0), p[1] * k + 0.5 * (k - 1.0)];
@@ -661,7 +688,9 @@ impl ViewTracker {
                 if s != 1.0 {
                     self.fov_since = (t, pose);
                 }
-                let new_rate = [(pose.yaw - self.pose.yaw) / dt, (pose.pitch - self.pose.pitch) / dt];
+                let delta = [pose.yaw - self.pose.yaw, pose.pitch - self.pose.pitch];
+                self.last_delta = delta;
+                let new_rate = [delta[0] / dt, delta[1] / dt];
                 self.rate = if dt < 0.1 { [0.3 * self.rate[0] + 0.7 * new_rate[0], 0.3 * self.rate[1] + 0.7 * new_rate[1]] } else { new_rate };
                 self.pose = pose;
             }

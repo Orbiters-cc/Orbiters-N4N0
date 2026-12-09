@@ -30,6 +30,7 @@ pub mod geometry;
 pub mod language;
 pub mod models;
 pub mod motion;
+pub mod mouse_view;
 pub mod ocr;
 pub mod paint;
 pub mod pane;

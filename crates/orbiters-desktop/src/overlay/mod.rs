@@ -184,6 +184,42 @@ impl Presenter {
         let _ = handle;
     }
 
+    /// Shows a GPU-rendered sheet on `handle` directly via D3D11 without CPU pixel copies.
+    /// Returns `Some(true)` if presented on GPU, `Some(false)` if refused (device lost/fell back), or `None` if no D3D11 device is active.
+    #[cfg(windows)]
+    fn present_rendered(
+        &mut self,
+        overlay: &vr::Overlay,
+        handle: vr::OverlayHandle,
+        width: u32,
+        height: u32,
+        render: impl FnOnce(&windows::Win32::Graphics::Direct3D11::ID3D11Device, &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext, &windows::Win32::Graphics::Direct3D11::ID3D11Texture2D) -> Result<(), String>,
+    ) -> Option<bool> {
+        let gpu = self.device()?;
+        let failed = match gpu.present_rendered(overlay, handle, width, height, render) {
+            Ok(()) => {
+                self.refusals = 0;
+                return Some(true);
+            }
+            Err(vr::gpu::PresentError::DeviceLost(e)) => (e, DEVICE_RETRY),
+            Err(vr::gpu::PresentError::Refused(e)) => {
+                self.refusals += 1;
+                (e, after_refusals(self.refusals))
+            }
+        };
+        log_warn!("{}; raw pixels for {} s", failed.0, failed.1.as_secs());
+        self.gpu = None;
+        self.retry = Some(Instant::now() + failed.1);
+        Some(false)
+    }
+
+    /// The D3D11 device & context owned by this presenter, when active (used by `GpuSheetRenderer`).
+    #[cfg(windows)]
+    fn d3d11(&mut self) -> Option<(windows::Win32::Graphics::Direct3D11::ID3D11Device, windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext)> {
+        let gpu = self.device()?;
+        Some((gpu.device().clone(), gpu.context().clone()))
+    }
+
     /// Shows a whole picture on `handle`.
     fn show(&mut self, overlay: &vr::Overlay, handle: vr::OverlayHandle, rgba: &[u8], width: u32, height: u32) {
         self.show_part(overlay, handle, rgba, width, height, [0, 0, width, height]);
@@ -423,9 +459,20 @@ pub struct Canvas {
     pub(crate) direct_paints: usize,
 }
 
+/// Output of running egui layout + tessellation on a [`Canvas`] without invoking the CPU rasterizer.
+#[cfg(windows)]
+pub(crate) struct TessellatedFrame {
+    pub primitives: Vec<egui::epaint::ClippedPrimitive>,
+    pub textures_delta: egui::TexturesDelta,
+    pub pixels_per_point: f32,
+    pub picture_look: Option<orbiters_ui::software::PictureLook>,
+}
+
 impl Canvas {
     fn next_id() -> u64 { static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1); NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
-    fn pixel_size(&self) -> [u32; 2] { [(self.size.x * self.zoom).round() as u32, (self.size.y * self.zoom).round() as u32] }
+    #[cfg(windows)]
+    pub(crate) fn id(&self) -> u64 { self.id }
+    pub(crate) fn pixel_size(&self) -> [u32; 2] { [(self.size.x * self.zoom).round() as u32, (self.size.y * self.zoom).round() as u32] }
     pub fn new(width: u32, height: u32) -> Self {
         let ctx = egui::Context::default();
         orbiters_ui::install(&ctx);
@@ -492,6 +539,30 @@ impl Canvas {
         // The renderer can hold the context/font lock while laying out a page.
         // Published font texture metadata is in the short-lived texture registry.
         self.textures.0.read().meta(egui::TextureId::Managed(0)).map_or(0, |m| m.size[0] * m.size[1] * 8)
+    }
+
+    /// Runs egui layout and tessellation without invoking CPU rasterization (used by the Windows D3D11 sheet renderer).
+    #[cfg(windows)]
+    pub(crate) fn tessellate_frame(&mut self, time: f64, mut draw: impl FnMut(&egui::Painter)) -> TessellatedFrame {
+        let mut input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), self.size)), time: Some(time), ..Default::default() };
+        input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(self.zoom), ..Default::default() });
+        let (restyle, size) = (self.restyle.filter(|_| !self.restyle_off), self.size);
+        orbiters_ui::follow(&self.ctx);
+        self.ran = true;
+        let phase = Instant::now();
+        let mut full = self.ctx.run_ui(input, |ui| {
+            draw(ui.painter());
+            if let Some(pass) = restyle {
+                pass(ui.ctx(), ui.layer_id(), size);
+            }
+        });
+        orbiters_ui::text_audit::record(&full.shapes);
+        record_phase(0, phase.elapsed());
+        let picture_look = self.restyle.and_then(|_| orbit::panels::look::picture_look());
+        let phase = Instant::now();
+        let primitives = self.ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
+        record_phase(1, phase.elapsed());
+        TessellatedFrame { primitives, textures_delta: full.textures_delta, pixels_per_point: full.pixels_per_point, picture_look }
     }
 
     /// Paints a frame (RGBA, premultiplied, transparent where nothing was drawn): only what changed is painted again,
@@ -913,6 +984,9 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let mut refresh_read = Instant::now();
     let mut meter = crate::perf::TurnMeter::new("overlay", Instant::now());
     meter.headset(steamvr.string_property(0, vr::prop::MODEL_NUMBER));
+    #[cfg(windows)]
+    let vr_timer = orbit::pacing::HighResTimer::new();
+    let mut vr_pacer = orbit::pacing::ScrollPacer::new(refresh_hz.unwrap_or(90.0));
     crate::flight::start("overlay", format!("display rate {refresh_hz:?} Hz")); // i18n: not shown (flight recorder)
     let mut flight_modes = (false, false);
     loop {
@@ -1212,6 +1286,9 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             let began = Instant::now();
             let turn = orbit.update(cx);
             stall.note(began.elapsed(), || orbit.doing());
+            if let Some(paint_took) = turn.sheet_presented {
+                meter.presented(Instant::now(), paint_took);
+            }
             if turn.clicked {
                 sounds.click();
             }
@@ -1453,11 +1530,22 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 || t.translate.running() && vrchat_scene
                 || snap.capture.state != crate::state::CaptureState::Idle
                 || actions.timing_taps(Instant::now());
-            let end = turn + turn_length(Calm { in_world: vrchat_scene, worn, dashboard, ours });
+            let orbit_animating = t.orbit.as_ref().is_some_and(|o| o.animating());
+            if let Some(hz) = refresh_hz {
+                vr_pacer.set_refresh_hz(hz);
+            }
+            let pace = vr_pacer.step(orbit_animating, false, Instant::now());
+            let base_turn = turn_length(Calm { in_world: vrchat_scene, worn, dashboard, ours });
+            let target_turn = if pace.high_res { base_turn.min(pace.interval) } else { base_turn };
+            let end = turn + target_turn;
             while Instant::now() < end {
                 let now = Instant::now();
                 let left = end.saturating_duration_since(now);
-                std::thread::sleep(worlds::pacing::service_slice(left, t.menu.worlds.view.wake_after(now)));
+                let slice = worlds::pacing::service_slice(left, t.menu.worlds.view.wake_after(now));
+                #[cfg(windows)]
+                vr_timer.sleep(slice, pace.high_res);
+                #[cfg(not(windows))]
+                std::thread::sleep(slice);
                 if t.menu.worlds.view.active() {
                     let began = Instant::now();
                     t.menu.worlds.view.update(&overlay, &steamvr);

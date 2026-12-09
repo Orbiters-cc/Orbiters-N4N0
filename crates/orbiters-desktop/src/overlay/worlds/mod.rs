@@ -2921,6 +2921,19 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         if self.snapshot_mode { self.presented_paint = Some(snapshot); }
     }
 
+    /// Runs layout and tessellation without CPU rasterization (used by the Windows D3D11 sheet renderer).
+    #[cfg(windows)]
+    pub(crate) fn tessellate(&mut self, canvas: &mut Canvas) -> (crate::overlay::TessellatedFrame, Option<egui::Rect>) {
+        let snapshot = self.prepare_paint(canvas.ctx());
+        let hole = snapshot.hole();
+        let frame = canvas.tessellate_frame(snapshot.time, |p| snapshot.draw(p));
+        self.panel.adopt_metrics(&snapshot.panel);
+        if self.snapshot_mode {
+            self.presented_paint = Some(snapshot);
+        }
+        (frame, hole)
+    }
+
     /// What a picture of the page is kept under: the page, and the account it was painted for (a page cached for the one before is never shown again, B1).
     pub(crate) fn paint_key(&self) -> String { paint_snapshot::page_key(&self.panel, self.accounts) }
 

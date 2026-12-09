@@ -569,6 +569,8 @@ pub struct Panel {
     /// its place when the ordered results change under it ([`Panel::keep_place`]).
     list_in_view: (Vec<(u64, String)>, usize, u64),
     list_turned: Option<std::time::Instant>,
+    /// Active VR stick-scroll grace window so `gliding()` stays true during continuous stick scrolling.
+    stick_until: Option<std::time::Instant>,
     vr_most: std::cell::Cell<f32>,
     /// What a trackpad does to the list, on a Mac: past its ends it gives, and springs back, as every list of a sheet does ([`crate::overlay::elastic::Scroller`]); and the
     /// last line it has for `vr-test.log`, until the overlay takes it.
@@ -1180,6 +1182,9 @@ impl Panel {
         use crate::overlay::elastic::Holder;
         let dt = self.list_turned.map_or(0.0, |at| now.saturating_duration_since(at).as_secs_f32()).min(LIST_TURN_AT_MOST);
         self.list_turned = Some(self.list_turned.map_or(now, |at| at.max(now)));
+        if self.stick_until.is_some_and(|until| now >= until) {
+            self.stick_until = None;
+        }
         let span = self.list_span();
         let holder = if self.drag.is_some() { Holder::Button } else { Holder::Nothing };
         let (free, line) = self.scroller.frame(self.vr_scroll, self.vr_throw, span, holder, now);
@@ -1242,6 +1247,7 @@ impl Panel {
             || self.vr_scroll < 0.0
             || self.vr_scroll > self.vr_most.get()
             || self.vr_dragging()
+            || self.stick_until.is_some()
             || (self.drag.is_none() && (self.vr_throw != 0.0 || (self.list_to - self.vr_scroll).abs() >= 0.5))
     }
 
@@ -1267,6 +1273,7 @@ impl Panel {
     pub(crate) fn reset_scroll_for_bench(&mut self) {
         self.vr_throw = 0.0;
         self.wheel_bounce = 0.0;
+        self.stick_until = None;
         self.scroller.forget();
         self.vr_show(0.0);
     }
@@ -1287,8 +1294,13 @@ impl Panel {
 
     /// The list moved by so much, by a stick, from where it was going.
     pub fn scroll_by(&mut self, by: f32) {
+        let before = self.vr_scroll;
         self.vr_throw = 0.0;
         self.vr_scroll_to(self.list_to + by);
+        if (self.vr_scroll - before).abs() > 0.001 {
+            let now = self.list_turned.unwrap_or_else(std::time::Instant::now);
+            self.stick_until = Some(now + std::time::Duration::from_millis(80));
+        }
     }
 
     /// The mouse's wheel, `notches` up positive: a row at a time, gliding there, and a little past its end and back, as every sheet's list ([`list_scroll::wheel`]).
@@ -4810,6 +4822,32 @@ mod tests {
             let localized = orbiters_i18n::in_language(lang, || tr(SEARCH_SUBMIT_LABEL).to_string());
             assert_ne!(localized, "Search", "{lang:?} missing Search translation");
         }
+    }
+
+    /// Regression for batch 1210: VR stick scrolling on `Worlds` sets `vr_scroll` directly, so
+    /// `gliding()` previously returned false and throttled Worlds to ~42 fps (22 ms).
+    #[test]
+    fn vr_stick_scroll_keeps_gliding_active_until_settled() {
+        let mut panel = Panel::default();
+        assert!(!panel.gliding(), "at rest");
+        // Empty list (`vr_most == 0`): stick input cannot move, so pacing stays idle.
+        panel.scroll_by(40.0);
+        assert!(!panel.gliding(), "empty list stays idle");
+
+        // Scrollable list: stick input moves and keeps gliding active during the grace window,
+        // then returns cleanly to idle once stick input stops.
+        panel.vr_most.set(800.0);
+        let t0 = std::time::Instant::now();
+        panel.list_turned = Some(t0);
+        panel.scroll_by(40.0);
+        assert!(panel.gliding(), "stick scroll marks panel gliding so paint pacing stays at display rate");
+        assert!((panel.list_scroll() - 40.0).abs() < 0.01);
+
+        panel.step_list(t0 + std::time::Duration::from_millis(40));
+        assert!(panel.gliding(), "still inside stick grace window");
+
+        panel.step_list(t0 + std::time::Duration::from_millis(100));
+        assert!(!panel.gliding(), "returns to idle after stick stops");
     }
 }
 

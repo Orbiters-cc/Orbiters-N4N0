@@ -23,9 +23,13 @@ pub mod ground;
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) mod desk_shared;
 #[cfg(windows)]
+pub(crate) mod dcomp;
+#[cfg(windows)]
 pub mod desktop;
 #[cfg(target_os = "macos")]
 pub mod desktop_mac;
+#[cfg(windows)]
+pub(crate) mod gpu_sheet;
 #[cfg(windows)]
 pub mod desk_translate;
 #[cfg(windows)]
@@ -34,6 +38,7 @@ pub mod desk_notice;
 pub mod paint_bench;
 #[cfg(windows)]
 pub mod scroll_bench;
+pub mod pacing;
 pub mod panels;
 pub mod pose_timer;
 pub mod qm_buttons;
@@ -2363,15 +2368,28 @@ impl Panels {
         self.drag.is_some() || (self.facts.sheet == Some(Sheet::Worlds) && self.stage.worlds.as_ref().is_some_and(|w| w.holds_list()))
     }
 
-    /// A list moves by itself or under a trackpad's fingers (a trackpad's scroll and its momentum, a throw, a bounce at its end): its page is drawn at each of the display's
-    /// frames.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    /// A list moves by itself or under a trackpad's fingers (a trackpad's scroll and its momentum, a throw, a wheel glide,
+    /// a drag, or a bounce at its end): its page is drawn at each of the display's frames.
     pub fn gliding(&self) -> bool {
         let past = self.facts.sheet.is_some_and(|sheet| {
             let x = self.facts.gallery_scroll;
             x < 0.0 || x > panels::max_scroll(sheet, &self.facts)
         });
-        self.scroller.holds() || self.throw != 0.0 || past || (self.facts.sheet == Some(Sheet::Worlds) && self.stage.worlds.as_ref().is_some_and(|w| w.gliding()))
+        let wheel_glide = self.facts.sheet.is_some() && (self.gallery_to - self.facts.gallery_scroll).abs() >= 0.5;
+        self.scroller.holds()
+            || self.throw != 0.0
+            || self.drag.is_some()
+            || wheel_glide
+            || past
+            || (self.facts.sheet == Some(Sheet::Worlds) && self.stage.worlds.as_ref().is_some_and(|w| w.gliding()))
+    }
+
+    /// True while any sheet list, tab pill slide, or panel appear spring is actively animating (drives adaptive display-rate pacing).
+    pub fn animating(&self) -> bool {
+        self.gliding()
+            || self.wheel_bounce != 0.0
+            || self.facts.tab_slide.is_some()
+            || self.list.iter().chain(self.takeover.iter()).any(|p| p.shown && !p.appear.settled())
     }
 
     /// A 3D picture waits for VRChat's camera.
@@ -5493,9 +5511,7 @@ impl Panels {
         self.stage.stale = false;
         true
     }
-    fn paint_async(&mut self, snap: &Snapshot, mut show: impl FnMut(&Panel, [u32; 4])) {
-        let time = self.clock.unwrap_or_else(|| self.started.elapsed().as_secs_f64());
-        self.stage.worker_phases = Default::default();
+    fn paint_async_non_sheet_parts(&mut self, time: f64, show: &mut impl FnMut(&Panel, [u32; 4])) {
         let live: Vec<_> = self.list.iter().filter(|p| p.zone != Zone::SheetBack || self.takeover.is_none()).map(|p| (p.zone, p.token)).collect();
         self.stage.painter.retain_parts(&live);
         for frame in self.stage.painter.take_parts() {
@@ -5562,6 +5578,12 @@ impl Panels {
             panel.dirty = false;
             self.stage.painter.submit_part(page_painter::PartRequest { spec, facts, time, language: orbiters_i18n::language() });
         }
+    }
+
+    fn paint_async(&mut self, snap: &Snapshot, mut show: impl FnMut(&Panel, [u32; 4])) {
+        let time = self.clock.unwrap_or_else(|| self.started.elapsed().as_secs_f64());
+        self.stage.worker_phases = Default::default();
+        self.paint_async_non_sheet_parts(time, &mut show);
         let Some(sheet) = self.facts.sheet.filter(|_| self.takeover.is_some()) else { return };
         let key = match sheet {
             Sheet::Menu => page_painter::Scene::menu_key(&self.stage.host.menu),
@@ -5630,7 +5652,7 @@ impl Panels {
                 facts.sheet_hole = scene.hole().map(|r| egui::Rect::from_min_max(r.min * panels::PAGE_TO_SHEET + vec2(0.0, panels::SHEET_HEAD), r.max * panels::PAGE_TO_SHEET + vec2(0.0, panels::SHEET_HEAD)));
                 page_painter::Scene::Worlds(scene)
             }
-            _ => { if sheet == Sheet::Results { self.stage.host.dirty = false; } page_painter::Scene::Native }
+            _ => { if matches!(sheet, Sheet::Results | Sheet::VideoHistory) { self.stage.host.dirty = false; } page_painter::Scene::Native }
         };
         let page = self.takeover.as_mut().unwrap();
         let request = page_painter::Request { px: self.stage.px, epoch: self.stage.epoch, sheet, facts, hover: page.hover, pressed: page.pressed, pointer: self.sheet_pointer, scene, header: Some(header), top, time, language: orbiters_i18n::language() };
@@ -5657,14 +5679,11 @@ impl Panels {
         }
     }
 
-    fn paint_serial(&mut self, snap: &Snapshot, mut show: impl FnMut(&Panel, [u32; 4])) {
-        let time = self.clock.unwrap_or_else(|| self.started.elapsed().as_secs_f64());
-        let live = !snap.settings.reduce_motion;
+    fn paint_list_serial(&mut self, time: f64, live: bool, skip_sheet_back: bool, show: &mut impl FnMut(&Panel, [u32; 4])) {
         // Borrowed: a copy of what plays's picture was made here every turn a menu was up, painting or not.
         let art = &self.art;
-        let threaded = self.stage.async_pages && self.takeover.is_some() && self.facts.sheet.is_some_and(|s| !matches!(s, Sheet::Worlds | Sheet::Menu));
         for panel in &mut self.list {
-            if !panel.dirty || (threaded && panel.zone == Zone::SheetBack) {
+            if !panel.dirty || (skip_sheet_back && panel.zone == Zone::SheetBack) {
                 continue;
             }
             let first = !panel.painted;
@@ -5712,6 +5731,300 @@ impl Panels {
             // What loads on a first frame (the mark's pictures) shows on the second.
             panel.dirty = first;
         }
+    }
+
+    /// Tessellates the open `Takeover` sheet into egui meshes without running the CPU software rasterizer.
+    /// Used by both the Windows Desktop DirectComposition path and the VR direct-D3D11 sheet path.
+    #[cfg(windows)]
+    fn tessellate_takeover_gpu(&mut self, snap: &Snapshot, time: f64, alpha: u8, force: bool) -> Option<(super::TessellatedFrame, gpu_sheet::PostSpec)> {
+        self.takeover.as_ref()?;
+        let sheet = self.facts.sheet?;
+        let chosen = self.facts.orbit;
+        let retro_here = chosen.theme == MenuLook::Retro;
+        let retro_now = retro_here || snap.settings.n4n0.menu.look == MenuLook::Retro;
+        {
+            let stage = &mut self.stage;
+            stage.worker_phases = Default::default();
+            if retro_now != stage.retro {
+                stage.retro = retro_now;
+                stage.host.dirty = true;
+            }
+            let skin_for = (chosen.accent, orbiters_i18n::language(), orbiters_ui::theme::generation());
+            if skin_for != stage.skin_for {
+                stage.skin_for = skin_for;
+                stage.skin = page_skin(chosen.accent);
+                stage.host.dirty = true;
+            }
+            stage.canvas.set_restyle_off(sheet == Sheet::Menu);
+        }
+        let zoom = self.stage.px[0] as f32 / layout::WIDTH as f32;
+        match sheet {
+            Sheet::Worlds => {
+                let panel_needs = self.takeover.as_ref().is_some_and(|p| p.dirty || !p.painted);
+                let wants = self.stage.worlds.as_ref().is_some_and(|w| w.wants_paint());
+                if !(wants || panel_needs || force) {
+                    return None;
+                }
+                let worlds = self.stage.worlds.as_mut()?;
+                let (frame, hole) = worlds.tessellate(&mut self.stage.canvas);
+                let post = gpu_sheet::PostSpec::for_takeover(zoom, alpha, chosen.retro_color);
+                if let Some(panel) = self.takeover.as_mut() {
+                    let first = !panel.painted;
+                    panel.painted = true;
+                    panel.again = false;
+                    panel.dirty = first;
+                }
+                let mapped_hole = hole.map(|r| {
+                    egui::Rect::from_min_max(
+                        r.min * panels::PAGE_TO_SHEET + vec2(0.0, panels::SHEET_HEAD),
+                        r.max * panels::PAGE_TO_SHEET + vec2(0.0, panels::SHEET_HEAD),
+                    )
+                });
+                if self.facts.sheet_hole != mapped_hole {
+                    self.facts.sheet_hole = mapped_hole;
+                    for back in self.list.iter_mut().filter(|p| p.zone == Zone::SheetBack) {
+                        back.dirty = true;
+                    }
+                }
+                self.stage.presented = Some((self.stage.epoch, self.facts.clone(), time));
+                self.stage.stale = false;
+                self.stage.restore = false;
+                Some((frame, post))
+            }
+            Sheet::Menu => {
+                let animating = self.stage.host.menu.listening || self.stage.host.menu.popping().is_some();
+                let panel_needs = self.takeover.as_ref().is_some_and(|p| p.dirty || !p.painted);
+                if !(self.stage.host.dirty || animating || panel_needs || force) {
+                    return None;
+                }
+                self.stage.host.dirty = false;
+                let (hover, pressed) = {
+                    let panel = self.takeover.as_ref().unwrap();
+                    (panel.hover, panel.pressed)
+                };
+                let retro = self.stage.retro;
+                let hide_keyboard = self.facts.desktop;
+                let field_focused = !self.facts.desktop || self.menu_typing;
+                let recent_rows = &self.facts.history.rows;
+                let recent_copied = self.facts.history.copied;
+                let stage = &mut self.stage;
+                let host = &stage.host;
+                let picture = |id: &str| -> Option<TextureId> { host.picture(id, retro && !retro_here) };
+                let view = View { menu: &host.menu, hover, pressed, picture: &picture, time, skin: &stage.skin };
+                let frame = stage.canvas.tessellate_frame(time, |p| {
+                    if retro {
+                        menu_retro::draw_for(p, pos2(0.0, 0.0), &view, hide_keyboard);
+                    } else {
+                        panels::menu_page_for(p, &view, hide_keyboard, field_focused);
+                    }
+                    panels::history_sheet::draw_on_menu(p, &host.menu, hide_keyboard, recent_rows, recent_copied, hover, pressed);
+                });
+                let post = gpu_sheet::PostSpec::for_takeover(zoom, alpha, chosen.retro_color);
+                if let Some(panel) = self.takeover.as_mut() {
+                    let first = !panel.painted;
+                    panel.painted = true;
+                    panel.again = false;
+                    panel.dirty = first;
+                }
+                self.stage.presented = Some((self.stage.epoch, self.facts.clone(), time));
+                self.stage.stale = false;
+                self.stage.restore = false;
+                Some((frame, post))
+            }
+            sheet => {
+                let panel_needs = self.takeover.as_ref().is_some_and(|p| p.dirty || !p.painted);
+                if !(panel_needs || force) {
+                    return None;
+                }
+                let panel = self.takeover.as_mut().unwrap();
+                let first = !panel.painted;
+                panel.dirty = false;
+                let items_at = Instant::now();
+                let items = panels::sheet_items(sheet, &self.facts);
+                super::record_phase(4, items_at.elapsed());
+                let ctx = self.stage.canvas.ctx().clone();
+                let mut facts = self.facts.clone();
+                if matches!(sheet, Sheet::Social | Sheet::All) {
+                    let load = |name: String, image: ColorImage| ctx.load_texture(name, image, TextureOptions::LINEAR);
+                    social_faces(&mut self.faces, &self.backend, self.face_scope.as_ref(), &mut panel.pictures, &load, &mut facts.social, sheet == Sheet::Social, false, sheet == Sheet::All);
+                }
+                if let (Sheet::Social, Some((key, image))) = (sheet, &self.social_thumb) {
+                    facts.social.attached_picture = Some(panel.pictures.entry(key.clone()).or_insert_with(|| ctx.load_texture(key.clone(), image.clone(), TextureOptions::LINEAR)).id());
+                }
+                if sheet == Sheet::All {
+                    let (captures, any) = self.recents.newest();
+                    let ctx_ref = &ctx;
+                    let texture = |i: usize, panel: &mut Panel| -> Option<TextureId> {
+                        let loaded = self.recents.loaded.get(i)?;
+                        let image = loaded.image.as_ref()?;
+                        let name = loaded.key.to_string_lossy().to_string();
+                        Some(panel.pictures.entry(name).or_insert_with(|| ctx_ref.load_texture("recent", image.clone(), TextureOptions::LINEAR)).id())
+                    };
+                    let shown: Vec<(TextureId, String)> = captures.into_iter().filter_map(|i| Some((texture(i, panel)?, self.recents.loaded.get(i)?.title.clone()))).collect();
+                    facts.hero_capture_names = shown.iter().map(|s| s.1.clone()).collect();
+                    facts.hero_captures = shown.into_iter().map(|s| s.0).collect();
+                    facts.hero_picture = any.and_then(|i| texture(i, panel));
+                }
+                if let Some(view) = &self.sheet_view {
+                    if let Some(frame) = self.view_frame.take() {
+                        let image = ColorImage::from_rgba_premultiplied(frame.size, &frame.rgba);
+                        match &mut self.view_texture {
+                            Some(texture) => texture.set(image, TextureOptions::LINEAR),
+                            None => self.view_texture = Some(ctx.load_texture("sheet-view", image, TextureOptions::LINEAR)),
+                        }
+                        self.view_plate = frame.plate;
+                    }
+                    facts.opened_view = Some(panels::OpenedView {
+                        picture: self.view_texture.as_ref().map(|t| t.id()),
+                        plate: self.view_plate.clone(),
+                        failed: match view.state() {
+                            sheet_view::ViewState::Failed(why) => Some(why),
+                            _ => None,
+                        },
+                    });
+                }
+                if sheet == Sheet::Pictures {
+                    let ctx_ref = &ctx;
+                    for item in &items {
+                        let (panels::Look::Capture(n) | panels::Look::BigPicture(n)) = item.look else { continue };
+                        let Some(loaded) = self.recents.tile(n) else { continue };
+                        if let Some(image) = &loaded.image {
+                            let name = loaded.key.to_string_lossy().to_string();
+                            let id = panel.pictures.entry(name).or_insert_with(|| ctx_ref.load_texture("recent", image.clone(), TextureOptions::LINEAR)).id();
+                            facts.recent_pictures.push((n, id));
+                        } else if let Some(id) = self.gallery_world_pictures.get(&loaded.world_id).filter(|_| loaded.session && !loaded.has_view) {
+                            facts.recent_pictures.push((n, *id));
+                        }
+                    }
+                    if let Some((crate::worlds::Picture::Shot { path, .. }, Some(image))) = &self.recents.big {
+                        let name = format!("large {}", path.display()); // i18n: not shown (a key of the picture cache)
+                        facts.opened_picture = Some(panel.pictures.entry(name).or_insert_with(|| ctx_ref.load_texture("large", image.clone(), TextureOptions::LINEAR)).id());
+                    }
+                }
+                if let (Some((key, image)), Sheet::All) = (&self.art, sheet) {
+                    let ctx_ref = &ctx;
+                    facts.art = Some(panel.pictures.entry(key.clone()).or_insert_with(|| ctx_ref.load_texture("art", image.clone(), TextureOptions::LINEAR)).id());
+                }
+                avatar_pictures_into(&mut facts, sheet, &mut self.gun_pictures, &mut self.avatar_pictures, &self.backend, gun_chosen(snap), &ctx, &crate::overlay::PaintTextures::of(&ctx), ctx.input(|i| i.time));
+                let (hover, pressed) = (panel.hover, panel.pressed);
+                if matches!(sheet, Sheet::Results | Sheet::VideoHistory) {
+                    self.stage.host.dirty = false;
+                }
+                panel.items = items;
+                panel.hover = self.sheet_pointer.and_then(|p| panels::hit(&panel.items, p)).or(hover);
+                let hover = panel.hover;
+                let frame = self.stage.canvas.tessellate_frame(time, |p| panels::paint_sheet(p, sheet, &facts, hover, pressed));
+                let post = gpu_sheet::PostSpec::for_takeover(zoom, alpha, chosen.retro_color);
+                panel.painted = true;
+                panel.again = false;
+                panel.displayed = Some(facts);
+                panel.dirty = first;
+                self.stage.presented = Some((self.stage.epoch, self.facts.clone(), time));
+                self.stage.stale = false;
+                self.stage.restore = false;
+                Some((frame, post))
+            }
+        }
+    }
+
+    /// Desktop GPU path: paints small layered panels via `show_layered`, and tessellates `Zone::Takeover`
+    /// straight to the DirectComposition D3D11 renderer via `render_sheet` (skipping CPU rasterization).
+    #[cfg(windows)]
+    pub(crate) fn paint_desktop_gpu(
+        &mut self,
+        snap: &Snapshot,
+        takeover_alpha: u8,
+        force_takeover: bool,
+        mut show_layered: impl FnMut(&Panel, [u32; 4]),
+        mut render_sheet: impl FnMut(&Canvas, super::TessellatedFrame, &gpu_sheet::PostSpec) -> Result<bool, String>,
+    ) -> Result<bool, String> {
+        self.say_presented();
+        for panel in &mut self.list {
+            panel.acknowledged = None;
+        }
+        self.follow_tab();
+        let time = self.clock.unwrap_or_else(|| self.started.elapsed().as_secs_f64());
+        let live = !snap.settings.reduce_motion;
+        self.paint_list_serial(time, live, false, &mut show_layered);
+        let Some((frame, post)) = self.tessellate_takeover_gpu(snap, time, takeover_alpha, force_takeover) else {
+            return Ok(false);
+        };
+        render_sheet(&self.stage.canvas, frame, &post)
+    }
+
+    /// VR GPU path: keeps non-sheet parts on the async worker (or serial fallback), and updates `SheetBack` + `Takeover`
+    /// directly in `gpu`'s D3D11 render targets so SteamVR receives a GPU-composited texture with zero CPU pixel copies.
+    /// Returns `Ok(Some((top, back_px)))` whenever either `SheetBack` or `Takeover` updated and needs composing to SteamVR.
+    #[cfg(windows)]
+    pub(crate) fn paint_vr_gpu(
+        &mut self,
+        snap: &Snapshot,
+        top: u32,
+        mut show_other: impl FnMut(&Panel, [u32; 4]),
+        gpu: &mut gpu_sheet::GpuSheetRenderer,
+    ) -> Result<Option<(u32, [u32; 2])>, String> {
+        self.say_presented();
+        for panel in &mut self.list {
+            panel.acknowledged = None;
+        }
+        self.follow_tab();
+        let time = self.clock.unwrap_or_else(|| self.started.elapsed().as_secs_f64());
+        let live = !snap.settings.reduce_motion;
+        if self.stage.async_pages {
+            self.paint_async_non_sheet_parts(time, &mut show_other);
+        } else {
+            self.paint_list_serial(time, live, true, &mut show_other);
+        }
+        let Some(page_px) = self.takeover.as_ref().map(|p| p.px) else {
+            return Ok(None);
+        };
+        let force_page = !gpu.has_page(page_px);
+        let mut page_updated = false;
+        if let Some((frame, post)) = self.tessellate_takeover_gpu(snap, time, 255, force_page) {
+            page_updated = gpu.update_vr_page(&self.stage.canvas, frame, &post)?;
+        }
+        let mut back_updated = false;
+        let mut back_px = None;
+        if let Some(back) = self.list.iter_mut().find(|p| p.zone == Zone::SheetBack) {
+            back_px = Some(back.px);
+            let force_back = !gpu.has_back(back.px);
+            if back.dirty || !back.painted || force_back {
+                let first = !back.painted;
+                back.dirty = false;
+                let items_at = Instant::now();
+                back.items = panels::items(back.zone, back.logical, &self.facts);
+                super::record_phase(4, items_at.elapsed());
+                let pressed_act = back.pressed.and_then(|n| back.items.get(n)).map(|i| i.action);
+                back.hover = self.header_pointer.and_then(|p| panels::hit(&back.items, p));
+                back.pressed = pressed_act.and_then(|a| back.items.iter().position(|i| i.action == a));
+                orbiters_ui::anim::set_live(back.canvas.ctx(), live);
+                let (zone, size, hover, pressed) = (back.zone, back.logical, back.hover, back.pressed);
+                let facts = &self.facts;
+                let frame = back.canvas.tessellate_frame(time, |p| panels::paint(p, zone, size, facts, hover, pressed));
+                let back_post = gpu_sheet::PostSpec::plain(back.px[0] as f32 / back.logical.x, 255, self.facts.orbit.retro_color);
+                back_updated = gpu.update_vr_back(&back.canvas, frame, &back_post)?;
+                back.painted = true;
+                back.again = false;
+                back.displayed = Some(self.facts.clone());
+                back.dirty = first;
+            }
+        }
+        let Some(back_px) = back_px else {
+            return Ok(None);
+        };
+        if (page_updated || back_updated) && gpu.has_back(back_px) && gpu.has_page(page_px) {
+            Ok(Some((top, back_px)))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn paint_serial(&mut self, snap: &Snapshot, mut show: impl FnMut(&Panel, [u32; 4])) {
+        let time = self.clock.unwrap_or_else(|| self.started.elapsed().as_secs_f64());
+        let live = !snap.settings.reduce_motion;
+        let threaded = self.stage.async_pages && self.takeover.is_some() && self.facts.sheet.is_some_and(|s| !matches!(s, Sheet::Worlds | Sheet::Menu));
+        self.paint_list_serial(time, live, threaded, &mut show);
+        let art = &self.art;
         if self.takeover.is_none() {
             return;
         }
@@ -5887,8 +6200,8 @@ impl Panels {
                     // The avatar gun's and Public Avatars' avatars in view: their pictures (the headset's pages ask the same way, batch 1205).
                     avatar_pictures_into(&mut facts, sheet, &mut self.gun_pictures, &mut self.avatar_pictures, &self.backend, gun_chosen(snap), &ctx, &crate::overlay::PaintTextures::of(&ctx), ctx.input(|i| i.time));
                     let (hover, pressed) = (panel.hover, panel.pressed);
-                    // Results captured the current host data; later arrivals set this flag again.
-                    if sheet == Sheet::Results { stage.host.dirty = false; }
+                    // Results and VideoHistory captured the current host data; later arrivals set this flag again.
+                    if matches!(sheet, Sheet::Results | Sheet::VideoHistory) { stage.host.dirty = false; }
                     if stage.async_pages {
                         if let Some(worlds) = stage.worlds.as_mut() {
                             for visit in &mut facts.worlds_visited {
@@ -7843,5 +8156,39 @@ mod desktop_typing_audit_tests {
         send_keys(&mut p, &mut snap, &[KeyInput::Escape]);
         assert!(!p.typing(), "Escape leaves Social search");
         assert_eq!(p.facts.sheet, Some(Sheet::Social));
+    }
+
+    /// Regression for batch 1210: `Sheet::VideoHistory` cleared `stage.host.dirty` nowhere, so once
+    /// `stage.host.dirty` was set (on opening the sheet), every turn at rest repainted the full page.
+    #[test]
+    fn video_history_at_rest_does_not_repaint_continuously() {
+        let snap = crate::screenshot::idle_snapshot(&orbiters_core::settings::Settings::default(), &[]);
+        let backend: Ctl = std::sync::Arc::new(crate::screenshot::Still);
+        let mut p = Panels::new(backend, 1.0, true);
+        let client = egui::vec2(1280.0, 720.0);
+        p.takeover_place = zones::place(Zone::Takeover, client);
+        p.back_place = zones::place(Zone::SheetBack, client);
+        p.set_open(Some(Around::QuickMenu), zones::layout(Around::QuickMenu, client), &snap);
+        p.history.stand_in(panels::history_sheet::sample(20, 1_800_000_000));
+        p.open_sheet(Sheet::VideoHistory, panels::history_sheet::TITLE, &snap);
+        // Settle the initial two paints (first paint + font atlas settle).
+        for _ in 0..4 {
+            p.follow(&snap, 0);
+            p.step_springs(0.05);
+            p.paint(&snap, |_, _| {});
+        }
+        // Now at rest with no input: zero Takeover paints across 20 turns.
+        let mut takeover_paints = 0usize;
+        for _ in 0..20 {
+            p.follow(&snap, 0);
+            p.step_springs(0.016);
+            p.paint(&snap, |panel, _| {
+                if panel.zone == Zone::Takeover {
+                    takeover_paints += 1;
+                }
+            });
+        }
+        assert_eq!(takeover_paints, 0, "VideoHistory must not repaint at rest");
+        assert!(!p.stage.host.dirty, "stage.host.dirty cleared once VideoHistory painted");
     }
 }

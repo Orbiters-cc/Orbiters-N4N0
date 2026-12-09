@@ -103,8 +103,6 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let mut wheel_coming_seen = false;
     // When VRChat's camera panel was last seen, as said to the service (it is part of what proves a live camera before a recording), at most twice a second.
     let mut panel_seen_ns: Option<u64> = None;
-    // VRChat's camera panel as ours showed round it last turn: its picture is what translation reads while the camera's Translate tile is on (batch 1206).
-    let mut camera_shown: Option<egui::Rect> = None;
     let mut frames_seen = FrameRate::default();
     let mut clicks = Clicks::start();
     let mut corner = Corner::default();
@@ -256,7 +254,6 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             pill.show(None, pos2(0.0, 0.0), vec2(0.0, 0.0));
             camera.reset();
             panel_seen_ns = None;
-            camera_shown = None;
             looker.ask(None);
             let _ = looker.answers();
             camera_log.turn(turn.elapsed(), false, None, camera.take_went(), snap.camera_open_said, vec2(0.0, 0.0), false);
@@ -416,7 +413,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             pointer.stop();
             super::super::vr_log::line(&format!("desk mismatch: {kind:?} pressed, ours now follow {open:?}")); // i18n: not shown (a log's line)
         }
-        camera_shown = panel.filter(|_| open == Some(Around::Camera));
+        let camera_shown = panel.filter(|_| open == Some(Around::Camera));
         let places = match (open, panel) {
             (Some(Around::Camera), Some(panel)) => zones::camera_on_screen(panel, size),
             (Some(menu), _) => zones::layout_as(menu, size, snap.settings.orbit.layout == orbiters_core::settings::OrbitLayout::Strip),

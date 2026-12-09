@@ -3004,7 +3004,7 @@ mod tests {
             quads: vec![quad_over(99, Rect::from_min_size(pos2(400., 250.), egui::vec2(80., 30.)), size)],
             lines: 1,
             activity: Activity::Looking,
-            waiting_s: None,
+            ..Default::default()
         };
         assert!(!publish_scene_if_current(&shared, epoch_before, make_scene(), v, 1, None));
         assert!(shared.locked().scene.is_none(), "stale OCR result leaked into new scene");

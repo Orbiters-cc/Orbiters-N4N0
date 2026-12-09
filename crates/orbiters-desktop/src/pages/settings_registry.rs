@@ -320,8 +320,8 @@ pub static ENTRIES: &[Entry] = &[
             (!matches!(s.account.state, crate::state::AccountState::SignedIn { .. } | crate::state::AccountState::Offline { username: Some(_) })).then_some(mark("Shown once you are signed in to Orbiters"))
         }),
     e("account.world-notices", Account, mark("Orbiters account"), NOTICES_SWITCH, NOTICES_SWITCH_WHY, mark("notice prompt reminder world 3D picture")).controls(&["explorer-world-notices"]),
-    e("account.vrchat", Account, mark("VRChat account"), mark("VRChat account"), mark("Instead of Orbiters' shared account: friends, instances and pictures come from yours."), mark("login password two-factor 2FA code connect friends instances"))
-        .rows(&[mark("Username"), mark("Password"), mark("Authenticator code"), mark("Email code"), mark("Recovery code"), super::sign_in_words::ORBITERS_FIRST, super::sign_in_words::NOT_OPEN])
+    e("account.vrchat", Account, mark("VRChat account"), mark("VRChat account"), mark("Instead of Orbiters' shared account: friends, instances and pictures come from yours."), mark("login password qr code two-factor 2FA code connect friends instances"))
+        .rows(&[mark("QR code"), mark("Username"), mark("Password"), mark("Authenticator code"), mark("Email code"), mark("Recovery code"), super::sign_in_words::ORBITERS_FIRST, super::sign_in_words::NOT_OPEN])
         .gate(Gate::VrchatLogin)
         .whole().controls(&["vrchat-username", "vrchat-factor-code", mark("Show the password"), mark("Hide the password"), super::sign_in_words::SIGN_IN_ORBITERS]),
     e("account.vrchat-links", Account, super::vrchat_link_card::CARD, super::vrchat_link_card::CARD, mark("The VRChat accounts linked to your Orbiters account: how each was linked, the primary one, Confirm and Unlink."), mark("link linked accounts alt alternate several primary unlink confirm friend request"))
@@ -622,6 +622,10 @@ pub static ACTIONS: &[(&str, &str)] = &[
     // Signing in to VRChat: the form's steps and what follows a failure.
     (mark("VRChat account"), mark("Sign in to VRChat")),
     (mark("VRChat account"), mark("Signing in…")),
+    (mark("VRChat account"), mark("Sign in with a QR code")),
+    (mark("VRChat account"), mark("Get a new QR code")),
+    (mark("VRChat account"), mark("Use password instead")),
+    (mark("VRChat account"), mark("Try again")),
     // My devices: the code, joining, adding, refusing, removing, leaving, answering a start over and starting again are presses,
     // not choices kept.
     (mark("My devices"), mark("Save")),

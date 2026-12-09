@@ -1,12 +1,13 @@
 //! Synthetic account states: no live network, credentials or session files.
 use super::{Page, Scenario};
-use crate::controller::vrchat_login::{Picture, Recovery, Status};
+use crate::controller::vrchat_login::{Picture, QrLogin, QrState, Recovery, Status};
 use crate::state::AccountState;
 use orbiters_core::vrchat_api::{TwoFactor, User};
 
 /// Sync 1130 S's scenes, verified for a made-up member whom the scenario's service stands in as signed in to Orbiters
 /// (`vrchat_kept::member`): else the service would show the session as waiting for Orbiters.
 pub(super) const SYNC_S: [&str; 2] = ["vrchat-login-shared", "vrchat-login-from-device"];
+pub(super) const QR: [&str; 4] = ["vrchat-login-signed-out", "vrchat-login-qr-waiting", "vrchat-login-qr-expired", "vrchat-login-qr-denied"];
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let base = scenarios[0].snapshot.clone();
@@ -29,6 +30,9 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         // taken ("Getting your sign-in from Desk PC…").
         "vrchat-login-shared",
         "vrchat-login-from-device",
+        "vrchat-login-qr-waiting",
+        "vrchat-login-qr-expired",
+        "vrchat-login-qr-denied",
     ] {
         let mut snapshot = base.clone();
         snapshot.account.state = AccountState::SignedIn { username: "Desktop Tester".into() };
@@ -47,8 +51,12 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             status.known = Some(User { id: "usr_screenshot".into(), display_name: "Desktop Tester".into(), ..Default::default() });
             status.from_device = Some("Desk PC".into());
         }
-        if SYNC_S.contains(&name) {
-            status.verified_for = Some(orbiters_core::launcher::VerifiedFor { epoch: 1, member: "00000000000000000000000000000b29".into(), user: Some("usr_screenshot".into()) });
+        if SYNC_S.contains(&name) || QR.contains(&name) {
+            status.verified_for = Some(orbiters_core::launcher::VerifiedFor {
+                epoch: 1,
+                member: "00000000000000000000000000000b29".into(),
+                user: SYNC_S.contains(&name).then(|| "usr_screenshot".into()),
+            });
         }
         if name == "vrchat-login-signed-in" {
             status.user = Some(User { id: "usr_screenshot".into(), display_name: "Desktop Tester".into(), ..Default::default() });
@@ -89,6 +97,18 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         if name == "vrchat-login-disabled" {
             status.allowed = false;
         }
+        if name == "vrchat-login-qr-waiting" {
+            status.qr = Some(QrLogin {
+                state: QrState::Waiting { url: "https://vrchat.com/home/device?userCode=DEMO-QR00".into() },
+                expires_at: Some(272),
+            });
+        }
+        if name == "vrchat-login-qr-expired" {
+            status.qr = Some(QrLogin { state: QrState::Expired, expires_at: None });
+        }
+        if name == "vrchat-login-qr-denied" {
+            status.qr = Some(QrLogin { state: QrState::Denied, expires_at: None });
+        }
         snapshot.vrchat_login = status;
         scenarios.push(Scenario {
             name,
@@ -99,7 +119,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             open_detail: false,
             toasts: vec![],
             pointer: None,
-            scroll: 0.0,
+            scroll: if QR.contains(&name) { 260.0 } else { 0.0 },
             world: None,
             home: None,
             library: None,
@@ -130,7 +150,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             open_detail: false,
             toasts: vec![],
             pointer: None,
-            scroll: 0.0,
+            scroll: if QR.contains(&name) { 260.0 } else { 0.0 },
             world: None,
             home: None,
             library: None,

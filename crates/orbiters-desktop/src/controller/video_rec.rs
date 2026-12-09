@@ -187,7 +187,7 @@ pub fn folder_revision(dir: &Path) -> u64 {
     hasher.finish()
 }
 
-fn has_live_spout_camera(preferred: &str) -> bool {
+pub(super) fn has_live_spout_camera(preferred: &str) -> bool {
     #[cfg(windows)]
     {
         let senders = orbiters_spout::list_senders();
@@ -250,7 +250,6 @@ impl Controller {
             VideoStartPlan::DesktopWindow => (orbiters_video::VideoTarget::DesktopWindow { hwnd: None }, true),
         };
         let settings = snap.settings.video.clone();
-        let osc_enabled = snap.settings.osc.enabled;
         let world = snap.vrchat.world.clone();
         let taken = orbiters_core::visited::now();
         let session = now;
@@ -297,8 +296,8 @@ impl Controller {
 
                 // Point 1: Camera out but not streaming -> switch VRChat's camera to Stream over OSC via the
                 // single shared camera stream owner, and restore its exact previous settings on every exit path.
-                if target == orbiters_video::VideoTarget::SpoutCamera && osc_enabled {
-                    let lease = ctl.acquire_video_stream(pid, &control);
+                if target == orbiters_video::VideoTarget::SpoutCamera {
+                    let lease = ctl.acquire_video_stream(pid, &control, &preferred_spout);
                     if lease.acquired {
                         stream_guard.active = true;
                         if lease.switched {
@@ -321,6 +320,8 @@ impl Controller {
                         }
                     } else if ctl.view().camera_open_said == Some(false) {
                         anyhow::bail!("{}", tr("Open VRChat's camera first to record a video."));
+                    } else {
+                        anyhow::bail!("{}", tr("In VRChat's camera, choose Stream mode and enable Spout Stream, then press Video again."));
                     }
                 }
 
@@ -653,6 +654,19 @@ mod tests {
             recv_osc(&vrchat, Duration::from_millis(250)),
             vec![(CAMERA_STREAMING.into(), rosc::OscType::Bool(false)), (CAMERA_MODE.into(), rosc::OscType::Int(2))]
         );
+        ctl.shutdown();
+    }
+
+    #[test]
+    fn video_uses_received_camera_settings_only_for_the_current_route() {
+        let (ctl, socket) = osc_controller();
+        ctl.on_osc(vec![(CAMERA_MODE.into(), vec![OscValue::Int(3)]), (CAMERA_STREAMING.into(), vec![OscValue::Bool(false)])], orbiters_core::clock::now_ns());
+        assert!(ctl.acquire_camera_stream_status(STREAM_OWNER_VIDEO, &[]).switched);
+        assert_eq!(recv_osc(&socket, Duration::from_millis(60)), vec![(CAMERA_MODE.into(), rosc::OscType::Int(2))]);
+        ctl.camera_route_changed();
+        ctl.release_camera_stream(STREAM_OWNER_VIDEO);
+        assert!(!ctl.acquire_camera_stream_status(STREAM_OWNER_VIDEO, &[]).acquired);
+        assert!(recv_osc(&socket, Duration::from_millis(500)).is_empty());
         ctl.shutdown();
     }
 

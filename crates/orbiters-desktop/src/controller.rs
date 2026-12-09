@@ -61,6 +61,7 @@ struct OscValues {
     camera_received: Option<bool>,
     camera_closed_at: Option<u64>,
     camera_choice_epoch: u64,
+    camera_read_since: u64,
     camera_command: Option<(i32,u64)>,
     /// The camera modes the app wrote on this connection, with when it last wrote each: a Mode received within
     /// [`CAMERA_ECHO_WINDOW_NS`] of the app writing it may be VRChat's echo, never proof of a camera opened.
@@ -1942,7 +1943,7 @@ impl Controller {
     /// (VRChat 2025.3.3 and later), remembering how the camera was. Spout Stream goes on a moment after the camera
     /// opens in Stream mode.
     fn open_stream_camera(self: &Shared, vrchat: &[(String, OscValue)]) {
-        self.acquire_camera_stream(0, vrchat);
+        self.acquire_camera_stream(STREAM_OWNER_CAPTURE, vrchat);
     }
 
     fn received_camera_closed(&self, evidence:&OscValues) -> bool {
@@ -1960,15 +1961,35 @@ impl Controller {
         self.acquire_stream_locked(owners, owner, vrchat)
     }
 
-    fn acquire_video_stream(self: &Shared, pid: u32, control: &orbiters_video::RecordingControl) -> CameraStreamLease {
+    fn acquire_video_stream(self: &Shared, pid: u32, control: &orbiters_video::RecordingControl, preferred: &str) -> CameraStreamLease {
         // Keep the previous owner from restoring between reading Stream and joining it.
         let owners = self.camera_stream_owners.locked();
         let route = self.camera_route.load(Ordering::Acquire);
         let choice = self.osc_values.locked().camera_choice_epoch;
-        let values = self.camera_values();
+        let already_live = video_rec::has_live_spout_camera(preferred);
+        let values = if already_live || !self.view().settings.osc.enabled { Vec::new() } else { self.camera_values() };
         let snap = self.view();
         if snap.vrchat.pid != Some(pid) || snap.vrchat.runs.len() > 1 || self.camera_route.load(Ordering::Acquire) != route
             || self.osc_values.locked().camera_choice_epoch != choice || !control.visible(clock::now_ns()) {
+            return CameraStreamLease { acquired: false, switched: false };
+        }
+        if already_live {
+            // Reserve the running producer even with OSC off. There is nothing to write or put back.
+            let evidence = self.osc_values.locked();
+            if snap.camera_open_said == Some(false) || self.received_camera_closed(&evidence) {
+                return CameraStreamLease { acquired: false, switched: false };
+            }
+            if let Some(before) = self.camera_before.locked().as_mut() {
+                if !self.same_stream_camera(before, &evidence) {
+                    return CameraStreamLease { acquired: false, switched: false };
+                }
+                before.video = true;
+            }
+            let mut owners = owners;
+            owners[STREAM_OWNER_VIDEO] = true;
+            return CameraStreamLease { acquired: true, switched: false };
+        }
+        if !snap.settings.osc.enabled {
             return CameraStreamLease { acquired: false, switched: false };
         }
         self.acquire_stream_locked(owners, STREAM_OWNER_VIDEO, &values)
@@ -1995,10 +2016,12 @@ impl Controller {
             return CameraStreamLease { acquired: true, switched: false };
         }
         let value = |path: &str| {
-            vrchat
-                .iter()
-                .find(|(p, _)| p == path)
-                .map(|(_, v)| v.clone())
+            let queried = vrchat.iter().find(|(p, _)| p == path).map(|(_, v)| v.clone());
+            if queried.is_some() || owner != STREAM_OWNER_VIDEO {
+                return queried;
+            }
+            evidence.latest.get(path).filter(|(_, at)| *at > evidence.camera_read_since)
+                .and_then(|(values, _)| values.first().cloned())
         };
         let mode = match value(CAMERA_MODE) {
             Some(OscValue::Int(m)) => m,
@@ -2124,7 +2147,7 @@ impl Controller {
 
     /// Puts VRChat's camera back as it was before recording opened it.
     fn restore_camera(&self) {
-        self.release_camera_stream(0);
+        self.release_camera_stream(STREAM_OWNER_CAPTURE);
     }
 
     /// The other VRChats' Spout Stream back on, unless a recording or a code scan still streams here.
@@ -2262,6 +2285,7 @@ impl Controller {
     /// Another VRChat's camera from now on ([`Controller::apply_keeper_camera`]).
     pub(super) fn camera_route_changed(&self) {
         self.camera_route.fetch_add(1, Ordering::AcqRel);
+        self.osc_values.locked().camera_read_since = clock::now_ns();
     }
 
     fn invalidate_kit(&self, avatar: Option<String>) {
@@ -2636,7 +2660,7 @@ impl Controller {
         let echo = mode.is_some_and(|mode| osc.camera_command.is_some_and(|(written,_)| written == mode));
         if echo { log_info!("camera Mode app echo ignored at {at_ns}: {mode:?}", at_ns = at_ns, mode = mode); } // i18n: not shown (diagnostics)
         // Command provenance lasts for this connection; a close permits a real reopening.
-        if mode == Some(0) { osc.camera_command=None; osc.camera_closed_at=Some(at_ns); }
+        if mode == Some(0) { osc.camera_command=None; osc.camera_closed_at=Some(at_ns); osc.camera_read_since = at_ns; }
         let camera = if echo { None } else { camera };
         if let Some(open) = camera {
             // Same-mode reopening is a visibility hint, but a previously commanded value
@@ -2686,7 +2710,7 @@ impl Controller {
             });
             if !open {
                 self.camera_scan.locked().take();
-                self.release_camera_stream(1);
+                self.release_camera_stream(STREAM_OWNER_QR);
                 // Not on the OSC receiving thread: putting the camera back may wait for a press's question to VRChat (half a second).
                 if !self.osc_action(|c| c.camera_translate_ends(false)) {
                     self.camera_translate_ends(false);
@@ -3227,7 +3251,7 @@ impl Controller {
         let generation=self.osc_generation.fetch_add(1,Ordering::AcqRel)+1;
         self.camera_route_changed();
         self.camera_scan.locked().take();
-        self.release_camera_stream(1);
+        self.release_camera_stream(STREAM_OWNER_QR);
         self.invalidate_kit(None);
         self.update(|s| { s.camera_tools.qr_generation+=1; s.camera_tools.qr=camera_tools::Qr::Off; s.camera_open_said = None; s.orbit.camera_panel_seen_ns = None; });
         { let mut osc=self.osc_values.locked(); osc.camera_received=None; osc.camera_closed_at=None; osc.camera_command=None; osc.camera_commanded.clear(); }

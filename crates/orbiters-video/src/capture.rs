@@ -283,13 +283,14 @@ impl Drop for WgcWindowCapture {
 }
 
 impl WgcWindowCapture {
-    fn open(hwnd: HWND, device: ID3D11Device, context: ID3D11DeviceContext) -> anyhow::Result<Self> {
+    fn open(hwnd: HWND, pid: u32, device: ID3D11Device, context: ID3D11DeviceContext) -> anyhow::Result<Self> {
         let dxgi: IDXGIDevice = device.cast().context("IDXGIDevice")?; // i18n: not shown
         let winrt: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }
             .and_then(|d| d.cast())
             .context("CreateDirect3D11DeviceFromDXGIDevice")?; // i18n: not shown
         let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().context("IGraphicsCaptureItemInterop")?; // i18n: not shown
         let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(hwnd) }.context("CreateForWindow")?; // i18n: not shown
+        verify_target_window(hwnd, pid)?;
         let size = item.Size().context("GraphicsCaptureItem::Size")?; // i18n: not shown
         anyhow::ensure!(size.Width >= 2 && size.Height >= 2, "{}", tr("VRChat's window did not deliver a frame. Make sure it is not minimized."));
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size)
@@ -622,7 +623,7 @@ fn record_window(
     anyhow::ensure!(init_w >= 2 && init_h >= 2, "{}", tr("VRChat's window did not deliver a frame. Make sure it is not minimized."));
 
     let (device, context) = create_video_device()?;
-    let mut wgc = WgcWindowCapture::open(hwnd, device.clone(), context.clone())?;
+    let mut wgc = WgcWindowCapture::open(hwnd, config.vrchat_pid, device.clone(), context.clone())?;
     let (_, w, h) = output_dimensions(init_w, init_h, config.settings.resolution, config.settings.framing, config.settings.crop_to_guide);
     let fps = config.settings.fps.as_u32();
     let base = video_base(&config.world_name);

@@ -1427,8 +1427,16 @@ pub fn aggregate_with_tz(
     let friend_in_joint = intersect_intervals(&friend_clipped, &joint_obs_clipped);
     let overlap_clipped = intersect_intervals(&friend_clipped, &owner_clipped);
 
-    let weighted_recent = period.recency_weighted();
-    let recent_cutoff = weighted_recent.then_some(now - RECENT_WINDOW_DAYS * 86_400);
+    let recent_cutoff = period.recency_weighted().then_some(now - RECENT_WINDOW_DAYS * 86_400);
+    // Weighting only applies on periods > 30 days where observed time actually spans both sides of the 30-day cutoff.
+    let has_both_sides = recent_cutoff.is_some_and(|cut| {
+        let before = friend_obs_clipped.iter().any(|iv| iv.start < cut)
+            || joint_obs_clipped.iter().any(|iv| iv.start < cut);
+        let after = friend_obs_clipped.iter().any(|iv| iv.end > cut)
+            || joint_obs_clipped.iter().any(|iv| iv.end > cut);
+        before && after
+    });
+    let weighted_recent = period.recency_weighted() && has_both_sides;
     let weight = if weighted_recent { RECENT_WEIGHT } else { 1.0 };
 
     let partial_history = match (period.days(), collecting_since) {
@@ -2360,5 +2368,35 @@ mod tests {
         let hm_tiny = aggregate_with_tz(ALICE, &tiny, Period::Days7, now, &|_| 0);
         assert_eq!(hm_tiny.peak_day, None);
         assert_eq!(hm_tiny.peak_hours, None);
+    }
+
+    #[test]
+    fn twelve_day_history_within_ninety_day_period_does_not_claim_recency_weighting() {
+        let now = utc(2026, 12, 9, 20, 0);
+        let twelve_days_ago = now - 12 * 86_400;
+        let s = now - 2 * 86_400;
+        let raw = PersonPresenceRaw {
+            friend_sessions: vec![Interval::new(s, s + 3600)],
+            friend_observed: vec![Interval::new(twelve_days_ago, now)],
+            ..Default::default()
+        };
+        for p in Period::ALL {
+            let hm = aggregate_with_tz(ALICE, &raw, p, now, &|_| 0);
+            assert!(
+                !hm.weighted_recent,
+                "12-day history has no observation before 30d cutoff, so weighted_recent must be false for {p:?}"
+            );
+        }
+
+        // With observation on both sides of the 30d cutoff, ONLY Days90 reports weighted_recent = true.
+        let long_raw = PersonPresenceRaw {
+            friend_sessions: vec![Interval::new(now - 60 * 86_400, now - 60 * 86_400 + 3600), Interval::new(s, s + 3600)],
+            friend_observed: vec![Interval::new(now - 65 * 86_400, now)],
+            ..Default::default()
+        };
+        for p in Period::ALL {
+            let hm = aggregate_with_tz(ALICE, &long_raw, p, now, &|_| 0);
+            assert_eq!(hm.weighted_recent, p == Period::Days90, "weighted_recent mismatch for {p:?}");
+        }
     }
 }

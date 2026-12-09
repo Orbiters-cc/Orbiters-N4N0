@@ -9,46 +9,90 @@ use orbiters_ui::icons;
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets;
 
-/// Colour-blind-safe luminance-monotonic ramp for Friend Presence (deep slate-teal -> Orbiters mint-cyan -> ice-mint).
-/// Separates cleanly from [`overlap_color`] under deuteranopia, protanopia, tritanopia, and grayscale.
-pub fn friend_color(intensity: u8, empty: Color32) -> Color32 {
+/// Colour-blind-safe luminance-monotonic ramp for Friend Presence (mid-teal -> Orbiters mint-cyan -> ice-mint).
+/// Starts well above observed-zero luminance on both desktop and overlay composited backgrounds, and separates
+/// cleanly from [`overlap_color`] under deuteranopia, protanopia, tritanopia, and grayscale.
+pub fn friend_color(intensity: u8, known_zero: Color32) -> Color32 {
     if intensity == 0 {
-        return empty;
+        return known_zero;
     }
-    let t = intensity as f32 / 255.0;
-    const S0: Color32 = Color32::from_rgb(0x13, 0x30, 0x38);
-    const S1: Color32 = Color32::from_rgb(0x17, 0x73, 0x82);
-    const S2: Color32 = Color32::from_rgb(0x26, 0xc9, 0xb5);
-    const S3: Color32 = Color32::from_rgb(0xa4, 0xf7, 0xee);
+    let t = (intensity.saturating_sub(1)) as f32 / 254.0;
+    const S0: Color32 = Color32::from_rgb(0x1d, 0x64, 0x72);
+    const S1: Color32 = Color32::from_rgb(0x22, 0x98, 0xa3);
+    const S2: Color32 = Color32::from_rgb(0x3e, 0xd1, 0xbd);
+    const S3: Color32 = Color32::from_rgb(0xb6, 0xfb, 0xf2);
     ramp4(S0, S1, S2, S3, t)
 }
 
-/// Colour-blind-safe luminance-monotonic ramp for Common Presence (deep warm umber -> amber -> sunlit gold).
-pub fn overlap_color(intensity: u8, empty: Color32) -> Color32 {
+/// Colour-blind-safe luminance-monotonic ramp for Common Presence (warm ochre -> bright amber -> sunlit gold).
+/// Starts well above observed-zero luminance on both desktop and overlay composited backgrounds.
+pub fn overlap_color(intensity: u8, known_zero: Color32) -> Color32 {
     if intensity == 0 {
-        return empty;
+        return known_zero;
     }
-    let t = intensity as f32 / 255.0;
-    const S0: Color32 = Color32::from_rgb(0x36, 0x24, 0x16);
-    const S1: Color32 = Color32::from_rgb(0x9a, 0x58, 0x1e);
-    const S2: Color32 = Color32::from_rgb(0xec, 0xa2, 0x3a);
-    const S3: Color32 = Color32::from_rgb(0xff, 0xe4, 0xa6);
+    let t = (intensity.saturating_sub(1)) as f32 / 254.0;
+    const S0: Color32 = Color32::from_rgb(0x7e, 0x51, 0x20);
+    const S1: Color32 = Color32::from_rgb(0xbd, 0x79, 0x25);
+    const S2: Color32 = Color32::from_rgb(0xf2, 0xae, 0x42);
+    const S3: Color32 = Color32::from_rgb(0xff, 0xeb, 0xb3);
     ramp4(S0, S1, S2, S3, t)
 }
+
+/// Quiet recessed fill for an UNKNOWN (never observed) cell.
+pub fn unknown_fill(on_overlay: bool) -> Color32 {
+    if on_overlay {
+        Color32::from_black_alpha(64)
+    } else {
+        theme::black(0.22)
+    }
+}
+
+/// Subtle outline for an UNKNOWN (never observed) cell so it reads distinctly from an observed 0% cell.
+pub fn unknown_stroke(on_overlay: bool) -> Stroke {
+    let col = if on_overlay {
+        Color32::from_white_alpha(18)
+    } else {
+        theme::white(0.06)
+    };
+    Stroke::new(0.75, col)
+}
+
+/// Solid neutral muted fill for an OBSERVED ZERO (0% online during observed time) cell.
+pub fn known_zero_fill(on_overlay: bool) -> Color32 {
+    if on_overlay {
+        Color32::from_white_alpha(26)
+    } else {
+        theme::white(0.08)
+    }
+}
+
+/// Fill and optional stroke for one cell `(day, hour)`, distinguishing unknown, observed zero, and positive shares.
+pub fn cell_style(grid: &HeatmapGrid, day: u8, hour: u8, overlap: bool, on_overlay: bool) -> (Color32, Option<Stroke>) {
+    if !grid.is_observed(day, hour) {
+        return (unknown_fill(on_overlay), Some(unknown_stroke(on_overlay)));
+    }
+    let val = grid.intensity_at(day, hour);
+    let kz = known_zero_fill(on_overlay);
+    let fill = if overlap { overlap_color(val, kz) } else { friend_color(val, kz) };
+    (fill, None)
+}
+
+/// Absolute legend swatch intensities representing `0%`, `25%`, `50%`, `75%`, `100%` on the perceptual scale.
+pub const LEGEND_LEVELS: [u8; 5] = [0, 91, 152, 206, 255];
 
 /// Accent colour used for common-presence badges and progress bar.
-pub const OVERLAP_ACCENT: Color32 = Color32::from_rgb(0xec, 0xa2, 0x3a);
+pub const OVERLAP_ACCENT: Color32 = Color32::from_rgb(0xf2, 0xae, 0x42);
 /// Accent colour used for friend-presence highlights.
-pub const FRIEND_ACCENT: Color32 = Color32::from_rgb(0x26, 0xc9, 0xb5);
+pub const FRIEND_ACCENT: Color32 = Color32::from_rgb(0x3e, 0xd1, 0xbd);
 
 fn ramp4(s0: Color32, s1: Color32, s2: Color32, s3: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
-    if t < 0.45 {
-        theme::mix(s0, s1, t / 0.45)
-    } else if t < 0.80 {
-        theme::mix(s1, s2, (t - 0.45) / 0.35)
+    if t < 0.35 {
+        theme::mix(s0, s1, t / 0.35)
+    } else if t < 0.70 {
+        theme::mix(s1, s2, (t - 0.35) / 0.35)
     } else {
-        theme::mix(s2, s3, (t - 0.80) / 0.20)
+        theme::mix(s2, s3, (t - 0.70) / 0.30)
     }
 }
 
@@ -123,23 +167,26 @@ pub fn fmt_date(unix_secs: i64) -> String {
     format!("{month} {}, {}", dt.day(), dt.year())
 }
 
-/// Hover/laser tooltip text for a single `(day, hour)` cell.
+/// Hover/laser tooltip text for a single `(day, hour)` cell, distinguishing unknown, observed zero, and positive shares.
 pub fn cell_tooltip(hm: &PresenceHeatmap, overlap: bool, day: u8, hour: u8) -> String {
     let grid = if overlap { &hm.overlap } else { &hm.friend };
-    let pct = grid.share_at(day, hour);
     let d = day_short(day);
     let from = fmt_hour(hour);
     let to = fmt_hour(hour + 1);
+    if !grid.is_observed(day, hour) {
+        return orbiters_i18n::tr!("{day} · {from}–{to} · No data recorded for this hour", day = d, from = from, to = to);
+    }
+    let pct = grid.share_at(day, hour);
     if overlap {
         if pct > 0 {
-            orbiters_i18n::tr!("{day} · {from}–{to} · Both online {pct}% of the time", day = d, from = from, to = to, pct = pct)
+            orbiters_i18n::tr!("{day} · {from}–{to} · Both online {pct}% of observed time", day = d, from = from, to = to, pct = pct)
         } else {
-            orbiters_i18n::tr!("{day} · {from}–{to} · No common presence", day = d, from = from, to = to)
+            orbiters_i18n::tr!("{day} · {from}–{to} · 0% common presence (observed)", day = d, from = from, to = to)
         }
     } else if pct > 0 {
-        orbiters_i18n::tr!("{day} · {from}–{to} · Online {pct}% of the time", day = d, from = from, to = to, pct = pct)
+        orbiters_i18n::tr!("{day} · {from}–{to} · Online {pct}% of observed time", day = d, from = from, to = to, pct = pct)
     } else {
-        orbiters_i18n::tr!("{day} · {from}–{to} · Not seen online", day = d, from = from, to = to)
+        orbiters_i18n::tr!("{day} · {from}–{to} · Offline (0% of observed time)", day = d, from = from, to = to)
     }
 }
 
@@ -161,10 +208,18 @@ pub fn sessions_label(count: u32) -> String {
     fill(&tr_n("{count} session", "{count} sessions", count as u64), &[("count", &count)])
 }
 
-/// Summary line for common presence (`Peak overlap: Sun, 21:00–23:00`).
-pub fn overlap_summary(hm: &PresenceHeatmap) -> String {
+/// Plain-word common presence headline stating the denominator (`You were in VRChat for 10% of their playtime`).
+pub fn overlap_headline(hm: &PresenceHeatmap) -> String {
     if !hm.has_owner_data {
         return tr("Play VRChat with Orbiters running to measure common presence.").to_string();
+    }
+    orbiters_i18n::tr!("You were in VRChat for {pct}% of their playtime", pct = hm.overlap_percent)
+}
+
+/// Summary line for common presence (`Best overlap: Sun, 21:00–23:00`).
+pub fn overlap_summary(hm: &PresenceHeatmap) -> String {
+    if !hm.has_owner_data {
+        return String::new();
     }
     match hm.peak_overlap {
         Some((day, s, e)) if hm.overlap_percent > 0 => orbiters_i18n::tr!(
@@ -226,10 +281,11 @@ pub fn modal_card_height(hm: Option<&PresenceHeatmap>) -> f32 {
     let has_overlap_grid = hm.has_owner_data && !hm.overlap.is_empty();
     let has_short_banner = hm.partial_history && hm.collecting_since.is_some();
     let has_footer = !coverage_note(hm).is_empty();
-    let mut h = 14.0 + 28.0 + if has_short_banner { 20.0 } else { 0.0 } + 22.0 + 110.0 + 18.0 + 18.0; // header + short banner + summary + friend grid + axis + legend
-    h += 14.0 + 34.0 + 20.0; // divider + common presence header/bar + overlap summary
+    let has_ov_sub = !overlap_summary(hm).is_empty();
+    let mut h = 14.0 + 28.0 + if has_short_banner { 20.0 } else { 0.0 } + 22.0 + 20.0 + 110.0 + 18.0; // header + short banner + summary + readout/legend + friend grid + axis
+    h += 14.0 + 28.0 + 20.0 + if has_ov_sub { 18.0 } else { 0.0 }; // divider + common presence bar + headline + best overlap
     if has_overlap_grid {
-        h += 110.0 + 18.0; // overlap grid + axis
+        h += 20.0 + 110.0 + 18.0; // overlap readout/legend + overlap grid + axis
     }
     if has_footer {
         h += 22.0;
@@ -368,16 +424,25 @@ pub fn show_modal_card(
     );
     y += 22.0;
 
-    // 4. Friend 7×24 heatmap grid.
-    let grid_rect = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), 110.0));
-    draw_desktop_grid(ui, grid_rect, hm, false, "modal-friend-grid"); // i18n: not shown (egui id)
-    y += 110.0;
+    // 4. Friend stationary readout + absolute legend above grid, then Friend 7×24 heatmap grid.
+    let friend_readout_y = y + 9.0;
+    let friend_grid_rect = Rect::from_min_size(pos2(inner.left(), y + 20.0), vec2(inner.width(), 110.0));
+    let friend_hover = draw_desktop_grid(ui, friend_grid_rect, hm, false, "modal-friend-grid"); // i18n: not shown (egui id)
+    let friend_leg_left = draw_legend(&p, ui, pos2(inner.right(), friend_readout_y), false);
+    let friend_ro = match friend_hover {
+        Some((d, h)) => (cell_tooltip(hm, false, d, h), theme::fg()),
+        None => (tr("Point at a cell for details").to_string(), theme::fg_4()),
+    };
+    widgets::text_truncated(
+        &p,
+        pos2(inner.left(), friend_readout_y),
+        Align2::LEFT_CENTER,
+        &Txt::new(friend_ro.0, 11.0).color(friend_ro.1),
+        (friend_leg_left - inner.left() - 8.0).max(60.0),
+    );
+    y += 20.0 + 110.0;
 
     draw_hour_axis(&p, Rect::from_min_size(pos2(inner.left() + 34.0, y), vec2(inner.width() - 34.0, 16.0)));
-    y += 18.0;
-
-    // Legend row (`Less` [swatches] `More`).
-    draw_legend(&p, ui, pos2(inner.right(), y + 7.0), false);
     y += 18.0;
 
     // 5. Divider + Common presence section.
@@ -408,20 +473,45 @@ pub fn show_modal_card(
     }
     y += 28.0;
 
-    let ov_sum = overlap_summary(hm);
+    // Plain-word headline explaining the percentage denominator.
     widgets::text_truncated(
         &p,
-        pos2(inner.left(), y + 9.0),
+        pos2(inner.left(), y + 8.0),
         Align2::LEFT_CENTER,
-        &Txt::new(ov_sum, 12.5).color(theme::fg_2()),
+        &Txt::new(overlap_headline(hm), 12.5).color(theme::fg_2()),
         inner.width(),
     );
-    y += 22.0;
+    y += 20.0;
+
+    let ov_sum = overlap_summary(hm);
+    if !ov_sum.is_empty() {
+        widgets::text_truncated(
+            &p,
+            pos2(inner.left(), y + 7.0),
+            Align2::LEFT_CENTER,
+            &Txt::new(ov_sum, 11.5).color(theme::fg_3()),
+            inner.width(),
+        );
+        y += 18.0;
+    }
 
     if hm.has_owner_data && !hm.overlap.is_empty() {
-        let ov_grid = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), 110.0));
-        draw_desktop_grid(ui, ov_grid, hm, true, "modal-overlap-grid"); // i18n: not shown (egui id)
-        y += 110.0;
+        let ov_readout_y = y + 9.0;
+        let ov_grid = Rect::from_min_size(pos2(inner.left(), y + 20.0), vec2(inner.width(), 110.0));
+        let ov_hover = draw_desktop_grid(ui, ov_grid, hm, true, "modal-overlap-grid"); // i18n: not shown (egui id)
+        let ov_leg_left = draw_legend(&p, ui, pos2(inner.right(), ov_readout_y), true);
+        let ov_ro = match ov_hover {
+            Some((d, h)) => (cell_tooltip(hm, true, d, h), theme::fg()),
+            None => (tr("Point at a cell for details").to_string(), theme::fg_4()),
+        };
+        widgets::text_truncated(
+            &p,
+            pos2(inner.left(), ov_readout_y),
+            Align2::LEFT_CENTER,
+            &Txt::new(ov_ro.0, 11.0).color(ov_ro.1),
+            (ov_leg_left - inner.left() - 8.0).max(60.0),
+        );
+        y += 20.0 + 110.0;
         draw_hour_axis(&p, Rect::from_min_size(pos2(inner.left() + 34.0, y), vec2(inner.width() - 34.0, 16.0)));
         y += 18.0;
     }
@@ -452,7 +542,7 @@ fn draw_loading_bars(ui: &mut Ui, r: Rect) {
     }
 }
 
-fn draw_desktop_grid(ui: &mut Ui, r: Rect, hm: &PresenceHeatmap, overlap: bool, id_salt: &str) {
+fn draw_desktop_grid(ui: &mut Ui, r: Rect, hm: &PresenceHeatmap, overlap: bool, id_salt: &str) -> Option<(u8, u8)> {
     let p = ui.painter().clone();
     let grid: &HeatmapGrid = if overlap { &hm.overlap } else { &hm.friend };
     let label_w = 34.0;
@@ -461,7 +551,6 @@ fn draw_desktop_grid(ui: &mut Ui, r: Rect, hm: &PresenceHeatmap, overlap: bool, 
     let grid_w = (r.width() - label_w).max(24.0);
     let cell_w = (grid_w - gap * (HOURS - 1) as f32) / HOURS as f32;
     let cell_h = (r.height() - gap * (DAYS - 1) as f32) / DAYS as f32;
-    let empty = theme::white(0.05);
 
     let pointer = ui.ctx().input(|i| i.pointer.hover_pos());
     let mut hovered_cell: Option<(u8, u8, Rect)> = None;
@@ -477,9 +566,11 @@ fn draw_desktop_grid(ui: &mut Ui, r: Rect, hm: &PresenceHeatmap, overlap: bool, 
         for hour in 0..HOURS as u8 {
             let cx = grid_left + hour as f32 * (cell_w + gap);
             let cell = Rect::from_min_size(pos2(cx, cy), vec2(cell_w, cell_h));
-            let val = grid.intensity_at(day, hour);
-            let fill = if overlap { overlap_color(val, empty) } else { friend_color(val, empty) };
+            let (fill, stroke) = cell_style(grid, day, hour, overlap, false);
             p.rect_filled(cell, theme::radius(3.0), fill);
+            if let Some(st) = stroke {
+                p.rect_stroke(cell, theme::radius(3.0), st, egui::StrokeKind::Inside);
+            }
             if pointer.is_some_and(|pt| cell.contains(pt)) {
                 hovered_cell = Some((day, hour, cell));
             }
@@ -491,10 +582,10 @@ fn draw_desktop_grid(ui: &mut Ui, r: Rect, hm: &PresenceHeatmap, overlap: bool, 
     if let Some((day, hour, cell)) = hovered_cell {
         if resp.hovered() {
             p.rect_stroke(cell.expand(0.5), theme::radius(3.0), Stroke::new(1.5, Color32::WHITE), egui::StrokeKind::Outside);
-            let tip = cell_tooltip(hm, overlap, day, hour);
-            resp.on_hover_text(tip);
+            return Some((day, hour));
         }
     }
+    None
 }
 
 fn draw_hour_axis(p: &Painter, r: Rect) {
@@ -511,21 +602,99 @@ fn draw_hour_axis(p: &Painter, r: Rect) {
     }
 }
 
-fn draw_legend(p: &Painter, ui: &Ui, right_center: Pos2, overlap: bool) {
-    let empty = theme::white(0.05);
-    let more = Txt::new(tr("More"), 10.5).color(theme::fg_4());
-    let more_w = widgets::text_size(ui, &more).x;
-    let mut x = right_center.x - more_w;
-    widgets::text(p, pos2(x, right_center.y), Align2::LEFT_CENTER, &more);
-    x -= 6.0;
-    for &lvl in [255u8, 190, 125, 65, 0].iter() {
-        x -= 10.0;
-        let sw = Rect::from_min_size(pos2(x, right_center.y - 5.0), vec2(10.0, 10.0));
-        let fill = if overlap { overlap_color(lvl, empty) } else { friend_color(lvl, empty) };
-        p.rect_filled(sw, theme::radius(2.5), fill);
-        x -= 3.0;
+/// Draws the absolute scale legend (`[unknown] No data  0% [swatches] 100%`) right-aligned at `right_center`.
+/// Returns the left edge x coordinate so a stationary readout beside it never collides.
+fn draw_legend(p: &Painter, ui: &Ui, right_center: Pos2, overlap: bool) -> f32 {
+    let kz = known_zero_fill(false);
+    let max_txt = Txt::new("100%", 10.0).color(theme::fg_4());
+    let max_w = widgets::text_size(ui, &max_txt).x;
+    let mut x = right_center.x - max_w;
+    widgets::text(p, pos2(x, right_center.y), Align2::LEFT_CENTER, &max_txt);
+    x -= 5.0;
+    for &lvl in LEGEND_LEVELS.iter().rev() {
+        x -= 9.5;
+        let sw = Rect::from_min_size(pos2(x, right_center.y - 4.75), vec2(9.5, 9.5));
+        let fill = if overlap { overlap_color(lvl, kz) } else { friend_color(lvl, kz) };
+        p.rect_filled(sw, theme::radius(2.0), fill);
+        x -= 2.5;
     }
-    let less = Txt::new(tr("Less"), 10.5).color(theme::fg_4());
-    let less_w = widgets::text_size(ui, &less).x;
-    widgets::text(p, pos2(x - 3.0 - less_w, right_center.y), Align2::LEFT_CENTER, &less);
+    let zero_txt = Txt::new("0%", 10.0).color(theme::fg_4());
+    let zero_w = widgets::text_size(ui, &zero_txt).x;
+    x -= 2.5 + zero_w;
+    widgets::text(p, pos2(x, right_center.y), Align2::LEFT_CENTER, &zero_txt);
+
+    // Unknown (No data) swatch + label.
+    x -= 10.0;
+    let nd_txt = Txt::new(tr("No data"), 10.0).color(theme::fg_4());
+    let nd_w = widgets::text_size(ui, &nd_txt).x;
+    x -= nd_w;
+    widgets::text(p, pos2(x, right_center.y), Align2::LEFT_CENTER, &nd_txt);
+    x -= 4.0 + 9.5;
+    let unk = Rect::from_min_size(pos2(x, right_center.y - 4.75), vec2(9.5, 9.5));
+    p.rect_filled(unk, theme::radius(2.0), unknown_fill(false));
+    p.rect_stroke(unk, theme::radius(2.0), unknown_stroke(false), egui::StrokeKind::Inside);
+    x
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn composite_over(fg: Color32, bg: Color32) -> [f32; 3] {
+        let a = fg.a() as f32 / 255.0;
+        let ch = |f: u8, b: u8| {
+            // egui stores premultiplied RGBA when constructed via gamma_multiply / from_white_alpha / from_black_alpha.
+            let fc = f as f32 / 255.0;
+            let bc = b as f32 / 255.0;
+            (fc + bc * (1.0 - a)).clamp(0.0, 1.0)
+        };
+        [ch(fg.r(), bg.r()), ch(fg.g(), bg.g()), ch(fg.b(), bg.b())]
+    }
+
+    fn relative_luminance(rgb: [f32; 3]) -> f32 {
+        let lin = |c: f32| if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+        0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2])
+    }
+
+    #[test]
+    fn palette_luminance_is_strictly_monotonic_and_distinct_on_both_composited_backgrounds() {
+        let desktop_base = theme::surface_strong();
+        let desktop_soft = composite_over(theme::surface_soft(), desktop_base);
+        let desktop_bg = Color32::from_rgb(
+            (desktop_soft[0] * 255.0).round() as u8,
+            (desktop_soft[1] * 255.0).round() as u8,
+            (desktop_soft[2] * 255.0).round() as u8,
+        );
+        let overlay_bg = theme::ink_900();
+
+        for (name, on_overlay, bg) in [("desktop", false, desktop_bg), ("overlay", true, overlay_bg)] {
+            let lum_unk = relative_luminance(composite_over(unknown_fill(on_overlay), bg));
+            let kz = known_zero_fill(on_overlay);
+            let lum_zero = relative_luminance(composite_over(kz, bg));
+            assert!(
+                lum_zero > lum_unk + 0.005,
+                "{name}: observed zero ({lum_zero:.4}) must be brighter than unknown ({lum_unk:.4})"
+            );
+
+            for (ramp_name, overlap) in [("friend", false), ("overlap", true)] {
+                let mut prev_lum = lum_zero;
+                for &lvl in &[1u8, 64, 128, 192, 255] {
+                    let c = if overlap { overlap_color(lvl, kz) } else { friend_color(lvl, kz) };
+                    let lum = relative_luminance(composite_over(c, bg));
+                    if lvl == 1 {
+                        assert!(
+                            lum > lum_zero + 0.04,
+                            "{name}/{ramp_name}: lowest nonempty ({lum:.4}) must be clearly distinct from observed zero ({lum_zero:.4})"
+                        );
+                    } else {
+                        assert!(
+                            lum > prev_lum + 0.02,
+                            "{name}/{ramp_name}: step {lvl} ({lum:.4}) must increase over previous ({prev_lum:.4})"
+                        );
+                    }
+                    prev_lum = lum;
+                }
+            }
+        }
+    }
 }

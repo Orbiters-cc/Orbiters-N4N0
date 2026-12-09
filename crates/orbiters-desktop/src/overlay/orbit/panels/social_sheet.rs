@@ -1335,7 +1335,6 @@ fn draw_heatmap_strip(p: &Painter, rect: Rect, f: &SocialFacts, hovered: bool, p
     let row_gap = 1.2;
     let cell_w = (grid_w - col_gap * (HOURS - 1) as f32) / HOURS as f32;
     let cell_h = (grid_h - row_gap * (DAYS - 1) as f32) / DAYS as f32;
-    let empty = Color32::from_white_alpha(18);
     let grid = f.heatmap.as_ref().filter(|h| !h.loading && h.session_count > 0).map(|h| &h.friend);
 
     for day in 0..DAYS as u8 {
@@ -1343,8 +1342,14 @@ fn draw_heatmap_strip(p: &Painter, rect: Rect, f: &SocialFacts, hovered: bool, p
         for hour in 0..HOURS as u8 {
             let cx = grid_left + hour as f32 * (cell_w + col_gap);
             let cell = Rect::from_min_size(pos2(cx, cy), vec2(cell_w, cell_h));
-            let val = grid.map_or(0, |g| g.intensity_at(day, hour));
-            p.rect_filled(cell, egui::CornerRadius::same(1), ui_hm::friend_color(val, empty));
+            let (fill, stroke) = match grid {
+                Some(g) => ui_hm::cell_style(g, day, hour, false, true),
+                None => (ui_hm::unknown_fill(true), Some(ui_hm::unknown_stroke(true))),
+            };
+            p.rect_filled(cell, egui::CornerRadius::same(1), fill);
+            if let Some(st) = stroke {
+                p.rect_stroke(cell, egui::CornerRadius::same(1), st, egui::StrokeKind::Inside);
+            }
         }
     }
 
@@ -1431,37 +1436,46 @@ fn draw_expanded_heatmap(clip: &Painter, p: &Painter, facts: &Facts, offset: f32
     let summary = ui_hm::friend_summary(hm);
     clip.text(pos2(PANE_X, top + 117.0), Align2::LEFT_CENTER, fit(p, &summary, &sum_font, (w - badge_w).max(80.0)), sum_font, look::label());
 
-    // Row 3: Stationary frameless readout on left + legend on right (strictly above the friend grid; never over cells).
-    let empty = Color32::from_white_alpha(20);
+    // Row 3: Stationary frameless readout on left + absolute legend on right (strictly above each grid; never over cells).
+    let kz = ui_hm::known_zero_fill(true);
     let draw_readout_and_legend = |row: Rect, overlap: bool| {
-        let leg_font = look::font(11.5, weight::MEDIUM);
-        let more_w = p.layout_no_wrap(tr("More").to_string(), leg_font.clone(), look::muted()).size().x;
-        let less_w = p.layout_no_wrap(tr("Less").to_string(), leg_font.clone(), look::muted()).size().x;
+        let leg_font = look::font(11.0, weight::MEDIUM);
         let cy = row.center().y;
-        let mut lx = row.right() - more_w;
-        clip.text(pos2(lx, cy), Align2::LEFT_CENTER, tr("More"), leg_font.clone(), look::muted());
-        lx -= 6.0;
-        for &lvl in [255u8, 190, 125, 65, 0].iter() {
-            lx -= 11.0;
-            let fill = if overlap { ui_hm::overlap_color(lvl, empty) } else { ui_hm::friend_color(lvl, empty) };
-            clip.rect_filled(r(lx, cy - 5.5, 11.0, 11.0), egui::CornerRadius::same(2), fill);
-            lx -= 3.0;
+        let max_w = p.layout_no_wrap("100%".into(), leg_font.clone(), look::muted()).size().x;
+        let mut lx = row.right() - max_w;
+        clip.text(pos2(lx, cy), Align2::LEFT_CENTER, "100%", leg_font.clone(), look::muted());
+        lx -= 5.0;
+        for &lvl in ui_hm::LEGEND_LEVELS.iter().rev() {
+            lx -= 10.0;
+            let fill = if overlap { ui_hm::overlap_color(lvl, kz) } else { ui_hm::friend_color(lvl, kz) };
+            clip.rect_filled(r(lx, cy - 5.0, 10.0, 10.0), egui::CornerRadius::same(2), fill);
+            lx -= 2.5;
         }
-        lx -= 3.0 + less_w;
-        clip.text(pos2(lx, cy), Align2::LEFT_CENTER, tr("Less"), leg_font, look::muted());
+        let zero_w = p.layout_no_wrap("0%".into(), leg_font.clone(), look::muted()).size().x;
+        lx -= 2.5 + zero_w;
+        clip.text(pos2(lx, cy), Align2::LEFT_CENTER, "0%", leg_font.clone(), look::muted());
+        lx -= 10.0;
+        let nd_str = tr("No data");
+        let nd_w = p.layout_no_wrap(nd_str.to_string(), leg_font.clone(), look::muted()).size().x;
+        lx -= nd_w;
+        clip.text(pos2(lx, cy), Align2::LEFT_CENTER, nd_str, leg_font, look::muted());
+        lx -= 4.0 + 10.0;
+        let unk = r(lx, cy - 5.0, 10.0, 10.0);
+        clip.rect_filled(unk, egui::CornerRadius::same(2), ui_hm::unknown_fill(true));
+        clip.rect_stroke(unk, egui::CornerRadius::same(2), ui_hm::unknown_stroke(true), egui::StrokeKind::Inside);
 
         let readout = match f.heatmap_hover {
             Some((ov, d, h)) if ov == overlap => (ui_hm::cell_tooltip(hm, ov, d, h), look::label()),
             _ => (tr("Point at a cell for details").to_string(), look::muted()),
         };
-        let ro_font = look::font(12.5, weight::SEMIBOLD);
-        let max_w = (lx - row.left() - 12.0).max(80.0);
+        let ro_font = look::font(12.0, weight::SEMIBOLD);
+        let max_w = (lx - row.left() - 10.0).max(80.0);
         clip.text(pos2(row.left(), cy), Align2::LEFT_CENTER, fit(p, &readout.0, &ro_font, max_w), ro_font, readout.1);
     };
 
     draw_readout_and_legend(geom.friend_readout, false);
 
-    // Helper to draw a 7×24 grid.
+    // Helper to draw a 7×24 grid with distinct unknown vs observed-zero vs positive styling.
     let draw_grid = |grid_rect: Rect, overlap: bool| {
         let grid = if overlap { &hm.overlap } else { &hm.friend };
         let label_w = 44.0;
@@ -1477,9 +1491,11 @@ fn draw_expanded_heatmap(clip: &Painter, p: &Painter, facts: &Facts, offset: f32
             for hour in 0..HOURS as u8 {
                 let cx = left + hour as f32 * (cell_w + gap);
                 let cell = r(cx, cy, cell_w, cell_h);
-                let val = grid.intensity_at(day, hour);
-                let fill = if overlap { ui_hm::overlap_color(val, empty) } else { ui_hm::friend_color(val, empty) };
+                let (fill, stroke) = ui_hm::cell_style(grid, day, hour, overlap, true);
                 clip.rect_filled(cell, egui::CornerRadius::same(3), fill);
+                if let Some(st) = stroke {
+                    clip.rect_stroke(cell, egui::CornerRadius::same(3), st, egui::StrokeKind::Inside);
+                }
                 if f.heatmap_hover == Some((overlap, day, hour)) {
                     hovered_rect = Some(cell);
                 }
@@ -1504,26 +1520,31 @@ fn draw_expanded_heatmap(clip: &Painter, p: &Painter, facts: &Facts, offset: f32
     let ov_title_font = look::font(16.0, weight::BOLD);
     let ov_title = tr("Common presence");
     let ov_title_w = p.layout_no_wrap(ov_title.to_string(), ov_title_font.clone(), look::label()).size().x;
-    clip.text(pos2(PANE_X, top + 352.0), Align2::LEFT_CENTER, ov_title, ov_title_font, look::label());
+    clip.text(pos2(PANE_X, top + 350.0), Align2::LEFT_CENTER, ov_title, ov_title_font, look::label());
     if hm.has_owner_data {
         let pct_font = look::font(15.0, weight::BOLD);
         let pct_s = format!("{}%", hm.overlap_percent);
         let pct_col = if hm.overlap_percent > 0 { ui_hm::OVERLAP_ACCENT } else { look::muted() };
         let pct_w = p.layout_no_wrap(pct_s.clone(), pct_font.clone(), pct_col).size().x;
         let pct_x = PANE_X + ov_title_w + 12.0;
-        clip.text(pos2(pct_x, top + 352.0), Align2::LEFT_CENTER, pct_s, pct_font, pct_col);
+        clip.text(pos2(pct_x, top + 350.0), Align2::LEFT_CENTER, pct_s, pct_font, pct_col);
         let bar_x = pct_x + pct_w + 12.0;
         let bar_w = (TALK_R - bar_x).max(40.0);
-        let bar = r(bar_x, top + 348.0, bar_w, 8.0);
+        let bar = r(bar_x, top + 346.0, bar_w, 8.0);
         clip.tile_filled(bar, look::radius(4.0), Color32::from_white_alpha(24));
         if hm.overlap_percent > 0 {
             let fill_w = (bar_w * hm.overlap_percent as f32 / 100.0).max(8.0).min(bar_w);
-            clip.tile_filled(r(bar_x, top + 348.0, fill_w, 8.0), look::radius(4.0), ui_hm::OVERLAP_ACCENT);
+            clip.tile_filled(r(bar_x, top + 346.0, fill_w, 8.0), look::radius(4.0), ui_hm::OVERLAP_ACCENT);
         }
     }
 
-    let ov_sum_font = look::font(13.5, weight::MEDIUM);
-    clip.text(pos2(PANE_X, top + 378.0), Align2::LEFT_CENTER, fit(p, &ui_hm::overlap_summary(hm), &ov_sum_font, w), ov_sum_font, look::muted());
+    let ov_head_font = look::font(13.0, weight::MEDIUM);
+    let ov_line = {
+        let head = ui_hm::overlap_headline(hm);
+        let sub = ui_hm::overlap_summary(hm);
+        if sub.is_empty() { head } else { format!("{head} · {sub}") }
+    };
+    clip.text(pos2(PANE_X, top + 378.0), Align2::LEFT_CENTER, fit(p, &ov_line, &ov_head_font, w), ov_head_font, look::muted());
 
     let footer_y = if let (Some(ov_readout), Some(ov_rect)) = (geom.overlap_readout, geom.overlap_grid) {
         draw_readout_and_legend(ov_readout, true);

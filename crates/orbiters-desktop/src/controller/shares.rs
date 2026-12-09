@@ -73,11 +73,12 @@ pub(crate) fn ago(since: std::time::Duration) -> Instant {
 pub enum Local {
     Session(PathBuf),
     Picture(PathBuf),
+    Video { path: PathBuf, duration_s: f64 },
 }
 impl Local {
     pub fn path(&self) -> &Path {
         match self {
-            Self::Session(p) | Self::Picture(p) => p,
+            Self::Session(p) | Self::Picture(p) | Self::Video { path: p, .. } => p,
         }
     }
 }
@@ -454,6 +455,18 @@ impl Entry {
             || self.local.is_none() && self.remote.is_none() && self.key.starts_with("device:") && !self.key.ends_with(":3d")
     }
 
+    /// A quick MP4 video recorded on this computer.
+    pub fn is_video(&self) -> bool {
+        matches!(self.local, Some(Local::Video { .. }))
+    }
+
+    pub fn video_duration_s(&self) -> Option<f64> {
+        match self.local {
+            Some(Local::Video { duration_s, .. }) => Some(duration_s),
+            _ => None,
+        }
+    }
+
     /// A VRChat multi-layer picture's layers ([`Layer`]: each file, VRChat's name for it, its size), back to front, the
     /// order to stack them in: empty for a plain picture and for captures. The entry's own file ([`Entry::local`]) is
     /// the picture VRChat saved with them, all layers in one; when that file is gone, it is the bottom layer, then the
@@ -552,7 +565,9 @@ pub struct LocalRevision {
 impl LocalRevision {
     /// The revision now, for the captures under `root` and the account of `server`.
     pub fn look(&mut self, root: &Path, server: Server) -> u64 {
-        self.look_at(root, &visited::history_file(), records_path(server).ok().as_deref())
+        let base = self.look_at(root, &visited::history_file(), records_path(server).ok().as_deref());
+        let videos = super::video_rec::folder_revision(&orbiters_core::settings::Settings::load().video.dir);
+        base ^ videos.rotate_left(17)
     }
 
     /// How many captures a look counts under `root` (the folders with a manifest).
@@ -609,13 +624,63 @@ impl LocalRevision {
 }
 
 pub fn local_entries(root: &Path, server: Server) -> Vec<Entry> {
-    local_entries_with_folders(root, server, &orbiters_core::settings::Settings::load().picture_folders)
+    let settings = orbiters_core::settings::Settings::load();
+    local_entries_with_folders_and_videos(root, server, &settings.picture_folders, &settings.video.dir)
 }
 pub fn local_entries_with_folders(root: &Path, server: Server, folders: &[PathBuf]) -> Vec<Entry> {
+    let video_dir = orbiters_core::settings::Settings::load().video.dir;
+    local_entries_with_folders_and_videos(root, server, folders, &video_dir)
+}
+pub fn local_entries_with_folders_and_videos(root: &Path, server: Server, folders: &[PathBuf], videos_dir: &Path) -> Vec<Entry> {
     let worlds = crate::worlds::load_gallery(root, folders);
     let history = visited::History::load(&visited::history_file());
     let records = records_path(server).ok().map(|p| read_records(&p)).unwrap_or_default();
-    entries_of(worlds, &history, &records)
+    let mut entries = entries_of(worlds, &history, &records);
+    entries.extend(video_entries(videos_dir, &history));
+    entries.sort_by_key(|e| std::cmp::Reverse(e.taken));
+    entries
+}
+
+/// Scans recorded `.mp4` videos in `videos_dir` into gallery entries.
+pub fn video_entries(videos_dir: &Path, history: &visited::History) -> Vec<Entry> {
+    super::video_rec::scan_videos(videos_dir)
+        .into_iter()
+        .map(|v| {
+            let picture = v.thumbnail.as_ref().and_then(|thumb| {
+                let len = std::fs::metadata(thumb).ok().map(|m| m.len()).unwrap_or(0);
+                (len > 0).then(|| crate::worlds::Picture::Shot { path: thumb.clone(), size: len, width: 560 })
+            });
+            let world_name = if v.world_name.trim().is_empty() {
+                v.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+            } else {
+                v.world_name.clone()
+            };
+            let instance = v.instance.or_else(|| (!v.world_id.is_empty()).then(|| instance_at(history, &v.world_id, v.taken)).flatten());
+            Entry {
+                key: v.path.to_string_lossy().into(),
+                world_id: v.world_id,
+                world_name,
+                taken: v.taken,
+                instance,
+                source_key: None,
+                people: Vec::new(),
+                local: Some(Local::Video { path: v.path, duration_s: v.duration_s }),
+                remote: None,
+                content: Content::default(),
+                ready: true,
+                no_keyframes: false,
+                picture_mode: None,
+                no_depth: false,
+                trimmed: false,
+                result: None,
+                picture,
+                size: (v.width > 0 && v.height > 0).then_some([v.width, v.height]),
+                layers: Vec::new(),
+                edits: None,
+                uploaded_edits: None,
+            }
+        })
+        .collect()
 }
 
 /// [`local_entries_with_folders`] from what is handed over, not read from where the app keeps it: the captures under
@@ -1254,6 +1319,7 @@ fn share_with_once(
                 .clone()
                 .or_else(|| crate::worlds::hashes(vec![p.clone()]).remove(p))
                 .ok_or_else(|| anyhow::anyhow!("{}", tr("Could not fingerprint this picture")))?,
+            Local::Video { .. } => anyhow::bail!("{}", tr("Videos stay on this computer and cannot be shared to Orbiters yet.")),
         };
         anyhow::ensure!(source_key.chars().count() <= 128, "{}", tr("The capture folder name is longer than the server's 128-character source key limit."));
         let mut metadata = serde_json::json!({"visibility":if request.public{"public"}else{"private"},"explicit":entry.content.explicit,"explicitReasons":entry.content.explicit_reasons,"acknowledgeExplicit":request.acknowledge_explicit,"takenAt":iso(entry.taken)});
@@ -1311,6 +1377,7 @@ fn share_with_once(
                     }
                 }
             }
+            Local::Video { .. } => anyhow::bail!("{}", tr("Videos stay on this computer and cannot be shared to Orbiters yet.")),
         };
         {
             let _records = RECORDS.locked();

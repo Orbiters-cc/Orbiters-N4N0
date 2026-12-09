@@ -2980,12 +2980,9 @@ fn youtube_search_picture(facts: &Facts, history_pointed: bool, px: [u32; 2]) ->
     for _ in 0..2 {
         canvas.paint(0.4, |p| {
             let view = crate::overlay::menu_ui::View { menu: &menu, hover: None, pressed: None, picture: &none, time: 0.4, skin: &skin };
-            panels::menu_page(p, &view);
+            panels::menu_page_for(p, &view, facts.desktop, true);
             let hover = history_pointed.then_some(panels::history_sheet::ON_MENU);
-            panels::history_sheet::draw_on_menu(p, &menu, hover, None);
-            if facts.desktop {
-                crate::overlay::orbit::type_hint(p, None);
-            }
+            panels::history_sheet::draw_on_menu(p, &menu, facts.desktop, &facts.history.rows, facts.history.copied, hover, None);
         });
     }
     let from = canvas.pixels().to_vec();
@@ -3699,6 +3696,363 @@ pub(super) fn b1206_nav_shots(out: &Path) -> anyhow::Result<()> {
             f.orbit.page_size_vr = size;
             standalone_scene(out, &format!("b1206-pills-headset-{:03}-{tag}", (size * 100.0).round() as u32), &f, size, 1.3)?;
         }
+    }
+    Ok(())
+}
+
+/// `--only b1210-video` (batch 2026-12-10): quick video recording tile states (idle, recording with running clock,
+/// stopping), the framing guide picker, and every framing guide over VRChat's camera viewfinder (Desktop + VR).
+pub(super) fn b1210_video_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::overlay::orbit::camera_reposition::Shown;
+    use crate::overlay::orbit::detect;
+    use crate::state::VideoRecState;
+    use orbiters_core::video::FramingGuide;
+    use panels::{Action, CameraNow};
+
+    // 1. Desktop over a real captured frame of VRChat's camera panel.
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/desktop");
+    let frame = image::open(folder.join("panel-bright-station.jpg"))?.to_rgba8();
+    let (w, h) = frame.dimensions();
+    let bgra: Vec<u8> = frame.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+    let panel = detect::camera_panel_in(&bgra, w, h).ok_or_else(|| anyhow::anyhow!("no camera panel found"))?;
+    let client = vec2(w as f32, h as f32);
+    let desk_idle = Facts {
+        recent: recent(),
+        timer: 3,
+        n4n0: true,
+        desktop: true,
+        camera: CameraNow { kit: Some(true), aspect: panel.width() / panel.height(), ..Default::default() },
+        ..Default::default()
+    };
+    let render_desk = |name: &str, facts: &Facts| -> anyhow::Result<()> {
+        let mut image = frame.as_raw().clone();
+        for placed in zones::camera_on_screen(panel, client) {
+            if placed.zone.only_while_needed() && !panels::needed(placed.zone, facts) {
+                continue;
+            }
+            if placed.zone == Zone::CameraCaption && panels::camera_words(facts).is_none() {
+                continue;
+            }
+            let hovered = facts.pointed.and_then(|a| panels::items(placed.zone, placed.logical(), facts).iter().position(|i| i.action == a));
+            let (pixels, px) = picture(&placed, facts, hovered, None);
+            blit(&mut image, w, &pixels, px, placed.rect.min);
+        }
+        let path = out.join(format!("{name}.png"));
+        save_png(&path, &over_ground(&image, w, h))?;
+        println!("{}", path.display());
+        Ok(())
+    };
+
+    render_desk("video-desk-idle", &desk_idle)?;
+    render_desk(
+        "video-desk-recording",
+        &Facts {
+            pointed: Some(Action::CameraVideo),
+            camera: CameraNow { video_state: VideoRecState::Recording, video_seconds: 18, ..desk_idle.camera.clone() },
+            ..desk_idle.clone()
+        },
+    )?;
+    render_desk(
+        "video-desk-stopping",
+        &Facts {
+            camera: CameraNow { video_state: VideoRecState::Stopping, video_seconds: 18, ..desk_idle.camera.clone() },
+            ..desk_idle.clone()
+        },
+    )?;
+    render_desk(
+        "video-desk-framing-picker",
+        &Facts {
+            pointed: Some(Action::FramingSet(FramingGuide::Ratio9x16)),
+            camera: CameraNow {
+                framing: FramingGuide::Ratio9x16,
+                crop_to_guide: true,
+                framing_open: true,
+                ..desk_idle.camera.clone()
+            },
+            ..desk_idle.clone()
+        },
+    )?;
+
+    // Every single Social Media & Broadcast/Film guide drawn over the real VRChat camera viewfinder.
+    let guide_slugs = [
+        (FramingGuide::Ratio1x1, "1-1"),
+        (FramingGuide::Ratio4x5, "4-5"),
+        (FramingGuide::Ratio9x16, "9-16"),
+        (FramingGuide::Ratio191x1, "1-91-1"),
+        (FramingGuide::Ratio16x9, "16-9"),
+        (FramingGuide::Film133, "1-33"),
+        (FramingGuide::Film166, "1-66"),
+        (FramingGuide::Film177, "1-77"),
+        (FramingGuide::Film185, "1-85"),
+        (FramingGuide::Film235, "2-35"),
+    ];
+    for (guide, slug) in guide_slugs {
+        render_desk(
+            &format!("video-desk-guide-{slug}"),
+            &Facts {
+                camera: CameraNow { framing: guide, ..desk_idle.camera.clone() },
+                ..desk_idle.clone()
+            },
+        )?;
+    }
+
+    // 2. VR camera cluster: idle, recording (red orb + running clock), framing picker above camera, and guides.
+    let vr_idle = Facts {
+        recent: recent(),
+        timer: 3,
+        n4n0: true,
+        desktop: false,
+        vr_close: true,
+        camera: CameraNow { kit: Some(true), reposition: Some(Shown::Idle), aspect: 16.0 / 9.0, ..Default::default() },
+        ..Default::default()
+    };
+    camera_state("video-vr-idle", out, &vr_idle, false)?;
+    camera_state(
+        "video-vr-recording",
+        out,
+        &Facts {
+            pointed: Some(Action::CameraVideo),
+            camera: CameraNow { video_state: VideoRecState::Recording, video_seconds: 18, ..vr_idle.camera.clone() },
+            ..vr_idle.clone()
+        },
+        false,
+    )?;
+    camera_state(
+        "video-vr-framing-picker",
+        out,
+        &Facts {
+            pointed: Some(Action::FramingSet(FramingGuide::Ratio9x16)),
+            camera: CameraNow {
+                framing: FramingGuide::Ratio9x16,
+                crop_to_guide: true,
+                framing_open: true,
+                ..vr_idle.camera.clone()
+            },
+            ..vr_idle.clone()
+        },
+        false,
+    )?;
+    for (guide, slug) in [(FramingGuide::Ratio9x16, "9-16"), (FramingGuide::Film235, "2-35"), (FramingGuide::Ratio1x1, "1-1")] {
+        camera_state(
+            &format!("video-vr-guide-{slug}"),
+            out,
+            &Facts { camera: CameraNow { framing: guide, ..vr_idle.camera.clone() }, ..vr_idle.clone() },
+            false,
+        )?;
+    }
+    Ok(())
+}
+
+/// `--only b1210-overlay-input`: visual review shots for every item of batch B1210 ("overlay typing, search, cursor").
+pub(super) fn b1210_overlay_input_shots(out: &Path) -> anyhow::Result<()> {
+    use orbiters_n4n0_core::menu::{FieldCursor, KeyboardLayout, Menu, PhotoLength, Target};
+    use panels::{history_sheet, public_avatars_sheet, Sheet, SocialKey, SocialState};
+    let hd = vec2(1280.0, 720.0);
+    let now = 1_800_000_000u64;
+    let idle = Facts {
+        recent: recent(),
+        timer: 3,
+        n4n0: true,
+        desktop: true,
+        music: Some(("Sample Band - Night Drive".into(), true)),
+        beside_wing: true,
+        ..Default::default()
+    };
+
+    // Helper: render a Public Avatars sheet with synthetic portraits on the desktop Quick Menu.
+    let render_avatars = |file: &str, query: &str, avatars: Vec<orbiters_core::avatar_search::PublicAvatar>, typing: bool| -> anyhow::Result<()> {
+        let mut g = crate::public_avatars::Gallery::default();
+        let selected_id = avatars.first().map(|a| a.id.clone());
+        let found = crate::public_avatars::Section {
+            kind: crate::public_avatars::Kind::Found,
+            avatars,
+            load: crate::public_avatars::Load::Ready { more: false },
+            note: None,
+        };
+        g.stand_in(crate::public_avatars::Staged {
+            query: query.into(),
+            found: Some(found),
+            selected: selected_id.map(|id| (id, crate::public_avatars::Checked::Unknown)),
+            ..Default::default()
+        });
+        let snap = crate::screenshot::idle_snapshot(&orbiters_core::settings::Settings::default(), &[]);
+        let mut pa = public_avatars_sheet::facts_for(&g, &snap, typing, true, FieldCursor::default(), KeyboardLayout::Qwerty);
+        let (w, h) = (hd.x as u32, hd.y as u32);
+        let mut ground = Canvas::new(w, h);
+        stand_in_menu(Around::QuickMenu, hd, &mut ground);
+        let mut image = ground.pixels().to_vec();
+        let back = zones::place(Zone::SheetBack, hd).expect("it fits");
+        let page = zones::place(Zone::Takeover, hd).expect("it fits");
+        let page_px = [page.rect.width() as u32, page.rect.height() as u32];
+        let mut canvas = Canvas::zoomed(page_px[0], page_px[1], page_px[0] as f32 / 1024.0).in_orbit_look();
+        let textures: Vec<_> = (0..6).map(|i| canvas.ctx().load_texture(format!("av-{i}"), avatar_portrait(i), TextureOptions::LINEAR)).collect();
+        for (i, tile) in pa.tiles.iter_mut().enumerate() {
+            tile.picture = Some(textures[i % textures.len()].id());
+        }
+        if let Some((_, _, pic)) = pa.selected.as_mut() {
+            *pic = Some(textures[0].id());
+        }
+        let facts = Facts { sheet: Some(Sheet::PublicAvatars), sheet_title: crate::public_avatars::TITLE.into(), public_avatars: pa, ..idle.clone() };
+        let (back_pixels, back_px) = picture(&back, &facts, None, None);
+        blit(&mut image, w, &back_pixels, back_px, back.rect.min);
+        for _ in 0..2 {
+            canvas.paint(0.0, |p| panels::paint_sheet(p, Sheet::PublicAvatars, &facts, None, None));
+        }
+        let from = canvas.pixels().to_vec();
+        let mut page_out = from.clone();
+        panels::finish_picture(&mut page_out, &from, page_px, page_px[0] as f32 / 1024.0, [0, 0, page_px[0], page_px[1]]);
+        panels::cut_page_corners(&mut page_out, page_px, [0, 0, page_px[0], page_px[1]]);
+        blit(&mut image, w, &page_out, page_px, page.rect.min);
+        let path = out.join(file);
+        save_png(&path, &over_ground(&image, w, h))?;
+        println!("{}", path.display());
+        Ok(())
+    };
+
+    // Item 1: Avatar search desktop typing (no OSK, focused caret, "Laxy" typed).
+    let mut av1 = crate::public_avatars::sample(&["Laxy Fox", "Laxy Cat", "Laxy Wolf", "Laxy Cyber"], 10);
+    for a in &mut av1 {
+        a.author = "Laxy".into();
+    }
+    render_avatars("01-avatar-search-desktop.png", "Laxy", av1, true)?;
+
+    // Item 2: Avatar search typo tolerance (exact first, then edit distance 1, then edit distance 2, plus creator match).
+    let mut pool = crate::public_avatars::sample(&["Starlighzx Exact", "Starlighzs Dist1", "Starlights Dist2", "Forest Spirit"], 30);
+    pool[0].author = "Alpha".into();
+    pool[1].author = "Beta".into();
+    pool[2].author = "Gamma".into();
+    pool[3].author = "StarlighszMaker".into();
+    let aq = orbiters_core::avatar_search::AvatarQuery::new("starlighzx");
+    let mut ranked: Vec<(u8, _)> = pool.into_iter().filter_map(|a| aq.distance(&a).map(|d| (d, a))).collect();
+    ranked.sort_by_key(|(d, _)| *d);
+    let typo_results: Vec<_> = ranked.into_iter().map(|(_, a)| a).collect();
+    render_avatars("02-avatar-search-typos.png", "starlighzx", typo_results, true)?;
+
+    // Item 3: YouTube search with empty query (aligned caret, no gray slab, 3 recently watched videos) — desktop & VR.
+    let mut store = history_sheet::Store::default();
+    store.stand_in(history_sheet::sample(12, now));
+    let render_yt_empty = |file: &str, desktop: bool| -> anyhow::Result<()> {
+        let mut menu = Menu::new(KeyboardLayout::Qwerty, 5, PhotoLength::Standard);
+        menu.open();
+        menu.back_on_the_sheet = true;
+        let _ = menu.press(Target::YouTube);
+        let (w, h) = (hd.x as u32, hd.y as u32);
+        let mut ground = Canvas::new(w, h);
+        stand_in_menu(Around::QuickMenu, hd, &mut ground);
+        let mut image = ground.pixels().to_vec();
+        let back = zones::place(Zone::SheetBack, hd).expect("it fits");
+        let page = zones::place(Zone::Takeover, hd).expect("it fits");
+        let page_px = [page.rect.width() as u32, page.rect.height() as u32];
+        let mut canvas = Canvas::zoomed(page_px[0], page_px[1], page_px[0] as f32 / 1024.0).in_orbit_look();
+        let textures: Vec<_> = (0..3).map(|i| canvas.ctx().load_texture(format!("yt-{i}"), stand_in(i), TextureOptions::LINEAR)).collect();
+        let mut recent_facts = store.recent_facts(history_sheet::RECENT_MAX, None, true, now + 45, |_| None);
+        for (i, row) in recent_facts.rows.iter_mut().enumerate() {
+            row.picture = Some(textures[i % textures.len()].id());
+        }
+        let facts = Facts {
+            desktop,
+            vr_close: !desktop,
+            beside_wing: desktop,
+            sheet: Some(Sheet::Menu),
+            sheet_title: "YouTube".into(),
+            history: recent_facts.clone(),
+            ..idle.clone()
+        };
+        let (back_pixels, back_px) = picture(&back, &facts, None, None);
+        blit(&mut image, w, &back_pixels, back_px, back.rect.min);
+        let skin = crate::overlay::orbit::page_skin(facts.orbit.accent);
+        let none = |_: &str| -> Option<egui::TextureId> { None };
+        for _ in 0..2 {
+            canvas.paint(0.4, |p| {
+                let view = crate::overlay::menu_ui::View { menu: &menu, hover: None, pressed: None, picture: &none, time: 0.4, skin: &skin };
+                panels::menu_page_for(p, &view, desktop, true);
+                history_sheet::draw_on_menu(p, &menu, desktop, &recent_facts.rows, None, None, None);
+            });
+        }
+        let from = canvas.pixels().to_vec();
+        let mut page_out = from.clone();
+        panels::finish_picture(&mut page_out, &from, page_px, page_px[0] as f32 / 1024.0, [0, 0, page_px[0], page_px[1]]);
+        panels::cut_page_corners(&mut page_out, page_px, [0, 0, page_px[0], page_px[1]]);
+        blit(&mut image, w, &page_out, page_px, page.rect.min);
+        let path = out.join(file);
+        save_png(&path, &over_ground(&image, w, h))?;
+        println!("{}", path.display());
+        Ok(())
+    };
+    render_yt_empty("03-youtube-search-empty-desktop.png", true)?;
+    render_yt_empty("03b-youtube-search-empty-vr.png", false)?;
+
+    // Item 4: World search on desktop (no OSK, "Search" button, 2 rows of results) and VR ("Search" button + OSK).
+    crate::overlay::worlds::panel::render_b1210_world_search(out)?;
+
+    // Item 5: "Socials" tab in the overlay head bar, opening Social sheet (friends + N4N0 assistant at top of list).
+    let snap = social_snap(&SocialWorld { online: 8, offline: 4, long: false, signed_in: true, room: true, n4n0: true });
+    let friend = SocialKey::Person(panels::share_sheet::person_key(&person_id(0)));
+    let social_f = Facts {
+        sheet: Some(Sheet::Social),
+        sheet_title: panels::social_sheet::TITLE.into(),
+        ..social_facts(&snap, &SocialState { open: friend, ..Default::default() }, true, &idle)
+    };
+    qm_scene("05-socials-tab", out, hd, &social_f, None, Some(Sheet::Social))?;
+
+    // Item 6: Overlay cursor showcase (VRChat-matched rounded arrowhead at 1x & 4x + VR laser dot across 5 Settings accents).
+    {
+        use crate::overlay::orbit::desk_shared::arrow;
+        use egui::{Align2, Rect};
+        let accents: [(&str, Color32); 5] = [
+            ("Orbiters", Color32::from_rgb(0x46, 0xd1, 0x99)),
+            ("VRChat Cyan", Color32::from_rgb(0x28, 0xc8, 0xe8)),
+            ("Aurora", Color32::from_rgb(0xb7, 0x8a, 0xff)),
+            ("Daydream", Color32::from_rgb(0xed, 0x91, 0xbe)),
+            ("Ember", Color32::from_rgb(0xff, 0xab, 0x76)),
+        ];
+        let (w, h) = (960u32, 340u32);
+        let mut canvas = Canvas::new(w, h);
+        let arrow_1x: Vec<_> = accents
+            .iter()
+            .enumerate()
+            .map(|(i, (_, c))| {
+                let px = arrow::picture(32, 32.0 / arrow::BOX, *c);
+                let img = ColorImage::from_rgba_premultiplied([32, 32], &px);
+                canvas.ctx().load_texture(format!("cur-1x-{i}"), img, TextureOptions::NEAREST)
+            })
+            .collect();
+        let arrow_4x: Vec<_> = accents
+            .iter()
+            .enumerate()
+            .map(|(i, (_, c))| {
+                let px = arrow::picture(128, 128.0 / arrow::BOX, *c);
+                let img = ColorImage::from_rgba_premultiplied([128, 128], &px);
+                canvas.ctx().load_texture(format!("cur-4x-{i}"), img, TextureOptions::LINEAR)
+            })
+            .collect();
+        let dots: Vec<_> = accents
+            .iter()
+            .enumerate()
+            .map(|(i, (_, c))| {
+                let mut dc = Canvas::new(64, 64);
+                let px = dc.paint(0.0, |p| crate::overlay::floating::laser::paint_dot_in(p, *c)).to_vec();
+                let img = ColorImage::from_rgba_premultiplied([64, 64], &px);
+                canvas.ctx().load_texture(format!("dot-{i}"), img, TextureOptions::LINEAR)
+            })
+            .collect();
+        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        for _ in 0..2 {
+            canvas.paint(0.0, |p| {
+                p.rect_filled(Rect::from_min_size(pos2(0.0, 0.0), vec2(w as f32, h as f32)), 0.0, Color32::from_rgb(53, 61, 73));
+                for (i, (label, _)) in accents.iter().enumerate() {
+                    let cx = 96.0 + i as f32 * 192.0;
+                    p.text(pos2(cx, 26.0), Align2::CENTER_CENTER, *label, egui::FontId::proportional(16.0), Color32::WHITE);
+                    p.image(arrow_4x[i].id(), Rect::from_center_size(pos2(cx, 118.0), vec2(128.0, 128.0)), uv, Color32::WHITE);
+                    p.image(arrow_1x[i].id(), Rect::from_center_size(pos2(cx - 28.0, 232.0), vec2(32.0, 32.0)), uv, Color32::WHITE);
+                    p.image(dots[i].id(), Rect::from_center_size(pos2(cx + 28.0, 232.0), vec2(32.0, 32.0)), uv, Color32::WHITE);
+                    p.text(pos2(cx, 286.0), Align2::CENTER_CENTER, "32px cursor  /  VR dot", egui::FontId::proportional(12.0), Color32::from_gray(200));
+                }
+            });
+        }
+        let path = out.join("06-overlay-cursor.png");
+        save_png(&path, &over_ground(canvas.pixels(), w, h))?;
+        println!("{}", path.display());
     }
     Ok(())
 }

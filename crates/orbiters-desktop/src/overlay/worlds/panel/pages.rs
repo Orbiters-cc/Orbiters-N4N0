@@ -98,7 +98,9 @@ impl Panel {
             Page::Compose(_) => {
                 out.push((Target::Field, field_rect()));
                 out.push((Target::Done, SEND));
-                out.extend(keys(self.layout, true));
+                if d.status.headset {
+                    out.extend(keys(self.layout, true));
+                }
             }
             Page::Pictures => {
                 let Some(f) = self.entry(d).and_then(|e| d.facts_of(e)) else { return };
@@ -277,7 +279,7 @@ impl Panel {
             }
             Page::Compose(compose) => {
                 let hint = if compose == Compose::Comment { tr("Write a comment") } else { tr("Say why") };
-                field(p, field_rect(), &self.draft, hint, icons::PENCIL_SIMPLE, true, state(Target::Field), time, 1.0);
+                field(p, field_rect(), &self.draft, hint, icons::PENCIL_SIMPLE, true, self.cursor, state(Target::Field), time, 1.0);
                 let (valid, prompt, count) = match compose {
                     Compose::Comment => {
                         let n = self.draft.trim().chars().count();
@@ -318,7 +320,9 @@ impl Panel {
                 let mut job = orbit_look::txt(self.draft.clone(), 16.0).color(fade(theme::fg_2(), shown)).line_height(21.0).job(952.0);
                 job.wrap.max_rows = 3;
                 p.galley(pos2(36.0, 158.0), p.layout_job(job), theme::fg_2());
-                self.keyboard(p, targets, shown);
+                if d.status.headset {
+                    self.keyboard(p, targets, shown);
+                }
             }
             Page::Pictures => {
                 let Some(e) = entry else { return };

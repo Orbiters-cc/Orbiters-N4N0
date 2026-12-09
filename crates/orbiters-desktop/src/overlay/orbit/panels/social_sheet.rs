@@ -22,7 +22,7 @@ use orbiters_core::launcher::{Friend, InviteKind, LauncherState, Presence, Sourc
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use orbiters_core::social::{Kind, Way};
-use orbiters_n4n0_core::menu::KeyboardLayout;
+use orbiters_n4n0_core::menu::{FieldCursor, KeyboardLayout};
 
 pub const TITLE: &str = mark("Social");
 pub const OPEN_WHY: &str = mark("Your friends and N4N0: boop, invite, ask for an invite with a message, see where people were.");
@@ -368,8 +368,9 @@ pub struct SocialFacts {
     pub list_h: f32,
     pub list_end: f32,
     pub foot: ListFoot,
-    /// What the search holds, and whether the keys type in it now (else in the composer's field).
+    /// What the search holds, its caret, and whether the keys type in it now (else in the composer's field).
     pub search: String,
+    pub search_cursor: FieldCursor,
     pub finding: bool,
     pub open: SocialKey,
     /// The open one's name and line, and their face.
@@ -407,8 +408,9 @@ pub struct SocialFacts {
     /// The quick menu's faces: N4N0's first, then the people.
     pub wing: Vec<(SocialKey, String, Face)>,
     pub tile: SocialTile,
-    /// What is typed, and whether the field takes keys now.
+    /// What is typed, its caret, and whether the field takes keys now.
     pub draft: String,
+    pub draft_cursor: FieldCursor,
     pub typing: bool,
     /// The page's own keys show (a headset, while typing).
     pub keys: bool,
@@ -452,9 +454,11 @@ pub struct SocialState {
     /// The last outcome: to whom, sent or not, what to say, when.
     pub said: Option<(String, bool, String, std::time::Instant)>,
     pub draft: String,
+    pub draft_cursor: FieldCursor,
     pub typing: bool,
-    /// The search over the people, and whether what is typed goes there (while [`SocialState::typing`]).
+    /// The search over the people, its caret, and whether what is typed goes there (while [`SocialState::typing`]).
     pub search: String,
+    pub search_cursor: FieldCursor,
     pub finding: bool,
     /// The people's list as laid for the search (kept between turns).
     pub listing: Listing,
@@ -656,11 +660,13 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
         list_end,
         foot,
         search: state.search.clone(),
+        search_cursor: state.search_cursor,
         finding: state.typing && state.finding,
         open: state.open,
         instances: state.instances,
         with_invite: state.with_invite,
         draft: state.draft.clone(),
+        draft_cursor: state.draft_cursor,
         typing: state.typing,
         keys: state.typing && !desktop,
         keyboard,
@@ -1583,30 +1589,14 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             let font = look::font(16.0, weight::MEDIUM);
             let room = rect.width() - 34.0;
             let x = rect.left() + 16.0;
-            if f.draft.is_empty() {
-                let words = match f.open {
-                    SocialKey::N4n0 if !f.can_write => tr("N4N0's assistant is off").to_string(),
-                    SocialKey::N4n0 => tr("Ask N4N0 anything…").to_string(),
-                    _ if !f.can_write && f.with_invite => tr("Join an instance to invite them").to_string(),
-                    _ if !f.can_write => tr("Sign in to VRChat to message them").to_string(),
-                    _ => tr!("Message {name}…", name = f.head.0),
-                };
-                p.text(pos2(x, rect.center().y), Align2::LEFT_CENTER, fit(p, &words, &font, room), font.clone(), look::muted());
-                if writing {
-                    p.tile_filled(r(x - 1.0, rect.center().y - 10.0, 2.0, 20.0), look::radius(1.0), look::label());
-                }
-            } else {
-                // Its end in view (the caret's side).
-                let mut shown = f.draft.clone();
-                while shown.chars().count() > 1 && p.layout_no_wrap(shown.clone(), font.clone(), look::label()).size().x > room {
-                    shown = shown.chars().skip(1).collect();
-                }
-                let wide = p.layout_no_wrap(shown.clone(), font.clone(), look::label()).size().x;
-                p.text(pos2(x, rect.center().y), Align2::LEFT_CENTER, shown, font, look::label());
-                if writing {
-                    p.tile_filled(r(x + wide + 1.0, rect.center().y - 10.0, 2.0, 20.0), look::radius(1.0), look::label());
-                }
-            }
+            let hint = match f.open {
+                SocialKey::N4n0 if !f.can_write => tr("N4N0's assistant is off").to_string(),
+                SocialKey::N4n0 => tr("Ask N4N0 anything…").to_string(),
+                _ if !f.can_write && f.with_invite => tr("Join an instance to invite them").to_string(),
+                _ if !f.can_write => tr("Sign in to VRChat to message them").to_string(),
+                _ => tr!("Message {name}…", name = f.head.0),
+            };
+            draw_field_text(p, x, rect.center().y, room, &f.draft, &hint, f.draft_cursor, font, look::label(), look::muted(), look::label(), writing);
         }
         // The search over the people (round 5): the desktop column's hint, what is typed with its caret while it takes the keys.
         Look::SocialFind => {
@@ -1620,18 +1610,7 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             let x = rect.left() + 40.0;
             let room = rect.right() - x - if f.search.is_empty() { 14.0 } else { FIND_H + 4.0 };
             let font = look::font(15.0, weight::MEDIUM);
-            if f.search.is_empty() {
-                p.text(pos2(x, rect.center().y), Align2::LEFT_CENTER, fit(p, tr("Search friends, worlds, notes"), &font, room), font, look::muted());
-                if f.finding {
-                    p.tile_filled(r(x - 1.0, rect.center().y - 10.0, 2.0, 20.0), look::radius(1.0), look::label());
-                }
-            } else {
-                let (shown, wide) = tail_fit(p, &f.search, &font, room);
-                p.text(pos2(x, rect.center().y), Align2::LEFT_CENTER, shown, font, look::label());
-                if f.finding {
-                    p.tile_filled(r(x + wide + 1.0, rect.center().y - 10.0, 2.0, 20.0), look::radius(1.0), look::label());
-                }
-            }
+            draw_field_text(p, x, rect.center().y, room, &f.search, tr("Search friends, worlds, notes"), f.search_cursor, font, look::label(), look::muted(), look::label(), f.finding);
         }
         Look::SocialFindClear => {
             let rect = item.rect;

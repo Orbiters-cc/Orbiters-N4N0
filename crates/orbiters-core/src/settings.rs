@@ -161,6 +161,9 @@ pub struct Settings {
     pub devices: DevicesSettings,
     /// The Events tab: the sources switched off (batch 1202).
     pub events: EventsSettings,
+    /// Quick video recording and camera framing guides (batch 1210).
+    #[serde(default)]
+    pub video: crate::video::VideoSettings,
 }
 
 /// The Events tab (batch 1202).
@@ -1219,6 +1222,7 @@ impl Default for Settings {
             avatar_gun: AvatarGunSettings::default(),
             devices: DevicesSettings::default(),
             events: EventsSettings::default(),
+            video: crate::video::VideoSettings::default(),
         }
     }
 }

@@ -1,0 +1,31 @@
+[package]
+name = "orbiters-video"
+description = "Quick video recording for Orbiters - N4N0: hardware H.264 + AAC fragmented MP4 via Windows Media Foundation, GPU crop/scale, WASAPI game + mic audio sync."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+orbiters-core = { workspace = true }
+orbiters-audio = { workspace = true }
+orbiters-i18n = { workspace = true }
+anyhow = { workspace = true }
+crossbeam-channel = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+orbiters-spout = { workspace = true }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Media_MediaFoundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_System_Threading",
+] }

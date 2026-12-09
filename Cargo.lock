@@ -5535,6 +5535,7 @@ dependencies = [
  "orbiters-ui",
  "orbiters-update",
  "orbiters-version",
+ "orbiters-video",
  "orbiters-web",
  "parking_lot",
  "png",
@@ -5922,6 +5923,21 @@ dependencies = [
 [[package]]
 name = "orbiters-version"
 version = "0.3.12"
+
+[[package]]
+name = "orbiters-video"
+version = "0.3.12"
+dependencies = [
+ "anyhow",
+ "crossbeam-channel",
+ "orbiters-audio",
+ "orbiters-core",
+ "orbiters-i18n",
+ "orbiters-spout",
+ "serde",
+ "serde_json",
+ "windows 0.62.2",
+]
 
 [[package]]
 name = "orbiters-voice"

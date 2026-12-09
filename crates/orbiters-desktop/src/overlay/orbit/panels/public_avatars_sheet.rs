@@ -10,7 +10,7 @@ use crate::controller::vrchat_data::Scope;
 use crate::public_avatars::{self as gallery, Checked, EquipView, Kind, Load};
 use crate::state::Snapshot;
 use orbiters_core::avatar_search::{Filters, Platform, PublicAvatar, Rank};
-use orbiters_n4n0_core::menu::KeyboardLayout;
+use orbiters_n4n0_core::menu::{FieldCursor, KeyboardLayout};
 
 /// The head's height, where the lists start, the grid's margins and columns, the side pane.
 pub const TOP: f32 = 72.0;
@@ -76,6 +76,9 @@ pub struct SheetSection {
 pub struct AvatarsFacts {
     pub query: String,
     pub typing: bool,
+    /// On-screen keyboard shows (in a headset while typing; never on desktop).
+    pub keys: bool,
+    pub cursor: FieldCursor,
     pub keyboard: KeyboardLayout,
     pub filters: Filters,
     /// The maker picked, if any (their list alone shows).
@@ -90,6 +93,12 @@ pub struct AvatarsFacts {
 
 /// The page's facts from the gallery and the snapshot.
 pub fn facts(g: &gallery::Gallery, snap: &Snapshot, typing: bool, keyboard: KeyboardLayout) -> AvatarsFacts {
+    facts_for(g, snap, typing, false, FieldCursor::default(), keyboard)
+}
+
+/// The page's facts, knowing whether this is the desktop overlay (`desktop`: never shows the on-screen keyboard)
+/// and the search field's caret.
+pub fn facts_for(g: &gallery::Gallery, snap: &Snapshot, typing: bool, desktop: bool, cursor: FieldCursor, keyboard: KeyboardLayout) -> AvatarsFacts {
     let worn = snap.n4n0.avatar_id.as_deref();
     let mut tiles = Vec::new();
     let sections = g
@@ -103,7 +112,7 @@ pub fn facts(g: &gallery::Gallery, snap: &Snapshot, typing: bool, keyboard: Keyb
         .collect();
     let selected = g.selected().map(|(a, c)| (a, c, None));
     let equip = selected.as_ref().map(|(a, c, _)| gallery::equip_view(snap, &a.id, c, worn));
-    AvatarsFacts { query: g.query().to_string(), typing, keyboard, filters: g.filters.clone(), author: g.by_author().cloned(), sections, tiles, selected, equip, scope: Some(Scope::of(snap)) }
+    AvatarsFacts { query: g.query().to_string(), typing, keys: typing && !desktop, cursor, keyboard, filters: g.filters.clone(), author: g.by_author().cloned(), sections, tiles, selected, equip, scope: Some(Scope::of(snap)) }
 }
 
 /// What a list lays, from the list's top (unscrolled).
@@ -164,7 +173,7 @@ fn layout(f: &AvatarsFacts) -> (Vec<Laid>, f32) {
 
 /// How far the list scrolls.
 pub fn max_scroll(f: &AvatarsFacts) -> f32 {
-    if f.typing {
+    if f.keys {
         return 0.0;
     }
     (TOP + layout(f).1 + 8.0 - 576.0).max(0.0)
@@ -229,8 +238,9 @@ fn keys(layout: KeyboardLayout) -> Vec<(Action, Rect)> {
 /// What can be pressed.
 pub fn items(facts: &Facts) -> Vec<Item> {
     let f = &facts.public_avatars;
-    let mut out = vec![Item { action: Action::PublicAvatarField, rect: if f.author.is_some() && !f.typing { FIELD_SHORT } else { FIELD }, look: Look::PublicAvatarField }];
-    if f.typing {
+    let show_keys = f.keys && !facts.desktop;
+    let mut out = vec![Item { action: Action::PublicAvatarField, rect: if f.author.is_some() && !show_keys { FIELD_SHORT } else { FIELD }, look: Look::PublicAvatarField }];
+    if show_keys {
         out.push(Item { action: Action::PublicAvatarDone, rect: DONE, look: Look::PublicAvatarButton });
         out.extend(keys(f.keyboard).into_iter().map(|(action, rect)| Item { action, rect, look: Look::PublicAvatarKey }));
         return out;
@@ -358,7 +368,7 @@ pub fn next_rank(r: Option<Rank>) -> Option<Rank> {
 /// The page under its items: the lists' names, their lines and grey tiles, the side pane's words, the keyboard's room.
 pub fn draw_page(p: &Painter, facts: &Facts) {
     let f = &facts.public_avatars;
-    if f.typing {
+    if f.keys && !facts.desktop {
         // What the search finds, said under the field while typing.
         let said = f.sections.first().map(|s| match &s.load {
             Load::Loading => tr("Searching…").to_string(),
@@ -563,20 +573,7 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
             widgets::icon(p, pos2(rect.left() + 26.0, rect.center().y), icons::MAGNIFYING_GLASS, 20.0, look::muted());
             let font = look::font(18.0, weight::MEDIUM);
             let room = rect.width() - 64.0;
-            if f.query.is_empty() {
-                let hint = fit(p, tr(gallery::SEARCH_HINT), &font, room);
-                p.text(pos2(rect.left() + 48.0, rect.center().y), Align2::LEFT_CENTER, hint, font, look::muted());
-            } else {
-                // Its end in view while typing (the caret's side).
-                let mut shown = f.query.clone();
-                while shown.chars().count() > 1 && p.layout_no_wrap(shown.clone(), font.clone(), look::label()).size().x > room {
-                    shown.remove(0);
-                }
-                let end = p.text(pos2(rect.left() + 48.0, rect.center().y), Align2::LEFT_CENTER, shown, font, look::label()).right();
-                if f.typing {
-                    p.line_segment([pos2(end + 3.0, rect.top() + 12.0), pos2(end + 3.0, rect.bottom() - 12.0)], Stroke::new(2.0, look::accent()));
-                }
-            }
+            draw_field_text(p, rect.left() + 48.0, rect.center().y, room, &f.query, tr(gallery::SEARCH_HINT), f.cursor, font, look::label(), look::muted(), look::accent(), f.typing);
         }
         Look::PublicAvatarChip => {
             let radius = look::radius(rect.height() / 2.0);
@@ -732,7 +729,8 @@ mod tests {
         assert!(shown(&f.public_avatars, 0.0).contains(&0));
     }
 
-    /// Typing: the field, Search, the keyboard's keys (every letter once, Backspace, space); nothing scrolls.
+    /// Typing in VR: the field, Search, the keyboard's keys (every letter once, Backspace, space); nothing scrolls.
+    /// Typing on desktop: NO on-screen keyboard, the avatar list stays visible and scrollable.
     #[test]
     fn typing_shows_the_keyboard_and_search() {
         let f = facts_of(&gallery(20), true);
@@ -745,6 +743,18 @@ mod tests {
         assert!(laid.iter().any(|i| i.action == Action::PublicAvatarClear));
         assert!(!laid.iter().any(|i| matches!(i.look, Look::PublicAvatarTile(_))));
         assert_eq!(max_scroll(&f.public_avatars), 0.0);
+
+        let snap = Snapshot::new(Default::default());
+        let desk = Facts {
+            desktop: true,
+            sheet: Some(Sheet::PublicAvatars),
+            public_avatars: super::facts_for(&gallery(20), &snap, true, true, FieldCursor::default(), KeyboardLayout::Qwerty),
+            ..Facts::default()
+        };
+        let laid = items(&desk);
+        assert!(!laid.iter().any(|i| matches!(i.action, Action::PublicAvatarKey(_) | Action::PublicAvatarBackspace | Action::PublicAvatarClear)), "no on-screen keyboard on desktop");
+        assert!(laid.iter().any(|i| matches!(i.look, Look::PublicAvatarTile(_))), "grid stays visible on desktop while typing");
+        assert!(max_scroll(&desk.public_avatars) > 0.0, "grid stays scrollable on desktop while typing");
     }
 
     /// Picked: Equip in the pane; signed out, what to do instead (Sign in to VRChat), never Equip enabled.

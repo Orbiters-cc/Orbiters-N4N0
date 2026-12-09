@@ -71,6 +71,7 @@ trash = "5"
 arboard = { version = "3", default-features = false }
 # The QR code scanner (N4N0's menu, More): QR codes in VRChat's stream camera. Pure Rust, MIT or Apache-2.0 (quirc's ISC parts).
 orbiters-qr = { workspace = true }
+orbiters-video = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 orbiters-spout = { workspace = true }

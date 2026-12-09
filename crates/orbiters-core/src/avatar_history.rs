@@ -88,8 +88,8 @@ fn text(r: &rusqlite::Row, i: usize) -> String {
     r.get::<_, Option<String>>(i).ok().flatten().unwrap_or_default()
 }
 
-/// VRCX's history of the account `user` (every account's when none), newest first.
-fn from_vrcx(db: &Connection, user: Option<&str>) -> Vec<Seen> {
+/// VRCX's or VRCX-0's history of the account `user` (every account's when none), newest first.
+fn from_vrcx(db: &Connection, user: Option<&str>, app_name: &'static str) -> Vec<Seen> {
     let tables: Vec<String> = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '%\\_avatar\\_history' ESCAPE '\\'") // i18n: not shown (SQL)
         .and_then(|mut q| q.query_map([], |r| r.get::<_, String>(0)).map(|rows| rows.flatten().collect()))
@@ -120,10 +120,10 @@ fn from_vrcx(db: &Connection, user: Option<&str>) -> Vec<Seen> {
                 thumbnail,
                 created: row[9].clone(),
                 updated: row[10].clone(),
-                source: "VRCX".into(), // i18n: not shown (an app's name)
+                source: app_name.into(),
                 ..PublicAvatar::default()
             };
-            out.push(Seen { at: unix(&row[1]), avatar, from: "VRCX" }); // i18n: not shown (an app's name)
+            out.push(Seen { at: unix(&row[1]), avatar, from: app_name });
         }
     }
     out
@@ -184,10 +184,17 @@ fn from_vrcnext(db: &Connection, ids: &[String]) -> HashMap<String, PublicAvatar
 /// database `vrcnext` (each optional); `user` the signed-in VRChat account, when known (VRCX's history of that account
 /// alone; else every account's on this computer).
 pub fn read(vrcx: Option<&Path>, vrcnext: Option<&Path>, own: Option<&Path>, user: Option<&str>) -> Vec<PublicAvatar> {
+    let dbs: Vec<(&'static str, &Path)> = vrcx.into_iter().map(|p| ("VRCX", p)).collect();
+    read_all(&dbs, vrcnext, own, user)
+}
+
+/// [`read`] across any number of VRCX / VRCX-0 databases (`(app_name, db_path)`), merging without duplicates.
+pub fn read_all(vrcx_dbs: &[(&'static str, &Path)], vrcnext: Option<&Path>, own: Option<&Path>, user: Option<&str>) -> Vec<PublicAvatar> {
     let mut seen: Vec<Seen> = Vec::new();
-    if let Some(db) = vrcx.and_then(crate::vrchat_accounts::open) {
-        let _ = db.busy_timeout(std::time::Duration::from_millis(500));
-        seen.extend(from_vrcx(&db, user));
+    for &(app_name, path) in vrcx_dbs {
+        if let Some(db) = crate::vrchat_accounts::open(path) {
+            seen.extend(from_vrcx(&db, user, app_name));
+        }
     }
     if let Some(record) = own.and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice::<Record>(&b).ok()) {
         for (id, (at, name)) in record.avatars {
@@ -208,7 +215,6 @@ pub fn read(vrcx: Option<&Path>, vrcnext: Option<&Path>, own: Option<&Path>, use
     }
     out.truncate(MOST);
     if let Some(db) = vrcnext.and_then(crate::vrchat_accounts::open) {
-        let _ = db.busy_timeout(std::time::Duration::from_millis(500));
         let ids: Vec<String> = out.iter().map(|a| a.id.clone()).collect();
         let known = from_vrcnext(&db, &ids);
         out.retain_mut(|a| match known.get(&a.id) {
@@ -251,12 +257,13 @@ fn complete(a: &mut PublicAvatar, more: &PublicAvatar) {
     a.impostor |= more.impostor;
 }
 
-/// [`read`] on the person's own computer: VRCX's and VRCNext's folders where they keep them (none where the app's
-/// folders were given, a test or a harness), and N4N0's record.
+/// [`read`] on the person's own computer: VRCX-0's, VRCX's and VRCNext's folders where they keep them (none where the
+/// app's folders were given, a test or a harness), and N4N0's record.
 pub fn read_here(user: Option<&str>) -> Vec<PublicAvatar> {
-    let vrcx = crate::vrchat_accounts::vrcx_db();
+    let dbs = crate::vrchat_accounts::vrcx_dbs();
+    let refs: Vec<(&'static str, &Path)> = dbs.iter().map(|(v, p)| (v.name(), p.as_path())).collect();
     let vrcnext = crate::vrchat_accounts::vrcnext_dir().map(|d| d.join("VRCNData.db"));
-    read(vrcx.as_deref(), vrcnext.as_deref(), Some(&record_path()), user)
+    read_all(&refs, vrcnext.as_deref(), Some(&record_path()), user)
 }
 
 #[cfg(test)]
@@ -341,5 +348,31 @@ mod tests {
     fn vrcx_names_an_accounts_tables_without_its_separators() {
         assert_eq!(vrcx_prefix("usr_12ab-34cd"), "usr12ab34cd");
         assert_eq!(unix("1970-01-02T01:00:05Z"), 86400 + 3605);
+    }
+
+    #[test]
+    fn merges_vrcx0_and_vrcx_avatar_histories_without_duplicates() {
+        let dir = std::env::temp_dir().join(format!("orbiters-worn-vrcx0-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let x = vrcx(&dir);
+        let x0 = dir.join("VRCX-0.sqlite3");
+        let db = Connection::open(&x0).unwrap();
+        let mine = format!("{}_avatar_history", vrcx_prefix(ME));
+        db.execute_batch(&format!(
+            "CREATE TABLE cache_avatar (id TEXT PRIMARY KEY, added_at TEXT, author_id TEXT, author_name TEXT, created_at TEXT, description TEXT, image_url TEXT, name TEXT, release_status TEXT, thumbnail_image_url TEXT, updated_at TEXT, version INTEGER);
+             CREATE TABLE \"{mine}\" (avatar_id TEXT PRIMARY KEY, created_at TEXT, time INTEGER);"
+        ))
+        .unwrap();
+        db.execute("INSERT INTO cache_avatar VALUES (?1, '', 'usr_m', 'Maker', '', '', '', 'Paper Fox', 'public', '', '', 1)", [id(1)]).unwrap();
+        db.execute("INSERT INTO cache_avatar VALUES (?1, '', 'usr_m', 'Maker', '', '', '', 'Star Owl', 'public', '', '', 1)", [id(6)]).unwrap();
+        db.execute(&format!("INSERT INTO \"{mine}\" VALUES (?1, '2026-12-01T10:00:00Z', 0)"), [id(1)]).unwrap();
+        db.execute(&format!("INSERT INTO \"{mine}\" VALUES (?1, '2026-12-02T10:00:00Z', 0)"), [id(6)]).unwrap();
+        drop(db);
+        let worn = read_all(&[("VRCX-0", &x0), ("VRCX", &x)], None, None, Some(ME));
+        let names: Vec<&str> = worn.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["Star Owl", "Paper Fox"], "deduped across VRCX-0 and VRCX, newest first");
+        assert_eq!(worn[0].source, "VRCX-0");
+        assert_eq!(worn[1].thumbnail, "https://api.vrchat.cloud/api/1/image/file_x/1/256", "completed from VRCX");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -451,13 +451,14 @@ pub struct Arrow {
     look: Option<([u8; 3], u32)>,
 }
 
-/// Its picture's side, in points.
-const ARROW: f64 = 24.0;
+/// Its picture's side, in points (matching VRChat's on-screen cursor size).
+const ARROW: f64 = 32.0;
 
 impl Arrow {
     pub fn show(&mut self, mtm: MainThreadMarker, game: &Game, at: Pos2, level: isize) {
         let accent = super::super::panels::look::accent();
         let px = (ARROW * game.scale).round() as u32;
+        let scale = px as f32 / super::super::desk_shared::arrow::BOX;
         let look = Some(([accent.r(), accent.g(), accent.b()], px));
         if self.look != look {
             self.look = look;
@@ -465,10 +466,10 @@ impl Arrow {
         }
         let window = self.window.get_or_insert_with(|| {
             let mut w = PanelWindow::new(mtm, [px, px], game.scale);
-            w.picture(&super::super::desk_shared::arrow::picture(px, px as f32 / ARROW as f32, accent), [0, 0, px, px]);
+            w.picture(&super::super::desk_shared::arrow::picture(px, scale, accent), [0, 0, px, px]);
             w
         });
-        let tip = super::super::desk_shared::arrow::TIP.to_vec2() * (px as f32 / ARROW as f32);
+        let tip = super::super::desk_shared::arrow::TIP.to_vec2() * scale;
         let spot = at - tip;
         if window.place(game, [spot.x.round() as i32, spot.y.round() as i32], 255, false) {
             // Above every part's level, and not moved in the order while it shows.

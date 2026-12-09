@@ -667,11 +667,24 @@ impl Gallery {
         changed
     }
 
-    /// The featured, worn and favourite avatars already read whose names (or makers) match `words`.
+    /// The featured, worn and favourite avatars already read whose names (or makers) match `words`, exact first, then
+    /// typo matches within edit distance 1 (4+ letters) or 2 (8+ letters).
     fn matching(&self, words: &str) -> Vec<PublicAvatar> {
-        let q = orbiters_core::search::Query::new(words);
+        let q = orbiters_core::avatar_search::AvatarQuery::new(words);
         let mut seen = HashSet::new();
-        self.featured.avatars.iter().chain(&self.worn.avatars).chain(&self.favorites.avatars).filter(|a| q.matches_any([a.name.as_str(), a.author.as_str()]) && seen.insert(a.id.clone())).cloned().collect()
+        let mut ranked: Vec<(u8, PublicAvatar)> = self
+            .featured
+            .avatars
+            .iter()
+            .chain(&self.worn.avatars)
+            .chain(&self.favorites.avatars)
+            .filter_map(|a| {
+                let d = q.distance(a)?;
+                seen.insert(a.id.clone()).then(|| (d, a.clone()))
+            })
+            .collect();
+        ranked.sort_by_key(|(d, _)| *d);
+        ranked.into_iter().map(|(_, a)| a).collect()
     }
 
     /// The fresh answer behind a stale one shown: in place, nothing shown moved; a failure leaves what shows.
@@ -731,11 +744,29 @@ impl Gallery {
                                     kept.push(a);
                                 }
                             }
-                        }
-                        for a in found.avatars.iter().cloned().chain(avatars) {
-                            if seen.insert(a.id.clone()) {
-                                kept.push(a);
+                            for a in found.avatars.iter().cloned() {
+                                if seen.insert(a.id.clone()) {
+                                    kept.push(a);
+                                }
                             }
+                        } else {
+                            // Exact matches first (remote then local), then edit-distance 1, then edit-distance 2.
+                            let aq = orbiters_core::avatar_search::AvatarQuery::new(&query);
+                            let mut ranked: Vec<(u8, PublicAvatar)> = Vec::new();
+                            for a in found.avatars.iter().cloned() {
+                                if seen.insert(a.id.clone()) {
+                                    let tier = aq.distance(&a).unwrap_or(0);
+                                    ranked.push((tier, a));
+                                }
+                            }
+                            for a in avatars {
+                                if seen.insert(a.id.clone()) {
+                                    let tier = aq.distance(&a).unwrap_or(2);
+                                    ranked.push((tier, a));
+                                }
+                            }
+                            ranked.sort_by_key(|(t, _)| *t);
+                            kept = ranked.into_iter().map(|(_, a)| a).collect();
                         }
                         let connected = found.searchable();
                         self.found.note = if !connected { Some(tr(NO_DATABASE).into()) } else { said_of(&found).filter(|_| found.avatars.is_empty()) };
@@ -1238,5 +1269,22 @@ mod tests {
                 assert!(said != words, "{language:?}: {words}");
             }
         }
+    }
+
+    #[test]
+    fn local_search_tolerates_typos_and_ranks_exact_first() {
+        let mut g = Gallery::default();
+        let mut avatars = sample(&["Starlighzx Exact", "Starlights Typo2", "Starlighzs Typo1", "Unrelated Mech"], 100);
+        avatars[0].author = "Alpha".into();
+        avatars[1].author = "Beta".into();
+        avatars[2].author = "Gamma".into();
+        avatars[3].author = "KistuneMaker".into();
+        g.featured = ready(Kind::Featured, avatars, false);
+        let found = g.matching("starlighzx");
+        let names: Vec<&str> = found.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["Starlighzx Exact", "Starlighzs Typo1", "Starlights Typo2"]);
+        // Creator name typo match (distance 1 on 7-letter word "kitsune")
+        let by_maker = g.matching("kitsune");
+        assert_eq!(by_maker.iter().map(|a| a.author.as_str()).collect::<Vec<_>>(), ["KistuneMaker"]);
     }
 }

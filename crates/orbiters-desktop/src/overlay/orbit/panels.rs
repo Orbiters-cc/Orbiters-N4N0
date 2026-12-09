@@ -26,6 +26,7 @@ mod booster_sheet;
 pub mod share_sheet;
 pub mod share_here;
 pub mod camera_cluster;
+pub mod framing_picker;
 pub mod history_sheet;
 pub mod avatar_gun_sheet;
 pub mod footprint_sheet;
@@ -435,6 +436,14 @@ pub enum Action {
     StopRecording,
     /// The camera's QR code: looks for one through VRChat's camera, or stops looking.
     CameraQr,
+    /// Quick normal video recording (.mp4) from VRChat's camera (or desktop window): starts or stops.
+    CameraVideo,
+    /// Opens or closes the framing guide picker beside/above VRChat's camera.
+    CameraFraming,
+    /// Selects a framing guide overlay (or None) over VRChat's camera viewfinder.
+    FramingSet(orbiters_core::video::FramingGuide),
+    /// Toggles cropping recorded video to the active framing guide.
+    FramingCropToggle,
     /// In a headset's camera cluster (batch 1206): a timer's chip (seconds, 0 off), a length's chip, "…" (the rest of the timer's arc:
     /// Off and Record), and where the tools float (over the camera, or above a hand). Its round Reposition button is [`Action::CameraReposition`].
     PictureTimerSet(u32),
@@ -1288,6 +1297,18 @@ pub struct CameraNow {
     pub more: bool,
     /// Reposition, where it can be done (in a headset, the eye's picture readable), and what it shows.
     pub reposition: Option<super::camera_reposition::Shown>,
+    /// Quick video recording state (.mp4) and elapsed seconds.
+    pub video_session: u64,
+    pub video_state: crate::state::VideoRecState,
+    pub video_seconds: u64,
+    pub video_mic: bool,
+    /// Active framing guide over the camera viewfinder and whether video recording crops to it.
+    pub framing: orbiters_core::video::FramingGuide,
+    pub crop_to_guide: bool,
+    /// Whether the framing guide picker is currently open.
+    pub framing_open: bool,
+    /// Camera picture's real aspect ratio (width / height); <= 0 falls back to 16:9.
+    pub aspect: f32,
 }
 
 /// Lining the camera's tools up with VRChat's camera by hand: offered in full while where they are is a guess (nothing measured it at this
@@ -1373,15 +1394,20 @@ pub fn needed(zone: Zone, facts: &Facts) -> bool {
         // Not where the tiles are locked (no capture kit), as their length.
         Zone::CameraTimer => !facts.no_kit,
         // While the timer counts, and while a picture of people flies (hold still); in a headset, where no page lies over the camera's top edge.
-        Zone::CameraCount => count_shown(facts) && !facts.desktop && camera.web.is_none() && !camera.share.as_ref().is_some_and(|s| s.chooser.is_some()),
+        Zone::CameraCount => count_shown(facts) && !facts.desktop && camera.web.is_none() && !camera.framing_open && !camera.share.as_ref().is_some_and(|s| s.chooser.is_some()),
         Zone::CameraLineUp => camera.line_up == LineUp::On && !facts.desktop,
         Zone::CameraPattern => camera.reposition == Some(super::camera_reposition::Shown::Measuring) && !facts.desktop && super::camera_reposition::PATTERN_UP.load(std::sync::atomic::Ordering::Relaxed),
         Zone::CameraWebBar | Zone::CameraWeb => camera.web.is_some(),
         // One of the two places, by where the camera is.
         Zone::CameraShare => camera.share.is_some() && !facts.desktop,
-        Zone::CameraShareDesk => camera.share.is_some() && facts.desktop,
+        Zone::CameraShareDesk => camera.share.is_some() && facts.desktop && !camera.framing_open,
         // Never with a code's page: they take the same place.
         Zone::CameraChooser => camera.web.is_none() && camera.share.as_ref().is_some_and(|s| s.chooser.is_some()),
+        // Quick video recording: hidden where unsupported (macOS/Linux).
+        Zone::CameraVideo => orbiters_core::here::HERE.video_recording,
+        Zone::CameraFraming => camera.video_state == crate::state::VideoRecState::Idle,
+        Zone::CameraFramingPicker => camera.video_state == crate::state::VideoRecState::Idle && camera.framing_open && camera.web.is_none() && !camera.share.as_ref().is_some_and(|s| s.chooser.is_some()),
+        Zone::CameraGuide => camera.framing.is_active(),
         _ => true,
     }
 }
@@ -1662,6 +1688,17 @@ pub enum Look {
     /// The timer's seconds, large, over the camera.
     CameraCount,
     CameraRecord,
+    /// Quick normal video recording (.mp4) tile on desktop.
+    CameraVideo,
+    /// Framing guide pill beside the timer on desktop.
+    CameraFraming,
+    /// Active framing guide overlay drawn over VRChat's camera viewfinder.
+    CameraGuide,
+    /// Framing guide picker card and controls.
+    FramingCard,
+    FramingNone,
+    FramingChoice(orbiters_core::video::FramingGuide),
+    FramingCropToggle,
     CameraQr,
     /// The Translate tile by VRChat's camera (batch 1130 M round 10).
     CameraTranslate,
@@ -1769,6 +1806,13 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
             out
         }
         Zone::CameraRecord => vec![Item { action: camera_record_action(facts), rect: whole, look: Look::CameraRecord }],
+        Zone::CameraVideo => {
+            let action = if facts.camera.video_state == crate::state::VideoRecState::Stopping { Action::Idle } else { Action::CameraVideo };
+            vec![Item { action, rect: whole, look: Look::CameraVideo }]
+        }
+        Zone::CameraFraming => vec![Item { action: Action::CameraFraming, rect: whole, look: Look::CameraFraming }],
+        Zone::CameraFramingPicker => framing_picker::picker_items(w, h, facts),
+        Zone::CameraGuide => vec![Item { action: Action::Idle, rect: whole, look: Look::CameraGuide }],
         // It looks for a code around the camera itself, and stops: no page of its own (Enzo, F17).
         Zone::CameraQr => vec![Item { action: Action::CameraQr, rect: whole, look: Look::CameraQr }],
         Zone::CameraTranslate => vec![Item { action: Action::Set(Pick::Translate(TranslatePick::Camera(!facts.translate.camera))), rect: whole, look: Look::CameraTranslate }],
@@ -2188,7 +2232,7 @@ const HEAD_TOOLS: [(Action, &str, &str); 6] = [
     (Action::Page(Target::YouTube), icons::YOUTUBE_LOGO, "YouTube"),
     (Action::Page(Target::Instances), icons::CLOCK, mark("Instances")),
     (Action::Pictures, icons::IMAGES, mark("Pictures")),
-    (Action::Talk, icons::MICROPHONE, mark("Ask")),
+    (Action::Social, icons::USERS, mark("Socials")),
     (Action::All, icons::SQUARES_FOUR, mark("All tools")),
 ];
 
@@ -2196,8 +2240,11 @@ const HEAD_TOOLS: [(Action, &str, &str); 6] = [
 /// its tab pressed again closes.
 pub fn tool_is_open(facts: &Facts, action: Action) -> bool {
     match (facts.sheet, action) {
-        (Some(Sheet::Worlds), Action::Worlds) | (Some(Sheet::All), Action::All) | (Some(Sheet::Pictures), Action::Pictures) => true,
-        // Ask N4N0 is N4N0's conversation in Social since batch 1202.
+        (Some(Sheet::Worlds), Action::Worlds)
+        | (Some(Sheet::All), Action::All)
+        | (Some(Sheet::Pictures), Action::Pictures)
+        | (Some(Sheet::Social), Action::Social) => true,
+        // Ask N4N0 is N4N0's conversation in Social since batch 1202 (reached from the Quick Menu wing and inside Socials).
         (Some(Sheet::Social), Action::Talk) => facts.social.open == SocialKey::N4n0,
         (Some(Sheet::Instances), Action::Page(Target::Instances)) | (Some(Sheet::Results | Sheet::VideoHistory), Action::Page(Target::YouTube)) => true,
         (Some(Sheet::Menu), Action::Page(Target::YouTube)) => facts.sheet_title == "YouTube",
@@ -3839,6 +3886,31 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         ),
         Action::Record => (tr("Record a 3D scene").into(), tr("Walk around with VRChat's camera; Orbiters makes a 3D scene of what it saw.").into()),
         Action::StopRecording => (tr("Stop recording").into(), tr("Orbiters then turns it into a 3D scene.").into()),
+        Action::CameraVideo => match facts.camera.video_state {
+            crate::state::VideoRecState::Recording => (tr("Stop video").into(), tr("Saves your video to your Videos folder.").into()),
+            crate::state::VideoRecState::Starting => (tr("Starting…").into(), tr("Preparing video recording.").into()),
+            crate::state::VideoRecState::Stopping => (tr("Stopping…").into(), tr("Saving your video.").into()),
+            crate::state::VideoRecState::Idle => (tr("Record video").into(), tr("Record VRChat’s Stream Camera. Hiding this control ends the clip.").into()),
+        },
+        Action::CameraFraming => {
+            if let Some(ratio) = facts.camera.framing.ratio_label() {
+                (tr!("Framing · {ratio}", ratio = ratio), tr("Preview a social media or film crop over the camera viewfinder.").into())
+            } else {
+                (tr(framing_picker::FRAMING).into(), tr("Preview a social media or film crop over the camera viewfinder.").into())
+            }
+        }
+        Action::FramingSet(guide) => match guide.ratio_label() {
+            Some(ratio) => (tr!("Guide {ratio}", ratio = ratio), tr("Shows this crop guide over the camera viewfinder.").into()),
+            None => (tr("No guide").into(), tr("Hides the framing guide over the camera viewfinder.").into()),
+        },
+        Action::FramingCropToggle => (
+            tr(framing_picker::CROP_VIDEO).into(),
+            if facts.camera.crop_to_guide {
+                tr("On: recorded videos are cropped to the active guide.").into()
+            } else {
+                tr("Off: the guide is only a preview and videos keep the full frame.").into()
+            },
+        ),
         Action::CameraQr if facts.camera.qr != CameraQr::Off => (tr("Stop looking for a code").into(), tr("The camera goes back to being only a camera.").into()),
         // On the desktop nothing covers the camera: a code's page opens in the browser (L-desk-camera).
         Action::CameraQr if facts.desktop => (tr("QR code").into(), tr("Point VRChat's camera at a code: its page opens in your browser.").into()),
@@ -4007,6 +4079,76 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
 
 fn text(p: &Painter, at: Pos2, align: Align2, s: &str, size: f32, w: f32, c: Color32) {
     p.text(at, align, s, look::font(size, w), c);
+}
+
+/// Draws a single-line text field's contents (or placeholder `hint`), whole-field selection highlight (Ctrl+A),
+/// and a vertically centered caret at `cursor` when `active`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_field_text(
+    p: &Painter,
+    x: f32,
+    center_y: f32,
+    room: f32,
+    text: &str,
+    hint: &str,
+    cursor: orbiters_n4n0_core::menu::FieldCursor,
+    font: FontId,
+    ink: Color32,
+    hint_ink: Color32,
+    caret_ink: Color32,
+    active: bool,
+) {
+    let half = (font.size * 0.58).max(10.0);
+    let draw_caret = |cx: f32| {
+        p.rect_filled(Rect::from_min_max(pos2(cx, center_y - half), pos2(cx + 2.0, center_y + half)), look::radius(1.0), caret_ink);
+    };
+    if text.is_empty() {
+        if !hint.is_empty() {
+            let shown = fit(p, hint, &font, room);
+            p.text(pos2(x, center_y), Align2::LEFT_CENTER, shown, font, hint_ink);
+        }
+        if active {
+            draw_caret(x - 1.0);
+        }
+        return;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let caret_idx = cursor.index(text);
+    let measure = |s: &str| p.layout_no_wrap(s.to_string(), font.clone(), ink).size().x;
+    // Choose a slice of `chars` that keeps `caret_idx` visible within `room`.
+    let (mut start, mut end) = (0usize, chars.len());
+    if measure(text) > room {
+        // Keep everything up to `caret_idx`, trimming from the left first.
+        end = caret_idx.max(1).min(chars.len());
+        while start < caret_idx {
+            let slice: String = chars[start..end].iter().collect();
+            if measure(&slice) <= room {
+                break;
+            }
+            start += 1;
+        }
+        // Extend to the right as much as fits when the caret is not at the end.
+        while end < chars.len() {
+            let slice: String = chars[start..=end].iter().collect();
+            if measure(&slice) > room {
+                break;
+            }
+            end += 1;
+        }
+    }
+    let shown: String = chars[start..end].iter().collect();
+    let shown_w = measure(&shown);
+    if active && cursor.all && shown_w > 0.0 {
+        let sel = Rect::from_min_max(pos2(x - 2.0, center_y - half - 2.0), pos2(x + shown_w + 2.0, center_y + half + 2.0));
+        p.rect_filled(sel, look::radius(4.0), theme::alpha(look::accent(), 0.30));
+    }
+    p.text(pos2(x, center_y), Align2::LEFT_CENTER, &shown, font.clone(), ink);
+    if active && !cursor.all {
+        let rel = caret_idx.saturating_sub(start).min(end - start);
+        let prefix: String = chars[start..start + rel].iter().collect();
+        let px = if prefix.is_empty() { 0.0 } else { measure(&prefix) + 1.0 };
+        draw_caret(x + px);
+    }
 }
 
 /// `s` cut with an ellipsis so that it fits `width`.
@@ -4365,10 +4507,15 @@ pub fn page_ground_shaped(p: &Painter, radius: f32, hole: Option<(Rect, f32)>) -
 
 /// One of N4N0's pages as a sheet shows it in Orbiters' own look: on the sheet's ground where there is one, on its card where not.
 pub fn menu_page(p: &Painter, view: &crate::overlay::menu_ui::View) {
+    menu_page_for(p, view, false, true);
+}
+
+/// [`menu_page`], hiding the on-screen keyboard on desktop (`hide_keyboard`) and showing focus/caret only while `field_focused`.
+pub fn menu_page_for(p: &Painter, view: &crate::overlay::menu_ui::View, hide_keyboard: bool, field_focused: bool) {
     if page_ground(p) {
-        crate::overlay::menu_ui::draw_on_ground(p, Pos2::ZERO, view);
+        crate::overlay::menu_ui::draw_on_ground_for(p, Pos2::ZERO, view, hide_keyboard, field_focused);
     } else {
-        crate::overlay::menu_ui::draw(p, Pos2::ZERO, view);
+        crate::overlay::menu_ui::draw_for(p, Pos2::ZERO, view, hide_keyboard, field_focused);
     }
 }
 
@@ -5342,6 +5489,63 @@ fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered: bool, pres
                 camera_label(p, rect, tr_ctx("start recording", "Record"), if dim { theme::fg_4() } else { look::label() });
             }
         }
+        Look::CameraVideo => {
+            use crate::state::VideoRecState;
+            let tint = theme::REC;
+            let state = facts.camera.video_state;
+            let live = state != VideoRecState::Idle;
+            let dim = state == VideoRecState::Stopping;
+            camera_tile_back(p, rect, hovered && !dim, pressed && !dim, live.then_some(tint), dim);
+            let top = rect.center().y - 9.0;
+            match state {
+                VideoRecState::Recording => {
+                    let words = clock(facts.camera.video_seconds as u32);
+                    let font = look::font(13.0, weight::BOLD);
+                    let wide = p.layout_no_wrap(words.clone(), font.clone(), Color32::WHITE).size().x;
+                    let from = rect.center().x - (wide + 18.0) / 2.0;
+                    p.tile_filled(Rect::from_center_size(pos2(from + 5.5, top), Vec2::splat(11.0)), look::radius(2.0), Color32::WHITE);
+                    p.text(pos2(from + 18.0, top), Align2::LEFT_CENTER, words, font, Color32::WHITE);
+                    camera_label(p, rect, if facts.camera.video_mic { tr("Mic on") } else { tr_ctx("stop recording", "Stop") }, look::label());
+                }
+                VideoRecState::Starting => {
+                    p.tile_filled(Rect::from_center_size(pos2(rect.center().x, top), Vec2::splat(14.0)), look::radius(2.5), Color32::WHITE);
+                    camera_label(p, rect, if facts.camera.video_mic { tr("Mic on") } else { tr("Starting…") }, look::label());
+                }
+                VideoRecState::Stopping => {
+                    widgets::icon(p, pos2(rect.center().x, top), icons::CIRCLE_NOTCH, 20.0, look::muted());
+                    camera_label(p, rect, tr("Stopping…"), look::muted());
+                }
+                VideoRecState::Idle => {
+                    widgets::icon(p, pos2(rect.center().x, top), icons::FILM_STRIP, 22.0, theme::mix(tint, Color32::WHITE, 0.2));
+                    camera_label(p, rect, tr("Video"), look::label());
+                }
+            }
+        }
+        Look::CameraFraming => {
+            let tint = look::accent();
+            let on = facts.camera.framing.is_active() || facts.camera.framing_open;
+            let chip = rect.shrink2(vec2(3.0, 3.0));
+            let round = look::radius(chip.height() / 2.0);
+            let fill = if pressed { 0.45 } else if hovered { 0.32 } else if on { 0.22 } else { 0.0 };
+            p.tile_filled(chip, round, theme::mix(look::tile(), tint, fill));
+            p.tile_stroke(chip, round, Stroke::new(if hovered { 1.5 } else { 1.0 }, theme::alpha(if on { tint } else { Color32::WHITE }, if hovered { 0.95 } else if on { 0.65 } else { 0.25 })), egui::StrokeKind::Inside);
+            let words = facts.camera.framing.ratio_label().map(str::to_string).unwrap_or_else(|| tr(framing_picker::FRAMING).to_string());
+            let font = look::font(11.5, weight::BOLD);
+            let fitted = fit(p, &words, &font, (chip.width() - 28.0).max(20.0));
+            let wide = measure(&fitted, &font) + 18.0;
+            let left = chip.center().x - wide / 2.0;
+            let y = chip.center().y;
+            widgets::icon(p, pos2(left + 7.0, y), icons::CROP, 13.0, if on { Color32::WHITE } else { look::muted() });
+            p.text(pos2(left + 18.0, y), Align2::LEFT_CENTER, fitted, font, if on { Color32::WHITE } else { look::label() });
+        }
+        Look::CameraGuide => {
+            let aspect = if facts.camera.aspect > 0.1 { facts.camera.aspect } else { 16.0 / 9.0 };
+            framing_picker::draw_guide(p, rect, facts.camera.framing, aspect);
+        }
+        Look::FramingCard => framing_picker::draw_card(p, rect),
+        Look::FramingNone => framing_picker::draw_none(p, rect, !facts.camera.framing.is_active(), hovered, pressed),
+        Look::FramingChoice(guide) => framing_picker::draw_choice(p, rect, guide, facts.camera.framing == guide, hovered, pressed),
+        Look::FramingCropToggle => framing_picker::draw_crop_toggle(p, rect, facts.camera.crop_to_guide, facts.camera.framing.is_active(), hovered, pressed),
         Look::CameraOrb(_) | Look::CameraArc(_) | Look::CameraChip(_) => camera_cluster::draw(p, item, facts, hovered, pressed),
         Look::CameraQr => {
             let looking = facts.camera.qr != CameraQr::Off;
@@ -7783,8 +7987,9 @@ mod tests {
         assert!(!is_selected(tile, &vr), "off: not lit");
         assert!(is_selected(tile, &Facts { fast_walk: true, ..vr.clone() }), "on: lit");
         assert!(caption(Action::FastWalk, &vr).is_some_and(|c| c.1.contains("Walk faster")));
-        // Ask N4N0 is one press away on the head's tabs of every other page (Enzo took it out of All tools, 2026-12-02).
-        assert!(items(Zone::SheetBack, Zone::SheetBack.units().size(), &Facts { sheet: Some(Sheet::Pictures), ..vr.clone() }).iter().any(|i| i.action == Action::Talk));
+        // The head's tabs carry Socials (B1210: Ask replaced by Socials, with N4N0 pinned at top of Socials), and the Quick Menu's Social wing keeps the Ask microphone.
+        assert!(items(Zone::SheetBack, Zone::SheetBack.units().size(), &Facts { sheet: Some(Sheet::Pictures), ..vr.clone() }).iter().any(|i| i.action == Action::Social));
+        assert!(items(Zone::WingSocial, Zone::WingSocial.units().size(), &vr).iter().any(|i| i.action == Action::Talk));
         // The desktop keeps Ask N4N0 there.
         let desk = Facts { desktop: true, ..facts() };
         assert!(items(Zone::WingTalk, vec2(78.0, 80.0), &desk).iter().any(|i| i.action == Action::Talk));
@@ -7858,7 +8063,7 @@ mod tests {
         use orbiters_i18n::{in_language, Language};
         let pages: Vec<(Sheet, &str)> = vec![
             (Sheet::Worlds, "Worlds"), (Sheet::Results, "YouTube"), (Sheet::Menu, "YouTube"), (Sheet::Instances, "Instances"), (Sheet::Pictures, "Pictures"),
-            (Sheet::Social, "Ask N4N0"), (Sheet::Settings, "Settings"), (Sheet::Tracking, "Smooth tracking"), (Sheet::Mics, "Microphones"), (Sheet::Booster, "Boost FPS"),
+            (Sheet::Social, "Socials"), (Sheet::Settings, "Settings"), (Sheet::Tracking, "Smooth tracking"), (Sheet::Mics, "Microphones"), (Sheet::Booster, "Boost FPS"),
             (Sheet::Menu, "Avatar state"), (Sheet::Menu, "QR code"), (Sheet::VideoHistory, "Video history"), (Sheet::AvatarGun, "Avatar gun"),
         ];
         let size = Zone::SheetBack.units().size();
@@ -7916,6 +8121,22 @@ mod tests {
         assert!(tab_lit(&settings, Action::All) && !tool_is_open(&settings, Action::All));
         let youtube = Facts { sheet: Some(Sheet::Menu), sheet_title: "YouTube".into(), ..facts() };
         assert!(tab_lit(&youtube, Action::Page(Target::YouTube)) && !tab_lit(&youtube, Action::All));
+        // The fifth tab is Socials (Action::Social), lit for both friends and N4N0 conversations inside Social.
+        assert_eq!(HEAD_TOOLS[4], (Action::Social, icons::USERS, "Socials"));
+        let friend = Facts {
+            sheet: Some(Sheet::Social),
+            sheet_title: social_sheet::TITLE.into(),
+            social: SocialFacts { open: SocialKey::Person(share_sheet::person_key("usr_00000000-0000-4000-8000-000000000001")), ..SocialFacts::default() },
+            ..facts()
+        };
+        assert!(tab_lit(&friend, Action::Social) && !tab_lit(&friend, Action::All));
+        let n4n0 = Facts {
+            sheet: Some(Sheet::Social),
+            sheet_title: social_sheet::TITLE.into(),
+            social: SocialFacts { open: SocialKey::N4n0, ..SocialFacts::default() },
+            ..facts()
+        };
+        assert!(tab_lit(&n4n0, Action::Social) && tool_is_open(&n4n0, Action::Talk));
     }
 
     /// Under the menu, in a headset, as on the wing: a way to put the tiles away. Not where the sheet has its own close, nor on a screen.
@@ -9300,5 +9521,76 @@ mod squircle_tests {
         assert!((zones::WING_BLEED - 1.0..=zones::WING_BLEED + 1.5).contains(&gap), "the back shows {gap} units round the tile's corner, {} on its sides", zones::WING_BLEED);
         // The other corners of that part are square: the tiles side by side make one plate.
         assert!(back[(60 * 336 + 167) * 4 + 3] == 255 && back[(120 * 336 + 1) * 4 + 3] == 255 && back[(336 + 167) * 4 + 3] == 255);
+    }
+
+    /// B1210: the quick video tile has distinct states (idle, starting, recording with elapsed seconds, stopping),
+    /// is gated by `HERE.video_recording`, and never replaces `CameraRecord` (3D scene recording).
+    #[test]
+    fn camera_video_tile_states_and_caption() {
+        use crate::state::VideoRecState;
+        for desktop in [true, false] {
+            let mut f = Facts { desktop, camera: CameraNow { kit: Some(true), ..Default::default() }, ..Facts::default() };
+            assert_eq!(needed(Zone::CameraVideo, &f), orbiters_core::here::HERE.video_recording);
+            // Idle: pressable Action::CameraVideo.
+            let idle_items = items(Zone::CameraVideo, Zone::CameraVideo.units().size(), &f);
+            assert_eq!(idle_items.len(), 1);
+            assert_eq!(idle_items[0].action, Action::CameraVideo);
+            assert!(caption(Action::CameraVideo, &f).is_some());
+            // Recording: still pressable to stop, and paints cleanly.
+            f.camera.video_state = VideoRecState::Recording;
+            f.camera.video_seconds = 18;
+            let rec_items = items(Zone::CameraVideo, Zone::CameraVideo.units().size(), &f);
+            assert_eq!(rec_items[0].action, Action::CameraVideo);
+            let _ = painted(|p| paint(p, Zone::CameraVideo, Zone::CameraVideo.units().size(), &f, None, None));
+            // Stopping: non-pressable Action::Idle so double-clicks cannot interfere.
+            f.camera.video_state = VideoRecState::Stopping;
+            let stop_items = items(Zone::CameraVideo, Zone::CameraVideo.units().size(), &f);
+            assert_eq!(stop_items[0].action, Action::Idle);
+        }
+    }
+
+    /// B1210: the framing picker exposes None, all 5 Social Media presets, all 5 Broadcast & Film presets,
+    /// the Crop video to guide toggle, and CameraGuide is click-through and shown only when a guide is active.
+    #[test]
+    fn framing_picker_lists_all_ten_guides_none_and_crop_toggle() {
+        use orbiters_core::video::FramingGuide;
+        let mut f = Facts { desktop: true, camera: CameraNow { kit: Some(true), ..Default::default() }, ..Facts::default() };
+        assert!(!needed(Zone::CameraGuide, &f));
+        assert!(!needed(Zone::CameraFramingPicker, &f));
+        assert!(Zone::CameraGuide.passes_clicks());
+
+        f.camera.framing = FramingGuide::Ratio9x16;
+        f.camera.framing_open = true;
+        assert!(needed(Zone::CameraGuide, &f));
+        assert!(needed(Zone::CameraFramingPicker, &f));
+
+        for size in [
+            vec2(framing_picker::DESK_PICKER_SIZE[0], framing_picker::DESK_PICKER_SIZE[1]),
+            Zone::CameraFramingPicker.units().size(),
+        ] {
+            let its = items(Zone::CameraFramingPicker, size, &f);
+            let bounds = Rect::from_min_size(Pos2::ZERO, size);
+            for item in &its {
+                assert!(bounds.expand(0.5).contains_rect(item.rect), "item {:?} overflows picker {size:?}: {:?}", item.action, item.rect);
+            }
+            for g in FramingGuide::ALL {
+                assert!(its.iter().any(|i| i.action == Action::FramingSet(g)), "missing guide {g:?} in picker {size:?}");
+            }
+            assert_eq!(
+                its.iter().any(|i| i.action == Action::FramingCropToggle),
+                orbiters_core::here::HERE.video_recording,
+                "crop toggle follows video_recording capability"
+            );
+            // Paints cleanly in both Desktop and VR picker sizes.
+            let _ = painted(|p| paint(p, Zone::CameraFramingPicker, size, &f, Some(1), None));
+        }
+        // Guide overlay paints cleanly for every guide at 16:9 and 4:3.
+        for g in FramingGuide::ALL {
+            f.camera.framing = g;
+            for aspect in [16.0 / 9.0, 4.0 / 3.0] {
+                f.camera.aspect = aspect;
+                let _ = painted(|p| paint(p, Zone::CameraGuide, vec2(320.0, 180.0), &f, None, None));
+            }
+        }
     }
 }

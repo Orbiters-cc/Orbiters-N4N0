@@ -71,6 +71,7 @@ pub mod social;
 /// The app's own sources, for the tests that read them.
 #[cfg(any(test, feature = "test-support"))]
 pub mod source;
+pub mod video;
 pub mod video_history;
 pub mod visited;
 pub mod voice;

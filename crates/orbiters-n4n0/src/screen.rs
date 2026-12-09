@@ -1490,7 +1490,9 @@ impl N4n0 {
             let mut rt = self.n4n0.locked();
             if rt.screen.available && rt.screen.menu.shows_keyboard() {
                 rt.screen.last_activity = Instant::now();
-                let effects = rt.screen.menu.key(input, || None);
+                let effects = rt.screen.menu.key_with(input, || None, |s| {
+                    let _ = self.device.clipboard.copy(s);
+                });
                 rt.wake();
                 effects
             } else if rt.screen.overlay_open && rt.screen.overlay_keyboard {

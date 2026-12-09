@@ -138,6 +138,12 @@ pub fn default_sessions_dir() -> PathBuf {
     }
 }
 
+/// Default folder where quick video recordings are saved: a `Videos` folder beside where the app keeps its captures
+/// (`Documents/Orbiters/Videos`, or `~/Orbiters/Videos` when OneDrive syncs Documents; in tests, under the test roots).
+pub fn default_videos_dir() -> PathBuf {
+    default_sessions_dir().parent().map(|p| p.join("Videos")).unwrap_or_else(|| documents_root().join("Videos"))
+}
+
 /// Default folder where Mixer's capture simulator writes raw captures.
 pub fn default_raw_captures_dir() -> PathBuf {
     documents_root().join("Raw captures")
@@ -395,9 +401,11 @@ mod tests {
             mixer_inbox_dir(),
             documents_root(),
             default_sessions_dir(),
+            default_videos_dir(),
             default_raw_captures_dir(),
             pictures_dir().expect("a pictures folder"),
             crate::settings::Settings::default().sessions_dir,
+            crate::settings::Settings::default().video.dir,
             crate::settings::Settings::default().raw_captures_dir,
         ];
         ours.extend(vrchat_log_dir());

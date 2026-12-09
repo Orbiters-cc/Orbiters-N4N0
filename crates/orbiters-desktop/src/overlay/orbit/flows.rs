@@ -3787,7 +3787,7 @@ fn review_shell_pictures_are_rendered_off_the_overlay_thread() {
 fn review_streamed_ask_words_and_answers_reach_the_published_picture() {
     use orbiters_n4n0::status::{N4n0Line, N4n0Who, ProvisionalSpeech, VoiceReadiness};
     let mut person = Person::new(); person.panels.stage.async_pages = true; person.around = Some(Around::QuickMenu); person.turns(4);
-    person.panels.open_sheet(Sheet::Social, "Ask", &person.snap);
+    person.panels.open_sheet(Sheet::Social, super::panels::social_sheet::TITLE, &person.snap);
     for words in ["what", "what is", "what is new"] {
         let s = Arc::make_mut(&mut person.snap); s.settings.n4n0.enabled = true; s.n4n0.voice.readiness = VoiceReadiness::Ready; s.n4n0.voice.speech = true; s.n4n0.voice.automatic = true; s.n4n0.voice.provisional = Some(ProvisionalSpeech { listen: 3, text: words.into() });
         person.turn();
@@ -4504,7 +4504,8 @@ fn ask_n4n0_s_switch_turns_the_assistant_off_and_its_page_on_again() {
     // assistant is off and how to have it back.
     person.turns(2);
     assert_eq!(person.panels.facts.sheet, Some(Sheet::Social));
-    assert!(super::panels::tool_is_open(&person.panels.facts, Action::Talk), "the Ask tab is lit on it");
+    assert!(super::panels::tool_is_open(&person.panels.facts, Action::Social), "the Socials tab is lit on it");
+    assert!(super::panels::tool_is_open(&person.panels.facts, Action::Talk), "N4N0's assistant conversation is open");
     assert_eq!(person.panels.facts.talk, TalkNow::AssistantOff);
     let before = heard.said().len();
     person.press(Action::TalkToggle);
@@ -4808,4 +4809,25 @@ fn many_notches_at_once_take_a_sheets_list_to_its_end() {
         }
         assert_eq!((person.panels.facts.gallery_scroll, person.panels.throw), (end, 0.0), "thrown at {throw}, {notches} notches against it");
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn the_video_lease_requires_this_sessions_painted_recording_indicator() {
+    use crate::state::VideoRecState;
+    let mut person = Person::new();
+    person.around = Some(Around::Camera);
+    person.turns(3);
+    let status = &mut Arc::make_mut(&mut person.snap).video_rec;
+    status.session = 778;
+    status.state = VideoRecState::Starting;
+    status.mic = true;
+    person.panels.video_visibility(&person.snap, false, true);
+    assert!(person.panels.video_last_shown.is_none(), "the tile still shows Idle");
+    person.turns(3);
+    person.panels.video_visibility(&person.snap, false, true);
+    assert_eq!(person.panels.video_last_shown.map(|b| b.0), Some(778));
+    Arc::make_mut(&mut person.snap).video_rec.session = 779;
+    person.panels.video_visibility(&person.snap, false, true);
+    assert!(person.panels.video_last_shown.is_none(), "a previous session's Stop tile cannot start this one");
 }

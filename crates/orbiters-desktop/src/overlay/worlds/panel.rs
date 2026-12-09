@@ -17,7 +17,7 @@ mod pages;
 mod shots;
 
 pub use bar::{bar_hit, bar_press, draw_bar, BAR_PX};
-pub use shots::{shots, side_live, side_loading, side_small};
+pub use shots::{render_b1210_world_search, shots, side_live, side_loading, side_small};
 
 use super::catalog::Entry;
 pub use super::finder::Section;
@@ -28,7 +28,7 @@ use orbiters_contracts::world_feedback as contract;
 use orbiters_core::maps::{FoundBy, WorldPage, WorldPerformance, WorldPicture};
 use orbiters_i18n::{tr, tr_ctx, tr_n};
 use orbiters_n4n0_core::feedback::{CommentRow, FeedbackAsk, FeedbackView, LabelCount, WorldFeedback};
-use orbiters_n4n0_core::menu::KeyboardLayout;
+use orbiters_n4n0_core::menu::{FieldCursor, KeyAction, KeyInput, KeyboardLayout};
 use orbiters_ui::theme::{self, weight, Txt};
 use super::super::orbit::panels::look as orbit_look;
 use orbit_look::Tiles as _;
@@ -587,8 +587,9 @@ pub struct Panel {
     pub labels: Vec<String>,
     pub official: bool,
     pub has_3d: bool,
-    /// What a compose page typed.
+    /// What a compose page typed, and the focused text field's caret.
     pub draft: String,
+    pub cursor: FieldCursor,
     pub comments_page: usize,
     pub pictures_page: usize,
     /// The page of Go there's list, and the region a new instance is made in, when one was picked.
@@ -1454,6 +1455,7 @@ impl Panel {
             }
             self.page = page;
             self.page_at = time;
+            self.cursor.to_end();
         }
         self.dirty = true;
     }
@@ -1684,10 +1686,13 @@ impl Panel {
             Page::Typing => {
                 out.push((Target::Field, self.field_here()));
                 out.push((Target::Done, Rect::from_min_size(pos2(824.0, 24.0), vec2(168.0, 56.0))));
-                for (i, _) in self.results(d).iter().enumerate().take(PER_ROW) {
+                let limit = if d.status.headset { PER_ROW } else { PER_ROW * 3 };
+                for (i, _) in self.results(d).iter().enumerate().take(limit) {
                     out.push((Target::Card(i), compact_rect(i)));
                 }
-                out.extend(keys(self.layout, false));
+                if d.status.headset {
+                    out.extend(keys(self.layout, false));
+                }
             }
             Page::Detail => {
                 let vr = d.status.headset;
@@ -2256,37 +2261,51 @@ impl Panel {
 
     fn type_text(&mut self, text: &str) {
         let room = self.room();
-        let typed = self.typed();
-        for c in text.chars().filter(|c| !c.is_control()) {
-            if typed.chars().count() >= room {
-                break;
-            }
-            typed.push(c);
-        }
+        let mut cursor = self.cursor;
+        let _ = cursor.apply(self.typed(), room, false, &KeyInput::Text(text.to_string()), || None, |_| {});
+        self.cursor = cursor;
         self.to_the_top();
         self.dirty = true;
     }
 
     fn erase(&mut self) {
-        self.typed().pop();
+        let room = self.room();
+        let mut cursor = self.cursor;
+        let _ = cursor.apply(self.typed(), room, false, &KeyInput::Backspace, || None, |_| {});
+        self.cursor = cursor;
         self.to_the_top();
         self.dirty = true;
     }
 
     /// A key of the computer's keyboard while the panel types (the service takes them from VRChat).
-    pub fn key(&mut self, key: &orbiters_n4n0_core::menu::KeyInput, d: &Data, time: f64) -> Vec<Action> {
-        use orbiters_n4n0_core::menu::KeyInput;
+    pub fn key(&mut self, key: &KeyInput, d: &Data, time: f64) -> Vec<Action> {
+        use orbiters_n4n0::Clipboard as _;
         if !self.typing() {
             return Vec::new();
         }
-        match key {
-            KeyInput::Text(t) => self.type_text(t),
-            KeyInput::Backspace => self.erase(),
-            KeyInput::Enter => return self.press(Target::Done, d, time),
-            KeyInput::Escape => return self.press(Target::Back, d, time),
-            KeyInput::Paste => {}
+        let room = self.room();
+        let mut cursor = self.cursor;
+        let action = cursor.apply(
+            self.typed(),
+            room,
+            false,
+            key,
+            || crate::device::WindowsClipboard.paste(),
+            |s| {
+                let _ = crate::device::WindowsClipboard.copy(s);
+            },
+        );
+        self.cursor = cursor;
+        match action {
+            KeyAction::Edited => {
+                self.to_the_top();
+                self.dirty = true;
+                Vec::new()
+            }
+            KeyAction::Ignored => Vec::new(),
+            KeyAction::Submit => self.press(Target::Done, d, time),
+            KeyAction::Leave => self.press(Target::Back, d, time),
         }
-        Vec::new()
     }
 
     /// Whether the computer's keyboard should type here.
@@ -2334,9 +2353,9 @@ impl Panel {
             Page::Browse => self.browse(p, d, &targets, time, shown),
             Page::Typing => {
                 let results = self.results(d);
-                field(p, self.field_here(), &self.query, tr("Search VRChat worlds"), icons::MAGNIFYING_GLASS, true, state(Target::Field), time, 1.0);
+                field(p, self.field_here(), &self.query, tr("Search VRChat worlds"), icons::MAGNIFYING_GLASS, true, self.cursor, state(Target::Field), time, 1.0);
                 let (h, pr) = state(Target::Done);
-                pill_button(p, Rect::from_min_size(pos2(824.0, 24.0), vec2(168.0, 56.0)), Some(icons::MAGNIFYING_GLASS), tr("Done"), orbit_look::accent(), orbit_look::on_accent(), h, pr, 1.0);
+                pill_button(p, Rect::from_min_size(pos2(824.0, 24.0), vec2(168.0, 56.0)), Some(icons::MAGNIFYING_GLASS), tr(SEARCH_SUBMIT_LABEL), orbit_look::accent(), orbit_look::on_accent(), h, pr, 1.0);
                 for (t, rect) in &targets {
                     if let Target::Card(i) = *t {
                         let (h, pr) = state(*t);
@@ -2353,9 +2372,12 @@ impl Panel {
                     } else {
                         tr("No world matches")
                     };
-                    text(p, pos2(512.0, 162.0), Align2::CENTER_CENTER, orbit_look::txt(msg, 19.0).color(fade(theme::fg_3(), shown)));
+                    let empty_y = if d.status.headset { 162.0 } else { 290.0 };
+                    text(p, pos2(512.0, empty_y), Align2::CENTER_CENTER, orbit_look::txt(msg, 19.0).color(fade(theme::fg_3(), shown)));
                 }
-                self.keyboard(p, &targets, shown);
+                if d.status.headset {
+                    self.keyboard(p, &targets, shown);
+                }
             }
             Page::Detail => {
                 self.browse(p, d, &targets, time, 1.0);
@@ -2436,7 +2458,7 @@ impl Panel {
             }
             return;
         }
-        field(p, if side { side_field_rect(self.on_sheet) } else { self.field_here() }, &self.query, tr("Search VRChat worlds"), icons::MAGNIFYING_GLASS, false, state(Target::Field), time, 1.0);
+        field(p, if side { side_field_rect(self.on_sheet) } else { self.field_here() }, &self.query, tr("Search VRChat worlds"), icons::MAGNIFYING_GLASS, false, FieldCursor::default(), state(Target::Field), time, 1.0);
         // How many, at the field's end (while what is typed leaves room).
         if !side && self.query.chars().count() <= 28 && !results.is_empty() {
             // How many of what the filter that is on shows.
@@ -3037,8 +3059,13 @@ fn side_card_rect_flowing(i: usize) -> Rect {
     side_card_rect(i)
 }
 
+/// The submit button label on world search (desktop and VR alike).
+const SEARCH_SUBMIT_LABEL: &str = orbiters_i18n::mark("Search");
+
 fn compact_rect(i: usize) -> Rect {
-    Rect::from_min_size(pos2(32.0 + i as f32 * 328.0, 100.0), vec2(304.0, 120.0))
+    let col = i % PER_ROW;
+    let row = i / PER_ROW;
+    Rect::from_min_size(pos2(32.0 + col as f32 * 328.0, 100.0 + row as f32 * 136.0), vec2(304.0, 120.0))
 }
 
 /// A card's picture beside the side panel: a block as high as the card, an even margin round it, cut to that shape (Enzo, 2026-11-10: a small picture
@@ -3254,7 +3281,8 @@ fn key_cap(p: &Painter, rect: Rect, label: &str, glyph: Option<&str>, bg: Color3
 
 /// The search field, or a compose page's: what is typed (its end when longer than the field), else `hint`. `glyph` says which it is, whatever language the hint is in.
 #[allow(clippy::too_many_arguments)]
-fn field(p: &Painter, rect: Rect, typed: &str, hint: &str, glyph: &str, active: bool, (hover, _): (bool, bool), time: f64, alpha: f32) {
+#[allow(clippy::too_many_arguments)]
+fn field(p: &Painter, rect: Rect, typed: &str, hint: &str, glyph: &str, active: bool, cursor: FieldCursor, (hover, _): (bool, bool), time: f64, alpha: f32) {
     p.tile_filled(rect, CornerRadius::same(28), fade(if hover && !active { raised() } else { surface() }, alpha));
     if active {
         p.tile_stroke(rect, CornerRadius::same(28), Stroke::new(2.0, fade(orbit_look::accent(), alpha)), StrokeKind::Inside);
@@ -3262,29 +3290,50 @@ fn field(p: &Painter, rect: Rect, typed: &str, hint: &str, glyph: &str, active: 
     widgets::icon(p, pos2(rect.min.x + 34.0, rect.center().y), glyph, 22.0, fade(theme::fg_3(), alpha));
     let at = pos2(rect.min.x + 62.0, rect.center().y);
     let room = rect.max.x - at.x - 28.0;
+    let chars: Vec<char> = typed.chars().collect();
+    let caret_idx = cursor.index(typed);
+    let measure = |s: &str| p.layout_job(orbit_look::txt(s.to_string(), 20.0).job(f32::INFINITY)).size().x;
+    let (start, end) = if typed.is_empty() || measure(typed) <= room {
+        (0, chars.len())
+    } else {
+        let mut s = 0usize;
+        let mut e = caret_idx.max(1).min(chars.len());
+        while s < caret_idx {
+            let slice: String = chars[s..e].iter().collect();
+            if measure(&slice) <= room {
+                break;
+            }
+            s += 1;
+        }
+        while e < chars.len() {
+            let slice: String = chars[s..=e].iter().collect();
+            if measure(&slice) > room {
+                break;
+            }
+            e += 1;
+        }
+        (s, e)
+    };
+    let slice: String = chars[start..end].iter().collect();
     let shown = if typed.is_empty() && !active {
         orbit_look::txt(hint, 20.0).color(fade(theme::fg_4(), alpha))
     } else if typed.is_empty() {
         orbit_look::txt("", 20.0).color(fade(theme::fg(), alpha))
     } else {
-        // The end of what is typed, where the cursor is.
-        let chars: Vec<char> = typed.chars().collect();
-        let mut from = chars.len().saturating_sub(64);
-        loop {
-            let tail: String = chars[from..].iter().collect();
-            let galley = p.layout_job(orbit_look::txt(tail.clone(), 20.0).job(f32::INFINITY));
-            if galley.size().x <= room || from + 1 >= chars.len() {
-                break orbit_look::txt(tail, 20.0).color(fade(theme::fg(), alpha));
-            }
-            from += 2;
-        }
+        orbit_look::txt(slice.clone(), 20.0).color(fade(theme::fg(), alpha))
     };
     let galley = p.layout_job(shown.job(f32::INFINITY));
     let width = galley.size().x;
     let height = galley.size().y.max(24.0);
+    if active && cursor.all && width > 0.0 {
+        let sel = Rect::from_min_max(pos2(at.x - 2.0, rect.center().y - height / 2.0 - 2.0), pos2(at.x + width + 2.0, rect.center().y + height / 2.0 + 2.0));
+        p.tile_filled(sel, CornerRadius::same(4), theme::alpha(orbit_look::accent(), 0.30 * alpha));
+    }
     p.galley(pos2(at.x, at.y - galley.size().y / 2.0), galley, theme::fg());
-    if active && (time * 2.0).fract() < 0.6 {
-        let x = at.x + if typed.is_empty() { 0.0 } else { width + 2.0 };
+    if active && !cursor.all && (time * 2.0).fract() < 0.6 {
+        let rel = caret_idx.saturating_sub(start).min(end - start);
+        let prefix: String = chars[start..start + rel].iter().collect();
+        let x = at.x + if prefix.is_empty() { 0.0 } else { measure(&prefix) + 2.0 };
         p.line_segment([pos2(x, rect.center().y - height / 2.0), pos2(x, rect.center().y + height / 2.0)], Stroke::new(2.0, fade(orbit_look::accent(), alpha)));
     }
 }
@@ -4710,6 +4759,36 @@ mod tests {
         assert!(!targets.contains(&Target::Show), "on a screen no See it in 3D: its capture turns in the panel by itself (REQUEST15 item 6)");
         assert_eq!(panel.press(Target::Other, &d, 2.0), Vec::<Action>::new(), "back to the one shown: nothing to download");
         assert_eq!(panel.selected, Some(1));
+    }
+
+    #[test]
+    fn world_search_hides_keyboard_on_desktop_and_uses_search_label() {
+        let entries = super::super::catalog::parse(LISTING).unwrap();
+        let (feedback, facts) = (read_home(true, &[]), HashMap::new());
+        let panel = Panel { page: Page::Typing, ..Default::default() };
+
+        // Desktop: no on-screen keyboard, up to 3 rows of results, Search submit button.
+        let desktop_status = Status { headset: false, ..Default::default() };
+        let desktop_data = data(&entries, &desktop_status, &feedback, &facts);
+        let desktop_targets: Vec<Target> = panel.targets(&desktop_data).into_iter().map(|(t, _)| t).collect();
+        assert!(!desktop_targets.iter().any(|t| matches!(t, Target::Key(_) | Target::Space | Target::Backspace)), "no OSK on desktop");
+        assert!(desktop_targets.contains(&Target::Done), "submit button present");
+        let desktop_cards = desktop_targets.iter().filter(|t| matches!(t, Target::Card(_))).count();
+        assert!(desktop_cards > PER_ROW || desktop_cards == panel.results(&desktop_data).len());
+
+        // VR: on-screen keyboard stays, 1 row of results above keyboard.
+        let vr_status = Status { headset: true, ..Default::default() };
+        let vr_data = data(&entries, &vr_status, &feedback, &facts);
+        let vr_targets: Vec<(Target, Rect)> = panel.targets(&vr_data);
+        assert!(vr_targets.iter().any(|(t, _)| matches!(t, Target::Key(_))), "VR keeps on-screen keyboard");
+        assert!(vr_targets.iter().filter(|(t, _)| matches!(t, Target::Card(_))).all(|(_, r)| r.bottom() <= 240.0), "VR cards stay above keyboard");
+
+        // Submit button label is "Search" and translated in all languages.
+        assert_eq!(SEARCH_SUBMIT_LABEL, "Search");
+        for lang in orbiters_i18n::Language::TRANSLATED {
+            let localized = orbiters_i18n::in_language(lang, || tr(SEARCH_SUBMIT_LABEL).to_string());
+            assert_ne!(localized, "Search", "{lang:?} missing Search translation");
+        }
     }
 }
 

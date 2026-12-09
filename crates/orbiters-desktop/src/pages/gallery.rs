@@ -155,6 +155,7 @@ pub struct State {
     error: Option<String>,
     pictures: Option<crate::worlds::Pictures>,
     pub dialog: Option<Dialog>,
+    pub video_viewer: Option<super::video_viewer::VideoViewer>,
     instance: Option<Instance>,
     fixture: bool,
     roster_job: Job<Vec<String>>,
@@ -563,6 +564,41 @@ impl State {
         let origin = self.cards.get(&e.key).copied().unwrap_or(Rect::from_min_size(pos2(264.0, 260.0), vec2(317.0, 178.0)));
         self.dialog = Some(Dialog::new(ctx, e, false).from(origin, picture_radius(self.layout)));
         self.from_card = true;
+    }
+
+    /// Opens a staged in-app video viewer over Photos & captures (screenshots).
+    pub fn stage_video_viewer(&mut self, ctx: &egui::Context, edit_open: bool, guide: orbiters_core::video::FramingGuide) {
+        self.fixture = true;
+        self.dialog = None;
+        let entry = Entry {
+            key: "fixture-video.mp4".into(),
+            world_id: "wrld_00000000-0000-4000-8000-000000000001".into(),
+            world_name: "Twilight Observatory".into(), // i18n: not shown (invented world name of a screenshot fixture)
+            taken: 1_765_300_000,
+            instance: Some("12345".into()),
+            source_key: None,
+            people: vec!["Robin".into(), "Kim".into(), "Sam".into()], // i18n: not shown (invented names of a screenshot fixture)
+            local: Some(controller::Local::Video {
+                path: std::path::PathBuf::from("2026-12-09 Twilight Observatory.mp4"),
+                duration_s: 24.0,
+                notes: "Sunset view from the balcony".into(), // i18n: not shown (sample note in a screenshot fixture)
+                favorite: true,
+            }),
+            remote: None,
+            content: Default::default(),
+            ready: true,
+            no_keyframes: false,
+            picture_mode: None,
+            no_depth: false,
+            trimmed: false,
+            result: None,
+            picture: None,
+            size: Some([1920, 1080]),
+            layers: Vec::new(),
+            edits: None,
+            uploaded_edits: None,
+        };
+        self.video_viewer = Some(super::video_viewer::VideoViewer::staged(ctx, entry, edit_open, guide));
     }
 
     /// Opens the window of the card with this key, as if it was clicked (screenshots).
@@ -1155,7 +1191,17 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
             }
         }
         let find = orbiters_core::search::Query::new(&q);
-        entries.retain(|e| find.matches(&e.world_name));
+        entries.retain(|e| {
+            find.matches(&e.world_name)
+                || (!e.video_notes().is_empty() && find.matches(e.video_notes()))
+                || e.people.iter().any(|p| find.matches(p))
+                || (e.is_video()
+                    && e.local
+                        .as_ref()
+                        .and_then(|l| l.path().file_stem())
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|s| find.matches(s)))
+        });
         // The member's other devices' pictures: theirs as much as this computer's (All and Mine).
         if state.filter.own() && state.filter != Filter::Shared && !state.fixture_server_only {
             entries.extend(state.devices.entries(&find));
@@ -1192,7 +1238,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
     let mut asset_clicked: Option<(String, Rect)> = None;
     // (By key: an entry held in the grid's frame costs the main thread's stack.)
     let mut menu_picked: Option<(String, Rect, Menu)> = None;
-    let modal = state.dialog.is_some() || state.instance.is_some() || state.community.is_open();
+    let modal = state.dialog.is_some() || state.video_viewer.is_some() || state.instance.is_some() || state.community.is_open();
     state.select.begin(development);
     let mut background = None;
     let selecting = state.select.any();
@@ -1636,10 +1682,11 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
         (e, thumb)
     }));
     if let Some((e, thumb)) = clicked {
-        if let Some(controller::Local::Video { path, .. }) = &e.local {
-            let result = crate::controller::open_path(path);
-            cx.run(&ctx, result);
+        if e.is_video() {
+            state.dialog = None;
+            state.video_viewer = Some(super::video_viewer::VideoViewer::open(&ctx, e, false));
         } else {
+            state.video_viewer = None;
             let mut e = e;
             if let Some(item) = e.remote.as_ref() {
                 if !state.fixture && e.picture.is_none() {
@@ -1650,11 +1697,12 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
             state.from_card = true;
         }
     }
+    let mut step_to_video: Option<Entry> = None;
     if let Some(d) = state.dialog.as_mut() {
         // The items before and after it in the gallery: arrows and ←/→ go through them (not through the communities' and
         // the assets' pictures, which have a window of their own).
         // Nor through another device's picture not here yet: it opens only once fetched, from its card (review S05).
-        let own = |e: &&Entry| !e.is_video() && !super::community::owns(&e.key) && !assets::owns(&e.key) && !(devices::owns(&e.key) && e.local.is_none());
+        let own = |e: &&Entry| !super::community::owns(&e.key) && !assets::owns(&e.key) && !(devices::owns(&e.key) && e.local.is_none());
         let card = d.layers.card_key(&d.entry);
         if entries.get(state.dialog_at).is_none_or(|e| e.key != card) {
             state.dialog_at = entries.iter().position(|e| e.key == card && own(&e)).unwrap_or(usize::MAX);
@@ -1676,7 +1724,11 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
         let step = d.step.take().or((key != 0 && !typing && d.can_navigate()).then_some(key));
         if let Some(step) = step {
             if let Some(next) = if step < 0 { before } else { after } {
-                d.navigate(next.clone(), step as f32);
+                if next.is_video() {
+                    step_to_video = Some(next.clone());
+                } else {
+                    d.navigate(next.clone(), step as f32);
+                }
             }
         }
         // Its card where the grid drew it this frame (it follows a scroll, another item's card); off screen, it closes
@@ -1720,6 +1772,79 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
         }
         if close {
             state.dialog = None;
+        }
+    }
+    if let Some(next_video) = step_to_video {
+        state.dialog = None;
+        state.video_viewer = Some(super::video_viewer::VideoViewer::open(&ctx, next_video, false));
+    }
+    if let Some(v) = state.video_viewer.as_mut() {
+        let own = |e: &&Entry| !super::community::owns(&e.key) && !assets::owns(&e.key) && !(devices::owns(&e.key) && e.local.is_none());
+        let pos = entries.iter().position(|e| e.key == v.entry.key && own(&e));
+        let before = pos.and_then(|i| entries[..i].iter().rev().find(own)).cloned();
+        let after = pos.and_then(|i| entries[i + 1..].iter().find(own)).cloned();
+        if !state.fixture {
+            v.neighbours = (before.is_some(), after.is_some());
+        }
+        let out = v.show(ui, cx);
+        if let Some(copy_p) = out.copy_file {
+            state.select.copy_paths(&ctx, &[copy_p]);
+        }
+        if out.changed {
+            state.local_dirty = true;
+            state.shown_key = None;
+            state.listed = None;
+        }
+        if let Some(copy_path) = out.open_edited {
+            let meta = crate::controller::video_rec::meta_for(&copy_path).unwrap_or_default();
+            let world_name = if meta.world_name.trim().is_empty() {
+                copy_path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+            } else {
+                meta.world_name
+            };
+            let edited_entry = Entry {
+                key: copy_path.to_string_lossy().into(),
+                world_id: meta.world_id,
+                world_name,
+                taken: meta.taken,
+                instance: meta.instance,
+                source_key: None,
+                people: meta.people,
+                local: Some(controller::Local::Video {
+                    path: copy_path,
+                    duration_s: meta.duration_s,
+                    notes: meta.notes,
+                    favorite: meta.favorite,
+                }),
+                remote: None,
+                content: Default::default(),
+                ready: true,
+                no_keyframes: false,
+                picture_mode: None,
+                no_depth: false,
+                trimmed: false,
+                result: None,
+                picture: None,
+                size: (meta.width > 0 && meta.height > 0).then_some([meta.width, meta.height]),
+                layers: Vec::new(),
+                edits: None,
+                uploaded_edits: None,
+            };
+            state.video_viewer = Some(super::video_viewer::VideoViewer::open(&ctx, edited_entry, false));
+        } else if let Some(step) = out.step {
+            let next = if step < 0 { before } else { after };
+            if let Some(next) = next {
+                if next.is_video() {
+                    state.video_viewer = Some(super::video_viewer::VideoViewer::open(&ctx, next, false));
+                } else {
+                    state.video_viewer = None;
+                    let thumb = state.cards.get(&next.key).copied().unwrap_or(Rect::from_center_size(page.center(), vec2(80.0, 80.0)));
+                    state.dialog = Some(Dialog::new(&ctx, next, false).from(thumb, picture_radius(layout)));
+                    state.from_card = true;
+                }
+            }
+        } else if out.closed {
+            state.video_viewer = None;
         }
     }
     // The photo editor on a picture from Orbiters, over the whole window under its title bar.
@@ -1829,6 +1954,7 @@ enum Menu {
     World,
     Select,
     Export,
+    Delete,
     /// A picture of another device: keep the copy here ("Keep on this device"; fetched first when it is not here).
     KeepHere,
     /// Stop fetching it from the other device.
@@ -1913,8 +2039,11 @@ fn menu_rows(ui: &Ui, resp: &egui::Response, e: &Entry, select: &super::gallery_
     };
     match &e.local {
         Some(controller::Local::Video { .. }) => {
-            acts.push((Menu::Open, tr("Play video").into(), icons::PLAY));
+            acts[0] = (Menu::Open, tr("Play video").into(), icons::PLAY);
+            acts.push((Menu::Edit, tr("Edit").into(), icons::SLIDERS_HORIZONTAL));
+            acts.push((Menu::Copy, copy(mark("Copy")), icons::COPY));
             acts.push((Menu::Folder, tr("Show in folder").into(), icons::FOLDER_OPEN));
+            acts.push((Menu::Delete, tr("Delete").into(), icons::TRASH));
         }
         Some(controller::Local::Picture(_)) => {
             acts.push((Menu::Edit, tr("Edit").into(), icons::SLIDERS_HORIZONTAL));
@@ -2025,6 +2154,21 @@ fn act_menu(ctx: &egui::Context, cx: &mut Cx, state: &mut State, entries: &[Entr
             state.devices.share(cx, &e);
         }
         Menu::StopFetch => state.devices.stop(cx, &e.key),
+        Menu::Edit if e.is_video() => {
+            state.dialog = None;
+            state.video_viewer = Some(super::video_viewer::VideoViewer::open(ctx, e, true));
+        }
+        Menu::Delete => {
+            if let Some(controller::Local::Video { path, .. }) = &e.local {
+                let res = crate::controller::video_rec::delete_video(path);
+                if res.is_ok() {
+                    state.local_dirty = true;
+                    state.shown_key = None;
+                    state.listed = None;
+                }
+                cx.run(ctx, res);
+            }
+        }
         // A picture from Orbiters: the editor at once (what was already fetched for a drag or a copy is not fetched again).
         Menu::Edit if e.local.is_none() => {
             if let Some(source) = super::editor::source_of(&e, cx.snap.settings.development) {
@@ -2403,6 +2547,12 @@ fn card(ui: &mut Ui, cx: &Cx, i: usize, e: &Entry, rect: Rect, look: &CardLook<'
     // A tile says what it is when it is not a picture (most are).
     if !tile || !e.is_picture() {
         x += super::sessions::badge(&p, ui, pos2(x, thumb.top() + 12.0), kind_label, theme::black(0.55), kind_color, false) + 6.0;
+    }
+    if e.video_favorite() {
+        let star_r = Rect::from_min_size(pos2(x, thumb.top() + 12.0), vec2(22.0, 22.0));
+        p.circle_filled(star_r.center(), 11.0, theme::black(0.55));
+        widgets::icon(&p, star_r.center(), icons::STAR, 12.5, theme::WARN);
+        x += 28.0;
     }
     if let Some(layers) = super::gallery_layers::label(e) {
         x += super::gallery_layers::badge(&p, ui, pos2(x, thumb.top() + 12.0), icons::STACK, &layers, false) + 6.0;

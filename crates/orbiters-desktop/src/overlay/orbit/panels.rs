@@ -315,6 +315,18 @@ pub mod look {
         (!retro() && most >= TILE_FROM && 2.0 * most < short - 1.01).then(|| radii.map(theme::squircle))
     }
 
+    /// A picture covering a tile, or a tile's part (its top, say): the same outline as [`Tiles::tile_filled`] with the same `corners`, so that a picture and
+    /// the card it lies on keep one edge.
+    pub fn tile_texture(p: &egui::Painter, rect: egui::Rect, corners: impl Into<CornerRadius>, id: egui::TextureId, uv: egui::Rect, tint: Color32) {
+        let corners = corners.into();
+        match squircle_corners(rect, corners) {
+            Some(radii) => orbiters_ui::paint::squircle_texture(p, rect, radii, id, uv, tint),
+            None => {
+                p.add(egui::epaint::RectShape::filled(rect, corners, tint).with_texture(id, uv));
+            }
+        }
+    }
+
     /// The overlay's surfaces: `egui`'s own two calls, with the window's corners on what is a tile ([`squircle_corners`]). Everything that follows a tile's
     /// outline goes through these with the tile's own rectangle and corner, so that a ring, a wash over it or a shadow under it is the same curve.
     pub trait Tiles {

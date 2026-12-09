@@ -140,7 +140,7 @@ impl Panel {
                 for (t, rect) in targets {
                     let (h, pr) = state(*t);
                     match *t {
-                        Target::ClearFilters => pill_button(p, *rect, None, tr("Clear"), RAISED, theme::fg(), h, pr, shown),
+                        Target::ClearFilters => pill_button(p, *rect, None, tr("Clear"), raised(), theme::fg(), h, pr, shown),
                         Target::Done => pill_button(p, *rect, None, tr("Done"), theme::accent(), theme::on_accent(), h, pr, shown),
                         Target::FilterOfficial => {
                             let n = d.entries.iter().filter(|e| e.official).count() as u32;
@@ -207,7 +207,7 @@ impl Panel {
                         // Signed out it says what it does then: the way to sign in (F6).
                         Target::WriteComment if !d.feedback.signed_in => pill_button(p, *rect, Some(icons::SIGN_IN), tr("Sign in to comment"), theme::accent(), theme::on_accent(), h, pr, shown),
                         Target::WriteComment => pill_button(p, *rect, Some(icons::PENCIL_SIMPLE), tr("Write a comment"), theme::accent(), theme::on_accent(), h, pr, shown),
-                        Target::RetryFeedback => pill_button(p, *rect, Some(icons::ARROW_CLOCKWISE), tr("Try again"), RAISED2, theme::fg(), h, pr, shown),
+                        Target::RetryFeedback => pill_button(p, *rect, Some(icons::ARROW_CLOCKWISE), tr("Try again"), raised2(), theme::fg(), h, pr, shown),
                         Target::Previous => round_button(p, rect.center(), icons::CARET_LEFT, h, pr, shown),
                         Target::Next => round_button(p, rect.center(), icons::CARET_RIGHT, h, pr, shown),
                         _ => {}
@@ -220,7 +220,7 @@ impl Panel {
                     let row = comment_rect(i);
                     let appear = ease_out((time - self.page_at - i as f64 * CARD_STAGGER) / PAGE_FADE);
                     let row = row.translate(vec2(0.0, (1.0 - appear) * 12.0));
-                    p.rect_filled(row, CornerRadius::same(20), fade(SURFACE, appear));
+                    p.tile_filled(row, CornerRadius::same(20), fade(surface(), appear));
                     let by = if c.mine { tr("You") } else if c.by.is_empty() { tr("Someone") } else { c.by.as_str() };
                     let face = pos2(row.min.x + 38.0, row.min.y + 34.0);
                     p.circle_filled(face, 20.0, fade(theme::alpha(widgets::name_color(by), 0.3), appear));
@@ -236,7 +236,7 @@ impl Panel {
                         let target = Target::DeleteComment(c.id);
                         let (h, pr) = state(target);
                         let asking = self.confirm.is_some_and(|(id, at)| id == c.id && time - at < CONFIRM_FOR);
-                        let (bg, fg, label) = if asking { (theme::DANGER, theme::on_accent(), tr("Delete?")) } else { (RAISED, theme::fg_2(), tr("Delete")) };
+                        let (bg, fg, label) = if asking { (theme::DANGER, theme::on_accent(), tr("Delete?")) } else { (raised(), theme::fg_2(), tr("Delete")) };
                         icon_button(p, delete_rect(row), icons::TRASH, false, label, bg, fg, h, pr, appear);
                     }
                 }
@@ -256,8 +256,8 @@ impl Panel {
                 // What a press just did not do, under what was pressed, with the way out (F6): not in a corner of the page.
                 if let Some(note) = self.note(time) {
                     let at = WRITE_SAYS;
-                    p.rect_filled(at, CornerRadius::same(16), theme::ink_700());
-                    p.rect_stroke(at, CornerRadius::same(16), Stroke::new(1.5, fade(theme::WARN, shown)), egui::StrokeKind::Inside);
+                    p.tile_filled(at, CornerRadius::same(16), theme::ink_700());
+                    p.tile_stroke(at, CornerRadius::same(16), Stroke::new(1.5, fade(theme::WARN, shown)), egui::StrokeKind::Inside);
                     // Its point, up to the button.
                     let tip = pos2(WRITE.center().x, at.min.y);
                     p.add(egui::Shape::convex_polygon(vec![tip - vec2(0.0, 9.0), tip + vec2(10.0, 1.0), tip - vec2(10.0, -1.0)], theme::ink_700(), Stroke::NONE));
@@ -301,7 +301,7 @@ impl Panel {
                     Compose::Comment => tr("Send"),
                     Compose::Reason => tr("Done"),
                 };
-                let (bg, fg) = if valid { (theme::accent(), theme::on_accent()) } else { (RAISED, theme::fg_3()) };
+                let (bg, fg) = if valid { (theme::accent(), theme::on_accent()) } else { (raised(), theme::fg_3()) };
                 pill_button(p, SEND, Some(icons::PAPER_PLANE_TILT), label, bg, fg, h, pr, 1.0);
                 text_cut(p, pos2(36.0, 96.0), 952.0, orbit_look::txt(prompt, 19.0).weight(weight::SEMIBOLD).color(fade(theme::fg(), shown)));
                 let tint = if valid { theme::accent() } else { theme::fg_3() };
@@ -357,7 +357,7 @@ impl Panel {
                     match (d.picture)(w.id, true).or_else(|| (d.picture)(w.id, false)) {
                         Some(id) => cover(p, rect, id, aspect, CornerRadius::same(16), shown),
                         None => {
-                            p.rect_filled(rect, CornerRadius::same(16), fade(SURFACE, shown));
+                            p.tile_filled(rect, CornerRadius::same(16), fade(surface(), shown));
                             text(p, rect.center(), Align2::CENTER_CENTER, orbit_look::txt(tr("Loading…"), 18.0).color(fade(theme::fg_3(), shown)));
                         }
                     }
@@ -392,7 +392,7 @@ impl Panel {
                                     cover(p, thumb, id, aspect, CornerRadius::same(14), appear);
                                 }
                                 None => {
-                                    p.rect_filled(thumb, CornerRadius::same(14), fade(if h { RAISED } else { SURFACE }, appear));
+                                    p.tile_filled(thumb, CornerRadius::same(14), fade(if h { raised() } else { surface() }, appear));
                                 }
                             }
                             text_cut(p, pos2(rect.min.x + 4.0, rect.min.y + 170.0), rect.width() - 8.0, orbit_look::txt(caption(w), 14.0).color(fade(theme::fg_3(), appear)));

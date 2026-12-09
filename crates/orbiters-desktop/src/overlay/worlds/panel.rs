@@ -31,6 +31,7 @@ use orbiters_n4n0_core::feedback::{CommentRow, FeedbackAsk, FeedbackView, LabelC
 use orbiters_n4n0_core::menu::KeyboardLayout;
 use orbiters_ui::theme::{self, weight, Txt};
 use super::super::orbit::panels::look as orbit_look;
+use orbit_look::Tiles as _;
 use orbiters_ui::{icons, widgets};
 use std::collections::HashMap;
 use crate::overlay::list_scroll;
@@ -55,12 +56,27 @@ const NOTE_FOR: f64 = 6.0;
 const PAGE_FADE: f64 = 0.22;
 const CARD_STAGGER: f64 = 0.035;
 
-const CARD: Color32 = theme::base::INK_900;
 /// The corners of the hole a capture standing small is seen through: the sheet's back cuts its own to the same shape.
 pub const HOLE_RADIUS: f32 = 14.0;
-const SURFACE: Color32 = theme::base::INK_800;
-const RAISED: Color32 = theme::base::INK_750;
-const RAISED2: Color32 = theme::base::INK_700;
+
+// The surfaces, in the look chosen in Settings, Appearance (its ink ramp with its tint), as the overlay's other menus have them
+// (`orbit::panels::look`): a page's ground, a panel, a card at rest and pointed at. Until batch 1209 they were the base greys whatever the look.
+/// A page's own ground, where no sheet lies under it.
+fn page_ground() -> Color32 {
+    if orbit_look::retro() { orbit_look::opaque() } else { theme::ink_900() }
+}
+/// A panel, a chip at rest: the menus' tile.
+fn surface() -> Color32 {
+    orbit_look::tile()
+}
+/// A card, a button at rest: a half step over the tile.
+fn raised() -> Color32 {
+    if orbit_look::retro() { theme::mix(orbit_look::tile(), orbit_look::tile_hover(), 0.5) } else { theme::ink_750() }
+}
+/// The same, pointed at.
+fn raised2() -> Color32 {
+    orbit_look::tile_hover()
+}
 
 /// How the results are ordered: as listed (newest first), by likes, or by how smoothly VRChat runs there (the
 /// website's "Smoothest first": the share of the headset's refresh rate, then frames a second; unmeasured last).
@@ -666,7 +682,7 @@ fn small_tile(i: usize, n: usize, vr: bool) -> Rect {
 fn small_action(p: &Painter, rect: Rect, glyph: &str, filled: bool, count: u64, word: &str, bg: Color32, fg: Color32, hover: bool, pressed: bool, alpha: f32) {
     let rect = if pressed { rect.shrink(2.0) } else { rect };
     let bg = if hover { theme::mix(bg, Color32::WHITE, 0.08) } else { bg };
-    p.rect_filled(rect, CornerRadius::same(14), fade(bg, alpha));
+    p.tile_filled(rect, CornerRadius::same(14), fade(bg, alpha));
     let number = count_or_nothing(count);
     // A headset's are larger: there is the room, and the need.
     let large = rect.height() > 56.0;
@@ -855,7 +871,7 @@ const LIST_STEPPED_LATELY: std::time::Duration = std::time::Duration::from_milli
 /// One of them: its picture, what it is, and its name as large as the head's.
 fn vr_card(p: &Painter, rect: Rect, entry: &Entry, d: &Data, hover: bool, pressed: bool, selected: bool) {
     let rect = if pressed { rect.shrink(2.0) } else { rect };
-    p.rect_filled(rect, CornerRadius::same(16), if hover { RAISED2 } else { RAISED });
+    p.tile_filled(rect, CornerRadius::same(16), if hover { raised2() } else { raised() });
     // Their names at a headset's size, on two lines (round 15's judges found them at a screen's).
     let thumb = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.max.y - 62.0));
     picture(p, thumb, (d.thumb)(entry), &entry.world_id, CornerRadius { nw: 16, ne: 16, sw: 0, se: 0 }, 1.0);
@@ -871,7 +887,7 @@ fn vr_card(p: &Painter, rect: Rect, entry: &Entry, d: &Data, hover: bool, presse
         let galley = p.layout_job(orbit_look::txt(word, 16.5).weight(weight::BOLD).color(orbit_look::on_accent()).job(f32::INFINITY));
         // Inside the selection's frame, clear of it (round 12's judges found it crowding the first tile).
         let back = Rect::from_min_size(thumb.min + vec2(13.0, 13.0), vec2(galley.size().x + 18.0, 28.0));
-        p.rect_filled(back, CornerRadius::same(14), tint);
+        p.tile_filled(back, CornerRadius::same(14), tint);
         p.galley(pos2(back.min.x + 9.0, back.center().y - galley.size().y / 2.0), galley, orbit_look::on_accent());
     }
     // Its whole name, on two lines where it takes them: worlds are told apart by it.
@@ -880,7 +896,7 @@ fn vr_card(p: &Painter, rect: Rect, entry: &Entry, d: &Data, hover: bool, presse
     let galley = p.layout_job(name);
     p.galley(pos2(rect.min.x + 9.0, rect.max.y - 31.0 - galley.size().y / 2.0), galley, theme::fg());
     if selected {
-        p.rect_stroke(rect, CornerRadius::same(16), Stroke::new(3.0, orbit_look::accent()), StrokeKind::Inside);
+        p.tile_stroke(rect, CornerRadius::same(16), Stroke::new(3.0, orbit_look::accent()), StrokeKind::Inside);
     }
 }
 
@@ -941,7 +957,7 @@ fn draw_live(p: &Painter, hero: Rect, live: &Live, named: Option<&str>) {
         let txt = orbit_look::txt(words, 15.0).weight(weight::SEMIBOLD).color(Color32::WHITE);
         let galley = p.layout_job(txt.job_truncated(hero.width() - 64.0));
         let pill = Rect::from_min_size(pos2(hero.left() + 12.0, hero.bottom() - 12.0 - galley.size().y - 12.0), galley.size() + vec2(40.0, 12.0));
-        p.rect_filled(pill, CornerRadius::same((pill.height() / 2.0) as u8), theme::black(0.72));
+        p.tile_filled(pill, CornerRadius::same((pill.height() / 2.0) as u8), theme::black(0.72));
         p.circle_filled(pos2(pill.left() + 15.0, pill.center().y), 4.5, dot);
         p.galley(pos2(pill.left() + 28.0, pill.min.y + 6.0), galley, Color32::WHITE);
     };
@@ -953,15 +969,15 @@ fn draw_live(p: &Painter, hero: Rect, live: &Live, named: Option<&str>) {
         say(p, tr("Getting its 3D ready…"), orbit_look::accent());
         return;
     };
-    p.rect_filled(hero, corner, Color32::from_rgb(15, 17, 21));
+    p.tile_filled(hero, corner, orbit_look::opaque());
     super::super::orbit::panels::keep_colour(p, hero);
-    p.add(egui::epaint::RectShape::filled(hero, corner, Color32::WHITE).with_texture(id, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))));
+    orbit_look::tile_texture(p, hero, corner, id, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     // In its frame nothing lies on it but its full-screen button (round 18's judges counted three things on a small picture); how to look around is said under it.
     let Some(named) = named else { return };
     let txt = orbit_look::txt(named, 18.0).weight(weight::SEMIBOLD).color(Color32::WHITE);
     let galley = p.layout_job(txt.job_truncated(hero.width() - 140.0));
     let pill = Rect::from_min_size(pos2(hero.left() + 14.0, hero.bottom() - 14.0 - galley.size().y - 12.0), galley.size() + vec2(28.0, 12.0));
-    p.rect_filled(pill, CornerRadius::same((pill.height() / 2.0) as u8), theme::black(0.72));
+    p.tile_filled(pill, CornerRadius::same((pill.height() / 2.0) as u8), theme::black(0.72));
     p.galley(pos2(pill.min.x + 14.0, pill.min.y + 6.0), galley, Color32::WHITE);
 }
 
@@ -2285,9 +2301,9 @@ impl Panel {
             return;
         }
         match hole {
-            Some(hole) => fill_around(p, page, 28.0, hole, HOLE_RADIUS, CARD),
+            Some(hole) => fill_around(p, page, 28.0, hole, HOLE_RADIUS, page_ground()),
             None => {
-                p.rect_filled(page, CornerRadius::same(28), CARD);
+                p.rect_filled(page, CornerRadius::same(28), page_ground());
             }
         }
     }
@@ -2363,9 +2379,9 @@ impl Panel {
         for (t, rect) in targets {
             let (h, pr) = state(*t);
             match *t {
-                Target::Key(c) => key_cap(p, *rect, &c.to_string(), None, RAISED, theme::fg(), h, pr, shown),
-                Target::Space => key_cap(p, *rect, tr("space"), None, RAISED, theme::fg(), h, pr, shown),
-                Target::Backspace => key_cap(p, *rect, "", Some(icons::BACKSPACE), RAISED2, theme::fg_2(), h, pr, shown),
+                Target::Key(c) => key_cap(p, *rect, &c.to_string(), None, raised(), theme::fg(), h, pr, shown),
+                Target::Space => key_cap(p, *rect, tr("space"), None, raised(), theme::fg(), h, pr, shown),
+                Target::Backspace => key_cap(p, *rect, "", Some(icons::BACKSPACE), raised2(), theme::fg_2(), h, pr, shown),
                 _ => {}
             }
         }
@@ -2382,14 +2398,14 @@ impl Panel {
             // bar). All of it is one press, which goes back to the full list where they are.
             let tile = head.height();
             let named = Rect::from_min_max(head.min, pos2(head.max.x - 2.0 * (tile + 6.0), head.max.y));
-            p.rect_filled(if pr { named.shrink(2.0) } else { named }, CornerRadius::same(16), if h { RAISED2 } else { RAISED });
+            p.tile_filled(if pr { named.shrink(2.0) } else { named }, CornerRadius::same(16), if h { raised2() } else { raised() });
             widgets::icon(p, pos2(named.min.x + 24.0, named.center().y), icons::CARET_LEFT, 24.0, theme::fg());
             let name = if self.query.is_empty() { self.section.label(d.status.list.vrchat).to_string() } else { self.query.clone() };
             let galley = p.layout_job(orbit_look::txt(name, 21.0).weight(weight::SEMIBOLD).color(theme::fg()).job_truncated(named.width() - 52.0));
             p.galley(pos2(named.min.x + 42.0, named.center().y - galley.size().y / 2.0), galley, theme::fg());
             for (i, glyph) in [icons::MAGNIFYING_GLASS, icons::SLIDERS_HORIZONTAL].into_iter().enumerate() {
                 let at = Rect::from_min_size(pos2(head.max.x - (2 - i) as f32 * (tile + 6.0) + 6.0, head.min.y), egui::Vec2::splat(tile));
-                p.rect_filled(if pr { at.shrink(2.0) } else { at }, CornerRadius::same(16), if h { RAISED2 } else { RAISED });
+                p.tile_filled(if pr { at.shrink(2.0) } else { at }, CornerRadius::same(16), if h { raised2() } else { raised() });
                 widgets::icon(p, at.center(), glyph, 25.0, theme::fg());
             }
             // While it is on its way to its two columns, it still has their room.
@@ -2416,7 +2432,7 @@ impl Panel {
                 let track = VR_LIST_BOTTOM - VR_LIST_TOP;
                 let high = (track * track / (track + most)).max(48.0);
                 let y = VR_LIST_TOP + (track - high) * (self.vr_scroll / most).clamp(0.0, 1.0);
-                p.rect_filled(Rect::from_min_size(pos2(VR_LIST_RIGHT + 3.0, y), vec2(4.0, high)), CornerRadius::same(2), theme::white(0.3));
+                p.tile_filled(Rect::from_min_size(pos2(VR_LIST_RIGHT + 3.0, y), vec2(4.0, high)), CornerRadius::same(2), theme::white(0.3));
             }
             return;
         }
@@ -2434,7 +2450,7 @@ impl Panel {
         // What is browsed (searching: every world, 3D only), the order, the labels kept to.
         if self.searching(d) {
             let (h, pr) = state(Target::Has3d);
-            let (bg, fg) = if self.has_3d { (theme::alpha(orbit_look::accent(), 0.18), orbit_look::accent()) } else { (if h { RAISED } else { SURFACE }, theme::fg_2()) };
+            let (bg, fg) = if self.has_3d { (theme::alpha(orbit_look::accent(), 0.18), orbit_look::accent()) } else { (if h { raised() } else { surface() }, theme::fg_2()) };
             chip_button(p, ONLY_3D, icons::CUBE, tr("3D only"), bg, fg, pr, 1.0);
             let from = match d.status.list.source {
                 Some(FoundBy::Vrchat) => tr("Every VRChat world, from your VRChat account"),
@@ -2445,14 +2461,14 @@ impl Panel {
             text_cut(p, pos2(ONLY_3D.max.x + 14.0, 106.0), (if side { SIDE_SORT.min.x } else { SORT.min.x }) - ONLY_3D.max.x - 24.0, orbit_look::txt(from, 15.0).color(theme::fg_3()));
         } else {
             let track = Rect::from_min_max(section_rect(0).min, section_rect(Section::ALL.len() - 1).max);
-            p.rect_filled(track, CornerRadius::same(20), SURFACE);
+            p.tile_filled(track, CornerRadius::same(20), surface());
             for (i, s) in Section::ALL.into_iter().enumerate() {
                 let (h, pr) = state(Target::Section(s));
                 segment(p, section_rect(i), s.label(d.status.list.vrchat), self.section == s, h, pr, 1.0);
             }
         }
         let (h, pr) = state(Target::Sort(self.sort.next()));
-        let (bg, fg) = if self.sort != Sort::Newest { (theme::alpha(orbit_look::accent(), 0.18), orbit_look::accent()) } else { (if h { RAISED } else { SURFACE }, theme::fg_2()) };
+        let (bg, fg) = if self.sort != Sort::Newest { (theme::alpha(orbit_look::accent(), 0.18), orbit_look::accent()) } else { (if h { raised() } else { surface() }, theme::fg_2()) };
         if side {
             chip_button(p, SIDE_SORT, self.sort.icon(), "", bg, fg, pr, 1.0);
         } else {
@@ -2476,7 +2492,7 @@ impl Panel {
             tr("Filter by label").to_string()
         };
         let lit = !self.labels.is_empty() || self.official || self.has_3d && !self.searching(d);
-        let (bg, fg) = if lit { (theme::alpha(orbit_look::accent(), 0.18), orbit_look::accent()) } else { (if h { RAISED } else { SURFACE }, theme::fg_2()) };
+        let (bg, fg) = if lit { (theme::alpha(orbit_look::accent(), 0.18), orbit_look::accent()) } else { (if h { raised() } else { surface() }, theme::fg_2()) };
         if side {
             chip_button(p, SIDE_FILTER, icons::TAG, "", bg, fg, pr, 1.0);
         } else {
@@ -2484,14 +2500,14 @@ impl Panel {
         }
         if self.filtered() && !side {
             let (h, pr) = state(Target::ClearFilters);
-            p.circle_filled(CLEAR.center(), if pr { 18.0 } else { 20.0 }, if h { RAISED } else { SURFACE });
+            p.circle_filled(CLEAR.center(), if pr { 18.0 } else { 20.0 }, if h { raised() } else { surface() });
             widgets::icon(p, CLEAR.center(), icons::X, 18.0, theme::fg_2());
         }
         // Worlds that follow few captures, under a heading of their own.
         if let Some(n) = self.few_leading(d, &results) {
             let (_, heading) = few_rects(results.len(), n, side);
             let line = Rect::from_min_size(pos2(32.0, heading - 2.0), vec2(if side { 620.0 } else { 960.0 }, 1.5));
-            p.rect_filled(line, CornerRadius::ZERO, theme::white(0.12));
+            p.tile_filled(line, CornerRadius::ZERO, theme::white(0.12));
             let name = if d.status.list.vrchat { tr("Popular worlds") } else { tr("Featured worlds") };
             text(p, pos2(32.0, heading + 13.0), Align2::LEFT_CENTER, orbit_look::txt(name, 16.5).weight(weight::SEMIBOLD).color(theme::fg()));
             let wide = p.layout_job(orbit_look::txt(name, 16.5).weight(weight::SEMIBOLD).job(f32::INFINITY)).size().x;
@@ -2499,7 +2515,7 @@ impl Panel {
             let (h, pr) = state(Target::Section(Section::Popular));
             if let Some(slot) = more_slot(results.len(), n, side) {
                 let slot = if pr { slot.shrink(3.0) } else { slot };
-                p.rect_filled(slot, CornerRadius::same(20), if h { RAISED } else { SURFACE });
+                p.tile_filled(slot, CornerRadius::same(20), if h { raised() } else { surface() });
                 if side {
                     text(p, slot.center() - vec2(0.0, 13.0), Align2::CENTER_CENTER, orbit_look::txt(tr("Other worlds"), 18.0).weight(weight::SEMIBOLD).color(theme::fg()));
                     text(p, slot.center() + vec2(0.0, 15.0), Align2::CENTER_CENTER, orbit_look::txt(tr("See them all ›"), 16.0).weight(weight::SEMIBOLD).color(if h { theme::fg() } else { orbit_look::accent() }));
@@ -2518,7 +2534,7 @@ impl Panel {
             for (s, glyph, rect) in self.few_targets(side) {
                 let (h, pr) = state(Target::Section(s));
                 let label = s.label(d.status.list.vrchat);
-                pill_button(p, rect, Some(glyph), label, if h { RAISED2 } else { RAISED }, theme::fg(), h, pr, 1.0);
+                pill_button(p, rect, Some(glyph), label, if h { raised2() } else { raised() }, theme::fg(), h, pr, 1.0);
             }
         }
         // The list, as far down as it goes, and its way through.
@@ -2558,7 +2574,7 @@ impl Panel {
                 let track = shape.bottom - shape.top;
                 let high = (track * track / (track + most)).max(48.0);
                 let y = shape.top + (track - high) * (self.vr_scroll / most).clamp(0.0, 1.0);
-                p.rect_filled(Rect::from_min_size(pos2(shape.right - 5.0, y), vec2(4.0, high)), CornerRadius::same(2), theme::white(0.3));
+                p.tile_filled(Rect::from_min_size(pos2(shape.right - 5.0, y), vec2(4.0, high)), CornerRadius::same(2), theme::white(0.3));
             }
         }
         if side {
@@ -2612,7 +2628,7 @@ impl Panel {
         let line: String = line.chars().take(80).collect();
         text(p, pos2(512.0, 360.0), Align2::CENTER_CENTER, orbit_look::txt(line, 17.0).color(fade(theme::fg_3(), shown)));
         if self.failure(d).is_some() {
-            pill_button(p, Rect::from_center_size(pos2(512.0, 420.0), vec2(200.0, 56.0)), Some(icons::ARROW_CLOCKWISE), tr("Try again"), RAISED, theme::fg(), retry.0, retry.1, shown);
+            pill_button(p, Rect::from_center_size(pos2(512.0, 420.0), vec2(200.0, 56.0)), Some(icons::ARROW_CLOCKWISE), tr("Try again"), raised(), theme::fg(), retry.0, retry.1, shown);
         }
     }
 
@@ -2625,9 +2641,9 @@ impl Panel {
         let vr = status.headset;
         let side = if vr { VR_SIDE } else { SIDE };
         match hole {
-            Some(h) => fill_around(p, side, 22.0, h, 14.0, SURFACE),
+            Some(h) => fill_around(p, side, 22.0, h, 14.0, surface()),
             None => {
-                p.rect_filled(side.translate(vec2((1.0 - opening) * 28.0, 0.0)), CornerRadius::same(22), fade(SURFACE, opening.max(0.3)));
+                p.rect_filled(side.translate(vec2((1.0 - opening) * 28.0, 0.0)), CornerRadius::same(22), fade(surface(), opening.max(0.3)));
             }
         }
         let Some(entry) = self.entry(d) else {
@@ -2659,7 +2675,7 @@ impl Panel {
             // Not in the retro look, whose flat grounds have no shades.
             for i in (0..HOLE_SHADE_BANDS).filter(|_| !orbit_look::retro()) {
                 let band = Rect::from_min_size(pos2(h.left(), h.top() + i as f32 * HOLE_SHADE_BAND), vec2(h.width(), HOLE_SHADE_BAND));
-                p.rect_filled(band, CornerRadius::ZERO, theme::black(hole_shade(i)));
+                p.tile_filled(band, CornerRadius::ZERO, theme::black(hole_shade(i)));
             }
         } else {
             let hero = if vr { vr_hero() } else { SIDE_HERO };
@@ -2681,7 +2697,7 @@ impl Panel {
             }
             let foot = Rect::from_min_max(pos2(hero.min.x, hero.max.y - 44.0), hero.max);
             if current || !entry.capture {
-                p.rect_filled(foot, CornerRadius { nw: 0, ne: 0, sw: 14, se: 14 }, fade(theme::black(0.62), rest));
+                p.tile_filled(foot, CornerRadius { nw: 0, ne: 0, sw: 14, se: 14 }, fade(theme::black(0.62), rest));
             }
             if current {
                 let taken = status.small && status.small_taken;
@@ -2700,8 +2716,8 @@ impl Panel {
                 text_cut(p, pos2(hero.min.x + inset + 34.0, foot.center().y), room, orbit_look::txt(label, 15.0).weight(weight::MEDIUM).color(fade(theme::fg(), rest)));
                 if let Some(f) = status.download {
                     let track = Rect::from_min_size(pos2(hero.min.x, hero.max.y - 4.0), vec2(hero.width(), 4.0));
-                    p.rect_filled(track, CornerRadius::same(2), fade(theme::white(0.12), rest));
-                    p.rect_filled(Rect::from_min_size(track.min, vec2(track.width() * f, 4.0)), CornerRadius::same(2), fade(orbit_look::accent(), rest));
+                    p.tile_filled(track, CornerRadius::same(2), fade(theme::white(0.12), rest));
+                    p.tile_filled(Rect::from_min_size(track.min, vec2(track.width() * f, 4.0)), CornerRadius::same(2), fade(orbit_look::accent(), rest));
                 }
             } else if !entry.capture {
                 let line = match (entry.occupants.filter(|n| *n > 0), entry.preview) {
@@ -2730,7 +2746,7 @@ impl Panel {
                 p.rect_filled(peek, corner, theme::black(if h { 0.2 } else { 0.45 } * opening));
                 let r = if pr { 17.0 } else { 19.0 };
                 p.circle_filled(peek.center(), r + 1.5, theme::black(0.35 * opening));
-                p.circle_filled(peek.center(), r, fade(if h { orbit_look::accent() } else { RAISED2 }, opening));
+                p.circle_filled(peek.center(), r, fade(if h { orbit_look::accent() } else { raised2() }, opening));
                 widgets::icon(p, peek.center(), glyph, 22.0, fade(if h { orbit_look::on_accent() } else { theme::fg() }, opening));
             }
         }
@@ -2738,7 +2754,7 @@ impl Panel {
         if !vr {
             let (h, pr) = state(Target::CloseSide);
             let tab = if pr { SIDE_CLOSE.shrink(1.0) } else { SIDE_CLOSE };
-            p.rect_filled(tab, CornerRadius::same((tab.height() / 2.0) as u8), fade(if h { RAISED2 } else { RAISED }, rest));
+            p.tile_filled(tab, CornerRadius::same((tab.height() / 2.0) as u8), fade(if h { raised2() } else { raised() }, rest));
             let galley = p.layout_job(orbit_look::txt(tr("Hide details"), 17.5).weight(weight::SEMIBOLD).color(theme::fg()).job_truncated(tab.width() - 36.0));
             let wide = galley.size().x + 26.0;
             let from = tab.center().x - wide / 2.0;
@@ -2812,44 +2828,44 @@ impl Panel {
                     // On a screen it opens the Orbiters window, and says so.
                     let (glyph, label) = if !status.headset { (icons::CUBE, tr("See it in 3D")) } else { (icons::CUBE, tr("Around me")) };
                     let lit = !(current && status.small);
-                    pill_button(p, *rect, Some(glyph), label, if lit { orbit_look::accent() } else { RAISED2 }, if lit { orbit_look::on_accent() } else { theme::fg() }, h, pr, rest);
+                    pill_button(p, *rect, Some(glyph), label, if lit { orbit_look::accent() } else { raised2() }, if lit { orbit_look::on_accent() } else { theme::fg() }, h, pr, rest);
                 }
                 Target::ShowSmall => {
                     let lit = current && status.small;
-                    pill_button(p, *rect, Some(icons::HAND_GRABBING), tr("Small here"), if lit { orbit_look::accent() } else { RAISED2 }, if lit { orbit_look::on_accent() } else { theme::fg() }, h, pr, rest);
+                    pill_button(p, *rect, Some(icons::HAND_GRABBING), tr("Small here"), if lit { orbit_look::accent() } else { raised2() }, if lit { orbit_look::on_accent() } else { theme::fg() }, h, pr, rest);
                 }
                 Target::SmallBack => pill_button(p, *rect, Some(icons::ARROW_U_UP_LEFT), tr("Back here"), orbit_look::accent(), orbit_look::on_accent(), h, pr, rest),
                 Target::Join => {
                     // Its page: join an instance or create one, directly or by Invite me (batch 1201 B).
                     let (glyph, label) = (if status.list.vrchat { icons::SIGN_IN } else { icons::PLAY }, tr("Join"));
                     if entry.capture && vr {
-                        pill_button(p, *rect, Some(glyph), label, RAISED2, theme::fg(), h, pr, rest);
+                        pill_button(p, *rect, Some(glyph), label, raised2(), theme::fg(), h, pr, rest);
                     } else if entry.capture {
-                        icon_button(p, *rect, glyph, false, label, RAISED2, theme::fg(), h, pr, rest);
+                        icon_button(p, *rect, glyph, false, label, raised2(), theme::fg(), h, pr, rest);
                     } else {
                         pill_button(p, *rect, Some(glyph), label, orbit_look::accent(), orbit_look::on_accent(), h, pr, rest);
                     }
                 }
-                Target::OpenWeb if vr => pill_button(p, *rect, Some(icons::ARROW_SQUARE_OUT), tr("Web page"), RAISED, theme::fg(), h, pr, rest),
-                Target::OpenWeb => icon_button(p, *rect, icons::ARROW_SQUARE_OUT, false, tr("Web page"), RAISED, theme::fg(), h, pr, rest),
+                Target::OpenWeb if vr => pill_button(p, *rect, Some(icons::ARROW_SQUARE_OUT), tr("Web page"), raised(), theme::fg(), h, pr, rest),
+                Target::OpenWeb => icon_button(p, *rect, icons::ARROW_SQUARE_OUT, false, tr("Web page"), raised(), theme::fg(), h, pr, rest),
                 Target::Like => {
-                    let (bg, fg) = if wf.liked { (theme::alpha(theme::REC, 0.22), theme::REC) } else { (RAISED, theme::fg()) };
+                    let (bg, fg) = if wf.liked { (theme::alpha(theme::REC, 0.22), theme::REC) } else { (raised(), theme::fg()) };
                     small_action(p, *rect, icons::HEART, wf.liked, wf.likes as u64, if wf.likes == 0 { tr("Like") } else { tr("Likes") }, bg, fg, h, pr, rest * if wf.loading { 0.75 } else { 1.0 });
                 }
-                Target::Comments => small_action(p, *rect, icons::CHAT_CIRCLE_TEXT, false, wf.comment_count as u64, if wf.comment_count == 0 { tr_ctx("count", "Comment") } else { tr("Comments") }, RAISED, theme::fg(), h, pr, rest),
+                Target::Comments => small_action(p, *rect, icons::CHAT_CIRCLE_TEXT, false, wf.comment_count as u64, if wf.comment_count == 0 { tr_ctx("count", "Comment") } else { tr("Comments") }, raised(), theme::fg(), h, pr, rest),
                 Target::Pictures => {
                     let n = facts.map_or(entry.pictures as usize, |f| f.picture_count.max(entry.pictures as usize));
-                    small_action(p, *rect, icons::IMAGES, false, n as u64, tr("Pictures"), RAISED, theme::fg(), h, pr, rest);
+                    small_action(p, *rect, icons::IMAGES, false, n as u64, tr("Pictures"), raised(), theme::fg(), h, pr, rest);
                 }
                 Target::Labels => {
                     let given = wf.top().len();
-                    small_action(p, *rect, icons::TAG, false, given as u64, if given == 0 { tr("Label it") } else { tr("Labels") }, RAISED, theme::fg(), h, pr, rest);
+                    small_action(p, *rect, icons::TAG, false, given as u64, if given == 0 { tr("Label it") } else { tr("Labels") }, raised(), theme::fg(), h, pr, rest);
                 }
                 Target::Other => {
                     let n = d.others(entry).len();
                     if vr {
                         let label = if n == 1 { tr("1 more capture of this world").to_string() } else { tr!("{count} more captures of this world", count = n) };
-                        pill_button(p, *rect, Some(icons::CUBE), &label, RAISED, theme::fg(), h, pr, rest);
+                        pill_button(p, *rect, Some(icons::CUBE), &label, raised(), theme::fg(), h, pr, rest);
                         continue;
                     }
                     let label = if n == 1 { tr("1 more capture ›").to_string() } else { tr!("{count} more ›", count = n) };
@@ -2886,7 +2902,7 @@ impl Panel {
         if vr {
             // Why a press did nothing, over what is there.
             if let Some(note) = self.note(time).map(str::to_string).or_else(|| wf.error.clone()).or_else(|| status.error.clone().filter(|_| !current)) {
-                p.rect_filled(VR_OTHER, CornerRadius::same(14), SURFACE);
+                p.tile_filled(VR_OTHER, CornerRadius::same(14), surface());
                 text_cut(p, pos2(x, VR_OTHER.min.y + 10.0), width, orbit_look::txt(note, 18.0).color(fade(theme::WARN, rest)));
             }
             return;
@@ -2976,7 +2992,7 @@ fn vrc_themes(p: &Painter, entry: &Entry, x: f32, width: f32, rest: f32) -> f32 
 fn peek_picture(p: &Painter, rect: Rect, texture: Option<TextureId>, world_id: &str, right_edge: bool, alpha: f32, corner: CornerRadius) {
     let Some(id) = texture else {
         let hue = world_id.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) % 360;
-        p.rect_filled(rect, corner, fade(hsv(hue as f32 / 360.0, 0.45, 0.42), alpha));
+        p.tile_filled(rect, corner, fade(hsv(hue as f32 / 360.0, 0.45, 0.42), alpha));
         return;
     };
     let u = (rect.width() / (rect.height() * 16.0 / 9.0)).min(1.0);
@@ -3108,7 +3124,7 @@ fn text_cut(p: &Painter, at: Pos2, width: f32, txt: Txt) {
 #[allow(clippy::too_many_arguments)]
 fn copy_button(p: &Painter, rect: Rect, copied: bool, vr: bool, hover: bool, pressed: bool, alpha: f32) {
     let rect = if pressed { rect.shrink(1.5) } else { rect };
-    let (bg, fg) = if copied { (orbit_look::accent(), orbit_look::on_accent()) } else if hover { (RAISED2, theme::fg()) } else { (RAISED, theme::fg_2()) };
+    let (bg, fg) = if copied { (orbit_look::accent(), orbit_look::on_accent()) } else if hover { (raised2(), theme::fg()) } else { (raised(), theme::fg_2()) };
     let words = if copied { Some(tr("Copied")) } else if hover { Some(tr_ctx("world name", "Copy name")) } else { None };
     let galley = words.map(|w| p.layout_job(orbit_look::txt(w, if vr { 18.0 } else { 15.5 }).weight(weight::SEMIBOLD).color(fade(fg, alpha)).job(f32::INFINITY)));
     let wide = galley.as_ref().map_or(0.0, |g| g.size().x + 12.0);
@@ -3116,7 +3132,7 @@ fn copy_button(p: &Painter, rect: Rect, copied: bool, vr: bool, hover: bool, pre
     if face.right() > SIDE_RIGHT {
         face = face.translate(vec2(SIDE_RIGHT - face.right(), 0.0));
     }
-    p.rect_filled(face, CornerRadius::same((face.height() / 2.0) as u8), fade(bg, alpha));
+    p.tile_filled(face, CornerRadius::same((face.height() / 2.0) as u8), fade(bg, alpha));
     let glyph_at = pos2(face.left() + rect.width() / 2.0, face.center().y);
     widgets::icon(p, glyph_at, if copied { icons::CHECK } else { icons::COPY }, if vr { 22.0 } else { 18.0 }, fade(fg, alpha));
     if let Some(g) = galley {
@@ -3126,7 +3142,7 @@ fn copy_button(p: &Painter, rect: Rect, copied: bool, vr: bool, hover: bool, pre
 
 fn round_button(p: &Painter, center: Pos2, glyph: &str, hover: bool, pressed: bool, alpha: f32) {
     let r = if pressed { 26.0 } else { 28.0 };
-    p.circle_filled(center, r, fade(if hover { RAISED2 } else { RAISED }, alpha));
+    p.circle_filled(center, r, fade(if hover { raised2() } else { raised() }, alpha));
     widgets::icon(p, center, glyph, 26.0, fade(theme::fg(), alpha));
 }
 
@@ -3134,7 +3150,7 @@ fn round_button(p: &Painter, center: Pos2, glyph: &str, hover: bool, pressed: bo
 fn pill_button(p: &Painter, rect: Rect, glyph: Option<&str>, label: &str, bg: Color32, fg: Color32, hover: bool, pressed: bool, alpha: f32) {
     let rect = if pressed { rect.shrink(2.0) } else { rect };
     let bg = if hover { theme::mix(bg, Color32::WHITE, 0.08) } else { bg };
-    p.rect_filled(rect, CornerRadius::same((rect.height() / 2.0) as u8), fade(bg, alpha));
+    p.tile_filled(rect, CornerRadius::same((rect.height() / 2.0) as u8), fade(bg, alpha));
     let label_txt = orbit_look::txt(label, 20.0).weight(weight::SEMIBOLD).color(fade(fg, alpha));
     let room = (rect.width() - 40.0).max(10.0);
     let (galley, with_icon) = button_label(p, label_txt, room, if glyph.is_some() { (rect.width() - 24.0).max(10.0) } else { room });
@@ -3152,7 +3168,7 @@ fn pill_button(p: &Painter, rect: Rect, glyph: Option<&str>, label: &str, bg: Co
 fn icon_button(p: &Painter, rect: Rect, glyph: &str, filled: bool, label: &str, bg: Color32, fg: Color32, hover: bool, pressed: bool, alpha: f32) {
     let rect = if pressed { rect.shrink(2.0) } else { rect };
     let bg = if hover { theme::mix(bg, Color32::WHITE, 0.08) } else { bg };
-    p.rect_filled(rect, CornerRadius::same((rect.height() / 2.0) as u8), fade(bg, alpha));
+    p.tile_filled(rect, CornerRadius::same((rect.height() / 2.0) as u8), fade(bg, alpha));
     let txt = orbit_look::txt(label, 18.0).weight(weight::SEMIBOLD).color(fade(fg, alpha));
     let (galley, with_icon) = button_label(p, txt, (rect.width() - 52.0).max(10.0), (rect.width() - 24.0).max(10.0));
     let with_icon = with_icon || label.is_empty();
@@ -3173,17 +3189,17 @@ fn icon_button(p: &Painter, rect: Rect, glyph: &str, filled: bool, label: &str, 
 #[allow(clippy::too_many_arguments)]
 fn chip_button(p: &Painter, rect: Rect, glyph: &str, label: &str, bg: Color32, fg: Color32, pressed: bool, alpha: f32) {
     let rect = if pressed { rect.shrink(1.5) } else { rect };
-    p.rect_filled(rect, CornerRadius::same((rect.height() / 2.0) as u8), fade(bg, alpha));
+    p.tile_filled(rect, CornerRadius::same((rect.height() / 2.0) as u8), fade(bg, alpha));
     widgets::icon(p, pos2(rect.min.x + 22.0, rect.center().y), glyph, 18.0, fade(fg, alpha));
     text_cut(p, pos2(rect.min.x + 40.0, rect.center().y - 10.0), rect.width() - 54.0, orbit_look::txt(label, 16.0).weight(weight::MEDIUM).color(fade(fg, alpha)));
 }
 
 /// One choice of a segmented control (the order, how sharp).
 fn segment(p: &Painter, rect: Rect, label: &str, on: bool, hover: bool, pressed: bool, alpha: f32) {
-    let bg = if on { theme::fg() } else if hover { RAISED } else { SURFACE };
-    let fg = if on { CARD } else { theme::fg_2() };
+    let bg = if on { theme::fg() } else if hover { raised() } else { surface() };
+    let fg = if on { page_ground() } else { theme::fg_2() };
     let r = if pressed { rect.shrink(2.0) } else { rect.shrink(1.0) };
-    p.rect_filled(r, CornerRadius::same((r.height() / 2.0) as u8), fade(bg, alpha));
+    p.tile_filled(r, CornerRadius::same((r.height() / 2.0) as u8), fade(bg, alpha));
     // Its words inside it, whatever the language: smaller when they are longer.
     let size = segment_size(p, label, r.width());
     text(p, r.center(), Align2::CENTER_CENTER, orbit_look::txt(label, size).weight(weight::MEDIUM).color(fade(fg, alpha)));
@@ -3205,10 +3221,10 @@ fn label_chip(p: &Painter, rect: Rect, name: &str, count: Option<u32>, mine: boo
     let (bg, fg, sub) = if mine {
         (orbit_look::accent(), orbit_look::on_accent(), theme::alpha(orbit_look::on_accent(), 0.7))
     } else {
-        (if hover { RAISED2 } else { RAISED }, theme::fg(), theme::fg_3())
+        (if hover { raised2() } else { raised() }, theme::fg(), theme::fg_3())
     };
     let size = if rect.height() > 40.0 { 18.0 } else { 15.0 };
-    p.rect_filled(rect, CornerRadius::same((rect.height() / 2.0).min(26.0) as u8), fade(bg, alpha));
+    p.tile_filled(rect, CornerRadius::same((rect.height() / 2.0).min(26.0) as u8), fade(bg, alpha));
     let pad = rect.height() / 2.0;
     let mut right = rect.max.x - pad + 4.0;
     if let Some(n) = count.filter(|n| *n > 0) {
@@ -3229,7 +3245,7 @@ fn label_chip(p: &Painter, rect: Rect, name: &str, count: Option<u32>, mine: boo
 fn key_cap(p: &Painter, rect: Rect, label: &str, glyph: Option<&str>, bg: Color32, fg: Color32, hover: bool, pressed: bool, alpha: f32) {
     let rect = if pressed { rect.shrink(2.0) } else { rect };
     let bg = if pressed { theme::mix(bg, Color32::WHITE, 0.16) } else if hover { theme::mix(bg, Color32::WHITE, 0.07) } else { bg };
-    p.rect_filled(rect, CornerRadius::same(10), fade(bg, alpha));
+    p.tile_filled(rect, CornerRadius::same(10), fade(bg, alpha));
     match glyph {
         Some(g) => widgets::icon(p, rect.center(), g, 24.0, fade(fg, alpha)),
         None => text(p, rect.center(), Align2::CENTER_CENTER, orbit_look::txt(label, 22.0).color(fade(fg, alpha))),
@@ -3239,9 +3255,9 @@ fn key_cap(p: &Painter, rect: Rect, label: &str, glyph: Option<&str>, bg: Color3
 /// The search field, or a compose page's: what is typed (its end when longer than the field), else `hint`. `glyph` says which it is, whatever language the hint is in.
 #[allow(clippy::too_many_arguments)]
 fn field(p: &Painter, rect: Rect, typed: &str, hint: &str, glyph: &str, active: bool, (hover, _): (bool, bool), time: f64, alpha: f32) {
-    p.rect_filled(rect, CornerRadius::same(28), fade(if hover && !active { RAISED } else { SURFACE }, alpha));
+    p.tile_filled(rect, CornerRadius::same(28), fade(if hover && !active { raised() } else { surface() }, alpha));
     if active {
-        p.rect_stroke(rect, CornerRadius::same(28), Stroke::new(2.0, fade(orbit_look::accent(), alpha)), StrokeKind::Inside);
+        p.tile_stroke(rect, CornerRadius::same(28), Stroke::new(2.0, fade(orbit_look::accent(), alpha)), StrokeKind::Inside);
     }
     widgets::icon(p, pos2(rect.min.x + 34.0, rect.center().y), glyph, 22.0, fade(theme::fg_3(), alpha));
     let at = pos2(rect.min.x + 62.0, rect.center().y);
@@ -3280,7 +3296,7 @@ fn picture(p: &Painter, rect: Rect, texture: Option<TextureId>, world_id: &str, 
         None => {
             let hue = world_id.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) % 360;
             let base = hsv(hue as f32 / 360.0, 0.45, 0.42);
-            p.rect_filled(rect, corner, fade(base, alpha));
+            p.tile_filled(rect, corner, fade(base, alpha));
             widgets::icon(p, rect.center(), icons::CUBE, (rect.height() * 0.3).clamp(18.0, 64.0), fade(theme::white(0.55), alpha));
         }
     }
@@ -3297,7 +3313,7 @@ fn cover(p: &Painter, rect: Rect, id: TextureId, aspect: f32, corner: CornerRadi
         Rect::from_min_max(pos2(0.5 - u / 2.0, 0.0), pos2(0.5 + u / 2.0, 1.0))
     };
     super::super::orbit::panels::keep_colour(p, rect);
-    p.add(RectShape::filled(rect, corner, fade(Color32::WHITE, alpha)).with_texture(id, uv));
+    orbit_look::tile_texture(p, rect, corner, id, uv, fade(Color32::WHITE, alpha));
 }
 
 fn hsv(h: f32, s: f32, v: f32) -> Color32 {
@@ -3310,7 +3326,7 @@ fn chip(p: &Painter, at: Pos2, glyph: &str, label: &str, tint: Color32, alpha: f
     let txt = orbit_look::txt(label, 17.5).weight(weight::MEDIUM).color(fade(tint, alpha));
     let galley = p.layout_job(txt.job(f32::INFINITY));
     let rect = Rect::from_min_size(at, vec2(galley.size().x + 42.0, 30.0));
-    p.rect_filled(rect, CornerRadius::same(15), fade(theme::alpha(tint, 0.14), alpha));
+    p.tile_filled(rect, CornerRadius::same(15), fade(theme::alpha(tint, 0.14), alpha));
     widgets::icon(p, pos2(rect.min.x + 17.0, rect.center().y), glyph, 17.0, fade(tint, alpha));
     p.galley(pos2(rect.min.x + 31.0, rect.center().y - galley.size().y / 2.0), galley, tint);
     rect.width()
@@ -3330,7 +3346,7 @@ fn badge(p: &Painter, at: Pos2, right: bool, glyph: &str, filled: bool, label: &
     let galley = p.layout_job(orbit_look::txt(label, 14.0).weight(weight::SEMIBOLD).color(fade(theme::fg(), alpha)).job(f32::INFINITY));
     let w = galley.size().x + 36.0;
     let rect = if right { Rect::from_min_size(pos2(at.x - w, at.y), vec2(w, 26.0)) } else { Rect::from_min_size(at, vec2(w, 26.0)) };
-    p.rect_filled(rect, CornerRadius::same(13), fade(theme::black(0.6), alpha));
+    p.tile_filled(rect, CornerRadius::same(13), fade(theme::black(0.6), alpha));
     let c = pos2(rect.min.x + 15.0, rect.center().y);
     if filled {
         widgets::icon_fill(p, c, glyph, 15.0, fade(tint, alpha));
@@ -3350,7 +3366,7 @@ fn card(p: &Painter, rect: Rect, entry: &Entry, d: &Data, hover: bool, pressed: 
     } else {
         rect
     };
-    p.rect_filled(rect, CornerRadius::same(20), fade(if hover { RAISED } else { SURFACE }, alpha));
+    p.tile_filled(rect, CornerRadius::same(20), fade(if hover { raised() } else { surface() }, alpha));
     let thumb = Rect::from_min_size(rect.min, vec2(rect.width(), CARD_THUMB));
     let top_only = CornerRadius { nw: 20, ne: 20, sw: 0, se: 0 };
     picture(p, thumb, (d.thumb)(entry), &entry.world_id, top_only, alpha);
@@ -3360,14 +3376,14 @@ fn card(p: &Painter, rect: Rect, entry: &Entry, d: &Data, hover: bool, pressed: 
         let txt = orbit_look::txt(label, 14.0).weight(weight::SEMIBOLD).color(fade(orbit_look::on_accent(), alpha));
         let galley = p.layout_job(txt.job(f32::INFINITY));
         let chip = Rect::from_min_size(thumb.min + vec2(12.0, 12.0), vec2(galley.size().x + 22.0, 26.0));
-        p.rect_filled(chip, CornerRadius::same(13), fade(tint, alpha));
+        p.tile_filled(chip, CornerRadius::same(13), fade(tint, alpha));
         p.galley(pos2(chip.min.x + 11.0, chip.center().y - galley.size().y / 2.0), galley, orbit_look::on_accent());
     } else if entry.capture {
         // A 3D capture: shown around the person from here.
         let txt = orbit_look::txt("3D", 15.5).weight(weight::SEMIBOLD).color(fade(orbit_look::on_accent(), alpha));
         let galley = p.layout_job(txt.job(f32::INFINITY));
         let chip = Rect::from_min_size(thumb.min + vec2(12.0, 12.0), vec2(galley.size().x + 44.0, 26.0));
-        p.rect_filled(chip, CornerRadius::same(13), fade(orbit_look::accent(), alpha));
+        p.tile_filled(chip, CornerRadius::same(13), fade(orbit_look::accent(), alpha));
         widgets::icon(p, pos2(chip.min.x + 16.0, chip.center().y), icons::CUBE, 15.0, fade(orbit_look::on_accent(), alpha));
         p.galley(pos2(chip.min.x + 30.0, chip.center().y - galley.size().y / 2.0), galley, orbit_look::on_accent());
     }
@@ -3419,11 +3435,11 @@ fn compact_card(p: &Painter, rect: Rect, entry: &Entry, d: &Data, hover: bool, p
     let status = d.status;
     let rect = if pressed { rect.shrink(3.0) } else { rect };
     let (corner, accent) = (CornerRadius::same(16), orbit_look::accent());
-    let fill = if selected { theme::mix(SURFACE, accent, if hover { 0.2 } else { 0.13 }) } else if hover { RAISED } else { SURFACE };
-    p.rect_filled(rect, corner, fade(fill, alpha));
+    let fill = if selected { theme::mix(surface(), accent, if hover { 0.2 } else { 0.13 }) } else if hover { raised() } else { surface() };
+    p.tile_filled(rect, corner, fade(fill, alpha));
     // An edge of its own: a hairline at rest, the accent while its details are open.
     let edge = if selected { Stroke::new(2.0, fade(accent, alpha)) } else { Stroke::new(1.0, fade(theme::white(if hover { 0.16 } else { 0.07 }), alpha)) };
-    p.rect_stroke(rect, corner, edge, StrokeKind::Inside);
+    p.tile_stroke(rect, corner, edge, StrokeKind::Inside);
     let thumb = compact_thumb(rect);
     picture(p, thumb, (d.thumb)(entry), &entry.world_id, CornerRadius::same(10), alpha);
     if entry.capture {
@@ -3431,7 +3447,7 @@ fn compact_card(p: &Painter, rect: Rect, entry: &Entry, d: &Data, hover: bool, p
         // At 12 px at 1280 x 720, as the rest of the card (it was the one thing on it under that).
         let galley = p.layout_job(orbit_look::txt("3D", 17.5).weight(weight::BOLD).color(fade(orbit_look::on_accent(), alpha)).job(f32::INFINITY));
         let chip = Rect::from_min_size(thumb.min + vec2(6.0, 6.0), vec2(galley.size().x + 34.0, 26.0));
-        p.rect_filled(chip, CornerRadius::same(13), fade(accent, alpha));
+        p.tile_filled(chip, CornerRadius::same(13), fade(accent, alpha));
         widgets::icon(p, pos2(chip.min.x + 14.0, chip.center().y), icons::CUBE, 16.0, fade(orbit_look::on_accent(), alpha));
         p.galley(pos2(chip.min.x + 25.0, chip.center().y - galley.size().y / 2.0), galley, orbit_look::on_accent());
     }
@@ -3480,7 +3496,7 @@ pub const CHIP_PX: [u32; 2] = [448, 72];
 pub fn draw_chip(p: &Painter, status: &Status, name: Option<&str>, hover: bool, pressed: bool, time: f64) {
     let rect = Rect::from_min_size(Pos2::ZERO, vec2(CHIP_PX[0] as f32, CHIP_PX[1] as f32)).shrink(4.0);
     let rect = if pressed { rect.shrink(2.0) } else { rect };
-    p.rect_filled(rect, CornerRadius::same((rect.height() / 2.0) as u8), if hover { RAISED } else { theme::ink_850() });
+    p.tile_filled(rect, CornerRadius::same((rect.height() / 2.0) as u8), if hover { raised() } else { theme::ink_850() });
     let showing = status.current.is_some();
     let (glyph, label, tint) = match name {
         Some(n) if showing => {
@@ -3524,6 +3540,70 @@ fn straight(rgba: &[u8]) -> Vec<u8> {
 mod tests {
     use super::*;
     use orbiters_i18n::{in_language, Language};
+
+    /// Batch 1209: Worlds in 3D's cards, chips and rows are the overlay menus' own surfaces in the look chosen (Settings, Appearance), not the base greys
+    /// they kept through the overlay's overhaul, and a picture on a card keeps the card's (squircle) edge.
+    #[test]
+    fn the_worlds_surfaces_are_the_menus_own_in_every_look() {
+        use orbiters_core::settings::{MenuLook, OrbitSettings};
+        for settings in [OrbitSettings::default(), OrbitSettings { theme: MenuLook::Retro, ..Default::default() }] {
+            crate::overlay::orbit::panels::with_render_style(settings, || {
+                assert_eq!(surface(), orbit_look::tile());
+                assert_eq!(raised2(), orbit_look::tile_hover());
+                assert!(raised() != surface() && raised() != raised2(), "a card stands off a panel and lifts under the pointer");
+            });
+        }
+        // Not retro: the look's ramp, which is not the base one once the look has a tint of its own; the default's is the same as the base.
+        assert_eq!(surface(), theme::ink_800());
+        assert_eq!(raised(), theme::ink_750());
+    }
+
+    /// What the squircle corners cost a frame of the panel (batch 1209): a page of results' cards (fill, picture on its top, chip, a selection ring),
+    /// painted and drawn on the CPU as SteamVR gets it, with egui's round corners as before and with the window's squircles as now, frames taken in
+    /// turns. `cargo test -p orbiters-desktop --release -- --ignored worlds_cards_frame_cost --nocapture`.
+    #[test]
+    #[ignore]
+    fn worlds_cards_frame_cost() {
+        let mut canvas = crate::overlay::Canvas::new(WIDTH as u32, HEIGHT as u32);
+        let image = egui::ColorImage::from_rgba_unmultiplied([320, 180], &vec![140u8; 320 * 180 * 4]);
+        let texture = canvas.ctx().load_texture("cost", image, egui::TextureOptions::LINEAR);
+        let id = texture.id();
+        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        let cards = |p: &Painter, squircle: bool| {
+            for i in 0..PER_PAGE {
+                let rect = card_rect(i);
+                let thumb = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.max.y - 62.0));
+                let top = CornerRadius { nw: 16, ne: 16, sw: 0, se: 0 };
+                let chip = Rect::from_min_size(thumb.min + vec2(13.0, 13.0), vec2(44.0, 28.0));
+                if squircle {
+                    p.tile_filled(rect, CornerRadius::same(16), raised());
+                    orbit_look::tile_texture(p, thumb, top, id, uv, Color32::WHITE);
+                    p.tile_filled(chip, CornerRadius::same(14), orbit_look::accent());
+                    p.tile_stroke(rect, CornerRadius::same(16), Stroke::new(3.0, orbit_look::accent()), StrokeKind::Inside);
+                } else {
+                    p.rect_filled(rect, CornerRadius::same(16), raised());
+                    p.add(RectShape::filled(thumb, top, Color32::WHITE).with_texture(id, uv));
+                    p.rect_filled(chip, CornerRadius::same(14), orbit_look::accent());
+                    p.rect_stroke(rect, CornerRadius::same(16), Stroke::new(3.0, orbit_look::accent()), StrokeKind::Inside);
+                }
+            }
+        };
+        for _ in 0..3 {
+            canvas.paint(0.0, |p| cards(p, true));
+        }
+        let (mut round, mut ours) = (Vec::new(), Vec::new());
+        for k in 0..400 {
+            let squircle = k % 2 == 1;
+            let t = std::time::Instant::now();
+            canvas.paint(k as f64, |p| cards(p, squircle));
+            (if squircle { &mut ours } else { &mut round }).push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        let median = |v: &mut Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v[v.len() / 2]
+        };
+        println!("a page of cards, a frame: round corners {:.3} ms, squircles {:.3} ms (medians of 200)", median(&mut round), median(&mut ours));
+    }
 
     /// What a person reads follows the language; what is saved in a picture's name and in files, and what the code decides by, does not.
     #[test]

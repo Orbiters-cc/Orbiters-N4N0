@@ -131,8 +131,10 @@ pub fn letterbox_rect(src_w: u32, src_h: u32, out_w: u32, out_h: u32) -> orbiter
         if out_w.saturating_sub(w) <= 1 { out_w } else { w },
         if out_h.saturating_sub(h) <= 1 { out_h } else { h },
     );
-    let x = (out_w - w) / 2;
-    let y = (out_h - h) / 2;
+    // NV12 samples chroma once per 2x2 pixels. Keep both bar boundaries on that grid.
+    let (w, h) = (w & !1, h & !1);
+    let x = ((out_w - w) / 2) & !1;
+    let y = ((out_h - h) / 2) & !1;
     CropRect { x, y, width: w, height: h }
 }
 

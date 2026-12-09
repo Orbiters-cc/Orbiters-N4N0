@@ -36,7 +36,7 @@ use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDe
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetClientRect, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+    EnumWindows, GetClassNameW, GetClientRect, GetWindow, GW_OWNER, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
 };
 
 /// Decides whether an error opening per-process audio should fall back to Windows' default output loopback.
@@ -188,7 +188,7 @@ fn find_vrchat_window(pid: u32) -> anyhow::Result<HWND> {
         let search = unsafe { &mut *(lparam.0 as *mut Search) };
         let mut wpid = 0u32;
         unsafe { GetWindowThreadProcessId(hwnd, Some(&mut wpid)) };
-        if wpid != search.pid {
+        if wpid != search.pid || unsafe { GetWindow(hwnd, GW_OWNER) }.is_ok() {
             return BOOL(1);
         }
         let mut class = [0u16; 64];
@@ -237,21 +237,17 @@ fn client_crop_in_frame(hwnd: HWND, frame_w: u32, frame_h: u32) -> Option<CropRe
     }
     let mut corner = POINT::default();
     let mut bounds = RECT::default();
-    let have_corner = unsafe { ClientToScreen(hwnd, &mut corner) }.as_bool();
-    let have_bounds = unsafe {
-        DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &mut bounds as *mut RECT as *mut _, std::mem::size_of::<RECT>() as u32).is_ok()
-            || GetWindowRect(hwnd, &mut bounds).is_ok()
-    };
-    let (dx, dy) = if have_corner && have_bounds {
-        ((corner.x - bounds.left).max(0) as u32, (corner.y - bounds.top).max(0) as u32)
-    } else {
-        (0, 0)
-    };
-    let x = dx.min(frame_w.saturating_sub(2));
-    let y = dy.min(frame_h.saturating_sub(2));
-    let width = cw.min(frame_w.saturating_sub(x));
-    let height = ch.min(frame_h.saturating_sub(y));
-    (width >= 2 && height >= 2).then_some(CropRect { x, y, width, height })
+    if !unsafe { ClientToScreen(hwnd, &mut corner) }.as_bool() {
+        return None;
+    }
+    unsafe { DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &mut bounds as *mut RECT as *mut _, std::mem::size_of::<RECT>() as u32) }.ok()?;
+    // A queued frame may belong to the previous window size. Never guess its client origin.
+    if bounds.right - bounds.left != frame_w as i32 || bounds.bottom - bounds.top != frame_h as i32 {
+        return None;
+    }
+    let x = u32::try_from(corner.x - bounds.left).ok()?;
+    let y = u32::try_from(corner.y - bounds.top).ok()?;
+    (cw <= frame_w.checked_sub(x)? && ch <= frame_h.checked_sub(y)?).then_some(CropRect { x, y, width: cw, height: ch })
 }
 
 /// Applies an optional framing guide crop centered inside `client`.
@@ -276,6 +272,7 @@ struct WgcWindowCapture {
     pool: Direct3D11CaptureFramePool,
     _session: GraphicsCaptureSession,
     _item: GraphicsCaptureItem,
+    closed: Arc<AtomicBool>,
     size: (i32, i32),
     snapshot: Option<(ID3D11Texture2D, u32, u32, windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT)>,
     staging: Option<(ID3D11Texture2D, u32, u32, windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT)>,
@@ -295,14 +292,21 @@ impl WgcWindowCapture {
             .context("CreateFreeThreaded")?; // i18n: not shown
         let session = pool.CreateCaptureSession(&item).context("CreateCaptureSession")?; // i18n: not shown
         let _ = session.SetIsCursorCaptureEnabled(false);
+        let _ = session.SetIncludeSecondaryWindows(false);
         let _ = session.SetIsBorderRequired(false);
+        let closed = Arc::new(AtomicBool::new(false));
+        let ended = closed.clone();
+        item.Closed(&windows::Foundation::TypedEventHandler::new(move |_, _| {
+            ended.store(true, Ordering::Release);
+            Ok(())
+        }))?;
         session.StartCapture().context("StartCapture")?; // i18n: not shown
-        Ok(Self { device, context, winrt, pool, _session: session, _item: item, size: (size.Width, size.Height), snapshot: None, staging: None })
+        Ok(Self { device, context, winrt, pool, _session: session, _item: item, closed, size: (size.Width, size.Height), snapshot: None, staging: None })
     }
 
     /// Drains the frame pool, handles resize/monitor-DPI pool recreation, and copies the newest frame
     /// into our own GPU texture so the WGC pool surface is returned immediately.
-    fn grab_latest(&mut self) -> Option<(ID3D11Texture2D, u32, u32)> {
+    fn grab_latest(&mut self, hwnd: HWND) -> Option<(ID3D11Texture2D, CropRect)> {
         let mut newest = None;
         while let Ok(frame) = self.pool.TryGetNextFrame() {
             newest = Some(frame);
@@ -311,19 +315,20 @@ impl WgcWindowCapture {
         let content = frame.ContentSize().ok()?;
         let resized = (content.Width, content.Height) != self.size;
         if resized && content.Width >= 2 && content.Height >= 2 {
+            drop(frame);
+            self.pool.Recreate(&self.winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, content).ok()?;
             self.size = (content.Width, content.Height);
-            let _ = self.pool.Recreate(&self.winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, content);
+            return None;
         }
         let surface = frame.Surface().ok()?;
         let access: IDirect3DDxgiInterfaceAccess = surface.cast().ok()?;
         let src: ID3D11Texture2D = unsafe { access.GetInterface() }.ok()?;
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         unsafe { src.GetDesc(&mut desc) };
-        let valid_w = desc.Width.min(content.Width.max(0) as u32);
-        let valid_h = desc.Height.min(content.Height.max(0) as u32);
-        if valid_w < 2 || valid_h < 2 {
+        if (desc.Width, desc.Height) != (content.Width as u32, content.Height as u32) {
             return None;
         }
+        let client = client_crop_in_frame(hwnd, desc.Width, desc.Height)?;
         let need_new = self
             .snapshot
             .as_ref()
@@ -349,7 +354,7 @@ impl WgcWindowCapture {
         unsafe {
             self.context.CopyResource(&dst, &src);
         }
-        Some((dst, valid_w, valid_h))
+        Some((dst, client))
     }
 
     /// Reads `tex` to CPU BGRA pixels when the GPU video processor is unavailable for this texture size/driver.
@@ -585,6 +590,10 @@ fn record_window(
     mut progress: impl FnMut(RecordProgress<'_>),
     warn_system_audio: impl FnOnce() + Send + 'static,
 ) -> anyhow::Result<RecordResult> {
+    use windows::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+    // This dedicated recording thread measures the target in the physical pixels WGC delivers.
+    let previous_dpi = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    anyhow::ensure!(!previous_dpi.is_invalid(), "{}", tr("VRChat's window was not found."));
     let _winrt = WinRtGuard::init();
     let dir = &config.settings.dir;
     std::fs::create_dir_all(dir).with_context(|| dir.display().to_string())?;
@@ -594,6 +603,7 @@ fn record_window(
         Some(raw) => verify_target_window(HWND(raw as *mut _), config.vrchat_pid)?,
         None => find_vrchat_window(config.vrchat_pid)?,
     };
+    anyhow::ensure!(control.visible(now_ns()), "{}", tr("Video recording already stopped."));
     let mut init_client = RECT::default();
     if unsafe { IsIconic(hwnd) }.as_bool() || unsafe { GetClientRect(hwnd, &mut init_client) }.is_err() {
         anyhow::bail!("{}", tr("VRChat's window did not deliver a frame. Make sure it is not minimized."));
@@ -641,7 +651,7 @@ fn record_window(
             if !control.visible(now) {
                 break StopReason::User;
             }
-            if unsafe { WaitForSingleObject(HANDLE(process.as_raw_handle()), 0) } != WAIT_TIMEOUT || !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+            if unsafe { WaitForSingleObject(HANDLE(process.as_raw_handle()), 0) } != WAIT_TIMEOUT || wgc.closed.load(Ordering::Acquire) || verify_target_window(hwnd, config.vrchat_pid).is_err() {
                 break StopReason::VrchatClosed;
             }
             if last_disk.elapsed() >= Duration::from_secs(2) {
@@ -661,12 +671,10 @@ fn record_window(
             let pts = (slot * 10_000_000 / u64::from(fps)) as i64;
             let duration = (next_slot * 10_000_000 / u64::from(fps)) as i64 - pts;
 
-            if let Some((tex, valid_w, valid_h)) = wgc.grab_latest() {
-                if let Some(client) = client_crop_in_frame(hwnd, valid_w, valid_h) {
-                    let crop = apply_guide_in_rect(client, config.settings.framing, config.settings.crop_to_guide);
-                    let dest = letterbox_rect(crop.width, crop.height, w, h);
-                    last_valid = Some((tex, crop, dest));
-                }
+            if let Some((tex, client)) = wgc.grab_latest(hwnd) {
+                let crop = apply_guide_in_rect(client, config.settings.framing, config.settings.crop_to_guide);
+                let dest = letterbox_rect(crop.width, crop.height, w, h);
+                last_valid = Some((tex, crop, dest));
             }
 
             let write_res = if let Some((tex, crop, dest)) = &last_valid {
@@ -675,7 +683,7 @@ fn record_window(
                 } else {
                     Err(anyhow!("cpu")) // i18n: not shown
                 };
-                if res.is_err() && !cpu {
+                if res.is_err() && !cpu && !submitted {
                     cpu = true;
                 }
                 if cpu {
@@ -786,6 +794,7 @@ mod tests {
         assert_eq!(r.x, 0);
         assert_eq!(r.width, 1280);
         assert!(r.height < 720 && r.y > 0 && r.y * 2 + r.height <= 720);
+        assert_eq!((r.y % 2, r.height % 2), (0, 0), "NV12 chroma stays aligned");
         // Resized narrower (180x240 inside 320x240) -> pillarbox at x=70, w=180.
         assert_eq!(letterbox_rect(180, 240, 320, 240), CropRect { x: 70, y: 0, width: 180, height: 240 });
     }
@@ -892,7 +901,7 @@ mod tests {
         use windows::Win32::UI::WindowsAndMessaging::{
             AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetWindowLongPtrW, PeekMessageW, RegisterClassW,
             SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, GWLP_USERDATA, HWND_TOPMOST, MSG, PM_REMOVE,
-            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WM_ERASEBKGND, WM_PAINT, WNDCLASSW,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_ERASEBKGND, WM_PAINT, WNDCLASSW,
             WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
         };
 
@@ -1004,6 +1013,7 @@ mod tests {
                     let mut rr = RECT { left: 0, top: 0, right: 180, bottom: 240 };
                     let _ = unsafe { AdjustWindowRectEx(&mut rr, WS_OVERLAPPEDWINDOW, false, WS_EX_APPWINDOW) };
                     unsafe {
+                        SetWindowDisplayAffinity(overlay, WDA_NONE).unwrap();
                         let _ = SetWindowPos(target, None, 0, 0, rr.right - rr.left, rr.bottom - rr.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
                         let _ = InvalidateRect(Some(target), None, true);
                     }

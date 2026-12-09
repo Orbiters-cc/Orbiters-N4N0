@@ -66,6 +66,11 @@ pub struct AccountRuntime {
     offline_since: Option<Instant>,
     /// The credential was refused: when, and how many times in a row.
     refused: Option<(Instant, u32)>,
+    /// A credential some feature's request saw refused (HTTP 401), and when: checked again once, not per caller
+    /// ([`Controller::orbiters_refused`]).
+    refused_by_caller: Option<(String, Instant)>,
+    /// That check is due at the next look.
+    recheck_due: bool,
     /// Whose all this is, and its epoch (controller/identity.rs).
     pub(super) epochs: super::identity::Epochs,
 }
@@ -190,6 +195,17 @@ fn open_with_browser(url: &str) -> anyhow::Result<()> {
 /// How often the account's file is looked at where the system does not tell of its changes, and the shortest time between two looks.
 const LOOK_EVERY: Duration = Duration::from_secs(2);
 const LOOK_APART: Duration = Duration::from_millis(500);
+/// How often a 401 seen by a feature (its own request, not the account's check) asks for the credential to be checked
+/// again: once for a burst (batch 1209: three callers refused within 4 s), and not again for this long if Orbiters said it
+/// is still good.
+const CALLER_REFUSAL_APART: Duration = Duration::from_secs(600);
+
+/// Whether `e` is Orbiters refusing the credential: HTTP 401, as [`orbiters_core::account::ApiError`] or ureq's status.
+pub(crate) fn refused_credential(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| {
+        c.downcast_ref::<orbiters_core::account::ApiError>().is_some_and(|a| a.status == 401) || matches!(c.downcast_ref::<ureq::Error>(), Some(ureq::Error::StatusCode(401)))
+    })
+}
 
 impl Controller {
     /// Reads the account now, then follows it (and a sign-in in progress) on a thread of its own.
@@ -229,12 +245,47 @@ impl Controller {
                 due = sooner(due, Some(LOOK_APART));
             }
             due = sooner(due, rt.unreadable.map(|(_, _, at)| until(Some(at), REREAD)));
+            if rt.recheck_due {
+                due = Some(Duration::ZERO);
+            }
             due = sooner(due, rt.offline_since.map(|at| until(Some(at), RECHECK_OFFLINE)));
             due = sooner(due, rt.refused.map(|(at, n)| until(Some(at), refused_recheck(n))));
         }
         due = sooner(due, self.assistant_access_wait());
         // (Never in a row: one due but still being asked is looked at again at the old pace.)
         due.map(|due| due.max(LOOK_APART))
+    }
+
+    /// The one path for a feature's request that Orbiters answered 401 with `token` (batch 1209: within 4 s the shared
+    /// items, the language and the messages each warned of their own 401). True when `e` is such a refusal: the caller says
+    /// nothing of it, and the account's own check runs again at once, which shows "Sign-in expired" (with its Sign in) when
+    /// Orbiters refuses the credential there too, and keeps it signed in otherwise. Said once for a burst.
+    pub(crate) fn orbiters_refused(&self, e: &anyhow::Error, token: &str) -> bool {
+        if !refused_credential(e) {
+            return false;
+        }
+        self.credential_refused(token, Instant::now());
+        true
+    }
+
+    /// [`Controller::orbiters_refused`] at `now`: true when it asked for a check (the first refusal of a burst of the
+    /// credential signed in now).
+    pub(super) fn credential_refused(&self, token: &str, now: Instant) -> bool {
+        {
+            let mut rt = self.account_runtime.locked();
+            // Another credential's answer (signed out or switched since): nothing of now's.
+            if rt.account.as_ref().map(|a| a.token.as_str()) != Some(token) {
+                return false;
+            }
+            if rt.refused_by_caller.as_ref().is_some_and(|(t, at)| t == token && now.saturating_duration_since(*at) < CALLER_REFUSAL_APART) {
+                return false;
+            }
+            rt.refused_by_caller = Some((token.to_string(), now));
+            rt.recheck_due = true;
+        }
+        log_info!("Orbiters refused the sign-in (HTTP 401) to a request: the sign-in is checked again");
+        self.rests.wake("account");
+        true
     }
 
     /// Orbiters out of reach is asked again at the next look rather than a minute after the last (the person's "Try again").
@@ -259,17 +310,19 @@ impl Controller {
     fn account_tick(self: &Shared) {
         let server = Server::current();
         let modified = account::modified(server);
-        let (changed, offline_due, refused_due) = {
-            let rt = self.account_runtime.locked();
+        let (changed, offline_due, refused_due, recheck) = {
+            let mut rt = self.account_runtime.locked();
+            let recheck = std::mem::take(&mut rt.recheck_due);
             // One that could not be read: again now and then, or as soon as it changes.
             let waits = rt.unreadable.is_some_and(|(s, m, at)| (s, m) == (server, modified) && at.elapsed() < REREAD);
             (
                 (rt.read != Some((server, modified)) || rt.unknown) && !waits,
                 rt.offline_since.is_some_and(|t| t.elapsed() > RECHECK_OFFLINE),
                 rt.refused.is_some_and(|(t, n)| t.elapsed() > refused_recheck(n)),
+                recheck,
             )
         };
-        if changed || offline_due || refused_due {
+        if changed || offline_due || refused_due || recheck {
             self.read_account(server, modified, !changed && refused_due);
         }
         self.assistant_access_refresh();
@@ -916,6 +969,34 @@ mod tests {
 
     fn lines(ctl: &Shared) -> usize {
         ctl.snapshot.lock().unwrap().n4n0.lines.len()
+    }
+
+    /// Batch 1209: three features' 401s within 4 s made three warnings. Now they are one check of the sign-in, which shows
+    /// "Sign-in expired" when Orbiters refuses it there too.
+    #[test]
+    fn a_burst_of_401s_is_one_check_of_the_sign_in() {
+        let ctl = Controller::new(Settings::default());
+        reread(&ctl, Server::Production, Some(member("orbit-a", "1")), Some(member("orbit-a", "1")));
+        assert!(matches!(ctl.view().account.state, AccountState::SignedIn { .. }));
+        let refused = |status: u16| anyhow::Error::new(orbiters_core::account::ApiError { status, message: "Mira's words".into(), code: None }).context("shares");
+        // Not a 401: the caller's own business.
+        assert!(!ctl.orbiters_refused(&refused(502), "orbit-a"));
+        assert!(!ctl.orbiters_refused(&anyhow::Error::new(ureq::Error::StatusCode(503)), "orbit-a"));
+        assert!(!ctl.account_runtime.locked().recheck_due);
+        // The first 401 asks for the check; the shares', the language's and the messages' together are that one.
+        let now = Instant::now();
+        assert!(ctl.credential_refused("orbit-a", now));
+        assert!(ctl.orbiters_refused(&refused(401), "orbit-a"), "handled: the caller says nothing");
+        assert!(ctl.orbiters_refused(&anyhow::Error::new(ureq::Error::StatusCode(401)), "orbit-a"));
+        assert!(!ctl.credential_refused("orbit-a", now + Duration::from_secs(4)));
+        assert!(!ctl.credential_refused("orbit-old", now), "another credential's answer changes nothing");
+        assert!(std::mem::take(&mut ctl.account_runtime.locked().recheck_due));
+        // The account's check refuses it too: the sign-in shows as expired, as the app says it everywhere.
+        ctl.read_account_with(Server::Production, None, false, || Ok(Some(member("orbit-a", "1"))), |_| Ok(Check::Refused));
+        assert!(matches!(ctl.view().account.state, AccountState::Expired { .. }), "{:?}", ctl.view().account.state);
+        // Much later (Orbiters said it was still good meanwhile), a new 401 asks again.
+        assert!(ctl.credential_refused("orbit-a", now + CALLER_REFUSAL_APART));
+        ctl.shutdown();
     }
 
     /// Every transition the controller has, and whether N4N0's conversation goes with it.

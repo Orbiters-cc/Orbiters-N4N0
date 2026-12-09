@@ -119,6 +119,11 @@ pub enum Request {
     Owned {
         ids: Vec<String>,
     },
+    /// Author VRChat user IDs for these avatars and worlds (at most [`OWNED_BATCH`]), answered as
+    /// [`Response::Authors`]: empty without a personal session.
+    Authors {
+        ids: Vec<String>,
+    },
     /// A page of a world list (the overlay's world search), answered as [`Response::Worlds`]: VRChat's through the
     /// personal session, else Orbiters' public Map explorer.
     WorldList {
@@ -219,13 +224,19 @@ pub enum Response {
     WorldInstances(orbiters_core::vrchat_api::WorldInstances),
     CreatedInstance(orbiters_core::vrchat_api::WorldInstance),
     WorldError(WorldError),
-    Avatars { pictures: Vec<(String, super::vrchat_login::Picture)>, errors: Vec<String> },
+    Avatars {
+        pictures: Vec<(String, super::vrchat_login::Picture)>,
+        errors: Vec<String>,
+        #[serde(default)]
+        authors: std::collections::HashMap<String, String>,
+    },
     Friends(Vec<User>),
     Instance(Option<bool>),
     InstanceSeen { open: Option<bool>, age_ms: u64 },
     /// The file's bytes, as base64 on the link (CTL2-1).
     Image(#[serde(with = "super::vrchat_login::bytes_b64")] Vec<u8>),
     Owned(Vec<String>),
+    Authors(std::collections::HashMap<String, String>),
     Worlds(orbiters_core::maps::FoundWorlds),
     Invited,
     Went(super::travel::Went),
@@ -408,7 +419,11 @@ impl Controller {
                     let mut pictures = Vec::new();
                     let mut missing = Vec::new();
                     let mut errors = Vec::new();
+                    let mut authors = std::collections::HashMap::new();
                     for id in ids {
+                        if let Some(author) = source.cached_author(&id) {
+                            authors.insert(id.clone(), author);
+                        }
                         if let Some(bytes) = orbiters_projects::avatars::local_thumbnail(&id).and_then(|p| std::fs::read(p).ok()) {
                             if let Some(p) = avatar_picture(&bytes) {
                                 pictures.push((id, p));
@@ -422,14 +437,21 @@ impl Controller {
                             let file = orbiters_projects::data_dir()
                                 .join("avatar-thumbnails/direct")
                                 .join(format!("{}.image", orbiters_projects::avatars::filename(&id)));
+                            let mut fetched_author = None;
                             let result = cached_avatar_picture(&file, || {
                                 let Some(a) = source.avatar(&id)? else { return Ok(None) };
+                                if !a.author_id.is_empty() {
+                                    fetched_author = Some(a.author_id.clone());
+                                }
                                 let url = if a.thumbnail_image_url.is_empty() { &a.image_url } else { &a.thumbnail_image_url };
                                 if url.is_empty() {
                                     return Ok(None);
                                 }
                                 Ok(Some(source.image(url)?))
                             });
+                            if let Some(author) = fetched_author.or_else(|| source.cached_author(&id)) {
+                                authors.insert(id.clone(), author);
+                            }
                             match result {
                                 Ok(Some(p)) => pictures.push((id, p)),
                                 Ok(None) => {}
@@ -456,7 +478,7 @@ impl Controller {
                             Err(e) => errors.push(e.to_string()),
                         }
                     }
-                    Response::Avatars { pictures, errors }
+                    Response::Avatars { pictures, errors, authors }
                 }
                 Request::Worlds { ids } => {
                     anyhow::ensure!(ids.len() <= 8, "{}", tr("Too many world thumbnails requested."));
@@ -464,6 +486,7 @@ impl Controller {
                     let cache = orbiters_projects::data_dir().join("world-thumbnails");
                     let mut pictures = Vec::new();
                     let mut errors = Vec::new();
+                    let mut authors = std::collections::HashMap::new();
                     for id in ids {
                         let file = cache.join(format!("{}.image", orbiters_projects::avatars::filename(&id)));
                         let result = cached_avatar_picture(&file, || {
@@ -473,13 +496,16 @@ impl Controller {
                             }
                             Ok(Some(source.image(&url)?))
                         });
+                        if let Some(author) = source.cached_author(&id) {
+                            authors.insert(id.clone(), author);
+                        }
                         match result {
                             Ok(Some(p)) => pictures.push((id, p)),
                             Ok(None) => {}
                             Err(e) => errors.push(format!("{id}: {e}")),
                         }
                     }
-                    Response::Avatars { pictures, errors }
+                    Response::Avatars { pictures, errors, authors }
                 }
                 Request::Friends => Response::Friends(source.friends()?),
                 Request::Instance { world, instance } => Response::Instance(source.instance_alive(&world, &instance)?),
@@ -491,6 +517,10 @@ impl Controller {
                 Request::Owned { ids } => {
                     anyhow::ensure!(ids.len() <= OWNED_BATCH, "{}", tr("Too many avatars and worlds asked about."));
                     Response::Owned(source.owned(&ids)?)
+                }
+                Request::Authors { ids } => {
+                    anyhow::ensure!(ids.len() <= OWNED_BATCH, "{}", tr("Too many avatars and worlds asked about."));
+                    Response::Authors(source.authors(&ids)?)
                 }
                 Request::WorldList { list, page } => {
                     anyhow::ensure!(page <= orbiters_core::maps::FOUND_PAGES, "{}", tr("That page of worlds is too far."));
@@ -1106,7 +1136,12 @@ mod tests {
             matches!(c.vrchat_data(scope.clone(), Request::Owned { ids: vec!["avtr_a".into(), "wrld_b".into()] }), Ok(Response::Owned(ids)) if ids.is_empty())
         );
         let many = (0..=OWNED_BATCH).map(|i| format!("avtr_{i}")).collect();
-        assert!(c.vrchat_data(scope, Request::Owned { ids: many }).unwrap_err().contains("Too many"));
+        assert!(c.vrchat_data(scope.clone(), Request::Owned { ids: many }).unwrap_err().contains("Too many"));
+        assert!(
+            matches!(c.vrchat_data(scope.clone(), Request::Authors { ids: vec!["avtr_a".into(), "wrld_b".into()] }), Ok(Response::Authors(m)) if m.is_empty())
+        );
+        let many = (0..=OWNED_BATCH).map(|i| format!("avtr_{i}")).collect();
+        assert!(c.vrchat_data(scope, Request::Authors { ids: many }).unwrap_err().contains("Too many"));
     }
     #[test]
     fn world_lists_and_invites_are_checked_before_any_request() {

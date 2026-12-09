@@ -51,6 +51,13 @@ pub(super) struct Pictures {
     shown: Job<Option<(String, ColorImage, u64)>>,
 }
 
+impl Pictures {
+    /// Whether `id` is known to be uploaded by the currently signed-in VRChat account.
+    pub(super) fn is_owned(&self, id: &str) -> bool {
+        self.owned.contains(id)
+    }
+}
+
 /// VRChat sign-in is allowed and signed in: pictures can be changed.
 fn signed_in(cx: &Cx) -> bool {
     cx.snap.vrchat_login.allowed && cx.snap.vrchat_login.user.is_some()

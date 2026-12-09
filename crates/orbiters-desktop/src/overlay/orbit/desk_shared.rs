@@ -190,15 +190,15 @@ pub(crate) mod arrow {
     /// Tip hotspot in the 24-unit design box (outer apex of the rounded arrowhead tip).
     pub(crate) const TIP: Pos2 = pos2(2.0, 2.0);
 
-    const TIP_CENTER: [f32; 2] = [4.1, 4.1];
-    const WING_RIGHT: [f32; 2] = [19.4, 9.8];
-    const WING_DOWN: [f32; 2] = [9.8, 19.4];
-    const NOTCH_CENTER: [f32; 2] = [13.2, 13.2];
-    const CORNER_RADIUS: f32 = 1.25;
-    const NOTCH_BLEND: f32 = 1.8;
-    const INNER_FEATHER: f32 = 0.30;
-    const EDGE_WIDTH: f32 = 1.05;
-    const GLOW_REACH: f32 = 2.0;
+    const TIP_CENTER: [f32; 2] = [4.0, 4.0];
+    const WING_RIGHT: [f32; 2] = [19.6, 9.85];
+    const WING_DOWN: [f32; 2] = [9.85, 19.6];
+    const NOTCH_CENTER: [f32; 2] = [13.0, 13.0];
+    const CORNER_RADIUS: f32 = 1.0;
+    const NOTCH_BLEND: f32 = 1.6;
+    const INNER_FEATHER: f32 = 0.28;
+    const EDGE_WIDTH: f32 = 1.45;
+    const GLOW_REACH: f32 = 1.45;
 
     #[inline]
     fn dot(a: [f32; 2], b: [f32; 2]) -> f32 {
@@ -247,12 +247,15 @@ pub(crate) mod arrow {
     }
 
     /// Signed distance to VRChat's rounded dart arrowhead fill in 24-unit design space (`<= 0` inside accent fill):
-    /// smooth union of the two symmetric wing triangles sharing the tip-to-notch diagonal.
+    /// union of the two symmetric wing triangles with straight outer sides and a smooth concave V-notch fillet.
     #[inline]
     fn sdf(p: [f32; 2]) -> f32 {
         let d_upper = sd_triangle(p, TIP_CENTER, WING_RIGHT, NOTCH_CENTER) - CORNER_RADIUS;
         let d_lower = sd_triangle(p, TIP_CENTER, NOTCH_CENTER, WING_DOWN) - CORNER_RADIUS;
-        smin(d_upper, d_lower, NOTCH_BLEND)
+        // Blend only around the back V-notch so the tip stays crisp and the two outer edges stay straight.
+        let diag = (p[0] + p[1]) * 0.5;
+        let k = NOTCH_BLEND * smoothstep(TIP_CENTER[0] + 4.5, NOTCH_CENTER[0], diag);
+        if k > 1e-4 { smin(d_upper, d_lower, k) } else { d_upper.min(d_lower) }
     }
 
     /// The arrow in a square of `px` pixels at `scale` (`1.0`: the 24-unit box), RGBA premultiplied.
@@ -263,9 +266,9 @@ pub(crate) mod arrow {
         let mut out = vec![0u8; n * n * 4];
         let inv_scale = 1.0 / scale.max(0.01);
         let fill = [colour.r() as f32 / 255.0, colour.g() as f32 / 255.0, colour.b() as f32 / 255.0];
-        // VRChat's dark edge is a deep tint of the cursor's own accent colour (~17% brightness), not flat black.
-        let edge_rgb = [fill[0] * 0.17, fill[1] * 0.17, fill[2] * 0.17];
-        let glow_rgb = [fill[0] * 0.14, fill[1] * 0.14, fill[2] * 0.14];
+        // VRChat's dark edge is a deep tint of the cursor's own accent colour (~15% brightness), not flat black.
+        let edge_rgb = [fill[0] * 0.15, fill[1] * 0.15, fill[2] * 0.15];
+        let glow_rgb = [fill[0] * 0.12, fill[1] * 0.12, fill[2] * 0.12];
         const EDGE_OUTER_ALPHA: f32 = 0.88;
         const OFFSETS: [f32; 4] = [0.125, 0.375, 0.625, 0.875];
         for y in 0..n {

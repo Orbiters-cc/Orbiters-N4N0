@@ -588,8 +588,10 @@ impl Controller {
                     let (allowed, due, remaining) = (grant.allowed(now), grant.due(now), grant.remaining(now));
                     if allowed {
                         self.vrchat_keep_grant(&mut rt, remaining);
-                    } else if rt.gate.allowed() {
+                    } else if rt.gate.allowed() || rt.qr_active {
                         // Orbiters' last yes is too old.
+                        rt.qr_active = false;
+                        rt.qr_bell.ring();
                         rt.gate.revoke();
                         rt.generation += 1;
                     }
@@ -1121,7 +1123,8 @@ impl Controller {
             (rt.client.clone(), rt.generation, rt.cache_generation, rt.qr_bell.clone(), rt.gate.operation(Instant::now() + Duration::from_secs(360)))
         };
         let owner = stamp.owner.member.clone();
-        self.publish_login(&stamp, |st, _| {
+        self.publish_login(&stamp, |st, rt| {
+            if rt.generation != generation || !rt.qr_active { return; }
             st.user = None;
             st.picture = None;
             st.methods.clear();

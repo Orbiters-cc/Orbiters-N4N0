@@ -296,6 +296,50 @@ impl Plain for crate::account::ApiError {
     }
 }
 
+// Orbiters' other refusals (batch 1209: these said "an error of words alone"): their kind and status, never their message.
+impl Plain for crate::shares::RateLimited {
+    fn plain(&self) -> String {
+        format!("HTTP 429 rate limited, again in {} s", self.retry_after_s) // i18n: not shown (the log)
+    }
+}
+
+impl Plain for crate::shares::ExplorerDailyLimit {
+    fn plain(&self) -> String {
+        "HTTP 429 explorer daily limit".into() // i18n: not shown (the log)
+    }
+}
+
+impl Plain for crate::shares::RevisionConflict {
+    fn plain(&self) -> String {
+        format!("HTTP 409 revision conflict at {}", self.revision) // i18n: not shown (the log)
+    }
+}
+
+impl Plain for crate::shares::ExplicitAcknowledgement {
+    fn plain(&self) -> String {
+        "HTTP 409 explicit acknowledgement".into() // i18n: not shown (the log)
+    }
+}
+
+impl Plain for crate::community::Refused {
+    fn plain(&self) -> String {
+        crate::account::ApiError { status: self.status, message: String::new(), code: self.code.clone() }.plain()
+    }
+}
+
+impl Plain for crate::keystore::StoreError {
+    fn plain(&self) -> String {
+        use crate::keystore::StoreError::*;
+        match self {
+            Unavailable(_) => "key store: unavailable",
+            Locked(_) => "key store: locked",
+            Refused(_) => "key store: refused",
+            Damaged(_) => "key store: damaged",
+        } // i18n: not shown (the log)
+        .into()
+    }
+}
+
 #[cfg(windows)]
 impl Plain for windows::core::Error {
     fn plain(&self) -> String {
@@ -363,6 +407,8 @@ fn of_error(e: &(dyn std::error::Error + 'static)) -> Option<String> {
     }
     any_of!(std::io::Error, serde_json::Error, ureq::Error, rusqlite::Error, std::num::ParseIntError, std::num::ParseFloatError, std::str::Utf8Error, std::string::FromUtf8Error);
     any_of!(std::sync::mpsc::RecvTimeoutError, std::sync::mpsc::RecvError, crate::account::ApiError, Fault);
+    any_of!(crate::shares::RateLimited, crate::shares::ExplorerDailyLimit, crate::shares::RevisionConflict, crate::shares::ExplicitAcknowledgement);
+    any_of!(crate::community::Refused, crate::keystore::StoreError);
     #[cfg(windows)]
     any_of!(windows::core::Error);
     None

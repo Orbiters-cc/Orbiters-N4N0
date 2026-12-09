@@ -731,7 +731,7 @@ impl State {
         let owner = self.account.owner().cloned().unwrap_or_default();
         let member = crate::member::reading(server);
         self.feed_job = super::job_for(ctx, &owner, move || {
-            let (api, token) = member.ok_or_else(|| anyhow::anyhow!("{}", tr("Sign in to Orbiters in Settings first.")))?.api();
+            let (api, token) = member.ok_or_else(|| orbiters_core::app_log::fault("not signed in", None, tr("Sign in to Orbiters in Settings first.")))?.api(); // i18n: not shown (the log)
             let page = api.captures(&token, &q)?;
             let item = match announced {
                 None => Announced::None,

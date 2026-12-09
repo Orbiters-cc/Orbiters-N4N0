@@ -171,6 +171,16 @@ impl Painter {
                 // Two lines (or more), the box as long as it may grow and taller.
                 quad_w = (box_w * LONGER).min(MOST_PIXELS);
                 wrap = (quad_w - margin).max(1.0);
+                // Rows part between words, never inside one (batch 1209: "運営" on Enzo's board showed "Manageme" over
+                // "nt"): a word longer than a row makes the letters smaller until it fits on one. Japanese and Chinese
+                // write no spaces and part anywhere. (Flat pictures: VR covers keep their own rows and sizes.)
+                let unspaced = |w: &&str| w.chars().any(|c| matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x9FFF | 0xF900..=0xFAFF | 0xFF66..=0xFF9F));
+                let widest = |ctx: &egui::Context, size: f32| {
+                    text.split_whitespace().filter(|w| !unspaced(w)).map(|w| ctx.fonts_mut(|f| f.layout_no_wrap(w.to_string(), egui::FontId::new(size, family.clone()), ink32)).size().x).fold(0.0, f32::max)
+                };
+                while world_letters.is_none() && widest(&self.ctx, size) > wrap && size > 1.0 {
+                    size = (size * 0.94).max(1.0);
+                }
                 galley = layout(&self.ctx, size, wrap);
                 if world_letters.is_some() {
                     // Fit long text inside the bounded world cover. Shrinking
@@ -235,9 +245,137 @@ impl Painter {
     }
 }
 
+/// How far (pixels) an outline's corners may stand off the upright rectangle before a picture is drawn along it rather
+/// than as that rectangle: at least this, or [`UPRIGHT_SHARE`] of the line's height. A line read flat off the middle of
+/// the view is placed facing the eye and comes back a pixel or two off upright; that is not a slant worth following.
+pub const UPRIGHT_WITHIN_PX: f32 = 2.0;
+pub const UPRIGHT_SHARE: f32 = 0.08;
+
+/// How far the outline `[top left, top right, bottom right, bottom left]` (pixels) stands off an upright rectangle: the
+/// most a side's ends differ (a slant, or one end taller than the other).
+pub fn off_upright(outline: &[[f32; 2]; 4]) -> f32 {
+    let [tl, tr, br, bl] = *outline;
+    [(tl[1] - tr[1]).abs(), (bl[1] - br[1]).abs(), (tl[0] - bl[0]).abs(), (tr[0] - br[0]).abs()].into_iter().fold(0.0, f32::max)
+}
+
+/// Whether the outline is upright enough ([`UPRIGHT_WITHIN_PX`], [`UPRIGHT_SHARE`]): a line seen straight on, whose window
+/// is drawn as before.
+pub fn upright(outline: &[[f32; 2]; 4]) -> bool {
+    let [tl, tr, br, bl] = *outline;
+    let height = 0.5 * ((bl[0] - tl[0]).hypot(bl[1] - tl[1]) + (br[0] - tr[0]).hypot(br[1] - tr[1]));
+    off_upright(outline) <= UPRIGHT_WITHIN_PX.max(UPRIGHT_SHARE * height)
+}
+
+/// Batch 1209 (Enzo's board at an angle: a slanted line's translation was an upright box, its letters standing out
+/// above one end and below the other): straight-alpha RGBA `w` x `h` drawn onto the outline `[top left, top right, bottom
+/// right, bottom left]` (pixels; a line's corners as the view sees them, slanted, narrower at its far end), premultiplied,
+/// clear outside it with a pixel's soft edge. Says the whole pixels it covers (left, top) and their size, with the picture.
+pub fn on_outline(rgba: &[u8], w: u32, h: u32, outline: &[[f32; 2]; 4]) -> Option<([i32; 2], [u32; 2], Vec<u8>)> {
+    if w == 0 || h == 0 || rgba.len() < (w * h * 4) as usize || outline.iter().flatten().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let (lo, hi) = outline.iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(lo, hi), p| ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]));
+    let (x0, y0) = (lo[0].floor(), lo[1].floor());
+    let size = [((hi[0].ceil() - x0) as u32).max(1), ((hi[1].ceil() - y0) as u32).max(1)];
+    if size[0] > 8192 || size[1] > 8192 {
+        return None;
+    }
+    let corners = outline.map(|p| [(p[0] - x0) as f64, (p[1] - y0) as f64]);
+    // The unit square (the picture) onto the outline as a projective map (Heckbert 1989), then back: each window pixel finds its place in the picture.
+    let [p0, p1, p2, p3] = corners;
+    let (dx1, dx2, dx3) = (p1[0] - p2[0], p3[0] - p2[0], p0[0] - p1[0] + p2[0] - p3[0]);
+    let (dy1, dy2, dy3) = (p1[1] - p2[1], p3[1] - p2[1], p0[1] - p1[1] + p2[1] - p3[1]);
+    let det = dx1 * dy2 - dx2 * dy1;
+    let (g, hh) = if det.abs() < 1e-12 { (0.0, 0.0) } else { ((dx3 * dy2 - dx2 * dy3) / det, (dx1 * dy3 - dx3 * dy1) / det) };
+    let m = [[p1[0] - p0[0] + g * p1[0], p3[0] - p0[0] + hh * p3[0], p0[0]], [p1[1] - p0[1] + g * p1[1], p3[1] - p0[1] + hh * p3[1], p0[1]], [g, hh, 1.0]];
+    let inv = inverse3(m)?;
+    // Signed distance inside each edge (pixels), for the soft edge: the outline's turn decides which side is in.
+    let area: f64 = (0..4).map(|i| corners[i][0] * corners[(i + 1) % 4][1] - corners[(i + 1) % 4][0] * corners[i][1]).sum();
+    if area.abs() < 1.0 {
+        return None;
+    }
+    let edges: Vec<([f64; 2], [f64; 2], f64)> = (0..4)
+        .map(|i| {
+            let (a, b) = (corners[i], corners[(i + 1) % 4]);
+            let len = (b[0] - a[0]).hypot(b[1] - a[1]).max(1e-9);
+            (a, [(b[0] - a[0]) / len, (b[1] - a[1]) / len], area.signum())
+        })
+        .collect();
+    let at = |x: u32, y: u32| -> [f32; 4] {
+        let i = ((y.min(h - 1) * w + x.min(w - 1)) * 4) as usize;
+        let a = rgba[i + 3] as f32 / 255.0;
+        [rgba[i] as f32 * a, rgba[i + 1] as f32 * a, rgba[i + 2] as f32 * a, rgba[i + 3] as f32]
+    };
+    let mut out = vec![0u8; (size[0] * size[1] * 4) as usize];
+    for y in 0..size[1] {
+        for x in 0..size[0] {
+            let (px, py) = (x as f64 + 0.5, y as f64 + 0.5);
+            let cover: f64 = edges.iter().map(|(a, d, s)| (s * (d[0] * (py - a[1]) - d[1] * (px - a[0])) + 0.5).clamp(0.0, 1.0)).product();
+            if cover <= 0.0 {
+                continue;
+            }
+            let q = [inv[0][0] * px + inv[0][1] * py + inv[0][2], inv[1][0] * px + inv[1][1] * py + inv[1][2], inv[2][0] * px + inv[2][1] * py + inv[2][2]];
+            if q[2].abs() < 1e-12 {
+                continue;
+            }
+            let (u, v) = ((q[0] / q[2]).clamp(0.0, 1.0) as f32, (q[1] / q[2]).clamp(0.0, 1.0) as f32);
+            let (fx, fy) = ((u * w as f32 - 0.5).max(0.0), (v * h as f32 - 0.5).max(0.0));
+            let (sx, sy, tx, ty) = (fx.floor() as u32, fy.floor() as u32, fx.fract(), fy.fract());
+            let (a, b, c, d) = (at(sx, sy), at(sx + 1, sy), at(sx, sy + 1), at(sx + 1, sy + 1));
+            let o = ((y * size[0] + x) * 4) as usize;
+            for k in 0..4 {
+                let top = a[k] + (b[k] - a[k]) * tx;
+                let bottom = c[k] + (d[k] - c[k]) * tx;
+                out[o + k] = ((top + (bottom - top) * ty) * cover as f32).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    Some(([x0 as i32, y0 as i32], size, out))
+}
+
+fn inverse3(m: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
+    let c = |r: usize, k: usize| {
+        let (r1, r2, k1, k2) = ((r + 1) % 3, (r + 2) % 3, (k + 1) % 3, (k + 2) % 3);
+        m[r1][k1] * m[r2][k2] - m[r1][k2] * m[r2][k1]
+    };
+    let det = m[0][0] * c(0, 0) + m[0][1] * c(0, 1) + m[0][2] * c(0, 2);
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    // The inverse is the cofactors' transpose over the determinant.
+    Some([[c(0, 0) / det, c(1, 0) / det, c(2, 0) / det], [c(0, 1) / det, c(1, 1) / det, c(2, 1) / det], [c(0, 2) / det, c(1, 2) / det, c(2, 2) / det]])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Batch 1209: a picture drawn onto a slanted, narrowing outline fills it (its middle the picture's colour), is clear
+    /// outside it, keeps its corners at the outline's corners, and is premultiplied.
+    #[test]
+    fn a_picture_drawn_along_a_slanted_outline_fills_it_and_nothing_else() {
+        // Left half red, right half blue, opaque.
+        let (w, h) = (40u32, 10u32);
+        let rgba: Vec<u8> = (0..w * h).flat_map(|i| if i % w < w / 2 { [220, 20, 20, 255] } else { [20, 20, 220, 255] }).collect();
+        // Rising to the right, its right end shorter (further).
+        let outline = [[10.0, 30.0], [110.0, 10.0], [110.0, 26.0], [10.0, 52.0]];
+        assert!(!upright(&outline));
+        let ([x0, y0], size, out) = on_outline(&rgba, w, h, &outline).unwrap();
+        assert_eq!([x0, y0], [10, 10]);
+        assert_eq!(size, [100, 42]);
+        let px = |x: f32, y: f32| {
+            let i = (((y as i32 - y0) as u32 * size[0] + (x as i32 - x0) as u32) * 4) as usize;
+            [out[i], out[i + 1], out[i + 2], out[i + 3]]
+        };
+        assert_eq!(px(20.0, 40.0)[3], 255, "inside near the left end");
+        assert!(px(20.0, 40.0)[0] > 200, "the left half's red there");
+        assert!(px(100.0, 20.0)[2] > 200, "the right half's blue near the right end");
+        assert_eq!(px(60.0, 15.0)[3], 0, "above the slanted top edge (at 20 there): clear");
+        assert_eq!(px(20.0, 26.0)[3], 0, "above the left end: clear");
+        assert_eq!(px(105.0, 40.0)[3], 0, "below the right end: clear");
+        assert!(out.chunks_exact(4).all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]), "premultiplied");
+        assert!(upright(&[[0.0, 0.0], [50.0, 0.5], [50.4, 10.0], [0.3, 10.0]]), "a straight-on line stays an upright window");
+    }
 
     /// No frame: where the cover fades into the surface its colour is the surface's (VR sandbox, 2026-11-13: covers showed
     /// a thin dark outline).
@@ -393,5 +531,17 @@ mod tests {
         assert!(short.rgba[mid + 3] < 200, "edges fade");
         let centre = ((short.height / 2 * short.width + short.width / 2) * 4 + 3) as usize;
         assert_eq!(short.rgba[centre], 255);
+    }
+
+    /// Batch 1209, Enzo's board: "運営" (two letters) translated "Management" showed "Manageme" over "nt". One word too long
+    /// for its row is made smaller and stays whole on one row; words part between them.
+    #[test]
+    fn a_word_is_never_cut_between_rows() {
+        let mut p = Painter::default();
+        let c = Colours { background: [72, 60, 49], text: [242, 236, 226] };
+        let word = p.paint("Management", c, 0.02, 0.02);
+        assert!((word.quad_height - 0.02).abs() < 0.001, "one row: {word:?}");
+        let words = p.paint("Planning and operations management team", c, 0.02, 0.02);
+        assert!(words.quad_height > 0.02, "several words take two rows");
     }
 }

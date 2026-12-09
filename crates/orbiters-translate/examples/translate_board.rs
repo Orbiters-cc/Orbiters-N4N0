@@ -109,25 +109,62 @@ fn window(q: &Quad, view: &EyeView) -> Option<[f32; 4]> {
     Some([centre[0] - w / 2.0, centre[1] - h / 2.0, w, h])
 }
 
-fn draw(over: &mut Picture, rect: [f32; 4], rgba: &[u8], w: u32, h: u32, alpha: &mut [f32]) {
-    let [x0, y0, rw, rh] = rect;
-    for y in (y0.floor().max(0.0) as u32)..((y0 + rh).ceil().min(over.height as f32) as u32) {
-        for x in (x0.floor().max(0.0) as u32)..((x0 + rw).ceil().min(over.width as f32) as u32) {
-            let (u, v) = ((x as f32 + 0.5 - x0) / rw, (y as f32 + 0.5 - y0) / rh);
-            if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
+/// Draws a quad's picture as the desktop does: an upright window, or along its outline when the line is seen slanted
+/// (`BOARD_UPRIGHT`: always upright, as before batch 1209). Says the pixels it covers.
+fn draw_quad(over: &mut Picture, q: &Quad, view: &EyeView, alpha: &mut [f32]) -> Option<([f32; 4], std::collections::HashSet<usize>)> {
+    let p = &q.picture;
+    let rect = window(q, view)?;
+    let warped = match (std::env::var_os("BOARD_UPRIGHT"), q.outline_from(view)) {
+        (None, Some(outline)) if !orbiters_translate::paint::upright(&outline) => orbiters_translate::paint::on_outline(&p.rgba, p.width, p.height, &outline),
+        _ => None,
+    };
+    let (at, size, premultiplied) = match warped {
+        Some(w) => w,
+        None => {
+            let [x0, y0, rw, rh] = rect;
+            let size = [rw.round().max(1.0) as u32, rh.round().max(1.0) as u32];
+            ([x0.round() as i32, y0.round() as i32], size, scaled(&p.rgba, p.width, p.height, size))
+        }
+    };
+    let mut mine = std::collections::HashSet::new();
+    for y in 0..size[1] {
+        for x in 0..size[0] {
+            let (ox, oy) = (at[0] + x as i32, at[1] + y as i32);
+            if ox < 0 || oy < 0 || ox >= over.width as i32 || oy >= over.height as i32 {
                 continue;
             }
-            let (px, py) = (((u * w as f32) as u32).min(w - 1), ((v * h as f32) as u32).min(h - 1));
-            let s = ((py * w + px) * 4) as usize;
-            let a = rgba[s + 3] as f32 / 255.0;
-            let o = ((y * over.width + x) * 4) as usize;
+            let s = ((y * size[0] + x) * 4) as usize;
+            let a = premultiplied[s + 3] as f32 / 255.0;
+            let m = (oy as u32 * over.width + ox as u32) as usize;
             for k in 0..3 {
-                over.rgba[o + k] = (rgba[s + k] as f32 * a + over.rgba[o + k] as f32 * (1.0 - a)).round() as u8;
+                over.rgba[m * 4 + k] = (premultiplied[s + k] as f32 + over.rgba[m * 4 + k] as f32 * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
             }
-            let m = (y * over.width + x) as usize;
             alpha[m] = alpha[m].max(a);
+            if a > 0.6 {
+                mine.insert(m);
+            }
         }
     }
+    let lo = [at[0] as f32, at[1] as f32];
+    Some(([lo[0], lo[1], size[0] as f32, size[1] as f32], mine))
+}
+
+/// Nearest-sample scaling to premultiplied RGBA (the board's stand-in for the desktop's bilinear one).
+fn scaled(rgba: &[u8], w: u32, h: u32, to: [u32; 2]) -> Vec<u8> {
+    let mut out = vec![0u8; (to[0] * to[1] * 4) as usize];
+    for y in 0..to[1] {
+        for x in 0..to[0] {
+            let (px, py) = ((((x as f32 + 0.5) / to[0] as f32 * w as f32) as u32).min(w - 1), (((y as f32 + 0.5) / to[1] as f32 * h as f32) as u32).min(h - 1));
+            let s = ((py * w + px) * 4) as usize;
+            let a = rgba[s + 3] as f32 / 255.0;
+            let o = ((y * to[0] + x) * 4) as usize;
+            for k in 0..3 {
+                out[o + k] = (rgba[s + k] as f32 * a).round() as u8;
+            }
+            out[o + 3] = rgba[s + 3];
+        }
+    }
+    out
 }
 
 fn similar(a: &str, b: &str) -> f32 {
@@ -199,10 +236,9 @@ fn main() -> anyhow::Result<()> {
         let scene = scene.unwrap();
         let mut after = before.clone();
         let mut alpha = vec![0f32; (size[0] * size[1]) as usize];
-        let mut drawn: Vec<([f32; 4], String)> = Vec::new();
+        let mut drawn: Vec<(std::collections::HashSet<usize>, String)> = Vec::new();
         for q in &scene.quads {
-            let Some(rect) = window(q, &view) else { continue };
-            draw(&mut after, rect, &q.picture.rgba, q.picture.width, q.picture.height, &mut alpha);
+            let Some((rect, mine)) = draw_quad(&mut after, q, &view, &mut alpha) else { continue };
             let source = core.tracker.get(q.track).map_or_else(String::new, |t| t.text.clone());
             if let Some(t) = core.tracker.get(q.track) {
                 let p = &t.placed;
@@ -212,7 +248,7 @@ fn main() -> anyhow::Result<()> {
                 println!("  quad corners {qc:?} centre {:.0},{:.0}", o[0], o[1]);
                 println!("  quad {:?}: source {:.3} x {:.3} m at {:.2} m ({:?}), quad {:.3} x {:.3} at {:.2} m, window {:?}, texture {} x {}", t.text, p.width, p.height, geometry::norm(p.centre()), corners, q.width, q.height, geometry::norm(geometry::origin(&q.pose)), rect.map(|v| v.round()), q.picture.width, q.picture.height);
             }
-            drawn.push((rect, source));
+            drawn.push((mine, source));
         }
         after.save_png(&out.join(format!("{}-after.png", s.name)))?;
         // Each line scored by its own letters' pixels.
@@ -232,13 +268,7 @@ fn main() -> anyhow::Result<()> {
             let (x0, x1) = rows(&|p| p as u32 % size[0]);
             let on: Vec<&String> = drawn
                 .iter()
-                .filter(|(r, _)| {
-                    let n = ink.iter().filter(|&&p| {
-                        let (x, y) = ((p as u32 % size[0]) as f32, (p as u32 / size[0]) as f32);
-                        x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]
-                    }).count();
-                    n as f32 > 0.05 * ink.len() as f32
-                })
+                .filter(|(mine, _)| ink.iter().filter(|p| mine.contains(p)).count() as f32 > 0.05 * ink.len() as f32)
                 .map(|(_, t)| t)
                 .collect();
             let needs = orbiters_translate::language::needs_translating(text, "en", &[]);

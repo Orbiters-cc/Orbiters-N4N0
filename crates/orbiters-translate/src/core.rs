@@ -121,6 +121,13 @@ impl Quad {
         let (left, right) = (mid(tl, bl), mid(tr, br));
         Some((mid(left, right), [apart(left, right), apart(mid(tl, tr), mid(bl, br))]))
     }
+
+    /// Its corners as `view` sees them (pixels): top left, top right, bottom right, bottom left.
+    pub fn outline_from(&self, view: &geometry::EyeView) -> Option<[[f32; 2]; 4]> {
+        let corners = crate::place::Placed { pose: self.pose, width: self.width, height: self.height, measured: false, distance: 0.0 }.corners();
+        let [Some(tl), Some(tr), Some(br), Some(bl)] = corners.map(|c| view.project(c)) else { return None };
+        Some([tl, tr, br, bl])
+    }
 }
 
 /// What the translation is doing, for the menu's status line.

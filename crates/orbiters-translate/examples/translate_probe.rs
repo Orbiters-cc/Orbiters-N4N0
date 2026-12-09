@@ -1,6 +1,6 @@
 //! What the text reader makes of a flat picture, step by step (batch 1209, translation coverage): the detector's boxes, each
 //! box's raw read with its letters, the runs a read is cut into, and which of them would be sent to the translator.
-//! `cargo run --example translate_probe -- <picture.png> [--detail 960] [--target en] [--out boxes.png] [--zoom]`.
+//! `cargo run --example translate_probe -- <picture.png> [--detail 960] [--target en] [--out boxes.png] [--zoom] [--desk]`.
 //! Reads the models where `ORBITERS_TRANSLATE_MODELS` says (read only); needs `ORBITERS_ONNXRUNTIME`.
 
 use orbiters_translate::ocr::{det_size, DetInput, TextBox};
@@ -37,7 +37,9 @@ fn main() -> anyhow::Result<()> {
     let mut engine = Engine::load(2)?;
     engine.detail = detail;
     let rgba = picture.view();
-    let area = [0, 0, size[0], size[1]];
+    // `--desk`: the part the desktop reads of VRChat's window, and its zoom about its middle every other look.
+    let desk = args.iter().any(|a| a == "--desk");
+    let area = if desk { [size[0] * 2 / 100, size[1] * 7 / 100, size[0] * 96 / 100, size[1] * 89 / 100] } else { [0, 0, size[0], size[1]] };
     // The detector alone, then the reader on its boxes, as `Engine::read` runs them.
     let t = Instant::now();
     let boxes = engine.detector.detect(&DetInput { picture: rgba, area, size: det_size(area, detail), hidden: &[] })?;
@@ -59,8 +61,8 @@ fn main() -> anyhow::Result<()> {
         }
     }
     let v = Lens::new(size, FOV_DEFAULT_DEG).view(Pose::default());
-    let zoom = args.iter().any(|a| a == "--zoom").then(|| {
-        let side = 960.min(size[0]).min(size[1]);
+    let zoom = (desk || args.iter().any(|a| a == "--zoom")).then(|| {
+        let side = 960.min(area[2]).min(area[3]);
         [size[0] / 2 - side / 2, size[1] / 2 - side / 2, side, side]
     });
     let look = Look { pair: Pair { pictures: [rgba, rgba], from: [[0, 0]; 2], views: [v, v] }, area, shown: &[], zoom };
@@ -89,7 +91,7 @@ fn main() -> anyhow::Result<()> {
     }
     for l in &read.complete {
         let need = orbiters_translate::language::needs_translating(&l.text, &target, &[]);
-        println!("LINE {:?} conf {:.2} {}", l.text, l.confidence, if need { "TRANSLATE" } else { "left" });
+        println!("LINE {:?} conf {:.2} {} box [{:.0},{:.0}] {:.0}x{:.0}", l.text, l.confidence, if need { "TRANSLATE" } else { "left" }, l.boxed.centre()[0], l.boxed.centre()[1], l.boxed.length(), l.boxed.thickness());
         outline(&mut out, &l.boxed, if need { [40, 255, 40] } else { [60, 120, 255] });
     }
     for b in &read.clipped {

@@ -103,7 +103,7 @@ impl App {
         let mut app = Self::offline(ctl);
         app.windowed = true;
         app.gpu = cc.wgpu_render_state.as_ref().map(crate::gpu::Handles::of_window);
-        app.gpu_loss = cc.wgpu_render_state.as_ref().map(crate::gpu::Loss::of_window);
+        app.gpu_loss = cc.wgpu_render_state.as_ref().map(|rs| crate::gpu::Loss::of_window(rs, &cc.egui_ctx));
         app.show_splash = splash;
         // Closed to the tray to save memory: back on the page it was on.
         if let Some(name) = crate::window_rest::resume::take() {

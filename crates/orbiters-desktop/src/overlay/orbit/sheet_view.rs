@@ -139,7 +139,7 @@ impl SheetView {
         });
         let for_thread = shared.clone();
         let spawned = std::thread::Builder::new().name("orbit-sheet-view".into()).spawn(move || {
-            let mut step = Step("reading the capture");
+            let mut step = Step("reading the capture"); // i18n: not shown (the log)
             if let Err(e) = run(&for_thread, load, turning, &mut step) {
                 // The step it failed at, and the kinds of what failed (batch 1209: "an error of words alone" told nothing).
                 log_warn!("the sheet's 3D view: {step}: {e:#}", step = orbiters_core::app_log::Word(step.0), e = e);
@@ -237,19 +237,19 @@ struct Step(&'static str);
 fn run(shared: &Shared, load: impl FnOnce() -> anyhow::Result<Capture>, turning: bool, step: &mut Step) -> anyhow::Result<()> {
     let started = Instant::now();
     // All of it, as the Orbiters window shows it: nothing cut round its middle.
-    *step = Step("reading the capture");
+    *step = Step("reading the capture"); // i18n: not shown (the log)
     let capture = load()?;
     if shared.stop.load(Ordering::Relaxed) {
         return Ok(());
     }
-    *step = Step("opening the GPU");
+    *step = Step("opening the GPU"); // i18n: not shown (the log)
     let (_adapter, device, queue) = render::device(None)?;
     crate::gpu::report_errors(&device);
-    *step = Step("loading the splats on the GPU");
+    *step = Step("loading the splats on the GPU"); // i18n: not shown (the log)
     let mut renderer = FaceRenderer::new(device, queue);
     renderer.load(&capture)?;
     renderer.make_transparent()?;
-    *step = Step("drawing");
+    *step = Step("drawing"); // i18n: not shown (the log)
     {
         let mut costs = shared.costs.locked();
         costs.load_ms = started.elapsed().as_secs_f32() * 1000.0;

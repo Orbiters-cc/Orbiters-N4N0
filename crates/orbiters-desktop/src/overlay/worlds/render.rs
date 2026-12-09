@@ -20,10 +20,10 @@ pub fn device(luid: Option<u64>) -> anyhow::Result<(wgpu::Adapter, wgpu::Device,
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle() });
     let adapters = block_on(instance.enumerate_adapters(backends));
     let adapter = match luid {
-        Some(luid) => adapters.into_iter().find(|a| adapter_luid(a) == Some(luid)).ok_or_else(|| orbiters_core::app_log::fault("the headset's GPU is not an adapter", None, tr("the headset's GPU is not among wgpu's adapters")))?,
+        Some(luid) => adapters.into_iter().find(|a| adapter_luid(a) == Some(luid)).ok_or_else(|| orbiters_core::app_log::fault("the headset's GPU is not an adapter", None, tr("the headset's GPU is not among wgpu's adapters")))?, // i18n: not shown (the log)
         None => {
             block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() }))
-                .map_err(|e| orbiters_core::app_log::fault("no GPU adapter", None, tr!("no GPU adapter: {error}", error = e)))?
+                .map_err(|e| orbiters_core::app_log::fault("no GPU adapter", None, tr!("no GPU adapter: {error}", error = e)))? // i18n: not shown (the log)
         }
     };
     let desc = wgpu::DeviceDescriptor {
@@ -33,7 +33,7 @@ pub fn device(luid: Option<u64>) -> anyhow::Result<(wgpu::Adapter, wgpu::Device,
         memory_hints: crate::gpu::WINDOW_MEMORY,
         ..Default::default()
     };
-    let (device, queue) = block_on(adapter.request_device(&desc)).map_err(|e| orbiters_core::app_log::fault("GPU device refused", None, tr!("GPU device: {error}", error = e)))?;
+    let (device, queue) = block_on(adapter.request_device(&desc)).map_err(|e| orbiters_core::app_log::fault("GPU device refused", None, tr!("GPU device: {error}", error = e)))?; // i18n: not shown (the log)
     Ok((adapter, device, queue))
 }
 
@@ -372,7 +372,7 @@ impl FaceRenderer {
     /// Waits until the GPU finished what was asked. Returns whether a picture drawn since left splats out (the
     /// renderer's sort was short for it): those faces are drawn again.
     pub fn finish(&mut self) -> anyhow::Result<bool> {
-        self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| orbiters_core::app_log::fault(poll_kind(&e), None, tr!("waiting for the GPU: {error}", error = e)))?;
+        self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| orbiters_core::app_log::fault(poll_kind(&e), None, tr!("waiting for the GPU: {error}", error = e)))?; // i18n: not shown (the log)
         let redraw = self.gpu.needs_redraw();
         // A later eye can consume and clear the renderer's redraw flag for an earlier eye. The monotonic counter
         // still remembers that the stereo batch lost entries, so the complete batch is refreshed.
@@ -437,8 +437,8 @@ pub fn read_texture(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::
     queue.submit([enc.finish()]);
     let slice = buffer.slice(..);
     slice.map_async(wgpu::MapMode::Read, |_| {});
-    device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| orbiters_core::app_log::fault(poll_kind(&e), None, tr!("waiting for the GPU: {error}", error = e)))?;
-    let data = slice.get_mapped_range().map_err(|e| orbiters_core::app_log::fault("GPU read back", None, tr!("reading back: {error}", error = format!("{e:?}"))))?;
+    device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| orbiters_core::app_log::fault(poll_kind(&e), None, tr!("waiting for the GPU: {error}", error = e)))?; // i18n: not shown (the log)
+    let data = slice.get_mapped_range().map_err(|e| orbiters_core::app_log::fault("GPU read back", None, tr!("reading back: {error}", error = format!("{e:?}"))))?; // i18n: not shown (the log)
     let mut out = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h as usize {
         out.extend_from_slice(&data[y * row as usize..y * row as usize + w as usize * 4]);

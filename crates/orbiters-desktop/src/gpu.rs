@@ -51,19 +51,27 @@ pub struct Loss {
 impl Loss {
     /// Watches `device` (only one watcher a device: wgpu keeps the last callback set).
     pub fn watch(device: &wgpu::Device) -> Self {
+        Self::watch_waking(device, None)
+    }
+
+    /// [`Loss::watch`], waking `ctx` when it comes: an idle window acts on it at once, not at its next event.
+    fn watch_waking(device: &wgpu::Device, ctx: Option<egui::Context>) -> Self {
         let loss = Self::default();
         let reason = loss.reason.clone();
         device.set_device_lost_callback(move |why, _words| {
             // Its words are the driver's: only its kind is said.
             reason.store(1 + why as u8, Ordering::SeqCst);
             log_warn!("the window's GPU device was lost: {why}", why = orbiters_core::app_log::Word(reason_word(why)));
+            if let Some(ctx) = &ctx {
+                ctx.request_repaint();
+            }
         });
         loss
     }
 
     /// [`Loss::watch`] of a window's device, and its renderer.
-    pub fn of_window(rs: &eframe::egui_wgpu::RenderState) -> Self {
-        Self { renderer: Some(rs.renderer.clone()), ..Self::watch(&rs.device) }
+    pub fn of_window(rs: &eframe::egui_wgpu::RenderState, ctx: &egui::Context) -> Self {
+        Self { renderer: Some(rs.renderer.clone()), ..Self::watch_waking(&rs.device, Some(ctx.clone())) }
     }
 
     /// Why it was lost, once it was.

@@ -331,10 +331,10 @@ impl Plain for crate::keystore::StoreError {
     fn plain(&self) -> String {
         use crate::keystore::StoreError::*;
         match self {
-            Unavailable(_) => "key store: unavailable",
-            Locked(_) => "key store: locked",
-            Refused(_) => "key store: refused",
-            Damaged(_) => "key store: damaged",
+            Unavailable(_) => "key store: unavailable", // i18n: not shown (the log)
+            Locked(_) => "key store: locked", // i18n: not shown (the log)
+            Refused(_) => "key store: refused", // i18n: not shown (the log)
+            Damaged(_) => "key store: damaged", // i18n: not shown (the log)
         } // i18n: not shown (the log)
         .into()
     }

@@ -240,6 +240,17 @@ pub struct State {
     /// detail in Capture files (for the page around: [`State::take_review`]).
     review: Option<String>,
     review_elsewhere: Option<std::path::PathBuf>,
+    /// Two-step fresh-press confirmation when deleting a video from a card's context menu.
+    delete_video_confirm: Option<PendingVideoDelete>,
+    #[cfg(test)]
+    video_deleter: Option<std::sync::Arc<dyn Fn(&std::path::Path) -> anyhow::Result<()> + Send + Sync>>,
+}
+
+struct PendingVideoDelete {
+    path: std::path::PathBuf,
+    title: String,
+    cancel_rect: Option<Rect>,
+    confirm_rect: Option<Rect>,
 }
 /// Screenshots: an agent's captures of 2026-11-15 as Orbiters lists them once their folders here were deleted
 /// (L-no-thumbnails): two worlds, private uploads and one public per world, each with its picture on Orbiters.
@@ -1238,7 +1249,11 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
     let mut asset_clicked: Option<(String, Rect)> = None;
     // (By key: an entry held in the grid's frame costs the main thread's stack.)
     let mut menu_picked: Option<(String, Rect, Menu)> = None;
-    let modal = state.dialog.is_some() || state.video_viewer.is_some() || state.instance.is_some() || state.community.is_open();
+    let modal = state.dialog.is_some()
+        || state.video_viewer.is_some()
+        || state.delete_video_confirm.is_some()
+        || state.instance.is_some()
+        || state.community.is_open();
     state.select.begin(development);
     let mut background = None;
     let selecting = state.select.any();
@@ -1847,6 +1862,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
             state.video_viewer = None;
         }
     }
+    if state.delete_video_confirm.is_some() {
+        show_delete_video_confirm(&ctx, cx, state);
+    }
     // The photo editor on a picture from Orbiters, over the whole window under its title bar.
     if let Some(e) = state.editor.as_mut() {
         let window = ctx.content_rect();
@@ -1922,7 +1940,13 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
         }
     }
     instance_popover(&ctx, cx, state);
-    let modal = state.dialog.is_some() || state.instance.is_some() || state.community.is_open() || state.export.is_some() || state.again.is_some();
+    let modal = state.dialog.is_some()
+        || state.video_viewer.is_some()
+        || state.delete_video_confirm.is_some()
+        || state.instance.is_some()
+        || state.community.is_open()
+        || state.export.is_some()
+        || state.again.is_some();
     state.select.bar(ui, page, &entries, &mut state.pictures, modal);
     state.shown = entries;
     if let Some(key) = state.review.take() {
@@ -2140,6 +2164,104 @@ struct Opened<'a> {
     instance: &'a mut Option<(Entry, Rect)>,
 }
 
+fn show_delete_video_confirm(ctx: &egui::Context, cx: &mut Cx, state: &mut State) {
+    let Some(pending) = state.delete_video_confirm.as_mut() else {
+        return;
+    };
+    let viewport = ctx.content_rect();
+    let mut cancelled = false;
+    let mut confirmed = false;
+
+    orbiters_ui::front::area(ctx, Id::unique("gallery-video-delete-confirm"), Order::Foreground, true)
+        .fixed_pos(viewport.min)
+        .show(ctx, |ui| {
+            ui.set_min_size(viewport.size());
+            let scrim = ui.interact(viewport, Id::unique("gallery-video-delete-scrim"), Sense::click());
+            ui.painter().rect_filled(viewport, 0.0, Color32::from_black_alpha(180));
+
+            let panel_w = 400.0_f32.min(viewport.width() - 32.0).max(260.0);
+            let panel_h = 166.0;
+            let panel = Rect::from_center_size(viewport.center(), vec2(panel_w, panel_h));
+
+            if (scrim.clicked() && ctx.pointer_interact_pos().is_some_and(|p| !panel.contains(p)))
+                || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+            {
+                cancelled = true;
+            }
+
+            widgets::panel(ui.painter(), panel, 18.0);
+            let mut inner = ui.new_child(UiBuilder::new().max_rect(panel.shrink(20.0)).id_salt("gallery-video-delete-inner"));
+            let ui = &mut inner;
+            let w = ui.available_width();
+            let (tr_rect, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
+            widgets::text_truncated(
+                ui.painter(),
+                pos2(tr_rect.left(), tr_rect.center().y),
+                Align2::LEFT_CENTER,
+                &Txt::new(tr("Delete this video?"), 16.0).weight(weight::SEMIBOLD).color(theme::fg()),
+                w,
+            );
+            ui.add_space(6.0);
+            let body = tr!("Moves \"{name}\" to the Recycle Bin.", name = pending.title);
+            let job = Txt::new(body, 13.0).color(theme::fg_2()).line_height(19.0).job(w);
+            let galley = ui.painter().layout_job(job);
+            let (br, _) = ui.allocate_exact_size(vec2(w, galley.size().y.max(20.0)), Sense::hover());
+            ui.painter().galley(br.min, galley, theme::fg_2());
+
+            let btn_row = Rect::from_min_max(pos2(panel.left() + 20.0, panel.bottom() - 56.0), pos2(panel.right() - 20.0, panel.bottom() - 20.0));
+            let mut bu = ui.new_child(UiBuilder::new().max_rect(btn_row).id_salt("gallery-video-delete-buttons"));
+            bu.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let del_btn = Button::new(tr("Delete")).variant(Variant::Danger).size(Size::Sm).id_salt("gallery-video-delete-yes");
+                let del_w = del_btn.desired_width(ui);
+                let (del_r, _) = ui.allocate_exact_size(vec2(del_w, 34.0), Sense::hover());
+                pending.confirm_rect = Some(del_r);
+                if del_btn.confirm_at(ui, del_r) {
+                    confirmed = true;
+                }
+                ui.add_space(8.0);
+                let cancel_btn = Button::new(tr("Cancel")).variant(Variant::Ghost).size(Size::Sm).id_salt("gallery-video-delete-no");
+                let cancel_w = cancel_btn.desired_width(ui);
+                let (cancel_r, _) = ui.allocate_exact_size(vec2(cancel_w, 34.0), Sense::hover());
+                pending.cancel_rect = Some(cancel_r);
+                if cancel_btn.show_at(ui, cancel_r).clicked() {
+                    cancelled = true;
+                }
+            });
+        });
+
+    if cancelled {
+        state.delete_video_confirm = None;
+        return;
+    }
+    if confirmed {
+        if let Some(pending) = state.delete_video_confirm.take() {
+            if state.video_viewer.as_ref().is_some_and(|v| v.path == pending.path) {
+                state.video_viewer = None;
+            }
+            let res = {
+                #[cfg(test)]
+                {
+                    if let Some(deleter) = state.video_deleter.as_ref() {
+                        deleter(&pending.path)
+                    } else {
+                        crate::controller::video_rec::delete_video(&pending.path)
+                    }
+                }
+                #[cfg(not(test))]
+                {
+                    crate::controller::video_rec::delete_video(&pending.path)
+                }
+            };
+            if res.is_ok() {
+                state.local_dirty = true;
+                state.shown_key = None;
+                state.listed = None;
+            }
+            cx.run(ctx, res);
+        }
+    }
+}
+
 /// Does what a card's menu picked (`thumb`: its picture, where windows grow out of).
 #[allow(clippy::too_many_arguments)]
 fn act_menu(ctx: &egui::Context, cx: &mut Cx, state: &mut State, entries: &[Entry], e: Entry, thumb: Rect, m: Menu, opened: &mut Opened<'_>) {
@@ -2160,13 +2282,18 @@ fn act_menu(ctx: &egui::Context, cx: &mut Cx, state: &mut State, entries: &[Entr
         }
         Menu::Delete => {
             if let Some(controller::Local::Video { path, .. }) = &e.local {
-                let res = crate::controller::video_rec::delete_video(path);
-                if res.is_ok() {
-                    state.local_dirty = true;
-                    state.shown_key = None;
-                    state.listed = None;
-                }
-                cx.run(ctx, res);
+                let title = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&e.world_name)
+                    .to_string();
+                state.delete_video_confirm = Some(PendingVideoDelete {
+                    path: path.clone(),
+                    title,
+                    cancel_rect: None,
+                    confirm_rect: None,
+                });
             }
         }
         // A picture from Orbiters: the editor at once (what was already fetched for a drag or a copy is not fetched again).
@@ -3781,5 +3908,149 @@ mod tests {
         assert_eq!(instance_parts("12345~friends(usr_1)~region(eu)"), ("12345", "Friends", "eu"));
         assert_eq!(instance_parts("777~private(usr_1)~canRequestInvite~region(jp)"), ("777", "Invite+", "jp"));
         assert_eq!(instance_parts("42"), ("42", "Public", ""));
+    }
+
+    #[test]
+    fn card_menu_delete_requires_fresh_press_confirmation_and_supports_cancel() {
+        use egui::{Event, Modifiers, PointerButton, RawInput};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let ctl: crate::backend::Ctl = std::sync::Arc::new(crate::backend::Local::new(
+            crate::controller::Controller::new(orbiters_core::settings::Settings::default()),
+        ));
+        let snap = (*ctl.view()).clone();
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let calls_c = calls.clone();
+        let path = std::path::PathBuf::from("C:/temp/2026-12-09 Test Clip.mp4");
+        let entry = Entry {
+            key: path.to_string_lossy().into(),
+            world_id: "wrld_test".into(),
+            world_name: "Test World".into(),
+            taken: 1_700_000_000,
+            instance: None,
+            source_key: None,
+            people: Vec::new(),
+            local: Some(controller::Local::Video {
+                path: path.clone(),
+                duration_s: 12.0,
+                notes: String::new(),
+                favorite: false,
+            }),
+            remote: None,
+            content: Default::default(),
+            ready: true,
+            no_keyframes: false,
+            picture_mode: None,
+            no_depth: false,
+            trimmed: false,
+            result: None,
+            picture: None,
+            size: Some([1920, 1080]),
+            layers: Vec::new(),
+            edits: None,
+            uploaded_edits: None,
+        };
+
+        let mut state = State::default();
+        state.video_deleter = Some(std::sync::Arc::new(move |_| {
+            calls_c.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }));
+
+        let mut time = 0.0;
+        let run_frame = |state: &mut State, events: Vec<Event>, t: &mut f64| {
+            *t += 1.0 / 60.0;
+            let mut toasts = orbiters_ui::toast::Toasts::default();
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))),
+                time: Some(*t),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let mut cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+                show_delete_video_confirm(ui.ctx(), &mut cx, state);
+            });
+            out.textures_delta.clear();
+        };
+
+        // 1. Triggering Delete from the card menu opens confirmation and does NOT call recycler.
+        let mut toasts = orbiters_ui::toast::Toasts::default();
+        let mut cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+        let (mut clicked, mut community, mut asset, mut instance) = (None, None, None, None);
+        let mut opened = Opened { clicked: &mut clicked, community: &mut community, asset: &mut asset, instance: &mut instance };
+        act_menu(&ctx, &mut cx, &mut state, std::slice::from_ref(&entry), entry.clone(), Rect::NOTHING, Menu::Delete, &mut opened);
+        assert!(state.delete_video_confirm.is_some(), "Delete from card menu must open confirmation");
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "must not call recycler before confirmation");
+
+        // Render confirmation to lay out Cancel and Delete buttons.
+        run_frame(&mut state, vec![], &mut time);
+        let confirm_pos = state.delete_video_confirm.as_ref().unwrap().confirm_rect.unwrap().center();
+        let cancel_pos = state.delete_video_confirm.as_ref().unwrap().cancel_rect.unwrap().center();
+
+        // 2. Releasing an already-held pointer over Confirm (simulating the menu click release) must NOT confirm.
+        run_frame(
+            &mut state,
+            vec![
+                Event::PointerMoved(confirm_pos),
+                Event::PointerButton { pos: confirm_pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+            ],
+            &mut time,
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "stale release must not confirm deletion");
+        assert!(state.delete_video_confirm.is_some());
+
+        // 3. Pressing Cancel dismisses confirmation with 0 recycler calls.
+        run_frame(
+            &mut state,
+            vec![
+                Event::PointerMoved(cancel_pos),
+                Event::PointerButton { pos: cancel_pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+            ],
+            &mut time,
+        );
+        run_frame(
+            &mut state,
+            vec![
+                Event::PointerMoved(cancel_pos),
+                Event::PointerButton { pos: cancel_pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+            ],
+            &mut time,
+        );
+        assert!(state.delete_video_confirm.is_none(), "Cancel must close confirmation");
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "Cancel must never invoke recycler");
+
+        // 4. Open Delete confirmation again, then confirm on a fresh separate press + release -> 1 recycler call.
+        {
+            let mut toasts2 = orbiters_ui::toast::Toasts::default();
+            let mut cx2 = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts2, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+            let (mut c1, mut c2, mut c3, mut c4) = (None, None, None, None);
+            let mut op2 = Opened { clicked: &mut c1, community: &mut c2, asset: &mut c3, instance: &mut c4 };
+            act_menu(&ctx, &mut cx2, &mut state, std::slice::from_ref(&entry), entry.clone(), Rect::NOTHING, Menu::Delete, &mut op2);
+        }
+        run_frame(&mut state, vec![], &mut time);
+        let confirm_pos = state.delete_video_confirm.as_ref().unwrap().confirm_rect.unwrap().center();
+        run_frame(
+            &mut state,
+            vec![
+                Event::PointerMoved(confirm_pos),
+                Event::PointerButton { pos: confirm_pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+            ],
+            &mut time,
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "press down alone must not delete yet");
+        run_frame(
+            &mut state,
+            vec![
+                Event::PointerMoved(confirm_pos),
+                Event::PointerButton { pos: confirm_pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+            ],
+            &mut time,
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "fresh press + release on Confirm must call recycler once");
+        assert!(state.delete_video_confirm.is_none());
+        assert!(state.local_dirty);
     }
 }

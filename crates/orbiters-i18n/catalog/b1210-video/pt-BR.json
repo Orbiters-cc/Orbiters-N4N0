@@ -121,5 +121,6 @@
   "Saves a new trimmed copy without re-encoding when possible.": "Salva uma nova cópia aparada sem recodificar quando possível.",
   "Saving copy… {percent}%": "Salvando cópia… {percent}%",
   "Save copy": "Salvar cópia",
-  "Could not move video to Recycle Bin: {error}": "Não foi possível mover o vídeo para a Lixeira: {error}"
+  "Could not move video to Recycle Bin: {error}": "Não foi possível mover o vídeo para a Lixeira: {error}",
+  "Moves \"{name}\" to the Recycle Bin.": "Move \"{name}\" para a Lixeira."
 }

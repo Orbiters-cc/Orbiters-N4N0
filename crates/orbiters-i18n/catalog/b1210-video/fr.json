@@ -121,5 +121,6 @@
   "Saves a new trimmed copy without re-encoding when possible.": "Enregistre une nouvelle copie coupée sans réencodage lorsque c’est possible.",
   "Saving copy… {percent}%": "Enregistrement de la copie… {percent} %",
   "Save copy": "Enregistrer une copie",
-  "Could not move video to Recycle Bin: {error}": "Impossible de déplacer la vidéo vers la corbeille : {error}"
+  "Could not move video to Recycle Bin: {error}": "Impossible de déplacer la vidéo vers la corbeille : {error}",
+  "Moves \"{name}\" to the Recycle Bin.": "Déplace « {name} » vers la corbeille."
 }

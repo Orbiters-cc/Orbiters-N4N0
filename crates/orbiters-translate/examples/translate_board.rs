@@ -3,7 +3,11 @@
 //! reader, the tracker, the translator on its thread, the painter, every few looks), and each translation is drawn where
 //! the desktop's window for it would be. Each line of the board is then scored by its letters' own pixels: fully
 //! covered by one translation of the whole line, half covered, or untouched.
-//! `cargo run --release --example translate_board -- <out folder> [--looks 12] [--scale 1.0] [--only flat|angled]`.
+//! `cargo run --release --example translate_board -- <out folder> [--looks 12] [--scale 1.0] [--only flat|angled] [--vr]`.
+//! `--vr` (batch 1209, leftovers): the headset's way instead. The board is in the room (straight ahead, `vr-front`, or turned,
+//! `vr-angled`), seen by two eyes 64 mm apart, read as the overlay reads the world (`read_known_rows`, the lines shown kept
+//! as settled rows), and each translation's quad is drawn where SteamVR puts it: its picture on its plane in the room, seen
+//! from the left eye.
 //! Reads the models where `ORBITERS_TRANSLATE_MODELS` says (read only); needs `ORBITERS_ONNXRUNTIME`. Prints one table a
 //! scenario and saves `<scenario>-before.png` and `<scenario>-after.png`.
 
@@ -70,7 +74,10 @@ impl Translator for Table {
             .iter()
             .map(|l| {
                 self.0.lock().unwrap().push(l.text.clone());
-                LINES.iter().find(|(t, ..)| squash(t) == squash(&l.text)).map_or_else(|| format!("piece {}", l.text.chars().count()), |(_, _, _, en)| en.to_string())
+                // Both ways: a short label read in the world is translated back to its own language before it shows (`roundtrip`).
+                LINES.iter().find(|(t, ..)| squash(t) == squash(&l.text)).map(|(_, _, _, en)| en.to_string())
+                    .or_else(|| LINES.iter().find(|(.., en)| en.eq_ignore_ascii_case(l.text.trim())).map(|(t, ..)| t.to_string()))
+                    .unwrap_or_else(|| format!("piece {}", l.text.chars().count()))
             })
             .collect())
     }
@@ -94,6 +101,14 @@ struct Scenario {
 }
 
 fn shot(s: &Scenario, view: &EyeView, texture: Picture, room: [u8; 3]) -> Picture {
+    // A grain on the room's walls, so that the other eye can verify depth anywhere, as in a world.
+    if s.name.starts_with("vr") && room != [0; 3] {
+        let sign = s.sign.clone().unwrap();
+        return render_eye(view, s.size, &|d: V3| {
+            let g = ((d[0] * 91.0).sin() * 9.0 + (d[1] * 67.0).cos() * 7.0) as i32;
+            room.map(|c| (c as i32 + g).clamp(0, 255) as u8)
+        }, &[Sign { picture: texture, ..sign }]);
+    }
     match &s.sign {
         None => texture.resized(s.size[0], s.size[1]),
         Some(sign) => render_eye(view, s.size, &|_| room, &[Sign { picture: texture, ..sign.clone() }]),
@@ -111,10 +126,14 @@ fn window(q: &Quad, view: &EyeView) -> Option<[f32; 4]> {
 
 /// Draws a quad's picture as the desktop does: an upright window, or along its outline when the line is seen slanted
 /// (`BOARD_UPRIGHT`: always upright, as before batch 1209). Says the pixels it covers.
+static VR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn draw_quad(over: &mut Picture, q: &Quad, view: &EyeView, alpha: &mut [f32]) -> Option<([f32; 4], std::collections::HashSet<usize>)> {
     let p = &q.picture;
     let rect = window(q, view)?;
     let warped = match (std::env::var_os("BOARD_UPRIGHT"), q.outline_from(view)) {
+        // In a headset the quad is a plane in the room: its picture is seen in perspective on it.
+        (_, Some(outline)) if q.world_source || VR.load(std::sync::atomic::Ordering::Relaxed) => orbiters_translate::paint::on_outline(&p.rgba, p.width, p.height, &outline),
         (None, Some(outline)) => orbiters_translate::paint::slanted_cover(&outline).and_then(|o| orbiters_translate::paint::on_outline(&p.rgba, p.width, p.height, &o)),
         _ => None,
     };
@@ -199,12 +218,28 @@ fn main() -> anyhow::Result<()> {
         pose: geometry::compose(&geometry::rotation([0.0, 1.0, 0.0], (-35f32).to_radians(), [0.15, -0.05, -2.3]), &geometry::rotation([1.0, 0.0, 0.0], (4f32).to_radians(), [0.0; 3])),
         width: 1.9,
     };
-    let scenarios = [Scenario { name: "flat", size, sign: None }, Scenario { name: "angled", size, sign: Some(angled) }];
+    let vr = args.iter().any(|a| a == "--vr");
+    VR.store(vr, std::sync::atomic::Ordering::Relaxed);
+    // Straight ahead, 1.25 m away (it fills the view about as the flat picture does), its middle a little below the eyes.
+    let front = Sign { pose: geometry::rotation([0.0, 1.0, 0.0], 0.0, [0.0, -0.05, -1.25]), ..angled.clone() };
+    let scenarios = if vr {
+        vec![Scenario { name: "vr-front", size, sign: Some(front) }, Scenario { name: "vr-angled", size, sign: Some(angled) }]
+    } else {
+        vec![Scenario { name: "flat", size, sign: None }, Scenario { name: "angled", size, sign: Some(angled) }]
+    };
+    // The two eyes: 64 mm apart, the left one's picture is the one scored.
+    let eyes = [-0.032f32, 0.032].map(|x| {
+        let mut v = view;
+        v.eye[0][3] += x;
+        v
+    });
     let texture = board(None, false);
     let masks: Vec<Picture> = (0..LINES.len()).map(|i| board(Some(i), true)).collect();
     let mut engine = Some(Engine::load(2)?);
-    for s in scenarios.iter().filter(|s| only.as_deref().is_none_or(|o| o == s.name)) {
+    for s in scenarios.iter().filter(|s| only.as_deref().is_none_or(|o| s.name.ends_with(o))) {
+        let view = if vr { eyes[0] } else { view };
         let before = shot(s, &view, texture.clone(), [205, 186, 160]);
+        let right = vr.then(|| shot(s, &eyes[1], texture.clone(), [205, 186, 160]));
         before.save_png(&out.join(format!("{}-before.png", s.name)))?;
         let line_masks: Vec<Picture> = masks.iter().map(|m| shot(s, &view, m.clone(), [0; 3])).collect();
         let asked = Arc::new(Mutex::new(Vec::new()));
@@ -214,14 +249,24 @@ fn main() -> anyhow::Result<()> {
         let (mut read_ms, mut reads) = (0.0f64, 0usize);
         for k in 0..looks {
             let rgba = before.view();
+            let other = right.as_ref().map_or(rgba, |r| r.view());
             let area = [size[0] * 2 / 100, size[1] * 7 / 100, size[0] * 96 / 100, size[1] * 89 / 100];
             let zoom = (area[2] > 1500 && k % 2 == 0).then(|| {
                 let side = 960.min(area[2]).min(area[3]);
                 [size[0] / 2 - side / 2, size[1] / 2 - side / 2, side, side]
             });
-            let look = Look { pair: Pair { pictures: [rgba, rgba], from: [[0, 0]; 2], views: [view, view] }, area, shown: &[], zoom };
+            let views = if vr { eyes } else { [view, view] };
+            let look = Look { pair: Pair { pictures: [rgba, other], from: [[0, 0]; 2], views }, area, shown: &[], zoom };
             let t = std::time::Instant::now();
-            let (read, timings) = core.engine.as_mut().unwrap().read(&look)?;
+            let (read, timings) = if vr {
+                // As the overlay reads the world: the lines shown are settled rows, checked again on the same pair.
+                let opened: Vec<u64> = scene.as_ref().map_or_else(Vec::new, |s: &orbiters_translate::core::Scene| s.quads.iter().map(|q| q.track).collect());
+                let settled: Vec<_> = opened.iter().filter_map(|id| core.tracker.get(*id).map(|t| (t.placed, t.key.clone()))).collect();
+                let exposed = orbiters_translate::pipeline::exposed_spellings(&core.tracker, &look, &opened);
+                core.engine.as_mut().unwrap().read_known_rows(&look, &settled, None, &exposed)?
+            } else {
+                core.engine.as_mut().unwrap().read(&look)?
+            };
             read_ms += t.elapsed().as_secs_f64() * 1000.0;
             reads += 1;
             let now = clock.elapsed().as_secs_f64();
@@ -243,6 +288,10 @@ fn main() -> anyhow::Result<()> {
         let pixels: usize = slanted.iter().filter_map(|(q, o)| orbiters_translate::paint::on_outline(&q.picture.rgba, q.picture.width, q.picture.height, o)).map(|(_, s, _)| (s[0] * s[1]) as usize).sum();
         println!("drawing {} slanted windows along their outlines ({pixels} pixels): {:.2} ms", slanted.len(), t.elapsed().as_secs_f64() * 1000.0);
         for q in &scene.quads {
+            if std::env::var_os("BOARD_DUMP").is_some() {
+                let picture = Picture { width: q.picture.width, height: q.picture.height, rgba: q.picture.rgba.clone() };
+                picture.save_png(&out.join(format!("{}-quad-{}.png", s.name, q.track)))?;
+            }
             let Some((rect, mine)) = draw_quad(&mut after, q, &view, &mut alpha) else { continue };
             let source = core.tracker.get(q.track).map_or_else(String::new, |t| t.text.clone());
             if let Some(t) = core.tracker.get(q.track) {

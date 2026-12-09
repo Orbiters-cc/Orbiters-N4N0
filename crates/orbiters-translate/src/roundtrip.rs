@@ -73,9 +73,17 @@ pub(crate) fn translate(
     Ok(())
 }
 
+/// [`agrees_as_read`], or with the reader's one look-alike put right: a full-width slash "／" between two words is read as the
+/// katakana "ノ", which is drawn the same (batch 1209, Enzo's board: "プロデューサー／ディレクター" read "プロデューサーノディレクター",
+/// its translation then never shown in a headset). Where the translation back writes a slash, a "ノ" read is taken as one.
+fn agrees(original: &str, returned: &str, language: &str) -> bool {
+    agrees_as_read(original, returned, language)
+        || returned.contains(['/', '／']) && original.contains('ノ') && agrees_as_read(&original.replace('ノ', "/"), returned, language)
+}
+
 /// Keep the same words in the same order. No edit distance: a similar spelling can
 /// describe an entirely different concept. Only English has an inflection rule here.
-fn agrees(original: &str, returned: &str, language: &str) -> bool {
+fn agrees_as_read(original: &str, returned: &str, language: &str) -> bool {
     fn words(s: &str) -> Vec<String> {
         s.unicode_words().map(|w| w.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()).collect()
     }
@@ -151,6 +159,18 @@ fn regular_plural(singular: &str, plural: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Batch 1209: a slash read as "ノ" still agrees with a translation back that writes the slash; nothing else is let through by it.
+    #[test]
+    fn a_slash_read_as_no_agrees_with_its_translation_back() {
+        assert!(agrees("プロデューサーノディレクター", "プロデューサー / ディレクター", "ja"));
+        assert!(agrees("3Dモデラーノデザイナー", "3Dモデラー／デザイナー", "ja"));
+        assert!(!agrees("プロデューサーノディレクター", "プロデューサー", "ja"));
+        assert!(!agrees("プロデューサーノディレクター", "プロデューサー / デザイナー", "ja"));
+        assert!(agrees("ノート", "ノート", "ja"));
+        // A real "ノ" in a word is not a slash: with one back, nothing more agrees than before.
+        assert!(!agrees("ノートノメモ", "ノート / メモ", "ja"));
+    }
     /// Re-evaluate the measured provider answers with the exact production classifier.
     #[test]
     #[ignore = "requires a JSON recording of source, language, forward and reverse answers"]

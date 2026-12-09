@@ -250,8 +250,8 @@ impl Panel {
             let sent = &gone.instance;
             let (title, says) = went_words(gone);
             let card = Rect::from_min_max(pos2(32.0, 124.0), pos2(LIST_RIGHT, 474.0));
-            p.rect_filled(card, CornerRadius::same(24), fade(theme::alpha(orbit_look::accent(), 0.12), shown));
-            p.rect_stroke(card, CornerRadius::same(24), Stroke::new(1.5, fade(orbit_look::accent(), shown)), StrokeKind::Inside);
+            p.tile_filled(card, CornerRadius::same(24), fade(theme::alpha(orbit_look::accent(), 0.12), shown));
+            p.tile_stroke(card, CornerRadius::same(24), Stroke::new(1.5, fade(orbit_look::accent(), shown)), StrokeKind::Inside);
             let glyph = match gone.how {
                 _ if gone.arrived => icons::CHECK_CIRCLE,
                 Went::Invited(_) => icons::ENVELOPE_SIMPLE,
@@ -268,11 +268,11 @@ impl Panel {
             for (t, rect) in targets {
                 if *t == Target::GoRetry {
                     let (h, pr) = state(*t);
-                    pill_button(p, *rect, Some(icons::ARROW_U_UP_LEFT), tr("See the instances again"), RAISED2, theme::fg(), h, pr, shown);
+                    pill_button(p, *rect, Some(icons::ARROW_U_UP_LEFT), tr("See the instances again"), raised2(), theme::fg(), h, pr, shown);
                 }
                 if *t == Target::GoInvite {
                     let (h, pr) = state(*t);
-                    pill_button(p, *rect, Some(icons::ENVELOPE_SIMPLE), tr("Send me an invite instead"), RAISED, theme::fg(), h, pr, shown);
+                    pill_button(p, *rect, Some(icons::ENVELOPE_SIMPLE), tr("Send me an invite instead"), raised(), theme::fg(), h, pr, shown);
                 }
             }
         } else {
@@ -309,7 +309,7 @@ impl Panel {
                         let alpha = if item.can_join { appear } else { appear * 0.55 };
                         let rect = row_rect(slot);
                         let rect = if pr { rect.shrink(2.0) } else { rect };
-                        p.rect_filled(rect, CornerRadius::same(18), fade(if h { RAISED2 } else { RAISED }, appear));
+                        p.tile_filled(rect, CornerRadius::same(18), fade(if h { raised2() } else { raised() }, appear));
                         // Who may join, then where and how full; friends in it, when VRChat said.
                         text_cut(p, pos2(rect.min.x + 20.0, rect.min.y + 8.0), 360.0, orbit_look::txt(access_name(item.access), 19.0).weight(weight::SEMIBOLD).color(fade(theme::fg(), alpha)));
                         let mut under = format!("{} · {}", region_words(&item.region), people(item));
@@ -331,7 +331,7 @@ impl Panel {
                             let (ih, ipr) = state(Target::GoInviteMe(i));
                             let busy = go.busy.is_some();
                             let pill = invite_rect(row_rect(slot));
-                            pill_button(p, pill, Some(icons::ENVELOPE_SIMPLE), tr("Invite me"), if ih && !busy { orbit_look::accent() } else { RAISED2 }, if ih && !busy { orbit_look::on_accent() } else { theme::fg() }, ih && !busy, ipr, if busy { appear * 0.5 } else { appear });
+                            pill_button(p, pill, Some(icons::ENVELOPE_SIMPLE), tr("Invite me"), if ih && !busy { orbit_look::accent() } else { raised2() }, if ih && !busy { orbit_look::on_accent() } else { theme::fg() }, ih && !busy, ipr, if busy { appear * 0.5 } else { appear });
                             pill.min.x - 16.0
                         } else {
                             rect.max.x - 20.0
@@ -360,7 +360,7 @@ impl Panel {
             match *t {
                 Target::GoRegion => {
                     let rect = if pr { rect.shrink(2.0) } else { *rect };
-                    p.rect_stroke(rect, CornerRadius::same(23), Stroke::new(1.5, fade(if h { theme::fg_2() } else { theme::ink_600() }, shown)), StrokeKind::Inside);
+                    p.tile_stroke(rect, CornerRadius::same(23), Stroke::new(1.5, fade(if h { theme::fg_2() } else { theme::ink_600() }, shown)), StrokeKind::Inside);
                     widgets::icon(p, pos2(rect.min.x + 24.0, rect.center().y), icons::GLOBE_HEMISPHERE_WEST, 20.0, fade(theme::fg_2(), shown));
                     text_cut(p, pos2(rect.min.x + 44.0, rect.center().y - 10.0), rect.width() - 80.0, orbit_look::txt(tr!("In {region}", region = region_name(region)), 17.0).weight(weight::SEMIBOLD).color(fade(theme::fg(), shown)));
                     widgets::icon(p, pos2(rect.max.x - 22.0, rect.center().y), icons::CARET_RIGHT, 18.0, fade(theme::fg_3(), shown));
@@ -369,7 +369,7 @@ impl Panel {
                     let kind = NEW_KINDS[k as usize];
                     let rect = if pr { rect.shrink(2.0) } else { *rect };
                     let alpha = if busy { shown * 0.5 } else { shown };
-                    p.rect_filled(rect, CornerRadius::same(23), fade(if h && !busy { RAISED2 } else { RAISED }, alpha));
+                    p.tile_filled(rect, CornerRadius::same(23), fade(if h && !busy { raised2() } else { raised() }, alpha));
                     widgets::icon(p, pos2(rect.min.x + 24.0, rect.center().y), icons::PLUS, 18.0, fade(orbit_look::accent(), alpha));
                     let name = orbit_look::txt(new_kind_name(kind), 17.0).weight(weight::SEMIBOLD).color(fade(theme::fg(), alpha));
                     let galley = p.layout_job(name.job_truncated(120.0));
@@ -384,12 +384,12 @@ impl Panel {
                     }
                     // Invite me on it (batch 1201 B): made for the press, then the invite.
                     let (ih, ipr) = state(Target::NewInviteMe(k));
-                    pill_button(p, pill, Some(icons::ENVELOPE_SIMPLE), tr("Invite me"), if ih && !busy { orbit_look::accent() } else { RAISED2 }, if ih && !busy { orbit_look::on_accent() } else { theme::fg() }, ih && !busy, ipr, alpha);
+                    pill_button(p, pill, Some(icons::ENVELOPE_SIMPLE), tr("Invite me"), if ih && !busy { orbit_look::accent() } else { raised2() }, if ih && !busy { orbit_look::on_accent() } else { theme::fg() }, ih && !busy, ipr, alpha);
                 }
                 Target::Previous => round_button(p, rect.center(), icons::CARET_LEFT, h, pr, shown),
                 Target::Next => round_button(p, rect.center(), icons::CARET_RIGHT, h, pr, shown),
                 Target::GoRetry if go.went.is_none() => {
-                    pill_button(p, *rect, Some(icons::ARROW_CLOCKWISE), if go.list.is_some() { tr("Read again") } else { tr("Try again") }, RAISED2, theme::fg(), h, pr, shown)
+                    pill_button(p, *rect, Some(icons::ARROW_CLOCKWISE), if go.list.is_some() { tr("Read again") } else { tr("Try again") }, raised2(), theme::fg(), h, pr, shown)
                 }
                 _ => {}
             }

@@ -99,7 +99,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         }
         if name == "vrchat-login-qr-waiting" {
             status.qr = Some(QrLogin {
-                state: QrState::Waiting { url: "https://vrchat.com/home/device?userCode=DEMO-QR00".into() },
+                state: QrState::Waiting { image: crate::controller::vrchat_login::QrImage::from_url("https://vrchat.com/home/device?code=DEMO-QR00").unwrap() },
                 expires_at: Some(272),
             });
         }

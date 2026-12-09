@@ -1792,10 +1792,17 @@ struct VrchatForm {
     pending: bool,
     pending_revision: u64,
     saw_busy: bool,
+    requested_qr: bool,
     picture: Option<(String, u64, egui::TextureHandle)>,
 }
 
 impl State {
+    pub(crate) fn leave_qr(&mut self, ctl: &crate::backend::Ctl) {
+        if std::mem::take(&mut self.vrchat.requested_qr) {
+            ctl.vrchat_login(crate::controller::vrchat_login::Command::CancelQr);
+        }
+    }
+
     /// Synthetic offline data for the screenshot runner; never uses the person's account or credential store.
     pub(crate) fn stage_vrchat(&mut self, entering: bool) {
         if entering {
@@ -1956,9 +1963,6 @@ fn vrchat_account(ui: &mut Ui, cx: &Cx, state: &mut VrchatForm) {
     use crate::controller::vrchat_login::{Command, Recovery};
     use orbiters_core::vrchat_api::{Secret, TwoFactor};
     let status = &cx.snap.vrchat_login;
-    if status.qr.is_none() {
-        ui.ctx().data_mut(|d| d.remove::<(String, usize, std::sync::Arc<Vec<bool>>)>(Id::unique("vrchat-login-qr")));
-    }
     // Orbiters being checked or out of reach keeps the card (r20): the VRChat session waits, it is not signed out.
     let orbiters = matches!(cx.snap.account.state, AccountState::SignedIn { .. } | AccountState::Checking { .. } | AccountState::Offline { .. });
     // r21: a saved session being restored shows too, connecting, never as a sign-in form.
@@ -2181,6 +2185,7 @@ fn vrchat_account(ui: &mut Ui, cx: &Cx, state: &mut VrchatForm) {
     });
     if let Some(command) = command {
         state.pending = true;
+        state.requested_qr = matches!(command, Command::StartQr);
         state.pending_revision = status.revision;
         state.saw_busy = false;
         state.code.clear();
@@ -2204,7 +2209,7 @@ fn vrchat_qr(ui: &mut Ui, qr: &crate::controller::vrchat_login::QrLogin, command
                 *command = Some(Command::Cancel);
             }
         }
-        QrState::Waiting { url } => {
+        QrState::Waiting { image } => {
             let w = ui.available_width();
             let (rect, _) = ui.allocate_exact_size(vec2(w, 204.0), Sense::hover());
             let p = ui.painter().clone();
@@ -2212,24 +2217,11 @@ fn vrchat_qr(ui: &mut Ui, qr: &crate::controller::vrchat_login::QrLogin, command
             let side = rect.height() - 32.0;
             let card = Rect::from_min_size(pos2(rect.left() + 16.0, rect.top() + 16.0), vec2(side, side));
             p.rect_filled(card, theme::radius(12.0), egui::Color32::WHITE);
-            let id = Id::unique("vrchat-login-qr");
-            let kept: Option<(String, usize, std::sync::Arc<Vec<bool>>)> = ui.ctx().data(|d| d.get_temp(id));
-            let (n, dark) = match kept {
-                Some((cached_url, n, dark)) if cached_url == *url => (n, dark),
-                _ => {
-                    let (n, dark) = match qrcode::QrCode::new(url.as_bytes()) {
-                        Ok(code) => (code.width(), code.to_colors().into_iter().map(|c| c == qrcode::Color::Dark).collect()),
-                        Err(_) => (0, Vec::new()),
-                    };
-                    let dark = std::sync::Arc::new(dark);
-                    ui.ctx().data_mut(|d| d.insert_temp(id, (url.clone(), n, dark.clone())));
-                    (n, dark)
-                }
-            };
-            if n > 0 {
-                let inner = card.shrink(12.0);
-                let module = inner.width() / n as f32;
-                for (i, _) in dark.iter().enumerate().filter(|(_, d)| **d) {
+            let n = image.side;
+            if (21..=177).contains(&n) {
+                let module = card.width() / (n + 8) as f32;
+                let inner = card.shrink(4.0 * module);
+                for i in (0..n * n).filter(|i| image.dark(*i)) {
                     let (gx, gy) = ((i % n) as f32, (i / n) as f32);
                     p.rect_filled(
                         Rect::from_min_size(pos2(inner.left() + gx * module, inner.top() + gy * module), vec2(module + 0.35, module + 0.35)),
@@ -2241,7 +2233,7 @@ fn vrchat_qr(ui: &mut Ui, qr: &crate::controller::vrchat_login::QrLogin, command
             let x = card.right() + 20.0;
             let room = (rect.right() - 16.0 - x).max(120.0);
             widgets::text_truncated(&p, pos2(x, rect.top() + 34.0), Align2::LEFT_CENTER, &Txt::new(tr("Scan to sign in"), 17.0).weight(weight::SEMIBOLD), room);
-            let job = Txt::new(tr("Scan with a phone signed in to VRChat, then approve the sign-in."), 13.0).color(theme::fg_2()).line_height(19.0).job(room);
+            let job = Txt::new(tr("Scan with the VRChat mobile app while signed in, then approve the sign-in."), 13.0).color(theme::fg_2()).line_height(19.0).job(room);
             let g = p.layout_job(job);
             p.galley(pos2(x, rect.top() + 54.0), g, theme::fg_2());
 

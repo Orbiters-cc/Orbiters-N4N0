@@ -162,6 +162,7 @@ impl App {
 
     pub fn set_page(&mut self, page: Page, now: f64) {
         if self.page == Page::Settings && page != Page::Settings {
+            self.settings.leave_qr(&self.ctl);
             self.settings.stop_mic_test();
         }
         if self.page == Page::Social && page != Page::Social {
@@ -1346,6 +1347,7 @@ impl eframe::App for App {
 
     /// The window closes with Talk held: let go of it, or VRChat would stay muted and N4N0 go on listening.
     fn on_exit(&mut self) {
+        self.settings.leave_qr(&self.ctl);
         self.social.leave(&self.ctl);
         self.chat.leave(&self.ctl);
         crate::usage::flush(&self.ctl);

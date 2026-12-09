@@ -1088,7 +1088,10 @@ impl Transport for Http {
                 let body = r.body.unwrap_or_default().into_bytes();
                 match r.handoff {
                     Some(handoff) => post.header("Content-Length", &body.len().to_string()).send(ureq::SendBody::from_owned_reader(handoff.body(std::io::Cursor::new(body)))),
-                    None => post.send(body),
+                    None => {
+                        let body = zeroize::Zeroizing::new(body);
+                        post.send(body.as_slice())
+                    }
                 }
             }
             // A picture can take longer than an API answer on a slow connection.
@@ -1344,6 +1347,7 @@ pub struct Client {
     limiter: Arc<Mutex<Limiter>>,
     user: Option<User>,
     pending_methods: Vec<TwoFactor>,
+    device_user: Option<String>,
     /// VRChat said "verified" to a code for the challenge now pending: the next try only asks who is signed in, so that
     /// a recovery code is never spent twice when the lookup after it failed. A new challenge clears it.
     challenge_verified: bool,
@@ -1397,6 +1401,7 @@ impl Client {
             limiter: process_limiter(),
             user: None,
             pending_methods: Vec::new(),
+            device_user: None,
             challenge_verified: false,
             avatars: HashMap::new(),
             worlds: HashMap::new(),
@@ -1541,6 +1546,7 @@ impl Client {
     fn clear(&mut self) {
         self.changed();
         self.cookies = Cookies::default();
+        self.device_user = None;
         self.set_user(None);
         self.pending_methods.clear();
         self.challenge_verified = false;
@@ -1607,6 +1613,7 @@ impl Client {
             limiter: self.limiter.clone(),
             user: None,
             pending_methods: std::mem::take(&mut self.pending_methods),
+            device_user: self.device_user.take(),
             challenge_verified: std::mem::take(&mut self.challenge_verified),
             avatars: std::mem::take(&mut self.avatars),
             worlds: std::mem::take(&mut self.worlds),
@@ -1801,7 +1808,8 @@ impl Client {
         }
         self.permitted().map_err(|e| if unknown { Error::OutcomeUnknown } else { e })?;
         let before = self.cookies.clone();
-        if session_host {
+        // Device challenges have no authenticated session until an approved status response.
+        if session_host && !shape_url.strip_prefix(BASE).is_some_and(|p| p.starts_with("/auth/device/")) {
             self.cookies.absorb(&response.cookies);
         }
         if !before.auth.is_empty() && self.cookies.auth.is_empty() {
@@ -1871,7 +1879,12 @@ impl Client {
         }
         match &login {
             Login::SignedIn(user) => {
+                if self.device_user.as_ref().is_some_and(|approved| *approved != user.id) {
+                    self.clear();
+                    return Err(Error::InvalidResponse);
+                }
                 self.save()?;
+                self.device_user = None;
                 if self.user.is_none() || self.signed_in_at.is_none() {
                     self.signed_in_at = Some(Instant::now());
                 }
@@ -1910,8 +1923,10 @@ impl Client {
         self.permitted()?;
         self.clear();
         (self.origin, self.signed_in_at) = ("qr_sign_in", None);
-        let response = self.request("auth", "POST", format!("{BASE}/auth/device/code"), None, Some("{}".into()))?;
-        parse_device_login(&response.body)
+        let response = self.request("auth", "POST", format!("{BASE}/auth/device/code"), None, Some("{}".into())).map_err(device_error)?;
+        let body = zeroize::Zeroizing::new(response.body);
+        if response.status != 200 { return Err(Error::InvalidResponse); }
+        parse_device_login(&body)
     }
     /// Polls VRChat for approval of a pending QR code sign-in (`POST /api/1/auth/device/status`).
     /// On `DeviceStatus::Approved`, VRChat's `Set-Cookie` headers have been absorbed into memory; call [`Self::finish_device_login`].
@@ -1920,19 +1935,39 @@ impl Client {
         if device_code.is_empty() {
             return Err(Error::InvalidResponse);
         }
-        let body = serde_json::json!({ "deviceCode": device_code }).to_string();
-        let response = self.request_accepting("auth", "POST", format!("{BASE}/auth/device/status"), None, Some(body), &[400])?;
-        Ok(parse_device_status(response.status, &response.body))
+        #[derive(Serialize)]
+        struct Poll<'a> { #[serde(rename = "deviceCode")] code: &'a str }
+        let body = serde_json::to_string(&Poll { code: device_code }).map_err(|_| Error::InvalidResponse)?;
+        let response = self.request_accepting("auth", "POST", format!("{BASE}/auth/device/status"), None, Some(body), &[400]).map_err(device_error)?;
+        let json = serde_json::from_slice::<DeviceReply>(&response.body).map_err(|_| Error::InvalidResponse)?;
+        if response.status == 200 {
+            if let Some(user) = json.user {
+                if user.id.is_empty() { return Err(Error::InvalidResponse); }
+                self.cookies.absorb(&response.cookies);
+                if self.cookies.auth.is_empty() { return Err(Error::InvalidResponse); }
+                self.device_user = Some(user.id);
+                return Ok(DeviceStatus::Approved);
+            }
+            return Ok(DeviceStatus::Pending);
+        }
+        let msg = json.error.as_ref().map(|e| e.message.as_str());
+        Ok(match msg {
+            Some("authorization_pending") => DeviceStatus::Pending,
+            Some("slow_down") => DeviceStatus::SlowDown,
+            Some("expired_token") => DeviceStatus::Expired,
+            Some("access_denied") => DeviceStatus::Denied,
+            _ => return Err(Error::Refused(response.status, String::new())),
+        })
     }
     /// Completes a QR code sign-in after [`DeviceStatus::Approved`]: confirms the account (`GET /api/1/auth/user`),
     /// saves the encrypted session on disk, or surfaces a two-factor challenge if VRChat asks for one.
     pub fn finish_device_login(&mut self) -> Result<Login> {
         self.permitted()?;
-        if self.cookies.auth.is_empty() {
+        if self.device_user.is_none() || self.cookies.auth.is_empty() {
             return Err(Error::InvalidResponse);
         }
         (self.origin, self.signed_in_at) = ("qr_sign_in", None);
-        self.current_login()
+        self.current_login().map_err(device_error)
     }
     pub fn verify(&mut self, method: TwoFactor, code: &str) -> Result<Login> {
         self.permitted()?;
@@ -3678,7 +3713,8 @@ pub(crate) mod tests {
         struct Here(Http, String);
         impl Transport for Here {
             fn send(&self, mut r: Request) -> Result<Response> {
-                r.url = r.url.replace(BASE, &self.1);
+                let suffix = r.url.strip_prefix(BASE).filter(|s| s.starts_with('/')).ok_or(Error::UnsafeUrl)?;
+            r.url = format!("{}{suffix}", self.1);
                 self.0.send(r)
             }
         }
@@ -4443,6 +4479,16 @@ pub(crate) mod tests {
                 let (mut stream, _) = listener.accept().unwrap();
                 let req = read_http_request(&mut stream);
                 let first_line = req.lines().next().unwrap_or_default().to_string();
+                let (head, sent_body) = req.split_once("\r\n\r\n").unwrap();
+                let cookie = head.lines().find(|line| line.to_ascii_lowercase().starts_with("cookie:"));
+                if first_line.starts_with("POST /auth/device/") {
+                    assert!(cookie.is_none());
+                    let body: serde_json::Value = serde_json::from_str(sent_body).unwrap();
+                    let expected = if first_line.contains("/code ") { serde_json::json!({}) } else { serde_json::json!({"deviceCode":"dev_secret_99"}) };
+                    assert_eq!(body, expected);
+                } else {
+                    assert!(cookie.is_some_and(|line| line.contains("auth=authcookie_qr_secret")));
+                }
                 paths_out.lock().unwrap().push(first_line);
                 for line in req.lines() {
                     if let Some((k, v)) = line.split_once(':') {
@@ -4477,7 +4523,7 @@ pub(crate) mod tests {
         assert_eq!(c.poll_device_login(auth.code()), Ok(DeviceStatus::Pending));
         assert_eq!(c.poll_device_login(auth.code()), Ok(DeviceStatus::SlowDown));
         assert_eq!(next_device_poll_interval(Duration::from_secs(5)), Duration::from_secs(10));
-        assert_eq!(next_device_poll_interval(Duration::from_secs(58)), Duration::from_secs(60));
+        assert_eq!(next_device_poll_interval(Duration::from_secs(58)), Duration::from_secs(63));
         assert_eq!(c.poll_device_login(auth.code()), Err(Error::RateLimited(Duration::from_secs(1))));
         c.limiter.lock().unwrap().blocked = None;
         assert_eq!(c.poll_device_login(auth.code()), Ok(DeviceStatus::Approved));
@@ -4507,6 +4553,22 @@ pub(crate) mod tests {
         assert_eq!(call_shape("POST", "https://api.vrchat.cloud/api/1/auth/device/code"), "POST /auth/device/code");
         assert_eq!(call_shape("POST", "https://api.vrchat.cloud/api/1/auth/device/status"), "POST /auth/device/status");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn device_responses_do_not_echo_secrets_or_authenticate_a_different_account() {
+        let (mut client, _) = mock(vec![
+            response(400, r#"{"error":{"message":"invented secret"}}"#, &[]),
+            response(400, r#"{"error":{"message":"invented secret"}}"#, &["auth=ignore_pending_cookie"]),
+            response(200, r#"{"user":{"id":"usr_demo"}}"#, &["auth=invented"]),
+            response(200, r#"{"id":"usr_other","displayName":"Other"}"#, &[]),
+        ]);
+        assert_eq!(client.start_device_login().unwrap_err(), Error::Refused(400, String::new()));
+        assert_eq!(client.poll_device_login("fixture"), Err(Error::Refused(400, String::new())));
+        assert!(!client.holds_session());
+        assert_eq!(client.poll_device_login("fixture"), Ok(DeviceStatus::Approved));
+        assert_eq!(client.finish_device_login(), Err(Error::InvalidResponse));
+        assert!(!client.holds_session());
     }
 
     #[test]
@@ -4591,17 +4653,15 @@ pub enum DeviceStatus {
     SlowDown,
     Expired,
     Denied,
-    Failed(String),
 }
 
 const DEVICE_POLL_MIN: u64 = 5;
-const DEVICE_POLL_MAX: u64 = 60;
 const DEVICE_POLL_STEP: u64 = 5;
 const DEVICE_TTL_MAX: u64 = 300;
 
-/// Increases a QR sign-in poll delay after VRChat asks to slow down (RFC 8628 `+5 s`, capped at `60 s`).
+/// Increases a QR sign-in poll delay after VRChat asks to slow down by five more seconds.
 pub fn next_device_poll_interval(current: Duration) -> Duration {
-    (current + Duration::from_secs(DEVICE_POLL_STEP)).min(Duration::from_secs(DEVICE_POLL_MAX))
+    current.saturating_add(Duration::from_secs(DEVICE_POLL_STEP))
 }
 
 /// Only `https://vrchat.com/home/device` (optional query/fragment, no port, no userinfo, no control bytes).
@@ -4622,36 +4682,48 @@ fn valid_device_url(raw: &str) -> bool {
 }
 
 fn parse_device_login(body: &[u8]) -> Result<DeviceLogin> {
-    let v: serde_json::Value = serde_json::from_slice(body).map_err(|_| Error::InvalidResponse)?;
-    let code = v.get("deviceCode").and_then(|x| x.as_str()).map(str::trim).filter(|s| !s.is_empty()).ok_or(Error::InvalidResponse)?.to_string();
-    let url = v.get("verificationUrlComplete").and_then(|x| x.as_str()).filter(|s| valid_device_url(s)).ok_or(Error::InvalidResponse)?.to_string();
-    let interval = v.get("interval").and_then(|x| x.as_u64()).unwrap_or(DEVICE_POLL_MIN).clamp(DEVICE_POLL_MIN, DEVICE_POLL_MAX);
-    let expires_in = v.get("expiresIn").and_then(|x| x.as_u64()).unwrap_or(DEVICE_TTL_MAX).clamp(1, DEVICE_TTL_MAX);
-    Ok(DeviceLogin { code, url, interval: Duration::from_secs(interval), expires_in: Duration::from_secs(expires_in) })
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Challenge {
+        device_code: String,
+        verification_url_complete: String,
+        interval: Option<u64>,
+        expires_in: Option<u64>,
+    }
+    let wire: Challenge = serde_json::from_slice(body).map_err(|_| Error::InvalidResponse)?;
+    let challenge = DeviceLogin {
+        code: wire.device_code, url: wire.verification_url_complete,
+        interval: Duration::from_secs(wire.interval.unwrap_or(DEVICE_POLL_MIN).max(DEVICE_POLL_MIN)),
+        expires_in: Duration::from_secs(wire.expires_in.unwrap_or(DEVICE_TTL_MAX).min(DEVICE_TTL_MAX)),
+    };
+    if challenge.code.trim().is_empty() || !valid_device_url(&challenge.url) { return Err(Error::InvalidResponse); }
+    Ok(challenge)
 }
 
-fn parse_device_status(status: u16, body: &[u8]) -> DeviceStatus {
-    let json: Option<serde_json::Value> = serde_json::from_slice(body).ok();
-    if status == 200 && json.as_ref().is_some_and(|v| v.get("user").is_some()) {
-        return DeviceStatus::Approved;
-    }
-    let msg = error_message(body);
-    match msg.as_str() {
-        "authorization_pending" => DeviceStatus::Pending,
-        "slow_down" => DeviceStatus::SlowDown,
-        "expired_token" => DeviceStatus::Expired,
-        "access_denied" => DeviceStatus::Denied,
-        _ if status == 200 => DeviceStatus::Pending,
-        _ => DeviceStatus::Failed(Error::Refused(status, msg).to_string()),
-    }
+#[derive(Deserialize)]
+struct DeviceReply {
+    user: Option<DeviceUser>,
+    error: Option<DeviceError>,
+}
+#[derive(Deserialize)]
+struct DeviceUser { id: String }
+#[derive(Deserialize)]
+struct DeviceError { message: String }
+
+/// VRChat may echo the submitted code in a diagnostic. Only the HTTP status leaves this layer.
+fn device_error(error: Error) -> Error {
+    match error { Error::Refused(status, _) => Error::Refused(status, String::new()), other => other }
 }
 
 #[cfg(any(test, feature = "test-support"))]
 fn loopback_client_inner(gate: Arc<Gate>, base: String, store: Option<PathBuf>) -> Client {
+    let address = base.strip_prefix("http://").and_then(|s| s.parse::<std::net::SocketAddr>().ok()).expect("numeric loopback fixture address");
+    assert!(address.ip().is_loopback());
     struct Loopback(Http, String);
     impl Transport for Loopback {
         fn send(&self, mut r: Request) -> Result<Response> {
-            r.url = r.url.replace(BASE, &self.1);
+            let suffix = r.url.strip_prefix(BASE).filter(|s| s.starts_with('/')).ok_or(Error::UnsafeUrl)?;
+            r.url = format!("{}{suffix}", self.1);
             self.0.send(r)
         }
     }

@@ -223,8 +223,8 @@ mod tests {
     #[test]
     fn every_client_that_may_carry_a_credential_is_guarded() {
         // Clients of other servers, which send no Orbiters credential (the speech models', updates, the translator's,
-        // VRChat's own API, which has its own sign-in and hosts).
-        const OTHERS: &[&str] = &["orbiters-voice/src/main.rs", "orbiters-update/src/net.rs", "orbiters-translate/src/provider.rs", "orbiters-core/src/vrchat_api.rs", "orbiters-core/src/origin.rs"];
+        // and the guard's loopback test).
+        const OTHERS: &[&str] = &["orbiters-voice/src/main.rs", "orbiters-update/src/net.rs", "orbiters-translate/src/provider.rs", "orbiters-core/src/origin.rs"];
         let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut wrong = Vec::new();
         let mut agents = 0;
@@ -234,7 +234,7 @@ mod tests {
             // All of the app's code in it: tests' own clients, wherever they are, are not the app's.
             let app = f.text.as_str();
             if OTHERS.iter().any(|o| name.ends_with(o)) {
-                assert!(!app.contains("\"Authorization\", &format!(\"Bearer") || name.ends_with("vrchat_api.rs"), "{name}");
+                assert!(!app.contains("\"Authorization\", &format!(\"Bearer"), "{name}");
                 continue;
             }
             for (n, _) in app.match_indices("Agent::config_builder()") {

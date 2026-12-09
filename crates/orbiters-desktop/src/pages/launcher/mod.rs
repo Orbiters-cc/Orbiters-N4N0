@@ -83,6 +83,10 @@ struct Modal {
     from: Rect,
     opened: f64,
     closing: Option<f64>,
+    /// Selected presence heatmap period (defaults to 3 months weighted).
+    heatmap_period: orbiters_core::presence_history::Period,
+    /// Last `(person_id, period)` requested from the service for this modal.
+    heatmap_asked: Option<(String, orbiters_core::presence_history::Period)>,
 }
 
 #[cfg(test)]
@@ -163,6 +167,8 @@ pub struct State {
     pub(in crate::pages) picking: bool,
     pub(in crate::pages) picked: Option<String>,
     pub(in crate::pages) selected: Option<String>,
+    /// Stand-in presence heatmap for screenshots of the profile modal.
+    stand_in_heatmap: Option<orbiters_core::presence_history::PresenceHeatmap>,
 }
 
 impl Default for State {
@@ -211,6 +217,7 @@ impl Default for State {
             picking: false,
             picked: None,
             selected: None,
+            stand_in_heatmap: None,
         }
     }
 }
@@ -453,7 +460,22 @@ impl State {
 
     /// Opens a person's profile as if their row was pressed at `from`.
     pub fn open_profile(&mut self, ctx: &egui::Context, id: &str, from: Rect) {
-        self.modal = Some(Modal { id: id.to_string(), from, opened: anim::time(ctx), closing: None });
+        self.modal = Some(Modal {
+            id: id.to_string(),
+            from,
+            opened: anim::time(ctx),
+            closing: None,
+            heatmap_period: orbiters_core::presence_history::Period::default(),
+            heatmap_asked: None,
+        });
+    }
+
+    /// Screenshots: supplies a deterministic presence heatmap for the profile modal.
+    pub fn stand_in_heatmap(&mut self, heatmap: orbiters_core::presence_history::PresenceHeatmap) {
+        if let Some(m) = self.modal.as_mut() {
+            m.heatmap_period = heatmap.period;
+        }
+        self.stand_in_heatmap = Some(heatmap);
     }
 
     /// Opens the list over the page (the rail's button).
@@ -1149,7 +1171,14 @@ mod tests {
         let friend = data.friends[0].clone();
         let mut state = State { data: Arc::new(data), login: Some(Some("usr_a".into())), ..Default::default() };
         assert!(!state.stale());
-        state.modal = Some(Modal { id: friend.id.clone(), from: Rect::NOTHING, opened: 0.0, closing: None });
+        state.modal = Some(Modal {
+            id: friend.id.clone(),
+            from: Rect::NOTHING,
+            opened: 0.0,
+            closing: None,
+            heatmap_period: orbiters_core::presence_history::Period::default(),
+            heatmap_asked: None,
+        });
         state.drawer = Some(0.0);
         // Signed out: the service has not looked again yet, A's list is still the data.
         state.login = Some(None);

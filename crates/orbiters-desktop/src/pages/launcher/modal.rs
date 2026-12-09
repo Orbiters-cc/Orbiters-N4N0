@@ -121,6 +121,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, cloc
             m.closing = Some(clock);
         }
         state.act(cx, clock, Action::CloseProfile);
+        cx.ctl.social(crate::controller::social::Command::ClosePresence);
     }
 }
 
@@ -224,6 +225,43 @@ fn body(ui: &mut Ui, cx: &mut Cx, state: &mut State, f: Rect, profile: &Profile,
             } else {
                 section(ui, 104.0, &mut |ui, r| place_card(ui, cx, state, r, friend, clock));
                 section(ui, 44.0, &mut |ui, r| boop_row(ui, cx, state, r, friend, clock));
+                // Presence activity heatmap + common presence (batch 1211).
+                let selected_period = state.modal.as_ref().map_or_else(Default::default, |m| m.heatmap_period);
+                if state.stand_in_heatmap.is_none() {
+                    let want = (friend.id.clone(), selected_period);
+                    if state.modal.as_ref().is_some_and(|m| m.heatmap_asked.as_ref() != Some(&want)) {
+                        if let Some(m) = state.modal.as_mut() {
+                            m.heatmap_asked = Some(want);
+                        }
+                        cx.ctl.social(crate::controller::social::Command::Presence {
+                            person: friend.id.clone(),
+                            period: selected_period,
+                        });
+                    }
+                }
+                let hm = state
+                    .stand_in_heatmap
+                    .as_ref()
+                    .or_else(|| cx.snap.social.heatmap.as_ref())
+                    .filter(|h| h.person == friend.id)
+                    .cloned();
+                let hm_h = crate::presence_heatmap_ui::modal_card_height(hm.as_ref());
+                let mut picked_period = None;
+                section(ui, hm_h, &mut |ui, r| {
+                    if let Some(p) = crate::presence_heatmap_ui::show_modal_card(ui, r, hm.as_ref(), selected_period) {
+                        picked_period = Some(p);
+                    }
+                });
+                if let Some(p) = picked_period {
+                    if let Some(m) = state.modal.as_mut() {
+                        m.heatmap_period = p;
+                        m.heatmap_asked = None;
+                    }
+                    let now = state.now();
+                    if let Some(s) = state.stand_in_heatmap.as_mut() {
+                        *s = orbiters_core::presence_history::sample_heatmap(&friend.id, p, now);
+                    }
+                }
             }
             if profile.loading {
                 section(ui, 58.0, &mut shimmer);

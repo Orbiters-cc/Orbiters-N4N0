@@ -236,9 +236,12 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             std::thread::sleep(REST);
             continue;
         };
-        // The pointer over ours: VRChat's own shape in the accent chosen (REQUEST15 item 5), at the size of VRChat's screen's cursors.
+        // The pointer over ours: VRChat's own shape in the accent chosen in Settings › Appearance (updates at once, even before panels open).
+        let orbit_look = crate::appearance::orbit(&snap.settings);
+        super::panels::set_style(&orbit_look);
+        let cursor_accent = egui::Color32::from_rgb(orbit_look.accent[0], orbit_look.accent[1], orbit_look.accent[2]);
         // SAFETY: a plain query; a window gone answers 0, read as 96.
-        cursor::follow(super::panels::look::accent(), unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(window) });
+        cursor::follow(cursor_accent, unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(window) });
         // VRChat's camera panel: for the person's own VRChat only, never one an agent drives through the add-on (its sessions' VRChats, the app's when the add-on
         // started it, one lent to the app for a picture): those are the agent's, and it clicks on that panel.
         let camera_wanted = camera_tools_here(&snap);
@@ -1624,7 +1627,7 @@ pub(crate) mod cursor {
         (side.max(0) as u32).clamp(32, 256)
     }
 
-    pub(crate) use super::desk_shared::arrow::{picture, TIP};
+    pub(crate) use super::desk_shared::arrow::{picture, BOX, TIP};
 
     /// The cursor for the accent now, when one was made.
     pub(crate) fn current() -> Option<HCURSOR> {
@@ -1656,9 +1659,9 @@ pub(crate) mod cursor {
         }
     }
 
-    /// A cursor of `side` pixels: the arrow about as large as VRChat's on a screen (21 pixels from its tip at Windows' usual 32), its hotspot on the tip.
+    /// A cursor of `side` pixels: VRChat's rounded arrowhead at VRChat's on-screen size, its hotspot on the tip.
     pub(crate) fn make(side: u32, colour: Color32) -> Option<HCURSOR> {
-        let scale = side as f32 / 28.0;
+        let scale = side as f32 / BOX;
         let premultiplied = picture(side, scale, colour);
         // A cursor's colours are straight, not premultiplied, in BGRA rows from the top.
         let mut bgra = Vec::with_capacity(premultiplied.len());
@@ -2443,8 +2446,8 @@ pub mod pointer {
 
     /// Where it starts from the wheel's centre: on the first cell.
     const START: Vec2 = vec2(0.0, -140.0);
-    /// The pointer's picture, in pixels at 100 %.
-    const PX: u32 = 24;
+    /// The pointer's picture, in pixels at 100 % (matching Windows' 32 px cursor & VRChat's on-screen size).
+    const PX: u32 = 32;
 
     #[derive(Default)]
     pub struct Pointer {
@@ -2496,15 +2499,17 @@ pub mod pointer {
                 self.look = look;
                 self.window = None;
             }
+            let scale = px as f32 / super::cursor::BOX;
             if self.window.is_none() {
                 self.window = PanelWindow::new(px, px, false).map_err(|e| log_warn!("pointer window: {e}", e = e)).ok().map(|mut w| {
-                    let picture = super::cursor::picture(px, px as f32 / PX as f32, accent);
+                    let picture = super::cursor::picture(px, scale, accent);
                     w.picture(&picture, [0, 0, px, px]);
                     w
                 });
             }
             if let Some(w) = self.window.as_mut() {
-                let spot = POINT { x: at.x as i32, y: at.y as i32 };
+                let tip = super::cursor::TIP.to_vec2() * scale;
+                let spot = POINT { x: (at.x - tip.x).round() as i32, y: (at.y - tip.y).round() as i32 };
                 if !w.shown || w.at != spot {
                     w.place(spot, 255);
                 }
@@ -3816,8 +3821,9 @@ mod tests {
         let near = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(x, y)| (*x as i32 - y as i32).abs() <= 3);
         assert!(near(at(9, 6), [220, 60, 140, 255]), "the accent inside it: {:?}", at(9, 6));
         assert!(near(at(8, 12), [220, 60, 140, 255]), "both wings: {:?}", at(8, 12));
-        for (x, y) in [(17, 17), (23, 0), (0, 23), (14, 14)] {
-            assert_eq!(at(x, y)[3], 0, "clear behind its notch and round it at {x},{y}");
+        assert!(at(2, 2)[3] > 180 && at(2, 2)[0] < 40, "dark outline at the tip: {:?}", at(2, 2));
+        for (x, y) in [(17, 17), (18, 18), (23, 0), (0, 23)] {
+            assert_eq!(at(x, y)[3], 0, "clear behind its concave tail and round it at {x},{y}");
         }
         for side in [32, 48, 64] {
             assert!(cursor::make(side, accent).is_some(), "a cursor of {side} pixels");

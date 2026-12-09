@@ -178,30 +178,129 @@ impl Clicks {
     }
 }
 
-/// The pointer over ours on the desktop: VRChat's own shape (drawn here, not VRChat's picture), in the accent the person chose.
+/// The pointer over ours on the desktop: VRChat's own rounded arrowhead (pointing up-left, gentle concave tail,
+/// bold dark outline, soft outer shadow, tip hotspot), filled with the accent chosen in Settings › Appearance.
 pub(crate) mod arrow {
     use egui::{pos2, Color32, Pos2};
 
-    /// The arrow in a box of 24 units: its tip at the top left (the hotspot), its two wings, the notch between them at its back. Two triangles, as it is not
-    /// convex.
-    pub(crate) const TIP: Pos2 = pos2(2.0, 2.0);
-    const WING_RIGHT: Pos2 = pos2(19.5, 9.0);
-    const NOTCH: Pos2 = pos2(10.6, 10.6);
-    const WING_DOWN: Pos2 = pos2(9.0, 19.5);
+    /// Canonical design box side length (units). At 100 % DPI Windows renders at 32 px (`scale = 32 / BOX`),
+    /// matching VRChat's ~26 px fill and ~31 px outlined cursor on screen.
+    pub(crate) const BOX: f32 = 24.0;
 
-    /// The arrow in a square of `px` pixels at `scale` (1.0: the 24 units' box), RGBA premultiplied.
+    /// Tip hotspot in the 24-unit design box (outer apex of the rounded arrowhead tip).
+    pub(crate) const TIP: Pos2 = pos2(2.0, 2.0);
+
+    const TIP_CENTER: [f32; 2] = [4.3, 4.3];
+    const WING_RIGHT: [f32; 2] = [19.5, 10.1];
+    const WING_DOWN: [f32; 2] = [10.1, 19.5];
+    const CORNER_RADIUS: f32 = 1.55;
+    const TAIL_CENTER: [f32; 2] = [25.2, 25.2];
+    const TAIL_RADIUS: f32 = 15.6;
+    const TAIL_BLEND: f32 = 1.2;
+    const OUTLINE_WIDTH: f32 = 1.75;
+    const SHADOW_REACH: f32 = 1.25;
+
+    #[inline]
+    fn dot(a: [f32; 2], b: [f32; 2]) -> f32 {
+        a[0] * b[0] + a[1] * b[1]
+    }
+
+    #[inline]
+    fn sub(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
+        [a[0] - b[0], a[1] - b[1]]
+    }
+
+    /// Signed distance to triangle `(p0, p1, p2)` (negative inside).
+    #[inline]
+    fn sd_triangle(p: [f32; 2], p0: [f32; 2], p1: [f32; 2], p2: [f32; 2]) -> f32 {
+        let e0 = sub(p1, p0);
+        let e1 = sub(p2, p1);
+        let e2 = sub(p0, p2);
+        let v0 = sub(p, p0);
+        let v1 = sub(p, p1);
+        let v2 = sub(p, p2);
+        let t0 = (dot(v0, e0) / dot(e0, e0)).clamp(0.0, 1.0);
+        let t1 = (dot(v1, e1) / dot(e1, e1)).clamp(0.0, 1.0);
+        let t2 = (dot(v2, e2) / dot(e2, e2)).clamp(0.0, 1.0);
+        let pq0 = [v0[0] - e0[0] * t0, v0[1] - e0[1] * t0];
+        let pq1 = [v1[0] - e1[0] * t1, v1[1] - e1[1] * t1];
+        let pq2 = [v2[0] - e2[0] * t2, v2[1] - e2[1] * t2];
+        let s = if e0[0] * e2[1] - e0[1] * e2[0] >= 0.0 { 1.0 } else { -1.0 };
+        let d0 = (dot(pq0, pq0), s * (v0[0] * e0[1] - v0[1] * e0[0]));
+        let d1 = (dot(pq1, pq1), s * (v1[0] * e1[1] - v1[1] * e1[0]));
+        let d2 = (dot(pq2, pq2), s * (v2[0] * e2[1] - v2[1] * e2[0]));
+        let min_d2 = d0.0.min(d1.0).min(d2.0);
+        let min_s = d0.1.min(d1.1).min(d2.1);
+        -min_d2.sqrt() * if min_s >= 0.0 { 1.0 } else { -1.0 }
+    }
+
+    #[inline]
+    fn smax(a: f32, b: f32, k: f32) -> f32 {
+        let h = (k - (a - b).abs()).max(0.0) / k;
+        a.max(b) + h * h * k * 0.25
+    }
+
+    /// Signed distance to VRChat's rounded arrowhead fill in 24-unit design space (`<= 0` inside accent fill).
+    #[inline]
+    fn sdf(p: [f32; 2]) -> f32 {
+        let d_tri = sd_triangle(p, TIP_CENTER, WING_RIGHT, WING_DOWN) - CORNER_RADIUS;
+        let to_tail = sub(p, TAIL_CENTER);
+        let d_cut = TAIL_RADIUS - (to_tail[0] * to_tail[0] + to_tail[1] * to_tail[1]).sqrt();
+        smax(d_tri, d_cut, TAIL_BLEND)
+    }
+
+    /// The arrow in a square of `px` pixels at `scale` (`1.0`: the 24-unit box), RGBA premultiplied.
+    /// Rendered via 4x4 supersampled analytical SDF for razor-sharp rounded corners, dark outline, and soft shadow.
     pub(crate) fn picture(px: u32, scale: f32, colour: Color32) -> Vec<u8> {
-        let mut canvas = crate::overlay::Canvas::new(px, px);
-        canvas.paint(0.0, |p| {
-            let at = |q: Pos2| pos2(q.x * scale, q.y * scale);
-            let outline = vec![at(TIP), at(WING_RIGHT), at(NOTCH), at(WING_DOWN)];
-            // The dark edge first, half of it outside the arrow, then the arrow over it.
-            p.add(egui::Shape::closed_line(outline, egui::Stroke::new(2.4 * scale, Color32::from_black_alpha(200))));
-            for tri in [[TIP, WING_RIGHT, NOTCH], [TIP, NOTCH, WING_DOWN]] {
-                p.add(egui::Shape::convex_polygon(tri.iter().map(|q| at(*q)).collect(), colour, egui::Stroke::NONE));
+        let n = px as usize;
+        let mut out = vec![0u8; n * n * 4];
+        let inv_scale = 1.0 / scale.max(0.01);
+        let fill = [colour.r() as f32 / 255.0, colour.g() as f32 / 255.0, colour.b() as f32 / 255.0];
+        let outline_rgb = [14.0 / 255.0, 18.0 / 255.0, 24.0 / 255.0];
+        const OUTLINE_ALPHA: f32 = 0.94;
+        const SHADOW_ALPHA: f32 = 0.34;
+        const OFFSETS: [f32; 4] = [0.125, 0.375, 0.625, 0.875];
+        for y in 0..n {
+            for x in 0..n {
+                let mut acc = [0.0f32; 4];
+                for &oy in &OFFSETS {
+                    let uy = (y as f32 + oy) * inv_scale;
+                    for &ox in &OFFSETS {
+                        let ux = (x as f32 + ox) * inv_scale;
+                        let d = sdf([ux, uy]);
+                        if d <= 0.0 {
+                            acc[0] += fill[0];
+                            acc[1] += fill[1];
+                            acc[2] += fill[2];
+                            acc[3] += 1.0;
+                        } else if d <= OUTLINE_WIDTH {
+                            acc[0] += outline_rgb[0] * OUTLINE_ALPHA;
+                            acc[1] += outline_rgb[1] * OUTLINE_ALPHA;
+                            acc[2] += outline_rgb[2] * OUTLINE_ALPHA;
+                            acc[3] += OUTLINE_ALPHA;
+                        } else {
+                            // Soft outer drop shadow, slightly shifted downward as in VRChat's cursor.
+                            let ds = sdf([ux, uy - 0.25]) - OUTLINE_WIDTH;
+                            if ds < SHADOW_REACH {
+                                let t = (1.0 - (ds.max(0.0) / SHADOW_REACH)).clamp(0.0, 1.0);
+                                let a = SHADOW_ALPHA * t * t * (3.0 - 2.0 * t);
+                                acc[3] += a;
+                            }
+                        }
+                    }
+                }
+                let inv = 1.0 / 16.0;
+                let a = (acc[3] * inv).clamp(0.0, 1.0);
+                let a8 = (a * 255.0).round() as u8;
+                let ch = |v: f32| ((v * inv).clamp(0.0, a) * 255.0).round().min(a8 as f32) as u8;
+                let idx = (y * n + x) * 4;
+                out[idx] = ch(acc[0]);
+                out[idx + 1] = ch(acc[1]);
+                out[idx + 2] = ch(acc[2]);
+                out[idx + 3] = a8;
             }
-        });
-        canvas.pixels().to_vec()
+        }
+        out
     }
 }
 
@@ -431,5 +530,32 @@ mod alt_pointer_tests {
         assert!(pointer.turn(AltTurn { sheet_on_wheel: true, ..wheel(false, true) }));
         assert!(!pointer.turn(AltTurn { sheet_on_wheel: true, ..wheel(false, false) }));
         assert!(!pointer.holds());
+    }
+
+    #[test]
+    fn vrchat_style_cursor_matches_accent_outline_and_premultiplied_invariants() {
+        let pink = egui::Color32::from_rgb(237, 145, 190);
+        let green = egui::Color32::from_rgb(100, 222, 195);
+        let a = super::arrow::picture(32, 32.0 / super::arrow::BOX, pink);
+        let b = super::arrow::picture(32, 32.0 / super::arrow::BOX, green);
+        let at = |buf: &[u8], x: usize, y: usize| -> [u8; 4] {
+            let i = (y * 32 + x) * 4;
+            [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
+        };
+        // Premultiplied alpha invariant holds for every pixel.
+        for p in a.chunks_exact(4).chain(b.chunks_exact(4)) {
+            assert!(p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3], "premultiplied invariant violated: {p:?}");
+        }
+        // Center body & both wings carry the exact chosen accent color.
+        assert_eq!(at(&a, 14, 14), [237, 145, 190, 255]);
+        assert_eq!(at(&b, 14, 14), [100, 222, 195, 255]);
+        assert_eq!(at(&a, 20, 12), [237, 145, 190, 255], "right wing filled");
+        assert_eq!(at(&a, 12, 20), [237, 145, 190, 255], "down wing filled");
+        // Tip area has dark outline at the apex and transparent outside corners / behind concave tail.
+        let tip_px = at(&a, 3, 3);
+        assert!(tip_px[3] > 180 && tip_px[0] < 40, "dark outline near tip: {tip_px:?}");
+        for (x, y) in [(24, 24), (31, 0), (0, 31), (31, 31)] {
+            assert_eq!(at(&a, x, y)[3], 0, "transparent outside at {x},{y}");
+        }
     }
 }

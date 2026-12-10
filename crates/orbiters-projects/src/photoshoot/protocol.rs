@@ -582,16 +582,17 @@ pub struct LibraryChangePayload {
     pub files: StagedFiles,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct PreparedPayload {
     pub bundle: String,
     pub ok: bool,
     #[serde(default)]
     pub cached: bool,
+    /// How long the copy took: a fraction, as the player measures it.
     #[serde(default)]
-    pub milliseconds: u64,
-    #[serde(default)]
+    pub milliseconds: f64,
+    #[serde(default, deserialize_with = "null_as_default")]
     pub error: String,
     /// The names of the assets in the build (an SDK build's avatar is told by its id in one).
     #[serde(default)]
@@ -924,5 +925,22 @@ mod staged_null_tests {
         assert_eq!((meta.seq, meta.staged), (3, StagedFiles::default()));
         let upd: StateUpdatedPayload = serde_json::from_str(&format!(r#"{{"seq":4,"state":{},"placementPerFrame":null,"staged":null}}"#, serde_json::to_string(&StateDto::default()).unwrap())).unwrap();
         assert_eq!(upd.staged, StagedFiles::default());
+    }
+}
+
+#[cfg(test)]
+mod prepared_tests {
+    use super::*;
+
+    /// The player's own answer, as it sends it (batch 1211: a fraction of a millisecond made every prepared build look
+    /// like no build at all in the real window).
+    #[test]
+    fn a_players_prepared_answer_with_a_fraction_of_a_millisecond_is_read() {
+        let json = r#"{"bundle":"C:/p/Library/Orbiters/Studio/obj-1-pc.vrca","ok":true,"cached":false,"milliseconds":240.7612,"error":null,"assets":["assets/x/avatar.prefab"]}"#;
+        let p: PreparedPayload = serde_json::from_str(json).expect("the player's answer is read");
+        assert!(p.ok && !p.cached);
+        assert!((p.milliseconds - 240.7612).abs() < 1e-9);
+        assert_eq!(p.error, "");
+        assert_eq!(p.assets, vec!["assets/x/avatar.prefab".to_string()]);
     }
 }

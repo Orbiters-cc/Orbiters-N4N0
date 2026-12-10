@@ -956,7 +956,14 @@ fn reader_loop(
             }
             FrameType::Error => {
                 if let Ok(err) = serde_json::from_slice::<ErrorPayload>(&frame.payload) {
+                    // A build the player cannot open (another platform, a newer Unity) ends the opening at once, in its
+                    // words: nothing more comes for it (batch 1211: the studio waited 30 s, then said "timed out").
+                    let refused = (err.code == "bundle_refused").then(|| err.message.clone()); // i18n: not shown (protocol key)
                     emit(&update_tx, &repaint, WorkerUpdate::Error(err));
+                    if let Some(why) = refused {
+                        let _ = signal_tx.send(ReaderSignal::Disconnected(why));
+                        return;
+                    }
                 }
             }
             FrameType::Bye => {
@@ -1591,6 +1598,43 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(got.map(|e| e.code).as_deref(), Some("capture_unreadable"));
+        drop(sock);
+        worker.close_and_wait();
+    }
+
+    /// A build the player refuses (Quest, a newer Unity) ends the opening at once with the player's words, not with "timed
+    /// out" 30 s later (batch 1211, seen with a real Quest bundle and a newer-Unity one).
+    #[test]
+    fn a_refused_build_ends_the_opening_at_once_in_the_players_words() {
+        let (ep, server) = mock_unity_welcoming(VERSION);
+        let target = AvatarTarget {
+            project: PathBuf::from("C:/Fake"),
+            project_name: "Fake".into(),
+            blueprint_id: "avtr_1".into(),
+            scene: String::new(),
+            path: String::new(),
+            name: "A".into(),
+            player: None,
+            background_unity: true,
+        };
+        let worker = PhotoshootWorker::connect_endpoint(ep, target, || {});
+        let mut sock = server.join().unwrap();
+        let _open = read_frame(&mut sock).unwrap();
+        let words = "This build can't be opened here: it was made for another platform (such as Quest).";
+        let err = ErrorPayload { seq: 0, code: "bundle_refused".into(), message: words.into() };
+        sock.write_all(&encode_frame(FrameType::Error as u8, "", &serde_json::to_vec(&err).unwrap()).unwrap()).unwrap();
+        let start = Instant::now();
+        let mut failed = None;
+        while start.elapsed() < Duration::from_secs(5) && failed.is_none() {
+            for u in worker.drain() {
+                if let WorkerUpdate::Phase(WorkerPhase::Failed { message }) = u {
+                    failed = Some(message);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(failed.as_deref(), Some(words));
+        assert!(start.elapsed() < Duration::from_secs(3), "at once, not after the load's wait");
         drop(sock);
         worker.close_and_wait();
     }

@@ -4076,7 +4076,7 @@ pub(super) fn b1210_avatar_state_shots(out: &Path) -> anyhow::Result<()> {
     let render_states = |file: &str,
                          rows: Vec<StateRow>,
                          ready: bool,
-                         loco: Option<(&str, bool)>,
+                         loco: Option<&str>,
                          keep_pose: bool,
                          theme: MenuLook|
      -> anyhow::Result<()> {
@@ -4091,7 +4091,9 @@ pub(super) fn b1210_avatar_state_shots(out: &Path) -> anyhow::Result<()> {
         facts.sheet = Some(Sheet::Menu);
         facts.sheet_title = "Avatar state".into();
         facts.keep_pose = keep_pose;
-        facts.states_locomotion = loco.map(|(s, ok)| (s.to_string(), ok));
+        // The line exactly as the app makes it: a system id, or "" for an avatar with no add-on N4N0 knows.
+        let view = loco.filter(|id| !id.is_empty()).map(|id| crate::state::LocomotionView { system_id: id.into(), ..Default::default() });
+        facts.states_locomotion = loco.map(|_| panels::states_sheet::locomotion_line(view.as_ref(), true));
         panels::set_style(&facts.orbit);
 
         let (w, h) = (hd.x as u32, hd.y as u32);
@@ -4128,17 +4130,17 @@ pub(super) fn b1210_avatar_state_shots(out: &Path) -> anyhow::Result<()> {
         ]
     };
 
-    render_states("avatar-state-overlay-empty.png", vec![], true, Some(("GoGo Loco 1.8.6 found", true)), true, MenuLook::Modern)?;
-    render_states("avatar-state-overlay-saved.png", sample_rows(), true, Some(("GoGo Loco 1.8.6 found", true)), true, MenuLook::Modern)?;
+    render_states("avatar-state-overlay-empty.png", vec![], true, Some("gogoloco_1_8_6"), true, MenuLook::Modern)?;
+    render_states("avatar-state-overlay-saved.png", sample_rows(), true, Some("gogoloco_1_8_6"), true, MenuLook::Modern)?;
     render_states(
         "avatar-state-overlay-no-loco.png",
         vec![],
         true,
-        Some(("No supported locomotion system found on this avatar", false)),
+        Some(""),
         false,
         MenuLook::Modern,
     )?;
-    render_states("avatar-state-overlay-saved-retro.png", sample_rows(), true, Some(("GoGo Loco 1.8.6 found", true)), true, MenuLook::Retro)?;
+    render_states("avatar-state-overlay-saved-retro.png", sample_rows(), true, Some("gogoloco_1_8_6"), true, MenuLook::Retro)?;
     panels::set_style(&base_idle.orbit);
     Ok(())
 }

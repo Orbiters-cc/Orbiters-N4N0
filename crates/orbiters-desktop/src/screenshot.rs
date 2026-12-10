@@ -3190,6 +3190,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             has_float: true,
             secondary_systems: vec![],
         });
+        let saved_for_settings = saved.clone();
         scenarios.push(Scenario {
             name: "avatar-state-saved",
             page: Page::Home,
@@ -3202,6 +3203,23 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             scroll: 0.0,
             world: None,
             home: Some(HomeShot { page: MenuPage::States, samples: true }),
+            library: None,
+        });
+        // Batch 1211: Settings' "Pose across avatars" card, the same switch and line as the Avatar state sheet.
+        let mut settings_pose = saved_for_settings.clone();
+        settings_pose.settings.n4n0.set_keep_pose(true);
+        scenarios.push(Scenario {
+            name: "settings-pose-carry",
+            page: Page::Settings,
+            snapshot: settings_pose,
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
             library: None,
         });
     }
@@ -3445,6 +3463,10 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             // Batch 1201 C round 8: Settings' Sounds card.
             if sc.name == "settings-sounds-c8" {
                 app.open_settings("voice.sounds", t);
+            }
+            // Batch 1211: Settings' "Pose across avatars" card.
+            if sc.name == "settings-pose-carry" {
+                app.open_settings("n4n0.keep-pose", t);
             }
             // Batch 1210: Settings' Video recording card.
             if sc.name == "settings-video" {

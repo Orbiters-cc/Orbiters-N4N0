@@ -112,12 +112,7 @@ const HELD_NONE: &str = mark("None yet: ask N4N0 to hold a parameter, and it sta
 /// Locomotion pose carry across avatar switches (works over VRChat OSC with no N4N0 prop required).
 pub fn pose_carry_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
     let states = &cx.snap.n4n0.states;
-    let sub = match &states.locomotion {
-        Some(loco) if loco.secondary_systems.is_empty() => tr!("{system} found", system = loco.system_name),
-        Some(loco) => tr!("{system} found (+ {others})", system = loco.system_name, others = loco.secondary_systems.join(", ")),
-        None if states.avatar_id.is_some() => tr("No supported locomotion system found on this avatar").to_string(),
-        None => tr("VRChat's avatar is not known yet").to_string(),
-    };
+    let (sub, _) = crate::overlay::orbit::panels::states_sheet::locomotion_line(states.locomotion.as_ref(), states.avatar_id.is_some());
     let mut apply = false;
     section(ui, cx, index, icons::PERSON_ARMS_SPREAD, tr("Pose across avatars"), Some(&sub), |ui| {
         let mut carry = draft.n4n0.keep_pose();

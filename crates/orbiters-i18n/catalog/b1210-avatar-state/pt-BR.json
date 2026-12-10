@@ -1,7 +1,7 @@
 {
   "Avatar state": "Estado do avatar",
   "Carries your pose and height over VRChat OSC when you switch avatars, without needing N4N0 on the avatar. Exact on the same locomotion system, and matched to the closest pose and height across GoGo Loco, WetCat and Nirvash.": "Mantém sua pose e altura via VRChat OSC ao trocar de avatar, sem precisar de N4N0 no avatar. Exata no mesmo sistema de locomoção e ajustada para a pose e altura mais próximas entre GoGo Loco, WetCat e Nirvash.",
-  "Could not restore your pose on {system}: reset to neutral.": "Não foi possível restaurar sua pose em {system}: redefinida para a postura neutra.",
+  "Could not fully restore your pose on {system}.": "Não foi possível restaurar totalmente sua pose em {system}.",
   "Desktop crouch or prone posture is driven by VRChat and cannot be set over OSC.": "A postura agachada ou deitada no desktop é controlada pelo VRChat e não pode ser definida por OSC.",
   "GoGoLoco WetCat Nirvash Lastation locomotion height float carry avatar change OSC": "GoGoLoco WetCat Nirvash Lastation locomoção altura flutuar manter troca avatar OSC",
   "Include avatar pose": "Incluir pose do avatar",
@@ -9,7 +9,6 @@
   "No locomotion pose was saved with it": "Este estado não inclui uma pose de locomoção",
   "No saved state for this avatar yet": "Ainda não há nenhum estado salvo para este avatar",
   "No saved state yet": "Ainda não há nenhum estado salvo",
-  "No supported locomotion system found on this avatar": "Nenhum sistema de locomoção compatível encontrado neste avatar",
   "Off: press to keep your sitting or laying pose when you switch avatars.": "Desativado: pressione para manter sua pose sentada ou deitada ao trocar de avatar.",
   "On: keeps your sitting or laying pose when you switch avatars.": "Ativado: mantém sua pose sentada ou deitada ao trocar de avatar.",
   "Outfits and toggles": "Roupas e opções",
@@ -23,11 +22,11 @@
   "Saved states": "Estados salvos",
   "Saves your avatar's clothes, toggles, sliders and size": "Salva as roupas, opções, controles e tamanho do seu avatar",
   "Start VRChat with OSC on to save states for the avatar you wear.": "Inicie o VRChat com OSC ativado para salvar estados do avatar que você está usando.",
+  "This avatar can keep its pose ({addons})": "Este avatar pode manter a pose ({addons})",
+  "This avatar has no sitting or lying add-on N4N0 knows": "Este avatar não tem nenhum complemento de sentar ou deitar que o N4N0 conheça",
   "This system cannot lower your avatar below floor level.": "Este sistema não pode abaixar seu avatar abaixo do nível do chão.",
   "VRChat OSC": "VRChat OSC",
   "You can save the current state of your avatar (clothes, body modifications, etc.) and get back to it in one click": "Você pode salvar o estado atual do seu avatar (roupas, modificações corporais, etc.) e voltar a ele com um clique",
   "Your avatar's saved states and carried pose.": "Os estados salvos e a pose mantida do seu avatar.",
-  "Your avatar's state and pose": "Estado e pose do seu avatar",
-  "{system} found": "{system} encontrado",
-  "{system} found (+ {others})": "{system} encontrado (+ {others})"
+  "Your avatar's state and pose": "Estado e pose do seu avatar"
 }

@@ -3338,17 +3338,9 @@ impl Panels {
             voice_mic: self.facts.voice_mic.clone(),
             n4n0_mic: self.facts.n4n0_mic.clone(),
             can_states: menu.states_ready,
-            states_locomotion: match &snap.n4n0.states.locomotion {
-                Some(loco) if loco.secondary_systems.is_empty() => Some((orbiters_i18n::tr!("{system} found", system = loco.system_name), true)),
-                Some(loco) => Some((
-                    orbiters_i18n::tr!("{system} found (+ {others})", system = loco.system_name, others = loco.secondary_systems.join(", ")),
-                    true,
-                )),
-                None if snap.n4n0.states.avatar_id.is_some() => {
-                    Some((orbiters_i18n::tr("No supported locomotion system found on this avatar").to_string(), false))
-                }
-                None => None,
-            },
+            states_locomotion: (snap.n4n0.states.locomotion.is_some() || snap.n4n0.states.avatar_id.is_some()).then(|| {
+                panels::states_sheet::locomotion_line(snap.n4n0.states.locomotion.as_ref(), snap.n4n0.states.avatar_id.is_some())
+            }),
             keep_pose: self.keep_pose_now(snap),
             can_copy_playing: !layout::target_state(menu, Target::CopyPlaying).hidden,
             // Where a card can be dropped at all: Drop link then does it in one press, copied or not.

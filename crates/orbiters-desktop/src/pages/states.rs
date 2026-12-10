@@ -308,12 +308,7 @@ fn cards_page(ui: &mut Ui, cx: &mut Cx, page: &mut StatesPage, view: &StatesView
 
 /// Detected locomotion system on the worn avatar and the option to carry sitting/laying state across switches.
 fn pose_carry_card(ui: &mut Ui, cx: &mut Cx, index: usize, page: &mut StatesPage, view: &StatesView, now: f64) {
-    let status_line = match &view.locomotion {
-        Some(loco) if loco.secondary_systems.is_empty() => tr!("{system} found", system = loco.system_name),
-        Some(loco) => tr!("{system} found (+ {others})", system = loco.system_name, others = loco.secondary_systems.join(", ")),
-        None if view.avatar_id.is_some() => tr("No supported locomotion system found on this avatar").to_string(),
-        None => tr("VRChat's avatar is not known yet").to_string(),
-    };
+    let (status_line, _) = crate::overlay::orbit::panels::states_sheet::locomotion_line(view.locomotion.as_ref(), view.avatar_id.is_some());
     let mut keep_pose = page.pending_keep_pose.map(|(on, _)| on).unwrap_or_else(|| cx.snap.settings.n4n0.keep_pose());
     section(ui, cx, index, icons::PERSON_ARMS_SPREAD, tr("Pose across avatars"), None, |ui| {
         widgets::field(ui, tr("Keep sitting / laying state across avatar switch"), Some(&status_line), 48.0, |ui| {

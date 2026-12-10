@@ -1,7 +1,7 @@
 {
   "Avatar state": "アバターの状態",
   "Carries your pose and height over VRChat OSC when you switch avatars, without needing N4N0 on the avatar. Exact on the same locomotion system, and matched to the closest pose and height across GoGo Loco, WetCat and Nirvash.": "アバターにN4N0を入れなくても、アバター切り替え時にVRChat OSC経由でポーズと高さを引き継ぎます。同じロコモーションシステム同士では正確に再現し、GoGo Loco・WetCat・Nirvash間では最も近いポーズと高さに合わせます。",
-  "Could not restore your pose on {system}: reset to neutral.": "{system}でポーズを復元できなかったため、通常姿勢に戻しました。",
+  "Could not fully restore your pose on {system}.": "{system} でポーズを完全には再現できませんでした。",
   "Desktop crouch or prone posture is driven by VRChat and cannot be set over OSC.": "デスクトップでのしゃがみ・伏せ姿勢はVRChat側で制御されるため、OSCからは変更できません。",
   "GoGoLoco WetCat Nirvash Lastation locomotion height float carry avatar change OSC": "GoGoLoco WetCat Nirvash Lastation ロコモーション 高さ フロート 引き継ぎ アバター変更 OSC",
   "Include avatar pose": "アバターのポーズを含める",
@@ -9,7 +9,6 @@
   "No locomotion pose was saved with it": "ロコモーションのポーズは保存されていません",
   "No saved state for this avatar yet": "このアバターの保存済み状態はまだありません",
   "No saved state yet": "保存済みの状態はまだありません",
-  "No supported locomotion system found on this avatar": "対応するロコモーションシステムがこのアバターで見つかりません",
   "Off: press to keep your sitting or laying pose when you switch avatars.": "オフ：押すとアバター切り替え時に座り・寝そべりポーズを維持します。",
   "On: keeps your sitting or laying pose when you switch avatars.": "オン：アバター切り替え時に座り・寝そべりポーズを維持します。",
   "Outfits and toggles": "衣装とトグル",
@@ -23,11 +22,11 @@
   "Saved states": "保存済みの状態",
   "Saves your avatar's clothes, toggles, sliders and size": "アバターの衣装・トグル・スライダー・サイズを保存します",
   "Start VRChat with OSC on to save states for the avatar you wear.": "OSCをオンにしてVRChatを起動すると、着用中のアバターの状態を保存できます。",
+  "This avatar can keep its pose ({addons})": "このアバターはポーズを引き継げます（{addons}）",
+  "This avatar has no sitting or lying add-on N4N0 knows": "このアバターには、N4N0が対応している座り・寝そべりのアドオンがありません",
   "This system cannot lower your avatar below floor level.": "このシステムでは床より下に高さを下げることはできません。",
   "VRChat OSC": "VRChat OSC",
   "You can save the current state of your avatar (clothes, body modifications, etc.) and get back to it in one click": "アバターの現在の状態（衣装や体型の変更など）を保存し、ワンクリックで元に戻せます",
   "Your avatar's saved states and carried pose.": "保存したアバターの状態とポーズの引き継ぎ。",
-  "Your avatar's state and pose": "アバターの状態とポーズ",
-  "{system} found": "{system} を検出",
-  "{system} found (+ {others})": "{system} を検出（+ {others}）"
+  "Your avatar's state and pose": "アバターの状態とポーズ"
 }

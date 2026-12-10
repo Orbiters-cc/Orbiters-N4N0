@@ -4864,7 +4864,7 @@ fn the_avatar_state_sheet_empty_save_and_keep_pose_switch_stay_in_sync() {
     assert_eq!(person.panels.facts.sheet, Some(Sheet::Menu));
     assert_eq!(person.panels.stage.host.menu.page, orbiters_n4n0_core::menu::Page::States);
     assert!(!person.panels.facts.keep_pose);
-    assert_eq!(person.panels.facts.states_locomotion, Some(("GoGo Loco 1.8.6 found".into(), true)));
+    assert_eq!(person.panels.facts.states_locomotion, Some(("This avatar can keep its pose (GoGo Loco)".into(), true)));
 
     let part = person.panels.list.len();
     let keep_pose_at = (part, super::panels::states_sheet::FOOTER_RECT.center());

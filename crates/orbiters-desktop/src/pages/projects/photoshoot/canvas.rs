@@ -145,13 +145,18 @@ pub(super) fn show_stage_and_framing(
         } else {
             tr("Drag to move · Right-drag to turn · Scroll to zoom")
         };
-        widgets::text_truncated(
+        // A long translation keeps its first whole parts rather than a word cut short; hovering shows all of it.
+        let shown = fitting_parts(hint, |s| widgets::text_size(ui, &Txt::new(s, 11.0)).x <= hint_w);
+        let r = widgets::text_truncated(
             ui.painter(),
             pos2(bar.right(), bar.center().y),
             Align2::RIGHT_CENTER,
-            &Txt::new(hint, 11.0).color(theme::fg_3()),
+            &Txt::new(&shown, 11.0).color(theme::fg_3()),
             hint_w,
         );
+        if shown != hint {
+            ui.interact(r, ui.id().with("ps-stage-hint"), Sense::hover()).on_hover_text(hint);
+        }
     }
 
     ui.add_space(10.0);
@@ -491,8 +496,10 @@ fn draw_framing_card(ui: &mut Ui, width: f32, state: &mut StateDto, act: &mut Ca
 
     // Log zoom slider mapped 0..1 <-> ln(MIN_ZOOM)..ln(MAX_ZOOM)
     let zoom_rect = Rect::from_min_size(pos2(rx, body.top()), vec2(rw, 28.0));
+    // Both sliders' tracks start at one edge, after the longer label in this language.
+    let label_w = slider_label_width(&cu, &[tr("Zoom"), tr("Eyes turn")], rw);
     let mut log_t = zoom_to_t(state.zoom);
-    let (z_changed, z_dragging) = compact_slider(&mut cu, "ps-zoom", zoom_rect, tr("Zoom"), &mut log_t, 0.0..=1.0, |t| {
+    let (z_changed, z_dragging) = compact_slider_with(&mut cu, "ps-zoom", zoom_rect, tr("Zoom"), label_w, &mut log_t, 0.0..=1.0, |t| {
         // As Unity's photoshoot reads it: the camera's zoom itself (1.35× by default).
         format!("{:.2}×", t_to_zoom(t))
     });
@@ -516,7 +523,7 @@ fn draw_framing_card(ui: &mut Ui, width: f32, state: &mut StateDto, act: &mut Ca
     let bal_rect = Rect::from_min_size(pos2(rx, body.top() + 66.0), vec2(rw, 28.0));
     if state.look_at_camera {
         // How much of the turn toward the lens the eyes make (the head makes the rest), as My Avatar's balance.
-        let (b_changed, b_dragging) = compact_slider(&mut cu, "ps-look-eyes", bal_rect, tr("Eyes turn"), &mut state.look_with_eyes, 0.0..=1.0, |v| {
+        let (b_changed, b_dragging) = compact_slider_with(&mut cu, "ps-look-eyes", bal_rect, tr("Eyes turn"), label_w, &mut state.look_with_eyes, 0.0..=1.0, |v| {
             format!("{:.0}%", v * 100.0)
         });
         if b_changed {
@@ -598,9 +605,35 @@ pub(super) fn compact_slider(
     range: std::ops::RangeInclusive<f32>,
     format: impl Fn(f32) -> String,
 ) -> (bool, bool) {
+    let label_w = slider_label_width(ui, &[label], rect.width());
+    compact_slider_with(ui, id_salt, rect, label, label_w, value, range, format)
+}
+
+/// Room for a compact slider's label: the widest of `labels` whole, at least 78 px, at most 45% of the row.
+pub(super) fn slider_label_width(ui: &Ui, labels: &[&str], row_w: f32) -> f32 {
+    let widest = labels.iter().filter(|l| !l.is_empty()).map(|l| widgets::text_size(ui, &Txt::new(*l, 12.0)).x + 10.0).fold(0.0_f32, f32::max);
+    if widest == 0.0 {
+        0.0
+    } else {
+        widest.max(78.0).min(row_w * 0.45)
+    }
+}
+
+/// [`compact_slider`] with the label's room given, so several rows can line their tracks up.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn compact_slider_with(
+    ui: &mut Ui,
+    id_salt: impl egui::AsIdSalt,
+    rect: Rect,
+    label: &str,
+    label_w: f32,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    format: impl Fn(f32) -> String,
+) -> (bool, bool) {
     let id = ui.scope_id().with(id_salt);
     let (min, max) = (*range.start(), *range.end());
-    let label_w = if label.is_empty() { 0.0 } else { 78.0_f32.min(rect.width() * 0.36) };
+    let label_w = if label.is_empty() { 0.0 } else { label_w };
     let val_w = 50.0;
     let track = Rect::from_min_max(
         pos2(rect.left() + label_w, rect.top()),
@@ -659,4 +692,24 @@ fn wrap_degrees(mut deg: f32) -> f32 {
         deg += 360.0;
     }
     deg
+}
+
+/// The longest run of `hint`'s leading " · " parts that `fits`; the first part alone when none does (it is then cut).
+fn fitting_parts(hint: &str, fits: impl Fn(&str) -> bool) -> String {
+    let parts: Vec<&str> = hint.split(" · ").collect();
+    (1..=parts.len()).rev().map(|n| parts[..n].join(" · ")).find(|s| fits(s)).unwrap_or_else(|| parts[0].to_string())
+}
+
+#[cfg(test)]
+mod hint_tests {
+    use super::fitting_parts;
+
+    #[test]
+    fn a_long_hint_keeps_whole_parts() {
+        let hint = "Glisser : déplacer · Clic droit : pivoter · Molette : zoomer";
+        assert_eq!(fitting_parts(hint, |_| true), hint);
+        assert_eq!(fitting_parts(hint, |s| s.chars().count() <= 45), "Glisser : déplacer · Clic droit : pivoter");
+        assert_eq!(fitting_parts(hint, |s| s.chars().count() <= 20), "Glisser : déplacer");
+        assert_eq!(fitting_parts(hint, |_| false), "Glisser : déplacer");
+    }
 }

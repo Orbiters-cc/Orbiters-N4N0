@@ -12,8 +12,9 @@ pub const MY_AVATAR_PACKAGE: &str = "orbiters.myavatar";
 
 /// How long we wait for an open interactive Unity editor to answer an attach request.
 pub const ATTACH_TIMEOUT: Duration = Duration::from_secs(15);
-/// How long a starting batch-mode Unity may stay quiet (nothing new in its log) before the start is given up.
-pub const BATCH_START_TIMEOUT: Duration = Duration::from_secs(180);
+/// How long a starting batch-mode Unity may stay quiet (nothing new in its log) before the start is given up: one
+/// script compile step on a busy PC was measured silent for over six minutes.
+pub const BATCH_START_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// The longest a batch-mode start may take however busy its log is (a first import of a large project).
 pub const BATCH_HARD_LIMIT: Duration = Duration::from_secs(45 * 60);
 /// How long we wait for TCP connect + avatar load once the endpoint file is written.

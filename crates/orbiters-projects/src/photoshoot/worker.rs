@@ -400,9 +400,14 @@ fn run_worker(
 
         // Tail Unity's batch log for startup progress stages.
         if let Some(ref lp) = temp.log {
+            // Any growth counts as life: Unity also appends to one line for minutes ("Retrying." while it waits on its
+            // IL post-processor) without a line break.
+            let before = log_pos;
             for line in read_new_log_lines(lp, &mut log_pos, &mut log_partial) {
-                last_output = Instant::now();
                 let _ = machine.step(WorkerEvent::LogLine(line));
+            }
+            if log_pos != before {
+                last_output = Instant::now();
             }
             if machine.phase != last_phase {
                 last_phase = machine.phase.clone();
@@ -940,6 +945,14 @@ fn read_new_log_lines(path: &Path, pos: &mut u64, partial: &mut String) -> Vec<S
             lines.push(line);
         }
     }
+    // A line that never ends (a retry loop) keeps only its tail.
+    if partial.len() > 64 * 1024 {
+        let mut cut = partial.len() - 16 * 1024;
+        while !partial.is_char_boundary(cut) {
+            cut += 1;
+        }
+        partial.drain(..cut);
+    }
     lines
 }
 
@@ -1231,6 +1244,22 @@ mod tests {
         let mut client = TcpStream::connect(("127.0.0.1", ep.port)).unwrap();
         perform_handshake(&mut client, &ep).unwrap();
         drop(server.join().unwrap());
+    }
+
+    #[test]
+    fn a_log_growing_on_one_line_still_counts_as_progress() {
+        let dir = std::env::temp_dir().join(format!("ps-log-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("unity.log");
+        std::fs::write(&log, "Compiling\nRetrying.").unwrap();
+        let (mut pos, mut partial) = (0u64, String::new());
+        assert_eq!(read_new_log_lines(&log, &mut pos, &mut partial), vec!["Compiling".to_string()]);
+        let first = pos;
+        std::fs::write(&log, format!("Compiling\nRetrying.{}", "Retrying.".repeat(20_000))).unwrap();
+        assert!(read_new_log_lines(&log, &mut pos, &mut partial).is_empty(), "no line ended");
+        assert!(pos > first, "the read position moves, which the start counts as life");
+        assert!(partial.len() <= 64 * 1024, "an endless line keeps only its tail");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

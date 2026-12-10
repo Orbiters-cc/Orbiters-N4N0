@@ -78,6 +78,9 @@ struct Rig<'a, 'o> {
     presents: Vec<(f64, f64, Option<f32>, bool)>,
     /// Each turn's end measured against the vsync: what the loop waited for.
     aligned: bool,
+    /// SteamVR's timing of each compositor frame of the scene application (VRChat), with the run time it was read at: each frame once.
+    scene: Vec<(f64, vr::compositor::FrameTiming)>,
+    scene_polled: Instant,
 }
 
 impl Rig<'_, '_> {
@@ -116,8 +119,52 @@ impl Rig<'_, '_> {
             Some(since) => Instant::now() + super::super::pacing::until_after_vsync(self.hz, since, super::super::pacing::AFTER_VSYNC),
             None => turn + target,
         };
+        self.poll_scene(out);
         let left = end.saturating_duration_since(Instant::now());
         self.timer.sleep(left, pace.high_res);
+    }
+
+    /// The compositor's last frames of the scene application, read every quarter second (it keeps more than that many), each kept once.
+    fn poll_scene(&mut self, out: &Out) {
+        if self.scene_polled.elapsed() < Duration::from_millis(250) {
+            return;
+        }
+        self.scene_polled = Instant::now();
+        let Ok(compositor) = self.steamvr.compositor() else { return };
+        let mut timings = [vr::compositor::FrameTiming::default(); 64];
+        let n = compositor.frame_timings(&mut timings);
+        let last = self.scene.last().map_or(0, |(_, f)| f.frame_index);
+        let t = out.t();
+        self.scene.extend(timings[..n].iter().filter(|f| f.frame_index > last).map(|f| (t, *f)));
+    }
+
+    /// The scene application's frames between `from` and `to`, as SteamVR saw them: its own frame rate, the compositor frames that showed one of its
+    /// frames again (it was late), its dropped frames, and the GPU times, its own and the compositor's (which lays our overlays over it).
+    fn scene_times(&self, from: f64, to: f64) -> serde_json::Value {
+        let frames: Vec<&vr::compositor::FrameTiming> = self.scene.iter().filter(|(t, _)| *t > from && *t <= to).map(|(_, f)| f).collect();
+        let sorted = |mut v: Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v
+        };
+        let q = |v: &[f64], p: f64| if v.is_empty() { 0.0 } else { v[((v.len() - 1) as f64 * p).round() as usize] };
+        let intervals = sorted(frames.iter().map(|f| f.client_frame_interval_ms as f64).filter(|v| *v > 0.0).collect());
+        let app_gpu = sorted(frames.iter().map(|f| f.total_render_gpu_ms as f64).filter(|v| *v > 0.0).collect());
+        let comp_gpu = sorted(frames.iter().map(|f| f.compositor_render_gpu_ms as f64).collect());
+        let comp_cpu = sorted(frames.iter().map(|f| f.compositor_render_cpu_ms as f64).collect());
+        let mean = |v: &[f64]| if v.is_empty() { 0.0 } else { v.iter().sum::<f64>() / v.len() as f64 };
+        let n = frames.len().max(1) as f64;
+        serde_json::json!({
+            "compositor_frames": frames.len(), "span_s": to - from,
+            "vrchat_fps": if intervals.is_empty() { 0.0 } else { 1000.0 / mean(&intervals) },
+            "vrchat_interval_ms": {"p50": q(&intervals, 0.5), "p95": q(&intervals, 0.95), "max": q(&intervals, 1.0)},
+            "shown_again_share": frames.iter().filter(|f| f.num_frame_presents > 1).count() as f64 / n,
+            "dropped": frames.iter().map(|f| f.num_dropped_frames as u64).sum::<u64>(),
+            "mis_presented": frames.iter().map(|f| f.num_mis_presented as u64).sum::<u64>(),
+            "reprojecting_share": frames.iter().filter(|f| f.reprojection_flags != 0).count() as f64 / n,
+            "vrchat_gpu_ms": {"p50": q(&app_gpu, 0.5), "p95": q(&app_gpu, 0.95)},
+            "compositor_gpu_ms": {"p50": q(&comp_gpu, 0.5), "p95": q(&comp_gpu, 0.95), "max": q(&comp_gpu, 1.0)},
+            "compositor_cpu_ms": {"p50": q(&comp_cpu, 0.5), "p95": q(&comp_cpu, 0.95)},
+        })
     }
 
     fn turns_for(&mut self, out: &mut Out, d: Duration) {
@@ -177,9 +224,8 @@ impl Rig<'_, '_> {
     }
 }
 
-#[test]
-#[ignore = "drives the VR sandbox's SteamVR: see the module's comment"]
-fn live_vr_sheets_in_the_sandbox() {
+/// The rig on the sandbox's SteamVR, the headset's device coming `late` seconds after the start, handed to `run` with the run's output.
+fn with_rig(late: f32, run: impl FnOnce(&mut Out, &mut Rig<'_, '_>)) {
     assert!(orbiters_home::sandbox().is_some(), "ORBITERS_SETUP_SANDBOX must be set: nothing of the person's is touched");
     let dir = PathBuf::from(std::env::var("ORBITERS_LIVE_OUT").expect("ORBITERS_LIVE_OUT"));
     std::fs::create_dir_all(dir.join("eyes")).unwrap();
@@ -191,7 +237,6 @@ fn live_vr_sheets_in_the_sandbox() {
     let steamvr = vr::Client::connect_overlay_without_launch().expect("SteamVR (the sandbox's) answers");
     let overlay = steamvr.overlay().expect("SteamVR's overlays");
     let hz = steamvr.float_property(0, vr::prop::DISPLAY_FREQUENCY).filter(|hz| *hz > 1.0).unwrap_or(90.0);
-    let late: f32 = std::env::var("ORBITERS_LIVE_DEVICE_LATE_S").ok().and_then(|s| s.parse().ok()).unwrap_or(6.0);
     let presenter = Presenter { gpu: None, adapter: steamvr.dxgi_adapter_index(), retry: Some(Instant::now() + Duration::from_secs_f32(late)), refusals: 0 };
     let backend: Ctl = Arc::new(crate::screenshot::Still);
     let mut orbit = OrbitVr::new(&overlay, LIVE_KEY, backend.clone()).expect("the panels' overlays");
@@ -215,53 +260,71 @@ fn live_vr_sheets_in_the_sandbox() {
         timer: super::super::pacing::HighResTimer::new(),
         presents: Vec::new(),
         aligned: true,
+        scene: Vec::new(),
+        scene_polled: Instant::now(),
     };
     out.ev("rig", serde_json::json!({"hz": hz, "device_late_s": late, "adapter": steamvr.dxgi_adapter_index(), "software_switch": super::super::gpu_sheet::switched_off()}));
+    out.ev("scene", serde_json::json!({"focus_pid": steamvr.compositor().map(|c| c.scene_focus_process()).ok()}));
+    run(&mut out, &mut rig);
+    rig.orbit.destroy(&overlay);
+    for mut child in std::mem::take(&mut out.captures) {
+        let _ = child.wait();
+    }
+    out.ev("end", serde_json::json!({"presents": rig.presents.len(), "gpu_presents": rig.presents.iter().filter(|p| p.3).count()}));
+}
 
+#[test]
+#[ignore = "drives the VR sandbox's SteamVR: see the module's comment"]
+fn live_vr_sheets_in_the_sandbox() {
+    let late: f32 = std::env::var("ORBITERS_LIVE_DEVICE_LATE_S").ok().and_then(|s| s.parse().ok()).unwrap_or(6.0);
+    with_rig(late, |out, rig| sheets(out, rig, late));
+}
+
+fn sheets(out: &mut Out, rig: &mut Rig<'_, '_>, late: f32) {
     // The menu, before the headset's device is ready: All tools comes with it. Then the video history, scrolled, still without a device.
     rig.orbit.ask_standalone(super::super::standalone::Ask::Open);
-    rig.turns_for(&mut out, Duration::from_millis(2500));
+    rig.turns_for(out, Duration::from_millis(2500));
     out.ev("shown", serde_json::json!({"step": "menu, no device", "state": rig.shown()}));
     out.capture("menu-no-device");
     rig.orbit.panels.open_sheet(Sheet::VideoHistory, "Video history", &rig.snap.clone());
-    rig.turns_for(&mut out, Duration::from_millis(1500));
+    rig.turns_for(out, Duration::from_millis(1500));
     let from = out.t();
-    rig.scroll(&mut out, &[-1.0; 6], Duration::from_millis(150));
+    rig.scroll(out, &[-1.0; 6], Duration::from_millis(150));
     out.ev("frame_times", serde_json::json!({"sheet": "VideoHistory", "how": "no device", "times": rig.frame_times(from, out.t())}));
     out.ev("shown", serde_json::json!({"step": "history, no device", "state": rig.shown()}));
     out.capture("history-no-device");
     // The device comes: the same sheet, scrolled on, on the GPU.
     while out.t() < late as f64 + 0.5 {
-        rig.turn(&out);
+        rig.turn(out);
     }
     let from = out.t();
-    rig.scroll(&mut out, &[-1.0; 6], Duration::from_millis(150));
+    rig.scroll(out, &[-1.0; 6], Duration::from_millis(150));
     out.ev("frame_times", serde_json::json!({"sheet": "VideoHistory", "how": "device came", "times": rig.frame_times(from, out.t())}));
     out.ev("shown", serde_json::json!({"step": "history, device came", "state": rig.shown()}));
     out.capture("history-device-came");
-    rig.turns_for(&mut out, Duration::from_millis(1500));
+    rig.turns_for(out, Duration::from_millis(1500));
 
     for (sheet, title) in [(Sheet::Social, "Social"), (Sheet::All, "All tools"), (Sheet::Pictures, "Pictures"), (Sheet::Settings, "Settings"), (Sheet::VideoHistory, "Video history")] {
         let name = format!("{sheet:?}");
         out.ev("open", serde_json::json!({"sheet": name}));
         rig.orbit.panels.open_sheet(sheet, title, &rig.snap.clone());
-        rig.turns_for(&mut out, Duration::from_millis(2000));
+        rig.turns_for(out, Duration::from_millis(2000));
         out.ev("shown", serde_json::json!({"step": format!("{name} open"), "state": rig.shown()}));
         out.capture(&format!("{name}-top"));
         out.overlays(&format!("{name}-open"));
-        rig.turns_for(&mut out, Duration::from_millis(800));
+        rig.turns_for(out, Duration::from_millis(800));
         let from = out.t();
-        rig.scroll(&mut out, &[-1.0; 10], Duration::from_millis(250));
+        rig.scroll(out, &[-1.0; 10], Duration::from_millis(250));
         out.ev("frame_times", serde_json::json!({"sheet": name, "how": "slow", "times": rig.frame_times(from, out.t())}));
         out.capture(&format!("{name}-middle"));
-        rig.turns_for(&mut out, Duration::from_millis(800));
+        rig.turns_for(out, Duration::from_millis(800));
         let from = out.t();
-        rig.scroll(&mut out, &[-1.0; 30], Duration::from_millis(15));
+        rig.scroll(out, &[-1.0; 30], Duration::from_millis(15));
         out.ev("frame_times", serde_json::json!({"sheet": name, "how": "fast", "times": rig.frame_times(from, out.t())}));
         out.ev("shown", serde_json::json!({"step": format!("{name} scrolled"), "state": rig.shown()}));
         out.capture(&format!("{name}-bottom"));
-        rig.turns_for(&mut out, Duration::from_millis(800));
-        rig.scroll(&mut out, &[1.0; 50], Duration::from_millis(15));
+        rig.turns_for(out, Duration::from_millis(800));
+        rig.scroll(out, &[1.0; 50], Duration::from_millis(15));
     }
 
     // The vsync lock: the same continuous scroll with each moving turn ending just after the vsync, then with the paced interval alone.
@@ -278,29 +341,67 @@ fn live_vr_sheets_in_the_sandbox() {
             if n % 30 == 0 {
                 down = !down;
             }
-            rig.turns_for(&mut out, Duration::from_millis(30));
+            rig.turns_for(out, Duration::from_millis(30));
         }
         out.ev("frame_times", serde_json::json!({"sheet": "VideoHistory", "how": if aligned { "vsync-locked" } else { "interval only" }, "times": rig.frame_times(from, out.t())}));
     }
     rig.aligned = true;
     let from = out.t();
-    rig.turns_for(&mut out, Duration::from_secs(5));
+    rig.turns_for(out, Duration::from_secs(5));
     out.ev("frame_times", serde_json::json!({"sheet": "VideoHistory", "how": "at rest", "times": rig.frame_times(from, out.t())}));
 
     // Closed: the sheet, then the menu; nothing of ours is left in the headset.
     rig.orbit.panels.close_sheet();
-    rig.turns_for(&mut out, Duration::from_millis(1500));
+    rig.turns_for(out, Duration::from_millis(1500));
     out.ev("shown", serde_json::json!({"step": "sheet closed", "state": rig.shown()}));
     rig.orbit.standalone.close();
-    rig.turns_for(&mut out, Duration::from_secs(2));
+    rig.turns_for(out, Duration::from_secs(2));
     let visible: Vec<String> = rig.orbit.panels.all().filter(|p| p.shown).map(|p| format!("{:?}", p.zone)).collect();
     out.ev("shown", serde_json::json!({"step": "menu closed", "state": rig.shown(), "panels_shown": visible}));
     out.capture("closed");
     out.overlays("closed");
-    rig.turns_for(&mut out, Duration::from_secs(3));
-    rig.orbit.destroy(&overlay);
-    for mut child in std::mem::take(&mut out.captures) {
-        let _ = child.wait();
-    }
-    out.ev("end", serde_json::json!({"presents": rig.presents.len(), "gpu_presents": rig.presents.iter().filter(|p| p.3).count()}));
+    rig.turns_for(out, Duration::from_secs(3));
+}
+
+/// VRChat's frame rate in the headset, as SteamVR's compositor times it, with nothing of ours up, with a sheet up at rest, and with the sheet
+/// scrolling without a pause, alternated (`ORBITERS_LIVE_PHASE_S` each, default 40); run once on the GPU and once with `ORBITERS_OVERLAY_SOFTWARE=1`.
+#[test]
+#[ignore = "drives the VR sandbox's SteamVR: see the module's comment"]
+fn live_vr_frame_rate_while_a_sheet_scrolls() {
+    with_rig(0.0, |out, rig| {
+        let phase = Duration::from_secs(std::env::var("ORBITERS_LIVE_PHASE_S").ok().and_then(|s| s.parse().ok()).unwrap_or(40));
+        let measure = |out: &mut Out, rig: &mut Rig<'_, '_>, name: String, scroll: bool| {
+            out.ev("phase", serde_json::json!({"name": name, "seconds": phase.as_secs()}));
+            let from = out.t();
+            let until = Instant::now() + phase;
+            let (mut down, mut n) = (true, 0);
+            while Instant::now() < until {
+                if scroll {
+                    rig.orbit.panels.wheel(if down { -1.0 } else { 1.0 });
+                    n += 1;
+                    if n % 30 == 0 {
+                        down = !down;
+                    }
+                }
+                rig.turns_for(out, Duration::from_millis(30));
+            }
+            let to = out.t();
+            out.ev("scene_times", serde_json::json!({"phase": name, "scene": rig.scene_times(from, to), "ours": rig.frame_times(from, to)}));
+        };
+        for round in 0..2 {
+            measure(out, rig, format!("nothing {round}"), false);
+            rig.orbit.ask_standalone(super::super::standalone::Ask::Open);
+            rig.turns_for(out, Duration::from_millis(1500));
+            rig.orbit.panels.open_sheet(Sheet::VideoHistory, "Video history", &rig.snap.clone());
+            rig.turns_for(out, Duration::from_millis(2500));
+            out.ev("shown", serde_json::json!({"step": format!("round {round}"), "state": rig.shown()}));
+            measure(out, rig, format!("sheet at rest {round}"), false);
+            measure(out, rig, format!("scrolling {round}"), true);
+            rig.orbit.panels.close_sheet();
+            rig.turns_for(out, Duration::from_millis(800));
+            rig.orbit.standalone.close();
+            rig.turns_for(out, Duration::from_millis(1500));
+        }
+        measure(out, rig, "nothing 2".into(), false);
+    });
 }

@@ -4617,7 +4617,7 @@ pub fn paint_sheet(p: &Painter, sheet: Sheet, facts: &Facts, hover: Option<usize
         widgets::icon(p, pos2(512.0, 300.0), if facts.social_picking { icons::IMAGES } else { icons::CUBE }, 54.0, look::muted());
         let (first, second) = match (facts.gallery_reading, facts.social_picking, facts.gallery_filter) {
             (true, _, _) => (tr("Reading your pictures"), tr("They show here in a moment.")),
-            (false, true, _) => (tr("No sendable pictures yet"), tr("VRChat invites only take flat PNG, JPEG or WebP photos — 3D captures cannot be sent.")),
+            (false, true, _) => (tr("No pictures to send yet"), tr("Your VRChat pictures show here. A 3D picture can't go with an invite.")),
             (false, false, GalleryFilter::All) => (tr("Nothing here yet"), tr("VRChat's pictures and your 3D captures show here.")),
             (false, false, GalleryFilter::Captures) => (tr("No captures yet"), tr("Your 3D pictures and recordings show here.")),
         };

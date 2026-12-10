@@ -9,9 +9,6 @@
   "In VR, open VRChat's camera: Manual 3D pic is beside it.": "En VR, ouvre la caméra de VRChat : 3D manuel se trouve à côté.",
   "3D pictures, Manual 3D pic and the QR code beside VRChat's camera. In a headset they appear where VRChat opens it and move with the hand that holds it; in desktop mode, at the left of its panel.": "Photos 3D, 3D manuel et le code QR à côté de la caméra de VRChat. Dans un casque, ils apparaissent là où VRChat l'ouvre et suivent la main qui la tient ; sur bureau, à gauche de son panneau.",
   "camera tiles 3D picture QR manual record": "tuiles caméra photo 3D QR manuel enregistrer",
-  "No sendable pictures yet": "Aucune image envoyable pour l'instant",
-  "VRChat invites only take flat PNG, JPEG or WebP photos — 3D captures cannot be sent.": "Les invitations VRChat n'acceptent que des photos plates PNG, JPEG ou WebP — les captures 3D ne peuvent pas être envoyées.",
-  "No sendable photos here yet — VRChat invites only take flat PNG, JPEG or WebP pictures.": "Aucune photo envoyable ici pour l'instant — les invitations VRChat n'acceptent que des images plates PNG, JPEG ou WebP.",
   "Left hand ring": "Anneau main gauche",
   "Right hand ring": "Anneau main droite",
   "N4N0's tools around the Action Menu you open with your left hand in VR. Off, VRChat's Action Menu opens there as usual, without them.": "Les outils de N4N0 autour du menu d’action que vous ouvrez de la main gauche en VR. Désactivé, le menu d’action de VRChat s’ouvre comme d’habitude, sans eux.",
@@ -19,5 +16,7 @@
   "Shown when Around the Action Menu's wheel is on": "Affiché quand Autour de la roue du menu d’action est activé",
   "Action Menu wheel ring radial overlay left hand": "Menu d'action roue anneau radial overlay main gauche",
   "Action Menu wheel ring radial overlay right hand": "Menu d'action roue anneau radial overlay main droite",
-  "Start with Manual 3D pic beside VRChat's camera": "Lancer avec 3D manuel près de la caméra de VRChat"
+  "Start with Manual 3D pic beside VRChat's camera": "Lancer avec 3D manuel près de la caméra de VRChat",
+  "No pictures to send yet": "Pas encore de photo à envoyer",
+  "Your VRChat pictures show here. A 3D picture can't go with an invite.": "Les photos VRChat s’affichent ici. Une photo 3D ne peut pas accompagner une invitation."
 }

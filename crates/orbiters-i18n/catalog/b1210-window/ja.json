@@ -9,9 +9,6 @@
   "In VR, open VRChat's camera: Manual 3D pic is beside it.": "VRでVRChatのカメラを開くと、すぐ横に「手動3D写真」があります。",
   "3D pictures, Manual 3D pic and the QR code beside VRChat's camera. In a headset they appear where VRChat opens it and move with the hand that holds it; in desktop mode, at the left of its panel.": "VRChatのカメラの横に3D写真、手動3D写真、QRコードを表示します。ヘッドセットではカメラを開いた位置に現れて持つ手に追従し、デスクトップではパネルの左に並びます。",
   "camera tiles 3D picture QR manual record": "カメラ タイル 3D写真 QR 手動 録画",
-  "No sendable pictures yet": "送信できる写真がありません",
-  "VRChat invites only take flat PNG, JPEG or WebP photos — 3D captures cannot be sent.": "VRChatの招待に添付できるのは平面のPNG・JPEG・WebP写真のみです（3Dキャプチャは送信できません）。",
-  "No sendable photos here yet — VRChat invites only take flat PNG, JPEG or WebP pictures.": "送信できる写真がまだありません。VRChatの招待には平面のPNG・JPEG・WebP画像のみ添付できます。",
   "Left hand ring": "左手のリング",
   "Right hand ring": "右手のリング",
   "N4N0's tools around the Action Menu you open with your left hand in VR. Off, VRChat's Action Menu opens there as usual, without them.": "VRで左手で開くアクションメニューの周りに出るN4N0のツール。オフにすると、VRChatのアクションメニューはツールなしでいつも通り開きます。",
@@ -19,5 +16,7 @@
   "Shown when Around the Action Menu's wheel is on": "アクションメニューのホイールの周りがオンのときに表示されます",
   "Action Menu wheel ring radial overlay left hand": "アクションメニュー ホイール リング ラジアル オーバーレイ 左手",
   "Action Menu wheel ring radial overlay right hand": "アクションメニュー ホイール リング ラジアル オーバーレイ 右手",
-  "Start with Manual 3D pic beside VRChat's camera": "VRChatのカメラの横の「手動3D写真」から開始"
+  "Start with Manual 3D pic beside VRChat's camera": "VRChatのカメラの横の「手動3D写真」から開始",
+  "No pictures to send yet": "送れる写真はまだありません",
+  "Your VRChat pictures show here. A 3D picture can't go with an invite.": "VRChatの写真がここに表示されます。3D写真は招待に添付できません。"
 }

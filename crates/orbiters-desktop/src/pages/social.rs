@@ -1005,7 +1005,7 @@ fn picker(ctx: &egui::Context, state: &mut State, launcher: &mut launcher::State
         }
         match &list {
             None => system_line(ui, tr("Looking for your pictures…"), theme::fg_3()),
-            Some(list) if list.is_empty() => system_line(ui, tr("No sendable photos here yet — VRChat invites only take flat PNG, JPEG or WebP pictures."), theme::fg_3()),
+            Some(list) if list.is_empty() => system_line(ui, tr("No VRChat pictures here yet. Choose a file instead, or paste or drop one."), theme::fg_3()),
             Some(list) => {
                 let cols = 4usize;
                 let gap = 10.0;

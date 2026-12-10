@@ -1222,7 +1222,7 @@ fn starting_on(machine: &mut MachineParts, profile: u32, mode: LaunchMode) {
 }
 
 /// This computer's.
-fn real_machine() -> Arc<dyn Machine> {
+pub(super) fn real_machine() -> Arc<dyn Machine> {
     if cfg!(target_os = "macos") {
         // (A test's is nobody's home: nothing of this Mac's own is read.)
         let home = if cfg!(test) { std::env::temp_dir().join(format!("orbiters-no-home-{}", std::process::id())) } else { orbiters_core::obelisk::home() };
@@ -1412,7 +1412,6 @@ pub(super) struct Runtime {
     /// The pipeline came back after a cut: read everything again (what came meanwhile was missed).
     resync: Arc<AtomicBool>,
     game_checked: Option<Instant>,
-    machine: Arc<dyn Machine>,
     /// Where to go once the VRChat that is coming up is there, as it was asked for (it goes to that account only).
     pending: Option<Pending>,
     /// A place handed over, until its VRChat's log shows it there ([`Arriving`]).
@@ -1564,7 +1563,6 @@ impl Default for Runtime {
             epoch: 0,
             resync: Arc::new(AtomicBool::new(false)),
             game_checked: None,
-            machine: real_machine(),
             pending: None,
             arriving: None,
             kept: None,
@@ -1814,7 +1812,7 @@ impl Controller {
     /// The live VRChat roster on this computer: on a Mac, Home's authenticated fresh engine player
     /// (verified against process birth by `MacMachine::roster`); on Windows/Linux, `snap.vrchat.runs`.
     pub(super) fn launcher_roster(&self, snap: &crate::state::Snapshot) -> Vec<crate::state::VrchatRunShown> {
-        let machine = self.launcher.locked().machine.clone();
+        let machine = self.launcher_machine_now();
         machine.roster().unwrap_or_else(|| snap.vrchat.runs.clone())
     }
 
@@ -1864,7 +1862,7 @@ impl Controller {
         let rt = self.launcher.locked();
         let waits = !rt.starting.is_empty() || !rt.accepted.is_empty() || !rt.hiding.is_empty() || rt.pending.is_some() || rt.kept.is_some() || rt.play_when_ready.is_some() || rt.repairing.is_some();
         let asks = rt.pipeline.is_some() && (!rt.wanted_worlds(&view.launcher).is_empty() || !rt.wanted_pictures().is_empty());
-        let (signed_in, by_hand) = (view.vrchat_login.user.is_some() || view.vrchat_login.waiting, rt.machine.by_hand());
+        let (signed_in, by_hand) = (view.vrchat_login.user.is_some() || view.vrchat_login.waiting, self.launcher_machine_now().by_hand());
         if game || waits || asks || view.vrchat.remote || self.shown() {
             return TURN;
         }
@@ -1910,7 +1908,7 @@ impl Controller {
                 if check_game {
                     rt.game_checked = Some(Instant::now());
                 }
-                (rt.machine.clone(), check_game)
+                (self.launcher_machine_now(), check_game)
             };
             if check_game {
                 self.launcher_game(machine.as_ref());
@@ -2015,7 +2013,7 @@ impl Controller {
             if check_game {
                 rt.game_checked = Some(Instant::now());
             }
-            (due, rt.machine.clone(), check_game)
+            (due, self.launcher_machine_now(), check_game)
         };
         if forgotten {
             self.joining_goes(None);
@@ -2251,7 +2249,7 @@ impl Controller {
 
     fn launcher_started_recently(&self) -> bool {
         // A game the person starts by hand in Obelisk takes its sign-in, an update check and Easy Anti-Cheat first.
-        let patience = if self.launcher.locked().machine.by_hand() { MAC_STARTING_FOR } else { STARTING_FOR };
+        let patience = if self.launcher_machine_now().by_hand() { MAC_STARTING_FOR } else { STARTING_FOR };
         self.launcher_started.locked().is_some_and(|t| t.elapsed() < patience)
     }
 
@@ -2457,7 +2455,7 @@ impl Controller {
     /// where the link cannot be given): to the process `to` alone, where one is named.
     fn launcher_deliver(&self, errand: &Errand, to: Option<u32>) -> Notice {
         let Some(place) = &errand.destination else { return no_longer_running() };
-        let machine = self.launcher.locked().machine.clone();
+        let machine = self.launcher_machine_now();
         if machine.by_hand() {
             return self.launcher_invite_self(place, errand.account.as_deref());
         }
@@ -2589,7 +2587,7 @@ impl Controller {
                 let ctl = self.clone();
                 std::thread::Builder::new().name("launcher-again".into()).spawn(move || {
                     // Once more, now that VRChat is in a world: the very game it went to, and only while it may have it.
-                    let machine = ctl.launcher.locked().machine.clone();
+                    let machine = ctl.launcher_machine_now();
                     let travel: Arc<dyn super::travel::Travel> = ctl.travel.locked().clone().unwrap_or_else(|| Arc::new(super::travel::Real));
                     let agents = ctl.launcher_agents(machine.as_ref());
                     let processes = travel.running();
@@ -2720,7 +2718,7 @@ impl Controller {
     /// Takes `profile`, which does not run, off Home's choice: what is remembered of it goes (VRChat's own sign-in on it is
     /// VRChat's).
     fn launcher_forget_profile(self: &Shared, profile: u32) -> Option<Notice> {
-        let machine = self.launcher.locked().machine.clone();
+        let machine = self.launcher_machine_now();
         {
             // No start is decided meanwhile: one just decided on this profile counts, and one decided after counts without it.
             let _started = self.launcher_started.locked();
@@ -3370,7 +3368,7 @@ impl Controller {
             }
             Action::ForgetProfile { profile } => (profile != 0).then(|| self.launcher_forget_profile(profile)).flatten(),
             Action::OpenEngine => {
-                let machine = self.launcher.locked().machine.clone();
+                let machine = self.launcher_machine_now();
                 // Opened to download VRChat in it: the game is played once it is there.
                 if machine.by_hand() && !machine.engine_missing() && !machine.installed() {
                     let mut rt = self.launcher.locked();
@@ -3384,7 +3382,7 @@ impl Controller {
                 None => Some(Notice::Error(tr("VRChat does not know this profile.").into())),
             },
             Action::RestartLostGame { session } => {
-                let machine = self.launcher.locked().machine.clone();
+                let machine = self.launcher_machine_now();
                 // The session the press was made on, never whichever lost its picture since.
                 if machine.picture_lost().as_deref() != Some(session.as_str()) {
                     return Some(Notice::Error(tr("VRChat draws again, or is no longer the one Home started: nothing was done.").into()));
@@ -3439,7 +3437,7 @@ impl Controller {
                 None
             }
             Action::RepairEngine => {
-                let machine = self.launcher.locked().machine.clone();
+                let machine = self.launcher_machine_now();
                 {
                     let mut rt = self.launcher.locked();
                     if rt.repairing.is_some() || machine.engine_problem().is_none() {
@@ -3470,7 +3468,7 @@ impl Controller {
                 None
             }
             Action::SetAsideRecord { file } => {
-                let machine = self.launcher.locked().machine.clone();
+                let machine = self.launcher_machine_now();
                 match machine.set_aside(&file) {
                     Ok(aside) => {
                         self.notify(super::NoticeKind::Success, tr!("The damaged record was set aside: {path}", path = aside));
@@ -3554,7 +3552,7 @@ impl Controller {
             errand.asked = self.vrchat_now();
         }
         if errand.again {
-            let machine = self.launcher.locked().machine.clone();
+            let machine = self.launcher_machine_now();
             if errand.scoped() && !self.launcher_live(errand.account.as_deref()) {
                 return changed_account();
             }
@@ -3602,7 +3600,7 @@ impl Controller {
         if scoped && !self.launcher_live(account) {
             return changed_account();
         }
-        let machine = self.launcher.locked().machine.clone();
+        let machine = self.launcher_machine_now();
         // What a start needs first (a program to download), before anything is held.
         if machine.direct() && machine.installed() && machine.running().is_empty() {
             let _ = machine.make_ready();
@@ -3752,8 +3750,10 @@ impl Controller {
     /// while another start holds any profile (one start at a time) or a marked VRChat holds this one. The claim
     /// keeps every other start of Orbiters off that profile until a VRChat on it is seen (REQUEST15 fix B4).
     /// This computer's machine now.
+    /// Its own lock, held only to clone it: read under the launcher's lock, and by the state's observers that a publish
+    /// made under the launcher's lock runs (batch 1211: taking the launcher's lock there again stopped the launcher).
     pub(super) fn launcher_machine_now(&self) -> Arc<dyn Machine> {
-        self.launcher.locked().machine.clone()
+        self.launcher_machine.locked().clone()
     }
 
     /// The lock starts are made under.
@@ -3868,7 +3868,7 @@ impl Controller {
         if scoped && !self.launcher_live(account) {
             return changed_account();
         }
-        let machine = self.launcher.locked().machine.clone();
+        let machine = self.launcher_machine_now();
         if machine.by_hand() {
             // A Mac: one VRChat at a time, on the profile chosen (a game the person starts by hand takes none).
             return if machine.direct() {
@@ -4090,7 +4090,7 @@ impl Controller {
     /// downloads, each step shown on Home; then it is played on `profile` (the one last asked for), without another press.
     /// One at a time.
     fn launcher_install_engine(self: &Shared, profile: u32) -> Option<Notice> {
-        let machine = self.launcher.locked().machine.clone();
+        let machine = self.launcher_machine_now();
         if !machine.by_hand() {
             return None;
         }
@@ -4646,7 +4646,7 @@ impl Controller {
 
     #[cfg(test)]
     pub(super) fn launcher_machine(&self, machine: Arc<dyn Machine>) {
-        self.launcher.lock().unwrap().machine = machine;
+        *self.launcher_machine.lock().unwrap() = machine;
     }
 }
 

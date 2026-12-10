@@ -1318,6 +1318,22 @@ impl ClientLock {
         }
     }
 
+    /// [`Self::locked`], given up at `deadline`: a request with a time limit (the window's, Home's) says it could not be
+    /// sent instead of waiting behind another holder past the time its asker waits for an answer (batch 1211).
+    #[track_caller]
+    pub fn locked_until(&self, deadline: Instant) -> Option<std::sync::MutexGuard<'_, Client>> {
+        loop {
+            if let Some(client) = self.try_locked() {
+                return Some(client);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            std::thread::sleep(left.min(Duration::from_millis(5)));
+        }
+    }
+
     #[track_caller]
     fn recover<'a>(&self, poisoned: std::sync::PoisonError<std::sync::MutexGuard<'a, Client>>) -> std::sync::MutexGuard<'a, Client> {
         let mut client = poisoned.into_inner();
@@ -3091,6 +3107,26 @@ pub(crate) mod tests {
         assert_eq!(source.personal("usr_test",|| false,|c| c.world_instances("wrld_test")),Err(Error::Disabled));
         assert_eq!(calls.load(Ordering::Relaxed),1,"stale work never reaches HTTP");
         assert_eq!(source.personal("usr_other",|| true,|c| c.world_instances("wrld_test")),Err(Error::Unauthorized));
+    }
+    /// Batch 1211: a personal request with a time limit says it could not be sent when another holder keeps the client
+    /// past that limit, instead of waiting for it with no end (the window gave up after two minutes, saying nothing true);
+    /// once the client is free it goes as before.
+    #[test]
+    fn a_personal_request_gives_up_at_its_deadline_behind_another_holder() {
+        let (c, seen) = mock(vec![json(serde_json::json!({"instances":[]}))]);
+        let lock = Arc::new(ClientLock::new(c));
+        let source = crate::vrchat_source::Source::new(Some(lock.clone()), None, None);
+        let held = lock.locked();
+        let started = Instant::now();
+        let answer = std::thread::scope(|s| {
+            s.spawn(|| source.personal_until("usr_test", || true, Instant::now() + Duration::from_millis(300), |c| c.world_instances("wrld_test"))).join().unwrap()
+        });
+        assert_eq!(answer.map(|_| ()), Err(Error::DeadlineExceeded));
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        assert!(seen.lock().unwrap().is_empty(), "nothing was sent");
+        drop(held);
+        assert!(source.personal_until("usr_test", || true, Instant::now() + Duration::from_secs(30), |c| c.world_instances("wrld_test")).is_ok());
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
 

@@ -418,15 +418,34 @@ impl Rig {
 
     /// Where a press at the sheet window's four corners lands (the sheet's corners are cut round: its window's region leaves them to VRChat),
     /// and whether its middle is ours.
-    fn corners(&self) -> Vec<(String, bool)> {
+    fn corners(&self) -> Vec<(String, bool, String)> {
         let Some([x, y, w, h]) = self.sheet_rect() else { return Vec::new() };
         let mut said = Vec::new();
         for (name, cx, cy) in [("top-left", 1, 1), ("top-right", w - 2, 1), ("bottom-left", 1, h - 2), ("bottom-right", w - 2, h - 2), ("middle", w / 2, h / 2)] {
             // SAFETY: plain queries.
-            let root = unsafe { GetAncestor(WindowFromPoint(POINT { x: x + cx, y: y + cy }), GA_ROOT) };
-            said.push((name.to_string(), if name == "middle" { Some(root) == self.sheet_hwnd() } else { root == self.window }));
+            let (root, class, rect) = unsafe {
+                let root = GetAncestor(WindowFromPoint(POINT { x: x + cx, y: y + cy }), GA_ROOT);
+                let mut name = [0u16; 64];
+                let n = GetClassNameW(root, &mut name);
+                let mut r = RECT::default();
+                let _ = GetWindowRect(root, &mut r);
+                (root, String::from_utf16_lossy(&name[..n as usize]), [r.left, r.top, r.right - r.left, r.bottom - r.top])
+            };
+            let right = if name == "middle" { Some(root) == self.sheet_hwnd() } else { root == self.window };
+            said.push((name.to_string(), right, format!("{class} {rect:?}{}", if Some(root) == self.sheet_hwnd() { " (the sheet)" } else { "" })));
         }
         said
+    }
+
+    /// Where the sheet's list is and may go: what the wheel moved.
+    fn scroll_state(&self) -> serde_json::Value {
+        let sheet = self.panels.facts.sheet;
+        serde_json::json!({
+            "scroll": self.panels.facts.gallery_scroll, "to": self.panels.gallery_to,
+            "max": sheet.map(|s| super::super::panels::max_scroll(s, &self.panels.facts)),
+            "social_on": format!("{:?}", self.panels.facts.social.scroll_on), "social_list_h": self.panels.facts.social.list_h,
+            "sheet_pointer": self.panels.sheet_pointer.map(|p| [p.x, p.y]),
+        })
     }
 
     fn frame_times(&self, from: f64, to: f64) -> serde_json::Value {
@@ -519,22 +538,26 @@ fn live_sheets_over_vrchat() {
         let _ = unsafe { SetCursorPos(cx, cy) };
         rig.turns_for(true, Duration::from_millis(300));
         rig.still(&format!("{name}-top"));
-        for (corner, to_vrchat) in rig.corners() {
-            out.ev("corner", serde_json::json!({"sheet": name, "corner": corner, "right": to_vrchat}));
+        for (corner, right, what) in rig.corners() {
+            out.ev("corner", serde_json::json!({"sheet": name, "corner": corner, "right": right, "under": what}));
         }
+        out.ev("scroll_state", serde_json::json!({"sheet": name, "when": "before", "state": rig.scroll_state()}));
         let from = out.t();
         out.ev("scroll", serde_json::json!({"sheet": name, "how": "slow", "notches": 12, "gap_ms": 280}));
         scroll_while_turning(&mut rig, vec![-1; 12], Duration::from_millis(280));
         out.ev("frame_times", serde_json::json!({"sheet": name, "how": "slow", "times": rig.frame_times(from, out.t())}));
+        out.ev("scroll_state", serde_json::json!({"sheet": name, "when": "slow", "state": rig.scroll_state()}));
         rig.still(&format!("{name}-middle"));
         let from = out.t();
         out.ev("scroll", serde_json::json!({"sheet": name, "how": "fast", "notches": 40, "gap_ms": 12}));
         scroll_while_turning(&mut rig, vec![-1; 40], Duration::from_millis(12));
         out.ev("frame_times", serde_json::json!({"sheet": name, "how": "fast", "times": rig.frame_times(from, out.t())}));
+        out.ev("scroll_state", serde_json::json!({"sheet": name, "when": "fast", "state": rig.scroll_state()}));
         rig.still(&format!("{name}-bottom"));
         let from = out.t();
         scroll_while_turning(&mut rig, vec![1; 60], Duration::from_millis(12));
         out.ev("frame_times", serde_json::json!({"sheet": name, "how": "fast-up", "times": rig.frame_times(from, out.t())}));
+        out.ev("scroll_state", serde_json::json!({"sheet": name, "when": "fast-up", "state": rig.scroll_state()}));
         rig.still(&format!("{name}-back-top"));
         // Kept out of a window video: what a capture reads of the sheet's place, with and without.
         let before = rig.still(&format!("{name}-capture-allowed"));

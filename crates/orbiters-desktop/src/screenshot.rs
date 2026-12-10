@@ -226,7 +226,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
                 orbiters_ui::fonts::prefer_language(language.tag());
             }
             // Any scene in a look of Settings, Appearance.
-            "--appearance" => settings.appearance = it.next().and_then(|l| appearance::parse(l)).context("--appearance <palette>[:<font>[:<background>[:<its colours>]]]")?,
+            "--appearance" => settings.appearance = it.next().and_then(|l| crate::appearance::parse(l)).context("--appearance <palette>[:<font>[:<background>[:<its colours>]]]")?,
             "--text-report" => {
                 text_report = Some(TextReport(PathBuf::from(it.next().context("--text-report <file>")?)));
                 orbiters_ui::text_audit::turn_on();

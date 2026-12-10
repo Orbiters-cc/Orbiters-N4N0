@@ -617,6 +617,48 @@ fn live_sheets_over_vrchat() {
     tap(VK_ESCAPE);
 }
 
+/// VRChat's own frame rate with the sheet scrolling without a pause against the same minutes with nothing of ours up, alternated (its log says
+/// its rate every 10 s; `ORBITERS_LIVE_PHASE_S` each, default 60), and our frame times meanwhile. Nothing records the screen here: a recorder's
+/// own grabs would cost VRChat frames.
+#[test]
+#[ignore = "drives a real VRChat window: see the module's comment"]
+fn live_vrchat_frame_rate_while_a_sheet_scrolls() {
+    init_dpi_and_winrt();
+    let (out, rec, pid, scratch) = live_setup();
+    let window = vrchat_window(pid);
+    vrchat_in_front_with_its_menu(window, &out);
+    let mut rig = Rig::new(out.clone(), rec, pid, &scratch);
+    let phase: u64 = std::env::var("ORBITERS_LIVE_PHASE_S").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
+    for round in 0..2 {
+        out.ev("phase", serde_json::json!({"name": format!("alone {round}"), "seconds": phase}));
+        rig.turns_for(false, Duration::from_secs(phase));
+        rig.panels.open_sheet(Sheet::VideoHistory, "Video history", &rig.snap);
+        rig.turns_until(Duration::from_secs(5), Rig::sheet_ready);
+        rig.turns_for(true, Duration::from_millis(1500));
+        if let Some([x, y, w, h]) = rig.sheet_rect() {
+            // SAFETY: a plain call.
+            let _ = unsafe { SetCursorPos(x + w / 2, y + h * 3 / 5) };
+        }
+        out.ev("phase", serde_json::json!({"name": format!("scrolling {round}"), "seconds": phase}));
+        let from = out.t();
+        let laps = (phase * 1000 / (2 * 30 * 25)).max(1) as usize;
+        let mut notches = Vec::new();
+        for _ in 0..laps {
+            notches.extend(std::iter::repeat_n(-1, 30));
+            notches.extend(std::iter::repeat_n(1, 30));
+        }
+        scroll_while_turning(&mut rig, notches, Duration::from_millis(25));
+        out.ev("frame_times", serde_json::json!({"sheet": "VideoHistory", "how": format!("scrolling {round}"), "times": rig.frame_times(from, out.t())}));
+        out.ev("close", serde_json::json!({"sheet": "VideoHistory"}));
+        rig.panels.close_sheet();
+        rig.turns_until(Duration::from_secs(3), |r| r.panels.takeover.is_none());
+    }
+    out.ev("phase", serde_json::json!({"name": "alone 2", "seconds": phase}));
+    rig.turns_for(false, Duration::from_secs(phase));
+    out.ev("end", serde_json::json!({}));
+    tap(VK_ESCAPE);
+}
+
 /// The process's handles, windows, GDI objects, and the video memory it uses on the sheet's adapter (MB, local and shared).
 fn holdings(rig: &Rig) -> serde_json::Value {
     use windows::Win32::Graphics::Dxgi::{IDXGIAdapter3, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO};

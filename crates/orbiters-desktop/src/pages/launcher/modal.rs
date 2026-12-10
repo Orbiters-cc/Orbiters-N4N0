@@ -367,7 +367,7 @@ fn place_card(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Fri
     let join_label = tr("Join");
     let join_w = if join.is_some() { widgets::text_size(ui, &Txt::new(join_label, 12.5).weight(weight::SEMIBOLD)).x + 46.0 } else { 0.0 };
     let room = r.right() - x - 14.0 - if pill_w > 0.0 { pill_w + 10.0 } else { 0.0 } - if join_w > 0.0 { join_w + 8.0 } else { 0.0 };
-    widgets::text(&p, pos2(x, r.top() + 22.0), Align2::LEFT_CENTER, &Txt::caps(tr("Where they are")));
+    widgets::text(&p, pos2(x, r.top() + 22.0), Align2::LEFT_CENTER, &Txt::new(tr("Where they are"), 12.5).weight(weight::MEDIUM).color(theme::fg_3()));
     widgets::text_truncated(&p, pos2(x, r.center().y + 1.0), Align2::LEFT_CENTER, &Txt::new(title, 16.0).weight(weight::SEMIBOLD), room);
     widgets::text_truncated(&p, pos2(x, r.bottom() - 22.0), Align2::LEFT_CENTER, &Txt::new(sub, 12.5).color(theme::fg_3()), room);
     if pill_w > 0.0 {

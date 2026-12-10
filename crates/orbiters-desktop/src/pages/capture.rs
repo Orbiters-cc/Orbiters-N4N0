@@ -695,7 +695,7 @@ fn finished_card(ui: &mut Ui, cx: &mut Cx, finished: Option<&Finished>, name_of:
     let ow = open.desired_width(ui);
     let open_r = Rect::from_min_size(pos2(away_r.left() - 10.0 - ow, rect.center().y - 16.0), vec2(ow, 32.0));
     let room = open_r.left() - x - 16.0;
-    widgets::text_truncated(&p, pos2(x, rect.top() + 26.0), Align2::LEFT_CENTER, &Txt::caps(what), room);
+    widgets::text_truncated(&p, pos2(x, rect.top() + 26.0), Align2::LEFT_CENTER, &Txt::new(what, 12.5).weight(weight::MEDIUM).color(theme::fg_3()), room);
     widgets::text_truncated(&p, pos2(x, rect.top() + 50.0), Align2::LEFT_CENTER, &Txt::new(name, 16.0).weight(weight::SEMIBOLD).tracking(-0.01), room);
     let review = widgets::activated(&open.show_at(ui, open_r));
     let dismiss = widgets::activated(&away.show_at(ui, away_r));
@@ -755,8 +755,8 @@ fn actions(ui: &mut Ui, cx: &mut Cx, upload: &mut Option<(String, Option<bool>)>
     let people_note = tr("Goes around the people here");
     let place_title = tr("3D picture of the world");
     // A recording starts beside VRChat's camera in VR alone, the picture it records (Enzo, F15): here it says how, and is its Stop while it runs.
-    let record_title = tr("Record a 3D scene");
-    let record_note = tr("In VR, open VRChat's camera: Record is beside it.");
+    let record_title = tr("Manual 3D pic");
+    let record_note = tr("In VR, open VRChat's camera: Manual 3D pic is beside it.");
     let people = BigAction {
         glyph: icons::USERS,
         tint: theme::VIOLET,

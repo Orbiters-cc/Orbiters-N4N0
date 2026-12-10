@@ -493,7 +493,7 @@ struct Recents {
     /// What the gallery shows of it, in its filter, and that as tiles.
     shown_index: Vec<usize>,
     shown: panels::Gallery,
-    arranged: Option<(panels::GalleryFilter, orbiters_core::settings::GalleryLayout, orbiters_i18n::Language, Option<String>)>,
+    arranged: Option<(panels::GalleryFilter, orbiters_core::settings::GalleryLayout, orbiters_i18n::Language, Option<String>, Option<crate::controller::invite_picture::PickRule>)>,
     /// The set open of one place's captures: one tile stood for them in the gallery. This is its place's name, for its heading, as the list has it now; what is in it is
     /// `set_members`.
     set: Option<String>,
@@ -690,14 +690,14 @@ impl Recents {
         changed
     }
 
-    /// Makes the tiles again when the list, its filter or its layout changed. Says whether they did.
-    fn arrange(&mut self, filter: panels::GalleryFilter, layout: orbiters_core::settings::GalleryLayout) -> bool {
+    /// Makes the tiles again when the list, its filter, its layout or its Social-picking rule changed. Says whether they did.
+    fn arrange(&mut self, filter: panels::GalleryFilter, layout: orbiters_core::settings::GalleryLayout, picking: Option<crate::controller::invite_picture::PickRule>) -> bool {
         // The language is part of what it was arranged for: a title the list makes up (a world with no name) is in it.
         let language = orbiters_i18n::language();
-        if self.arranged == Some((filter, layout, language, self.set.clone())) {
+        if self.arranged == Some((filter, layout, language, self.set.clone(), picking)) {
             return false;
         }
-        self.arranged = Some((filter, layout, language, self.set.clone()));
+        self.arranged = Some((filter, layout, language, self.set.clone(), picking));
         self.shown_index.clear();
         let mut items: Vec<Recent> = Vec::new();
         let mut last: Option<usize> = None;
@@ -707,17 +707,31 @@ impl Recents {
         let set = self.set.clone();
         for (i, r) in self.loaded.iter_mut().enumerate() {
             r.at = None;
-            // Only 3D is what shows in 3D (Enzo: "a filter to only show the 3D ones"): a recording with none made yet is not one.
-            if !(filter == panels::GalleryFilter::All || (r.session && r.has_view)) {
-                continue;
-            }
-            if set.is_some() && !self.set_members.contains(&r.key) {
-                continue;
+            if let Some(rule) = picking {
+                use crate::controller::invite_picture::{can_send_item, ItemKind};
+                let allowed = match &r.source {
+                    crate::worlds::Picture::Shot { path, .. } if !r.session => {
+                        can_send_item(rule.send, rule.vrchat_plus, rule.friend_has_orbiters, ItemKind::FlatPhoto(path)).is_ok()
+                    }
+                    _ => can_send_item(rule.send, rule.vrchat_plus, rule.friend_has_orbiters, ItemKind::Capture3d).is_ok(),
+                };
+                if !allowed {
+                    continue;
+                }
+            } else {
+                // Only 3D is what shows in 3D (Enzo: "a filter to only show the 3D ones"): a recording with none made yet is not one.
+                if !(filter == panels::GalleryFilter::All || (r.session && r.has_view)) {
+                    continue;
+                }
+                if set.is_some() && !self.set_members.contains(&r.key) {
+                    continue;
+                }
             }
             // Captures of one place one after the other are one tile, with how many (round 11's judges: three alike in a row could not be told apart); it opens to them.
             // Photos of one place too, taken within the hour of the one before (round 13's judges: four alike, "Sky Dream, 1 h ago").
+            // While picking for Social, keep every valid photo directly pickable without grouping into sets.
             let alike = |j: usize| keys[j] == keys[i] && (r.session || taken[j].abs_diff(taken[i]) <= 3_600);
-            if set.is_none() && !r.title.is_empty() && last.is_some_and(alike) {
+            if picking.is_none() && set.is_none() && !r.title.is_empty() && last.is_some_and(alike) {
                 let at = self.shown_index.len() - 1;
                 r.at = Some(at);
                 items[at].count += 1;
@@ -2976,7 +2990,8 @@ impl Panels {
         }
         // All tools shows the newest of them too.
         let in_gallery = matches!(self.facts.sheet, Some(Sheet::Pictures | Sheet::All));
-        let gallery_navigation_changed = self.recents.arranged.as_ref().is_some_and(|(filter, _, _, set)| *filter != self.facts.gallery_filter || set != &self.recents.set);
+        let pick_rule = (self.facts.sheet == Some(Sheet::Pictures) && self.social_picking).then(|| self.social_pick_rule(snap));
+        let gallery_navigation_changed = self.recents.arranged.as_ref().is_some_and(|(filter, _, _, set, picking)| *filter != self.facts.gallery_filter || set != &self.recents.set || *picking != pick_rule);
         let listed = in_gallery && self.recents.follow((library, crate::worlds::picture_revision()), snap.settings.sessions_dir.clone(), snap.settings.picture_folders.clone());
         // An open set's heading follows its place's name, when the list read again has another for it.
         if listed && self.facts.gallery_set.is_some() {
@@ -2985,7 +3000,7 @@ impl Panels {
             }
         }
         let old_gallery = self.facts.recent.clone();
-        let arranged = in_gallery && self.recents.arrange(self.facts.gallery_filter, snap.settings.photos_layout);
+        let arranged = in_gallery && self.recents.arrange(self.facts.gallery_filter, snap.settings.photos_layout, pick_rule);
         if listed || arranged {
             if self.facts.sheet == Some(Sheet::Pictures) {
                 let index = |n: usize| old_gallery.get(n).and_then(|old| self.recents.shown.iter().position(|new| new.dir == old.dir));
@@ -3269,6 +3284,7 @@ impl Panels {
             recent: if self.facts.sheet == Some(Sheet::Pictures) { self.recents.shown.clone() } else { panels::Gallery::none() },
             gallery_filter: self.facts.gallery_filter,
             gallery_reading: self.recents.rx.is_some() && self.recents.loaded.is_empty(),
+            social_picking: self.facts.sheet == Some(Sheet::Pictures) && self.social_picking,
             opened: self.facts.opened,
             view_full: self.facts.view_full,
             opened_picture: None,
@@ -4234,14 +4250,20 @@ impl Panels {
                 self.open_sheet(Sheet::Pictures, mark("Pictures"), snap);
             }
             // Picking a picture for Social's message: the picture pressed goes on the message, and Social comes back.
+            // Uses the same shared `invite_picture::can_send_item` rule that filtered the picker before showing.
             Action::Capture(n) if self.social_picking && self.recents.set.is_none() => {
+                let rule = self.social_pick_rule(snap);
                 self.social_picking = false;
-                // A picture file VRChat takes (`controller::invite_picture::KINDS`); a 3D capture is no picture to send.
-                let picked = self.recents.tile(n).and_then(|recent| match &recent.source {
-                    crate::worlds::Picture::Shot { path, .. } if path.extension().and_then(|e| e.to_str()).is_some_and(|e| crate::controller::invite_picture::KINDS.contains(&e.to_ascii_lowercase().as_str())) => {
-                        Some((path.clone(), recent.title.clone(), recent.image.clone()))
+                let picked = self.recents.tile(n).and_then(|recent| {
+                    use crate::controller::invite_picture::{can_send_item, ItemKind};
+                    match &recent.source {
+                        crate::worlds::Picture::Shot { path, .. }
+                            if !recent.session && can_send_item(rule.send, rule.vrchat_plus, rule.friend_has_orbiters, ItemKind::FlatPhoto(path)).is_ok() =>
+                        {
+                            Some((path.clone(), recent.title.clone(), recent.image.clone()))
+                        }
+                        _ => None,
                     }
-                    _ => None,
                 });
                 match picked {
                     Some((path, title, image)) => {
@@ -4250,7 +4272,16 @@ impl Panels {
                     }
                     None => {
                         if let Some(to) = self.social_person(snap) {
-                            self.social.said = Some((to, false, orbiters_i18n::tr("Only a picture can go with an invite: choose one of your pictures.").to_string(), Instant::now()));
+                            let why = crate::controller::invite_picture::can_send_item(
+                                rule.send,
+                                rule.vrchat_plus,
+                                rule.friend_has_orbiters,
+                                crate::controller::invite_picture::ItemKind::Capture3d,
+                            )
+                            .err()
+                            .map(crate::controller::invite_picture::denied_text)
+                            .unwrap_or_else(|| orbiters_i18n::tr("Only a picture can go with an invite: choose one of your pictures."));
+                            self.social.said = Some((to, false, why.to_string(), Instant::now()));
                         }
                     }
                 }
@@ -5045,14 +5076,23 @@ impl Panels {
                 }
                 self.dirty_takeover();
             }
-            // A picture for the message (VRChat Plus): the Pictures sheet to pick one; pressed without VRChat Plus it does nothing (its caption says why).
+            // A picture for the message (VRChat Plus): the Pictures sheet filtered to sendable photos only.
             Action::SocialAttach => {
+                let rule = self.social_pick_rule(snap);
                 if self.action_facts().social.can_attach {
                     self.social_picking = true;
+                    self.recents.set = None;
+                    self.recents.set_members.clear();
+                    self.facts.gallery_set = None;
+                    self.facts.gallery_scroll = 0.0;
+                    self.gallery_to = 0.0;
                     self.open_sheet(Sheet::Pictures, mark("Choose a picture to send"), snap);
                 } else if let Some(to) = self.social_person(snap) {
-                    // Without VRChat Plus: said under the conversation, as the window's composer says it.
-                    self.social.said = Some((to, false, orbiters_i18n::tr("Sending a picture with an invite needs VRChat Plus.").to_string(), Instant::now()));
+                    let why = crate::controller::invite_picture::can_attach_picture(rule.send, rule.vrchat_plus, rule.friend_has_orbiters)
+                        .err()
+                        .map(crate::controller::invite_picture::denied_text)
+                        .unwrap_or_else(|| orbiters_i18n::tr("Sending a picture with an invite needs VRChat Plus."));
+                    self.social.said = Some((to, false, why.to_string(), Instant::now()));
                     self.dirty_takeover();
                 }
             }
@@ -5460,7 +5500,8 @@ impl Panels {
                         social_faces(&mut self.faces, &self.backend, self.face_scope.as_ref(), &mut panel.pictures, &load, &mut facts.social, sheet == Sheet::Social, false, sheet == Sheet::All);
                     }
                     if let (Sheet::Social, Some((key, image))) = (sheet, &self.social_thumb) {
-                        facts.social.attached_picture = Some(panel.pictures.entry(key.clone()).or_insert_with(|| ctx.load_texture(key.clone(), image.clone(), TextureOptions::LINEAR)).id());
+                        let id = panel.pictures.entry(key.clone()).or_insert_with(|| ctx.load_texture(key.clone(), image.clone(), TextureOptions::LINEAR)).id();
+                        facts.social.attached_picture = Some((id, image.size));
                     }
                     if sheet == Sheet::All {
                         // What All tools' large tiles hold, for real.
@@ -5963,7 +6004,8 @@ impl Panels {
                         social_faces(&mut self.faces, &self.backend, self.face_scope.as_ref(), &mut panel.pictures, &load, &mut facts.social, sheet == Sheet::Social, false, sheet == Sheet::All);
                     }
                     if let (Sheet::Social, Some((key, image))) = (sheet, &self.social_thumb) {
-                        facts.social.attached_picture = Some(panel.pictures.entry(key.clone()).or_insert_with(|| ctx.load_texture(key.clone(), image.clone(), TextureOptions::LINEAR)).id());
+                        let id = panel.pictures.entry(key.clone()).or_insert_with(|| ctx.load_texture(key.clone(), image.clone(), TextureOptions::LINEAR)).id();
+                        facts.social.attached_picture = Some((id, image.size));
                     }
                     if sheet == Sheet::All {
                         // What All tools' large tiles hold, for real.
@@ -6459,6 +6501,21 @@ impl Panels {
             panels::SocialKey::Person(key) => panels::social_sheet::person_of(snap, key),
             _ => None,
         }
+    }
+
+    /// The active picture-sending rule for the open Social conversation (shared by picker and send).
+    fn social_pick_rule(&self, snap: &Snapshot) -> crate::controller::invite_picture::PickRule {
+        use crate::controller::invite_picture::{PickRule, SendKind};
+        let friend_has_orbiters = self.social_person(snap).is_some_and(|id| panels::social_sheet::orbiters_to(snap, &id));
+        let send = if friend_has_orbiters && !self.social.with_invite {
+            SendKind::OrbitersMessage
+        } else if self.social.with_invite {
+            SendKind::Invite
+        } else {
+            SendKind::Request
+        };
+        let vrchat_plus = snap.launcher.me.as_ref().is_some_and(|me| me.look.supporter);
+        PickRule { send, vrchat_plus, friend_has_orbiters }
     }
 
     /// Sends a boop, an invite or a request through the friends list's own sends, bound to the VRChat account signed in.
@@ -7326,12 +7383,12 @@ mod tests {
         first[0].title = "A".into();
         first[1].title = "A".into();
         let mut recents = Recents { loaded: first, seen: Some((0, 0)), lister: Some(renamed), ..Default::default() };
-        recents.arrange(GalleryFilter::All, layout);
+        recents.arrange(GalleryFilter::All, layout, None);
         assert_eq!(recents.shown.iter().map(|r| r.count).collect::<Vec<_>>(), [2, 1], "one tile for the two of A");
         // Opened, as a press on that tile does.
         recents.set_members = recents.loaded.iter().filter(|l| l.at == Some(0)).map(|l| l.key.clone()).collect();
         recents.set = Some("A".into());
-        recents.arrange(GalleryFilter::All, layout);
+        recents.arrange(GalleryFilter::All, layout, None);
         assert_eq!(recents.shown.len(), 2, "the set, opened");
         // The library changed: the list is read again, and the place has another name in it.
         let began = Instant::now();
@@ -7339,7 +7396,7 @@ mod tests {
             assert!(began.elapsed() < Duration::from_secs(10), "the list never came");
             std::thread::sleep(Duration::from_millis(2));
         }
-        assert!(recents.arrange(GalleryFilter::All, layout));
+        assert!(recents.arrange(GalleryFilter::All, layout, None));
         assert_eq!(recents.shown.iter().map(|r| r.dir.clone()).collect::<Vec<_>>(), [PathBuf::from("cap-1"), PathBuf::from("cap-2")], "both are still in it, and nothing else");
         assert_eq!(recents.set.as_deref(), Some("B"), "and it goes by the new name");
         assert_eq!(recents.shown.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), ["B", "B"]);
@@ -7370,20 +7427,33 @@ mod tests {
         use panels::{GalleryFilter, RecentKind};
         let layout = Default::default();
         let mut recents = Recents { loaded: vec![listed("a.png", false, false), listed("cap", true, true), listed("b.png", false, false), listed("raw", true, false)], ..Default::default() };
-        assert!(recents.arrange(GalleryFilter::All, layout));
-        assert!(!recents.arrange(GalleryFilter::All, layout), "nothing changed: the same tiles");
+        assert!(recents.arrange(GalleryFilter::All, layout, None));
+        assert!(!recents.arrange(GalleryFilter::All, layout, None), "nothing changed: the same tiles");
         assert_eq!(recents.shown.iter().map(|r| r.kind).collect::<Vec<_>>(), [RecentKind::Picture, RecentKind::Capture, RecentKind::Picture, RecentKind::NoView]);
-        assert!(recents.arrange(GalleryFilter::Captures, layout));
+        assert!(recents.arrange(GalleryFilter::Captures, layout, None));
         assert_eq!(recents.shown.iter().map(|r| r.kind).collect::<Vec<_>>(), [RecentKind::Capture], "a recording with no 3D yet is not in Only 3D");
         // A tile's number is its place among those shown.
         assert_eq!(recents.tile(0).unwrap().key, PathBuf::from("cap"));
         assert!(recents.tile(1).is_none());
+
+        // Picking a picture for a VRChat invite filters out 3D captures and unsupported files BEFORE showing.
+        let mut pick_list = Recents {
+            loaded: vec![listed("photo1.png", false, false), listed("cap3d", true, true), listed("bad.gif", false, false), listed("photo2.jpg", false, false)],
+            ..Default::default()
+        };
+        let invite_plus = crate::controller::invite_picture::PickRule { send: crate::controller::invite_picture::SendKind::Invite, vrchat_plus: true, friend_has_orbiters: false };
+        assert!(pick_list.arrange(GalleryFilter::All, layout, Some(invite_plus)));
+        assert_eq!(pick_list.shown.iter().map(|r| r.dir.clone()).collect::<Vec<_>>(), [PathBuf::from("photo1.png"), PathBuf::from("photo2.jpg")]);
+        // Orbiters message or without VRChat Plus: picker shows nothing.
+        let orb_msg = crate::controller::invite_picture::PickRule { send: crate::controller::invite_picture::SendKind::OrbitersMessage, vrchat_plus: true, friend_has_orbiters: true };
+        assert!(pick_list.arrange(GalleryFilter::All, layout, Some(orb_msg)));
+        assert!(pick_list.shown.is_empty());
     }
 
     #[test]
     fn pictures_far_from_the_page_are_let_go_and_no_longer_asked_for() {
         let mut recents = Recents { loaded: (0..10).map(|i| listed(&format!("{i}.png"), false, false)).collect(), ..Default::default() };
-        recents.arrange(panels::GalleryFilter::All, Default::default());
+        recents.arrange(panels::GalleryFilter::All, Default::default(), None);
         // None is read here: the readers wait on an empty queue once they have taken what they could not read.
         recents.ask(0, 3);
         assert_eq!(recents.asked.len(), 4);
@@ -7712,7 +7782,7 @@ mod review_gallery_follow {
         panels.open = Some(Around::QuickMenu); panels.facts.sheet = Some(Sheet::Pictures);
         panels.facts.gallery_filter = panels::GalleryFilter::Captures;
         panels.recents.loaded = (0..27).map(|n| { let mut e = entry(n); if n >= 9 { e.session = true; e.has_view = true; } e }).collect();
-        panels.recents.arrange(panels::GalleryFilter::Captures, snap.settings.photos_layout);
+        panels.recents.arrange(panels::GalleryFilter::Captures, snap.settings.photos_layout, None);
         panels.recents.seen = Some((0, crate::worlds::picture_revision())); panels.recents.listed = Some(Instant::now());
         panels.facts.recent = panels.recents.shown.clone();
         assert_eq!(panels.facts.recent[0].dir, PathBuf::from("anchor-9.png"));
@@ -7728,7 +7798,7 @@ mod review_gallery_follow {
         let snap = crate::screenshot::idle_snapshot(&orbiters_core::settings::Settings::default(), &[]);
         panels.open = Some(Around::QuickMenu); panels.facts.sheet = Some(Sheet::Pictures);
         panels.recents.loaded = (3..21).map(entry).collect();
-        panels.recents.arrange(panels::GalleryFilter::All, snap.settings.photos_layout);
+        panels.recents.arrange(panels::GalleryFilter::All, snap.settings.photos_layout, None);
         panels.recents.seen = Some((0, crate::worlds::picture_revision()));
         panels.facts.recent = panels.recents.shown.clone();
         let before = panels::sheet_items(Sheet::Pictures, &panels.facts).into_iter().find(|i| i.action == Action::Capture(0)).unwrap().rect.top();

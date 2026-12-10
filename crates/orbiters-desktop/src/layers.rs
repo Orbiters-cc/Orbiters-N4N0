@@ -12,7 +12,9 @@ const LAYERS: &[(&str, &[&str])] = &[
         "addon", "audio_devices", "booster", "device", "devices", "device_link_view", "gpu", "ipc", "keys", "language", "linux", "mac_display", "mailbox", "media", "member", "perf", "roster", "single", "startup", "state", "steamvr_start", "streams", "tracking", "views",
         "words", "worker", "children", "world_favorites", "system_notice", "parts",
         // Batch 1203: starting the app again once it has quit (only `single` and std), and which developer run this is.
-        "relaunch", "developer_run",
+        "relaunch", "developer_run", "win_cover",
+        // The flight recorder (batch 1209): std and the OpenVR types only.
+        "flight",
     ]),
     // What the service does, with no interface.
     // (Batch 1203: what the uninstaller asks the app to undo in other tools, and a Mac's data removal after a quit.)

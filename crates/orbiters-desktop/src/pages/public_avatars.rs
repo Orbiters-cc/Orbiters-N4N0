@@ -83,26 +83,23 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) -> Option<Out> {
     // The page runs to the window's foot: the grid scrolls on under it rather than stopping short of it.
     let area = Rect::from_min_max(pos2(full.left() + 32.0, full.top() + cx.top + 8.0), pos2(full.right() - 32.0, full.bottom()));
 
-    // The heading: Home's caption the way back, the title, what it is.
-    let head = Rect::from_min_size(area.min, vec2(area.width(), 72.0));
+    // The heading: back to Home, the title, what it is.
+    let head = Rect::from_min_size(area.min, vec2(area.width(), 100.0));
     {
-        let id = Id::unique("public-avatars-back");
-        let caption = Txt::caps(tr("Home"));
-        let size = widgets::text_size(ui, &caption);
-        let link = Rect::from_min_size(pos2(head.left() - 6.0, head.top() - 4.0), vec2(size.x + 34.0, 22.0));
-        let resp = ui.interact(link, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr("Back to Home"));
+        let back = Button::new(tr("Home")).icon(icons::ARROW_LEFT).variant(Variant::Ghost).size(Size::Sm).hint(tr("Back to Home")).id_salt("public-avatars-back");
+        let w = back.desired_width(ui);
+        let link = Rect::from_min_size(head.min, vec2(w, 32.0));
         widgets::note_control(&ctx, tr("Back to Home"), link, true);
-        let hover = anim::toggle(&ctx, id.with("hover"), resp.hovered(), Spring::SNAPPY);
-        let p = ui.painter();
-        p.rect_filled(link, theme::radius(11.0), theme::white(0.06 * hover));
-        let ink = theme::mix(theme::fg_3(), theme::fg(), hover);
-        widgets::icon(p, pos2(link.left() + 14.0, link.center().y), icons::ARROW_LEFT, 12.0, ink);
-        widgets::text(p, pos2(link.left() + 26.0, head.top() + 7.0), Align2::LEFT_CENTER, &caption.color(ink));
-        widgets::text(p, pos2(head.left(), head.top() + 34.0), Align2::LEFT_CENTER, &Txt::new(tr(gallery::TITLE), 30.0).weight(weight::SEMIBOLD).tracking(-0.015));
-        widgets::text_truncated(p, pos2(head.left(), head.top() + 62.0), Align2::LEFT_CENTER, &Txt::new(tr(gallery::SUB), 13.0).color(theme::fg_3()), head.width() * 0.8);
-        if widgets::activated(&resp) {
+        if widgets::activated(&back.show_at(ui, link)) {
             out = Some(Out::Home);
         }
+        super::heading_in(
+            ui,
+            Rect::from_min_max(pos2(head.left(), head.top() + 44.0), head.max),
+            tr(gallery::TITLE),
+            Some(tr(gallery::SUB)),
+            head.width() * 0.8,
+        );
     }
 
     // The search field and the order on a row; the filters as chips under them, as many rows as they need.

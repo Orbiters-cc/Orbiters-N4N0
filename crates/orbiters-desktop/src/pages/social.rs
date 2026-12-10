@@ -348,13 +348,12 @@ fn pinned(ui: &mut Ui, cx: &Cx, state: &mut State, column: Rect, side: Side, peo
 
 /// The heading of the conversation: a picture, a name, a line; `buttons` on its right.
 fn head(ui: &mut Ui, main: Rect, title: &str, line: &str, picture: impl FnOnce(&egui::Painter, Rect)) -> Rect {
-    let r = Rect::from_min_size(main.min, vec2(main.width(), 64.0));
+    let r = Rect::from_min_size(main.min, vec2(main.width(), 56.0));
     let p = ui.painter();
     picture(p, Rect::from_center_size(pos2(r.left() + 24.0, r.center().y), vec2(48.0, 48.0)));
     let x = r.left() + 62.0;
-    widgets::text(p, pos2(x, r.top() + 6.0), Align2::LEFT_CENTER, &Txt::caps(tr("Social")));
-    widgets::text_truncated(p, pos2(x, r.center().y + 2.0), Align2::LEFT_CENTER, &Txt::new(title, 22.0).weight(weight::SEMIBOLD).tracking(-0.01), r.width() * 0.5);
-    widgets::text_truncated(p, pos2(x, r.bottom() - 6.0), Align2::LEFT_CENTER, &Txt::new(line, 12.5).color(theme::fg_3()), r.width() * 0.5);
+    widgets::text_truncated(p, pos2(x, r.center().y - 10.0), Align2::LEFT_CENTER, &Txt::new(title, 22.0).weight(weight::SEMIBOLD).tracking(-0.01), r.width() * 0.5);
+    widgets::text_truncated(p, pos2(x, r.center().y + 13.0), Align2::LEFT_CENTER, &Txt::new(line, 12.5).color(theme::fg_3()), r.width() * 0.5);
     r
 }
 
@@ -897,16 +896,27 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher::
         add(&mut chosen, crate::controller::invite_picture::save_pending(&pending, w as u32, h as u32, rgba));
     }
     // A picture file dropped on the window while this conversation shows.
+    let rule = crate::controller::invite_picture::PickRule { send: super::social_composer::send_kind(way), vrchat_plus: plus, friend_has_orbiters: reachable };
     let dropped = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).find(|p| is_picture_file(p)));
     if dropped.is_some() && props.blocked.is_none() {
         add(&mut chosen, dropped);
     }
+    if state.picker.as_ref().is_some_and(|p| p.to == id)
+        && crate::controller::invite_picture::can_attach_picture(rule.send, rule.vrchat_plus, rule.friend_has_orbiters).is_err()
+    {
+        state.picker = None;
+    }
     match out.pick {
         Some(super::social_composer::Source::File) => {
             let picked = rfd::FileDialog::new().set_title(tr("Choose a picture")).add_filter(tr("Pictures"), &crate::controller::invite_picture::KINDS).pick_file();
-            add(&mut chosen, picked);
+            if let Some(path) = picked {
+                match crate::controller::invite_picture::can_send_item(rule.send, rule.vrchat_plus, rule.friend_has_orbiters, crate::controller::invite_picture::ItemKind::FlatPhoto(&path)) {
+                    Ok(()) => add(&mut chosen, Some(path)),
+                    Err(d) => super::social_composer::hint(&ctx, &salt, crate::controller::invite_picture::denied_text(d)),
+                }
+            }
         }
-        Some(super::social_composer::Source::Gallery) => state.picker = Some(Picker::open(&ctx, id, composer, cx.snap.settings.sessions_dir.clone(), cx.snap.settings.picture_folders.clone())),
+        Some(super::social_composer::Source::Gallery) => state.picker = Some(Picker::open(&ctx, id, composer, cx.snap.settings.sessions_dir.clone(), cx.snap.settings.picture_folders.clone(), rule)),
         None => {}
     }
     if let Some(path) = picker(&ctx, state, launcher, id) {
@@ -956,11 +966,25 @@ fn photo_of(e: &Entry) -> Option<&str> {
 
 /// A file that can be sent as a picture, by its name.
 fn is_picture_file(path: &std::path::Path) -> bool {
-    path.extension().is_some_and(|e| crate::controller::invite_picture::KINDS.iter().any(|k| e.eq_ignore_ascii_case(k)))
+    crate::controller::invite_picture::is_supported_file(path)
 }
 
-/// The picker of the app's own pictures: the newest VRChat pictures of Photos & captures (flat pictures only: a 3D
-/// picture's thumbnail is no picture to send), read on a thread when it opens.
+/// Filters gallery worlds down to the newest sendable pictures under `rule` (one shared rule for picker & send).
+fn pickable_shots(worlds: Vec<crate::worlds::VisitedWorld>, rule: crate::controller::invite_picture::PickRule) -> Vec<(std::path::PathBuf, u64)> {
+    use crate::controller::invite_picture::{can_send_item, ItemKind};
+    let mut shots: Vec<(std::path::PathBuf, u64, u64)> = worlds
+        .into_iter()
+        .flat_map(|w| w.shots)
+        .filter(|s| can_send_item(rule.send, rule.vrchat_plus, rule.friend_has_orbiters, ItemKind::FlatPhoto(&s.path)).is_ok())
+        .map(|s| (s.path, s.size, s.info.taken))
+        .collect();
+    shots.sort_by_key(|s| std::cmp::Reverse(s.2));
+    shots.truncate(PICKER_MOST);
+    shots.into_iter().map(|(p, size, _)| (p, size)).collect()
+}
+
+/// The picker of the app's own pictures: only pictures valid to send for the current recipient and send kind,
+/// read on a thread when it opens.
 pub struct Picker {
     to: String,
     origin: Rect,
@@ -972,7 +996,7 @@ const PICKER_MOST: usize = 24;
 
 impl Picker {
     /// Opens for `to`, reading the pictures of the folders the state says (the window never reads the settings file).
-    fn open(ctx: &egui::Context, to: &str, origin: Rect, sessions: std::path::PathBuf, folders: Vec<std::path::PathBuf>) -> Self {
+    fn open(ctx: &egui::Context, to: &str, origin: Rect, sessions: std::path::PathBuf, folders: Vec<std::path::PathBuf>, rule: crate::controller::invite_picture::PickRule) -> Self {
         let list = Arc::new(Mutex::new(None));
         let (fill, ctx) = (list.clone(), ctx.clone());
         // Counted as the window's work while it reads (`crate::window_rest`).
@@ -981,10 +1005,8 @@ impl Picker {
             .name("social-picker".into())
             .spawn(move || {
                 let _working = working;
-                let mut shots: Vec<(std::path::PathBuf, u64, u64)> = crate::worlds::load_gallery(&sessions, &folders).into_iter().flat_map(|w| w.shots).map(|s| (s.path, s.size, s.info.taken)).collect();
-                shots.sort_by_key(|s| std::cmp::Reverse(s.2));
-                shots.truncate(PICKER_MOST);
-                *fill.locked() = Some(shots.into_iter().map(|(p, size, _)| (p, size)).collect());
+                let shots = pickable_shots(crate::worlds::load_gallery(&sessions, &folders), rule);
+                *fill.locked() = Some(shots);
                 ctx.request_repaint();
             })
             .ok();
@@ -1318,5 +1340,59 @@ mod tests {
         assert_eq!(quote.as_deref(), Some("come"));
         let out = Entry { way: Way::Out, kind: Kind::Boop { emoji: None }, ..e };
         assert!(entry_words(&out, "Nova").1.contains("Nova"));
+    }
+
+    #[test]
+    fn social_heading_draws_no_eyebrow() {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 200.0))), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            let main = Rect::from_min_size(pos2(0.0, 0.0), vec2(700.0, 120.0));
+            let r = head(ui, main, "N4N0", "Ask anything", |_, _| {});
+            assert_eq!(r.height(), 56.0);
+        });
+        out.textures_delta.clear();
+        let mut texts = Vec::new();
+        fn visit(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| visit(s, out)),
+                _ => {}
+            }
+        }
+        for cs in &out.shapes {
+            visit(&cs.shape, &mut texts);
+        }
+        assert_eq!(texts, vec!["N4N0", "Ask anything"]);
+    }
+
+    #[test]
+    fn desktop_picker_only_lists_valid_sendable_pictures() {
+        use crate::controller::invite_picture::{PickRule, SendKind};
+        let shot = |name: &str, taken: u64| orbiters_core::visited::Shot {
+            path: std::path::PathBuf::from(name),
+            size: 1024,
+            info: orbiters_core::visited::ShotInfo { taken, ..Default::default() },
+            sha256: None,
+            clean_sha256: None,
+        };
+        let world = crate::worlds::VisitedWorld {
+            id: "wrld_1".into(),
+            name: "Sample".into(),
+            last: 40,
+            visits: 1,
+            shots: vec![shot("a.png", 10), shot("b.gif", 20), shot("c.jpg", 30), shot("d.ply", 40)],
+            layers: std::collections::HashMap::new(),
+            sessions: Vec::new(),
+        };
+        // Invite with VRChat Plus: only flat png/jpg/webp survive, newest first.
+        let rule = PickRule { send: SendKind::Invite, vrchat_plus: true, friend_has_orbiters: false };
+        let got: Vec<String> = pickable_shots(vec![world.clone()], rule).into_iter().map(|(p, _)| p.to_string_lossy().into_owned()).collect();
+        assert_eq!(got, vec!["c.jpg", "a.png"]);
+        // Without VRChat Plus or for Orbiters message / Boop: nothing qualifies.
+        assert!(pickable_shots(vec![world.clone()], PickRule { send: SendKind::Invite, vrchat_plus: false, friend_has_orbiters: false }).is_empty());
+        assert!(pickable_shots(vec![world.clone()], PickRule { send: SendKind::OrbitersMessage, vrchat_plus: true, friend_has_orbiters: true }).is_empty());
+        assert!(pickable_shots(vec![world], PickRule { send: SendKind::Boop, vrchat_plus: true, friend_has_orbiters: false }).is_empty());
     }
 }

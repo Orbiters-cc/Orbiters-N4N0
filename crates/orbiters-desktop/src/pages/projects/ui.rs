@@ -70,7 +70,6 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         tr!("{projects} · {avatars}", projects = tr_n("{count} project", "{count} projects", registered as u64), avatars = tr_n("{count} avatar", "{count} avatars", avatars as u64))
     };
     let header = Header {
-        caption: orbiters_i18n::tr("Create & prepare"),
         title: orbiters_i18n::tr("Unity projects"),
         sub: &sub,
         busy: state.scanning(),

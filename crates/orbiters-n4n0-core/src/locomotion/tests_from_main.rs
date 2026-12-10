@@ -223,7 +223,9 @@ fn same_system_round_trip_is_exact_for_every_system() {
     assert_eq!(plan_v7.last_value("LocoFix/VRPronePose"), Some(&OscValue::Int(0)));
     assert_eq!(plan_v7.last_value("LocoFix/LocoFloat"), Some(&OscValue::Float(0.45)));
     assert!(plan_v7.messages.iter().any(|m| m.param == "LocoFix/LocoFloatReapply" && m.value == OscValue::Bool(true)));
-    assert!(plan_v7.messages.iter().any(|m| m.delay_ms == 150 && m.param == "LocoFix/LocoFloatReapply" && m.value == OscValue::Bool(false)));
+    // Batch 1210: steps that wait for VRChat, so the pulse's times are relative: released at least 150 ms after it was set.
+    let on = plan_v7.messages.iter().find(|m| m.param == "LocoFix/LocoFloatReapply" && m.value == OscValue::Bool(true)).unwrap().delay_ms;
+    assert!(plan_v7.messages.iter().any(|m| m.param == "LocoFix/LocoFloatReapply" && m.value == OscValue::Bool(false) && m.delay_ms >= on + 150));
 
     // 3. WetCat Locomotion 6.02: crouch meditate sit (0.375) + stationary + float 0.5.
     let v6_vals = BTreeMap::from([

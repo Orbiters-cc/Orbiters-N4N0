@@ -101,6 +101,7 @@ mod friend_watch_ui;
 mod invite_me;
 mod world_favorites;
 mod window_rest;
+mod win_cover;
 mod worlds;
 mod window;
 mod words;

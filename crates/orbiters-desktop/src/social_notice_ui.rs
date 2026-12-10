@@ -443,7 +443,7 @@ pub fn prime_art(url: &str, user: Option<&str>, backend: &Ctl, snap: &crate::sta
     });
 }
 
-fn art_version(url: &str) -> u32 {
+pub(crate) fn art_version(url: &str) -> u32 {
     if url.is_empty() {
         return 0;
     }
@@ -452,7 +452,7 @@ fn art_version(url: &str) -> u32 {
     if slot.url == url && slot.image.is_some() { slot.version } else { 0 }
 }
 
-fn art_texture(ctx: &Context, url: &str) -> Option<TextureId> {
+pub(crate) fn art_texture(ctx: &Context, url: &str) -> Option<TextureId> {
     if url.is_empty() {
         return None;
     }
@@ -486,14 +486,6 @@ pub fn paint_group_photo_vr(p: &Painter, card: &GroupPhotoCard, hover: Option<Pa
 pub fn paint_want_to_play_vr(p: &Painter, card: &WantToPlayCard, hover: Option<Part>) {
     let pic = art_texture(p.ctx(), &card.from_icon);
     paint_want_to_play(p, Pos2::ZERO, PLAY_VR_S, GROUND, card, pic, hover);
-}
-
-pub fn group_look(card: &GroupPhotoCard) -> u64 {
-    crate::overlay::floating::prompt::look_of((card.id, &card.group_name, &card.title, &card.message, &card.author_name, art_version(&card.group_icon), format!("{:?}", card.action)))
-}
-
-pub fn play_look(card: &WantToPlayCard) -> u64 {
-    crate::overlay::floating::prompt::look_of((card.id, &card.from_name, &card.subtitle, card.can_invite, art_version(&card.from_icon), format!("{:?}", card.action)))
 }
 
 // --- Desktop window rendering (bottom-right stack) ---
@@ -710,105 +702,6 @@ pub fn auto_invite_banner(ui: &mut egui::Ui, ctl: &Ctl, status: &AutoInviteStatu
         ctl.social_notice(SocialNoticeCommand::StopAutoInvite);
     }
     ui.ctx().request_repaint_after(std::time::Duration::from_secs(15));
-}
-
-// --- Desktop overlay integration (`desk_notice::Shown`) ---
-
-#[cfg(windows)]
-impl crate::overlay::orbit::desk_notice::Shown for GroupPhotoCard {
-    type Part = Part;
-    fn id(&self) -> u64 {
-        self.id
-    }
-    fn up(&self, now_ms: u64) -> bool {
-        GroupPhotoCard::up(self, now_ms)
-    }
-    fn size(&self) -> Vec2 {
-        GROUP_CARD
-    }
-    fn part_at(&self, p: Pos2) -> Option<Part> {
-        group_part_at(self, p)
-    }
-    fn look(&self, _now_ms: u64) -> u64 {
-        group_look(self)
-    }
-    fn paint(&self, p: &Painter, zoom: f32, hover: Option<Part>, _now_ms: u64) {
-        let pic = art_texture(p.ctx(), &self.group_icon);
-        paint_group_photo(p, Pos2::ZERO, zoom, GROUND, self, pic, hover);
-    }
-    fn press(&self, backend: &Ctl, part: Part) {
-        match part {
-            Part::Primary => backend.social_notice(SocialNoticeCommand::GroupPhotoInviteMe { id: self.id }),
-            Part::Close => backend.social_notice(SocialNoticeCommand::DismissGroupPhoto { id: self.id }),
-        }
-    }
-    fn held(&self, backend: &Ctl) {
-        backend.social_notice(SocialNoticeCommand::HeldGroupPhoto { id: self.id });
-    }
-    fn pointed(&self, backend: &Ctl) {
-        backend.social_notice(SocialNoticeCommand::PointedGroupPhoto { id: self.id });
-    }
-    fn goes_on_press(&self, part: Part) -> bool {
-        part == Part::Close
-    }
-    fn opacity(&self, now_ms: u64) -> f32 {
-        opacity_of(self.until_ms, self.for_ms, now_ms)
-    }
-    fn keyed(&self) -> Vec<(Part, Rect)> {
-        group_keyed(self)
-    }
-}
-
-#[cfg(windows)]
-impl crate::overlay::orbit::desk_notice::Shown for WantToPlayCard {
-    type Part = Part;
-    fn id(&self) -> u64 {
-        self.id
-    }
-    fn up(&self, now_ms: u64) -> bool {
-        WantToPlayCard::up(self, now_ms)
-    }
-    fn size(&self) -> Vec2 {
-        PLAY_CARD
-    }
-    fn part_at(&self, p: Pos2) -> Option<Part> {
-        play_part_at(self, p)
-    }
-    fn look(&self, _now_ms: u64) -> u64 {
-        play_look(self)
-    }
-    fn paint(&self, p: &Painter, zoom: f32, hover: Option<Part>, _now_ms: u64) {
-        let pic = art_texture(p.ctx(), &self.from_icon);
-        paint_want_to_play(p, Pos2::ZERO, zoom, GROUND, self, pic, hover);
-    }
-    fn press(&self, backend: &Ctl, part: Part) {
-        match part {
-            Part::Primary => {
-                if self.can_invite {
-                    backend.social_notice(SocialNoticeCommand::WantToPlayAct { id: self.id });
-                } else {
-                    backend.show_page(&format!("social-user:{}", self.from_id)); // i18n: not shown (route id)
-                    backend.social_notice(SocialNoticeCommand::DismissWantToPlay { id: self.id });
-                }
-            }
-            Part::Close => backend.social_notice(SocialNoticeCommand::DismissWantToPlay { id: self.id }),
-        }
-    }
-    fn held(&self, backend: &Ctl) {
-        backend.social_notice(SocialNoticeCommand::HeldWantToPlay { id: self.id });
-    }
-    fn pointed(&self, backend: &Ctl) {
-        backend.social_notice(SocialNoticeCommand::PointedWantToPlay { id: self.id });
-    }
-    fn goes_on_press(&self, part: Part) -> bool {
-        part == Part::Close || !self.can_invite
-    }
-    fn opacity(&self, now_ms: u64) -> f32 {
-        opacity_of(self.until_ms, self.for_ms, now_ms)
-    }
-    fn keyed(&self) -> Vec<(Part, Rect)> {
-        play_keyed(self)
-    }
 }
 
 #[cfg(test)]

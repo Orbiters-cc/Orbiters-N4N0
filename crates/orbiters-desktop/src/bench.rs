@@ -411,7 +411,7 @@ impl Bench {
     /// The viewer's centre (the 3D view covers the window below the title bar).
     fn centre(ctx: &egui::Context) -> Pos2 {
         let r = ctx.content_rect();
-        pos2(r.center().x, (r.top() + crate::app::TITLE_H + r.bottom()) * 0.5)
+        pos2(r.center().x, (r.top() + crate::pages::TITLE_H + r.bottom()) * 0.5)
     }
 
     /// Prints the frames each second from another thread (so that nothing wakes the window to count), then the

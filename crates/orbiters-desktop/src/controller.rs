@@ -755,6 +755,7 @@ pub mod picture_repair;
 mod rig;
 mod scan;
 mod service_accounts;
+pub mod picture_source;
 pub mod shares;
 pub mod update;
 mod videos;

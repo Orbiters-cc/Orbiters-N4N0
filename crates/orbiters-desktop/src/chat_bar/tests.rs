@@ -466,7 +466,7 @@ impl Window {
 
     fn strip(&self) -> Strip {
         let w = self.size.x;
-        Strip::new(Rect::from_min_size(Pos2::ZERO, self.size), crate::app::TITLE_H, NAME_END, w - WINDOWS_BUTTONS)
+        Strip::new(Rect::from_min_size(Pos2::ZERO, self.size), crate::pages::TITLE_H, NAME_END, w - WINDOWS_BUTTONS)
     }
 
     fn bar(&self) -> Rect {

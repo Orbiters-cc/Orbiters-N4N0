@@ -278,6 +278,16 @@ pub fn look_of(parts: impl std::hash::Hash) -> u64 {
     h.finish()
 }
 
+/// A digest of what a group photo announcement shows ([`crate::social_notice_ui`]) besides its part under the pointer and the language.
+pub fn group_look(card: &crate::parts::social_notice::GroupPhotoCard) -> u64 {
+    look_of((card.id, &card.group_name, &card.title, &card.message, &card.author_name, crate::social_notice_ui::art_version(&card.group_icon), format!("{:?}", card.action)))
+}
+
+/// A digest of what a friend's "want to play" card shows ([`crate::social_notice_ui`]) besides its part under the pointer and the language.
+pub fn play_look(card: &crate::parts::social_notice::WantToPlayCard) -> u64 {
+    look_of((card.id, &card.from_name, &card.subtitle, card.can_invite, crate::social_notice_ui::art_version(&card.from_icon), format!("{:?}", card.action)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

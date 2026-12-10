@@ -930,7 +930,7 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         morph.set_origin(o);
     }
     let screen = ctx.content_rect();
-    let area = Rect::from_min_max(pos2(screen.left(), screen.top() + crate::app::TITLE_H), screen.max);
+    let area = Rect::from_min_max(pos2(screen.left(), screen.top() + crate::pages::TITLE_H), screen.max);
     let target = area.shrink2(vec2((area.width() * 0.04).clamp(16.0, 56.0), (area.height() * 0.04).clamp(14.0, 40.0)));
     let f = morph.frame(&ctx, target);
     if f.closed {

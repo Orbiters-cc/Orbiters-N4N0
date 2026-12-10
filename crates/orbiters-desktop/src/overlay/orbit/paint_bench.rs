@@ -1038,7 +1038,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let upload = args.iter().any(|a| a == "--upload");
     RETRO.store(args.iter().any(|a| a == "--retro"), std::sync::atomic::Ordering::Relaxed);
     if let Some(look) = value("--appearance") {
-        let _ = APPEARANCE.set(crate::screenshot::appearance::parse(&look).context("--appearance <palette>[:<font>[:<background>[:<colours>]]]")?); // i18n: not shown (a developer's benchmark command)
+        let _ = APPEARANCE.set(crate::appearance::parse(&look).context("--appearance <palette>[:<font>[:<background>[:<colours>]]]")?); // i18n: not shown (a developer's benchmark command)
     }
     // What is timed never waits for a thread: a sheet's ground is there before the first turn that paints on it.
     super::ground::make_at_once(true);

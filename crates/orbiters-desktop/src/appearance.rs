@@ -143,11 +143,10 @@ pub fn backdrop(a: &AppearanceSettings) -> Backdrop {
     backdrop_in(scene(a.background), a.background_colors, a.accent)
 }
 
-/// Takes up the colours and the font `settings` ask for in this process; `woken` once a font being read is there.
-pub fn follow(settings: &Settings, woken: impl FnOnce() + Send + 'static) {
-    // The menus beside VRChat's lay the window's background under their sheets: their words are as readable over it as the window's are.
-    crate::overlay::orbit::ground::follow(&settings.appearance);
-    theme::set_look_over(&look(&settings.appearance), crate::overlay::orbit::ground::brightest());
+/// Takes up the colours and the font `settings` ask for in this process, the words' steps for lying on `over` at its brightest (the
+/// menus beside VRChat's: the sheets' ground, `overlay::orbit::ground::follow_settings`); `woken` once a font being read is there.
+pub fn follow(settings: &Settings, over: Option<Color32>, woken: impl FnOnce() + Send + 'static) {
+    theme::set_look_over(&look(&settings.appearance), over);
     faces::choose(&settings.appearance.font, woken);
 }
 
@@ -529,6 +528,38 @@ pub fn service_tone(health: crate::controller::vrchat_service::Health) -> orbite
     }
 }
 
+/// A look as the screenshots' and the paint bench's `--appearance <palette>[:<font>[:<background>[:<its colours>]]]` says it.
+pub(crate) fn parse(text: &str) -> Option<AppearanceSettings> {
+    let mut parts = text.split(':');
+    let mut a = AppearanceSettings::default();
+    let palette = parts.next().unwrap_or_default();
+    if !palette.is_empty() {
+        PALETTES.iter().find(|p| p.name.eq_ignore_ascii_case(palette))?.apply(&mut a);
+    }
+    // No font named: the look's own (Nunito); named empty (`aurora::`), Orbiters' own face.
+    if let Some(font) = parts.next() {
+        a.font = font.to_string();
+    }
+    // A background named: drawn in the palette's own colours unless a fourth part names others (the default look's are the accent's).
+    if let Some(id) = parts.next().filter(|b| !b.is_empty()) {
+        a.background = background_named(id)?;
+        a.background_colors = BackgroundColors::Own;
+    }
+    // A fourth part: the colours the background is drawn in, as Settings names them in its file (`accent`, `aurora`...).
+    if let Some(colors) = parts.next().filter(|c| !c.is_empty()) {
+        a.background_colors = serde_json::from_value(serde_json::Value::String(colors.to_string())).ok()?;
+    }
+    Some(a)
+}
+
+/// A background by its scene's id (`pattern-waves`), or `picture`.
+pub(crate) fn background_named(id: &str) -> Option<Background> {
+    if id == "picture" {
+        return Some(Background::Picture);
+    }
+    BACKGROUNDS.into_iter().find(|b| scene(*b).id() == id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -536,6 +567,16 @@ mod tests {
     use std::time::Duration;
 
     const MOVING: Motion = Motion { animate: true, while_playing: false, reduced: false, focused: true, playing: false, resting: false };
+
+    /// `--appearance` (the screenshots', the paint bench's).
+    #[test]
+    fn a_look_names_its_background_s_colours_too() {
+        let a = parse("orbiters:nunito:pattern-waves:accent").unwrap();
+        assert_eq!((a.accent, a.font.as_str(), a.background, a.background_colors), (ACCENT, "nunito", Background::PatternWaves, BackgroundColors::Accent));
+        // Without the fourth part, the palette's own stay.
+        assert_eq!(parse("orbiters:nunito:pattern-waves").unwrap().background_colors, BackgroundColors::Own);
+        assert!(parse("orbiters:nunito:pattern-waves:no-such-colours").is_none());
+    }
 
     #[test]
     fn a_background_moves_only_where_it_is_looked_at_and_costs_a_game_nothing() {

@@ -116,4 +116,55 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             library: None,
         });
     }
+
+    // Avatar thumbnail photoshoot hover icons & studio modal states (appended at end per batch rules).
+    for name in [
+        "projects-thumbshoot-hover",
+        "projects-thumbshoot-hover-signed-out",
+        "projects-thumbshoot-loading",
+        "projects-thumbshoot-ready",
+        "projects-thumbshoot-effects",
+        "projects-thumbshoot-text",
+        "projects-thumbshoot-saving",
+        "projects-thumbshoot-signin",
+        "projects-thumbshoot-needs-package",
+    ] {
+        let mut snapshot = base.clone();
+        snapshot.account.state = AccountState::SignedIn { username: "Desktop Tester".into() };
+        let signed_out = matches!(name, "projects-thumbshoot-hover-signed-out" | "projects-thumbshoot-signin");
+        snapshot.vrchat_login = crate::controller::vrchat_login::Status {
+            allowed: true,
+            user: (!signed_out).then(|| orbiters_core::vrchat_api::User {
+                id: "usr_screenshot".into(),
+                display_name: "Desktop Tester".into(),
+                ..Default::default()
+            }),
+            verified_for: (!signed_out).then(|| orbiters_core::launcher::VerifiedFor {
+                epoch: 1,
+                member: "00000000000000000000000000000b29".into(),
+                user: Some("usr_screenshot".into()),
+            }),
+            upload: (name == "projects-thumbshoot-saving").then(|| crate::controller::vrchat_login::PictureUpload {
+                serial: 1,
+                id: "avtr_00000000-0000-4000-8000-000000000000".into(),
+                step: Some(orbiters_core::vrchat_api::Step::Uploading),
+                outcome: None,
+            }),
+            ..Default::default()
+        };
+        scenarios.push(Scenario {
+            name,
+            page: Page::Projects,
+            snapshot,
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        });
+    }
 }

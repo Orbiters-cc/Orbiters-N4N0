@@ -1618,7 +1618,12 @@ impl Controller {
                 let others = intent.before.len().saturating_sub(1);
                 if g::whole_list(&roles, others, |id| intent.before.contains(&known_id(id))) { Ok(Done::Roles(roles)) } else { Err(GroupFailure::Unknown) }
             }),
-            Write::CreatePost { group, draft, .. } => c.create_post(group, draft, leave).map(Done::Post),
+            Write::CreatePost { group, draft, .. } => c.create_post(group, draft, leave).map(|post| {
+                if draft.group_photo && draft.auto_invite {
+                    self.social_notice_start_auto_invite(group.clone(), sealed.group_name.clone(), me.to_string());
+                }
+                Done::Post(post)
+            }),
             Write::DeletePost { group, post } => c.delete_post(group, &post.id, leave).map(|_| Done::PostDeleted { post: post.id.clone() }),
             Write::ApplyArt { group, slot, file, .. } => c.set_group_art(group, *slot, file, leave).map(|mut now| {
                 if let Some(then) = &last.group {
@@ -1999,7 +2004,8 @@ fn scope_user(scope: &Scope) -> Result<String, Failure> {
 fn clean_post(draft: PostDraft) -> Result<PostDraft, Failure> {
     let title = draft.title.trim().to_string();
     let text = draft.text.trim().to_string();
-    if title.is_empty() || text.is_empty() || title.chars().count() > g::POST_TITLE_MAX || text.chars().count() > g::POST_TEXT_MAX {
+    let wire = g::format_post_text(&text, draft.group_photo);
+    if title.is_empty() || text.is_empty() || title.chars().count() > g::POST_TITLE_MAX || wire.chars().count() > g::POST_TEXT_MAX {
         return Err(Failure::Api(GroupFailure::Invalid));
     }
     if draft.role_ids.len() > 32 || draft.role_ids.iter().any(|r| !g::is_role_id(r)) {

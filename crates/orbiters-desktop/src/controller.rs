@@ -297,6 +297,10 @@ pub struct Controller {
     pub(crate) avatar_cache: Mutex<avatar_cache::AvatarCache>,
     /// Friend alerts (controller/friend_watch.rs): read once, the alerts' numbers, the one held back.
     friend_watch: Mutex<friend_watch::Runtime>,
+    /// Shared social notifications (group photo announcements, want-to-play alerts, auto-invite session).
+    social_notice: Mutex<social_notice::Runtime>,
+    /// Weak self-handle so `&Controller` observers inside `publish()` can spawn short background tasks.
+    self_weak: std::sync::Weak<Controller>,
     /// VRChat service accounts (controller/service_accounts.rs): the environment of the list in force, its next read.
     service_accounts: Mutex<service_accounts::Runtime>,
     /// Social (controller/social.rs): the account's conversations and places, the friend alert written last.
@@ -706,6 +710,7 @@ pub(crate) mod streak;
 mod cleanup;
 mod dolly;
 pub mod friend_watch;
+pub mod social_notice;
 pub mod social;
 pub mod social_messages;
 #[cfg(test)]
@@ -893,6 +898,8 @@ impl Controller {
             avatar_gun: Mutex::new(avatar_gun::Runtime::default()),
             avatar_cache: Mutex::new(avatar_cache::AvatarCache::here()),
             friend_watch: Mutex::new(friend_watch::Runtime::default()),
+            social_notice: Mutex::new(social_notice::Runtime::default()),
+            self_weak: me.clone(),
             service_accounts: Mutex::new(service_accounts::Runtime::default()),
             social: Mutex::new(social::Runtime::default()),
             presence_pub: Mutex::new(()),
@@ -935,6 +942,10 @@ impl Controller {
             quitting: AtomicBool::new(false),
             perf_last: Mutex::new(None),
         })
+    }
+
+    pub(super) fn shared(&self) -> Option<Shared> {
+        self.self_weak.upgrade()
     }
 
     /// What tracking smoothing's driver does now, as the service's keeper found it.
@@ -1175,6 +1186,7 @@ impl Controller {
         // VRChat across devices (sync 1130 S): an invite, a request or a boop told once on this device.
         if !orbiters_core::slice::Slice::same(&previous.launcher, &s.launcher) {
             self.vrchat_arrivals(&s);
+            self.social_notice_observe(&s);
         }
     }
 

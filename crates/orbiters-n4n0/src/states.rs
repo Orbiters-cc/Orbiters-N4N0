@@ -187,6 +187,7 @@ impl StatesRuntime {
             system_name: d.name.clone(),
             unwritable: d.unwritable.clone(),
             has_float: d.has_float,
+            secondary_systems: d.secondary_systems.clone(),
         });
         StatesView { avatar_id: avatar.map(str::to_string), avatar_name: name, states, note: self.note.clone(), saving: self.saving, avatars, locomotion }
     }

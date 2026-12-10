@@ -493,7 +493,7 @@ struct Recents {
     /// What the gallery shows of it, in its filter, and that as tiles.
     shown_index: Vec<usize>,
     shown: panels::Gallery,
-    arranged: Option<(panels::GalleryFilter, orbiters_core::settings::GalleryLayout, orbiters_i18n::Language, Option<String>)>,
+    arranged: Option<(panels::GalleryFilter, orbiters_core::settings::GalleryLayout, orbiters_i18n::Language, Option<String>, Option<crate::controller::invite_picture::PickRule>)>,
     /// The set open of one place's captures: one tile stood for them in the gallery. This is its place's name, for its heading, as the list has it now; what is in it is
     /// `set_members`.
     set: Option<String>,
@@ -690,14 +690,14 @@ impl Recents {
         changed
     }
 
-    /// Makes the tiles again when the list, its filter or its layout changed. Says whether they did.
-    fn arrange(&mut self, filter: panels::GalleryFilter, layout: orbiters_core::settings::GalleryLayout) -> bool {
+    /// Makes the tiles again when the list, its filter, its layout or its Social-picking rule changed. Says whether they did.
+    fn arrange(&mut self, filter: panels::GalleryFilter, layout: orbiters_core::settings::GalleryLayout, picking: Option<crate::controller::invite_picture::PickRule>) -> bool {
         // The language is part of what it was arranged for: a title the list makes up (a world with no name) is in it.
         let language = orbiters_i18n::language();
-        if self.arranged == Some((filter, layout, language, self.set.clone())) {
+        if self.arranged == Some((filter, layout, language, self.set.clone(), picking)) {
             return false;
         }
-        self.arranged = Some((filter, layout, language, self.set.clone()));
+        self.arranged = Some((filter, layout, language, self.set.clone(), picking));
         self.shown_index.clear();
         let mut items: Vec<Recent> = Vec::new();
         let mut last: Option<usize> = None;
@@ -707,17 +707,31 @@ impl Recents {
         let set = self.set.clone();
         for (i, r) in self.loaded.iter_mut().enumerate() {
             r.at = None;
-            // Only 3D is what shows in 3D (Enzo: "a filter to only show the 3D ones"): a recording with none made yet is not one.
-            if !(filter == panels::GalleryFilter::All || (r.session && r.has_view)) {
-                continue;
-            }
-            if set.is_some() && !self.set_members.contains(&r.key) {
-                continue;
+            if let Some(rule) = picking {
+                use crate::controller::invite_picture::{can_send_item, ItemKind};
+                let allowed = match &r.source {
+                    crate::worlds::Picture::Shot { path, .. } if !r.session => {
+                        can_send_item(rule.send, rule.vrchat_plus, rule.friend_has_orbiters, ItemKind::FlatPhoto(path)).is_ok()
+                    }
+                    _ => can_send_item(rule.send, rule.vrchat_plus, rule.friend_has_orbiters, ItemKind::Capture3d).is_ok(),
+                };
+                if !allowed {
+                    continue;
+                }
+            } else {
+                // Only 3D is what shows in 3D (Enzo: "a filter to only show the 3D ones"): a recording with none made yet is not one.
+                if !(filter == panels::GalleryFilter::All || (r.session && r.has_view)) {
+                    continue;
+                }
+                if set.is_some() && !self.set_members.contains(&r.key) {
+                    continue;
+                }
             }
             // Captures of one place one after the other are one tile, with how many (round 11's judges: three alike in a row could not be told apart); it opens to them.
             // Photos of one place too, taken within the hour of the one before (round 13's judges: four alike, "Sky Dream, 1 h ago").
+            // While picking for Social, keep every valid photo directly pickable without grouping into sets.
             let alike = |j: usize| keys[j] == keys[i] && (r.session || taken[j].abs_diff(taken[i]) <= 3_600);
-            if set.is_none() && !r.title.is_empty() && last.is_some_and(alike) {
+            if picking.is_none() && set.is_none() && !r.title.is_empty() && last.is_some_and(alike) {
                 let at = self.shown_index.len() - 1;
                 r.at = Some(at);
                 items[at].count += 1;
@@ -1047,6 +1061,8 @@ pub struct Panels {
     length_held: Option<(orbiters_core::settings::Photo3dLength, Instant)>,
     /// The assistant switched on Ask N4N0's corner, and when: shown at once, until the settings say the same.
     assistant_held: Option<(bool, Instant)>,
+    /// "Keep sitting / laying state across avatar switch" switched on Avatar state, until the settings say the same.
+    keep_pose_held: Option<(bool, Instant)>,
     /// A smoothing slider held, where it is seen; saved when let go.
     smoothing_held: Option<(panels::Smoothed, u16)>,
     /// The FPS booster's sheet: its Details page, its one question, and the stop a press is held on.
@@ -1342,6 +1358,7 @@ impl Panels {
             hue_held: None,
             length_held: None,
             assistant_held: None,
+            keep_pose_held: None,
             smoothing_held: None,
             booster_details: false,
             booster_asking: false,
@@ -2976,7 +2993,8 @@ impl Panels {
         }
         // All tools shows the newest of them too.
         let in_gallery = matches!(self.facts.sheet, Some(Sheet::Pictures | Sheet::All));
-        let gallery_navigation_changed = self.recents.arranged.as_ref().is_some_and(|(filter, _, _, set)| *filter != self.facts.gallery_filter || set != &self.recents.set);
+        let pick_rule = (self.facts.sheet == Some(Sheet::Pictures) && self.social_picking).then(|| self.social_pick_rule(snap));
+        let gallery_navigation_changed = self.recents.arranged.as_ref().is_some_and(|(filter, _, _, set, picking)| *filter != self.facts.gallery_filter || set != &self.recents.set || *picking != pick_rule);
         let listed = in_gallery && self.recents.follow((library, crate::worlds::picture_revision()), snap.settings.sessions_dir.clone(), snap.settings.picture_folders.clone());
         // An open set's heading follows its place's name, when the list read again has another for it.
         if listed && self.facts.gallery_set.is_some() {
@@ -2985,7 +3003,7 @@ impl Panels {
             }
         }
         let old_gallery = self.facts.recent.clone();
-        let arranged = in_gallery && self.recents.arrange(self.facts.gallery_filter, snap.settings.photos_layout);
+        let arranged = in_gallery && self.recents.arrange(self.facts.gallery_filter, snap.settings.photos_layout, pick_rule);
         if listed || arranged {
             if self.facts.sheet == Some(Sheet::Pictures) {
                 let index = |n: usize| old_gallery.get(n).and_then(|old| self.recents.shown.iter().position(|new| new.dir == old.dir));
@@ -3061,11 +3079,18 @@ impl Panels {
                 }
             }
         }
+        if self.keep_pose_held.is_some_and(|(on, at)| on == snap.settings.n4n0.keep_pose() || at.elapsed() >= ASSISTANT_HELD_FOR) {
+            self.keep_pose_held = None;
+        }
         let facts_at = Instant::now();
         let facts = self.facts_of(snap);
         super::record_phase(4, facts_at.elapsed());
         if facts != self.facts {
-            if facts.sheet == Some(Sheet::Menu) && facts.history != self.facts.history {
+            if facts.sheet == Some(Sheet::Menu)
+                && (facts.history != self.facts.history
+                    || facts.states_locomotion != self.facts.states_locomotion
+                    || facts.keep_pose != self.facts.keep_pose)
+            {
                 self.stage.host.dirty = true;
             }
             self.facts = facts;
@@ -3269,6 +3294,7 @@ impl Panels {
             recent: if self.facts.sheet == Some(Sheet::Pictures) { self.recents.shown.clone() } else { panels::Gallery::none() },
             gallery_filter: self.facts.gallery_filter,
             gallery_reading: self.recents.rx.is_some() && self.recents.loaded.is_empty(),
+            social_picking: self.facts.sheet == Some(Sheet::Pictures) && self.social_picking,
             opened: self.facts.opened,
             view_full: self.facts.view_full,
             opened_picture: None,
@@ -3328,6 +3354,10 @@ impl Panels {
             voice_mic: self.facts.voice_mic.clone(),
             n4n0_mic: self.facts.n4n0_mic.clone(),
             can_states: menu.states_ready,
+            states_locomotion: (snap.n4n0.states.locomotion.is_some() || snap.n4n0.states.avatar_id.is_some()).then(|| {
+                panels::states_sheet::locomotion_line(snap.n4n0.states.locomotion.as_ref(), snap.n4n0.states.avatar_id.is_some())
+            }),
+            keep_pose: self.keep_pose_now(snap),
             can_copy_playing: !layout::target_state(menu, Target::CopyPlaying).hidden,
             // Where a card can be dropped at all: Drop link then does it in one press, copied or not.
             can_drop_playing: menu.can_drop,
@@ -3386,7 +3416,16 @@ impl Panels {
             tracking: snap.n4n0.tracking.as_ref().map(|t| (snap.settings.tracking.enabled, snap.settings.tracking.ms, t.note.clone())),
             tracking_note: snap.n4n0.tracking_note.clone(),
             smoothing_held: self.smoothing_held,
-            social: panels::social_sheet::facts(snap, &self.social, orbiters_core::launcher_seen::now(), self.facts.desktop, self.stage.host.menu.layout, self.assistant_now(snap), self.social_list_at()),
+            social: {
+                let mut s = panels::social_sheet::facts(snap, &self.social, orbiters_core::launcher_seen::now(), self.facts.desktop, self.stage.host.menu.layout, self.assistant_now(snap), self.social_list_at());
+                if self.facts.sheet == Some(Sheet::Social)
+                    && !snap.settings.reduce_motion
+                    && (s.play_intent.as_ref().is_some_and(|p| p.brightness > 0.0) || !s.play_grid.is_empty())
+                {
+                    s.play_phase = ((orbiters_n4n0::unix_ms() / 125) % (crate::play_intent_ui::OVERLAY_PHASE_STEPS as u64)) as u8;
+                }
+                s
+            },
             avatar_gun: if self.facts.sheet == Some(Sheet::AvatarGun) { panels::avatar_gun_sheet::facts(&self.gun_store, snap, self.gun_picked.as_ref().map(|(id, _)| id.as_str())) } else { Default::default() },
             can_avatar_gun: snap.avatar_gun.gun,
             public_avatars: if self.facts.sheet == Some(Sheet::PublicAvatars) { panels::public_avatars_sheet::facts_for(&self.avatars, snap, self.avatars_typing, self.facts.desktop, self.avatars_cursor, self.stage.host.menu.layout) } else { Default::default() },
@@ -3653,8 +3692,10 @@ impl Panels {
                         Some(Sheet::Menu) => {
                             let menu = self.stage.presented_scene.as_ref().and_then(|s| s.menu()).unwrap_or(&self.stage.host.menu);
                             let recent_count = self.history.videos().map_or(0, |v| v.len().min(panels::history_sheet::RECENT_MAX));
-                            // YouTube's History button & empty-query recent videos (check before desktop KEYS_TOP filter).
-                            if let Some(hit) = panels::history_sheet::menu_hit(menu, desktop, recent_count, p) {
+                            if panels::states_sheet::on_states(menu) {
+                                panels::states_sheet::menu_hit(menu, p)
+                            } else if let Some(hit) = panels::history_sheet::menu_hit(menu, desktop, recent_count, p) {
+                                // YouTube's History button & empty-query recent videos (check before desktop KEYS_TOP filter).
                                 Some(hit)
                             } else if desktop && menu.shows_keyboard() && p.y >= KEYS_TOP {
                                 None
@@ -3724,6 +3765,8 @@ impl Panels {
                     let h = self.takeover.as_ref().and_then(|p| p.hover)?;
                     if h == panels::history_sheet::ON_MENU {
                         Some(Action::VideoHistory)
+                    } else if h == panels::states_sheet::KEEP_POSE_HIT {
+                        Some(Action::KeepPoseToggle)
                     } else {
                         panels::history_sheet::recent_index(h).map(Action::HistoryCopy)
                     }
@@ -3820,6 +3863,13 @@ impl Panels {
                 self.act(Action::VideoHistory, snap, &mut out);
                 return out;
             }
+            // "Keep sitting / laying state across avatar switch" on the Avatar state sheet.
+            Some(Sheet::Menu) if self.takeover.as_ref().and_then(|p| p.hover) == Some(panels::states_sheet::KEEP_POSE_HIT) => {
+                crate::usage::press(&usage_name(&Action::KeepPoseToggle));
+                out.clicked = true;
+                self.act(Action::KeepPoseToggle, snap, &mut out);
+                return out;
+            }
             // Recently watched video suggestion on empty YouTube search: one press plays (copies link).
             Some(Sheet::Menu) if self.takeover.as_ref().and_then(|p| p.hover).and_then(panels::history_sheet::recent_index).is_some() => {
                 let i = self.takeover.as_ref().and_then(|p| p.hover).and_then(panels::history_sheet::recent_index).unwrap();
@@ -3834,13 +3884,27 @@ impl Panels {
                     if let Some(element) = panel.hover {
                         let host = &mut self.stage.host;
                         let shown = self.stage.presented_scene.as_ref().and_then(|s| s.menu()).unwrap_or(&host.menu);
-                        let page = layout::cached(ScreenPage::of(shown));
-                        if let Some(e) = page.elements.get(element) {
-                            if !menu_press_compatible(shown, &host.menu, element) { return out; }
+                        let target = if panels::states_sheet::on_states(shown) {
+                            if shown.page != host.menu.page
+                                || !host.menu.open
+                                || shown.states != host.menu.states
+                                || shown.state_page != host.menu.state_page
+                                || shown.states_ready != host.menu.states_ready
+                            {
+                                return out;
+                            }
+                            panels::states_sheet::hit_target(shown, element)
+                        } else {
+                            let page = layout::cached(ScreenPage::of(shown));
+                            page.elements
+                                .get(element)
+                                .filter(|_| menu_press_compatible(shown, &host.menu, element))
+                                .map(|e| e.target)
+                        };
+                        if let Some(target) = target {
                             panel.pressed = Some(element);
                             out.clicked = true;
-                            crate::usage::press(&crate::usage::stable_name(&format!("Menu({:?})", e.target)));
-                            let target = e.target;
+                            crate::usage::press(&crate::usage::stable_name(&format!("Menu({target:?})")));
                             let was_keyboard = host.menu.shows_keyboard();
                             let effects = host.press(target);
                             let now_keyboard = host.menu.shows_keyboard();
@@ -4225,14 +4289,20 @@ impl Panels {
                 self.open_sheet(Sheet::Pictures, mark("Pictures"), snap);
             }
             // Picking a picture for Social's message: the picture pressed goes on the message, and Social comes back.
+            // Uses the same shared `invite_picture::can_send_item` rule that filtered the picker before showing.
             Action::Capture(n) if self.social_picking && self.recents.set.is_none() => {
+                let rule = self.social_pick_rule(snap);
                 self.social_picking = false;
-                // A picture file VRChat takes (`controller::invite_picture::KINDS`); a 3D capture is no picture to send.
-                let picked = self.recents.tile(n).and_then(|recent| match &recent.source {
-                    crate::worlds::Picture::Shot { path, .. } if path.extension().and_then(|e| e.to_str()).is_some_and(|e| crate::controller::invite_picture::KINDS.contains(&e.to_ascii_lowercase().as_str())) => {
-                        Some((path.clone(), recent.title.clone(), recent.image.clone()))
+                let picked = self.recents.tile(n).and_then(|recent| {
+                    use crate::controller::invite_picture::{can_send_item, ItemKind};
+                    match &recent.source {
+                        crate::worlds::Picture::Shot { path, .. }
+                            if !recent.session && can_send_item(rule.send, rule.vrchat_plus, rule.friend_has_orbiters, ItemKind::FlatPhoto(path)).is_ok() =>
+                        {
+                            Some((path.clone(), recent.title.clone(), recent.image.clone()))
+                        }
+                        _ => None,
                     }
-                    _ => None,
                 });
                 match picked {
                     Some((path, title, image)) => {
@@ -4241,7 +4311,16 @@ impl Panels {
                     }
                     None => {
                         if let Some(to) = self.social_person(snap) {
-                            self.social.said = Some((to, false, orbiters_i18n::tr("Only a picture can go with an invite: choose one of your pictures.").to_string(), Instant::now()));
+                            let why = crate::controller::invite_picture::can_send_item(
+                                rule.send,
+                                rule.vrchat_plus,
+                                rule.friend_has_orbiters,
+                                crate::controller::invite_picture::ItemKind::Capture3d,
+                            )
+                            .err()
+                            .map(crate::controller::invite_picture::denied_text)
+                            .unwrap_or_else(|| orbiters_i18n::tr("Only a picture can go with an invite: choose one of your pictures."));
+                            self.social.said = Some((to, false, why.to_string(), Instant::now()));
                         }
                     }
                 }
@@ -4767,6 +4846,10 @@ impl Panels {
                 let effects = host.press(Target::Back);
                 host.effects(effects, snap, &self.backend);
             }
+            Action::KeepPoseToggle => {
+                let next = !self.keep_pose_now(snap);
+                self.switch_keep_pose(next);
+            }
             // YouTube's History (REQUEST19 2): its page from YouTube's; pressed there again, back to YouTube.
             Action::VideoHistory if self.facts.sheet == Some(Sheet::VideoHistory) => self.go_back(snap, out),
             Action::VideoHistory => {
@@ -4998,6 +5081,21 @@ impl Panels {
                     self.social_send(snap, to, action);
                 }
             }
+            Action::SocialPlayIntentSet => {
+                if let Some(to) = self.social_person(snap) {
+                    self.backend.social(crate::controller::social::Command::PlayIntentSet { to, epoch: snap.n4n0.account_epoch });
+                }
+            }
+            Action::SocialPlayIntentStop => {
+                if let Some(to) = self.social_person(snap) {
+                    self.backend.social(crate::controller::social::Command::PlayIntentStop { to, epoch: snap.n4n0.account_epoch });
+                }
+            }
+            Action::SocialPlayIntentDismiss(key) => {
+                if let Some(from) = panels::social_sheet::person_of(snap, key) {
+                    self.backend.social(crate::controller::social::Command::PlayIntentDismiss { from, epoch: snap.n4n0.account_epoch });
+                }
+            }
             // The field (batch 1202: no Write page any more): typing starts on this very screen, with the computer's keyboard (the service
             // hands its keys over while it is said to type) and, in a headset, the page's own keys. From the quick menu's row it opens Social.
             Action::SocialWrite => {
@@ -5067,14 +5165,23 @@ impl Panels {
                 }
                 self.dirty_takeover();
             }
-            // A picture for the message (VRChat Plus): the Pictures sheet to pick one; pressed without VRChat Plus it does nothing (its caption says why).
+            // A picture for the message (VRChat Plus): the Pictures sheet filtered to sendable photos only.
             Action::SocialAttach => {
+                let rule = self.social_pick_rule(snap);
                 if self.action_facts().social.can_attach {
                     self.social_picking = true;
+                    self.recents.set = None;
+                    self.recents.set_members.clear();
+                    self.facts.gallery_set = None;
+                    self.facts.gallery_scroll = 0.0;
+                    self.gallery_to = 0.0;
                     self.open_sheet(Sheet::Pictures, mark("Choose a picture to send"), snap);
                 } else if let Some(to) = self.social_person(snap) {
-                    // Without VRChat Plus: said under the conversation, as the window's composer says it.
-                    self.social.said = Some((to, false, orbiters_i18n::tr("Sending a picture with an invite needs VRChat Plus.").to_string(), Instant::now()));
+                    let why = crate::controller::invite_picture::can_attach_picture(rule.send, rule.vrchat_plus, rule.friend_has_orbiters)
+                        .err()
+                        .map(crate::controller::invite_picture::denied_text)
+                        .unwrap_or_else(|| orbiters_i18n::tr("Sending a picture with an invite needs VRChat Plus."));
+                    self.social.said = Some((to, false, why.to_string(), Instant::now()));
                     self.dirty_takeover();
                 }
             }
@@ -5482,7 +5589,8 @@ impl Panels {
                         social_faces(&mut self.faces, &self.backend, self.face_scope.as_ref(), &mut panel.pictures, &load, &mut facts.social, sheet == Sheet::Social, false, sheet == Sheet::All);
                     }
                     if let (Sheet::Social, Some((key, image))) = (sheet, &self.social_thumb) {
-                        facts.social.attached_picture = Some(panel.pictures.entry(key.clone()).or_insert_with(|| ctx.load_texture(key.clone(), image.clone(), TextureOptions::LINEAR)).id());
+                        let id = panel.pictures.entry(key.clone()).or_insert_with(|| ctx.load_texture(key.clone(), image.clone(), TextureOptions::LINEAR)).id();
+                        facts.social.attached_picture = Some((id, image.size));
                     }
                     if sheet == Sheet::All {
                         // What All tools' large tiles hold, for real.
@@ -5628,6 +5736,9 @@ impl Panels {
         page.hover = match &frame.scene {
             page_painter::Scene::Native => self.sheet_pointer.and_then(|p| panels::hit(&frame.items, p)),
             page_painter::Scene::Menu { menu, hide_keyboard, .. } => self.sheet_pointer.and_then(|p| {
+                if panels::states_sheet::on_states(menu) {
+                    return panels::states_sheet::menu_hit(menu, p);
+                }
                 panels::history_sheet::menu_hit(menu, *hide_keyboard, frame.facts.history.rows.len(), p).or_else(|| {
                     if *hide_keyboard && menu.shows_keyboard() && p.y >= KEYS_TOP {
                         None
@@ -5891,7 +6002,7 @@ impl Panels {
             stage.skin = page_skin(chosen.accent);
             stage.host.dirty = true;
         }
-        stage.canvas.set_restyle_off(sheet == Some(Sheet::Menu));
+        stage.canvas.set_restyle_off(sheet == Some(Sheet::Menu) && !panels::states_sheet::on_states(&stage.host.menu));
         if let Some(frame) = stage.painter.take() {
             if frame.matches(stage.epoch, sheet, &self.facts.recent) {
                 stage.presented = Some((stage.epoch, frame.facts.clone(), frame.time));
@@ -5960,13 +6071,19 @@ impl Panels {
                     let field_focused = !self.facts.desktop || self.menu_typing;
                     let recent_rows = &self.facts.history.rows;
                     let recent_copied = self.facts.history.copied;
+                    let states_loco = self.facts.states_locomotion.as_ref();
+                    let keep_pose = self.facts.keep_pose;
                     stage.canvas.paint(time, |p| {
-                        if retro {
-                            menu_retro::draw_for(p, pos2(0.0, 0.0), &view, hide_keyboard);
+                        if panels::states_sheet::on_states(&host.menu) {
+                            panels::states_sheet::draw(p, &host.menu, states_loco, keep_pose, hover, pressed);
                         } else {
-                            panels::menu_page_for(p, &view, hide_keyboard, field_focused);
+                            if retro {
+                                menu_retro::draw_for(p, pos2(0.0, 0.0), &view, hide_keyboard);
+                            } else {
+                                panels::menu_page_for(p, &view, hide_keyboard, field_focused);
+                            }
+                            panels::history_sheet::draw_on_menu(p, &host.menu, hide_keyboard, recent_rows, recent_copied, hover, pressed);
                         }
-                        panels::history_sheet::draw_on_menu(p, &host.menu, hide_keyboard, recent_rows, recent_copied, hover, pressed);
                     });
                     stage.canvas_to(panel, &mut show);
                 }
@@ -5985,7 +6102,8 @@ impl Panels {
                         social_faces(&mut self.faces, &self.backend, self.face_scope.as_ref(), &mut panel.pictures, &load, &mut facts.social, sheet == Sheet::Social, false, sheet == Sheet::All);
                     }
                     if let (Sheet::Social, Some((key, image))) = (sheet, &self.social_thumb) {
-                        facts.social.attached_picture = Some(panel.pictures.entry(key.clone()).or_insert_with(|| ctx.load_texture(key.clone(), image.clone(), TextureOptions::LINEAR)).id());
+                        let id = panel.pictures.entry(key.clone()).or_insert_with(|| ctx.load_texture(key.clone(), image.clone(), TextureOptions::LINEAR)).id();
+                        facts.social.attached_picture = Some((id, image.size));
                     }
                     if sheet == Sheet::All {
                         // What All tools' large tiles hold, for real.
@@ -6515,6 +6633,21 @@ impl Panels {
         }
     }
 
+    /// The active picture-sending rule for the open Social conversation (shared by picker and send).
+    fn social_pick_rule(&self, snap: &Snapshot) -> crate::controller::invite_picture::PickRule {
+        use crate::controller::invite_picture::{PickRule, SendKind};
+        let friend_has_orbiters = self.social_person(snap).is_some_and(|id| panels::social_sheet::orbiters_to(snap, &id));
+        let send = if friend_has_orbiters && !self.social.with_invite {
+            SendKind::OrbitersMessage
+        } else if self.social.with_invite {
+            SendKind::Invite
+        } else {
+            SendKind::Request
+        };
+        let vrchat_plus = snap.launcher.me.as_ref().is_some_and(|me| me.look.supporter);
+        PickRule { send, vrchat_plus, friend_has_orbiters }
+    }
+
     /// Sends a boop, an invite or a request through the friends list's own sends, bound to the VRChat account signed in.
     fn social_send(&mut self, snap: &Snapshot, to: String, action: orbiters_core::launcher::Action) {
         let orbiters_core::launcher::Source::SignedIn { user_id, .. } = &snap.launcher.source else { return };
@@ -6936,6 +7069,24 @@ impl Panels {
             self.facts.talk = panels::TalkNow::AssistantOff;
         }
         self.backend.n4n0(N4n0Command::Assistant { on });
+        for panel in self.list.iter_mut().chain(self.takeover.iter_mut()) {
+            panel.dirty = true;
+        }
+    }
+
+    /// "Keep sitting / laying state across avatar switch" on or off: as just switched here, else as the settings say.
+    fn keep_pose_now(&self, snap: &Snapshot) -> bool {
+        self.keep_pose_held
+            .filter(|(on, at)| *on != snap.settings.n4n0.keep_pose() && at.elapsed() < ASSISTANT_HELD_FOR)
+            .map_or(snap.settings.n4n0.keep_pose(), |(on, _)| on)
+    }
+
+    /// Flips `n4n0.carry_pose` in settings, immediately updating the Avatar state sheet and syncing with Settings.
+    fn switch_keep_pose(&mut self, on: bool) {
+        self.keep_pose_held = Some((on, Instant::now()));
+        self.facts.keep_pose = on;
+        self.stage.host.dirty = true;
+        self.backend.patch_settings(serde_json::json!({ "n4n0": { "carry_pose": on } }));
         for panel in self.list.iter_mut().chain(self.takeover.iter_mut()) {
             panel.dirty = true;
         }
@@ -7380,12 +7531,12 @@ mod tests {
         first[0].title = "A".into();
         first[1].title = "A".into();
         let mut recents = Recents { loaded: first, seen: Some((0, 0)), lister: Some(renamed), ..Default::default() };
-        recents.arrange(GalleryFilter::All, layout);
+        recents.arrange(GalleryFilter::All, layout, None);
         assert_eq!(recents.shown.iter().map(|r| r.count).collect::<Vec<_>>(), [2, 1], "one tile for the two of A");
         // Opened, as a press on that tile does.
         recents.set_members = recents.loaded.iter().filter(|l| l.at == Some(0)).map(|l| l.key.clone()).collect();
         recents.set = Some("A".into());
-        recents.arrange(GalleryFilter::All, layout);
+        recents.arrange(GalleryFilter::All, layout, None);
         assert_eq!(recents.shown.len(), 2, "the set, opened");
         // The library changed: the list is read again, and the place has another name in it.
         let began = Instant::now();
@@ -7393,7 +7544,7 @@ mod tests {
             assert!(began.elapsed() < Duration::from_secs(10), "the list never came");
             std::thread::sleep(Duration::from_millis(2));
         }
-        assert!(recents.arrange(GalleryFilter::All, layout));
+        assert!(recents.arrange(GalleryFilter::All, layout, None));
         assert_eq!(recents.shown.iter().map(|r| r.dir.clone()).collect::<Vec<_>>(), [PathBuf::from("cap-1"), PathBuf::from("cap-2")], "both are still in it, and nothing else");
         assert_eq!(recents.set.as_deref(), Some("B"), "and it goes by the new name");
         assert_eq!(recents.shown.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), ["B", "B"]);
@@ -7424,20 +7575,33 @@ mod tests {
         use panels::{GalleryFilter, RecentKind};
         let layout = Default::default();
         let mut recents = Recents { loaded: vec![listed("a.png", false, false), listed("cap", true, true), listed("b.png", false, false), listed("raw", true, false)], ..Default::default() };
-        assert!(recents.arrange(GalleryFilter::All, layout));
-        assert!(!recents.arrange(GalleryFilter::All, layout), "nothing changed: the same tiles");
+        assert!(recents.arrange(GalleryFilter::All, layout, None));
+        assert!(!recents.arrange(GalleryFilter::All, layout, None), "nothing changed: the same tiles");
         assert_eq!(recents.shown.iter().map(|r| r.kind).collect::<Vec<_>>(), [RecentKind::Picture, RecentKind::Capture, RecentKind::Picture, RecentKind::NoView]);
-        assert!(recents.arrange(GalleryFilter::Captures, layout));
+        assert!(recents.arrange(GalleryFilter::Captures, layout, None));
         assert_eq!(recents.shown.iter().map(|r| r.kind).collect::<Vec<_>>(), [RecentKind::Capture], "a recording with no 3D yet is not in Only 3D");
         // A tile's number is its place among those shown.
         assert_eq!(recents.tile(0).unwrap().key, PathBuf::from("cap"));
         assert!(recents.tile(1).is_none());
+
+        // Picking a picture for a VRChat invite filters out 3D captures and unsupported files BEFORE showing.
+        let mut pick_list = Recents {
+            loaded: vec![listed("photo1.png", false, false), listed("cap3d", true, true), listed("bad.gif", false, false), listed("photo2.jpg", false, false)],
+            ..Default::default()
+        };
+        let invite_plus = crate::controller::invite_picture::PickRule { send: crate::controller::invite_picture::SendKind::Invite, vrchat_plus: true, friend_has_orbiters: false };
+        assert!(pick_list.arrange(GalleryFilter::All, layout, Some(invite_plus)));
+        assert_eq!(pick_list.shown.iter().map(|r| r.dir.clone()).collect::<Vec<_>>(), [PathBuf::from("photo1.png"), PathBuf::from("photo2.jpg")]);
+        // Orbiters message or without VRChat Plus: picker shows nothing.
+        let orb_msg = crate::controller::invite_picture::PickRule { send: crate::controller::invite_picture::SendKind::OrbitersMessage, vrchat_plus: true, friend_has_orbiters: true };
+        assert!(pick_list.arrange(GalleryFilter::All, layout, Some(orb_msg)));
+        assert!(pick_list.shown.is_empty());
     }
 
     #[test]
     fn pictures_far_from_the_page_are_let_go_and_no_longer_asked_for() {
         let mut recents = Recents { loaded: (0..10).map(|i| listed(&format!("{i}.png"), false, false)).collect(), ..Default::default() };
-        recents.arrange(panels::GalleryFilter::All, Default::default());
+        recents.arrange(panels::GalleryFilter::All, Default::default(), None);
         // None is read here: the readers wait on an empty queue once they have taken what they could not read.
         recents.ask(0, 3);
         assert_eq!(recents.asked.len(), 4);
@@ -7766,7 +7930,7 @@ mod review_gallery_follow {
         panels.open = Some(Around::QuickMenu); panels.facts.sheet = Some(Sheet::Pictures);
         panels.facts.gallery_filter = panels::GalleryFilter::Captures;
         panels.recents.loaded = (0..27).map(|n| { let mut e = entry(n); if n >= 9 { e.session = true; e.has_view = true; } e }).collect();
-        panels.recents.arrange(panels::GalleryFilter::Captures, snap.settings.photos_layout);
+        panels.recents.arrange(panels::GalleryFilter::Captures, snap.settings.photos_layout, None);
         panels.recents.seen = Some((0, crate::worlds::picture_revision())); panels.recents.listed = Some(Instant::now());
         panels.facts.recent = panels.recents.shown.clone();
         assert_eq!(panels.facts.recent[0].dir, PathBuf::from("anchor-9.png"));
@@ -7782,7 +7946,7 @@ mod review_gallery_follow {
         let snap = crate::screenshot::idle_snapshot(&orbiters_core::settings::Settings::default(), &[]);
         panels.open = Some(Around::QuickMenu); panels.facts.sheet = Some(Sheet::Pictures);
         panels.recents.loaded = (3..21).map(entry).collect();
-        panels.recents.arrange(panels::GalleryFilter::All, snap.settings.photos_layout);
+        panels.recents.arrange(panels::GalleryFilter::All, snap.settings.photos_layout, None);
         panels.recents.seen = Some((0, crate::worlds::picture_revision()));
         panels.facts.recent = panels.recents.shown.clone();
         let before = panels::sheet_items(Sheet::Pictures, &panels.facts).into_iter().find(|i| i.action == Action::Capture(0)).unwrap().rect.top();

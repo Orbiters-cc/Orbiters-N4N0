@@ -1,6 +1,6 @@
 {
-  "version": 1,
-  "notes": "Shipped locomotion parameter tables for Orbiters - N4N0 pose carrying. Cross-system matches approximate clip posture. Lastation-only emotes cannot be distinguished from other uses of the same numbers.",
+  "version": 2,
+  "notes": "Shipped locomotion parameter tables and extracted Unity Animator state-machine logic for Orbiters - N4N0 OSC pose carrying. Extracted from the prefab packages in locomotion prefabs via tools/locomotion-extract/extract.py (factual parameter/state-machine metadata only; no prefab assets). Cross-system matches approximate posture by meaning with a documented fallback.",
   "variant_similarity": [
     ["stand_default", "stand_wide", 0.85],
     ["stand_default", "stand_bored", 0.80],
@@ -86,19 +86,26 @@
       "id": "gogoloco_1_8_6_beyond",
       "family": "gogoloco",
       "name": "GoGo Loco 1.8.6 Beyond",
-      "source": "GoLoco.v.1.8.6w.unitypackage (Franada, GoBeyondParameters.asset)",
+      "source": "GoLoco.v.1.8.6w.unitypackage (Franada, GoBeyondParameters.asset, GoLocoBase/Action/FXBeyond.controller); also matches GoGo Loco Simplified when installed over 1.8.6 Beyond.",
       "detect": {
-        "required": ["Go/Float", "VRCEmote", "Go/Stationary", "Go/StandType", "Go/Station/Chair"],
+        "required": ["Go/Float", "Go/Stationary", "Go/StandType", "Go/Station/Chair"],
+        "any_groups": [["Go/VRCEmote", "VRCEmote"]],
         "any_of": ["Go/StandIdleMirror", "Go/CrouchIdleMirror", "Go/ProneIdleMirror", "Go/Dash"],
-        "forbidden": []
+        "forbidden": [],
+        "vrcfury_prefix_fallback": true
       },
       "behavior": {
         "mode": "gogoloco",
-        "pulse_ms": 150,
-        "post_pose_float_delay_ms": 300,
+        "pulse_ms": 160,
+        "float_pulse_ms": 320,
+        "post_pose_float_delay_ms": 200,
+        "post_float_release_ms": 380,
+        "init_settle_ms": 400,
         "float_emote": 125,
         "reset_emote": 255,
         "reset_float_emote": 126,
+        "fly_emote_radial": 123,
+        "fly_emote_trigger": 124,
         "upright_crouch": 0.72,
         "upright_prone": 0.35
       },
@@ -106,31 +113,55 @@
         "param": "Go/Float",
         "neutral_raw": 0.25,
         "high_param": "Go/Height",
-        "high_threshold_raw": 0.251
+        "high_threshold_raw": 0.251,
+        "eye_scaled": true,
+        "top_world_m": 5.0,
+        "human_scale_per_eye_m": 0.654,
+        "neutral_root_y": 1.4,
+        "high_additive_root_y": 50.0
       },
-      "unwritable": ["pose_mirror", "desktop_posture_upright"],
+      "unwritable": ["desktop_posture_upright"],
+      "controller_logic": {
+        "menu_controls": [
+          "Poses 210..253: Button on VRCEmote (or Go/VRCEmote when VRCFury-prefixed); RadialPuppet poses also bind subParameter Go/PoseRadial.",
+          "PlaySpace height: RadialPuppet holding VRCEmote=125 while adjusting subParameter Go/Float (plus Go/Height for >5m).",
+          "Pose Reset: Button VRCEmote=255. Headlock toggle: Button VRCEmote=254.",
+          "Fly: Toggle VRCEmote=123 (Fly Radial) or VRCEmote=124 (VR Fly Trigger, redirected to 123 on desktop).",
+          "Stationary / No-Locomotion / Idles / Mirrors / Dash: Toggle controls writing saved/unsaved Go/* parameters directly."
+        ],
+        "chains": [
+          "Startup: GoLocoBase Locomotion starts at Avatar 3D Thumbnail -> Local (Driver sets VRCEmote=0); Poses starts Remote -> Wait For An Action/Local (Driver sets Go/PoseRadial=0, Go/Float=0). Wait for init before writing.",
+          "Pose entry requires Button pulse (<emote>=N then <emote>=0): sub-SM VRCEmote 210-253 sets Go/Pose=1 on entry; pose state Left Init/Right Init waits for <emote>==0 before transitioning to Left/Right (which flips Go/Mirror); Parameters Regulator/Float Driver sets Go/Float=baseline_N and also waits for <emote>==0 before exiting. Leaving <emote>=N blocks subsequent float/pose transitions.",
+          "Radial poses (227,232,233,234,236,237,239,240,241,244,250,253): Left Init overwrites Go/PoseRadial on entry; custom Go/PoseRadial must be written after pose entry settles.",
+          "Custom height requires RadialPuppet hold (<emote>=125 + Go/Float=target for >=238ms, driver uses 320ms): Timer Regulator/Pose Space Init (clip 1/60s at speed 0.07 = 238ms) transitions to Timer 125 which sets Go/PosePlaySpace=1 and Go/FloatFactor=0.7; releasing before 238ms skips Timer 125. Release <emote>=0 runs Pose Space End (speed 0.05 = 333ms) -> Timer Wait (Go/FloatEnd=0) -> PP Spam exits to Float Factor (Go/FloatFactor=0).",
+          "Stationary: VRCEmote=255 exits Locomotion Disable -> Locomotion Enable (Driver resets Go/Stationary=0)."
+        ],
+        "saved_interaction": "Go/Locomotion, Go/Jump&Fall, Go/StandIdle, Go/StandType, Go/CrouchIdle, Go/ProneIdle (default 2), Go/*IdleMirror, Go/Dash* are saved=true, synced=false; VRChat restores each avatar's own saved values on load. Do not overwrite saved parameters when the source pose is neutral/default; apply explicit overrides only after load settles.",
+        "exit_conditions": "TrackingType>=5 (FBT) exits 3-4pt poses and forces VRCEmote=0; VRCEmote=255 exits pose/fly and resets Go/Stationary=0; Seated=true enters Sitting layer (sets VRCEmote=255 then 0); AFK=true suppresses pose exits while active; Fly requires Seated=false, AFK=false, Go/UprightMobile=true.",
+        "exposed_route": "Internal parameters Go/Pose, Go/PosePlaySpace, Go/Mirror, Go/FloatEnd, Go/FloatFactor, Go/Action are animator-only (not in GoBeyondParameters.asset) and cannot be written reliably via OSC; all state changes go through exposed <emote> (VRCEmote or Go/VRCEmote), Go/Float, Go/Height, Go/PoseRadial, Go/Stationary, Go/Locomotion, Go/*Idle."
+      },
       "parameters": [
-        { "name": "VRCEmote", "param_type": "int", "default": 0, "synced": true, "role": "pose_emote" },
-        { "name": "Go/Float", "param_type": "float", "default": 0.0, "synced": true, "role": "float_height" },
-        { "name": "Go/PoseRadial", "param_type": "float", "default": 0.0, "synced": false, "role": "other" },
-        { "name": "Go/Stationary", "param_type": "bool", "default": false, "synced": false, "role": "stationary" },
-        { "name": "Go/Locomotion", "param_type": "bool", "default": false, "synced": false, "role": "no_locomotion" },
-        { "name": "Go/Jump&Fall", "param_type": "bool", "default": false, "synced": false, "role": "other" },
-        { "name": "Go/StandIdle", "param_type": "int", "default": 0, "synced": false, "role": "stand_idle" },
-        { "name": "Go/StandType", "param_type": "int", "default": 0, "synced": false, "role": "stand_type" },
-        { "name": "Go/CrouchIdle", "param_type": "int", "default": 0, "synced": false, "role": "crouch_idle" },
-        { "name": "Go/ProneIdle", "param_type": "int", "default": 2, "synced": false, "role": "prone_idle" },
-        { "name": "Go/Swimming", "param_type": "bool", "default": false, "synced": false, "role": "other" },
-        { "name": "Go/PuppetX", "param_type": "float", "default": 0.0, "synced": false, "role": "other" },
-        { "name": "Go/PuppetY", "param_type": "float", "default": 0.0, "synced": false, "role": "other" },
-        { "name": "Go/Height", "param_type": "float", "default": 0.0, "synced": false, "role": "float_height_high" },
-        { "name": "Go/StandIdleMirror", "param_type": "bool", "default": false, "synced": false, "role": "mirror_stand" },
-        { "name": "Go/CrouchIdleMirror", "param_type": "bool", "default": false, "synced": false, "role": "mirror_crouch" },
-        { "name": "Go/ProneIdleMirror", "param_type": "bool", "default": false, "synced": false, "role": "mirror_prone" },
-        { "name": "Go/Dash", "param_type": "bool", "default": false, "synced": false, "role": "other" },
-        { "name": "Go/DashDistance", "param_type": "float", "default": 0.0, "synced": false, "role": "other" },
-        { "name": "Go/Dash/Right/FistWeight", "param_type": "bool", "default": false, "synced": false, "role": "other" },
-        { "name": "Go/Station/Chair", "param_type": "bool", "default": false, "synced": true, "role": "other" }
+        { "name": "VRCEmote", "aliases": ["Go/VRCEmote"], "param_type": "int", "default": 0, "saved": false, "synced": true, "role": "pose_emote" },
+        { "name": "Go/Float", "param_type": "float", "default": 0.0, "saved": false, "synced": true, "role": "float_height" },
+        { "name": "Go/PoseRadial", "param_type": "float", "default": 0.0, "saved": false, "synced": false, "role": "pose_radial" },
+        { "name": "Go/Stationary", "param_type": "bool", "default": false, "saved": false, "synced": false, "role": "stationary" },
+        { "name": "Go/Locomotion", "param_type": "bool", "default": false, "saved": true, "synced": false, "role": "no_locomotion" },
+        { "name": "Go/Jump&Fall", "param_type": "bool", "default": false, "saved": true, "synced": false, "role": "other" },
+        { "name": "Go/StandIdle", "param_type": "int", "default": 0, "saved": true, "synced": false, "role": "stand_idle" },
+        { "name": "Go/StandType", "param_type": "int", "default": 0, "saved": true, "synced": false, "role": "stand_type" },
+        { "name": "Go/CrouchIdle", "param_type": "int", "default": 0, "saved": true, "synced": false, "role": "crouch_idle" },
+        { "name": "Go/ProneIdle", "param_type": "int", "default": 2, "saved": true, "synced": false, "role": "prone_idle" },
+        { "name": "Go/Swimming", "param_type": "bool", "default": false, "saved": false, "synced": false, "role": "other" },
+        { "name": "Go/PuppetX", "param_type": "float", "default": 0.0, "saved": false, "synced": false, "role": "other" },
+        { "name": "Go/PuppetY", "param_type": "float", "default": 0.0, "saved": false, "synced": false, "role": "other" },
+        { "name": "Go/Height", "param_type": "float", "default": 0.0, "saved": false, "synced": false, "role": "float_height_high" },
+        { "name": "Go/StandIdleMirror", "param_type": "bool", "default": false, "saved": true, "synced": false, "role": "mirror_stand" },
+        { "name": "Go/CrouchIdleMirror", "param_type": "bool", "default": false, "saved": true, "synced": false, "role": "mirror_crouch" },
+        { "name": "Go/ProneIdleMirror", "param_type": "bool", "default": false, "saved": true, "synced": false, "role": "mirror_prone" },
+        { "name": "Go/Dash", "param_type": "bool", "default": false, "saved": true, "synced": false, "role": "other" },
+        { "name": "Go/DashDistance", "param_type": "float", "default": 0.0, "saved": true, "synced": false, "role": "other" },
+        { "name": "Go/Dash/Right/FistWeight", "param_type": "bool", "default": false, "saved": true, "synced": false, "role": "other" },
+        { "name": "Go/Station/Chair", "param_type": "bool", "default": false, "saved": false, "synced": true, "role": "other" }
       ],
       "poses_ref": "gogoloco_1_8_6"
     },
@@ -138,16 +169,21 @@
       "id": "gogoloco_1_8_6",
       "family": "gogoloco",
       "name": "GoGo Loco 1.8.6",
-      "source": "GoLoco.v.1.8.6w.unitypackage (Franada, GoAllParameters.asset); Simplified requires 1.8.6 and is recognized only when the same signature is present",
+      "source": "GoLoco.v.1.8.6w.unitypackage (Franada, GoAllParameters.asset, GoLocoBase/Action.controller); GoGo Loco Simplified uses the same 1.8.6 parameters with a simplified menu and is matched here regardless of menu naming.",
       "detect": {
-        "required": ["Go/Float", "VRCEmote", "Go/Stationary", "Go/StandIdle"],
+        "required": ["Go/Float", "Go/Stationary", "Go/StandIdle"],
+        "any_groups": [["Go/VRCEmote", "VRCEmote"]],
         "any_of": ["Go/StandType", "Go/StandIdleMirror", "Go/CrouchIdleMirror", "Go/ProneIdleMirror"],
-        "forbidden": ["Go/Station/Chair"]
+        "forbidden": ["Go/Station/Chair"],
+        "vrcfury_prefix_fallback": true
       },
       "behavior": {
         "mode": "gogoloco",
-        "pulse_ms": 150,
-        "post_pose_float_delay_ms": 300,
+        "pulse_ms": 160,
+        "float_pulse_ms": 320,
+        "post_pose_float_delay_ms": 200,
+        "post_float_release_ms": 380,
+        "init_settle_ms": 400,
         "float_emote": 125,
         "reset_emote": 255,
         "reset_float_emote": 126,
@@ -158,27 +194,48 @@
         "param": "Go/Float",
         "neutral_raw": 0.25,
         "high_param": "Go/Height",
-        "high_threshold_raw": 0.251
+        "high_threshold_raw": 0.251,
+        "eye_scaled": true,
+        "top_world_m": 5.0,
+        "human_scale_per_eye_m": 0.654,
+        "neutral_root_y": 1.4,
+        "high_additive_root_y": 50.0
       },
-      "unwritable": ["pose_mirror", "desktop_posture_upright"],
+      "unwritable": ["desktop_posture_upright"],
+      "controller_logic": {
+        "menu_controls": [
+          "Poses 210..253: Button on VRCEmote (or Go/VRCEmote when VRCFury-prefixed); radial poses also bind Go/PoseRadial.",
+          "PlaySpace height: RadialPuppet holding VRCEmote=125 with Go/Float (and Go/Height).",
+          "Pose Reset: Button VRCEmote=255. Stationary / No-Locomotion / Idles / Mirrors: Toggle controls."
+        ],
+        "chains": [
+          "Same GoLocoBase + GoLocoAction chains as 1.8.6 Beyond without FXBeyond flying/dash.",
+          "Button pulse (<emote>=N -> 0) required so Left Init -> Left and Float Driver -> EXIT complete.",
+          "Height hold (<emote>=125 + Go/Float for >=238ms -> 0) required so Pose Space Init enters Timer 125 (Go/PosePlaySpace=1).",
+          "Custom Go/PoseRadial written after Left Init settles."
+        ],
+        "saved_interaction": "Go/Locomotion, Go/Jump&Fall, Go/StandIdle, Go/StandType, Go/CrouchIdle, Go/ProneIdle (default 2), Go/*IdleMirror are saved=true, synced=false; VRChat restores per-avatar saved values on load.",
+        "exit_conditions": "TrackingType>=5 (FBT), VRCEmote=255, Seated=true exit poses; VelocityMagnitude exits motion idles when Go/Locomotion=false.",
+        "exposed_route": "Drive internal Go/Pose, Go/PosePlaySpace, Go/Mirror exclusively via exposed <emote>, Go/Float, Go/Height, Go/PoseRadial, Go/Stationary, Go/Locomotion, Go/*Idle."
+      },
       "parameters": [
-        { "name": "VRCEmote", "param_type": "int", "default": 0, "synced": true, "role": "pose_emote" },
-        { "name": "Go/Float", "param_type": "float", "default": 0.0, "synced": true, "role": "float_height" },
-        { "name": "Go/PoseRadial", "param_type": "float", "default": 0.0, "synced": false, "role": "other" },
-        { "name": "Go/Stationary", "param_type": "bool", "default": false, "synced": false, "role": "stationary" },
-        { "name": "Go/Locomotion", "param_type": "bool", "default": false, "synced": false, "role": "no_locomotion" },
-        { "name": "Go/Jump&Fall", "param_type": "bool", "default": false, "synced": false, "role": "other" },
-        { "name": "Go/StandIdle", "param_type": "int", "default": 0, "synced": false, "role": "stand_idle" },
-        { "name": "Go/StandType", "param_type": "int", "default": 0, "synced": false, "role": "stand_type" },
-        { "name": "Go/CrouchIdle", "param_type": "int", "default": 0, "synced": false, "role": "crouch_idle" },
-        { "name": "Go/ProneIdle", "param_type": "int", "default": 2, "synced": false, "role": "prone_idle" },
-        { "name": "Go/Swimming", "param_type": "bool", "default": false, "synced": false, "role": "other" },
-        { "name": "Go/PuppetX", "param_type": "float", "default": 0.0, "synced": false, "role": "other" },
-        { "name": "Go/PuppetY", "param_type": "float", "default": 0.0, "synced": false, "role": "other" },
-        { "name": "Go/Height", "param_type": "float", "default": 0.0, "synced": false, "role": "float_height_high" },
-        { "name": "Go/StandIdleMirror", "param_type": "bool", "default": false, "synced": false, "role": "mirror_stand" },
-        { "name": "Go/CrouchIdleMirror", "param_type": "bool", "default": false, "synced": false, "role": "mirror_crouch" },
-        { "name": "Go/ProneIdleMirror", "param_type": "bool", "default": false, "synced": false, "role": "mirror_prone" }
+        { "name": "VRCEmote", "aliases": ["Go/VRCEmote"], "param_type": "int", "default": 0, "saved": false, "synced": true, "role": "pose_emote" },
+        { "name": "Go/Float", "param_type": "float", "default": 0.0, "saved": false, "synced": true, "role": "float_height" },
+        { "name": "Go/PoseRadial", "param_type": "float", "default": 0.0, "saved": false, "synced": false, "role": "pose_radial" },
+        { "name": "Go/Stationary", "param_type": "bool", "default": false, "saved": false, "synced": false, "role": "stationary" },
+        { "name": "Go/Locomotion", "param_type": "bool", "default": false, "saved": true, "synced": false, "role": "no_locomotion" },
+        { "name": "Go/Jump&Fall", "param_type": "bool", "default": false, "saved": true, "synced": false, "role": "other" },
+        { "name": "Go/StandIdle", "param_type": "int", "default": 0, "saved": true, "synced": false, "role": "stand_idle" },
+        { "name": "Go/StandType", "param_type": "int", "default": 0, "saved": true, "synced": false, "role": "stand_type" },
+        { "name": "Go/CrouchIdle", "param_type": "int", "default": 0, "saved": true, "synced": false, "role": "crouch_idle" },
+        { "name": "Go/ProneIdle", "param_type": "int", "default": 2, "saved": true, "synced": false, "role": "prone_idle" },
+        { "name": "Go/Swimming", "param_type": "bool", "default": false, "saved": false, "synced": false, "role": "other" },
+        { "name": "Go/PuppetX", "param_type": "float", "default": 0.0, "saved": false, "synced": false, "role": "other" },
+        { "name": "Go/PuppetY", "param_type": "float", "default": 0.0, "saved": false, "synced": false, "role": "other" },
+        { "name": "Go/Height", "param_type": "float", "default": 0.0, "saved": false, "synced": false, "role": "float_height_high" },
+        { "name": "Go/StandIdleMirror", "param_type": "bool", "default": false, "saved": true, "synced": false, "role": "mirror_stand" },
+        { "name": "Go/CrouchIdleMirror", "param_type": "bool", "default": false, "saved": true, "synced": false, "role": "mirror_crouch" },
+        { "name": "Go/ProneIdleMirror", "param_type": "bool", "default": false, "saved": true, "synced": false, "role": "mirror_prone" }
       ],
       "poses": [
         { "id": "stand_0", "clip": "go_stand.anim", "label": "Stand default", "kind": "stand", "variant": "stand_default", "facing": "forward", "selector": { "kind": "idle_slot", "posture": "stand", "param": "Go/StandIdle", "value": 0, "mirror_param": "Go/StandIdleMirror" } },
@@ -194,49 +251,71 @@
 
         { "id": "prone_0", "clip": "go_prone_default.anim", "label": "Prone idle", "kind": "prone", "variant": "prone_flat", "facing": "down", "selector": { "kind": "idle_slot", "posture": "prone", "param": "Go/ProneIdle", "value": 0, "mirror_param": "Go/ProneIdleMirror" } },
 
-        { "id": "emote_227", "clip": "go_sit_back.anim", "label": "Sit leaning back", "kind": "sit", "variant": "sit_lean_back", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 227, "default_float": 0.13 } },
+        { "id": "emote_210", "custom_slot": true, "clip": "go_210.asset", "label": "Custom pose 210", "kind": "sit", "variant": "sit_chair", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 210, "default_float": 0.25 } },
+        { "id": "emote_211", "custom_slot": true, "clip": "go_211.asset", "label": "Custom pose 211", "kind": "sit", "variant": "sit_chair", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 211, "default_float": 0.25 } },
+        { "id": "emote_212", "custom_slot": true, "clip": "go_212.asset", "label": "Custom pose 212", "kind": "stand", "variant": "stand_wall", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 212, "default_float": 0.25 } },
+        { "id": "emote_213", "custom_slot": true, "clip": "go_213.asset", "label": "Custom pose 213", "kind": "lie", "variant": "lie_side", "facing": "left", "selector": { "kind": "emote", "param": "VRCEmote", "value": 213, "default_float": 0.25 } },
+        { "id": "emote_215", "custom_slot": true, "clip": "go_215.asset", "label": "Custom pose 215", "kind": "kneel", "variant": "kneel_all4", "facing": "down", "selector": { "kind": "emote", "param": "VRCEmote", "value": 215, "default_float": 0.25 } },
+        { "id": "emote_216", "custom_slot": true, "clip": "go_216.asset", "label": "Custom pose 216", "kind": "sit", "variant": "sit_w", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 216, "default_float": 0.25 } },
+        { "id": "emote_217", "custom_slot": true, "clip": "go_217.asset", "label": "Custom pose 217", "kind": "kneel", "variant": "kneel_all4", "facing": "down", "selector": { "kind": "emote", "param": "VRCEmote", "value": 217, "default_float": 0.25 } },
+        { "id": "emote_218", "custom_slot": true, "clip": "go_218.asset", "label": "Custom pose 218", "kind": "lie", "variant": "lie_back", "facing": "up", "selector": { "kind": "emote", "param": "VRCEmote", "value": 218, "default_float": 0.25 } },
+        { "id": "emote_219", "custom_slot": true, "clip": "go_219.asset", "label": "Custom pose 219", "kind": "lie", "variant": "lie_back_hip_lift", "facing": "up", "selector": { "kind": "emote", "param": "VRCEmote", "value": 219, "default_float": 0.25 } },
+        { "id": "emote_220", "custom_slot": true, "clip": "go_220.asset", "label": "Custom pose 220", "kind": "lie", "variant": "lie_back_relax", "facing": "up", "selector": { "kind": "emote", "param": "VRCEmote", "value": 220, "default_float": 0.25 } },
+        { "id": "emote_221", "custom_slot": true, "clip": "go_221.asset", "label": "Custom pose 221", "kind": "crouch", "variant": "crouch_cute", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 221, "default_float": 0.25 } },
+        { "id": "emote_222", "custom_slot": true, "clip": "go_222.asset", "label": "Custom pose 222", "kind": "crouch", "variant": "crouch_squat", "facing": "down", "selector": { "kind": "emote", "param": "VRCEmote", "value": 222, "default_float": 0.25 } },
+        { "id": "emote_223", "custom_slot": true, "clip": "go_223.asset", "label": "Custom pose 223", "kind": "sit", "variant": "sit_legs_forward", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 223, "default_float": 0.25 } },
+        { "id": "emote_224", "custom_slot": true, "clip": "go_224.asset", "label": "Custom pose 224", "kind": "kneel", "variant": "kneel_all4", "facing": "down", "selector": { "kind": "emote", "param": "VRCEmote", "value": 224, "default_float": 0.25 } },
+        { "id": "emote_225", "custom_slot": true, "clip": "go_225.asset", "label": "Custom pose 225", "kind": "kneel", "variant": "kneel_all4", "facing": "down", "selector": { "kind": "emote", "param": "VRCEmote", "value": 225, "default_float": 0.25 } },
+        { "id": "emote_226", "custom_slot": true, "clip": "go_226.asset", "label": "Custom pose 226", "kind": "sit", "variant": "sit_lean_back", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 226, "default_float": 0.25 } },
+
+        { "id": "emote_227", "clip": "go_sit_back.anim", "label": "Sit leaning back", "kind": "sit", "variant": "sit_lean_back", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 227, "default_float": 0.13, "default_radial": 0.5 } },
         { "id": "emote_228", "clip": "go_sit_one_leg_cross.anim", "label": "Sit one leg crossed", "kind": "sit", "variant": "sit_one_leg_cross", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 228, "default_float": 0.205 } },
         { "id": "emote_229", "clip": "go_side_sit.anim", "label": "Floor side sit", "kind": "sit", "variant": "sit_side", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 229, "default_float": 0.12 } },
         { "id": "emote_230", "clip": "go_cross_one_leg_side.anim", "label": "Floor cross one leg side", "kind": "sit", "variant": "sit_side", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 230, "default_float": 0.12 } },
         { "id": "emote_231", "clip": "go_cross_one_leg.anim", "label": "Floor cross one leg", "kind": "sit", "variant": "sit_one_leg_cross", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 231, "default_float": 0.12 } },
-        { "id": "emote_232", "clip": "go_short_sitting.anim", "label": "Floor short sit", "kind": "sit", "variant": "sit_legs_down", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 232, "default_float": 0.11 } },
-        { "id": "emote_233", "clip": "go_w_sitting_up.anim", "label": "Floor W-sit upright", "kind": "sit", "variant": "sit_w", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 233, "default_float": 0.15 } },
-        { "id": "emote_234", "clip": "go_prone_long_up.anim", "label": "Prone propped up", "kind": "prone", "variant": "prone_propped", "facing": "down", "selector": { "kind": "emote", "param": "VRCEmote", "value": 234, "default_float": 0.06 } },
+        { "id": "emote_232", "clip": "go_short_sitting.anim", "label": "Floor short sit", "kind": "sit", "variant": "sit_legs_down", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 232, "default_float": 0.11, "default_radial": 0.0 } },
+        { "id": "emote_233", "clip": "go_w_sitting_up.anim", "label": "Floor W-sit upright", "kind": "sit", "variant": "sit_w", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 233, "default_float": 0.15, "default_radial": 1.0 } },
+        { "id": "emote_234", "clip": "go_prone_long_up.anim", "label": "Prone propped up", "kind": "prone", "variant": "prone_propped", "facing": "down", "selector": { "kind": "emote", "param": "VRCEmote", "value": 234, "default_float": 0.06, "default_radial": 0.5 } },
         { "id": "emote_235", "clip": "go_laydown_side_legs_forward.anim", "label": "Lay on side legs forward", "kind": "lie", "variant": "lie_side_legs_forward", "facing": "left", "selector": { "kind": "emote", "param": "VRCEmote", "value": 235, "default_float": 0.08 } },
-        { "id": "emote_236", "clip": "go_laydown_hip_lift.anim", "label": "Lay on back hips lifted", "kind": "lie", "variant": "lie_back_hip_lift", "facing": "up", "selector": { "kind": "emote", "param": "VRCEmote", "value": 236, "default_float": 0.06 } },
-        { "id": "emote_237", "clip": "go_laydown_long_relax_asymmetric.anim", "label": "Lay on back relaxed asymmetric", "kind": "lie", "variant": "lie_back_relax", "facing": "up", "selector": { "kind": "emote", "param": "VRCEmote", "value": 237, "default_float": 0.04 } },
+        { "id": "emote_236", "clip": "go_laydown_hip_lift.anim", "label": "Lay on back hips lifted", "kind": "lie", "variant": "lie_back_hip_lift", "facing": "up", "selector": { "kind": "emote", "param": "VRCEmote", "value": 236, "default_float": 0.06, "default_radial": 0.0 } },
+        { "id": "emote_237", "clip": "go_laydown_long_relax_asymmetric.anim", "label": "Lay on back relaxed asymmetric", "kind": "lie", "variant": "lie_back_relax", "facing": "up", "selector": { "kind": "emote", "param": "VRCEmote", "value": 237, "default_float": 0.04, "default_radial": 0.5 } },
         { "id": "emote_238", "clip": "go_sit_layback_one_leg_sided.anim", "label": "Sit leaned back one leg", "kind": "sit", "variant": "sit_lean_back", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 238, "default_float": 0.165 } },
-        { "id": "emote_239", "clip": "go_prone_long.anim", "label": "Prone flat", "kind": "prone", "variant": "prone_flat", "facing": "down", "selector": { "kind": "emote", "param": "VRCEmote", "value": 239, "default_float": 0.03 } },
-        { "id": "emote_240", "clip": "go_prone_all_4_split.anim", "label": "All fours", "kind": "kneel", "variant": "kneel_all4", "facing": "down", "selector": { "kind": "emote", "param": "VRCEmote", "value": 240, "default_float": 0.08 } },
-        { "id": "emote_241", "clip": "go_laydown_chill_motion.anim", "label": "Lay on back chill", "kind": "lie", "variant": "lie_back", "facing": "up", "selector": { "kind": "emote", "param": "VRCEmote", "value": 241, "default_float": 0.08 } },
+        { "id": "emote_239", "clip": "go_prone_long.anim", "label": "Prone flat", "kind": "prone", "variant": "prone_flat", "facing": "down", "selector": { "kind": "emote", "param": "VRCEmote", "value": 239, "default_float": 0.03, "default_radial": 0.5 } },
+        { "id": "emote_240", "clip": "go_prone_all_4_split.anim", "label": "All fours", "kind": "kneel", "variant": "kneel_all4", "facing": "down", "selector": { "kind": "emote", "param": "VRCEmote", "value": 240, "default_float": 0.08, "default_radial": 0.5 } },
+        { "id": "emote_241", "clip": "go_laydown_chill_motion.anim", "label": "Lay on back chill", "kind": "lie", "variant": "lie_back", "facing": "up", "selector": { "kind": "emote", "param": "VRCEmote", "value": 241, "default_float": 0.08, "default_radial": 0.0 } },
         { "id": "emote_242", "clip": "go_laydown_relax(ByGireison).anim", "label": "Lay on back relaxed", "kind": "lie", "variant": "lie_back_relax", "facing": "up", "selector": { "kind": "emote", "param": "VRCEmote", "value": 242, "default_float": 0.04 } },
         { "id": "emote_243", "clip": "go_laydown_side.anim", "label": "Lay on side", "kind": "lie", "variant": "lie_side", "facing": "left", "selector": { "kind": "emote", "param": "VRCEmote", "value": 243, "default_float": 0.026 } },
-        { "id": "emote_244", "clip": "go_long_sitting_motion.anim", "label": "Sit legs forward", "kind": "sit", "variant": "sit_legs_forward", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 244, "default_float": 0.11 } },
+        { "id": "emote_244", "clip": "go_long_sitting_motion.anim", "label": "Sit legs forward", "kind": "sit", "variant": "sit_legs_forward", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 244, "default_float": 0.11, "default_radial": 0.0 } },
         { "id": "emote_245", "clip": "go_w_sitting.anim", "label": "Floor W-sit", "kind": "sit", "variant": "sit_w", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 245, "default_float": 0.13 } },
         { "id": "emote_246", "clip": "go_cross_leg.anim", "label": "Sit crossed legs", "kind": "sit", "variant": "sit_crossed", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 246, "default_float": 0.117 } },
         { "id": "emote_247", "clip": "go_squat.anim", "label": "Squat", "kind": "crouch", "variant": "crouch_squat", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 247, "default_float": 0.15 } },
         { "id": "emote_248", "clip": "go_sit_crossed_legs_relax.anim", "label": "Sit crossed legs relaxed", "kind": "sit", "variant": "sit_crossed_relax", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 248, "default_float": 0.17 } },
         { "id": "emote_249", "clip": "go_sit_side(ByWetCat).anim", "label": "Sit sideways", "kind": "sit", "variant": "sit_side", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 249, "default_float": 0.21 } },
-        { "id": "emote_250", "clip": "go_sit_knees_apart_to_in.anim", "label": "Sit knees apart/in", "kind": "sit", "variant": "sit_chair", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 250, "default_float": 0.19 } },
+        { "id": "emote_250", "clip": "go_sit_knees_apart_to_in.anim", "label": "Sit knees apart/in", "kind": "sit", "variant": "sit_chair", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 250, "default_float": 0.19, "default_radial": 0.0 } },
         { "id": "emote_251", "clip": "go_sit_side_ankle_lock(ByGireison).anim", "label": "Sit side ankle lock", "kind": "sit", "variant": "sit_side", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 251, "default_float": 0.19 } },
         { "id": "emote_252", "clip": "go_sit_crossed_leg.anim", "label": "Sit crossed leg", "kind": "sit", "variant": "sit_one_leg_cross", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 252, "default_float": 0.19 } },
-        { "id": "emote_253", "clip": "go_sit_straight_cute_spread.anim", "label": "Sit straight", "kind": "sit", "variant": "sit_chair", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 253, "default_float": 0.19 } }
+        { "id": "emote_253", "clip": "go_sit_straight_cute_spread.anim", "label": "Sit straight", "kind": "sit", "variant": "sit_chair", "facing": "forward", "selector": { "kind": "emote", "param": "VRCEmote", "value": 253, "default_float": 0.19, "default_radial": 0.5 } }
       ]
     },
     {
       "id": "gogoloco_1_8_3",
       "family": "gogoloco",
       "name": "GoGo Loco 1.8.3 / Lastation",
-      "source": "NSFW.Locomotion-v1.8.3-NSFW-1.1.1-Full-u2019.unitypackage (Lastation) & Franada/goloco v1.8.3",
+      "source": "NSFW.Locomotion-v1.8.3-NSFW-1.1.1-Full.unitypackage & -u2019 (Lastation, identical controller logic & parameters) and Franada GoGo Loco 1.8.3.",
       "detect": {
-        "required": ["Go/Float", "VRCEmote", "Go/Stationary", "Go/StandIdle", "Go/CrouchIdle", "Go/ProneIdle"],
+        "required": ["Go/Float", "Go/Stationary", "Go/StandIdle"],
+        "any_groups": [["Go/VRCEmote", "VRCEmote"]],
         "any_of": [],
-        "forbidden": ["Go/StandType", "Go/StandIdleMirror", "Go/Station/Chair"]
+        "forbidden": ["Go/StandType", "Go/StandIdleMirror", "Go/CrouchIdleMirror", "Go/ProneIdleMirror", "Go/Station/Chair"],
+        "vrcfury_prefix_fallback": true
       },
       "behavior": {
         "mode": "gogoloco",
-        "pulse_ms": 150,
-        "post_pose_float_delay_ms": 300,
+        "pulse_ms": 160,
+        "float_pulse_ms": 320,
+        "post_pose_float_delay_ms": 200,
+        "post_float_release_ms": 380,
+        "init_settle_ms": 400,
         "float_emote": 125,
         "reset_emote": 255,
         "reset_float_emote": 126,
@@ -247,41 +326,72 @@
         "param": "Go/Float",
         "neutral_raw": 0.25,
         "high_param": "Go/Height",
-        "high_threshold_raw": 0.251
+        "high_threshold_raw": 0.251,
+        "eye_scaled": true,
+        "top_world_m": 5.0,
+        "human_scale_per_eye_m": 0.654,
+        "neutral_root_y": 1.4,
+        "high_additive_root_y": 50.0
       },
-      "unwritable": ["pose_mirror", "desktop_posture_upright"],
+      "unwritable": ["desktop_posture_upright"],
+      "controller_logic": {
+        "menu_controls": [
+          "Poses 203..253 (with Lastation custom poses at 212..226): Button on VRCEmote (or Go/VRCEmote).",
+          "PlaySpace height: RadialPuppet holding VRCEmote=125 with Go/Float (+ Go/Height).",
+          "Pose Reset: Button VRCEmote=255."
+        ],
+        "chains": [
+          "Same Button pulse (<emote>=N -> 0) and Float hold (<emote>=125 >=238ms -> 0) chains as 1.8.6.",
+          "Pose float baselines are 0.01 lower than 1.8.6 (e.g. 253 -> 0.18 instead of 0.19); radial defaults exist on 227,232,234,236,239 (all 0.0)."
+        ],
+        "saved_interaction": "Go/Locomotion, Go/Jump&Fall, Go/StandIdle, Go/CrouchIdle, Go/ProneIdle (default 0) are saved=true, synced=false.",
+        "exit_conditions": "TrackingType>=6 (FBT in 1.8.3), VRCEmote=255, Seated=true exit poses.",
+        "exposed_route": "Drive internal Go/Pose, Go/PosePlaySpace, Go/Mirror via exposed <emote>, Go/Float, Go/Height, Go/PoseRadial, Go/Stationary, Go/Locomotion, Go/*Idle."
+      },
       "parameters": [
-        { "name": "VRCEmote", "param_type": "int", "default": 0, "synced": true, "role": "pose_emote" },
-        { "name": "Go/Float", "param_type": "float", "default": 0.0, "synced": true, "role": "float_height" },
-        { "name": "Go/PoseRadial", "param_type": "float", "default": 0.0, "synced": false, "role": "other" },
-        { "name": "Go/Stationary", "param_type": "bool", "default": false, "synced": false, "role": "stationary" },
-        { "name": "Go/Locomotion", "param_type": "bool", "default": false, "synced": false, "role": "no_locomotion" },
-        { "name": "Go/Jump&Fall", "param_type": "bool", "default": false, "synced": false, "role": "other" },
-        { "name": "Go/StandIdle", "param_type": "int", "default": 0, "synced": false, "role": "stand_idle" },
-        { "name": "Go/CrouchIdle", "param_type": "int", "default": 0, "synced": false, "role": "crouch_idle" },
-        { "name": "Go/ProneIdle", "param_type": "int", "default": 0, "synced": false, "role": "prone_idle" },
-        { "name": "Go/Swimming", "param_type": "bool", "default": false, "synced": false, "role": "other" },
-        { "name": "Go/PuppetX", "param_type": "float", "default": 0.0, "synced": false, "role": "other" },
-        { "name": "Go/PuppetY", "param_type": "float", "default": 0.0, "synced": false, "role": "other" },
-        { "name": "Go/Height", "param_type": "float", "default": 0.0, "synced": false, "role": "float_height_high" }
+        { "name": "VRCEmote", "aliases": ["Go/VRCEmote"], "param_type": "int", "default": 0, "saved": false, "synced": true, "role": "pose_emote" },
+        { "name": "Go/Float", "param_type": "float", "default": 0.0, "saved": false, "synced": true, "role": "float_height" },
+        { "name": "Go/PoseRadial", "param_type": "float", "default": 0.0, "saved": false, "synced": false, "role": "pose_radial" },
+        { "name": "Go/Stationary", "param_type": "bool", "default": false, "saved": false, "synced": false, "role": "stationary" },
+        { "name": "Go/Locomotion", "param_type": "bool", "default": false, "saved": true, "synced": false, "role": "no_locomotion" },
+        { "name": "Go/Jump&Fall", "param_type": "bool", "default": false, "saved": true, "synced": false, "role": "other" },
+        { "name": "Go/StandIdle", "param_type": "int", "default": 0, "saved": true, "synced": false, "role": "stand_idle" },
+        { "name": "Go/CrouchIdle", "param_type": "int", "default": 0, "saved": true, "synced": false, "role": "crouch_idle" },
+        { "name": "Go/ProneIdle", "param_type": "int", "default": 0, "saved": true, "synced": false, "role": "prone_idle" },
+        { "name": "Go/Swimming", "param_type": "bool", "default": false, "saved": false, "synced": false, "role": "other" },
+        { "name": "Go/PuppetX", "param_type": "float", "default": 0.0, "saved": false, "synced": false, "role": "other" },
+        { "name": "Go/PuppetY", "param_type": "float", "default": 0.0, "saved": false, "synced": false, "role": "other" },
+        { "name": "Go/Height", "param_type": "float", "default": 0.0, "saved": false, "synced": false, "role": "float_height_high" }
       ],
       "poses_ref": "gogoloco_1_8_6",
-      "emote_baselines": {"227": 0.12, "228": 0.195, "229": 0.11, "230": 0.11, "231": 0.11, "232": 0.1, "233": 0.14, "234": 0.05, "235": 0.07, "236": 0.055, "237": 0.03, "238": 0.155, "239": 0.02, "240": 0.05, "241": 0.06, "242": 0.03, "243": 0.025, "244": 0.1, "245": 0.12, "246": 0.107, "247": 0.14, "248": 0.16, "249": 0.2, "250": 0.18, "251": 0.18, "252": 0.18, "253": 0.18}
+      "emote_baselines": {
+        "210": 0.25, "211": 0.25, "212": 0.25, "213": 0.25, "215": 0.25, "216": 0.25, "217": 0.25, "218": 0.25,
+        "219": 0.25, "220": 0.25, "221": 0.25, "222": 0.25, "223": 0.25, "224": 0.25, "225": 0.25, "226": 0.25,
+        "227": 0.12, "228": 0.195, "229": 0.11, "230": 0.11, "231": 0.11, "232": 0.1, "233": 0.14, "234": 0.05,
+        "235": 0.07, "236": 0.055, "237": 0.03, "238": 0.155, "239": 0.02, "240": 0.05, "241": 0.06, "242": 0.03,
+        "243": 0.025, "244": 0.1, "245": 0.12, "246": 0.107, "247": 0.14, "248": 0.16, "249": 0.2, "250": 0.18,
+        "251": 0.18, "252": 0.18, "253": 0.18
+      }
     },
     {
       "id": "gogoloco_broke",
       "family": "gogoloco",
       "name": "GoGo Loco Lite",
-      "source": "github.com/Franada/goloco (GoBrokeParameters.asset)",
+      "source": "Franada GoGo Loco Lite / GoBroke / 1.7.x (Go/Float + Go/Stationary + emote parameter without Go/StandIdle).",
       "detect": {
-        "required": ["Go/Float", "VRCEmote", "Go/Stationary", "Go/ScaleFloat"],
-        "any_of": ["Go/CrouchIdle", "Go/ProneIdle"],
-        "forbidden": ["Go/StandIdle", "Go/StandType", "Go/Station/Chair"]
+        "required": ["Go/Float", "Go/Stationary"],
+        "any_groups": [["Go/VRCEmote", "VRCEmote"]],
+        "any_of": [],
+        "forbidden": ["Go/StandIdle", "Go/StandType", "Go/Station/Chair"],
+        "vrcfury_prefix_fallback": true
       },
       "behavior": {
         "mode": "gogoloco",
-        "pulse_ms": 150,
-        "post_pose_float_delay_ms": 300,
+        "pulse_ms": 160,
+        "float_pulse_ms": 320,
+        "post_pose_float_delay_ms": 200,
+        "post_float_release_ms": 380,
+        "init_settle_ms": 400,
         "float_emote": 125,
         "reset_emote": 255,
         "reset_float_emote": 126,
@@ -290,35 +400,58 @@
       },
       "height": {
         "param": "Go/Float",
-        "neutral_raw": 0.25
+        "neutral_raw": 0.25,
+        "eye_scaled": true,
+        "top_world_m": 5.0,
+        "human_scale_per_eye_m": 0.654,
+        "neutral_root_y": 1.4
       },
-      "unwritable": ["pose_mirror", "desktop_posture_upright"],
+      "unwritable": ["desktop_posture_upright"],
+      "controller_logic": {
+        "menu_controls": [
+          "Same Button pulse poses (227..253) and RadialPuppet height (VRCEmote=125 + Go/Float) as GoGo Loco 1.8.3, without StandIdle/StandType/Height."
+        ],
+        "chains": [
+          "Button pulse (<emote>=N -> 0) and Float hold (<emote>=125 >=238ms -> 0)."
+        ],
+        "saved_interaction": "Go/Locomotion, Go/Jump&Fall, Go/CrouchIdle, Go/ProneIdle (when present) are saved=true, synced=false.",
+        "exit_conditions": "FBT TrackingType, VRCEmote=255, Seated=true exit poses.",
+        "exposed_route": "Drive via exposed <emote>, Go/Float, Go/Stationary, and optional Go/Locomotion, Go/CrouchIdle, Go/ProneIdle."
+      },
       "parameters": [
-        { "name": "VRCEmote", "param_type": "int", "default": 0, "synced": true, "role": "pose_emote" },
-        { "name": "Go/Float", "param_type": "float", "default": 0.0, "synced": true, "role": "float_height" },
-        { "name": "Go/Stationary", "param_type": "bool", "default": false, "synced": false, "role": "stationary" },
-        { "name": "Go/Locomotion", "param_type": "bool", "default": false, "synced": false, "role": "no_locomotion" },
-        { "name": "Go/Jump&Fall", "param_type": "bool", "default": false, "synced": false, "role": "other" },
-        { "name": "Go/CrouchIdle", "param_type": "int", "default": 0, "synced": false, "role": "crouch_idle" },
-        { "name": "Go/ProneIdle", "param_type": "int", "default": 0, "synced": false, "role": "prone_idle" },
-        { "name": "Go/ScaleFloat", "param_type": "float", "default": 0.25, "synced": false, "role": "other" }
+        { "name": "VRCEmote", "aliases": ["Go/VRCEmote"], "param_type": "int", "default": 0, "saved": false, "synced": true, "role": "pose_emote" },
+        { "name": "Go/Float", "param_type": "float", "default": 0.0, "saved": false, "synced": true, "role": "float_height" },
+        { "name": "Go/Stationary", "param_type": "bool", "default": false, "saved": false, "synced": false, "role": "stationary" },
+        { "name": "Go/Locomotion", "param_type": "bool", "default": false, "saved": true, "synced": false, "role": "no_locomotion" },
+        { "name": "Go/Jump&Fall", "param_type": "bool", "default": false, "saved": true, "synced": false, "role": "other" },
+        { "name": "Go/CrouchIdle", "param_type": "int", "default": 0, "saved": true, "synced": false, "role": "crouch_idle" },
+        { "name": "Go/ProneIdle", "param_type": "int", "default": 0, "saved": true, "synced": false, "role": "prone_idle" },
+        { "name": "Go/ScaleFloat", "param_type": "float", "default": 0.25, "saved": false, "synced": false, "role": "other" }
       ],
       "poses_ref": "gogoloco_1_8_6",
-      "emote_baselines": {"227": 0.12, "228": 0.195, "229": 0.11, "230": 0.11, "231": 0.11, "232": 0.1, "233": 0.14, "234": 0.05, "235": 0.07, "236": 0.055, "237": 0.03, "238": 0.155, "239": 0.02, "240": 0.05, "241": 0.06, "242": 0.03, "243": 0.025, "244": 0.1, "245": 0.12, "246": 0.107, "247": 0.14, "248": 0.16, "249": 0.2, "250": 0.18, "251": 0.18, "252": 0.18, "253": 0.18}
+      "emote_baselines": {
+        "227": 0.12, "228": 0.195, "229": 0.11, "230": 0.11, "231": 0.11, "232": 0.1, "233": 0.14, "234": 0.05,
+        "235": 0.07, "236": 0.055, "237": 0.03, "238": 0.155, "239": 0.02, "240": 0.05, "241": 0.06, "242": 0.03,
+        "243": 0.025, "244": 0.1, "245": 0.12, "246": 0.107, "247": 0.14, "248": 0.16, "249": 0.2, "250": 0.18,
+        "251": 0.18, "252": 0.18, "253": 0.18
+      }
     },
     {
       "id": "locofix_v7",
       "family": "locofix",
       "name": "WetCat Locomotion 7.0",
-      "source": "locofix-v7-00.unitypackage (WetCat, Gireison, Peep, AlcTrap, INYO)",
+      "source": "locofix-v7-00.unitypackage & locofix-v7-prerelease.unitypackage (WetCat, Gireison, Peep, AlcTrap, INYO; identical parameter/state-machine logic).",
       "detect": {
         "required": ["LocoFix/Stationary"],
+        "any_groups": [],
         "any_of": ["LocoFix/DesktopStandPose", "LocoFix/VRStandPose", "LocoFix/LocoFloat", "LocoFix/VRPoseMode"],
-        "forbidden": []
+        "forbidden": [],
+        "vrcfury_prefix_fallback": true
       },
       "behavior": {
         "mode": "locofix_v7",
-        "pulse_ms": 150,
+        "pulse_ms": 160,
+        "init_settle_ms": 600,
         "vr_pose_mode_stand": 1,
         "vr_pose_mode_crouch": 2,
         "vr_pose_mode_prone": 3,
@@ -333,23 +466,40 @@
         "reset_param": "LocoFix/LocoFloatReset"
       },
       "unwritable": ["desktop_posture_upright"],
+      "controller_logic": {
+        "menu_controls": [
+          "LocoFix/Stationary, LocoFix/KeepPose, LocoFix/*DisLocomotion, LocoFix/DesktopProneHeadlock: Toggle controls.",
+          "LocoFix/{Desktop,VR}{Stand,Crouch,Prone}Pose: Toggle controls setting integer pose slot 0..7.",
+          "LocoFix/VRPoseMode: Toggle controls setting 1 (Stand), 2 (Crouch), 3 (Prone).",
+          "LocoFix/LocoFloat: RadialPuppet holding LocoFix/LocoFloatReapply=true while adjusting LocoFix/LocoFloat.",
+          "LocoFix/LocoFloatReset: Button triggering _internal_additive_Y_offset reset (Driver sets LocoFix/LocoFloat=0.25)."
+        ],
+        "chains": [
+          "Startup reinit: Locomotion starts measure me -> Preview -> reinitialize (Driver resets LocoFix/LocoFloat=0.25 and sets LocoFix/WaitforLoad=1) -> initialise posespace (copies Desktop/VR Pose ints into *PoseF/*PoseFR and clears WaitforLoad=0). Must wait for reinit to settle before writing LocoFloat.",
+          "VR Pose Mode: Setting LocoFix/VRPoseMode in 1..=3 enters _internal_additive_Y_offset - enter -> poseswitch -> posemode (Driver sets LocoFix/Floatactive=1), causing Floating layer to enter VR Stand/Crouch/Prone Posing (sets LocoFix/Stand|Crouch|Prone=1), causing Posinglogic to latch LocoFix/VR*Pose into *PoseF and lock locomotion if LocoFix/Stationary=true.",
+          "Float update while floating: changing LocoFix/LocoFloat while already in _internal_additive_Y_offset requires pulsing LocoFix/LocoFloatReapply=true -> false to re-enter _internal_additive_Y_offset readjust -> _internal_additive_Y_offset."
+        ],
+        "saved_interaction": "All 16 parameters are local-only (synced=false). LocoFloat, Desktop/VR*Pose, *DisLocomotion, and DesktopProneHeadlock are saved=true; LocoFix/Stationary, KeepPose, VRPoseMode, LocoFloatReapply, LocoFloatReset are saved=false. On load, reinitialize resets LocoFloat to 0.25 despite saved=true.",
+        "exit_conditions": "AFK=true, Seated=true, InStation=true, TrackingType>=5 (FBT), VelocityMagnitude>0.1 (when non-stationary and LocoFix/KeepPose=false) exit floating/posing; VRCEmote!=0 interrupts posing.",
+        "exposed_route": "Internal parameters LocoFix/Floatactive, LocoFix/Stand, LocoFix/Crouch, LocoFix/Prone, LocoFix/*PoseF, LocoFix/WaitforLoad are animator-only; drive them via exposed LocoFix/VRPoseMode, LocoFix/{Desktop,VR}*Pose, LocoFix/Stationary, LocoFix/LocoFloat, LocoFix/LocoFloatReapply, LocoFix/LocoFloatReset."
+      },
       "parameters": [
-        { "name": "LocoFix/Stationary", "param_type": "bool", "default": false, "synced": false, "role": "stationary" },
-        { "name": "LocoFix/LocoFloat", "param_type": "float", "default": 0.25, "synced": false, "role": "float_height" },
-        { "name": "LocoFix/DesktopStandPose", "param_type": "int", "default": 0, "synced": false, "role": "stand_idle" },
-        { "name": "LocoFix/DesktopCrouchPose", "param_type": "int", "default": 0, "synced": false, "role": "crouch_idle" },
-        { "name": "LocoFix/DesktopPronePose", "param_type": "int", "default": 0, "synced": false, "role": "prone_idle" },
-        { "name": "LocoFix/VRStandPose", "param_type": "int", "default": 0, "synced": false, "role": "vr_stand_idle" },
-        { "name": "LocoFix/VRCrouchPose", "param_type": "int", "default": 0, "synced": false, "role": "vr_crouch_idle" },
-        { "name": "LocoFix/VRPronePose", "param_type": "int", "default": 0, "synced": false, "role": "vr_prone_idle" },
-        { "name": "LocoFix/KeepPose", "param_type": "bool", "default": false, "synced": false, "role": "other" },
-        { "name": "LocoFix/DesktopDisLocomotion", "param_type": "bool", "default": false, "synced": false, "role": "no_locomotion" },
-        { "name": "LocoFix/VRDisLocomotion", "param_type": "bool", "default": false, "synced": false, "role": "no_locomotion_vr" },
-        { "name": "LocoFix/FBTDisLocomotion", "param_type": "bool", "default": true, "synced": false, "role": "no_locomotion_fbt" },
-        { "name": "LocoFix/DesktopProneHeadlock", "param_type": "bool", "default": true, "synced": false, "role": "other" },
-        { "name": "LocoFix/LocoFloatReapply", "param_type": "bool", "default": false, "synced": false, "role": "float_reapply" },
-        { "name": "LocoFix/VRPoseMode", "param_type": "int", "default": 0, "synced": false, "role": "vr_pose_mode" },
-        { "name": "LocoFix/LocoFloatReset", "param_type": "bool", "default": false, "synced": false, "role": "float_reset" }
+        { "name": "LocoFix/Stationary", "param_type": "bool", "default": false, "saved": false, "synced": false, "role": "stationary" },
+        { "name": "LocoFix/LocoFloat", "param_type": "float", "default": 0.25, "saved": true, "synced": false, "role": "float_height" },
+        { "name": "LocoFix/DesktopStandPose", "param_type": "int", "default": 0, "saved": true, "synced": false, "role": "stand_idle" },
+        { "name": "LocoFix/DesktopCrouchPose", "param_type": "int", "default": 0, "saved": true, "synced": false, "role": "crouch_idle" },
+        { "name": "LocoFix/DesktopPronePose", "param_type": "int", "default": 0, "saved": true, "synced": false, "role": "prone_idle" },
+        { "name": "LocoFix/VRStandPose", "param_type": "int", "default": 0, "saved": true, "synced": false, "role": "vr_stand_idle" },
+        { "name": "LocoFix/VRCrouchPose", "param_type": "int", "default": 0, "saved": true, "synced": false, "role": "vr_crouch_idle" },
+        { "name": "LocoFix/VRPronePose", "param_type": "int", "default": 0, "saved": true, "synced": false, "role": "vr_prone_idle" },
+        { "name": "LocoFix/KeepPose", "param_type": "bool", "default": false, "saved": false, "synced": false, "role": "other" },
+        { "name": "LocoFix/DesktopDisLocomotion", "param_type": "bool", "default": false, "saved": true, "synced": false, "role": "no_locomotion" },
+        { "name": "LocoFix/VRDisLocomotion", "param_type": "bool", "default": false, "saved": true, "synced": false, "role": "no_locomotion_vr" },
+        { "name": "LocoFix/FBTDisLocomotion", "param_type": "bool", "default": true, "saved": true, "synced": false, "role": "no_locomotion_fbt" },
+        { "name": "LocoFix/DesktopProneHeadlock", "param_type": "bool", "default": true, "saved": true, "synced": false, "role": "other" },
+        { "name": "LocoFix/LocoFloatReapply", "param_type": "bool", "default": false, "saved": false, "synced": false, "role": "float_reapply" },
+        { "name": "LocoFix/VRPoseMode", "param_type": "int", "default": 0, "saved": false, "synced": false, "role": "vr_pose_mode" },
+        { "name": "LocoFix/LocoFloatReset", "param_type": "bool", "default": false, "saved": false, "synced": false, "role": "float_reset" }
       ],
       "poses": [
         { "id": "stand_0", "clip": "standing_idle(ByGireison).anim", "label": "Stand idle 1", "kind": "stand", "variant": "stand_default", "facing": "forward", "selector": { "kind": "locofix_v7_slot", "posture": "stand", "desktop_param": "LocoFix/DesktopStandPose", "vr_param": "LocoFix/VRStandPose", "value": 0, "stationary": false } },
@@ -366,8 +516,8 @@
 
         { "id": "stat_crouch_0", "clip": "crouchsit-leanedback-stationary(ByGireison).anim", "label": "Sit leaned back (stationary)", "kind": "sit", "variant": "sit_lean_back", "facing": "forward", "stationary_only": true, "selector": { "kind": "locofix_v7_slot", "posture": "crouch", "desktop_param": "LocoFix/DesktopCrouchPose", "vr_param": "LocoFix/VRCrouchPose", "value": 0, "stationary": true } },
         { "id": "stat_crouch_1", "clip": "crouchside-stationaty(ByGireison).anim", "label": "Side sit (stationary)", "kind": "sit", "variant": "sit_side", "facing": "forward", "stationary_only": true, "selector": { "kind": "locofix_v7_slot", "posture": "crouch", "desktop_param": "LocoFix/DesktopCrouchPose", "vr_param": "LocoFix/VRCrouchPose", "value": 1, "stationary": true } },
+        { "id": "stat_crouch_2", "clip": "crouchside-stationaty(ByGireison).anim", "label": "Side sit (stationary)", "kind": "sit", "variant": "sit_side", "facing": "forward", "stationary_only": true, "selector": { "kind": "locofix_v7_slot", "posture": "crouch", "desktop_param": "LocoFix/DesktopCrouchPose", "vr_param": "LocoFix/VRCrouchPose", "value": 2, "stationary": true } },
         { "id": "stat_crouch_3", "clip": "Meditate Sit(ByPeep).anim", "label": "Meditate sit (stationary)", "kind": "sit", "variant": "sit_meditate", "facing": "forward", "stationary_only": true, "selector": { "kind": "locofix_v7_slot", "posture": "crouch", "desktop_param": "LocoFix/DesktopCrouchPose", "vr_param": "LocoFix/VRCrouchPose", "value": 3, "stationary": true } },
-        {"id": "stat_crouch_2", "clip": "crouchside-stationaty(ByGireison).anim", "label": "Side sit (stationary)", "kind": "sit", "variant": "sit_side", "facing": "forward", "stationary_only": true, "selector": {"kind": "locofix_v7_slot", "posture": "crouch", "desktop_param": "LocoFix/DesktopCrouchPose", "vr_param": "LocoFix/VRCrouchPose", "value": 2, "stationary": true}},
 
         { "id": "prone_0", "clip": "Side Prone(ByPeep).anim", "label": "Side prone", "kind": "prone", "variant": "prone_side", "facing": "left", "selector": { "kind": "locofix_v7_slot", "posture": "prone", "desktop_param": "LocoFix/DesktopPronePose", "vr_param": "LocoFix/VRPronePose", "value": 0, "stationary": false } },
         { "id": "prone_1", "clip": "prone_idle2(byGireison).anim", "label": "Prone propped", "kind": "prone", "variant": "prone_propped", "facing": "down", "selector": { "kind": "locofix_v7_slot", "posture": "prone", "desktop_param": "LocoFix/DesktopPronePose", "vr_param": "LocoFix/VRPronePose", "value": 1, "stationary": false } },
@@ -377,24 +527,27 @@
 
         { "id": "stat_prone_0", "clip": "laydown-back-stationary(ByGireison).anim", "label": "Lay on back (stationary)", "kind": "lie", "variant": "lie_back_relax", "facing": "up", "stationary_only": true, "selector": { "kind": "locofix_v7_slot", "posture": "prone", "desktop_param": "LocoFix/DesktopPronePose", "vr_param": "LocoFix/VRPronePose", "value": 0, "stationary": true } },
         { "id": "stat_prone_1", "clip": "laydown-side-stationary(ByGireison).anim", "label": "Lay on side (stationary)", "kind": "lie", "variant": "lie_side", "facing": "left", "stationary_only": true, "selector": { "kind": "locofix_v7_slot", "posture": "prone", "desktop_param": "LocoFix/DesktopPronePose", "vr_param": "LocoFix/VRPronePose", "value": 1, "stationary": true } },
-        {"id": "stat_prone_2", "clip": "laydown-side-stationary(ByGireison).anim", "label": "Lay on side (stationary)", "kind": "lie", "variant": "lie_side", "facing": "left", "stationary_only": true, "selector": {"kind": "locofix_v7_slot", "posture": "prone", "desktop_param": "LocoFix/DesktopPronePose", "vr_param": "LocoFix/VRPronePose", "value": 2, "stationary": true}},
-        {"id": "stat_prone_3", "clip": "Side Prone(ByPeep).anim", "label": "Side prone", "kind": "prone", "variant": "prone_side", "facing": "left", "selector": {"kind": "locofix_v7_slot", "posture": "prone", "desktop_param": "LocoFix/DesktopPronePose", "vr_param": "LocoFix/VRPronePose", "value": 3, "stationary": true}, "stationary_only": true},
-        {"id": "stat_prone_4", "clip": "Side Prone(ByPeep).anim", "label": "Side prone", "kind": "prone", "variant": "prone_side", "facing": "left", "selector": {"kind": "locofix_v7_slot", "posture": "prone", "desktop_param": "LocoFix/DesktopPronePose", "vr_param": "LocoFix/VRPronePose", "value": 4, "stationary": true}, "stationary_only": true}
+        { "id": "stat_prone_2", "clip": "laydown-side-stationary(ByGireison).anim", "label": "Lay on side (stationary)", "kind": "lie", "variant": "lie_side", "facing": "left", "stationary_only": true, "selector": { "kind": "locofix_v7_slot", "posture": "prone", "desktop_param": "LocoFix/DesktopPronePose", "vr_param": "LocoFix/VRPronePose", "value": 2, "stationary": true } },
+        { "id": "stat_prone_3", "clip": "Side Prone(ByPeep).anim", "label": "Side prone", "kind": "prone", "variant": "prone_side", "facing": "left", "stationary_only": true, "selector": { "kind": "locofix_v7_slot", "posture": "prone", "desktop_param": "LocoFix/DesktopPronePose", "vr_param": "LocoFix/VRPronePose", "value": 3, "stationary": true } },
+        { "id": "stat_prone_4", "clip": "Side Prone(ByPeep).anim", "label": "Side prone", "kind": "prone", "variant": "prone_side", "facing": "left", "stationary_only": true, "selector": { "kind": "locofix_v7_slot", "posture": "prone", "desktop_param": "LocoFix/DesktopPronePose", "vr_param": "LocoFix/VRPronePose", "value": 4, "stationary": true } }
       ]
     },
     {
       "id": "locofix_v6",
       "family": "locofix",
       "name": "WetCat Locomotion 6.02",
-      "source": "LocomotionFix_V6-02.unitypackage (WetCat, Gireison, Peep, AlcTrap, INYO)",
+      "source": "LocomotionFix_V6-02.unitypackage (WetCat, Gireison, Peep, AlcTrap, INYO).",
       "detect": {
         "required": ["LocoStationary", "LocoPoseFloat"],
+        "any_groups": [],
         "any_of": [],
-        "forbidden": ["LocoFix/Stationary"]
+        "forbidden": ["LocoFix/Stationary"],
+        "vrcfury_prefix_fallback": true
       },
       "behavior": {
         "mode": "locofix_v6",
-        "pulse_ms": 150,
+        "pulse_ms": 160,
+        "init_settle_ms": 600,
         "upright_crouch": 0.72,
         "upright_prone": 0.35
       },
@@ -405,12 +558,27 @@
         "reapply_param": "LocoFloatReapply"
       },
       "unwritable": ["desktop_posture_upright"],
+      "controller_logic": {
+        "menu_controls": [
+          "DisLoco, LocoStationary: Toggle controls.",
+          "LocoPoseFloat: Toggle controls selecting discrete 0.125 steps (0.0..0.875).",
+          "LocoFloat: RadialPuppet holding LocoFloatReapply=true while adjusting LocoFloat (in Float variant)."
+        ],
+        "chains": [
+          "Startup reinit: Locomotion starts measure me -> Preview -> reinitialize (Driver resets LocoFloat=0.25, LocoFloatactive=0) triggered by reinit layer on first TrackingType. Must wait for reinit to settle before writing LocoFloat.",
+          "Pose change: Posinglogic matches LocoPoseFloat bands -> PoseN entry (Driver LocoPoseChange=1, snaps LocoPoseFloat) -> PoseN delay (LocoPoseChange=0, 1 frame) -> PoseN (Driver LocoPoseFloat2=exact).",
+          "Float update while floating: changing LocoFloat while already in _internal_additive_Y_offset requires pulsing LocoFloatReapply=true -> false to re-enter."
+        ],
+        "saved_interaction": "DisLoco, LocoStationary, LocoPoseFloat are saved=true, synced=true; LocoFloat and LocoFloatReapply are saved=false, synced=true. Startup reinitialize always sets LocoFloat=0.25.",
+        "exit_conditions": "AFK=true, Seated=true, InStation=true, TrackingType>=5 (FBT), VelocityMagnitude>0.1 (when non-stationary) exit floating/idle; LocoFloat=0.25 exits floating.",
+        "exposed_route": "Internal parameters LocoFloatactive, LocoPoseChange, LocoPoseFloat2, Locoreinit are animator-only; drive via DisLoco, LocoStationary, LocoPoseFloat, LocoFloat, LocoFloatReapply."
+      },
       "parameters": [
-        { "name": "DisLoco", "param_type": "bool", "default": false, "synced": true, "role": "no_locomotion" },
-        { "name": "LocoStationary", "param_type": "bool", "default": false, "synced": true, "role": "stationary" },
-        { "name": "LocoPoseFloat", "param_type": "float", "default": 0.0, "synced": true, "role": "pose_index" },
-        { "name": "LocoFloat", "param_type": "float", "default": 0.25, "synced": true, "role": "float_height" },
-        { "name": "LocoFloatReapply", "param_type": "bool", "default": false, "synced": true, "role": "float_reapply" }
+        { "name": "DisLoco", "param_type": "bool", "default": false, "saved": true, "synced": true, "role": "no_locomotion" },
+        { "name": "LocoStationary", "param_type": "bool", "default": false, "saved": true, "synced": true, "role": "stationary" },
+        { "name": "LocoPoseFloat", "param_type": "float", "default": 0.0, "saved": true, "synced": true, "role": "pose_index" },
+        { "name": "LocoFloat", "param_type": "float", "default": 0.25, "saved": false, "synced": true, "role": "float_height" },
+        { "name": "LocoFloatReapply", "param_type": "bool", "default": false, "saved": false, "synced": true, "role": "float_reapply" }
       ],
       "poses": [
         { "id": "stand_0", "clip": "standing_idle(ByGireison).anim", "label": "Stand idle 1", "kind": "stand", "variant": "stand_default", "facing": "forward", "selector": { "kind": "locofix_v6_slot", "posture": "stand", "param": "LocoPoseFloat", "value": 0.0, "stationary": false } },
@@ -427,8 +595,8 @@
 
         { "id": "stat_crouch_0", "clip": "crouchsit-leanedback-stationary(ByGireison).anim", "label": "Sit leaned back (stationary)", "kind": "sit", "variant": "sit_lean_back", "facing": "forward", "stationary_only": true, "selector": { "kind": "locofix_v6_slot", "posture": "crouch", "param": "LocoPoseFloat", "value": 0.0, "stationary": true } },
         { "id": "stat_crouch_1", "clip": "crouchside-stationaty(ByGireison).anim", "label": "Side sit (stationary)", "kind": "sit", "variant": "sit_side", "facing": "forward", "stationary_only": true, "selector": { "kind": "locofix_v6_slot", "posture": "crouch", "param": "LocoPoseFloat", "value": 0.125, "stationary": true } },
+        { "id": "stat_crouch_2", "clip": "crouchside-stationaty(ByGireison).anim", "label": "Side sit (stationary)", "kind": "sit", "variant": "sit_side", "facing": "forward", "stationary_only": true, "selector": { "kind": "locofix_v6_slot", "posture": "crouch", "param": "LocoPoseFloat", "value": 0.25, "stationary": true } },
         { "id": "stat_crouch_3", "clip": "Meditate Sit(ByPeep).anim", "label": "Meditate sit (stationary)", "kind": "sit", "variant": "sit_meditate", "facing": "forward", "stationary_only": true, "selector": { "kind": "locofix_v6_slot", "posture": "crouch", "param": "LocoPoseFloat", "value": 0.375, "stationary": true } },
-        {"id": "stat_crouch_2", "clip": "crouchside-stationaty(ByGireison).anim", "label": "Side sit (stationary)", "kind": "sit", "variant": "sit_side", "facing": "forward", "stationary_only": true, "selector": {"kind": "locofix_v6_slot", "posture": "crouch", "param": "LocoPoseFloat", "value": 0.25, "stationary": true}},
 
         { "id": "prone_0", "clip": "Side Prone(ByPeep).anim", "label": "Side prone", "kind": "prone", "variant": "prone_side", "facing": "left", "selector": { "kind": "locofix_v6_slot", "posture": "prone", "param": "LocoPoseFloat", "value": 0.0, "stationary": false } },
         { "id": "prone_1", "clip": "prone_idle2(byGireison).anim", "label": "Prone propped", "kind": "prone", "variant": "prone_propped", "facing": "down", "selector": { "kind": "locofix_v6_slot", "posture": "prone", "param": "LocoPoseFloat", "value": 0.125, "stationary": false } },
@@ -438,24 +606,28 @@
 
         { "id": "stat_prone_0", "clip": "laydown-back-stationary(ByGireison).anim", "label": "Lay on back (stationary)", "kind": "lie", "variant": "lie_back_relax", "facing": "up", "stationary_only": true, "selector": { "kind": "locofix_v6_slot", "posture": "prone", "param": "LocoPoseFloat", "value": 0.0, "stationary": true } },
         { "id": "stat_prone_1", "clip": "laydown-side-stationary(ByGireison).anim", "label": "Lay on side (stationary)", "kind": "lie", "variant": "lie_side", "facing": "left", "stationary_only": true, "selector": { "kind": "locofix_v6_slot", "posture": "prone", "param": "LocoPoseFloat", "value": 0.125, "stationary": true } },
-        {"id": "stat_prone_2", "clip": "laydown-side-stationary(ByGireison).anim", "label": "Lay on side (stationary)", "kind": "lie", "variant": "lie_side", "facing": "left", "stationary_only": true, "selector": {"kind": "locofix_v6_slot", "posture": "prone", "param": "LocoPoseFloat", "value": 0.25, "stationary": true}},
-        {"id": "stat_prone_3", "clip": "Side Prone(ByPeep).anim", "label": "Side prone", "kind": "prone", "variant": "prone_side", "facing": "left", "selector": {"kind": "locofix_v6_slot", "posture": "prone", "param": "LocoPoseFloat", "value": 0.375, "stationary": true}, "stationary_only": true},
-        {"id": "stat_prone_4", "clip": "Side Prone(ByPeep).anim", "label": "Side prone", "kind": "prone", "variant": "prone_side", "facing": "left", "selector": {"kind": "locofix_v6_slot", "posture": "prone", "param": "LocoPoseFloat", "value": 0.5, "stationary": true}, "stationary_only": true}
+        { "id": "stat_prone_2", "clip": "laydown-side-stationary(ByGireison).anim", "label": "Lay on side (stationary)", "kind": "lie", "variant": "lie_side", "facing": "left", "stationary_only": true, "selector": { "kind": "locofix_v6_slot", "posture": "prone", "param": "LocoPoseFloat", "value": 0.25, "stationary": true } },
+        { "id": "stat_prone_3", "clip": "Side Prone(ByPeep).anim", "label": "Side prone", "kind": "prone", "variant": "prone_side", "facing": "left", "stationary_only": true, "selector": { "kind": "locofix_v6_slot", "posture": "prone", "param": "LocoPoseFloat", "value": 0.375, "stationary": true } },
+        { "id": "stat_prone_4", "clip": "Side Prone(ByPeep).anim", "label": "Side prone", "kind": "prone", "variant": "prone_side", "facing": "left", "stationary_only": true, "selector": { "kind": "locofix_v6_slot", "posture": "prone", "param": "LocoPoseFloat", "value": 0.5, "stationary": true } }
       ]
     },
     {
       "id": "nirvash_laydown_v10",
       "family": "nirvash",
       "name": "Nirvash Lay/Sitting v10",
-      "source": "Laydown.Animation-Action-v10.-.Multi.-.Nirvash.unitypackage (Nirvash)",
+      "source": "Laydown.Animation-Action-v10.-.Multi.-.Nirvash.unitypackage (Nirvash, ActionLayer_Laydown_Pose-Multiple.controller).",
       "detect": {
-        "required": ["SittingAnim", "PlaySpace", "PoseSpace", "ResetPose", "Locomotion"],
+        "required": ["SittingAnim", "PlaySpace", "PoseSpace", "Locomotion"],
+        "any_groups": [],
         "any_of": [],
-        "forbidden": []
+        "forbidden": [],
+        "vrcfury_prefix_fallback": true
       },
       "behavior": {
         "mode": "nirvash",
-        "pulse_ms": 150,
+        "pulse_ms": 160,
+        "post_pose_loco_delay_ms": 220,
+        "init_settle_ms": 300,
         "upright_crouch": 0.72,
         "upright_prone": 0.35
       },
@@ -465,12 +637,28 @@
         "curve": [[0.0, 0.0], [1.0, 1.0]]
       },
       "unwritable": ["below_floor_height"],
+      "controller_logic": {
+        "menu_controls": [
+          "SittingAnim: Toggle controls setting pose index (1..3 lay, 4..7 VR-only sleep/lay, 51..54 sit; 0 exits).",
+          "PlaySpace: RadialPuppet float 0..1 blending each pose toward its +3.7..3.9m _UP clip.",
+          "PoseSpace, Locomotion: Toggle controls (Locomotion=false means stationary/locked).",
+          "ResetPose: Button resetting animator view."
+        ],
+        "chains": [
+          "Cold-start init: Laydown layer starts in Init-Wait4notFBT&Animation and only exits to Setup-Desktop - Lay 0 -> Lay_Down - Full 1 -> RestoreTracking 0 -> Idle once TrackingType==3 and SittingAnim!=0 (~100ms total exit-time chain), then Idle enters the requested pose.",
+          "Locomotion entry overwrite: Entering Setup-VR, Setup-Desktop - Lay, or Entered Pose-Loco Off fires Driver(Locomotion=0); entering Setup-Desktop - Sit or Entered Pose-Loco On fires Driver(Locomotion=1). Writing Locomotion simultaneously with SittingAnim is overwritten by the entry driver: must write SittingAnim first, wait for pose entry (~220ms), then write Locomotion (Desktop Lay 1..3 forces Locomotion=0 via LocoNotAllowed4Pose).",
+          "VR-only poses 4..7 on Desktop (VRMode==0) enter NotValid4Desktop which fires Driver(SittingAnim=0)."
+        ],
+        "saved_interaction": "PoseSpace and PlaySpace are saved=true, synced=true; SittingAnim, ResetPose, Locomotion are saved=false, synced=true. Do not fight VRChat-restored PlaySpace/PoseSpace when source has no explicit height override.",
+        "exit_conditions": "TrackingType!=3 (FBT/4pt) routes to Laydown Off; VRMode==0 rejects SittingAnim 4..7 via NotValid4Desktop; Grounded==false pauses Desktop Sit; SittingAnim=0 returns to Idle.",
+        "exposed_route": "All controllable state is exposed directly via SittingAnim, PlaySpace, PoseSpace, Locomotion, ResetPose."
+      },
       "parameters": [
-        { "name": "SittingAnim", "param_type": "int", "default": 0, "synced": true, "role": "pose_index" },
-        { "name": "PlaySpace", "param_type": "float", "default": 0.0, "synced": true, "role": "float_height" },
-        { "name": "PoseSpace", "param_type": "bool", "default": false, "synced": true, "role": "pose_space" },
-        { "name": "Locomotion", "param_type": "bool", "default": false, "synced": true, "role": "stationary", "inverted": true },
-        { "name": "ResetPose", "param_type": "bool", "default": false, "synced": true, "role": "reset_pose" }
+        { "name": "SittingAnim", "param_type": "int", "default": 0, "saved": false, "synced": true, "role": "pose_index" },
+        { "name": "PlaySpace", "param_type": "float", "default": 0.0, "saved": true, "synced": true, "role": "float_height" },
+        { "name": "PoseSpace", "param_type": "bool", "default": false, "saved": true, "synced": true, "role": "pose_space" },
+        { "name": "Locomotion", "param_type": "bool", "default": false, "saved": false, "synced": true, "role": "stationary", "inverted": true },
+        { "name": "ResetPose", "param_type": "bool", "default": false, "saved": false, "synced": true, "role": "reset_pose" }
       ],
       "poses": [
         { "id": "idle_0", "clip": "Idle", "label": "Standing / idle", "kind": "stand", "variant": "stand_default", "facing": "forward", "selector": { "kind": "int_toggle", "param": "SittingAnim", "value": 0 } },
@@ -490,16 +678,22 @@
   ],
   "gaps": [
     {
+      "id": "gogoloco_simplified",
+      "name": "GoGo Loco Simplified",
+      "status": "covered_via_gogoloco_1_8_6",
+      "reason": "GoGo Loco Simplified replaces only the expressions menu over GoGo Loco 1.8.6's parameters and controllers; parameter-based detection matches it automatically without relying on menu names."
+    },
+    {
       "id": "gireison_standalone",
       "name": "Gireison's Locomotion (standalone)",
       "status": "partly_covered_via_locofix",
-      "reason": "Gireison co-authored WetCat's LocomotionFix 6.0 and 7.0 (most animations are ByGireison). No standalone controller was supplied or verified."
+      "reason": "Gireison co-authored WetCat's LocomotionFix 6.0 and 7.0 (most animations are ByGireison). No standalone controller package was supplied."
     },
     {
       "id": "penguinloco",
       "name": "PenguinLoco",
       "status": "not_obtained",
-      "reason": "No package or controller was verified. No OSC mapping is enabled."
+      "reason": "No package or controller was supplied in locomotion prefabs. No OSC mapping is enabled."
     }
   ]
 }

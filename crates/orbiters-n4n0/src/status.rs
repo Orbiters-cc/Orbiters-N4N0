@@ -388,6 +388,9 @@ pub struct LocomotionView {
     pub unwritable: Vec<String>,
     #[serde(default)]
     pub has_float: bool,
+    /// Additional locomotion system names detected on the same avatar (dual-system avatars).
+    #[serde(default)]
+    pub secondary_systems: Vec<String>,
 }
 
 /// The saved states of the avatar worn, as the window and the menus show them.

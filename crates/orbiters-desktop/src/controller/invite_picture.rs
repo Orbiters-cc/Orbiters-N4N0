@@ -21,6 +21,84 @@ pub const MAX_FILE: u64 = 64 * 1024 * 1024;
 /// The file kinds offered and read.
 pub const KINDS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
 
+/// How a social message or invite goes out (shared by both the window's Social page and the overlay's Social sheet).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendKind {
+    /// VRChat invite request (carries a flat photo for VRChat Plus members).
+    Request,
+    /// VRChat invite into the current instance (carries a flat photo for VRChat Plus members).
+    Invite,
+    /// Orbiters end-to-end encrypted message (text only; no picture).
+    OrbitersMessage,
+    /// VRChat boop (no text and no picture).
+    Boop,
+}
+
+/// An item considered for attaching to a social send.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemKind<'a> {
+    /// A flat image file on disk.
+    FlatPhoto(&'a Path),
+    /// A 3D capture / Gaussian splat session (cannot be sent as a VRChat photo invite).
+    Capture3d,
+}
+
+/// Why an attachment or a specific item cannot be sent with this message/invite.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Denied {
+    OrbitersTextOnly,
+    BoopNoPicture,
+    NeedsVrchatPlus,
+    Capture3dNotSendable,
+    UnsupportedFile,
+}
+
+/// The active recipient + send mode for filtering a picture picker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PickRule {
+    pub send: SendKind,
+    pub vrchat_plus: bool,
+    pub friend_has_orbiters: bool,
+}
+
+/// Whether `path` has a file extension VRChat photo invites accept (`png`, `jpg`, `jpeg`, `webp`).
+pub fn is_supported_file(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| KINDS.iter().any(|k| e.eq_ignore_ascii_case(k)))
+}
+
+/// Whether a picture can be attached for `send` given `vrchat_plus` and whether the friend has Orbiters - N4N0.
+/// One shared rule for both the picker and the send path.
+pub fn can_attach_picture(send: SendKind, vrchat_plus: bool, _friend_has_orbiters: bool) -> Result<(), Denied> {
+    match send {
+        SendKind::OrbitersMessage => Err(Denied::OrbitersTextOnly),
+        SendKind::Boop => Err(Denied::BoopNoPicture),
+        SendKind::Request | SendKind::Invite if !vrchat_plus => Err(Denied::NeedsVrchatPlus),
+        SendKind::Request | SendKind::Invite => Ok(()),
+    }
+}
+
+/// Whether `item` can be sent with `send` to this friend.
+/// Shared by both the desktop/overlay picture pickers (before showing) and the send paths.
+pub fn can_send_item(send: SendKind, vrchat_plus: bool, friend_has_orbiters: bool, item: ItemKind<'_>) -> Result<(), Denied> {
+    can_attach_picture(send, vrchat_plus, friend_has_orbiters)?;
+    match item {
+        ItemKind::Capture3d => Err(Denied::Capture3dNotSendable),
+        ItemKind::FlatPhoto(path) if is_supported_file(path) => Ok(()),
+        ItemKind::FlatPhoto(_) => Err(Denied::UnsupportedFile),
+    }
+}
+
+/// User-facing explanation for why attaching or sending was denied.
+pub fn denied_text(denied: Denied) -> &'static str {
+    match denied {
+        Denied::OrbitersTextOnly => tr("Orbiters messages carry text only: choose Request or Invite to send a picture."),
+        Denied::BoopNoPicture => tr("A boop carries no picture: choose Request or Invite to send one."),
+        Denied::NeedsVrchatPlus => tr("Sending a picture with an invite needs VRChat Plus."),
+        Denied::Capture3dNotSendable => tr("Only a picture can go with an invite: choose one of your pictures."),
+        Denied::UnsupportedFile => tr("This file is not a picture N4N0 can read (PNG, JPEG or WebP)."),
+    }
+}
+
 /// Why a picture could not be made ready (in the person's language): nothing was sent.
 pub fn problem_text(problem: Problem) -> String {
     match problem {
@@ -186,5 +264,44 @@ mod tests {
         let pending = save_pending(&dir, 2, 2, vec![255; 16]).unwrap();
         assert!(is_pending(&dir, &pending) && !is_pending(&dir, &file), "only a pasted one is ever deleted by the composer");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shared_picture_send_rule_covers_every_send_kind_recipient_and_item_combination() {
+        let png = Path::new("shot.png");
+        let jpg = Path::new("shot.JPG");
+        let webp = Path::new("shot.webp");
+        let gif = Path::new("anim.gif");
+        let bin = Path::new("capture.ply");
+
+        for friend_has_orbiters in [false, true] {
+            // VRChat Request & Invite: require VRChat Plus and only allow flat supported photo files (never 3D captures).
+            for send in [SendKind::Request, SendKind::Invite] {
+                assert_eq!(can_attach_picture(send, false, friend_has_orbiters), Err(Denied::NeedsVrchatPlus));
+                assert_eq!(can_attach_picture(send, true, friend_has_orbiters), Ok(()));
+                for ok_path in [png, jpg, webp] {
+                    assert_eq!(can_send_item(send, true, friend_has_orbiters, ItemKind::FlatPhoto(ok_path)), Ok(()));
+                    assert_eq!(can_send_item(send, false, friend_has_orbiters, ItemKind::FlatPhoto(ok_path)), Err(Denied::NeedsVrchatPlus));
+                }
+                assert_eq!(can_send_item(send, true, friend_has_orbiters, ItemKind::Capture3d), Err(Denied::Capture3dNotSendable));
+                assert_eq!(can_send_item(send, false, friend_has_orbiters, ItemKind::Capture3d), Err(Denied::NeedsVrchatPlus));
+                for bad_path in [gif, bin] {
+                    assert_eq!(can_send_item(send, true, friend_has_orbiters, ItemKind::FlatPhoto(bad_path)), Err(Denied::UnsupportedFile));
+                }
+            }
+            // Orbiters messages are text-only regardless of VRChat Plus or item kind.
+            for plus in [false, true] {
+                assert_eq!(can_attach_picture(SendKind::OrbitersMessage, plus, friend_has_orbiters), Err(Denied::OrbitersTextOnly));
+                assert_eq!(can_send_item(SendKind::OrbitersMessage, plus, friend_has_orbiters, ItemKind::FlatPhoto(png)), Err(Denied::OrbitersTextOnly));
+                assert_eq!(can_send_item(SendKind::OrbitersMessage, plus, friend_has_orbiters, ItemKind::Capture3d), Err(Denied::OrbitersTextOnly));
+                // Boop carries no picture regardless of VRChat Plus or item kind.
+                assert_eq!(can_attach_picture(SendKind::Boop, plus, friend_has_orbiters), Err(Denied::BoopNoPicture));
+                assert_eq!(can_send_item(SendKind::Boop, plus, friend_has_orbiters, ItemKind::FlatPhoto(png)), Err(Denied::BoopNoPicture));
+                assert_eq!(can_send_item(SendKind::Boop, plus, friend_has_orbiters, ItemKind::Capture3d), Err(Denied::BoopNoPicture));
+            }
+        }
+        for d in [Denied::OrbitersTextOnly, Denied::BoopNoPicture, Denied::NeedsVrchatPlus, Denied::Capture3dNotSendable, Denied::UnsupportedFile] {
+            assert!(!denied_text(d).is_empty());
+        }
     }
 }

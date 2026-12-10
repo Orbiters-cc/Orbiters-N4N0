@@ -335,6 +335,7 @@ fn keep_reports(mut status: Status, was: &Status) -> Status {
         status.orbiters.problem = was.orbiters.problem.clone();
         status.heatmap_desktop = was.heatmap_desktop.clone();
         status.heatmap_overlay = was.heatmap_overlay.clone();
+        status.play_intents = was.play_intents.clone();
     }
     status
 }
@@ -543,7 +544,14 @@ impl Controller {
     /// A press of the Social tab or window.
     pub fn social_command(self: &super::Shared, command: Command) {
         match command {
-            Command::Message { .. } | Command::Retry { .. } | Command::Discard { .. } | Command::Mute { .. } | Command::Read { .. } => self.messages_command(command),
+            Command::Message { .. }
+            | Command::Retry { .. }
+            | Command::Discard { .. }
+            | Command::Mute { .. }
+            | Command::Read { .. }
+            | Command::PlayIntentSet { .. }
+            | Command::PlayIntentStop { .. }
+            | Command::PlayIntentDismiss { .. } => self.messages_command(command),
             Command::ReportsOpen { epoch } => self.social_reports_open(epoch),
             Command::Report { report, epoch } => self.social_report(report, epoch),
             Command::CloseHistory => {

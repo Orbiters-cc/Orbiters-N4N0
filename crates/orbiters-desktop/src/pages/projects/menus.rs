@@ -170,6 +170,7 @@ pub(super) fn project_act(ctx: &egui::Context, cx: &mut Cx, state: &mut State, p
 enum RowAct {
     OpenVrchat,
     CopyId,
+    EditThumbnail,
     ChangePicture,
     AddN4n0,
     MyAvatar,
@@ -196,6 +197,7 @@ pub(super) fn row_menu(ui: &Ui, cx: &mut Cx, state: &mut State, project: &Projec
             ctx.copy_text(a.id.clone());
             cx.toasts.push(&ctx, orbiters_ui::toast::Kind::Success, tr("ID copied"));
         }
+        RowAct::EditThumbnail => state.photoshoot.open(&ctx, project.clone(), a.clone(), row.rect),
         RowAct::ChangePicture => super::vrchat_picture::change(&ctx, cx, state, a),
         RowAct::AddN4n0 | RowAct::MyAvatar => {
             let n4n0 = act == RowAct::AddN4n0;
@@ -218,6 +220,10 @@ fn row_acts(cx: &Cx, state: &State, project: &Project, a: &Avatar) -> Vec<(Strin
         (tr("Open on VRChat").into(), icons::ARROW_SQUARE_OUT, RowAct::OpenVrchat),
         (if world { tr("Copy the world's ID") } else { tr("Copy the avatar's ID") }.into(), icons::COPY, RowAct::CopyId),
     ];
+    if !world && super::vrchat_picture::can_edit_avatar_menu(cx, state, &a.id) {
+        acts.push((tr("Edit thumbnail…").into(), icons::PENCIL_SIMPLE, RowAct::EditThumbnail));
+    }
+    // A picture file straight to VRChat stays offered for avatars too: it needs neither Unity nor the Toolkit.
     if super::vrchat_picture::can_change(cx, state, &a.id) {
         acts.push((tr("Change the picture on VRChat…").into(), icons::UPLOAD_SIMPLE, RowAct::ChangePicture));
     }

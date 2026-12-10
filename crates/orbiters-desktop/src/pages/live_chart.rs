@@ -62,6 +62,10 @@ pub struct Graph<'a> {
     pub joins: Vec<bool>,
     /// The newest point is fresh (within that gap of now): only then does the legend say values "now".
     pub fresh: bool,
+    /// A figure said in the legend that is no line of the graph (VRChat's frames per second beside frame times): no mark.
+    pub extra_legend: Option<String>,
+    /// That figure under the pointer (aligned with `times`), `(label, value)`: no mark either.
+    pub extra_tip: Option<(&'a str, Vec<Option<String>>)>,
 }
 
 /// The longest time between two joined points, for a cadence.
@@ -82,6 +86,7 @@ pub fn value(v: Option<f32>, unit: &str) -> String {
         None => crate::footprint_view::NONE.to_string(),
         Some(v) if unit == "%" && v >= 10.0 => format!("{v:.0} %"),
         Some(v) if unit == "%" => format!("{v:.1} %"),
+        Some(v) if unit == "GB" => crate::footprint_view::mb(v * 1024.0),
         Some(v) => format!("{v:.1} {unit}"),
     }
 }
@@ -140,19 +145,13 @@ fn mark(p: &egui::Painter, c: egui::Pos2, color: Color32, stroke: Stroke2) {
 /// is never said as now).
 pub fn legend(ui: &mut Ui, graph: &Graph) {
     let width = ui.available_width();
-    let guide_color = theme::fg_3();
-    let items: Vec<(Color32, Stroke2, String)> = graph
-        .lines
-        .iter()
-        .map(|l| (l.color, l.stroke, format!("{}  {}", l.label, value(l.values.last().copied().flatten().filter(|_| graph.fresh), graph.unit))))
-        .chain(graph.guide.as_ref().map(|(_, label)| (guide_color, Stroke2::Dashed, label.clone())))
-        .collect();
+    let items = legend_items(graph);
     // Laid out in rows as wide as the card.
-    let galleys: Vec<_> = items.iter().map(|(_, _, t)| ui.painter().layout_job(Txt::new(t, 12.5).color(theme::fg_2()).job(f32::INFINITY))).collect();
+    let galleys: Vec<_> = items.iter().map(|(_, t)| ui.painter().layout_job(Txt::new(t, 12.5).color(theme::fg_2()).job(f32::INFINITY))).collect();
     let mut rows: Vec<Vec<usize>> = vec![Vec::new()];
     let mut x = 0.0;
     for (i, g) in galleys.iter().enumerate() {
-        let w = 18.0 + g.size().x + 18.0;
+        let w = if items[i].0.is_some() { 18.0 } else { 0.0 } + g.size().x + 18.0;
         if x + w > width && x > 0.0 {
             rows.push(Vec::new());
             x = 0.0;
@@ -165,14 +164,30 @@ pub fn legend(ui: &mut Ui, graph: &Graph) {
         let p = ui.painter();
         let mut x = r.left();
         for i in row {
-            let (color, stroke, _) = items[i];
-            mark(p, pos2(x + 5.0, r.center().y), color, stroke);
+            let lead = match items[i].0 {
+                Some((color, stroke)) => {
+                    mark(p, pos2(x + 5.0, r.center().y), color, stroke);
+                    18.0
+                }
+                None => 0.0,
+            };
             let g = galleys[i].clone();
             let w = g.size().x;
-            p.galley(pos2(x + 18.0, r.center().y - g.size().y / 2.0), g, theme::fg_2());
-            x += 18.0 + w + 18.0;
+            p.galley(pos2(x + lead, r.center().y - g.size().y / 2.0), g, theme::fg_2());
+            x += lead + w + 18.0;
         }
     }
+}
+
+/// What the legend says, in order: each line with its mark and its value now, a figure that is no line (no mark), the guide.
+fn legend_items(graph: &Graph) -> Vec<(Option<(Color32, Stroke2)>, String)> {
+    graph
+        .lines
+        .iter()
+        .map(|l| (Some((l.color, l.stroke)), format!("{}  {}", l.label, value(l.values.last().copied().flatten().filter(|_| graph.fresh), graph.unit))))
+        .chain(graph.extra_legend.clone().map(|label| (None, label)))
+        .chain(graph.guide.as_ref().map(|(_, label)| (Some((theme::fg_3(), Stroke2::Dashed)), label.clone())))
+        .collect()
 }
 
 /// The graph itself, `height` tall, with the values under the pointer. `empty` is said in its middle while it has no point.
@@ -182,7 +197,12 @@ pub fn show(ui: &mut Ui, id: Id, graph: &Graph, height: f32, empty: &str) -> Rec
     let p = ui.painter().clone();
     let label = |t: String| Txt::new(t, 11.0).color(theme::fg_3()).mono();
     let highest = graph.lines.iter().flat_map(|l| l.values.iter().flatten().copied()).chain(graph.guide.as_ref().map(|g| g.0)).fold(0.0f32, f32::max);
-    let (top, step) = scale(highest, graph.floor);
+    let (top, step) = if graph.unit == "%" && highest <= 100.0 {
+        let (t, s) = scale(highest, graph.floor);
+        if t > 100.0 { (100.0, 25.0) } else { (t, s) }
+    } else {
+        scale(highest, graph.floor)
+    };
     // Room for the scale's numbers on the left, the times under it.
     let left_room = [top, top / 2.0].iter().map(|v| p.layout_job(label(tick(*v, step)).job(f32::INFINITY)).size().x).fold(0.0f32, f32::max) + 10.0;
     let plot = Rect::from_min_max(pos2(outer.left() + left_room, outer.top() + 16.0), pos2(outer.right() - 4.0, outer.bottom() - 20.0));
@@ -266,6 +286,11 @@ pub fn show(ui: &mut Ui, id: Id, graph: &Graph, height: f32, empty: &str) -> Rec
     let title = if ago == 0 { tr("now").to_string() } else { orbiters_i18n::tr!("{seconds} s ago", seconds = ago) };
     let mut rows: Vec<(Option<(Color32, Stroke2)>, String, String)> = vec![(None, title, String::new())];
     rows.extend(graph.lines.iter().map(|l| (Some((l.color, l.stroke)), l.label.to_string(), value(l.values[i], graph.unit))));
+    if let Some((label, vals)) = &graph.extra_tip {
+        if let Some(Some(v)) = vals.get(i) {
+            rows.push((None, (*label).to_string(), v.clone()));
+        }
+    }
     tooltip(ui, id, pointer, plot, &rows);
     outer
 }
@@ -363,6 +388,32 @@ mod tests {
         assert_eq!(value(Some(41.26), "%"), "41 %");
         assert_eq!(value(Some(2.04), "%"), "2.0 %");
         assert_eq!(value(Some(11.46), "ms"), "11.5 ms");
+        assert_eq!(value(Some(0.5), "GB"), "512 MB");
+        assert_eq!(value(Some(6.25), "GB"), "6.2 GB");
         assert_eq!(value(None, "ms"), "—");
+    }
+
+    /// VRChat's frames per second are a figure beside the frame times, not a line of the graph: no mark of a line in the
+    /// legend (it read as a second solid orange line that was nowhere on the graph).
+    #[test]
+    fn a_figure_that_is_no_line_gets_no_mark() {
+        let graph = Graph {
+            unit: "ms",
+            times: vec![1_000],
+            lines: vec![Line { label: "VRChat", color: Color32::RED, stroke: Stroke2::Solid, values: vec![Some(9.3)] }],
+            guide: Some((11.1, "One refresh".into())),
+            floor: 5.0,
+            span_ms: 300_000,
+            now_ms: 1_000,
+            joins: vec![true],
+            fresh: true,
+            extra_legend: Some("VRChat FPS  90 FPS".into()),
+            extra_tip: None,
+        };
+        let items = legend_items(&graph);
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0], (Some((Color32::RED, Stroke2::Solid)), "VRChat  9.3 ms".to_string()));
+        assert_eq!(items[1], (None, "VRChat FPS  90 FPS".to_string()));
+        assert!(items[2].0.is_some_and(|(_, s)| s == Stroke2::Dashed));
     }
 }

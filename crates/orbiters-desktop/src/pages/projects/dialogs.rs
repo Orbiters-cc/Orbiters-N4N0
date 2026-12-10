@@ -599,7 +599,7 @@ fn avatar_list(state: &State, worn: Option<&String>) -> Vec<(Project, Avatar, us
         }
     }
     let mut list: Vec<_> = avatars.into_values().collect();
-    list.sort_by_key(|(_, a, _)| (Some(&a.id) != worn, a.name.to_lowercase()));
+    list.sort_by_key(|(_, a, _)| (Some(&a.id) != worn, !state.is_owned(&a.id), a.name.to_lowercase()));
     list
 }
 

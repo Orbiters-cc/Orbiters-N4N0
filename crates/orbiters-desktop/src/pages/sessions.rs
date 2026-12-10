@@ -331,7 +331,8 @@ fn show_library(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
 
     // Heading and actions, fixed above the grid (drawn after it, over the cards scrolled up under them).
-    let head = Rect::from_min_size(pos2(page.left() + super::PAD_X, page.top() + cx.top + 8.0), vec2(page.width() - super::PAD_X * 2.0, 72.0));
+    // Starts below the back button to Photos & captures (`cx.top - 1.0`, 30 pt tall).
+    let head = Rect::from_min_size(pos2(page.left() + super::PAD_X, page.top() + cx.top + 34.0), vec2(page.width() - super::PAD_X * 2.0, super::HEADING_H));
     let actions_y = head.bottom() - 40.0;
     let folder_r = Rect::from_min_size(pos2(head.right() - 36.0, actions_y + 2.0), vec2(36.0, 36.0));
     let import_btn = Button::new(tr("Import raw capture")).icon(icons::DOWNLOAD_SIMPLE);
@@ -416,8 +417,7 @@ fn show_library(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     {
         let mut hu = ui.new_child(UiBuilder::new().max_rect(head_r).id_salt("sessions-head"));
         hu.multiply_opacity(head_a);
-        // No caption: the way back to Photos & captures stands there.
-        super::heading(&hu, head_r, "", tr("Capture files"), Some(&sub));
+        super::heading(&hu, head_r, tr("Capture files"), Some(&sub));
     }
     {
         let mut su = ui.new_child(UiBuilder::new().max_rect(search_r).id_salt("sessions-search"));

@@ -1630,7 +1630,11 @@ pub fn read_signed_in(client: &ClientLock) -> Result<(LauncherState, Vec<(String
     let members = launcher_feed::favourites(&Client::favourite_friends_value(&mut vrchat)?);
     // Notifications are a nicety: their failure leaves the list.
     let invites: Vec<_> = Client::notifications(&mut vrchat).unwrap_or_default().iter().filter_map(launcher_feed::invite).collect();
-    let boops: Vec<_> = vrchat.ask(Some("notifications"), Client::notifications_v2).unwrap_or_default().iter().filter_map(launcher_feed::boop).collect();
+    let v2 = vrchat.ask(Some("notifications"), Client::notifications_v2).unwrap_or_default();
+    let boops: Vec<_> = v2.iter().filter_map(launcher_feed::boop).collect();
+    let mut group_announcements: Vec<_> = v2.iter().filter_map(launcher_feed::group_announcement).collect();
+    group_announcements.sort_by_key(|a| std::cmp::Reverse(a.received_at));
+    group_announcements.truncate(32);
     let mut state = LauncherState {
         source: Source::SignedIn { user_id: me.as_ref().map(|m| m.id.clone()).unwrap_or_default(), name: me.as_ref().map(|m| m.name.clone()).unwrap_or_default() },
         possible: Possible { live_status: true, invites: true, request_invite: true, boop: true, play: true },
@@ -1638,6 +1642,7 @@ pub fn read_signed_in(client: &ClientLock) -> Result<(LauncherState, Vec<(String
         friends: friends.into_values().collect(),
         invites,
         boops,
+        group_announcements,
         boop_emojis: launcher_feed::boop_emojis(),
         ..LauncherState::default()
     };

@@ -486,7 +486,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         }
     }
 
-    let head = Rect::from_min_size(pos2(page.left() + super::PAD_X, page.top() + cx.top + 8.0), vec2(page.width() - super::PAD_X * 2.0, 72.0));
+    let head = Rect::from_min_size(pos2(page.left() + super::PAD_X, page.top() + cx.top + 8.0), vec2(page.width() - super::PAD_X * 2.0, super::HEADING_H));
     let search_r = Rect::from_min_size(pos2(head.right() - 224.0, head.bottom() - 40.0), vec2(224.0, 40.0));
     let chips = chip_layout(ui, state, head.width());
     let chips_h = chips.iter().map(|c| c.rect.bottom()).fold(CHIP_H, f32::max);
@@ -539,7 +539,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     {
         let mut tu = ui.new_child(UiBuilder::new().max_rect(head_r).id_salt("videos-title"));
         tu.multiply_opacity(head_a);
-        super::heading(&tu, head_r, "VRChat", tr("Video history"), Some(&sub));
+        super::heading(&tu, head_r, tr("Video history"), Some(&sub));
     }
     let mut su = ui.new_child(UiBuilder::new().max_rect(search_r).id_salt("videos-search"));
     widgets::search_field(&mut su, "videos-search", &mut state.query, tr("Search videos"), 224.0);

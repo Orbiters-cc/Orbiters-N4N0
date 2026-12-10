@@ -78,6 +78,7 @@ pub const FLOPPY_DISK: &str = "\u{E248}";
 pub const FOLDER: &str = "\u{E24A}";
 pub const FOLDER_OPEN: &str = "\u{E256}";
 pub const FRAME_CORNERS: &str = "\u{E626}";
+pub const GAME_CONTROLLER: &str = "\u{E26E}";
 pub const GAUGE: &str = "\u{E628}";
 pub const GEAR_SIX: &str = "\u{E272}";
 pub const GLOBE: &str = "\u{E288}";

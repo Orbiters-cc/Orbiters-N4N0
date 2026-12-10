@@ -111,8 +111,9 @@ impl PackageIcon {
 /// Packages whose icons one batch looks for.
 const ICON_BATCH: usize = 12;
 
-/// A batch of pictures asked for: the different ones with their sums, the ids whose picture was the same, the errors.
-pub(super) type ThumbBatch = (HashMap<String, (ColorImage, u64)>, Vec<String>, Vec<String>, HashMap<String, u64>);
+/// A batch of pictures asked for: the different ones with their sums, the ids whose picture was the same, the errors,
+/// the requested versions, and any newly learned `blueprint_id -> author_id` pairs.
+pub(super) type ThumbBatch = (HashMap<String, (ColorImage, u64)>, Vec<String>, Vec<String>, HashMap<String, u64>, HashMap<String, String>);
 
 pub struct State {
     pub(super) scan: Slice<Scan>,
@@ -162,8 +163,17 @@ pub struct State {
     /// serial names the fade).
     pub(super) thumb_before: HashMap<String, (TextureHandle, u64)>,
     pub(super) thumb_swaps: u64,
-    /// The pictures kept on this computer by the last window, being read ([`thumb_cache::preload`]).
-    pub(super) thumb_preload: Option<mpsc::Receiver<Vec<thumb_cache::Cached>>>,
+    /// The pictures and known authors kept on this computer by the last window, being read ([`thumb_cache::preload`]).
+    pub(super) thumb_preload: Option<mpsc::Receiver<(Vec<thumb_cache::Cached>, HashMap<String, String>)>>,
+    /// VRChat user IDs belonging to the person (signed-in session + linked accounts), lowercased.
+    pub(super) own_vrchat_ids: HashSet<String>,
+    /// Known `blueprint_id -> author_id` pairs, loaded from disk cache and filled from VRChat responses.
+    pub(super) authors: HashMap<String, String>,
+    /// Blueprint IDs already asked about for their author in the current VRChat session scope.
+    authors_asked: HashSet<String>,
+    authors_scope: Option<crate::controller::vrchat_data::Scope>,
+    authors_job: Job<(Vec<String>, Result<HashMap<String, String>, String>)>,
+    authors_retry_at: Option<Instant>,
     /// Pictures asked for (or not to ask for) in this window.
     pub(super) thumb_ids: HashSet<String>,
     pub(super) thumb_versions: Arc<Mutex<HashMap<String, u64>>>,
@@ -304,6 +314,8 @@ pub struct State {
     pub(super) scroll_gallery: Option<f32>,
     /// The member's avatars and worlds whose pictures can be changed on VRChat from their thumbnails.
     pub(super) vrchat_pictures: super::vrchat_picture::Pictures,
+    /// Open avatar thumbnail photoshoot studio modal (batch or attached Unity worker).
+    pub(super) photoshoot: super::photoshoot::Photoshoot,
     /// The selected project's package updates (for releases and with pre-releases) and the check running.
     pub(super) updates: Option<(PathBuf, updates::Check)>,
     /// Orbiters' own listings asked again (every minute while a project is shown, and at once when Orbiters' event stream says
@@ -410,6 +422,12 @@ impl Default for State {
             thumb_swaps: 0,
             // Read at the window's start, so that the page's first visit shows them; never in unit tests.
             thumb_preload: None,
+            own_vrchat_ids: HashSet::new(),
+            authors: HashMap::new(),
+            authors_asked: HashSet::new(),
+            authors_scope: None,
+            authors_job: Job::default(),
+            authors_retry_at: None,
             thumb_warmed: false,
             thumb_ids: HashSet::new(),
             thumb_versions: Arc::default(),
@@ -503,6 +521,7 @@ impl Default for State {
             fixture_uploads: vec![],
             scroll_gallery: None,
             vrchat_pictures: Default::default(),
+            photoshoot: Default::default(),
             updates: None,
             ours_checked: None,
             ours_job: Job::default(),
@@ -548,6 +567,7 @@ impl Drop for State {
         self.cancel.store(true, Ordering::Relaxed);
         self.copy_cancel.store(true, Ordering::Relaxed);
         self.size_cancel.store(true, Ordering::Relaxed);
+        self.photoshoot.close_now();
         if let Some(run) = &self.u6.run {
             run.cancel.store(true, Ordering::Relaxed);
         }
@@ -576,7 +596,7 @@ impl State {
 
     /// A dialog of the page is open (`crate::window_rest`).
     pub fn holds(&self) -> bool {
-        self.modal.is_some()
+        self.modal.is_some() || self.photoshoot.is_open()
     }
 
     fn busy_now(&self) -> bool {
@@ -815,6 +835,10 @@ impl State {
             self.refresh(ctx, false);
         }
         self.poll_thumbs(ctx);
+        if !self.fixture {
+            self.own_vrchat_ids = Self::own_vrchat_accounts(cx.snap);
+            self.poll_authors(ctx, cx);
+        }
         self.poll_unity6(ctx, cx);
         self.poll_listings(ctx, cx);
         let environment = crate::controller::vrchat_data::Scope::of(cx.snap);
@@ -993,6 +1017,7 @@ impl State {
                     use crate::controller::vrchat_data::{Request, Response};
                     let mut images = HashMap::new();
                     let mut errors = Vec::new();
+                    let mut authors = HashMap::new();
                     for (id, file) in &local {
                         if let Some(i) = image::open(file).ok().map(|i| i.thumbnail(640, 480).to_rgba8()) {
                             images.insert(id.clone(), ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], &i));
@@ -1003,13 +1028,15 @@ impl State {
                     let requests =
                         [(!avatars.is_empty()).then_some(Request::Avatars { ids: avatars }), (!worlds.is_empty()).then_some(Request::Worlds { ids: worlds })];
                     for request in requests.into_iter().flatten() {
-                        if let Response::Avatars { pictures, errors: failures } = backend.vrchat_data(scope.clone(), request)? {
+                        if let Response::Avatars { pictures, errors: failures, authors: got_authors } = backend.vrchat_data(scope.clone(), request)? {
                             errors.extend(failures);
+                            authors.extend(got_authors);
                             for (id, p) in pictures {
                                 images.insert(id, ColorImage::from_rgba_unmultiplied([p.width as usize, p.height as usize], &p.rgba));
                             }
                         }
                     }
+                    thumb_cache::save_authors(&authors);
                     // Hold through disk writes: an upload cannot be overwritten by an older response.
                     let current = versions.locked();
                     let mut same = Vec::new();
@@ -1029,7 +1056,7 @@ impl State {
                             Some((id, (image, sum)))
                         })
                         .collect();
-                    Ok((images, same, errors, requested_versions))
+                    Ok((images, same, errors, requested_versions, authors))
                 });
             }
         }
@@ -1079,7 +1106,8 @@ impl State {
         self.poll_panel(ctx, cx);
     }
     fn apply_thumb_batch(&mut self, ctx: &egui::Context, batch: ThumbBatch) {
-        let (images, same, errors, requested_versions) = batch;
+        let (images, same, errors, requested_versions, authors) = batch;
+        self.authors.extend(authors);
         let current = self.thumb_versions.locked().clone();
         self.thumb_fresh.extend(same.into_iter().filter(|id| current.get(id) == requested_versions.get(id)));
         for (id, (image, sum)) in images {
@@ -1151,9 +1179,12 @@ impl State {
                 rx.try_recv()
             };
             match kept {
-                Ok(kept) => {
+                Ok((kept, authors)) => {
                     self.thumb_preload = None;
                     if !self.fixture {
+                        for (id, author) in authors {
+                            self.authors.entry(id).or_insert(author);
+                        }
                         for c in kept {
                             if c.fresh {
                                 self.thumb_fresh.insert(c.id.clone());
@@ -1173,6 +1204,125 @@ impl State {
             }
         }
         self.thumb_before.retain(|id, (_, serial)| Self::thumb_swap(ctx, id, *serial) < 1.0);
+    }
+
+    /// Collects every VRChat account ID known to belong to this user (signed-in VRChat session, remembered sign-in,
+    /// linked accounts on Orbiters, and the launcher's active account), lowercased for comparison.
+    pub(super) fn own_vrchat_accounts(snap: &crate::state::Snapshot) -> HashSet<String> {
+        let mut out = HashSet::new();
+        let mut push = |id: &str| {
+            let trimmed = id.trim();
+            if !trimmed.is_empty() {
+                out.insert(trimmed.to_ascii_lowercase());
+            }
+        };
+        if let Some(u) = &snap.vrchat_login.user {
+            push(&u.id);
+        }
+        if let Some(u) = &snap.vrchat_login.known {
+            push(&u.id);
+        }
+        for a in &snap.vrchat_link.accounts {
+            push(&a.vrchat_id);
+        }
+        if let Some(s) = &snap.vrchat_link.session {
+            push(s);
+        }
+        match &snap.launcher.source {
+            orbiters_core::launcher::Source::SignedIn { user_id, .. } => push(user_id),
+            orbiters_core::launcher::Source::Database { following: true, account, .. } => push(account),
+            _ => {}
+        }
+        out
+    }
+
+    /// Whether `id` (an avatar or world blueprint) is known to be authored by one of the user's own VRChat accounts.
+    pub(super) fn is_owned(&self, id: &str) -> bool {
+        self.vrchat_pictures.is_owned(id)
+            || self.authors.get(id).is_some_and(|author| self.own_vrchat_ids.contains(&author.to_ascii_lowercase()))
+    }
+
+    /// Orders `items` with those authored by one of the user's own VRChat accounts first, then the rest,
+    /// preserving the exact previous relative order inside each group.
+    pub(super) fn order_owned<'a, T>(&self, items: impl IntoIterator<Item = &'a T>, id_of: impl Fn(&T) -> &str) -> Vec<&'a T> {
+        let mut mine = Vec::new();
+        let mut rest = Vec::new();
+        for item in items {
+            if self.is_owned(id_of(item)) {
+                mine.push(item);
+            } else {
+                rest.push(item);
+            }
+        }
+        mine.extend(rest);
+        mine
+    }
+
+    /// Backfills missing blueprint authors once per VRChat session for projects that hold more than one avatar or world
+    /// (so already-cached thumbnails can still put the user's own items first without per-paint requests).
+    fn poll_authors(&mut self, ctx: &egui::Context, cx: &Cx) {
+        use crate::controller::vrchat_data::{Request, Response, Scope, OWNED_BATCH};
+        let scope = Scope::of(cx.snap);
+        if self.authors_scope.as_ref() != Some(&scope) {
+            self.authors_scope = Some(scope.clone());
+            self.authors_asked.clear();
+            self.authors_job = Job::default();
+            self.authors_retry_at = None;
+        }
+        if let Some((ids, result)) = self.authors_job.take() {
+            match result {
+                Ok(found) => {
+                    self.authors.extend(found);
+                }
+                Err(_) => {
+                    for id in ids {
+                        self.authors_asked.remove(&id);
+                    }
+                    self.authors_retry_at = Some(Instant::now() + Duration::from_secs(60));
+                }
+            }
+        }
+        if !self.started
+            || self.thumb_preload.is_some()
+            || self.authors_job.running()
+            || !scope.signed_in()
+            || self.authors_retry_at.is_some_and(|t| Instant::now() < t)
+        {
+            return;
+        }
+        let mut ids = Vec::new();
+        for project in &self.scan.projects {
+            if project.avatars.len() + project.worlds.len() <= 1 {
+                continue;
+            }
+            for item in project.worlds.iter().chain(&project.avatars) {
+                if ids.len() >= OWNED_BATCH {
+                    break;
+                }
+                if !self.authors.contains_key(&item.id) && !self.authors_asked.contains(&item.id) && !ids.contains(&item.id) {
+                    ids.push(item.id.clone());
+                }
+            }
+            if ids.len() >= OWNED_BATCH {
+                break;
+            }
+        }
+        if ids.is_empty() {
+            return;
+        }
+        self.authors_asked.extend(ids.iter().cloned());
+        let backend = cx.ctl.clone();
+        self.authors_job = Job::spawn(ctx, move || {
+            let result = match backend.vrchat_data(scope, Request::Authors { ids: ids.clone() }) {
+                Ok(Response::Authors(authors)) => {
+                    thumb_cache::save_authors(&authors);
+                    Ok(authors)
+                }
+                Ok(_) => Err(tr("Unexpected answer.").to_string()),
+                Err(e) => Err(e),
+            };
+            (ids, result)
+        });
     }
     /// The panel's own jobs: projects' sizes, the Blender links, the worlds' captures and pictures, files picked to
     /// add to a world, and the Duplicate dialog's check.
@@ -2094,6 +2244,14 @@ impl State {
         }
         self.stage_panel(name);
         super::vrchat_picture::stage(self, name);
+        if name.starts_with("projects-thumbshoot-") {
+            if let Some(p) = self.scan.projects.first().cloned() {
+                self.selected = Some(p.path.clone());
+                if let Some(a) = p.avatars.first().cloned() {
+                    self.photoshoot.stage(ctx, &p, &a, name);
+                }
+            }
+        }
         self.stage_unity6(name);
         if self.modal.is_some() {
             self.modal_serial = 1;
@@ -2287,7 +2445,7 @@ impl State {
                 p.installed = Some("0.7.0".into());
             }
         }
-        if name.starts_with("projects-vrchat-picture") {
+        if name.starts_with("projects-vrchat-picture") || name.starts_with("projects-thumbshoot-hover") {
             return super::vrchat_picture::stage_frame(self, name, frame);
         }
         let at = |key: &str| self.anchors.get(key).map(|r| r.center());
@@ -2409,7 +2567,7 @@ mod thumbnail_tests {
         state.set_thumb(&ctx, id.clone(), new, 123);
         let texture = state.thumbs[&id].id();
         let old = ColorImage::new([2, 2], vec![egui::Color32::RED; 4]);
-        state.apply_thumb_batch(&ctx, (HashMap::from([(id.clone(), (old, 456))]), vec![], vec![], HashMap::new()));
+        state.apply_thumb_batch(&ctx, (HashMap::from([(id.clone(), (old, 456))]), vec![], vec![], HashMap::new(), HashMap::new()));
         assert_eq!(state.thumbs[&id].id(), texture);
         assert_eq!(state.thumb_sums[&id], 123);
     }
@@ -2477,7 +2635,7 @@ mod thumbnail_tests {
         let (tx, rx) = mpsc::channel();
         state.thumb_preload = Some(rx);
         assert!(state.pending_thumbnails().is_empty(), "no requests while preload runs");
-        tx.send(thumb_cache::load_in(&dir)).unwrap();
+        tx.send((thumb_cache::load_in(&dir), HashMap::new())).unwrap();
         let ctx = egui::Context::default();
         state.poll_thumbs(&ctx);
         assert!(state.thumbs.contains_key(&id), "present on first poll");
@@ -2491,6 +2649,58 @@ mod thumbnail_tests {
         assert_eq!(texture, state.thumbs[&id].id());
         assert!(state.thumb_before.is_empty());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn owned_avatars_and_worlds_come_first_preserving_order_across_linked_accounts() {
+        let mut snap = crate::state::Snapshot::new(orbiters_core::settings::Settings::default());
+        snap.vrchat_login.user = Some(orbiters_core::vrchat_api::User { id: "usr_Primary".into(), ..Default::default() });
+        snap.vrchat_link.accounts = vec![
+            orbiters_core::vrchat_links::Linked { vrchat_id: "usr_AltOne".into(), display_name: "Alt 1".into(), proven: true, ..Default::default() },
+            orbiters_core::vrchat_links::Linked { vrchat_id: "usr_AltTwo".into(), display_name: "Alt 2".into(), proven: false, ..Default::default() },
+        ];
+        let own = State::own_vrchat_accounts(&snap);
+        assert!(own.contains("usr_primary") && own.contains("usr_altone") && own.contains("usr_alttwo"));
+
+        let mut state = State::default();
+        state.own_vrchat_ids = own;
+        state.authors.insert("avtr_other_1".into(), "usr_rezillo".into());
+        state.authors.insert("avtr_mine_alt".into(), "usr_altone".into());
+        state.authors.insert("avtr_other_2".into(), "usr_someone".into());
+        state.authors.insert("avtr_mine_main".into(), "usr_PRIMARY".into());
+        // avtr_unknown has no author entry at all.
+        state.authors.insert("wrld_other".into(), "usr_rezillo".into());
+        state.authors.insert("wrld_mine".into(), "usr_alttwo".into());
+
+        let mk = |id: &str| Avatar { id: id.into(), name: id.into(), ..Default::default() };
+        let project = Project {
+            worlds: vec![mk("wrld_other"), mk("wrld_mine")],
+            avatars: vec![mk("avtr_other_1"), mk("avtr_unknown"), mk("avtr_mine_alt"), mk("avtr_other_2"), mk("avtr_mine_main")],
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let img = ColorImage::new([4, 4], vec![egui::Color32::WHITE; 16]);
+        for item in project.worlds.iter().chain(&project.avatars) {
+            state.set_thumb(&ctx, item.id.clone(), img.clone(), 1);
+        }
+
+        let ordered_pics: Vec<&str> = super::super::art::pictured(&state, &project).into_iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(
+            ordered_pics,
+            vec!["wrld_mine", "avtr_mine_alt", "avtr_mine_main", "wrld_other", "avtr_other_1", "avtr_unknown", "avtr_other_2"],
+            "owned items from primary and linked accounts come first; relative order preserved inside each group"
+        );
+
+        let ordered_avatars: Vec<&str> = state.order_owned(&project.avatars, |a| &a.id).into_iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ordered_avatars, vec!["avtr_mine_alt", "avtr_mine_main", "avtr_other_1", "avtr_unknown", "avtr_other_2"]);
+
+        let ordered_worlds: Vec<&str> = state.order_owned(&project.worlds, |w| &w.id).into_iter().map(|w| w.id.as_str()).collect();
+        assert_eq!(ordered_worlds, vec!["wrld_mine", "wrld_other"]);
+
+        // Without any known own VRChat accounts, original order is untouched.
+        state.own_vrchat_ids.clear();
+        let unchanged: Vec<&str> = state.order_owned(&project.avatars, |a| &a.id).into_iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(unchanged, vec!["avtr_other_1", "avtr_unknown", "avtr_mine_alt", "avtr_other_2", "avtr_mine_main"]);
     }
 }
 #[cfg(test)]

@@ -39,7 +39,7 @@ sysinfo = "0.37"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
-windows = { workspace = true, features = ["Win32_Storage_FileSystem", "Win32_System_IO", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
+windows = { workspace = true, features = ["Win32_Storage_FileSystem", "Win32_System_IO", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_JobObjects"] }
 junction = "2.1.0"
 
 # Free space, the project lock's probe and the priority of workers off Windows.

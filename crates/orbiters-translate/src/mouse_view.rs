@@ -295,6 +295,9 @@ pub struct MouseViewFusion {
     pending_corr: [f32; 2],
     /// True when `pending_corr` was driven by non-mouse motion (Q/E, stick, optical fallback).
     pending_non_mouse: bool,
+    /// True when the last reconciled frame came within 0.15 s of a mouse packet taken as the view's turn: `pending_corr` is then a disagreement
+    /// with the mouse ([`Self::doubt_rad`]), not a turn the mouse took no part in (a closed gate, a controller) being caught up.
+    pending_from_mouse: bool,
     /// Smoothed mouse angular rate (rad/s) for tiny forward extrapolation when needed.
     mouse_rate: [f32; 2],
     /// Last optical angular rate (rad/s) for activity detection when mouse is idle.
@@ -354,6 +357,7 @@ impl MouseViewFusion {
             corr: [0.0; 2],
             pending_corr: [0.0; 2],
             pending_non_mouse: false,
+            pending_from_mouse: false,
             mouse_rate: [0.0; 2],
             opt_rate: [0.0; 2],
             last_optical_t: None,
@@ -460,12 +464,18 @@ impl MouseViewFusion {
         self.pending_corr
     }
 
-    /// How far (radians) the view shown now may be from VRChat's: the correction the optical tracker found that is not
-    /// yet blended in. Large while the mouse said one turn and the frames showed another (a burst VRChat did not use for
-    /// its view, a gain still being learnt) or while a turn without the mouse is caught up: covers drawn meanwhile slide
-    /// off their text, so the host holds them back until it is small again ([`Self::absorb_pending`]).
+    /// How far (radians) the mouse's turn and the frames disagree: the correction the optical tracker found that is not yet
+    /// blended in, while it comes from mouse movement taken as the view's turn (a burst VRChat did not use for its view, a
+    /// gain still being learnt). Covers drawn meanwhile slide off their text, so the host holds them back until it is small
+    /// again ([`Self::absorb_pending`]). Zero while the view turns without the mouse (its gate closed, a controller): the
+    /// frames alone are then followed, and catching them up is the ordinary following, not a doubt (batch 1211 live run:
+    /// counting it hid covers on every turn while VRChat's cursor lock was not recognised).
     pub fn doubt_rad(&self) -> f32 {
-        self.pending_corr[0].hypot(self.pending_corr[1])
+        if self.pending_from_mouse {
+            self.pending_corr[0].hypot(self.pending_corr[1])
+        } else {
+            0.0
+        }
     }
 
     /// Applies the pending correction at once. Only while nothing is drawn from the view (covers held back): the jump
@@ -515,6 +525,7 @@ impl MouseViewFusion {
         self.last_optical_t = None;
         self.pending_corr = [0.0; 2];
         self.pending_non_mouse = false;
+        self.pending_from_mouse = false;
         self.mismatch_streak = 0;
         self.suppressed_until = None;
         self.last_sample_t = None;
@@ -770,6 +781,7 @@ impl MouseViewFusion {
         let mouse_delta_mag = out.mouse_delta[0].hypot(out.mouse_delta[1]);
         if opt_mag > 0.001 || mouse_delta_mag > 0.001 || out.suppressed {
             self.pending_non_mouse = out.suppressed || self.last_mouse_t.is_none_or(|t| t_curr - lag_now - t > 0.15);
+            self.pending_from_mouse = self.last_mouse_t.is_some_and(|t| t_curr - lag_now - t <= 0.15);
         }
         // Record the reconciled target correction (`corr + pending_corr`) at `t_curr` so OCR anchoring
         // via `pose_at_frame` never locks a line into a transient unblended pose while recovery unwinds.

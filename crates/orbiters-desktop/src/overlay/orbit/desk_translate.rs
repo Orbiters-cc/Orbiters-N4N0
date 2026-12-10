@@ -3225,6 +3225,51 @@ mod tests {
         assert!(worst_doubt < DOUBT_HIDE_PX * 0.75, "the doubt came within a quarter of hiding: {worst_doubt:.1} px");
     }
 
+    /// Batch 1211 live run: VRChat's cursor lock was not recognised, so every packet met a closed gate and only the frames turned the view. The
+    /// frames' catching up was counted as doubt and covers were held back on 112 turns in 10 s. A turn the mouse took no part in is followed, never
+    /// held: fast turns (300 deg/s) seen only in the frames, with packets arriving at a closed gate.
+    #[test]
+    fn turns_only_the_frames_see_never_hold_covers_back() {
+        use orbiters_translate::mouse_view::{CalibrationState, GateState, VrchatInputConfig};
+        let lens = Lens::new([960, 540], 45.0);
+        let mut fusion = MouseViewFusion::new(
+            VrchatInputConfig { mouse_sensitivity: Some(1.0), invert_y: Some(false), fov_v_deg: Some(45.0) },
+            Some(CalibrationState { base_deg_per_count: 0.15, game_latency_s: 0.016, ..Default::default() }),
+        );
+        let closed = GateState { cursor_clipped: false, ..GateState::OPEN };
+        let mut doubt = DoubtHold::default();
+        let dt = 1.0 / 60.0;
+        let (mut held, mut prev_frame, mut view) = (0u32, None::<(f64, f32)>, 0.0f32);
+        for i in 0..300 {
+            let t = i as f64 * dt;
+            let speed = match t {
+                t if t < 1.0 => 300.0f32,
+                t if t < 2.0 => -300.0,
+                t if t < 3.0 => 40.0,
+                _ => 0.0,
+            };
+            assert!(!fusion.push_mouse(t, (speed / 60.0 / 0.15) as i32, 0, closed), "a closed gate takes nothing");
+            view += (-speed * dt as f32).to_radians();
+            let frame = t - 0.06;
+            if frame > 0.0 {
+                if let Some((p, at)) = prev_frame {
+                    // The frames show the view 60 ms ago.
+                    let then = view - (-speed * 0.06).to_radians();
+                    fusion.on_optical(p, frame, [then - at, 0.0], true, None);
+                    prev_frame = Some((frame, then));
+                } else {
+                    prev_frame = Some((frame, view));
+                }
+            }
+            if doubt.step(fusion.doubt_rad() * lens.f(), t) {
+                held += 1;
+                fusion.absorb_pending();
+            }
+            fusion.tick_blend(t, dt as f32);
+        }
+        assert_eq!(held, 0, "covers held back {held} frames on turns only the frames saw");
+    }
+
     #[test]
     fn covers_are_held_back_only_while_the_doubt_lasts_and_come_back_after_a_calm() {
         let mut d = DoubtHold::default();

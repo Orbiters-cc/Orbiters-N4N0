@@ -1961,6 +1961,10 @@ fn cluster_pick(quads: &[(Quad, Placed)], panels: &[&super::Panel], origin: V3, 
     best.map(|(_, hit)| hit)
 }
 
+/// The sheets as SteamVR overlays in the VR sandbox, run by hand (`#[ignore]`d): see its comment.
+#[cfg(test)]
+mod live;
+
 /// Shared-plane reference for the grazing-angle regression.
 #[cfg(test)]
 fn cluster_flat(parts: impl Iterator<Item = Matrix34>) -> Option<(V3, f32)> {

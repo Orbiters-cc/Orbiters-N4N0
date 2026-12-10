@@ -643,6 +643,14 @@ impl Actions {
         }
     }
 
+    /// No SteamVR actions, as when SteamVR refuses them: what a live test of the panels gives the loop, so that it writes no action manifest and leaves
+    /// SteamVR's saved bindings alone.
+    #[cfg(test)]
+    pub(crate) fn unavailable_for_tests() -> Self {
+        let e = Unavailable::Said("a live test of the panels".into());
+        Self { walk: None, menu: None, taps: Taps::default(), presses: None, press_down: [false; 2], trigger_known: Default::default(), pads: None, panel: None, orbit: None, grip: None, blocked: [false; 2], pane_blocked: [false; 2], screen_blocked: [false; 2], screen_grips: [false; 2], input_snapshot: Default::default(), blocked_since: Default::default(), blocked_active: Default::default(), small_view: None, sticks_taken: [false; 2], hold: None, grips_taken: [false; 2], grip_known: Default::default(), sets: Vec::new(), failed: Some(e), menu_down: false, laser_kinds: Default::default() }
+    }
+
     /// Two taps are being timed ([`Taps::timing`]).
     pub fn timing_taps(&self, now: Instant) -> bool {
         self.taps.timing(now)

@@ -3250,6 +3250,27 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             library: None,
         });
     }
+    // Batch 1211: Settings' Translation card on the desktop, with its Follow mouse turns switch (off, as it starts).
+    {
+        let mut snapshot = scenarios[0].snapshot.clone();
+        snapshot.settings.translate.enabled = true;
+        snapshot.settings.translate.window_on = true;
+        snapshot.translate.set(crate::state::TranslateStatus { state: crate::state::TranslateState::Looking, shown: 3, lines: 5, look_ms: Some(214), ..Default::default() });
+        scenarios.push(Scenario {
+            name: "settings-follow-mouse",
+            page: Page::Settings,
+            snapshot,
+            frames: 90,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer: None,
+            scroll: 0.0,
+            world: None,
+            home: None,
+            library: None,
+        });
+    }
     // Last: they read a picture folder on another drive, and what comes after them can wait on a slow or failing one.
     gallery_folders::append(&mut scenarios);
 
@@ -3490,6 +3511,10 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             // Batch 1201 C round 8: Settings' Sounds card.
             if sc.name == "settings-sounds-c8" {
                 app.open_settings("voice.sounds", t);
+            }
+            // Batch 1211: the Translation card's Follow mouse turns switch.
+            if sc.name == "settings-follow-mouse" {
+                app.open_settings("translate.mouse", t);
             }
             // Batch 1211: Settings' "Pose across avatars" card.
             if sc.name == "settings-pose-carry" {

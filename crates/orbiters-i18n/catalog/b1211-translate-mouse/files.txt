@@ -1,0 +1,1 @@
+# Batch 2026-12-11: Follow mouse turns, desktop translation's switch (its strings live in translate_card.rs and settings_registry.rs, covered by their areas).

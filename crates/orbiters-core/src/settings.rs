@@ -312,6 +312,9 @@ pub struct TranslateSettings {
     pub show: TranslateShow,
     /// The Translate control by VRChat's camera: what its viewfinder shows is read, and the translations lie on it.
     pub camera: bool,
+    /// On the desktop, translations also follow VRChat's view from the mouse's raw movement between the frames read (experimental, off unless chosen).
+    /// Off, the frames alone: the mouse is not listened to at all, and nothing about it is learnt or saved.
+    pub follow_mouse: bool,
 }
 
 impl Default for TranslateSettings {
@@ -328,6 +331,7 @@ impl Default for TranslateSettings {
             window_on: false,
             show: TranslateShow::default(),
             camera: false,
+            follow_mouse: false,
         }
     }
 }

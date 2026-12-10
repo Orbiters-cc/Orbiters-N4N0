@@ -688,6 +688,28 @@ fn person(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut launcher::
     if view != state.view {
         state.view = view;
     }
+    // "Want to play with you" (batch 1211): shown on the right under the head buttons, ONLY when eligible.
+    let play_intents = cx.snap.social.play_intents.clone();
+    if f.is_some() && play_intents.is_eligible(id) {
+        let now_ts = launcher.now();
+        let brightness = play_intents.sent_to(id, now_ts).map_or(0.0, |(_, b)| b);
+        let active = brightness > 0.0;
+        let pi_busy = play_intents.busy.as_deref() == Some(id);
+        let max_w = (main.right() - seg.right() - 12.0).max(0.0);
+        let want_w = crate::play_intent_ui::desktop_button_width(ui, active).min(max_w);
+        if want_w >= 140.0 {
+            let btn_rect = Rect::from_min_size(pos2(main.right() - want_w, seg.top() - 2.0), vec2(want_w, 34.0));
+            match crate::play_intent_ui::desktop_button(ui, btn_rect, ("social", id), brightness, pi_busy, clock, cx.snap.settings.reduce_motion) {
+                crate::play_intent_ui::ButtonAction::SetOrRefresh => {
+                    cx.ctl.social(Command::PlayIntentSet { to: id.into(), epoch: cx.snap.n4n0.account_epoch });
+                }
+                crate::play_intent_ui::ButtonAction::Stop => {
+                    cx.ctl.social(Command::PlayIntentStop { to: id.into(), epoch: cx.snap.n4n0.account_epoch });
+                }
+                crate::play_intent_ui::ButtonAction::None => {}
+            }
+        }
+    }
     // What the last send came to is said under the composer.
     let body = Rect::from_min_max(pos2(main.left(), seg.bottom() + 12.0), pos2(main.right(), if state.view == View::Chat && f.is_some() { main.bottom() - super::social_composer::height() - 6.0 } else { main.bottom() }));
     if matches!(state.view, View::Instances | View::Together) {

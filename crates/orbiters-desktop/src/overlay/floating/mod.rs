@@ -76,6 +76,8 @@ pub struct Turn {
     /// "Share with friends…" on the card of a 3D picture just taken (`crate::overlay::offer_card`): N4N0's menu opens on its friends to
     /// choose, for the picture of this folder.
     pub share_friends: Option<String>,
+    /// "Open in Social" pressed on a "Want to play with you" notification: pre-select this friend in the Social sheet.
+    pub open_social: Option<String>,
 }
 
 /// The mouse events the lasers make for N4N0's menu's overlays (surfaces [`MENU`] onwards): moves, the button down and
@@ -159,6 +161,9 @@ const GUN_BIT: u64 = 1 << 59;
 const WATCH_BIT: u64 = 1 << 58;
 /// And the card of a 3D picture just taken (`crate::overlay::offer_card`, batch 1201 B round 2): its picture's id, cut under the bits.
 const CAPTURE_BIT: u64 = 1 << 57;
+/// Group photo announcement & "Want to play with you" notifications (batch 1211).
+const GROUP_PHOTO_BIT: u64 = 1 << 56;
+const WANT_TO_PLAY_BIT: u64 = 1 << 55;
 
 /// The band's id for the card of the picture `offer` ([`crate::controller::explorer::Offer::id`], a hash: cut under the kinds' bits).
 fn capture_band_id(offer: u64) -> u64 {
@@ -176,6 +181,8 @@ enum BandOffer {
     Notice(u64),
     Gun(u64),
     Watch(u64),
+    GroupPhoto(u64),
+    WantToPlay(u64),
 }
 
 impl BandOffer {
@@ -194,6 +201,8 @@ impl BandOffer {
             Self::Notice(id) => id | NOTICE_BIT,
             Self::Gun(id) => id | GUN_BIT,
             Self::Watch(id) => id | WATCH_BIT,
+            Self::GroupPhoto(id) => id | GROUP_PHOTO_BIT,
+            Self::WantToPlay(id) => id | WANT_TO_PLAY_BIT,
         }
     }
 }
@@ -230,6 +239,11 @@ pub struct Floating {
     notice_down: Option<u64>,
     /// When the friend alert was last said to be held back behind a menu (once a second at most).
     watch_held: Option<Instant>,
+    /// Held/pointed tracking for group photo and want-to-play cards (batch 1211).
+    group_photo_held: Option<Instant>,
+    group_photo_pointed: Option<Instant>,
+    want_to_play_held: Option<Instant>,
+    want_to_play_pointed: Option<Instant>,
     lasers: laser::Lasers,
     input: Interaction,
     mouse: MouseSurfaces,
@@ -256,6 +270,10 @@ impl Floating {
             capture_up: None,
             notice_down: None,
             watch_held: None,
+            group_photo_held: None,
+            group_photo_pointed: None,
+            want_to_play_held: None,
+            want_to_play_pointed: None,
             lasers: laser::Lasers::new(overlay, key)?,
             input: Interaction::default(),
             mouse: MouseSurfaces::default(),
@@ -326,6 +344,26 @@ impl Floating {
         }
         self.capture_up = capture.as_ref().map(|c| c.offer.id);
         let band = band.or(capture.as_ref().map(|c| capture_band_id(c.offer.id)));
+        // Or, the band free, a group photo announcement (batch 1211): larger card at bottom center; held behind a menu.
+        let group_photo = cx.snap.social_notice.group_photo.clone().filter(|c| c.up(crate::controller::unix_ms()) && band.is_none() && self.prompt.is_some());
+        if let Some(c) = group_photo.as_ref().filter(|_| in_the_way) {
+            if self.group_photo_held.is_none_or(|at| now.duration_since(at).as_secs_f32() >= 1.0) {
+                self.group_photo_held = Some(now);
+                cx.backend.social_notice(crate::parts::social_notice::SocialNoticeCommand::HeldGroupPhoto { id: c.id });
+            }
+        }
+        let group_photo = group_photo.filter(|_| !in_the_way);
+        let band = band.or(group_photo.as_ref().map(|c| BandOffer::GroupPhoto(c.id).id()));
+        // Or, the band free, a "Want to play with you" card (batch 1211): bottom center of view; held behind a menu.
+        let want_to_play = cx.snap.social_notice.want_to_play.clone().filter(|c| c.up(crate::controller::unix_ms()) && band.is_none() && self.prompt.is_some());
+        if let Some(c) = want_to_play.as_ref().filter(|_| in_the_way) {
+            if self.want_to_play_held.is_none_or(|at| now.duration_since(at).as_secs_f32() >= 1.0) {
+                self.want_to_play_held = Some(now);
+                cx.backend.social_notice(crate::parts::social_notice::SocialNoticeCommand::HeldWantToPlay { id: c.id });
+            }
+        }
+        let want_to_play = want_to_play.filter(|_| !in_the_way);
+        let band = band.or(want_to_play.as_ref().map(|c| BandOffer::WantToPlay(c.id).id()));
         // Or, the band still free, "No 3D picture of this world yet" (REQUEST13), never over a menu, our panel or SteamVR's
         // dashboard: held back while one is up (its time waits, a little).
         let notice = cx.snap.explorer.notice.clone().filter(|n| n.up(crate::controller::explorer::now_ms()) && band.is_none() && self.prompt.is_some());
@@ -350,6 +388,10 @@ impl Floating {
         // The band at the size of what it shows: the world notice is taller; every other face is "Talk with N4N0?"'s size.
         if let (Some(p), Some(_)) = (self.prompt.as_mut(), capture.as_ref()) {
             p.fit(cx.overlay, prompt::Face::Capture);
+        } else if let (Some(p), Some(_)) = (self.prompt.as_mut(), group_photo.as_ref()) {
+            p.fit(cx.overlay, prompt::Face::GroupPhoto);
+        } else if let (Some(p), Some(_)) = (self.prompt.as_mut(), want_to_play.as_ref()) {
+            p.fit(cx.overlay, prompt::Face::WantToPlay);
         } else if let (Some(p), Some(n)) = (self.prompt.as_mut(), notice.as_ref()) {
             p.fit(cx.overlay, prompt::Face::World { earns_one: n.earns == Some(1.0), on: None, tall: n.switch.is_some() });
         } else if let (Some(p), Some(c)) = (self.prompt.as_mut(), gun.as_ref()) {
@@ -544,6 +586,60 @@ impl Floating {
         } else {
             self.capture_pointed = None;
         }
+        // Group photo announcement card: "Invite me" or dismiss on trigger release; pointed keeps it open.
+        if let Some(c) = group_photo.as_ref() {
+            let on = outcome.prompt_hover && self.prompt.as_ref().is_some_and(|p| p.showing(BandOffer::GroupPhoto(c.id).id()));
+            if crate::world_notice::pointed_due(&mut self.group_photo_pointed, on, now) {
+                cx.backend.social_notice(crate::parts::social_notice::SocialNoticeCommand::PointedGroupPhoto { id: c.id });
+            }
+            if let Some(part) = outcome.prompt_release.and_then(|uv| crate::social_notice_ui::group_part_at_uv(c, uv)) {
+                clicked = true;
+                match part {
+                    crate::social_notice_ui::Part::Primary => {
+                        cx.backend.social_notice(crate::parts::social_notice::SocialNoticeCommand::GroupPhotoInviteMe { id: c.id });
+                    }
+                    crate::social_notice_ui::Part::Close => {
+                        cx.backend.social_notice(crate::parts::social_notice::SocialNoticeCommand::DismissGroupPhoto { id: c.id });
+                        if let Some(p) = self.prompt.as_mut() {
+                            p.pressed(cx.overlay, BandOffer::GroupPhoto(c.id).id());
+                        }
+                    }
+                }
+            }
+        } else {
+            self.group_photo_pointed = None;
+        }
+        // "Want to play with you" card: Invite (in-world) or Open in Social, or dismiss on trigger release.
+        if let Some(c) = want_to_play.as_ref() {
+            let on = outcome.prompt_hover && self.prompt.as_ref().is_some_and(|p| p.showing(BandOffer::WantToPlay(c.id).id()));
+            if crate::world_notice::pointed_due(&mut self.want_to_play_pointed, on, now) {
+                cx.backend.social_notice(crate::parts::social_notice::SocialNoticeCommand::PointedWantToPlay { id: c.id });
+            }
+            if let Some(part) = outcome.prompt_release.and_then(|uv| crate::social_notice_ui::play_part_at_uv(c, uv)) {
+                clicked = true;
+                match part {
+                    crate::social_notice_ui::Part::Primary => {
+                        if c.can_invite {
+                            cx.backend.social_notice(crate::parts::social_notice::SocialNoticeCommand::WantToPlayAct { id: c.id });
+                        } else {
+                            turn.open_social = Some(c.from_id.clone());
+                            cx.backend.social_notice(crate::parts::social_notice::SocialNoticeCommand::DismissWantToPlay { id: c.id });
+                            if let Some(p) = self.prompt.as_mut() {
+                                p.pressed(cx.overlay, BandOffer::WantToPlay(c.id).id());
+                            }
+                        }
+                    }
+                    crate::social_notice_ui::Part::Close => {
+                        cx.backend.social_notice(crate::parts::social_notice::SocialNoticeCommand::DismissWantToPlay { id: c.id });
+                        if let Some(p) = self.prompt.as_mut() {
+                            p.pressed(cx.overlay, BandOffer::WantToPlay(c.id).id());
+                        }
+                    }
+                }
+            }
+        } else {
+            self.want_to_play_pointed = None;
+        }
         // A friend alert: its cross, on the release.
         if let (Some(a), Some(uv)) = (alert.as_ref(), outcome.prompt_release) {
             if let Some(command) = crate::friend_watch_ui::command(a, uv) {
@@ -591,6 +687,18 @@ impl Floating {
             let look = prompt::look_of((crate::overlay::offer_card::look(c), hover, orbiters_i18n::language()));
             p.paint_with(cx.overlay, cx.presenter, look, |painter| crate::overlay::offer_card::paint(painter, egui::Pos2::ZERO, crate::overlay::offer_card::VR_S, crate::world_notice::GROUND, c, hover));
             p.fade(cx.overlay, 1.0);
+        } else if let (Some(p), Some(c)) = (self.prompt.as_mut(), group_photo.as_ref()) {
+            crate::social_notice_ui::prime_art(&c.group_icon, None, cx.backend, cx.snap);
+            let hover = outcome.prompt_at.and_then(|uv| crate::social_notice_ui::group_part_at_uv(c, uv));
+            let look = prompt::look_of((crate::social_notice_ui::group_look(c), hover, orbiters_i18n::language()));
+            p.paint_with(cx.overlay, cx.presenter, look, |painter| crate::social_notice_ui::paint_group_photo_vr(painter, c, hover));
+            p.fade(cx.overlay, crate::social_notice_ui::opacity_of(c.until_ms, c.for_ms, crate::controller::unix_ms()));
+        } else if let (Some(p), Some(c)) = (self.prompt.as_mut(), want_to_play.as_ref()) {
+            crate::social_notice_ui::prime_art(&c.from_icon, Some(&c.from_id), cx.backend, cx.snap);
+            let hover = outcome.prompt_at.and_then(|uv| crate::social_notice_ui::play_part_at_uv(c, uv));
+            let look = prompt::look_of((crate::social_notice_ui::play_look(c), hover, orbiters_i18n::language()));
+            p.paint_with(cx.overlay, cx.presenter, look, |painter| crate::social_notice_ui::paint_want_to_play_vr(painter, c, hover));
+            p.fade(cx.overlay, crate::social_notice_ui::opacity_of(c.until_ms, c.for_ms, crate::controller::unix_ms()));
         } else if let (Some(p), Some(n)) = (self.prompt.as_mut(), notice.as_ref()) {
             // No line of time on it: its picture changes only with the laser; it fades out at SteamVR's alpha.
             let tall = n.switch.is_some();

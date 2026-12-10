@@ -1388,6 +1388,17 @@ mod tests {
         let t = Instant::now();
         worker.close_and_wait();
         report += &format!("closed in {:?}\n", t.elapsed());
+        let attached = phases.iter().any(|p| p.contains("Ready { mode: Attached }"));
+        report += &format!("mode: {}\n", if attached { "attached to the open editor" } else { "hidden batch Unity" });
+        if attached {
+            // The person's editor must still be there, on the project, after the studio closed.
+            std::thread::sleep(Duration::from_secs(2));
+            let still = crate::editor::of(&crate::editor::running(), &project, crate::unity_open(&project)).is_some();
+            report += &format!("editor still open after close: {still}\n");
+            std::fs::write(out.join("e2e-report.txt"), &report).unwrap();
+            assert!(still, "{report}");
+            return;
+        }
         // No Unity may be left on the project.
         let gone = Instant::now();
         let mut left = true;

@@ -47,6 +47,8 @@ pub struct AvatarTarget {
     pub name: String,
     /// Shown from a build by the studio player, not by Unity.
     pub player: Option<PlayerRoute>,
+    /// Unity may be started hidden for it (the person asked for it): else only an open editor is used.
+    pub background_unity: bool,
 }
 
 /// The studio player's way into an avatar: which player, which build, the avatar's object in it.
@@ -307,6 +309,12 @@ fn run_worker(
         (probe, editor_program) = probe_project(&target);
     }
     let first_import = !target.project.join("Library").is_dir();
+    // Unity is started hidden only when the person asked for it.
+    if !target.background_unity && probe.open_editor_pid.is_none() && !probe.lock_held && matches!(probe.package, super::lifecycle::PackageStatus::Ready { .. }) {
+        let _ = machine.step(WorkerEvent::Start(ProjectProbe { missing_unity_reason: Some(tr("Unity closed before the studio could use it. Open the project in Unity, then try again.").into()), ..probe }));
+        emit(&update_tx, &repaint, WorkerUpdate::Phase(machine.phase.clone()));
+        return;
+    }
     let action = machine.step(WorkerEvent::Start(probe));
     emit(&update_tx, &repaint, WorkerUpdate::Phase(machine.phase.clone()));
 
@@ -1335,6 +1343,7 @@ mod tests {
             path: "N4N0".into(),
             name: "N4N0".into(),
             player: None,
+            background_unity: true,
         };
 
         let worker = PhotoshootWorker::connect_endpoint(ep, target, || {});
@@ -1436,7 +1445,7 @@ mod tests {
         std::fs::write(thumbnails.join("photoshoot old.png.meta"), b"meta").unwrap();
         let (ep, server) = mock_unity_welcoming(VERSION);
         let route = PlayerRoute { config: PlayerConfig { exe: dir.path().join("none.exe"), cache: cache.clone(), idle_quit: Duration::from_secs(60) }, bundle: dir.path().join("a.vrca"), object_id: "GlobalObjectId_V1-2-x-1-0".into() };
-        let target = AvatarTarget { project: project.clone(), project_name: "Proj".into(), blueprint_id: "avtr_1".into(), scene: String::new(), path: String::new(), name: "A".into(), player: Some(route) };
+        let target = AvatarTarget { project: project.clone(), project_name: "Proj".into(), blueprint_id: "avtr_1".into(), scene: String::new(), path: String::new(), name: "A".into(), player: Some(route), background_unity: false };
         let worker = PhotoshootWorker::connect_endpoint(ep, target, || {});
         let mut sock = server.join().unwrap();
         let open: OpenAvatarPayload = serde_json::from_slice(&read_frame(&mut sock).unwrap().payload).unwrap();
@@ -1554,6 +1563,7 @@ mod tests {
             path: String::new(),
             name: "A".into(),
             player: None,
+            background_unity: true,
         };
         let worker = PhotoshootWorker::connect_endpoint(ep, target, || {});
         let mut sock = server.join().unwrap();
@@ -1591,7 +1601,7 @@ mod tests {
         std::fs::create_dir_all(p.join("Temp")).unwrap();
         let lock = std::fs::OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(p.join("Temp/UnityLockfile")).unwrap();
         assert!(crate::unity_open(&p));
-        let target = AvatarTarget { project: p.clone(), project_name: "Proj".into(), blueprint_id: String::new(), scene: String::new(), path: String::new(), name: "A".into(), player: None };
+        let target = AvatarTarget { project: p.clone(), project_name: "Proj".into(), blueprint_id: String::new(), scene: String::new(), path: String::new(), name: "A".into(), player: None, background_unity: true };
         let worker = PhotoshootWorker::start(target, || {});
         std::thread::sleep(Duration::from_millis(1500));
         drop(lock);
@@ -1612,6 +1622,29 @@ mod tests {
         }
         assert!(matches!(last, Some(WorkerPhase::Failed { .. })), "{last:?}");
         assert!(start.elapsed() < Duration::from_secs(12), "it went on once the lock was released");
+    }
+
+    /// Unity is never started hidden unless the person asked: with no editor open, the studio says so and starts none.
+    #[test]
+    fn unity_is_not_started_in_the_background_unasked() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("Proj");
+        std::fs::create_dir_all(p.join("ProjectSettings")).unwrap();
+        std::fs::create_dir_all(p.join("Assets")).unwrap();
+        std::fs::write(p.join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 1.0.0f1\n").unwrap();
+        std::fs::create_dir_all(p.join("Packages/orbiters.toolkit")).unwrap();
+        std::fs::write(p.join("Packages/orbiters.toolkit/package.json"), r#"{"name":"orbiters.toolkit","version":"0.5.15"}"#).unwrap();
+        let target = AvatarTarget { project: p.clone(), project_name: "Proj".into(), blueprint_id: String::new(), scene: String::new(), path: String::new(), name: "A".into(), player: None, background_unity: false };
+        let worker = PhotoshootWorker::start(target, || {});
+        let start = Instant::now();
+        let mut phases = vec![];
+        while start.elapsed() < Duration::from_secs(10) && !worker.is_finished() {
+            phases.extend(worker.drain().into_iter().filter_map(|u| if let WorkerUpdate::Phase(ph) = u { Some(ph) } else { None }));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        phases.extend(worker.drain().into_iter().filter_map(|u| if let WorkerUpdate::Phase(ph) = u { Some(ph) } else { None }));
+        assert!(!phases.iter().any(|ph| matches!(ph, WorkerPhase::StartingBatch { .. })), "{phases:?}");
+        assert!(matches!(phases.last(), Some(WorkerPhase::Failed { message }) if message.contains("Open the project in Unity")), "{phases:?}");
     }
 
     /// End to end against a real Unity, by hand only (`--ignored`, never in the release gate): a project copy named by
@@ -1638,6 +1671,7 @@ mod tests {
             path: a.path.clone(),
             name: a.name.clone(),
             player: None,
+            background_unity: true,
         };
         let t0 = Instant::now();
         let worker = PhotoshootWorker::start(target, || {});

@@ -310,6 +310,7 @@ mod tests {
             path: "Avatar".into(),
             name: "Pebble".into(),
             player: None,
+            background_unity: false,
         }
     }
     fn keep(project: &Path, key: &str, blueprint: &str, platform: &str, built: &str, sources: serde_json::Value) {

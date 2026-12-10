@@ -455,6 +455,10 @@ pub struct Canvas {
     restyle_off: bool,
     /// A frame was painted: its interface has its fonts (egui has none to ask about before a first frame).
     ran: bool,
+    /// The software painter was handed textures the GPU sheet's bank never had (a frame painted here rather than tessellated for the GPU): the
+    /// next GPU frame starts its bank over, under a new id, with every picture and the fonts' atlas whole.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    gpu_behind: bool,
     #[cfg(test)]
     pub(crate) direct_paints: usize,
 }
@@ -477,7 +481,7 @@ impl Canvas {
         let ctx = egui::Context::default();
         orbiters_ui::install(&ctx);
         let textures = PaintTextures::of(&ctx);
-        Self { id: Self::next_id(), ctx, textures, painter: Software::new(width, height), size: egui::vec2(width as f32, height as f32), zoom: 1.0, restyle: None, restyle_off: false, ran: false, #[cfg(test)] direct_paints: 0 }
+        Self { id: Self::next_id(), ctx, textures, painter: Software::new(width, height), size: egui::vec2(width as f32, height as f32), zoom: 1.0, restyle: None, restyle_off: false, ran: false, gpu_behind: false, #[cfg(test)] direct_paints: 0 }
     }
 
     /// One of `width` x `height` pixels drawn at `zoom` pixels a point (a panel that scales with what it stands beside: text
@@ -563,6 +567,22 @@ impl Canvas {
         // or switched off) still has every picture and its fonts. The images are shared, not copied; what it keeps is what it kept before the
         // GPU path existed.
         self.pictures_now();
+        if std::mem::take(&mut self.gpu_behind) {
+            // What egui handed the software painter meanwhile (letters drawn for the first time, pictures) never reached the GPU's bank: a new id has
+            // it start over (the fonts' atlas is taken whole when missing), and every picture goes with this frame, before what the frame changes.
+            self.id = Self::next_id();
+            let mut owed = egui::TexturesDelta::default();
+            for (id, image, options) in self.painter.texture_images() {
+                if id != egui::TextureId::default() {
+                    owed.set.entry(id).or_default().push(egui::epaint::ImageDelta::full(egui::ImageData::Color(image), options));
+                }
+            }
+            for (id, deltas) in full.textures_delta.set.drain() {
+                owed.set.entry(id).or_default().extend(deltas);
+            }
+            owed.free.extend(full.textures_delta.free.drain());
+            full.textures_delta = owed;
+        }
         let mut mirror = full.textures_delta.clone();
         self.painter.set_textures(&mut mirror);
         self.painter.free_textures(&mut mirror);
@@ -593,6 +613,7 @@ impl Canvas {
         record_phase(0, phase.elapsed());
         self.pictures_now();
         let phase = Instant::now();
+        self.gpu_behind |= !full.textures_delta.is_empty();
         self.painter.set_textures(&mut full.textures_delta);
         self.fonts_whole();
         let primitives = self.ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
@@ -625,6 +646,7 @@ impl Canvas {
         record_phase(0, phase.elapsed());
         self.pictures_now();
         let phase = Instant::now();
+        self.gpu_behind |= !full.textures_delta.is_empty();
         self.painter.set_textures(&mut full.textures_delta);
         self.fonts_whole();
         let primitives = self.ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
@@ -1646,6 +1668,33 @@ mod tests {
         let at = |x: usize, y: usize| &pixels[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4];
         assert_eq!(at(32, 16), &[255, 0, 0, 255], "the picture is missing once the sheet falls back to the software painter");
         assert_eq!(at(32, 52), &[0, 0, 255, 255], "a filled shape (the atlas's white texel) is missing");
+    }
+
+    /// The other way: a canvas painted in software (the headset's presenter without a device yet, a report's picture) and then drawn on the GPU hands
+    /// the GPU's bank what egui gave the software painter meanwhile: the bank starts over (a new id: the fonts' atlas taken whole) with every picture,
+    /// once. Letters first drawn in software were missing from the GPU sheet, pictures too.
+    #[cfg(windows)]
+    #[test]
+    fn a_canvas_painted_in_software_hands_the_gpu_what_it_missed_once() {
+        use egui::{pos2, vec2, Color32, ColorImage, Rect, TextureOptions};
+        let mut canvas = super::Canvas::new(64, 64);
+        let red = canvas.ctx().load_texture("red", ColorImage::new([8, 8], vec![Color32::RED; 64]), TextureOptions::NEAREST);
+        let draw = |p: &egui::Painter| {
+            p.image(red.id(), Rect::from_min_size(pos2(0.0, 0.0), vec2(64.0, 32.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        };
+        let _ = canvas.paint(1.0, draw);
+        let before = canvas.id();
+        let mut frame = canvas.tessellate_frame(2.0, draw);
+        assert_ne!(canvas.id(), before, "the GPU's bank keeps what it had, without the letters and pictures painted in software");
+        let given = frame.textures_delta.set.get(&red.id()).is_some_and(|d| d.iter().any(|d| d.pos.is_none() && d.options == TextureOptions::NEAREST));
+        frame.textures_delta.clear();
+        assert!(given, "the picture painted in software is not handed to the GPU");
+        let id = canvas.id();
+        let mut again = canvas.tessellate_frame(3.0, draw);
+        let resent = !again.textures_delta.set.is_empty();
+        again.textures_delta.clear();
+        assert_eq!(canvas.id(), id, "the bank started over again with nothing painted in software");
+        assert!(!resent, "the pictures handed over again with nothing painted in software");
     }
 
     use super::*;

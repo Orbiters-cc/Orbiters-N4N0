@@ -466,6 +466,19 @@ impl Software {
         self.textures.contains_key(&id)
     }
 
+    /// Every texture it holds as it was given (before the picture look), with how it is sampled: what another painter of the same interface
+    /// needs to start over with them, egui handing each over only once.
+    pub fn texture_images(&self) -> Vec<(TextureId, Arc<ColorImage>, egui::TextureOptions)> {
+        let filter = |nearest: bool| if nearest { TextureFilter::Nearest } else { TextureFilter::Linear };
+        self.textures
+            .iter()
+            .map(|(id, t)| {
+                let options = egui::TextureOptions { magnification: filter(t.nearest_magnified), minification: filter(t.nearest_minified), wrap_mode: t.wrap, ..egui::TextureOptions::LINEAR };
+                (*id, t.plain.clone().unwrap_or_else(|| t.image.clone()), options)
+            })
+            .collect()
+    }
+
     /// Frees textures egui no longer uses (after painting); takes them out of `delta`.
     pub fn free_textures(&mut self, delta: &mut TexturesDelta) {
         for id in delta.free.drain() {

@@ -2974,7 +2974,7 @@ impl Panels {
         }
         // What is chosen in Settings: from now on, all of it painted again. A colour held on the bar is what shows until it is let go.
         crate::language::follow(&snap.settings);
-        crate::appearance::follow(&snap.settings, || {});
+        ground::follow_settings(&snap.settings);
         let style = (crate::appearance::orbit(&snap.settings), snap.settings.vr_audio.output.as_ref().map(|e| e.name.clone()), crate::language::chosen(&snap.settings), orbiters_i18n::language(), crate::appearance::drawn_in(), ground::generation());
         if self.style_seen.as_ref() != Some(&style) && self.hue_held.is_none() {
             panels::set_style(&style.0);

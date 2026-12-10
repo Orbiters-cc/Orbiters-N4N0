@@ -238,7 +238,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     settings.consent_acknowledged = true;
     // A scene's picture never depends on when a thread finished: a sheet's ground is made before it is painted on.
     crate::overlay::orbit::ground::make_at_once(true);
-    crate::appearance::follow(&settings, || {});
+    crate::overlay::orbit::ground::follow_settings(&settings);
     crate::overlay::orbit::panels::set_style(&crate::appearance::orbit(&settings));
     std::fs::create_dir_all(&out)?;
     if only.as_deref() == Some("e2e") {

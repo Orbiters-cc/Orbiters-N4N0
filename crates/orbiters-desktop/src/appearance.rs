@@ -143,11 +143,10 @@ pub fn backdrop(a: &AppearanceSettings) -> Backdrop {
     backdrop_in(scene(a.background), a.background_colors, a.accent)
 }
 
-/// Takes up the colours and the font `settings` ask for in this process; `woken` once a font being read is there.
-pub fn follow(settings: &Settings, woken: impl FnOnce() + Send + 'static) {
-    // The menus beside VRChat's lay the window's background under their sheets: their words are as readable over it as the window's are.
-    crate::overlay::orbit::ground::follow(&settings.appearance);
-    theme::set_look_over(&look(&settings.appearance), crate::overlay::orbit::ground::brightest());
+/// Takes up the colours and the font `settings` ask for in this process, the words' steps for lying on `over` at its brightest (the
+/// menus beside VRChat's: the sheets' ground, `overlay::orbit::ground::follow_settings`); `woken` once a font being read is there.
+pub fn follow(settings: &Settings, over: Option<Color32>, woken: impl FnOnce() + Send + 'static) {
+    theme::set_look_over(&look(&settings.appearance), over);
     faces::choose(&settings.appearance.font, woken);
 }
 

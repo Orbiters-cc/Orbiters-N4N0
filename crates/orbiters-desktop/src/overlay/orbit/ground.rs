@@ -125,7 +125,7 @@ fn pictured(a: &AppearanceSettings) -> bool {
     }
 }
 
-/// The app's look, said each turn by what follows the settings ([`crate::appearance::follow`]). Cheap: a comparison.
+/// The app's look, said each turn by what follows the settings ([`follow_settings`]). Cheap: a comparison.
 pub fn follow(a: &AppearanceSettings) {
     let mut state = STATE.locked();
     if state.look.as_ref().is_some_and(|(look, _)| look == a) {
@@ -138,6 +138,13 @@ pub fn follow(a: &AppearanceSettings) {
         state.made.clear();
         GENERATION.fetch_add(1, Ordering::Relaxed);
     }
+}
+
+/// Takes up the look `settings` ask for in this process ([`crate::appearance::follow`]): the menus beside VRChat's lay the window's background
+/// under their sheets, and their words are as readable over it as the window's are.
+pub fn follow_settings(settings: &orbiters_core::settings::Settings) {
+    follow(&settings.appearance);
+    crate::appearance::follow(settings, brightest(), || {});
 }
 
 /// From now on a picture is made where it is asked for, before anything is painted over it.

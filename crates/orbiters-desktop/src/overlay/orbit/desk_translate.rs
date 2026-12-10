@@ -2978,7 +2978,9 @@ mod tests {
         use super::super::desk_mouse::{record_relative_packet, registered, RAW_REGISTRATION};
         use orbiters_translate::mouse_view::GateState;
         let _one = RAW_REGISTRATION.lock().unwrap_or_else(|e| e.into_inner());
-        assert!(TranslateSettings::default().follow_mouse, "on unless turned off");
+        assert!(!TranslateSettings::default().follow_mouse, "off unless chosen");
+        let saved: TranslateSettings = serde_json::from_str(r#"{"enabled":true,"window_on":true}"#).unwrap();
+        assert!(!saved.follow_mouse, "settings saved before the switch read as off");
         let mut host = Host::default();
         let fusion = Arc::new(Mutex::new(MouseViewFusion::new(Default::default(), None)));
         let gate = Arc::new(GateContext::default());

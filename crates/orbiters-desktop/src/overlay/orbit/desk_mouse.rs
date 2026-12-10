@@ -56,8 +56,10 @@ pub(crate) fn is_clip_locked(clip: [i32; 4], client_screen: [i32; 4]) -> bool {
     (cx - centre_x).abs() <= 4 && (cy - centre_y).abs() <= 4
 }
 
-/// Maximum age of the host loop's menu observation before the mouse gate closes fail-safe.
-const HOST_GATE_TTL: Duration = Duration::from_millis(65);
+/// Maximum age of the host loop's menu observation before the mouse gate closes fail-safe. The host turns every 33 ms when idle, which Windows' default
+/// 15.6 ms timer makes up to 47 ms, plus the turn's own work: 65 ms (the first version) dropped the first packets of a turn now and then. A menu opened
+/// by its key or freeing the cursor closes the gate at once on the listener's own thread; this guards only a host that stopped turning.
+const HOST_GATE_TTL: Duration = Duration::from_millis(150);
 /// How long an observed chatbox opening key (`Y`) holds the gate closed if the cursor never unlocks.
 const CHAT_KEY_HOLD: Duration = Duration::from_millis(1500);
 
@@ -89,9 +91,29 @@ pub(crate) struct GateContext {
     menu_key_uncertain: AtomicBool,
     /// Set when `Y` (chatbox) is seen while VRChat is foreground, expires if cursor never unlocks.
     chat_key_until: Mutex<Option<Instant>>,
+    /// Whether the mouse is listened to at all: VRChat's window in front with its view translated ([`Self::want_input`]). Otherwise the listener has
+    /// no registration and no packet of the mouse moving elsewhere ever wakes it.
+    want_input: AtomicBool,
+    /// The listener's auto-reset event, signalled when [`Self::want_input`] changes (0: no listener).
+    rearm: AtomicIsize,
 }
 
 impl GateContext {
+    /// Listens to the mouse only while `want` (VRChat in front, its view translated); the listener registers or drops its registration at once.
+    pub(crate) fn want_input(&self, want: bool) {
+        if self.want_input.swap(want, Ordering::Relaxed) != want {
+            let rearm = self.rearm.load(Ordering::Relaxed);
+            if rearm != 0 {
+                // SAFETY: the listener's live auto-reset event (cleared before it is closed).
+                let _ = unsafe { SetEvent(HANDLE(rearm as *mut _)) };
+            }
+        }
+    }
+
+    pub(crate) fn wants_input(&self) -> bool {
+        self.want_input.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn confirmed_menu_settled(&self) {
         self.menu_key_uncertain.store(false, Ordering::Relaxed);
     }
@@ -204,6 +226,11 @@ pub(crate) struct MouseCounters {
     pub dy_accepted: std::sync::atomic::AtomicI32,
     pub packets: AtomicU32,
     pub last_gate_bits: AtomicU32,
+    /// For the log's ten seconds ([`Self::take_log`]): packets seen, taken as the view's turn, and held back by the gate while Windows said VRChat
+    /// had the cursor locked for looking (a menu, a menu key, the host's state too old, ours open).
+    log_seen: AtomicU32,
+    log_accepted: AtomicU32,
+    log_held: AtomicU32,
 }
 
 impl MouseCounters {
@@ -214,6 +241,11 @@ impl MouseCounters {
             self.packets.swap(0, Ordering::Relaxed),
             self.last_gate_bits.load(Ordering::Relaxed) as u8,
         )
+    }
+
+    /// `(seen, accepted, held)` since the last call.
+    pub(crate) fn take_log(&self) -> (u32, u32, u32) {
+        (self.log_seen.swap(0, Ordering::Relaxed), self.log_accepted.swap(0, Ordering::Relaxed), self.log_held.swap(0, Ordering::Relaxed))
     }
 }
 
@@ -242,8 +274,13 @@ pub(crate) fn record_relative_packet(
 ) -> bool {
     counters.last_gate_bits.store(u32::from(gate.bits()), Ordering::Relaxed);
     counters.packets.fetch_add(1, Ordering::Relaxed);
+    counters.log_seen.fetch_add(1, Ordering::Relaxed);
+    if !gate.allows_mouse() && gate.vrchat_foreground && gate.cursor_hidden && gate.cursor_clipped {
+        counters.log_held.fetch_add(1, Ordering::Relaxed);
+    }
     let accepted = fusion.locked().push_mouse(t, dx, dy, gate);
     if accepted {
+        counters.log_accepted.fetch_add(1, Ordering::Relaxed);
         counters.dx_accepted.fetch_add(dx, Ordering::Relaxed);
         counters.dy_accepted.fetch_add(dy, Ordering::Relaxed);
         gate_ctx.has_covers.load(Ordering::Relaxed)
@@ -301,6 +338,9 @@ pub(crate) struct RawMouse {
     stop: isize,
     thread: Option<std::thread::JoinHandle<()>>,
     wake: isize,
+    /// Signalled when [`GateContext::want_input`] changes: the listener registers or drops its registration.
+    rearm: isize,
+    gate: Arc<GateContext>,
 }
 
 impl RawMouse {
@@ -322,8 +362,18 @@ impl RawMouse {
             }
             return None;
         };
+        let Ok(rearm) = (unsafe { CreateEventW(None, false, false, PCWSTR::null()) }) else {
+            unsafe {
+                let _ = CloseHandle(wake);
+                let _ = CloseHandle(stop);
+            }
+            return None;
+        };
         let wake_raw = wake.0 as isize;
         let stop_raw = stop.0 as isize;
+        let rearm_raw = rearm.0 as isize;
+        gate.rearm.store(rearm_raw, Ordering::Relaxed);
+        let gate_for_drop = gate.clone();
 
         let thread = std::thread::Builder::new()
             .name("desk translate mouse".into()) // i18n: not shown (a thread's name)
@@ -349,14 +399,29 @@ impl RawMouse {
                         let _ = DestroyWindow(hwnd);
                         return;
                     }
-                    let dev = [RAWINPUTDEVICE { usUsagePage: 0x01, usUsage: 0x02, dwFlags: RIDEV_INPUTSINK, hwndTarget: hwnd }];
-                    if let Err(e) = RegisterRawInputDevices(&dev, std::mem::size_of::<RAWINPUTDEVICE>() as u32) {
-                        log_warn!("desk translate raw mouse: RegisterRawInputDevices failed: {e}"); // i18n: not shown (a log's line)
-                        let _ = DestroyWindow(hwnd);
-                        return;
-                    }
+                    // Registered only while VRChat's window is in front with its view translated (`GateContext::want_input`): the mouse moving in
+                    // another program, or with nothing translated, never wakes this thread.
+                    let size = std::mem::size_of::<RAWINPUTDEVICE>() as u32;
+                    let mut registered = false;
+                    let register = |want: bool, registered: &mut bool| {
+                        if want == *registered {
+                            return;
+                        }
+                        let dev = if want {
+                            [RAWINPUTDEVICE { usUsagePage: 0x01, usUsage: 0x02, dwFlags: RIDEV_INPUTSINK, hwndTarget: hwnd }]
+                        } else {
+                            [RAWINPUTDEVICE { usUsagePage: 0x01, usUsage: 0x02, dwFlags: RIDEV_REMOVE, hwndTarget: HWND::default() }]
+                        };
+                        match RegisterRawInputDevices(&dev, size) {
+                            Ok(()) => *registered = want,
+                            // The optical tracker alone follows the view meanwhile; tried again at the next change.
+                            Err(e) => log_warn!("desk translate raw mouse: RegisterRawInputDevices failed: {e}"), // i18n: not shown (a log's line)
+                        }
+                    };
+                    register(gate.wants_input(), &mut registered);
+                    let gate_here = gate.clone();
                     RAW_SINK.with(|s| s.replace(Some(Arc::new(RawSink { fusion, gate, counters, wake_handle: wake_raw }))));
-                    let handles = [stop_handle];
+                    let handles = [stop_handle, HANDLE(rearm_raw as *mut _)];
                     let mut msg = MSG::default();
                     // Process one message per wait so the stop event (index 0) always wins over continuous input.
                     loop {
@@ -365,6 +430,8 @@ impl RawMouse {
                             break;
                         }
                         if wait == 1 {
+                            register(gate_here.wants_input(), &mut registered);
+                        } else if wait == 2 {
                             if PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                                 if msg.message == WM_QUIT {
                                     break;
@@ -379,8 +446,7 @@ impl RawMouse {
                         }
                     }
                     RAW_SINK.with(|s| s.replace(None));
-                    let remove = [RAWINPUTDEVICE { usUsagePage: 0x01, usUsage: 0x02, dwFlags: RIDEV_REMOVE, hwndTarget: HWND::default() }];
-                    let _ = RegisterRawInputDevices(&remove, std::mem::size_of::<RAWINPUTDEVICE>() as u32);
+                    register(false, &mut registered);
                     let _ = DestroyWindow(hwnd);
                 }
             })
@@ -388,13 +454,15 @@ impl RawMouse {
 
         let Some(handle) = thread else {
             // SAFETY: created above, closed on spawn failure.
+            gate_for_drop.rearm.store(0, Ordering::Relaxed);
             unsafe {
                 let _ = CloseHandle(wake);
                 let _ = CloseHandle(stop);
+                let _ = CloseHandle(rearm);
             }
             return None;
         };
-        Some(Self { stop: stop_raw, thread: Some(handle), wake: wake_raw })
+        Some(Self { stop: stop_raw, thread: Some(handle), wake: wake_raw, rearm: rearm_raw, gate: gate_for_drop })
     }
 
     /// Blocks until either raw mouse input arrives or `max_wait` elapses.
@@ -419,6 +487,15 @@ impl Drop for RawMouse {
         }
         if let Some(t) = self.thread.take() {
             let _ = t.join();
+        }
+        // No one signals the event once it is closed.
+        self.gate.rearm.store(0, Ordering::Relaxed);
+        if self.rearm != 0 {
+            // SAFETY: owned event, the worker thread gone.
+            unsafe {
+                let _ = CloseHandle(HANDLE(self.rearm as *mut _));
+            }
+            self.rearm = 0;
         }
         if self.wake != 0 {
             // SAFETY: owned event handles, closed only after the worker thread has exited.
@@ -982,9 +1059,9 @@ mod tests {
         assert_eq!(fusion.current_pose(), Pose::default());
         ctx.set_menus(false, false, false, true);
         let later = ctx.updated.locked().unwrap() + Duration::from_millis(1600);
-        // Host stale after 66 ms blocks movement even with centred locked cursor.
+        // Host stale (no turn for longer than HOST_GATE_TTL) blocks movement even with centred locked cursor.
         let refreshed = ctx.updated.locked().unwrap();
-        assert!(!fusion.push_mouse(0.13, 100, 0, ctx.gate_at(refreshed + Duration::from_millis(66), true, true, true, false, false, false)));
+        assert!(!fusion.push_mouse(0.13, 100, 0, ctx.gate_at(refreshed + HOST_GATE_TTL + Duration::from_millis(1), true, true, true, false, false, false)));
         assert_eq!(fusion.current_pose(), Pose::default());
         // After chat key expires with fresh host poll, mouse is allowed again.
         let _ = later;
@@ -1119,16 +1196,31 @@ mod tests {
         }
         // The isolated test process has no game window. All real input fails the foreground gate.
         assert!(registered().is_empty());
+        let wait_for = |want: bool| {
+            let start = Instant::now();
+            while registered().is_empty() == want && start.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
         for _ in 0..3 {
             let fusion = Arc::new(Mutex::new(MouseViewFusion::new(Default::default(), None)));
             let weak = Arc::downgrade(&fusion);
-            let listener = RawMouse::start(fusion, Default::default(), Default::default()).unwrap();
-            let start = Instant::now();
-            while registered().is_empty() && start.elapsed() < Duration::from_secs(3) {
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            let gate = Arc::new(GateContext::default());
+            let listener = RawMouse::start(fusion, gate.clone(), Default::default()).unwrap();
+            // Not wanted (VRChat not in front): no registration, so no packet ever wakes the listener.
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(registered().is_empty(), "listening while VRChat is not in front");
+            gate.want_input(true);
+            wait_for(true);
             assert!(registered().iter().any(|(hwnd, flags)| *hwnd != 0 && flags & RIDEV_INPUTSINK.0 != 0));
+            gate.want_input(false);
+            wait_for(false);
+            assert!(registered().is_empty(), "still listening after VRChat left the front");
+            gate.want_input(true);
+            wait_for(true);
+            assert!(!registered().is_empty(), "listening again once VRChat is back in front");
             drop(listener);
+            assert_eq!(gate.rearm.load(Ordering::Relaxed), 0, "the closed event is no longer signalled");
             assert!(registered().is_empty(), "a dead translate window still owns the mouse class");
             assert!(weak.upgrade().is_none());
         }
@@ -1137,9 +1229,11 @@ mod tests {
         let weak = Arc::downgrade(&fusion);
         let (tx_started, rx_started) = std::sync::mpsc::channel();
         let (tx_release, rx_release) = std::sync::mpsc::channel();
+        let wanted = Arc::new(GateContext::default());
+        wanted.want_input(true);
         let listener = RawMouse::start_with_hook(
             fusion,
-            Default::default(),
+            wanted,
             Default::default(),
             Some(Box::new(move || {
                 let _ = tx_started.send(());

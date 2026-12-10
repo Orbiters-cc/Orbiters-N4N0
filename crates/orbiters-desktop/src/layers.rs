@@ -45,7 +45,7 @@ const KNOWN: &[(&str, &str, usize)] = &[
     ("controller/menu_shares.rs", "pages", 1),
     ("controller/n4n0.rs", "qr", 1),
     ("controller/perf.rs", "overlay", 1),
-    ("controller/shares.rs", "worlds", 15),
+    ("controller/shares.rs", "worlds", 6),
     ("device.rs", "controller", 1),
     ("ipc.rs", "backend", 1),
     ("ipc.rs", "controller", 32),

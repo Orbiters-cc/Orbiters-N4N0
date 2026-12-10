@@ -1,4 +1,5 @@
 //! Background jobs for the gallery and its sharing dialogs. No disk or HTTP work in the painting code.
+use super::picture_source::Picture;
 use super::through::{Leave, Through};
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
@@ -118,7 +119,7 @@ pub struct Entry {
     #[serde(default)]
     pub result: Option<String>,
     #[serde(skip)]
-    pub picture: Option<crate::worlds::Picture>,
+    pub picture: Option<Picture>,
     /// The picture's size in pixels when the listing knows it (a screenshot's header, a capture's frame, what Orbiters
     /// says): its card has its shape before its thumbnail is decoded.
     #[serde(default)]
@@ -666,7 +667,7 @@ pub fn video_entries(videos_dir: &Path, history: &visited::History) -> Vec<Entry
         .map(|v| {
             let picture = v.thumbnail.as_ref().and_then(|thumb| {
                 let len = std::fs::metadata(thumb).ok().map(|m| m.len()).unwrap_or(0);
-                (len > 0).then(|| crate::worlds::Picture::Shot { path: thumb.clone(), size: len, width: 560 })
+                (len > 0).then(|| Picture::Shot { path: thumb.clone(), size: len, width: 560 })
             });
             let world_name = if v.world_name.trim().is_empty() {
                 v.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
@@ -748,7 +749,7 @@ fn entries_of(worlds: Vec<crate::worlds::VisitedWorld>, history: &visited::Histo
                 no_depth: s.manifest.stats.depth_frames == 0,
                 trimmed: s.trimmed,
                 result: s.reconstruction.as_ref().map(|r| r.created_utc.clone()),
-                picture: Some(crate::worlds::Picture::Session(s.dir.clone())),
+                picture: Some(Picture::Session(s.dir.clone())),
                 size: session_picture_size(s.manifest.capture.width, s.manifest.capture.height),
                 layers: Vec::new(),
                 edits,
@@ -772,7 +773,7 @@ fn entries_of(worlds: Vec<crate::worlds::VisitedWorld>, history: &visited::Histo
             let face = layers.iter().find(|l| l.path == shot.path);
             let picture = match face {
                 Some(l) if l.transparent() => l.picture(560),
-                _ => crate::worlds::Picture::Shot { path: shot.path.clone(), size: shot.size, width: 560 },
+                _ => Picture::Shot { path: shot.path.clone(), size: shot.size, width: 560 },
             };
             entries.push(Entry {
                 key: shot.path.to_string_lossy().into(),
@@ -829,7 +830,7 @@ pub fn session_entry(dir: &Path, server: Server) -> Option<Entry> {
         no_depth: manifest.stats.depth_frames == 0,
         trimmed: orbiters_core::cleanup::trimmed(dir),
         result: None,
-        picture: Some(crate::worlds::Picture::Session(dir.to_path_buf())),
+        picture: Some(Picture::Session(dir.to_path_buf())),
         size: session_picture_size(manifest.capture.width, manifest.capture.height),
         layers: Vec::new(),
         edits: reconstructed.then(|| orbiters_reconstruct::edit::generation(&orbiters_core::reconstruction::result_dir(dir)).map_err(|e| e.to_string())),
@@ -838,7 +839,7 @@ pub fn session_entry(dir: &Path, server: Server) -> Option<Entry> {
 }
 pub fn remote_entry(item: Item) -> Entry {
     let picture = item.picture.as_ref().and_then(|p| {
-        p.thumbnail_url.starts_with("https://").then(|| crate::worlds::Picture::Remote {
+        p.thumbnail_url.starts_with("https://").then(|| Picture::Remote {
             world_id: format!("capture-{}-{}", item.kind.path(), item.id),
             url: p.thumbnail_url.clone(),
             large: false,
@@ -872,12 +873,12 @@ pub fn remote_entry(item: Item) -> Entry {
 /// What the card of an item on Orbiters shows when nothing on this computer does (its capture's folder deleted, or
 /// never here), in the environment `development` names: a picture's own picture, a 3D capture's picture (its 3D view as
 /// uploaded with it, `capture.pictureUrl`); `large` for a window. None when Orbiters has none.
-pub fn remote_picture(item: &Item, development: bool, large: bool) -> Option<crate::worlds::Picture> {
+pub fn remote_picture(item: &Item, development: bool, large: bool) -> Option<Picture> {
     match item.kind {
-        Kind::Picture => item.picture.is_some().then_some(crate::worlds::Picture::Capture { development, id: item.id, large }),
+        Kind::Picture => item.picture.is_some().then_some(Picture::Capture { development, id: item.id, large }),
         Kind::Capture => {
             let url = item.capture.as_ref()?.picture_url.as_ref().filter(|u| shares::capture_picture_address(u))?;
-            Some(crate::worlds::Picture::CaptureView { development, id: item.id, url: url.clone(), large })
+            Some(Picture::CaptureView { development, id: item.id, url: url.clone(), large })
         }
     }
 }
@@ -2906,7 +2907,7 @@ pub(crate) mod tests {
             let entry = remote_entry(item.clone());
             assert!(entry.local.is_none());
             let picture = remote_picture(&item, false, false).expect("a card picture for a capture on Orbiters only");
-            let crate::worlds::Picture::CaptureView { development: false, id: got, url, large: false } = &picture else { panic!("{picture:?}") };
+            let Picture::CaptureView { development: false, id: got, url, large: false } = &picture else { panic!("{picture:?}") };
             assert_eq!((*got, url.as_str()), (id, format!("/captures/capture/{id}/file?part=picture").as_str()));
             let file = cache.join(format!("{id}.img"));
             let image = crate::worlds::capture_view(&api, Some("token"), url, false, Some(&file)).expect("its picture");
@@ -2923,13 +2924,13 @@ pub(crate) mod tests {
         );
         // The window's large picture is the whole one; no picture on Orbiters, no card picture; a picture's own as before.
         let item = capture_item(66, true, true);
-        assert!(matches!(remote_picture(&item, true, true), Some(crate::worlds::Picture::CaptureView { development: true, large: true, .. })));
+        assert!(matches!(remote_picture(&item, true, true), Some(Picture::CaptureView { development: true, large: true, .. })));
         assert!(remote_picture(&capture_item(67, false, false), false, false).is_none());
         let mut elsewhere = capture_item(68, true, true);
         elsewhere.capture.as_mut().unwrap().picture_url = Some("https://elsewhere.example/captures/capture/68/file?part=picture".into());
         assert!(remote_picture(&elsewhere, false, false).is_none(), "the credential never goes to another host");
         let picture = Item { kind: Kind::Picture, id: 9, picture: Some(shares::Picture::default()), ..Default::default() };
-        assert_eq!(remote_picture(&picture, false, false), Some(crate::worlds::Picture::Capture { development: false, id: 9, large: false }));
+        assert_eq!(remote_picture(&picture, false, false), Some(Picture::Capture { development: false, id: 9, large: false }));
         std::fs::remove_dir_all(cache).ok();
     }
 

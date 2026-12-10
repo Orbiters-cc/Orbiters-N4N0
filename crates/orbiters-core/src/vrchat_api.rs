@@ -2436,6 +2436,16 @@ impl Client {
         let body = serde_json::json!({"maxParts": "0", "nextPartNumber": "0"}).to_string();
         self.request("files", "PUT", format!("{BASE}/file/{}/{version}/{part}/finish", encode(id)), None, Some(body)).map(drop)
     }
+    /// Deletes the latest unfinished version of file `id` (`DELETE /file/{id}/{version}`).
+    fn delete_file_version(&mut self, id: &str, version: u64) -> Result<()> {
+        self.authenticated()?;
+        self.request("files", "DELETE", format!("{BASE}/file/{}/{version}", encode(id)), None, None).map(drop)
+    }
+    /// Deletes a newly created file container (`DELETE /file/{id}`) when its first upload failed before finishing.
+    fn delete_file(&mut self, id: &str) -> Result<()> {
+        self.authenticated()?;
+        self.request("files", "DELETE", format!("{BASE}/file/{}", encode(id)), None, None).map(drop)
+    }
     /// Points the item at its new picture; VRChat's answer must name it.
     fn set_image(&mut self, kind: Kind, id: &str, image_url: &str) -> Result<Replaced> {
         self.authenticated()?;
@@ -2600,6 +2610,20 @@ fn file_id(url: &str) -> Option<&str> {
     url.split(['/', '?', '#']).find(|s| s.len() > 5 && s.starts_with("file_") && s[5..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
 }
 
+/// Best-effort cleanup of a newly created file or unfinished file version when an upload fails before saving.
+/// Skipped when the grant was revoked, auth dropped, or VRChat rate-limited us.
+fn cleanup_unfinished(client: &ClientLock, file: &str, version: Option<u64>, created_new: bool, err: &Error) {
+    if matches!(err, Error::Disabled | Error::Unauthorized | Error::RateLimited(_)) {
+        return;
+    }
+    let mut c = client.locked();
+    if created_new {
+        let _ = c.delete_file(file);
+    } else if let Some(v) = version {
+        let _ = c.delete_file_version(file, v);
+    }
+}
+
 /// Replaces the picture of `id`, an avatar or a world the signed-in account uploaded, with `png` (a PNG), the way
 /// VRChat's SDK and VRCX do: a new version of the item's own picture file (or of a new file when it has none that
 /// can take one) gets the picture and its librsync signature, each put to the storage address VRChat hands out for
@@ -2607,9 +2631,9 @@ fn file_id(url: &str) -> Option<&str> {
 /// `https://api.vrchat.cloud/api/1/file/<file>/<version>/file`. `progress` hears each step as it starts.
 ///
 /// The owner is asked again first: anything another account uploaded is refused before a byte is sent. The client
-/// is locked for each VRChat request only, so the uploads and the waits leave it to other requests. Nothing is
-/// retried: a failure leaves at most an unfinished version of the account's own file, which the next attempt does
-/// not reuse.
+/// is locked for each VRChat request only, so the uploads and the waits leave it to other requests. When an upload
+/// fails before saving, the half-created file version (or newly created file) is cleaned up best-effort so the file
+/// stays reusable on the next attempt.
 pub fn replace_image(client: &ClientLock, id: &str, png: &[u8], mut progress: impl FnMut(Step)) -> Result<Replaced> {
     let kind = Kind::of(id).ok_or(Error::NotFound)?;
     progress(Step::Checking);
@@ -2625,7 +2649,7 @@ pub fn replace_image(client: &ClientLock, id: &str, png: &[u8], mut progress: im
     progress(Step::Preparing);
     let signature = signature(png);
     let parts = [("file", Part::new(png, "image/png")), ("signature", Part::new(&signature, "application/x-rsync-signature"))];
-    let (file, version) = {
+    let (file, version, created_new) = {
         let mut c = client.locked();
         let existing = match file_id(&item.image_url) {
             Some(f) => match c.file(f) {
@@ -2635,39 +2659,53 @@ pub fn replace_image(client: &ClientLock, id: &str, png: &[u8], mut progress: im
             },
             None => None,
         };
-        let file = match existing {
-            Some(f) => f,
-            None => c.create_file(&format!("{} - {} - Image", kind.label(), item.name))?.id,
+        let (file, created_new) = match existing {
+            Some(f) => (f, false),
+            None => (c.create_file(&format!("{} - {} - Image", kind.label(), item.name))?.id, true),
         };
-        let version = c.add_version(&file, &parts[0].1, &parts[1].1)?;
-        (file, version)
+        let version = match c.add_version(&file, &parts[0].1, &parts[1].1) {
+            Ok(v) => v,
+            Err(e) => {
+                drop(c);
+                cleanup_unfinished(client, &file, None, created_new, &e);
+                return Err(e);
+            }
+        };
+        (file, version, created_new)
     };
-    for ((name, part), step) in parts.iter().zip([Step::Uploading, Step::Signing]) {
-        progress(step);
-        let url = client.locked().start_part(&file, version, name)?;
-        put_part(client, &url, part)?;
-        client.locked().finish_part(&file, version, name)?;
-    }
-    progress(Step::Processing);
-    let mut attempts = 0;
-    loop {
-        let status = {
-            let mut c = client.locked();
-            let f = c.file(&file)?;
-            f.versions.into_iter().find(|v| v.version == version).map(|v| v.status).unwrap_or_default()
-        };
-        match status.as_str() {
-            "complete" => break,
-            "waiting" | "queued" if attempts < 30 => {}
-            "waiting" | "queued" => return Err(Error::Processing),
-            _ => return Err(Error::InvalidResponse),
+    let uploaded = (|| -> Result<()> {
+        for ((name, part), step) in parts.iter().zip([Step::Uploading, Step::Signing]) {
+            progress(step);
+            let url = client.locked().start_part(&file, version, name)?;
+            put_part(client, &url, part)?;
+            client.locked().finish_part(&file, version, name)?;
         }
-        attempts += 1;
-        // The client stays free meanwhile; a revoked grant ends the wait.
-        for _ in 0..4 {
-            std::thread::sleep(Duration::from_millis(500));
-            client.locked().permitted()?;
+        progress(Step::Processing);
+        let mut attempts = 0;
+        loop {
+            let status = {
+                let mut c = client.locked();
+                let f = c.file(&file)?;
+                f.versions.into_iter().find(|v| v.version == version).map(|v| v.status).unwrap_or_default()
+            };
+            match status.as_str() {
+                "complete" => break,
+                "waiting" | "queued" if attempts < 30 => {}
+                "waiting" | "queued" => return Err(Error::Processing),
+                _ => return Err(Error::InvalidResponse),
+            }
+            attempts += 1;
+            // The client stays free meanwhile; a revoked grant ends the wait.
+            for _ in 0..4 {
+                std::thread::sleep(Duration::from_millis(500));
+                client.locked().permitted()?;
+            }
         }
+        Ok(())
+    })();
+    if let Err(e) = uploaded {
+        cleanup_unfinished(client, &file, Some(version), created_new, &e);
+        return Err(e);
     }
     progress(Step::Saving);
     client.locked().set_image(kind, id, &format!("{BASE}/file/{file}/{version}/file"))
@@ -4282,11 +4320,13 @@ pub(crate) mod tests {
                 serde_json::json!({"id":"file_new","ownerId":"usr_test","mimeType":"image/png","versions":[{"version":0,"status":"complete"},{"version":1,"status":"waiting"}]}),
             ),
             json(serde_json::json!({"url": "https://uploads.example.com/file_new.png"})),
+            // Cleanup of the newly created unfinished file container.
+            response(200, "{}", &[]),
         ]);
         let client = ClientLock::new(c);
         assert_eq!(replace_image(&client, "wrld_a", b"picture", |_| {}), Err(Error::UnsafeUrl));
         let seen = seen.lock().unwrap();
-        assert_eq!(seen.len(), 5);
+        assert_eq!(seen.len(), 6);
         assert_eq!(seen[0].url, format!("{BASE}/worlds/wrld_a"));
         assert_eq!((seen[2].method, seen[2].url.as_str()), ("POST", format!("{BASE}/file").as_str()));
         assert_eq!(
@@ -4295,6 +4335,73 @@ pub(crate) mod tests {
         );
         assert_eq!(seen[3].url, format!("{BASE}/file/file_new"));
         assert_eq!(seen[4].url, format!("{BASE}/file/file_new/1/file/start"));
+        assert_eq!((seen[5].method, seen[5].url.as_str()), ("DELETE", format!("{BASE}/file/file_new").as_str()));
+    }
+    #[test]
+    fn an_upload_failure_on_an_existing_file_cleans_up_only_the_unfinished_version() {
+        let (c, seen) = unpaced(vec![
+            json(serde_json::json!({"id":"avtr_a","name":"Mine","authorId":"usr_test","imageUrl":format!("{FILE}/3/file")})),
+            json(serde_json::json!({"id":"file_0a1b-2c3d","ownerId":"usr_test","mimeType":"image/png","versions":[{"version":3,"status":"complete"}]})),
+            json(serde_json::json!({"id":"file_0a1b-2c3d","ownerId":"usr_test","mimeType":"image/png","versions":[{"version":3,"status":"complete"},{"version":4,"status":"waiting"}]})),
+            json(serde_json::json!({ "url": STORAGE })),
+            response(503, "", &[]),
+            response(200, "{}", &[]),
+        ]);
+        let client = ClientLock::new(c);
+        assert_eq!(replace_image(&client, "avtr_a", b"picture", |_| {}), Err(Error::Unavailable));
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 6);
+        assert_eq!((seen[5].method, seen[5].url.as_str()), ("DELETE", format!("{FILE}/4").as_str()));
+    }
+    #[test]
+    fn a_signature_or_processing_failure_cleans_up_the_unfinished_file_or_version() {
+        // Signature PUT failure on a newly created file -> DELETE /file/file_new
+        let (c, seen) = unpaced(vec![
+            json(serde_json::json!({"id":"avtr_a","name":"Mine","authorId":"usr_test","imageUrl":""})),
+            json(serde_json::json!({"id":"file_new","ownerId":"usr_test","mimeType":"image/png","versions":[{"version":0,"status":"complete"}]})),
+            json(serde_json::json!({"id":"file_new","ownerId":"usr_test","mimeType":"image/png","versions":[{"version":0,"status":"complete"},{"version":1,"status":"waiting"}]})),
+            json(serde_json::json!({ "url": STORAGE })),
+            response(200, "", &[]),
+            response(200, "{}", &[]),
+            json(serde_json::json!({ "url": STORAGE_SIGNATURE })),
+            response(403, "", &[]),
+            response(200, "{}", &[]),
+        ]);
+        let client = ClientLock::new(c);
+        assert_eq!(replace_image(&client, "avtr_a", b"picture", |_| {}), Err(Error::Upload));
+        let seen = seen.lock().unwrap();
+        assert_eq!((seen.last().unwrap().method, seen.last().unwrap().url.as_str()), ("DELETE", format!("{BASE}/file/file_new").as_str()));
+
+        // Processing failure on an existing file -> DELETE /file/{id}/4
+        let (c2, seen2) = unpaced(vec![
+            json(serde_json::json!({"id":"avtr_a","name":"Mine","authorId":"usr_test","imageUrl":format!("{FILE}/3/file")})),
+            json(serde_json::json!({"id":"file_0a1b-2c3d","ownerId":"usr_test","mimeType":"image/png","versions":[{"version":3,"status":"complete"}]})),
+            json(serde_json::json!({"id":"file_0a1b-2c3d","ownerId":"usr_test","mimeType":"image/png","versions":[{"version":3,"status":"complete"},{"version":4,"status":"waiting"}]})),
+            json(serde_json::json!({ "url": STORAGE })),
+            response(200, "", &[]),
+            response(200, "{}", &[]),
+            json(serde_json::json!({ "url": STORAGE_SIGNATURE })),
+            response(200, "", &[]),
+            response(200, "{}", &[]),
+            json(serde_json::json!({"id":"file_0a1b-2c3d","versions":[{"version":3,"status":"complete"},{"version":4,"status":"error"}]})),
+            response(200, "{}", &[]),
+        ]);
+        let client2 = ClientLock::new(c2);
+        assert_eq!(replace_image(&client2, "avtr_a", b"picture", |_| {}), Err(Error::InvalidResponse));
+        let seen2 = seen2.lock().unwrap();
+        assert_eq!((seen2.last().unwrap().method, seen2.last().unwrap().url.as_str()), ("DELETE", format!("{FILE}/4").as_str()));
+    }
+    #[test]
+    fn cleanup_is_skipped_when_rate_limited_and_after_saving() {
+        let (c, seen) = unpaced(vec![
+            json(serde_json::json!({"id":"avtr_a","name":"Mine","authorId":"usr_test","imageUrl":format!("{FILE}/3/file")})),
+            json(serde_json::json!({"id":"file_0a1b-2c3d","ownerId":"usr_test","mimeType":"image/png","versions":[{"version":3,"status":"complete"}]})),
+            json(serde_json::json!({"id":"file_0a1b-2c3d","ownerId":"usr_test","mimeType":"image/png","versions":[{"version":3,"status":"complete"},{"version":4,"status":"waiting"}]})),
+            Response { status: 429, cookies: vec![], retry_after: Some("10".into()), location: None, body: vec![] },
+        ]);
+        let client = ClientLock::new(c);
+        assert!(matches!(replace_image(&client, "avtr_a", b"picture", |_| {}), Err(Error::RateLimited(_))));
+        assert_eq!(seen.lock().unwrap().len(), 4);
     }
     #[test]
     fn a_revoked_grant_stops_an_upload_at_its_next_step() {

@@ -1,9 +1,12 @@
-//! The overlay's sheets over a real desktop VRChat (batch 1211, live test of the GPU sheet). Two runs, both `#[ignore]`d:
+//! The overlay's sheets over a real desktop VRChat (batch 1211, live test of the GPU sheet). Each run is `#[ignore]`d:
 //! - `live_sheets_over_vrchat`: the panel half of the desktop loop ([`super::run`] from its placement down: follow, hover, wheel, springs,
 //!   [`Windows::show`], the pacer) over VRChat's window with its Quick Menu open, the sheets opened in turn, scrolled with the real wheel
 //!   (`SendInput` over the sheet), slowly and fast, while another thread records the screen (GDI, as a capture program sees it);
 //! - `live_sheet_cycles_beside_vrchat`: a sheet opened, scrolled and closed a hundred times, handles, windows, GDI objects and video memory
 //!   before and after.
+//! - `live_vrchat_frame_rate_while_a_sheet_scrolls`: VRChat's own frame rate with a sheet scrolling against minutes without;
+//! - `live_sheet_settle_hunt`: the frame-rate run's way in, again and again, for a sheet that does not settle;
+//! - `live_corner_click_with_vrchat_menu`: a click at the sheet's cut corner with VRChat's Quick Menu open.
 //!
 //! The person's folders are never reached: `ORBITERS_SETUP_SANDBOX=<folder>` must be set (every folder of the account stands in there).
 //! `ORBITERS_LIVE_PID` is VRChat's process, `ORBITERS_LIVE_OUT` the folder written to. `ORBITERS_OVERLAY_SOFTWARE=1` runs the old path. What
@@ -21,7 +24,7 @@ use windows::Win32::Graphics::Gdi::{
     DIB_RGB_COLORS, SRCCOPY,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY, VK_MENU,
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY, VK_MENU,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetAncestor, GetClassNameW, GetClientRect, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, SetCursorPos, SetForegroundWindow,
@@ -66,12 +69,21 @@ impl Out {
 
 // ------------------------------------------------------------------------------------------------ VRChat's window and input
 
+/// Whether the game's window is a stand-in of the run's own (`ORBITERS_LIVE_STAND_IN=1`: any window of `ORBITERS_LIVE_PID`), for what needs
+/// no VRChat: the sheet's own coming up, beside a window that is not the game.
+fn stand_in() -> bool {
+    std::env::var("ORBITERS_LIVE_STAND_IN").is_ok_and(|v| v == "1")
+}
+
 fn vrchat_window(pid: u32) -> HWND {
     unsafe extern "system" fn each(hwnd: HWND, found: LPARAM) -> windows::core::BOOL {
         // SAFETY: `found` is the `(pid, window)` below, for the duration of `EnumWindows`.
         let found = unsafe { &mut *(found.0 as *mut (u32, HWND)) };
+        let mut owner = 0u32;
+        // SAFETY: plain queries.
+        let theirs = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut owner)) } != 0 && owner == found.0;
         // SAFETY: a plain query.
-        if unsafe { IsWindowVisible(hwnd) }.as_bool() && is_vrchat_window(hwnd, found.0) {
+        if unsafe { IsWindowVisible(hwnd) }.as_bool() && (is_vrchat_window(hwnd, found.0) || (stand_in() && theirs)) {
             found.1 = hwnd;
             return false.into();
         }
@@ -112,6 +124,25 @@ fn tap(vk: VIRTUAL_KEY) {
     send(&[key(vk, false)]);
     std::thread::sleep(Duration::from_millis(120));
     send(&[key(vk, true)]);
+}
+
+/// A key by its scan code alone, as a keyboard sends it (Unity reads scan codes; a virtual key alone may not reach VRChat).
+fn tap_scan(scan: u16) {
+    let k = |up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: scan, dwFlags: if up { KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP } else { KEYEVENTF_SCANCODE }, time: 0, dwExtraInfo: 0 } },
+    };
+    send(&[k(false)]);
+    std::thread::sleep(Duration::from_millis(120));
+    send(&[k(true)]);
+}
+
+/// A left click where the cursor is.
+fn click() {
+    let m = |flags| INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: 0, dy: 0, mouseData: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } } };
+    send(&[m(MOUSEEVENTF_LEFTDOWN)]);
+    std::thread::sleep(Duration::from_millis(90));
+    send(&[m(MOUSEEVENTF_LEFTUP)]);
 }
 
 /// One notch of the wheel (`notches` < 0: towards the person, down the list), wherever the cursor is.
@@ -391,6 +422,17 @@ impl Rig {
         // SAFETY: a plain query of a live window of this thread.
         unsafe { GetWindowRect(hwnd, &mut r) }.ok()?;
         Some([r.left, r.top, r.right - r.left, r.bottom - r.top])
+    }
+
+    /// Where the sheet is in coming up: whether it is there, painted, its appear, the painter's work, which path draws it.
+    fn settle_state(&self) -> serde_json::Value {
+        let take = self.panels.takeover.as_ref();
+        serde_json::json!({
+            "takeover": take.is_some(), "painted": take.is_some_and(|p| p.painted), "dirty": take.is_some_and(|p| p.dirty),
+            "appear": take.map(|p| p.appear.position()), "settled": take.is_some_and(|p| p.appear.settled()), "shown": take.is_some_and(|p| p.shown),
+            "painter_busy": self.panels.stage.painter.busy(), "gpu_window": self.windows.gpu_sheet.as_ref().and_then(DesktopGpuSheet::window).is_some_and(|w| w.shown()),
+            "layered_shown": self.windows.list.get(&Zone::Takeover).is_some_and(|w| w.shown),
+        })
     }
 
     fn sheet_ready(&self) -> bool {
@@ -755,4 +797,113 @@ fn live_sheet_cycles_beside_vrchat() {
     let (b, a) = (&before, &after);
     assert!(a["handles"].as_u64().unwrap() <= b["handles"].as_u64().unwrap() + 30, "handles grew: {b} -> {a}");
     assert!(a["gdi"].as_u64().unwrap() <= b["gdi"].as_u64().unwrap() + 4 && a["user"].as_u64().unwrap() <= b["user"].as_u64().unwrap() + 4, "GDI or USER objects grew: {b} -> {a}");
+}
+
+/// The software path's sheet that once stood 16 px above its place and never settled (`fps-sw`, batch 1211), hunted: the frame-rate run's
+/// way in, `ORBITERS_LIVE_TRIES` times in one process (default 3): `ORBITERS_LIVE_IDLE_S` (default 20) with nothing of ours up, our menu for
+/// 2 s, the video history opened. A sheet not settled in 5 s is followed 15 s more, its appear and paint said every half second.
+#[test]
+#[ignore = "drives a real VRChat window: see the module's comment"]
+fn live_sheet_settle_hunt() {
+    init_dpi_and_winrt();
+    let (out, rec, pid, scratch) = live_setup();
+    let window = vrchat_window(pid);
+    vrchat_in_front_with_its_menu(window, &out);
+    let mut rig = Rig::new(out.clone(), rec, pid, &scratch);
+    let tries: usize = std::env::var("ORBITERS_LIVE_TRIES").ok().and_then(|s| s.parse().ok()).unwrap_or(3);
+    let idle: u64 = std::env::var("ORBITERS_LIVE_IDLE_S").ok().and_then(|s| s.parse().ok()).unwrap_or(20);
+    let mut missed = 0;
+    for n in 0..tries {
+        rig.turns_for(false, Duration::from_secs(idle));
+        rig.turns_for(true, Duration::from_secs(2));
+        let opened = Instant::now();
+        rig.panels.open_sheet(Sheet::VideoHistory, "Video history", &rig.snap);
+        let ready = rig.turns_until(Duration::from_secs(5), Rig::sheet_ready);
+        let place = rig.panels.takeover_place.map(|p| [p.rect.min.x + rig.origin.x, p.rect.min.y + rig.origin.y, p.rect.width(), p.rect.height()]);
+        out.ev("try", serde_json::json!({"n": n, "ready": ready, "after_ms": opened.elapsed().as_millis() as u64, "window": rig.sheet_rect(), "place": place, "state": rig.settle_state()}));
+        if !ready {
+            missed += 1;
+            for _ in 0..30 {
+                rig.turns_for(true, Duration::from_millis(500));
+                out.ev("missed", serde_json::json!({"n": n, "window": rig.sheet_rect(), "state": rig.settle_state()}));
+            }
+        }
+        rig.panels.close_sheet();
+        rig.turns_until(Duration::from_secs(3), |r| r.panels.takeover.is_none());
+    }
+    out.ev("hunt", serde_json::json!({"tries": tries, "missed": missed}));
+    rig.turns_for(false, Duration::from_secs(1));
+    tap(VK_ESCAPE);
+    assert_eq!(missed, 0, "a sheet did not settle in 5 s");
+}
+
+/// A click at the sheet's cut corner with VRChat's own Quick Menu open (Esc sent as a keyboard's scan code, which frees the cursor): the screen
+/// under and around the corner before and after the click, and whether VRChat's window is what the click reached.
+#[test]
+#[ignore = "drives a real VRChat window: see the module's comment"]
+fn live_corner_click_with_vrchat_menu() {
+    init_dpi_and_winrt();
+    let (out, rec, pid, scratch) = live_setup();
+    let window = vrchat_window(pid);
+    tap(VK_MENU);
+    // SAFETY: plain calls.
+    let front = unsafe {
+        let _ = SetForegroundWindow(window);
+        std::thread::sleep(Duration::from_millis(300));
+        GetForegroundWindow()
+    };
+    out.ev("front", serde_json::json!({"vrchat": front == window, "cursor_free_before": cursor_free(window)}));
+    tap_scan(0x01);
+    std::thread::sleep(Duration::from_millis(1500));
+    let free = cursor_free(window);
+    out.ev("quick_menu_key", serde_json::json!({"how": "scan code", "cursor_free": free}));
+    let mut rig = Rig::new(out.clone(), rec, pid, &scratch);
+    let (origin, client) = (rig.origin, rig.client);
+    let whole = [origin.x as i32, origin.y as i32, client.x as i32, client.y as i32];
+    if let Some(px) = grab(whole) {
+        save_jpeg(&out.dir.join("menu-before-sheet.jpg"), &px, whole[2] as u32, whole[3] as u32, true);
+    }
+    rig.turns_for(true, Duration::from_secs(2));
+    rig.panels.open_sheet(Sheet::VideoHistory, "Video history", &rig.snap);
+    let ready = rig.turns_until(Duration::from_secs(5), Rig::sheet_ready);
+    rig.turns_for(true, Duration::from_millis(1000));
+    out.ev("shown", serde_json::json!({"ready": ready, "window": rig.sheet_rect()}));
+    let Some([x, y, w, h]) = rig.sheet_rect() else { panic!("the sheet did not show") };
+    for (corner, right, what) in rig.corners() {
+        out.ev("corner", serde_json::json!({"corner": corner, "right": right, "under": what}));
+    }
+    // Around each bottom corner (the cut ones): 120 px square, before and after a click 2 px inside the sheet's rectangle at that corner.
+    for (name, cx, cy) in [("bottom-left", x + 2, y + h - 3), ("bottom-right", x + w - 3, y + h - 3)] {
+        let area = [cx - 60, cy - 60, 120, 120];
+        // SAFETY: a plain call.
+        let _ = unsafe { SetCursorPos(cx, cy) };
+        rig.turns_for(true, Duration::from_millis(600));
+        let at = cursor_at();
+        let before = grab(area);
+        if let Some(px) = &before {
+            save_png(&out.dir.join(format!("{name}-before.png")), px, 120, 120);
+        }
+        let whole_before = grab(whole);
+        click();
+        rig.turns_for(true, Duration::from_millis(1200));
+        let after = grab(area);
+        if let Some(px) = &after {
+            save_png(&out.dir.join(format!("{name}-after.png")), px, 120, 120);
+        }
+        let whole_after = grab(whole);
+        if let Some(px) = &whole_after {
+            save_jpeg(&out.dir.join(format!("{name}-after-whole.jpg")), px, whole[2] as u32, whole[3] as u32, true);
+        }
+        let changed = |a: Option<Vec<u8>>, b: Option<Vec<u8>>| a.zip(b).map(|(a, b)| a.iter().zip(&b).filter(|(p, q)| p.abs_diff(**q) > 24).count() as f64 / a.len() as f64);
+        // SAFETY: a plain query.
+        let reached = unsafe { GetAncestor(WindowFromPoint(POINT { x: cx, y: cy }), GA_ROOT) } == window;
+        out.ev("click", serde_json::json!({"corner": name, "at": [cx, cy], "cursor": [at.0, at.1], "vrchat_window_there": reached,
+            "corner_area_changed": changed(before, after), "screen_changed": changed(whole_before, whole_after), "sheet_still": rig.sheet_rect()}));
+    }
+    rig.panels.close_sheet();
+    rig.turns_until(Duration::from_secs(3), |r| r.panels.takeover.is_none());
+    rig.turns_for(false, Duration::from_secs(1));
+    if free {
+        tap_scan(0x01);
+    }
 }

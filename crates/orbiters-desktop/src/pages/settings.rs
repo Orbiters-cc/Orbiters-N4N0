@@ -2305,15 +2305,17 @@ fn vrchat_qr(ui: &mut Ui, qr: &crate::controller::vrchat_login::QrLogin, command
             p.galley(pos2(x, rect.top() + 54.0), g, theme::fg_2());
 
             let status_y = rect.bottom() - 68.0;
-            orbiters_ui::feedback::spinner(&p, pos2(x + 7.0, status_y), 6.5, 2.0, theme::accent());
             let waiting_text = match qr.expires_at {
                 Some(exp) => {
                     let rem = if exp > 1_000_000_000 {
-                        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-                        if anim::is_live(ui.ctx()) {
-                            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+                        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+                        let rem = (exp - since.as_secs() as i64).max(0);
+                        // The countdown's own need: one frame when the shown second changes (the spinner beside it
+                        // rests once the window is left alone, and "expires in" must not stop with it).
+                        if rem > 0 && anim::is_live(ui.ctx()) {
+                            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1).saturating_sub(std::time::Duration::from_nanos(u64::from(since.subsec_nanos()))));
                         }
-                        (exp - now).max(0)
+                        rem
                     } else {
                         exp.max(0)
                     };
@@ -2322,6 +2324,7 @@ fn vrchat_qr(ui: &mut Ui, qr: &crate::controller::vrchat_login::QrLogin, command
                 }
                 None => tr("Waiting for approval…").to_string(),
             };
+            orbiters_ui::feedback::spinner(&p, pos2(x + 7.0, status_y), 6.5, 2.0, theme::accent());
             widgets::text_truncated(&p, pos2(x + 22.0, status_y), Align2::LEFT_CENTER, &Txt::new(waiting_text, 12.5).color(theme::fg_3()), room - 22.0);
 
             let back = Button::new(tr("Use password instead")).variant(Variant::Ghost).size(Size::Sm);

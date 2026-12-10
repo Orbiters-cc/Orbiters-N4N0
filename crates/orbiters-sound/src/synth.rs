@@ -58,6 +58,8 @@ pub struct Layer {
     pub gain_db: f64,
     pub env: Envelope,
     pub filters: &'static [Filter],
+    /// Stereo pan in −1 (left) … 1 (right), as Web Audio's `StereoPannerNode`; `None` stays centred (equal on both sides).
+    pub pan: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -82,7 +84,7 @@ pub struct Recipe {
 
 /// Sound Lab's "tune" controls a recipe is rendered with (`normalizeTune`): `pitch` in semitones, `tone` (−1 darker … 1
 /// brighter: the master shelves and lowpass), `length` (a stretch of every time), `space` (−1 … 1: the reverb's mix and
-/// decay), and its Echo effect. All at their defaults leave a recipe as it was (batch 1201 C round 8).
+/// decay), and its Chorus and Echo effects. All at their defaults leave a recipe as it was (batch 1201 C round 8).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tune {
     pub pitch: f64,
@@ -90,10 +92,11 @@ pub struct Tune {
     pub length: f64,
     pub space: f64,
     pub echo: Option<Echo>,
+    pub chorus: Option<Chorus>,
 }
 
 impl Tune {
-    pub const DEFAULT: Tune = Tune { pitch: 0.0, tone: 0.0, length: 1.0, space: 0.0, echo: None };
+    pub const DEFAULT: Tune = Tune { pitch: 0.0, tone: 0.0, length: 1.0, space: 0.0, echo: None, chorus: None };
 }
 
 impl Default for Tune {
@@ -110,6 +113,15 @@ pub struct Echo {
     pub feedback: f64,
     pub mix: f64,
     pub tone: f64,
+}
+
+/// Sound Lab's Chorus effect (`addChorus`): two modulated short delays panned left and right (−0.75, +0.75) with
+/// quadrature sine LFOs at `rate` Hz (the second 1.13× faster), mixed in at `mix` (equal power).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Chorus {
+    pub mix: f64,
+    pub rate: f64,
+    pub depth: f64,
 }
 
 /// A rendered sound: interleaved stereo at `rate`.
@@ -414,20 +426,20 @@ fn self_ratio(ratio: f64, partial: f64) -> f64 {
     if ratio == 1.0 { partial } else { ratio * partial }
 }
 
-/// Adds one layer to the bus (frames 0..`bus.len()`, `body` seconds long), with `tune`'s pitch and length.
-fn layer(bus: &mut [f64], l: &Layer, index: usize, recipe: &Recipe, rate: f64, body: f64, tune: &Tune) {
+/// Renders one layer's mono signal starting at sample `from` (within `0..len`), with `tune`'s pitch and length.
+fn layer_signal(l: &Layer, index: usize, recipe: &Recipe, rate: f64, body: f64, tune: &Tune, len: usize) -> Option<(usize, Vec<f64>)> {
     let stretch = tune.length;
     let ratio = 2f64.powf(tune.pitch / 12.0);
     let start = l.at * stretch;
     let span = (l.env.length() * stretch + 0.01).min(body - start);
     if span <= 0.0 {
-        return;
+        return None;
     }
     // (At absurdly low rates the clamps below still get a range.)
     let nyquist = (rate / 2.0 - 100.0).max(10.0);
     let first = (start * rate).ceil() as usize;
-    let last = (((start + span) * rate).ceil() as usize).min(bus.len());
-    let mut signal = vec![0f64; bus.len() - first.min(bus.len())];
+    let last = (((start + span) * rate).ceil() as usize).min(len);
+    let mut signal = vec![0f64; len - first.min(len)];
     match l.source {
         Source::PinkNoise => {
             let seed = recipe.seed as u64 * 7919 + index as u64 * 104_729;
@@ -483,9 +495,54 @@ fn layer(bus: &mut [f64], l: &Layer, index: usize, recipe: &Recipe, rate: f64, b
             *v = f.run(*v);
         }
     }
-    let from = first.min(bus.len());
-    for (b, v) in bus[from..].iter_mut().zip(signal) {
-        *b += v;
+    Some((first.min(len), signal))
+}
+
+/// Adds one layer to a mono bus (frames 0..`bus.len()`, `body` seconds long), with `tune`'s pitch and length.
+fn layer(bus: &mut [f64], l: &Layer, index: usize, recipe: &Recipe, rate: f64, body: f64, tune: &Tune) {
+    if let Some((from, signal)) = layer_signal(l, index, recipe, rate, body, tune, bus.len()) {
+        for (b, v) in bus[from..].iter_mut().zip(signal) {
+            *b += v;
+        }
+    }
+}
+
+/// Web Audio's equal-power `StereoPannerNode` gains for a mono input at `pan` (−1 … 1).
+fn mono_pan(pan: f64) -> (f64, f64) {
+    let x = (pan.clamp(-1.0, 1.0) + 1.0) / 2.0;
+    ((x * PI / 2.0).cos(), (x * PI / 2.0).sin())
+}
+
+/// Web Audio's equal-power `StereoPannerNode` for a stereo input at `pan` (−1 … 1).
+fn stereo_pan(pan: f64, l: f64, r: f64) -> (f64, f64) {
+    let p = pan.clamp(-1.0, 1.0);
+    if p <= 0.0 {
+        let x = p + 1.0;
+        let (gl, gr) = ((x * PI / 2.0).cos(), (x * PI / 2.0).sin());
+        (l + r * gl, r * gr)
+    } else {
+        let (gl, gr) = ((p * PI / 2.0).cos(), (p * PI / 2.0).sin());
+        (l * gl, r + l * gr)
+    }
+}
+
+/// Applies the master filters (highpass, tone shelves, lowpass) and soft drive to one channel in place.
+fn master_channel(buf: &mut [f64], recipe: &Recipe, tone: f64, r: f64) {
+    let mut hp = Biquad::new(FilterKind::Highpass, recipe.highpass, 0.6, r);
+    let mut shelves = (tone != 0.0).then(|| (Biquad::shelf(false, 280.0, -tone * 4.0, r), Biquad::shelf(true, 3600.0, tone * 7.0, r)));
+    let mut lp = Biquad::new(FilterKind::Lowpass, (recipe.lowpass * (1.0 + tone * 0.35)).clamp(400.0, (r / 2.0 - 200.0).max(400.0)), 0.5, r);
+    let drive = recipe.drive.clamp(0.0, 1.0);
+    let (k, norm) = (1.0 + drive * 6.0, (1.0 + drive * 6.0).tanh());
+    for v in buf.iter_mut() {
+        let mut x = hp.run(*v);
+        if let Some((low, high)) = shelves.as_mut() {
+            x = high.run(low.run(x));
+        }
+        let mut x = lp.run(x);
+        if drive > 0.0 {
+            x = ((x * 0.5).clamp(-1.0, 1.0) * k).tanh() / norm;
+        }
+        *v = x;
     }
 }
 
@@ -493,7 +550,7 @@ pub fn render(recipe: &Recipe, rate: u32) -> Sound {
     render_tuned(recipe, &Tune::DEFAULT, rate)
 }
 
-/// [`render`] with Sound Lab's tune controls and Echo (as `renderSound` with them, then `applyEffects`).
+/// [`render`] with Sound Lab's tune controls, Chorus and Echo (as `renderSound` with them, then `applyEffects`).
 pub fn render_tuned(recipe: &Recipe, tune: &Tune, rate: u32) -> Sound {
     let r = rate as f64;
     let stretch = tune.length.clamp(0.25, 4.0);
@@ -508,44 +565,65 @@ pub fn render_tuned(recipe: &Recipe, tune: &Tune, rate: u32) -> Sound {
     let reverb = reverb.filter(|_| space_mix > 0.0);
     let end = body + reverb.map(|v| space_decay * 1.1 + v.predelay).unwrap_or(0.0) + 0.05;
     let n = (end * r).ceil() as usize;
-    let mut bus = vec![0f64; n];
-    for (i, l) in recipe.layers.iter().enumerate() {
-        layer(&mut bus, l, i, recipe, r, body, &tune);
-    }
 
-    // Master: highpass, the tone's shelves (flat, so left out, at the default tone), lowpass, drive.
-    let mut hp = Biquad::new(FilterKind::Highpass, recipe.highpass, 0.6, r);
-    let mut shelves = (tone != 0.0).then(|| (Biquad::shelf(false, 280.0, -tone * 4.0, r), Biquad::shelf(true, 3600.0, tone * 7.0, r)));
-    let mut lp = Biquad::new(FilterKind::Lowpass, (recipe.lowpass * (1.0 + tone * 0.35)).clamp(400.0, (r / 2.0 - 200.0).max(400.0)), 0.5, r);
-    let drive = recipe.drive.clamp(0.0, 1.0);
-    let (k, norm) = (1.0 + drive * 6.0, (1.0 + drive * 6.0).tanh());
-    for v in bus.iter_mut() {
-        let mut x = hp.run(*v);
-        if let Some((low, high)) = shelves.as_mut() {
-            x = high.run(low.run(x));
+    let has_pan = recipe.layers.iter().any(|l| l.pan.is_some());
+    let mut channels = if !has_pan {
+        let mut bus = vec![0f64; n];
+        for (i, l) in recipe.layers.iter().enumerate() {
+            layer(&mut bus, l, i, recipe, r, body, &tune);
         }
-        let mut x = lp.run(x);
-        if drive > 0.0 {
-            x = ((x * 0.5).clamp(-1.0, 1.0) * k).tanh() / norm;
-        }
-        *v = x;
-    }
-
-    let mut channels = [bus.clone(), bus];
-    if let Some(rv) = reverb {
-        // Both channels start as the same dry bus: one convolution gives both wet sides.
-        let ir = impulse(r, space_decay, rv.predelay, rv.damp, recipe.seed as u64);
-        let wet = fft::convolve_pair(&channels[0], [ir[0].as_slice(), ir[1].as_slice()]);
-        for (c, w) in channels.iter_mut().zip(wet) {
-            for (v, w) in c.iter_mut().zip(w) {
-                *v += w * space_mix * 2.2;
+        master_channel(&mut bus, recipe, tone, r);
+        let mut channels = [bus.clone(), bus];
+        if let Some(rv) = reverb {
+            // Both channels start as the same dry bus: one convolution gives both wet sides.
+            let ir = impulse(r, space_decay, rv.predelay, rv.damp, recipe.seed as u64);
+            let wet = fft::convolve_pair(&channels[0], [ir[0].as_slice(), ir[1].as_slice()]);
+            for (c, w) in channels.iter_mut().zip(wet) {
+                for (v, w) in c.iter_mut().zip(w) {
+                    *v += w * space_mix * 2.2;
+                }
             }
         }
-    }
+        channels
+    } else {
+        let mut channels = [vec![0f64; n], vec![0f64; n]];
+        for (i, l) in recipe.layers.iter().enumerate() {
+            if let Some((from, signal)) = layer_signal(l, i, recipe, r, body, &tune, n) {
+                if let Some(pan) = l.pan {
+                    let (gl, gr) = mono_pan(pan);
+                    for (k, v) in signal.into_iter().enumerate() {
+                        channels[0][from + k] += v * gl;
+                        channels[1][from + k] += v * gr;
+                    }
+                } else {
+                    for (k, v) in signal.into_iter().enumerate() {
+                        channels[0][from + k] += v;
+                        channels[1][from + k] += v;
+                    }
+                }
+            }
+        }
+        master_channel(&mut channels[0], recipe, tone, r);
+        master_channel(&mut channels[1], recipe, tone, r);
+        if let Some(rv) = reverb {
+            let ir = impulse(r, space_decay, rv.predelay, rv.damp, recipe.seed as u64);
+            let wet = fft::convolve_stereo([channels[0].as_slice(), channels[1].as_slice()], [ir[0].as_slice(), ir[1].as_slice()]);
+            for (c, w) in channels.iter_mut().zip(wet) {
+                for (v, w) in c.iter_mut().zip(w) {
+                    *v += w * space_mix * 2.2;
+                }
+            }
+        }
+        channels
+    };
+    let _ = &mut channels;
     let dry = finish(channels, recipe, rate);
-    match tune.echo.filter(|e| e.mix > 0.0) {
-        Some(echo) => with_echo(&dry, &echo),
-        None => dry,
+    let chorus = tune.chorus.filter(|c| c.mix > 0.0);
+    let echo = tune.echo.filter(|e| e.mix > 0.0);
+    match (chorus, echo) {
+        (None, None) => dry,
+        (None, Some(echo)) => with_echo(&dry, &echo),
+        (Some(chorus), echo) => with_chorus_and_echo(&dry, &chorus, echo.as_ref()),
     }
 }
 
@@ -583,6 +661,84 @@ fn with_echo(dry: &Sound, echo: &Echo) -> Sound {
             out[ch][i] = input(i) * dry_level + wet * wet_level;
         }
     }
+    settle(out, dry)
+}
+
+/// Sound Lab's `applyEffects` with Chorus followed by optional Echo, then `settle` back to `dry`'s loudness.
+fn with_chorus_and_echo(dry: &Sound, chorus: &Chorus, echo: Option<&Echo>) -> Sound {
+    let r = dry.rate as f64;
+    let echo_tail = echo
+        .map(|e| {
+            let time = e.time.clamp(0.01, 2.0);
+            let feedback = e.feedback.clamp(0.0, 0.95);
+            (time * (1.0 + 1e-3f64.ln() / feedback.max(0.05).ln())).min(12.0)
+        })
+        .unwrap_or(0.0);
+    let n = ((dry.seconds() + echo_tail + 0.03 + 0.05) * r).ceil() as usize;
+
+    let mix = chorus.mix.clamp(0.0, 1.0);
+    let rate_hz = chorus.rate.clamp(0.05, 8.0);
+    let depth = chorus.depth.clamp(0.0, 1.0);
+    let (dry_level, wet_level) = ((mix * PI / 2.0).cos(), (mix * PI / 2.0).sin());
+    let mod_depth = 0.0003 + depth * 0.0027;
+    let sample = |ch: usize, pos: f64| -> f64 {
+        if pos < 0.0 {
+            return 0.0;
+        }
+        let k = pos.floor() as usize;
+        let frac = pos - k as f64;
+        let a = dry.frames.get(k).map_or(0.0, |f| f[ch] as f64);
+        let b = dry.frames.get(k + 1).map_or(0.0, |f| f[ch] as f64);
+        a + (b - a) * frac
+    };
+    let mut stage = [vec![0f64; n], vec![0f64; n]];
+    for i in 0..n {
+        let t = i as f64 / r;
+        let in_l = dry.frames.get(i).map_or(0.0, |f| f[0] as f64);
+        let in_r = dry.frames.get(i).map_or(0.0, |f| f[1] as f64);
+        let (mut wet_l, mut wet_r) = (0.0, 0.0);
+        for (index, side) in [-0.75, 0.75].into_iter().enumerate() {
+            let base = 0.014 + index as f64 * 0.005;
+            let freq = rate_hz * (1.0 + index as f64 * 0.13);
+            let lfo = (TAU * freq * t + index as f64 * PI / 2.0).sin();
+            let delay_s = (base + mod_depth * lfo).clamp(0.0, 0.1);
+            let pos = i as f64 - delay_s * r;
+            let (dl, dr) = (sample(0, pos), sample(1, pos));
+            let (pl, pr) = stereo_pan(side, dl, dr);
+            wet_l += pl;
+            wet_r += pr;
+        }
+        stage[0][i] = in_l * dry_level + wet_l * wet_level;
+        stage[1][i] = in_r * dry_level + wet_r * wet_level;
+    }
+
+    let out = match echo {
+        Some(echo) => {
+            let time = echo.time.clamp(0.01, 2.0);
+            let feedback = echo.feedback.clamp(0.0, 0.95);
+            let mix = echo.mix.clamp(0.0, 1.0);
+            let (dry_level, wet_level) = ((mix * PI / 2.0).cos(), (mix * PI / 2.0).sin());
+            let delay = ((time * r).round() as usize).max(1);
+            let nyquist = (r / 2.0 - 200.0).max(200.0);
+            let damp_freq = (4200.0 * 2f64.powf(echo.tone.clamp(-1.0, 1.0) * 1.6)).min(nyquist);
+            let mut out = [vec![0f64; n], vec![0f64; n]];
+            for ch in 0..2 {
+                let mut damp = Biquad::new(FilterKind::Lowpass, damp_freq, 0.5, r);
+                let mut thin = Biquad::new(FilterKind::Highpass, 140.0, 0.5, r);
+                let mut line = vec![0f64; n];
+                let mut wets = vec![0f64; n];
+                for i in 0..n {
+                    let delayed = if i >= delay { line[i - delay] } else { 0.0 };
+                    let wet = thin.run(damp.run(delayed));
+                    wets[i] = wet;
+                    line[i] = stage[ch][i] + if i >= QUANTUM { feedback * wets[i - QUANTUM] } else { 0.0 };
+                    out[ch][i] = stage[ch][i] * dry_level + wet * wet_level;
+                }
+            }
+            out
+        }
+        None => stage,
+    };
     settle(out, dry)
 }
 
@@ -739,6 +895,7 @@ mod tests {
             gain_db: 0.0,
             env: Envelope { attack: 0.004, rise: None, decay: 2.0, curve: 6.0 },
             filters: &[],
+            pan: None,
         }];
         let recipe = Recipe { duration: 2.1, seed: 1, loudness_db: -15.0, lowpass: 8000.0, highpass: 30.0, drive: 0.0, reverb: None, layers: BELL };
         let rate = 48_000.0;

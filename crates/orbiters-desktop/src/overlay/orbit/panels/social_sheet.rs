@@ -46,6 +46,14 @@ const FIND_H: f32 = 44.0;
 const PEOPLE_TOP: f32 = LIST_TOP + FIND_H + 8.0;
 /// A section's header in the list (the window's friends column's: in the game, on the website, offline; a favourite group's).
 const SECTION_H: f32 = 34.0;
+/// "Want to play with you" grid header and one row (4 circular profile pics) in the People list (batch 1211).
+const PLAY_HEAD_H: f32 = 30.0;
+const PLAY_ROW_H: f32 = 82.0;
+const PLAY_COLS: usize = 4;
+/// "Want to play with you" pill right under the 5 circular head buttons (batch 1211).
+const PLAY_BTN_TOP: f32 = HEAD_TOP + HEAD_H + 6.0;
+const PLAY_BTN_H: f32 = 40.0;
+const PLAY_BTN_W: f32 = 244.0;
 /// The list's foot: friends still being read, nobody found, signed out.
 const FOOT_H: f32 = 64.0;
 /// The rows a turn hands to the painter: the ones within this much of the view, the view taken by steps of [`WINDOW_STEP`] (so the
@@ -124,11 +132,36 @@ pub enum ListFoot {
     Empty,
 }
 
+/// "Want to play with you" button state for the currently open eligible friend.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlayButtonFacts {
+    /// 0.0 = off, 1.0 = lit (first 7 days), 0.0..1.0 = fading over next 30 days.
+    pub brightness: f32,
+    pub busy: bool,
+}
+
+/// One profile-picture tile in the "Want to play with you" grid above the friend list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlayGridTile {
+    pub key: SocialKey,
+    pub id: String,
+    pub name: String,
+    pub face: Face,
+    pub dot: Option<Color32>,
+    pub brightness: f32,
+    /// Top of its grid row in the People list (0 = top of list).
+    pub top: f32,
+    /// Column 0..PLAY_COLS in that row.
+    pub col: usize,
+}
+
 /// One entry of the people's list.
 #[derive(Clone, Debug)]
 enum Entry {
     N4n0,
     Room,
+    PlayHead { count: usize },
+    PlayRow(Vec<(String, i64)>),
     Header { section: column::Section, name: String, count: usize },
     /// A friend, by their index in [`LauncherState::friends`].
     Person(usize),
@@ -138,6 +171,8 @@ impl Entry {
     fn height(&self) -> f32 {
         match self {
             Entry::Header { .. } => SECTION_H,
+            Entry::PlayHead { .. } => PLAY_HEAD_H,
+            Entry::PlayRow(_) => PLAY_ROW_H,
             _ => ROW_H + ROW_GAP,
         }
     }
@@ -148,6 +183,7 @@ struct Laid {
     launcher: Arc<LauncherState>,
     query: String,
     room: bool,
+    play_sig: u64,
     /// Each entry with its top.
     entries: Vec<(Entry, f32)>,
     /// Where the entries end, and how many friends they hold.
@@ -158,13 +194,27 @@ struct Laid {
 }
 
 impl Laid {
-    fn new(launcher: Arc<LauncherState>, query: String, room: bool, keys: HashMap<u64, usize>) -> Self {
+    fn new(
+        launcher: Arc<LauncherState>,
+        query: String,
+        room: bool,
+        play_sig: u64,
+        play_active: Vec<(String, i64)>,
+        keys: HashMap<u64, usize>,
+    ) -> Self {
         let mut laid: Vec<Entry> = Vec::new();
-        // N4N0 and the room while nothing is searched; then the window's own sections, in its order, nothing folded.
+        // N4N0 and the room while nothing is searched; then "Want to play with you" grid (when non-empty),
+        // then the window's own sections, in its order, nothing folded — all one single scrolling list.
         if query.is_empty() {
             laid.push(Entry::N4n0);
             if room {
                 laid.push(Entry::Room);
+            }
+        }
+        if !play_active.is_empty() {
+            laid.push(Entry::PlayHead { count: play_active.len() });
+            for chunk in play_active.chunks(PLAY_COLS) {
+                laid.push(Entry::PlayRow(chunk.to_vec()));
             }
         }
         for row in column::rows(&launcher, &query, &HashSet::new()) {
@@ -184,7 +234,7 @@ impl Laid {
                 (e, top)
             })
             .collect();
-        Laid { launcher, query, room, entries, end: y, people, keys }
+        Laid { launcher, query, room, play_sig, entries, end: y, people, keys }
     }
 }
 
@@ -209,18 +259,36 @@ impl std::fmt::Debug for Listing {
 }
 
 impl Listing {
-    /// `see` reads the list for `snap`'s friends, `query` and the room, laid again only when one of them changed.
-    fn with<R>(&self, snap: &Snapshot, query: &str, room: bool, see: impl FnOnce(&Laid) -> R) -> R {
+    /// `see` reads the list for `snap`'s friends, `query`, the room, and active play intents, laid again only when one changed.
+    fn with<R>(&self, snap: &Snapshot, query: &str, room: bool, now: i64, see: impl FnOnce(&Laid) -> R) -> R {
         let launcher = snap.launcher.arc();
         let query = query.trim().to_lowercase();
+        let play_active: Vec<(String, i64)> = snap
+            .social
+            .play_intents
+            .received
+            .iter()
+            .filter(|p| orbiters_core::social::play_intent_brightness(p.set_at, now) > 0.0)
+            .filter(|p| launcher.friend(&p.vrchat_id).is_some_and(|f| column::matches(f, &query)))
+            .map(|p| (p.vrchat_id.clone(), p.set_at))
+            .collect();
+        let play_sig = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            for (id, set_at) in &play_active {
+                id.hash(&mut h);
+                set_at.hash(&mut h);
+            }
+            h.finish()
+        };
         let mut held = self.0.locked();
-        let fresh = held.as_ref().is_some_and(|l| Arc::ptr_eq(&l.launcher, &launcher) && l.query == query && l.room == room);
+        let fresh = held.as_ref().is_some_and(|l| Arc::ptr_eq(&l.launcher, &launcher) && l.query == query && l.room == room && l.play_sig == play_sig);
         if !fresh {
             let keys = match held.take() {
                 Some(l) if Arc::ptr_eq(&l.launcher, &launcher) => l.keys,
                 _ => launcher.friends.iter().enumerate().map(|(i, f)| (share_sheet::person_key(&f.id), i)).collect(),
             };
-            *held = Some(Laid::new(launcher, query, room, keys));
+            *held = Some(Laid::new(launcher, query, room, play_sig, play_active, keys));
         }
         see(held.as_ref().expect("laid just now"))
     }
@@ -442,6 +510,17 @@ pub struct SocialFacts {
     pub report: Option<ReportView>,
     /// "Copied" shows for a moment.
     pub copied: bool,
+    /// "Want to play with you" button state for the currently selected friend (`None` if not eligible).
+    pub play_intent: Option<PlayButtonFacts>,
+    /// "Want to play with you" grid header position & count in the People list (if visible).
+    pub play_head: Option<(f32, usize)>,
+    /// Profile-picture tiles of the "Want to play with you" grid near the viewport.
+    pub play_grid: Vec<PlayGridTile>,
+    /// Modest quantized animation step (`0..24`, 8 Hz) ONLY while Social sheet is open with an active glow.
+    pub play_phase: u8,
+    pub play_reduce_motion: bool,
+    /// Screenshots: tile index forced into hovered state so its top-right `×` & tooltip show.
+    pub play_hover: Option<usize>,
 }
 
 /// What the overlay keeps of the page between frames.
@@ -601,7 +680,7 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
     let room = room(snap);
     let people = people(snap);
     let searching = !state.search.trim().is_empty();
-    let (rows, list_h, list_end, foot, open_friend) = state.listing.with(snap, &state.search, !room.is_empty(), |laid| {
+    let (rows, play_head, play_grid, list_h, list_end, foot, open_friend) = state.listing.with(snap, &state.search, !room.is_empty(), now, |laid| {
         let foot = if laid.launcher.loading {
             ListFoot::Reading
         } else if searching && laid.people == 0 {
@@ -619,35 +698,56 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
         let step = (at / WINDOW_STEP).floor() * WINDOW_STEP;
         let (from, to) = (step - WINDOW_MARGIN, step + WINDOW_STEP + view + WINDOW_MARGIN);
         let first = laid.entries.partition_point(|(e, top)| top + e.height() <= from);
-        let rows: Vec<SocialRow> = laid.entries[first..]
-            .iter()
-            .take_while(|(_, top)| *top < to)
-            .map(|(e, top)| {
-                let top = *top;
-                match e {
-                    Entry::N4n0 => SocialRow { key: SocialKey::N4n0, name: "N4N0".into(), line: tr("Your assistant").into(), lit: state.open == SocialKey::N4n0, top, ..Default::default() },
-                    Entry::Room => SocialRow {
-                        key: SocialKey::Room,
-                        name: tr("In your instance").into(),
-                        line: orbiters_i18n::fill(&orbiters_i18n::tr_n("{count} person", "{count} people", room.len() as u64), &[("count", &room.len())]),
-                        lit: state.open == SocialKey::Room,
-                        top,
-                        ..Default::default()
-                    },
-                    Entry::Header { section, name, count } => SocialRow { name: section_words(*section, name), header: Some((*count, section.nested())), top, ..Default::default() },
-                    Entry::Person(i) => {
-                        let f = &laid.launcher.friends[*i];
-                        let key = SocialKey::Person(share_sheet::person_key(&f.id));
-                        SocialRow { key, name: f.name.clone(), line: where_words(f), dot: status_dot(f), lit: key == state.open, face: (f.look.icon.clone(), f.id.clone()), top, header: None }
+        let mut rows: Vec<SocialRow> = Vec::new();
+        let mut play_head: Option<(f32, usize)> = None;
+        let mut play_grid: Vec<PlayGridTile> = Vec::new();
+        for (e, top) in laid.entries[first..].iter().take_while(|(_, top)| *top < to) {
+            let top = *top;
+            match e {
+                Entry::N4n0 => rows.push(SocialRow { key: SocialKey::N4n0, name: "N4N0".into(), line: tr("Your assistant").into(), lit: state.open == SocialKey::N4n0, top, ..Default::default() }),
+                Entry::Room => rows.push(SocialRow {
+                    key: SocialKey::Room,
+                    name: tr("In your instance").into(),
+                    line: orbiters_i18n::fill(&orbiters_i18n::tr_n("{count} person", "{count} people", room.len() as u64), &[("count", &room.len())]),
+                    lit: state.open == SocialKey::Room,
+                    top,
+                    ..Default::default()
+                }),
+                Entry::PlayHead { count } => {
+                    play_head = Some((top, *count));
+                }
+                Entry::PlayRow(items) => {
+                    for (col, (id, set_at)) in items.iter().enumerate() {
+                        let Some(fr) = laid.launcher.friend(id) else { continue };
+                        let brightness = orbiters_core::social::play_intent_brightness(*set_at, now);
+                        if brightness <= 0.0 {
+                            continue;
+                        }
+                        play_grid.push(PlayGridTile {
+                            key: SocialKey::Person(share_sheet::person_key(&fr.id)),
+                            id: fr.id.clone(),
+                            name: fr.name.clone(),
+                            face: (fr.look.icon.clone(), fr.id.clone()),
+                            dot: status_dot(fr),
+                            brightness,
+                            top,
+                            col,
+                        });
                     }
                 }
-            })
-            .collect();
+                Entry::Header { section, name, count } => rows.push(SocialRow { name: section_words(*section, name), header: Some((*count, section.nested())), top, ..Default::default() }),
+                Entry::Person(i) => {
+                    let f = &laid.launcher.friends[*i];
+                    let key = SocialKey::Person(share_sheet::person_key(&f.id));
+                    rows.push(SocialRow { key, name: f.name.clone(), line: where_words(f), dot: status_dot(f), lit: key == state.open, face: (f.look.icon.clone(), f.id.clone()), top, header: None });
+                }
+            }
+        }
         let open_friend = match state.open {
             SocialKey::Person(k) => laid.keys.get(&k).and_then(|&i| laid.launcher.friends.get(i)).map(|f| f.id.clone()),
             _ => None,
         };
-        (rows, list_h, laid.end, foot, open_friend)
+        (rows, play_head, play_grid, list_h, laid.end, foot, open_friend)
     });
     let open_id = match state.open {
         SocialKey::Person(k) => open_friend.or_else(|| room.iter().map(|(id, _)| id).find(|id| share_sheet::person_key(id) == k).cloned()),
@@ -677,6 +777,9 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
         list_scroll: state.list_scroll,
         talk_from_end: state.talk_from_end,
         attached: state.attached.as_ref().map(|(_, name)| name.clone()),
+        play_head,
+        play_grid,
+        play_reduce_motion: snap.settings.reduce_motion,
         ..Default::default()
     };
     f.wing = std::iter::once((SocialKey::N4n0, "N4N0".to_string(), Face::default()))
@@ -708,6 +811,11 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
             f.can_request = f.friend && signed;
             f.can_invite = f.friend && signed && inside;
             f.orbiters = f.friend && orbiters_to(snap, &id);
+            if f.friend && snap.social.play_intents.is_eligible(&id) {
+                let brightness = snap.social.play_intents.sent_to(&id, now).map_or(0.0, |(_, b)| b);
+                let busy = snap.social.play_intents.busy.as_deref() == Some(id.as_str());
+                f.play_intent = Some(PlayButtonFacts { brightness, busy });
+            }
             f.call_no = if f.friend && orbiters_core::service_accounts::is_service(&id) {
                 // An organisation's or a bot's VRChat account (batch 1205): never offered a call.
                 Some(tr!("{name} is a service account: it cannot be called", name = name))
@@ -864,8 +972,17 @@ pub fn talk_bottom(f: &SocialFacts) -> f32 {
     }
 }
 
+/// Top of the conversation viewport: shifts down slightly when the "Want to play with you" button sits under the 5 head buttons.
+fn talk_top(f: &SocialFacts) -> f32 {
+    if f.play_intent.is_some() {
+        PLAY_BTN_TOP + PLAY_BTN_H + 10.0
+    } else {
+        TALK_TOP
+    }
+}
+
 fn talk_view(f: &SocialFacts) -> Rect {
-    Rect::from_min_max(pos2(PANE_X - 6.0, TALK_TOP), pos2(PANE_R + 6.0, talk_bottom(f)))
+    Rect::from_min_max(pos2(PANE_X - 6.0, talk_top(f)), pos2(PANE_R + 6.0, talk_bottom(f)))
 }
 
 fn list_view() -> Rect {
@@ -905,7 +1022,7 @@ fn line_height(l: &SocialLine) -> f32 {
 /// Where each line's bubble lies, `offset` scrolled (none for a friend alert): what a press selects and what is drawn.
 fn bubble_rects(f: &SocialFacts, offset: f32) -> Vec<Option<Rect>> {
     let most = (TALK_R - PANE_X) * 0.78;
-    let mut y = TALK_TOP + 8.0 - offset;
+    let mut y = talk_top(f) + 8.0 - offset;
     f.lines
         .iter()
         .map(|l| {
@@ -942,7 +1059,7 @@ pub fn talk_max(facts: &Facts) -> f32 {
     if f.open == SocialKey::N4n0 {
         return super::n4n0_talk_max(facts);
     }
-    (talk_height(f) - (talk_bottom(f) - TALK_TOP)).max(0.0)
+    (talk_height(f) - (talk_bottom(f) - talk_top(f))).max(0.0)
 }
 
 /// How far the people's list scrolls: the whole list, not only the rows given.
@@ -982,15 +1099,38 @@ pub fn list_at(p: Pos2) -> SocialList {
 /// The sheet's scroll for the list that has it: how far it goes, where its view starts and how long it is, where its bar is.
 pub fn scroll_span(facts: &Facts) -> (f32, f32, f32, f32) {
     let f = &facts.social;
+    let top = talk_top(f);
     let bottom = if f.open == SocialKey::N4n0 { super::talk_bottom(facts).min(talk_bottom(f)) } else { talk_bottom(f) };
     match f.scroll_on {
         SocialList::People => (list_max(f), PEOPLE_TOP, LIST_BOTTOM - PEOPLE_TOP, LIST_BAR_X),
-        SocialList::Talk => (talk_max(facts), TALK_TOP, bottom - TALK_TOP, 1024.0 - 34.0),
+        SocialList::Talk => (talk_max(facts), top, bottom - top, 1024.0 - 34.0),
     }
 }
 
 fn row_rect(row: &SocialRow, offset: f32) -> Rect {
     r(LIST_X, PEOPLE_TOP + row.top - offset, LIST_W, if row.header.is_some() { SECTION_H } else { ROW_H })
+}
+
+fn play_tile_rect(tile: &PlayGridTile, offset: f32) -> Rect {
+    let gap = 6.0;
+    let w = (LIST_W - (PLAY_COLS as f32 - 1.0) * gap) / PLAY_COLS as f32;
+    let x = LIST_X + tile.col as f32 * (w + gap);
+    r(x, PEOPLE_TOP + tile.top - offset + 2.0, w, PLAY_ROW_H - 4.0)
+}
+
+fn play_tile_avatar(rect: Rect) -> (Pos2, f32) {
+    let radius = 23.0;
+    (pos2(rect.center().x, rect.top() + radius + 7.0), radius)
+}
+
+fn play_button_rect() -> Rect {
+    r(PANE_R - PLAY_BTN_W, PLAY_BTN_TOP, PLAY_BTN_W, PLAY_BTN_H)
+}
+
+fn play_stop_rect() -> Rect {
+    let btn = play_button_rect();
+    let d = 34.0;
+    Rect::from_center_size(pos2(btn.left() - 8.0 - d * 0.5, btn.center().y), vec2(d, d))
 }
 
 fn person_rect(i: usize, offset: f32) -> Rect {
@@ -1222,6 +1362,19 @@ pub fn items(facts: &Facts) -> Vec<Item> {
         out.push(Item { action: Action::SocialFindClear, rect: find_clear_rect(), look: Look::SocialFindClear });
     }
     let offset = list_offset(facts);
+    for (i, tile) in f.play_grid.iter().enumerate() {
+        let rect = play_tile_rect(tile, offset);
+        if let Some(seen) = shown_in(rect, list_view()) {
+            out.push(Item { action: Action::SocialPick(tile.key), rect: seen, look: Look::SocialPlayTile(i) });
+            let (c, rad) = play_tile_avatar(rect);
+            let x_rect = crate::play_intent_ui::dismiss_cross_rect(c, rad).expand(2.0);
+            if x_rect.intersects(list_view()) {
+                if let SocialKey::Person(k) = tile.key {
+                    out.push(Item { action: Action::SocialPlayIntentDismiss(k), rect: x_rect.intersect(list_view()), look: Look::SocialPlayDismiss(i) });
+                }
+            }
+        }
+    }
     for (i, row) in f.rows.iter().enumerate().filter(|(_, row)| row.header.is_none()) {
         if let Some(rect) = shown_in(row_rect(row, offset), list_view()) {
             out.push(Item { action: Action::SocialPick(row.key), rect, look: Look::SocialRow(i) });
@@ -1229,6 +1382,14 @@ pub fn items(facts: &Facts) -> Vec<Item> {
     }
     for (action, button, rect) in head_buttons(facts) {
         out.push(Item { action, rect, look: Look::SocialButton(button) });
+    }
+    if let Some(pi) = &f.play_intent {
+        let act = if pi.busy { Action::Idle } else { Action::SocialPlayIntentSet };
+        out.push(Item { action: act, rect: play_button_rect(), look: Look::SocialPlayButton });
+        if pi.brightness > 0.0 {
+            let stop_act = if pi.busy { Action::Idle } else { Action::SocialPlayIntentStop };
+            out.push(Item { action: stop_act, rect: play_stop_rect(), look: Look::SocialPlayStop });
+        }
     }
     // N4N0's conversation: the old Ask page's question, Retry and the cards' buttons.
     if f.open == SocialKey::N4n0 {
@@ -1325,9 +1486,22 @@ fn dot(p: &Painter, c: Pos2, radius: f32, colour: Color32, ground: Color32) {
 /// came to, the list's notes.
 pub fn draw_page(p: &Painter, facts: &Facts) {
     let f = &facts.social;
-    // The sections' headers (the window's friends column's), then the list's foot: still reading, nobody found, signed out.
+    // The sections' headers (the window's friends column's), "Want to play with you" header, then the list's foot.
     let offset = list_offset(facts);
     let list = p.with_clip_rect(list_view());
+    if let Some((head_top, count)) = f.play_head {
+        let rect = r(LIST_X, PEOPLE_TOP + head_top - offset, LIST_W, PLAY_HEAD_H);
+        if rect.intersects(list_view()) {
+            let y = rect.center().y + 1.0;
+            widgets::icon_fill(&list, pos2(rect.left() + 12.0, y), icons::GAME_CONTROLLER, 13.5, look::accent());
+            let font = look::font(13.5, weight::SEMIBOLD);
+            let count_s = count.to_string();
+            let cw = p.layout_no_wrap(count_s.clone(), font.clone(), look::muted()).size().x;
+            list.text(pos2(rect.right() - 8.0, y), Align2::RIGHT_CENTER, count_s, font.clone(), look::muted());
+            let words = tr(crate::play_intent_ui::SECTION_TITLE);
+            list.text(pos2(rect.left() + 26.0, y), Align2::LEFT_CENTER, fit(p, words, &font, rect.width() - 40.0 - cw), font, look::label());
+        }
+    }
     for row in f.rows.iter() {
         let Some((count, nested)) = row.header else { continue };
         let rect = row_rect(row, offset);
@@ -1416,7 +1590,7 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
         return;
     }
     if f.instances || (matches!(f.open, SocialKey::Person(_)) && !f.friend) {
-        let mut y = TALK_TOP - offset;
+        let mut y = talk_top(f) - offset;
         for (world, line, together) in &f.visits {
             let row = r(PANE_X, y, TALK_R - PANE_X, VISIT_H);
             clip.tile_filled(row, look::radius(12.0), look::tile());
@@ -1453,17 +1627,17 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
         let mut job = egui::text::LayoutJob::simple(words.to_string(), look::font(16.0, weight::MEDIUM), look::muted(), 520.0);
         job.halign = egui::Align::Center;
         let galley = p.layout_job(job);
-        let at = pos2((PANE_X + PANE_R) / 2.0, (TALK_TOP + talk_bottom(f)) / 2.0 - galley.size().y / 2.0);
+        let at = pos2((PANE_X + PANE_R) / 2.0, (talk_top(f) + talk_bottom(f)) / 2.0 - galley.size().y / 2.0);
         clip.galley(at, galley, look::muted());
         return;
     }
     // Oldest at the top, newest at the foot: the list starts at its foot ([`talk_max`]).
-    let mut y = TALK_TOP + 8.0 - offset;
+    let mut y = talk_top(f) + 8.0 - offset;
     let most = (TALK_R - PANE_X) * 0.78;
     let rects = bubble_rects(f, offset);
     for (n, l) in f.lines.iter().enumerate() {
         let h = line_height(l);
-        if y + h < TALK_TOP || y > view.bottom() {
+        if y + h < talk_top(f) || y > view.bottom() {
             y += h;
             continue;
         }
@@ -1754,8 +1928,117 @@ pub fn draw_item(p: &Painter, item: &Item, facts: &Facts, hovered: bool, pressed
                 }
             }
         }
+        Look::SocialPlayButton => {
+            let Some(pi) = &f.play_intent else { return };
+            let phase = crate::play_intent_ui::phase_from_step(f.play_phase, f.play_reduce_motion);
+            crate::play_intent_ui::paint_button(
+                p,
+                item.rect,
+                pi.brightness,
+                phase,
+                hovered,
+                pressed,
+                pi.busy,
+                look::font(14.0, weight::SEMIBOLD),
+                16.0,
+            );
+        }
+        Look::SocialPlayStop => {
+            let rect = item.rect;
+            let bg = if pressed {
+                theme::DANGER
+            } else if hovered {
+                theme::alpha(theme::DANGER, 0.28)
+            } else {
+                look::tile()
+            };
+            let fg = if pressed { Color32::WHITE } else if hovered { theme::DANGER } else { look::muted() };
+            p.circle_filled(rect.center(), rect.width() * 0.5, bg);
+            p.circle_stroke(rect.center(), rect.width() * 0.5, Stroke::new(1.0, theme::white(if hovered { 0.25 } else { 0.10 })));
+            widgets::icon(p, rect.center(), icons::X, 15.0, fg);
+        }
+        Look::SocialPlayTile(i) => {
+            let Some(tile) = f.play_grid.get(i) else { return };
+            let rect = play_tile_rect(tile, list_offset(facts));
+            let p = p.with_clip_rect(list_view());
+            let forced = f.play_hover == Some(i);
+            let show_hover = hovered || forced;
+            if show_hover || pressed {
+                p.tile_filled(rect, look::radius(12.0), if pressed { look::tile_down() } else { look::tile_hover() });
+            }
+            let (c, rad) = play_tile_avatar(rect);
+            let phase = crate::play_intent_ui::phase_from_step(f.play_phase, f.play_reduce_motion);
+            crate::play_intent_ui::paint_avatar_bloom(&p, c, rad, tile.brightness, phase, show_hover);
+            // Faded avatar according to the 7d full + 30d linear fade curve.
+            let tint = crate::play_intent_ui::avatar_tint(tile.brightness);
+            match f.pictures.iter().find(|(k, ..)| *k == tile.key) {
+                Some((_, texture, size)) => {
+                    let av_rect = Rect::from_center_size(c, Vec2::splat(rad * 2.0));
+                    let ia = size[0] as f32 / (size[1] as f32).max(1.0);
+                    let (w, h) = if ia > 1.0 { (1.0 / ia, 1.0) } else { (1.0, ia) };
+                    p.circle_filled(c, rad, look::tile_hover());
+                    orbiters_ui::paint::circle_texture(&p, av_rect, *texture, Rect::from_center_size(pos2(0.5, 0.5), vec2(w, h)), tint);
+                }
+                None => {
+                    let a = (0.25 + 0.75 * tile.brightness).clamp(0.0, 1.0);
+                    p.circle_filled(c, rad, theme::alpha(widgets::name_color(&tile.name), a));
+                    let initial: String = tile.name.chars().find(|ch| ch.is_alphanumeric()).map(|ch| ch.to_uppercase().collect()).unwrap_or_default();
+                    p.text(c, Align2::CENTER_CENTER, initial, look::font(rad * 0.95, weight::BOLD), theme::alpha(Color32::WHITE, a));
+                }
+            }
+            if let Some(colour) = tile.dot {
+                dot(&p, c + vec2(rad * 0.68, rad * 0.68), 4.2, colour, look::tile());
+            }
+            let font = look::font(11.5, weight::MEDIUM);
+            let name_a = (0.42 + 0.58 * tile.brightness).clamp(0.0, 1.0);
+            let name_col = theme::alpha(if show_hover { look::label() } else { look::muted() }, name_a);
+            p.text(pos2(rect.center().x, c.y + rad + 12.0), Align2::CENTER_CENTER, fit(&p, &tile.name, &font, rect.width() - 4.0), font, name_col);
+            // Hovering the profile picture reveals the top-right dismiss `×`.
+            if show_hover {
+                let x_rect = crate::play_intent_ui::dismiss_cross_rect(c, rad);
+                crate::play_intent_ui::paint_dismiss_cross(&p, x_rect, forced, false);
+            }
+        }
+        Look::SocialPlayDismiss(i) => {
+            let Some(tile) = f.play_grid.get(i) else { return };
+            let forced = f.play_hover == Some(i);
+            if !(hovered || pressed || forced) {
+                return;
+            }
+            let rect = play_tile_rect(tile, list_offset(facts));
+            let (c, rad) = play_tile_avatar(rect);
+            let x_rect = crate::play_intent_ui::dismiss_cross_rect(c, rad);
+            let clip = p.with_clip_rect(list_view());
+            crate::play_intent_ui::paint_dismiss_cross(&clip, x_rect, hovered || forced, pressed);
+        }
         _ => {}
     }
+}
+
+/// Paints floating tooltips above all sheet items (so neighboring tiles never paint over them).
+pub fn draw_overlay(p: &Painter, facts: &Facts, hovered: Option<&Item>) {
+    let f = &facts.social;
+    let hover_idx = match hovered.map(|it| &it.look) {
+        Some(Look::SocialPlayDismiss(i)) => Some(*i),
+        _ => f.play_hover,
+    };
+    let Some(i) = hover_idx else { return };
+    let Some(tile) = f.play_grid.get(i) else { return };
+    let rect = play_tile_rect(tile, list_offset(facts));
+    if !rect.intersects(list_view()) {
+        return;
+    }
+    let (c, rad) = play_tile_avatar(rect);
+    let x_rect = crate::play_intent_ui::dismiss_cross_rect(c, rad);
+    let tip = tr(crate::play_intent_ui::DISMISS_TOOLTIP);
+    let font = look::font(12.5, weight::MEDIUM);
+    let tw = (p.layout_no_wrap(tip.to_string(), font.clone(), look::label()).size().x + 18.0).min(276.0);
+    let tx = (x_rect.center().x - tw * 0.25).clamp(list_view().left() + 4.0, PANE_R - tw - 8.0);
+    let ty = (rect.top() - 30.0).max(LIST_TOP + 2.0);
+    let tip_rect = r(tx, ty, tw, 26.0);
+    p.tile_filled(tip_rect, look::radius(8.0), theme::ink_950());
+    p.tile_stroke(tip_rect, look::radius(8.0), Stroke::new(1.0, theme::white(0.24)), egui::StrokeKind::Inside);
+    p.text(tip_rect.center(), Align2::CENTER_CENTER, fit(p, tip, &font, tw - 12.0), font, look::label());
 }
 
 /// A key's letter as it goes in: a capital at the start of the message and of a sentence.
@@ -1793,6 +2076,15 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::SocialDetach => (tr("Take the picture off").into(), String::new()),
         Action::SocialSelect(_) => (tr("Copy").into(), tr("Press a message to copy it, or report it to Orbiters.").into()),
         Action::SocialReport => (tr("Report…").into(), tr("To Orbiters' trust and safety team").into()),
+        Action::SocialPlayIntentSet => {
+            let active = f.play_intent.as_ref().is_some_and(|p| p.brightness > 0.0);
+            (
+                tr(crate::play_intent_ui::LABEL).into(),
+                tr(if active { crate::play_intent_ui::OVERLAY_LIT_CAPTION } else { crate::play_intent_ui::OFF_TOOLTIP }).into(),
+            )
+        }
+        Action::SocialPlayIntentStop => (tr(crate::play_intent_ui::STOP_LABEL).into(), tr(crate::play_intent_ui::OVERLAY_STOP_CAPTION).into()),
+        Action::SocialPlayIntentDismiss(_) => (tr("Dismiss").into(), tr("They won't be notified.").into()),
         _ => return None,
     })
 }
@@ -1943,6 +2235,9 @@ pub fn faces_wanted(f: &SocialFacts, sheet: bool, wing: bool, tile: bool) -> Vec
     };
     if sheet {
         add(f.open, &f.head_face);
+        for tile in &f.play_grid {
+            add(tile.key, &tile.face);
+        }
         for row in &f.rows {
             add(row.key, &row.face);
         }

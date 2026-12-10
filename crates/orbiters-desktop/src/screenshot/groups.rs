@@ -13,7 +13,7 @@ use orbiters_core::group_events::CalendarEvent;
 use orbiters_core::groups::*;
 use orbiters_core::vrchat_api::User;
 
-pub(super) const NAMES: [&str; 53] = [
+pub(super) const NAMES: [&str; 55] = [
     "groups-home-several",
     "groups-home-one",
     "groups-home-none",
@@ -67,6 +67,9 @@ pub(super) const NAMES: [&str; 53] = [
     "groups-events-empty",
     "groups-events-failed",
     "groups-confirm-two-factor",
+    // Batch 1211: Group photo announcement composer option (+14 char counter, auto-invite) & confirm dialog.
+    "groups-posts-group-photo",
+    "groups-confirm-group-photo",
 ];
 /// Also in French or Japanese (the name and a language).
 const TRANSLATED: [(&str, &str, &str); 18] = [
@@ -105,6 +108,14 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             snapshot.vrchat_login.known = snapshot.vrchat_login.user.take();
             snapshot.vrchat_login.restoring = true;
         }
+        if base_name(name) == "groups-posts-group-photo" {
+            snapshot.social_notice.auto_invite = Some(crate::parts::social_notice::AutoInviteStatus {
+                group_id: G1.into(),
+                group_name: "Made-up Makers".into(),
+                until_ms: crate::controller::unix_ms() + 12 * 60_000,
+                sent_count: 3,
+            });
+        }
         let language = TRANSLATED.iter().find(|t| t.0 == name).map(|t| t.2).or_else(|| name.strip_suffix("-fr").map(|_| "fr")).or_else(|| name.strip_suffix("-ja").map(|_| "ja"));
         snapshot.settings.language = language.map(str::to_string);
         let home = base_name(name).starts_with("groups-home");
@@ -117,7 +128,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             open_detail: false,
             toasts: if base_name(name) == "groups-outcome-done" { vec![(orbiters_ui::toast::Kind::Success, "The member's roles are updated.")] } else { vec![] },
             pointer: None,
-            scroll: if home { 6000.0 } else if base_name(name) == "groups-roles-edit" { 430.0 } else if base_name(name) == "groups-events-past" { 6000.0 } else if matches!(base_name(name), "groups-events-orbiters" | "groups-events-member") { 440.0 } else { 0.0 },
+            scroll: if home { 6000.0 } else if base_name(name) == "groups-roles-edit" { 430.0 } else if base_name(name) == "groups-events-past" { 6000.0 } else if matches!(base_name(name), "groups-events-orbiters" | "groups-events-member") { 440.0 } else if base_name(name) == "groups-posts-group-photo" { 260.0 } else { 0.0 },
             world: None,
             home: None,
             library: None,
@@ -465,6 +476,16 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, snapshot: &S
                 "groups-posts-compose" => {
                     open.composer = Some(crate::pages::groups::Composer::new(PostDraft { title: "Saturday showcase".into(), text: "Bring what you made this week.\nWe start at 20:00.".into(), role_ids: s(&["grol_artist"]), ..Default::default() }));
                 }
+                "groups-posts-group-photo" => {
+                    open.composer = Some(crate::pages::groups::Composer::new(PostDraft {
+                        title: "Rooftop sunset group photo".into(),
+                        text: "Everyone gather on the terrace in 5 minutes for the group picture!".into(),
+                        send_notification: true,
+                        group_photo: true,
+                        auto_invite: true,
+                        ..Default::default()
+                    }));
+                }
                 "groups-events" | "groups-events-orbiters" | "groups-events-member" | "groups-events-past" => {
                     let all = events();
                     let (card, page, invites) = on_orbiters(&all[1]);
@@ -500,6 +521,7 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, snapshot: &S
                 }
                 "groups-confirm-delete-role" => Some(prepared(Write::DeleteRole { group: G1.into(), role: "grol_events".into() }, Some(r[4].clone()))),
                 "groups-confirm-post" => Some(prepared(Write::CreatePost { group: G1.into(), draft: PostDraft { title: "Saturday showcase".into(), text: "Bring what you made this week. We start at 20:00 in the gallery world.".into(), role_ids: s(&["grol_artist", "grol_events"]), send_notification: true, ..Default::default() }, of: String::new() }, None)),
+                "groups-confirm-group-photo" => Some(prepared(Write::CreatePost { group: G1.into(), draft: PostDraft { title: "Rooftop sunset group photo".into(), text: "Everyone gather on the terrace in 5 minutes for the group picture!".into(), send_notification: true, group_photo: true, auto_invite: true, ..Default::default() }, of: String::new() }, None)),
                 "groups-confirm-delete-post" => Some(prepared(Write::DeletePost { group: G1.into(), post: posts()[2].clone() }, None)),
                 "groups-confirm-upload" => Some(prepared(Write::Upload { tag: FileTag::Gallery, group: G1.into(), staged: crate::controller::groups::Staged { name: "00000000-0000-4000-8000-000000000000.png".into(), size: 2_811_204, sha256: String::new() }, art: None }, None)),
                 "groups-confirm-put-back" => Some(prepared(Write::ApplyArt { group: G1.into(), slot: ArtSlot::Icon, file: "file_00000000-0000-4000-8000-0000000a11ce".into(), back: Some("op-moved".into()) }, None)),

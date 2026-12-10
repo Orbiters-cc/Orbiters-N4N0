@@ -38,6 +38,11 @@ pub const QUIET_WINDOW: Duration = Duration::from_secs(60);
 pub const KEPT: usize = 360;
 /// The log's size before it starts again (the older one kept as `perf.jsonl.1`).
 pub const LOG_MAX: u64 = 1024 * 1024;
+
+/// The logical processors of this computer.
+pub fn cores() -> f32 {
+    std::thread::available_parallelism().map_or(1.0, |n| n.get() as f32)
+}
 /// A turn this long is felt (a press waits for it).
 pub const SLOW_TURN: Duration = Duration::from_millis(50);
 

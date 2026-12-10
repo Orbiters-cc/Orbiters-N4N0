@@ -616,7 +616,7 @@ impl Controller {
                         if let (true, Some(read)) = (live, read_now.as_ref()) {
                             seq += 1;
                             let turns = LIVE_LOOPS.locked().now(Instant::now());
-                            let point = crate::perf::live::point(seq, unix_ms(), &read.rows, &machine, crate::footprint_view::cores(), turns.as_ref(), read.card.as_ref(), every.as_millis() as u32);
+                            let point = crate::perf::live::point(seq, unix_ms(), &read.rows, &machine, crate::perf::cores(), turns.as_ref(), read.card.as_ref(), every.as_millis() as u32);
                             crate::perf::live::push_tail(&mut tail, point);
                         }
                         // How often a point comes (every second, or every 15 s beside a game on a Mac): the graph's gaps go by it.

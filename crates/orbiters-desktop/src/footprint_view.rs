@@ -147,11 +147,6 @@ pub fn mb(mb: f32) -> String {
     }
 }
 
-/// The logical processors of this computer.
-pub fn cores() -> f32 {
-    std::thread::available_parallelism().map_or(1.0, |n| n.get() as f32)
-}
-
 /// A processor share (`percent` of one core) in words: of the whole computer, and in cores.
 pub fn cpu(percent: f32, cores: f32) -> String {
     let whole = percent / cores.max(1.0);
@@ -162,7 +157,7 @@ pub fn cpu(percent: f32, cores: f32) -> String {
 
 /// The rows of `snap`'s footprint.
 pub fn rows(snap: &Snapshot) -> Vec<Row> {
-    let n = cores();
+    let n = crate::perf::cores();
     snap.n4n0
         .resources
         .iter()

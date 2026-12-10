@@ -3309,7 +3309,7 @@ impl Panels {
                 incident: snap.vrchat_service.incidents.first().cloned(),
                 // The first row is Orbiters - N4N0 as a whole (controller/n4n0.rs, `footprint`): its processor share is of one
                 // core, the pill says it of the whole computer (each read averages the seconds since the last one).
-                cpu_percent: snap.n4n0.resources.first().filter(|r| !r.part && r.memory_mb > 0.0).map(|r| r.cpu_percent / crate::footprint_view::cores()),
+                cpu_percent: snap.n4n0.resources.first().filter(|r| !r.part && r.memory_mb > 0.0).map(|r| r.cpu_percent / crate::perf::cores()),
                 gpu_percent: snap.n4n0.resources.first().filter(|r| !r.part).and_then(|r| r.gpu_percent),
                 quit: snap.quit_all.state,
                 quit_said: snap.quit_all.said.clone(),

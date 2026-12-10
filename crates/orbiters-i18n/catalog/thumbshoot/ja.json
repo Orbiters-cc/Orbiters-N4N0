@@ -107,7 +107,7 @@
   "Unity closed the photoshoot session.": "Unity が撮影セッションを終了しました。",
   "Unity editor could not be found.": "Unity エディターが見つかりませんでした。",
   "Unity is importing this project for the first time, hidden in the background. This can take several minutes for a large project; later starts take well under a minute.": "Unity がこのプロジェクトを初めてバックグラウンドでインポートしています。大きなプロジェクトでは数分かかることがあります。次回からの起動は 1 分もかかりません。",
-  "Unity is loading your project silently in the background so avatar shaders render identically to My Avatar. First start takes about 20–45 seconds; once open, edits stay instant.": "My Avatar と同じシェーダーで表示するため、Unity がバックグラウンドでプロジェクトを読み込んでいます。初回起動には約 20〜45 秒かかりますが、起動後の調整は即座に反映されます。",
+  "Unity is opening your project in the background, so your avatar's shaders look exactly as they do in My Avatar. This takes about as long as opening the project in Unity; after that, changes show at once.": "アバターのシェーダーを My Avatar とまったく同じに表示するため、Unity がバックグラウンドでプロジェクトを開いています。Unity でプロジェクトを開くのとほぼ同じ時間がかかります。開いた後は、変更がすぐに反映されます。",
   "Unity photoshoot handshake failed: {why}": "Unity 撮影スタジオとのハンドシェイクに失敗しました: {why}",
   "Unity running in the background": "Unity をバックグラウンドで実行中",
   "Unity runs hidden on this project while the studio is open and quits when you close it. Close the studio before opening the project in Unity.": "スタジオを開いている間、Unity はこのプロジェクトで非表示のまま動作し、スタジオを閉じると終了します。Unity でプロジェクトを開く前にスタジオを閉じてください。",

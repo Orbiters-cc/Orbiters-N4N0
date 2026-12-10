@@ -988,7 +988,7 @@ fn draw_loading_card(ui: &mut Ui, w: f32, stage_label: &str, progress: f32, elap
     } else if attached {
         tr("Reusing your open Unity editor so your scene stays untouched and renders instantly.")
     } else {
-        tr("Unity is loading your project silently in the background so avatar shaders render identically to My Avatar. First start takes about 20–45 seconds; once open, edits stay instant.")
+        tr("Unity is opening your project in the background, so your avatar's shaders look exactly as they do in My Avatar. This takes about as long as opening the project in Unity; after that, changes show at once.")
     };
     draw_wrapped(ui, w, desc, theme::fg_3());
 

@@ -1318,7 +1318,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         // The wrist's N4N0 button (and N4N0's menu button, the service's request) open the standalone menu while the panels around VRChat's can
         // show (batch 1202 round 3: N4N0's play-space menu is no longer opened); otherwise that menu, as before.
         orbit::block::step("N4N0's menu"); // i18n: not shown (a log's word)
-        t.menu.standalone = t.orbit.is_some() && snap.settings.orbit.any_in_vr() && snap.vrchat.running;
+        t.menu.standalone = t.orbit.is_some() && snap.settings.orbit.any() && snap.vrchat.running;
         if t.menu.update(&overlay, &steamvr, &mut presenter, &snap, &backend, button, watch) {
             sounds.click();
         }

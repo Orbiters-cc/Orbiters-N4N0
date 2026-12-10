@@ -191,9 +191,6 @@ pub struct MenuButtons {
     /// VRChat opens its wheel on a held menu button (its setting "Hold Quick Menu for Action Menu", on unless turned off): off, a press of any length is the
     /// Quick Menu's.
     hold_opens_wheel: bool,
-    /// Which hands may open our ring around VRChat's wheel (`[left, right]`, Settings › Left/Right hand ring).
-    /// A disabled hand's held press is ignored and never creates or shows a ring overlay.
-    wheel_hands: [bool; 2],
     /// VRChat opens its Main Menu on a double tap of the menu button (its setting, read like the one above; off unless it says on).
     double_tap: bool,
     /// One frame of the headset's (VRChat renders at its rate): presses of both hands within it are one press to VRChat.
@@ -228,7 +225,6 @@ impl Default for MenuButtons {
             last_short: None,
             hold: HOLD,
             hold_opens_wheel: true,
-            wheel_hands: [true; 2],
             double_tap: false,
             frame: FRAME_72,
             said_by_person: false,
@@ -351,31 +347,6 @@ impl MenuButtons {
         (self.hold, self.hold_opens_wheel, self.double_tap) = (hold, hold_opens_wheel, double_tap);
     }
 
-    /// Which hands may open our ring overlay (`[left, right]`, Settings › Left/Right hand ring).
-    /// Applies immediately: turning off a hand whose ring is open closes that ring at once (falling back to the other hand's ring if open and enabled).
-    pub fn set_wheel_hands(&mut self, hands: [bool; 2]) {
-        if self.wheel_hands == hands {
-            return;
-        }
-        self.wheel_hands = hands;
-        if let Some(base) = self.base.as_mut() {
-            base.wheel_hands = hands;
-        }
-        if let Open::Wheel(hand) = self.open {
-            if !hands[hand] {
-                if self.second_wheel && hands[1 - hand] {
-                    self.open = Open::Wheel(1 - hand);
-                } else {
-                    self.open = Open::Closed;
-                }
-                self.second_wheel = false;
-                self.why = "ring turned off for this hand in Settings"; // i18n: not shown (a menu mismatch report's line)
-            } else if self.second_wheel && !hands[1 - hand] {
-                self.second_wheel = false;
-            }
-        }
-    }
-
     /// The headset's frame: SteamVR's display frequency (VRChat renders at it).
     pub fn set_frame(&mut self, hz: f32) {
         if hz.is_finite() && (30.0..=240.0).contains(&hz) {
@@ -486,7 +457,7 @@ impl MenuButtons {
     fn rebuild(&mut self, now: Instant) {
         let Some(base) = self.base.as_deref() else { return };
         let mut again = base.clone();
-        (again.hold, again.hold_opens_wheel, again.double_tap, again.frame, again.wheel_hands) = (self.hold, self.hold_opens_wheel, self.double_tap, self.frame, self.wheel_hands);
+        (again.hold, again.hold_opens_wheel, again.double_tap, again.frame) = (self.hold, self.hold_opens_wheel, self.double_tap, self.frame);
         for &(_, event) in &self.journal {
             again.apply(event);
         }
@@ -549,8 +520,7 @@ impl MenuButtons {
                         self.main_menu = true;
                         (Open::Closed, "the person pressed \"Wrong menu showing\" over the Quick Menu's parts with VRChat's Main Menu up: ours went") // i18n: not shown (a menu mismatch report's line)
                     }
-                    Open::QuickMenu(hand) if self.wheel_hands[hand] => (Open::Wheel(hand), "the person pressed \"Wrong menu showing\" over the Quick Menu's parts: the wheel's on that hand"), // i18n: not shown (a menu mismatch report's line)
-                    Open::QuickMenu(_) => (Open::Closed, "the person pressed \"Wrong menu showing\" over the Quick Menu's parts, and that hand's ring is off: closed"), // i18n: not shown (a menu mismatch report's line)
+                    Open::QuickMenu(hand) => (Open::Wheel(hand), "the person pressed \"Wrong menu showing\" over the Quick Menu's parts: the wheel's on that hand"), // i18n: not shown (a menu mismatch report's line)
                     Open::Wheel(hand) => (Open::QuickMenu(hand), "the person pressed \"Wrong menu showing\" over the wheel's parts: the Quick Menu's on that hand"), // i18n: not shown (a menu mismatch report's line)
                     Open::Closed => (Open::Closed, "the person pressed \"Wrong menu showing\" with nothing of ours taken as open: nothing to change"), // i18n: not shown (a menu mismatch report's line)
                 };
@@ -695,7 +665,7 @@ impl MenuButtons {
         for hand in [1, 0] {
             let Some(mut press) = self.presses[hand] else { continue };
             let free = !matches!(self.open, Open::QuickMenu(_)) && !self.main_menu && !self.wheel_on(hand);
-            if self.wheel_hands[hand] && read[hand].down && !press.unseen && !press.used && matches!(press.found, Found::Nothing | Found::WheelThere | Found::QuickMenuThere) && free && now.saturating_duration_since(press.began) >= wheel_at {
+            if read[hand].down && !press.unseen && !press.used && matches!(press.found, Found::Nothing | Found::WheelThere | Found::QuickMenuThere) && free && now.saturating_duration_since(press.began) >= wheel_at {
                 self.wheel(hand);
                 press.used = true;
                 self.presses[hand] = Some(press);
@@ -738,7 +708,7 @@ impl MenuButtons {
         if long {
             // Held past the hold and let go before a turn saw it held that long (a late turn): VRChat opened its wheel while it was held, if it could.
             let free = !matches!(self.open, Open::QuickMenu(_)) && !self.main_menu && !self.wheel_on(hand);
-            if self.wheel_hands[hand] && free && matches!(press.found, Found::Nothing | Found::WheelThere | Found::QuickMenuThere) {
+            if free && matches!(press.found, Found::Nothing | Found::WheelThere | Found::QuickMenuThere) {
                 self.wheel(hand);
                 return;
             }
@@ -751,7 +721,6 @@ impl MenuButtons {
                     self.close_wheel(hand);
                     self.why = "menu button pressed and let go on that hand's open wheel: closed"; // i18n: not shown (a menu mismatch report's line)
                 }
-                _ if !self.wheel_hands[hand] => self.why = "held press on a hand whose ring is off: ignored", // i18n: not shown (a menu mismatch report's line)
                 _ => self.why = "held press with a menu of VRChat's up that opens no wheel: VRChat does nothing", // i18n: not shown (a menu mismatch report's line)
             }
             return;
@@ -1878,26 +1847,18 @@ fn camera_parts_to_give_back(handles: &HashMap<Zone, vr::OverlayHandle>, up: &[Z
     handles.keys().filter(|z| Zone::CAMERA.contains(z) && !up.contains(z)).copied().collect()
 }
 
-/// The wheel's parts with a SteamVR slot when no hand's ring is enabled: they give their slots back immediately.
-fn wheel_parts_to_give_back(handles: &HashMap<Zone, vr::OverlayHandle>) -> Vec<Zone> {
-    handles.keys().filter(|z| z.menu() == Around::Wheel).copied().collect()
+/// [`camera_parts_to_give_back`], and the wheel's parts not up as well when no hand's ring may show (Settings' Left/Right hand ring, batch 1210).
+fn parts_to_give_back(handles: &HashMap<Zone, vr::OverlayHandle>, up: &[Zone], rings_off: bool) -> Vec<Zone> {
+    let mut back = camera_parts_to_give_back(handles, up);
+    if rings_off {
+        back.extend(handles.keys().filter(|z| z.menu() == Around::Wheel && !up.contains(z)).copied());
+    }
+    back
 }
 
-/// Which hands' menu-button bindings are active in VR (`[left, right]`): a hand disabled for both the Quick Menu and its ring
-/// does nothing at all.
-pub(crate) fn menu_input_hands(settings: &orbiters_core::settings::OrbitSettings) -> [bool; 2] {
-    let qm = settings.around_quick_menu();
-    let rings = settings.wheel_hands();
-    [qm || rings[0], qm || rings[1]]
-}
-
-/// Filters raw SteamVR menu-button reads so a disabled hand's binding is ignored.
-pub(crate) fn filter_menu_reads(read: [(bool, f32); 2], settings: &orbiters_core::settings::OrbitSettings) -> [(bool, f32); 2] {
-    let active = menu_input_hands(settings);
-    std::array::from_fn(|h| if active[h] { read[h] } else { (false, 0.0) })
-}
-
-/// Which menu overlay `OrbitVr` shows this turn. A wheel on a hand whose ring is off never opens `Around::Wheel`.
+/// Which of our menus shows this turn, from what VRChat is taken to show (`open`). Settings' Left/Right hand ring (batch 1210) only
+/// hide our ring on that hand: VRChat's Action Menu, and how its menu button is read and followed ([`MenuButtons`]), stay exactly as they were,
+/// so the other hand's ring and the Quick Menu's parts are decided as before.
 pub(crate) fn menu_to_show(open: Open, standalone: bool, settings: &orbiters_core::settings::OrbitSettings, camera_available: bool) -> Option<Around> {
     match open {
         _ if standalone => Some(Around::QuickMenu),
@@ -4430,26 +4391,15 @@ impl OrbitVr {
     /// camera's, a page's, while they are away). Says how many.
     /// The camera's parts not up give their SteamVR slots back at once (batch 1206: the cluster has more parts than the column had, and with the
     /// Quick Menu's beside it more are up together; slots all taken made tools invisible before, `slots.rs`). Each is made again when it shows.
+    /// With both hands' rings off in Settings (batch 1210), the wheel's parts not up give theirs back too: they never show again until a ring is on.
     fn give_back_camera_parts(&mut self, cx: &mut Cx<'_, '_>, up: &[Zone]) {
-        for zone in camera_parts_to_give_back(&self.handles, up) {
+        let rings_off = !cx.snap.settings.orbit.around_wheel_in_vr();
+        for zone in parts_to_give_back(&self.handles, up, rings_off) {
             if let Some(h) = self.handles.remove(&zone) {
                 let _ = cx.overlay.destroy(h);
                 cx.presenter.forget(h);
                 self.sent.forget(h);
             }
-        }
-    }
-
-    /// Gives back every SteamVR overlay slot held by the wheel's parts immediately when no hand's ring is enabled,
-    /// so disabled rings leave zero hidden overlays costing SteamVR slots or frame time.
-    fn give_back_wheel_parts(&mut self, cx: &mut Cx<'_, '_>) {
-        for zone in wheel_parts_to_give_back(&self.handles) {
-            if let Some(h) = self.handles.remove(&zone) {
-                let _ = cx.overlay.destroy(h);
-                cx.presenter.forget(h);
-                self.sent.forget(h);
-            }
-            self.refused.remove(&zone);
         }
     }
 
@@ -4596,14 +4546,10 @@ impl OrbitVr {
         let settings = cx.snap.settings.orbit;
         // The page's size chosen in Settings, in a headset (batch 1202 round 3).
         let page = settings.page_size(false);
-        self.buttons.set_wheel_hands(settings.wheel_hands());
-        if !settings.around_wheel_in_vr() {
-            self.give_back_wheel_parts(&mut cx);
-        }
-        let wanted = settings.any_in_vr() && cx.snap.vrchat.running;
+        let wanted = settings.any() && cx.snap.vrchat.running;
         // The parts of menus that closed are kept for a while; with no menu up nothing else comes by to let them go.
         self.panels.let_go(now);
-        let gate = [settings.any_in_vr(), cx.snap.vrchat.running, cx.snap.vrchat.world.in_world, cx.in_game, cx.dashboard, wanted && cx.in_game && !cx.dashboard];
+        let gate = [settings.any(), cx.snap.vrchat.running, cx.snap.vrchat.world.in_world, cx.in_game, cx.dashboard, wanted && cx.in_game && !cx.dashboard];
         if self.gate_said != Some(gate) {
             self.gate_said = Some(gate);
             super::super::vr_log::line(&format!(
@@ -4671,7 +4617,7 @@ impl OrbitVr {
             super::super::vr_log::line(&format!("buttons: VRChat's log says its Main Menu is {}, taken as {:?}", if said.up() { "up" } else { "closed" }, self.buttons.open())); // i18n: not shown (a log's line)
             self.buttons.main_menu_said(said.up(), until);
         }
-        let read = if cx.input_read { filter_menu_reads(cx.actions.orbit_menu_buttons(cx.steamvr), &settings) } else { [(false, 0.0); 2] };
+        let read = if cx.input_read { cx.actions.orbit_menu_buttons(cx.steamvr) } else { [(false, 0.0); 2] };
         let reads = read.map(|(down, update)| ButtonRead::from_steamvr(down, update, now));
         let down = read.map(|(down, _)| down);
         if cx.input_read {
@@ -8166,78 +8112,104 @@ mod tests {
         assert_eq!(back, vec![Zone::CameraPeople, Zone::CameraTimer]);
     }
 
+    /// Batch 1210, Settings' Left/Right hand ring: with both on (the default, and every settings file from before them) what shows is decided
+    /// exactly as before them, for every menu VRChat can show, either hand, the standalone menu, the camera, and both master switches.
     #[test]
-    fn disabled_hand_ring_gets_no_overlay_and_ignores_presses() {
+    fn both_hand_rings_on_show_exactly_what_showed_before_the_switches() {
+        use orbiters_core::settings::OrbitSettings;
+        // The decision as it was before the switches (0.3.14-nightly.31), word for word.
+        let before = |open: Open, standalone: bool, settings: &OrbitSettings, camera: bool| match open {
+            _ if standalone => Some(Around::QuickMenu),
+            Open::QuickMenu(_) if settings.around_quick_menu() => Some(Around::QuickMenu),
+            Open::Wheel(_) if settings.around_wheel() => Some(Around::Wheel),
+            Open::Closed if camera => Some(Around::Camera),
+            _ => None,
+        };
+        let saved: orbiters_core::settings::Settings = serde_json::from_value(serde_json::json!({ "orbit": { "wheel": true, "quick_menu": true } })).unwrap();
+        assert!(saved.orbit.wheel_left && saved.orbit.wheel_right, "a settings file from before has both rings on");
+        let mut cases = 0;
+        for (wheel, quick_menu) in [(true, true), (true, false), (false, true), (false, false)] {
+            let settings = OrbitSettings { wheel, quick_menu, ..saved.orbit };
+            for open in [Open::Closed, Open::QuickMenu(0), Open::QuickMenu(1), Open::Wheel(0), Open::Wheel(1)] {
+                for (standalone, camera) in [(false, false), (false, true), (true, false), (true, true)] {
+                    assert_eq!(menu_to_show(open, standalone, &settings, camera), before(open, standalone, &settings, camera), "{open:?} {standalone} {camera} wheel {wheel} qm {quick_menu}");
+                    cases += 1;
+                }
+            }
+            // The slots given back: the camera's alone, as before.
+            let handles: HashMap<Zone, vr::OverlayHandle> = [Zone::WheelWorlds, Zone::WheelHide, Zone::CameraPeople, Zone::WingWorlds].into_iter().zip(1..).collect();
+            let mut back = parts_to_give_back(&handles, &[], !settings.around_wheel_in_vr());
+            back.sort_by_key(|z| format!("{z:?}"));
+            let expected = if wheel { vec![Zone::CameraPeople] } else { vec![Zone::CameraPeople, Zone::WheelHide, Zone::WheelWorlds] };
+            assert_eq!(back, expected);
+        }
+        assert_eq!(cases, 80);
+    }
+
+    /// A hand's ring off hides our ring on that hand and nothing else: VRChat's own menus on that hand are still followed press by press (its
+    /// Action Menu opens and closes, its Quick Menu taps), so the other hand's ring still keeps VRChat's rule of no wheel over an open menu, and our
+    /// Quick Menu parts still show on the hand whose ring is off.
+    #[test]
+    fn a_hand_ring_off_hides_only_our_ring_and_vrchat_s_menus_are_still_followed() {
         use orbiters_core::settings::OrbitSettings;
         let t0 = Instant::now();
-        let at = |ms: u64| t0 + Duration::from_millis(ms);
-
-        // Decision matrix: which hands get a ring, which inputs stay active, and which overlay shows.
-        let both_on = OrbitSettings { wheel: true, wheel_left: true, wheel_right: true, quick_menu: false, ..Default::default() };
-        let right_only = OrbitSettings { wheel_left: false, ..both_on };
-        let left_only = OrbitSettings { wheel_right: false, ..both_on };
-        let both_off = OrbitSettings { wheel_left: false, wheel_right: false, ..both_on };
-
-        assert_eq!(menu_input_hands(&both_on), [true, true]);
-        assert_eq!(menu_input_hands(&right_only), [false, true]);
-        assert_eq!(menu_input_hands(&left_only), [true, false]);
-        assert_eq!(menu_input_hands(&both_off), [false, false]);
-        assert_eq!(filter_menu_reads([(true, -0.1), (true, -0.2)], &right_only), [(false, 0.0), (true, -0.2)]);
-        assert_eq!(filter_menu_reads([(true, -0.1), (true, -0.2)], &left_only), [(true, -0.1), (false, 0.0)]);
-        assert_eq!(filter_menu_reads([(true, -0.1), (true, -0.2)], &both_off), [(false, 0.0), (false, 0.0)]);
-
-        assert_eq!(menu_to_show(Open::Wheel(0), false, &right_only, false), None, "left hand ring disabled");
-        assert_eq!(menu_to_show(Open::Wheel(1), false, &right_only, false), Some(Around::Wheel), "right hand ring still works");
-        assert_eq!(menu_to_show(Open::Wheel(0), false, &left_only, false), Some(Around::Wheel), "left hand ring still works");
-        assert_eq!(menu_to_show(Open::Wheel(1), false, &left_only, false), None, "right hand ring disabled");
-        assert_eq!(menu_to_show(Open::Wheel(0), false, &both_off, false), None);
-        assert_eq!(menu_to_show(Open::Wheel(1), false, &both_off, false), None);
-
-        // With left ring off and right ring on: holding left does nothing; short press on left still opens Quick Menu; right ring keeps working.
-        let mut b = MenuButtons::default();
-        b.step([false, false], t0);
-        b.set_wheel_hands(right_only.wheel_hands());
-        assert_eq!(b.step([true, false], at(100)), Open::Closed);
-        assert_eq!(b.step([true, false], at(500)), Open::Closed, "held press on disabled left hand never opens a ring");
-        assert_eq!(b.step([false, false], at(550)), Open::Closed, "release of held press on disabled left hand does not open Quick Menu");
-
-        // Short press on left still opens Quick Menu.
-        assert_eq!(b.step([true, false], at(700)), Open::Closed);
-        assert_eq!(b.step([false, false], at(800)), Open::QuickMenu(0));
-        // Wrong menu button on a disabled hand's Quick Menu closes instead of opening a disabled ring.
-        assert_eq!(b.person_said_wrong(false), Open::Closed);
-
-        // Right hand ring opens and is undisturbed by a held press on the disabled left hand.
-        assert_eq!(b.step([false, true], at(1000)), Open::Closed);
-        assert_eq!(b.step([false, true], at(1400)), Open::Wheel(1));
-        assert_eq!(b.step([false, false], at(1450)), Open::Wheel(1));
-        assert_eq!(b.step([true, false], at(1600)), Open::Wheel(1));
-        assert_eq!(b.step([true, false], at(2000)), Open::Wheel(1), "holding disabled left hand does not steal right hand's ring");
-        assert_eq!(b.step([false, false], at(2050)), Open::Wheel(1));
-
-        // Turning off the right hand ring applies immediately without restart.
-        b.set_wheel_hands([false, false]);
-        assert_eq!(b.open(), Open::Closed, "disabling active hand's ring closes it at once");
-
-        // When both rings are open and left is turned off, right stays open.
-        b.set_wheel_hands([true, true]);
-        b.step([false, true], at(2200));
-        assert_eq!(b.step([false, true], at(2600)), Open::Wheel(1));
-        b.step([false, false], at(2650));
-        b.step([true, false], at(2700));
-        assert_eq!(b.step([true, false], at(3100)), Open::Wheel(0));
-        b.step([false, false], at(3150));
-        b.set_wheel_hands([false, true]);
-        assert_eq!(b.open(), Open::Wheel(1), "disabling left falls back to enabled right hand's ring");
-
-        // Disabling both rings returns all wheel SteamVR overlay slots without touching Quick Menu or Camera slots.
-        let mut handles: HashMap<Zone, vr::OverlayHandle> = HashMap::new();
-        for (i, zone) in [Zone::WheelWorlds, Zone::WheelCaption, Zone::WheelHide, Zone::WingWorlds, Zone::CameraPeople].into_iter().enumerate() {
-            handles.insert(zone, i as u64 + 1);
+        for quick_menu in [true, false] {
+            let left_off = OrbitSettings { wheel_left: false, quick_menu, ..Default::default() };
+            let shown = |open| menu_to_show(open, false, &left_off, false);
+            let mut b = fresh(t0);
+            // The left hold: VRChat's Action Menu, followed; our ring is not shown on that hand.
+            assert_eq!(run(&mut b, t0, &[(0, 100, 900)], 1000), Open::Wheel(0));
+            assert_eq!(shown(b.open()), None);
+            // VRChat closes its Action Menu at the next tap of that hand, and the tap after is its Quick Menu, with our parts beside it.
+            assert_eq!(run_span(&mut b, t0, &[(0, 1200, 1300)], 1100, 1500), Open::Closed);
+            assert_eq!(run_span(&mut b, t0, &[(0, 1700, 1800)], 1600, 2000), Open::QuickMenu(0));
+            assert_eq!(shown(b.open()), quick_menu.then_some(Around::QuickMenu));
+            // A right hold over the left Quick Menu: VRChat opens no wheel, and neither do we (it was taken for a ring when the left presses were dropped).
+            assert_eq!(run_span(&mut b, t0, &[(1, 2200, 3200)], 2100, 3100), Open::QuickMenu(0), "no ring over VRChat's open Quick Menu");
+            assert_eq!(run_span(&mut b, t0, &[(1, 2200, 3200), (0, 3400, 3500)], 3111, 3700), Open::Closed);
+            // The right hand's ring is untouched.
+            assert_eq!(run_span(&mut b, t0, &[(1, 4000, 5000)], 3800, 5200), Open::Wheel(1));
+            assert_eq!(shown(b.open()), Some(Around::Wheel));
+            // Turned off while it shows: the next turn shows nothing of ours, and VRChat's wheel is still followed until it closes.
+            let both_off = OrbitSettings { wheel_right: false, ..left_off };
+            assert_eq!(menu_to_show(b.open(), false, &both_off, false), None);
+            assert_eq!(run_span(&mut b, t0, &[(1, 5400, 5500)], 5300, 5700), Open::Closed);
         }
-        let mut given_back = wheel_parts_to_give_back(&handles);
-        given_back.sort_by_key(|z| format!("{z:?}"));
-        assert_eq!(given_back, vec![Zone::WheelCaption, Zone::WheelHide, Zone::WheelWorlds]);
+    }
+
+    /// Turning the rings off and on a hundred times leaves no SteamVR overlay behind: one per part at most while they show, every one given
+    /// back once both are off.
+    #[test]
+    fn hand_rings_toggled_a_hundred_times_leak_no_steamvr_overlay() {
+        use crate::overlay::slots::fake::{Process, World, ALL};
+        use crate::overlay::slots::Slots as _;
+        use orbiters_core::settings::OrbitSettings;
+        let world = std::cell::RefCell::new(World::default());
+        let us = Process { world: &world, id: 2 };
+        let (mut handles, mut refused) = (HashMap::new(), HashMap::new());
+        let t0 = Instant::now();
+        let key = "cc.orbiters.desktop.orbit";
+        let ring: Vec<Zone> = Zone::around(Around::Wheel).iter().copied().chain([Zone::WheelHide]).collect();
+        for k in 0..100u64 {
+            let settings = OrbitSettings { wheel_left: k % 2 == 0, wheel_right: k % 3 == 0, ..Default::default() };
+            let now = t0 + Duration::from_millis(k * 20);
+            // A ring shows when it may (its parts made or kept), then closes.
+            if menu_to_show(Open::Wheel(0), false, &settings, false).is_some() || menu_to_show(Open::Wheel(1), false, &settings, false).is_some() {
+                for &zone in &ring {
+                    assert!(part_made(&mut handles, &mut refused, &us, key, zone, now).is_ok());
+                }
+            }
+            for zone in parts_to_give_back(&handles, &[], !settings.around_wheel_in_vr()) {
+                us.destroy(handles.remove(&zone).unwrap()).unwrap();
+            }
+            assert!(ALL - world.borrow().free() <= ring.len(), "turn {k}: one overlay per part at most");
+            assert_eq!(ALL - world.borrow().free(), handles.len());
+        }
+        let off = OrbitSettings { wheel_left: false, wheel_right: false, ..Default::default() };
+        for zone in parts_to_give_back(&handles, &[], !off.around_wheel_in_vr()) {
+            us.destroy(handles.remove(&zone).unwrap()).unwrap();
+        }
+        assert_eq!(world.borrow().free(), ALL, "both off: every overlay given back");
     }
 }
 

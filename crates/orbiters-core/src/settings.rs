@@ -656,11 +656,6 @@ impl OrbitSettings {
         self.around_wheel() || self.around_quick_menu()
     }
 
-    /// Any of the panels are wanted in VR (accounting for per-hand ring toggles).
-    pub fn any_in_vr(&self) -> bool {
-        self.around_wheel_in_vr() || self.around_quick_menu()
-    }
-
     /// The accent as first set: not one anybody picked.
     pub const FIRST_ACCENT: [u8; 3] = [0x00, 0xda, 0x6d];
 
@@ -1792,7 +1787,7 @@ mod tests {
         assert!(d.wheel_left && d.wheel_right);
         assert_eq!(d.wheel_hands(), [true, true]);
         assert!(d.wheel_on_hand(0) && d.wheel_on_hand(1) && !d.wheel_on_hand(2));
-        assert!(d.around_wheel_in_vr() && d.any_in_vr());
+        assert!(d.around_wheel_in_vr());
 
         // Saved settings from before the per-hand switches existed keep both hands on.
         let saved: Settings = serde_json::from_value(serde_json::json!({ "orbit": { "wheel": true } })).unwrap();
@@ -1813,12 +1808,12 @@ mod tests {
         // Both hands off is allowed; with Quick Menu off too, nothing is wanted in VR.
         let both_off = OrbitSettings { wheel_left: false, wheel_right: false, quick_menu: false, ..d };
         assert_eq!(both_off.wheel_hands(), [false, false]);
-        assert!(!both_off.around_wheel_in_vr() && !both_off.any_in_vr());
+        assert!(!both_off.around_wheel_in_vr());
 
         // Master wheel switch off disables both hands even if their switches are on.
         let master_off = OrbitSettings { wheel: false, wheel_left: true, wheel_right: true, quick_menu: false, ..d };
         assert_eq!(master_off.wheel_hands(), [false, false]);
-        assert!(!master_off.around_wheel_in_vr() && !master_off.any_in_vr());
+        assert!(!master_off.around_wheel_in_vr());
     }
 
     /// Enzo's saved settings: `levels` became milliseconds, and each smooths exactly as it did (strength × 120 ms).

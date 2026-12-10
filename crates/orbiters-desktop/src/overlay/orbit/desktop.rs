@@ -492,10 +492,16 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 clicks.play();
             }
             let group_photo = snap.social_notice.group_photo.as_ref().filter(|c| c.up(now_ms) && gun.is_none() && capture.is_none());
+            if let Some(c) = group_photo {
+                crate::social_notice_ui::prime_art(&c.group_icon, None, &backend, &snap);
+            }
             if group_photo_card.update(&backend, group_photo, &room, &input(group_photo_clicks), turn) {
                 clicks.play();
             }
             let want_to_play = snap.social_notice.want_to_play.as_ref().filter(|c| c.up(now_ms) && gun.is_none() && capture.is_none() && group_photo.is_none());
+            if let Some(c) = want_to_play {
+                crate::social_notice_ui::prime_art(&c.from_icon, Some(&c.from_id), &backend, &snap);
+            }
             if want_to_play_card.update(&backend, want_to_play, &room, &input(want_to_play_clicks), turn) {
                 clicks.play();
             }

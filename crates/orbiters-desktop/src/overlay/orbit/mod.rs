@@ -3386,7 +3386,16 @@ impl Panels {
             tracking: snap.n4n0.tracking.as_ref().map(|t| (snap.settings.tracking.enabled, snap.settings.tracking.ms, t.note.clone())),
             tracking_note: snap.n4n0.tracking_note.clone(),
             smoothing_held: self.smoothing_held,
-            social: panels::social_sheet::facts(snap, &self.social, orbiters_core::launcher_seen::now(), self.facts.desktop, self.stage.host.menu.layout, self.assistant_now(snap), self.social_list_at()),
+            social: {
+                let mut s = panels::social_sheet::facts(snap, &self.social, orbiters_core::launcher_seen::now(), self.facts.desktop, self.stage.host.menu.layout, self.assistant_now(snap), self.social_list_at());
+                if self.facts.sheet == Some(Sheet::Social)
+                    && !snap.settings.reduce_motion
+                    && (s.play_intent.as_ref().is_some_and(|p| p.brightness > 0.0) || !s.play_grid.is_empty())
+                {
+                    s.play_phase = ((orbiters_n4n0::unix_ms() / 125) % (crate::play_intent_ui::OVERLAY_PHASE_STEPS as u64)) as u8;
+                }
+                s
+            },
             avatar_gun: if self.facts.sheet == Some(Sheet::AvatarGun) { panels::avatar_gun_sheet::facts(&self.gun_store, snap, self.gun_picked.as_ref().map(|(id, _)| id.as_str())) } else { Default::default() },
             can_avatar_gun: snap.avatar_gun.gun,
             public_avatars: if self.facts.sheet == Some(Sheet::PublicAvatars) { panels::public_avatars_sheet::facts_for(&self.avatars, snap, self.avatars_typing, self.facts.desktop, self.avatars_cursor, self.stage.host.menu.layout) } else { Default::default() },
@@ -4950,6 +4959,21 @@ impl Panels {
                         _ => orbiters_core::launcher::Action::RequestInvite { to: to.clone() },
                     };
                     self.social_send(snap, to, action);
+                }
+            }
+            Action::SocialPlayIntentSet => {
+                if let Some(to) = self.social_person(snap) {
+                    self.backend.social(crate::controller::social::Command::PlayIntentSet { to, epoch: snap.n4n0.account_epoch });
+                }
+            }
+            Action::SocialPlayIntentStop => {
+                if let Some(to) = self.social_person(snap) {
+                    self.backend.social(crate::controller::social::Command::PlayIntentStop { to, epoch: snap.n4n0.account_epoch });
+                }
+            }
+            Action::SocialPlayIntentDismiss(key) => {
+                if let Some(from) = panels::social_sheet::person_of(snap, key) {
+                    self.backend.social(crate::controller::social::Command::PlayIntentDismiss { from, epoch: snap.n4n0.account_epoch });
                 }
             }
             // The field (batch 1202: no Write page any more): typing starts on this very screen, with the computer's keyboard (the service

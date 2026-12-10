@@ -11,7 +11,7 @@ use orbiters_core::social::{Entry, Kind, Read, SeenVideo, Seen, Visit, Way};
 use crate::pages::social_composer::Way as Way3;
 use std::collections::BTreeMap;
 
-pub(super) const NAMES: [&str; 39] = [
+pub(super) const NAMES: [&str; 45] = [
     "launcher-social-n4n0",
     "launcher-social-friend",
     "launcher-social-friend-sending",
@@ -61,6 +61,13 @@ pub(super) const NAMES: [&str; 39] = [
     "launcher-social-orbiters-offline",
     "launcher-social-orbiters-report",
     "launcher-social-orbiters-typing",
+    // Batch 1211: "Want to play with you" button states (off/lit/fading), profile modal, grid + hover cross, and desktop notifications.
+    "launcher-social-play-off",
+    "launcher-social-play-lit",
+    "launcher-social-play-fading",
+    "launcher-social-play-modal",
+    "launcher-social-group-photo-notice",
+    "launcher-social-play-notice",
 ];
 
 /// The scenes of Orbiters messages.
@@ -221,7 +228,70 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
                 _ => {}
             }
         }
-        snapshot.social.set(Status { reports_open: Some(true), reports, account: Some(ME.into()), recent: vec![(friend.id.clone(), NOW - 40 * 60)], threads, names: BTreeMap::new(), history, orbiters, unread });
+        let mut play_intents = crate::parts::social::PlayIntents::default();
+        if matches!(
+            name,
+            "launcher-social-play-off"
+                | "launcher-social-play-lit"
+                | "launcher-social-play-fading"
+                | "launcher-social-play-modal"
+                | "launcher-social-group-photo-notice"
+                | "launcher-social-play-notice"
+        ) {
+            play_intents.open = true;
+            for f in data.friends.iter().take(4) {
+                play_intents.eligible.insert(f.id.clone());
+            }
+            // Received grid above the friend list: full bright (day 0 & day 3) + half faded (day 22) + late fade (day 31).
+            play_intents.received = vec![
+                crate::parts::social::PlayIntent { vrchat_id: data.friends[0].id.clone(), set_at: NOW - 1800 },
+                crate::parts::social::PlayIntent { vrchat_id: data.friends[1].id.clone(), set_at: NOW - 3 * 86_400 },
+                crate::parts::social::PlayIntent { vrchat_id: data.friends[2].id.clone(), set_at: NOW - 22 * 86_400 },
+                crate::parts::social::PlayIntent { vrchat_id: data.friends[3].id.clone(), set_at: NOW - 31 * 86_400 },
+            ];
+            match name {
+                "launcher-social-play-lit" | "launcher-social-play-modal" => {
+                    play_intents.sent.push(crate::parts::social::PlayIntent { vrchat_id: friend.id.clone(), set_at: NOW - 600 });
+                }
+                "launcher-social-play-fading" => {
+                    // Day 22 = 7 full days + 15 fade days -> 50% brightness.
+                    play_intents.sent.push(crate::parts::social::PlayIntent { vrchat_id: friend.id.clone(), set_at: NOW - 22 * 86_400 });
+                }
+                _ => {}
+            }
+        }
+        if name == "launcher-social-group-photo-notice" {
+            let now_ms = crate::controller::unix_ms();
+            snapshot.social_notice.group_photo = Some(crate::parts::social_notice::GroupPhotoCard {
+                id: 1,
+                notification_id: "not_gp_1".into(),
+                group_id: "grp_00000000-0000-4000-8000-00000000a001".into(),
+                group_name: "Made-up Makers".into(),
+                group_icon: String::new(),
+                title: "Rooftop sunset group photo".into(),
+                message: "Everyone gather on the terrace in 5 minutes for the group picture!".into(),
+                author_id: friend.id.clone(),
+                author_name: friend.name.clone(),
+                until_ms: now_ms + 600_000,
+                for_ms: 1_200_000,
+                action: crate::parts::social_notice::InviteAction::Idle,
+            });
+        }
+        if name == "launcher-social-play-notice" {
+            let now_ms = crate::controller::unix_ms();
+            snapshot.social_notice.want_to_play = Some(crate::parts::social_notice::WantToPlayCard {
+                id: 2,
+                from_id: friend.id.clone(),
+                from_name: friend.name.clone(),
+                from_icon: String::new(),
+                subtitle: "Rooftop Lounge".into(),
+                can_invite: true,
+                action: crate::parts::social_notice::WantToPlayAction::Idle,
+                until_ms: now_ms + 600_000,
+                for_ms: 1_200_000,
+            });
+        }
+        snapshot.social.set(Status { reports_open: Some(true), reports, account: Some(ME.into()), recent: vec![(friend.id.clone(), NOW - 40 * 60)], threads, names: BTreeMap::new(), history, orbiters, unread, play_intents });
         *snapshot.launcher = data;
         scenarios.push(Scenario {
             name,
@@ -382,6 +452,20 @@ Builds quiet worlds, mostly at night."); // i18n: not shown (made-up words)
                 };
                 crate::pages::message_actions::open(ctx, m, egui::Rect::from_center_size(egui::pos2(400.0, 540.0), egui::vec2(10.0, 10.0)));
             }
+        }
+        "launcher-social-play-off" | "launcher-social-play-lit" | "launcher-social-play-fading" | "launcher-social-group-photo-notice" | "launcher-social-play-notice" => {
+            social.stand_in(Conv::Person(friend.clone()), false, "");
+            let launcher = app.home_mut().launcher_mut();
+            launcher.stand_in(NOW, "");
+            if name == "launcher-social-play-off" {
+                launcher.stand_in_play_hover(Some(&friend));
+            }
+        }
+        "launcher-social-play-modal" => {
+            social.stand_in(Conv::Person(friend.clone()), false, "");
+            let launcher = app.home_mut().launcher_mut();
+            launcher.stand_in(NOW, "");
+            launcher.open_profile(ctx, &friend, egui::Rect::from_min_size(egui::pos2(960.0, 260.0), egui::vec2(300.0, 60.0)));
         }
         _ => social.stand_in(Conv::N4n0, false, "who's online?"), // i18n: not shown (made-up words)
     }

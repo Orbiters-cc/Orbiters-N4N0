@@ -67,6 +67,7 @@ mod overlay_soak;
 mod overlay;
 mod perf;
 mod pages;
+mod play_intent_ui;
 mod qr;
 mod reconstruct;
 mod roster;

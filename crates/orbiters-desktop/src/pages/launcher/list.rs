@@ -21,6 +21,10 @@ pub const PERSON_H: f32 = 58.0;
 /// with the gap under it.
 pub const GOT_HEAD_H: f32 = 28.0;
 pub const GOT_H: f32 = 54.0;
+/// "Want to play with you" section header and one horizontal row (4 profile pics) above the friend list (batch 1211).
+pub const PLAY_HEAD_H: f32 = 30.0;
+pub const PLAY_ROW_H: f32 = 82.0;
+pub const PLAY_COLS: usize = 4;
 
 /// The sections' keys (what a fold remembers): a favourite group's own is its id (`group_0`…).
 pub const FAVOURITES: &str = "favourites";
@@ -78,6 +82,10 @@ pub enum Row {
     Got { id: String },
     /// "Dismiss all" just put this many boops away: its Undo, for a few seconds (batch 1203).
     Undone { count: usize },
+    /// Heading above the "Want to play with you" profile-picture grid (only shown when non-empty).
+    PlayIntentHead { count: usize },
+    /// One row (up to `PLAY_COLS` profile pictures) of the "Want to play with you" grid inside the single list scroll.
+    PlayIntentRow { row: usize, items: Vec<(String, i64)> },
 }
 
 impl Row {
@@ -87,6 +95,8 @@ impl Row {
             Row::Person { .. } => PERSON_H,
             Row::GotHead { .. } | Row::Undone { .. } => GOT_HEAD_H,
             Row::Got { .. } => GOT_H,
+            Row::PlayIntentHead { .. } => PLAY_HEAD_H,
+            Row::PlayIntentRow { .. } => PLAY_ROW_H,
         }
     }
 
@@ -98,6 +108,8 @@ impl Row {
             Row::GotHead { .. } => "gh".into(),
             Row::Undone { .. } => "undone".into(),
             Row::Got { id } => format!("g:{id}"),
+            Row::PlayIntentHead { .. } => "play-head".into(),
+            Row::PlayIntentRow { row, .. } => format!("play-row:{row}"),
         }
     }
 }
@@ -239,6 +251,26 @@ pub fn with_received(state: &LauncherState, query: &str, folded: &HashSet<String
     out
 }
 
+/// "Want to play with you" section rows above the friend list (empty when nobody active matches).
+pub fn play_intent_rows(state: &LauncherState, received: &[crate::parts::social::PlayIntent], query: &str, now: i64) -> Vec<Row> {
+    let query = query.trim().to_lowercase();
+    let active: Vec<(String, i64)> = received
+        .iter()
+        .filter(|p| orbiters_core::social::play_intent_brightness(p.set_at, now) > 0.0)
+        .filter(|p| state.friend(&p.vrchat_id).is_some_and(|f| matches(f, &query)))
+        .map(|p| (p.vrchat_id.clone(), p.set_at))
+        .collect();
+    if active.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(1 + active.len().div_ceil(PLAY_COLS));
+    out.push(Row::PlayIntentHead { count: active.len() });
+    for (row, chunk) in active.chunks(PLAY_COLS).enumerate() {
+        out.push(Row::PlayIntentRow { row, items: chunk.to_vec() });
+    }
+    out
+}
+
 /// The tops of the rows (one more: the list's height).
 pub fn tops(rows: &[Row]) -> Vec<f32> {
     let mut y = 0.0;
@@ -304,6 +336,8 @@ mod tests {
                 Row::GotHead { count, .. } => format!("<{count} received>"),
                 Row::Undone { count } => format!("<{count} dismissed>"),
                 Row::Got { id } => format!("<{id}>"),
+                Row::PlayIntentHead { count } => format!("<play-head {count}>"),
+                Row::PlayIntentRow { row, items } => format!("<play-row {row} {}>", items.len()),
             })
             .collect()
     }

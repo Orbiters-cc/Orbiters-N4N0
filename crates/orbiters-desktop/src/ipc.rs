@@ -72,6 +72,24 @@ pub enum SocialCommand {
     Mute { person: String, on: bool },
     /// `person`'s conversation was seen: what came in is read.
     Read { person: String },
+    /// Click "Want to play with you" for `to` (activates or resets the 7d full + 30d fade timer).
+    PlayIntentSet {
+        to: String,
+        #[serde(default)]
+        epoch: u64,
+    },
+    /// Explicitly stop/clear our own "Want to play with you" for `to`.
+    PlayIntentStop {
+        to: String,
+        #[serde(default)]
+        epoch: u64,
+    },
+    /// Silently dismiss `from`'s "Want to play with you" card (never notifies `from`).
+    PlayIntentDismiss {
+        from: String,
+        #[serde(default)]
+        epoch: u64,
+    },
 }
 
 /// Which kind of process is talking.

@@ -50,16 +50,16 @@ pub const GROUP_VR_WIDTH_M: f32 = 0.34;
 pub const GROUP_VR_SPOT: (f32, f32, f32) = (0.62, 0.17, 0.0);
 
 // --- "Want to play with you" geometry ---
-pub const PLAY_CARD: Vec2 = vec2(356.0, 96.0);
+pub const PLAY_CARD: Vec2 = vec2(396.0, 108.0);
 const PLAY_PAD: f32 = 16.0;
-const PLAY_AVATAR: f32 = 54.0;
+const PLAY_AVATAR: f32 = 58.0;
 const PLAY_WORDS_X: f32 = PLAY_PAD + PLAY_AVATAR + 14.0;
-const PLAY_PILL_Y: f32 = 60.0;
-const PLAY_PILL_H: f32 = 24.0;
+const PLAY_PILL_Y: f32 = 68.0;
+const PLAY_PILL_H: f32 = 26.0;
 
 pub const PLAY_VR_S: f32 = 2.2;
-pub const PLAY_VR_PX: [u32; 2] = [784, 212];
-pub const PLAY_VR_WIDTH_M: f32 = 0.28;
+pub const PLAY_VR_PX: [u32; 2] = [872, 238];
+pub const PLAY_VR_WIDTH_M: f32 = 0.30;
 /// Bottom-center of the VR view (owner: "a notification showing at the center bottom of the screen").
 pub const PLAY_VR_SPOT: (f32, f32, f32) = (0.62, 0.19, 0.0);
 
@@ -336,7 +336,7 @@ pub fn paint_want_to_play(p: &Painter, at: Pos2, s: f32, ground: f32, card: &Wan
         orbiters_ui::paint::circle_texture(p, avatar_rect, id, crate::avatar_gun_ui::cover_uv(avatar_rect.size(), 1.0), Color32::WHITE);
     } else {
         p.circle_filled(avatar_center, PLAY_AVATAR * 0.5 * s, theme::alpha(theme::accent(), 0.18));
-        widgets::icon(p, avatar_center, icons::SPARKLE, 24.0 * s, theme::accent());
+        widgets::icon_fill(p, avatar_center, icons::GAME_CONTROLLER, 24.0 * s, theme::accent());
     }
     orbiters_ui::paint::ring(p, avatar_center, (PLAY_AVATAR * 0.5 + 1.0) * s, 1.8 * s, theme::alpha(theme::accent(), 0.85));
 
@@ -344,11 +344,11 @@ pub fn paint_want_to_play(p: &Painter, at: Pos2, s: f32, ground: f32, card: &Wan
     let col_w = (right_x - PLAY_WORDS_X) * s;
 
     let title = orbiters_i18n::tr!("{name} wants to play with you", name = card.from_name.as_str());
-    let title_h = paint_wrapped(p, u(PLAY_WORDS_X, 13.0), &title, &[14.0 * s, 13.0 * s, 12.5 * s, 12.0 * s], col_w, 2, true, theme::fg()) / s;
-    let sub_top = 13.0 + title_h + 3.0;
+    let title_h = paint_wrapped(p, u(PLAY_WORDS_X, 15.0), &title, &[14.0 * s, 13.5 * s, 13.0 * s, 12.5 * s, 12.0 * s], col_w, 2, true, theme::fg()) / s;
+    let sub_top = 15.0 + title_h + 4.0;
     if sub_top + 12.0 <= PLAY_PILL_Y - 2.0 {
         let line = if !card.subtitle.is_empty() { card.subtitle.as_str() } else { tr(WANT_TO_PLAY_FALLBACK) };
-        widgets::text_truncated(p, u(PLAY_WORDS_X, sub_top + 6.0), Align2::LEFT_CENTER, &Txt::new(line, 11.5 * s).color(theme::fg_2()), col_w);
+        widgets::text_truncated(p, u(PLAY_WORDS_X, sub_top + 6.0), Align2::LEFT_CENTER, &Txt::new(line, 12.0 * s).color(theme::fg_2()), col_w);
     }
 
     let pill_rect = ur(play_primary_rect(card));
@@ -369,20 +369,116 @@ pub fn paint_want_to_play(p: &Painter, at: Pos2, s: f32, ground: f32, card: &Wan
     paint_close(p, at, PLAY_CARD, s, hover == Some(Part::Close));
 }
 
+struct ArtSlot {
+    url: String,
+    version: u32,
+    image: Option<std::sync::Arc<egui::ColorImage>>,
+}
+
+static OVERLAY_ART: std::sync::OnceLock<std::sync::Mutex<ArtSlot>> = std::sync::OnceLock::new();
+
+fn overlay_art() -> &'static std::sync::Mutex<ArtSlot> {
+    OVERLAY_ART.get_or_init(|| std::sync::Mutex::new(ArtSlot { url: String::new(), version: 0, image: None }))
+}
+
+/// Begins a non-blocking background fetch for a social notice's group icon or friend avatar (at most one kept in memory).
+pub fn prime_art(url: &str, user: Option<&str>, backend: &Ctl, snap: &crate::state::Snapshot) {
+    if cfg!(test) || url.is_empty() {
+        return;
+    }
+    let version = {
+        use orbiters_core::locks::Locked as _;
+        let mut slot = overlay_art().locked();
+        if slot.url == url {
+            return;
+        }
+        slot.url = url.to_string();
+        slot.image = None;
+        slot.version = slot.version.wrapping_add(1).max(1);
+        slot.version
+    };
+    let url = url.to_string();
+    let user = user.map(str::to_string);
+    let backend = backend.clone();
+    let scope = crate::controller::vrchat_data::Scope::of(snap);
+    let _ = std::thread::Builder::new().name("social-notice-art".into()).spawn(move || { // i18n: not shown (thread name)
+        use orbiters_core::locks::Locked as _;
+        let url_store = url.clone();
+        let deliver = std::sync::Arc::new(move |img: Option<egui::ColorImage>| {
+            let Some(img) = img else { return };
+            let mut slot = overlay_art().locked();
+            if slot.url == url_store {
+                slot.version = version.wrapping_add(1).max(1);
+                slot.image = Some(std::sync::Arc::new(img));
+            }
+        });
+        let via = Some(crate::worlds::profile_fetch(&backend, &scope));
+        let later = deliver.clone();
+        let interim = deliver.clone();
+        let account = scope.account();
+        if let Some(found) = crate::worlds::profile_pictures::Profiles::of(account.as_ref()).load(
+            &url,
+            user.as_deref(),
+            via,
+            move |old| interim(Some(old)),
+            Box::new(move |img| later(img)),
+        ) {
+            deliver(Some(found));
+        }
+    });
+}
+
+fn art_version(url: &str) -> u32 {
+    if url.is_empty() {
+        return 0;
+    }
+    use orbiters_core::locks::Locked as _;
+    let slot = overlay_art().locked();
+    if slot.url == url && slot.image.is_some() { slot.version } else { 0 }
+}
+
+fn art_texture(ctx: &Context, url: &str) -> Option<TextureId> {
+    if url.is_empty() {
+        return None;
+    }
+    let (ver, img) = {
+        use orbiters_core::locks::Locked as _;
+        let slot = overlay_art().locked();
+        if slot.url != url {
+            return None;
+        }
+        (slot.version, slot.image.clone()?)
+    };
+    let key = Id::unique("social-notice-overlay-art");
+    ctx.data_mut(|d| {
+        if let Some((cached_url, cached_ver, handle)) = d.get_temp::<(String, u32, egui::TextureHandle)>(key) {
+            if cached_url == url && cached_ver == ver {
+                return Some(handle.id());
+            }
+        }
+        let handle = ctx.load_texture("social-notice-art", (*img).clone(), egui::TextureOptions::LINEAR);
+        let id = handle.id();
+        d.insert_temp(key, (url.to_string(), ver, handle));
+        Some(id)
+    })
+}
+
 pub fn paint_group_photo_vr(p: &Painter, card: &GroupPhotoCard, hover: Option<Part>) {
-    paint_group_photo(p, Pos2::ZERO, GROUP_VR_S, GROUND, card, None, hover);
+    let pic = art_texture(p.ctx(), &card.group_icon);
+    paint_group_photo(p, Pos2::ZERO, GROUP_VR_S, GROUND, card, pic, hover);
 }
 
 pub fn paint_want_to_play_vr(p: &Painter, card: &WantToPlayCard, hover: Option<Part>) {
-    paint_want_to_play(p, Pos2::ZERO, PLAY_VR_S, GROUND, card, None, hover);
+    let pic = art_texture(p.ctx(), &card.from_icon);
+    paint_want_to_play(p, Pos2::ZERO, PLAY_VR_S, GROUND, card, pic, hover);
 }
 
 pub fn group_look(card: &GroupPhotoCard) -> u64 {
-    crate::overlay::floating::prompt::look_of((card.id, &card.group_name, &card.title, &card.message, &card.author_name, format!("{:?}", card.action)))
+    crate::overlay::floating::prompt::look_of((card.id, &card.group_name, &card.title, &card.message, &card.author_name, art_version(&card.group_icon), format!("{:?}", card.action)))
 }
 
 pub fn play_look(card: &WantToPlayCard) -> u64 {
-    crate::overlay::floating::prompt::look_of((card.id, &card.from_name, &card.subtitle, card.can_invite, format!("{:?}", card.action)))
+    crate::overlay::floating::prompt::look_of((card.id, &card.from_name, &card.subtitle, card.can_invite, art_version(&card.from_icon), format!("{:?}", card.action)))
 }
 
 // --- Desktop window rendering (bottom-right stack) ---
@@ -427,7 +523,7 @@ pub fn window(
             if hover.is_some() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
-            let said = Id::new(("orbiters-want-to-play-pointed", card.id));
+            let said = Id::unique(("orbiters-want-to-play-pointed", card.id));
             let mut last = ctx.data(|d| d.get_temp::<std::time::Instant>(said));
             if world_notice::pointed_due(&mut last, resp.hovered(), std::time::Instant::now()) {
                 ctl.social_notice(SocialNoticeCommand::PointedWantToPlay { id: card.id });
@@ -478,7 +574,7 @@ pub fn window(
             if hover.is_some() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
-            let said = Id::new(("orbiters-group-photo-pointed", card.id));
+            let said = Id::unique(("orbiters-group-photo-pointed", card.id));
             let mut last = ctx.data(|d| d.get_temp::<std::time::Instant>(said));
             if world_notice::pointed_due(&mut last, resp.hovered(), std::time::Instant::now()) {
                 ctl.social_notice(SocialNoticeCommand::PointedGroupPhoto { id: card.id });
@@ -512,7 +608,7 @@ pub fn window(
 fn auto_invite_window_pill(ctx: &Context, ctl: &Ctl, status: &AutoInviteStatus, screen: Rect, lift: f32, now_ms: u64) -> f32 {
     let size = vec2(360.0, 44.0);
     let rect = Rect::from_min_size(pos2(screen.right() - MARGIN - size.x, screen.bottom() - MARGIN - size.y - lift), size);
-    let id = Id::new("orbiters-auto-invite-pill");
+    let id = Id::unique("orbiters-auto-invite-pill");
     orbiters_ui::front::area(ctx, id, Order::Foreground, false).fixed_pos(rect.min).interactable(true).show(ctx, |ui| {
         ui.set_min_size(size);
         let p = ui.painter();
@@ -610,7 +706,8 @@ impl crate::overlay::orbit::desk_notice::Shown for GroupPhotoCard {
         group_look(self)
     }
     fn paint(&self, p: &Painter, zoom: f32, hover: Option<Part>, _now_ms: u64) {
-        paint_group_photo(p, Pos2::ZERO, zoom, GROUND, self, None, hover);
+        let pic = art_texture(p.ctx(), &self.group_icon);
+        paint_group_photo(p, Pos2::ZERO, zoom, GROUND, self, pic, hover);
     }
     fn press(&self, backend: &Ctl, part: Part) {
         match part {
@@ -654,7 +751,8 @@ impl crate::overlay::orbit::desk_notice::Shown for WantToPlayCard {
         play_look(self)
     }
     fn paint(&self, p: &Painter, zoom: f32, hover: Option<Part>, _now_ms: u64) {
-        paint_want_to_play(p, Pos2::ZERO, zoom, GROUND, self, None, hover);
+        let pic = art_texture(p.ctx(), &self.from_icon);
+        paint_want_to_play(p, Pos2::ZERO, zoom, GROUND, self, pic, hover);
     }
     fn press(&self, backend: &Ctl, part: Part) {
         match part {

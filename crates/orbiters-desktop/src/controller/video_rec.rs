@@ -190,19 +190,21 @@ fn mutate_index_at<R>(index: &Path, f: impl FnOnce(&mut Vec<VideoMeta>) -> anyho
     Ok(res)
 }
 
+/// The entry of the file at `video_path`: the one recorded at that path (unless it recorded other content there), else
+/// one with the same content whose recorded file is gone (the video was moved or renamed outside the app). Content alone
+/// never picks an entry whose own file is still there: two identical copies of a clip keep a note each.
 fn find_entry_pos(items: &[VideoMeta], video_path: &Path, content_id: Option<&str>) -> Option<usize> {
-    if let Some(cid) = content_id {
-        if let Some(pos) = items.iter().position(|m| m.content_id.as_deref() == Some(cid)) {
-            return Some(pos);
-        }
-    }
     let key = video_path.to_string_lossy().to_lowercase();
-    items.iter().position(|m| {
+    let same_path = items.iter().position(|m| {
         m.path.to_string_lossy().to_lowercase() == key
             && match (m.content_id.as_deref(), content_id) {
                 (Some(a), Some(b)) => a == b,
                 _ => true,
             }
+    });
+    same_path.or_else(|| {
+        let cid = content_id?;
+        items.iter().position(|m| m.content_id.as_deref() == Some(cid) && !m.path.is_file())
     })
 }
 
@@ -636,11 +638,15 @@ fn scan_videos_at(index: &Path, thumbs: &Path, dir: &Path) -> Vec<VideoMeta> {
         return Vec::new();
     };
     let items = load_index_at(index);
+    // Same rule as `find_entry_pos`: the entry recorded at a file's path first; content only finds an entry whose own
+    // file is gone (moved or renamed outside the app), so identical copies never share one note.
     let mut by_cid: HashMap<String, VideoMeta> = HashMap::new();
     let mut by_path: HashMap<String, VideoMeta> = HashMap::new();
     for m in items {
         if let Some(cid) = &m.content_id {
-            by_cid.insert(cid.clone(), m.clone());
+            if !m.path.is_file() {
+                by_cid.insert(cid.clone(), m.clone());
+            }
         }
         by_path.insert(m.path.to_string_lossy().to_lowercase(), m);
     }
@@ -651,17 +657,6 @@ fn scan_videos_at(index: &Path, thumbs: &Path, dir: &Path) -> Vec<VideoMeta> {
             continue;
         }
         let cid = file_fingerprint(&path);
-        if let Some(ref c) = cid {
-            if let Some(mut meta) = by_cid.get(c).cloned() {
-                meta.path = path.clone();
-                if meta.thumbnail.as_ref().is_none_or(|t| !t.is_file()) {
-                    let candidate = resolve_thumb_path(thumbs, &path, Some(c));
-                    meta.thumbnail = candidate.is_file().then_some(candidate);
-                }
-                out.push(meta);
-                continue;
-            }
-        }
         let key = path.to_string_lossy().to_lowercase();
         if let Some(mut meta) = by_path.get(&key).cloned() {
             // Only reuse a path-matched entry when its stored content_id is absent or matches this file!
@@ -673,6 +668,17 @@ fn scan_videos_at(index: &Path, thumbs: &Path, dir: &Path) -> Vec<VideoMeta> {
                 meta.path = path;
                 if meta.content_id.is_none() {
                     meta.content_id = cid;
+                }
+                out.push(meta);
+                continue;
+            }
+        }
+        if let Some(ref c) = cid {
+            if let Some(mut meta) = by_cid.remove(c) {
+                meta.path = path.clone();
+                if meta.thumbnail.as_ref().is_none_or(|t| !t.is_file()) {
+                    let candidate = resolve_thumb_path(thumbs, &path, Some(c));
+                    meta.thumbnail = candidate.is_file().then_some(candidate);
                 }
                 out.push(meta);
                 continue;
@@ -1727,6 +1733,52 @@ mod tests {
             .collect();
         assert_eq!(binned.len(), 1, "the recycled video must be in the Recycle Bin");
         trash::os_limited::purge_all(binned).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A clip copied beside itself in File Explorer ("Take - Copy.mp4") has the same content: each copy keeps its own
+    /// note and favourite, and a note on one never moves or overwrites the other's. Moving the original afterwards still
+    /// carries its note (content identity for a file whose recorded path is gone).
+    #[test]
+    fn identical_copies_keep_their_own_notes_and_a_move_still_carries_the_note() {
+        let root = std::env::temp_dir().join(format!("orbiters-video-twins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let vids = root.join("videos");
+        let thumbs = root.join("thumbs");
+        let index = root.join("index.json");
+        std::fs::create_dir_all(&vids).unwrap();
+        std::fs::create_dir_all(&thumbs).unwrap();
+        let a = vids.join("Take.mp4");
+        let b = vids.join("Take - Copy.mp4");
+        std::fs::write(&a, b"same-bytes").unwrap();
+        std::fs::write(&b, b"same-bytes").unwrap();
+
+        update_video_meta_at(&index, &thumbs, &a, |m| {
+            m.notes = "original".into();
+            m.favorite = true;
+        })
+        .unwrap();
+        update_video_meta_at(&index, &thumbs, &b, |m| m.notes = "copy".into()).unwrap();
+
+        assert_eq!(meta_for_at(&index, &a).unwrap().notes, "original");
+        assert!(meta_for_at(&index, &a).unwrap().favorite);
+        assert_eq!(meta_for_at(&index, &b).unwrap().notes, "copy");
+        assert!(!meta_for_at(&index, &b).unwrap().favorite);
+        let listed = scan_videos_at(&index, &thumbs, &vids);
+        let note_of = |p: &Path| listed.iter().find(|m| m.path == p).map(|m| m.notes.clone());
+        assert_eq!(note_of(&a).as_deref(), Some("original"));
+        assert_eq!(note_of(&b).as_deref(), Some("copy"));
+
+        // The original moved to another folder outside the app: its note follows it.
+        let moved_dir = root.join("moved");
+        std::fs::create_dir_all(&moved_dir).unwrap();
+        let moved = moved_dir.join("Take.mp4");
+        std::fs::rename(&a, &moved).unwrap();
+        let listed = scan_videos_at(&index, &thumbs, &moved_dir);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].notes, "original");
+        assert!(listed[0].favorite);
+        assert_eq!(meta_for_at(&index, &b).unwrap().notes, "copy", "the copy keeps its own note");
         let _ = std::fs::remove_dir_all(&root);
     }
 

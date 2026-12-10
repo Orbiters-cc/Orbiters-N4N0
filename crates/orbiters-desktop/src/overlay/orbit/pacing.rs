@@ -175,6 +175,24 @@ impl ScrollPacer {
     }
 }
 
+/// In the headset, while something moves: how long from now until a turn `after` the next vsync of a display at `hz`, `since` seconds after its last
+/// one (SteamVR's `GetTimeSinceLastVsync`). One turn a refresh, at the same place in each: a loop on its own clock (1/hz less a lead) handed
+/// SteamVR two pictures in one refresh and none in another every few tenths of a second, a visible hitch in a steady scroll at 72 Hz. Never
+/// less than 2 ms: a turn that ran late waits for the vsync after.
+pub fn until_after_vsync(hz: f32, since: f32, after: Duration) -> Duration {
+    let period = 1.0 / f64::from(sanitize_hz(hz));
+    let since = f64::from(since).rem_euclid(period);
+    let mut wait = after.as_secs_f64() - since;
+    while wait < 0.002 {
+        wait += period;
+    }
+    Duration::from_secs_f64(wait)
+}
+
+/// Where in a refresh the headset's turns land while something moves: right after the vsync, so the picture is in SteamVR's hands long before
+/// the compositor takes it for the next one.
+pub const AFTER_VSYNC: Duration = Duration::from_millis(1);
+
 fn sanitize_hz(hz: f32) -> f32 {
     if hz.is_finite() && (30.0..=240.0).contains(&hz) {
         hz
@@ -286,6 +304,30 @@ pub fn monitor_refresh_hz(hwnd: Option<windows::Win32::Foundation::HWND>) -> f32
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn headset_turns_land_once_a_refresh_just_after_its_vsync() {
+        for hz in [72.0f32, 90.0, 120.0] {
+            let period = 1.0 / hz;
+            // A turn that started anywhere in a refresh, and took 1.5 ms: it wakes 1 ms after the next vsync.
+            for k in 0..20 {
+                let start = period * k as f32 / 20.0;
+                let since = start + 0.0015;
+                let wait = until_after_vsync(hz, since, AFTER_VSYNC).as_secs_f32();
+                let woke = (since + wait).rem_euclid(period);
+                assert!((woke - 0.001).abs() < 1e-4, "{hz} Hz from {start}: woke {woke} s into a refresh");
+                assert!(wait >= 0.002 - 1e-6 && wait <= period + 0.002, "{hz} Hz: waited {wait}");
+            }
+            // Turns one after another: exactly one a refresh, no beat.
+            let mut t = 0.0005f32;
+            let mut wakes = Vec::new();
+            for _ in 0..200 {
+                t += 0.0012 + until_after_vsync(hz, t.rem_euclid(period), AFTER_VSYNC).as_secs_f32();
+                wakes.push((t / period).floor() as i64);
+            }
+            assert!(wakes.windows(2).all(|w| w[1] - w[0] == 1), "{hz} Hz: a refresh with none or two turns");
+        }
+    }
     use super::*;
 
     #[test]

@@ -4215,6 +4215,9 @@ pub struct OrbitVr {
     gpu_sheet: Option<(usize, super::gpu_sheet::GpuSheetRenderer)>,
     #[cfg(windows)]
     gpu_sheet_failed: bool,
+    /// The sheet went the GPU's way last turn.
+    #[cfg(windows)]
+    gpu_sheet_used: bool,
 }
 
 impl Drop for OrbitVr {
@@ -4367,6 +4370,8 @@ impl OrbitVr {
             gpu_sheet: None,
             #[cfg(windows)]
             gpu_sheet_failed: false,
+            #[cfg(windows)]
+            gpu_sheet_used: false,
         })
     }
 
@@ -5711,10 +5716,34 @@ impl OrbitVr {
         }
 
         let mut handled_by_gpu = false;
+        // The GPU sheet is used only while SteamVR takes our textures from the presenter's device: while that device is lost or refused (raw
+        // pixels for a while), or the GPU sheet is switched off, the sheet goes the processor's way, as before.
         #[cfg(windows)]
-        if let Some(top) = page_at {
-            if !self.gpu_sheet_failed {
-                if let Some((dev, ctx)) = presenter.d3d11() {
+        let device_now = if page_at.is_some() && !self.gpu_sheet_failed && !super::gpu_sheet::switched_off() { presenter.d3d11() } else { None };
+        #[cfg(windows)]
+        {
+            let on_gpu = device_now.is_some();
+            if on_gpu != self.gpu_sheet_used {
+                // From one way to the other: the way taken now paints the sheet whole (the other's picture of it is not this one's).
+                self.gpu_sheet_used = on_gpu;
+                self.sheet.leave();
+                for p in self.panels.list.iter_mut().filter(|p| p.zone == Zone::SheetBack) {
+                    p.dirty = true;
+                    p.painted = false;
+                }
+                if let Some(p) = self.panels.takeover.as_mut() {
+                    p.dirty = true;
+                    p.painted = false;
+                }
+                if let Some((_, gpu)) = self.gpu_sheet.as_mut() {
+                    gpu.clear_caches();
+                }
+            }
+        }
+        #[cfg(windows)]
+        if let (Some(top), Some((dev, ctx))) = (page_at, device_now) {
+            {
+                {
                     let dev_id = windows::core::Interface::as_raw(&dev) as usize;
                     if self.gpu_sheet.as_ref().is_none_or(|(id, _)| *id != dev_id) {
                         match super::gpu_sheet::GpuSheetRenderer::new(dev.clone(), ctx.clone()) {

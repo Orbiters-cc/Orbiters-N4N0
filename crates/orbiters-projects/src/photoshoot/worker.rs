@@ -6,13 +6,13 @@
 //!   coalesces rapid interactive `Render` frames, decodes images off the UI thread, and tears down cleanly.
 
 use super::lifecycle::{
-    check_toolkit_package, ProjectProbe, StartupStage, WorkerAction, WorkerEvent, WorkerMachine, WorkerMode, WorkerPhase,
-    ATTACH_TIMEOUT, BATCH_START_TIMEOUT, CONNECT_TIMEOUT,
+    check_toolkit_package, startup_wait, ProjectProbe, StartupStage, WorkerAction, WorkerEvent, WorkerMachine, WorkerMode,
+    WorkerPhase, CONNECT_TIMEOUT,
 };
 use super::protocol::{
     decode_binary, encode_frame, read_frame, verify_proof, ApplyPresetPayload, AssetPathPayload, AttachRequest, ByePayload,
     CapturePayload, CapturedMetaPayload, CatalogPayload, EndpointInfo, ErrorPayload, FrameMetaPayload, FrameType,
-    HelloPayload, KeepArrangementPayload, OpenAvatarPayload, PathPayload, RenderPayload, ResetFramingPayload, SeqPayload,
+    HelloPayload, KeepArrangementPayload, WelcomePayload, OpenAvatarPayload, PathPayload, RenderPayload, ResetFramingPayload, SeqPayload,
     StateUpdatedPayload, SwatchMetaPayload, PROOF_TYPE, VERSION,
 };
 use anyhow::{bail, Context};
@@ -31,6 +31,8 @@ use std::time::{Duration, Instant};
 const POLL_INTERVAL: Duration = Duration::from_millis(80);
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(4);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(6);
+/// How long a start waits for a project lock held by no editor (the hidden Unity of a studio just closed) to go.
+const LOCK_RELEASE_WAIT: Duration = Duration::from_secs(12);
 const BATCH_ENTRY_METHOD: &str = "Orbiters.Toolkit.Editor.Photoshoot.PhotoshootRemote.RunBatch"; // i18n: not shown (Unity method path)
 
 /// Which avatar inside which Unity project the worker opens.
@@ -73,6 +75,8 @@ pub enum WorkerCommand {
 pub enum WorkerUpdate {
     Phase(WorkerPhase),
     LogPath(PathBuf),
+    /// The project has no Library folder yet: Unity imports it whole before the studio opens (minutes, not seconds).
+    FirstImport,
     Catalog(CatalogPayload),
     Frame { meta: FrameMetaPayload, image: DecodedImage },
     Swatch { meta: SwatchMetaPayload, image: DecodedImage },
@@ -268,7 +272,23 @@ fn run_worker(
     repaint: Arc<dyn Fn() + Send + Sync>,
 ) {
     let mut machine = WorkerMachine::default();
-    let (probe, editor_program) = probe_project(&target);
+    let (mut probe, mut editor_program) = probe_project(&target);
+    // A lock held by no editor is most often the hidden Unity of the studio just closed (another avatar of the same
+    // project, or the studio opened again at once): it quits within seconds of its goodbye. Wait for it rather than
+    // saying the project is locked.
+    let lock_wait = Instant::now();
+    while probe.lock_held && probe.open_editor_pid.is_none() && lock_wait.elapsed() < LOCK_RELEASE_WAIT {
+        match cmd_rx.recv_timeout(Duration::from_millis(250)) {
+            Ok(WorkerCommand::Close) | Err(RecvTimeoutError::Disconnected) => {
+                let _ = machine.step(WorkerEvent::Stopped);
+                emit(&update_tx, &repaint, WorkerUpdate::Phase(machine.phase.clone()));
+                return;
+            }
+            _ => {}
+        }
+        (probe, editor_program) = probe_project(&target);
+    }
+    let first_import = !target.project.join("Library").is_dir();
     let action = machine.step(WorkerEvent::Start(probe));
     emit(&update_tx, &repaint, WorkerUpdate::Phase(machine.phase.clone()));
 
@@ -326,14 +346,24 @@ fn run_worker(
                 .arg(&endpoint_path)
                 .arg("-orbitersPhotoshootSession")
                 .arg(&session_id)
+                // The worker quits on its own once this process is gone (Toolkit 0.5.15's watchdog), also where no
+                // job object ends it with the app.
+                .arg("-orbitersPhotoshootParent")
+                .arg(std::process::id().to_string())
                 .arg("-logFile")
                 .arg(&log_path)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
 
+            if first_import {
+                emit(&update_tx, &repaint, WorkerUpdate::FirstImport);
+            }
             match cmd.spawn() {
-                Ok(c) => child = Some(c),
+                Ok(c) => {
+                    end_with_app(&c);
+                    child = Some(c);
+                }
                 Err(e) => {
                     let _ = machine.step(WorkerEvent::TransportError(tr!(
                         "Could not start Unity in the background: {why}",
@@ -349,6 +379,8 @@ fn run_worker(
 
     // Wait for endpoint file while polling log progress, child exit, timeouts, and close requests.
     let phase_start = Instant::now();
+    // A first import or a long compile keeps Unity's log moving: the start only times out once the log is quiet.
+    let mut last_output = Instant::now();
     let mut log_pos: u64 = 0;
     let mut log_partial = String::new();
     let mut last_phase = machine.phase.clone();
@@ -369,6 +401,7 @@ fn run_worker(
         // Tail Unity's batch log for startup progress stages.
         if let Some(ref lp) = temp.log {
             for line in read_new_log_lines(lp, &mut log_pos, &mut log_partial) {
+                last_output = Instant::now();
                 let _ = machine.step(WorkerEvent::LogLine(line));
             }
             if machine.phase != last_phase {
@@ -395,7 +428,7 @@ fn run_worker(
         }
 
         // Check startup timeout.
-        let elapsed = phase_start.elapsed();
+        let elapsed = if temp.log.is_some() { startup_wait(phase_start.elapsed(), last_output.elapsed()) } else { phase_start.elapsed() };
         let act = machine.step(WorkerEvent::Tick { elapsed_in_phase: elapsed });
         if machine.phase != last_phase {
             last_phase = machine.phase.clone();
@@ -406,8 +439,6 @@ fn run_worker(
             terminate_child(&mut child, false);
             return;
         }
-        // Keep waiting up to the machine's timeout limits.
-        let _ = (ATTACH_TIMEOUT, BATCH_START_TIMEOUT);
     };
 
     run_connected_session(endpoint, target, machine, child, temp, cmd_rx, update_tx, repaint);
@@ -701,7 +732,20 @@ pub fn perform_handshake(stream: &mut TcpStream, endpoint: &EndpointInfo) -> any
     if welcome.frame_type != FrameType::Welcome as u8 {
         bail!("expected Welcome frame, got {}", welcome.frame_type); // i18n: not shown (wire protocol)
     }
+    let theirs = serde_json::from_slice::<WelcomePayload>(&welcome.payload).map(|w| w.protocol).unwrap_or(0);
+    if theirs != VERSION {
+        bail!("{}", version_mismatch(theirs));
+    }
     Ok(())
+}
+
+/// What the studio says when the project's Orbiters Toolkit speaks another version of the photoshoot link.
+fn version_mismatch(theirs: u8) -> String {
+    if theirs < VERSION {
+        tr("This project's Orbiters Toolkit is older than this version of N4N0 expects. Update Orbiters Toolkit in the project, then try again.").into()
+    } else {
+        tr("This project's Orbiters Toolkit is newer than this version of N4N0. Update N4N0, then try again.").into()
+    }
 }
 
 fn reader_loop(
@@ -748,10 +792,18 @@ fn reader_loop(
                 }
             }
             FrameType::Captured => {
-                if let Ok((meta, png)) = decode_binary::<CapturedMetaPayload>(&frame.payload) {
-                    if let Ok(image) = decode_image(&png) {
-                        emit(&update_tx, &repaint, WorkerUpdate::Captured { meta, png, image });
-                    }
+                // A capture that cannot be read must still end the wait in the studio (its Save button waits on it).
+                match decode_binary::<CapturedMetaPayload>(&frame.payload).and_then(|(meta, png)| Ok((meta, decode_image(&png)?, png))) {
+                    Ok((meta, image, png)) => emit(&update_tx, &repaint, WorkerUpdate::Captured { meta, png, image }),
+                    Err(_) => emit(
+                        &update_tx,
+                        &repaint,
+                        WorkerUpdate::Error(ErrorPayload {
+                            seq: 0,
+                            code: "capture_unreadable".into(), // i18n: not shown (protocol key)
+                            message: tr("Unity's picture could not be read. Try saving again.").into(),
+                        }),
+                    ),
                 }
             }
             FrameType::StateUpdated => {
@@ -859,6 +911,39 @@ fn read_new_log_lines(path: &Path, pos: &mut u64, partial: &mut String) -> Vec<S
         }
     }
     lines
+}
+
+/// Puts the hidden Unity (that process only, not what it starts: Unity's licensing client is shared with the editors
+/// the person opens) in a job that Windows ends with this app, so a crash or a forced quit of N4N0 never leaves it
+/// running. Off Windows the worker's own watchdog (`-orbitersPhotoshootParent`) does it.
+fn end_with_app(child: &Child) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use std::sync::OnceLock;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+        };
+        // The handle stays open for the app's life and closes with it, which ends what is in the job. Not inheritable.
+        static JOB: OnceLock<Option<usize>> = OnceLock::new();
+        let job = JOB.get_or_init(|| unsafe {
+            let job = CreateJobObjectW(None, windows::core::PCWSTR::null()).ok()?;
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+            let size = std::mem::size_of_val(&info) as u32;
+            SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&raw const info).cast(), size).ok()?;
+            Some(job.0 as usize)
+        });
+        let Some(job) = *job else { return false };
+        unsafe { AssignProcessToJobObject(HANDLE(job as *mut _), HANDLE(child.as_raw_handle())) }.is_ok()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = child;
+        true
+    }
 }
 
 fn terminate_child(child: &mut Option<Child>, wait_gracefully: bool) {
@@ -1072,6 +1157,255 @@ mod tests {
 
         worker.close_and_wait();
         server.join().unwrap();
+    }
+
+    /// A mock Unity that answers the proof and then welcomes with `protocol`.
+    fn mock_unity_welcoming(protocol: u8) -> (EndpointInfo, std::thread::JoinHandle<TcpStream>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let token = "tok-version".to_string();
+        let t = token.clone();
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let req = read_frame(&mut sock).unwrap();
+            sock.write_all(&encode_frame(PROOF_TYPE, "", &compute_proof(&t, port, &req.payload)).unwrap()).unwrap();
+            let _hello = read_frame(&mut sock).unwrap();
+            let w = serde_json::to_vec(&WelcomePayload { protocol, mode: "batch".into(), unity_version: String::new(), project_path: String::new() }).unwrap();
+            sock.write_all(&encode_frame(FrameType::Welcome as u8, "", &w).unwrap()).unwrap();
+            sock
+        });
+        let ep = EndpointInfo {
+            protocol,
+            pid: 1,
+            port,
+            token,
+            mode: "batch".into(),
+            session_id: "sv".into(),
+            project_path: String::new(),
+            unity_version: String::new(),
+        };
+        (ep, server)
+    }
+
+    #[test]
+    fn another_protocol_version_ends_the_handshake_with_a_plain_update_message() {
+        for (theirs, says) in [(VERSION + 1, "Update N4N0"), (VERSION - 1, "Update Orbiters Toolkit")] {
+            let (ep, server) = mock_unity_welcoming(theirs);
+            let mut client = TcpStream::connect(("127.0.0.1", ep.port)).unwrap();
+            let err = perform_handshake(&mut client, &ep).unwrap_err().to_string();
+            assert!(err.contains(says), "{theirs}: {err}");
+            drop(server.join().unwrap());
+        }
+        // The same version passes.
+        let (ep, server) = mock_unity_welcoming(VERSION);
+        let mut client = TcpStream::connect(("127.0.0.1", ep.port)).unwrap();
+        perform_handshake(&mut client, &ep).unwrap();
+        drop(server.join().unwrap());
+    }
+
+    #[test]
+    fn an_unreadable_capture_still_ends_the_wait_with_an_error() {
+        let (ep, server) = mock_unity_welcoming(VERSION);
+        let target = AvatarTarget {
+            project: PathBuf::from("C:/Fake"),
+            project_name: "Fake".into(),
+            blueprint_id: "avtr_1".into(),
+            scene: String::new(),
+            path: String::new(),
+            name: "A".into(),
+        };
+        let worker = PhotoshootWorker::connect_endpoint(ep, target, || {});
+        let mut sock = server.join().unwrap();
+        let _open = read_frame(&mut sock).unwrap();
+        let meta = CapturedMetaPayload { seq: 1, kind: "thumbnail".into(), width: 4, height: 3, local_path: None, arrangement_saved: false, warning: None };
+        sock.write_all(&encode_frame(FrameType::Captured as u8, "", &encode_binary(&meta, b"not a png").unwrap()).unwrap()).unwrap();
+        let start = Instant::now();
+        let mut got = None;
+        while start.elapsed() < Duration::from_secs(5) && got.is_none() {
+            for u in worker.drain() {
+                if let WorkerUpdate::Error(e) = u {
+                    got = Some(e);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(got.map(|e| e.code).as_deref(), Some("capture_unreadable"));
+        drop(sock);
+        worker.close_and_wait();
+    }
+
+    /// The hidden Unity of a studio just closed still holds the project's lock for a few seconds: a new start waits for
+    /// it instead of saying the project is locked.
+    #[cfg(windows)]
+    #[test]
+    fn a_start_waits_for_a_lock_that_no_editor_holds_to_go() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("Proj");
+        std::fs::create_dir_all(p.join("ProjectSettings")).unwrap();
+        // A Unity version no computer has: once the lock goes the start fails on it, never starting a real Unity.
+        std::fs::write(p.join("ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 1.0.0f1\n").unwrap();
+        std::fs::create_dir_all(p.join("Packages/orbiters.toolkit")).unwrap();
+        std::fs::write(p.join("Packages/orbiters.toolkit/package.json"), r#"{"name":"orbiters.toolkit","version":"0.5.15"}"#).unwrap();
+        std::fs::create_dir_all(p.join("Temp")).unwrap();
+        let lock = std::fs::OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(p.join("Temp/UnityLockfile")).unwrap();
+        assert!(crate::unity_open(&p));
+        let target = AvatarTarget { project: p.clone(), project_name: "Proj".into(), blueprint_id: String::new(), scene: String::new(), path: String::new(), name: "A".into() };
+        let worker = PhotoshootWorker::start(target, || {});
+        std::thread::sleep(Duration::from_millis(1500));
+        drop(lock);
+        let start = Instant::now();
+        let mut last = None;
+        while start.elapsed() < Duration::from_secs(20) && !worker.is_finished() {
+            for u in worker.drain() {
+                if let WorkerUpdate::Phase(ph) = u {
+                    last = Some(ph);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        for u in worker.drain() {
+            if let WorkerUpdate::Phase(ph) = u {
+                last = Some(ph);
+            }
+        }
+        assert!(matches!(last, Some(WorkerPhase::Failed { .. })), "{last:?}");
+        assert!(start.elapsed() < Duration::from_secs(12), "it went on once the lock was released");
+    }
+
+    /// End to end against a real Unity, by hand only (`--ignored`, never in the release gate): a project copy named by
+    /// `ORBITERS_PHOTOSHOOT_E2E` (with Orbiters Toolkit carrying the photoshoot worker), its first avatar as the
+    /// projects page lists it; writes timings and the pictures to `ORBITERS_PHOTOSHOOT_E2E_OUT`. Starts Unity in the
+    /// background exactly as the studio does, renders, changes pose, light and background, captures 1200 × 900 without
+    /// saving anything in the project, closes, and checks no Unity is left on the project.
+    #[test]
+    #[ignore]
+    fn e2e_real_unity() {
+        let Some(project) = std::env::var_os("ORBITERS_PHOTOSHOOT_E2E").map(PathBuf::from) else { return };
+        let out = std::env::var_os("ORBITERS_PHOTOSHOOT_E2E_OUT").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        std::fs::create_dir_all(&out).unwrap();
+        let mut report = String::new();
+        let mut cache = crate::avatars::SceneCache::default();
+        let avatars = crate::avatars::in_project(&project, &mut cache);
+        let a = avatars.iter().find(|a| a.id.starts_with("avtr_")).expect("an avatar").clone();
+        report += &format!("avatar {} {} {} {}\n", a.id, a.name, a.scene, a.path);
+        let target = AvatarTarget {
+            project: project.clone(),
+            project_name: "e2e".into(),
+            blueprint_id: a.id.clone(),
+            scene: a.scene.clone(),
+            path: a.path.clone(),
+            name: a.name.clone(),
+        };
+        let t0 = Instant::now();
+        let worker = PhotoshootWorker::start(target, || {});
+        let save_png = |name: &str, img: &DecodedImage| {
+            let rgba = image::RgbaImage::from_raw(img.width, img.height, img.rgba.clone()).unwrap();
+            rgba.save(out.join(name)).unwrap();
+        };
+        let mut phases = Vec::new();
+        let mut catalog = None;
+        let mut frames = 0;
+        let mut first_frame = None;
+        let mut log = None;
+        fn wait(worker: &PhotoshootWorker, limit: Duration, done: &mut dyn FnMut(WorkerUpdate) -> bool) -> bool {
+            let start = Instant::now();
+            while start.elapsed() < limit {
+                for u in worker.drain() {
+                    if done(u) {
+                        return true;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            false
+        }
+        let ready = wait(&worker, Duration::from_secs(45 * 60), &mut |u| {
+            match u {
+                WorkerUpdate::Phase(p) => {
+                    phases.push(format!("{:>7.1}s {:?}", t0.elapsed().as_secs_f32(), p));
+                    if matches!(p, WorkerPhase::Failed { .. } | WorkerPhase::Crashed { .. } | WorkerPhase::TimedOut { .. } | WorkerPhase::NeedsPackage(_) | WorkerPhase::ProjectLocked) {
+                        return true;
+                    }
+                }
+                WorkerUpdate::LogPath(p) => log = Some(p),
+                WorkerUpdate::Catalog(c) => catalog = Some(c),
+                WorkerUpdate::Frame { image, .. } => {
+                    frames += 1;
+                    if first_frame.is_none() {
+                        first_frame = Some(t0.elapsed());
+                        save_png("e2e-first-frame.png", &image);
+                    }
+                }
+                WorkerUpdate::Error(e) => phases.push(format!("error {} {}", e.code, e.message)),
+                _ => {}
+            }
+            first_frame.is_some() && catalog.is_some()
+        });
+        report += &phases.join("\n");
+        report += &format!("\nlog {log:?}\nfirst frame after {:?}\n", first_frame);
+        std::fs::write(out.join("e2e-report.txt"), &report).unwrap();
+        assert!(ready, "{report}");
+        let cat = catalog.unwrap();
+        report += &format!("catalog: {} poses, {} lights, {} backgrounds, {} blendshapes, {} fonts\n", cat.poses.len(), cat.lights.len(), cat.backgrounds.len(), cat.blendshapes.len(), cat.fonts.len());
+        // Interactive then settled renders after a pose, light and background change, timed.
+        let mut state = cat.initial_state.clone();
+        state.body_pose_index = cat.poses.len().saturating_sub(1).min(2);
+        state.light_preset_index = cat.lights.len().saturating_sub(1).min(3);
+        state.background_index = cat.backgrounds.len().saturating_sub(1).min(1);
+        state.text.value = "N4N0".into();
+        for (seq, interactive) in [(100u64, true), (101, false)] {
+            let t = Instant::now();
+            let size = if interactive { (320, 240) } else { (512, 384) };
+            worker.send(WorkerCommand::Render(RenderPayload { seq, width: size.0, height: size.1, interactive, refit: false, force_blendshapes: false, state: state.clone() }));
+            let mut got = None;
+            assert!(wait(&worker, Duration::from_secs(60), &mut |u| {
+                if let WorkerUpdate::Frame { meta, image } = u {
+                    if meta.seq == seq {
+                        got = Some(image);
+                        return true;
+                    }
+                }
+                false
+            }), "render {seq}");
+            report += &format!("render {seq} ({}x{}) in {:?}\n", size.0, size.1, t.elapsed());
+            save_png(&format!("e2e-render-{seq}.png"), got.as_ref().unwrap());
+        }
+        let t = Instant::now();
+        worker.send(WorkerCommand::Capture(CapturePayload { seq: 200, kind: "thumbnail".into(), save_to_project: false, keep_arrangement: false, state: state.clone() }));
+        let mut cap = None;
+        assert!(wait(&worker, Duration::from_secs(120), &mut |u| {
+            if let WorkerUpdate::Captured { meta, png, image } = u {
+                cap = Some((meta, png, image));
+                return true;
+            }
+            false
+        }), "capture");
+        let (meta, png, image) = cap.unwrap();
+        report += &format!("capture {}x{} ({} bytes PNG) in {:?}, local {:?}\n", image.width, image.height, png.len(), t.elapsed(), meta.local_path);
+        std::fs::write(out.join("e2e-capture.png"), &png).unwrap();
+        assert_eq!((image.width, image.height), (1200, 900));
+        let t = Instant::now();
+        worker.close_and_wait();
+        report += &format!("closed in {:?}\n", t.elapsed());
+        // No Unity may be left on the project.
+        let gone = Instant::now();
+        let mut left = true;
+        while gone.elapsed() < Duration::from_secs(20) {
+            let mut system = sysinfo::System::new();
+            system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+            let needle = project.to_string_lossy().to_lowercase().replace('\\', "/");
+            left = system.processes().values().any(|p| {
+                p.cmd().iter().any(|a| a.to_string_lossy().to_lowercase().replace('\\', "/").contains(&needle))
+            });
+            if !left {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        report += &format!("no process on the project after {:?}: {}\n", gone.elapsed(), !left);
+        std::fs::write(out.join("e2e-report.txt"), &report).unwrap();
+        assert!(!left, "{report}");
     }
 
     #[test]

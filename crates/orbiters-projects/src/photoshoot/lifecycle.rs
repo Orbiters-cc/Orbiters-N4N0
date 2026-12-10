@@ -12,8 +12,10 @@ pub const MY_AVATAR_PACKAGE: &str = "orbiters.myavatar";
 
 /// How long we wait for an open interactive Unity editor to answer an attach request.
 pub const ATTACH_TIMEOUT: Duration = Duration::from_secs(15);
-/// How long we wait for a cold batch-mode Unity worker to open and start listening.
+/// How long a starting batch-mode Unity may stay quiet (nothing new in its log) before the start is given up.
 pub const BATCH_START_TIMEOUT: Duration = Duration::from_secs(180);
+/// The longest a batch-mode start may take however busy its log is (a first import of a large project).
+pub const BATCH_HARD_LIMIT: Duration = Duration::from_secs(45 * 60);
 /// How long we wait for TCP connect + avatar load once the endpoint file is written.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -23,6 +25,16 @@ pub enum PackageStatus {
     Ready { version: String },
     Outdated { installed: String, required: &'static str },
     Missing { required: &'static str },
+}
+
+/// The wait a batch start is judged by: how long Unity's log has been quiet, so a first import or a long compile that
+/// keeps writing is never cut off, until [`BATCH_HARD_LIMIT`] since the start.
+pub fn startup_wait(since_start: Duration, since_output: Duration) -> Duration {
+    if since_start >= BATCH_HARD_LIMIT {
+        since_output.max(BATCH_START_TIMEOUT)
+    } else {
+        since_output
+    }
 }
 
 /// Checks `Packages/orbiters.toolkit/package.json`, falling back to `Packages/vpm-manifest.json` locked version.
@@ -478,6 +490,24 @@ mod tests {
         assert_eq!(m.step(WorkerEvent::Start(ready_probe())), WorkerAction::SpawnBatchUnity);
         assert_eq!(m.step(WorkerEvent::ProcessExited { exit_code: Some(1) }), WorkerAction::Shutdown { send_bye: false });
         assert!(matches!(m.phase, WorkerPhase::Crashed { exit_code: Some(1), .. }));
+    }
+
+    #[test]
+    fn a_start_whose_log_keeps_moving_is_not_cut_off_until_the_hard_limit() {
+        let minute = Duration::from_secs(60);
+        // A first import: 20 minutes in, the log wrote something 5 s ago.
+        assert_eq!(startup_wait(20 * minute, Duration::from_secs(5)), Duration::from_secs(5));
+        let mut m = WorkerMachine::default();
+        m.step(WorkerEvent::Start(ready_probe()));
+        assert_eq!(m.step(WorkerEvent::Tick { elapsed_in_phase: startup_wait(20 * minute, Duration::from_secs(5)) }), WorkerAction::None);
+        // Quiet for the whole limit: given up.
+        assert_eq!(startup_wait(5 * minute, BATCH_START_TIMEOUT), BATCH_START_TIMEOUT);
+        // Past the hard limit even a busy log ends the start.
+        assert_eq!(startup_wait(BATCH_HARD_LIMIT, Duration::from_secs(1)), BATCH_START_TIMEOUT);
+        assert_eq!(
+            m.step(WorkerEvent::Tick { elapsed_in_phase: startup_wait(BATCH_HARD_LIMIT, Duration::from_secs(1)) }),
+            WorkerAction::Shutdown { send_bye: false }
+        );
     }
 
     #[test]

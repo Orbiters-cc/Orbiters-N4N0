@@ -36,7 +36,8 @@ pub mod desk_translate;
 pub mod desk_notice;
 #[cfg(windows)]
 pub mod paint_bench;
-#[cfg(windows)]
+// The scroll bench is a developer's tool: built with `--features scroll-bench` (and in tests), never in the app people get.
+#[cfg(all(windows, any(test, feature = "scroll-bench")))]
 pub mod scroll_bench;
 pub mod pacing;
 pub mod panels;
@@ -6034,6 +6035,18 @@ impl Panels {
                     facts.art = Some(panel.pictures.entry(key.clone()).or_insert_with(|| ctx_ref.load_texture("art", image.clone(), TextureOptions::LINEAR)).id());
                 }
                 avatar_pictures_into(&mut facts, sheet, &mut self.gun_pictures, &mut self.avatar_pictures, &self.backend, gun_chosen(snap), &ctx, &crate::overlay::PaintTextures::of(&ctx), ctx.input(|i| i.time));
+                // All tools' tile of the world's video: its picture, as the headset's worker pages have it (`native_paint_facts`).
+                if sheet == Sheet::All {
+                    if let Some(id) = self.stage.host.menu.world_video.as_ref().and_then(|v| orbiters_n4n0_core::videos::youtube_id(&v.url)) {
+                        let key = format!("world-video {id}"); // i18n: not shown (texture cache key)
+                        if !panel.pictures.contains_key(&key) {
+                            if let Some(image) = self.stage.host.image(&id) {
+                                panel.pictures.insert(key.clone(), ctx.load_texture("world-video", image, TextureOptions::LINEAR));
+                            }
+                        }
+                        facts.world_video_picture = panel.pictures.get(&key).map(|t| t.id());
+                    }
+                }
                 let (hover, pressed) = (panel.hover, panel.pressed);
                 if matches!(sheet, Sheet::Results | Sheet::VideoHistory) {
                     self.stage.host.dirty = false;

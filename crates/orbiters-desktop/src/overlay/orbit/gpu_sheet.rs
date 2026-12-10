@@ -47,6 +47,20 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
 const _: () = assert!(std::mem::size_of::<Vertex>() == 20);
+
+/// The environment variable that turns the GPU sheet off, on the desktop and in the headset: the sheet is drawn on the processor and shown as
+/// before (a layered window, raw pixels to SteamVR). Any value but `0` or empty; read once per overlay process.
+pub(crate) const SOFTWARE_SWITCH: &str = "ORBITERS_OVERLAY_SOFTWARE";
+
+/// Whether [`SOFTWARE_SWITCH`] is on in this process.
+pub(crate) fn switched_off() -> bool {
+    static OFF: OnceLock<bool> = OnceLock::new();
+    *OFF.get_or_init(|| switch_says_off(std::env::var_os(SOFTWARE_SWITCH).as_deref()))
+}
+
+fn switch_says_off(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|v| !v.is_empty() && v != "0")
+}
 const MAX_KEEP_RECTS: usize = 64;
 
 // --------------------------------------------------------------------------------------------- HLSL shaders & d3dcompiler_47
@@ -1228,6 +1242,16 @@ impl GpuSheetRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_software_switch_reads_any_value_but_zero_or_empty_as_on() {
+        use std::ffi::OsStr;
+        assert!(!switch_says_off(None));
+        assert!(!switch_says_off(Some(OsStr::new(""))));
+        assert!(!switch_says_off(Some(OsStr::new("0"))));
+        assert!(switch_says_off(Some(OsStr::new("1"))));
+        assert!(switch_says_off(Some(OsStr::new("yes"))));
+    }
     use egui::{pos2, vec2};
     use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
     use windows::Win32::Graphics::Direct3D11::{D3D11CreateDevice, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION};
@@ -1304,5 +1328,102 @@ mod tests {
         let post_retro = PostSpec { cut_corners: true, retro_cut: true, ramp: Some(ramp), retro_color: Some([0, 255, 120]), keep_rects: Vec::new(), zoom: 0.5, alpha: 255 };
         let f4 = canvas.tessellate_frame(0.048, draw_solid(Color32::from_rgb(30, 180, 90)));
         assert!(gpu.render_desktop_sheet(&canvas, f4, &post_retro, &dst, false).unwrap(), "look/retro change must re-render");
+    }
+
+    /// What the two ways draw of one real sheet: the processor's (the layered window and SteamVR's raw pixels before) and the GPU's.
+    fn both_ways(panels: &mut super::super::Panels, snap: &crate::state::Snapshot, gpu: &mut GpuSheetRenderer, dev: &ID3D11Device) -> ([u32; 2], Vec<u8>, Vec<u8>) {
+        let time = 5.0;
+        panels.clock = Some(time);
+        if let Some(p) = panels.takeover.as_mut() {
+            p.dirty = true;
+            p.again = true;
+        }
+        panels.paint(snap, |_, _| {});
+        let page = panels.takeover.as_ref().expect("a page");
+        let px = page.px;
+        let software = page.pixels().to_vec();
+        if let Some(p) = panels.takeover.as_mut() {
+            p.dirty = true;
+        }
+        let (frame, post) = panels.tessellate_takeover_gpu(snap, time, 255, true).expect("a GPU frame");
+        let dst = bgra_rt(dev, px[0], px[1]);
+        gpu.render_desktop_sheet(&panels.stage.canvas, frame, &post, &dst, true).expect("drawn");
+        let mut rgba = gpu.readback_bgra(&dst, px).expect("read back");
+        for c in rgba.chunks_exact_mut(4) {
+            c.swap(0, 2);
+        }
+        (px, software, rgba)
+    }
+
+    /// The GPU sheet draws what the processor drew, to the level of a few pixels' edges, on real pages at several scroll offsets, in either look:
+    /// text and its gamma, translucent grounds (premultiplied), pictures, the cut corners, rows clipped at the list's edges. With
+    /// `ORBITERS_PARITY_OUT` set, both pictures and their difference are written there (premultiplied RGBA, the difference x8).
+    #[test]
+    fn the_gpu_sheet_draws_what_the_processor_drew() {
+        use super::super::{zones, Panels, Sheet};
+        use crate::overlay::orbit::zones::Around;
+        let Some((dev, ctx)) = test_device() else { return };
+        let mut gpu = GpuSheetRenderer::new(dev.clone(), ctx).expect("the pipeline");
+        let out = std::env::var_os("ORBITERS_PARITY_OUT").map(std::path::PathBuf::from);
+        let mut report = Vec::new();
+        for retro in [false, true] {
+            for (sheet, title) in [(Sheet::VideoHistory, "Video history"), (Sheet::Social, "Social"), (Sheet::All, "All tools"), (Sheet::Settings, "Settings")] {
+                let mut settings = orbiters_core::settings::Settings::default();
+                if retro {
+                    settings.orbit.theme = orbiters_core::settings::MenuLook::Retro;
+                }
+                panels::set_style(&settings.orbit);
+                let snap = crate::screenshot::idle_snapshot(&settings, &[]);
+                let mut p = Panels::new(Arc::new(crate::screenshot::Still), 1.0, true).in_windows();
+                p.history.stand_in(panels::history_sheet::sample(240, 1_800_000_000));
+                for i in 0..40 {
+                    p.stage.host.put_picture(&format!("sample{i:05}"), ColorImage::new([64, 36], vec![Color32::from_rgb((i * 6) as u8, 120, 255 - (i * 5) as u8); 64 * 36]));
+                }
+                let client = vec2(2560.0, 1440.0);
+                (p.takeover_place, p.back_place) = zones::sheet_places(client, snap.settings.orbit.page_size(true));
+                p.set_open(Some(Around::QuickMenu), zones::layout_as(Around::QuickMenu, client, false), &snap);
+                p.open_sheet(sheet, title, &snap);
+                for _ in 0..30 {
+                    p.follow(&snap, 0);
+                    p.menu_turn(&snap);
+                    p.step_springs(0.05);
+                    p.paint(&snap, |_, _| {});
+                }
+                for scroll in [0.0f32, 37.5, 410.0] {
+                    p.gallery_to = scroll;
+                    p.facts.gallery_scroll = scroll;
+                    let ([w, h], soft, hard) = both_ways(&mut p, &snap, &mut gpu, &dev);
+                    let (mut off, mut worst, mut sum) = (0usize, 0u8, 0u64);
+                    let mut diff = vec![0u8; soft.len()];
+                    for (k, (a, b)) in soft.iter().zip(&hard).enumerate() {
+                        let d = a.abs_diff(*b);
+                        worst = worst.max(d);
+                        sum += u64::from(d);
+                        diff[k] = if k % 4 == 3 { 255 } else { d.saturating_mul(8) };
+                    }
+                    for (a, b) in soft.chunks_exact(4).zip(hard.chunks_exact(4)) {
+                        if a.iter().zip(b).any(|(x, y)| x.abs_diff(*y) > 24) {
+                            off += 1;
+                        }
+                    }
+                    let n = (w * h) as usize;
+                    let mean = sum as f64 / soft.len() as f64;
+                    let line = format!("{sheet:?} retro {retro} scroll {scroll}: {w}x{h}, mean {mean:.3}, worst {worst}, {off} of {n} pixels off by more than 24 ({:.3}%)", off as f64 * 100.0 / n as f64);
+                    eprintln!("{line}");
+                    if let Some(dir) = &out {
+                        let _ = std::fs::create_dir_all(dir);
+                        let name = format!("{sheet:?}-{}-{scroll}", if retro { "retro" } else { "modern" });
+                        for (what, px) in [("cpu", &soft), ("gpu", &hard), ("diff", &diff)] {
+                            let _ = image::save_buffer(dir.join(format!("{name}-{what}.png")), px, w, h, image::ExtendedColorType::Rgba8);
+                        }
+                    }
+                    report.push((line, mean, off as f64 / n as f64));
+                }
+                panels::set_style(&orbiters_core::settings::Settings::default().orbit);
+            }
+        }
+        for (line, mean, off) in &report {
+            assert!(*mean < 1.5 && *off < 0.005, "the GPU sheet differs from the processor's: {line}");
+        }
     }
 }

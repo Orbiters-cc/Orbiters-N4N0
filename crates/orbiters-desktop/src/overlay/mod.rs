@@ -559,6 +559,13 @@ impl Canvas {
         orbiters_ui::text_audit::record(&full.shapes);
         record_phase(0, phase.elapsed());
         let picture_look = self.restyle.and_then(|_| orbit::panels::look::picture_look());
+        // egui hands a texture over once: the software painter is given it too, so that a sheet that falls back to it (the GPU path lost, refused
+        // or switched off) still has every picture and its fonts. The images are shared, not copied; what it keeps is what it kept before the
+        // GPU path existed.
+        self.pictures_now();
+        let mut mirror = full.textures_delta.clone();
+        self.painter.set_textures(&mut mirror);
+        self.painter.free_textures(&mut mirror);
         let phase = Instant::now();
         let primitives = self.ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
         record_phase(1, phase.elapsed());
@@ -1537,7 +1544,12 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             let pace = vr_pacer.step(orbit_animating, false, Instant::now());
             let base_turn = turn_length(Calm { in_world: vrchat_scene, worn, dashboard, ours });
             let target_turn = if pace.high_res { base_turn.min(pace.interval) } else { base_turn };
-            let end = turn + target_turn;
+            // While something moves, one turn each refresh just after its vsync, where SteamVR says where that is.
+            let since_vsync = pace.high_res.then(|| steamvr.time_since_vsync()).flatten();
+            let end = match (since_vsync, refresh_hz) {
+                (Some(since), Some(hz)) => Instant::now() + orbit::pacing::until_after_vsync(hz, since, orbit::pacing::AFTER_VSYNC),
+                _ => turn + target_turn,
+            };
             while Instant::now() < end {
                 let now = Instant::now();
                 let left = end.saturating_duration_since(now);
@@ -1614,6 +1626,27 @@ fn thumbnail() -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    /// A canvas whose frames went to the GPU sheet still paints its pictures and letters on the software painter it falls back to: egui gives
+    /// each texture once, and the frame the GPU took had it.
+    #[cfg(windows)]
+    #[test]
+    fn a_canvas_drawn_on_the_gpu_keeps_its_pictures_for_the_software_painter() {
+        use egui::{pos2, vec2, Color32, ColorImage, Rect, TextureOptions};
+        let mut canvas = super::Canvas::new(64, 64);
+        let red = canvas.ctx().load_texture("red", ColorImage::new([8, 8], vec![Color32::RED; 64]), TextureOptions::NEAREST);
+        let draw = |p: &egui::Painter| {
+            p.image(red.id(), Rect::from_min_size(pos2(0.0, 0.0), vec2(64.0, 32.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            p.rect_filled(Rect::from_min_size(pos2(0.0, 40.0), vec2(64.0, 24.0)), 0.0, Color32::BLUE);
+        };
+        // Two frames on the GPU: the picture and the fonts' atlas go with the first.
+        let _ = canvas.tessellate_frame(1.0, draw);
+        let _ = canvas.tessellate_frame(2.0, draw);
+        let pixels = canvas.paint(3.0, draw).to_vec();
+        let at = |x: usize, y: usize| &pixels[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4];
+        assert_eq!(at(32, 16), &[255, 0, 0, 255], "the picture is missing once the sheet falls back to the software painter");
+        assert_eq!(at(32, 52), &[0, 0, 255, 255], "a filled shape (the atlas's white texel) is missing");
+    }
+
     use super::*;
 
     /// L-fullscreen-resize: a page's canvas taken to another size and back (VRChat's window full screen, then windowed again) still draws its text: the textures its

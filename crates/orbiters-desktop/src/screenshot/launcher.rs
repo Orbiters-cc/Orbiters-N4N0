@@ -445,7 +445,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     // Batch 1211: friend presence heatmap + common presence inside the desktop user modal (full, scrolled, short history, empty).
     for (name, pointer, scroll) in [
         ("launcher-modal-heatmap", None, 0.0),
-        ("launcher-modal-heatmap-scrolled", Some(pos2(720.0, 560.0)), 260.0),
+        ("launcher-modal-heatmap-scrolled", Some(pos2(765.0, 625.0)), 260.0),
         ("launcher-modal-heatmap-short", None, 0.0),
         ("launcher-modal-heatmap-empty", None, 0.0),
     ] {

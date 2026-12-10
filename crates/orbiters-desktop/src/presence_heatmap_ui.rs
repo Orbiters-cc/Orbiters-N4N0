@@ -50,9 +50,9 @@ pub fn unknown_fill(on_overlay: bool) -> Color32 {
 /// Subtle outline for an UNKNOWN (never observed) cell so it reads distinctly from an observed 0% cell.
 pub fn unknown_stroke(on_overlay: bool) -> Stroke {
     let col = if on_overlay {
-        Color32::from_white_alpha(18)
+        Color32::from_white_alpha(28)
     } else {
-        theme::white(0.06)
+        theme::white(0.11)
     };
     Stroke::new(0.75, col)
 }

@@ -1533,7 +1533,7 @@ pub fn aggregate_with_tz(
 
 /// Deterministic realistic sample heatmap for screenshots and layout tests (made-up data only).
 pub fn sample_heatmap(person: &str, period: Period, now: i64) -> PresenceHeatmap {
-    sample_heatmap_days(person, period, now, 85, Sources { n4n0: true, vrcx: false, vrcx0: true, vrcnext: false })
+    sample_heatmap_days(person, period, now, 95, Sources { n4n0: true, vrcx: false, vrcx0: true, vrcnext: false })
 }
 
 /// Deterministic short-history sample heatmap genuinely aggregated from only 12 days of synthetic observations.

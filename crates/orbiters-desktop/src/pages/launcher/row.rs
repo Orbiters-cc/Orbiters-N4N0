@@ -181,7 +181,7 @@ pub(super) fn sign_in_note(ui: &mut Ui, cx: &mut Cx, state: &mut State, inner: R
                 tr("Live status, invites and boops need your VRChat sign-in.").to_string(),
             )
         }
-        _ => (tr("Your friends will show here").to_string(), tr("Sign in to VRChat in N4N0, or keep VRCX or VRCNext on this computer: N4N0 reads their copy.").to_string()),
+        _ => (tr("Your friends will show here").to_string(), tr("Sign in to VRChat in N4N0, or keep VRCX, VRCX-0 or VRCNext on this computer: N4N0 reads their copy.").to_string()),
     };
     let w = inner.width() - 4.0;
     let body = Txt::new(&text.1, 12.0).color(theme::fg_2()).line_height(16.0);

@@ -161,6 +161,9 @@ pub struct Settings {
     pub devices: DevicesSettings,
     /// The Events tab: the sources switched off (batch 1202).
     pub events: EventsSettings,
+    /// Quick video recording and camera framing guides (batch 1210).
+    #[serde(default)]
+    pub video: crate::video::VideoSettings,
 }
 
 /// The Events tab (batch 1202).
@@ -937,6 +940,8 @@ pub struct N4n0Settings {
     pub afk_message: String,
     /// Parameters whose values follow you to your next avatar (GoGoLoco's pose and height by default).
     pub carry_parameters: Vec<String>,
+    /// An explicit choice leaves the configured carry list intact. Older files use their GoGo preset.
+    pub carry_pose: Option<bool>,
     /// Parameters held at a value: put back whenever something else changes them.
     pub pins: Vec<Pin>,
     /// Calls with VRChat friends who have Orbiters and N4N0 too (contracts `Docs/n4n0-calls.md`): presence and the
@@ -950,6 +955,19 @@ pub struct N4n0Settings {
     /// The controllers' touchpads and sticks go to the avatar's N4N0 input parameters (contracts `Docs/n4n0-input.md`),
     /// when it has them.
     pub controller_input: bool,
+}
+
+impl N4n0Settings {
+    /// Whether carrying the avatar's locomotion pose across avatar switches is enabled.
+    /// An existing GoGo preset enables the feature until the user explicitly changes the toggle.
+    pub fn keep_pose(&self) -> bool {
+        self.carry_pose.unwrap_or_else(|| GOGOLOCO_PARAMETERS.iter().all(|p| self.carry_parameters.iter().any(|name| name == p)))
+    }
+
+    /// Enables or disables carrying the avatar's locomotion pose across avatar switches.
+    pub fn set_keep_pose(&mut self, on: bool) {
+        self.carry_pose = Some(on);
+    }
 }
 
 /// What opens N4N0's menu: in the SteamVR overlay, or on the avatar's projected screen when the N4N0 prop has one (the
@@ -1076,6 +1094,7 @@ impl Default for N4n0Settings {
             text_step_ms: 300,
             afk_message_enabled: false,
             afk_message: "Away for a moment, back soon!".into(), // i18n: not shown (a saved text the person edits, sent to VRChat in the chatbox: it stays what was typed)
+            carry_pose: None,
             carry_parameters: GOGOLOCO_PARAMETERS.iter().map(|s| s.to_string()).collect(),
             pins: Vec::new(),
             calls: false,
@@ -1203,6 +1222,7 @@ impl Default for Settings {
             avatar_gun: AvatarGunSettings::default(),
             devices: DevicesSettings::default(),
             events: EventsSettings::default(),
+            video: crate::video::VideoSettings::default(),
         }
     }
 }
@@ -1569,6 +1589,23 @@ const MIGRATED: &[&str] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keep_pose_preserves_existing_carry_choices() {
+        let mut custom: N4n0Settings = serde_json::from_value(serde_json::json!({"carry_parameters": ["Tail", "Go/Horizon"]})).unwrap();
+        assert!(!custom.keep_pose());
+        assert!(N4n0Settings::default().keep_pose());
+        let (patched, skipped) = Settings::default().patched(&serde_json::json!({"n4n0": {"carry_pose": false}}));
+        assert!(skipped.is_empty());
+        assert!(!patched.n4n0.keep_pose());
+        assert!(!serde_json::from_value::<N4n0Settings>(serde_json::json!({"carry_parameters": []})).unwrap().keep_pose());
+        for on in [true, false] {
+            custom.set_keep_pose(on);
+            let restored: N4n0Settings = serde_json::from_value(serde_json::to_value(&custom).unwrap()).unwrap();
+            assert_eq!(restored.keep_pose(), on);
+            assert_eq!(restored.carry_parameters, ["Tail", "Go/Horizon"]);
+        }
+    }
 
     /// The owner, 2026-12-03: every installed version reaches the new builds with its settings. `tests/old-settings/<version>.json`
     /// is the file each family writes, made by that version's own code (its tag's `Settings`, serialized as its save does):

@@ -63,11 +63,14 @@ pub fn vrchat_file(url: &str) -> Option<(String, u32)> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum App {
     Vrcx,
+    Vrcx0,
     VrcNext,
 }
 
-/// The two apps' folders on this computer, and what was read of VRCNext's table.
+/// The apps' folders on this computer, and what was read of VRCNext's table.
 pub struct OtherCaches {
+    /// VRCX-0's `ImageCache` folder.
+    vrcx0: Option<PathBuf>,
     /// VRCX's `ImageCache` folder.
     vrcx: Option<PathBuf>,
     /// VRCNext's own folder (`…\VRCNext`).
@@ -81,26 +84,44 @@ impl OtherCaches {
     /// given ([`crate::paths::others_folders_in_roots`]: a test, a harness): their folders are then never looked at.
     pub fn on_this_computer() -> Self {
         if crate::paths::others_folders_in_roots().is_some() {
-            return Self::at(None, None);
+            return Self::at_all(None, None, None);
         }
         let roaming = orbiters_home::config_dir();
-        Self::at(roaming.as_ref().map(|d| d.join("VRCX").join("ImageCache")), roaming.map(|d| d.join("VRCNext")))
+        let installed = roaming.as_deref().map(crate::vrchat_accounts::discover_vrcx_in).unwrap_or_default();
+        let vrcx0 = installed.iter().find(|i| i.variant == crate::vrchat_accounts::VrcxVariant::Vrcx0).map(|i| i.image_cache.clone());
+        let vrcx = installed.iter().find(|i| i.variant == crate::vrchat_accounts::VrcxVariant::Vrcx).map(|i| i.image_cache.clone());
+        Self::at_all(vrcx0, vrcx, roaming.map(|d| d.join("VRCNext")))
     }
 
     /// The folders given: VRCX's `ImageCache` folder and VRCNext's own folder.
     pub fn at(vrcx_images: Option<PathBuf>, vrcnext: Option<PathBuf>) -> Self {
-        Self { vrcx: vrcx_images.filter(|d| d.is_dir()), vrcnext: vrcnext.filter(|d| d.is_dir()), vrcnext_index: Mutex::new(None) }
+        Self::at_all(None, vrcx_images, vrcnext)
     }
 
-    /// Whether either app is there at all.
+    /// The folders given: VRCX-0's `ImageCache` folder, VRCX's `ImageCache` folder, and VRCNext's own folder.
+    pub fn at_all(vrcx0_images: Option<PathBuf>, vrcx_images: Option<PathBuf>, vrcnext: Option<PathBuf>) -> Self {
+        Self {
+            vrcx0: vrcx0_images.filter(|d| d.is_dir()),
+            vrcx: vrcx_images.filter(|d| d.is_dir()),
+            vrcnext: vrcnext.filter(|d| d.is_dir()),
+            vrcnext_index: Mutex::new(None),
+        }
+    }
+
+    /// Whether any app is there at all.
     pub fn any(&self) -> bool {
-        self.vrcx.is_some() || self.vrcnext.is_some()
+        self.vrcx0.is_some() || self.vrcx.is_some() || self.vrcnext.is_some()
     }
 
-    /// The bytes of the picture at `url` as one of the apps keeps it (VRCX first, then VRCNext), when one keeps exactly
-    /// that file and version, settled. Never an error: whatever cannot be read is not there.
+    /// The bytes of the picture at `url` as one of the apps keeps it (VRCX-0, then VRCX, then VRCNext), when one keeps
+    /// exactly that file and version, settled. Never an error: whatever cannot be read is not there.
     pub fn find(&self, url: &str) -> Option<(App, Vec<u8>)> {
         let (file, version) = vrchat_file(url)?;
+        if let Some(dir) = &self.vrcx0 {
+            if let Some(bytes) = settled_read(&dir.join(&file).join(format!("{version}.png"))) {
+                return Some((App::Vrcx0, bytes));
+            }
+        }
         if let Some(dir) = &self.vrcx {
             if let Some(bytes) = settled_read(&dir.join(&file).join(format!("{version}.png"))) {
                 return Some((App::Vrcx, bytes));
@@ -265,6 +286,12 @@ mod tests {
         assert_eq!(caches.find(&format!("https://api.vrchat.cloud/api/1/image/{FILE}/3/256")), None);
         put(&images.join(FILE).join("5.png"), b"");
         assert_eq!(caches.find(&format!("https://api.vrchat.cloud/api/1/image/{FILE}/5/256")), None);
+
+        // VRCX-0 ImageCache uses the same `<file_id>/<version>.png` layout and is preferred over VRCX when both exist.
+        let v0_images = dir.path().join("VRCX-0-ImageCache");
+        put(&v0_images.join(FILE).join("7.png"), b"vrcx0 picture");
+        let both = OtherCaches::at_all(Some(v0_images), Some(images), None);
+        assert_eq!(both.find(&format!("https://api.vrchat.cloud/api/1/image/{FILE}/7/256")), Some((App::Vrcx0, b"vrcx0 picture".to_vec())));
     }
 
     #[test]

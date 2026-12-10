@@ -29,7 +29,14 @@ fn hours(seconds: i64) -> f64 {
 /// What each source covers, and those not on this computer, said with every answer.
 fn sources(h: &History, read: &[Source]) -> (Value, Vec<&'static str>) {
     let covered: Vec<Value> = h.coverage.iter().map(|c| json!({ "source": c.source.key(), "from": mh::date(c.first), "to": mh::date(c.last) })).collect();
-    let missing = [Source::Vrcx, Source::VrcNext].into_iter().filter(|s| !read.contains(s)).map(Source::key).collect();
+    let missing = [Source::Vrcx, Source::VrcNext]
+        .into_iter()
+        .filter(|s| match s {
+            Source::Vrcx => !read.contains(&Source::Vrcx) && !read.contains(&Source::Vrcx0),
+            other => !read.contains(other),
+        })
+        .map(Source::key)
+        .collect();
     (Value::Array(covered), missing)
 }
 
@@ -44,7 +51,7 @@ pub(super) fn answer(h: &History, read: &[Source], ask: HistoryAsk, days: u32, s
         "period_days": days,
         "sources": covered,
         "not_on_this_computer": missing,
-        "note": "Read from this computer only: this app's records since it was installed, VRCX's and VRCNext's logs when they are installed. Say what the data shows (the most time, the most visits, the favourites lists: a \"favourite world\" is one of those, say which) and from when it knows (sources).", // i18n: not shown
+        "note": "Read from this computer only: this app's records since it was installed, VRCX's, VRCX-0's and VRCNext's logs when they are installed. Say what the data shows (the most time, the most visits, the favourites lists: a \"favourite world\" is one of those, say which) and from when it knows (sources).", // i18n: not shown
     });
     match ask {
         HistoryAsk::TopWorlds | HistoryAsk::Favorites => {

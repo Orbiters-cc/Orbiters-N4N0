@@ -1,18 +1,96 @@
-//! The VRChat account signed in on this computer and its friends, as VRCX and VRCNext keep them (read only; their
-//! databases are opened read-only while they run). N4N0's calls use them (contracts `Docs/n4n0-calls.md`): the account is
-//! offered for the verified link, the friends are matched on Orbiters as hashes. Nothing here signs in to VRChat.
+//! The VRChat account signed in on this computer and its friends, as VRCX, VRCX-0 and VRCNext keep them (read only;
+//! their databases are opened read-only while they run). N4N0's calls use them (contracts `Docs/n4n0-calls.md`): the
+//! account is offered for the verified link, the friends are matched on Orbiters as hashes. Nothing here signs in to VRChat.
 
 use crate::locks::*;
 use orbiters_i18n::tr;
 use rusqlite::{Connection, OpenFlags};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
+
+/// Which VRCX family app an installation belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum VrcxVariant {
+    Vrcx0,
+    Vrcx,
+}
+
+impl VrcxVariant {
+    pub fn name(self) -> &'static str {
+        match self {
+            VrcxVariant::Vrcx0 => "VRCX-0",
+            VrcxVariant::Vrcx => "VRCX",
+        }
+    }
+
+    pub fn exe_name(self) -> &'static str {
+        match self {
+            VrcxVariant::Vrcx0 => "vrcx-0.exe",
+            VrcxVariant::Vrcx => "VRCX.exe",
+        }
+    }
+
+    pub fn db_file_name(self) -> &'static str {
+        match self {
+            VrcxVariant::Vrcx0 => "VRCX-0.sqlite3",
+            VrcxVariant::Vrcx => "VRCX.sqlite3",
+        }
+    }
+
+    pub fn database_app(self) -> crate::launcher::DatabaseApp {
+        match self {
+            VrcxVariant::Vrcx0 => crate::launcher::DatabaseApp::Vrcx0,
+            VrcxVariant::Vrcx => crate::launcher::DatabaseApp::Vrcx,
+        }
+    }
+
+    pub fn source(self) -> Source {
+        match self {
+            VrcxVariant::Vrcx0 => Source::Vrcx0,
+            VrcxVariant::Vrcx => Source::Vrcx,
+        }
+    }
+}
+
+/// Discovered data paths for a VRCX or VRCX-0 installation on this computer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VrcxInstallation {
+    pub variant: VrcxVariant,
+    pub data_dir: PathBuf,
+    pub db_path: PathBuf,
+    pub config_path: PathBuf,
+    pub image_cache: PathBuf,
+    pub metadata_cache_db: PathBuf,
+}
+
+impl VrcxInstallation {
+    fn from_dir(variant: VrcxVariant, data_dir: PathBuf) -> Self {
+        let (db_name, cfg_name) = match variant {
+            VrcxVariant::Vrcx0 => ("VRCX-0.sqlite3", "VRCX-0.json"),
+            VrcxVariant::Vrcx => ("VRCX.sqlite3", "VRCX.json"),
+        };
+        Self {
+            variant,
+            db_path: data_dir.join(db_name),
+            config_path: data_dir.join(cfg_name),
+            image_cache: data_dir.join("ImageCache"),
+            metadata_cache_db: data_dir.join("metadataCache.db"),
+            data_dir,
+        }
+    }
+
+    fn has_data(&self) -> bool {
+        self.db_path.is_file() || self.image_cache.is_dir() || self.config_path.is_file() || self.metadata_cache_db.is_file()
+    }
+}
 
 /// Where the VRChat account was found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     Vrcx,
+    Vrcx0,
     Vrcnext,
     VrchatLog,
 }
@@ -21,6 +99,7 @@ impl Source {
     pub fn name(self) -> &'static str {
         match self {
             Source::Vrcx => "VRCX",
+            Source::Vrcx0 => "VRCX-0",
             Source::Vrcnext => "VRCNext",
             Source::VrchatLog => tr("VRChat's log"),
         }
@@ -38,11 +117,127 @@ pub fn friend_hash(id: &str) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-pub(crate) fn open(path: &Path) -> Option<Connection> {
+/// A strictly read-only SQLite connection; if the live database was locked by its running app, holds a temporary
+/// snapshot copy that is deleted when dropped. Never writes to or blocks the source database.
+pub(crate) struct ReadOnlyDb {
+    conn: Connection,
+    snapshot_dir: Option<PathBuf>,
+}
+
+impl Deref for ReadOnlyDb {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        &self.conn
+    }
+}
+
+impl Drop for ReadOnlyDb {
+    fn drop(&mut self) {
+        if let Some(dir) = self.snapshot_dir.take() {
+            // Close connection before removing temp files on Windows.
+            if let Ok(dummy) = Connection::open_in_memory() {
+                let _ = std::mem::replace(&mut self.conn, dummy);
+            }
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+fn configure_readonly(conn: &Connection) {
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(500));
+    let _ = conn.execute_batch("PRAGMA query_only = ON;"); // i18n: not shown (SQL)
+}
+
+fn readable_schema(conn: &Connection) -> bool {
+    conn.query_row("SELECT 1 FROM sqlite_master LIMIT 1", [], |_| Ok(())).is_ok() // i18n: not shown (SQL)
+        || conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0)).is_ok() // i18n: not shown (SQL)
+}
+
+fn sqlite_uri(path: &Path, immutable: bool) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let mut encoded = String::with_capacity(raw.len() + 32);
+    encoded.push_str("file:");
+    for b in raw.bytes() {
+        match b {
+            b'?' => encoded.push_str("%3F"),
+            b'#' => encoded.push_str("%23"),
+            b'%' => encoded.push_str("%25"),
+            b' ' => encoded.push_str("%20"),
+            _ => encoded.push(b as char),
+        }
+    }
+    if immutable {
+        encoded.push_str("?mode=ro&immutable=1");
+    } else {
+        encoded.push_str("?mode=ro");
+    }
+    encoded
+}
+
+fn open_snapshot(path: &Path) -> Option<ReadOnlyDb> {
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    let dir = std::env::temp_dir().join(format!("orbiters-vrcx-ro-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).ok()?;
+    let snap = dir.join(&name);
+    if std::fs::copy(path, &snap).is_err() {
+        let _ = std::fs::remove_dir_all(&dir);
+        return None;
+    }
+    // Copy WAL/SHM sidecars if present so recent uncommitted WAL frames are visible in the snapshot.
+    for suffix in ["-wal", "-shm"] {
+        let mut src = path.as_os_str().to_owned();
+        src.push(suffix);
+        let src = PathBuf::from(src);
+        if src.is_file() {
+            let mut dst = snap.as_os_str().to_owned();
+            dst.push(suffix);
+            let _ = std::fs::copy(&src, PathBuf::from(dst));
+        }
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    if let Ok(conn) = Connection::open_with_flags(&snap, flags) {
+        configure_readonly(&conn);
+        if readable_schema(&conn) {
+            return Some(ReadOnlyDb { conn, snapshot_dir: Some(dir) });
+        }
+    }
+    // If WAL sidecars were inconsistent during copy, remove them from the snapshot and open immutable.
+    for suffix in ["-wal", "-shm"] {
+        let mut dst = snap.as_os_str().to_owned();
+        dst.push(suffix);
+        let _ = std::fs::remove_file(PathBuf::from(dst));
+    }
+    let uri = sqlite_uri(&snap, true);
+    match Connection::open_with_flags(&uri, flags | OpenFlags::SQLITE_OPEN_URI) {
+        Ok(conn) => {
+            configure_readonly(&conn);
+            if readable_schema(&conn) {
+                Some(ReadOnlyDb { conn, snapshot_dir: Some(dir) })
+            } else {
+                drop(conn);
+                let _ = std::fs::remove_dir_all(&dir);
+                None
+            }
+        }
+        Err(_) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            None
+        }
+    }
+}
+
+pub(crate) fn open(path: &Path) -> Option<ReadOnlyDb> {
     if !path.is_file() {
         return None;
     }
-    Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).ok()
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    if let Ok(conn) = Connection::open_with_flags(path, flags) {
+        configure_readonly(&conn);
+        if readable_schema(&conn) {
+            return Some(ReadOnlyDb { conn, snapshot_dir: None });
+        }
+    }
+    open_snapshot(path)
 }
 
 /// The folder these apps keep their own in: none of the person's where the app's folders were given (a test, a harness).
@@ -53,52 +248,179 @@ fn roaming() -> Option<PathBuf> {
     }
 }
 
+/// Resolves VRCX-0's active data folder from its default directory (`<roaming>/VRCX-0`), honouring
+/// `VRCX-0.data-dir.json` (`{"dataDir": "..."}`) when present and pointing to an existing directory.
+fn resolve_vrcx0_dir(default_dir: PathBuf) -> PathBuf {
+    let pointer = default_dir.join("VRCX-0.data-dir.json");
+    if let Ok(text) = std::fs::read_to_string(&pointer) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(custom) = v.get("dataDir").and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                let path = PathBuf::from(custom);
+                if path.is_dir() {
+                    return path;
+                }
+            }
+        }
+    }
+    default_dir
+}
+
+/// Discovers installed VRCX variants (`VRCX-0`, `VRCX`, or both) under `roaming`.
+pub fn discover_vrcx_in(roaming: &Path) -> Vec<VrcxInstallation> {
+    let mut found = Vec::new();
+    let vrcx0 = VrcxInstallation::from_dir(VrcxVariant::Vrcx0, resolve_vrcx0_dir(roaming.join("VRCX-0")));
+    if vrcx0.has_data() {
+        found.push(vrcx0);
+    }
+    let vrcx = VrcxInstallation::from_dir(VrcxVariant::Vrcx, roaming.join("VRCX"));
+    if vrcx.has_data() {
+        found.push(vrcx);
+    }
+    found
+}
+
+/// Discovers installed VRCX variants (`VRCX-0`, `VRCX`, or both) on this computer.
+pub fn discover_vrcx() -> Vec<VrcxInstallation> {
+    roaming().map(|d| discover_vrcx_in(&d)).unwrap_or_default()
+}
+
 pub(crate) fn vrcx_db() -> Option<PathBuf> {
     roaming().map(|d| d.join("VRCX").join("VRCX.sqlite3"))
+}
+
+pub(crate) fn vrcx0_db() -> Option<PathBuf> {
+    roaming().map(|d| resolve_vrcx0_dir(d.join("VRCX-0")).join("VRCX-0.sqlite3"))
+}
+
+pub(crate) fn vrcx_dbs() -> Vec<(VrcxVariant, PathBuf)> {
+    discover_vrcx()
+        .into_iter()
+        .filter(|inst| inst.db_path.is_file())
+        .map(|inst| (inst.variant, inst.db_path))
+        .collect()
 }
 
 pub(crate) fn vrcnext_dir() -> Option<PathBuf> {
     roaming().map(|d| d.join("VRCNext"))
 }
 
+/// Whether `table` in `db` has a column named `column`. Returns false if the table does not exist or cannot be inspected.
+pub(crate) fn table_has_column(db: &Connection, table: &str, column: &str) -> bool {
+    if !table.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return false;
+    }
+    let Ok(mut q) = db.prepare(&format!("PRAGMA table_info(\"{table}\")")) else { return false }; // i18n: not shown (SQL)
+    let Ok(rows) = q.query_map([], |r| r.get::<_, String>(1)) else { return false };
+    let found = rows.flatten().any(|name| name.eq_ignore_ascii_case(column));
+    found
+}
+
+/// In VRCX-0, `owners` maps `user_id` (`usr_…`) to an integer `owner_id` stored on `gamelog_*` and `vrcx0_favorite_group`.
+/// Returns `None` if `owners` does not exist (original VRCX) or does not contain `account`.
+pub(crate) fn vrcx_owner_row_id(db: &Connection, account: &str) -> Option<i64> {
+    db.query_row("SELECT id FROM owners WHERE user_id = ?1 LIMIT 1", [account], |r| r.get::<_, i64>(0)).ok() // i18n: not shown (SQL)
+}
+
 /// The VRChat sign-in VRCX saved in its own database (`cookies`, key `default`: base64 of a JSON list of .NET cookies,
 /// read only, never written): the `auth` and `twoFactorAuth` cookies of `api.vrchat.cloud` that have not expired. Read
 /// only when the person presses "Use my VRCX sign-in"; the values go nowhere but [`crate::vrchat_api::Client::adopt`].
+/// Note: VRCX-0 encrypts its `cookies` table at rest (`enc1:...`) with its own OS keystore key, which N4N0 never touches.
 pub fn vrcx_session() -> Option<crate::vrchat_api::Borrowed> {
-    let db = open(&vrcx_db()?)?;
-    let _ = db.busy_timeout(std::time::Duration::from_millis(500));
-    let value: String = db.query_row("SELECT value FROM cookies WHERE key = 'default'", [], |r| r.get(0)).ok()?; // i18n: not shown (SQL)
-    vrcx_cookies(&value)
+    for (_, path) in vrcx_dbs() {
+        let Some(db) = open(&path) else { continue };
+        let Ok(value) = db.query_row("SELECT value FROM cookies WHERE key = 'default'", [], |r| r.get::<_, String>(0)) else { continue }; // i18n: not shown (SQL)
+        if let Some(borrowed) = vrcx_cookies(&value) {
+            return Some(borrowed);
+        }
+    }
+    None
 }
 
-/// [`vrcx_session`] on the stored value.
+fn is_vrchat_cookie_domain(domain: &str) -> bool {
+    let domain = domain.trim().trim_start_matches('.').to_ascii_lowercase();
+    domain == "vrchat.cloud" || domain.ends_with(".vrchat.cloud") || domain == "vrchat.com" || domain.ends_with(".vrchat.com")
+}
+
+/// [`vrcx_session`] on the stored value. Supports original VRCX's base64 JSON array and unencrypted VRCX-0 `cookie_store`
+/// NDJSON; returns `None` for encrypted (`enc1:`) payloads.
 pub fn vrcx_cookies(stored: &str) -> Option<crate::vrchat_api::Borrowed> {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
-    let bytes = STANDARD.decode(stored.trim()).ok()?;
-    let list: Vec<serde_json::Value> = serde_json::from_slice(&bytes).ok()?;
+    let trimmed = stored.trim();
+    if trimmed.is_empty() || trimmed.starts_with("enc1:") {
+        return None;
+    }
+    let bytes = STANDARD.decode(trimmed).ok()?;
     let mut auth = String::new();
     let mut two_factor = String::new();
-    for cookie in &list {
-        let text = |k: &str| cookie.get(k).and_then(serde_json::Value::as_str).unwrap_or_default();
-        let domain = text("Domain").trim_start_matches('.'); // i18n: not shown (VRCX's JSON keys)
-        if !(domain == "vrchat.cloud" || domain.ends_with(".vrchat.cloud") || domain == "vrchat.com" || domain.ends_with(".vrchat.com")) {
-            continue;
+    if let Ok(list) = serde_json::from_slice::<Vec<serde_json::Value>>(&bytes) {
+        for cookie in &list {
+            let text = |k: &str| cookie.get(k).and_then(serde_json::Value::as_str).unwrap_or_default();
+            if !is_vrchat_cookie_domain(text("Domain")) { // i18n: not shown (VRCX's JSON keys)
+                continue;
+            }
+            if cookie.get("Expired").and_then(serde_json::Value::as_bool) == Some(true) {
+                continue;
+            }
+            match text("Name") { // i18n: not shown (VRCX's JSON keys)
+                "auth" => auth = text("Value").to_string(), // i18n: not shown (VRCX's JSON keys)
+                "twoFactorAuth" => two_factor = text("Value").to_string(), // i18n: not shown (VRCX's JSON keys)
+                _ => {}
+            }
         }
-        if cookie.get("Expired").and_then(serde_json::Value::as_bool) == Some(true) {
-            continue;
-        }
-        match text("Name") { // i18n: not shown (VRCX's JSON keys)
-            "auth" => auth = text("Value").to_string(), // i18n: not shown (VRCX's JSON keys)
-            "twoFactorAuth" => two_factor = text("Value").to_string(), // i18n: not shown (VRCX's JSON keys)
-            _ => {}
+    } else if let Ok(text) = std::str::from_utf8(&bytes) {
+        // VRCX-0 unencrypted cookie_store NDJSON (one JSON object per line with `raw_cookie`, `domain`, `expires`).
+        let now = time::OffsetDateTime::now_utc();
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+            let domain = entry
+                .get("domain")
+                .and_then(|d| d.get("Suffix").or_else(|| d.get("HostOnly")).and_then(serde_json::Value::as_str))
+                .unwrap_or_default();
+            if !is_vrchat_cookie_domain(domain) {
+                continue;
+            }
+            let expired = entry
+                .get("expires")
+                .and_then(|e| e.get("AtUtc"))
+                .and_then(serde_json::Value::as_str)
+                .and_then(|s| time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok())
+                .is_some_and(|at| at <= now);
+            if expired {
+                continue;
+            }
+            let raw = entry.get("raw_cookie").and_then(serde_json::Value::as_str).unwrap_or_default();
+            let Some((name, value)) = raw.split(';').next().and_then(|pair| pair.split_once('=')) else { continue };
+            match name.trim() {
+                "auth" => auth = value.trim().to_string(),
+                "twoFactorAuth" => two_factor = value.trim().to_string(),
+                _ => {}
+            }
         }
     }
     (!auth.is_empty()).then(|| crate::vrchat_api::Borrowed::of(&auth, &two_factor))
 }
 
-/// The account VRCX last signed in with.
+/// The account VRCX or VRCX-0 last signed in with.
+/// VRCX-0 writes `config:vrcx_lastuserloggedin` (falling back to `config:lastuserloggedin` from imported VRCX databases,
+/// or a single row in `owners` if neither config key is present).
 pub(crate) fn vrcx_account(db: &Connection) -> Option<String> {
-    db.query_row("SELECT value FROM configs WHERE key = 'config:lastuserloggedin'", [], |r| r.get::<_, String>(0)).ok().filter(|id| is_user_id(id)) // i18n: not shown (SQL)
+    for key in ["config:vrcx_lastuserloggedin", "config:lastuserloggedin"] {
+        if let Ok(id) = db.query_row("SELECT value FROM configs WHERE key = ?1", [key], |r| r.get::<_, String>(0)) { // i18n: not shown (SQL)
+            if is_user_id(&id) {
+                return Some(id);
+            }
+        }
+    }
+    // Single-owner VRCX-0 database fallback when configs has no last-user key.
+    if let Ok(mut q) = db.prepare("SELECT user_id FROM owners LIMIT 2") { // i18n: not shown (SQL)
+        if let Ok(rows) = q.query_map([], |r| r.get::<_, String>(0)) {
+            let ids: Vec<String> = rows.flatten().filter(|id| is_user_id(id)).collect();
+            if ids.len() == 1 {
+                return Some(ids.into_iter().next().unwrap());
+            }
+        }
+    }
+    None
 }
 
 /// VRCX names its per-account tables after the account: `usr1339e525d75d…_friend_log_current`.
@@ -139,8 +461,12 @@ fn last_pictures_stamped(
     // A few databases at most (one in the app; tests have their own each).
     static KEPT: std::sync::Mutex<Vec<Kept>> = std::sync::Mutex::new(Vec::new());
     let table = format!("{}_feed_avatar", vrcx_table_prefix(account));
-    // The primary key's largest value: one look at the index's end, not a scan.
-    let newest: Option<i64> = db.query_row(&format!("SELECT MAX(id) FROM \"{table}\""), [], |r| r.get(0)).ok()?; // i18n: not shown (SQL)
+    // The primary key's largest value: one look at the index's end, not a scan. Missing table (unknown schema): empty, not busy.
+    let newest: Option<i64> = match db.query_row(&format!("SELECT MAX(id) FROM \"{table}\""), [], |r| r.get(0)) { // i18n: not shown (SQL)
+        Ok(v) => v,
+        Err(e) if e.to_string().contains("no such") => return Some(std::sync::Arc::new(std::collections::HashMap::new())),
+        Err(_) => return None,
+    };
     if let Some((.., pictures)) = KEPT
         .locked()
         .iter()
@@ -229,14 +555,23 @@ pub fn friends(log_account: Option<&str>) -> Vec<Friend> {
     let mut out: std::collections::BTreeMap<String, Friend> =
         local.friends.iter().map(|id| (id.clone(), Friend { id: id.clone(), name: id.clone(), image: None })).collect();
     if let Some((account, _)) = &local.account {
-        if let Some((path, db)) = vrcx_db().and_then(|p| open(&p).map(|db| (p, db))) {
+        // Read VRCX then VRCX-0 so VRCX-0's fresher metadata wins when both are installed.
+        let mut dbs = vrcx_dbs();
+        dbs.sort_by_key(|(v, _)| match v {
+            VrcxVariant::Vrcx => 0,
+            VrcxVariant::Vrcx0 => 1,
+        });
+        for (_, path) in dbs {
+            let Some(db) = open(&path) else { continue };
             if vrcx_account(&db).as_ref() == Some(account) {
                 let table = format!("{}_friend_log_current", vrcx_table_prefix(account));
                 if let Ok(mut q) = db.prepare(&format!("SELECT user_id,display_name FROM \"{table}\"")) { // i18n: not shown (SQL)
                     if let Ok(rows) = q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
                         for (id, name) in rows.flatten() {
                             if let Some(f) = out.get_mut(&id) {
-                                f.name = name;
+                                if !name.is_empty() {
+                                    f.name = name;
+                                }
                             }
                         }
                     }
@@ -244,7 +579,9 @@ pub fn friends(log_account: Option<&str>) -> Vec<Friend> {
                 let pictures = vrcx_last_pictures(&path, &db, account);
                 for f in out.values_mut() {
                     if let Some(image) = pictures.get(&f.id) {
-                        f.image = Some(image.clone()).filter(|s| s.starts_with("https://"));
+                        if image.starts_with("https://") {
+                            f.image = Some(image.clone());
+                        }
                     }
                 }
             }
@@ -271,14 +608,19 @@ pub fn friends(log_account: Option<&str>) -> Vec<Friend> {
     out
 }
 
-/// Reconstruct the roster at the picture's timestamp from VRCX's recorded joins/leaves, when retained locally.
+/// Reconstruct the roster at the picture's timestamp from VRCX's and VRCX-0's recorded joins/leaves, when retained locally.
 pub fn instance_people(location: &str, taken: u64) -> Vec<String> {
-    let Some(db) = vrcx_db().and_then(|p| open(&p)) else { return Vec::new() };
-    instance_people_in(&db, location, taken)
+    let mut seen = BTreeSet::new();
+    for (_, path) in vrcx_dbs() {
+        if let Some(db) = open(&path) {
+            seen.extend(instance_people_in(&db, location, taken));
+        }
+    }
+    seen.into_iter().collect()
 }
 
-/// [`instance_people`] in VRCX's database `db`: each person's last join or leave there before `taken` (however many
-/// events the instance had before it), those whose last one is a join.
+/// [`instance_people`] in VRCX's or VRCX-0's database `db`: each person's last join or leave there before `taken`
+/// (however many events the instance had before it), those whose last one is a join.
 fn instance_people_in(db: &Connection, location: &str, taken: u64) -> Vec<String> {
     let Ok(mut q) = db.prepare(
         "SELECT type,display_name,user_id FROM (SELECT type,display_name,user_id,ROW_NUMBER() OVER (PARTITION BY COALESCE(user_id,display_name) ORDER BY created_at DESC,id DESC) AS latest FROM gamelog_join_leave WHERE location=?1 AND type IN ('OnPlayerJoined','OnPlayerLeft') AND CAST(strftime('%s',created_at) AS INTEGER)<=?2) WHERE latest=1 LIMIT 20000", // i18n: not shown (SQL)
@@ -301,18 +643,28 @@ fn instance_people_in(db: &Connection, location: &str, taken: u64) -> Vec<String
     roster.into_values().collect()
 }
 
-/// Reads VRCX and VRCNext. `log_account`: the local player's id from VRChat's log, used when neither knows it and to
-/// pick between them. Friends come from the apps that know the chosen account.
+/// Reads VRCX-0, VRCX and VRCNext. `log_account`: the local player's id from VRChat's log, used when none knows it and
+/// to pick between them. Friends come from all apps that know the chosen account, merged without duplicates.
 pub fn read(log_account: Option<&str>) -> LocalVrchat {
-    let vrcx = vrcx_db().and_then(|p| open(&p));
-    let vrcx_account = vrcx.as_ref().and_then(vrcx_account);
+    let vrcx_opened: Vec<(VrcxVariant, ReadOnlyDb, Option<String>)> = vrcx_dbs()
+        .into_iter()
+        .filter_map(|(variant, path)| {
+            let db = open(&path)?;
+            let acct = vrcx_account(&db);
+            Some((variant, db, acct))
+        })
+        .collect();
+    let vrcx_accounts: Vec<(Source, &str)> = vrcx_opened
+        .iter()
+        .filter_map(|(v, _, a)| a.as_deref().map(|id| (v.source(), id)))
+        .collect();
     let next_dir = vrcnext_dir();
     let next_accounts = next_dir.as_deref().map(vrcnext_accounts).unwrap_or_default();
-    let account = choose(log_account, vrcx_account.as_deref(), &next_accounts);
+    let account = choose_variants(log_account, &vrcx_accounts, &next_accounts);
     let mut friends = BTreeSet::new();
     if let Some((id, _)) = &account {
-        if let (Some(db), Some(vrcx_id)) = (&vrcx, &vrcx_account) {
-            if vrcx_id == id {
+        for (_, db, acct) in &vrcx_opened {
+            if acct.as_deref() == Some(id.as_str()) {
                 friends.extend(vrcx_friends(db, id));
             }
         }
@@ -326,21 +678,32 @@ pub fn read(log_account: Option<&str>) -> LocalVrchat {
     LocalVrchat { account, friends }
 }
 
-/// Which account is this computer's. VRCX and VRCNext signed in to VRChat with theirs, so an account one of them
+/// Which account is this computer's. VRCX-0, VRCX and VRCNext signed in to VRChat with theirs, so an account one of them
 /// knows wins; the log's id (the local player's, as VRChat's log names it) picks between them, and stands alone only
-/// when neither knows an account, or when VRCNext knows several and none is the log's. A folder in VRCNext's
-/// `Caches\Profiles` is not proof of a sign-in (VRCNext makes one for a person whose favourites were only looked at):
-/// it never stands against the log's own id.
-fn choose(log_account: Option<&str>, vrcx: Option<&str>, next: &[String]) -> Option<(String, Source)> {
+/// when none knows an account, or when VRCNext knows several and none is the log's.
+fn choose_variants(log_account: Option<&str>, vrcx: &[(Source, &str)], next: &[String]) -> Option<(String, Source)> {
     let log = log_account.filter(|id| is_user_id(id));
-    match (log, vrcx) {
-        (Some(log), Some(vrcx)) if log == vrcx => Some((log.to_string(), Source::Vrcx)),
-        (Some(log), _) if next.iter().any(|n| n == log) => Some((log.to_string(), Source::Vrcnext)),
-        (_, Some(vrcx)) => Some((vrcx.to_string(), Source::Vrcx)),
-        (None, None) if next.len() == 1 => Some((next[0].clone(), Source::Vrcnext)),
-        (Some(log), None) => Some((log.to_string(), Source::VrchatLog)),
-        (None, None) => None,
+    if let Some(log) = log {
+        if let Some((src, id)) = vrcx.iter().find(|(_, id)| *id == log) {
+            return Some(((*id).to_string(), *src));
+        }
+        if next.iter().any(|n| n == log) {
+            return Some((log.to_string(), Source::Vrcnext));
+        }
     }
+    if let Some((src, id)) = vrcx.first() {
+        return Some(((*id).to_string(), *src));
+    }
+    if log.is_none() && next.len() == 1 {
+        return Some((next[0].clone(), Source::Vrcnext));
+    }
+    log.map(|id| (id.to_string(), Source::VrchatLog))
+}
+
+#[cfg(test)]
+fn choose(log_account: Option<&str>, vrcx: Option<&str>, next: &[String]) -> Option<(String, Source)> {
+    let list: Vec<(Source, &str)> = vrcx.into_iter().map(|id| (Source::Vrcx, id)).collect();
+    choose_variants(log_account, &list, next)
 }
 
 #[cfg(test)]
@@ -515,6 +878,102 @@ mod tests {
         assert_eq!(people, ["Nova", "Wren"]);
         // Before Kite left, Kite was there.
         assert!(instance_people_in(&db, here, late - 1).contains(&"Kite".to_string()));
+    }
+
+    #[test]
+    fn discovers_vrcx_vrcx0_both_and_custom_data_dir_pointer() {
+        let root = std::env::temp_dir().join(format!("orbiters-discover-vrcx-{}", uuid::Uuid::new_v4()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(discover_vrcx_in(&root).is_empty());
+
+        // VRCX alone
+        std::fs::create_dir_all(root.join("VRCX")).unwrap();
+        std::fs::write(root.join("VRCX").join("VRCX.sqlite3"), b"x").unwrap();
+        let found = discover_vrcx_in(&root);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].variant, VrcxVariant::Vrcx);
+
+        // VRCX-0 added alongside VRCX
+        std::fs::create_dir_all(root.join("VRCX-0")).unwrap();
+        std::fs::write(root.join("VRCX-0").join("VRCX-0.sqlite3"), b"y").unwrap();
+        let found = discover_vrcx_in(&root);
+        assert_eq!(found.iter().map(|i| i.variant).collect::<Vec<_>>(), [VrcxVariant::Vrcx0, VrcxVariant::Vrcx]);
+
+        // VRCX-0 custom data-dir pointer redirects to another folder
+        let custom = root.join("custom-vrcx0");
+        std::fs::create_dir_all(&custom).unwrap();
+        std::fs::write(custom.join("VRCX-0.sqlite3"), b"z").unwrap();
+        std::fs::write(
+            root.join("VRCX-0").join("VRCX-0.data-dir.json"),
+            serde_json::json!({ "dataDir": custom.to_string_lossy() }).to_string(),
+        )
+        .unwrap();
+        let found = discover_vrcx_in(&root);
+        assert_eq!(found[0].variant, VrcxVariant::Vrcx0);
+        assert_eq!(found[0].db_path, custom.join("VRCX-0.sqlite3"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn vrcx0_account_keys_owners_fallback_and_encrypted_cookies() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let me = "usr_11111111-1111-1111-1111-111111111111";
+        let old = "usr_22222222-2222-2222-2222-222222222222";
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(&format!(
+            "CREATE TABLE configs (key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO configs VALUES ('config:lastuserloggedin', '{old}'), ('config:vrcx_lastuserloggedin', '{me}');"
+        ))
+        .unwrap();
+        assert_eq!(vrcx_account(&db).as_deref(), Some(me), "VRCX-0's own key wins over imported VRCX key");
+
+        // Owners fallback when configs has no last-user key
+        let db2 = Connection::open_in_memory().unwrap();
+        db2.execute_batch(&format!(
+            "CREATE TABLE owners (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL UNIQUE);
+             INSERT INTO owners (user_id) VALUES ('{me}');"
+        ))
+        .unwrap();
+        assert_eq!(vrcx_account(&db2).as_deref(), Some(me));
+
+        // Encrypted VRCX-0 cookies are refused cleanly
+        assert!(vrcx_cookies("enc1:AAAA").is_none());
+
+        // Unencrypted VRCX-0 cookie_store NDJSON is parsed
+        let ndjson = concat!(
+            r#"{"raw_cookie":"auth=authcookie_vrcx0; Domain=.vrchat.cloud; Path=/","domain":{"Suffix":"vrchat.cloud"},"expires":"SessionEnd"}"#,
+            "\n",
+            r#"{"raw_cookie":"twoFactorAuth=tfa_vrcx0; Domain=api.vrchat.cloud; Path=/","domain":{"HostOnly":"api.vrchat.cloud"},"expires":"SessionEnd"}"#,
+            "\n",
+            r#"{"raw_cookie":"auth=evil; Domain=example.com; Path=/","domain":{"HostOnly":"example.com"},"expires":"SessionEnd"}"#
+        );
+        let b = vrcx_cookies(&STANDARD.encode(ndjson)).unwrap();
+        assert_eq!((b.auth.as_str(), b.two_factor_auth.as_str()), ("authcookie_vrcx0", "tfa_vrcx0"));
+    }
+
+    #[test]
+    fn readonly_open_tolerates_an_exclusive_lock_via_snapshot() {
+        let dir = std::env::temp_dir().join(format!("orbiters-vrcx0-locked-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("VRCX-0.sqlite3");
+        let me = "usr_11111111-1111-1111-1111-111111111111";
+        let writer = Connection::open(&path).unwrap();
+        writer
+            .execute_batch(&format!(
+                "CREATE TABLE configs (key TEXT PRIMARY KEY, value TEXT);
+                 INSERT INTO configs VALUES ('config:vrcx_lastuserloggedin', '{me}');"
+            ))
+            .unwrap();
+        // Hold an EXCLUSIVE lock while N4N0 opens read-only.
+        writer.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+        let ro = open(&path).expect("snapshot fallback reads a locked database without blocking");
+        assert_eq!(vrcx_account(&ro).as_deref(), Some(me));
+        drop(ro);
+        writer.execute_batch("COMMIT;").unwrap();
+        drop(writer);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

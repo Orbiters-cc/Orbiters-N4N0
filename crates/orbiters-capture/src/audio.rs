@@ -632,6 +632,7 @@ mod tests {
             opened.lock().unwrap().push(source.clone());
             let name = match source {
                 AudioSource::Process(pid) => format!("VRChat (process {pid})"),
+                AudioSource::SystemLoopback => "System audio".into(),
                 AudioSource::Mic(_) => "Test mic".into(),
             };
             ready(&name, orbiters_audio::Format { rate: 1000, channels: 1 })?;

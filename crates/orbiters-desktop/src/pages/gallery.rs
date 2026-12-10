@@ -810,6 +810,7 @@ fn follow_locals(state: &mut State, ui: &Ui, cx: &Cx, server: Server) {
         state.observe_context(key);
         let dir = cx.snap.settings.sessions_dir.clone();
         let folders = cx.snap.settings.picture_folders.clone();
+        let videos_dir = cx.snap.settings.video.dir.clone();
         #[cfg(not(test))]
         let sources: Option<(std::path::PathBuf, Option<std::path::PathBuf>)> = None;
         #[cfg(test)]
@@ -825,7 +826,7 @@ fn follow_locals(state: &mut State, ui: &Ui, cx: &Cx, server: Server) {
                     let revision = revision.look_at(&dir, &history, records.as_deref());
                     (made, revision, controller::local_entries_at(&dir, Default::default(), &history, records.as_deref()))
                 }
-                None => (made, revision.look(&dir, server), controller::local_entries_with_folders(&dir, server, &folders)),
+                None => (made, revision.look(&dir, server), controller::local_entries_with_folders_and_videos(&dir, server, &folders, &videos_dir)),
             }
         });
         if changed_account {
@@ -1627,20 +1628,25 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut super::ca
         (e, thumb)
     }));
     if let Some((e, thumb)) = clicked {
-        let mut e = e;
-        if let Some(item) = e.remote.as_ref() {
-            if !state.fixture && e.picture.is_none() {
-                e.picture = controller::remote_picture(item, development, false);
+        if let Some(controller::Local::Video { path, .. }) = &e.local {
+            let result = crate::controller::open_path(path);
+            cx.run(&ctx, result);
+        } else {
+            let mut e = e;
+            if let Some(item) = e.remote.as_ref() {
+                if !state.fixture && e.picture.is_none() {
+                    e.picture = controller::remote_picture(item, development, false);
+                }
             }
+            state.dialog = Some(Dialog::new(&ctx, e, share_to).from(thumb, picture_radius(layout)));
+            state.from_card = true;
         }
-        state.dialog = Some(Dialog::new(&ctx, e, share_to).from(thumb, picture_radius(layout)));
-        state.from_card = true;
     }
     if let Some(d) = state.dialog.as_mut() {
         // The items before and after it in the gallery: arrows and ←/→ go through them (not through the communities' and
         // the assets' pictures, which have a window of their own).
         // Nor through another device's picture not here yet: it opens only once fetched, from its card (review S05).
-        let own = |e: &&Entry| !super::community::owns(&e.key) && !assets::owns(&e.key) && !(devices::owns(&e.key) && e.local.is_none());
+        let own = |e: &&Entry| !e.is_video() && !super::community::owns(&e.key) && !assets::owns(&e.key) && !(devices::owns(&e.key) && e.local.is_none());
         let card = d.layers.card_key(&d.entry);
         if entries.get(state.dialog_at).is_none_or(|e| e.key != card) {
             state.dialog_at = entries.iter().position(|e| e.key == card && own(&e)).unwrap_or(usize::MAX);
@@ -1898,6 +1904,10 @@ fn menu_rows(ui: &Ui, resp: &egui::Response, e: &Entry, select: &super::gallery_
         }
     };
     match &e.local {
+        Some(controller::Local::Video { .. }) => {
+            acts.push((Menu::Open, tr("Play video").into(), icons::PLAY));
+            acts.push((Menu::Folder, tr("Show in folder").into(), icons::FOLDER_OPEN));
+        }
         Some(controller::Local::Picture(_)) => {
             acts.push((Menu::Edit, tr("Edit").into(), icons::SLIDERS_HORIZONTAL));
             mine_shares(&mut acts);
@@ -2057,7 +2067,7 @@ fn act_menu(ctx: &egui::Context, cx: &mut Cx, state: &mut State, entries: &[Entr
         }
         Menu::Folder => {
             let result = match &e.local {
-                Some(controller::Local::Picture(p)) => super::editor::files::reveal(p),
+                Some(controller::Local::Picture(p) | controller::Local::Video { path: p, .. }) => super::editor::files::reveal(p),
                 Some(controller::Local::Session(d)) => crate::controller::open_path(d),
                 None => Ok(()),
             };
@@ -2354,13 +2364,29 @@ fn card(ui: &mut Ui, cx: &Cx, i: usize, e: &Entry, rect: Rect, look: &CardLook<'
         _ => None,
     };
     let queued = matches!(&e.local, Some(controller::Local::Session(d)) if cx.snap.reconstruct_queue.contains(d));
-    let (kind_label, kind_color) = if e.is_picture() {
+    let video_badge;
+    let (kind_label, kind_color) = if let Some(dur) = e.video_duration_s() {
+        let secs = dur.round() as u64;
+        video_badge = if secs > 0 {
+            format!("{} · {}:{:02}", tr("Video"), secs / 60, secs % 60)
+        } else {
+            tr("Video").to_string()
+        };
+        (video_badge.as_str(), theme::REC)
+    } else if e.is_picture() {
         (tr("Picture"), theme::fg_2())
     } else if e.no_keyframes {
         (tr("No 3D"), theme::DANGER)
     } else {
         ("3D", theme::accent())
     };
+    if e.is_video() {
+        // Centered play glyph over video cards so they stand out from still photos at a glance.
+        let play_r = if tile { 18.0 } else { 22.0 };
+        p.circle_filled(thumb.center(), play_r, theme::black(0.52 + 0.18 * hover));
+        p.circle_stroke(thumb.center(), play_r, egui::Stroke::new(1.25, theme::white(0.32 + 0.25 * hover)));
+        widgets::icon(&p, thumb.center() + vec2(1.5, 0.0), icons::PLAY, play_r * 0.95, Color32::WHITE);
+    }
     // The check on its corner; the badges step aside for it.
     let card_radius = if tile { TILE_RADIUS } else { theme::CARD_RADIUS };
     let check =
@@ -2415,6 +2441,8 @@ fn card(ui: &mut Ui, cx: &Cx, i: usize, e: &Entry, rect: Rect, look: &CardLook<'
     let bx = r.left() + 16.0;
     let title = if let Some((kind, _)) = &look.about {
         kind.as_str()
+    } else if e.is_video() {
+        tr("Video")
     } else if e.is_picture() {
         tr("VRChat picture")
     } else if e.picture_mode == Some(orbiters_core::settings::PictureMode::World) {
@@ -2471,7 +2499,7 @@ fn card(ui: &mut Ui, cx: &Cx, i: usize, e: &Entry, rect: Rect, look: &CardLook<'
             Some(_) => (icons::LOCK_SIMPLE, tr("Only you").to_string(), theme::fg_3()),
             None if look.about.is_some() => (icons::TAG, look.about.as_ref().map(|a| a.1.clone()).unwrap_or_default(), theme::accent()),
             None if e.no_keyframes => (icons::WARNING, tr("Recorded without the capture strip: nothing to make 3D from").to_string(), theme::DANGER),
-            None if !e.ready && !e.is_picture() => (icons::MAGIC_WAND, tr("Reconstruct it to share it").to_string(), theme::fg_3()),
+            None if !e.ready && !e.is_picture() && !e.is_video() => (icons::MAGIC_WAND, tr("Reconstruct it to share it").to_string(), theme::fg_3()),
             None => (icons::HARD_DRIVE, tr("On this computer").to_string(), theme::fg_3()),
         };
         widgets::icon(&p, pos2(bx + 7.0, line_y), glyph, 13.0, color);
@@ -2685,7 +2713,7 @@ fn instance_popover(ctx: &egui::Context, cx: &mut Cx, state: &mut State) {
         widgets::text(&p, pos2(x, y + 7.0), Align2::LEFT_CENTER, &Txt::caps(if current { tr("Here now") } else { tr("Who was there") }));
         y += 14.0 + 10.0;
         if people.is_empty() {
-            widgets::text(&p, pos2(x, y + 10.0), Align2::LEFT_CENTER, &Txt::new(tr("Not recorded: VRCX keeps who was there"), 12.5).color(theme::fg_3()));
+            widgets::text(&p, pos2(x, y + 10.0), Align2::LEFT_CENTER, &Txt::new(tr("Not recorded: VRCX or VRCX-0 keeps who was there"), 12.5).color(theme::fg_3()));
         } else {
             for (n, name) in people.iter().enumerate() {
                 let cr = Rect::from_min_size(pos2(x, y) + at[n], vec2(widths[n].min(inner), widgets::CHIP_H));

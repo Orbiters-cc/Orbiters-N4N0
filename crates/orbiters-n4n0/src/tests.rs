@@ -3945,3 +3945,78 @@ fn invite_me_takes_the_connected_vrchat_account_else_orbiters_and_then_says_to_c
     assert!(matches!(crate::screen::invite_route(&host, crate::FIRST_EPOCH, host.invite_account().as_deref(), location), InviteAnswer::NeedsVrchat { message } if message.contains("Sign in to Orbiters")));
     assert!(host.invited_self.lock().unwrap().is_empty());
 }
+
+fn nirvash_tree(id: &str) -> serde_json::Value {
+    let mut target = avatar_tree(id);
+    for (name, kind, value) in [("SittingAnim", "i", json!(0)), ("PlaySpace", "f", json!(0.0)),
+        ("PoseSpace", "F", json!(false)), ("Locomotion", "F", json!(false)), ("ResetPose", "F", json!(false))] { // i18n: not shown
+        put_node(&mut target, &parameter(name), kind, value, 3);
+    }
+    target
+}
+
+#[test]
+fn switching_between_different_locomotion_systems_carries_closest_pose_and_reports_detected_system() {
+    let mut gogo_tree = avatar_tree("avtr_gogo");
+    let params = &mut gogo_tree["CONTENTS"]["parameters"]["CONTENTS"];
+    let mut put = |name: &str, kind: &str, value: serde_json::Value| {
+        params[name.replace('/', "_")] = json!({ "FULL_PATH": format!("{PARAMETERS_PREFIX}{name}"), "TYPE": kind, "VALUE": [value], "ACCESS": 3 });
+    };
+    put("VRCEmote", "i", json!(0));
+    put("Go/Float", "f", json!(0.45));
+    put("Go/Stationary", "T", json!(true));
+    put("Go/Locomotion", "F", json!(false));
+    put("Go/StandType", "i", json!(0));
+    put("Go/StandIdle", "i", json!(0));
+    put("Go/CrouchIdle", "i", json!(0));
+    put("Go/ProneIdle", "i", json!(2));
+    put("Go/StandIdleMirror", "F", json!(false));
+
+    let (t, n, vrchat) = n4n0_on_avatar(gogo_tree);
+    assert!(soon(|| t.view().states.locomotion.as_ref().is_some_and(|l| l.system_name == "GoGo Loco 1.8.6")));
+
+    // User sits crossed legs (VRCEmote = 246 -> 0) and floats up (Go/Float = 0.45) on GoGo Loco.
+    n.on_parameter("VRCEmote", &OscValue::Int(246));
+    n.on_parameter("VRCEmote", &OscValue::Int(0));
+    n.on_parameter("Go/Float", &OscValue::Float(0.45));
+    n.on_parameter("Go/Stationary", &OscValue::Bool(true));
+
+    // The change notification can precede the target's live tree.
+    n.on_avatar("avtr_nirvash".into());
+    n.refresh_avatar(Some("avtr_nirvash".into()), HashMap::new(), crate::runtime::TREE_RETRIES);
+    assert!(t.view().states.locomotion.is_none());
+    assert!(!received(&vrchat, Duration::from_millis(100)).iter().any(|(a, _)| a.ends_with("VRCEmote") || a.contains("Go/")));
+
+    let target = nirvash_tree("avtr_nirvash");
+    let (_, query) = self::vrchat(target);
+    t.set_vrchat_query(query);
+    n.refresh_avatar(Some("avtr_nirvash".into()), HashMap::new(), 0);
+    let writes = received(&vrchat, Duration::from_millis(400));
+    assert!(writes.contains(&(parameter("SittingAnim"), OscType::Int(52))));
+    assert!(writes.contains(&(parameter("Locomotion"), OscType::Bool(false))));
+    assert!(!writes.iter().any(|(a, _)| a.ends_with("PlaySpace")), "GoGo eye-height scaling is unknown");
+    assert_eq!(t.view().states.locomotion.as_ref().map(|l| l.system_name.as_str()), Some("Nirvash Lay/Sitting v10"));
+    t.shutdown(&n);
+}
+
+#[test]
+fn pending_carry_rechecks_the_switch_and_the_targets_access() {
+    for disable in [true, false] {
+        let (t, n, socket) = n4n0_on_avatar(nirvash_tree("source"));
+        n.on_parameter("SittingAnim", &OscValue::Int(52));
+        n.on_avatar("target".into());
+        let mut target = nirvash_tree("target");
+        if disable {
+            t.settings.lock().unwrap().n4n0.set_keep_pose(false);
+        } else {
+            // Same five names, but the selector is output-only.
+            put_node(&mut target, &parameter("SittingAnim"), "i", json!(0), 1);
+        }
+        let (_, query) = vrchat(target);
+        t.set_vrchat_query(query);
+        n.refresh_avatar(Some("target".into()), HashMap::new(), crate::runtime::TREE_RETRIES);
+        let sent = avatar_writes(&received(&socket, Duration::from_millis(400)));
+        assert!(sent.is_empty(), "disabled={disable}: {sent:?}");
+        t.shutdown(&n);
+    }
+}

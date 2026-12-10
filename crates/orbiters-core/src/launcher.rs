@@ -32,7 +32,7 @@ pub enum Source {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum DatabaseApp { Vrcx, VrcNext }
+pub enum DatabaseApp { Vrcx, Vrcx0, VrcNext }
 
 /// What the page can offer right now. Everything that reaches VRChat needs [`Source::SignedIn`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

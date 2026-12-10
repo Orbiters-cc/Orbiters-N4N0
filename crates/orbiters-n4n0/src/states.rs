@@ -8,10 +8,11 @@
 
 use orbiters_core::locks::*;
 use crate::runtime::{N4n0, N4n0Runtime, Shared};
-use crate::status::{AvatarView, NoticeKind, StateAction, StateView, StatesNote, StatesView};
+use crate::status::{AvatarView, LocomotionView, NoticeKind, StateAction, StateView, StatesNote, StatesView};
 use orbiters_core::osc::{OscValue, TreeNode, CAPTURE_PARAMETERS, PARAMETERS_PREFIX};
 use orbiters_core::vrchat_log::LogEvent;
 use orbiters_i18n::{tr, tr_latin};
+use orbiters_n4n0_core::locomotion::DetectedSystem;
 use orbiters_n4n0_core::menu::StateRow;
 use orbiters_n4n0_core::states::{self, Current, Loaded, Refused, Store};
 use orbiters_n4n0_core::text::latin;
@@ -143,7 +144,7 @@ impl StatesRuntime {
 
     /// What the window and the menus show for `avatar`, the avatar worn (`name`: its name as VRChat's OSCQuery gives it):
     /// its states, and every avatar's for the window's cards.
-    pub(crate) fn view(&self, avatar: Option<&str>, name: Option<&str>) -> StatesView {
+    pub(crate) fn view(&self, avatar: Option<&str>, name: Option<&str>, locomotion: Option<&DetectedSystem>) -> StatesView {
         let views = |e: &states::AvatarStates| -> Vec<StateView> {
             e.states
                 .iter()
@@ -181,7 +182,13 @@ impl StatesRuntime {
         if let Some(worn) = avatar {
             avatars.insert(0, AvatarView { id: worn.to_string(), name: name.clone(), worn: true, states: states.clone() });
         }
-        StatesView { avatar_id: avatar.map(str::to_string), avatar_name: name, states, note: self.note.clone(), saving: self.saving, avatars }
+        let locomotion = locomotion.map(|d| LocomotionView {
+            system_id: d.id.clone(),
+            system_name: d.name.clone(),
+            unwritable: d.unwritable.clone(),
+            has_float: d.has_float,
+        });
+        StatesView { avatar_id: avatar.map(str::to_string), avatar_name: name, states, note: self.note.clone(), saving: self.saving, avatars, locomotion }
     }
 
     /// `avatar`'s name as set in its SDK (VRChat's OSCQuery `/avatar/name`): kept with its states, when it has some.
@@ -270,7 +277,7 @@ pub(crate) fn tick(rt: &mut N4n0Runtime, now: Instant) -> Option<(String, String
 impl N4n0 {
     /// The avatar's nodes of VRChat's OSCQuery tree (empty when VRChat or its tree is not found), read without the OSC
     /// lock.
-    fn vrchat_nodes(&self) -> anyhow::Result<Vec<TreeNode>> {
+    pub(crate) fn vrchat_nodes(&self) -> anyhow::Result<Vec<TreeNode>> {
         let query = self.osc.vrchat_query().flatten().ok_or_else(|| anyhow::anyhow!("{}", tr_latin("VRChat's OSCQuery service was not found")))?;
         orbiters_core::osc::vrchat_nodes(query, TREE_TIMEOUT)
     }

@@ -417,7 +417,13 @@ impl Files {
 
     /// All of them in `dir` (tests).
     pub fn in_dir(dir: &Path) -> Self {
-        Self { videos: dir.join("videos.json"), states: dir.join("avatar-states.json"), avatars: dir.join("Avatars"), models: dir.join("Models"), conversation: dir.join("conversation.dat") }
+        Self {
+            videos: dir.join("videos.json"),
+            states: dir.join("avatar-states.json"),
+            avatars: dir.join("Avatars"),
+            models: dir.join("Models"),
+            conversation: dir.join("conversation.dat"),
+        }
     }
 }
 

@@ -797,7 +797,7 @@ impl Gathered {
             .zip(&self.files)
             .map(|(key, file)| match by_key.get(key.as_str()).and_then(|e| e.local.as_ref()) {
                 Some(Local::Session(dir)) => crate::capture_picture::still_handed(dir, file),
-                Some(Local::Picture(p)) => p.is_file(),
+                Some(Local::Picture(p) | Local::Video { path: p, .. }) => p.is_file(),
                 // Fetched from Orbiters: the file fetched, as before.
                 None => true,
             })
@@ -861,7 +861,7 @@ fn files(entries: &[&Entry]) -> Vec<PathBuf> {
     entries
         .iter()
         .filter_map(|e| match e.local.as_ref()? {
-            Local::Picture(p) => p.is_file().then(|| p.clone()),
+            Local::Picture(p) | Local::Video { path: p, .. } => p.is_file().then(|| p.clone()),
             Local::Session(dir_of) => {
                 let name = dir_of.file_name()?.to_string_lossy().into_owned();
                 crate::capture_picture::png_file(dir_of, &dir, &name)

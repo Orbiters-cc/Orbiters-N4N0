@@ -379,6 +379,17 @@ pub struct TrackingView {
     pub note: String,
 }
 
+/// Supported locomotion system detected on the worn avatar.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocomotionView {
+    pub system_id: String,
+    pub system_name: String,
+    #[serde(default)]
+    pub unwritable: Vec<String>,
+    #[serde(default)]
+    pub has_float: bool,
+}
+
 /// The saved states of the avatar worn, as the window and the menus show them.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct StatesView {
@@ -396,6 +407,9 @@ pub struct StatesView {
     /// last.
     #[serde(default)]
     pub avatars: Vec<AvatarView>,
+    /// Supported locomotion system found on the avatar worn, if any.
+    #[serde(default)]
+    pub locomotion: Option<LocomotionView>,
 }
 
 /// An avatar's saved states, as the window's States page shows it: a card per avatar, opening its states.

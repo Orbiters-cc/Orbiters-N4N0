@@ -1330,6 +1330,60 @@ mod tests {
         assert!(gpu.render_desktop_sheet(&canvas, f4, &post_retro, &dst, false).unwrap(), "look/retro change must re-render");
     }
 
+    /// The sheet's shaders are compiled when the overlay starts, optimized (`D3DCOMPILE_OPTIMIZATION_LEVEL3`) in every build, so a debug test
+    /// compiles exactly what a release build runs (0.3.11's black frames were FXC refusing only an optimized compile). Here on every adapter
+    /// of this computer (the graphics card and the integrated one): the pipeline is made and a frame drawn and read back with its colour.
+    #[test]
+    fn the_sheet_pipeline_compiles_optimized_and_draws_on_every_adapter() {
+        use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
+        use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE};
+        // SAFETY: plain DXGI enumeration.
+        let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.expect("DXGI");
+        use windows::core::Interface;
+        let mut drew = 0;
+        for i in 0.. {
+            // SAFETY: as above; the loop ends at the first index without an adapter.
+            let Ok(adapter) = (unsafe { factory.EnumAdapters1(i) }) else { break };
+            let adapter: IDXGIAdapter1 = adapter;
+            // SAFETY: a plain query.
+            let desc = unsafe { adapter.GetDesc1() }.expect("its description");
+            if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
+                continue;
+            }
+            let name = String::from_utf16_lossy(&desc.Description).trim_end_matches('\0').to_string();
+            let (mut dev, mut ctx) = (None, None);
+            // SAFETY: a device on that adapter; out parameters valid.
+            let made = unsafe { D3D11CreateDevice(&adapter.cast::<windows::Win32::Graphics::Dxgi::IDXGIAdapter>().expect("an adapter"), D3D_DRIVER_TYPE_UNKNOWN, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut dev), None, Some(&mut ctx)) };
+            let (Ok(()), Some(dev), Some(ctx)) = (made, dev, ctx) else {
+                eprintln!("{name}: no D3D11 device here");
+                continue;
+            };
+            let mut gpu = GpuSheetRenderer::new(dev.clone(), ctx).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let mut canvas = Canvas::zoomed(256, 144, 0.25);
+            let ramp = Arc::new(panels::retro_ramp([0, 255, 120]));
+            for post in [
+                PostSpec { cut_corners: true, retro_cut: false, ramp: None, retro_color: None, keep_rects: Vec::new(), zoom: 0.25, alpha: 255 },
+                PostSpec { cut_corners: true, retro_cut: true, ramp: Some(ramp), retro_color: Some([0, 255, 120]), keep_rects: vec![Rect::from_min_size(pos2(0.0, 0.0), vec2(8.0, 8.0))], zoom: 0.25, alpha: 200 },
+            ] {
+                let dst = bgra_rt(&dev, 256, 144);
+                let frame = canvas_frame_again(&mut canvas);
+                gpu.render_desktop_sheet(&canvas, frame, &post, &dst, true).unwrap_or_else(|e| panic!("{name}: {e}"));
+                let bgra = gpu.readback_bgra(&dst, [256, 144]).unwrap_or_else(|| panic!("{name}: read back"));
+                let mid = (72 * 256 + 128) * 4;
+                assert!(bgra[mid + 3] > 0 && bgra[mid..mid + 3].iter().any(|c| *c > 0), "{name}: the sheet drew nothing ({:?})", &bgra[mid..mid + 4]);
+            }
+            eprintln!("{name}: compiled and drew");
+            drew += 1;
+        }
+        assert!(drew > 0 || std::env::var_os("CI").is_some(), "no hardware adapter drew the sheet");
+    }
+
+    fn canvas_frame_again(canvas: &mut Canvas) -> TessellatedFrame {
+        canvas.tessellate_frame(0.0, |p: &egui::Painter| {
+            p.rect_filled(Rect::from_min_size(pos2(0.0, 0.0), vec2(1024.0, 576.0)), 0.0, Color32::from_rgb(200, 80, 40));
+        })
+    }
+
     /// What the two ways draw of one real sheet: the processor's (the layered window and SteamVR's raw pixels before) and the GPU's.
     fn both_ways(panels: &mut super::super::Panels, snap: &crate::state::Snapshot, gpu: &mut GpuSheetRenderer, dev: &ID3D11Device) -> ([u32; 2], Vec<u8>, Vec<u8>) {
         let time = 5.0;
@@ -1421,6 +1475,9 @@ mod tests {
                 }
                 panels::set_style(&orbiters_core::settings::Settings::default().orbit);
             }
+        }
+        if let Some(dir) = &out {
+            let _ = std::fs::write(dir.join("report.txt"), report.iter().map(|r| r.0.clone()).collect::<Vec<_>>().join("\n"));
         }
         for (line, mean, off) in &report {
             assert!(*mean < 1.5 && *off < 0.005, "the GPU sheet differs from the processor's: {line}");

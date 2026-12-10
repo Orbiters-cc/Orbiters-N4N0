@@ -108,7 +108,8 @@ impl Rig<'_, '_> {
             self.presents.push((out.t(), paint.as_secs_f64() * 1000.0, self.steamvr.time_since_vsync(), gpu));
         }
         let pace = self.pacer.step(self.orbit.animating(), false, Instant::now());
-        let base = Duration::from_millis(8);
+        // The overlay loop's turn with something of ours up ([`super::super::super::TURN`]).
+        let base = super::super::super::TURN;
         let target = if pace.high_res { base.min(pace.interval) } else { base };
         let since = (pace.high_res && self.aligned).then(|| self.steamvr.time_since_vsync()).flatten();
         let end = match since {

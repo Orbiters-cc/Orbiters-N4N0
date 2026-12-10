@@ -110,7 +110,7 @@ fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
 
 fn tap(vk: VIRTUAL_KEY) {
     send(&[key(vk, false)]);
-    std::thread::sleep(Duration::from_millis(60));
+    std::thread::sleep(Duration::from_millis(120));
     send(&[key(vk, true)]);
 }
 
@@ -137,7 +137,18 @@ fn vrchat_in_front_with_its_menu(window: HWND, out: &Out) {
     assert_eq!(front, window, "VRChat could not be put in front");
     tap(VK_ESCAPE);
     std::thread::sleep(Duration::from_millis(1500));
-    out.ev("quick_menu_key", serde_json::json!({}));
+    out.ev("quick_menu_key", serde_json::json!({"cursor_free": cursor_free(window)}));
+}
+
+/// Whether the cursor stays where it is put over VRChat's window (its Quick Menu frees it; while the game looks around with the mouse it is held
+/// in the middle).
+fn cursor_free(window: HWND) -> bool {
+    let (origin, size) = client_of(window);
+    let at = ((origin.x + size.x * 0.3) as i32, (origin.y + size.y * 0.3) as i32);
+    // SAFETY: a plain call.
+    let _ = unsafe { SetCursorPos(at.0, at.1) };
+    std::thread::sleep(Duration::from_millis(300));
+    cursor_at() == at
 }
 
 // ------------------------------------------------------------------------------------------------ the screen, as a capture program reads it
@@ -285,6 +296,9 @@ struct Rig {
     last: Instant,
     /// Each presented sheet frame: (run time s, paint-to-present ms).
     presents: Vec<(f64, f64)>,
+    /// Where the panels take the pointer to be, when the game holds the cursor in its middle (no Quick Menu): the wheel goes through the
+    /// real hook all the same, and Windows' cursor in the middle of the screen lies over the sheet.
+    point_at: Option<(i32, i32)>,
 }
 
 impl Rig {
@@ -299,7 +313,7 @@ impl Rig {
         Recorder::set(&rec.area, [origin.x as i32, origin.y as i32, client.x as i32, client.y as i32]);
         let pacer = super::super::pacing::ScrollPacer::new(super::super::pacing::monitor_refresh_hz(Some(window)));
         out.ev("rig", serde_json::json!({"origin": [origin.x, origin.y], "client": [client.x, client.y], "refresh_hz": pacer.refresh_hz(), "software_switch": super::super::gpu_sheet::switched_off()}));
-        Self { out, rec, window, pid, panels, windows: Windows::default(), snap, pacer, timer: super::super::pacing::HighResTimer::new(), origin, client, last: Instant::now(), presents: Vec::new() }
+        Self { out, rec, window, pid, panels, windows: Windows::default(), snap, pacer, timer: super::super::pacing::HighResTimer::new(), origin, client, last: Instant::now(), presents: Vec::new(), point_at: None }
     }
 
     /// A turn of the desktop loop's panel half (`run`, from the placement down), with VRChat's Quick Menu open.
@@ -325,7 +339,7 @@ impl Rig {
         }
         self.panels.follow(&self.snap, 0);
         self.panels.menu_turn(&self.snap);
-        let cursor = cursor_at();
+        let cursor = self.point_at.unwrap_or_else(cursor_at);
         let on = hit(&self.panels, pos2(cursor.0 as f32, cursor.1 as f32) - origin.to_vec2());
         self.panels.hover(on);
         let _ = take_presses();
@@ -537,6 +551,9 @@ fn live_sheets_over_vrchat() {
         // SAFETY: a plain call; VRChat's Quick Menu leaves the cursor free.
         let _ = unsafe { SetCursorPos(cx, cy) };
         rig.turns_for(true, Duration::from_millis(300));
+        let free = cursor_at() == (cx, cy);
+        rig.point_at = (!free).then_some((cx, cy));
+        out.ev("pointer", serde_json::json!({"sheet": name, "cursor_free": free, "at": [cx, cy]}));
         rig.still(&format!("{name}-top"));
         for (corner, right, what) in rig.corners() {
             out.ev("corner", serde_json::json!({"sheet": name, "corner": corner, "right": right, "under": what}));
@@ -577,6 +594,7 @@ fn live_sheets_over_vrchat() {
         rec.burst(&out, 900);
         out.ev("close", serde_json::json!({"sheet": name}));
         rig.panels.close_sheet();
+        rig.point_at = None;
         let gone = rig.turns_until(Duration::from_secs(3), |r| r.panels.takeover.is_none() && r.sheet_rect().is_none());
         rig.turns_for(true, Duration::from_millis(500));
         out.ev("closed", serde_json::json!({"sheet": name, "gone": gone, "gpu_window_kept": rig.windows.gpu_sheet.as_ref().and_then(DesktopGpuSheet::window).is_some(), "ours": rig.ours_visible()}));

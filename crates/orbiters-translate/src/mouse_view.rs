@@ -460,6 +460,22 @@ impl MouseViewFusion {
         self.pending_corr
     }
 
+    /// How far (radians) the view shown now may be from VRChat's: the correction the optical tracker found that is not
+    /// yet blended in. Large while the mouse said one turn and the frames showed another (a burst VRChat did not use for
+    /// its view, a gain still being learnt) or while a turn without the mouse is caught up: covers drawn meanwhile slide
+    /// off their text, so the host holds them back until it is small again ([`Self::absorb_pending`]).
+    pub fn doubt_rad(&self) -> f32 {
+        self.pending_corr[0].hypot(self.pending_corr[1])
+    }
+
+    /// Applies the pending correction at once. Only while nothing is drawn from the view (covers held back): the jump
+    /// is then never seen, and covers come back where their text is instead of creeping there.
+    pub fn absorb_pending(&mut self) {
+        self.corr[0] += self.pending_corr[0];
+        self.corr[1] += self.pending_corr[1];
+        self.pending_corr = [0.0; 2];
+    }
+
     pub fn is_suppressed(&self, t_now: f64) -> bool {
         self.suppressed_until.is_some_and(|until| t_now < until)
     }

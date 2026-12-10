@@ -442,6 +442,47 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             library: None,
         });
     }
+    // Batch 1211: friend presence heatmap + common presence inside the desktop user modal (full, scrolled, short history, empty).
+    for (name, pointer, scroll) in [
+        ("launcher-modal-heatmap", None, 0.0),
+        ("launcher-modal-heatmap-scrolled", Some(pos2(765.0, 625.0)), 260.0),
+        ("launcher-modal-heatmap-short", None, 0.0),
+        ("launcher-modal-heatmap-empty", None, 0.0),
+    ] {
+        scenarios.push(Scenario {
+            name,
+            page: Page::Home,
+            snapshot: base.clone(),
+            frames: 100,
+            splash: false,
+            open_detail: false,
+            toasts: vec![],
+            pointer,
+            scroll,
+            world: None,
+            home: None,
+            library: None,
+        });
+    }
+}
+
+/// The heatmap the heatmap scenes show: the made-up sample, or a view the live read wrote
+/// (`examples/presence_live.rs --dump`, from copies of a real VRCX history) when `ORBITERS_SHOT_HEATMAP` names its file.
+/// Such pictures show real people's habits: they stay on the computer that made them.
+pub(super) fn shown_heatmap(
+    person: &str,
+    sample: impl FnOnce() -> orbiters_core::presence_history::PresenceHeatmap,
+) -> orbiters_core::presence_history::PresenceHeatmap {
+    let read = std::env::var_os("ORBITERS_SHOT_HEATMAP")
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice::<orbiters_core::presence_history::PresenceHeatmap>(&bytes).ok());
+    match read {
+        Some(mut hm) => {
+            hm.person = person.to_string();
+            hm
+        }
+        None => sample(),
+    }
 }
 
 /// Where the pointer is for Home's Customize (its hint), in a 1440 × 900 window.
@@ -1322,6 +1363,37 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, fram
         }
         "launcher-modal" | "launcher-small-modal" | "launcher-vrcx-modal" if f == 30 => {
             state.open_profile(ctx, nova, Rect::from_min_size(pos2(954.0, 348.0), vec2(306.0, 54.0)));
+            state.stand_in_heatmap(orbiters_core::presence_history::sample_heatmap(nova, orbiters_core::presence_history::Period::Days90, NOW));
+        }
+        "launcher-modal-heatmap" | "launcher-modal-heatmap-scrolled" if f == 30 => {
+            state.open_profile(ctx, nova, Rect::from_min_size(pos2(954.0, 348.0), vec2(306.0, 54.0)));
+            state.stand_in_heatmap(shown_heatmap(nova, || {
+                orbiters_core::presence_history::sample_heatmap(nova, orbiters_core::presence_history::Period::Days90, NOW)
+            }));
+        }
+        "launcher-modal-heatmap-short" if f == 30 => {
+            state.open_profile(ctx, nova, Rect::from_min_size(pos2(954.0, 348.0), vec2(306.0, 54.0)));
+            state.stand_in_heatmap(orbiters_core::presence_history::sample_short_heatmap(
+                nova,
+                orbiters_core::presence_history::Period::Days90,
+                NOW,
+            ));
+        }
+        "launcher-modal-heatmap-empty" if f == 30 => {
+            state.open_profile(ctx, nova, Rect::from_min_size(pos2(954.0, 348.0), vec2(306.0, 54.0)));
+            let raw = orbiters_core::presence_history::PersonPresenceRaw {
+                friend_observed: vec![orbiters_core::presence_history::Interval::new(NOW - 2 * 86_400, NOW)],
+                earliest_known: Some(NOW - 2 * 86_400),
+                sources: orbiters_core::presence_history::Sources { n4n0: true, ..Default::default() },
+                ..Default::default()
+            };
+            state.stand_in_heatmap(orbiters_core::presence_history::aggregate_with_tz(
+                nova,
+                &raw,
+                orbiters_core::presence_history::Period::Days90,
+                NOW,
+                &|_| 0,
+            ));
         }
         "launcher-small-drawer" if f == 30 => state.open_drawer(ctx),
         "launcher-options" | "launcher-options-changed" if f == 30 => state.stand_in_options(None),

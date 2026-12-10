@@ -5459,6 +5459,7 @@ version = "0.3.12"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "chrono",
  "core-foundation 0.10.1",
  "flate2",
  "if-addrs",

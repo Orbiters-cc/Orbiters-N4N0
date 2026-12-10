@@ -187,6 +187,16 @@ fn start(config: &PlayerConfig) -> anyhow::Result<Running> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    // Above other programs' normal work: the player runs only while someone waits for its pictures (on Projects or in
+    // the studio; never while VRChat is in front and busy), and a machine busy with a build made the first picture of
+    // a heavy avatar 25 s late at normal priority, 3.5 s above it (batch 1211 measure). It idles on a socket otherwise.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x0000_8000;
+        cmd.creation_flags(CREATE_NO_WINDOW | ABOVE_NORMAL_PRIORITY_CLASS);
+    }
     let mut child = cmd.spawn().with_context(|| format!("starting {}", config.exe.display()))?; // i18n: not shown (internal)
     super::worker::end_with_app(&child);
     let started = Instant::now();

@@ -390,7 +390,7 @@ mod tests {
         assert!(!p.n4n0_window);
         assert_eq!((p.n4n0_ms, p.n4n0_max_ms, p.vrchat), (Some(1.4), Some(3.0), Some(frames)));
         assert_eq!((p.card, p.card_of_vrchat, p.every_ms), (card_key("luid_0x00000000_0x0000BBBB_phys_0"), true, 1000));
-        let win_turns = LiveTurns { process: "window".into(), work_ms: 3.2, work_max_ms: 5.0, turns_per_s: 60.0, vrchat: None };
+        let win_turns = LiveTurns { process: "window".into(), work_ms: 3.2, work_max_ms: 5.0, turns_per_s: 60.0, vrchat: None, ..Default::default() };
         let pw = point(10, 8, &rows[..2], &machine, 16.0, Some(&win_turns), Some(&card), 1000);
         assert!(pw.n4n0_window && pw.n4n0_ms == Some(3.2));
         let p = point(8, 6, &rows[..2], &machine, 16.0, Some(&turns), Some(&card), 1000);

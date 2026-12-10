@@ -162,3 +162,5 @@ crates/orbiters-desktop/src/flight.rs
 crates/orbiters-n4n0-core/src/locomotion
 # Avatar thumbnail photoshoot screenshot fixtures (batch 1211): sample names and synthetic images for renders.
 crates/orbiters-desktop/src/pages/projects/photoshoot/fixtures.rs
+# The sheets over a real desktop VRChat (batch 1211, ignored live test): event names and file names of a developer's harness.
+crates/orbiters-desktop/src/overlay/orbit/desktop/live.rs

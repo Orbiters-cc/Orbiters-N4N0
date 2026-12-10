@@ -345,6 +345,24 @@ impl Drop for GpuLoad {
 
 /// Generates a rich synthetic 16:9 image (sky gradient, horizon, sun, geometric cards) so thumbnails look realistic
 /// and exercise bilinear sampling + varied pixels rather than solid colour fills.
+/// The bench's made-up friends, recent pictures and video history (with their thumbnails), for the live test over VRChat ([`super::desktop`]'s
+/// `live`): pictures written under `scratch`.
+#[cfg(test)]
+pub(super) fn live_fixtures(panels: &mut Panels, snap: &mut Snapshot, scratch: &Path) -> anyhow::Result<()> {
+    super::ground::make_at_once(true);
+    populate_friends(snap);
+    let pics = ensure_pictures(&scratch.join("pictures"))?;
+    let _ = BENCH_PICTURES.set(pics);
+    panels.recents.lister = Some(bench_recents_list);
+    panels.history.stand_in(panels::history_sheet::sample(HISTORY_COUNT, 1_800_000_000));
+    for i in 0..UNIQUE_PICTURES.min(HISTORY_COUNT) {
+        if i % 5 != 4 {
+            panels.stage.host.put_picture(&format!("sample{i:05}"), make_synth_image(i, 320, 180));
+        }
+    }
+    Ok(())
+}
+
 fn make_synth_image(n: usize, w: usize, h: usize) -> ColorImage {
     let mut pixels = vec![Color32::BLACK; w * h];
     let (sx, sy) = (((n * 97) % w) as f32, ((n * 53) % (h * 4 / 5).max(1)) as f32);

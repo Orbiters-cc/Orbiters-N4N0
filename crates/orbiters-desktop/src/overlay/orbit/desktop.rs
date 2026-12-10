@@ -3278,6 +3278,10 @@ pub mod pointer {
 
 }
 
+/// The sheets over a real desktop VRChat, run by hand (`#[ignore]`d): see its comment.
+#[cfg(test)]
+mod live;
+
 #[cfg(test)]
 mod tests {
     /// OVL2-6 and verify-vr: the edges come in the order they happened; a button held by the game as the hook started has its up

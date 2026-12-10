@@ -962,7 +962,7 @@ impl Window {
         let large = covers.card(&self.card, CoverSize::Large).and_then(|p| pictures.get(&ctx, &p));
         let small = covers.card(&self.card, CoverSize::Card).and_then(|p| pictures.get(&ctx, &p));
         let window = ctx.content_rect();
-        let catcher = Rect::from_min_max(pos2(window.left(), window.top() + crate::app::TITLE_H), window.max);
+        let catcher = Rect::from_min_max(pos2(window.left(), window.top() + crate::pages::TITLE_H), window.max);
         let mut acts: Vec<Act> = Vec::new();
         let mut close = false;
         let mut reopen = false;

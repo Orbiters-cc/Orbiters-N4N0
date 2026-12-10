@@ -750,7 +750,7 @@ impl Dialog {
         // The photo editor on a copy of the picture, over the whole window under its title bar; the window waits under it.
         if let Some(e) = self.editor.as_mut() {
             let window = ctx.content_rect();
-            let rect = Rect::from_min_max(pos2(window.left(), window.top() + crate::app::TITLE_H), window.max);
+            let rect = Rect::from_min_max(pos2(window.left(), window.top() + crate::pages::TITLE_H), window.max);
             let mut open = true;
             orbiters_ui::front::area(&ctx, Id::unique("gallery-editor"), Order::Foreground, true).fixed_pos(rect.min).show(&ctx, |ui| {
                 ui.set_min_size(rect.size());
@@ -935,7 +935,7 @@ impl Dialog {
         let details_alpha = f.content * (1.0 - full).clamp(0.0, 1.0) * nav.clamp(0.0, 1.0);
 
         let window = ctx.content_rect();
-        let catcher = Rect::from_min_max(pos2(window.left(), window.top() + crate::app::TITLE_H), window.max);
+        let catcher = Rect::from_min_max(pos2(window.left(), window.top() + crate::pages::TITLE_H), window.max);
         let mut close = false;
         let mut reopen = false;
         let mut toggle_full = false;

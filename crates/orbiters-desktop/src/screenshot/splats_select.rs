@@ -102,7 +102,7 @@ pub(super) fn shots(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale:
     run.shoot(out, "splats-select-open")?;
 
     // The view's middle (the window under its title bar).
-    let view = Rect::from_min_max(pos2(0.0, crate::app::TITLE_H), pos2(1280.0, 820.0));
+    let view = Rect::from_min_max(pos2(0.0, crate::pages::TITLE_H), pos2(1280.0, 820.0));
     let middle = view.center();
     // Pick, then grow three times: a patch of what the middle shows.
     click_at(&mut run, middle)?;

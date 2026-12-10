@@ -1585,7 +1585,7 @@ impl State {
             Ok(Outcome::Setup(Flow { project, avatar, request, unity_open, result: None, packages_only: !nano, acknowledged: false, warning: leave.warning, update: None, sent, progress: None, since: Instant::now() }))
         });
     }
-    /// The camera's "Add N4N0 to my avatar" (batch 1209, [`super::add_n4n0_page`]): the add dialog open, the avatar worn selected when a
+    /// The camera's "Add N4N0 to my avatar" (batch 1209, [`crate::backend::add_n4n0_page`]): the add dialog open, the avatar worn selected when a
     /// listed project holds it (one press of Add N4N0 then adds it), else nothing selected and the person picks the avatar. While the
     /// projects are still being read the dialog shows them coming, and the avatar worn is selected as soon as it is among them. A setup
     /// under way shows its steps instead.
@@ -2713,9 +2713,10 @@ mod add_n4n0_tests {
     #[test]
     fn the_camera_s_add_n4n0_opens_the_dialog_on_the_avatar_worn_or_asks_which() {
         let worn = "avtr_00000000-0000-4000-8000-000000000000";
-        assert_eq!(super::super::add_n4n0_asked(&super::super::add_n4n0_page(Some(worn))), Some(Some(worn.to_string())));
-        assert_eq!(super::super::add_n4n0_asked(&super::super::add_n4n0_page(None)), Some(None), "the avatar worn not known");
-        assert_eq!(super::super::add_n4n0_asked("projects"), None);
+        use crate::backend::{add_n4n0_asked, add_n4n0_page};
+        assert_eq!(add_n4n0_asked(&add_n4n0_page(Some(worn))), Some(Some(worn.to_string())));
+        assert_eq!(add_n4n0_asked(&add_n4n0_page(None)), Some(None), "the avatar worn not known");
+        assert_eq!(add_n4n0_asked("projects"), None);
         let ctx = egui::Context::default();
         let mut state = State::default();
         state.stage(&ctx, "projects");

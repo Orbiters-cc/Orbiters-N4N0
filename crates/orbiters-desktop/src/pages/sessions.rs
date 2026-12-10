@@ -474,7 +474,7 @@ fn show_library(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     if let Some(v) = state.viewer.as_mut() {
         let integrated = super::splats::on_integrated(cx);
         let window = ctx.content_rect();
-        let rect = Rect::from_min_max(pos2(window.left(), window.top() + crate::app::TITLE_H), window.max);
+        let rect = Rect::from_min_max(pos2(window.left(), window.top() + crate::pages::TITLE_H), window.max);
         let mut open = true;
         orbiters_ui::front::area(&ctx, Id::unique(("splat-viewer-area", &v.session)), Order::Foreground, true).fixed_pos(rect.min).show(&ctx, |ui| {
             ui.set_min_size(rect.size());
@@ -1094,7 +1094,7 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
     // The whole window dims, sidebar and title bar included; a click anywhere but the title bar (which still moves,
     // minimises and closes the window) closes the detail.
     let window = ctx.content_rect();
-    let catcher = Rect::from_min_max(pos2(window.left(), window.top() + crate::app::TITLE_H), window.max);
+    let catcher = Rect::from_min_max(pos2(window.left(), window.top() + crate::pages::TITLE_H), window.max);
     // While it closes, the page takes presses again.
     orbiters_ui::front::area(ctx, id, Order::Foreground, !d.closing).fixed_pos(catcher.min).interactable(!d.closing).show(ctx, |ui| {
         let (_, backdrop) = ui.allocate_exact_size(catcher.size(), Sense::click());

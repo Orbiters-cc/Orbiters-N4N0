@@ -277,6 +277,103 @@ impl Shown for crate::controller::avatar_gun::Card {
     }
 }
 
+/// A group photo announcement (batch 1211, [`crate::social_notice_ui`]), in the same corner.
+impl Shown for crate::parts::social_notice::GroupPhotoCard {
+    type Part = crate::social_notice_ui::Part;
+    fn id(&self) -> u64 {
+        self.id
+    }
+    fn up(&self, now_ms: u64) -> bool {
+        crate::parts::social_notice::GroupPhotoCard::up(self, now_ms)
+    }
+    fn size(&self) -> Vec2 {
+        crate::social_notice_ui::GROUP_CARD
+    }
+    fn part_at(&self, p: Pos2) -> Option<Self::Part> {
+        crate::social_notice_ui::group_part_at(self, p)
+    }
+    fn look(&self, _now_ms: u64) -> u64 {
+        super::super::floating::prompt::group_look(self)
+    }
+    fn paint(&self, p: &egui::Painter, zoom: f32, hover: Option<Self::Part>, _now_ms: u64) {
+        let pic = crate::social_notice_ui::art_texture(p.ctx(), &self.group_icon);
+        crate::social_notice_ui::paint_group_photo(p, Pos2::ZERO, zoom, world_notice::GROUND, self, pic, hover);
+    }
+    fn press(&self, backend: &Ctl, part: Self::Part) {
+        match part {
+            crate::social_notice_ui::Part::Primary => backend.social_notice(crate::parts::social_notice::SocialNoticeCommand::GroupPhotoInviteMe { id: self.id }),
+            crate::social_notice_ui::Part::Close => backend.social_notice(crate::parts::social_notice::SocialNoticeCommand::DismissGroupPhoto { id: self.id }),
+        }
+    }
+    fn held(&self, backend: &Ctl) {
+        backend.social_notice(crate::parts::social_notice::SocialNoticeCommand::HeldGroupPhoto { id: self.id });
+    }
+    fn pointed(&self, backend: &Ctl) {
+        backend.social_notice(crate::parts::social_notice::SocialNoticeCommand::PointedGroupPhoto { id: self.id });
+    }
+    fn goes_on_press(&self, part: Self::Part) -> bool {
+        part == crate::social_notice_ui::Part::Close
+    }
+    fn opacity(&self, now_ms: u64) -> f32 {
+        crate::social_notice_ui::opacity_of(self.until_ms, self.for_ms, now_ms)
+    }
+    fn keyed(&self) -> Vec<(Self::Part, Rect)> {
+        crate::social_notice_ui::group_keyed(self)
+    }
+}
+
+/// A friend who wants to play (batch 1211, [`crate::social_notice_ui`]), in the same corner.
+impl Shown for crate::parts::social_notice::WantToPlayCard {
+    type Part = crate::social_notice_ui::Part;
+    fn id(&self) -> u64 {
+        self.id
+    }
+    fn up(&self, now_ms: u64) -> bool {
+        crate::parts::social_notice::WantToPlayCard::up(self, now_ms)
+    }
+    fn size(&self) -> Vec2 {
+        crate::social_notice_ui::PLAY_CARD
+    }
+    fn part_at(&self, p: Pos2) -> Option<Self::Part> {
+        crate::social_notice_ui::play_part_at(self, p)
+    }
+    fn look(&self, _now_ms: u64) -> u64 {
+        super::super::floating::prompt::play_look(self)
+    }
+    fn paint(&self, p: &egui::Painter, zoom: f32, hover: Option<Self::Part>, _now_ms: u64) {
+        let pic = crate::social_notice_ui::art_texture(p.ctx(), &self.from_icon);
+        crate::social_notice_ui::paint_want_to_play(p, Pos2::ZERO, zoom, world_notice::GROUND, self, pic, hover);
+    }
+    fn press(&self, backend: &Ctl, part: Self::Part) {
+        match part {
+            crate::social_notice_ui::Part::Primary => {
+                if self.can_invite {
+                    backend.social_notice(crate::parts::social_notice::SocialNoticeCommand::WantToPlayAct { id: self.id });
+                } else {
+                    backend.show_page(&format!("social-user:{}", self.from_id)); // i18n: not shown (route id)
+                    backend.social_notice(crate::parts::social_notice::SocialNoticeCommand::DismissWantToPlay { id: self.id });
+                }
+            }
+            crate::social_notice_ui::Part::Close => backend.social_notice(crate::parts::social_notice::SocialNoticeCommand::DismissWantToPlay { id: self.id }),
+        }
+    }
+    fn held(&self, backend: &Ctl) {
+        backend.social_notice(crate::parts::social_notice::SocialNoticeCommand::HeldWantToPlay { id: self.id });
+    }
+    fn pointed(&self, backend: &Ctl) {
+        backend.social_notice(crate::parts::social_notice::SocialNoticeCommand::PointedWantToPlay { id: self.id });
+    }
+    fn goes_on_press(&self, part: Self::Part) -> bool {
+        part == crate::social_notice_ui::Part::Close || !self.can_invite
+    }
+    fn opacity(&self, now_ms: u64) -> f32 {
+        crate::social_notice_ui::opacity_of(self.until_ms, self.for_ms, now_ms)
+    }
+    fn keyed(&self) -> Vec<(Self::Part, Rect)> {
+        crate::social_notice_ui::play_keyed(self)
+    }
+}
+
 /// The part that Left Alt and number `key` (an index) presses on `n`, when its keys are `live`.
 fn key_part<T: Shown>(n: &T, key: Option<usize>, live: bool) -> Option<T::Part> {
     n.keyed().into_iter().nth(key.filter(|_| live)?).map(|(part, _)| part)

@@ -357,7 +357,7 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let Some(s) = state.photoshoot.session.as_mut() else { return };
 
     let screen = ctx.content_rect();
-    let area = Rect::from_min_max(pos2(screen.left(), screen.top() + crate::app::TITLE_H), screen.max);
+    let area = Rect::from_min_max(pos2(screen.left(), screen.top() + crate::pages::TITLE_H), screen.max);
     let max_size = vec2((area.width() - 40.0).max(640.0), (area.height() - 28.0).max(520.0));
     let target_size = vec2(1060.0_f32.min(max_size.x), 748.0_f32.min(max_size.y));
     let target = Rect::from_center_size(area.center(), target_size);

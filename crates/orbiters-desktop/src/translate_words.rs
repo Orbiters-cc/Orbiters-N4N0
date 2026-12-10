@@ -308,7 +308,7 @@ pub fn memory_line(f: &TranslateFacts) -> String {
         },
         ModelHeld::InMemory => {
             let size = held.map_or_else(|| tr("measuring…").to_string(), mb);
-            let cores = crate::footprint_view::cores();
+            let cores = crate::perf::cores();
             match row {
                 Some(r) => orbiters_i18n::tr!(
                     "Translation model: {size} in memory · CPU {cpu} % · GPU {gpu} ({process})",

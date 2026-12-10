@@ -1961,6 +1961,10 @@ fn cluster_pick(quads: &[(Quad, Placed)], panels: &[&super::Panel], origin: V3, 
     best.map(|(_, hit)| hit)
 }
 
+/// The sheets as SteamVR overlays in the VR sandbox, run by hand (`#[ignore]`d): see its comment.
+#[cfg(test)]
+mod live;
+
 /// Shared-plane reference for the grazing-angle regression.
 #[cfg(test)]
 fn cluster_flat(parts: impl Iterator<Item = Matrix34>) -> Option<(V3, f32)> {
@@ -2076,6 +2080,8 @@ pub struct Turn {
     pub(in crate::overlay) small_opening: Option<super::super::worlds::opening::Opening>,
     /// What each hand's stick does where its laser is (left, right): moves in the capture lying in the page's hole, flips captures on its side panel, or nothing of ours.
     pub(in crate::overlay) stick_spots: [Option<super::super::worlds::panel::StickSpot>; 2],
+    /// Paint-to-present duration whenever the sheet overlay was updated this turn (for Live performance telemetry).
+    pub sheet_presented: Option<Duration>,
 }
 
 /// How much of the eye VRChat's window shows, as worked back from Enzo's two pictures: its tiles were 1.4 times the panel's scale, and how far they were off grows with the place on the picture by that.
@@ -4229,6 +4235,15 @@ pub struct OrbitVr {
     sheet: SheetPicture,
     /// The sheet's last picture was not taken by SteamVR: its controls are not pressable until one is.
     sheet_unshown: bool,
+    /// Hardware D3D11 sheet renderer bound to `Presenter`'s device (identified by raw COM pointer) so sheets
+    /// render directly into SteamVR's double-buffered texture without CPU rasterization or PCIe uploads.
+    #[cfg(windows)]
+    gpu_sheet: Option<(usize, super::gpu_sheet::GpuSheetRenderer)>,
+    #[cfg(windows)]
+    gpu_sheet_failed: bool,
+    /// The sheet went the GPU's way last turn.
+    #[cfg(windows)]
+    gpu_sheet_used: bool,
 }
 
 impl Drop for OrbitVr {
@@ -4377,6 +4392,12 @@ impl OrbitVr {
             last_shown: false,
             sheet: SheetPicture::default(),
             sheet_unshown: false,
+            #[cfg(windows)]
+            gpu_sheet: None,
+            #[cfg(windows)]
+            gpu_sheet_failed: false,
+            #[cfg(windows)]
+            gpu_sheet_used: false,
         })
     }
 
@@ -4455,6 +4476,11 @@ impl OrbitVr {
     /// The standalone menu is up.
     pub fn standalone_open(&self) -> bool {
         self.standalone.is_open()
+    }
+
+    /// True while a sheet list, tab pill slide, or panel appear spring is actively animating.
+    pub fn animating(&self) -> bool {
+        self.panels.animating()
     }
 
     /// With [`Tune::align`]: the free hand's grip holds the plane; letting go saves where it lies on the hand that holds the menu.
@@ -5523,7 +5549,7 @@ impl OrbitVr {
             super::super::vr_log::line(&format!("panel: {} small place {:?} world panel status small {} docked {} shown {} stage {:?}", self.panels.hole_report(), turn.small_place.map(|(at, r)| ([at.m[0][3], at.m[1][3], at.m[2][3]], r)), cx.world_status.small, cx.world_status.small_docked, cx.world_status.shown, cx.world_status.stage)); // i18n: not shown (a log's line)
         }
         // Pictures, then each overlay where it goes.
-        self.show(&mut cx, &quads, &placing);
+        turn.sheet_presented = self.show(&mut cx, &quads, &placing);
         #[cfg(windows)]
         self.panels.video_visibility(cx.snap, true, self.sent.0.get(&Zone::CameraVideo).is_some_and(|p| p.shown.0 == Some(true) && p.alpha.0.is_some_and(|a| a > 0.)));
         self.camera_parts_seen.clear();
@@ -5697,50 +5723,163 @@ impl OrbitVr {
         }
     }
 
-    fn show(&mut self, cx: &mut Cx<'_, '_>, quads: &[(Quad, Placed)], placing: &[Placing]) {
+    fn show(&mut self, cx: &mut Cx<'_, '_>, quads: &[(Quad, Placed)], placing: &[Placing]) -> Option<Duration> {
         let (overlay, presenter) = (cx.overlay, &mut *cx.presenter);
-        let (handles, refused, key) = (&mut self.handles, &mut self.refused, &self.key);
         // The sheet's back and its page are one picture, shown by the back's overlay.
         let page_at = self.panels.all().find(|p| p.zone == Zone::SheetBack).zip(self.panels.takeover.as_ref()).and_then(|(back, page)| page_row(back, page));
-        let worker_sheet = self.panels.stage.async_pages && page_at.is_some();
-        let sheet = &mut self.sheet;
-        if page_at.is_none() {
-            sheet.leave();
-        }
-        let mut not_shown = Vec::new();
         let mut short = false;
-        self.panels.paint(cx.snap, |panel, changed| {
-            if let (Some(top), Zone::SheetBack | Zone::Takeover) = (page_at, panel.zone) {
-                if worker_sheet { return; }
-                match panel.zone {
-                    Zone::SheetBack => sheet.back(panel.pixels(), panel.px, top, changed),
-                    _ => sheet.page(panel.pixels(), panel.px, top, changed),
+        let mut sheet_presented: Option<Duration> = None;
+        if page_at.is_none() {
+            self.sheet.leave();
+            #[cfg(windows)]
+            if let Some((_, gpu)) = self.gpu_sheet.as_mut() {
+                gpu.clear_caches();
+            }
+        }
+
+        let mut handled_by_gpu = false;
+        // The GPU sheet is used only while SteamVR takes our textures from the presenter's device: while that device is lost or refused (raw
+        // pixels for a while), or the GPU sheet is switched off, the sheet goes the processor's way, as before.
+        #[cfg(windows)]
+        let device_now = if page_at.is_some() && !self.gpu_sheet_failed && !super::gpu_sheet::switched_off() { presenter.d3d11() } else { None };
+        #[cfg(windows)]
+        {
+            let on_gpu = device_now.is_some();
+            if on_gpu != self.gpu_sheet_used {
+                // From one way to the other: the way taken now paints the sheet whole (the other's picture of it is not this one's).
+                self.gpu_sheet_used = on_gpu;
+                self.sheet.leave();
+                for p in self.panels.list.iter_mut().filter(|p| p.zone == Zone::SheetBack) {
+                    p.dirty = true;
+                    p.painted = false;
                 }
-                return;
-            }
-            // A newly opened sheet gets its back on the next layout turn; wait for that
-            // rather than submitting its page as a second, overlapping overlay.
-            if panel.zone == Zone::Takeover { return; }
-            let handle = part_handle(&mut *handles, &mut *refused, overlay, key, panel.zone, &mut short);
-            if handle == 0 || !presenter.show_part(overlay, handle, panel.pixels(), panel.px[0], panel.px[1], changed) {
-                not_shown.push(panel.zone);
-            }
-        });
-        self.panels.not_presented(&not_shown);
-        if worker_sheet { if let Some(picture) = self.panels.take_sheet_picture() { self.sheet.adopt(picture); } }
-        if let Some(top) = page_at.filter(|_| !worker_sheet) {
-            if !self.sheet.page {
-                if let Some(page) = self.panels.takeover.as_ref().filter(|p| p.painted) {
-                    self.sheet.page(page.pixels(), page.px, top, [0, 0, page.px[0], page.px[1]]);
+                if let Some(p) = self.panels.takeover.as_mut() {
+                    p.dirty = true;
+                    p.painted = false;
+                }
+                if let Some((_, gpu)) = self.gpu_sheet.as_mut() {
+                    gpu.clear_caches();
                 }
             }
         }
-        if let Some(changed) = self.sheet.changed.take() {
-            let handle = part_handle(&mut self.handles, &mut self.refused, overlay, &self.key, Zone::SheetBack, &mut short);
-            let shown = handle != 0 && presenter.show_part(overlay, handle, self.sheet.pixels(), self.sheet.px[0], self.sheet.px[1], changed);
-            // Not taken: what changed is kept and handed over again next turn, and until it shows the sheet takes no press (its
-            // controls are the new picture's, what shows is the old one: verify2).
-            self.sheet_unshown = sheet_unshown_after(shown, changed, &mut self.sheet.changed);
+        #[cfg(windows)]
+        if let (Some(top), Some((dev, ctx))) = (page_at, device_now) {
+            {
+                {
+                    let dev_id = windows::core::Interface::as_raw(&dev) as usize;
+                    if self.gpu_sheet.as_ref().is_none_or(|(id, _)| *id != dev_id) {
+                        match super::gpu_sheet::GpuSheetRenderer::new(dev.clone(), ctx.clone()) {
+                            Ok(r) => self.gpu_sheet = Some((dev_id, r)),
+                            Err(e) => {
+                                super::super::vr_log::line(&format!("vr gpu sheet unavailable, falling back to CPU painter: {e}")); // i18n: not shown (a log's line)
+                                self.gpu_sheet = None;
+                                self.gpu_sheet_failed = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some((_, gpu)) = self.gpu_sheet.as_mut() {
+                let sheet_began = Instant::now();
+                let mut not_shown = Vec::new();
+                let (handles, refused, key) = (&mut self.handles, &mut self.refused, &self.key);
+                let painted = self.panels.paint_vr_gpu(
+                    cx.snap,
+                    top,
+                    |panel, changed| {
+                        if matches!(panel.zone, Zone::SheetBack | Zone::Takeover) {
+                            return;
+                        }
+                        let handle = part_handle(&mut *handles, &mut *refused, overlay, key, panel.zone, &mut short);
+                        if handle == 0 || !presenter.show_part(overlay, handle, panel.pixels(), panel.px[0], panel.px[1], changed) {
+                            not_shown.push(panel.zone);
+                        }
+                    },
+                    gpu,
+                );
+                self.panels.not_presented(&not_shown);
+                match painted {
+                    Ok(updated) => {
+                        let to_present = updated.or_else(|| {
+                            if !self.sheet_unshown {
+                                return None;
+                            }
+                            let back_px = self.panels.list.iter().find(|p| p.zone == Zone::SheetBack)?.px;
+                            let page_px = self.panels.takeover.as_ref()?.px;
+                            (gpu.has_back(back_px) && gpu.has_page(page_px)).then_some((top, back_px))
+                        });
+                        if let Some((compose_top, back_px)) = to_present {
+                            let handle = part_handle(&mut self.handles, &mut self.refused, overlay, &self.key, Zone::SheetBack, &mut short);
+                            let shown = handle != 0
+                                && presenter.present_rendered(overlay, handle, back_px[0], back_px[1], |_, _, dst| {
+                                    gpu.compose_vr_sheet(dst, compose_top)
+                                }) == Some(true);
+                            self.sheet_unshown = !shown;
+                            if shown {
+                                sheet_presented = Some(sheet_began.elapsed());
+                            }
+                        }
+                        handled_by_gpu = true;
+                    }
+                    Err(e) => {
+                        super::super::vr_log::line(&format!("vr gpu sheet render failed, falling back to CPU painter: {e}")); // i18n: not shown (a log's line)
+                        self.gpu_sheet = None;
+                        self.gpu_sheet_failed = true;
+                        for p in self.panels.list.iter_mut().filter(|p| p.zone == Zone::SheetBack) {
+                            p.dirty = true;
+                            p.painted = false;
+                        }
+                        if let Some(p) = self.panels.takeover.as_mut() {
+                            p.dirty = true;
+                            p.painted = false;
+                        }
+                    }
+                }
+            }
+        }
+
+        if !handled_by_gpu {
+            let (handles, refused, key) = (&mut self.handles, &mut self.refused, &self.key);
+            let worker_sheet = self.panels.stage.async_pages && page_at.is_some();
+            let sheet = &mut self.sheet;
+            let mut not_shown = Vec::new();
+            let sheet_began = Instant::now();
+            self.panels.paint(cx.snap, |panel, changed| {
+                if let (Some(top), Zone::SheetBack | Zone::Takeover) = (page_at, panel.zone) {
+                    if worker_sheet { return; }
+                    match panel.zone {
+                        Zone::SheetBack => sheet.back(panel.pixels(), panel.px, top, changed),
+                        _ => sheet.page(panel.pixels(), panel.px, top, changed),
+                    }
+                    return;
+                }
+                // A newly opened sheet gets its back on the next layout turn; wait for that
+                // rather than submitting its page as a second, overlapping overlay.
+                if panel.zone == Zone::Takeover { return; }
+                let handle = part_handle(&mut *handles, &mut *refused, overlay, key, panel.zone, &mut short);
+                if handle == 0 || !presenter.show_part(overlay, handle, panel.pixels(), panel.px[0], panel.px[1], changed) {
+                    not_shown.push(panel.zone);
+                }
+            });
+            self.panels.not_presented(&not_shown);
+            if worker_sheet { if let Some(picture) = self.panels.take_sheet_picture() { self.sheet.adopt(picture); } }
+            if let Some(top) = page_at.filter(|_| !worker_sheet) {
+                if !self.sheet.page {
+                    if let Some(page) = self.panels.takeover.as_ref().filter(|p| p.painted) {
+                        self.sheet.page(page.pixels(), page.px, top, [0, 0, page.px[0], page.px[1]]);
+                    }
+                }
+            }
+            if let Some(changed) = self.sheet.changed.take() {
+                let handle = part_handle(&mut self.handles, &mut self.refused, overlay, &self.key, Zone::SheetBack, &mut short);
+                let shown = handle != 0 && presenter.show_part(overlay, handle, self.sheet.pixels(), self.sheet.px[0], self.sheet.px[1], changed);
+                // Not taken: what changed is kept and handed over again next turn, and until it shows the sheet takes no press (its
+                // controls are the new picture's, what shows is the old one: verify2).
+                self.sheet_unshown = sheet_unshown_after(shown, changed, &mut self.sheet.changed);
+                if shown {
+                    sheet_presented = Some(sheet_began.elapsed());
+                }
+            }
         }
         if short {
             let gone = self.give_back_hidden(overlay, presenter);
@@ -5768,6 +5907,7 @@ impl OrbitVr {
         }
         let up: Vec<Zone> = self.panels.all().map(|p| p.zone).collect();
         self.give_back_camera_parts(cx, &up);
+        sheet_presented
     }
 
     fn release_closed_triggers(&mut self, cx: &mut Cx<'_, '_>) {
@@ -5784,6 +5924,10 @@ impl OrbitVr {
         #[cfg(windows)]
         self.panels.video_visibility(cx.snap, true, false);
         self.sheet.leave();
+        #[cfg(windows)]
+        if let Some((_, gpu)) = self.gpu_sheet.as_mut() {
+            gpu.clear_caches();
+        }
         self.camera_squeezes = Default::default();
         self.release_closed_triggers(cx);
         self.grip_block.release();

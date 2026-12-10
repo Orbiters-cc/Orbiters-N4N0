@@ -88,7 +88,9 @@ pub fn wheel(to: f32, notches: f32, max: f32, elastic: bool, rest: impl Fn(f32) 
     let wanted = to - notches * NOTCH;
     let within = wanted.clamp(0.0, max);
     let kick = (elastic && wanted != within).then(|| (wanted - within).signum() * WHEEL_KICK);
-    (rest(within), kick)
+    // Whole detents snap cleanly to row tops; smooth/high-resolution fractional notches glide freely without snapping back.
+    let target = if notches.abs() >= 0.99 || within <= 0.0 || within >= max { rest(within) } else { within };
+    (target, kick)
 }
 
 /// Where a list from nought to `max` comes to rest near `to`, its first row whole: the nearest of its rows' `tops`, or its very end.
@@ -223,5 +225,15 @@ mod tests {
         let mut bounce = -WHEEL_KICK;
         let (_, v, _) = glide(300.0, 800.0, 0.0, max, 1.0 / 72.0, true, &mut bounce);
         assert!(bounce == 0.0 && v > 0.0);
+    }
+
+    #[test]
+    fn fractional_high_res_wheel_notches_do_not_snap_back_to_current_row() {
+        let rows = |to: f32| rest_on(to, 1000.0, (0..10).map(|i| i as f32 * 190.0));
+        let (to, kick) = wheel(0.0, -0.25, 1000.0, true, rows);
+        assert_eq!(kick, None);
+        assert!((to - 45.0).abs() < 0.01, "expected smooth 45-unit target, got {to}");
+        let (to2, _) = wheel(to, -0.25, 1000.0, true, rows);
+        assert!((to2 - 90.0).abs() < 0.01, "expected smooth accumulation to 90, got {to2}");
     }
 }

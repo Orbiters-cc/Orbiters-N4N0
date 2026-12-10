@@ -152,6 +152,11 @@ impl TurnMeter {
         }
     }
 
+    /// An overlay sheet frame was presented at `at` with paint+present work `paint_took`.
+    pub fn presented(&mut self, at: Instant, paint_took: Duration) {
+        self.live.presented(at, paint_took);
+    }
+
     /// VRChat's frames the compositor showed since the last turn.
     pub fn frames(&mut self, fresh: &[Frame], refresh_hz: Option<f32>) {
         self.live.frames(fresh, refresh_hz);

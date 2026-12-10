@@ -102,6 +102,12 @@ pub mod look {
         });
     }
 
+    /// This test thread's look made retro or modern (the look is a test thread's own: [`chosen`]).
+    #[cfg(test)]
+    pub(crate) fn set_retro_for_test(retro: bool) {
+        choose([0x00, 0xda, 0x6d], retro, false);
+    }
+
     /// Whether the retro look is chosen.
     pub fn retro() -> bool {
         super::render_settings().map_or_else(|| chosen(|c| c.retro.load(Ordering::Relaxed)), |s| s.theme == orbiters_core::settings::MenuLook::Retro)
@@ -2799,6 +2805,18 @@ pub fn in_ramp(pixels: &mut [u8], width: u32, changed: [u32; 4], ramp: &[[u8; 3]
             }
         }
     }
+}
+
+/// Consumes the frame's preserved-colour rectangles and returns `(ramp, keep_rects)` for the GPU post-pass
+/// when Retro look is active (`None` in Modern look, still draining the thread-local lists).
+#[cfg(windows)]
+pub(super) fn take_finish_for_gpu() -> Option<(std::sync::Arc<Vec<[u8; 3]>>, Vec<Rect>)> {
+    let pictures = PICTURES.with(|l| std::mem::take(&mut *l.borrow_mut()));
+    let colours = COLOURS.with(|l| std::mem::take(&mut *l.borrow_mut()));
+    let (ramp, keep_pics) = captured_finish_style()?;
+    let mut rects = if keep_pics { pictures } else { Vec::new() };
+    rects.extend(colours);
+    Some((ramp, rects))
 }
 
 /// What the look chosen does to what was just painted: `out` holds it from `from`. With the retro look, in its one colour, but for its pictures if they keep theirs.
@@ -7617,7 +7635,7 @@ pub fn cell_mask(ring: Ring, px: [u32; 2], pixels_per_unit: f32) -> Vec<u8> {
 
 /// How much of the pixel at `x`, `y` (in a page's pixels, `zoom` a unit) lies inside the sheet it is on: the sheet's back reaches a little under the page's foot, and its
 /// corners are [`look::sheet_radius`]. Only its foot's corners reach the page.
-fn on_the_sheet(x: f32, y: f32, zoom: f32) -> f32 {
+pub(super) fn on_the_sheet(x: f32, y: f32, zoom: f32) -> f32 {
     let foot = 576.0 + (Zone::SheetBack.units().max.y - Zone::Takeover.units().max.y) / PAGE_TO_SHEET;
     let (u, v) = (x / zoom, y / zoom);
     // The retro look's corners are cut straight across, as it draws the sheet's ground ([`super::retro::SHEET_CUT`]).

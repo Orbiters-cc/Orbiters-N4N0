@@ -184,6 +184,42 @@ impl Presenter {
         let _ = handle;
     }
 
+    /// Shows a GPU-rendered sheet on `handle` directly via D3D11 without CPU pixel copies.
+    /// Returns `Some(true)` if presented on GPU, `Some(false)` if refused (device lost/fell back), or `None` if no D3D11 device is active.
+    #[cfg(windows)]
+    fn present_rendered(
+        &mut self,
+        overlay: &vr::Overlay,
+        handle: vr::OverlayHandle,
+        width: u32,
+        height: u32,
+        render: impl FnOnce(&windows::Win32::Graphics::Direct3D11::ID3D11Device, &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext, &windows::Win32::Graphics::Direct3D11::ID3D11Texture2D) -> Result<(), String>,
+    ) -> Option<bool> {
+        let gpu = self.device()?;
+        let failed = match gpu.present_rendered(overlay, handle, width, height, render) {
+            Ok(()) => {
+                self.refusals = 0;
+                return Some(true);
+            }
+            Err(vr::gpu::PresentError::DeviceLost(e)) => (e, DEVICE_RETRY),
+            Err(vr::gpu::PresentError::Refused(e)) => {
+                self.refusals += 1;
+                (e, after_refusals(self.refusals))
+            }
+        };
+        log_warn!("{}; raw pixels for {} s", failed.0, failed.1.as_secs());
+        self.gpu = None;
+        self.retry = Some(Instant::now() + failed.1);
+        Some(false)
+    }
+
+    /// The D3D11 device & context owned by this presenter, when active (used by `GpuSheetRenderer`).
+    #[cfg(windows)]
+    fn d3d11(&mut self) -> Option<(windows::Win32::Graphics::Direct3D11::ID3D11Device, windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext)> {
+        let gpu = self.device()?;
+        Some((gpu.device().clone(), gpu.context().clone()))
+    }
+
     /// Shows a whole picture on `handle`.
     fn show(&mut self, overlay: &vr::Overlay, handle: vr::OverlayHandle, rgba: &[u8], width: u32, height: u32) {
         self.show_part(overlay, handle, rgba, width, height, [0, 0, width, height]);
@@ -419,18 +455,33 @@ pub struct Canvas {
     restyle_off: bool,
     /// A frame was painted: its interface has its fonts (egui has none to ask about before a first frame).
     ran: bool,
+    /// The software painter was handed textures the GPU sheet's bank never had (a frame painted here rather than tessellated for the GPU): the
+    /// next GPU frame starts its bank over, under a new id, with every picture and the fonts' atlas whole.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    gpu_behind: bool,
     #[cfg(test)]
     pub(crate) direct_paints: usize,
 }
 
+/// Output of running egui layout + tessellation on a [`Canvas`] without invoking the CPU rasterizer.
+#[cfg(windows)]
+pub(crate) struct TessellatedFrame {
+    pub primitives: Vec<egui::epaint::ClippedPrimitive>,
+    pub textures_delta: egui::TexturesDelta,
+    pub pixels_per_point: f32,
+    pub picture_look: Option<orbiters_ui::software::PictureLook>,
+}
+
 impl Canvas {
     fn next_id() -> u64 { static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1); NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
-    fn pixel_size(&self) -> [u32; 2] { [(self.size.x * self.zoom).round() as u32, (self.size.y * self.zoom).round() as u32] }
+    #[cfg(windows)]
+    pub(crate) fn id(&self) -> u64 { self.id }
+    pub(crate) fn pixel_size(&self) -> [u32; 2] { [(self.size.x * self.zoom).round() as u32, (self.size.y * self.zoom).round() as u32] }
     pub fn new(width: u32, height: u32) -> Self {
         let ctx = egui::Context::default();
         orbiters_ui::install(&ctx);
         let textures = PaintTextures::of(&ctx);
-        Self { id: Self::next_id(), ctx, textures, painter: Software::new(width, height), size: egui::vec2(width as f32, height as f32), zoom: 1.0, restyle: None, restyle_off: false, ran: false, #[cfg(test)] direct_paints: 0 }
+        Self { id: Self::next_id(), ctx, textures, painter: Software::new(width, height), size: egui::vec2(width as f32, height as f32), zoom: 1.0, restyle: None, restyle_off: false, ran: false, gpu_behind: false, #[cfg(test)] direct_paints: 0 }
     }
 
     /// One of `width` x `height` pixels drawn at `zoom` pixels a point (a panel that scales with what it stands beside: text
@@ -494,6 +545,53 @@ impl Canvas {
         self.textures.0.read().meta(egui::TextureId::Managed(0)).map_or(0, |m| m.size[0] * m.size[1] * 8)
     }
 
+    /// Runs egui layout and tessellation without invoking CPU rasterization (used by the Windows D3D11 sheet renderer).
+    #[cfg(windows)]
+    pub(crate) fn tessellate_frame(&mut self, time: f64, mut draw: impl FnMut(&egui::Painter)) -> TessellatedFrame {
+        let mut input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), self.size)), time: Some(time), ..Default::default() };
+        input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(self.zoom), ..Default::default() });
+        let (restyle, size) = (self.restyle.filter(|_| !self.restyle_off), self.size);
+        orbiters_ui::follow(&self.ctx);
+        self.ran = true;
+        let phase = Instant::now();
+        let mut full = self.ctx.run_ui(input, |ui| {
+            draw(ui.painter());
+            if let Some(pass) = restyle {
+                pass(ui.ctx(), ui.layer_id(), size);
+            }
+        });
+        orbiters_ui::text_audit::record(&full.shapes);
+        record_phase(0, phase.elapsed());
+        let picture_look = self.restyle.and_then(|_| orbit::panels::look::picture_look());
+        // egui hands a texture over once: the software painter is given it too, so that a sheet that falls back to it (the GPU path lost, refused
+        // or switched off) still has every picture and its fonts. The images are shared, not copied; what it keeps is what it kept before the
+        // GPU path existed.
+        self.pictures_now();
+        if std::mem::take(&mut self.gpu_behind) {
+            // What egui handed the software painter meanwhile (letters drawn for the first time, pictures) never reached the GPU's bank: a new id has
+            // it start over (the fonts' atlas is taken whole when missing), and every picture goes with this frame, before what the frame changes.
+            self.id = Self::next_id();
+            let mut owed = egui::TexturesDelta::default();
+            for (id, image, options) in self.painter.texture_images() {
+                if id != egui::TextureId::default() {
+                    owed.set.entry(id).or_default().push(egui::epaint::ImageDelta::full(egui::ImageData::Color(image), options));
+                }
+            }
+            for (id, deltas) in full.textures_delta.set.drain() {
+                owed.set.entry(id).or_default().extend(deltas);
+            }
+            owed.free.extend(full.textures_delta.free.drain());
+            full.textures_delta = owed;
+        }
+        let mut mirror = full.textures_delta.clone();
+        self.painter.set_textures(&mut mirror);
+        self.painter.free_textures(&mut mirror);
+        let phase = Instant::now();
+        let primitives = self.ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
+        record_phase(1, phase.elapsed());
+        TessellatedFrame { primitives, textures_delta: full.textures_delta, pixels_per_point: full.pixels_per_point, picture_look }
+    }
+
     /// Paints a frame (RGBA, premultiplied, transparent where nothing was drawn): only what changed is painted again,
     /// and [`Canvas::damage`] says where.
     pub fn paint(&mut self, time: f64, draw: impl FnMut(&egui::Painter)) -> &[u8] {
@@ -515,6 +613,7 @@ impl Canvas {
         record_phase(0, phase.elapsed());
         self.pictures_now();
         let phase = Instant::now();
+        self.gpu_behind |= !full.textures_delta.is_empty();
         self.painter.set_textures(&mut full.textures_delta);
         self.fonts_whole();
         let primitives = self.ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
@@ -547,6 +646,7 @@ impl Canvas {
         record_phase(0, phase.elapsed());
         self.pictures_now();
         let phase = Instant::now();
+        self.gpu_behind |= !full.textures_delta.is_empty();
         self.painter.set_textures(&mut full.textures_delta);
         self.fonts_whole();
         let primitives = self.ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
@@ -913,6 +1013,9 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let mut refresh_read = Instant::now();
     let mut meter = crate::perf::TurnMeter::new("overlay", Instant::now());
     meter.headset(steamvr.string_property(0, vr::prop::MODEL_NUMBER));
+    #[cfg(windows)]
+    let vr_timer = orbit::pacing::HighResTimer::new();
+    let mut vr_pacer = orbit::pacing::ScrollPacer::new(refresh_hz.unwrap_or(90.0));
     crate::flight::start("overlay", format!("display rate {refresh_hz:?} Hz")); // i18n: not shown (flight recorder)
     let mut flight_modes = (false, false);
     loop {
@@ -1215,6 +1318,9 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             let began = Instant::now();
             let turn = orbit.update(cx);
             stall.note(began.elapsed(), || orbit.doing());
+            if let Some(paint_took) = turn.sheet_presented {
+                meter.presented(Instant::now(), paint_took);
+            }
             if turn.clicked {
                 sounds.click();
             }
@@ -1456,11 +1562,27 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 || t.translate.running() && vrchat_scene
                 || snap.capture.state != crate::state::CaptureState::Idle
                 || actions.timing_taps(Instant::now());
-            let end = turn + turn_length(Calm { in_world: vrchat_scene, worn, dashboard, ours });
+            let orbit_animating = t.orbit.as_ref().is_some_and(|o| o.animating());
+            if let Some(hz) = refresh_hz {
+                vr_pacer.set_refresh_hz(hz);
+            }
+            let pace = vr_pacer.step(orbit_animating, false, Instant::now());
+            let base_turn = turn_length(Calm { in_world: vrchat_scene, worn, dashboard, ours });
+            let target_turn = if pace.high_res { base_turn.min(pace.interval) } else { base_turn };
+            // While something moves, one turn each refresh just after its vsync, where SteamVR says where that is.
+            let since_vsync = pace.high_res.then(|| steamvr.time_since_vsync()).flatten();
+            let end = match (since_vsync, refresh_hz) {
+                (Some(since), Some(hz)) => Instant::now() + orbit::pacing::until_after_vsync(hz, since, orbit::pacing::AFTER_VSYNC),
+                _ => turn + target_turn,
+            };
             while Instant::now() < end {
                 let now = Instant::now();
                 let left = end.saturating_duration_since(now);
-                std::thread::sleep(worlds::pacing::service_slice(left, t.menu.worlds.view.wake_after(now)));
+                let slice = worlds::pacing::service_slice(left, t.menu.worlds.view.wake_after(now));
+                #[cfg(windows)]
+                vr_timer.sleep(slice, pace.high_res);
+                #[cfg(not(windows))]
+                std::thread::sleep(slice);
                 if t.menu.worlds.view.active() {
                     let began = Instant::now();
                     t.menu.worlds.view.update(&overlay, &steamvr);
@@ -1529,6 +1651,55 @@ fn thumbnail() -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    /// A canvas whose frames went to the GPU sheet still paints its pictures and letters on the software painter it falls back to: egui gives
+    /// each texture once, and the frame the GPU took had it.
+    #[cfg(windows)]
+    #[test]
+    fn a_canvas_drawn_on_the_gpu_keeps_its_pictures_for_the_software_painter() {
+        use egui::{pos2, vec2, Color32, ColorImage, Rect, TextureOptions};
+        let mut canvas = super::Canvas::new(64, 64);
+        let red = canvas.ctx().load_texture("red", ColorImage::new([8, 8], vec![Color32::RED; 64]), TextureOptions::NEAREST);
+        let draw = |p: &egui::Painter| {
+            p.image(red.id(), Rect::from_min_size(pos2(0.0, 0.0), vec2(64.0, 32.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            p.rect_filled(Rect::from_min_size(pos2(0.0, 40.0), vec2(64.0, 24.0)), 0.0, Color32::BLUE);
+        };
+        // Two frames on the GPU: the picture and the fonts' atlas go with the first.
+        // (what the GPU would have taken from the frames is dropped here, as the GPU path takes it)
+        canvas.tessellate_frame(1.0, draw).textures_delta.clear();
+        canvas.tessellate_frame(2.0, draw).textures_delta.clear();
+        let pixels = canvas.paint(3.0, draw).to_vec();
+        let at = |x: usize, y: usize| &pixels[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4];
+        assert_eq!(at(32, 16), &[255, 0, 0, 255], "the picture is missing once the sheet falls back to the software painter");
+        assert_eq!(at(32, 52), &[0, 0, 255, 255], "a filled shape (the atlas's white texel) is missing");
+    }
+
+    /// The other way: a canvas painted in software (the headset's presenter without a device yet, a report's picture) and then drawn on the GPU hands
+    /// the GPU's bank what egui gave the software painter meanwhile: the bank starts over (a new id: the fonts' atlas taken whole) with every picture,
+    /// once. Letters first drawn in software were missing from the GPU sheet, pictures too.
+    #[cfg(windows)]
+    #[test]
+    fn a_canvas_painted_in_software_hands_the_gpu_what_it_missed_once() {
+        use egui::{pos2, vec2, Color32, ColorImage, Rect, TextureOptions};
+        let mut canvas = super::Canvas::new(64, 64);
+        let red = canvas.ctx().load_texture("red", ColorImage::new([8, 8], vec![Color32::RED; 64]), TextureOptions::NEAREST);
+        let draw = |p: &egui::Painter| {
+            p.image(red.id(), Rect::from_min_size(pos2(0.0, 0.0), vec2(64.0, 32.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        };
+        let _ = canvas.paint(1.0, draw);
+        let before = canvas.id();
+        let mut frame = canvas.tessellate_frame(2.0, draw);
+        assert_ne!(canvas.id(), before, "the GPU's bank keeps what it had, without the letters and pictures painted in software");
+        let given = frame.textures_delta.set.get(&red.id()).is_some_and(|d| d.iter().any(|d| d.pos.is_none() && d.options == TextureOptions::NEAREST));
+        frame.textures_delta.clear();
+        assert!(given, "the picture painted in software is not handed to the GPU");
+        let id = canvas.id();
+        let mut again = canvas.tessellate_frame(3.0, draw);
+        let resent = !again.textures_delta.set.is_empty();
+        again.textures_delta.clear();
+        assert_eq!(canvas.id(), id, "the bank started over again with nothing painted in software");
+        assert!(!resent, "the pictures handed over again with nothing painted in software");
+    }
+
     use super::*;
 
     /// L-fullscreen-resize: a page's canvas taken to another size and back (VRChat's window full screen, then windowed again) still draws its text: the textures its

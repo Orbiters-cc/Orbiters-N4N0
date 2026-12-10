@@ -12,6 +12,8 @@ path = "src/main.rs"
 [features]
 default = []
 sandbox-eye-recording = []
+# `--orbit-scroll-bench` (overlay/orbit/scroll_bench.rs): the overlay's scroll measurements, for a developer's build only.
+scroll-bench = []
 
 [dependencies]
 parking_lot = "0.12"

@@ -69,6 +69,9 @@ crates/orbiters-desktop/src/harness.rs
 # The test binary's own crash report.
 crates/orbiters-desktop/src/test_crash.rs
 crates/orbiters-desktop/src/overlay/orbit/paint_bench.rs
+crates/orbiters-desktop/src/overlay/orbit/scroll_bench.rs
+crates/orbiters-desktop/src/overlay/orbit/gpu_sheet.rs
+crates/orbiters-desktop/src/overlay/orbit/dcomp.rs
 crates/orbiters-desktop/src/overlay_soak.rs
 
 # CPU paint worker: thread names and developer assertions only.
@@ -159,3 +162,7 @@ crates/orbiters-desktop/src/flight.rs
 crates/orbiters-n4n0-core/src/locomotion
 # Avatar thumbnail photoshoot screenshot fixtures (batch 1211): sample names and synthetic images for renders.
 crates/orbiters-desktop/src/pages/projects/photoshoot/fixtures.rs
+# The sheets over a real desktop VRChat (batch 1211, ignored live test): event names and file names of a developer's harness.
+crates/orbiters-desktop/src/overlay/orbit/desktop/live.rs
+# The sheets as SteamVR overlays in the VR sandbox (batch 1211, ignored live test): event and file names of a developer's harness.
+crates/orbiters-desktop/src/overlay/orbit/vr/live.rs

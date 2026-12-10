@@ -466,6 +466,25 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     }
 }
 
+/// The heatmap the heatmap scenes show: the made-up sample, or a view the live read wrote
+/// (`examples/presence_live.rs --dump`, from copies of a real VRCX history) when `ORBITERS_SHOT_HEATMAP` names its file.
+/// Such pictures show real people's habits: they stay on the computer that made them.
+pub(super) fn shown_heatmap(
+    person: &str,
+    sample: impl FnOnce() -> orbiters_core::presence_history::PresenceHeatmap,
+) -> orbiters_core::presence_history::PresenceHeatmap {
+    let read = std::env::var_os("ORBITERS_SHOT_HEATMAP")
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice::<orbiters_core::presence_history::PresenceHeatmap>(&bytes).ok());
+    match read {
+        Some(mut hm) => {
+            hm.person = person.to_string();
+            hm
+        }
+        None => sample(),
+    }
+}
+
 /// Where the pointer is for Home's Customize (its hint), in a 1440 × 900 window.
 const OPTIONS_CUSTOMIZE: egui::Pos2 = egui::Pos2 { x: 960.0, y: 92.0 };
 
@@ -1348,7 +1367,9 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, fram
         }
         "launcher-modal-heatmap" | "launcher-modal-heatmap-scrolled" if f == 30 => {
             state.open_profile(ctx, nova, Rect::from_min_size(pos2(954.0, 348.0), vec2(306.0, 54.0)));
-            state.stand_in_heatmap(orbiters_core::presence_history::sample_heatmap(nova, orbiters_core::presence_history::Period::Days90, NOW));
+            state.stand_in_heatmap(shown_heatmap(nova, || {
+                orbiters_core::presence_history::sample_heatmap(nova, orbiters_core::presence_history::Period::Days90, NOW)
+            }));
         }
         "launcher-modal-heatmap-short" if f == 30 => {
             state.open_profile(ctx, nova, Rect::from_min_size(pos2(954.0, 348.0), vec2(306.0, 54.0)));

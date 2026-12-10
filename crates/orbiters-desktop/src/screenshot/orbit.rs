@@ -3250,7 +3250,9 @@ fn social_shots(out: &Path, client: Vec2, idle: &Facts) -> anyhow::Result<()> {
     {
         let mut hm_snap = snap.clone();
         let now = orbiters_core::launcher_seen::now();
-        let sample = orbiters_core::presence_history::sample_heatmap(&person_id(0), orbiters_core::presence_history::Period::Days90, now);
+        let sample = super::launcher::shown_heatmap(&person_id(0), || {
+            orbiters_core::presence_history::sample_heatmap(&person_id(0), orbiters_core::presence_history::Period::Days90, now)
+        });
         {
             let mut social = (*hm_snap.social).clone();
             social.heatmap_overlay = Some(sample);

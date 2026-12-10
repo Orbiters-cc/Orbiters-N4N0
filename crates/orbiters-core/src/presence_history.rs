@@ -786,12 +786,28 @@ pub struct ExternalPresence {
     pub had_any_table: bool,
 }
 
+// SQLite keeps each value's own storage type whatever the column says, and the tools mix them: VRCX writes `time` as
+// '' (text) on every Online row and a number on Offline rows. A strict typed read fails such a row, and `flatten()`
+// then drops it silently; until batch 1211 that dropped every VRCX Online row. These read any storage type.
+
 fn text_col(r: &rusqlite::Row, i: usize) -> rusqlite::Result<String> {
-    r.get::<_, Option<String>>(i).map(Option::unwrap_or_default)
+    use rusqlite::types::ValueRef;
+    Ok(match r.get_ref(i)? {
+        ValueRef::Text(t) => String::from_utf8_lossy(t).into_owned(),
+        ValueRef::Integer(n) => n.to_string(),
+        ValueRef::Real(x) => x.to_string(),
+        ValueRef::Null | ValueRef::Blob(_) => String::new(),
+    })
 }
 
 fn int_col(r: &rusqlite::Row, i: usize) -> rusqlite::Result<i64> {
-    r.get::<_, Option<i64>>(i).map(Option::unwrap_or_default)
+    use rusqlite::types::ValueRef;
+    Ok(match r.get_ref(i)? {
+        ValueRef::Integer(n) => n,
+        ValueRef::Real(x) if x.is_finite() => x as i64,
+        ValueRef::Text(t) => std::str::from_utf8(t).ok().and_then(|s| s.trim().parse::<f64>().ok()).filter(|x| x.is_finite()).map_or(0, |x| x as i64),
+        _ => 0,
+    })
 }
 
 /// A recorder (VRCX, VRCX-0, VRCNext) is taken as running between two of its own real-time rows (any friend, any kind:
@@ -862,7 +878,9 @@ struct PersonEvidence {
     first_seen: Option<i64>,
 }
 
-fn person_evidence(events: &mut [PresenceEvent], now: i64) -> PersonEvidence {
+/// `last_seen` is the recorder's last row of any kind about this person (a place, a status, an avatar…), and
+/// `currently_online` whether the friends list says they are online now.
+fn person_evidence(events: &mut [PresenceEvent], now: i64, last_seen: Option<i64>, currently_online: bool) -> PersonEvidence {
     events.sort_by_key(|e| e.at);
     let mut ev = PersonEvidence::default();
     let mut open: Option<i64> = None;
@@ -892,8 +910,16 @@ fn person_evidence(events: &mut [PresenceEvent], now: i64) -> PersonEvidence {
         }
     }
     if let Some(on) = open {
-        // Still online at the recorder's last word: online for as long as it kept running.
-        ev.candidates.push(Interval::new(on, now));
+        // Online at the recorder's last word on them. A recorder stops writing about someone who leaves the friends list,
+        // Offline included, so silence after that proves nothing: online up to its last row about them, unknown after.
+        // Online now (the friends list says so) carries on to now, unless that Online is too old to be one session.
+        let until = if currently_online && now - on <= MAX_MEASURED_SECS {
+            now
+        } else {
+            last_seen.unwrap_or(on).clamp(on, now)
+        };
+        ev.candidates.push(Interval::new(on, until));
+        ev.unknown.push(Interval::new(until, now));
     }
     if let Some(first) = ev.measured.iter().map(|iv| iv.start).min() {
         ev.first_seen = Some(ev.first_seen.map_or(first, |f| f.min(first)));
@@ -914,11 +940,19 @@ fn person_view(ev: &PersonEvidence, uptime: &[Interval], now: i64) -> (Vec<Inter
     (online.clone(), merge_intervals(observed, 0))
 }
 
-/// Times of every row of `table`'s `column` that parse ([`recorded_at`]), when the table exists.
-fn row_times(db: &Connection, table: &str, column: &str, out: &mut Vec<i64>) -> bool {
-    let Ok(mut q) = db.prepare(&format!("SELECT \"{column}\" FROM \"{table}\"")) else { return false }; // i18n: not shown (SQL)
-    if let Ok(rows) = q.query_map([], |r| text_col(r, 0)) {
-        out.extend(rows.flatten().filter_map(|s| recorded_at(&s)));
+/// Times of every row of `table` (its `column`) that parse ([`recorded_at`]) into `out`, and the latest of `person`'s own
+/// rows (by `who`) into `last_seen`, when the table exists.
+fn row_times(db: &Connection, table: &str, column: &str, who: &str, person: &str, out: &mut Vec<i64>, last_seen: &mut Option<i64>) -> bool {
+    let sql = format!("SELECT \"{column}\", \"{who}\" FROM \"{table}\""); // i18n: not shown (SQL)
+    let Ok(mut q) = db.prepare(&sql) else { return false };
+    if let Ok(rows) = q.query_map([], |r| Ok((text_col(r, 0)?, text_col(r, 1)?))) {
+        for (at, user) in rows.flatten() {
+            let Some(at) = recorded_at(&at) else { continue };
+            out.push(at);
+            if user == person {
+                *last_seen = Some(last_seen.map_or(at, |l| l.max(at)));
+            }
+        }
     }
     true
 }
@@ -927,7 +961,8 @@ fn row_times(db: &Connection, table: &str, column: &str, out: &mut Vec<i64>) -> 
 ///
 /// - `"{prefix}_feed_online_offline"` is per account by its prefix. `person`'s Online→Offline spans count where VRCX
 ///   was running (its own feed rows of every kind at most [`RECORDER_GAP_SECS`] apart, or a span it measured itself in
-///   `time`), with no fixed cap; a missed Offline (Online then Online) leaves that stretch unknown for `person`.
+///   `time`), with no fixed cap; a missed Offline (Online then Online) leaves that stretch unknown for `person`, and a
+///   last Online with no Offline counts up to VRCX's last row about them (unknown after), or to now while they are online.
 /// - `gamelog_location` and `gamelog_join_leave` are read ONLY when the table has an `owner_id` column AND `account`
 ///   resolves to a positive `owners.id` (NEVER `owner_id = 0`, NEVER unscoped legacy tables). Only stays with a positive
 ///   recorded `time` count. They never count as VRCX running: VRCX writes them from old logs too.
@@ -937,7 +972,7 @@ pub fn read_vrcx_presence(
     prefix: &str,
     person: &str,
     now: i64,
-    _currently_online: bool,
+    currently_online: bool,
 ) -> ExternalPresence {
     let mut res = ExternalPresence::default();
     if !prefix.chars().all(|c| c.is_ascii_alphanumeric()) {
@@ -948,6 +983,7 @@ pub fn read_vrcx_presence(
     let mut rows_at: Vec<i64> = Vec::new();
     let mut measured_all: Vec<Interval> = Vec::new();
     let mut person_ev = PersonEvidence::default();
+    let mut person_events: Vec<PresenceEvent> = Vec::new();
 
     // 1. Every friend's transitions (the person's, and everyone's as proof VRCX ran).
     let feed_table = format!("{prefix}_feed_online_offline");
@@ -973,16 +1009,21 @@ pub fn read_vrcx_presence(
             }
         }
         for (uid, mut events) in by_user {
-            let ev = person_evidence(&mut events, now);
-            measured_all.extend(ev.measured.iter().copied());
             if uid == person {
-                person_ev = ev;
+                person_events = events;
+                continue;
             }
+            measured_all.extend(person_evidence(&mut events, now, None, false).measured);
         }
     }
-    // Other real-time feeds of the same account: more proof that VRCX ran.
+    // Other real-time feeds of the same account: more proof that VRCX ran, and the person's last row.
+    let mut last_seen = person_events.iter().map(|e| e.at).max();
     for kind in ["gps", "status", "avatar", "bio"] {
-        row_times(db, &format!("{prefix}_feed_{kind}"), "created_at", &mut rows_at);
+        row_times(db, &format!("{prefix}_feed_{kind}"), "created_at", "user_id", person, &mut rows_at, &mut last_seen);
+    }
+    if !person_events.is_empty() {
+        person_ev = person_evidence(&mut person_events, now, last_seen, currently_online);
+        measured_all.extend(person_ev.measured.iter().copied());
     }
 
     // 2. Owner's own VRChat world stays from `gamelog_location`: strictly scoped by positive `owner_id`.
@@ -1063,12 +1104,13 @@ fn finish_external(
 /// `friend_online → friend_offline` spans count where VRCNext was running (its `friend_events` rows of every kind at
 /// most [`RECORDER_GAP_SECS`] apart); VRCNext measures no durations. Owner stays are `instance_join` rows with a valid
 /// `left_at` (never a made-up length).
-pub fn read_vrcnext_presence(db: &Connection, person: &str, now: i64, _currently_online: bool) -> ExternalPresence {
+pub fn read_vrcnext_presence(db: &Connection, person: &str, now: i64, currently_online: bool) -> ExternalPresence {
     let mut res = ExternalPresence::default();
     let mut rows_at: Vec<i64> = Vec::new();
     let mut person_ev = PersonEvidence::default();
+    let mut last_seen: Option<i64> = None;
 
-    if row_times(db, "friend_events", "timestamp", &mut rows_at) {
+    if row_times(db, "friend_events", "timestamp", "friend_id", person, &mut rows_at, &mut last_seen) {
         res.had_any_table = true;
     }
     if let Ok(mut q) = db.prepare(
@@ -1081,7 +1123,7 @@ pub fn read_vrcnext_presence(db: &Connection, person: &str, now: i64, _currently
                     recorded_at(&at_str).map(|at| PresenceEvent { at, online: kind == "friend_online", duration_secs: None })
                 })
                 .collect();
-            person_ev = person_evidence(&mut events, now);
+            person_ev = person_evidence(&mut events, now, last_seen, currently_online);
         }
     }
 
@@ -2667,6 +2709,51 @@ mod tests {
         }
         assert_eq!(hm.friend.share_at(0, 5), 100);
         assert!(hm.friend.is_observed(0, 7) && hm.friend.share_at(0, 7) == 0);
+    }
+
+    /// Live read (batch 1211): VRCX writes `time` as '' (text) on every Online row. A typed read failed those rows and
+    /// dropped them all, so only the time VRCX measured since its last restart was ever counted (for a friend who stays
+    /// on for days, a small part of it). Here VRCX restarted (a 20-minute silence) two hours before the friend left: the
+    /// whole session counts.
+    #[test]
+    fn online_rows_whose_time_is_text_are_read_and_a_restart_keeps_the_whole_session() {
+        let t0 = utc(2026, 11, 2, 0, 0);
+        let now = t0 + 2 * 86_400;
+        let mut busy = every(t0 - 600, now, 600);
+        busy.retain(|&t| !(t0 + 6 * 3600 - 1200..t0 + 6 * 3600).contains(&t)); // the restart
+        let (db, p) = vrcx_db(&[(ALICE, t0 + 8 * 3600, "Offline", 2 * 3600 * 1000)], &busy);
+        db.execute(
+            &format!("INSERT INTO \"{p}_feed_online_offline\" (created_at, user_id, type, time) VALUES (?1, ?2, 'Online', '')"),
+            params![iso(t0), ALICE],
+        )
+        .unwrap();
+        let ext = read_vrcx_presence(&db, Some(ME), &p, ALICE, now, false);
+        assert_eq!(ext.friend_intervals, vec![Interval::new(t0, t0 + 8 * 3600)], "the Online row is read; VRCX ran throughout");
+    }
+
+    /// Live read (batch 1211): a friend's last row in every tool was an Online more than a year ago (a recorder stops
+    /// writing about someone who leaves the friends list, Offline included). Running on, the recorder proves nothing
+    /// about them: online up to its last row about them, no data after, never a year of play.
+    #[test]
+    fn a_last_online_counts_to_the_last_row_about_them_and_no_data_after() {
+        let t0 = utc(2026, 11, 2, 0, 0); // a Monday
+        let now = t0 + 3 * 86_400;
+        let (db, p) = vrcx_db(&[(ALICE, t0 + 3600, "Online", 0)], &every(t0, now, 1200));
+        db.execute(&format!("INSERT INTO \"{p}_feed_gps\" (created_at, user_id) VALUES (?1, ?2)"), params![iso(t0 + 3 * 3600), ALICE]).unwrap();
+        let ext = read_vrcx_presence(&db, Some(ME), &p, ALICE, now, false);
+        assert_eq!(ext.friend_intervals, vec![Interval::new(t0 + 3600, t0 + 3 * 3600)], "to their last place change");
+        assert_eq!(ext.friend_observed, vec![Interval::new(t0 + 3600, t0 + 3 * 3600)], "nothing known about them after");
+        let hm = aggregate_with_tz(ALICE, &raw_of(&ext), Period::Days7, now, &|_| 0);
+        assert!((hm.friend_hours - 2.0).abs() < 0.01);
+        assert!(!hm.friend.is_observed(1, 12), "a day later: no data, not online and not 0%");
+
+        // The friends list says they are online now: the session runs on to now (a long stay in one world writes nothing).
+        let ext = read_vrcx_presence(&db, Some(ME), &p, ALICE, now, true);
+        assert_eq!(ext.friend_intervals, vec![Interval::new(t0 + 3600, now)]);
+        // …but never from an Online too old to be one session.
+        let later = t0 + 30 * 86_400;
+        let ext = read_vrcx_presence(&db, Some(ME), &p, ALICE, later, true);
+        assert_eq!(ext.friend_intervals, vec![Interval::new(t0 + 3600, t0 + 3 * 3600)]);
     }
 
     /// A friend with no history of their own gets nothing from the owner's history: no "since", no source, no cells.

@@ -571,12 +571,23 @@ pub(crate) fn confirm_body(ui: &mut Ui, sealed: &Sealed, art: Option<&egui::Text
         }
         Write::CreatePost { draft, .. } => {
             line(ui, tr("Title"), &draft.title);
-            line(ui, tr("Text"), &draft.text);
+            line(ui, tr("Text"), &draft.wire_text());
             line(ui, tr("Who sees it"), if draft.visibility == Visibility::Public { tr("Anyone, on VRChat's website too") } else { tr("Members of the group") });
             if draft.visibility == Visibility::Group && !draft.role_ids.is_empty() {
                 line(ui, tr("Restricted to"), &draft.role_ids.iter().map(|r| role_label(sealed, r)).collect::<Vec<_>>().join(", "));
             }
             line(ui, tr("Notification"), if draft.send_notification { tr("Yes: members who follow the group's announcements are notified") } else { tr("No") });
+            if draft.group_photo {
+                line(
+                    ui,
+                    tr("Group photo"),
+                    if draft.auto_invite {
+                        tr("Yes — auto-inviting members who ask for 15 min")
+                    } else {
+                        tr("Yes")
+                    },
+                );
+            }
             note(ui, tr("Another moderator, or another computer, can post the same meanwhile: Orbiters only sees what goes from this one."), theme::fg_3());
         }
         Write::DeletePost { post, .. } => {
@@ -1606,6 +1617,9 @@ fn posts(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vrc
     }
     let kept = !state.drafts.failed;
     let Some(o) = state.open.as_mut() else { return };
+    if let Some(status) = cx.snap.social_notice.auto_invite.as_ref().filter(|s| s.group_id == o.id && s.active(crate::controller::unix_ms())) {
+        crate::social_notice_ui::auto_invite_banner(ui, cx.ctl, status);
+    }
     let can_post = o.can(Action::Post);
     if o.composer.is_none() {
         let b = widgets::Button::new(tr("New post")).icon(icons::PLUS).variant(widgets::Variant::Primary).enabled(can_post.allowed() && !busy).id_salt("post-new");
@@ -1707,7 +1721,37 @@ fn composer(ui: &mut Ui, o: &mut Open, busy: bool, kept: bool, acts: &mut Vec<Ac
         }
         widgets::text_field(ui, "post-title", &mut c.draft.title, tr("Title"), ui.available_width(), false);
         c.draft.title = c.draft.title.chars().take(g::POST_TITLE_MAX).collect();
-        multiline(ui, "post-text", &mut c.draft.text, tr("What do you want to tell the group?"), g::POST_TEXT_MAX, 5);
+        let body_chars = c.draft.text.chars().count();
+        let body_cap = if c.draft.group_photo { g::max_post_body_len(true).max(body_chars) } else { g::POST_TEXT_MAX };
+        multiline(ui, "post-text", &mut c.draft.text, tr("What do you want to tell the group?"), body_cap, 5);
+        let wire_chars = if c.draft.text.trim().is_empty() {
+            if c.draft.group_photo { g::GROUP_PHOTO_MARKER_COST } else { 0 }
+        } else {
+            c.draft.wire_text().chars().count()
+        };
+        let over_limit = wire_chars > g::POST_TEXT_MAX;
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let counter = if c.draft.group_photo {
+                    orbiters_i18n::tr!(
+                        "{used} / {max} (+{cost} for [Group photo])",
+                        used = wire_chars,
+                        max = g::POST_TEXT_MAX,
+                        cost = g::GROUP_PHOTO_MARKER_COST
+                    )
+                } else {
+                    format!("{body_chars} / {}", g::POST_TEXT_MAX)
+                };
+                let color = if over_limit {
+                    theme::DANGER
+                } else if wire_chars + 100 >= g::POST_TEXT_MAX {
+                    theme::WARN
+                } else {
+                    theme::fg_3()
+                };
+                ui.label(egui::RichText::new(counter).color(color).size(11.5));
+            });
+        });
         ui.label(egui::RichText::new(tr("Who sees it")).color(theme::fg_3()).size(12.5));
         ui.horizontal(|ui| {
             widgets::segmented(ui, "post-visibility", &mut c.draft.visibility, &[widgets::SegOption::new(Visibility::Group, tr("Members of the group")), widgets::SegOption::new(Visibility::Public, tr("Public"))], true);
@@ -1735,11 +1779,34 @@ fn composer(ui: &mut Ui, o: &mut Open, busy: bool, kept: bool, acts: &mut Vec<Ac
         if c.draft.visibility == Visibility::Public {
             note(ui, tr("A public post can be read by anyone on VRChat's website, members or not."), theme::WARN);
         }
+        let was_photo = c.draft.group_photo;
+        toggle_row(
+            ui,
+            tr("Group photo announcement"),
+            tr("Adds [Group photo] at the end so members with Orbiters - N4N0 get a larger alert, a special sound, and an Invite me button."),
+            &mut c.draft.group_photo,
+        );
+        if c.draft.group_photo && !was_photo {
+            c.draft.send_notification = true;
+        }
+        if c.draft.group_photo {
+            ui.indent("group-photo-auto-invite", |ui| {
+                toggle_row(
+                    ui,
+                    tr("Auto-invite group members who ask (15 min)"),
+                    tr("Automatically answers invite requests from members of this group for 15 minutes after posting. You can stop it at any time."),
+                    &mut c.draft.auto_invite,
+                );
+            });
+        }
         toggle_row(ui, tr("Send a notification"), tr("Members who follow the group's announcements get one. Off unless you turn it on."), &mut c.draft.send_notification);
+        if c.draft.group_photo && !c.draft.send_notification {
+            note(ui, tr("Turn on Send a notification so members receive the group photo alert."), theme::WARN);
+        }
         if !kept {
             note(ui, tr("What you write could not be kept on this computer: it goes if you leave this page."), theme::WARN);
         }
-        let ready = !c.draft.title.trim().is_empty() && !c.draft.text.trim().is_empty();
+        let ready = !c.draft.title.trim().is_empty() && !c.draft.text.trim().is_empty() && !over_limit;
         button_row(ui, |ui| {
             let resp = widgets::Button::new(tr("Review the post")).icon(icons::CHECK).variant(widgets::Variant::Primary).enabled(ready && !busy).id_salt("post-review").show(ui);
             if widgets::activated_fresh(&resp) {

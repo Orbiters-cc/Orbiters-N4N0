@@ -4069,6 +4069,257 @@ pub(super) fn b1210_overlay_input_shots(out: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `--only b1210-avatar-state`: overlay Avatar state sheet (empty state, populated saved states, no locomotion, retro).
+pub(super) fn b1210_avatar_state_shots(out: &Path) -> anyhow::Result<()> {
+    use orbiters_core::settings::MenuLook;
+    use orbiters_n4n0_core::menu::{KeyboardLayout, Menu, PhotoLength, StateRow, Target};
+    use panels::Sheet;
+    let hd = vec2(1280.0, 720.0);
+    let base_idle = Facts {
+        recent: recent(),
+        timer: 3,
+        n4n0: true,
+        desktop: true,
+        can_states: true,
+        beside_wing: true,
+        ..Default::default()
+    };
+
+    let render_states = |file: &str,
+                         rows: Vec<StateRow>,
+                         ready: bool,
+                         loco: Option<&str>,
+                         keep_pose: bool,
+                         theme: MenuLook|
+     -> anyhow::Result<()> {
+        let mut menu = Menu::new(KeyboardLayout::Qwerty, 5, PhotoLength::Standard);
+        menu.open();
+        menu.back_on_the_sheet = true;
+        menu.set_states(rows, ready, if ready { "" } else { "VRChat's avatar is not known yet" });
+        let _ = menu.press(Target::States);
+
+        let mut facts = base_idle.clone();
+        facts.orbit.theme = theme;
+        facts.sheet = Some(Sheet::Menu);
+        facts.sheet_title = "Avatar state".into();
+        facts.keep_pose = keep_pose;
+        // The line exactly as the app makes it: a system id, or "" for an avatar with no add-on N4N0 knows.
+        let view = loco.filter(|id| !id.is_empty()).map(|id| crate::state::LocomotionView { system_id: id.into(), ..Default::default() });
+        facts.states_locomotion = loco.map(|_| panels::states_sheet::locomotion_line(view.as_ref(), true));
+        panels::set_style(&facts.orbit);
+
+        let (w, h) = (hd.x as u32, hd.y as u32);
+        let mut ground = Canvas::new(w, h);
+        stand_in_menu(Around::QuickMenu, hd, &mut ground);
+        let mut image = ground.pixels().to_vec();
+        let back = zones::place(Zone::SheetBack, hd).expect("it fits");
+        let page = zones::place(Zone::Takeover, hd).expect("it fits");
+        let page_px = [page.rect.width() as u32, page.rect.height() as u32];
+        let mut canvas = Canvas::zoomed(page_px[0], page_px[1], page_px[0] as f32 / 1024.0).in_orbit_look();
+        let (back_pixels, back_px) = picture(&back, &facts, None, None);
+        blit(&mut image, w, &back_pixels, back_px, back.rect.min);
+        for _ in 0..2 {
+            canvas.paint(0.0, |p| {
+                panels::states_sheet::draw(p, &menu, facts.states_locomotion.as_ref(), facts.keep_pose, None, None);
+            });
+        }
+        let from = canvas.pixels().to_vec();
+        let mut page_out = from.clone();
+        panels::finish_picture(&mut page_out, &from, page_px, page_px[0] as f32 / 1024.0, [0, 0, page_px[0], page_px[1]]);
+        panels::cut_page_corners(&mut page_out, page_px, [0, 0, page_px[0], page_px[1]]);
+        blit(&mut image, w, &page_out, page_px, page.rect.min);
+        let path = out.join(file);
+        save_png(&path, &over_ground(&image, w, h))?;
+        println!("{}", path.display());
+        Ok(())
+    };
+
+    let sample_rows = || {
+        vec![
+            StateRow { id: "s1".into(), name: "Cozy hoodie".into(), default: true, pose: false, size: true },
+            StateRow { id: "s2".into(), name: "Club neon".into(), default: false, pose: true, size: true },
+            StateRow { id: "s3".into(), name: "Minimal outfit".into(), default: false, pose: false, size: false },
+        ]
+    };
+
+    render_states("avatar-state-overlay-empty.png", vec![], true, Some("gogoloco_1_8_6"), true, MenuLook::Modern)?;
+    render_states("avatar-state-overlay-saved.png", sample_rows(), true, Some("gogoloco_1_8_6"), true, MenuLook::Modern)?;
+    render_states(
+        "avatar-state-overlay-no-loco.png",
+        vec![],
+        true,
+        Some(""),
+        false,
+        MenuLook::Modern,
+    )?;
+    render_states("avatar-state-overlay-saved-retro.png", sample_rows(), true, Some("gogoloco_1_8_6"), true, MenuLook::Retro)?;
+    panels::set_style(&base_idle.orbit);
+    Ok(())
+}
+
+/// Batch 1211 (stream social): VR & desktop overlay notifications for Group photo announcements and "Want to play with you",
+/// plus the overlay Social sheet showing the blooming/glowing button in its three states (off, lit, fading) and the
+/// "Want to play with you" grid above the friend list with hover `×` cross and tooltip.
+pub(super) fn b1211_social_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::parts::social::{PlayIntent, PlayIntents};
+    use crate::parts::social_notice::{GroupPhotoCard, InviteAction, WantToPlayAction, WantToPlayCard};
+    use crate::social_notice_ui;
+    use panels::{Sheet, SocialKey, SocialState};
+
+    let now = orbiters_core::launcher_seen::now();
+    let hd = vec2(1280.0, 720.0);
+    let idle = Facts {
+        recent: recent(),
+        timer: 3,
+        n4n0: true,
+        desktop: true,
+        music: Some(("Sample Band - Night Drive".into(), true)),
+        ..Default::default()
+    };
+
+    // 1) Group photo announcement notification — VR frameless variant (larger card, group icon, author, Invite me).
+    {
+        let [w, h] = social_notice_ui::GROUP_VR_PX;
+        let card = GroupPhotoCard {
+            id: 1,
+            notification_id: "not_gp_vr".into(),
+            group_id: "grp_00000000-0000-4000-8000-00000000a001".into(),
+            group_name: "Made-up Makers".into(),
+            group_icon: String::new(),
+            title: "Rooftop sunset group photo".into(),
+            message: "Everyone gather on the terrace in 5 minutes for the group picture!".into(),
+            author_id: person_id(0),
+            author_name: "Nova Comet".into(),
+            until_ms: u64::MAX,
+            for_ms: 25_000,
+            action: InviteAction::Idle,
+        };
+        let mut canvas = Canvas::new(w, h);
+        let group_tex = canvas.ctx().load_texture("gp-icon", avatar_portrait(2), TextureOptions::LINEAR);
+        let vr_s = w as f32 / social_notice_ui::GROUP_CARD.x;
+        for _ in 0..2 {
+            canvas.paint(0.0, |p| {
+                social_notice_ui::paint_group_photo(p, egui::Pos2::ZERO, vr_s, crate::world_notice::GROUND, &card, Some(group_tex.id()), Some(social_notice_ui::Part::Primary));
+            });
+        }
+        let path = out.join("social-notice-group-photo-vr.png");
+        save_png(&path, &over_ground(canvas.pixels(), w, h))?;
+        println!("{}", path.display());
+
+        // Desktop overlay variant (shown at 1x crisp card with dusk backdrop).
+        let (dw, dh) = (560u32, 220u32);
+        let mut dcanvas = Canvas::new(dw, dh);
+        let d_tex = dcanvas.ctx().load_texture("gp-desk-icon", avatar_portrait(2), TextureOptions::LINEAR);
+        let origin = pos2((dw as f32 - social_notice_ui::GROUP_CARD.x) * 0.5, (dh as f32 - social_notice_ui::GROUP_CARD.y) * 0.5);
+        for _ in 0..2 {
+            dcanvas.paint(0.0, |p| {
+                social_notice_ui::paint_group_photo(p, origin, 1.0, crate::world_notice::GROUND, &card, Some(d_tex.id()), None);
+            });
+        }
+        let path = out.join("social-notice-group-photo-desktop.png");
+        save_png(&path, &over_ground(dcanvas.pixels(), dw, dh))?;
+        println!("{}", path.display());
+    }
+
+    // 2) "Want to play with you" notification — VR bottom-center frameless variant & desktop overlay variant.
+    {
+        let [w, h] = social_notice_ui::PLAY_VR_PX;
+        let card = WantToPlayCard {
+            id: 2,
+            from_id: person_id(0),
+            from_name: "Nova Comet".into(),
+            from_icon: String::new(),
+            subtitle: "Rooftop Lounge".into(),
+            can_invite: true,
+            action: WantToPlayAction::Idle,
+            until_ms: u64::MAX,
+            for_ms: 14_000,
+        };
+        let mut canvas = Canvas::new(w, h);
+        let face_tex = canvas.ctx().load_texture("wtp-face", avatar_portrait(0), TextureOptions::LINEAR);
+        let vr_s = w as f32 / social_notice_ui::PLAY_CARD.x;
+        for _ in 0..2 {
+            canvas.paint(0.0, |p| {
+                social_notice_ui::paint_want_to_play(p, egui::Pos2::ZERO, vr_s, crate::world_notice::GROUND, &card, Some(face_tex.id()), None);
+            });
+        }
+        let path = out.join("social-notice-want-to-play-vr.png");
+        save_png(&path, &over_ground(canvas.pixels(), w, h))?;
+        println!("{}", path.display());
+
+        // Also show VR bottom-center placement in a 16:9 headset field-of-view frame (no window frame).
+        let (fw, fh) = (1280u32, 720u32);
+        let mut fov = Canvas::new(fw, fh);
+        let f_tex = fov.ctx().load_texture("wtp-fov-face", avatar_portrait(0), TextureOptions::LINEAR);
+        let scale = 1.25;
+        let cw = social_notice_ui::PLAY_CARD.x * scale;
+        let ch = social_notice_ui::PLAY_CARD.y * scale;
+        let origin = pos2((fw as f32 - cw) * 0.5, fh as f32 - ch - 46.0);
+        for _ in 0..2 {
+            fov.paint(0.0, |p| {
+                social_notice_ui::paint_want_to_play(p, origin, scale, crate::world_notice::GROUND, &card, Some(f_tex.id()), Some(social_notice_ui::Part::Primary));
+            });
+        }
+        let path = out.join("social-notice-want-to-play-vr-bottom-center.png");
+        save_png(&path, &over_ground(fov.pixels(), fw, fh))?;
+        println!("{}", path.display());
+
+        // Desktop overlay variant.
+        let (dw, dh) = (480u32, 180u32);
+        let mut dcanvas = Canvas::new(dw, dh);
+        let d_tex = dcanvas.ctx().load_texture("wtp-desk-face", avatar_portrait(0), TextureOptions::LINEAR);
+        let origin = pos2((dw as f32 - social_notice_ui::PLAY_CARD.x) * 0.5, (dh as f32 - social_notice_ui::PLAY_CARD.y) * 0.5);
+        for _ in 0..2 {
+            dcanvas.paint(0.0, |p| {
+                social_notice_ui::paint_want_to_play(p, origin, 1.0, crate::world_notice::GROUND, &card, Some(d_tex.id()), None);
+            });
+        }
+        let path = out.join("social-notice-want-to-play-desktop.png");
+        save_png(&path, &over_ground(dcanvas.pixels(), dw, dh))?;
+        println!("{}", path.display());
+    }
+
+    // 3) Overlay Social sheet: button in Off / Lit / Fading states under the 5 head icons + grid with hover `×` & tooltip.
+    let base_snap = social_snap(&SocialWorld { online: 6, offline: 4, long: false, signed_in: true, room: false, n4n0: true });
+    let friend_id = person_id(0);
+    let friend_key = SocialKey::Person(panels::share_sheet::person_key(&friend_id));
+    let mut eligible = std::collections::BTreeSet::new();
+    for i in 0..5 {
+        eligible.insert(person_id(i));
+    }
+    let received = vec![
+        PlayIntent { vrchat_id: person_id(0), set_at: now - 1200 },
+        PlayIntent { vrchat_id: person_id(1), set_at: now - 3 * 86_400 },
+        PlayIntent { vrchat_id: person_id(2), set_at: now - 22 * 86_400 },
+        PlayIntent { vrchat_id: person_id(3), set_at: now - 31 * 86_400 },
+    ];
+
+    for (name, sent, play_hover, phase) in [
+        ("overlay-social-play-off", vec![], Some(0usize), 5u8),
+        ("overlay-social-play-lit", vec![PlayIntent { vrchat_id: friend_id.clone(), set_at: now - 300 }], None, 7u8),
+        ("overlay-social-play-fading", vec![PlayIntent { vrchat_id: friend_id.clone(), set_at: now - 22 * 86_400 }], None, 11u8),
+    ] {
+        let mut snap = base_snap.clone();
+        let mut social_status = (*snap.social).clone();
+        social_status.play_intents = PlayIntents {
+            open: true,
+            received: received.clone(),
+            sent,
+            eligible: eligible.clone(),
+            busy: None,
+            error: None,
+        };
+        snap.social.set(social_status);
+        let state = SocialState { open: friend_key, ..Default::default() };
+        let mut f = Facts { sheet: Some(Sheet::Social), sheet_title: "Social".into(), ..social_facts(&snap, &state, true, &idle) };
+        f.social.play_phase = phase;
+        f.social.play_hover = play_hover;
+        qm_scene(name, out, hd, &f, None, Some(Sheet::Social))?;
+    }
+
+    Ok(())
+}
+
 /// Batch 1210 window cleanup review shots:
 /// - Item 4: cursor at 1x & 4x in VRChat cyan + Orbiters accents on VRChat's slate ground
 /// - Item 5: desktop camera column ("Manual 3D pic") in all 5 languages (overflow check for ja & pt-BR)

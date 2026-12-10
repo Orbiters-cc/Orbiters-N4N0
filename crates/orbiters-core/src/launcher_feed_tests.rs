@@ -408,3 +408,54 @@ fn a_move_to_offline_is_not_a_private_instance() {
     apply(&mut state, &[], &message("friend-location", json!({"userId": A, "location": format!("{W}:9~region(us)"), "user": {"id": A, "displayName": "Nova", "status": "active", "tags": []}})), 101);
     assert_eq!(state.friend(A).unwrap().presence, Presence::InGame);
 }
+
+#[test]
+fn group_announcements_detect_group_photo_marker_and_extract_metadata() {
+    let g = "grp_00000000-0000-4000-8000-0000000000aa";
+    let v2 = json!({
+        "id": "not_photo_1",
+        "type": "group.announcement",
+        "title": "Rooftop Group Photo",
+        "message": "Everyone gather by the fountain! [Group photo]",
+        "senderUserId": A,
+        "senderUsername": "Nova",
+        "imageUrl": "https://api.vrchat.cloud/api/1/file/file_icon/1/file",
+        "link": format!("group:{g}"),
+        "data": {"groupName": "Orbiters Crew", "announcementTitle": "Rooftop Group Photo"},
+        "createdAt": "2026-12-09T19:00:00Z"
+    });
+    let ann = group_announcement(&v2).expect("group.announcement parses");
+    assert!(ann.group_photo);
+    assert_eq!(ann.group_id, g);
+    assert_eq!(ann.group_name, "Orbiters Crew");
+    assert_eq!(ann.author_id, A);
+    assert_eq!(ann.author_name, "Nova");
+    assert_eq!(ann.message, "Everyone gather by the fountain!");
+    assert_eq!(ann.title, "Rooftop Group Photo");
+
+    // Without marker: still parsed, group_photo == false.
+    let regular = json!({
+        "id": "not_reg_1",
+        "type": "group.announcement",
+        "title": "Orbiters Crew: Weekly update",
+        "message": "See you Saturday!",
+        "senderUserId": A,
+        "link": format!("group:{g}"),
+    });
+    let reg = group_announcement(&regular).unwrap();
+    assert!(!reg.group_photo);
+    assert_eq!(reg.group_name, "Orbiters Crew");
+    assert_eq!(reg.message, "See you Saturday!");
+
+    // Applied via notification-v2 pipeline message.
+    let mut state = LauncherState::default();
+    let msg = json!({"type": "notification-v2", "content": v2.to_string()}).to_string();
+    let applied = apply(&mut state, &[], &msg, 5000);
+    assert!(applied.arrived);
+    assert_eq!(state.group_announcements.len(), 1);
+    assert!(state.group_announcements[0].group_photo);
+
+    // instance_group_id extracts the group id from a group instance string.
+    assert_eq!(instance_group_id(&format!("12345~group({g})~groupAccessType(members)~region(eu)")), Some(g));
+    assert_eq!(instance_group_id("12345~region(us)"), None);
+}

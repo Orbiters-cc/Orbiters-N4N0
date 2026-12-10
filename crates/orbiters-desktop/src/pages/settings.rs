@@ -872,14 +872,15 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
             // Footprint (memory switches) and Live (N4N0 vs VRChat graphs) first so they are in view at the top of the page.
             apply |= super::n4n0::usage_cards(&mut m, cx, &mut state.n4n0, 1, c, draft);
             apply |= place(&mut m, c, 3, "N4N0", |ui| super::settings_n4n0::n4n0_card(ui, cx, 3, base, draft, &mut state.texts));
-            apply |= place(&mut m, c, 4, mark("N4N0's menu"), |ui| super::settings_n4n0::menu_card(ui, cx, 4, draft));
-            apply |= place(&mut m, c, 5, mark("Calls"), |ui| super::settings_n4n0::calls_card(ui, cx, 5, draft));
+            apply |= place(&mut m, c, 4, mark("Pose across avatars"), |ui| super::settings_n4n0::pose_carry_card(ui, cx, 4, draft));
+            apply |= place(&mut m, c, 5, mark("N4N0's menu"), |ui| super::settings_n4n0::menu_card(ui, cx, 5, draft));
+            apply |= place(&mut m, c, 6, mark("Calls"), |ui| super::settings_n4n0::calls_card(ui, cx, 6, draft));
             // Only once a gun changed this avatar (its notice said so): it comes in then with its entrance, under the others.
             if open_here(cx).lets(registry::Gate::AvatarGunChanged) {
-                apply |= place(&mut m, c, 6, super::avatar_gun::TITLE, |ui| super::settings_n4n0::avatar_gun_card(ui, cx, 6, draft));
+                apply |= place(&mut m, c, 7, super::avatar_gun::TITLE, |ui| super::settings_n4n0::avatar_gun_card(ui, cx, 7, draft));
             }
             // What the N4N0 tab showed, under the settings (batch 1201 D: the tab is Social now).
-            super::n4n0::cards(&mut m, cx, &mut state.n4n0, 6, c);
+            super::n4n0::cards(&mut m, cx, &mut state.n4n0, 7, c);
         }
         Group::Voice => {
             apply |= place(&mut m, c, 1, mark("Assistant"), |ui| super::settings_n4n0::assistant_card(ui, cx, 1, draft));

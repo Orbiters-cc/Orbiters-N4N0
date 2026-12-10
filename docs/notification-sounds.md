@@ -9,6 +9,8 @@ React Bits' Sound Lab (<https://reactbits.dev/tools/sound-lab>):
 | A message received | `#sound=clasp` | `orbiters_sound::sounds::MESSAGE` |
 | A boop received | `#sound=wink` | `orbiters_sound::sounds::BOOP` |
 | Any other notification | `#sound=notch&pitch=6.5&tone=-0.1&length=1.26&space=0.53&variation=1&volume=-2.5&echo=time:0.18,feedback:0.11,mix:0.58,tone:-1` | `orbiters_sound::sounds::OTHER` |
+| A group photo announcement received | `#sound=confetti` | `orbiters_sound::sounds::GROUP_PHOTO` |
+| A "Want to play with you" ping received | `#sound=stardust&pitch=-3&tone=1&echo=time:0.46&chorus=mix:0.75,rate:0.6,depth:0.87` | `orbiters_sound::sounds::WANT_TO_PLAY` |
 
 ## Where they come from
 

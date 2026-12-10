@@ -4837,3 +4837,70 @@ fn the_video_lease_requires_this_sessions_painted_recording_indicator() {
     person.panels.video_visibility(&person.snap, false, true);
     assert!(person.panels.video_last_shown.is_none(), "a previous session's Stop tile cannot start this one");
 }
+
+#[test]
+fn the_avatar_state_sheet_empty_save_and_keep_pose_switch_stay_in_sync() {
+    use orbiters_n4n0::status::{LocomotionView, StatesView};
+    let (mut person, heard) = Person::heard();
+    {
+        let snap = Arc::make_mut(&mut person.snap);
+        snap.settings.n4n0.set_keep_pose(false);
+        snap.n4n0.states = StatesView {
+            avatar_id: Some("avtr_x".into()),
+            avatar_name: Some("FoxGirl".into()),
+            states: vec![],
+            note: None,
+            saving: false,
+            avatars: vec![],
+            locomotion: Some(LocomotionView {
+                system_id: "gogoloco_1_8_6".into(),
+                system_name: "GoGo Loco 1.8.6".into(),
+                unwritable: vec![],
+                has_float: true,
+                secondary_systems: vec![],
+            }),
+        };
+    }
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    person.press(Action::All);
+    person.turns(3);
+    person.press(Action::Page(Target::States));
+    person.turns(3);
+    assert_eq!(person.panels.facts.sheet, Some(Sheet::Menu));
+    assert_eq!(person.panels.stage.host.menu.page, orbiters_n4n0_core::menu::Page::States);
+    assert!(!person.panels.facts.keep_pose);
+    assert_eq!(person.panels.facts.states_locomotion, Some(("This avatar can keep its pose (GoGo Loco)".into(), true)));
+
+    let part = person.panels.list.len();
+    let keep_pose_at = (part, super::panels::states_sheet::FOOTER_RECT.center());
+    person.panels.hover(Some(keep_pose_at));
+    person.turn();
+    assert_eq!(person.panels.facts.pointed, Some(Action::KeepPoseToggle));
+    heard.patches.lock().unwrap().clear();
+    assert!(person.panels.press(&person.snap).clicked);
+    person.panels.release();
+    person.turns(2);
+    assert!(person.panels.facts.keep_pose, "toggle updates immediately");
+    let patches = heard.patches.lock().unwrap().clone();
+    assert!(
+        patches.iter().any(|p| p.pointer("/n4n0/carry_pose") == Some(&serde_json::Value::Bool(true))),
+        "toggle patches n4n0.carry_pose: {patches:?}"
+    );
+
+    // Syncing back from Settings (another surface turning the setting off) reflects on the overlay sheet.
+    Arc::make_mut(&mut person.snap).settings.n4n0.set_keep_pose(true);
+    person.turns(2);
+    Arc::make_mut(&mut person.snap).settings.n4n0.set_keep_pose(false);
+    person.turns(2);
+    assert!(!person.panels.facts.keep_pose, "external setting change syncs to the overlay");
+
+    // Empty-state Save current state button right inside the card opens Page::NewState.
+    let save_at = (part, egui::pos2(512.0, 386.0));
+    person.panels.hover(Some(save_at));
+    person.turn();
+    assert!(person.panels.press(&person.snap).clicked);
+    person.panels.release();
+    person.turns(2);
+    assert_eq!(person.panels.stage.host.menu.page, orbiters_n4n0_core::menu::Page::NewState);
+}

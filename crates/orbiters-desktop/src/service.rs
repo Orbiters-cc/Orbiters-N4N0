@@ -815,6 +815,7 @@ impl Service {
             ToService::AvatarGun { command } => ctl.avatar_gun_command(command),
             ToService::PublicAvatars { command } => ctl.public_avatars_command(command),
             ToService::FriendWatch { command } => ctl.friend_watch_command(command),
+            ToService::SocialNotice { command } => ctl.social_notice_command(command),
             ToService::VrchatCache { ask } => ctl.vrchat_cache(ask),
             ToService::VrchatStatus { force } => ctl.vrchat_status_refresh(force),
             ToService::WatchFootprint => ctl.watch_footprint(),

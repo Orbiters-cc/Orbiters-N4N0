@@ -131,5 +131,7 @@
   "Videos folder · Not made yet": "Pasta de vídeos · Ainda não criada",
   "Export cancelled.": "Exportação cancelada.",
   "Saving frame…": "Salvando quadro…",
-  "Start {start} · End {end} ({length})": "Início {start} · Fim {end} ({length})"
+  "Start {start} · End {end} ({length})": "Início {start} · Fim {end} ({length})",
+  "This folder has no Recycle Bin, or the file is too large for it, so nothing was deleted.": "Esta pasta não tem Lixeira, ou o arquivo é grande demais para ela, então nada foi excluído.",
+  "Windows stopped the move to the Recycle Bin, so nothing was deleted.": "O Windows interrompeu o envio para a Lixeira, então nada foi excluído."
 }

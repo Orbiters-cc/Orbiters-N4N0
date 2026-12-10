@@ -131,5 +131,7 @@
   "Videos folder · Not made yet": "動画フォルダ · 未作成",
   "Export cancelled.": "書き出しをキャンセルしました。",
   "Saving frame…": "フレームを保存中…",
-  "Start {start} · End {end} ({length})": "開始 {start} · 終了 {end}（{length}）"
+  "Start {start} · End {end} ({length})": "開始 {start} · 終了 {end}（{length}）",
+  "This folder has no Recycle Bin, or the file is too large for it, so nothing was deleted.": "このフォルダーにはごみ箱がないか、ファイルがごみ箱に入らない大きさのため、何も削除していません。",
+  "Windows stopped the move to the Recycle Bin, so nothing was deleted.": "Windows がごみ箱への移動を中止したため、何も削除していません。"
 }

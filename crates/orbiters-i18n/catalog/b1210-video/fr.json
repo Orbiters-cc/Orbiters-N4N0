@@ -131,5 +131,7 @@
   "Videos folder · Not made yet": "Dossier des vidéos · Pas encore créé",
   "Export cancelled.": "Exportation annulée.",
   "Saving frame…": "Enregistrement de l’image…",
-  "Start {start} · End {end} ({length})": "Début {start} · Fin {end} ({length})"
+  "Start {start} · End {end} ({length})": "Début {start} · Fin {end} ({length})",
+  "This folder has no Recycle Bin, or the file is too large for it, so nothing was deleted.": "Ce dossier n’a pas de corbeille, ou le fichier est trop grand pour elle : rien n’a été supprimé.",
+  "Windows stopped the move to the Recycle Bin, so nothing was deleted.": "Windows a arrêté le déplacement vers la corbeille : rien n’a été supprimé."
 }

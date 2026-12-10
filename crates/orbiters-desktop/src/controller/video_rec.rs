@@ -451,9 +451,144 @@ fn delete_video_with_recycler(
 /// Moves `video_path` to the system Trash / Recycle Bin and cleans up cached metadata/thumbnail.
 /// Never falls back to permanent deletion: if the Recycle Bin refuses the file, the file and its metadata stay intact.
 pub fn delete_video(video_path: &Path) -> anyhow::Result<()> {
-    delete_video_with_recycler(&index_file(), &cache_root().join("thumbs"), video_path, |p| {
-        trash::delete(p).map_err(|e| anyhow::anyhow!("{e}"))
-    })
+    delete_video_with_recycler(&index_file(), &cache_root().join("thumbs"), video_path, recycle)
+}
+
+/// Moves `path` (a file or a folder) to the Recycle Bin or the Trash, and refuses rather than deleting it for good.
+///
+/// Windows' shell deletes outright, silently when asked for no UI and reporting success, wherever it cannot recycle: a
+/// folder on a network share or NAS, many USB drives, a drive whose Recycle Bin is turned off, a file larger than the
+/// bin holds (measured 2026-12-10: a `\\localhost\C$` path with the `trash` crate's flags was gone, not in the bin). So
+/// the operation is watched item by item and stopped before any item Windows would not recycle.
+pub fn recycle(path: &Path) -> anyhow::Result<()> {
+    #[cfg(windows)]
+    {
+        recycle_win::recycle(path)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // The file manager API, not the `trash` crate's default (it scripts the Finder): it fails where there is no Trash.
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        let mut bin = trash::TrashContext::default();
+        bin.set_delete_method(DeleteMethod::NsFileManager);
+        bin.delete(path).map_err(|e| anyhow::anyhow!("{e}"))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        // The freedesktop Trash moves or fails: it never deletes.
+        trash::delete(path).map_err(|e| anyhow::anyhow!("{e}"))
+    }
+}
+
+#[cfg(windows)]
+mod recycle_win {
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use windows::core::{implement, Ref, HRESULT, HSTRING, PCWSTR};
+    use windows::Win32::Foundation::E_ABORT;
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
+    use windows::Win32::UI::Shell::{
+        FileOperation, IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl, IShellItem, SHCreateItemFromParsingName, FOFX_EARLYFAILURE,
+        FOF_ALLOWUNDO, FOF_NO_UI, TSF_DELETE_RECYCLE_IF_POSSIBLE,
+    };
+
+    /// Lets an item go only when the shell says it will be recycled (`TSF_DELETE_RECYCLE_IF_POSSIBLE` in `PreDeleteItem`);
+    /// any other delete is aborted before it happens.
+    #[implement(IFileOperationProgressSink)]
+    struct OnlyRecycle(Arc<AtomicBool>);
+
+    #[allow(non_snake_case)]
+    impl IFileOperationProgressSink_Impl for OnlyRecycle_Impl {
+        fn StartOperations(&self) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn FinishOperations(&self, _hr: HRESULT) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn PreRenameItem(&self, _f: u32, _i: Ref<IShellItem>, _n: &PCWSTR) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn PostRenameItem(&self, _f: u32, _i: Ref<IShellItem>, _n: &PCWSTR, _hr: HRESULT, _new: Ref<IShellItem>) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn PreMoveItem(&self, _f: u32, _i: Ref<IShellItem>, _d: Ref<IShellItem>, _n: &PCWSTR) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn PostMoveItem(&self, _f: u32, _i: Ref<IShellItem>, _d: Ref<IShellItem>, _n: &PCWSTR, _hr: HRESULT, _new: Ref<IShellItem>) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn PreCopyItem(&self, _f: u32, _i: Ref<IShellItem>, _d: Ref<IShellItem>, _n: &PCWSTR) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn PostCopyItem(&self, _f: u32, _i: Ref<IShellItem>, _d: Ref<IShellItem>, _n: &PCWSTR, _hr: HRESULT, _new: Ref<IShellItem>) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn PreDeleteItem(&self, flags: u32, _item: Ref<IShellItem>) -> windows::core::Result<()> {
+            if flags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 == 0 {
+                self.0.store(true, Ordering::Release);
+                return Err(E_ABORT.into());
+            }
+            Ok(())
+        }
+        fn PostDeleteItem(&self, _f: u32, _i: Ref<IShellItem>, _hr: HRESULT, _new: Ref<IShellItem>) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn PreNewItem(&self, _f: u32, _d: Ref<IShellItem>, _n: &PCWSTR) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn PostNewItem(&self, _f: u32, _d: Ref<IShellItem>, _n: &PCWSTR, _t: &PCWSTR, _a: u32, _hr: HRESULT, _new: Ref<IShellItem>) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn UpdateProgress(&self, _total: u32, _done: u32) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn ResetTimer(&self) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn PauseTimer(&self) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn ResumeTimer(&self) -> windows::core::Result<()> {
+            Ok(())
+        }
+    }
+
+    pub(super) fn recycle(path: &Path) -> anyhow::Result<()> {
+        let path = std::path::absolute(path)?;
+        // The shell's file operation wants a single-threaded apartment of its own: on a thread of its own, whatever the
+        // caller's thread has made of COM already.
+        std::thread::scope(|s| s.spawn(|| recycle_on_this_thread(&path)).join().unwrap_or_else(|_| Err(anyhow::anyhow!("recycle thread panicked")))) // i18n: not shown
+    }
+
+    fn recycle_on_this_thread(path: &Path) -> anyhow::Result<()> {
+        unsafe {
+            let inited = CoInitializeEx(None, COINIT(COINIT_APARTMENTTHREADED.0 | COINIT_DISABLE_OLE1DDE.0)).is_ok();
+            let result = (|| -> anyhow::Result<()> {
+                let refused = Arc::new(AtomicBool::new(false));
+                let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+                op.SetOperationFlags(FOF_NO_UI | FOF_ALLOWUNDO | FOFX_EARLYFAILURE)?;
+                let sink: IFileOperationProgressSink = OnlyRecycle(refused.clone()).into();
+                let cookie = op.Advise(&sink)?;
+                let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None)?;
+                op.DeleteItem(&item, None)?;
+                let performed = op.PerformOperations();
+                let _ = op.Unadvise(cookie);
+                if refused.load(Ordering::Acquire) {
+                    anyhow::bail!("{}", orbiters_i18n::tr("This folder has no Recycle Bin, or the file is too large for it, so nothing was deleted."));
+                }
+                performed?;
+                if op.GetAnyOperationsAborted()?.as_bool() {
+                    anyhow::bail!("{}", orbiters_i18n::tr("Windows stopped the move to the Recycle Bin, so nothing was deleted."));
+                }
+                Ok(())
+            })();
+            if inited {
+                CoUninitialize();
+            }
+            result
+        }
+    }
 }
 
 fn remember_edited_video_at(
@@ -1549,6 +1684,49 @@ mod tests {
         assert!(loaded[0].favorite);
         assert_eq!(loaded[0].people, vec!["Mina"]);
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The real recycler, not an injected one: on a folder with no Recycle Bin (the same temp folder reached through the
+    /// computer's own admin share, `\\localhost\C$\...`, which the shell treats as a network folder) Windows deletes for
+    /// good and says it succeeded; the video, its thumbnail and its note must stay. On the plain local path the same
+    /// file goes to the Recycle Bin (taken out of the bin again at the end: it is this test's own file).
+    #[cfg(windows)]
+    #[test]
+    fn delete_video_never_deletes_for_good_where_there_is_no_recycle_bin() {
+        let root = std::env::temp_dir().join(format!("orbiters-video-del-nobin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let vids = root.join("videos");
+        let thumbs = root.join("thumbs");
+        let index = root.join("index.json");
+        std::fs::create_dir_all(&vids).unwrap();
+        std::fs::create_dir_all(&thumbs).unwrap();
+        let local = vids.join(format!("Only take {}.mp4", std::process::id()));
+        std::fs::write(&local, b"only-take-bytes").unwrap();
+
+        let text = local.to_string_lossy().to_string();
+        let unc = (text.len() > 3 && &text[1..3] == ":\\").then(|| PathBuf::from(format!("\\\\localhost\\{}$\\{}", &text[..1], &text[3..])));
+        if let Some(unc) = unc.filter(|u| u.is_file()) {
+            remember_video_at(&index, VideoMeta { path: unc.clone(), notes: "Keep this take".into(), favorite: true, ..Default::default() }).unwrap();
+            let err = delete_video_with_recycler(&index, &thumbs, &unc, recycle).expect_err("a folder without a Recycle Bin must refuse, never delete for good");
+            assert!(err.to_string().contains("nothing was deleted"), "{err:#}");
+            assert_eq!(std::fs::read(&local).unwrap(), b"only-take-bytes", "the video must still be there");
+            let kept = load_index_at(&index);
+            assert_eq!(kept.len(), 1);
+            assert_eq!(kept[0].notes, "Keep this take");
+        } else {
+            eprintln!("no admin share here: the folder-without-a-bin half was skipped");
+        }
+
+        recycle(&local).expect("a local file goes to the Recycle Bin");
+        assert!(!local.exists());
+        let binned: Vec<_> = trash::os_limited::list()
+            .unwrap()
+            .into_iter()
+            .filter(|i| std::ffi::OsStr::new(&i.name) == local.file_name().unwrap())
+            .collect();
+        assert_eq!(binned.len(), 1, "the recycled video must be in the Recycle Bin");
+        trash::os_limited::purge_all(binned).unwrap();
         let _ = std::fs::remove_dir_all(&root);
     }
 

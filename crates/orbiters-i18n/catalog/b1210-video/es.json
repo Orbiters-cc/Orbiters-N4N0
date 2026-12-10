@@ -131,5 +131,7 @@
   "Videos folder · Not made yet": "Carpeta de vídeos · Aún no creada",
   "Export cancelled.": "Exportación cancelada.",
   "Saving frame…": "Guardando fotograma…",
-  "Start {start} · End {end} ({length})": "Inicio {start} · Fin {end} ({length})"
+  "Start {start} · End {end} ({length})": "Inicio {start} · Fin {end} ({length})",
+  "This folder has no Recycle Bin, or the file is too large for it, so nothing was deleted.": "Esta carpeta no tiene papelera, o el archivo es demasiado grande para ella, así que no se ha eliminado nada.",
+  "Windows stopped the move to the Recycle Bin, so nothing was deleted.": "Windows detuvo el envío a la papelera, así que no se ha eliminado nada."
 }

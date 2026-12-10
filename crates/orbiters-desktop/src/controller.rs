@@ -3990,20 +3990,9 @@ pub fn list_raw_captures(root: &Path) -> Vec<RawCaptureSummary> {
     out
 }
 
-/// To the recycle bin or the Trash. On the Mac through the file manager API and not the `trash` crate's default, which
-/// scripts the Finder (a permission prompt for an app's first file, and the Finder's sound).
-fn move_to_bin(dir: &Path) -> Result<(), trash::Error> {
-    #[cfg(target_os = "macos")]
-    {
-        use trash::macos::{DeleteMethod, TrashContextExtMacos};
-        let mut bin = trash::TrashContext::default();
-        bin.set_delete_method(DeleteMethod::NsFileManager);
-        bin.delete(dir)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        trash::delete(dir)
-    }
+/// To the recycle bin or the Trash, never deleted for good where there is none ([`video_rec::recycle`]).
+fn move_to_bin(dir: &Path) -> anyhow::Result<()> {
+    video_rec::recycle(dir)
 }
 
 /// Opens a folder in the platform's file manager.

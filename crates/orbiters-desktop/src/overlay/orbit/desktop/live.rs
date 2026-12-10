@@ -650,9 +650,13 @@ fn live_vrchat_frame_rate_while_a_sheet_scrolls() {
     for round in 0..2 {
         out.ev("phase", serde_json::json!({"name": format!("alone {round}"), "seconds": phase}));
         rig.turns_for(false, Duration::from_secs(phase));
+        // Our menu up around VRChat's first, as a person opens it: a sheet opens from it.
+        rig.turns_for(true, Duration::from_secs(2));
         rig.panels.open_sheet(Sheet::VideoHistory, "Video history", &rig.snap);
-        rig.turns_until(Duration::from_secs(5), Rig::sheet_ready);
+        let ready = rig.turns_until(Duration::from_secs(5), Rig::sheet_ready);
         rig.turns_for(true, Duration::from_millis(1500));
+        out.ev("shown", serde_json::json!({"sheet": "VideoHistory", "ready": ready, "window": rig.sheet_rect()}));
+        assert!(ready, "the sheet did not show");
         if let Some([x, y, w, h]) = rig.sheet_rect() {
             // SAFETY: a plain call.
             let _ = unsafe { SetCursorPos(x + w / 2, y + h * 3 / 5) };
